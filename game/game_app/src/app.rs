@@ -598,6 +598,9 @@ impl GameApp {
                 Duty::SuspendAudio | Duty::ResumeAudio => {
                     if let Some(audio) = &mut self.audio {
                         audio.set_background(duty == Duty::SuspendAudio, platform);
+                    } else if duty == Duty::ResumeAudio && self.audio_prepared.is_some() {
+                        // A call may have ended while the mixer was still opening.
+                        platform.activate_audio();
                     }
                 }
                 Duty::DropSurface => {

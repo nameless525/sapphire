@@ -394,8 +394,9 @@ impl IkDriver {
         self.solve_with_contact(pose, transform, None, 1.0);
     }
 
-    pub(crate) fn set_prepared_release(&mut self, active: bool) {
-        self.ik.set_prepared_release(active);
+    pub(crate) fn set_release(&mut self, airborne: bool, prepared: bool) {
+        self.ik.set_airborne(airborne);
+        self.ik.set_prepared_release(airborne && prepared);
     }
 
     pub(crate) fn set_moving_takeoff(&mut self, phase: Option<f32>) {

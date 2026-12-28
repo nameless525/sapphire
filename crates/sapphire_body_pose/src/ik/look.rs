@@ -293,6 +293,7 @@ impl LookAt {
         head_weight: f32,
     ) {
         self.fade_goal = 0.0;
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let fresh = self.fade == 0.0;
         let weight = weight.clamp(0.0, 1.0);
         if fresh && (target.is_none() || weight == 0.0) {
@@ -399,7 +400,7 @@ impl LookAt {
                 add(up, lift.max(0.0));
                 add(down, (-lift).max(0.0));
                 add(left, left_yaw.max(0.0));
-                add(right, (-left_yaw).max(0.0));
+                add(right, (-right_yaw).max(0.0));
             }
         }
     }
@@ -410,12 +411,13 @@ impl LookSettings {
     /// [module docs](self).
     fn limited(&self, swing: Vec2, math: PoseMath) -> Vec2 {
         let angle = swing.length();
-        if angle < 1e-6 {
-            return swing;
-        }
-        // A positive turn about +X looks down.
+        // A zero limit locks only its own axis. A positive turn about +X looks down.
         let vertical = if swing.x > 0.0 { self.down_limit } else { self.up_limit };
-        let reach = (math.square(swing.x / vertical) + math.square(swing.y / self.yaw_limit)).sqrt();
+        let bounded = |value, limit| if limit > 0.0 { (value, value / limit) } else { (0.0, 0.0) };
+        let (pitch, x) = bounded(swing.x, vertical);
+        let (yaw, y) = bounded(swing.y, self.yaw_limit);
+        let swing = Vec2::new(pitch, yaw);
+        let reach = (math.square(x) + math.square(y)).sqrt();
         let held = swing / reach.max(1.0);
         held * falloff(angle, self.hold.max(held.length()))
     }
@@ -458,12 +460,17 @@ fn level_turn(from: Vec3, to: Vec3, math: PoseMath) -> Quat {
     let (from_yaw, from_pitch) = angles(from);
     let (to_yaw, to_pitch) = angles(to);
     let turn = math.multiply(math.rotation_y(to_yaw), math.rotation_x(from_pitch - to_pitch));
-    math.normalize(math.multiply(turn, math.rotation_y(-from_yaw)))
+    // At full weight the solver splits this angle directly among the joints.
+    let turn = math.normalize(math.multiply(turn, math.rotation_y(-from_yaw)));
+    if turn.w < 0.0 { -turn } else { turn }
 }
 
 /// An eye's yaw (positive toward +X) and pitch (positive up) for the unit `direction` in the head's
 /// frame, falling away past `hold` as the head's gaze does.
 fn eye_angles(direction: Vec3, hold: f32, math: PoseMath) -> Vec2 {
+    if direction == Vec3::NEG_Z {
+        return Vec2::ZERO;
+    }
     let level = Vec2::new(direction.x, direction.z).length();
     Vec2::new(math.atan2(direction.x, direction.z), math.atan2(direction.y, level))
         * falloff(gaze_angle(direction, math), hold)
@@ -522,6 +529,30 @@ mod tests {
         assert_eq!(swing_of(Vec3::NEG_Z, PoseMath::Legacy), Vec2::ZERO);
         assert!(swing_toward(FRAC_PI_4, 0.0).y > 0.0, "a positive yaw swings about +Y");
         assert!(swing_toward(0.0, 0.3).x < 0.0, "up swings against +X");
+    }
+
+    #[test]
+    fn locked_axes_leave_the_other_limit_intact() {
+        let mut look = settings();
+        for math in [PoseMath::Legacy, PoseMath::Pinned] {
+            look.yaw_limit = 0.0;
+            look.down_limit = 0.5;
+            assert_eq!(look.limited(Vec2::new(1.0, 0.0), math), Vec2::new(0.5, 0.0));
+            look.down_limit = 0.0;
+            look.yaw_limit = 0.25;
+            assert_eq!(look.limited(Vec2::ONE, math), Vec2::new(0.0, 0.25));
+        }
+    }
+
+    #[test]
+    fn a_full_gaze_crosses_the_yaw_seam_by_the_short_arc() {
+        let from = Quat::from_rotation_y(3.0) * Vec3::Z;
+        let to = Quat::from_rotation_y(-3.0) * Vec3::Z;
+        for math in [PoseMath::Legacy, PoseMath::Pinned] {
+            let turn = level_turn(from, to, math);
+            assert!(turn.w > 0.98);
+            assert!((turn * from).abs_diff_eq(to, 1e-5));
+        }
     }
 
     #[test]

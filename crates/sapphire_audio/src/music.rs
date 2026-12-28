@@ -79,6 +79,8 @@ pub struct MusicRequest<'a> {
 /// editor's hot reload says which, since only a restart is heard as one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScoreAdded {
+    /// The document failed validation. Any score already registered stays in use.
+    Rejected,
     /// Nothing of its ID plays: the next request starts it.
     New,
     /// It plays on as the new version, swapped in place: the clock and the stems it plays kept, the levels and the
@@ -369,8 +371,9 @@ pub(crate) struct MusicCounts {
 pub(crate) struct Music {
     scores: HashMap<AssetId, LoadedScore>,
     playing: Option<Playing>,
-    /// A score that couldn't start, not tried again.
+    /// Missing content waits for registration. A busy mixer instead waits a few output frames.
     failed: Option<AssetId>,
+    retry: u8,
     /// The music's clock in beats, as the last update read it.
     beats: Option<f64>,
     /// Said that a segment's stems couldn't be readied (M6 U9).
@@ -431,6 +434,7 @@ impl Music {
         };
         if self.failed == Some(id) {
             self.failed = None;
+            self.retry = 0;
         }
         self.scores.insert(id, new);
         added
@@ -439,6 +443,11 @@ impl Music {
     /// Every score added, by ID (M6 U12b).
     pub(crate) fn scores(&self) -> impl Iterator<Item = (AssetId, &Score)> + '_ {
         self.scores.iter().map(|(&id, loaded)| (id, &loaded.score))
+    }
+
+    /// Seconds per beat on the current clock, for pending stingers.
+    pub(crate) fn beat_seconds(&self) -> Option<f64> {
+        self.scores.get(&self.playing.as_ref()?.score).map(LoadedScore::beat_seconds)
     }
 
     /// Ends the score playing over its fade, keeping what still sounds in [`Self::fading`]. Whether one played.
@@ -457,6 +466,12 @@ impl Music {
     /// Counts `dt` real seconds of the output's toward the stems ended that still sound (M6 U9, after its review).
     /// Called each frame the output runs, before [`Self::starting`] and [`Self::update`], so both read the same.
     pub fn heard(&mut self, dt: f32) {
+        if self.retry > 0 {
+            self.retry -= 1;
+            if self.retry == 0 {
+                self.failed = None;
+            }
+        }
         if !(dt > 0.0 && dt.is_finite()) {
             return;
         }
@@ -497,6 +512,7 @@ impl Music {
     pub fn forget_playing(&mut self) {
         self.playing = None;
         self.failed = None;
+        self.retry = 0;
         self.beats = None;
         // The mixer ended every stem at once. Their rings aren't counted as on their way back, as those of the voices
         // `set_mix` ends aren't: a change of mix is a load, not a frame of play.
@@ -542,6 +558,12 @@ impl Music {
             self.beats = None;
             return step;
         };
+        // A failed request must not leave an earlier score orphaned, even if the player
+        // returned to it briefly before requesting the unavailable score again.
+        if self.failed == Some(request.score) {
+            step.end_stingers = self.stop(backend);
+            return step;
+        }
         let room = self.room_for_a_score();
         match &mut self.playing {
             Some(playing) if playing.score == request.score || !room => {
@@ -550,7 +572,7 @@ impl Music {
                 let ours = playing.score == request.score;
                 let loaded = &self.scores[&playing.score];
                 // A streamed stem's first frames first, so the first beat comes with its sound (M6 U8b).
-                if !playing.started && backend.music_ready() {
+                if may_start && !playing.started && backend.music_ready() {
                     playing.started = true;
                     backend.play_music();
                 }
@@ -561,7 +583,9 @@ impl Music {
                 if !ours && playing.call_off(loaded, beats, backend, ending) {
                     step.end_stingers = true;
                 }
-                step.stinger = playing.advance(loaded, beats, backend, &mut self.counts, ending);
+                if may_start || !matches!(playing.moving, Some(Move::Readied { .. })) {
+                    step.stinger = playing.advance(loaded, beats, backend, &mut self.counts, ending);
+                }
                 let change = Change { request, before, beats, may_start };
                 let warned = &mut self.warned_segment;
                 if ours
@@ -573,7 +597,7 @@ impl Music {
                 playing.follow_intensity(loaded, parameters, beats, backend);
                 self.beats = beats;
             }
-            _ if may_start && room && self.failed != Some(request.score) => {
+            _ if may_start && room => {
                 self.start(request, parameters, backend);
                 step.end_stingers = true;
                 self.beats = None;
@@ -591,7 +615,9 @@ impl Music {
         backend: &mut impl AudioBackend,
     ) {
         let Some(loaded) = self.scores.get(&request.score) else {
+            self.stop(backend);
             self.failed = Some(request.score);
+            self.retry = 0;
             tracing::warn!(target: LOG_TARGET, score = %request.score, "no music: the score isn't loaded");
             return;
         };
@@ -634,6 +660,10 @@ impl Music {
                 self.playing = None;
                 self.fading = sounding;
                 self.failed = Some(request.score);
+                self.retry = match error {
+                    StartError::MixerFull => 15,
+                    StartError::UnknownSound(_) => 0,
+                };
                 tracing::warn!(target: LOG_TARGET, score = %request.score, %error, "no music");
             }
         }
@@ -1395,6 +1425,23 @@ mod tests {
         assert_eq!((stats.music_phase_changes, stats.music_transitions, stats.music_stingers), (3, 2, 1));
     }
 
+    #[test]
+    fn a_stinger_waits_for_the_beat_even_at_double_pitch() {
+        let mut system = playing();
+        system.add_cue(
+            STINGER,
+            Cue { play: CueNode::Sound(STINGER), bus: Bus::Music, pitch: [2.0; 2], ..Cue::default() },
+        );
+        system.backend_mut().set_music_beats(Some(1.2));
+        let (slot, beat) = stinger_of(&update(&mut system, Some("furious"), &[])).expect("stinger");
+        assert_eq!(beat, Some(2));
+        system.backend_mut().set_music_beats(Some(1.8));
+        for _ in 0..18 {
+            update(&mut system, Some("furious"), &[]);
+        }
+        assert!(update(&mut system, None, &[]).contains(&MockCall::StopVoice { slot, fade: STOP_FADE }));
+    }
+
     /// M6 U9: a readied segment whose streamed stems' rings aren't yet full waits to enter, the line taken from
     /// when they are; one transition is under way at a time, so a change asked meanwhile waits for it to end, the
     /// stems it left ended first.
@@ -1412,6 +1459,9 @@ mod tests {
         );
         system.backend_mut().hold_segment(false);
         system.backend_mut().set_music_beats(Some(2.97));
+        system.backend_mut().set_state(DeviceState::Suspended);
+        assert!(update(&mut system, Some("running"), &[]).is_empty());
+        system.backend_mut().set_state(DeviceState::Running);
         let calls = update(&mut system, Some("running"), &[]);
         // 15 ms short of beat 3 can't be sure of it: beat 4.
         assert_eq!(calls[0], MockCall::EnterSegment { beat: 4, fade: A_SECOND });
@@ -1432,6 +1482,54 @@ mod tests {
 
     /// M6 U9, after its review: a second score, the first's under another ID.
     const OTHER: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-000000000002");
+
+    #[test]
+    fn an_invalid_score_cannot_displace_the_registered_version() {
+        let mut system = playing();
+        let mut invalid = score();
+        invalid.segments.clear();
+        let error = system.try_add_score(SCORE, invalid.clone()).expect_err("a phase without any segment");
+        assert!(error.to_string().contains("segments"));
+        assert_eq!(system.add_score(SCORE, invalid), ScoreAdded::Rejected);
+        assert_eq!(system.music_playing(), Some(SCORE));
+        assert!(system.backend_mut().take_calls().is_empty());
+        system.backend_mut().set_music_beats(Some(1.0));
+        assert!(stinger_of(&update(&mut system, Some("furious"), &[])).is_some());
+    }
+
+    #[test]
+    fn an_unavailable_replacement_fades_the_original_and_recovers_on_registration() {
+        let mut system = playing();
+        let other = Some(MusicRequest { score: OTHER, phase: "waiting", instead: None });
+        assert_eq!(ask(&mut system, other, &[]), [MockCall::StopMusic { fade: HALF_A_SECOND }]);
+        assert_eq!(system.music_playing(), None);
+        assert!(ask(&mut system, other, &[]).is_empty());
+        system.add_score(OTHER, score());
+        assert!(matches!(ask(&mut system, other, &[])[..], [MockCall::LoadMusic { .. }]));
+        assert_eq!(ask(&mut system, other, &[]), [MockCall::PlayMusic]);
+    }
+
+    #[test]
+    fn a_full_mixer_is_retried_but_missing_content_waits_for_registration() {
+        let mut system = system();
+        system.backend_mut().fail_music = Some(StartError::MixerFull);
+        assert!(update(&mut system, Some("waiting"), &[]).is_empty());
+        assert_eq!(system.music_playing(), None);
+        assert!(update(&mut system, Some("waiting"), &[]).is_empty());
+        assert!(
+            (0..30).any(|_| matches!(
+                update(&mut system, Some("waiting"), &[])[..],
+                [MockCall::LoadMusic { .. }]
+            ))
+        );
+        assert_eq!(update(&mut system, Some("waiting"), &[]), [MockCall::PlayMusic]);
+
+        system.add_score(OTHER, score());
+        let other = Some(MusicRequest { score: OTHER, phase: "waiting", instead: None });
+        system.backend_mut().fail_music = Some(StartError::UnknownSound(STEMS[0]));
+        assert!((0..60).all(|_| ask(&mut system, other, &[]).is_empty()));
+        assert_eq!(system.music_playing(), None);
+    }
 
     /// M6 U9, after its review: a new score never makes a third set of stems. Asked while a transition is under way,
     /// it waits for the stems the transition left to end; asked as a score stops, its first transition waits for the

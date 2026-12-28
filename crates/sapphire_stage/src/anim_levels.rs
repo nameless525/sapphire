@@ -167,8 +167,8 @@ impl Default for AnimLevel {
 /// Whether a character is posed this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnimPace {
-    /// Posed, at this level: every frame at the frame's fraction of a tick when its interval is 1, else
-    /// at its clock's latest whole tick.
+    /// Posed at this level. The interval schedules updates on whole ticks, but a
+    /// fighter samples the presented time on each update, at every level.
     Update(AnimLevel),
     /// Holding its last pose, touching nothing: off screen, or between the poses of its band.
     Hold { off_screen: bool },
@@ -177,7 +177,7 @@ pub enum AnimPace {
 impl AnimPace {
     pub const FULL: Self = Self::Update(AnimLevel::FULL);
 
-    /// Whether it's posed between ticks, at the frame's fraction, as a character with no levels is.
+    /// Whether it's posed on every frame, as a character with no levels is.
     pub fn every_frame(self) -> bool {
         matches!(self, Self::Update(level) if level.interval <= 1)
     }

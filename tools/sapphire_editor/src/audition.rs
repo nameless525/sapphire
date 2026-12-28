@@ -694,7 +694,10 @@ impl<O: Output> Audition<O> {
             self.update(0.0, &[], None);
             self.music = music;
         }
-        let added = self.open()?.add_score(id, score.clone());
+        let added = self
+            .open()?
+            .try_add_score(id, score.clone())
+            .map_err(|error| format!("the score {id}: {error}"))?;
         self.score = Some((id, score));
         self.stem_recooked = playing && recooked;
         self.score_added = if self.stem_recooked {
@@ -1060,7 +1063,7 @@ impl<O: Output> Audition<O> {
             Some(ScoreAdded::Restarted) => {
                 ui.label("Reloaded, restarted: its tempo or its playing segment's stems changed");
             }
-            Some(ScoreAdded::New) | None => {}
+            Some(ScoreAdded::New | ScoreAdded::Rejected) | None => {}
         }
     }
 }
@@ -1256,6 +1259,10 @@ mod tests {
                 ("wnd".to_owned(), true, [0.0, 10.0], false),
             ]
         );
+        for name in GAME_PARAMETERS {
+            let cue = Cue { curves: vec![curve(name, [0.0, 1.0])], ..Cue::default() };
+            assert!(parameters_of(&cue)[0].set_by_game, "{name}");
+        }
         // What a slider shows while nothing sets it: what the voice reads, the curve's default, not its range's low.
         let swell =
             Cue { curves: vec![CueCurve { default: 1.0, ..curve("swell", [0.0, 1.0]) }], ..Cue::default() };

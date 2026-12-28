@@ -374,11 +374,10 @@ impl FightShow {
             }
             let gather = index == 0 && stick_released && driver.has_ik();
             driver.player.request_grounded_gather(gather);
-            // A level past the nearest poses on a whole tick, the latest its clock has reached; the nearest
-            // between ticks, where transforms draw.
-            let at = if level.interval <= 1 { alpha } else { 1.0 };
+            // Levels decide when to pose. Sample on the same clock even across a promotion
+            // inside this tick, so a newly full-rate fighter cannot seek backwards.
             // After that, since it spends a cut and a landing, which wait for a frame the graph plays.
-            let Some(mut input) = arena.graph_input(index, at) else { continue };
+            let Some(mut input) = arena.graph_input(index, alpha) else { continue };
             // A timeline's character track plays its row in the combat slot over whatever the simulation
             // says (M3 Q3), on a clock that goes on through a cutscene that holds the simulation's.
             input.ticks += held_ticks;
@@ -393,12 +392,12 @@ impl FightShow {
             }
             stats.characters += 1;
             stats.thinned += u32::from(level.is_thinned());
-            let place = arena.drawn(index, at);
+            let place = arena.drawn(index, alpha);
             if let Some(ik) = driver.ik_mut() {
                 // Feet and look rest past the tier's band for them, and come back over their fades.
                 ik.set_resting(!level.ik);
                 // A track's look key over who it's fighting (M5 C5).
-                ik.set_look_target(cue.and_then(|cue| cue.look).or_else(|| arena.look_target(index, at)));
+                ik.set_look_target(cue.and_then(|cue| cue.look).or_else(|| arena.look_target(index, alpha)));
                 // Hands and feet on the face it climbs (M6 A16b).
                 ik.set_climb_face(arena.climb_face(index));
                 // Hands on a mantle's ledge or a grapple's anchor, wherever the move's warp took it (M6 A18).

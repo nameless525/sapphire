@@ -59,9 +59,13 @@ impl IkRig {
                 .filter(|&joint| joint < count)
         };
         let rest = rest_model(pose);
+        let limb_path = |chain: TwoBone| {
+            let path = path(pose, chain.root, chain.end)?;
+            (path.len() > 2 && path[1..path.len() - 1].contains(&(chain.mid as u16))).then_some(path)
+        };
         let leg = |upper, lower, foot, toes| {
             let chain = TwoBone { root: bone(upper)?, mid: bone(lower)?, end: bone(foot)? };
-            let toes = bone(toes);
+            let toes = bone(toes).filter(|&joint| ancestor(pose, chain.end, joint));
             let ankle = rest[chain.end].translation;
             let upper = Vec3::from(rest[chain.mid].translation - rest[chain.root].translation);
             let lower = Vec3::from(ankle - rest[chain.mid].translation);
@@ -75,7 +79,7 @@ impl IkRig {
             Some(LegBones {
                 chain,
                 toes: toes.map(|toes| toes as u16),
-                path: path(pose, chain.root, chain.end),
+                path: limb_path(chain)?,
                 rest_foot: pose.rest_rotation(chain.end),
                 knee_forward: math.rotate(pose.rest_rotation(chain.root).inverse(), knee_forward),
                 ankle_height,
@@ -98,7 +102,7 @@ impl IkRig {
             let frame = pose.parent(chain.root)?;
             Some(ArmBones {
                 chain,
-                path: path(pose, chain.root, chain.end),
+                path: limb_path(chain)?,
                 frame: frame as u16,
                 rest_frame: pose.rest_rotation(frame),
             })
@@ -158,14 +162,26 @@ fn look_bones(
     origin: Vec3,
     eyes: Option<EyeRig>,
 ) -> Option<LookBones> {
-    let present: Vec<(usize, f32)> = LOOK_SHARES
-        .iter()
-        .filter_map(|&(wanted, share)| Some((wanted.iter().find_map(|&wanted| bone(wanted))?, share)))
-        .collect();
+    // Walk up from the head. Detached or duplicate joints must not absorb
+    // any of the look or supply its reference frame.
+    let mut present = Vec::with_capacity(LOOK_SHARES.len());
+    let mut neck = None;
+    for &(wanted, share) in LOOK_SHARES.iter().rev() {
+        if let Some(joint) = wanted.iter().find_map(|&name| {
+            let joint = bone(name)?;
+            present.last().is_none_or(|&(child, _)| ancestor(pose, joint, child)).then_some(joint)
+        }) {
+            if wanted.contains(&HumanBone::Neck) {
+                neck = Some(joint as u16);
+            }
+            present.push((joint, share));
+        }
+    }
+    present.reverse();
     let total: f32 = present.iter().map(|&(_, share)| share).sum();
     let (top, _) = *present.first()?;
     let body = pose.parent(top)?;
-    let path = path(pose, top, head);
+    let path = path(pose, top, head)?;
     let chain = present
         .iter()
         .filter_map(|&(joint, share)| {
@@ -178,7 +194,7 @@ fn look_bones(
         path,
         body: body as u16,
         rest_body: pose.rest_rotation(body),
-        neck: bone(HumanBone::Neck).map(|joint| joint as u16),
+        neck,
         head: head as u16,
         rest_head: pose.rest_rotation(head),
         origin,
@@ -186,22 +202,20 @@ fn look_bones(
     })
 }
 
-/// `top` down to `bottom`, every joint between, parents first. `bottom` alone if it doesn't hang from
-/// `top`.
-fn path(pose: &CharacterPose, top: usize, bottom: usize) -> Vec<u16> {
+fn ancestor(pose: &CharacterPose, parent: usize, child: usize) -> bool {
+    std::iter::successors(pose.parent(child), |&joint| pose.parent(joint)).any(|joint| joint == parent)
+}
+
+/// Every joint on a connected path, parents first.
+fn path(pose: &CharacterPose, top: usize, bottom: usize) -> Option<Vec<u16>> {
     let mut joints = vec![bottom as u16];
     let mut at = bottom;
     while at != top {
-        match pose.parent(at) {
-            Some(parent) => {
-                joints.push(parent as u16);
-                at = parent;
-            }
-            None => return vec![bottom as u16],
-        }
+        at = pose.parent(at)?;
+        joints.push(at as u16);
     }
     joints.reverse();
-    joints
+    Some(joints)
 }
 
 fn read_up(pose: &CharacterPose, joint: usize, reads: &mut Vec<u16>) {

@@ -656,19 +656,27 @@ fn place_of(person: &Person, cast: &Cast, ticks: f64) -> Place {
     }
 }
 
-/// The gesture a post's person plays at `ticks`, if any: one starts in each of `every`'s most, at least its
-/// least after the last, which and when picked by the seed.
+/// Jitter each slot's start by half the interval range. Adjacent starts are
+/// then at least the minimum and at most the maximum apart, even on a seek.
 fn gesture_at(gestures: &Gestures, seed: u32, index: u64, ticks: f64) -> Option<CombatInput> {
     if gestures.moves.is_empty() {
         return None;
     }
     let [least, most] = gestures.every;
-    let slot = (ticks / most).floor();
-    let picked = pick(seed, index, 4 ^ ((slot as i64 as u64) << 8));
-    let start = slot * most + fraction(picked) * (most - least).max(0.0);
-    let (name, length) = gestures.moves[(picked % gestures.moves.len() as u64) as usize];
-    let position = ticks - start;
-    (0.0..length).contains(&position).then_some(CombatInput { name, serial: slot as i64 as u32, position })
+    let period = (least + most) * 0.5;
+    let jitter = (most - least) * 0.5;
+    let slot = (ticks / period).floor();
+    let sample = |slot: f64| {
+        let picked = pick(seed, index, 4 ^ ((slot as i64 as u64) << 8));
+        let start = slot * period + fraction(picked) * jitter;
+        let (name, length) = gestures.moves[(picked % gestures.moves.len() as u64) as usize];
+        (CombatInput { name, serial: slot as i64 as u32, position: ticks - start }, length)
+    };
+    let (current, duration) = sample(slot);
+    // Before this slot's start the preceding gesture can still be playing.
+    let (playing, length) =
+        if current.position < 0.0 && slot > 0.0 { sample(slot - 1.0) } else { (current, duration) };
+    (0.0..length).contains(&playing.position).then_some(playing)
 }
 
 /// A zone's crowd on stage: see the [module docs](self).
@@ -1250,10 +1258,36 @@ mod tests {
         }
         assert!(starts.len() >= 39, "one in each slot: {}", starts.len());
         for pair in starts.windows(2) {
-            assert!(pair[1] - pair[0] >= 8.0 * 60.0 - 1.0, "{pair:?}");
+            assert!((gestures.every[0]..=gestures.every[1]).contains(&(pair[1] - pair[0])), "{pair:?}");
         }
         let none = Gestures { moves: Vec::new(), every: [60.0, 120.0] };
         assert_eq!(gesture_at(&none, 7, 3, 100.0), None);
+    }
+
+    #[test]
+    fn a_post_keeps_both_interval_bounds_and_finishes_across_a_slot_boundary() {
+        let long = Gestures { moves: vec![(Name::new("shift"), 48.0)], every: [36.0, 72.0] };
+        // Slot zero starts at 11.606, slot one at 69.693. The former ends past the boundary at 54.
+        assert_eq!(gesture_at(&long, 11, 8, 59.0).unwrap().serial, 0);
+        assert!(gesture_at(&long, 11, 8, 60.0).is_none());
+        for every in [[36.0, 72.0], [36.0, 36.0]] {
+            let gestures = Gestures { moves: vec![(Name::new("shift"), 36.0)], every };
+            for (seed, index) in [(11, 2), (83, 0), (17, 8)] {
+                let at = |ticks| gesture_at(&gestures, seed, index, ticks);
+                let mut last = None;
+                for tick in 0..10_000 {
+                    let Some(playing) = at(f64::from(tick)) else { continue };
+                    if playing.position < 1.0 {
+                        let start = f64::from(tick) - playing.position;
+                        if let Some(previous) = last {
+                            assert!((every[0]..=every[1]).contains(&(start - previous)));
+                        }
+                        assert_eq!(at(start + 35.99).unwrap().serial, playing.serial);
+                        last = Some(start);
+                    }
+                }
+            }
+        }
     }
 
     /// Four people a cell of 32 m, standing at its middle, over cells -3 to 2 each way.

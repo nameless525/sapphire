@@ -12,6 +12,8 @@
 //! rules out a bad archive, and [`Timeline::validate`] everything the runtime would otherwise have to
 //! trust, by the same checks a document gets, so a field a document can't hold a pack can't either.
 
+use std::collections::BTreeSet;
+
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::AlignedVec;
@@ -201,7 +203,14 @@ impl Timeline {
             check_camera(camera, length)?;
         }
         check_count("characters", presentation.characters.len())?;
+        let mut roles = BTreeSet::new();
         for (index, character) in presentation.characters.iter().enumerate() {
+            if !roles.insert(character.role) {
+                return Err(TimelineError::invalid(
+                    format!("characters[{index}].role"),
+                    "a role has a track already",
+                ));
+            }
             let plays = format!("characters[{index}].plays");
             check_count(&plays, character.plays.len())?;
             let mut last = None;
@@ -219,7 +228,7 @@ impl Timeline {
             check_count(&faces, character.faces.len())?;
             check_times(&faces, character.faces.iter().map(|key| key.at), length, false)?;
             for (at, key) in character.faces.iter().enumerate() {
-                check_face(&format!("{faces}[{at}]"), key.weight, key.blend)?;
+                check_face(&format!("{faces}[{at}]"), key.at, length, key.weight, key.blend)?;
             }
             check_looks(&format!("characters[{index}].looks"), &character.looks, length)?;
             check_face_lane(
@@ -306,6 +315,23 @@ mod tests {
 
     fn cook(text: &str) -> Timeline {
         TimelineDocument::from_ron(text).expect("the document reads").cook().expect("it cooks")
+    }
+
+    #[test]
+    fn cooked_roles_are_unique_and_discrete_keys_must_have_a_visible_interval() {
+        let mut timeline = cook(CUTSCENE);
+        let tracks = &mut timeline.presentation.characters;
+        tracks[1].role = tracks[0].role;
+        assert_eq!(field_of(timeline.validate().unwrap_err()), "characters[1].role");
+        let mut timeline = cook(CUTSCENE);
+        timeline.presentation.characters[0].faces[1].at = timeline.presentation.length;
+        assert_eq!(field_of(timeline.validate().unwrap_err()), "characters[0].faces[1].at");
+        let mut timeline = cook(CUTSCENE);
+        timeline.presentation.camera.as_mut().unwrap().keys[2].at = timeline.presentation.length;
+        assert_eq!(field_of(timeline.validate().unwrap_err()), "camera.keys[2].at");
+        timeline.presentation.camera.as_mut().unwrap().keys[2].ease = crate::Ease::Linear;
+        timeline.presentation.cues.last_mut().unwrap().at = timeline.presentation.length;
+        timeline.validate().unwrap();
     }
 
     /// The test document with `from` swapped for `to`, which must be there.
@@ -482,6 +508,8 @@ mod tests {
             (CINEMATIC, "length: 2.5", "length: 90000.0", "length"),
             (CINEMATIC, "blend_in: 0.15", "blend_in: -1.0", "camera.blend_in"),
             (CINEMATIC, "blend_out: 0.2", "blend_out: 1000.0", "camera.blend_out"),
+            (CUTSCENE, "at: 3.0, eye", "at: 6.0, eye", "camera.keys[2].at"),
+            (CUTSCENE, "at: 3.0, expression", "at: 6.0, expression", "characters[0].faces[1].at"),
             (CINEMATIC, "at: 2.0, eye", "at: 0.5, eye", "camera.keys[2].at"),
             (CINEMATIC, "at: 2.0, eye", "at: 9.0, eye", "camera.keys[2].at"),
             (CINEMATIC, "fov_degrees: 35.0", "fov_degrees: 0.5", "camera.keys[0].fov_degrees"),

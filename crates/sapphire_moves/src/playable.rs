@@ -94,7 +94,8 @@ impl Versioned for PlayableDocument {
         match version {
             1 => decode_versioned::<v1::PlayableDocument, D>(version, data).map(Into::into),
             2 => decode_versioned::<v2::PlayableDocument, D>(version, data).map(Into::into),
-            _ => decode_versioned::<v3::PlayableDocument, D>(version, data).map(Into::into),
+            3 => decode_versioned::<v3::PlayableDocument, D>(version, data).map(Into::into),
+            _ => Err(VersionError::TooOld { found: version, oldest: 1 }),
         }
     }
 }
@@ -308,9 +309,6 @@ impl PlayableDocument {
 
     /// Checks everything that needs nothing outside the document, naming the field.
     pub fn check(&self) -> Result<(), PlayableError> {
-        if self.name.strip_prefix(NAME_PREFIX).is_none_or(str::is_empty) {
-            return Err(invalid("name", format!("a playable kind's name's key is `{NAME_PREFIX}<kind>`")));
-        }
         self.compile().check()
     }
 
@@ -405,8 +403,8 @@ impl Playable {
 
     /// What it says by itself, naming the document's field.
     fn check(&self) -> Result<(), PlayableError> {
-        if self.name.is_empty() {
-            return Err(invalid("name", "a playable kind needs its name's key"));
+        if self.name.strip_prefix(NAME_PREFIX).is_none_or(str::is_empty) {
+            return Err(invalid("name", format!("a playable kind's name's key is `{NAME_PREFIX}<kind>`")));
         }
         if self.rig != self.mesh.sub_asset(RIG_SUB_ASSET) {
             let rig = self.mesh.sub_asset(RIG_SUB_ASSET);
@@ -493,6 +491,13 @@ mod tests {
         let old = named.replacen("version: 2", "version: 1", 1);
         let error = PlayableDocument::parse(&old).expect_err("version 1 has no motion").to_string();
         assert!(error.contains("motion"), "{error}");
+    }
+
+    #[test]
+    fn version_zero_reports_the_first_supported_schema() {
+        let old = KIND.replacen("version: 1", "version: 0", 1);
+        let error = PlayableDocument::parse(&old).unwrap_err().to_string();
+        assert!(error.contains("oldest supported, 1"), "{error}");
     }
 
     /// The joints a body touched by left the document at version 3 (M5 Z3): a version 1 or 2 document that
@@ -582,6 +587,17 @@ mod tests {
             spoil(&mut document);
             let error = document.check().expect_err(field).to_string();
             assert!(error.contains(field), "{field}: {error}");
+        }
+    }
+
+    #[test]
+    fn source_and_cooked_names_must_identify_a_character() {
+        for (name, valid) in [(NAME_PREFIX, false), ("other-name", false), ("character-name-slice", true)] {
+            let mut source = document();
+            source.name = name.to_owned();
+            assert_eq!(source.check().is_ok(), valid);
+            let bytes = source.compile().to_cooked().unwrap();
+            assert_eq!(Playable::from_cooked(&bytes).is_ok(), valid);
         }
     }
 

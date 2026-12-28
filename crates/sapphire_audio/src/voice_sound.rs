@@ -37,9 +37,17 @@ use sapphire_assets::cue::SILENCE_DB;
 use sapphire_assets::sound::DecodedSound;
 
 use crate::backend::VoiceParams;
+use crate::kira_backend::INTERNAL_BUFFER_FRAMES;
 use crate::ring::Readable;
 use crate::room_reverb::RoomTap;
 use crate::stream::Stream;
+
+/// One internal block and its interpolation lookahead must fit even when the decoder cannot
+/// refill during that block. Use the same ceiling for the mixer's and the game's playheads.
+pub(crate) fn stream_pitch(pitch: f32, source: u32, output: u32, capacity: usize) -> f32 {
+    let max_step = capacity.saturating_sub(3) / INTERNAL_BUFFER_FRAMES;
+    pitch.min(max_step as f32 * output as f32 / source.max(1) as f32)
+}
 
 /// What an integer sample's full scale is, either way.
 const INTEGER_SCALE: f32 = 32_767.0;
@@ -73,7 +81,7 @@ impl SoundStorage {
         let samples = if samples.iter().all(|sample| sample.abs() <= 1.0) {
             Samples::Integer(samples.iter().map(|&sample| (sample * INTEGER_SCALE).round() as i16).collect())
         } else {
-            Samples::Float(samples.into())
+            Samples::Float(samples.iter().copied().map(finite_sample).collect())
         };
         Self { sample_rate: sound.sample_rate, stereo, samples }
     }
@@ -99,11 +107,20 @@ impl SoundStorage {
     }
 }
 
+/// A single invalid sample must never persist in interpolation or filter history.
+fn finite_sample(sample: f32) -> f32 {
+    if sample.is_finite() { sample } else { 0.0 }
+}
+
 /// A decoded sample as a voice hears it: on the 16-bit grid a whole sound is held on where it fits, so a streamed
 /// sound plays a whole one's samples (M6 U8a); past full scale, as decoded. A sound held whole with a sample past
 /// full scale keeps every sample as decoded, so streamed it differs by under half a step of that grid, -96 dB.
 pub(crate) fn as_heard(sample: f32) -> f32 {
-    if sample.abs() <= 1.0 { ((sample * INTEGER_SCALE).round() as i16).amplitude() } else { sample }
+    if sample.abs() <= 1.0 {
+        ((sample * INTEGER_SCALE).round() as i16).amplitude()
+    } else {
+        finite_sample(sample)
+    }
 }
 
 /// One sample, in whatever the storage holds.
@@ -476,6 +493,9 @@ impl Playhead {
             let sample = kira::interpolate_frame(behind.unwrap_or(now), now, then, beyond, fraction);
             if FILTER {
                 filtered += (sample - filtered) * coefficient;
+                // Even finite inputs may overflow the interpolator or this difference.
+                filtered.left = finite_sample(filtered.left);
+                filtered.right = finite_sample(filtered.right);
             } else {
                 filtered = sample;
             }
@@ -552,6 +572,9 @@ struct VoiceSound {
     owed: usize,
     playhead: Playhead,
     gain_db: Parameter<f32>,
+    /// The latest unclocked gain. A held track still reads commands, but skips processing.
+    gain_target: Option<f32>,
+    processed: bool,
     pan: Parameter<f32>,
     pitch: Parameter<f32>,
     cutoff_hz: Parameter<f32>,
@@ -600,6 +623,8 @@ impl SoundData for Voice {
                 behind: None,
             },
             gain_db: fixed(params.gain_db),
+            gain_target: None,
+            processed: true,
             pan: fixed(params.pan),
             pitch: fixed(params.pitch),
             cutoff_hz: fixed(cutoff_of(params.low_pass_hz)),
@@ -670,7 +695,7 @@ impl VoiceSound {
             self.owed = if complete { 0 } else { self.owed - dropped };
         }
         // The frames it moves over and the two after the last it reads from: see above.
-        let need = ((frames as f64 * step).ceil() as usize + 3).min(stream.capacity());
+        let need = (frames as f64 * step).ceil() as usize + 3;
         if self.owed > 0 || (!complete && stream.readable().len() < need) {
             if !self.first_fill {
                 stream.underrun();
@@ -683,6 +708,10 @@ impl VoiceSound {
 
     /// What the parameters ask of this buffer, at `rate` frames a second.
     fn ramp(&self, rate: f32) -> Ramp {
+        let mut pitch = self.pitch.value().max(0.0);
+        if let Source::Streamed { stream, .. } = &self.source {
+            pitch = stream_pitch(pitch, self.sample_rate, rate as u32, stream.capacity());
+        }
         let pan = self.pan.value().clamp(-1.0, 1.0);
         let cutoff = self.cutoff_hz.value().min(rate * 0.45);
         Ramp {
@@ -690,7 +719,7 @@ impl VoiceSound {
             // Equal power, as kira's own panning: both sides whole at the centre, and √2 on one side at an end.
             left: (1.0 - pan).sqrt(),
             right: (1.0 + pan).sqrt(),
-            step: f64::from(self.sample_rate) * f64::from(self.pitch.value().max(0.0)) / f64::from(rate),
+            step: f64::from(self.sample_rate) * f64::from(pitch) / f64::from(rate),
             coefficient: 1.0 - (-std::f32::consts::TAU * cutoff / rate).exp(),
             send: if self.send_db.value() > SILENCE_DB {
                 Decibels(self.send_db.value()).as_amplitude()
@@ -704,6 +733,8 @@ impl VoiceSound {
 impl Sound for VoiceSound {
     fn on_start_processing(&mut self) {
         if let Some(Set { params, tween }) = self.set.read() {
+            self.gain_target =
+                matches!(tween.start_time, kira::StartTime::Immediate).then_some(params.gain_db);
             self.gain_db.set(Value::Fixed(params.gain_db), tween);
             self.pan.set(Value::Fixed(params.pan), tween);
             self.pitch.set(Value::Fixed(params.pitch), tween);
@@ -711,6 +742,17 @@ impl Sound for VoiceSound {
             self.send_db.set(Value::Fixed(params.send_db), tween);
             self.opening = !params.low_pass_hz.is_finite();
         }
+        // A whole callback passed without processing the voice. Set both ends of the next
+        // ramp while the track is held, including the gain that feeds the room.
+        if !self.processed
+            && let Some(gain) = self.gain_target.take()
+        {
+            self.gain_db = Parameter::new(Value::Fixed(gain), gain);
+            if let Some(last) = &mut self.last {
+                last.amplitude = Decibels(gain).as_amplitude();
+            }
+        }
+        self.processed = false;
         if let Some(Freeze { frozen, fade }) = self.freeze.read() {
             match (frozen, self.state) {
                 (true, State::Playing | State::Pausing) => {
@@ -734,6 +776,7 @@ impl Sound for VoiceSound {
     }
 
     fn process(&mut self, out: &mut [Frame], dt: f64, info: &Info<'_>) {
+        self.processed = true;
         let length = dt * out.len() as f64;
         self.gain_db.update(length, info);
         self.pan.update(length, info);
@@ -776,7 +819,10 @@ impl Sound for VoiceSound {
             // Holding its place, a fade to a pause or a stop is there at once; a stream that can't go on ends.
             match self.state {
                 _ if how == SitOut::Broken => self.set_state(State::Stopped),
-                State::Pausing => self.set_state(State::Paused),
+                State::Pausing => {
+                    self.playhead.fade = 0.0;
+                    self.set_state(State::Paused);
+                }
                 State::Stopping => self.set_state(State::Stopped),
                 _ => {}
             }
@@ -997,6 +1043,21 @@ mod tests {
         let loud = storage(vec![0.5, 1.2, -0.3], 1);
         assert!(matches!(loud.samples, Samples::Float(_)), "past full scale stays exact");
         assert_eq!(loud.bytes(), 12);
+    }
+
+    #[test]
+    fn a_filtered_voice_recovers_after_a_bad_frame() {
+        let mut samples = sine(200.0, 0.2);
+        samples[300..305].copy_from_slice(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX]);
+        let params = VoiceParams { low_pass_hz: 1_000.0, ..VoiceParams::NEUTRAL };
+        let (mut sound, _handle) = play(&storage(samples, 1), VoiceSettings::once(params, false));
+        let out = render(&mut *sound, 8_192, &MockInfoBuilder::new().build());
+        assert!(out.iter().all(|frame| frame.left.is_finite() && frame.right.is_finite()));
+        assert!(rms(&out[6_144..]) > 0.2);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(as_heard(bad), 0.0);
+        }
+        assert_eq!(as_heard(1.5), 1.5);
     }
 
     #[test]
@@ -1235,6 +1296,33 @@ mod tests {
             }
             assert_eq!(streams.stats().underruns, 0);
         }
+    }
+
+    #[test]
+    fn a_stacked_pitch_never_reads_beyond_the_ring_and_counts_a_late_refill() {
+        let sound = cooked("third_party/kenney_impact_sounds/Audio/impactBell_heavy_001.ogg");
+        let storage = Arc::new(SoundStorage::new(&sound.decode().unwrap()));
+        let frames = storage.frames();
+        let region = LoopRegion { start: 0, end: frames };
+        let streams = crate::stream::Streams::start(None);
+        let stream = streams.open(&sound, 0, Some(region)).expect("a free ring");
+        let limit = stream_pitch(256.0, sound.sample_rate, RATE, stream.capacity());
+        let settings = |pitch| VoiceSettings {
+            looped: Some(region),
+            ..VoiceSettings::once(VoiceParams { pitch, ..VoiceParams::NEUTRAL }, false)
+        };
+        let (mut whole, _) = play(&storage, settings(limit));
+        let source = Source::Streamed { stream, sample_rate: sound.sample_rate, frames };
+        let Ok((mut streamed, _)) = Voice { source, settings: settings(256.0), room: None }.into_sound();
+        let info = MockInfoBuilder::new().build();
+        assert!(streams.settle());
+        streams.hold(true);
+        assert_eq!(render(&mut *streamed, BUFFER, &info), render(&mut *whole, BUFFER, &info));
+        assert!(render(&mut *streamed, BUFFER, &info).iter().all(|&frame| frame == Frame::ZERO));
+        assert_eq!(streams.stats().underruns, 1);
+        streams.hold(false);
+        assert!(streams.settle());
+        assert_eq!(render(&mut *streamed, BUFFER, &info), render(&mut *whole, BUFFER, &info));
     }
 
     /// M6 U8a: a streamed voice plays a whole one's samples round a loop region that starts part way into its

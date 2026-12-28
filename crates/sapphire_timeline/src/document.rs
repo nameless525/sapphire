@@ -800,6 +800,12 @@ pub(crate) fn check_camera(camera: &CameraTrack, length: f32) -> Result<(), Time
     }
     check_times("camera.keys", camera.keys.iter().map(|key| key.at), length, false)?;
     for (index, key) in camera.keys.iter().enumerate() {
+        if index > 0 && key.at == length && key.ease == Ease::Cut {
+            return Err(TimelineError::invalid(
+                format!("camera.keys[{index}].at"),
+                "a cut needs time to show before the timeline ends",
+            ));
+        }
         check_position(|| format!("camera.keys[{index}].eye"), key.eye)?;
         check_position(|| format!("camera.keys[{index}].look_at"), key.look_at)?;
         check_finite(|| format!("camera.keys[{index}].roll_degrees"), key.roll_degrees)?;
@@ -865,7 +871,19 @@ pub(crate) fn check_places(field: &str, places: &[PlaceKey], length: f32) -> Res
 }
 
 /// A face's weight and blend, wherever they come from.
-pub(crate) fn check_face(field: &str, weight: f32, blend: f32) -> Result<(), TimelineError> {
+pub(crate) fn check_face(
+    field: &str,
+    at: f32,
+    length: f32,
+    weight: f32,
+    blend: f32,
+) -> Result<(), TimelineError> {
+    if at == length {
+        return Err(TimelineError::invalid(
+            format!("{field}.at"),
+            "a face key needs time to show before the timeline ends",
+        ));
+    }
     check_time(|| format!("{field}.weight"), weight, 1.0)?;
     check_time(|| format!("{field}.blend"), blend, MAX_BLEND)
 }
@@ -1070,7 +1088,7 @@ impl TimelineDocument {
             check_times(&faces, track.faces.iter().map(|key| key.at), self.length, false)?;
             for (at, key) in track.faces.iter().enumerate() {
                 check_name(|| format!("{faces}[{at}].expression"), &key.expression)?;
-                check_face(&format!("{faces}[{at}]"), key.weight, key.blend)?;
+                check_face(&format!("{faces}[{at}]"), key.at, self.length, key.weight, key.blend)?;
             }
             check_looks(&format!("characters[{index}].looks"), &track.looks, self.length)?;
             for (at, curve) in track.curves.iter().enumerate() {

@@ -611,8 +611,12 @@ fn a_layer_first_evaluated_late_plays_its_one_shot_from_that_frame() {
     let drawn_for = |first: u32| {
         let mut player = GraphPlayer::new(Arc::clone(&binding), humanoid.pose(), 1);
         for frame in 0..200 {
+            if frame == 1 {
+                player.replace(Arc::clone(&binding));
+            }
             player.evaluate(&walking(f64::from(first + frame), 0.0), source.as_slice(), 0);
             if upper_state(&player) == hold {
+                assert!(!player.has_replacement(), "the upper transition takes the edit");
                 return (frame, player);
             }
             assert_eq!(upper_state(&player), draw);
@@ -627,6 +631,84 @@ fn a_layer_first_evaluated_late_plays_its_one_shot_from_that_frame() {
     player.evaluate(&walking(610.0, 0.0), source.as_slice(), 0);
     assert_eq!(upper_state(&player), hold);
     assert_eq!(player.layers.layer_states[upper_slot(&player)].started, 610.0);
+}
+
+#[test]
+fn reordering_states_and_events_preserves_the_next_crossing() {
+    let human = feature_humanoid();
+    let source = human.source();
+    let mut player = GraphPlayer::new(feature_binding(&human, OVER), human.pose(), 1);
+    let mut graph = v2::AnimGraph::from_document(&features(OVER)).unwrap();
+    graph.machines[0].states.swap(0, 1);
+    graph.events.reverse();
+    graph.resolve(sapphire_assets::graph::clip_id);
+    let binding = human.bind(&graph.compile().unwrap());
+    let mut crossings = 0;
+    for tick in 0..65 {
+        let mut continued = GraphPlayer::new(binding.clone(), human.pose(), 1);
+        continued.continue_from(&player);
+        let input = walking(f64::from(tick), 1.5);
+        player.evaluate(&input, source.as_slice(), 0);
+        continued.evaluate(&input, source.as_slice(), 0);
+        assert_eq!(player.events(), continued.events(), "tick {tick}");
+        crossings += player.events().len();
+    }
+    assert!(crossings >= 2);
+}
+
+#[test]
+fn continued_players_keep_their_active_launch() {
+    let shipped = frozen_bindings().into_iter().find(|item| item.binding.footwork.is_some()).unwrap();
+    let source = shipped.humanoid.source();
+    let make = || GraphPlayer::new(shipped.binding.clone(), shipped.humanoid.pose(), 1);
+    let mut player = make();
+    player.evaluate(&walking(0.0, 0.0), source.as_slice(), 0);
+    let step = |p: &mut GraphPlayer, tick: u32| {
+        p.evaluate_with_support(&walking(f64::from(tick), 3.0), source.as_slice(), 0, None, Some(1));
+    };
+    for tick in 1..=4 {
+        step(&mut player, tick);
+    }
+    assert!(player.ground_foot_contact().is_some());
+    let mut continued = make();
+    continued.continue_from(&player);
+    for tick in 5..=9 {
+        step(&mut player, tick);
+        step(&mut continued, tick);
+        assert_eq!(player.layers.phase, continued.layers.phase);
+        assert_eq!(player.ground_foot_contact(), continued.ground_foot_contact());
+    }
+}
+
+#[test]
+fn a_reordered_machine_keeps_its_clock_and_game_input() {
+    let human = feature_humanoid();
+    let source = human.source();
+    let extra = r#"(name: "extra", plays: Machine((machine: "extra"))),"#;
+    let make = |layers: &str| {
+        let text = features(layers).replace(
+            "machines: [",
+            r#"machines: [
+            (name: "extra", start: "wait", states: [(name: "wait", plays: Clip(clip: "idle"))]),"#,
+        );
+        human.bind(&feature_program(&text, Target::Presentation))
+    };
+    let mut player = GraphPlayer::new(make(&format!("{OVER}{extra}")), human.pose(), 1);
+    player.set_game_slot(Name::new("aim"), 0.6);
+    player.evaluate(&walking(2.0, 1.5), source.as_slice(), 0);
+    player.evaluate(&walking(5.0, 1.5), source.as_slice(), 0);
+    let binding = make(&format!("{extra}{OVER}"));
+    let mut continued = GraphPlayer::new(binding.clone(), human.pose(), 1);
+    continued.continue_from(&player);
+    assert_eq!(continued.slots[0], 0.6);
+    assert_eq!(continued.layers.layer_states[2].started, 2.0);
+    player.replace(binding);
+    player.evaluate(&GraphInput { cut: true, ..walking(6.0, 1.5) }, source.as_slice(), 0);
+    for player in [&continued, &player] {
+        assert_eq!(upper_state(player), Name::new("wait"));
+        let second = player.layers.layer_states[2];
+        assert_eq!(player.graph.states[usize::from(second.state)].name, Name::new("aim"));
+    }
 }
 
 fn feature_input(frame: u32, cut: bool) -> GraphInput {
@@ -829,6 +911,87 @@ fn footsteps(binding: &Arc<GraphBinding>, humanoid: &Humanoid, move_name: Option
             player.sent(footstep)
         })
         .count()
+}
+
+#[test]
+fn base_replacement_refreshes_the_upper_layers_reordered_registers() {
+    let human = feature_humanoid();
+    let source = human.source();
+    let mut player = GraphPlayer::new(feature_binding(&human, OVER), human.pose(), 1);
+    player.set_game_slot(Name::new("aim"), 0.75);
+    player.evaluate(&walking(0.0, 0.0), source.as_slice(), 0);
+    let mut graph = v2::AnimGraph::from_document(&features(OVER)).unwrap();
+    graph.resolve(sapphire_assets::graph::clip_id);
+    graph.parameters.swap(0, 3);
+    let upper = graph.machines.last_mut().unwrap();
+    upper.states.push(v2::State {
+        name: "high".into(),
+        plays: v2::Motion::Clip { clip: "aim_high".into(), looping: true, sync: None },
+    });
+    upper.transitions.push(v2::Transition {
+        from: "aim".into(),
+        to: "high".into(),
+        when: "aim > 0.5".into(),
+        decay: 2,
+        rules: Default::default(),
+    });
+    player.replace(human.bind(&graph.compile().unwrap()));
+    let mut air = walking(1.0, 0.0);
+    air.locomotion.grounded = false;
+    player.evaluate(&air, source.as_slice(), 0);
+    assert_eq!(upper_state(&player), Name::new("high"));
+}
+
+#[test]
+fn move_events_follow_the_moves_actual_interval() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    let layers =
+        format!(r#"{OVER} (name: "combat", plays: Combat((moves: [(move: "kick", clip: "run")]))),"#);
+    let mut player = GraphPlayer::new(feature_binding(&humanoid, &layers), humanoid.pose(), 1);
+    for (frame, position) in [8.0, 10.0, 13.0, 13.0, 11.0, 11.0].into_iter().enumerate() {
+        let input = GraphInput {
+            combat: Some(CombatInput { name: Name::new("kick"), serial: 1, position }),
+            ..walking(frame as f64, 0.0)
+        };
+        player.evaluate(&input, source.as_slice(), 0);
+        assert_eq!(player.sent(Name::new("swish")), frame == 2, "frame {frame}");
+    }
+}
+
+#[test]
+fn a_whole_lap_sends_each_named_event_once() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    for synced in [false, true] {
+        let text = features(OVER).replace(
+            r#"(clip: "run", at: (0.0, 5.0))"#,
+            &format!(r#"(clip: "run", at: (0.0, 5.0), sync: {synced})"#),
+        );
+        let graph = humanoid.bind(&feature_program(&text, Target::Presentation));
+        let mut player = GraphPlayer::new(graph, humanoid.pose(), 1);
+        for ticks in [0.0, 30.0, 91.0, 91.0] {
+            let held = player.drawn == Some(ticks);
+            player.evaluate(&walking(ticks, 5.0), source.as_slice(), 0);
+            let count = player.events().iter().filter(|event| event.name == Name::new("swish")).count();
+            assert_eq!(count, usize::from(ticks > 0.0 && !held), "tick {ticks}, synced {synced}");
+        }
+    }
+}
+
+#[test]
+fn matching_layers_keep_independent_foot_histories_and_send_one_plant() {
+    let humanoid = feature_humanoid();
+    let text = features(r#"(name: "upper", plays: Machine((machine: "upper", weight: 0.5))),"#);
+    let start = text.find("Blend2D(").unwrap();
+    let end = start + text[start..].find("))),").unwrap() + 2;
+    let aim = text.find("Blend1D(").unwrap();
+    let last = aim + text[aim..].find("))),").unwrap() + 2;
+    let text = text.replace(&text[aim..last], &text[start..end]);
+    let binding = humanoid.bind(&feature_program(&text, Target::Presentation));
+    let expected = footsteps(&feature_binding(&humanoid, ""), &humanoid, None);
+    assert!(expected >= 2);
+    assert_eq!(footsteps(&binding, &humanoid, None), expected);
 }
 
 /// An override layer hides the feet it lays over from events, as it does from the pose: a whole-body

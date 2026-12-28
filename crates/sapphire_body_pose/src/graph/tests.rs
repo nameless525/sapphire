@@ -1739,6 +1739,29 @@ fn a_defeated_character_stays_down_when_its_move_ends() {
     assert_eq!(player.stats().unmapped_moves, 0);
 }
 
+#[test]
+fn a_cut_after_a_lost_fall_shows_the_current_defeat_without_notifications() {
+    let fixture = fixture();
+    let source = fixture.source();
+    let mut player = fixture.player(&a_body_that_falls());
+    let fall = Some(CombatInput { name: JAB, serial: 3, position: 1.0 });
+    player.evaluate(&defeated(10.0, fall), source.as_slice(), 0);
+    for at in [25.0, 192.0] {
+        let input = GraphInput { cut: true, ..defeated(at, None) };
+        player.evaluate(&input, source.as_slice(), 0);
+        let mut expected = fixture.pose().rest().to_vec();
+        overlay(fixture.clip("jab"), (at - 9.0).min(60.0) as f32, &mut expected);
+        assert_eq!(bits(player.pose().locals()), bits(&expected));
+        assert!(player.events().is_empty());
+    }
+    for cut in [true, false] {
+        let mut new = fixture.player(&a_body_that_falls());
+        new.evaluate(&in_move(0.0, JAB, 1, 1.0), source.as_slice(), 0);
+        new.evaluate(&GraphInput { cut, ..defeated(30.0, None) }, source.as_slice(), 0);
+        assert!(new.layers.combat.is_none(), "a prior attack is not a defeat");
+    }
+}
+
 /// A new round: locomotion takes over as it does after any move.
 #[test]
 fn a_character_no_longer_defeated_gets_up() {
@@ -1985,6 +2008,47 @@ fn entry_blend_has_exact_endpoints_and_no_old_speed_cliffs() {
     let (_, low) = targets(6.0, 4.45);
     let (_, high) = targets(6.0, 4.55);
     assert!(low[usize::from(ARM)].rotation.angle_between(high[usize::from(ARM)].rotation) < 0.11);
+}
+
+#[test]
+fn a_seek_resolves_the_traversal_pose_before_drawing_any_flight() {
+    let fixture = fixture();
+    let source = fixture.source();
+    let mut graph = AnimGraph::from_document(&entry_blend_graph()).unwrap();
+    graph.resolve(|clip| id(&clip.name));
+    graph.parameters.push(v2::Parameter {
+        name: "mode".into(),
+        from: v2::ParameterSource::Traversal(v2::TraversalValue::Mode),
+    });
+    let machine = &mut graph.machines[0];
+    for (mode, name, clip) in [("Climbing", "climb", "wave"), ("Swimming", "swim", "idle")] {
+        machine.states.push(v2::State {
+            name: name.into(),
+            plays: v2::Motion::Clip { clip: clip.into(), looping: true, sync: None },
+        });
+        machine.transitions.push(v2::Transition {
+            from: "air".into(),
+            to: name.into(),
+            when: format!("mode == {mode}"),
+            decay: 6,
+            rules: Default::default(),
+        });
+    }
+    let binding = fixture.bind(&graph.compile_for(Target::Simulation).unwrap());
+    let mut player = GraphPlayer::new(binding, fixture.pose(), 11);
+    for (mode, state) in [
+        (TraversalMode::Climbing, Name::new("climb")),
+        (TraversalMode::Swimming, Name::new("swim")),
+        (TraversalMode::None, Name::new("air")),
+    ] {
+        let mut input = moving(3.0, 2.0);
+        input.cut = true;
+        input.locomotion.traversal = mode;
+        input.locomotion.grounded = false;
+        player.evaluate(&input, source.as_slice(), 0);
+        assert_eq!(player.state(), state);
+        assert_eq!(player.layers.departure, (mode == TraversalMode::None).then_some(2.0));
+    }
 }
 
 #[test]
@@ -2582,6 +2646,22 @@ fn fixed_body_bytes<C: ClipSource>(body: &FixedBody<C>) -> Vec<u8> {
 }
 
 #[test]
+fn a_grounded_cut_can_be_the_last_tick_of_jump_preparation() {
+    let (fixture, legs) = body_fixture();
+    let source = fixture.source();
+    let mut body = test_body(&fixture, source.as_slice(), &legs);
+    let mut input = moving(0.0, 0.0);
+    body.advance(fixed_body_step(0, 0, 1, input, Vec3::ZERO), floor_under).unwrap();
+    input.locomotion.preparing_jump = true;
+    body.advance_after_cut(fixed_body_step(1, 1000, 2, input, Vec3::ZERO), floor_under).unwrap();
+    assert_eq!(body.prepared_support(), (true, false));
+    input.locomotion.preparing_jump = false;
+    input.locomotion.grounded = false;
+    body.advance(fixed_body_step(2, 2000, 2, input, Vec3::Y * 0.1), floor_under).unwrap();
+    assert_eq!(body.prepared_support(), (true, true));
+}
+
+#[test]
 fn fixed_body_owns_prepared_support_through_freeze_cancel_landing_and_cut() {
     let (fixture, legs) = body_fixture();
     let source = fixture.source();
@@ -2810,7 +2890,9 @@ fn fixed_body_protects_motion_bound_requests_and_collapses_cut_intervals() {
                     <= metres_per_step / 16.0 + numerical_margin
             );
         }
-        assert_eq!(allocation.counts().allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocation.counts().allocations, 0);
+        }
     }
 }
 
@@ -3019,7 +3101,9 @@ fn a_fixed_body_snapshots_its_current_graph_with_no_allocation() {
         body.advance(step, floor_under).unwrap();
         let allocation = sapphire_core::alloc::AllocScope::begin();
         assert!(body.graph_snapshot(&mut snapshot));
-        assert_eq!(allocation.counts().allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocation.counts().allocations, 0);
+        }
         let first = snapshot.layers().first().expect("a layer plays").state;
         if states.last() != Some(&first) {
             states.push(first);

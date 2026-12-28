@@ -60,8 +60,9 @@ sapphire_serialize.workspace = true
 sapphire_testkit.workspace = true
 # A weather state to hold, for `flashes_in_the_ward` in rain (M6 N16).
 sapphire_tod.workspace = true
-# The release manifest signed by the test key, for `voice_packs` (a take's length and the mixer's line requests come
-# from `sapphire_audio`, above).
+# The dialogue panel, controls and signed release used by `voice_packs`.
+sapphire_controls.workspace = true
+sapphire_ui.workspace = true
 ed25519-dalek.workspace = true
 sapphire_assets.workspace = true
 

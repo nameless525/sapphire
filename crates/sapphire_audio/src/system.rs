@@ -1,6 +1,6 @@
 //! [`AudioSystem`]: cues, lines and music in, voices out, once a frame.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +23,8 @@ use crate::backend::{
     VIRTUAL_FADE, VoiceParams, VoiceSlot, VoiceStart,
 };
 use crate::events::{
-    BlendPath, CueParameters, CuePlan, EmitterParameters, Followed, FrameParameters, Inputs, ParameterValue,
+    BlendPath, Choices, CueParameters, CuePlan, EmitterParameters, Followed, FrameParameters, Inputs,
+    ParameterValue,
 };
 use crate::latency::{HeardPlayhead, MAX_DEVICE_LATENCY, MAX_OUTPUT_DELAY, OutputLatency};
 use crate::master::DynamicRange;
@@ -85,7 +86,7 @@ impl Default for VoiceCaps {
 }
 
 /// Emitters tracked at once: the actors a frame reports, and those gone with voices still ringing.
-const MAX_EMITTERS: usize = 64;
+pub const MAX_EMITTERS: usize = 64;
 
 /// A voice moves only when its gain changes by this many decibels, ...
 const GAIN_STEP_DB: f32 = 0.05;
@@ -222,7 +223,8 @@ pub struct SpeechRequest {
 
 /// A voice line a frame's update started (M6 U14): which, and how long it plays, in real seconds, at the pitch
 /// it started at. What a caption lasts by: a line asked for and not heard (not in the voice language, refused
-/// by its cue's limit, or with no output playing) isn't one. The length is the sound's over the cue's pitch
+/// by its cue's limit, or with no output playing) isn't one. A known stream refused a ring still gets its
+/// take's timing (M6 U8b). The length is the sound's over the cue's pitch
 /// alone: it leaves out the voice bus's mix pitch and a hitstop's freeze, which is right while the mix bends
 /// only sfx and ambience and lines play flat, as the shipped mix does; a mix that bends voices, or a line
 /// frozen in hitstop, would end its caption before its line.
@@ -252,6 +254,14 @@ impl StartedCue {
     pub fn sounds(&self) -> &[AssetId] {
         &self.sounds[..self.len]
     }
+}
+
+/// Kept in request order even when the mixer has to start higher-ranked voices first.
+struct Proposed {
+    id: VoiceId,
+    cue: AssetId,
+    request: Option<usize>,
+    choices: Choices,
 }
 
 /// The most [`StartedCue`]s an update keeps room for without allocating (M6 U12a): past it, a start plays and isn't
@@ -549,6 +559,8 @@ enum Mode {
     Real(VoiceSlot),
     /// Kept without being mixed, its playhead counted on.
     Virtual,
+    /// A known stream refused a ring. Its caption still gets the take's length (M6 U8b).
+    DroppedStream,
     /// Ended or refused this frame, and about to be forgotten.
     Gone,
 }
@@ -625,7 +637,7 @@ struct Voice {
 
 impl Voice {
     fn live(&self) -> bool {
-        self.mode != Mode::Gone
+        !matches!(self.mode, Mode::Gone | Mode::DroppedStream)
     }
 
     /// Whether it can wait unheard and come back: a loop, or a sound long enough to be worth it.
@@ -685,6 +697,8 @@ fn standing(a: &Voice, b: &Voice) -> std::cmp::Ordering {
 #[derive(Clone, Debug)]
 struct Speech {
     serial: u64,
+    /// The group survives the lead while longer layers finish.
+    start: Option<VoiceId>,
     /// The voice saying it and its sound, until it ends or is cut: none if it never started.
     voice: Option<(VoiceId, AssetId)>,
     /// Its playheads, so it's read as heard (M6 U15): on past its voice's end for the latency, emptied by a cut.
@@ -693,11 +707,12 @@ struct Speech {
 
 impl Speech {
     const fn new(serial: u64) -> Self {
-        Self { serial, voice: None, heard: HeardPlayhead::new() }
+        Self { serial, start: None, voice: None, heard: HeardPlayhead::new() }
     }
 
     /// Cut: its voice is gone, and so is what's heard of it.
     fn cut(&mut self) {
+        self.start = None;
         self.voice = None;
         self.heard = HeardPlayhead::new();
     }
@@ -778,7 +793,7 @@ pub struct AudioSystem<B: AudioBackend> {
     /// Slots of voices told to end, kept until they have.
     ending: Vec<VoiceSlot>,
     /// The sounds [`Self::add_streamed_sound`] made streamed (M6 U8b): each voice of one holds a ring.
-    streamed: HashSet<AssetId>,
+    streamed: HashMap<AssetId, (u32, usize)>,
     /// Of [`Self::ending`], the slots of streamed lines ended to give their rings to a score or the conversation's
     /// line (M6 U8b): rings on their way back.
     yielded: Vec<VoiceSlot>,
@@ -793,6 +808,8 @@ pub struct AudioSystem<B: AudioBackend> {
     /// Slots no voice holds, as a stack.
     free_slots: Vec<VoiceSlot>,
     next_id: u64,
+    frame_id: u64,
+    proposed: Vec<Proposed>,
     caps: VoiceCaps,
     /// The mix's voice groups, by place (M6 U3).
     groups: Vec<VoiceGroup>,
@@ -801,6 +818,8 @@ pub struct AudioSystem<B: AudioBackend> {
     mix: MixState,
     /// Each bus as last sent, by place.
     sent: Vec<SentBus>,
+    /// Apply the saved music level before the first voice or score starts on a fresh mix.
+    prime_music: bool,
     /// Each ducking rule's level this frame, 0 to 1.
     levels: Vec<f32>,
     /// The mouth curves of the sounds that have one, which ducking rules follow (M6 U2).
@@ -864,17 +883,20 @@ impl<B: AudioBackend> AudioSystem<B> {
             voices: Vec::with_capacity(MAX_LIVE + 1),
             order: Vec::with_capacity(MAX_LIVE + 1),
             ending: Vec::with_capacity(MAX_SLOTS),
-            streamed: HashSet::new(),
+            streamed: HashMap::new(),
             yielded: Vec::with_capacity(crate::MAX_STREAMS),
             music_rings: 0,
             speech_rings: false,
             rings_owed: false,
             free_slots: (0..MAX_SLOTS as u32).rev().map(VoiceSlot).collect(),
             next_id: 0,
+            frame_id: 0,
+            proposed: Vec::with_capacity(MAX_LIVE + 1),
             caps: VoiceCaps::MAX,
             groups: Vec::new(),
             emitters: Vec::with_capacity(MAX_EMITTERS),
             sent: sent_of(&plain),
+            prime_music: true,
             levels: Vec::new(),
             mix: MixState::new(&plain),
             mouths: HashMap::new(),
@@ -930,6 +952,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.music.forget_playing();
         self.mix = MixState::new(mix);
         self.sent = sent_of(mix);
+        self.prime_music = true;
         self.levels = vec![0.0; mix.ducking.len()];
         self.groups.clone_from(&mix.groups);
         self.reverbs.clone_from(&mix.reverbs);
@@ -1012,6 +1035,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.mouths.insert(sound, mouth);
     }
 
+    /// Drops a previous mouth curve when a replacement sound no longer carries one.
+    pub fn remove_mouth(&mut self, sound: AssetId) {
+        self.mouths.remove(&sound);
+    }
+
     /// The mouth curve given for `sound`, if any: what a face reads at [`Speaking::seconds`].
     #[must_use]
     pub fn mouth(&self, sound: AssetId) -> Option<&MouthCurve> {
@@ -1040,6 +1068,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                 }
             }
         }
+        self.proposed.retain(|start| start.cue != id);
         self.cues.insert(id, (cue, plan));
         self.generation += 1;
     }
@@ -1059,7 +1088,8 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// plays. Load-time work: the first one makes the rings and starts the audio-IO worker.
     pub fn add_streamed_sound(&mut self, id: AssetId, sound: Arc<Sound>) {
         self.lengths.insert(id, f64::from(sound.frames) / f64::from(sound.sample_rate.max(1)));
-        self.streamed.insert(id);
+        let capacity = crate::stream::RING_SAMPLES / sound.channels.clamp(1, 2) as usize;
+        self.streamed.insert(id, (sound.sample_rate, capacity));
         self.generation += 1;
         self.backend.add_streamed_sound(id, sound);
         self.stats.decoded_bytes = self.backend.decoded_bytes();
@@ -1107,6 +1137,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Ends the score playing over its fade, as a stop does, and the next request starts it again (M6 U12b): what a
     /// pushed stem the music holds needs, since a stem's voices hold the sound they started with.
     pub fn restart_music(&mut self) {
+        self.sync_stingers();
         if self.music.stop(&mut self.backend) {
             self.end_waiting_stingers();
         }
@@ -1123,7 +1154,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// if it wasn't added (M6 U12b: a pushed sound is added again as it was held).
     #[must_use]
     pub fn streams_sound(&self, id: AssetId) -> Option<bool> {
-        self.lengths.contains_key(&id).then(|| self.streamed.contains(&id))
+        self.lengths.contains_key(&id).then(|| self.streamed.contains_key(&id))
     }
 
     /// The score playing, or loaded to play once its stems are ready (after U9's reviews).
@@ -1138,13 +1169,27 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// new levels, its phase taken again from the new version at the next request. Where they can't, it ends over its
     /// fade, as a stop does, and the next request starts the new one at its phase once the old one's stems allow: a
     /// few frames for a readied segment's rings, up to its fade and 75 ms mid-transition. What it did, for a tool to
-    /// say.
+    /// say. Invalid documents leave the current version playing and return [`ScoreAdded::Rejected`].
     pub fn add_score(&mut self, id: AssetId, score: Score) -> ScoreAdded {
+        self.try_add_score(id, score).unwrap_or_else(|error| {
+            tracing::warn!(target: LOG_TARGET, score = %id, %error, "invalid score");
+            ScoreAdded::Rejected
+        })
+    }
+
+    /// Like [`Self::add_score`], returning the document error directly on invalid input.
+    pub fn try_add_score(
+        &mut self,
+        id: AssetId,
+        score: Score,
+    ) -> Result<ScoreAdded, sapphire_assets::score::DocumentProblem> {
+        score.check()?;
+        self.sync_stingers();
         let added = self.music.add_score(id, score, &mut self.backend);
         if added == ScoreAdded::Restarted {
             self.end_waiting_stingers();
         }
-        added
+        Ok(added)
     }
 
     /// Makes one language's voice lines speakable, once their cues are added. Load-time work.
@@ -1292,6 +1337,15 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.set_suspension(self.background, interrupted);
     }
 
+    /// Polls can miss an entire interruption. A successful OS reactivation still needs an explicit
+    /// stream restart unless leaving suspension will already send one.
+    pub fn set_audio_session(&mut self, interrupted: bool, reactivated: bool) {
+        if reactivated && !interrupted && !self.interrupted && !self.background {
+            self.backend.resume();
+        }
+        self.set_interrupted(interrupted);
+    }
+
     fn set_suspension(&mut self, background: bool, interrupted: bool) {
         let (was, now) = (self.background || self.interrupted, background || interrupted);
         (self.background, self.interrupted) = (background, interrupted);
@@ -1313,6 +1367,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             self.end_voice(index, STOP_FADE);
         }
         self.voices.clear();
+        self.speech_rings = false;
         // A conversation's line is cut too, and not started again while it's asked for by the same serial.
         if let Some(speech) = &mut self.speech {
             speech.cut();
@@ -1492,22 +1547,43 @@ impl<B: AudioBackend> AudioSystem<B> {
         let suspended = self.background || self.interrupted;
         let state = if suspended { DeviceState::Suspended } else { self.stats.device.state };
         self.parameters = frame.parameters;
+        if self.prime_music {
+            self.prime_music = false;
+            let music = BusId::category(Bus::Music);
+            let sent = &mut self.sent[music.index()];
+            let gain = add_db(sent.gain_db, self.bus_volume_db[Bus::Music.index()]);
+            if gain != sent.gain_db {
+                self.backend.set_bus_gain(music, gain, Duration::ZERO);
+                sent.gain_db = gain;
+            }
+        }
 
         if state == DeviceState::Running {
             self.reap_voices();
         }
         self.advance_voices(frame.dt, state);
+        self.sync_stingers();
         self.track_emitters(frame.emitters);
         self.follow_occlusion(frame.dt);
         self.end_loops_left_behind();
         self.advance_speech();
         self.step_mix(frame);
         self.follow_room(&frame.rooms, &frame.listener);
+        // Limits compare this frame's gains, including moves and changes of parameters on
+        // incumbents. New voices get the same calculation in start_picked.
+        if state.plays() {
+            for index in 0..self.voices.len() {
+                self.voices[index].params = self.params_of(&self.voices[index], frame);
+            }
+        }
         self.started.clear();
+        self.frame_id = self.frame_id.wrapping_add(1);
         for (index, request) in frame.cues.iter().enumerate() {
             if state.plays() {
-                if let Some((id, _)) = self.start_cue(request, &frame.listener, random, None) {
-                    self.list_start(index, request.cue, id);
+                if self.start_cue(request, frame, random, None).is_some()
+                    && let Some(start) = self.proposed.last_mut()
+                {
+                    start.request = Some(index);
                 }
             } else {
                 self.drop_no_output(state);
@@ -1519,36 +1595,45 @@ impl<B: AudioBackend> AudioSystem<B> {
                 continue;
             }
             match ambience.as_deref_mut() {
-                Some(ambience) => self.start_cue(request, &frame.listener, ambience, None),
-                None => self.start_cue(request, &frame.listener, random, None),
+                Some(ambience) => self.start_cue(request, frame, ambience, None),
+                None => self.start_cue(request, frame, random, None),
             };
         }
         self.heard.clear();
+        let mut lines = [None; HEARD_LINES];
+        let mut pending = lines.iter_mut();
         for request in frame.lines {
             let Some(cue) = self.route_line(request.line) else { continue };
             if state.plays() {
-                let started =
-                    self.start_cue(&CueRequest::new(cue, request.target), &frame.listener, random, None);
-                if let Some((id, _)) = started {
-                    self.hear_line(request.line, id);
+                let started = self.start_cue(&CueRequest::new(cue, request.target), frame, random, None);
+                if let Some((id, _)) = started
+                    && let Some(slot) = pending.next()
+                {
+                    *slot = Some((request.line, id));
                 }
             } else {
                 self.stats.dropped_no_output += 1;
             }
         }
-        self.follow_speech(frame.speech, state, &frame.listener, random);
+        self.follow_speech(frame.speech, state, frame, random);
         if state == DeviceState::Running {
             self.music.heard(frame.dt);
         }
         self.music_rings = if state.plays() { self.rings_for_music(frame.music) } else { 0 };
         let may_start = state.plays() && self.music_rings == 0;
         let step = self.music.update(frame.music, &frame.parameters, may_start, &mut self.backend);
-        self.follow_stingers(step, &frame.listener, random);
+        self.follow_stingers(step, frame, random);
         self.stats.music_phase_changes = self.music.counts.phase_changes;
         self.stats.music_unknown_phases = self.music.counts.unknown_phases;
         self.stats.music_transitions = self.music.counts.transitions;
         if state.plays() {
-            self.place_voices(&frame.listener, &frame.rooms);
+            self.place_voices();
+            // Count a known stream refused a ring for captions only, before forgetting it.
+            for (line, id) in lines.into_iter().flatten() {
+                self.hear_line(line, id);
+            }
+            self.voices.retain(Voice::live);
+            self.confirm_starts();
         }
         self.follow_bus_gains(frame.dt);
         self.hear_speech(frame.dt, state);
@@ -1566,13 +1651,13 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// waits for the line, its playhead set back by the wait. A music clock stopped or started again ends any stinger
     /// still waiting on it, which would never sound, or sound on another score's beat, and so does a transition
     /// called off before its line.
-    fn follow_stingers(&mut self, step: MusicStep, listener: &Listener, random: &mut impl CueRandom) {
+    fn follow_stingers(&mut self, step: MusicStep, frame: &AudioFrame<'_>, random: &mut impl CueRandom) {
         if step.end_stingers {
             self.end_waiting_stingers();
         }
         let Some(stinger) = step.stinger else { return };
         let Some((id, _)) =
-            self.start_cue(&CueRequest::new(stinger.cue, CueTarget::Flat), listener, random, None)
+            self.start_cue(&CueRequest::new(stinger.cue, CueTarget::Flat), frame, random, None)
         else {
             self.stats.music_stingers_refused += 1;
             return;
@@ -1584,12 +1669,38 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
     }
 
+    /// Read the old clock before a stop or replacement. Waiting is in music beats, independent
+    /// of pitch. Only the part of this frame past the beat moves the sample cursor.
+    fn sync_stingers(&mut self) {
+        if !self.voices.iter().any(|voice| voice.beat.is_some()) {
+            return;
+        }
+        let Some(now) = self.backend.music_beats() else { return };
+        let Some(seconds) = self.music.beat_seconds() else { return };
+        for voice in &mut self.voices {
+            let Some(beat) = voice.beat else { continue };
+            let elapsed = (now - beat as f64) * seconds;
+            if elapsed < 0.0 {
+                voice.seconds = elapsed;
+            } else {
+                voice.beat = None;
+                let pitch =
+                    if matches!(voice.mode, Mode::Real(_)) { voice.sent.pitch } else { voice.params.pitch };
+                voice.seconds = elapsed * f64::from(pitch);
+                if voice.mode == Mode::Virtual && voice.seconds >= voice.length {
+                    voice.mode = Mode::Gone;
+                }
+            }
+        }
+        self.voices.retain(Voice::live);
+    }
+
     /// Ends the stingers still waiting on the music's clock, stopped or started again: they'd never sound, or sound
     /// on another score's beat.
     fn end_waiting_stingers(&mut self) {
         for index in 0..self.voices.len() {
             let voice = &self.voices[index];
-            if voice.beat.is_some() && voice.seconds < 0.0 {
+            if voice.beat.is_some() {
                 self.end_voice(index, STOP_FADE);
             }
         }
@@ -1609,29 +1720,41 @@ impl<B: AudioBackend> AudioSystem<B> {
         spoken.cue()
     }
 
-    /// Keeps the start of the frame's cue request `request`, whose first voice `id` just started, among
-    /// [`Self::started_cues`]: its voices are pushed together, last. Past [`STARTED_CUES`] in a frame, the rest go
-    /// unlisted rather than allocate.
-    fn list_start(&mut self, request: usize, cue: AssetId, id: VoiceId) {
-        if self.started.len() >= STARTED_CUES {
-            return;
-        }
-        let mut started = StartedCue { request, cue, sounds: [cue; MAX_START_SOUNDS], len: 0 };
-        let first = self.voices.iter().rposition(|voice| voice.id == id).unwrap_or(self.voices.len());
-        for voice in self.voices[first..].iter().take_while(|voice| voice.start == id).take(MAX_START_SOUNDS)
-        {
-            started.sounds[started.len] = voice.sound;
-            started.len += 1;
-        }
-        self.started.push(started);
+    /// The mixer may still have refused every layer. Keep only actual starts in the tree's
+    /// history and the audition list. A protected line waiting for a ring is still pending.
+    fn confirm_starts(&mut self) {
+        let voices = &self.voices;
+        self.proposed.retain(|start| {
+            let first = voices.partition_point(|voice| voice.start < start.id);
+            let mut group = voices[first..].iter().take_while(|voice| voice.start == start.id);
+            if !group.clone().any(Voice::playing) {
+                return group.next().is_some();
+            }
+            if let Some((_, plan)) = self.cues.get_mut(&start.cue) {
+                plan.confirm(&start.choices);
+            }
+            if let Some(request) = start.request
+                && self.started.len() < STARTED_CUES
+            {
+                let mut listed =
+                    StartedCue { request, cue: start.cue, sounds: [start.cue; MAX_START_SOUNDS], len: 0 };
+                for voice in group.filter(|voice| voice.playing()).take(MAX_START_SOUNDS) {
+                    listed.sounds[listed.len] = voice.sound;
+                    listed.len += 1;
+                }
+                self.started.push(listed);
+            }
+            false
+        });
     }
 
     /// Keeps the line `line`, whose voice `id` just started, among [`Self::heard_lines`]: its sound's length over
     /// the voice's pitch. Past [`HEARD_LINES`] in a frame, the rest go unheard rather than allocate.
     fn hear_line(&mut self, line: LineKey, id: VoiceId) {
         let Some(voice) = self.voices.iter().find(|voice| voice.id == id) else { return };
-        if self.heard.len() < HEARD_LINES {
-            let seconds = (voice.length / f64::from(voice.pitch.max(f32::MIN_POSITIVE))) as f32;
+        if (voice.playing() || voice.mode == Mode::DroppedStream) && self.heard.len() < HEARD_LINES {
+            let pitch = self.playable_pitch(voice, voice.pitch * self.followed(voice).pitch);
+            let seconds = (voice.length / f64::from(pitch.max(f32::MIN_POSITIVE))) as f32;
             self.heard.push(HeardLine { line, seconds });
         }
     }
@@ -1651,7 +1774,9 @@ impl<B: AudioBackend> AudioSystem<B> {
             if !tracked.reported {
                 tracked.emitter.hitstop = false;
             }
-            tracked.reported || voices.iter().any(|voice| voice.place == Place::On(tracked.emitter.id))
+            // Missing loops end in this update. They need no slot, even while the backend fades them.
+            tracked.reported
+                || voices.iter().any(|voice| !voice.looped && voice.place == Place::On(tracked.emitter.id))
         });
         // Reclaim retired entries before admitting replacements. Preserve request order under
         // overload and update existing entries above even when no new entries will fit.
@@ -1694,6 +1819,32 @@ impl<B: AudioBackend> AudioSystem<B> {
     pub fn cue_reach(&self, cue: AssetId) -> Option<f32> {
         let cue = &self.cues.get(&cue)?.0;
         Some(cue.attenuation.map_or(f32::INFINITY, |attenuation| attenuation.far))
+    }
+
+    /// How many slots a group can use alongside `others` (distinct emitters), including the
+    /// group's existing emitters. Gone emitters with voices still ringing keep their slot, as in
+    /// tracking. The group calls this before deciding which loops it can start.
+    #[must_use]
+    pub fn emitter_slots(
+        &self,
+        others: &[Emitter],
+        limit: usize,
+        in_group: impl Fn(EmitterId) -> bool,
+    ) -> usize {
+        let mut slots = MAX_EMITTERS.saturating_sub(others.len());
+        if slots.saturating_sub(self.emitters.len()) >= limit {
+            return limit;
+        }
+        for tracked in &self.emitters {
+            let id = tracked.emitter.id;
+            if !in_group(id)
+                && !others.iter().any(|e| e.id == id)
+                && self.voices.iter().any(|voice| !voice.looped && voice.place == Place::On(id))
+            {
+                slots = slots.saturating_sub(1);
+            }
+        }
+        slots.min(limit)
     }
 
     /// Whether a voice on `emitter` plays (M6 U6), real or virtual, as of the last update: what measures occlusion
@@ -1755,7 +1906,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                 played = played.min(self.sent[bus].playing_out);
             }
             voice.playing_out = (voice.playing_out - dt).max(0.0);
-            if played <= 0.0 {
+            if played <= 0.0 || voice.beat.is_some() {
                 continue;
             }
             match voice.mode {
@@ -1777,7 +1928,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                         voice.mode = Mode::Gone;
                     }
                 }
-                Mode::Asked | Mode::Gone => {}
+                Mode::Asked | Mode::Gone | Mode::DroppedStream => {}
             }
         }
         for sent in &mut self.sent {
@@ -1866,6 +2017,9 @@ impl<B: AudioBackend> AudioSystem<B> {
             }
         }
         if reverb == self.room.map(|(playing, _)| playing) {
+            if let (Some((_, fade)), Some(room)) = (&mut self.room, room) {
+                *fade = room.fade;
+            }
             return;
         }
         // The room entered's fade, or for none the room left's.
@@ -1888,7 +2042,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         if space != self.listener_space {
             return SILENCE_DB;
         }
-        (level + self.sent[bus].gain_db).max(SILENCE_DB)
+        add_db(level, self.sent[bus].gain_db)
     }
 
     /// Where `voice` sounds from: none for one played flat.
@@ -1910,21 +2064,22 @@ impl<B: AudioBackend> AudioSystem<B> {
         &mut self,
         asked: Option<SpeechRequest>,
         state: DeviceState,
-        listener: &Listener,
+        frame: &AudioFrame<'_>,
         random: &mut impl CueRandom,
     ) {
         if let (Some(speech), Some(asked)) = (&self.speech, asked)
             && speech.serial == asked.serial
         {
             // The line's voice is its start's first, so its serial is the start's.
-            if let Some((start, _)) = speech.voice {
+            if let Some(start) = speech.start {
                 for voice in self.voices.iter_mut().filter(|voice| voice.start == start) {
                     voice.held = asked.held;
                 }
             }
             return;
         }
-        if let Some((start, _)) = self.speech.take().and_then(|speech| speech.voice) {
+        if let Some(start) = self.speech.take().and_then(|speech| speech.start) {
+            self.speech_rings = false;
             for index in (0..self.voices.len()).rev() {
                 if self.voices[index].start == start {
                     self.end_voice(index, STOP_FADE);
@@ -1937,7 +2092,8 @@ impl<B: AudioBackend> AudioSystem<B> {
         if let Some(cue) = self.route_line(asked.line) {
             if state.plays() {
                 let request = CueRequest::new(cue, asked.target);
-                speech.voice = self.start_cue(&request, listener, random, Some(asked.held));
+                speech.voice = self.start_cue(&request, frame, random, Some(asked.held));
+                speech.start = speech.voice.map(|(start, _)| start);
             } else {
                 self.stats.dropped_no_output += 1;
             }
@@ -1953,13 +2109,23 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn start_cue(
         &mut self,
         request: &CueRequest,
-        listener: &Listener,
+        frame: &AudioFrame<'_>,
         random: &mut impl CueRandom,
         speech: Option<bool>,
     ) -> Option<(VoiceId, AssetId)> {
-        let started = self.start_picked(request, listener, random, speech);
+        let started = self.start_picked(request, frame, random, speech);
         if let Some((_, plan)) = self.cues.get_mut(&request.cue) {
-            plan.settle(started.is_some());
+            if let Some((id, _)) = started {
+                // A storm may displace more starts in one update than the mixer can keep.
+                if self.proposed.len() == MAX_LIVE + 1 {
+                    self.proposed.retain(|start| {
+                        self.voices.binary_search_by_key(&start.id, |voice| voice.start).is_ok()
+                    });
+                }
+                self.proposed.push(Proposed { id, cue: request.cue, request: None, choices: plan.propose() });
+            } else {
+                plan.settle(false);
+            }
         }
         started
     }
@@ -1968,7 +2134,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn start_picked(
         &mut self,
         request: &CueRequest,
-        listener: &Listener,
+        frame: &AudioFrame<'_>,
         random: &mut impl CueRandom,
         speech: Option<bool>,
     ) -> Option<(VoiceId, AssetId)> {
@@ -1988,6 +2154,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         // picks.
         let (pick, volume, pitch) = (random.next_u32(), random.next_unit(), random.next_unit());
         let inputs = Inputs { emitter, frame: &self.parameters, start: &request.parameters };
+        plan.begin_frame(self.frame_id);
         let picks = plan.pick(pick, &inputs);
         let curved = plan.has_curves();
         let Some(&first) = picks.as_slice().first() else {
@@ -2050,7 +2217,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             return None;
         }
         voice.frozen = self.is_frozen(&voice);
-        voice.params = self.params_of(&voice, listener);
+        voice.params = self.params_of(&voice, frame);
         // The start is judged by its loudest voice, as one already playing is (`judged`).
         let mut new = voice;
         for side in &picks.as_slice()[1..] {
@@ -2061,21 +2228,32 @@ impl<B: AudioBackend> AudioSystem<B> {
                 follows: curved || !side.blends.is_empty(),
                 ..voice
             };
-            new.params.gain_db = new.params.gain_db.max(self.params_of(&side, listener).gain_db);
+            new.params.gain_db = new.params.gain_db.max(self.params_of(&side, frame).gain_db);
         }
         // The conversation's line is outside the room the rest share; the sounds layered with it aren't.
         let sharing = picks.as_slice().len() - usize::from(voice.protected);
+        // Plan all three limits together. A refusal must not have stopped an earlier victim.
+        let mut victims = [false; MAX_LIVE + 1];
         let let_in = (voice.protected
             || (limit.is_none_or(|limit| {
-                self.make_room(&new, limit.max.into(), Some(limit.rule), |other| other.cue == voice.cue)
+                self.make_room(&mut victims, &new, limit.max.into(), Some(limit.rule), |other| {
+                    other.cue == voice.cue
+                })
             }) && group.is_none_or(|group| {
                 let limit = self.groups[group].limit;
-                self.make_room(&new, limit.max.into(), Some(limit.rule), |other| other.group == voice.group)
+                self.make_room(&mut victims, &new, limit.max.into(), Some(limit.rule), |other| {
+                    other.group == voice.group
+                })
             })))
-            && (sharing == 0 || self.make_room(&new, MAX_LIVE + 1 - sharing, None, |_| true));
+            && (sharing == 0 || self.make_room(&mut victims, &new, MAX_LIVE + 1 - sharing, None, |_| true));
         if !let_in {
             self.stats.dropped_voice_limit += picks.as_slice().len() as u64;
             return None;
+        }
+        for index in (0..self.voices.len()).rev() {
+            if victims[index] {
+                self.steal(index);
+            }
         }
         if unknown_group {
             // A typo in a group's name is no limit at all: each start let in is counted, and it's said once
@@ -2096,7 +2274,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                 voice.holds = Followed { tree_db: side.tree_db, ..Followed::NONE };
                 voice.blends = side.blends;
                 voice.follows = curved || !side.blends.is_empty();
-                voice.params = self.params_of(&voice, listener);
+                voice.params = self.params_of(&voice, frame);
             }
             self.next_id += 1;
             self.voices.push(voice);
@@ -2110,18 +2288,22 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// its loudest voice, `new` as well, and whatever goes takes its whole start with it. The conversation's line
     /// counts toward no limit and is never what goes.
     fn make_room(
-        &mut self,
+        &self,
+        victims: &mut [bool],
         new: &Voice,
         max: usize,
         rule: Option<LimitRule>,
         counts: impl Fn(&Voice) -> bool,
     ) -> bool {
-        let members = |voices: &[Voice], index: usize| {
-            let voice = &voices[index];
-            let stands = if rule.is_some() { counts_start(voices, index) } else { voice.live() };
-            stands && !voice.protected && counts(voice)
-        };
-        while (0..self.voices.len()).filter(|&index| members(&self.voices, index)).count() >= max {
+        loop {
+            let members = |voices: &[Voice], index: usize| {
+                let voice = &voices[index];
+                let stands = if rule.is_some() { counts_start(voices, index) } else { voice.live() };
+                !victims[index] && stands && !voice.protected && counts(voice)
+            };
+            if (0..self.voices.len()).filter(|&index| members(&self.voices, index)).count() < max {
+                return true;
+            }
             // Each judged as its start: as loud as its loudest voice, and with the best claim any of them has.
             let candidates = (0..self.voices.len())
                 .filter(|&index| members(&self.voices, index))
@@ -2147,28 +2329,23 @@ impl<B: AudioBackend> AudioSystem<B> {
             if refused {
                 return false;
             }
-            self.steal(index);
+            let start = self.voices[index].start;
+            for (remove, voice) in victims.iter_mut().zip(&self.voices) {
+                *remove |= voice.start == start && !voice.protected;
+            }
         }
-        true
     }
 
-    /// Ends the voice at `index` to make room, and the rest of its start with it but the conversation's line: one
-    /// asked for this frame never starts.
+    /// Commits one voice of a displaced start. A voice asked for this frame never starts.
     fn steal(&mut self, index: usize) {
-        let start = self.voices[index].start;
-        for index in (0..self.voices.len()).rev() {
-            let voice = &self.voices[index];
-            if voice.start != start || voice.protected {
-                continue;
-            }
-            match voice.mode {
-                Mode::Asked => self.stats.dropped_voice_limit += 1,
-                Mode::Real(_) | Mode::Virtual => self.stats.voices_stolen += 1,
-                Mode::Gone => {}
-            }
-            self.end_voice(index, STOP_FADE);
-            self.voices.remove(index);
+        let voice = &self.voices[index];
+        match voice.mode {
+            Mode::Asked => self.stats.dropped_voice_limit += 1,
+            Mode::Real(_) | Mode::Virtual => self.stats.voices_stolen += 1,
+            Mode::Gone | Mode::DroppedStream => {}
         }
+        self.end_voice(index, STOP_FADE);
+        self.voices.remove(index);
     }
 
     /// Whether `voice`'s bus bends its pitch now: a snapshot's pitch, not yet wholly out.
@@ -2192,29 +2369,25 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Brings every voice up to date and decides which are mixed (M6 U3): ranked by [`standing`], the first
     /// [`VoiceCaps::real`] are real and the next [`VoiceCaps::virtual_voices`] that can wait are virtual, and the
     /// rest end. A voice going virtual fades out over [`VIRTUAL_FADE`] and one coming back fades in over it, where
-    /// it would be. Then the backend hears of each change: the conversation's line starting on a stream first (M6
-    /// U8b), so it is ahead of the frame's other asks for a ring, then the rest, oldest voice first.
-    fn place_voices(&mut self, listener: &Listener, rooms: &Rooms<'_>) {
-        for index in 0..self.voices.len() {
-            let voice = &self.voices[index];
-            let (params, followed) = self.heard(voice, listener);
-            // A send curve moves what reaches the room's reverb, and sends nothing where nothing would reach it.
-            let send_db = self.send_of(voice, rooms);
-            let send_db =
-                if send_db > SILENCE_DB { (send_db + followed.send_db).max(SILENCE_DB) } else { send_db };
-            self.voices[index].params = VoiceParams { send_db, ..params };
-        }
+    /// it would be. The backend hears changes in voice order unless starts compete for slots or stream rings.
+    /// Then rank decides, the conversation's line first.
+    fn place_voices(&mut self) {
         let voices = &self.voices;
         self.order.clear();
         self.order.extend(0..voices.len() as u16);
         self.order.sort_unstable_by(|&a, &b| standing(&voices[usize::from(a)], &voices[usize::from(b)]));
         let (mut real, mut waiting) = (0, 0);
+        let (mut starts, mut streams) = (0, 0);
         let mut wants = [false; MAX_LIVE + 1];
         let mut keeps = [false; MAX_LIVE + 1];
         for &index in &self.order {
             let voice = &self.voices[usize::from(index)];
             if real < self.caps.real {
                 real += 1;
+                if !matches!(voice.mode, Mode::Real(_)) {
+                    starts += 1;
+                    streams += usize::from(self.streamed.contains_key(&voice.sound));
+                }
                 wants[usize::from(index)] = true;
                 keeps[usize::from(index)] = true;
             } else if voice.can_wait() && waiting < self.caps.virtual_voices {
@@ -2224,25 +2397,18 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
         self.rings_owed = self.music_rings > 0 || self.speech_rings;
         self.speech_rings = false;
-        // The conversation's line starting on a stream is placed first, ahead of the frame's other asks for a ring.
-        let (voices, streamed) = (&self.voices, &self.streamed);
-        let speech = voices.iter().position(|voice| {
-            voice.protected && voice.mode == Mode::Asked && streamed.contains(&voice.sound)
-        });
-        if let Some(index) = speech {
-            self.place(index, wants[index], keeps[index]);
-        }
-        for index in (0..self.voices.len()).filter(|&index| Some(index) != speech) {
+        let compete = starts > self.free_slots.len() || streams > 1;
+        for place in 0..self.voices.len() {
+            let index = if compete { usize::from(self.order[place]) } else { place };
             self.place(index, wants[index], keeps[index]);
         }
         self.yield_rings();
-        self.voices.retain(Voice::live);
     }
 
     /// Every ring the stems of the score `music` would start take, if fewer are free (M6 U8b): the score waits for
     /// them, as the one playing plays on, rather than failing for want of a ring. None if it starts now.
     fn rings_for_music(&self, music: Option<MusicRequest<'_>>) -> usize {
-        let wanted = self.music.starting(music).filter(|sound| self.streamed.contains(sound)).count();
+        let wanted = self.music.starting(music).filter(|sound| self.streamed.contains_key(sound)).count();
         if wanted == 0 {
             return 0;
         }
@@ -2269,14 +2435,16 @@ impl<B: AudioBackend> AudioSystem<B> {
         // caps, whose ring comes back after its fade, not at all.
         // So is a ring a transition's left stems gave back (after U9's review), whose voices stop on the audio thread
         // a callback after the frame that ends them; counted until they surely have, even once they have.
-        let leaving = self.music.rings_coming().filter(|sound| self.streamed.contains(sound)).count();
+        let leaving = self.music.rings_coming().filter(|sound| self.streamed.contains_key(sound)).count();
         let coming = rings.saturating_sub(open) as usize + self.yielded.len() + leaving;
         for _ in coming..wanted {
             let (voices, streamed) = (&self.voices, &self.streamed);
             let lowest = (0..voices.len())
                 .filter(|&index| {
                     let voice = &voices[index];
-                    matches!(voice.mode, Mode::Real(_)) && !voice.protected && streamed.contains(&voice.sound)
+                    matches!(voice.mode, Mode::Real(_))
+                        && !voice.protected
+                        && streamed.contains_key(&voice.sound)
                 })
                 .max_by(|&a, &b| standing(&voices[a], &voices[b]));
             let Some(index) = lowest else { return };
@@ -2349,14 +2517,19 @@ impl<B: AudioBackend> AudioSystem<B> {
                 self.voices[index].mode = Mode::Gone;
                 self.stats.voices_stolen += 1;
             }
-            (Mode::Gone, ..) => {}
+            (Mode::Gone | Mode::DroppedStream, ..) => {}
         }
     }
 
     /// Whether the voice at `index`, asked for and now playing real or virtual, is its start's first to (M6 U4a):
     /// a start is one cue played, whichever of its voices the caps let in.
     fn first_to_play(&self, index: usize) -> bool {
+        let start = self.voices[index].start;
         start_before(&self.voices, index).all(|voice| !voice.playing())
+            && self.voices[index + 1..]
+                .iter()
+                .take_while(|voice| voice.start == start)
+                .all(|voice| !voice.playing())
     }
 
     /// Starts the voice at `index` in the mixer: one just asked for from its sound's start, a virtual one where
@@ -2365,7 +2538,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         let voice = self.voices[index];
         let revived = voice.mode == Mode::Virtual;
         // A stinger short of its line waits for it on the music's clock (M6 U9), even coming back.
-        let on_beat = voice.beat.filter(|_| voice.seconds < 0.0);
+        let on_beat = voice.beat;
         let once = VoiceStart { looped: voice.looped, on_beat, ..VoiceStart::once(voice.params, frozen) };
         let start = if revived && on_beat.is_none() {
             let from_seconds =
@@ -2375,7 +2548,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             once
         };
         // A ring freeing is for the score or the conversation's line waiting for it.
-        let refused = self.rings_owed && !voice.protected && self.streamed.contains(&voice.sound);
+        let refused = self.rings_owed && !voice.protected && self.streamed.contains_key(&voice.sound);
         let result = match self.free_slots.pop() {
             None => Err(StartError::MixerFull),
             Some(slot) if refused => {
@@ -2408,7 +2581,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             // while another streamed voice gives it one.
             Err(StartError::MixerFull)
                 if voice.protected
-                    && self.streamed.contains(&voice.sound)
+                    && self.streamed.contains_key(&voice.sound)
                     && self.stats.streams.rings > 0 =>
             {
                 self.speech_rings = true;
@@ -2425,7 +2598,12 @@ impl<B: AudioBackend> AudioSystem<B> {
                 match error {
                     StartError::UnknownSound(_) => self.count_unknown(|| error.to_string()),
                     StartError::MixerFull if revived => self.stats.voices_stolen += 1,
-                    StartError::MixerFull => self.stats.dropped_voice_limit += 1,
+                    StartError::MixerFull => {
+                        if self.streamed.contains_key(&voice.sound) && self.stats.streams.rings > 0 {
+                            self.voices[index].mode = Mode::DroppedStream;
+                        }
+                        self.stats.dropped_voice_limit += 1;
+                    }
                 }
             }
         }
@@ -2460,10 +2638,9 @@ impl<B: AudioBackend> AudioSystem<B> {
         let music = BusId::category(Bus::Music).index();
         for (bus, sent) in self.sent.iter_mut().enumerate() {
             let player_db = if bus == music { self.bus_volume_db[Bus::Music.index()] } else { 0.0 };
-            let rest_db = (self.mix.volume_db(bus) + player_db).max(SILENCE_DB);
-            let gain_db = (rest_db + self.mix.now(bus).gain_db).max(SILENCE_DB);
-            let moved = (gain_db - sent.gain_db).abs() > GAIN_STEP_DB
-                || (gain_db == rest_db && gain_db != sent.gain_db);
+            let rest_db = add_db(self.mix.volume_db(bus), player_db);
+            let gain_db = add_db(rest_db, self.mix.now(bus).gain_db);
+            let moved = gain_moved(gain_db, sent.gain_db) || (gain_db == rest_db && gain_db != sent.gain_db);
             if moved {
                 self.backend.set_bus_gain(BusId(bus as u16), gain_db, BUS_FADE);
                 sent.gain_db = gain_db;
@@ -2476,9 +2653,18 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.emitters.iter().any(|tracked| tracked.emitter.id == id && tracked.emitter.hitstop)
     }
 
-    /// What `voice` should sound like now, sending nothing to a room's reverb.
-    fn params_of(&self, voice: &Voice, listener: &Listener) -> VoiceParams {
-        self.heard(voice, listener).0
+    fn playable_pitch(&self, voice: &Voice, pitch: f32) -> f32 {
+        let Some(&(source, capacity)) = self.streamed.get(&voice.sound) else { return pitch };
+        let rate = self.stats.device.sample_rate;
+        let output = if rate == 0 { 48_000 } else { rate };
+        crate::voice_sound::stream_pitch(pitch, source, output, capacity)
+    }
+
+    /// The current gain, placement and share sent to the listener's room.
+    fn params_of(&self, voice: &Voice, frame: &AudioFrame<'_>) -> VoiceParams {
+        let (params, followed) = self.heard(voice, &frame.listener);
+        let send_db = add_db(self.send_of(voice, &frame.rooms), followed.send_db);
+        VoiceParams { send_db, ..params }
     }
 
     /// What its curves and blends make of `voice` now (M6 U4b), read from its emitter's parameters, then the
@@ -2511,12 +2697,12 @@ impl<B: AudioBackend> AudioSystem<B> {
             bus => self.bus_volume_db[bus.index()],
         };
         // What the cue asks for, its pick and its curves together, never passes the loudest a cue may ask for.
-        let asked_db = (voice.gain_db + followed.gain_db).min(MAX_VOLUME_DB);
-        let mut gain_db = asked_db + followed.tree_db + volume_db;
+        let asked_db = add_db(voice.gain_db, followed.gain_db).min(MAX_VOLUME_DB);
+        let mut gain_db = add_db(add_db(asked_db, followed.tree_db), volume_db);
         let mut pan = 0.0;
         if let (Some(position), Some(attenuation)) = (position, voice.attenuation) {
             let (distance, side) = relative(listener, position);
-            gain_db += attenuation.gain_db(distance);
+            gain_db = add_db(gain_db, attenuation.gain_db(distance));
             // Inside the near radius the sound surrounds the listener, so it eases to the center.
             let inside = if attenuation.near > 0.0 { (distance / attenuation.near).min(1.0) } else { 1.0 };
             pan = side * inside;
@@ -2525,14 +2711,15 @@ impl<B: AudioBackend> AudioSystem<B> {
         if let Place::On(id) = voice.place
             && let Some(tracked) = self.emitters.iter().find(|tracked| tracked.emitter.id == id)
         {
-            gain_db += tracked.emitter.share_db();
+            gain_db = add_db(gain_db, tracked.emitter.share_db());
         }
         if let HitstopResponse::Duck(db) = voice.hitstop
             && self.in_hitstop(voice)
         {
-            gain_db += db;
+            gain_db = add_db(gain_db, db);
         }
         let pitch = voice.pitch * self.mix.now(BusId::category(voice.bus).index()).pitch * followed.pitch;
+        let pitch = self.playable_pitch(voice, pitch);
         // Only a voice on an emitter is occluded (M6 U6): one flat or at a point has nothing measured for it. The
         // lower of its cutoff and the curves' wins (M6 U4b).
         let mut low_pass_hz = followed.low_pass_hz;
@@ -2540,7 +2727,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             && let Some(occlusion) = self.heard_occlusion(id)
         {
             let (occluded_db, occluded_hz) = occluded(curve, occlusion);
-            gain_db += occluded_db;
+            gain_db = add_db(gain_db, occluded_db);
             low_pass_hz = low_pass_hz.min(occluded_hz);
         }
         (VoiceParams { gain_db, pan, pitch, low_pass_hz, ..VoiceParams::NEUTRAL }, followed)
@@ -2575,6 +2762,9 @@ fn seconds(seconds: f32) -> Duration {
 fn relative(listener: &Listener, position: Vec3) -> (f32, f32) {
     let offset = position - listener.position;
     let distance = offset.length();
+    if !distance.is_finite() {
+        return (f32::INFINITY, 0.0);
+    }
     let right = listener.forward.cross(listener.up).normalize_or_zero();
     if distance <= f32::EPSILON || right == Vec3::ZERO {
         return (distance, 0.0);
@@ -2582,11 +2772,20 @@ fn relative(listener: &Listener, position: Vec3) -> (f32, f32) {
     (distance, (offset.dot(right) / distance).clamp(-1.0, 1.0))
 }
 
+/// The silence floor represents zero amplitude. No boost can bring it back.
+fn add_db(a: f32, b: f32) -> f32 {
+    if a > SILENCE_DB && b > SILENCE_DB { (a + b).max(SILENCE_DB) } else { SILENCE_DB }
+}
+
+fn gain_moved(now: f32, sent: f32) -> bool {
+    (now - sent).abs() > GAIN_STEP_DB || (now <= SILENCE_DB) != (sent <= SILENCE_DB)
+}
+
 fn moved(now: VoiceParams, sent: VoiceParams) -> bool {
-    (now.gain_db - sent.gain_db).abs() > GAIN_STEP_DB
+    gain_moved(now.gain_db, sent.gain_db)
         || (now.pan - sent.pan).abs() > PAN_STEP
         || (now.pitch - sent.pitch).abs() > PITCH_STEP
-        || (now.send_db - sent.send_db).abs() > GAIN_STEP_DB
+        || gain_moved(now.send_db, sent.send_db)
         || low_pass_moved(now.low_pass_hz, sent.low_pass_hz)
 }
 
@@ -2696,6 +2895,33 @@ mod tests {
         system.update(&frame(&[], &play(CueTarget::Flat)), &mut rng);
         assert_eq!(started(&mut system), VoiceParams::NEUTRAL);
         assert_eq!((system.stats().voices, system.stats().decoded_bytes), (1, 0));
+    }
+
+    #[test]
+    fn a_streamed_cue_and_its_playhead_share_the_combined_pitch_limit() {
+        let mut system = AudioSystem::new(MockBackend::new());
+        let mut mix = shipped();
+        mix.snapshots[0].buses[0].pitch = Some(4.0);
+        mix.snapshots[0].attack = 0.0;
+        system.set_mix(&mix).unwrap();
+        let sound =
+            Sound { sample_rate: 48_000, channels: 2, frames: 960_000, vorbis: Vec::new(), mouth: None };
+        system.add_streamed_sound(SOUND_A, Arc::new(sound));
+        system.add_cue(
+            CUE,
+            Cue {
+                pitch: [8.0; 2],
+                curves: vec![wet_curve(CurveTarget::Pitch, vec![point(0.0, 8.0)])],
+                ..plain_cue()
+            },
+        );
+        let mut rng = CueRng::new(1);
+        let cues = play(CueTarget::Flat);
+        let first = AudioFrame { world_time_scale: 0.2, ..frame(&[], &cues) };
+        system.update(&first, &mut rng);
+        assert_eq!(started(&mut system).pitch, 63.0);
+        system.update(&AudioFrame { cues: &[], ..first }, &mut rng);
+        assert!((system.voices[0].seconds - f64::from(FRAME) * 63.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3350,6 +3576,20 @@ mod tests {
     }
 
     #[test]
+    fn a_session_restart_reaches_a_running_mixer_once() {
+        let mut system = system_with(plain_cue());
+        system.set_audio_session(false, true);
+        system.set_audio_session(false, false);
+        assert_eq!(system.backend_mut().take_calls(), [MockCall::Resume]);
+        system.set_audio_session(true, false);
+        system.set_audio_session(false, true);
+        assert_eq!(system.backend_mut().take_calls(), [MockCall::Suspend, MockCall::Resume]);
+        system.set_background(true);
+        system.set_audio_session(false, true);
+        assert_eq!(system.backend_mut().take_calls(), [MockCall::Suspend]);
+    }
+
+    #[test]
     fn background_and_interruptions_suspend_once_and_resume_when_both_end() {
         let mut system = system_with(plain_cue());
         let mut rng = CueRng::new(1);
@@ -3715,6 +3955,53 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_single_slot_goes_to_the_best_claim_including_decoded_speech() {
+        let mut system = speaker(1.0);
+        system.add_cue(OTHER, Cue { priority: 255, play: CueNode::Sound(SOUND_B), ..plain_cue() });
+        system.free_slots.truncate(1);
+        let cues = [CueRequest::new(OTHER, CueTarget::Flat)];
+        system.update(&AudioFrame { speech: greet(1, false), ..frame(&[], &cues) }, &mut CueRng::new(1));
+        assert_eq!(started_sounds(&system.backend_mut().take_calls()), [SOUND_A]);
+    }
+
+    #[test]
+    fn a_quietest_limit_follows_the_incumbents_new_position() {
+        let mut rng = CueRng::new(1);
+        for (from, to, steals) in [(1.0, 19.0, 1), (19.0, 1.0, 0)] {
+            let mut system = system_with(Cue {
+                limit: Some(Limit { max: 1, rule: LimitRule::StopQuietest }),
+                ..placed_cue()
+            });
+            system.update(&frame(&[actor_at(Vec3::NEG_Z * from)], &play(CueTarget::On(ACTOR))), &mut rng);
+            system.update(
+                &frame(&[actor_at(Vec3::NEG_Z * to)], &play(CueTarget::At(Vec3::NEG_Z * 5.0))),
+                &mut rng,
+            );
+            assert_eq!(system.stats().voices_stolen, steals);
+        }
+    }
+
+    #[test]
+    fn a_boost_cannot_undo_silence_and_a_bad_position_can_recover() {
+        let mut system = system_with(Cue { volume_db: [MAX_VOLUME_DB; 2], ..placed_cue() });
+        let mut rng = CueRng::new(1);
+        let here = actor_at(Vec3::NEG_Z);
+        system.set_bus_volume(Bus::Sfx, 0.0);
+        system.update(&frame(&[here], &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_eq!(started(&mut system).gain_db, SILENCE_DB);
+        system.set_bus_volume(Bus::Sfx, 1.0);
+        for emitter in [actor_at(Vec3::NEG_Z * 21.0), Emitter { share: 0.0, ..here }, actor_at(Vec3::NAN)] {
+            system.update(&frame(&[emitter], &[]), &mut rng);
+            assert_eq!(system.voices[0].params.gain_db, SILENCE_DB);
+            assert!(system.voices[0].params.pan.is_finite());
+        }
+        system.update(&frame(&[here], &[]), &mut rng);
+        assert_eq!(moved_to(&mut system).expect("back in range").gain_db, MAX_VOLUME_DB);
+        assert!(gain_moved(SILENCE_DB, SILENCE_DB + 0.001));
+        assert_eq!(add_db(SILENCE_DB, MAX_VOLUME_DB), SILENCE_DB);
+    }
+
     /// M6 U3: a cue's own limit, by each of its rules.
     #[test]
     fn a_cues_limit_makes_room_by_its_rule() {
@@ -3896,6 +4183,55 @@ mod tests {
         assert_eq!(system.speaking(), None);
     }
 
+    #[test]
+    fn a_longer_layer_still_holds_and_ends_after_the_lead() {
+        let mut system = speaker(1.0);
+        system.add_cue(
+            CUE,
+            Cue {
+                play: CueNode::Layer(vec![CueNode::Sound(SOUND_A), CueNode::Sound(SOUND_B)]),
+                bus: Bus::Voice,
+                ..plain_cue()
+            },
+        );
+        let mut rng = CueRng::new(1);
+        say(&mut system, greet(1, false), &mut rng);
+        system.backend_mut().finish(VoiceSlot(0));
+        system.backend_mut().take_calls();
+        for held in [true, false] {
+            say(&mut system, greet(1, held), &mut rng);
+            assert!(
+                system
+                    .backend_mut()
+                    .take_calls()
+                    .contains(&MockCall::FreezeVoice { slot: VoiceSlot(1), frozen: held })
+            );
+        }
+        say(&mut system, None, &mut rng);
+        assert_eq!(stopped(&system.backend_mut().take_calls()), [(VoiceSlot(1), STOP_FADE)]);
+    }
+
+    #[test]
+    fn captions_take_the_initial_pitch_curve_and_require_a_voice() {
+        let mut system = speaker(1.0);
+        let line = [LineRequest { line: LineKey::of("greet"), target: CueTarget::Flat }];
+        let mut rng = CueRng::new(1);
+        let cue = Cue {
+            bus: Bus::Voice,
+            curves: vec![wet_curve(CurveTarget::Pitch, vec![point(0.0, 0.5), point(1.0, 2.0)])],
+            ..plain_cue()
+        };
+        system.add_cue(CUE, cue);
+        for (wet, expected) in [(0.0, 0.02), (1.0, 0.005)] {
+            let parameters = FrameParameters::NONE.with(WET, ParameterValue::Number(wet));
+            system.update(&AudioFrame { lines: &line, parameters, ..frame(&[], &[]) }, &mut rng);
+            assert!((system.heard_lines()[0].seconds - expected).abs() < 1e-6);
+        }
+        system.set_voice_caps(VoiceCaps { real: 1, virtual_voices: 0 });
+        system.update(&AudioFrame { lines: &line, ..frame(&[], &[]) }, &mut rng);
+        assert!(system.heard_lines().is_empty());
+    }
+
     /// M6 U14: a frame's heard lines are the lines it started, each its sound's length over its cue's pitch; a
     /// line its cue's limit refuses isn't one, and the next update, asking none, clears them.
     #[test]
@@ -3997,7 +4333,7 @@ mod tests {
         let long = |play, priority| Cue { play, priority, ..plain_cue() };
         system.add_cue(OTHER, long(CueNode::Sound(LONG), 200));
         system.add_cue(CUE, long(CueNode::Layer(vec![CueNode::Sound(LONG), CueNode::Sound(LONG)]), 10));
-        system.add_cue(SINGLE, long(CueNode::Sound(LONG), 10));
+        system.add_cue(SINGLE, long(CueNode::Sound(LONG), 1));
         let mut rng = CueRng::new(1);
         let live = |system: &AudioSystem<MockBackend>| {
             let stats = system.stats();
@@ -4011,6 +4347,27 @@ mod tests {
         assert_eq!((live(&system), system.stats().dropped_voice_limit), (MAX_LIVE, 2));
         ask(&mut system, CUE, CueTarget::Flat, &mut rng);
         assert_eq!((live(&system), system.stats().dropped_voice_limit), (MAX_LIVE, 4));
+        assert_eq!(system.stats().voices_stolen, 0, "one eligible victim cannot make two places");
+    }
+
+    #[test]
+    fn only_placed_starts_are_listed_and_move_the_sequence() {
+        let mut system = AudioSystem::new(MockBackend::new());
+        let play = CueNode::Sequence(vec![CueNode::Sound(SOUND_A), CueNode::Sound(SOUND_B)]);
+        system.add_cue(CUE, Cue { play, ..plain_cue() });
+        system.set_voice_caps(VoiceCaps { real: 1, virtual_voices: 0 });
+        let mut rng = CueRng::new(1);
+        ask(&mut system, CUE, CueTarget::Flat, &mut rng);
+        assert!(system.started_cues().is_empty(), "missing sound");
+        system.add_sound(SOUND_A, &decoded());
+        system.add_sound(SOUND_B, &decoded());
+        let both = [CueRequest::new(CUE, CueTarget::Flat); 2];
+        system.update(&frame(&[], &both), &mut rng);
+        assert_eq!(system.started_cues().len(), 1);
+        assert_eq!(system.started_cues()[0].sounds(), [SOUND_A]);
+        system.backend_mut().finish(VoiceSlot(0));
+        ask(&mut system, CUE, CueTarget::Flat, &mut rng);
+        assert_eq!(system.started_cues()[0].sounds(), [SOUND_B]);
     }
 
     /// M6 U4a: a start refused by its limit moves its sequence on by nothing, so asking every frame while one
@@ -4311,6 +4668,23 @@ mod tests {
         system.update(&at(Vec3::ZERO, &rooms, &[], &[]), &mut rng);
         assert_eq!(rooms_asked(&system.backend_mut().take_calls()), [(None, fade)]);
         assert_eq!((system.stats().room_changes, system.stats().reverbs_unknown), (2, 0));
+    }
+
+    #[test]
+    fn the_latest_room_controls_the_exit_fade_even_with_the_same_reverb() {
+        let mut system = system_with(plain_cue());
+        system.set_mix(&shipped()).unwrap();
+        let mut rng = CueRng::new(1);
+        let [first] = shelter("shelter");
+        let second = crate::Room { position: Vec3::X * 5.0, fade: 0.1, ..first };
+        let rooms = [first, second];
+        for point in [first.position, second.position, Vec3::ZERO] {
+            system.update(&at(point, &rooms, &[], &[]), &mut rng);
+        }
+        assert_eq!(
+            rooms_asked(&system.backend_mut().take_calls()),
+            [(Some(0.72), Duration::from_secs_f32(first.fade)), (None, Duration::from_secs_f32(second.fade)),]
+        );
     }
 
     /// M6 U5: a room naming a reverb the mix hasn't plays none, counted once a visit.

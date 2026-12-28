@@ -1047,8 +1047,11 @@ impl Checker {
             self.add(TRACK, format!("attack `{name}`'s weight is {}, not 0 or above", attack.weight));
         }
         let Reach { near, best, far } = attack.reach;
-        if !(near.is_finite() && far.is_finite() && near <= best && best <= far && near < far) {
-            self.add(TRACK, format!("attack `{name}`'s reach {near}, {best}, {far} isn't in order"));
+        if !attack.reach.is_usable() {
+            self.add(
+                TRACK,
+                format!("attack `{name}`'s reach {near}, {best}, {far} is unordered or unreachable"),
+            );
         }
         let Against { free, swinging, opening, reacting, untouchable } = attack.against;
         if ![free, swinging, opening, reacting, untouchable].iter().all(|at| at.is_finite() && *at >= 0.0) {
@@ -2633,6 +2636,24 @@ mod tests {
                 from: 12,
                 to: 20,
             }),
+        }
+    }
+
+    #[test]
+    fn attack_reach_must_score_some_nonnegative_distance() {
+        let source = slice();
+        let set = source.compile().unwrap();
+        for (best, far, valid) in
+            [(-1.0, -0.5, false), (-1.0, 0.0, false), (0.0, 0.0, true), (0.0, 2.0, true), (-1.0, 2.0, true)]
+        {
+            let reach = Reach { near: -2.0, best, far };
+            let mut brain = good_brain();
+            let mut compiled = source.compile_brain(&brain).unwrap();
+            brain.attacks[0].reach = reach;
+            compiled.attacks[0].reach = reach;
+            assert_eq!(source.compile_brain(&brain).is_ok(), valid, "{reach:?}");
+            assert_eq!(set.check_brain(&compiled).is_ok(), valid, "{reach:?}");
+            assert_eq!(reach.at(0.0) > 0.0, valid);
         }
     }
 

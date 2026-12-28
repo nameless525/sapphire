@@ -51,17 +51,39 @@ impl SpringBones {
         rig: &ArchivedCharacterRig,
         responses: &[WindResponse],
     ) -> Result<(), WindError> {
-        self.wind_responses.fill(0.0);
-        self.wind_chains = 0;
-        let found = self.wind_from(rig, responses);
-        if found.is_err() {
+        if let Err(error) = Self::validate_wind(rig, responses) {
+            if self.wind_chains > 0 {
+                self.wake();
+            }
             self.wind_responses.fill(0.0);
             self.wind_chains = 0;
+            return Err(error);
         }
-        found
+        let mut changed = false;
+        self.wind_chains = 0;
+        for spring in rig.springs.iter() {
+            let response = responses
+                .iter()
+                .find(|entry| entry.chains.iter().any(|name| name == spring.name.as_str()))
+                .map_or(0.0, |entry| entry.response);
+            let mut leans = false;
+            for joint in spring.joints.iter() {
+                let joint = joint.joint.to_native();
+                if let Ok(swing) = self.swings.binary_search_by_key(&joint, |swing| swing.joint) {
+                    changed |= self.wind_responses[swing] != response;
+                    self.wind_responses[swing] = response;
+                    leans |= response > 0.0;
+                }
+            }
+            self.wind_chains += u32::from(leans);
+        }
+        if changed {
+            self.wake();
+        }
+        Ok(())
     }
 
-    fn wind_from(&mut self, rig: &ArchivedCharacterRig, responses: &[WindResponse]) -> Result<(), WindError> {
+    fn validate_wind(rig: &ArchivedCharacterRig, responses: &[WindResponse]) -> Result<(), WindError> {
         for (index, entry) in responses.iter().enumerate() {
             // Written so a NaN fails.
             if !(0.0..=MAX_WIND_RESPONSE).contains(&entry.response) {
@@ -76,20 +98,7 @@ impl SpringBones {
                 if named_before {
                     return Err(WindError::RepeatedChain(name.clone()));
                 }
-                let mut any = false;
-                for spring in rig.springs.iter().filter(|spring| spring.name.as_str() == name) {
-                    any = true;
-                    let mut leans = false;
-                    for joint in spring.joints.iter() {
-                        let joint = joint.joint.to_native();
-                        if let Ok(swing) = self.swings.binary_search_by_key(&joint, |swing| swing.joint) {
-                            self.wind_responses[swing] = entry.response;
-                            leans |= entry.response > 0.0;
-                        }
-                    }
-                    self.wind_chains += u32::from(leans);
-                }
-                if !any {
+                if !rig.springs.iter().any(|spring| spring.name.as_str() == name) {
                     return Err(WindError::UnknownChain(name.clone()));
                 }
             }

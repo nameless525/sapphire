@@ -14,6 +14,15 @@ fn specs_dir() -> PathBuf {
     repo().join("tools/sounds")
 }
 
+#[test]
+fn four_beats_at_120_bpm_decode_to_exactly_one_bar() {
+    assert_eq!(SAMPLE_RATE, 24_000);
+    let samples = (0..48_000).map(|frame| (frame as f32 * 0.12).sin() * 0.4).collect();
+    let stem = Generated { path: "one_bar.ogg".to_owned(), samples, looped: true };
+    let bytes = stem.bytes().expect("a complete bar");
+    assert_eq!(decode_vorbis(&bytes).unwrap().frames(), 48_000);
+}
+
 /// Every committed spec's file, made.
 fn generated() -> Vec<Generated> {
     read_all(&specs_dir()).unwrap().iter().map(|(_, sound)| generate(sound)).collect()

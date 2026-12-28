@@ -297,6 +297,7 @@ struct Profile {
 #[derive(Clone, Debug, PartialEq)]
 struct State {
     angles: Angles,
+    /// Combined chest-space turn on the last draw, including holds.
     total_root: Option<Quat>,
     previous: Vec<Vec3>,
     patch: Vec<Option<usize>>,
@@ -688,6 +689,11 @@ fn total_root(parent: Quat, angles: Angles, p8_root: Quat) -> Quat {
     (parent * Quat::from_scaled_axis(angles[0]) * parent.inverse() * p8_root).normalize()
 }
 
+pub(super) struct Step {
+    pub elapsed: Option<f32>,
+    pub draw_dt: f32,
+}
+
 fn project(
     mut target: Angles,
     previous: Angles,
@@ -695,23 +701,32 @@ fn project(
     parent: Quat,
     p8_root: Quat,
     dt: f32,
+    draw_dt: f32,
 ) -> Angles {
     for i in 0..LINKS {
         target[i] = target[i].clamp_length_max(MAX_ANGLE[i].to_radians());
         target[i] = previous[i] + (target[i] - previous[i]).clamp_length_max((MAX_RATE[i] * dt).to_radians());
     }
-    let step = MAX_RATE[0] * dt;
-    let candidate = limited_turn(previous_root, total_root(parent, target, p8_root), step);
+    let step = MAX_RATE[0] * draw_dt;
+    let requested = total_root(parent, target, p8_root);
     let feasible = |root| {
         degrees_between(root, p8_root) <= MAX_ANGLE[0] + 0.0001
             && degrees_between(root, Quat::IDENTITY) <= 28.0001
     };
+    if feasible(requested) && degrees_between(previous_root, requested) <= step + 0.00001 {
+        return target;
+    }
+    let candidate = limited_turn(previous_root, requested, step);
     let root = if feasible(candidate) {
         candidate
     } else {
-        // P8 already obeys the same rate and global extent. Moving from the
-        // previous combined correction toward P8 gives a feasible anchor.
+        // bound_primary leaves P8 within one step plus the supplement. Never
+        // start the search outside that supplement, even after roundoff.
         let anchor = limited_turn(previous_root, p8_root, step);
+        if !feasible(anchor) {
+            target[0] = Vec3::ZERO;
+            return target;
+        }
         let (mut best, mut invalid) = (anchor, candidate);
         for _ in 0..6 {
             let middle = best.slerp(invalid, 0.5).normalize();
@@ -811,10 +826,31 @@ impl Residual {
         self.profile.locks.iter().flat_map(|lock| lock.joints).find(|&joint| conflicts(joint))
     }
 
-    /// Writes the locks' turns, and the hand's, as the last solve left them.
-    pub(super) fn hold(&mut self, pose: &mut CharacterPose) {
+    /// Leave room for the residual to meet the combined rate and both angle bounds,
+    /// even when the primary has accumulated several ticks since its last solve.
+    pub(super) fn bound_primary(&self, strand: usize, rotation: &mut Quat, draw_dt: f32) {
+        if let Some(index) = self.profile.locks.iter().position(|lock| lock.strand == strand)
+            && let Some(previous) = self.locks[index].total_root
+        {
+            *rotation = limited_turn(previous, *rotation, MAX_RATE[0] * draw_dt + MAX_ANGLE[0]);
+        }
+    }
+
+    /// Hold the last solve, reprojecting its root against the current primary and parent.
+    pub(super) fn hold(
+        &mut self,
+        pose: &mut CharacterPose,
+        chest: Affine3A,
+        strands: &[Strand],
+        draw_dt: f32,
+    ) {
         let mut wrote = false;
-        for (lock, state) in self.profile.locks.iter().zip(&self.locks) {
+        for (lock, state) in self.profile.locks.iter().zip(&mut self.locks) {
+            let parent = Link::current(lock.joints[0], pose, chest).parent;
+            let p8 = strands[lock.strand].relief.rotation;
+            let previous = state.total_root.unwrap_or(p8);
+            state.angles = project(state.angles, state.angles, previous, parent, p8, 0.0, draw_dt);
+            state.total_root = Some(total_root(parent, state.angles, p8));
             for (&joint, angle) in lock.joints.iter().zip(state.angles) {
                 if angle.length_squared() <= 1.0e-12 {
                     continue;
@@ -841,7 +877,7 @@ impl Residual {
         strands: &[Strand],
         tee: &[Vec3],
         previous_tee: &[Vec3],
-        elapsed: Option<f32>,
+        Step { elapsed, draw_dt }: Step,
     ) {
         let dt = elapsed.unwrap_or(0.0).clamp(0.0, 2.0);
         let horizon = elapsed
@@ -919,10 +955,11 @@ impl Residual {
                         parents[0].parent,
                         p8,
                         dt,
+                        draw_dt,
                     );
                 }
             }
-            state.angles = project(target, state.angles, prev_root, parents[0].parent, p8, dt);
+            state.angles = project(target, state.angles, prev_root, parents[0].parent, p8, dt, draw_dt);
             state.total_root = Some(total_root(parents[0].parent, state.angles, p8));
             if dt > 0.0 || elapsed.is_none() || !self.history {
                 for (&sample, prior) in samples.iter().zip(&mut state.previous) {
@@ -952,14 +989,17 @@ impl Residual {
             distal.apply(pose, chest, lock, self.locks[index].angles, dt, |pose, links| {
                 // The hand response may use only clearance the incumbent fit leaves
                 // available on its current tee and bare-skin patches.
-                lock.samples.iter().all(|sample| {
-                    let posed = posed_sample(sample, pose.model(), chest);
-                    let (before, _) =
-                        here.contact(&profile.nodes, profile.leg_root, base_position(posed), None);
-                    let after = sample_position(posed, links).0;
-                    let (after, _) = here.contact(&profile.nodes, profile.leg_root, after, None);
-                    after.depth <= before.depth + 0.001
-                })
+                lock.samples
+                    .iter()
+                    .map(|sample| {
+                        let posed = posed_sample(sample, pose.model(), chest);
+                        let (before, _) =
+                            here.contact(&profile.nodes, profile.leg_root, base_position(posed), None);
+                        let after = sample_position(posed, links).0;
+                        let (after, _) = here.contact(&profile.nodes, profile.leg_root, after, None);
+                        after.depth - (before.depth + 0.001)
+                    })
+                    .fold(0.0, f32::max)
             });
         }
     }

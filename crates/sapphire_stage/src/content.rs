@@ -4671,7 +4671,8 @@ impl Content {
             locale: locale.to_owned(),
             voices: voices.to_vec(),
             step: Residing::Mounting,
-            asked: Vec::new(),
+            packs: [AUDIO_PACK.to_owned(), voice::pack_name(BASE_VOICE_LANGUAGE), voice::pack_name(locale)],
+            asked: [false; 3],
             tables: Vec::new(),
             cues: Vec::new(),
             sounds: Vec::new(),
@@ -4686,41 +4687,18 @@ impl Content {
         &mut self,
         residency: &mut VoiceResidency,
     ) -> Option<Result<(), AppInitError>> {
-        let locale = residency.locale.clone();
+        let locale = residency.locale.as_str();
         let failed = |error: &dyn std::fmt::Display| {
             AppInitError::msg(format!("the voice language {locale}: {error}"))
         };
         loop {
             match residency.step {
                 Residing::Mounting => {
-                    let packs = [
-                        AUDIO_PACK.to_owned(),
-                        voice::pack_name(BASE_VOICE_LANGUAGE),
-                        voice::pack_name(&locale),
-                    ];
                     let mut mounting = false;
-                    for pack in &packs {
-                        let (step, why) = {
-                            let state = self.server.mount_state(pack);
-                            let why = match &state {
-                                MountState::Failed(error) => error.to_string(),
-                                _ => String::new(),
-                            };
-                            (mount_step(&state, residency.asked.contains(pack)), why)
-                        };
-                        match step {
-                            MountStep::Mounted => {}
-                            MountStep::Wait => mounting = true,
-                            MountStep::Fail => {
-                                return Some(Err(failed(&format!("the pack `{pack}`: {why}"))));
-                            }
-                            MountStep::Mount => {
-                                if let Err(error) = self.server.mount(pack) {
-                                    return Some(Err(failed(&format!("the pack `{pack}`: {error}"))));
-                                }
-                                residency.asked.push(pack.clone());
-                                mounting = true;
-                            }
+                    for (pack, asked) in residency.packs.iter().zip(&mut residency.asked) {
+                        match poll_pack(&mut self.server, pack, asked) {
+                            Ok(ready) => mounting |= !ready,
+                            Err(error) => return Some(Err(failed(&error))),
                         }
                     }
                     if mounting {
@@ -4728,8 +4706,7 @@ impl Content {
                     }
                     // The chosen pack's tables alone: a table brings its cues and their sounds, and another
                     // language's would read its whole pack again.
-                    let chosen =
-                        self.server.assets_of_kind(&voice::pack_name(&locale), AssetKind::VoiceLines);
+                    let chosen = self.server.assets_of_kind(&residency.packs[2], AssetKind::VoiceLines);
                     residency.voices.retain(|id| chosen.contains(id));
                     for &id in &residency.voices {
                         match self.server.load_with::<VoiceLines>(id, LoadPriority::Prefetch) {
@@ -4802,6 +4779,65 @@ impl Content {
             Some(LoadState::Loading) => Some("still loading".to_owned()),
             None => Some("not loaded by its language's residency".to_owned()),
         }
+    }
+
+    /// Waits across updates for the audio pack, cues and their sounds. Failed cues are skipped
+    /// before the read so a missing asset never starts a synchronous retry on the frame.
+    pub(crate) fn poll_zone_cues(
+        &mut self,
+        load: &mut ZoneResidency,
+    ) -> Option<Result<Vec<AssetId>, String>> {
+        if load.cues.is_none() {
+            match poll_pack(&mut self.server, AUDIO_PACK, &mut load.asked) {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(error) => return Some(Err(error)),
+            }
+            load.cues = Some(
+                load.ids
+                    .iter()
+                    .filter_map(|&id| self.server.load_with::<Cue>(id, LoadPriority::Prefetch).ok())
+                    .collect(),
+            );
+        }
+        let cues = load.cues.as_ref()?;
+        if !all_settled(&self.server, cues) {
+            return None;
+        }
+        if load.sounds.is_none() {
+            let mut ids = Vec::new();
+            for cue in cues {
+                if let Some(cue) = self.server.get(cue) {
+                    ids.extend(cue.to_owned_cue().sounds());
+                }
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            load.sounds = Some(
+                ids.into_iter()
+                    .filter_map(|id| self.server.load_with::<Sound>(id, LoadPriority::Prefetch).ok())
+                    .collect(),
+            );
+        }
+        let sounds = load.sounds.as_ref()?;
+        if !all_settled(&self.server, sounds) {
+            return None;
+        }
+        let ready_sound = |id: &AssetId| {
+            sounds.iter().any(|sound| sound.id() == *id && self.server.state(sound) == LoadState::Ready)
+        };
+        load.ids.retain(|id| {
+            let ready = cues
+                .iter()
+                .find(|cue| cue.id() == *id)
+                .and_then(|cue| self.server.get(cue))
+                .is_some_and(|cue| cue.to_owned_cue().sounds().iter().all(ready_sound));
+            if !ready {
+                tracing::warn!(target: LOG_TARGET, cue = %id, "a zone's ambience cue didn't load");
+            }
+            ready
+        });
+        Some(Ok(std::mem::take(&mut load.ids)))
     }
 
     /// Whether asset `id` is resident in the asset server: loaded and ready.
@@ -5660,14 +5696,31 @@ pub fn newest_text<'a>(files: impl Iterator<Item = &'a PathBuf>) -> Option<Strin
     std::fs::read_to_string(files.max_by_key(modified)?).ok()
 }
 
+/// Holds a zone's ambient cues and their sounds until they're copied into a decode job.
+#[derive(Default)]
+pub(crate) struct ZoneResidency {
+    ids: Vec<AssetId>,
+    asked: bool,
+    cues: Option<Vec<Handle<Cue>>>,
+    sounds: Option<Vec<Handle<Sound>>>,
+}
+
+impl ZoneResidency {
+    pub(crate) fn new(ids: Vec<AssetId>) -> Self {
+        Self { ids, ..Self::default() }
+    }
+}
+
 /// A voice language's lines on their way to residency ([`Content::request_voice_language`], M6 U13b), the handles
 /// holding what's loaded so far.
 pub struct VoiceResidency {
     locale: String,
     voices: Vec<AssetId>,
     step: Residing,
-    /// The packs it asked to mount: a failure of one of them is its own, and one found failed before is asked again.
-    asked: Vec<String>,
+    /// Audio, base voices and the chosen language's voices, fixed throughout the request.
+    packs: [String; 3],
+    /// A failure of a pack it asked for is its own, and one found failed before is asked again.
+    asked: [bool; 3],
     tables: Vec<Handle<VoiceLines>>,
     cues: Vec<Handle<Cue>>,
     sounds: Vec<Handle<Sound>>,
@@ -5707,6 +5760,24 @@ fn mount_step(state: &MountState<'_>, asked: bool) -> MountStep {
     }
 }
 
+/// Starts an audio pack mount once and polls it without advancing or waiting on the server.
+fn poll_pack(server: &mut AssetServer, pack: &str, asked: &mut bool) -> Result<bool, String> {
+    let state = server.mount_state(pack);
+    match mount_step(&state, *asked) {
+        MountStep::Mounted => Ok(true),
+        MountStep::Wait => Ok(false),
+        MountStep::Fail => {
+            let MountState::Failed(error) = state else { unreachable!() };
+            Err(format!("the pack `{pack}`: {error}"))
+        }
+        MountStep::Mount => {
+            server.mount(pack).map_err(|error| format!("the pack `{pack}`: {error}"))?;
+            *asked = true;
+            Ok(false)
+        }
+    }
+}
+
 /// Whether a pack in `state` is the server's to let go of: mounted, on its way or failed, so an unmount cancels a
 /// pending mount and forgets a failed one.
 fn lets_go(state: &MountState<'_>) -> bool {
@@ -5718,6 +5789,53 @@ mod voice_mount_tests {
     use std::io;
 
     use super::*;
+
+    #[test]
+    fn a_pending_voice_mount_allocates_nothing_between_updates() {
+        let mut content = new_renderer_tests::content();
+        let mut voice = content.request_voice_language("ja", &[]);
+        assert!(content.poll_voice_language(&mut voice).is_none());
+        let (_, counts) = sapphire_core::alloc::count_in_scope(|| {
+            for _ in 0..8 {
+                assert!(content.poll_voice_language(&mut voice).is_none());
+            }
+        });
+        assert_eq!(counts.allocations, 0);
+    }
+
+    #[test]
+    fn zone_prefetch_waits_for_updates_and_leaves_only_the_missing_cue_out() {
+        use sapphire_assets::MemoryPackSource;
+        use sapphire_assets::cue::CueNode;
+        use sapphire_assets::pack::{Codec, PackAsset, write_pack};
+        let [good, take, missing] = [12, 13, 14].map(|n| AssetId::from_bytes([n; 16]));
+        let source = MemoryPackSource::new();
+        let cue = Cue { play: CueNode::one_of(vec![take]), ..Cue::default() };
+        let sound =
+            Sound::from_vorbis(include_bytes!("../../../content/vo/en/perfect-dodge.ogg").to_vec()).unwrap();
+        let pack = vec![
+            PackAsset::encode(good, AssetKind::Cue, Codec::Lz4, &cue.to_cooked().unwrap(), vec![take], 3)
+                .unwrap(),
+            PackAsset::encode(take, AssetKind::Sound, Codec::Lz4, &sound.to_cooked().unwrap(), vec![], 3)
+                .unwrap(),
+        ];
+        source.insert(AUDIO_PACK, write_pack(pack).unwrap());
+        let mut content = new_renderer_tests::content_over(source);
+        let mut load = ZoneResidency::new(vec![missing, good]);
+        for _ in 0..8 {
+            assert!(content.poll_zone_cues(&mut load).is_none());
+        }
+        for _ in 0..2_000 {
+            content.server.update();
+            if let Some(result) = content.poll_zone_cues(&mut load) {
+                assert_eq!(result.unwrap(), [good]);
+                assert!(content.is_resident(take));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("audio pack did not settle");
+    }
 
     /// A residency asks for a pack never asked for, waits on one mounting, and asks again for one that failed
     /// before it, which a new mount clears: only its own failure fails it (M6 U13b).

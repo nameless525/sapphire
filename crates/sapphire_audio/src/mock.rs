@@ -125,6 +125,8 @@ pub struct MockBackend {
     segment_held: bool,
     music_beats: Option<f64>,
     refuse_mixes: bool,
+    #[cfg(test)]
+    pub(crate) fail_music: Option<StartError>,
 }
 
 impl MockBackend {
@@ -282,6 +284,10 @@ impl AudioBackend for MockBackend {
     }
 
     fn load_music(&mut self, tempo_bpm: f32, stems: &[StemStart], fade: Duration) -> Result<(), StartError> {
+        #[cfg(test)]
+        if let Some(error) = self.fail_music.take() {
+            return Err(error);
+        }
         if let Some(stem) = stems.iter().find(|stem| !self.sounds.contains_key(&stem.sound)) {
             return Err(StartError::UnknownSound(stem.sound));
         }

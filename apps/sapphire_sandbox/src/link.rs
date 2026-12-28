@@ -102,7 +102,7 @@ pub(crate) struct Link {
     captures: Vec<Responder>,
     /// Audio reports waiting for the frame's audio update (M6 U12b): [`Self::serve_audio`] answers them.
     audio_asks: Vec<Responder>,
-    /// A pushed pack landed since the last [`Self::serve_audio`], which adds again what it changed in the mixer.
+    /// A disk or pushed pack landed since the last [`Self::serve_audio`], which adds again what it changed in the mixer.
     audio_pack_landed: bool,
     /// Terrain pushes taken (M6 W14b), with the tiles they gave the renderer and the colliders they swapped.
     terrain: TerrainApplied,
@@ -388,7 +388,12 @@ impl Link {
         self.errors.drain(..excess);
     }
 
-    /// The frame's audio, after its update (M6 U12b): adds again what a pushed pack landed since the last call
+    /// A successful disk remount uses the same once-per-frame comparison as a pack push.
+    pub fn disk_pack_changed(&mut self) {
+        self.audio_pack_landed = true;
+    }
+
+    /// The frame's audio, after its update (M6 U12b): adds again what a pack landed since the last call
     /// changed in the mixer, notes the cooked hashes of what the mixer holds that it hasn't yet (what the next pack is
     /// compared with), and answers the audio reports asked for. An app with no audio answers each with an empty
     /// report. Nothing allocates but a report.
@@ -409,10 +414,10 @@ impl Link {
         if landed {
             match audio.reload_changed(content, renderer, gpu) {
                 Ok(reloaded) if !reloaded.is_empty() => {
-                    tracing::info!(target: LOG_TARGET, ?reloaded, "live link's pack changed the mixer's audio");
+                    tracing::info!(target: LOG_TARGET, ?reloaded, "a pack changed the mixer's audio");
                 }
                 Ok(_) => {}
-                Err(error) => self.errors.push(format!("a pushed pack's audio: {error}")),
+                Err(error) => self.errors.push(format!("a pack's audio: {error}")),
             }
         } else {
             audio.note_new(content);

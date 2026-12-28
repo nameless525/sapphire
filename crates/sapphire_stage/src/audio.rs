@@ -102,7 +102,7 @@ use sapphire_world::weather::lightning::{MAX_THUNDERS, Thunder};
 use sapphire_zone::CookedZoneSounds;
 
 use crate::LOG_TARGET;
-use crate::content::{BASE_VOICE_LANGUAGE, Content, VoiceResidency};
+use crate::content::{BASE_VOICE_LANGUAGE, Content, VoiceResidency, ZoneResidency};
 use crate::scene::Scene;
 
 pub mod ambience;
@@ -139,9 +139,9 @@ const PAUSED: [Name; 1] = [PAUSE_SNAPSHOT];
 /// The parameters the game sets for its cues, by name (M6 U12a): a cue's curve, blend or switch reading a name none
 /// of these is hears its default, which the editor's audio pane flags as nothing setting it, since a misspelled name
 /// is silent otherwise. A footstep's [`SURFACE`](sapphire_audio::SURFACE), from the ground its clip's foot lands on
-/// (M6 A6), is the one so far; a zone's ambience (U7) adds what it sets from the weather here as it sets it. A
-/// score's intensity is the score's own name for a frame parameter, so it isn't one of these.
-pub const GAME_PARAMETERS: &[&str] = &["surface"];
+/// (M6 A6), and the frame parameters set by the zone's ambience (U7). A score names its own intensity.
+pub const GAME_PARAMETERS: &[&str] =
+    &["surface", "hour", "wetness", "precipitation", "wind", "wind_speed", "gust", "thunder", "indoors"];
 
 /// What a fight or whatever else fires sounds asks of the audio system this frame.
 #[derive(Clone, Copy, Debug)]
@@ -152,6 +152,8 @@ pub struct CueSounds<'a> {
     /// The line a conversation says now, if it has a voice (M5 C6).
     pub speech: Option<SpeechRequest>,
     pub emitters: &'a [Emitter],
+    /// The controlled actor, whose own sounds still take a ray across an open doorway.
+    pub controlled: Option<EmitterId>,
     /// The world clock's speed where they fire, which a slow motion turns down.
     pub world_time_scale: f32,
     /// A new fight began this frame, so what the last one left playing ends before these start.
@@ -179,6 +181,7 @@ impl CueSounds<'_> {
         lines: &[],
         speech: None,
         emitters: &[],
+        controlled: Some(CHARACTER),
         world_time_scale: 1.0,
         started_over: false,
         music_phase: None,
@@ -493,7 +496,6 @@ impl DeviceAudio {
     /// mixer made and the sounds handed to it, which a [`DeviceOpening`] does on the warm-up pool.
     pub fn open_prepared(ready: ReadySounds, _: AudioPrepared) -> Result<Self, AppInitError> {
         let ReadySounds { loaded, score } = ready;
-        let ambience_streams = loaded.ambience_streams.clone();
         let zone_cues = ZoneCues::holding(loaded.ambience.clone());
         let Ok(mut backend) = KiraBackend::<CpalOutput>::new(());
         backend.set_stream_start(start_stream_worker);
@@ -502,6 +504,7 @@ impl DeviceAudio {
         system.set_dynamic_range(DynamicRange::default());
         let desk = Desk::of(loaded.mix.as_ref());
         add_loaded(&mut system, loaded)?;
+        let ambience_streams = streaming_ambience(&system, &zone_cues.held, &[]);
         Ok(Self {
             system,
             random: CueRng::new(CUE_SEED),
@@ -529,7 +532,7 @@ impl DeviceAudio {
 
     /// Follows the zone on stage (M6 U7, after its review): on the frame a zone arrives (a reload, or the first after
     /// the device opened) or a zone coming is read (a trip's, M6 line 51: `Scene::coming_sounds`) whose ambience
-    /// names cues the mixer hasn't, reads them and starts their decode on the warm-up pool; on the frame that takes
+    /// names cues the mixer hasn't, requests them. Once resident they decode on the warm-up pool. On the frame that takes
     /// them, adds them. Until then those cues play nothing and take no place, so a trip's zone plays its ambience
     /// from its arrival. A cue that doesn't read or decode is logged, the rest play, and it's asked for again after a
     /// wait. A zone's cues stay loaded while it's on stage or coming, and the thunder while the weather may strike;
@@ -544,15 +547,14 @@ impl DeviceAudio {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
-        let sounds = scene.sound().ambience;
-        follow_zone(
+        follow_resident(
             &mut self.system,
             &mut self.ambience_streams,
             &mut self.zone_cues,
-            sounds.as_ref(),
-            scene.coming_sounds(),
-            scene.may_thunder(),
-            |missing| begin_zone_cues(&missing, content, renderer, gpu),
+            scene,
+            content,
+            renderer,
+            gpu,
         )
     }
 
@@ -565,7 +567,8 @@ impl DeviceAudio {
     /// One frame, `dt` real seconds after the last: plays `--cue`'s cue when it's due and what a fight
     /// asks, and follows the OS's interruptions and the scene.
     pub fn update(&mut self, dt: f32, platform: &Platform, scene: SceneSound, fight: CueSounds<'_>) {
-        self.system.set_interrupted(platform.audio_interrupted());
+        let (interrupted, reactivated) = platform.poll_audio_session();
+        self.system.set_audio_session(interrupted, reactivated);
         if fight.started_over {
             self.system.stop_voices();
         }
@@ -695,7 +698,8 @@ impl DeviceAudio {
     pub fn set_background(&mut self, background: bool, platform: &mut Platform) {
         if !background {
             platform.activate_audio();
-            self.system.set_interrupted(platform.audio_interrupted());
+            let (interrupted, reactivated) = platform.poll_audio_session();
+            self.system.set_audio_session(interrupted, reactivated);
         }
         self.system.set_background(background);
     }
@@ -840,7 +844,8 @@ impl Gathered<'_> {
             seconds: scene.seconds,
             dt,
         };
-        let knows = Knows { system, streams: self.ambience_streams };
+        let slots = system.emitter_slots(self.emitters, MAX_HEARD, |id| self.ambience.held_at(id).is_some());
+        let knows = Knows { system, streams: self.ambience_streams, slots };
         let asked = self.ambience.frame(&hearing, fight.parameters, &knows);
         self.emitters.extend_from_slice(asked.points);
         self.requests.extend_from_slice(asked.requests);
@@ -862,11 +867,16 @@ impl Gathered<'_> {
 
 /// What the ambience asks of the mixer, answered by `system` and the ambience's streamed cues.
 struct Knows<'a, B: AudioBackend> {
+    slots: usize,
     system: &'a AudioSystem<B>,
     streams: &'a [AssetId],
 }
 
 impl<B: AudioBackend> MixerKnows for Knows<'_, B> {
+    fn slots(&self) -> usize {
+        self.slots
+    }
+
     fn reach(&self, cue: AssetId) -> Option<f32> {
         self.system.cue_reach(cue)
     }
@@ -899,7 +909,7 @@ fn occlude<B: AudioBackend>(
         listener: scene.listener.position,
         rooms: scene.rooms(),
         budget: occlusion_rays(scene.tier),
-        own: Some(CHARACTER),
+        own: fight.controlled,
     };
     occlusion.measure(&at, emitters, |id| heard_or_asked(system, id, cues, fight.lines, fight.speech));
 }
@@ -916,7 +926,7 @@ fn music<'a>(score: Option<AssetId>, fight: &CueSounds<'a>) -> Option<MusicReque
 /// a few milliseconds, and decoded on the warm-up pool, the 50 ms that was once the window's first title frame.
 pub struct SoundsLoad {
     score: Option<AssetId>,
-    decoding: mpsc::Receiver<Result<Loaded, String>>,
+    decoding: Option<mpsc::Receiver<Result<Loaded, String>>>,
 }
 
 impl SoundsLoad {
@@ -932,16 +942,12 @@ impl SoundsLoad {
         sapphire_jobs::spawn_warm_up(move || {
             let _ = sender.send(read.decode());
         });
-        Ok(Self { score: sounds.score, decoding })
+        Ok(Self { score: sounds.score, decoding: Some(decoding) })
     }
 
     /// The sounds once they're decoded, without waiting: `None` while they aren't, and then once.
     pub fn take(&mut self) -> Option<Result<ReadySounds, AppInitError>> {
-        let loaded = match self.decoding.try_recv() {
-            Ok(loaded) => loaded.map_err(AppInitError::msg),
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err(AppInitError::msg("decoding the sounds panicked")),
-        };
+        let loaded = take_worker(&mut self.decoding, "decoding the sounds panicked")?;
         Some(loaded.map(|loaded| ReadySounds { loaded, score: self.score }))
     }
 }
@@ -954,7 +960,7 @@ pub struct AudioPrepared(());
 /// them, then decoded and the device opened for them on the warm-up pool. Finding the default output and making
 /// the mixer take tens of milliseconds on some OSes, which were a title frame's.
 pub struct DeviceOpening {
-    opening: mpsc::Receiver<Result<DeviceAudio, String>>,
+    opening: Option<mpsc::Receiver<Result<DeviceAudio, String>>>,
 }
 
 impl DeviceOpening {
@@ -980,19 +986,27 @@ impl DeviceOpening {
             });
             let _ = sender.send(opened);
         });
-        Ok(Self { opening })
+        Ok(Self { opening: Some(opening) })
     }
 
     /// The device once it's open, without waiting: `None` while it isn't, and then once.
     pub fn take(&mut self) -> Option<Result<DeviceAudio, AppInitError>> {
-        match self.opening.try_recv() {
-            Ok(opened) => Some(opened.map_err(AppInitError::msg)),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Err(AppInitError::msg("opening the audio device panicked")))
-            }
-        }
+        take_worker(&mut self.opening, "opening the audio device panicked")
     }
+}
+
+/// A worker sends at most one result. Once taken even a disconnected channel is finished.
+fn take_worker<T>(
+    worker: &mut Option<mpsc::Receiver<Result<T, String>>>,
+    disconnected: &'static str,
+) -> Option<Result<T, AppInitError>> {
+    let result = match worker.as_ref()?.try_recv() {
+        Ok(result) => result.map_err(AppInitError::msg),
+        Err(mpsc::TryRecvError::Empty) => return None,
+        Err(mpsc::TryRecvError::Disconnected) => Err(AppInitError::msg(disconnected)),
+    };
+    *worker = None;
+    Some(result)
 }
 
 /// A show's sounds, decoded or to stream, for [`DeviceAudio::open`].
@@ -1156,13 +1170,6 @@ fn read(
         .filter(|id| cue_role(sounds, &stingers, id) == CueRole::Ambience)
         .collect();
     ambience.sort_unstable();
-    let mut ambience_streams: Vec<AssetId> = (cues.iter())
-        .filter(|(id, cue, _)| {
-            ambience.binary_search(id).is_ok() && cue.sounds().iter().any(|sound| streamed.contains(sound))
-        })
-        .map(|(id, _, _)| *id)
-        .collect();
-    ambience_streams.sort_unstable();
     // The mixer streams from its own copies: the asset server lets its go, and first the voice lines, the line cues
     // and the score that hold them as dependencies, all copied out by now (a later read loads them again).
     let parents = voice_ids
@@ -1184,12 +1191,11 @@ fn read(
         cues,
         score,
         voices,
-        line_cues,
+        optional: line_cues,
         lines_unloaded,
         mix,
         kept,
         ambience,
-        ambience_streams,
         took: stopwatch.elapsed(),
     })
 }
@@ -1286,8 +1292,8 @@ struct Read {
     cues: Vec<ReadCue>,
     score: Option<ReadScore>,
     voices: Vec<VoiceLines>,
-    /// The cues of `cues` only a voice line uses, sorted: one whose sound won't decode leaves its lines out (M6 Z3).
-    line_cues: Vec<AssetId>,
+    /// Cues to skip on a decode failure, sorted: a line's alone, or background ambience arriving mid-trip.
+    optional: Vec<AssetId>,
     /// The lines left out of `voices` because their cue didn't load (M6 Z3).
     lines_unloaded: u64,
     mix: Option<Mix>,
@@ -1296,8 +1302,6 @@ struct Read {
     kept: usize,
     /// The zone ambience's cues among them (M6 U7), sorted.
     ambience: Vec<AssetId>,
-    /// The zone ambience's cues whose sounds stream (M6 U7), sorted.
-    ambience_streams: Vec<AssetId>,
     /// How long reading them took.
     took: Duration,
 }
@@ -1356,7 +1360,7 @@ impl Read {
                 score.as_mut(),
                 &mut voices,
                 &mut mouths,
-                &self.line_cues,
+                &self.optional,
                 &failed,
             )?;
         let loaded = Loaded {
@@ -1368,7 +1372,6 @@ impl Read {
             mouths,
             kept: self.kept,
             ambience: self.ambience,
-            ambience_streams: self.ambience_streams,
         };
         let (mut decoded, mut frames, mut streamed, mut streamed_frames) = (0, 0, 0, 0);
         for held in loaded.sounds() {
@@ -1397,7 +1400,7 @@ impl Read {
     }
 }
 
-/// Takes the cues of `line_cues` that play a sound of `failed` (sounds that didn't decode) out of `cues`, and their
+/// Takes the cues of `optional` that play a sound of `failed` (sounds that didn't decode) out of `cues`, and their
 /// lines out of `voices` (M6 Z3): how many lines went. Each sound a cue taken out brought that a cue kept plays goes
 /// to that cue, or to the score's stems if it's a stem (read with the cue, which is read first); the rest, and the
 /// failed sounds' mouths, go. An error, the sound's, if the score or any other cue plays one: a broken effect or score
@@ -1407,7 +1410,7 @@ fn leave_out_undecoded(
     mut score: Option<&mut LoadedScore>,
     voices: &mut [VoiceLines],
     mouths: &mut HashMap<AssetId, MouthCurve>,
-    line_cues: &[AssetId],
+    optional: &[AssetId],
     failed: &[(AssetId, String)],
 ) -> Result<u64, String> {
     if failed.is_empty() {
@@ -1422,14 +1425,14 @@ fn leave_out_undecoded(
     let mut left_out = Vec::new();
     for (id, cue, _) in cues.iter() {
         if let Some((_, error)) = plays_failed(&cue.sounds()) {
-            if line_cues.binary_search(id).is_err() {
+            if optional.binary_search(id).is_err() {
                 return Err(error.clone());
             }
             tracing::warn!(
                 target: LOG_TARGET,
                 cue = %id,
                 %error,
-                "a voice line's sound didn't decode: its lines fall back to the base language or their captions"
+                "an optional cue's sound didn't decode: leaving the cue out"
             );
             left_out.push(*id);
         }
@@ -1475,6 +1478,24 @@ fn add_loaded<B: AudioBackend>(system: &mut AudioSystem<B>, mut loaded: Loaded) 
     Ok(())
 }
 
+/// Count the rings the mixer actually needs after combining uses across batches.
+fn streaming_ambience<B: AudioBackend>(
+    system: &AudioSystem<B>,
+    held: &[AssetId],
+    leaving: &[AssetId],
+) -> Vec<AssetId> {
+    let mut streams = Vec::new();
+    for (id, cue) in system.held_cues() {
+        if (held.binary_search(&id).is_ok() || leaving.contains(&id))
+            && cue.sounds().into_iter().any(|sound| system.streams_sound(sound) == Some(true))
+        {
+            streams.push(id);
+        }
+    }
+    streams.sort_unstable();
+    streams
+}
+
 /// [`add_loaded`]'s cues, score, voice lines and mouths, without the mix or the languages: what adding one voice
 /// language's lines to a mixer adds too (M6 U13b).
 fn add_sounds<B: AudioBackend>(system: &mut AudioSystem<B>, loaded: &mut Loaded) -> Result<(), AppInitError> {
@@ -1482,7 +1503,13 @@ fn add_sounds<B: AudioBackend>(system: &mut AudioSystem<B>, loaded: &mut Loaded)
         for (id, held) in sounds {
             match held {
                 Held::Whole(sound) => system.add_sound(id, &sound),
-                Held::Streamed(sound) => system.add_streamed_sound(id, sound),
+                // For a fixed file, lines and full loops have the same streaming threshold. An effect
+                // in either batch requires the whole copy, just as when read together. A pushed change
+                // of file or role goes through live::reload instead.
+                Held::Streamed(sound) if system.streams_sound(id).is_none() => {
+                    system.add_streamed_sound(id, sound)
+                }
+                Held::Streamed(_) => {}
             }
         }
     };
@@ -1567,6 +1594,7 @@ fn finish_voice_language<B: AudioBackend>(
 ) -> Option<Result<bool, AppInitError>> {
     if let Some(residing) = &mut load.residing {
         if let Err(error) = content.poll_voice_language(residing)? {
+            load.residing = None;
             return Some(Err(error));
         }
         // The residency keeps them resident through the read, which takes the chosen pack's tables alone.
@@ -1585,15 +1613,7 @@ fn finish_voice_language<B: AudioBackend>(
         load.decoding = Some(decoding);
         return None;
     }
-    let decoding = load.decoding.as_ref()?;
-    let loaded = match decoding.try_recv() {
-        Ok(loaded) => loaded.map_err(AppInitError::msg),
-        Err(mpsc::TryRecvError::Empty) => return None,
-        Err(mpsc::TryRecvError::Disconnected) => {
-            Err(AppInitError::msg("decoding a voice language's lines panicked"))
-        }
-    };
-    load.decoding = None;
+    let loaded = take_worker(&mut load.decoding, "decoding a voice language's lines panicked")?;
     Some(loaded.and_then(|loaded| join_voice_language(system, &load.locale, loaded)))
 }
 
@@ -1655,6 +1675,7 @@ struct ZoneCues {
     /// Those of them no zone followed names any more (M6 line 51), each let go of once no voice plays it, so a bed
     /// fading out fades to its end.
     leaving: Vec<AssetId>,
+    residing: Option<(ZoneResidency, mpsc::Sender<Result<Loaded, String>>)>,
     decoding: Option<mpsc::Receiver<Result<Loaded, String>>>,
     wait: u32,
     backoff: u32,
@@ -1669,6 +1690,7 @@ impl ZoneCues {
             strikes: false,
             held,
             leaving: Vec::new(),
+            residing: None,
             decoding: None,
             wait: 0,
             backoff: ZONE_CUES_RETRY,
@@ -1706,71 +1728,60 @@ pub(crate) fn ambience_cues<'a>(
     cues
 }
 
-/// Reads `missing`'s cues on this frame, as [`SoundsLoad::begin`] reads a show's (a few milliseconds, the frame a
-/// zone arrives; the time is logged), and decodes them on the warm-up pool. They're read together, so a sound two of
-/// them share is read once and held by one rule ([`sound_uses`]); if that read fails, each is read and decoded
-/// alone, so one that can't be keeps none of the others from playing: each failure is logged, and the load is an
-/// error only if none could be read, or none decoded.
-fn begin_zone_cues(
-    missing: &ShowSounds,
+/// Keep the same receiver from the first request until decode finishes. On a failed read, the
+/// receiver delivers the error through the same retry path as a failed decode.
+fn follow_resident<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    streams: &mut Vec<AssetId>,
+    follow: &mut ZoneCues,
+    scene: &Scene,
     content: &mut Content,
     renderer: &mut Renderer,
     gpu: &GpuContext,
-) -> Result<mpsc::Receiver<Result<Loaded, String>>, AppInitError> {
-    let reads = match read(missing, content, None, None, renderer, gpu) {
-        Ok(read) => vec![read],
-        Err(error) => {
-            tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't read together: reading each cue alone");
-            let mut reads = Vec::with_capacity(missing.ambience.len());
-            for &cue in &missing.ambience {
-                let one = ShowSounds { ambience: vec![cue], ..ShowSounds::default() };
-                match read(&one, content, None, None, renderer, gpu) {
-                    Ok(read) => reads.push(read),
-                    Err(error) => {
-                        tracing::warn!(target: LOG_TARGET, %cue, %error, "a zone's ambience cue didn't read")
-                    }
-                }
+) -> Result<(), AppInitError> {
+    if let Some((mut held, sender)) = follow.residing.take() {
+        let Some(ready) = content.poll_zone_cues(&mut held) else {
+            follow.residing = Some((held, sender));
+            return Ok(());
+        };
+        // No server update between checking residency and copying the assets. Releasing these handles
+        // first lets read unload the cooked copies of streamed sounds once it has copied them.
+        drop(held);
+        let read = ready.and_then(|ambience| {
+            if ambience.is_empty() {
+                return Err("none of a zone's ambience cues could be read".to_owned());
             }
-            reads
-        }
-    };
-    let took: Duration = reads.iter().map(|read| read.took).sum();
-    tracing::info!(
-        target: LOG_TARGET,
-        cues = missing.ambience.len(),
-        read = reads.len(),
-        ?took,
-        "a zone's ambience read on the frame"
-    );
-    if reads.is_empty() {
-        return Err(AppInitError::msg("none of a zone's ambience cues could be read"));
-    }
-    let (sender, decoding) = mpsc::channel();
-    sapphire_jobs::spawn_warm_up(move || {
-        let _ = sender.send(decode_each(reads));
-    });
-    Ok(decoding)
-}
-
-/// Each of `reads` decoded, and what decoded joined in one: the failures logged, and an error only if none decoded.
-fn decode_each(reads: Vec<Read>) -> Result<Loaded, String> {
-    let mut joined: Option<Loaded> = None;
-    let mut failed = None;
-    for read in reads {
-        match read.decode() {
-            Ok(loaded) => {
-                joined = Some(match joined.take() {
-                    Some(joined) => joined.join(loaded),
-                    None => loaded,
+            let sounds = ShowSounds { ambience, ..ShowSounds::default() };
+            read(&sounds, content, None, None, renderer, gpu).map_err(|error| error.to_string())
+        });
+        match read {
+            Ok(mut read) => {
+                read.optional.clone_from(&read.ambience);
+                sapphire_jobs::spawn_warm_up(move || {
+                    let _ = sender.send(read.decode());
                 });
             }
             Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience cue didn't decode");
-                failed = Some(error);
+                let _ = sender.send(Err(error));
             }
         }
     }
-    joined.ok_or_else(|| failed.unwrap_or_else(|| "a zone's ambience had no cues to decode".to_owned()))
+    let mut requested = None;
+    follow_zone(
+        system,
+        streams,
+        follow,
+        scene.sound().ambience.as_ref(),
+        scene.coming_sounds(),
+        scene.may_thunder(),
+        |missing| {
+            let (sender, receiver) = mpsc::channel();
+            requested = Some((ZoneResidency::new(missing.ambience), sender));
+            Ok(receiver)
+        },
+    )?;
+    follow.residing = requested;
+    Ok(())
 }
 
 /// [`DeviceAudio::follow_zone`] for `system`, whose ambience's streamed cues are `streams`: the decode in flight
@@ -1804,14 +1815,12 @@ fn follow_zone<'a, B: AudioBackend>(
         follow.decoding = None;
         match loaded {
             Ok(mut loaded) => {
-                streams.extend(loaded.ambience_streams.iter().copied());
-                streams.sort_unstable();
-                streams.dedup();
                 follow.held.extend(loaded.cues.iter().map(|(id, _, _)| *id));
                 follow.held.sort_unstable();
                 follow.held.dedup();
                 let cues = loaded.cues.len();
                 add_sounds(system, &mut loaded)?;
+                *streams = streaming_ambience(system, &follow.held, &follow.leaving);
                 tracing::info!(target: LOG_TARGET, cues, "a zone's ambience joined the mixer");
             }
             Err(error) => tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load"),
@@ -1910,6 +1919,7 @@ fn let_go_of_silent<B: AudioBackend>(
 }
 
 /// What [`load`] loaded.
+#[derive(Default)]
 struct Loaded {
     cues: Vec<LoadedCue>,
     score: Option<LoadedScore>,
@@ -1923,27 +1933,9 @@ struct Loaded {
     kept: usize,
     /// The zone ambience's cues among `cues` (M6 U7), sorted: what a pushed pack's reload holds as a zone's.
     ambience: Vec<AssetId>,
-    /// The zone ambience's cues whose sounds stream (M6 U7), sorted.
-    ambience_streams: Vec<AssetId>,
 }
 
 impl Loaded {
-    /// `other`'s cues, mouths and streamed ambience cues joined to these: a zone's ambience, read and decoded a
-    /// cue at a time ([`decode_each`]), which brings no score, voice lines or mix.
-    fn join(mut self, other: Self) -> Self {
-        self.cues.extend(other.cues);
-        self.lines_unloaded += other.lines_unloaded;
-        self.mouths.extend(other.mouths);
-        self.kept += other.kept;
-        self.ambience.extend(other.ambience);
-        self.ambience.sort_unstable();
-        self.ambience.dedup();
-        self.ambience_streams.extend(other.ambience_streams);
-        self.ambience_streams.sort_unstable();
-        self.ambience_streams.dedup();
-        self
-    }
-
     /// Every sound, the cues' and then the stems'.
     fn sounds(&self) -> impl Iterator<Item = &Held> {
         let cues = self.cues.iter().flat_map(|(_, _, sounds)| sounds);
@@ -1992,7 +1984,7 @@ pub struct OfflineAudio {
     zone_cues: ZoneCues,
     /// The weather's thunders asked of the mixer (M6 W8b), in all: [`Self::thunders_asked`].
     thunders: u64,
-    /// A frame's samples, interleaved, which nothing reads.
+    /// One block of interleaved stereo samples, reused between renders.
     block: Vec<f32>,
     /// `--offline-audio`'s `--cue` (M6 U12b), as [`DeviceAudio`]'s.
     repeating: Option<Repeating>,
@@ -2024,13 +2016,14 @@ impl OfflineAudio {
     }
 
     fn with_loaded(loaded: Loaded, score: Option<AssetId>) -> Result<Self, AppInitError> {
-        let ambience_streams = loaded.ambience_streams.clone();
         let zone_cues = ZoneCues::holding(loaded.ambience.clone());
-        let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE);
+        let mut backend = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE)
+            .map_err(|error| AppInitError::msg(error.to_string()))?;
         backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
         let desk = Desk::of(loaded.mix.as_ref());
         add_loaded(&mut system, loaded)?;
+        let ambience_streams = streaming_ambience(&system, &zone_cues.held, &[]);
         Ok(Self {
             system,
             random: CueRng::new(CUE_SEED),
@@ -2043,7 +2036,7 @@ impl OfflineAudio {
             ambience_streams,
             zone_cues,
             thunders: 0,
-            block: vec![0.0; OFFLINE_RATE as usize],
+            block: vec![0.0; 2 * OFFLINE_BLOCK],
             repeating: None,
             desk,
         })
@@ -2105,10 +2098,19 @@ impl OfflineAudio {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
-        self.follow_with(scene, |missing| begin_zone_cues(&missing, content, renderer, gpu))
+        follow_resident(
+            &mut self.system,
+            &mut self.ambience_streams,
+            &mut self.zone_cues,
+            scene,
+            content,
+            renderer,
+            gpu,
+        )
     }
 
     /// [`Self::follow_zone`] with `begin` reading the cues missing, as a test lands them.
+    #[cfg(test)]
     fn follow_with(
         &mut self,
         scene: &Scene,
@@ -2194,17 +2196,43 @@ impl OfflineAudio {
     /// render runs faster than real time, so the worker is given the time a device's pace would give it, which isn't
     /// the mix's.
     pub fn mix(&mut self, dt: f32) -> Duration {
-        let samples = ((dt * OFFLINE_RATE as f32) as usize * 2).min(self.block.len());
+        self.mix_with(dt, |_| {})
+    }
+
+    /// As [`Self::mix`], passing each rendered block of interleaved 48 kHz stereo to `hear` for inspection.
+    /// The time spent in `hear` is excluded from the mixing time.
+    pub fn mix_with(&mut self, dt: f32, mut hear: impl FnMut(&[f32])) -> Duration {
+        let frames = dt * OFFLINE_RATE as f32;
+        if !(0.0..usize::MAX as f32).contains(&frames) {
+            return Duration::ZERO;
+        }
+        let mut frames = frames as usize;
         let backend = self.system.backend_mut();
         let mut took = Duration::ZERO;
-        for block in self.block[..samples].chunks_mut(2 * OFFLINE_BLOCK) {
+        while frames > 0 {
+            let count = frames.min(OFFLINE_BLOCK);
+            let block = &mut self.block[..2 * count];
             // False with nothing streamed; a worker that died has ended its streams, which play silence.
             let _settled = backend.settle_streams();
             let stopwatch = Stopwatch::start();
             backend.output_mut().render_into(block);
             took += stopwatch.elapsed();
+            hear(block);
+            frames -= count;
         }
         took
+    }
+
+    /// The conversation sound and playhead heard at the last update, if any.
+    #[must_use]
+    pub fn speaking(&self) -> Option<sapphire_audio::Speaking> {
+        self.system.speaking()
+    }
+
+    /// The master's look-ahead, as in [`DeviceAudio::mix_latency`].
+    #[must_use]
+    pub fn mix_latency(&self) -> Duration {
+        self.system.mix_latency()
     }
 
     /// As [`DeviceAudio::thunders_asked`].
@@ -2238,6 +2266,30 @@ mod ambience_tests;
 mod tests {
     use super::*;
 
+    #[test]
+    fn worker_results_arrive_once_even_after_disconnection() {
+        let (send, recv) = mpsc::channel();
+        let mut load = SoundsLoad { score: None, decoding: Some(recv) };
+        assert!(load.take().is_none());
+        send.send(Ok(Loaded::default())).unwrap();
+        drop(send);
+        assert!(matches!(load.take(), Some(Ok(_))));
+        assert!(load.take().is_none());
+
+        let (send, recv) = mpsc::channel();
+        let mut opening = DeviceOpening { opening: Some(recv) };
+        send.send(Err("device failed".to_owned())).unwrap();
+        drop(send);
+        assert!(matches!(opening.take(), Some(Err(error)) if error.to_string().contains("device failed")));
+        assert!(opening.take().is_none());
+
+        let (send, recv) = mpsc::channel::<Result<(), String>>();
+        let mut recv = Some(recv);
+        drop(send);
+        assert!(matches!(take_worker(&mut recv, "disconnect"), Some(Err(_))));
+        assert!(take_worker(&mut recv, "disconnect").is_none());
+    }
+
     /// A cue the show's table or a score's stingers name is an effect's even when a zone's ambience names it too; a
     /// cue only the ambience names is a zone's, any other a line's (round 8's review of M6 U12b). This pins the rule
     /// alone: `read` seeds the zone's held cues by it, a path that needs content and a GPU.
@@ -2257,6 +2309,44 @@ mod tests {
         assert_eq!(cue_role(&sounds, &stingers, &sting), CueRole::Effect);
         assert_eq!(cue_role(&sounds, &stingers, &zone), CueRole::Ambience);
         assert_eq!(cue_role(&sounds, &stingers, &line), CueRole::Line);
+    }
+
+    #[test]
+    fn an_effect_keeps_the_whole_sound_across_language_and_zone_loads() {
+        use sapphire_assets::cue::CueNode;
+        use sapphire_audio::MockBackend;
+        let [sample, effect, other] = [1, 2, 3].map(|n| AssetId::from_bytes([n; 16]));
+        let sound = Sound::from_vorbis(
+            include_bytes!("../../../content/audio/generated/music/lantern_pad.ogg").to_vec(),
+        )
+        .unwrap();
+        let decoded = sound.decode().unwrap();
+        for role in [CueRole::Line, CueRole::Ambience] {
+            let cue = |looped| Cue { play: CueNode::one_of(vec![sample]), looped, ..Cue::default() };
+            let effect_cue = cue(false);
+            let other_cue = cue(role == CueRole::Ambience);
+            let combined = sound_uses_of([(CueRole::Effect, &effect_cue), (role, &other_cue)], None);
+            let alone = sound_uses_of([(role, &other_cue)], None);
+            assert!(Holding::of(&sound, alone.of_sound(sample)).streams());
+            let together = Holding::of(&sound, combined.of_sound(sample)).streams();
+            assert!(!together);
+            for first in [true, false] {
+                let mut system = AudioSystem::new(MockBackend::new());
+                for is_effect in [first, !first] {
+                    let (id, cue, held) = if is_effect {
+                        (effect, effect_cue.clone(), Held::Whole(decoded.clone()))
+                    } else {
+                        (other, other_cue.clone(), Held::Streamed(Arc::new(sound.clone())))
+                    };
+                    let mut batch =
+                        Loaded { cues: vec![(id, cue, vec![(sample, held)])], ..Loaded::default() };
+                    add_sounds(&mut system, &mut batch).unwrap();
+                    let streams = !is_effect && !first;
+                    assert_eq!(system.streams_sound(sample), Some(streams || together));
+                    assert_eq!(streaming_ambience(&system, &[other], &[]).contains(&other), streams);
+                }
+            }
+        }
     }
 
     /// The one rule's table (line 29's review of M6 U12b): an effect wins over a zone's loop that shares its sound;
@@ -2327,7 +2417,17 @@ mod tests {
     fn the_parameters_the_game_sets_are_named_as_it_sets_them() {
         assert_eq!(
             GAME_PARAMETERS.iter().map(|name| Name::new(name)).collect::<Vec<_>>(),
-            [sapphire_audio::SURFACE]
+            [
+                sapphire_audio::SURFACE,
+                sapphire_audio::HOUR,
+                sapphire_audio::WETNESS,
+                sapphire_audio::PRECIPITATION,
+                sapphire_audio::WIND,
+                sapphire_audio::WIND_SPEED,
+                sapphire_audio::GUST,
+                sapphire_audio::THUNDER,
+                sapphire_audio::INDOORS,
+            ]
         );
     }
 
@@ -2342,8 +2442,9 @@ mod tests {
     /// M6 U3: spec §5.15's caps, fewer down the tiers, and within what the mixer has room for.
     #[test]
     fn each_tier_keeps_to_its_voice_caps() {
-        let caps =
-            [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow].map(voice_caps);
+        let tiers = [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow];
+        assert_eq!(tiers.map(reverb_slots), [2; 4]);
+        let caps = tiers.map(voice_caps);
         assert_eq!(
             caps.map(|caps| (caps.real, caps.virtual_voices)),
             [(64, 256), (48, 256), (40, 192), (24, 128)]
@@ -2539,12 +2640,11 @@ mod tests {
                 cues: cues.to_vec(),
                 score: None,
                 voices: tables.to_vec(),
-                line_cues,
+                optional: line_cues,
                 lines_unloaded: 0,
                 mix: None,
                 kept: 0,
                 ambience: Vec::new(),
-                ambience_streams: Vec::new(),
                 took: Duration::ZERO,
             }
         };
@@ -2743,7 +2843,6 @@ mod tests {
             mouths: HashMap::new(),
             kept: 0,
             ambience: Vec::new(),
-            ambience_streams: Vec::new(),
         };
         add_loaded(&mut system, fight).unwrap();
         assert_eq!(system.voice_route().language(), Some("en"), "the default until the player's is read");
@@ -2830,7 +2929,6 @@ mod tests {
                 mouths: HashMap::from([(sound_id, curve.clone())]),
                 kept: 0,
                 ambience: Vec::new(),
-                ambience_streams: Vec::new(),
             };
             let mut audio = OfflineAudio::with_loaded(loaded, None).unwrap();
             audio.set_output_delay(delay);
@@ -3035,7 +3133,6 @@ mod tests {
                 mouths: HashMap::new(),
                 kept: 0,
                 ambience: Vec::new(),
-                ambience_streams: Vec::new(),
             };
             let mut audio = OfflineAudio::with_loaded(loaded, Some(score_id)).unwrap();
             let parameters =

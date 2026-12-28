@@ -683,10 +683,15 @@ pub enum Setting {
 }
 
 impl PlayerSettings {
+    /// The installed size to display and apply when a file names one this build no longer has.
+    pub(super) fn resolved_size(&self) -> (&'static str, f32) {
+        SIZES.into_iter().find(|(name, _)| *name == self.size).unwrap_or(SIZES[1])
+    }
+
     /// What the chosen size scales points by. A size no build has means what the setting starts at.
     #[must_use]
     pub fn scale(&self) -> f32 {
-        SIZES.iter().find(|(name, _)| *name == self.size).map_or(1.0, |(_, scale)| *scale)
+        self.resolved_size().1
     }
 
     /// The chosen language, if this build has it.
@@ -711,10 +716,14 @@ impl PlayerSettings {
         sapphire_controls::layered(base, &self.remapped, &self.holds.toggled())
     }
 
+    pub(super) fn percent(percent: u8) -> u8 {
+        percent.min(100)
+    }
+
     /// A percent as a share, 0 to 1, read as 100 past it.
     #[must_use]
     pub fn share(percent: u8) -> f32 {
-        f32::from(percent.min(100)) / 100.0
+        f32::from(Self::percent(percent)) / 100.0
     }
 
     /// Every sound's volume as a share.

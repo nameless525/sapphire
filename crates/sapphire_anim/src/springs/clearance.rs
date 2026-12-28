@@ -363,6 +363,15 @@ impl Garment {
         }
     }
 
+    /// A fractional draw can query a cut's garment before every axis is scheduled.
+    /// Let those reads raster the new pose lazily, preserving the scheduled whole refit.
+    fn invalidate(&mut self) {
+        for (generation, reading) in self.refits.iter_mut().zip(&mut self.reading) {
+            *generation = generation.wrapping_add(1);
+            reading.clear();
+        }
+    }
+
     /// Refits `axis` to where the garment was last posed, rastering every tile the garment reaches if
     /// `whole`, or else the tiles read since it last refit: the others raster as they're read.
     fn refit_axis(&mut self, axis: usize, whole: bool) {
@@ -1153,13 +1162,13 @@ impl Clearance {
         let also =
             if chain && reset && self.schedule == ClearanceSchedule::J1 { self.chain_parts() } else { 0 };
         let entry = if chain { SpringEntry::Chain } else { SpringEntry::Seed };
-        self.solve(pose, ticks, 0.0, interval, entry, also)
+        self.solve(pose, ticks, wake_elapsed, interval, entry, also)
     }
 
     /// Solves every part over `elapsed`, `None` across a cut.
     fn solve_all(&mut self, pose: &mut CharacterPose, elapsed: Option<f32>) -> (u32, bool) {
         self.pending.fill(0.0);
-        let due = self.run(pose, self.every_part(), |_| elapsed);
+        let due = self.run(pose, self.every_part(), elapsed.unwrap_or(0.0), |_| elapsed);
         self.solved(due);
         (due.count_ones(), true)
     }
@@ -1186,7 +1195,11 @@ impl Clearance {
         interval: Option<u32>,
         entry: SpringEntry,
     ) -> (u32, bool) {
-        self.solve(pose, ticks, span, interval, entry, 0)
+        for (pending, held) in self.pending.iter_mut().zip(&mut self.held) {
+            *pending += span;
+            *held += span;
+        }
+        self.solve(pose, ticks, span as f32, interval, entry, 0)
     }
 
     /// [`Self::update`], solving `also` beside what is due where it solves at all.
@@ -1194,15 +1207,11 @@ impl Clearance {
         &mut self,
         pose: &mut CharacterPose,
         ticks: f64,
-        span: f64,
+        draw_dt: f32,
         interval: Option<u32>,
         entry: SpringEntry,
         also: u32,
     ) -> (u32, bool) {
-        for (pending, held) in self.pending.iter_mut().zip(&mut self.held) {
-            *pending += span;
-            *held += span;
-        }
         let due = match interval {
             None => {
                 // A cut long enough past that it isn't solved before it holds eases in when it solves.
@@ -1219,7 +1228,7 @@ impl Clearance {
             }
             Some(interval) => self.due(ticks.floor() as i64, interval, entry) | also,
         };
-        let due = self.run(pose, due, |pending| (pending < CUT).then_some(pending as f32));
+        let due = self.run(pose, due, draw_dt, |pending| (pending < CUT).then_some(pending as f32));
         self.solved(due);
         (due.count_ones(), due != 0 && due == self.every_part())
     }
@@ -1315,6 +1324,9 @@ impl Clearance {
             self.waking = true;
             return;
         }
+        if let Some(underarm) = &mut self.underarm {
+            underarm.continue_from(old.underarm.as_ref());
+        }
         if let (Some(residual), Some(old)) = (&mut self.residual, &old.residual) {
             residual.continue_from(old);
         }
@@ -1367,14 +1379,20 @@ impl Clearance {
     /// and the residual and the face this frame's strands. Says what it solved: `due`, ordered by an
     /// entry's ranking, and the strands its window turned. Searches as [`Self::search`] says: checked, it
     /// solves on a copy by the full search first, then by the bounded one, and counts any bit they differ in.
-    fn run(&mut self, pose: &mut CharacterPose, due: u32, elapsed: impl Fn(f64) -> Option<f32>) -> u32 {
+    fn run(
+        &mut self,
+        pose: &mut CharacterPose,
+        due: u32,
+        draw_dt: f32,
+        elapsed: impl Fn(f64) -> Option<f32>,
+    ) -> u32 {
         if self.search != ClearanceSearch::Checked {
-            return self.run_as(pose, due, &elapsed, self.search == ClearanceSearch::Bounded);
+            return self.run_as(pose, due, draw_dt, &elapsed, self.search == ClearanceSearch::Bounded);
         }
         let mut full = self.clone();
         let mut full_pose = pose.clone();
-        let full_due = full.run_as(&mut full_pose, due, &elapsed, false);
-        let solved = self.run_as(pose, due, &elapsed, true);
+        let full_due = full.run_as(&mut full_pose, due, draw_dt, &elapsed, false);
+        let solved = self.run_as(pose, due, draw_dt, &elapsed, true);
         if solved != full_due || !self.solved_as(&full) || !same_pose(pose, &full_pose) {
             self.measures.search_misses += 1;
         }
@@ -1422,9 +1440,11 @@ impl Clearance {
         &mut self,
         pose: &mut CharacterPose,
         mut due: u32,
+        draw_dt: f32,
         elapsed: &impl Fn(f64) -> Option<f32>,
         bounded: bool,
     ) -> u32 {
+        let draw_dt = draw_dt.clamp(0.0, 2.0);
         // Posing the garment moves no joint, so the chest's frame stands through it.
         let chest_from_model = pose.model()[self.chest].inverse();
         match take(&mut self.pending, due, POSE, elapsed) {
@@ -1603,6 +1623,9 @@ impl Clearance {
                         Some((current, ahead))
                     },
                 );
+                if let Some(residual) = &self.residual {
+                    residual.bound_primary(index, &mut strand.relief.rotation, draw_dt);
+                }
             }
             wrote |= write_relief(pose, chest, joint, strand.relief);
         }
@@ -1618,9 +1641,9 @@ impl Clearance {
                     &self.strands,
                     &self.posed_shirt,
                     &self.previous_shirt,
-                    elapsed,
+                    residual::Step { elapsed, draw_dt },
                 ),
-                None => residual.hold(pose),
+                None => residual.hold(pose, chest_from_model, &self.strands, draw_dt),
             }
         }
         let face_part = self.face_part(0);
@@ -1764,6 +1787,10 @@ impl Clearance {
         }
         if let Some(underarm) = &mut self.underarm {
             underarm.solve(pose, chest_from_model, &self.shirt, &mut self.posed_shirt, elapsed);
+        }
+        if !self.has_history {
+            self.garment.invalidate();
+            self.ahead_garment.invalidate();
         }
         self.garment.bound(&self.posed_shirt);
         if forecast > 0.0 {
@@ -2370,9 +2397,16 @@ mod tests {
             if pose > 0 {
                 vertices.iter_mut().for_each(|p| *p += random_point(&mut random) * 0.1);
             }
+            // On first entry and a later cut, axis 2 is still pending at the fractional draw.
+            let entry = pose == 0 || pose == 3;
+            if entry {
+                garment.invalidate();
+            }
             garment.bound(&vertices);
             for axis in 0..3 {
-                garment.refit_axis(axis, pose >= 2);
+                if !entry || axis != 2 {
+                    garment.refit_axis(axis, pose >= 2);
+                }
                 let expected = whole(&vertices, axis);
                 // Read a scattered few first, as the strands do, then every cell.
                 for _ in 0..40 {

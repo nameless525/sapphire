@@ -147,9 +147,9 @@ pub use stream::{
 };
 pub use system::{
     AmbienceStats, AudioFrame, AudioStats, AudioSystem, BusLevel, CueRequest, CueTarget, Emitter, EmitterId,
-    HeardLine, LineRequest, Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats, PAUSE_SNAPSHOT,
-    PlayingVoice, SHORTEST_VIRTUAL_SECONDS, SetMixError, Speaking, SpeechRequest, StartedCue, VoiceCaps,
-    VoiceCounts, Volumes,
+    HeardLine, LineRequest, Listener, MAX_EMITTERS, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats,
+    PAUSE_SNAPSHOT, PlayingVoice, SHORTEST_VIRTUAL_SECONDS, SetMixError, Speaking, SpeechRequest, StartedCue,
+    VoiceCaps, VoiceCounts, Volumes,
 };
 pub use voice::{LineKey, Spoken, VoiceRoute, VoiceRouteError};
 

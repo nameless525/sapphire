@@ -60,7 +60,6 @@ fn loaded() -> Loaded {
         mouths: HashMap::new(),
         kept: 0,
         ambience: Vec::new(),
-        ambience_streams: Vec::new(),
     }
 }
 
@@ -186,14 +185,25 @@ impl Mixer {
     fn land(&mut self) {
         let cues = (self.asked.iter())
             .map(|&id| match id {
+                MEADOW => {
+                    let (_, cue, _) = cue(id, true, None);
+                    let sound = Sound {
+                        channels: 1,
+                        sample_rate: 48_000,
+                        frames: 48_000,
+                        vorbis: Vec::new(),
+                        mouth: None,
+                    };
+                    (id, cue, vec![(sound_of(id), Held::Streamed(Arc::new(sound)))])
+                }
                 CHIRP => cue(id, false, Some(30.0)),
                 BROOK => cue(id, true, Some(8.0)),
                 _ => cue(id, true, None),
             })
             .collect();
-        let ambience_streams = if self.asked.contains(&MEADOW) { vec![MEADOW] } else { Vec::new() };
+
         let sender = self.landing.take().expect("a load in flight");
-        sender.send(Ok(Loaded { cues, ambience_streams, ..loaded() })).expect("sent");
+        sender.send(Ok(Loaded { cues, ..loaded() })).expect("sent");
     }
 
     /// One frame of `scene`'s sound: the parameters it set.
@@ -673,6 +683,34 @@ fn the_frames_parameters_are_set_without_sounds() {
     assert_eq!(walk.mixer.ambience.stats().beds, 0);
 }
 
+#[test]
+fn a_loop_waits_for_a_shared_emitter_slot_and_gets_it_back() {
+    let mut walk = Walk::new();
+    walk.stand(Vec3::ZERO, 1);
+    let emitters = (1..=6)
+        .map(|id| CookedSoundEmitter {
+            id,
+            name: format!("brook{id}"),
+            position: [0.1 * id as f32, 0.0, 0.0],
+            cue: BROOK,
+            hours: None,
+        })
+        .collect();
+    let scene = SceneSound {
+        ambience: Some(Arc::new(CookedZoneSounds { emitters, ..Default::default() })),
+        listener: Listener::default(),
+        ..walk.scene.sound()
+    };
+    let fighters: Vec<_> = (1..=58).map(|n| Emitter::new(EmitterId(n), Vec3::ZERO, false)).collect();
+    let mut mixer = Mixer::new();
+    for (actors, starts) in [(58, 5), (57, 1), (58, 0), (58, 0), (57, 1)] {
+        mixer.update_with(&scene, &CueSounds { emitters: &fighters[..actors], ..CueSounds::NONE });
+        assert_eq!(mixer.emitters.len(), sapphire_audio::MAX_EMITTERS);
+        assert_eq!(mixer.requests.len(), starts);
+        assert_eq!(did(mixer.system.backend_mut().take_calls()).started.len(), starts);
+    }
+}
+
 /// A tone of a quarter of full scale at 200 Hz, half a second, which loops with no seam.
 fn tone() -> DecodedSound {
     const RATE: u32 = 48_000;
@@ -680,6 +718,32 @@ fn tone() -> DecodedSound {
         .map(|frame| 0.25 * (std::f32::consts::TAU * 200.0 * frame as f32 / RATE as f32).cos())
         .collect();
     DecodedSound { sample_rate: RATE, channels: 1, samples }
+}
+
+#[test]
+fn a_long_offline_mix_reaches_the_same_silence_as_four_quarters() {
+    let mut walk = Walk::new();
+    walk.stand(Vec3::ZERO, 1);
+    for dt in [1.0, 0.25] {
+        let mut clip = tone();
+        clip.samples.extend_from_within(..12_000);
+        let (_, cue, _) = cue(MEADOW, false, None);
+        let payload = Loaded {
+            cues: vec![(MEADOW, cue, vec![(sound_of(MEADOW), Held::Whole(clip))])],
+            ..Loaded::default()
+        };
+        let mut audio = OfflineAudio::with_loaded(payload, None).unwrap();
+        let requests = [CueRequest::new(MEADOW, CueTarget::On(CHARACTER))];
+        let scene = SceneSound { ambience: None, ..walk.scene.sound() };
+        audio.update(DT, scene, CueSounds { requests: &requests, ..CueSounds::NONE });
+        let mut samples = Vec::new();
+        for _ in 0..(1.0 / dt) as usize {
+            audio.mix_with(dt, |block| samples.extend_from_slice(block));
+        }
+        assert_eq!(samples.len(), 2 * OFFLINE_RATE as usize);
+        assert!(samples[OFFLINE_RATE as usize..].iter().any(|v| v.abs() > 0.01));
+        audio.mix_with(0.05, |block| assert!(block.iter().all(|v| v.abs() < 0.0001)));
+    }
 }
 
 /// The review's fifth: a bed with a hard edge whose hours open and shut while the listener stands in it comes in

@@ -46,7 +46,7 @@ fn sound() -> DecodedSound {
 }
 
 fn system(sound: &DecodedSound) -> AudioSystem<KiraBackend<OfflineOutput>> {
-    let Ok(backend) = KiraBackend::<OfflineOutput>::new(RATE);
+    let backend = KiraBackend::<OfflineOutput>::new(RATE).expect("a supported sample rate");
     let mut system = AudioSystem::new(backend);
     system.add_sound(SOUND, sound);
     system.add_cue(
@@ -170,7 +170,10 @@ fn what_audio_costs() {
         );
     }
 
-    voice_against_kiras_static_sound(&sound);
+    voice_against_kiras_static_sound(&sound, DECISION_VOICES);
+    if MAX_VOICES != DECISION_VOICES {
+        voice_against_kiras_static_sound(&sound, MAX_VOICES);
+    }
 
     // Decoding real sounds, against their length.
     let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/third_party");
@@ -197,10 +200,12 @@ fn what_audio_costs() {
     music_costs();
 }
 
-/// U1's kill line (m6-plan): the engine voice's mix at [`MAX_VOICES`] against kira's own static sound, as
+const DECISION_VOICES: usize = 32;
+
+/// Compare the engine voice at U1's original load and at capacity against kira's own static sound, as
 /// v0.2.0 played every voice, on the same bus track with the same parameters, the voice's low-pass open and
 /// then closed. Both mixes are timed in alternate rounds, so a load that comes and goes falls on both.
-fn voice_against_kiras_static_sound(sound: &DecodedSound) {
+fn voice_against_kiras_static_sound(sound: &DecodedSound, voices: usize) {
     use std::sync::Arc;
 
     use kira::effect::filter::{FilterBuilder, FilterMode};
@@ -209,25 +214,27 @@ fn voice_against_kiras_static_sound(sound: &DecodedSound) {
     use kira::{AudioManager, AudioManagerSettings, Decibels, Frame, Mix, Panning, PlaybackRate};
     use sapphire_audio::{AudioBackend, VoiceParams, VoiceSlot, VoiceStart};
 
-    let params = |n: usize, low_pass_hz: f32| VoiceParams {
-        gain_db: -9.0,
-        pan: 0.3,
-        pitch: 0.95 + 0.003 * n as f32,
-        low_pass_hz,
-        send_db: SILENCE_DB,
-    };
+    let params: Vec<_> = (0..voices)
+        .map(|n| VoiceParams {
+            gain_db: -9.0,
+            pan: 0.3,
+            pitch: 0.95 + 0.003 * n as f32,
+            low_pass_hz: f32::INFINITY,
+            send_db: SILENCE_DB,
+        })
+        .collect();
     let kira_frames: Arc<[Frame]> = sound.samples.iter().map(|&sample| Frame::from_mono(sample)).collect();
     let kiras = || {
-        let Ok(mut manager) = AudioManager::<OfflineOutput>::new(AudioManagerSettings {
+        let mut manager = AudioManager::<OfflineOutput>::new(AudioManagerSettings {
             internal_buffer_size: 128,
             backend_settings: RATE,
             ..AudioManagerSettings::default()
-        });
+        })
+        .expect("a supported sample rate");
         let mut builder = TrackBuilder::new().sound_capacity(MAX_VOICES);
         builder.add_effect(FilterBuilder::new().mode(FilterMode::LowPass).cutoff(20_000.0).mix(Mix::DRY));
         let mut track = manager.add_sub_track(builder).expect("a track");
-        for n in 0..MAX_VOICES {
-            let voice = params(n, f32::INFINITY);
+        for voice in &params {
             let data = StaticSoundData {
                 sample_rate: RATE,
                 frames: Arc::clone(&kira_frames),
@@ -242,12 +249,17 @@ fn voice_against_kiras_static_sound(sound: &DecodedSound) {
         (manager, track)
     };
     let ours = |low_pass_hz: f32| {
-        let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(RATE);
+        let mut backend = KiraBackend::<OfflineOutput>::new(RATE).expect("a supported sample rate");
         backend.add_sound(SOUND, sound);
-        for n in 0..MAX_VOICES {
+        for (n, &voice) in params.iter().enumerate() {
             let sfx = BusId::category(Bus::Sfx);
             backend
-                .start_voice(VoiceSlot(n as u32), SOUND, sfx, VoiceStart::once(params(n, low_pass_hz), false))
+                .start_voice(
+                    VoiceSlot(n as u32),
+                    SOUND,
+                    sfx,
+                    VoiceStart::once(VoiceParams { low_pass_hz, ..voice }, false),
+                )
                 .unwrap();
         }
         backend
@@ -273,8 +285,9 @@ fn voice_against_kiras_static_sound(sound: &DecodedSound) {
     let (kira_fastest, kira) = min_and_median(&mut kira_times);
     let (open_fastest, open) = min_and_median(&mut open_times);
     let (closed_fastest, closed) = min_and_median(&mut closed_times);
+    let decision = if voices == DECISION_VOICES { " (U1 threshold 1.5x)" } else { "" };
     println!(
-        "mix of {BLOCK} frames, {MAX_VOICES} voices, minimum and median: kira's static sound {:.1}/{:.1} us; the engine voice {:.1}/{:.1} us open ({:.2}x/{:.2}x), {:.1}/{:.1} us through its low-pass ({:.2}x/{:.2}x); the kill line is 1.5x",
+        "mix of {BLOCK} frames, {voices} voices, four-frame interpolation, minimum and median: kira's static sound {:.1}/{:.1} us; the engine voice {:.1}/{:.1} us open ({:.2}x/{:.2}x), {:.1}/{:.1} us through its low-pass ({:.2}x/{:.2}x){decision}",
         micros(kira_fastest),
         micros(kira),
         micros(open_fastest),
@@ -411,7 +424,7 @@ fn what_streaming_costs() {
         })
         .collect();
     for streams in [1, MAX_STREAMS] {
-        let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(RATE);
+        let mut backend = KiraBackend::<OfflineOutput>::new(RATE).expect("a supported sample rate");
         for (id, sound) in &stems {
             backend.add_streamed_sound(*id, Arc::clone(sound));
         }
@@ -475,7 +488,7 @@ fn what_two_reverbs_cost() {
         (system, emitters, random)
     };
     let in_room = Rooms { rooms: &shelter, origin: Vec3::ZERO };
-    let arms = [("two reverbs", in_room, 2), ("one reverb", in_room, 1), ("no room", Rooms::NONE, 2)];
+    let arms = [("shipping", in_room, 2), ("one reverb", in_room, 1), ("no room", Rooms::NONE, 2)];
     let mut times: [Vec<Duration>; 3] = Default::default();
     for _ in 0..ROUNDS {
         let mut systems: Vec<_> = arms.iter().map(|&(_, rooms, slots)| (arm(rooms, slots), rooms)).collect();
@@ -494,9 +507,9 @@ fn what_two_reverbs_cost() {
     let length = Duration::from_secs_f64(BLOCK as f64 / f64::from(RATE));
     let share = |time: Duration| time.as_secs_f64() / length.as_secs_f64() * 100.0;
     let medians = times.each_mut().map(|times| min_and_median(times));
-    for ((name, ..), (fastest, median)) in arms.iter().zip(medians) {
+    for ((name, _, slots), (fastest, median)) in arms.iter().zip(medians) {
         println!(
-            "mix of {BLOCK} frames, {MOBILE_LOW_VOICES} voices, {name}: {:.1} us, median {:.1} us, {:.2}% of real time at the median",
+            "Mobile-Low mix of {BLOCK} frames, {MOBILE_LOW_VOICES} voices, {slots} reverb slots, {name}: {:.1} us, median {:.1} us, {:.2}% of real time at the median",
             micros(fastest),
             micros(median),
             share(median)

@@ -1,7 +1,9 @@
 //! A ray against one shape.
 //!
-//! A convex shape's answer is Jolt's. A triangle keeps the engine's own test, whose shared edges no ray slips
-//! through: Jolt's lets one by, so it only says which triangles are worth asking.
+//! A box's answer to a plain cast is Jolt's. A ball's and a capsule's are by formula here, in `f64`: Jolt's are in single
+//! precision from where the ray starts, which from 15 m off puts the hit on a thin capsule up to 9 mm away. A triangle
+//! keeps the engine's own test too, whose shared edges no ray slips through: Jolt's lets one by, so it only says which
+//! triangles are worth asking.
 
 use glam::{DVec3, Vec3};
 

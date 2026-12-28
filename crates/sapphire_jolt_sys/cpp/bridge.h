@@ -269,6 +269,7 @@ SjStatus sj_set_release(const SjSet *set) noexcept;
 SjStatus sj_set_cast(const SjSet *set, const SjCast *cast, SjVisit visit, void *context, uint32_t *out_tested) noexcept;
 SjStatus sj_set_meet(const SjSet *set, const SjCast *cast, SjMeet meet, void *context, uint32_t *out_tested) noexcept;
 // Either against one convex shape that's in no set, whatever the cast's memberships. `out_met` gets 1 if it met it.
+// A ray at a ball or a capsule is in single precision from where it starts: from 15 m off, up to 9 mm out on a thin one.
 SjStatus sj_convex_meet(const SjConvex *convex, const SjPlace *place, const SjCast *cast, SjHit *out,
     uint32_t *out_met) noexcept;
 

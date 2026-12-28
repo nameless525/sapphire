@@ -319,6 +319,43 @@ fn a_mesh_kilometres_wide_is_met_within_a_millimetre() {
 
 /// Single precision over a triangle far wider than the body loses the ground under it: a search that trusts it stops metres
 /// up in the air, or metres inside the ground.
+/// A twig or a rope from across a room: where a ray meets it is right to a tenth of a millimetre, on a static and on a body.
+#[test]
+fn a_ray_meets_a_thin_capsule_from_far_off_where_it_is() {
+    let mut rng = Rng(3);
+    for case in 0..20_000 {
+        let (half_height, radius) = (rng.range(0.2, 0.9), [0.01, 0.03, 0.1, 0.35][case % 4]);
+        let capsule = Shape::Capsule { half_height, radius };
+        // It stands at the origin, and the ray runs level toward a place across its side.
+        let far = rng.range(2.0, 17.0);
+        let angle = Vec3::new(rng.range(-1.0, 1.0), 0.0, rng.range(-1.0, 1.0));
+        let Some(direction) = angle.try_normalize() else { continue };
+        let side = Vec3::new(-direction.z, 0.0, direction.x);
+        let aside = radius * rng.range(-0.97, 0.97);
+        let height = Vec3::Y * half_height * rng.range(-0.9, 0.9);
+        let origin = height + side * aside - direction * far;
+        // Of the ray as it is in single precision.
+        let [from, along, across] = [origin, direction, side].map(|v| v.as_dvec3());
+        let off = from.dot(across) / across.length();
+        let exact = -from.dot(along) / along.length() - (f64::from(radius).powi(2) - off * off).sqrt();
+        let still = world(vec![collider(1, StaticShape::Convex(capsule), Pose::IDENTITY)]);
+        let mut moving = PhysicsWorld::new(vec![], 1).expect("an empty world");
+        let groups = CollisionGroups::new(Group::Character.mask(), Group::World.mask());
+        let body = BodyDesc { id: BodyId(1), shape: capsule, pose: Pose::IDENTITY, groups };
+        moving.add_body(body).expect("it fits");
+        for (what, world) in [("static", still), ("body", moving)] {
+            let hit = world.cast_ray(origin, direction, 30.0, &ALL);
+            let met =
+                hit.unwrap_or_else(|| panic!("case {case}: a ray through a {what} {capsule:?} missed it"));
+            assert!(
+                (f64::from(met.distance) - exact).abs() < 1e-4,
+                "case {case}: a {what} {capsule:?} met after {}, not {exact}",
+                met.distance
+            );
+        }
+    }
+}
+
 /// A capsule sunk into a face by exactly its radius: its core ends on the face, or a hair off it. They overlap, whichever of
 /// the two asks.
 #[test]

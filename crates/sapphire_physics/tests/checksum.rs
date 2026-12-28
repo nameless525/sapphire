@@ -23,7 +23,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 /// arm64: an Apple M5, in both the test and release profiles. CI's macOS runners must agree.
 /// It moved with Jolt, whose distances, normals and points differ from `parry3d`'s in their last digits.
-const CHECKSUM_AARCH64: u64 = 0x3c8d_e8db_9cd3_eef7;
+const CHECKSUM_AARCH64: u64 = 0x60f9_c142_dd12_fa7e;
 
 /// x86-64: what CI's Linux and Windows runners both print. They must reach one value.
 const CHECKSUM_X86_64: Option<u64> = Some(0x79cd_0524_43fd_cc6b);
@@ -68,7 +68,7 @@ fn the_scripted_run_matches_this_architectures_checksum() {
     }
     // It moved as `CHECKSUM_AARCH64` did, and for the same reason.
     #[cfg(target_arch = "aarch64")]
-    assert_eq!(current, 0xa2b1_0664_b1ba_fb92, "clearance sweep");
+    assert_eq!(current, 0x351f_992f_accb_4323, "clearance sweep");
     #[cfg(target_arch = "x86_64")]
     assert_eq!(current, 0x4605_12cf_cbf0_414f, "clearance sweep");
     match EXPECTED {

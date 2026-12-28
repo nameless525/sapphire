@@ -5,7 +5,7 @@ use sapphire_colliders::{CollisionGroups, Group, GroupMask};
 use sapphire_jolt_sys as sys;
 
 use crate::bounds::Aabb;
-use crate::narrow::{Hit, SweepMode, stops};
+use crate::narrow::{Hit, Place, SweepMode, stops};
 use crate::native::Cast;
 use crate::ray::{Met, Ray};
 use crate::shape::{Pose, Shape};
@@ -300,11 +300,17 @@ impl PhysicsWorld {
             }
             tally.narrow_tests += 1;
             let reach = best.map_or(max_distance, |(_, distance, _)| distance);
-            if let Some(hit) = point(&start, direction, reach, selector).meet(&body.shape, &body.pose())
-                && hit.distance <= max_distance
-                && best.is_none_or(|(_, distance, _)| hit.distance < distance)
+            let hit = if let Shape::Box { .. } = body.shape {
+                let hit = point(&start, direction, reach, selector).meet(&body.shape, &body.pose());
+                hit.map(|hit| (hit.distance, Some(hit.normal.into())))
+            } else {
+                ray.meet(&body.shape, &Place::from(&body.pose())).map(|met| (met.distance, met.normal))
+            };
+            if let Some((met, normal)) = hit
+                && met <= max_distance
+                && best.is_none_or(|(_, distance, _)| met < distance)
             {
-                best = Some((HitTarget::Body(body.id), hit.distance, Some(hit.normal.into())));
+                best = Some((HitTarget::Body(body.id), met, normal));
             }
         }
 
@@ -400,7 +406,7 @@ impl PhysicsWorld {
                 local
                     .meet_triangle(entry.triangle(index))
                     .map(|(distance, normal, back)| (distance, Some(entry.pose.rotation * normal), back))
-            } else if exits == Exits::Plain {
+            } else if exits == Exits::Plain && matches!(entry.convex(), Shape::Box { .. }) {
                 cast.meet(entry.convex(), &entry.pose)
                     .map(|hit| (hit.distance, Some(hit.normal.into()), false))
             } else {

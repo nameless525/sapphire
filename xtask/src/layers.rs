@@ -21,6 +21,8 @@
 //! - No `dev_only_dependencies` crate (the overlay's egui, hot reload's file watching) is
 //!   reachable from a runtime or app package except through a dev-only crate, so a build
 //!   without the app's `dev` feature never links one. Nor does such a build turn on one of its `features`.
+//! - No crate `[distribution_without]` names for an app is in the tree of its store build or its playtest
+//!   build, on any platform we ship (M7 ED13). `cargo xtask check-shipped` holds what was built to the same.
 //! - Every feature a local package declares is listed in its placement, and every listed
 //!   feature exists (R8: runtime features select platform or backend; dev tooling enters
 //!   through apps and dev-only crates).
@@ -137,6 +139,9 @@ pub struct Config {
     tool_only_dependencies: ToolOnlyDependencies,
     #[serde(default)]
     dev_only_dependencies: DevOnlyDependencies,
+    /// By app, the crates its distribution builds must not link.
+    #[serde(default)]
+    distribution_without: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     simulation: Simulation,
     #[serde(default)]
@@ -485,6 +490,11 @@ pub fn run() -> anyhow::Result<()> {
 /// The all-features resolve tells which edges exist, but only Cargo's scoped resolve
 /// tells whether an app's normal dependencies enable them in a distribution build.
 fn check_app_trees(config: &Config) -> anyhow::Result<()> {
+    for app in config.distribution_without.keys() {
+        if config.placement(app) != Some(Placement::App) {
+            bail!("[distribution_without] names `{app}`, which isn't an app");
+        }
+    }
     for (app, entry) in &config.crates {
         if entry.placement != Placement::App {
             continue;
@@ -549,6 +559,13 @@ fn check_app_tree(config: &Config, app: &str, tree: &str, playtest: bool) -> any
             if krate == name && features.trim_end_matches(" (*)").split(',').any(|on| on == feature) {
                 bail!("development feature {held} in a distribution build (R8): {}", path.join(" -> "));
             }
+        }
+        if config
+            .distribution_without
+            .get(app)
+            .is_some_and(|refused| refused.iter().any(|other| other == name))
+        {
+            bail!("a distribution build of {app} goes without {name}: {}", path.join(" -> "));
         }
     }
     if path.is_empty() {
@@ -1284,6 +1301,25 @@ mod tests {
             })
             .collect();
         assert_eq!(missing, ["nobody/x", "sapphire_core/gone"]);
+    }
+
+    #[test]
+    fn the_games_distribution_builds_reach_no_crash_capture() {
+        let config = Config::parse(include_str!("../layers.toml")).unwrap();
+        for dependency in ["sapphire_crash", "crash-handler", "minidumper", "minidump-writer"] {
+            for playtest in [false, true] {
+                let tree = |app: &str| format!("0|{app} v1|\n1|sapphire_stage v1|\n2|{dependency} v1|\n");
+                let error = check_app_tree(&config, "game_app", &tree("game_app"), playtest).unwrap_err();
+                assert!(
+                    error.to_string().contains(&format!("sapphire_stage[] -> {dependency}[]")),
+                    "{error}"
+                );
+                // The sandbox is a development app and keeps its own.
+                check_app_tree(&config, "sapphire_sandbox", &tree("sapphire_sandbox"), false).unwrap();
+            }
+        }
+        let mistaken = Config::parse("[crates]\n[distribution_without]\ngame = []").unwrap();
+        assert!(check_app_trees(&mistaken).unwrap_err().to_string().contains("`game`"));
     }
 
     #[test]

@@ -15,6 +15,8 @@ license.workspace = true
 anyhow.workspace = true
 # Holds each script to the digest its baked bytecode was made from (M7 ED12).
 blake3.workspace = true
+# `check-shipped` looks for a few dozen strings in hundreds of megabytes (M7 ED13).
+memchr.workspace = true
 # `content --watch` (M6 C4): the engine's own file watcher, as hot reload and live link watch with it, and its
 # clock for the time a cook took (rule R2).
 sapphire_time.workspace = true

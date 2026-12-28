@@ -23,7 +23,8 @@
 //! three). Every binary a package ships is stripped, and its ID is checked against its symbols' (C1). The
 //! build remaps this machine's paths (the workspace, Cargo's home, the NDK) to fixed ones, and the package
 //! fails if the app or its symbols still hold one (C2); `cargo xtask symbolicate` maps them back to read a
-//! crash. Nothing here uploads or notarizes.
+//! crash. It fails too if they hold any of the engine's own crash capture ([`super::shipped`], M7 ED13): a
+//! store build leaves crashes to the operating system. Nothing here uploads or notarizes.
 //!
 //! Shipping builds link with fat LTO, so a package takes minutes and gigabytes: run it through the gate
 //! slots (`slot --all --load 8`), never on a PR's CI (m4-plan §3, "CI").
@@ -40,7 +41,7 @@ use serde_json::json;
 
 use super::apple::{self, BundleLayout};
 use super::privacy::PrivacyPolicy;
-use super::{App, BundleClaim, GAME, aab, android, desktop, ios_store, notices, steam, symbols};
+use super::{App, BundleClaim, GAME, aab, android, desktop, ios_store, notices, shipped, steam, symbols};
 use crate::content::{self, Cook};
 use crate::release::{self, Release};
 use crate::version::{Build, Kind};
@@ -279,6 +280,11 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     fs::write(&path, serde_json::to_string_pretty(&manifest).expect("JSON values serialize") + "\n")
         .with_context(|| format!("failed to write {}", path.display()))?;
     symbols::scan(&shipped, &remaps)?;
+    // The PDB too, which the scan above leaves out: no store takes it, but it names every function linked.
+    if target == Target::Windows {
+        shipped.push(&symbols_dir);
+    }
+    shipped::check(&shipped)?;
     workspace::remove_dir_if_exists(&unpacked)?;
     eprintln!("neither the app nor its symbols hold this machine's paths");
     // Never publish a release assembled while the checkout changed. Dev builds can

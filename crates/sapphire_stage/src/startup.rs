@@ -1,9 +1,12 @@
 //! Process setup shared by the game and the sandbox, before SDL starts.
 
+use std::panic;
 use std::sync::{Mutex, Once};
 
 use sapphire_core::log::{LogConfig, LogSink};
 use sapphire_platform::{DeviceClass, Os, PlatformLogSink};
+
+use crate::LOG_TARGET;
 
 /// Runs logging, crash capture and the app's worker setup once, in that order. The app supplies
 /// its own crash guard `G` so the stage has no dependency on the crash monitor.
@@ -40,7 +43,8 @@ impl<G> AppStartup<G> {
     }
 
     /// Logging goes to the native sink on mobile and stderr elsewhere. A failed installation
-    /// of logging or crash capture still lets the app start its workers.
+    /// of logging or crash capture still lets the app start its workers. Where `install` gives no
+    /// guard, a panic is still logged: stderr, where the default hook writes, goes nowhere on a phone.
     pub fn start(&self, install: impl FnOnce() -> Option<G>, start_workers: impl FnOnce()) {
         self.once.call_once(|| {
             let mobile = Os::CURRENT.device_class() == DeviceClass::Mobile;
@@ -50,6 +54,10 @@ impl<G> AppStartup<G> {
                 sapphire_platform::sdl_log(tracing::Level::WARN, &format!("logging setup failed: {error}"));
             }
             let guard = install();
+            // Crash capture logs the panics it reports.
+            if guard.is_none() {
+                log_panics();
+            }
             *self.guard.lock().unwrap_or_else(|error| error.into_inner()) = guard;
             start_workers();
         });
@@ -65,4 +73,20 @@ impl<G> AppStartup<G> {
         let guard = self.guard.lock().unwrap_or_else(|error| error.into_inner()).take();
         drop(guard);
     }
+}
+
+/// Logs each panic's message, place and thread, then leaves it to the hook that was there.
+fn log_panics() {
+    let previous = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        tracing::error!(
+            target: LOG_TARGET,
+            location = %info.location().map_or_else(|| "<unknown>".to_owned(), ToString::to_string),
+            thread = thread.name().unwrap_or("<unnamed>"),
+            "panic: {}",
+            info.payload_as_str().unwrap_or("Box<dyn Any>"),
+        );
+        previous(info);
+    }));
 }

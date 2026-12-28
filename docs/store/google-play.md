@@ -141,7 +141,7 @@ Play Console's data safety form, from [the privacy policy's audit](privacy-polic
 
 | Question | Answer | Why |
 |---|---|---|
-| Does your app collect or share any of the required user data types? | No | The shipped game sends nothing off the device. Crash reports, saves and settings stay on it. |
+| Does your app collect or share any of the required user data types? | No | The shipped game sends nothing off the device. Saves and settings stay on it, and it keeps no crash reports of its own (M7 ED13). |
 | Is all of the user data collected by your app encrypted in transit? | Not asked once the answer above is No | |
 | Do you provide a way for users to request that their data is deleted? | Not asked once the answer above is No | Uninstalling deletes everything the game keeps |
 | Privacy policy | [privacy-policy.md](privacy-policy.md), at the maintainer's URL | |

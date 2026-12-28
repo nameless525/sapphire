@@ -156,8 +156,9 @@ game_ui = { kind = "runtime", layer = 6, features = ["dev"] }
 game_flow = { kind = "runtime", layer = 6 }
 # The game's app: the window around game_flow's show. `dev`: what the crates under it take, for CI's builds.
 # `playtest` (M4 F1): a playtest build, which keeps each session through `sapphire_playtest`; a store build is
-# built without it.
-game_app = { kind = "app", features = ["dev", "playtest"] }
+# built without it. `crash-capture` (M7 ED13): the game's own crash capture, for `dev` and a named QA build; no
+# distribution build's tree may reach what `[distribution_without]` names.
+game_app = { kind = "app", features = ["crash-capture", "dev", "playtest"] }
 # Dev-only (spec §4.1 places sapphire_debug in L3; as dev-only it has no layer of its own).
 sapphire_debug = { kind = "dev_only" }
 # Desktop hot reload (M1 A8). `notify`: the file-watching backend, which apps turn on for
@@ -339,3 +340,8 @@ crates = ["egui", "egui-wgpu", "notify"]
 # `crate/feature`s no app turns on without `dev`: Luau's compiler. A game runs what `content/baked` holds, and
 # takes no script's text (M7 ED12).
 features = ["mlua-sys/luau-compiler", "sapphire_bytecode/compile", "sapphire_script/compile"]
+
+# By app, crates its distribution builds (the store's and `playtest`) link on no platform, though a named feature
+# may bring them in. A crash in a store build is the operating system's to report (M7 ED13, D41).
+[distribution_without]
+game_app = ["sapphire_crash", "crash-handler", "crash-context", "minidumper", "minidump-writer", "minidump-common"]

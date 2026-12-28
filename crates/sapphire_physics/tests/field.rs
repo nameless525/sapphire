@@ -389,6 +389,56 @@ fn a_capsule_moves_over_a_field_as_over_its_mesh() {
     eprintln!("a field's walks stand at most {largest:e} m from its mesh's");
 }
 
+/// The same walks with nothing put back, for ten seconds: a difference that leans one way adds up, a micrometre a tick to
+/// over half a millimetre, and would move most of the walkers. It doesn't bound every walker. Where two slopes meet, a hair
+/// decides whether a move stops short, so now and then two walks part by centimetres, as the field's do from its own.
+#[test]
+fn a_walk_over_a_field_stays_with_its_meshs() {
+    const WALKERS: u32 = 8;
+    let (mut from_mesh, mut from_nudged) = (Vec::new(), Vec::new());
+    for walk in 1..=12u32 {
+        // The last is the field again, its walkers set down 0.01 mm to one side: what a walk makes of a hair by itself.
+        let mut worlds = [world(false), world(true), world(false)];
+        let mut rng = common::Rng(walk.wrapping_mul(0x9e37_79b9));
+        for id in 1..=WALKERS {
+            let (x, z) = (rng.range(-12.0, 28.0), rng.range(-12.0, 12.0));
+            let at = Vec3::new(x, ground(x, z) + 1.2, z);
+            for (world, aside) in worlds.iter_mut().zip([0.0, 0.0, 1e-5]) {
+                world.add_body(walker(id, at + Vec3::X * aside)).expect("it fits");
+            }
+        }
+        let mut apart = [[0.0f32; 2]; WALKERS as usize];
+        let mut turn = 0;
+        for tick in 0..600 {
+            if tick % 60 == 0 {
+                turn = rng.next() >> 8;
+            }
+            for (id, apart) in (1..).zip(&mut apart) {
+                let heading = ((turn + id) % 8) as f32;
+                let run =
+                    Vec3::new(heading - 3.5, 0.0, (heading * 5.0) % 7.0 - 3.0).normalize_or_zero() * 0.1;
+                let motion = run + Vec3::NEG_Y * 0.1;
+                let [field, mesh, nudged] = worlds.each_mut().map(|world| {
+                    let moved = world.move_and_collide(BodyId(id), motion, &MoveOptions::default());
+                    moved.expect("it moves").position
+                });
+                *apart = [apart[0].max(field.distance(mesh)), apart[1].max(field.distance(nudged))];
+            }
+        }
+        from_mesh.extend(apart.map(|far| far[0]));
+        from_nudged.extend(apart.map(|far| far[1]));
+    }
+    for far in [&mut from_mesh, &mut from_nudged] {
+        far.sort_by(f32::total_cmp);
+    }
+    for (what, far) in [("mesh", &from_mesh), ("nudged self", &from_nudged)] {
+        let [half, most, all] = [far.len() / 2, far.len() * 9 / 10, far.len() - 1].map(|k| far[k]);
+        eprintln!("from a field's {what}: half its walkers within {half:e} m, 9 in 10 {most:e}, all {all:e}");
+        assert!(half <= TOUCHING, "{what}: half the walkers are up to {half} m away");
+        assert!(most <= 2e-3, "{what}: 9 in 10 of the walkers are up to {most} m away");
+    }
+}
+
 #[test]
 fn a_capsule_falls_through_a_hole_and_stands_beside_it() {
     let mut world = world(false);

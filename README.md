@@ -52,14 +52,26 @@ Timelines, a camera director, dialogue, subtitles and scripted encounters in Lua
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/media/feature-game.jpg" alt="The title menu in Japanese beside the character at dusk, with the version, v0.1.0, in the corner">
+<img src="docs/media/feature-game.jpg" alt="The title menu in Japanese beside the character at dusk, with the version, v0.3.0, in the corner">
 <h3>A whole game around it</h3>
 Title, saves, settings with remapping, subtitles, reduced flashes and larger text, in English and Japanese: the Lantern Ward, a slice from the title to the boss.
 </td>
 <td width="50%" valign="top">
-<img src="docs/media/feature-mobile.jpg" alt="A boss fight on the touch HUD: health bars, the boss's phase marks, a stick and skill buttons">
+<img src="docs/media/feature-mobile.jpg" alt="A boss fight on the touch HUD, drawn at a phone tier: the boss winds up over a red danger zone, between health bars with phase marks, a stick and skill buttons">
 <h3>Made for phones too</h3>
 Four quality tiers with a ladder that steps down under heat, ASTC textures, a touch HUD, and pipelines warmed off the frame, so a scripted playthrough draws with zero shader hitches.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/media/feature-nature.jpg" alt="The character on a forest path in the morning: broadleaf trees, a willow, bushes and tall grass, with more trees and blossoms fading into the haze">
+<h3>Forests, meadows and water</h3>
+Trees, grass and flowers that bend in the wind, rivers, falls and a coast. This is the benchmark's generated zone, built to load the engine, and not a level of the game.
+</td>
+<td width="50%" valign="top">
+<img src="docs/media/feature-weather.jpg" alt="One view of a waterfall and river in clear weather, a storm, snow and a sandstorm">
+<h3>One weather for the whole world</h3>
+One state drives the sky, fog, rain, snow, sand and wind, and what they leave on the ground, plants and rock. The same generated zone, at one hour in four weathers.
 </td>
 </tr>
 </table>
@@ -67,7 +79,7 @@ Four quality tiers with a ladder that steps down under heat, ASTC textures, a to
 <p align="center">
 <img src="docs/media/gallery-aurora.jpg" width="32%" alt="The town square at night under stars and a green-blue aurora">
 <img src="docs/media/gallery-effects.jpg" width="32%" alt="A sword arc, sparks and flares around the character at night">
-<img src="docs/media/gallery-impact.jpg" width="32%" alt="A manga impact frame: ink speed lines over a posterized frame of a guard-breaking hit">
+<img src="docs/media/gallery-impact.jpg" width="32%" alt="A heavy sword hit on a captain, a warrior beside it: white speed lines burst from the edges, the town blurs and the blow sparks blue">
 </p>
 <p align="center"><sub>Every screenshot here is a frame the engine drew, captured offscreen: <a href="docs/media/README.md">how each was made</a>.</sub></p>
 

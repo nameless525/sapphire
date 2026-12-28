@@ -7,8 +7,8 @@ mod common;
 use common::{CAPSULE, Rng};
 use glam::{DVec3, Quat, Vec3};
 use sapphire_physics::{
-    BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, PhysicsWorld,
-    Pose, QueryFilter, Shape, ShapeHit, StaticCollider, StaticShape,
+    BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, MoveOptions,
+    PhysicsWorld, Pose, QueryFilter, Shape, ShapeHit, StaticCollider, StaticShape,
 };
 
 const ALL: QueryFilter = QueryFilter::new(GroupMask::ALL);
@@ -319,6 +319,107 @@ fn a_mesh_kilometres_wide_is_met_within_a_millimetre() {
 
 /// Single precision over a triangle far wider than the body loses the ground under it: a search that trusts it stops metres
 /// up in the air, or metres inside the ground.
+/// A mesh is where its corners say, however far that is from its own origin: it answers as the same mesh does that has
+/// them round its origin and its pose moved instead.
+#[test]
+fn a_mesh_far_from_its_own_origin_is_met_where_its_corners_are() {
+    // Bumpy ground of 1 m squares, its heights in 64ths of a metre, so that no corner rounds at 4 km. With `apron` it has
+    // a triangle 60 m wide beside it, which makes it a mesh of two parts.
+    let ground = |at: Vec3, apron: bool| {
+        let side = 21_u32;
+        let mut vertices: Vec<Vec3> = (0..side * side)
+            .map(|k| {
+                let bump = ((k * 7 + k / side * 13) % 5) as f32 / 64.0;
+                at + Vec3::new((k % side) as f32 - 10.0, bump, (k / side) as f32 - 10.0)
+            })
+            .collect();
+        let mut indices: Vec<[u32; 3]> = (0..(side - 1) * (side - 1))
+            .flat_map(|k| {
+                let a = k / (side - 1) * side + k % (side - 1);
+                [[a, a + side, a + side + 1], [a, a + side + 1, a + 1]]
+            })
+            .collect();
+        if apron {
+            let first = vertices.len() as u32;
+            vertices.extend(
+                [[10.0, 0.0, -30.0], [10.0, 0.0, 30.0], [70.0, 0.0, 0.0]].map(|p| at + Vec3::from(p)),
+            );
+            indices.push([first, first + 1, first + 2]);
+        }
+        StaticShape::Mesh { vertices, indices }
+    };
+    let filter = QueryFilter::new(Group::World.mask());
+    let groups = CollisionGroups::new(Group::Character.mask(), Group::World.mask());
+    for apron in [false, true] {
+        for axis in Vec3::AXES {
+            for far in [0.0_f32, 400.0, 511.0, 513.0, 600.0, 1000.0, 4000.0, -600.0] {
+                let at = axis * far;
+                let what = format!("{at}, apron {apron}");
+                let made = |shape, pose| PhysicsWorld::new(vec![collider(1, shape, pose)], 1).expect("valid");
+                let mut worlds =
+                    [made(ground(at, apron), Pose::IDENTITY), made(ground(Vec3::ZERO, apron), Pose::at(at))];
+                // What a coordinate rounds by out there, over what two casts may differ by.
+                let near = 2.0e-4 + 4.0 * f32::EPSILON * far.abs();
+                let mut rng = Rng(5);
+                for _ in 0..200 {
+                    let over = Vec3::new(rng.range(-9.0, 9.0), rng.range(1.2, 3.0), rng.range(-9.0, 9.0));
+                    let along = Vec3::new(rng.range(-0.4, 0.4), -1.0, rng.range(-0.4, 0.4)).normalize();
+                    let turned = turn(&mut rng);
+                    let [one, other] = worlds.each_ref().map(|world| {
+                        world.cast_ray(at + over, along, 9.0, &filter).expect("ground").distance
+                    });
+                    assert!((one - other).abs() <= near, "{what}: a ray met it after {one}, not {other}");
+                    for shape in [
+                        CAPSULE,
+                        Shape::Sphere { radius: 0.3 },
+                        Shape::Box { half_extents: Vec3::splat(0.3) },
+                    ] {
+                        let pose = Pose::new(at + over, turned);
+                        let [one, other] = worlds.each_ref().map(|world| {
+                            let hit = world.cast_shape(&shape, pose, along, 9.0, &filter);
+                            hit.unwrap_or_else(|| panic!("{what}: {shape:?} fell through from {over}"))
+                        });
+                        assert!(
+                            (one.distance - other.distance).abs() <= 4.0 * near
+                                && one.normal.dot(other.normal) > 0.99,
+                            "{what}: {shape:?} from {over}: {one:?}, not {other:?}"
+                        );
+                        // As deep as its foot goes.
+                        let sunk = Pose::new(at + Vec3::new(over.x, 0.2, over.z), turned);
+                        let mut found = [HitTarget::Static(ColliderId(0)); 1];
+                        assert_eq!(worlds[0].overlap(&shape, sunk, &filter, &mut found).found, 1, "{what}");
+                        let [one, other] =
+                            worlds.each_ref().map(|world| world.penetration(&shape, sunk, &filter));
+                        assert_eq!(one.is_some(), other.is_some(), "{what}: {shape:?}");
+                        if let Some((one, other)) = one.zip(other) {
+                            assert!(
+                                (one.depth - other.depth).abs() <= near,
+                                "{what}: {shape:?}: {one:?}, not {other:?}"
+                            );
+                        }
+                    }
+                }
+                // Two seconds of walking with gravity's pull.
+                for world in &mut worlds {
+                    let pose = Pose::at(at + Vec3::new(-3.0, 1.2, 0.4));
+                    world
+                        .add_body(BodyDesc { id: BodyId(1), shape: CAPSULE, pose, groups })
+                        .expect("it fits");
+                }
+                for tick in 0..120 {
+                    let [one, other] = worlds.each_mut().map(|world| {
+                        let motion = Vec3::new(0.05, -0.1, 0.01);
+                        let moved = world.move_and_collide(BodyId(1), motion, &MoveOptions::default());
+                        moved.expect("it moves").position - at
+                    });
+                    assert!(one.distance(other) < 0.01, "{what}, tick {tick}: it's at {one}, not {other}");
+                    assert!(one.y > 0.85, "{what}, tick {tick}: it sank to {one}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_sweep_stops_on_the_ground_however_wide_its_triangles_are() {
     let mut rng = Rng(7);

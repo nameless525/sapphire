@@ -666,8 +666,10 @@ bool Corners(const Pair &pair, const SubShapeID &part, DVec3Arg origin, DVec3 (&
     if (!pair.held->corners.empty())
     {
         const auto &triangle = pair.held->triangles[pair.held->TriangleOf(part)];
+        // The caller's are round the mesh's own origin, and a pair is round its centre, which is elsewhere for one far from it.
+        DVec3 centre(pair.target->GetCenterOfMass());
         for (uint i = 0; i < 3; ++i)
-            corners[i] = DVec3(Vec3(pair.held->corners[triangle[i]])) - origin;
+            corners[i] = DVec3(Vec3(pair.held->corners[triangle[i]])) - centre - origin;
         return true;
     }
     Shape::SupportingFace face;

@@ -10,7 +10,8 @@
 //!
 //! - **Static sets**, `cpp/statics.cpp`: shapes ([`sj_shape_mesh`]), a set of them that never changes
 //!   ([`sj_set_create`]), and what a shape meets on its way through it ([`sj_set_meet`]) or a ray may meet
-//!   ([`sj_set_cast`]). [`sj_convex_meet`] asks the same of one shape that's in no set.
+//!   ([`sj_set_cast`]). [`sj_convex_meet`] asks the same of one shape that's in no set. Where a shape touches what it met
+//!   is asked for the hits that are kept ([`sj_set_point`]).
 //! - **Worlds**, `cpp/bridge.cpp`: bodies that fall and push ([`sj_world_step`]).
 //!
 //! # What's in the library

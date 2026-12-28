@@ -18,9 +18,10 @@
 //! - **A round shape's cast stops with the two within 0.1 mm of touching**, to either side. On a slope it closes on
 //!   at under about three degrees, that can be millimetres along the way, or metres where it all but runs beside it.
 //!   It's tested on capsules to 400 m long and balls to 100 m in radius. 2 km capsules stop within 0.35 mm, and balls of
-//!   3 to 7 km within 0.84 mm.
+//!   3 to 7 km within about 0.9 mm.
 //! - **Two shapes that touch along a line or over a face touch at the middle of it**, so the point stays where it is when
-//!   a rotation is off by a little. On a mesh or a height field it's the middle of one triangle's part.
+//!   a rotation is off by a little, and is the same whichever of the two is swept. On a mesh or a height field it's
+//!   the middle of one triangle's part.
 //! - **Whether a round shape overlaps something** is settled by how far apart the two are, whichever of them asks. A box on
 //!   a triangle or a box goes by Jolt's search, which misses one or two in ten thousand of the overlaps under a
 //!   centimetre deep, on triangles tens of metres wide and more.

@@ -1,12 +1,13 @@
 // Static sets: what stands still in the engine's collision world, and shapes cast against it.
 //
-// Distances, normals, points and depths are Jolt's own, from its broad phase and its narrow one. Where one of them would
+// Distances, normals and depths are Jolt's own, from its broad phase and its narrow one. Where one of them would
 // break a rule the game rests on, it's put right here, from Jolt's answer on:
 //
 // - A round shape's stop goes on to where the two touch, by Jolt's closest points (Met::Touches).
 // - A sharp box's normal and distance come from the directions that can part it from what it met (BoxMeets).
 // - Cores that all but touch, and any core and a box, get their nearest points by formula (closest.h).
-// - Shapes that touch along a line or over a face touch at the middle of it (middle.h, ToMiddle and WhereFacesMeet).
+// - Shapes that touch along a line or over a face touch at the middle of it (middle.h, WherePairTouches). That's worked out
+//   for the hits a caller keeps (sj_set_point), from what each hit carries.
 // - A core that goes through the ground leaves by the side its centre is on, and one in a box by the nearest face
 //   (Inside).
 // - Whether a round shape overlaps something where it stands is settled by how far apart the two are (RoundOverlapped).

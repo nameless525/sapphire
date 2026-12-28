@@ -31,7 +31,7 @@ enum
     SJ_BAD_WORLD = 9,
     SJ_BAD_BODY = 10,          // no such body in this world
     SJ_TOO_MANY_WORLDS = 11,
-    SJ_WORLD_FULL = 12,        // max_bodies are in it
+    SJ_WORLD_FULL = 12,        // max_bodies are in it, or a figure (figure.h), or bodies where a figure is to go
     SJ_STATIC_BODY = 13,       // a velocity for a static body
     SJ_STEP_OVERFLOW = 14,     // the step ran, but dropped contacts that didn't fit: SjStepReport::overflow says which
     SJ_BUFFER_TOO_SMALL = 15,

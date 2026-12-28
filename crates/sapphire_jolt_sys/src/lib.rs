@@ -99,7 +99,7 @@ statuses! {
     BAD_BODY = 10,
     /// 256 are alive.
     TOO_MANY_WORLDS = 11,
-    /// [`WorldConfig::max_bodies`] are in it.
+    /// [`WorldConfig::max_bodies`] are in it. Or it has a figure, which shares its world with no other body.
     WORLD_FULL = 12,
     /// A velocity for a static body.
     STATIC_BODY = 13,

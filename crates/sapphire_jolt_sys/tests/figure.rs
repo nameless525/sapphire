@@ -5,7 +5,7 @@ mod common;
 use common::figure::{
     LINKS, STEP, fall, figure, floor, joints, lying, made, parts, piece, sheet, slab, world,
 };
-use common::{UPRIGHT, World};
+use common::{UPRIGHT, World, at, body};
 use sapphire_jolt_sys::*;
 
 type V = [f32; 3];
@@ -669,6 +669,25 @@ fn what_a_step_returns_can_be_given_back() {
     assert!(states[0].linear[1] > 1e5, "{:?}", states[0]);
     assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK, "let go");
     assert!(states[0].linear[1] <= 500.1, "{:?}", states[0]);
+}
+
+/// A figure tells its parts by numbers another body hasn't got, so neither goes in a world with the other.
+#[test]
+fn a_figure_shares_its_world_with_no_other_body() {
+    let ball = body(SHAPE_SPHERE, [0.1, 0.0, 0.0], MOTION_DYNAMIC, at(0.0, 5.0, 0.0));
+    let filled = made(&[floor()]);
+    let before = filled.state();
+    assert_eq!(filled.add(&ball), Err(Status::WORLD_FULL));
+    assert!(filled.state() == before);
+
+    let config =
+        WorldConfig { max_bodies: 64, max_body_pairs: 64, max_contact_constraints: 64, gravity: [0.0; 3] };
+    let world = World::try_new(&config).unwrap();
+    world.add(&ball).unwrap();
+    let before = world.state();
+    let (parts, joints) = (parts(), joints());
+    assert_eq!(world.figure(&figure(&parts, &joints), &lying(0.0)), Status::WORLD_FULL);
+    assert!(world.state() == before);
 }
 
 #[test]

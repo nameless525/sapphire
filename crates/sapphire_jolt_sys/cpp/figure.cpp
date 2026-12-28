@@ -615,7 +615,7 @@ SjStatus sj_figure_create(uint64_t world, const SjFigure *figure, const SjPartSt
         return SJ_INVALID_VALUE;
     return WithWorld(world, [&](WorldView &view) -> SjStatus {
         const PhysicsSystem &system = view.System();
-        if (view.Part() != nullptr || system.GetNumBodies() + figure->part_count + 1 > system.GetMaxBodies())
+        if (view.Part() != nullptr || system.GetNumBodies() != 0 || figure->part_count + 1 > system.GetMaxBodies())
             return SJ_WORLD_FULL;
         view.SetPart(new Figure(view, *figure, rest));
         return SJ_OK;

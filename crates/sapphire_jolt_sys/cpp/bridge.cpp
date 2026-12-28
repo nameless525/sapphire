@@ -679,7 +679,7 @@ SjStatus sj_body_add(uint64_t world, const SjBodyDesc *desc, uint64_t *out_body)
     if (in.status != SJ_OK)
         return in.status;
     World &into = *in.world;
-    if (into.made.size() >= into.config.max_bodies)
+    if (into.part != nullptr || into.made.size() >= into.config.max_bodies) // a figure tells its bodies by their groups
         return SJ_WORLD_FULL;
 
     Ref<Shape> shape;

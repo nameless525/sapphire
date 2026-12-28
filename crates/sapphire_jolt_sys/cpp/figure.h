@@ -98,7 +98,8 @@ typedef struct SjFigureReport
     uint64_t temp_capacity;
 } SjFigureReport;
 
-// Puts a figure in a world that has none and no bodies, with room for two and one of those: the parts and the ground.
+// Puts a figure in a world that has none and no bodies, with room for its parts and one more, the ground. No other body
+// goes in after it.
 // The figure stands as in `rest` until it's started. Two parts never meet if a joint holds them together, or if they overlap as they stand in `rest`.
 SjStatus sj_figure_create(uint64_t world, const SjFigure *figure, const SjPartState *rest) noexcept;
 // Starts it afresh from `states`, and nothing it did before changes what it does next. `figure` has the parts and joints

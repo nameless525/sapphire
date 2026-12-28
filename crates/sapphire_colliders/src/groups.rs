@@ -38,6 +38,9 @@ pub enum Group {
     /// but the water query's floor ray (`sapphire_physics`' `PhysicsWorld::floor_below`), which passes it, since
     /// the floor under ice is the bed: the water under the ice reads as it did before the ice stood.
     Ice = 6,
+    /// Rigid bodies (M7 D3b), such as a crate or a barrel: `sapphire_physics`' `rigid` module. Not
+    /// [`Self::World`], since a prop moves and may be gone: a query that should meet them says so.
+    Prop = 7,
 }
 
 /// The first of a mask's bits that is a mark ([`GroupMask::mark`]); every group's is under it.
@@ -46,12 +49,12 @@ const FIRST_MARK: u32 = 8;
 // A group on a mark's bit would be one of a fight's factions, so a group that reaches them doesn't compile.
 const _: () = {
     use Group::*;
-    let groups = [World, Character, Hurtbox, CharacterBlocker, CameraBlocker, Climbable, Ice];
+    let groups = [World, Character, Hurtbox, CharacterBlocker, CameraBlocker, Climbable, Ice, Prop];
     let mut index = 0;
     while index < groups.len() {
         // Lists every group, so one added to the enum is added here, and to the array above.
         match groups[index] {
-            World | Character | Hurtbox | CharacterBlocker | CameraBlocker | Climbable | Ice => {}
+            World | Character | Hurtbox | CharacterBlocker | CameraBlocker | Climbable | Ice | Prop => {}
         }
         assert!((groups[index] as u32) < FIRST_MARK, "a group takes a mark's bit");
         index += 1;
@@ -79,7 +82,7 @@ impl GroupMask {
     pub const MARKS: u32 = u32::BITS - FIRST_MARK;
 
     /// A bit no [`Group`] ever takes, from 0 to [`Self::MARKS`] less one, for a game to tell apart some
-    /// of a group's bodies, as a fight's factions do their hurtboxes. Bit 7 stays for a group.
+    /// of a group's bodies, as a fight's factions do their hurtboxes.
     #[must_use]
     pub const fn mark(number: u32) -> Self {
         assert!(number < Self::MARKS);
@@ -177,7 +180,8 @@ mod tests {
         assert_eq!(Group::CameraBlocker.mask().bits(), 16);
         assert_eq!(Group::Climbable.mask().bits(), 32);
         assert_eq!(Group::Ice.mask().bits(), 64);
-        assert!(!Group::Ice.mask().intersects(GroupMask::mark(0)), "clear of the marks");
+        assert_eq!(Group::Prop.mask().bits(), 128);
+        assert!(!Group::Prop.mask().intersects(GroupMask::mark(0)), "clear of the marks");
     }
 
     #[test]

@@ -110,22 +110,34 @@ JPH::DVec3 MiddleOfNearest(JPH::DVec3Arg a, JPH::DVec3Arg b, JPH::DVec3Arg neare
     };
     double least = std::clamp((nearest - a).Dot(way) / length_squared, 0.0, 1.0);
     DVec3 there = to_target(least);
-    // How far it goes toward one end.
+    StaticArray<double, 9> cuts;
+    target.Cuts([&](auto past) {
+        double from = past(a), to = past(b), cut = from / (from - to);
+        if (cut > 0.0 && cut < 1.0) // false for a plane it runs along
+            cuts.push_back(cut);
+    });
+    // How far it goes toward one end: over whole regions at first, then part of one.
     auto until = [&](double end) {
         double in = least, out = end;
-        DVec3 in_off = DVec3::sZero(), out_off = to_target(out) - there;
+        DVec3 in_off = DVec3::sZero(), out_off = to_target(end) - there;
         if (out_off.LengthSq() <= Square(cFlat))
-            return out;
-        target.Cuts([&](auto past) {
-            double from = past(a), to = past(b), cut = from / (from - to);
-            if (!((cut - in) * (cut - out) < 0.0)) // nor is it for a plane it never crosses
-                return;
-            DVec3 off = to_target(cut) - there;
-            if (off.LengthSq() <= Square(cFlat))
-                in = cut, in_off = off;
-            else
-                out = cut, out_off = off;
-        });
+            return end;
+        for (;;)
+        {
+            double next = end;
+            for (double cut : cuts)
+                if ((cut - in) * (cut - next) < 0.0)
+                    next = cut;
+            if (next == end)
+                break;
+            DVec3 off = to_target(next) - there;
+            if (off.LengthSq() > Square(cFlat))
+            {
+                out = next, out_off = off;
+                break;
+            }
+            in = next, in_off = off;
+        }
         // Between those two it changes evenly.
         DVec3 change = out_off - in_off;
         double slope = in_off.Dot(change), left = Square(cFlat) - in_off.LengthSq();

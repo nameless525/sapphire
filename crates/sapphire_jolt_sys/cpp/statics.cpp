@@ -570,8 +570,48 @@ struct Pair
     float size;  // as SjShape::size
     Quat turned = Quat::sIdentity(); // the moving shape's, as in `start`
 
+    // The triangle of the target last asked for: finding one goes down through the parts of its mesh, and what's asked of one
+    // is asked several times over.
+    struct Found
+    {
+        SubShapeID part;
+        uint32 triangle = SJ_NO_TRIANGLE;
+        DVec3 corners[3];
+        bool known = false, has_corners = false;
+    };
+    mutable Found found = {};
+
     bool IsConvex() const { return held == nullptr || !held->HasTriangles(); }
+
+    const Found &Find(const SubShapeID &part) const;
 };
+
+const Pair::Found &Pair::Find(const SubShapeID &part) const
+{
+    if (found.known && found.part == part)
+        return found;
+    found.known = true;
+    found.part = part;
+    found.triangle = held == nullptr ? SJ_NO_TRIANGLE : held->TriangleOf(part);
+    found.has_corners = !IsConvex();
+    if (IsConvex())
+        return found;
+    if (!held->corners.empty())
+    {
+        const auto &triangle = held->triangles[found.triangle];
+        // The caller's are round the mesh's own origin, and a pair is round its centre, which is elsewhere for one far from it.
+        DVec3 middle(target->GetCenterOfMass());
+        for (uint i = 0; i < 3; ++i)
+            found.corners[i] = DVec3(Vec3(held->corners[triangle[i]])) - middle;
+        return found;
+    }
+    Shape::SupportingFace face;
+    target->GetSupportingFace(part, Vec3::sAxisY(), Vec3::sOne(), Mat44::sIdentity(), face);
+    found.has_corners = face.size() == 3;
+    for (uint i = 0; i < 3 && found.has_corners; ++i)
+        found.corners[i] = DVec3(face[i]);
+    return found;
+}
 
 float Radius(const Shape *shape)
 {
@@ -654,22 +694,10 @@ bool OverlapsWhole(const Pair &pair, bool depth, Overlap &out)
 // The corners of one of a target's triangles, from `origin`.
 bool Corners(const Pair &pair, const SubShapeID &part, DVec3Arg origin, DVec3 (&corners)[3])
 {
-    if (!pair.held->corners.empty())
-    {
-        const auto &triangle = pair.held->triangles[pair.held->TriangleOf(part)];
-        // The caller's are round the mesh's own origin, and a pair is round its centre, which is elsewhere for one far from it.
-        DVec3 centre(pair.target->GetCenterOfMass());
-        for (uint i = 0; i < 3; ++i)
-            corners[i] = DVec3(Vec3(pair.held->corners[triangle[i]])) - centre - origin;
-        return true;
-    }
-    Shape::SupportingFace face;
-    pair.target->GetSupportingFace(part, Vec3::sAxisY(), Vec3::sOne(), Mat44::sIdentity(), face);
-    if (face.size() != 3)
-        return false;
-    for (uint i = 0; i < 3; ++i)
-        corners[i] = DVec3(face[i]) - origin;
-    return true;
+    const Pair::Found &found = pair.Find(part);
+    for (uint i = 0; i < 3 && found.has_corners; ++i)
+        corners[i] = found.corners[i] - origin;
+    return found.has_corners;
 }
 
 // Cores this near are in one place.
@@ -1061,7 +1089,7 @@ struct Teller
     {
         SjHit hit;
         hit.entry = pair.entry;
-        hit.triangle = pair.held == nullptr ? SJ_NO_TRIANGLE : pair.held->TriangleOf(part);
+        hit.triangle = pair.Find(part).triangle;
         hit.distance = distance;
         hit.depth = overlap.depth;
         hit.pressed = overlap.pressed;

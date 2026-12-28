@@ -78,14 +78,14 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_timeline` | Timelines (cutscenes, cinematics) as plain data |
 | L2 | `sapphire_dialogue` | Dialogue graphs as plain data |
 | L2 | `sapphire_bytecode` | Cooked Luau bytecode |
-| L2 | `sapphire_jolt_sys` | Jolt Physics' C++ and its raw bindings, for `sapphire_physics` alone; nothing uses it yet ([ADR 0005](docs/adr/0005-jolt-physics-core.md)) |
+| L2 | `sapphire_jolt_sys` | Jolt Physics' C++ and its raw bindings, for `sapphire_physics` alone ([ADR 0005](docs/adr/0005-jolt-physics-core.md)) |
 | L2 | `sapphire_strings` | Cooked localized string tables |
 | L2 | `sapphire_loc` | Evaluates string tables: plurals and numbers through ICU4X, the live language switch |
 | L3 | `sapphire_render` | The renderer: anime character shading, environment, shadows, post, the frame graph, quality tiers |
 | L3 | `sapphire_tod` | Time of day's keys, timelines and how they blend into the look |
 | L3 | `sapphire_body_pose` | CPU pose evaluation (sampling, blending, IK) shared by simulation and presentation |
 | L3 | `sapphire_anim` | Presentation animation: jobs and secondary motion |
-| L3 | `sapphire_physics` | The collision world on `parry3d`: kinematic bodies, move-and-collide, queries |
+| L3 | `sapphire_physics` | The collision world, its statics in Jolt: kinematic bodies, move-and-collide, queries |
 | L3 | `sapphire_nav` | Path search over a navmesh inside the fixed step |
 | L3 | `sapphire_input` | Action mapping (contexts, triggers, modifiers) |
 | L3 | `sapphire_audio` | Cue playback and clock-aware mixing on `kira` |

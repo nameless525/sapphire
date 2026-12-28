@@ -1,21 +1,21 @@
 # ADR 0005: Jolt Physics as the core physics backend
 
-- **Status:** accepted by the owner. The library is built and tested. Nothing in the game uses it yet: `parry3d` 0.31 and the XPBD ragdoll solver stay live until their replacements pass.
+- **Status:** accepted by the owner. Collision runs on it. The XPBD ragdoll solver stays live until its replacement passes.
 - **Date:** 2026-12-27
 
 ## Context
 
-The engine has two physics stacks. `sapphire_physics` does collision on `parry3d` 0.31 behind its own types: static colliders, kinematic bodies, a move-and-collide and queries, with nothing dynamic (spec §5.14, M2 D3). `sapphire_anim` does ragdolls on an XPBD solver of the engine's own (spec §5.13, M6 A10 to A13). Both keep rule R6, no allocation in a fixed step, and give one result per architecture. The spec kept Jolt as the escape hatch, through `joltc`.
+The engine had two physics stacks. `sapphire_physics` did collision on `parry3d` 0.31 behind its own types: static colliders, kinematic bodies, a move-and-collide and queries, with nothing dynamic (spec §5.14, M2 D3). `sapphire_anim` does ragdolls, still, on an XPBD solver of the engine's own (spec §5.13, M6 A10 to A13). Both keep rule R6, no allocation in a fixed step, and give one result per architecture. The spec kept Jolt as the escape hatch, through `joltc`.
 
 The owner decided on 27 December 2026 that Jolt Physics 5.7.0 becomes the core backend for collision and for ragdolls.
 
-This ADR covers the first piece, the native library: how Jolt is kept, built and called. It sets no rule for queries, the character controller or ragdolls. How those work on Jolt is decided with them.
+This ADR covers the native library, how Jolt is kept, built and called, and collision, how queries work on it. It sets no rule for ragdolls. How those work on Jolt is decided with them.
 
 ## Decision
 
 **Jolt's source is in the repository**, in `third_party/jolt`: upstream's commit, byte for byte, with a checksum per file ([its README](../../third_party/jolt/README.md)). Builds need no download and no submodule.
 
-**Our changes are patches, applied to a copy at build time.** Five are in `third_party/jolt/patches`, each held to a checksum in `patches.lock`: one gives the broadphase its memory up front, one has every query test a body's own bounds rather than trust the broadphase's wider box, and three settle exact ties by body instead of by the broadphase's order, for characters, wheels and continuous collision. The build script copies the source into `OUT_DIR` and applies them with a small strict reader of its own, so a build machine needs neither `git` nor `patch`. The other way, patched files in the tree with the diffs beside them, would leave the tree and the diffs to drift apart, and a reader couldn't tell upstream's code from ours.
+**Our changes are patches, applied to a copy at build time.** Six are in `third_party/jolt/patches`, each held to a checksum in `patches.lock`: one gives the broadphase its memory up front, one has every query test a body's own bounds rather than trust the broadphase's wider box, one keeps Jolt from using newer instructions before `main`, so that the CPU can be checked first, and three settle exact ties by body instead of by the broadphase's order, for characters, wheels and continuous collision. The build script copies the source into `OUT_DIR` and applies them with a small strict reader of its own, so a build machine needs neither `git` nor `patch`. The other way, patched files in the tree with the diffs beside them, would leave the tree and the diffs to drift apart, and a reader couldn't tell upstream's code from ours.
 
 **One crate builds it, `sapphire_jolt_sys` (L2)**, with the `cc` crate and no CMake, as the engine's other C++ is. It compiles Jolt and a small bridge in one build, so both see one list of definitions and flags (`build/flags.rs`):
 
@@ -25,16 +25,58 @@ This ADR covers the first piece, the native library: how Jolt is kept, built and
 - **The build script reads its finished command line**, whether a flag is the crate's, `CXX`'s or `CXXFLAGS`'. It refuses fusing, exceptions, RTTI, link-time optimization, any `-m` flag but the few the builds need, a target for a newer CPU, the flags of Clang, GCC and MSVC that loosen the maths (listed in `build/flags.rs`), a `JPH_` definition that isn't the crate's own, one of the compiler's names for its instructions (`__AVX2__`), and any flag that takes a definition away. A flag that hides others, such as a file of them, is refused too. It can't see what a compiler reads elsewhere: MSVC's `CL` variable, or a configuration file of Clang's.
 - On x86-64, SSE4.2 and POPCNT, and neither AVX nor FMA.
 
-**A small private C ABI.** The bridge exposes worlds of boxes, spheres and capsules, a step on one thread, poses and velocities, and the state as bytes. Every function returns a status, and a bad handle, a value that isn't finite or a full world is an error. The library reports how it was built (its version, each definition and the sizes of the shared types), and Rust holds that to constants of its own. `joltc` is left out: it follows its own release and definitions, and most of its surface would go unused.
+**A small private C ABI.** The bridge exposes worlds of boxes, spheres and capsules, a step on one thread, poses and velocities, and the state as bytes. Every function returns a status, and a bad handle, a value that isn't finite or a full world is an error. The library reports how it was built (its version, each definition and the sizes of the shared types), and Rust holds that to constants of its own. For collision it has two more things: shapes and static sets, below. `joltc` is left out: it follows its own release and definitions, and most of its surface would go unused.
 
-**Only `sapphire_physics` may depend on the crate**, by any kind of dependency, and the cooker may not reach it. `xtask/layers.toml`'s new `[private]` table says so, and `cargo xtask check-layers` enforces it. No crate depends on it now.
+**Only `sapphire_physics` may depend on the crate**, by any kind of dependency, and the cooker may not reach it. `xtask/layers.toml`'s new `[private]` table says so, and `cargo xtask check-layers` enforces it. `sapphire_physics` names it in no public item, and all its `unsafe` is in one module, `native`.
+
+### Collision
+
+**The statics are one native set that never changes.** A shape (a box with no rounding, a sphere, a capsule, a mesh or a height field) is immutable and counted, and a set is made in one call from shapes, places and groups in collider order. Rust owns each through an `Arc`, so worlds share a set, a zone change swaps pointers, and an edit of the terrain makes a new set of the old shapes. Handles here are plain pointers and not a world's checked numbers: a set has no state to guard, any number of threads query one at once, and Rust's borrow is the proof that it's alive.
+
+**Bodies stay in Rust**, in a list sorted by ID, as they were. There are few, each candidate is one call for the pair, and no answer can then depend on what was added or removed before.
+
+**The answers are Jolt's.** Distances, normals, contact points, overlaps and depths come from its narrow phase, for statics and for bodies. `sapphire_physics` keeps the rules: what blocks a mover, that of two equal hits the lower target and then the lower triangle wins, and the faces a water ray passes. A query looks at every hit that could be the nearest, so the order Jolt's tree gives them in never shows.
+
+**Where an answer would break a rule the game rests on, the bridge puts it right**, from Jolt's answer on and only there:
+
+- **A round shape's stop.** Jolt's cast may stop short, and against something far larger than what moves, by more than its tolerance. The bridge asks Jolt for the closest points there and goes on by the gap. **The promise is about the gap: wherever a round shape's cast stops, the two are within 0.1 mm of touching, to either side.** That's Jolt's own tolerance. A cast that closes at under 0.05 of its speed, about three degrees, keeps a stop that's already within it, so along the way it can be millimetres off, and metres where it all but runs beside the surface. Over 2.6 million stops of such casts, on triangles from 1 m to 32 km, meshes, fields, boxes and round shapes, at the origin and at 8 km, the widest gap was 0.102 mm (0.002 of it rounding, on balls of 20 m) and the longest way still to go was 9.6 m. Three casts passed triangles 32 km wide while 0.10 to 0.12 mm in.
+- **A sharp box's normal, distance and touch point** come from the few directions that can part two flat shapes, at Jolt's hit. Its own point was up to 1.6 m from where they touch, on triangles over 32 m wide.
+- **A core pushed through the ground leaves by the side it came from**, on meshes and on height fields. Jolt's way out is the shortest, and that can lead down through the ground.
+- **A triangle or a box far wider than what moves** is asked by its piece nearby. Jolt searches in `f32` across the whole of it.
+- **A mesh is kept in parts where it lies wide**, since Jolt stores it in 21 bits an axis: 6 mm steps on ground 12 km wide. Parts also keep its tree within the 128 entries of the stack that Jolt's walk has and doesn't check. 42 levels of a tree fit, and the deepest we've seen built had 10.
+
+**A ray against a triangle is the engine's own test**, over the triangles Jolt finds near it. Jolt's own let a ray fall between two triangles that share an edge, in this crate's own test of that. On a box, a sphere or a capsule the ray is Jolt's.
+
+**A height field is a shape of our own in Jolt**, over the engine's 16-bit heights, hole bits and diagonal. Jolt's own rounds heights again, cuts holes by sample and not by square, and wants a square grid.
+
+**What needs no library stays plain Rust**: the mover, the water rays' faces, the `f64` probe of a mesh, and the tools' views of the statics, over a small tree of boxes.
+
+### How near it is to what it replaced
+
+Both builds ran the same scripts in step, each from the same poses, and we counted moves that ended over 1 mm and over 1 cm apart. M6's own build, started 0.01 mm to the side, is the yardstick, and the limit is 1.5 times its count. The rounds were set aside before anyone had run them, 28 of 2,200 steps in each scene, and run once:
+
+| Scene | Over 1 mm | Over 1 cm |
+|---|---:|---:|
+| The benchmark's script | 1.07 | 0.87 |
+| The same at 8 km | 0.17 | 0.51 |
+| Moves in any direction | 1.31 | 1.17 |
+| Terrain with holes | 1.33 | 1.43 |
+| The same at 8 km | 0.55 | 1.02 |
+| A mesh 12 km wide | 0.67 | 0.62 |
+
+An earlier version of this design missed the limit over 1 mm on the first seven rounds we tuned on: 1.51 on the benchmark's script and 1.55 in any direction. The sample was made larger after that. On those seven the finished one gives 1.37 and 1.42.
+
+**The other way was to measure every pair in Rust**, in `f64` by formula, with Jolt only finding what to measure. We built that too. It stays nearer to M6 (0.88 and 0.80 over 1 mm on the first and third rows), and it means keeping a narrow phase of our own beside Jolt's. The owner chose Jolt's answers.
 
 ## Consequences
 
-- No game behaviour, replay or checksum changes with this.
-- Every workspace build compiles 122 C++ files, about 15 seconds on an Apple M5. A build of a package that doesn't reach the crate compiles none of them.
+- The rules of every query and move are as they were, and answers differ from `parry3d`'s in their last digits. So checksums that hold positions move, once an architecture.
+- Every build that reaches physics compiles 124 C++ files, about 15 seconds on an Apple M5. A build of a package that doesn't reach the crate compiles none of them.
 - A new Jolt version is a deliberate change: replace the source, port the patches, pin the digests again.
-- **x86-64 needs a CPU with SSE4.2 and POPCNT once the game links Jolt.** The engine's own Rust is built for Rust's default x86-64, which asks for SSE3 at most on Windows and SSE2 on Linux, and nothing checks the CPU at startup. Intel's CPUs have had both since 2008 and AMD's since 2011 to 2013, and Android's x86-64 ABI promises them. Before the game links the crate, either the engine's own baseline moves to `x86-64-v2` or the app checks and says so.
+- **x86-64 needs a CPU with SSE4.2 and POPCNT.** The engine's own Rust is built for Rust's default x86-64, which asks for SSE3 at most on Windows and SSE2 on Linux, so the first world of a process checks the CPU and refuses by name, before any of Jolt's code runs. Intel's CPUs have had both since 2008 and AMD's since 2011 to 2013, and Android's x86-64 ABI promises them.
+- A fixed step's collision takes about as long as it did, but rays take four times as long and overlaps twice, and a world two to three times as long to build (spec §5.14 has the figures).
+- **A real overlap can be missed on something very wide.** Of 100,000 places each, a box on triangles 40 m wide and more missed up to 14 at 0.2 mm in, 3 at 5 mm and none at 1 cm. A box on a box missed 1 at 20 cm in where that was 200 m wide, and 46 where it was 6 km. `parry3d`'s build missed thousands at 0.2 mm in on ground that wide, and none at 20 cm. A second search nearby would find them, and costs one for every pair that doesn't overlap.
+- A mesh's and a height field's data is held twice: by Jolt for its queries, and by Rust for rays, the probe and the tools.
 - Steps of one world run on the calling thread. More threads are a later decision.
 - The digest of a falling pile is pinned for arm64 and for x86-64, where Linux and Windows agree. Both are the same value, so this pile falls alike on both, to the bit.
 - A build that links the crate ships Jolt's licence: `platform/notices/notices.toml` names third-party source that one of our own crates builds.

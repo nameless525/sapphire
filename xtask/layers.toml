@@ -103,6 +103,9 @@ sapphire_ui = { kind = "runtime", layer = 3 }
 # data shouldn't reach what only draws a HUD, and because a tool may read fonts through it.
 sapphire_text = { kind = "runtime", layer = 3 }
 # L4 framework.
+# Ragdolls on the physics crate's solver (spec §5.13). Above animation rather than in it: the cooker links that crate
+# for its profiles and may not reach physics. Presentation only.
+sapphire_ragdoll = { kind = "runtime", layer = 4 }
 sapphire_world = { kind = "runtime", layer = 4 }
 sapphire_simulation = { kind = "runtime", layer = 4 }
 sapphire_gameplay = { kind = "runtime", layer = 4 }
@@ -304,6 +307,7 @@ forbidden = [
     "sapphire_audio",
     "sapphire_input",
     "sapphire_platform",
+    "sapphire_ragdoll",
     "sapphire_render",
     "sapphire_rhi",
     "sapphire_vfx",
@@ -324,7 +328,7 @@ forbidden = [
 # every workspace ban too, since it replaces the workspace's file (M4 C3).
 [cooker]
 crates = ["sapphire_pipeline"]
-forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_jolt_sys", "sapphire_physics", "sapphire_render", "sapphire_world"]
+forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_jolt_sys", "sapphire_physics", "sapphire_ragdoll", "sapphire_render", "sapphire_world"]
 
 # Crates only the ones named may depend on, in any way: normal, optional, build or dev. Jolt's bindings are
 # `unsafe` functions over raw handles, and `sapphire_physics` is what makes them safe (ADR 0005).

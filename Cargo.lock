@@ -4861,6 +4861,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sapphire_ragdoll"
+version = "0.3.0"
+dependencies = [
+ "sapphire_anim",
+ "sapphire_assets",
+ "sapphire_core",
+ "sapphire_math",
+ "sapphire_physics",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sapphire_reflect"
 version = "0.3.0"
 dependencies = [

@@ -1,4 +1,4 @@
-// The wood's plants (docs/m6-handoff.md "A forest", M6 G8): birches where `wood` is, off the rock, and grass where
+// The wood's plants (docs/how-to-add.md "A forest", M6 G8): birches where `wood` is, off the rock, and grass where
 // the terrain's cover is `meadow`, off their trunks. `stroke.commands.ron` clears a glade in both.
 (
     type: "sapphire::zone::FoliageDocument",

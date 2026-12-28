@@ -1,4 +1,4 @@
-// Ember birch: the forest recipe's tree (docs/m6-handoff.md "A plant", M6 G8): a pale trunk under a small round
+// Ember birch: the forest recipe's tree (docs/how-to-add.md "A plant", M6 G8): a pale trunk under a small round
 // crown in autumn's colours, at one age so it cooks quickly. `sapphire_pipeline gen-plant` writes its sources.
 (
     type: "sapphire::pipeline::TreeSpecies",

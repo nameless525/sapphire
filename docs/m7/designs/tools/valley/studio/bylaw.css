@@ -1,0 +1,164 @@
+/* The Alley of Ovens. Scope the apparatus to the Studio panel. */
+.alley-bar,.alley-shifts,.alley-purse,.alley-caption,.alley-till,.alley-answers {
+  display:flex;align-items:center;gap:7px
+}
+.alley-bar,.alley-caption,.alley-till {justify-content:space-between}
+.alley-bar {margin-bottom:16px;gap:10px;flex-wrap:wrap}
+.alley-shifts .kicker {margin-right:7px}
+.alley-purse {gap:19px}
+.alley-pay {color:var(--muted);font-size:.93rem}
+.alley-pay strong {color:var(--ink)}
+.alley-grid {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(350px,1fr);gap:24px;align-items:start}
+.alley-still {overflow:hidden;border-radius:13px;background:#143f35;color:white}
+.alley-still svg {width:100%;display:block}
+.alley-still [data-route=lane] .alley-road,.alley-still [data-route=road] .alley-lane {display:none}
+.alley-caption {gap:16px;padding:16px 22px}
+.alley-caption .caps {color:#f3ca86}
+.alley-caption strong {display:block;font:400 clamp(1.55rem,2.32vw,2.18rem)/1.15 var(--serif);letter-spacing:-.035em;margin-top:4px}
+.alley-caption p {max-width:42%;font-size:.95rem;line-height:1.44;color:#e2f4ea;text-wrap:pretty}
+.alley-schedule,.alley-hearing {padding:22px 24px;border:1px solid var(--line);border-radius:13px;background:var(--card)}
+.alley-schedule {margin-top:18px}
+.alley-schedule h2 {font-size:clamp(1.7rem,2.2vw,2.1rem)}
+.alley-schedule p,.alley-hearing p,.alley-notebook p {margin-top:8px;color:#40594f;text-wrap:pretty}
+.alley-schedule p,.alley-ledger p {font-size:.94rem}
+.alley-schedule .alley-pick,.alley-hearing .mini,.alley-notebook .mini {font-size:.88rem;color:var(--muted)}
+.alley-week {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:17px 0 13px}
+.alley-week button {display:grid;justify-items:center;gap:4px;padding:11px 0 9px;font-weight:500}
+.alley-week button:nth-child(4):not([aria-pressed=true]),.alley-week button:nth-child(5):not([aria-pressed=true]) {
+  background-color:#fbf1db;border-color:#ccb580
+}
+.alley-week button:nth-child(4):not([aria-pressed=true]):hover,.alley-week button:nth-child(5):not([aria-pressed=true]):hover {
+  background-color:#f8e8c5;border-color:#8c5c23
+}
+.alley-week button span {font-size:.82rem;opacity:.87}
+.alley-week button strong {border-top:1px dashed #b8c3b6;padding-top:7px;margin-top:4px;width:82%}
+.alley-week button svg {width:26px;height:26px;margin-top:4px}
+.alley-week button:not([aria-pressed=true]) svg {color:var(--pine)}
+.alley-schedule .alley-till {margin-top:17px;border-top:1px solid var(--line);padding-top:12px;gap:6px 12px;flex-wrap:wrap}
+.alley-till strong {color:var(--pine);font-size:1rem}
+.alley-hearing h2 {margin-top:6px}
+.alley-hearing h3 {font:400 1.5rem/1.15 var(--serif);letter-spacing:-.026em}
+.alley-hearing>h3,.alley-ledger {padding-top:18px;margin-top:18px;border-top:1px solid var(--line)}
+.alley-chart {
+  border-collapse:separate;table-layout:fixed;border-spacing:5px;width:calc(100% + 10px);margin:7px -5px 0
+}
+.alley-chart th,.alley-chart td {text-align:center;padding:0;border:0;font-size:.91rem}
+.alley-chart th:first-child {text-align:left;width:68px}
+.alley-chart td {border-radius:5px;height:36px;background:#f1f1eb;color:#69786f;font-weight:550}
+.alley-chart button {padding:6px 0;width:100%;font-size:.9rem}
+.alley-chart button[aria-pressed=true] {background:var(--rust);border-color:var(--rust);text-decoration:line-through}
+.alley-chart button[aria-pressed=true]:hover {background:#823219}
+.alley-chart .alley-signed {color:#174b3c;background:#d7e7d7}
+.alley-chart .alley-paired {color:white;background:#21634f}
+.alley-chart .alley-paired::before {content:"✓";margin-right:4px;font-weight:750}
+.alley-chart .alley-away {color:#813b28;background:repeating-linear-gradient(135deg,#f3ebe3 0 4px,#eaded4 4px 8px);text-decoration:line-through}
+.alley-test {padding:11px 14px;border-radius:7px;background:var(--wash);color:#21483a;font-size:.92rem;margin-top:12px}
+.alley-test.alley-fail {background:#f8e9dc;color:#7c361d}
+.alley-ledger table {margin-top:8px}
+.alley-ledger td,.alley-ledger th {font-size:.91rem;padding:9px 0}
+.alley-ledger td,.alley-ledger thead th:not(:first-child) {text-align:right}
+.alley-ledger thead th {font-size:.82rem;color:var(--muted);font-weight:550}
+.alley-ledger tbody td:last-child {color:var(--pine);font-weight:650}
+.alley-ledger tbody tr:last-child>* {padding-bottom:0;border-bottom:0}
+.alley-notebook section {min-width:0}
+.alley-tally {display:grid;grid-template-columns:1fr 1fr 1.16fr;gap:7px;margin:20px 0 14px}
+.alley-tally div {padding:14px;background:var(--wash);border-radius:8px;color:var(--pine)}
+.alley-tally div:nth-child(2) {background:#f6e5d8;color:#903c1f}
+.alley-tally div:nth-child(3) {background:#eae9dd;color:#45534c}
+.alley-tally span {font-size:.91rem;font-weight:550}
+.alley-tally strong {display:block;font:400 2.25rem/1 var(--serif);margin-bottom:7px;letter-spacing:-.05em}
+.alley-hint {margin-top:14px;font-size:.94rem}
+.alley-hint summary {padding-bottom:5px}
+.alley-hint .alley-advice {font-weight:600;color:var(--ink)}
+.alley-quiz .alley-question {margin:16px 0 14px;padding-left:14px;border-left:3px solid var(--gold);color:var(--ink)}
+.alley-answers {flex-wrap:wrap}
+#alley-next {margin-left:auto}
+.alley-answer {font-size:.91rem}
+.alley-endings {margin-top:12px}
+.alley-endings td,.alley-endings th {padding:6px 0;font-size:.9rem;font-weight:550}
+.alley-endings td,.alley-endings th:not(:first-child) {text-align:right}
+.alley-endings thead th {color:var(--muted);font-size:.82rem}
+.alley-endings button {padding:6px 12px;min-height:36px;color:var(--pine);font-size:.9rem}
+.alley-foot {text-align:center;margin-top:32px}
+@media(max-width:1180px){
+  .alley-grid {gap:16px}
+  .alley-schedule,.alley-hearing {padding:19px}
+  .alley-week {gap:6px}
+  .alley-caption {padding:14px 17px}
+  .alley-caption p {font-size:.9rem;max-width:46%}
+}
+@media(max-width:1040px){
+  .alley-schedule,.alley-hearing {padding:16px}
+  .alley-week button {font-size:.85rem}
+  .alley-chart th:first-child {width:61px}
+  .alley-chart th,.alley-chart td,.alley-chart button {font-size:.86rem}
+  .alley-chart .alley-paired::before {margin-right:2px}
+}
+@media(min-width:901px) and (max-width:1180px){
+  .alley-week {grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .alley-week button {padding:7px 0;gap:3px}
+  .alley-week button svg {width:21px;height:21px;margin-top:0}
+  .alley-week button strong {margin-top:1px;padding-top:4px}
+}
+@media(max-width:900px){
+  .alley-grid {grid-template-columns:minmax(0,1fr)}
+  .alley-still svg {max-height:355px}
+  .alley-caption p {max-width:43%;font-size:.95rem}
+  .alley-week button {font-size:.92rem}
+  .alley-chart th:first-child {width:19%}
+  .alley-chart th,.alley-chart td,.alley-chart button {font-size:.95rem}
+  .alley-shifts .kicker {display:none}
+  .alley-answers button {padding-inline:8px}
+  .alley-notebook {gap:22px}
+}
+@media(max-width:760px){
+  .alley-purse {width:100%;justify-content:space-between}
+  .alley-shifts .kicker {display:block}
+  .alley-quiz {border-top:1px solid var(--line);padding-top:21px}
+  .alley-still svg {max-height:none}
+  .alley-tally div {padding:12px}
+}
+@media(max-width:590px){
+  .alley-shifts {display:grid;width:100%;grid-template-columns:repeat(3,1fr) 1.2fr;gap:5px}
+  .alley-shifts .kicker {grid-column:1/-1}
+  .alley-shifts button,.alley-answers button {padding:8px 3px;font-size:.87rem}
+  .alley-bar {gap:6px;margin-bottom:11px}
+  .alley-purse {gap:6px}
+  .alley-pay {font-size:.89rem}
+  .alley-schedule,.alley-hearing {padding:16px 14px}
+  .alley-schedule {margin-top:14px}
+  .alley-caption {display:block;padding:14px 16px}
+  .alley-caption p {max-width:none;margin-top:5px;font-size:.92rem}
+  .alley-week {grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:13px 0}
+  .alley-week button {padding:7px 0;gap:3px}
+  .alley-week button svg {width:21px;height:21px;margin-top:0}
+  .alley-week button strong {margin-top:1px;padding-top:4px}
+  .alley-till span {font-size:.87rem}
+  #alley-swap {font-size:.84rem;padding-inline:7px}
+  .alley-schedule h2 {font-size:1.5rem}
+  .alley-chart th:first-child {width:60px}
+  .alley-chart th,.alley-chart td,.alley-chart button {font-size:.87rem}
+  .alley-chart {border-spacing:4px;width:calc(100% + 8px);margin-inline:-4px}
+  .alley-notebook h2 {font-size:1.7rem}
+  .alley-tally {gap:5px}
+  .alley-tally div {padding:10px}
+  .alley-tally strong {font-size:1.9rem}
+  .alley-tally span {font-size:.85rem;line-height:1.36;display:block}
+  .alley-answers button {flex:1}
+  .alley-endings button {padding-inline:8px}
+}
+@media(max-width:380px){
+  .alley-schedule,.alley-hearing {padding:14px 11px}
+  .alley-chart th:first-child {width:54px}
+  .alley-chart th,.alley-chart td,.alley-chart button,.alley-shifts button {font-size:.82rem}
+  .alley-schedule h2 {font-size:1.38rem}
+  .alley-ledger td,.alley-ledger th {font-size:.86rem}
+}
+@media(forced-colors:active){
+  .alley-chart .alley-paired {outline:2px solid CanvasText}
+  #alley button[aria-pressed=true] {outline:2px solid Highlight}
+}
+@media print{
+  .alley-still,.alley-chart,.alley-tally {-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .alley-hearing,.alley-still,.alley-schedule,.alley-notebook {break-inside:avoid}
+}

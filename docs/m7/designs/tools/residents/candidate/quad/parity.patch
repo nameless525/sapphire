@@ -1,0 +1,34 @@
+--- resident.rs
++++ resident.rs
+@@ -713,7 +713,15 @@
+                     let a = *k as usize;
+                     let q = backlog[j];
+                     totals[j] += a;
+-                    masks[j] |= ((a > 1) as u64) << i;
++                    // In the 18-bit image consecutive tie edits can
++                    // touch a common byte. Visit even homes, then odd
++                    // homes. The mapping is a cyclic six-bit rotation.
++                    let bit = if Self::B == 18 {
++                        (i >> 1) | ((i & 1) << 5)
++                    } else {
++                        i
++                    };
++                    masks[j] |= ((a > 1) as u64) << bit;
+                     *k = q as u16 | (((a == 0) as u16) << 15);
+                     sums[j] += q as u64;
+                     backlog[j] = (q + a).saturating_sub(1);
+@@ -810,7 +818,13 @@
+             let mut m = bits;
+             let mut more = 0u64;
+             while m != 0 {
+-                let b = block * 64 + m.trailing_zeros() as usize;
++                let bit = m.trailing_zeros() as usize;
++                let index = if Self::B == 18 {
++                    ((bit & 31) << 1) | (bit >> 5)
++                } else {
++                    bit
++                };
++                let b = block * 64 + index;
+                 m &= m - 1;
+                 let cursor = cursors[b].wrapping_sub(1);
+                 let len = 1 + ((cursor.wrapping_sub(4096) >> 12) as usize);

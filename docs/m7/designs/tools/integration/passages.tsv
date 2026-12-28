@@ -1,0 +1,605 @@
+design	packages	first	last
+D1	I6	- **Velocity through a switch.**	-
+D1	I8	- <a id="swivel"></a>**Move early	-
+D1	I4 I11 I18 I19	- **Swept props & tight stretching/translating	-
+D1	I1 I4 I11	- **Pass B — Priority-band graph-colored	-
+D1	I4 I8 I11	- *Short-path scalar unroll & trig-free	-
+D1	I10	- **What grounding proves.** An acyclic	-
+D1	I18	- Post-`D6`/`I8` proximal-to-distal	-
+D1	I18	- <a id="finger-prefix"></a>**Clearance	- Debit the eight splits across the
+D1	I1 I5 I11 I18	Six members, 1 solved group, `2`	-
+D1	I11	- Qualification matrix: 3 builds	-
+D1	I1 I4	| **[I4](../../m7-plan.md#pkg-i4)**	-
+D2	Q8	For cook and replay with a fixed	-
+D2	Q5 Q8	**Two carriers.** A test that reaches	-
+D2	Q8	For 32 rows, six words and 32 in-place	-
+D2	Q2 Q4	- **Coordinator cadence:** `Q4` uses	-
+D2	Q5 Q7	<a id="inn-transfer"></a>	**The interrupted handoff (Q5, AK6,
+D2	Q5 Q7 Q12	**During the pause.** [Compare a	-
+D2	Q4 Q5 Q7	| Owed tick in the synthetic take	| 97 | Both grips reach 65,532 under
+D2	Q5 Q7	| 97 | Both grips reach 65,532 under	-
+D2	Q5 Q7 Q12	| 102–125 | Hold the handoff during	-
+D2	Q7 Q12	| 126 | Branch only on the released	-
+D2	Q4 Q7	| 131, 132 | On dry acceptance the	| 209, 210 | Dry and wet service
+D2	Q4 Q5 Q7	The [one-item ledger](../../tools/load_transfer/episode.rs)	-
+D2	Q4 Q5 Q9	**Capacity and replay.** Four feet,	-
+D2	Q5 Q9	The two-sample history cuts sample	-
+D3	R0 R3 R11 R13	- **L3 (`sapphire_anim`)** executes	-
+D3	R3	3. Advance the 12 R3 spring bones	-
+D3	R0	- Stage submits **`(K_repaired_prev,	-
+D3	R1	- **R1 swept gather.** The planned	-
+D3	R11 R13	<a id="cloth-controls"></a>	**Two measurable pieces of R13.**
+D3	R1 R11 R13	* [P9](../../tools/physics_v2/capsules.rs)	* Compare updates against rebuild
+D3	R11 R13	* [P10](../../tools/physics_v2/cloth.rs)	-
+D3	R11 R12 R13	* [Compile the constraint order](../../tools/physics_v2/cloth_pa	* For same-sheet contact the reference
+D3	R11 R13	* Compare a 27-cell hash with three	* The three 120-tick replays restore
+D3	R11 R12 R13	* For one tick the two P10 arms take	-
+D3	R11 R13 R14 R15	* In a nine-process ARM64 comparison,	-
+D3	R0 R11 R12 R13 R14 R15	- **CPU mesh cloth (R11–R15).** The	-
+D3	R13 R15	2. Run 2-level sphere -> Morton broadphase	-
+D3	R13	3. Execute **`8×2` (`8` substeps	-
+D3	R12 R13 R14 R15	- *Cook-time rail/UV-matched inter-layer	-
+D3	R3	<a id="ferry-catch"></a>	The [independent checks](../../tools/test_m7_deck_recovery.py)
+D3	R11 R13 R14 R15	| **[R13](../../m7-plan.md#pkg-r13)**	-
+D4	L8 L9	- **Regional `32³` `L31` bone SDFs	-
+D4	L8 L9 L10	- **Metric and fallback.** For the	-
+D4	L8 L10	- **World estimate.** For local-to-world	-
+D4	L9	- **Generic penetration driver (`L37`):**	-
+D4	L11	<a id="periodic-fit"></a>	2. Require a common finite positive
+D4	L11 L24	3. Fit 2–6 distinct **decoded** samples	4. Evaluate in stable order or prove
+D4	L24	- *`L24b` Quantized INT8 Micro-MLP	**Preserve L24b v1.** The periodic
+D4	L11 L24	**K6 arithmetic scope.** [The native	-
+D4	L13	- **Stretchable jiggle (`L13`):**	-
+D4	L12	**Transfer with an item.** In the	-
+D4	L10 L12	<a id="triangle-interval"></a>	The [integer control](../../tools/contact_field/README.md)
+D4	L6 L11 L12 L24	- **S13 / `S13-v4.1` deep flexion	-
+D4	L11 L24	| **[L11](../../m7-plan.md#pkg-l11)**	-
+D5	L2 L4 L16 L17 L19 L21 L23	- **Optimal fixed anchors under a	-
+D5	L2 L4 L15 L16 L23	- **Local resolve control.** The	-
+D5	L19 L20 L23	- **Cloth integration.** R12/R13/R15	-
+D5	L20 L21 L23	- **Fitting.** For CC1/SO6 bake 16	-
+D5	L20 L21 L23	- *Authoring sweep admission (R12/R15).*	-
+D6	O2	<a id="face-spring"></a>	-
+D6	O2 O3 O10 O12	**Owner tick and composition (O2,	-
+D6	O3 O5	**The eyes must agree.** During a	-
+D6	O2 O10	**Prepare the response.** Require	-
+D6	O2	**Advance one positive tick.** Sleep	-
+D6	O2 O10	**Why cap the decay.** With fixed	-
+D6	O2 O10 O12	| Face sleep & dirty propagation	-
+D6	O2 O12	| **[O2](../../m7-plan.md#pkg-o2)**	-
+D7	D0 D1 D2	Track D (`D0`–`D10`) embeds MIT [Jolt	-
+D7	D0 D1 D3 D9	- **(a) State Export, Character Span,	-
+D7	D3 D9	1. *Single-pass Morton `64 m` tile-owned	-
+D7	D3	- **P15 force order.** In [the grid	- **Narrow projectile control.**
+D7	D3	- **Restore.** Widened broadphase	- **Capture cost.** Both synthetic
+D7	D0 D1 D3	- <a id="collector-ties"></a>**Collector	-
+D7	D1 D3	- [Character sweeps](../../tools/jolt/patches/character-tie.patc	- [Query bounds](../../tools/jolt/patches/query-bounds.patch)
+D7	D0 D1	- In the [retained run](../../tools/jolt_v2/run-points-2026-12-2	- At D1 test equal peers, tile corners,
+D7	D3	- **Canonical `PhysicsCore v2` Center-Relative	- **Canonical `PhysicsCore v2` Yaw-Invariant
+D7	D3	- **`SapphireMoveBatch8V2` (`MoverSupportSoa8V2`,	- [P3](../../tools/physics_core_v2.rs)
+D7	D1 D3	- The timed P4 comparison between	-
+D7	D2 D5 D6	- **Tap layout (FM-03, 16 KiB samples	-
+D7	D6 D7	- **P11 scope.** [The standalone	-
+D7	D7	- Publish previously committed envelopes	-
+D8	M0 M2 M5 M9	4. **`S1` fracture, sweeps & `WorldChangeSet`:**	-
+D8	M1 M12	- Pack visible matrices into `FramePacket`,	-
+D8	M2	- **Overlap validation & `-0.0f`-safe	-
+D8	M2 M3	- **Cylinder reference vs certified	-
+D8	M2 M3	- **Price boundary cases.** Include	-
+D8	M3	- Both P5 arms now use cylinders	-
+D8	M5	- Batch `15–40 m` shadow chassis	-
+D8	M5	<a id="moving-deck"></a>	Split at impacts, cuts, changes of
+D8	M12	<a id="water-stations"></a>	-
+D8	M1 M12	**Water origin and collar.** Preserve	-
+D8	M12	**Displaced point.** For horizontal	**Buoyancy and drag.** Use 16–32
+D8	M9	- **Mass and inertia after a split.**	- **Separate native comparison.**
+D8	M9	- *Impacts, crushing loads & rubble	-
+D8	M9	- **M9 wake index.** Keep the 0.5	- **Limits.** The two-tick test drops
+D8	M7 M8	The [course ledges](https://github.com/nameless525/sapphire/blob	-
+D8	M9	**Fracture cost.** In [P6](../../tools/physics_core_v2.rs)	**S20 estimate [E].** The five-prop
+D8	M5	| **[M5](../../m7-plan.md#pkg-m5)**	-
+D8	M12	| **[M12](../../m7-plan.md#pkg-m12)**	-
+D9	L32 L34 L35 L36	| **Tier 2** (`L32`–`L36`) | Opt-in	-
+D9	L31	- **Sampling and morph fit.** Use	-
+D9	L31	<a id="field-guard"></a>	[The CPU control](../../tools/contact_field/README.md)
+D9	L33 L34 L35 L36	- **Aligned-SoA `16 B/tet` Per-Shape-Epoch	-
+D9	L32 L34 L36	- **Three-sweep candidate, still	-
+D9	L32	#### Independent pressure check for	-
+D9	L32 L36	[PhysicsCore P12](../../tools/physics_core_v2.rs)	-
+D9	L32	A cold predictor linearizes the isotropic	Use the larger quadratic root. For
+D9	L32 L33 L34 L36	Both timed arms start in principal	-
+D9	L33 L34	- **Pressure packing & `f16` overflow	-
+D9	L37	In `sapphire_anim::deform`, bind	The [adverse controls](../../tools/physics_v2/adversarial.rs)
+D9	L32 L36	| **[L32](../../m7-plan.md#pkg-l32)**	-
+D9	L34 L35 L36	| **[L34](../../m7-plan.md#pkg-l34)**	-
+D9	L37	| **[L37](../../m7-plan.md#pkg-l37)**	-
+D10	O16	- **Integration (SIMD-4 batched compliant	<a id="strand-cost"></a>
+D10	O16 O17	**Cost of the combined control.**	Against RK4 and refactoring every
+D10	O17	- Batch bead spheres and tapered	-
+D10	O16	| **[O16](../../m7-plan.md#pkg-o16)**	-
+D10	O17	| **[O17](../../m7-plan.md#pkg-o17)**	-
+D11	Q21	| `D6` onset impulse, sustained load,	-
+D11	Q21	<a id="region-onsets"></a>	The [P14 control](../../tools/physics_v2/onsets.rs)
+D11	Q21	- **Speech timing.** [M6 `U14` and	-
+D11	Q22	<a id="near-quad"></a>	[PhysicsCore P14](../../tools/physics_core_v2.rs)
+D11	Q21 Q22	The [combined P14 checks](../../tools/test_m7_physics_core_v2.py	-
+D11	Q22	- Target <1.5 µs of SIMD tests for	- Reuse a visibility result only
+D11	Q21	| **[Q21](../../m7-plan.md#pkg-q21)**	-
+D11	Q22	| **[Q22](../../m7-plan.md#pkg-q22)**	-
+D12	AN0 AN1	Retire [M6 W10 SSR at slot 25](https://github.com/nameless525/sa	-
+D12	AN1	/// + RGB9E5 (shared exponent, check	-
+D12	AN1	- **Sparse `HeroLightRig16` uploads	- *Packing cost.* The [R4 control](../../tools/render_core_v2.rs
+D12	AN0 AN4	- *`BindlessTableV2` (100% WebGPU	-
+D12	AN4	- *R4 schedule.* In the [native trial](../../tools/render_core_v	-
+D12	AN6	- **`AN6` (Painterly environments).**	- *Failure case.* With the eye at
+D12	AN6	**Clear-sky look approval.** Test	**Diffuse reader choice.** Pair the
+D12	AN6	| `AN6` Painterly Sky/Clouds + Canopy	-
+D12	AN1	- **Upload qualification (`HeroLightRig16`	- *R4 cost boundary.* Its 125 edits
+D12	AN6	| **[AN6](../../m7-plan.md#pkg-an6)**	-
+D12	AN4 AN6	- **`BUG-D12-10`, `BUG-D12-12`, `BUG-D12-13`,	-
+D12	AN0	- **WebGPU-Core Formats & Ordering:**	3. **Safe-Rust Kernel & `SapphireHostApi
+D12	AN0 AN1	- **`RenderCore v2` (`R1`..`R12`,	-
+D12	AN1 AN4	- `R4` (`bindless_table_v2_hero_rig`):	-
+D12	AN0 AN6	- **`WorldRenderCore v2` (`G1`..`G18`,	-
+D13	FM4 FM9	- *Bounded tap uploads, D10 16-tap	-
+D13	FM4 FM8	| Invariant shutter & static shadows	-
+D13	FM4 FM8 FM9	| Ordered shutter accumulation |	-
+D13	FM4	<a id="shutter-precision"></a>	| 2, 2, 1 | Mean `0x3fd55555` | A
+D13	FM4 FM8	The [M5 Metal readback](../../tools/film_precision/README.md#ord	-
+D13	FM4	1. With proved sums, unpack sign,	2. If native additions fail, test
+D13	FM4 FM8 FM9	3. Across dispatches store the rounded	**Price the complete shot.** At 16
+D13	FM4 FM8	- **Reduction order.** Use ascending	-
+D13	FM4 FM8 FM9	| **[FM4](../../m7-plan.md#pkg-fm4)**	-
+D13	FM4 FM8 FM9	- `BUG-D13-08`..`BUG-D13-14`, `BUG-D13-16`,	-
+D13	FM8	- **Canonical Pillar-02 WebGPU-Core	-
+D13	FM8	- `WorldRenderCore v2` (`G1..G18`,	-
+D13	FM8	- `RenderCore v2` (`R1..R12`, `92`	-
+D14	WL1 WL11	- *View selection.* Keep the [line	-
+D14	WL0	- **Vertex-stage offload, `SHADER_F16`	-
+D14	WL2	- *Crowd and creature ownership.*	-
+D14	WL2 WL10	<a id="gangway"></a>	The [independent oracle](../../tools/gangway/oracle.py)
+D14	WL2 WL3 WL10	At 64 + 64 residents and two stops	**Check the landing too.** The [date
+D14	WL3 WL10	**Arrival is only one end of a service	-
+D14	WL2 WL10	#### What happens when the player	-
+D14	WL2 WL3 WL10	In [Gate](../../m7-afternoon.html#gate),	When evaluating a different launch
+D14	WL3 WL10	A consumer may need far less than	-
+D14	WL4	- *R9 reference cost.* Match the	- *Reusing triangle work.* The [host
+D14	WL4 WL5	**Keep both visual cues through a	-
+D14	WL4	| Representation | Triangles | Bucket	| Joint, mask 13 | 22 | 72 | 0 |
+D14	WL4 WL5	- For this finite cook enumerate	- Minimize the worse of triangle
+D14	WL4	- Reuse a filtered pair only when	-
+D14	WL4 WL5 WL12	- Bind each public observation to	-
+D14	WL4 WL11	**Shadow comparison at [line 78](../../m7-line78.md#changes-by-p	-
+D14	WL4 WL8 WL11	With a stationary camera, put a body	-
+D14	WL8	- *MH cover.* On [line 78](../../m7-line78.md#changes-by-package	-
+D14	WL12 WL13	- *Light and shelter.* Test each	-
+D14	WL13	- *Room response.* With delivery	-
+D14	WL13	- *3-hop portal acoustics & revision/rollback-stamped	-
+D14	WL0 WL8	- *Formats & zero `R8Unorm RENDER_ATTACHMENT`:*	-
+D14	WL0 WL4 WL8 WL12	- *M6 line 77 (`08a72450`) schema	-
+D14	WL0	- **Safe-Rust Kernels (`[M]`, Apple	-
+D14	WL0 WL13	- **`WorldRenderCore v2` (`G1..G18`,	-
+D14	WL0 WL13	- Cross-coupled kernels: `G1` (`an2_an3_an7_anime_polish_v2`),	-
+D14	WL0	- **`RenderCore v2` (`R1..R12`, `92`	-
+D14	WL5 WL11	- **Visibility checks on the CPU.**	-
+D14	WL11	- **Repair edited bundles.** In R3,	-
+D14	WL4 WL11	- `R6` (`vsm_cache_v2`): meets target	-
+D14	WL0 WL1 WL11	- Also run: `R1` (`frame_graph_v2_pso`),	-
+D14	WL1 WL13	- **Paired suites and checks:** `AnimCore	-
+D15	BI0	Track `BI` (`BI0`–`BI10`) builds	-
+D15	BI1	- **Polar radial grid, `TriangleList`	With residual `r = q + wd − x`, a
+D15	BI1 BI10	The old cold `A = b = 0.30 m, k =	- **Waterline parity & `2D (z, φ)`
+D15	BI2	**Static ford.** Keep the [P8 history](../../tools/procgen_v2/fo	-
+D15	BI4	- **`TerrainClipmapV2` — Paged `50	- *Surface edits.* Recheck raw bed,
+D15	BI3 BI10	- *Line 78 comparison.* Reproduce	-
+D15	BI3	- *R10 work.* Both arms find the	-
+D15	BI5	- *Tier 1 (Analytic Beer-Lambert	- *AN6 handoff.* Keep this inline
+D15	BI6 BI10	**Reproduce [line 78 weather](../../m7-line78.md#exit-15)	-
+D15	BI6	**Gather across wraps.** Preserve	-
+D15	BI8 BI9	- *Signed limits.* Compare unsigned	-
+D15	BI8 BI9	**Editing a watershed and its bank.**	The 48,436 B worker includes output
+D15	BI9	**Repeated wet-bank edits.** Only	-
+D15	BI8 BI9	For generated P9 candidates in 4	-
+D15	BI9	On the wider bank, any wet 2 m sample	These are seven-process local ARM64
+D15	BI8 BI9	**Linked recipes.** For sites using	-
+D15	BI0	| **[BI0](../../m7-plan.md#pkg-bi0)**	-
+D15	BI1	| **[BI1](../../m7-plan.md#pkg-bi1)**	-
+D15	BI0	| `P0-09` | M6 line 77 | Set the	-
+D15	BI1	| `P0-10` · `P1-01` · `P1-11` | `BI1a`	-
+D15	BI0	- **WebGPU-Core formats & zero `R8Unorm`	-
+D15	BI10	The suites run on Apple Silicon ARM64	-
+D15	BI1 BI10	| **WorldRenderCore v2 `G8`** · `bi1_ocean_gerstner_newton_v2`	-
+D15	BI3 BI4 BI10	| **RenderCore v2 `R10`** · `terrain_clipmap_v2_impostor`	-
+D15	BI10	- **Suite Totals:** `WorldRenderCore	-
+D16	AK1 AK6 AK10 AK19	- **`AK1c` Modular SSA Bytecode Control	-
+D16	AK3	<a id="coast-join"></a>	**Rotation error.** Negate the second
+D16	AK3 AK10	**K3 cost.** Use four or eight non-contracted	-
+D16	AK3	**Vitality.** `AK3b` (`sapphire_anim::vitality`)	-
+D16	AK4 AK15	<a id="speech-windows"></a>	Before pre-emphasis, gate silence
+D16	AK4 AK6 AK7 AK15 AK18 AK20	**Occupied hands and silent reactions.**	For a marked fixation let `E` be
+D16	AK7 AK15 AK20	**Where can an actor look before	The ordinary source has a dry transfer
+D16	AK0 AK5	<a id="keyed-search"></a>	**Cook identity before clustering
+D16	AK5	1. Validate 1…32,768 rows and all	3. In each leaf store four exact
+D16	AK5 AK10 AK12	4. Compare with an independent keyed	-
+D16	AK0 AK5 AK10 AK19	**Index bytes.** The 18,000-row fixture	-
+D16	AK0 AK5 AK10 AK12	- *Rejection & corpus controls:*	-
+D16	AK5 AK12	- **AK5c and AK5d (S117-Warp).**	-
+D16	AK5 AK12	<a id="distance-index"></a>	Warp visual root deltas to the authorized
+D16	AK5 AK12 AK18	**Choose in authored order (AK5d).**	-
+D16	AK5 AK10 AK12 AK18 AK19	K4 pre-intersects four pairs of tag	-
+D16	AK13	<a id="limb-lock"></a>	Across 64 actors × four limbs plus
+D16	AK16	<a id="get-up-yaw"></a>	-
+D16	AK16 AK20	**Response and get-up (AK16b, S121-ActiveRagdoll).**	-
+D16	AK16	The [offline matcher](../../tools/deck_recovery/matcher.rs)	Bind the eight pairs only after verifying
+D16	AK16 AK20	A rail at the apex of the [parabolic	-
+D16	AK16	The [ARM64 comparisons](../../tools/deck_recovery/README.md#inde	-
+D16	AK5 AK12	**Skip impossible blocks.** The [clustered	-
+D16	AK5 AK12 AK19	Keep the 342,024 B sequential payload	-
+D16	AK8 AK10 AK19	- **`AK8b` · Unified 5-Tier Crowd	-
+D16	AK6 AK9 AK20	<a id="contact-force-check"></a>	-
+D16	AK6 AK9 AK16 AK20	**Pressure and joint checks.** Even	The [inn trial](../../tools/load_transfer/README.md)
+D16	AK9 AK20	[The verifier](../../tools/load_transfer/certify.rs)	-
+D16	AK6 AK9 AK16 AK20	[Independent checks](../../tools/test_m7_load_transfer.py)	-
+D16	AK0 AK5 AK10 AK19	| Motion search DB per bank, including	-
+D16	AK0 AK5 AK10	| Motion search query (S30 / 6-min	-
+D16	AK0 AK8 AK10	| **[AK0](../../m7-plan.md#pkg-ak0)**	-
+D16	AK3	| **[AK3](../../m7-plan.md#pkg-ak3)**	-
+D16	AK4 AK15	| **[AK4](../../m7-plan.md#pkg-ak4)**	-
+D16	AK5 AK12	| **[AK5](../../m7-plan.md#pkg-ak5)**	-
+D16	AK13	| **[AK13](../../m7-plan.md#pkg-ak13)**	-
+D16	AK16 AK20	| **[AK16](../../m7-plan.md#pkg-ak16)**	-
+D16	AK0 AK10	1. **D16 audit controls (`BUG-D16-01`	-
+D16	AK0 AK3 AK8 AK10	- **Determinism, Math & Codecs (`AK0`/`AK3a`/`AK8`):**	-
+D16	AK0 AK1 AK3 AK4 AK5 AK8 AK9 AK10 AK13 AK16 AK18 AK19 AK20	- **Current scope.** Use [the outgoing	-
+D17	VX4	The [line 78 precipitation path](../../m7-line78.md#changes-by-p	-
+D17	VX4 VX7	- *`PbrUberV2` BRDF, FP16-Safe Multi-Scatter	- *Polished surfaces.* Leave the
+D17	VX4	- *Static indoor materials.* The	-
+D17	VX4 VX7	- **`MaterialStreamingV2`** runs	-
+D17	VX0 VX4	- *Scanner cost.* Keep the [shared	-
+D17	VX0 VX7	2. **Safe-Rust Kernels `[M]` (`0`	-
+D17	VX7	- **`WorldRenderCore v2`** (`G1`–`G18`:	-
+D17	VX0 VX4 VX7	- **`RenderCore v2`** (`R1`–`R12`:	-
+D17	VX4 VX7	* `R11` (`mat_stream_vfx_ui_safety_v2`):	-
+D17	VX0 VX7	* `R12` (`wgsl_contract_gate`) remains	-
+D17	VX0 VX4	- **`ProcGenCore v2`** (`P1`–`P12`:	-
+D17	VX1 VX3 VX4	- Line 77 (`08a72450`) is the reviewed	-
+D18	AI0 AI2 AI5 AI6	- *S2 lane assignment.* On 4L the	-
+D18	AI1 AI2 AI6	- *`NibbleFlow384` Multi-Floor Goal-Shared	-
+D18	AI0 AI2	- **Dynamic obstacle overlays (`AI2`,	-
+D18	AI0 AI2 AI6	- *Worker fit.* The [G10 host trial](../../tools/world_render_v2	-
+D18	AI0 AI2	1. Compute the obstacle's branchless	2. For a convex polygon of up to
+D18	AI0 AI2	At each of four obstacle levels retain	-
+D18	AI0 AI2 AI6	- Verify reciprocal edges, winding	-
+D18	AI0 AI1 AI2 AI6	**Exact compression & `RunMerge2D`	-
+D18	AI5 AI6	- **Hearing & witnesses (`WitnessEligibilityGate`):**	- *S35 and S45.* In the [middle-door
+D18	AI5 AI6	**A shared warning before the fork.**	Group possible schedules by identical
+D18	AI0 AI2 AI4 AI6	- **Spikes & diagnostic split:**	-
+D18	AI1 AI2 AI6	| **[AI2](../../m7-plan.md#pkg-ai2)**	-
+D18	AI5 AI6	| **[AI5](../../m7-plan.md#pkg-ai5)**	-
+D18	AI5 AI6	| **`P0-02`** | Legacy single-entry	-
+D18	AI0 AI2 AI4 AI5 AI6	- **`WorldRenderCore v2`** (`G1`–`G18`,	-
+D18	AI0 AI2 AI6	- **`G10` (`ai1_ai2_nav_bsp_runmerge_v2`)**	-
+D18	AI4 AI5 AI6	- **`G13` (`ai4_ai5_eqs_five_senses_v2`)**:	-
+D18	AI1	- **`WorldSimCore v2`** (`W1`–`W18`,	- **`W5` (`worldscale_rmap_radix_sieve_v2`)**:
+D19	UX0 UX1 UX2 UX4 UX5 UX6 UX12	Track UX (`UX0`–`UX12`) extends M6's	-
+D19	UX1 UX4	- **`16×9` Spatial Gamepad Focus	-
+D19	UX4 UX7	- <a id="ux4-access"></a>**Native	- **A short menu.** In the [Ward
+D19	UX1 UX2 UX3 UX4 UX7	- **Presentation targets.** Test	-
+D19	UX5	- **Dual-lane SPSC timing wheel (O6).**	-
+D19	UX12	| **S6 · `PortalAcousticCacheV2`	-
+D19	UX5 UX7	- **Replay a crowded release.** In	-
+D19	UX5 UX7 UX12	- **Compare the right audio outputs.**	- **Portal work.** O8 compares a
+D19	UX0 UX5 UX7	- **One step beyond the cap.** In	-
+D19	UX6	- <a id="detached-captions"></a>**Detached	-
+D19	UX3 UX6 UX7	- **CJK pressure.** The [Japanese	- In the Ward Guide, the alternative
+D19	UX3 UX6 UX7	- The 8 KiB payload and directory	-
+D19	UX6 UX7	- Give every consumer, generation	-
+D19	UX4	| [UX4](../../m7-plan.md#pkg-ux4)	-
+D19	UX6	| [UX6](../../m7-plan.md#pkg-ux6)	-
+D20	ED2 ED6	- <a id="reviewed-preview"></a>**Review	- **Controls.** Compare 40,000 operations
+D20	ED6	**Can the player decline?** Check	-
+D20	ED3	- **Structural-sharing `ChunkedBTree64`	- Run `python3 -ISB designs/tools/test_m7_studio_profiles.py
+D20	ED3	- **Cell digests (O10).** D20 and	-
+D20	ED3 ED6	- **Check a boundary edit.** Move	- **Status publication.** Charge
+D20	ED7	- <a id="why-no-ferry"></a>**Why	- For larger owner replays bound
+D21	CG1	- **Global candidate order (Zero-Pre-Sort	-
+D21	CG2 CG7	- **Utility-only winner.** Accumulate	-
+D21	CG2 CG6 CG7	- A masked score is private. Invalidate	-
+D21	CG2	- **HTN repair and bounded GOAP.**	- [W1](../../tools/world_sim_v2/cognition_social.rs)
+D21	CG2 CG7	- The open ring and closed table	- This test runs only after the worker
+D21	CG2 CG6	| [CG2](../../m7-plan.md#pkg-cg2)	-
+D22	CC2	- **`CC2.appearance_schema`:** `AppearanceDescriptor`,	-
+D22	CC1 CC2 CC6	- **One logical revision, `CC2.appearance_schema`	-
+D22	CC1 CC2	- In [W16 seam E](../../tools/world_sim_v2/seams_sandbox_paralle	-
+D22	CC3 CC6	- **Recheck the hands after a body	-
+D22	CC3 CC6	**Recheck a marked gaze after a face	-
+D22	CC2	| **[CC2](../../m7-plan.md#pkg-cc2)**	-
+D23	SO1 SO4 SO5 SO7	- **Hearing and believing a report	-
+D23	SO5	- In [W3](../../tools/world_sim_v2/cognition_social.rs),	-
+D23	SO1	2. **Bound the evidence to the current	- Keep the uncapped sum for withdrawals.
+D23	SO4 SO7	**Deductions across several true	-
+D23	SO2	- *Episodes (`1,024 B`, `0.15–0.35	-
+D23	SO2	- **Top-one recall.** With relative	-
+D23	SO2 SO7	- On a rebase by `r`, `max(B+max(0,d−r))	-
+D23	SO2	- <a id="recall-batch"></a>**Several	- The sparse control visits 6,231
+D23	SO2 SO3 SO7	- **What does Milo remember?** For	- Recheck the [dated cuts](../../tools/test_m7_shade.py)
+D23	SO3 SO7	- **A request reaches a person.**	- In the uninterrupted willing, undecided
+D23	SO3	- **Fast local rule evaluation.**	- Keep elapsed steps in `u128` through
+D23	SO4	- **Who heard the warning?** Check	-
+D23	SO4 SO7	- In the [winter relay](../../tools/test_m7_valley_rescue.py)	-
+D23	SO1	| [SO1](../../m7-plan.md#pkg-so1)	-
+D23	SO2	| [SO2](../../m7-plan.md#pkg-so2)	-
+D24	WS0 WS3 WS4	Track `WS` (`WS0`–`WS4` and runtime	-
+D24	WS0 WS1 WS2 WS4	The `SapphireHostApi v5.9` surface	-
+D24	WS1 WS3 WS4	- Compare the [independent age and	-
+D24	WS0 WS4	<a id="joined-visits"></a>	### Can the booked people actually
+D24	WS0 WS3 WS4	In the [joined control](../../tools/test_m7_commute.py),	-
+D24	WS4	**Check the person after the deadline.**	-
+D24	WS0 WS1 WS3 WS4	The exercise is offline. Its occupation	-
+D24	WS0 WS4	**Pay for lookup, including the worst	-
+D24	WS0 WS1 WS3 WS4	- **`SimulationProfile::MobileHigh100k`**	-
+D24	WS1	- **[W5 serial rebuild](../../tools/world_sim_v2/worldscale_fiel	- W5 uses 30,208 buckets at 18 bits
+D24	WS1	- **`BlockMinWheel` & dirty masks	-
+D24	WS0 WS1 WS4	- **Exact Service Operator cap (`<=	-
+D24	WS1	- [W4’s split control](../../tools/world_sim_v2/cognition_social	-
+D24	WS1 WS4	- In the [ten-date Valley rehearsal](../../tools/test_m7_valley_	-
+D24	WS1 WS4	- **Parallel and single-worker controls	-
+D24	WS1 WS3	- **One citizen through promotion.**	-
+D24	WS1	- **Need units & funded Pool 3 `ActiveNeedResidualPool`	-
+D24	WS1	- **One due window (W4).** [Bind	- The [offline comparison](../../tools/test_m7_life_time.py)
+D24	WS1	<a id="alarms"></a>	Stop at the first external effect
+D24	WS2	5. *Bounded exact fallback (`FM-07`	-
+D24	WS2	- Bind the frozen CSR and closed-arc	-
+D24	WS2	- **[Repeated quay searches](../../tools/valley/routes.py).**	- [Tests](../../tools/test_m7_valley_routes.py)
+D24	WS2	- <a id="watch-routes"></a>**What	- With 16 vertices, four moves per
+D24	WS3	- **Optional age index.** The [mask-only	-
+D25	WK0	- *Dual-Clock Non-Cascading Bitmask	- [The inverse test](../../tools/test_m7_world_sim_core_v2.py)
+D25	WK0	- *Unified ABI, VM Envelopes & `1,152	1. Clear all 768 B at `OUTPUT[0x1180..0x1480)`
+D25	WK0	4. Mark both ends of every 1–16 B	-
+D25	WK0	<a id="commute-pressure"></a>	These are alternative quotes under
+D25	WK0	- Mode `0` is `512` literal bytes	-
+D25	WK0	- **[W6 private age trial](../../tools/world_sim_v2/worldscale_f	- In this fixed recurrence each of
+D25	WK0	<a id="age-private-undo"></a>	The [independent save reader](../../tools/age_transfer/snapshot.
+D25	WK0	| [WK0](../../m7-plan.md#pkg-wk0)	-
+D26	FD1 FD6	This guarantees **`sum(t_64) == sum(t_0)`	-
+D26	FD0 FD1	**When a constant tile needs storage.**	-
+D26	FD1 FD6	If east speed is constant along each	-
+D26	FD1 FD6	### When weather cannot move the	For one closed, source-free, periodic
+D26	FD6	The [authoring forecast](../../tools/field_transport/forecast.md	-
+D26	FD0 FD1 FD6	**Choose the active cells from the	-
+D26	FD2	**Exact work selection.** For a fixed	**Flow through a steady region.**
+D26	FD0 FD2	**W7 costs.** Populate the effective-material	-
+D26	FD0 FD2 FD6	- **Friction, freeze and the Ch4	- A coarse `16 × 8 × 16` grid at
+D27	OB0 OB1 OB4	Track `OB` (`OB0`–`OB6`) implements	-
+D27	OB0 OB1	- **Canonical Split-SoA Bit-Packed	-
+D27	OB0 OB1	3. **Exact Packed `4`-bit Saturating	-
+D27	OB1	4. **One-hop rescue and bounded spill.**	-
+D27	OB1 OB6	- The [W8 control](../../tools/world_sim_v2/worldscale_fields_ec	-
+D27	OB0 OB1 OB6	- <a id="object-map"></a>**Canonical	-
+D27	OB1	- **Canonical probing (`u48` Split-SoA	-
+D27	OB1	- <a id="shelf-recall"></a>**Testing	-
+D27	OB4 OB6	- The [optional route family](../../tools/test_m7_valley_routes.	- **[D44 river ferry](m7-d44-living-campaigns.md).**
+D27	OB0 OB4	- **Uniform clearing in `MicroCdaLadder256`.**	-
+D27	OB4	- For positive raw Q16 reference	- The last matched pair bounds the
+D27	OB0 OB4	- The [independent sorted sweep](../../tools/test_m7_world_sim_c	-
+D27	OB0 OB4 OB6	- **Ordered trade batch.** Gather	- <a id="settlement"></a>**One W8
+D27	OB4 OB6	- Compute `goods = qty × unit_q16`	- **Separate whole-minor control.**
+D27	OB1 OB6	- **Map continuation (`u48` Section	-
+D27	OB0 OB1	| Bounded Split-SoA `Iceberg-16 v2`	-
+D27	OB1 OB6	| [OB1](../../m7-plan.md#pkg-ob1)	-
+D28	BS0 BS1 BS6	- **Sparse stepping (FM-07).** Maintain	-
+D28	BS0 BS1	**Aggregate growth (W9).** For each	-
+D28	BS1	1. Form feeding gain `g` and loss	**Guarded integer divisions in [W14](../../tools/world_sim_v2/po
+D28	BS0 BS1	The batched path admits `1 ≤ K ≤	-
+D28	BS0 BS1 BS6	**Which law owns a lane?** Freeze	-
+D28	BS1 BS6	**Legacy signed-equation control.**	-
+D28	BS1	**Aggregate migration (W9).** The	-
+D28	BS1 BS6	- **A.** Preserve route order, including	-
+D28	BS1	- **B.** For up to four synchronous	- **C.** For each remaining overload
+D28	BS1 BS6	The [W9 tests](../../tools/test_m7_world_sim_core_v2.py)	**Detailed migration.** For LC5 freeze
+D28	BS0 BS1 BS6	**Lifetime and saves.** Reserve the	-
+D28	BS2 BS6	- **Measured Safe-Rust `#![forbid(unsafe_code)]`	-
+D28	BS2	1. **Direct Analytical `BrickMask64`	-
+D28	BS2	- [Rolling rows](../../tools/test_m7_field_dense.py)	-
+D28	BS0 BS1 BS6	| [BS1](../../m7-plan.md#pkg-bs1)	-
+D29	PL1	- **Exercise the subsequent offer.**	-
+D29	PL2 PL3	<a id="warrant-recheck"></a>	### A warrant has to survive the
+D29	PL2 PL3 PL5	The [W10 control](../../tools/world_sim_v2/polities_society_camp	The [native and Python controls](../../tools/test_m7_world_sim_c
+D29	PL4	- **Before demolition**, validate	-
+D29	PL4 PL5	- **Keep the ford legible.** Use	- Both 20 and 22 triangles take 72
+D30	PR3 PR5	Track `PR` (`PR0`–`PR5`) extends	-
+D30	PR1 PR3 PR5	- <a id="bronze-watch"></a>**Who	-
+D30	PR3 PR5	- To test simultaneous staffing,	- The two lessons raise board slack
+D30	PR1 PR3 PR5	- **Knowing how a lesson will start.**	-
+D30	PR3 PR5	- *Recruitable citizens & squads:*	-
+D30	PR1 PR3 PR5	- *Interactive parenting, naming	-
+D31	IM2	- **Bit-packed `CultureMemeGrid256`	-
+D31	IM2 IM6	- **Venue-batched `ICDP v1` + 64-rumor	-
+D31	IM2 IM6	**A question left open.** In the	-
+D31	IM4 IM5 IM6	- **`RuntimeEraTimeSkip` (`1 day..100	-
+D31	IM4 IM6	- **Exact advances between observations.**	2. <a id="ecology-repeat"></a>**Staged
+D31	IM4 IM6	4. **GP1 and LC16.** Use [D33](m7-d33-second-life-everyday-socie	-
+D31	IM4 IM6	- For a repeating civilian schedule,	-
+D31	IM5 IM6	- *Lookup.* Count the [scheduled	-
+D31	IM5 IM6	- *Optional S0 experiment.* The [age	-
+D31	IM4 IM6	| [IM4](../../m7-plan.md#pkg-im4)	-
+D32	MD0 MD1 MD3 MD4	Tracks `GK` (`GK0`) and `MD` (`MD0`–`MD4`)	-
+D32	MD0 MD1	- **Tier-2b UGC `SimKernelVM v1.1`	-
+D32	MD1	3. *Load and dispatch.* Validate	**Creator preview.** The [public
+D32	MD0 MD1	- **Pre-committed `0.500 MiB` (`32`p)	- On MC, including desktop peers
+D32	MD0 MD1	2. **`160.0 KiB` (`10`p) single-`Engine`/single-`Store`	3. **`32.0 KiB` (`2`p) preimage,
+D32	MD0 MD1	**Dirty-line reset contract.** Count	-
+D32	MD1	- On every warm `BlackboardOnly`	-
+D32	MD0 MD1	[Fresh-instance comparisons](../../tools/wasmi/guest_state.txt)	-
+D32	MD3 MD4	- **`WorldForge MD3 v2` Creator Studio.**	-
+D32	MD3	- *Timing targets.* Budget **`10k-yr`	-
+D32	MD3 MD4	- *Stage 0.* Generate `256 × 256`	- In the [P8 static editor trial](../../tools/procgen_v2/README.
+D32	MD3	- *Epoch B (`Year 0..max(H-50,0)`	- For a history span of `D` canonical
+D32	MD3 MD4	- **Preserve individual identity	-
+D32	MD3	- *Epoch C.* Advance `4 × min(H,50)`	- In [W15](../../tools/world_sim_v2/polities_society_camp.rs),
+D32	MD3 MD4	- Hash the canonical uncompressed	-
+D32	MD0	| [MD0](../../m7-plan.md#pkg-md0)	-
+D32	MD1	| [MD1](../../m7-plan.md#pkg-md1)	-
+D32	MD3 MD4	| [MD3](../../m7-plan.md#pkg-md3)	-
+D33	SL1 SL2 SL7	- **Who serves breakfast?** In the	-
+D33	SL1 SL7	- **What happens when someone stops	-
+D33	SL1	- **A helpful correction.** Let Nell	-
+D33	SL1 SL7	- Compare [boarding, landing and	-
+D33	SL0 SL2	- <a id="wheel-advance"></a>**Advance	-
+D33	SL2	- Preflight a renewal through the	- For many simultaneous revocations,
+D33	SL0 SL2	- A small tie uses a prefix of at	-
+D33	SL2	- At a `2^32`-second boundary, find	-
+D33	SL0 SL2	- In 48 alternating native process	-
+D33	SL2 SL3 SL7	- *Employment, stratified `O(S)`	-
+D33	SL3 SL7	<a id="basket-terms"></a>**Can two	-
+D33	SL3	For the [supply calculation](../../tools/valley/baskets/proof.py	The [calendar tests](../../tools/test_m7_baskets.py)
+D33	SL1 SL3	<a id="ridge-shifts"></a>**Three	-
+D33	SL3 SL7	Pay once for Lise’s jig and sample,	-
+D33	SL3 SL4	- **Relief after a departure.** In	-
+D33	SL6	#### A break that has to be booked	Treat free rest, a wash tray and
+D34	GP0 GP1 GP6	<a id="workshop-motion"></a>**A ridge	Run the [dissent, withdrawal and
+D34	GP3	- **Wartime Rationing, Price Controls,	-
+D34	GP0 GP3 GP6	<a id="alley"></a>	### The Alley of Ovens
+D34	GP3 GP6	Can a small business win a standing	-
+D34	GP0 GP3	* An authorized hearing considers	-
+D34	GP3 GP6	* Each frontage needs a distinct	-
+D34	GP1 GP3 GP6	* The [keeper](../../tools/bylaw/council.rs)	-
+D34	GP1 GP6	The [independent checks](../../tools/test_m7_bylaw.py)	-
+D35	SC1	**A small reader with a real decision.**	For local [sender decisions](../../tools/afternoon/dispatch.md),
+D35	SC1 SC3	Here `signal_heard` records an accepted	-
+D35	SC2 SC11	- `Stage.post.set_strobe_guard(true)`	-
+D35	SC5 SC7 SC10 SC11	- **`SimKernelVM v1.1` Rust Suite	-
+D35	SC7 SC9	- Upgrades `SapphireKernelIr v1`	-
+D35	SC5 SC9	- **Gate 12** in [`v5_bench.py`](../../tools/luau_vm/v5_bench.py	-
+D35	SC3 SC5 SC8 SC9	- **Public district preview.** In	- **Equivalent work.** Compare `Social.read_citizens_batch`
+D35	SC5	- **Synthetic all-table load.** Both	-
+D35	SC2 SC5	**Host checks on compact rows.**	-
+D35	SC3 SC4 SC5	Keep full owner epochs in the host.	-
+D35	SC1 SC5 SC9	| [SC1](../../m7-plan.md#pkg-sc1)	-
+D35	SC5	| [SC5](../../m7-plan.md#pkg-sc5)	-
+D35	SC5	- **`WorldRenderCore v2` (`G1..G18`):**	- **`ProcGenCore v2` (`P1..P12`)
+D35	SC5 SC7 SC10 SC11	- **`SimKernelVM v1.1` & `graphics/`	-
+D36	BT1 CB6	- **`BT1-HQL` Unified `SapphireSpatialAtlas	- **Squad routes.** Share only a
+D36	BT2	- **Single-Pass Lock-Waiter Bit-Parallel	-
+D36	BT2	- **Changing floors.** This proof	-
+D36	BT2	- **Five socket classes in P10.**	-
+D36	BT2 BT4	- **Reproduce the change.** [Run	-
+D36	BT2 BT4	- *`BT2-LW-BFS` Solvability Proof	-
+D36	BT1 CB6	| [BT1](../../m7-plan.md#pkg-bt1)	-
+D37	NV1 NV5	**Can the player still leave?** In	- The [offline check](../../tools/test_m7_opportunity.py)
+D37	NV4 NV5	**Remember a conversation without	The [offline solver](../../tools/recollection/tape.rs)
+D37	NV2 NV5	- **What did the objective count?**	-
+D38	CR1	- *`AK5a` motion matching.* The [D16	-
+D38	CR1	**Contact survives search.** In the	-
+D38	CR1 CR5	The four ten-minute indexes total	-
+D38	CR2	- *Inclined catenary reins.* For	-
+D38	CR2 CR4	- *Error and rendering.* Against	-
+D38	CR3	- **Dual cook-selected modes in `CREATURE_SWARM_INSTANCED`	- *Pair order.* Visit 2 m cells row-major
+D38	CR3 CR5	- *Scratch and evidence.* Charge	-
+D38	CR3	- Fetch `SwarmClipDesc8` (`start_col,	-
+D38	CR3	<a id="exact-static-vertices"></a>	- Validate all 1–16 descriptors,
+D38	CR3 CR5	Run `--vat-hold` on the [WorldRenderCore	The static vertex diagnostic runs
+D38	CR1	| **[CR1](../../m7-plan.md#pkg-cr1)**	-
+D38	CR2	| **[CR2](../../m7-plan.md#pkg-cr2)**	-
+D38	CR0 CR3	| **[CR3](../../m7-plan.md#pkg-cr3)**	-
+D38	CR0 CR5	- **WebGPU-Core Formats & Zero `R8Unorm`	-
+D38	CR0 CR4 CR5	- **Pass Ordering, Bindings & Honest	-
+D38	CR0 CR5	- **M6 schema and bindings:** Line	-
+D38	CR4 CR5	- **`WorldRenderCore v2` `G14` &	-
+D38	CR5	| `G15` | `cr2_cr3_swarm_aero_vat_v2`	-
+D38	CR1 CR2 CR5	The [revised controls](../../tools/test_m7_world_render_core_v2.	-
+D39	HI0 HI2 HI8	- *Live-M6 preservation & M7 rebase	-
+D39	HI0	- *World variants.* Materials, terrain,	-
+D39	HI1	- **`GI1 v4` dual-3D `8 B/probe`	- *Regression cases.* Require a constant
+D39	HI1	- *Optional Cook-Time `.icell` Baked	-
+D39	HI1	- *Desktop GI bindings.* Give the	-
+D39	HI1	### Exact probe updates and strip	- The [M5 readback](../../tools/interior_light/README.md#optiona
+D39	HI1	- **Allocation.** For `4,096` probes,	-
+D39	HI1	- *M6 comparison.* Reproduce [line	-
+D39	HI4 HI6	- **`AtmoLutV2` (4-LUT DT / MH Tile-Atlas	-
+D39	HI4	<a id="daylight"></a>	**Diffuse sky.** The [six-reader
+D39	HI5	- **HI5 layout.** In [G17](../../tools/world_render_v2/creatures	- **Read one code safely.** A 47-bit
+D39	HI5	- *Approach visibility.* A silhouette	-
+D39	HI6	- *Weather baseline.* Repeat [line	-
+D39	HI7	- **`HI7` · Inline clustered world	- *Adverse grouping.* The measured
+D39	HI8	- **HI8 migration.** In the [line	- *`TR2` & `TR3` (`0` `R8Unorm` `RENDER_ATTACHMENT`):*
+D39	HI9	- *`HI9` `2×2` Checkerboard `Rgb9e5Ufloat`	- *Construction cost.* Rebuild `1,280
+D39	HI1	| **[HI1](../../m7-plan.md#pkg-hi1)**	-
+D39	HI7	| **[HI7](../../m7-plan.md#pkg-hi7)**	-
+D39	HI8	| **[HI8](../../m7-plan.md#pkg-hi8)**	-
+D39	HI2 HI9	| **[HI9](../../m7-plan.md#pkg-hi9)**	-
+D39	HI1 HI2 HI7 HI8 HI9	3. **WebGPU-Core Format, Reactive	-
+D39	HI0	- **M6 line 77 (`08a724504`):** This	-
+D39	HI9	- **`RenderCore v2`** ([`render_core_v2.rs`](../../tools/render_	- **`WorldRenderCore v2`** ([`world_render_core_v2.rs`](../../to
+D39	HI7 HI9	* **`G18` (`hi7_hi9_impulse_decal_rc_v2`)**	-
+D40	NW0 NW1 NW2	2. Zero-incremental-cost solo L2	-
+D40	NW1 NW2	- **Receipt capacity.** Reserve one	- **Confirm or cancel.** Record predicted
+D40	NW2	- **Count the shorter side.** Confirmation	- **Release.** Publish at most four
+D40	NW0 NW2	- **Correction with a held reader.**	-
+D40	NW2	- **Age ownership in rollback.**	-
+D40	NW2 NW4	- **Rejoining with a regional cache	- **Measure the whole return.** The
+D40	NW2	<a id="pinned-pacing"></a>	**Adapter boundary.** At 8 decimal
+D40	NW0 NW2	Bind the agreed delay `D:u16` (60	**Expiry through a pause.** Check
+D40	NW5	- **Reuse a verified cut.** In the	- Stream local `InstalledChunk16`
+D40	NW0 NW1 NW2	| [NW2](../../m7-plan.md#pkg-nw2)	-
+D41	ST0 ST2	2. **File-Per-Actor (`FPA` / `OFPA`)	-
+D41	ST1 ST7	| **`sapphire_repro_bisect`** (`O16`)	-
+D41	ST1	| **`sapphire_query_live`** (`O17`)	-
+D41	ST1 ST7	**Reproducing a failure (O16).**	Keep mandatory inputs, authorization
+D41	ST1	**Paging a live query (O17).** Bind	Insert a hidden actor before a page
+D41	ST0 ST2	- Backed by offline `sapphire_assets_cook`	-
+D41	ST0 ST2	- **Cell digests (O10).** Cache each	-
+D41	ST3	**Review what the player can actually	**Test an earlier release too.**
+D41	ST6	- **Regression controls.** Separate	-
+D41	ST8	- *Directional Spatial Subtitles	-
+D41	ST8	- <a id="composite-flashes"></a>**Flash	- **Fixed spatial masks.** An optional
+D41	ST8	- **Accessibility updates.** Follow	-
+D41	ST8	| `ST8` shared Stage strobe control	-
+D41	ST8	| `ST8` (`UX13` Accessibility/Loc/VO)	-
+D41	ST1 ST7	| [ST1](../../m7-plan.md#pkg-st1)	-
+D41	ST8	| [ST8](../../m7-plan.md#pkg-st8)	-
+D42	IS1 IS8	- **Tile-Scoped Dirty-Propagation	- **Hearing through a keyhole.**
+D42	IS1 IS8	<a id="bronze-sight"></a>	Use the [clear-interval solver](../../tools/readable/README.md)
+D42	IS6 IS8	- Follow the D36 closure reuse rules.	-
+D42	IS7 IS8	Keep the [M6 water query](https://github.com/nameless525/sapphir	-
+D42	IS7 IS8	### The Bronze Watch	At beat 1 the carriers commit to
+D42	IS8	| Available before commitment | One	No single intervention guarantees
+D43	PX2 PX7	- **Released candidates (`PortalAcousticCacheV2`	-
+D43	PX2 PX7	- **When two paths suffice.** Build	- **A missing middle route.** Try
+D44	LC1	**Which strap goes on the jig?**	-
+D44	LC11 LC12	<a id="two-minutes"></a>	**LC11–12 play probe.** A familiar
+D44	LC1 LC12	**A lesson that may never happen.**	-
+D44	LC4	**Three-tier chronicle (W15).** A	- **Tier 0.** Keep the [D31](m7-d31-presence-discourse-cycles-mo
+D44	LC4	- **Tail hash.** `merkle_tail` is	-
+D44	LC4	- The production `BLAKE3` form remains	- For withdrawals preserve the hash
+D44	LC10 LC11	**Finding the same neighbor.** In	-
+D44	LC12 LC13	**Leave me the moon.** In the [courtyard](../../tools/shade/READ	-
+D44	LC0 LC5 LC15	**One census.** Select zero to ten	-
+D44	LC5 LC15	**Splitting a raw unit.** At founding	-
+D44	LC15	2. A drained or built-over bank resets	3. Run the cooked D28 growth rule
+D44	LC3 LC6 LC15	**Orchard fixture.** Begin with featured	-
+D44	LC3 LC6 LC14 LC15	The [authored bloom rule](../../tools/world_sim_v2/worldscale_fi	-
+D44	LC0 LC5	**Lossless `Lc5Cohort44`.** A 32	-
+D44	LC5	| Offset | Bytes | Read and validate	| 40 | 2 | `season_delta` counts
+D44	LC0 LC5	| 42 | 2 | `hhtw_slot` in 0–9, assigned	**[Dense MC placement](../../m7-capacity.md#dense-campaign-place
+D44	LC5	**Column trials.** The [historical	-
+D44	LC5 LC15	**Compact orchard trial.** The [C++17	-
+D44	LC0 LC5	This trial uses one to ten active	-
+D44	LC5 LC15	Check at most two ordered adult claims	**A single quotient for two adult
+D44	LC6	**Read-only forecast.** Require a	-
+D44	LC6	<a id="last-bloom"></a>	### How one extra unit can lose a
+D44	LC6 LC15 LC9	The [orchard control](../../tools/commute/orchard/README.md)	-
+D44	LC6	The [recovery question](../../tools/commute/orchard/README.md#th	-
+D44	LC9	Follow those resources into the [commute](../../tools/commute/RE	-
+D44	LC6 LC13 LC16	**The fourth hook.** Restore the	-
+D44	LC6 LC13 LC15 LC16	The [paid comparison](../../tools/valley/baskets/practice.py)	-
+D44	LC8 LC17	### Can a visitor still change plans?	Preserve the [maximal menus](../../tools/afternoon/menu.md)
+D44	LC2 LC17	### Can the town keep its word?	Price three separate offers. A walk-in
+D44	LC0 LC17	Use [Two lanterns](../../tools/bells/carts.md)	-
+D44	LC7	#### When a safe hint arrives before	-
+D44	LC7 LC8	Ask [the clerk](../../tools/afternoon/interrupt.md)	-
+D44	LC7	For packing alone, let [the clerk	-
+D44	LC7 LC8	If the world designer changes the	-
+D44	LC3 LC8 LC14 LC16 LC9	**Replay a winter before replacing	-
+D44	LC8 LC14 LC16 LC9	Of 1,024 authored histories, 320	-
+D44	LC0 LC5	| [LC5](../../m7-plan.md#pkg-lc5)	-

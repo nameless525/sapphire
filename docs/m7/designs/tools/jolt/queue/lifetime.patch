@@ -1,0 +1,151 @@
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 6cf2b07..9ac9809 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -234,9 +234,11 @@ EPhysicsUpdateError PhysicsSystem::Update(float inDeltaTime, int inCollisionStep
+ 	context.mWarmStartImpulseRatio = warm_start_impulse_ratio;
+ 	context.mSteps.resize(inCollisionSteps);
+ 
+-	// Allocate space for body pairs
++	// Allocate space for body pairs (trivially default-constructed AtomicBodyPair starts C++17
++	// lifetime without overwriting unused tail bytes beyond W * floor(Q / W)).
+ 	JPH_ASSERT(context.mBodyPairs == nullptr);
+-	context.mBodyPairs = static_cast<BodyPair *>(inTempAllocator->Allocate(sizeof(BodyPair) * mPhysicsSettings.mMaxInFlightBodyPairs));
++	static_assert(sizeof(PhysicsUpdateContext::AtomicBodyPair) == sizeof(BodyPair) && alignof(PhysicsUpdateContext::AtomicBodyPair) == 8);
++	context.mBodyPairs = new (inTempAllocator->Allocate(sizeof(PhysicsUpdateContext::AtomicBodyPair) * mPhysicsSettings.mMaxInFlightBodyPairs)) PhysicsUpdateContext::AtomicBodyPair[mPhysicsSettings.mMaxInFlightBodyPairs];
+ 
+ 	// Lock all bodies for write so that we can freely touch them
+ 	mStepListenersMutex.lock();
+@@ -901,12 +903,6 @@ static void sFinalizeContactAllocator(PhysicsUpdateContext::Step &ioStep, const
+ 	ioStep.mContext->mErrors.fetch_or((uint32)inAllocator.mErrors, memory_order_relaxed);
+ }
+ 
+-// Disable TSAN for this function. It detects a benign race condition on mBodyPairs.
+-// mBodyPairs is a ring buffer per job: the owning job writes a pair and then does mWriteIdx++, other jobs check mWriteIdx before reading a pair.
+-// A reader copies a pair out of the buffer and only then claims it through a compare exchange on mReadIdx. If another job claimed the pair first,
+-// the owning job can already have reused that slot (the buffer wrapped around) while the reader was copying, so the copy can be torn.
+-// In that case the compare exchange fails and the copy is discarded, so the race is harmless.
+-JPH_TSAN_NO_SANITIZE
+ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int inJobIndex)
+ {
+ #ifdef JPH_ENABLE_ASSERTS
+@@ -946,16 +942,22 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 											MyBodyPairCallback(PhysicsUpdateContext::Step *inStep, ContactAllocator &ioContactAllocator, int inJobIndex) :
+ 						mStep(inStep),
+ 						mContactAllocator(ioContactAllocator),
+-						mJobIndex(inJobIndex)
++						mJobIndex(inJobIndex),
++						mWriteSlot(inStep->mBodyPairQueues[inJobIndex].mWriteIdx.load(memory_order_relaxed) % inStep->mMaxBodyPairsPerQueue)
+ 					{
+ 					}
+ 
+ 					// Callback function when a body pair is found
+ 					virtual void			AddHit(const BodyPair &inPair) override
+ 					{
+-						// Check if we have space in our write queue
++						// Portable C++17 lock-free circular ring backed by native alignas(8) atomic<uint64> slots.
++						// Branchless wrap avoids per-hit integer division while staying non-Po2-safe (W=3/4/8).
++						static_assert(sizeof(BodyPair) == sizeof(uint64) && sizeof(BodyID) == sizeof(uint32));
++						static_assert(atomic<uint64>::is_always_lock_free);
+ 						PhysicsUpdateContext::BodyPairQueue &queue = mStep->mBodyPairQueues[mJobIndex];
+-						uint32 body_pairs_in_queue = queue.mWriteIdx - queue.mReadIdx;
++						const uint32 write_idx = queue.mWriteIdx.load(memory_order_relaxed);
++						const uint32 read_idx = queue.mReadIdx.load(memory_order_acquire);
++						const uint32 body_pairs_in_queue = write_idx - read_idx;
+ 						if (body_pairs_in_queue >= mStep->mMaxBodyPairsPerQueue)
+ 						{
+ 							// Buffer full, process the pair now
+@@ -963,9 +965,14 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 						}
+ 						else
+ 						{
+-							// Store the pair in our own queue
+-							mStep->mContext->mBodyPairs[mJobIndex * mStep->mMaxBodyPairsPerQueue + queue.mWriteIdx % mStep->mMaxBodyPairsPerQueue] = inPair;
+-							++queue.mWriteIdx;
++							// Store packed 64-bit BodyPair atomically before release-publishing mWriteIdx.
++							const uint32 slot_idx = mJobIndex * mStep->mMaxBodyPairsPerQueue + mWriteSlot;
++							const uint64 packed = uint64(inPair.mBodyA.GetIndexAndSequenceNumber())
++								| (uint64(inPair.mBodyB.GetIndexAndSequenceNumber()) << 32);
++							mStep->mContext->mBodyPairs[slot_idx].mBits.store(packed, memory_order_relaxed);
++							queue.mWriteIdx.store(write_idx + 1, memory_order_release);
++							if (++mWriteSlot == mStep->mMaxBodyPairsPerQueue)
++								mWriteSlot = 0;
+ 						}
+ 					}
+ 
+@@ -973,6 +980,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 					PhysicsUpdateContext::Step *	mStep;
+ 					ContactAllocator &				mContactAllocator;
+ 					int								mJobIndex;
++					uint32							mWriteSlot;
+ 				};
+ 				MyBodyPairCallback add_pair(ioStep, contact_allocator, inJobIndex);
+ 
+@@ -1000,10 +1008,10 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 				PhysicsUpdateContext::BodyPairQueue &queue = ioStep->mBodyPairQueues[read_queue_idx];
+ 
+ 				// Get the next pair to process
+-				uint32 pair_idx = queue.mReadIdx;
++				uint32 pair_idx = queue.mReadIdx.load(memory_order_relaxed);
+ 
+ 				// If the pair hasn't been written yet
+-				if (pair_idx >= queue.mWriteIdx)
++				if (pair_idx >= queue.mWriteIdx.load(memory_order_acquire))
+ 				{
+ 					// Go to the next queue
+ 					read_queue_idx = (read_queue_idx + 1) % ioStep->mBodyPairQueues.size();
+@@ -1027,11 +1035,15 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 					continue;
+ 				}
+ 
+-				// Copy the body pair out of the buffer
+-				const BodyPair bp = context->mBodyPairs[read_queue_idx * ioStep->mMaxBodyPairsPerQueue + pair_idx % ioStep->mMaxBodyPairsPerQueue];
++				// Native alignas(8) atomic<uint64> load eliminates data-race UB, TSan races, and torn copies.
++				// Winning acq_rel CAS below guarantees slot was not overwritten before load completed;
++				// losing readers discard the speculatively loaded copy.
++				const uint32 slot_idx = read_queue_idx * ioStep->mMaxBodyPairsPerQueue + (pair_idx % ioStep->mMaxBodyPairsPerQueue);
++				const uint64 packed = context->mBodyPairs[slot_idx].mBits.load(memory_order_relaxed);
++				const BodyPair bp(BodyID(uint32(packed)), BodyID(uint32(packed >> 32)));
+ 
+ 				// Mark this pair as taken
+-				if (queue.mReadIdx.compare_exchange_strong(pair_idx, pair_idx + 1))
++				if (queue.mReadIdx.compare_exchange_weak(pair_idx, pair_idx + 1, memory_order_acq_rel, memory_order_acquire))
+ 				{
+ 					// Process the actual body pair
+ 					ProcessBodyPair(contact_allocator, bp);
+diff --git a/Jolt/Physics/PhysicsUpdateContext.h b/Jolt/Physics/PhysicsUpdateContext.h
+index 01f4a14..1c40b63 100644
+--- a/Jolt/Physics/PhysicsUpdateContext.h
++++ b/Jolt/Physics/PhysicsUpdateContext.h
+@@ -37,12 +37,20 @@ public:
+ 
+ 	struct Step;
+ 
++	/// Native 8-byte aligned atomic slot for lock-free circular mBodyPairs ring (zero reinterpret_cast / UB).
++	/// Uninitialized default ctor preserves TempAllocator tail bytes beyond W * floor(Q / W).
++	struct alignas(8) AtomicBodyPair
++	{
++		atomic<uint64>		mBits;
++	};
++	static_assert(sizeof(AtomicBodyPair) == sizeof(BodyPair) && alignof(AtomicBodyPair) == 8);
++
+ 	struct BodyPairQueue
+ 	{
+-		atomic<uint32>		mWriteIdx { 0 };										///< Next index to write in mBodyPair array (need to add thread index * mMaxBodyPairsPerQueue and modulo mMaxBodyPairsPerQueue)
++		atomic<uint32>		mWriteIdx { 0 };										///< Next index to write in lock-free circular mBodyPairs ring (release-published after AtomicBodyPair store)
+ 		uint8				mPadding1[JPH_CACHE_LINE_SIZE - sizeof(atomic<uint32>)];///< Moved to own cache line to avoid conflicts with consumer jobs
+ 
+-		atomic<uint32>		mReadIdx { 0 };											///< Next index to read in mBodyPair array (need to add thread index * mMaxBodyPairsPerQueue and modulo mMaxBodyPairsPerQueue)
++		atomic<uint32>		mReadIdx { 0 };											///< Next index to read in lock-free circular mBodyPairs ring (acq_rel CAS releases slot for wrap-around)
+ 		uint8				mPadding2[JPH_CACHE_LINE_SIZE - sizeof(atomic<uint32>)];///< Moved to own cache line to avoid conflicts with producer/consumer jobs
+ 	};
+ 
+@@ -162,7 +170,7 @@ public:
+ 
+ 	Constraint **			mActiveConstraints = nullptr;							///< Constraints that were active at the start of the physics update step (activating bodies can activate constraints and we need a consistent snapshot). Only these constraints will be resolved.
+ 
+-	BodyPair *				mBodyPairs = nullptr;									///< A list of body pairs found by the broadphase
++	AtomicBodyPair *		mBodyPairs = nullptr;									///< Lock-free circular ring of native alignas(8) atomic<uint64> body pairs
+ 
+ 	BodyManager *			mBodyManager;											///< Keeps track of all bodies in the simulation
+ 	IslandBuilder *			mIslandBuilder;											///< Keeps track of connected bodies and builds islands for multithreaded velocity/position update

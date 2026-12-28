@@ -1,0 +1,6 @@
+building the world of 226 colliders: 2110 µs
+2000 steps a round, 7 alternating rounds, in µs
+   6 bodies: all 14000 steps: median 26.04 (24.00 to 36.17 by round), p99 139.62, worst 46749.58; quietest round, 3: median 24.00, p99 151.96, worst 24127.42
+  34 bodies: all 14000 steps: median 27.29 (24.33 to 35.54 by round), p99 130.58, worst 48170.92; quietest round, 3: median 24.33, p99 111.88, worst 20678.29
+ 130 bodies: all 14000 steps: median 28.58 (25.83 to 30.29 by round), p99 151.50, worst 47648.79; quietest round, 2: median 25.83, p99 115.42, worst 33893.79
+budget: 700 µs on Desktop-Low, 1200 µs on Mobile-Low

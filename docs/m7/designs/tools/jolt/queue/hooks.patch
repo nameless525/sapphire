@@ -1,0 +1,93 @@
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 9ac9809..09e9e13 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -39,6 +39,19 @@
+ 
+ JPH_NAMESPACE_BEGIN
+ 
++namespace QueueTest
++{
++	using Step = PhysicsUpdateContext::Step;
++	extern bool owner;
++	void enter(Step *, int);
++	void batch(Step *, int, uint32);
++	void hit(Step *, int, const BodyPair &, uint32, uint32);
++	void after(Step *, int);
++	BodyPair copy(Step *, int, int, uint32, const PhysicsUpdateContext::AtomicBodyPair &);
++	void process(const BodyPair &);
++	void finish(Step *);
++}
++
+ #ifdef JPH_DEBUG_RENDERER
+ bool PhysicsSystem::sDrawMotionQualityLinearCast = false;
+ #endif // JPH_DEBUG_RENDERER
+@@ -294,6 +307,7 @@ EPhysicsUpdateError PhysicsSystem::Update(float inDeltaTime, int inCollisionStep
+ 				{
+ 					// Validate that all find collision jobs have stopped
+ 					JPH_ASSERT(step.mActiveFindCollisionJobs.load(memory_order_relaxed) == 0);
++					QueueTest::finish(&step);
+ 
+ 					// Finalize the broadphase update
+ 					context.mPhysicsSystem->mBroadPhase->UpdateFinalize(step.mBroadPhaseUpdateState);
+@@ -918,7 +932,8 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 
+ 	// Determine initial queue to read pairs from if no broadphase work can be done
+ 	// (always start looking at results from the next job)
+-	int read_queue_idx = (inJobIndex + 1) % ioStep->mBodyPairQueues.size();
++	QueueTest::enter(ioStep, inJobIndex);
++	int read_queue_idx = QueueTest::owner? inJobIndex : (inJobIndex + 1) % ioStep->mBodyPairQueues.size();
+ 
+ 	// Allocate space to temporarily store a batch of active bodies
+ 	BodyID *active_bodies = (BodyID *)JPH_STACK_ALLOC(cActiveBodiesBatchSize * sizeof(BodyID));
+@@ -934,6 +949,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 			uint32 active_bodies_read_idx_end = min(num_active_bodies, active_bodies_read_idx + cActiveBodiesBatchSize);
+ 			if (ioStep->mActiveBodyReadIdx.compare_exchange_strong(active_bodies_read_idx, active_bodies_read_idx_end))
+ 			{
++				QueueTest::batch(ioStep, inJobIndex, active_bodies_read_idx);
+ 				// Callback when a new body pair is found
+ 				class MyBodyPairCallback : public BodyPairCollector
+ 				{
+@@ -958,6 +974,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 						const uint32 write_idx = queue.mWriteIdx.load(memory_order_relaxed);
+ 						const uint32 read_idx = queue.mReadIdx.load(memory_order_acquire);
+ 						const uint32 body_pairs_in_queue = write_idx - read_idx;
++						QueueTest::hit(mStep, mJobIndex, inPair, write_idx, body_pairs_in_queue);
+ 						if (body_pairs_in_queue >= mStep->mMaxBodyPairsPerQueue)
+ 						{
+ 							// Buffer full, process the pair now
+@@ -996,6 +1013,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 				uint32 body_pairs_in_queue = queue.mWriteIdx - queue.mReadIdx;
+ 				if (body_pairs_in_queue >= cNarrowPhaseBatchSize)
+ 					TrySpawnJobFindCollisions(ioStep);
++				QueueTest::after(ioStep, inJobIndex);
+ 			}
+ 		}
+ 		else
+@@ -1014,7 +1032,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 				if (pair_idx >= queue.mWriteIdx.load(memory_order_acquire))
+ 				{
+ 					// Go to the next queue
+-					read_queue_idx = (read_queue_idx + 1) % ioStep->mBodyPairQueues.size();
++					read_queue_idx = QueueTest::owner? inJobIndex : (read_queue_idx + 1) % ioStep->mBodyPairQueues.size();
+ 
+ 					// If we're back at the first queue, we've looked at all of them and found nothing
+ 					if (read_queue_idx == first_read_queue_idx)
+@@ -1039,8 +1057,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 				// Winning acq_rel CAS below guarantees slot was not overwritten before load completed;
+ 				// losing readers discard the speculatively loaded copy.
+ 				const uint32 slot_idx = read_queue_idx * ioStep->mMaxBodyPairsPerQueue + (pair_idx % ioStep->mMaxBodyPairsPerQueue);
+-				const uint64 packed = context->mBodyPairs[slot_idx].mBits.load(memory_order_relaxed);
+-				const BodyPair bp(BodyID(uint32(packed)), BodyID(uint32(packed >> 32)));
++				const BodyPair bp = QueueTest::copy(ioStep, inJobIndex, read_queue_idx, pair_idx, context->mBodyPairs[slot_idx]);
+ 
+ 				// Mark this pair as taken
+ 				if (queue.mReadIdx.compare_exchange_weak(pair_idx, pair_idx + 1, memory_order_acq_rel, memory_order_acquire))
+@@ -1077,6 +1094,7 @@ void PhysicsSystem::sDefaultSimCollideBodyVsBody(const Body &inBody1, const Body
+ 
+ void PhysicsSystem::ProcessBodyPair(ContactAllocator &ioContactAllocator, const BodyPair &inBodyPair)
+ {
++	QueueTest::process(inBodyPair);
+ 	// Fetch body pair
+ 	Body *body1 = &mBodyManager.GetBody(inBodyPair.mBodyA);
+ 	Body *body2 = &mBodyManager.GetBody(inBodyPair.mBodyB);

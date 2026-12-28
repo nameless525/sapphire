@@ -1,0 +1,36 @@
+bitmaps: 656 B for 320 KiB, 8320 B for 4 MiB
+memory: 5 standard pages = 327680 B, 12288 one-byte pages, page_size_log2 1..=15 and 17..=63 refused
+refused by the configuration: growth of a fixed memory, Memory64, shared memory, a second memory, a start function
+generated 12288 B: 400 guests, 4800 calls equal to a fresh instance: 2641 returned, 371 unreachable, 344 division, 346 refused address, 289 stack, 809 fuel; 808 canceled, 1433 trapped after a store, 398 of them without fuel; 69722 lines restored, digest 2831a91fefd297c4
+generated 65536 B: 400 guests, 4800 calls equal to a fresh instance: 2807 returned, 343 unreachable, 404 division, 125 refused address, 306 stack, 815 fuel; 801 canceled, 1434 trapped after a store, 414 of them without fuel; 301880 lines restored, digest 847ed58649de63bd
+generated 100000 B: 300 guests, 3600 calls equal to a fresh instance: 2138 returned, 287 unreachable, 239 division, 73 refused address, 200 stack, 663 fuel; 598 canceled, 1064 trapped after a store, 337 of them without fuel; 329704 lines restored, digest ac648b8f33cdc30c
+generated 327680 B: 300 guests, 3600 calls equal to a fresh instance: 2130 returned, 274 unreachable, 254 division, 66 refused address, 247 stack, 629 fuel; 598 canceled, 1099 trapped after a store, 322 of them without fuel; 1043105 lines restored, digest 2b078b4401afa1f1
+generated 4194304 B: 60 guests, 720 calls equal to a fresh instance: 389 returned, 68 unreachable, 65 division, 5 refused address, 34 stack, 159 fuel; 130 canceled, 221 trapped after a store, 74 of them without fuel; 1793845 lines restored, digest 30008f7874c42662
+edges: 1624 stores of 1..16 B restored, 368 accesses below 0x1000, in the header or past the end refused
+control leaks: blackboard kept after a trap -> blackboard after a trapped or canceled call
+control leaks: blackboard kept after a canceled call -> blackboard after a trapped or canceled call
+control leaks: stores without the lowering -> memory after the reset
+control leaks: only the first line of a store marked -> memory after the reset
+control leaks: host write not marked -> memory after the reset
+control leaks: stack pointer not restored after a trap -> stack pointer after the reset
+control writes the header: a store without the lowering (the next reset refreshes it)
+control leaks: mutable global -> result, trap or fuel; the scan refuses it: mutable global 1
+control leaks: table.set -> result, trap or fuel; the scan refuses it: TableSet
+control leaks: table.fill -> result, trap or fuel; the scan refuses it: TableFill
+control leaks: table.copy -> result, trap or fuel; the scan refuses it: TableCopy
+control leaks: table.init -> result, trap or fuel; the scan refuses it: TableInit
+control leaks: table.grow -> result, trap or fuel; the scan refuses it: TableGrow
+control leaks: elem.drop -> result, trap or fuel; the scan refuses it: ElemDrop
+control leaks: data.drop -> result, trap or fuel; the scan refuses it: DataDrop
+control leaks: memory.grow with maximum above minimum -> memory after the reset; the scan refuses it: memory is not one fixed Memory32
+control immutable sapphire_sp: the scan refuses it: sapphire_sp is not a mutable i32
+control i64 sapphire_sp: the scan refuses it: sapphire_sp is not a mutable i32
+control writes 0x100: active data at 0x3000 - 0x2f00, still there after the reset; the scan refuses it: data offset is not one i32.const
+control writes 0x1080: active data at 0x3000 - 0x1f80, still there after the reset; the scan refuses it: data offset is not one i32.const
+control writes 0x100: active data at 0x100, still there after the reset; the scan refuses it: active data below 0x3000 or past the end
+memory.grow in a fixed memory: answers -1 and keeps no state, so the scan admits it
+fuel of two equal calls: eager [20, 20], lazy translation [321, 20]
+fuel: i32 store 3 stock, 7 checked; memory.fill of 63, 64, 128 and 4096 B [4, 5, 6, 68] stock
+code: 81 B kept per i32 store stock, 292 B checked
+allocation: 0 requests in 4096 warm entries with returns, traps, refused stores, spent fuel and resets
+PASS  A reset guest equals a fresh one

@@ -88,5 +88,8 @@ content/third_party/** -text
 content/third_party/**/*.md text
 content/third_party/**/*.meta text
 
+# The M7 kit stays byte for byte as written: its checks hold many of its files to recorded digests.
+docs/m7/** -text
+
 # Cooked string tables committed as test fixtures, which a test holds to their sources.
 *.sloc binary

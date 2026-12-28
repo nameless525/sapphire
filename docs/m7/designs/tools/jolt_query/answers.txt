@@ -1,0 +1,409 @@
+jolt 5.7.0, upstream commit cf16769bb0ed, build plan: JoltInfo { double_precision: 1, deterministic: 1, object_layer_bits: 64, cache_line: 128, patched: 1, fp_contract_off: 1 }
+JoltSettings { box_radius: 0.0, update: true }
+parry3d 0.31.1 through the engine's sapphire_physics
+rustc 1.99.0 (b940084d7 2026-09-28); Apple clang version 17.0.0 (clang-1700.6.3.2); cmake version 4.1.2
+Apple M5; macOS 27.0.1; 2026-12-27 18:30:02
+
+## Lockstep: Ported mover, JoltSettings { box_radius: 0.0, update: true }, 7 rounds of 2200 steps
+Differences are median / p99 / worst: distance in m, position in m, normal as a vector difference.
+Distances are over all pairs of hits, points and normals over those of the same target.
+
+### 0 extra hurtboxes
+| operation | calls | both hit | distance | position | normal |
+|---|---:|---:|---|---|---|
+| (engine's move from 0.01 mm away) | 30800 | 0 | - | 9.6e-6 / 2.1e-5 / 1.0e-1 | - |
+| cast all | 15400 | 27948 | 8.9e-8 / 1.3e-6 / 6.5e-4 | 0.0e0 / 1.9e-6 / 1.9e-6 | 6.1e-8 / 2.0e-6 / 3.3e-6 |
+| cast box | 15400 | 10488 | 0.0e0 / 3.8e-6 / 2.8e0 | 9.8e-2 / 6.7e-1 / 7.8e-1 | 3.0e-8 / 7.1e-4 / 9.0e-1 |
+| cast capsule | 30800 | 27930 | 2.4e-7 / 1.0e-4 / 1.6e-3 | 1.1e-6 / 5.9e-3 / 1.1e0 | 3.8e-7 / 2.3e-3 / 4.1e-1 |
+| cast sphere | 30800 | 14982 | 2.4e-7 / 1.7e-4 / 1.4e-3 | 2.7e-7 / 7.6e-5 / 7.1e-3 | 4.3e-7 / 3.2e-4 / 2.4e-2 |
+| move | 30800 | 45421 | 1.6e-7 / 3.7e-5 / 1.1e-1 | 7.1e-7 / 9.7e-5 / 1.1e-1 | 3.4e-7 / 1.8e-4 / 4.2e-1 |
+| overlap box | 15400 | 6918 | - | - | - |
+| overlap capsule | 30800 | 10056 | - | - | - |
+| overlap sphere | 30800 | 23558 | - | - | - |
+| penetration | 15400 | 9455 | 8.9e-8 / 4.3e-7 / 6.3e-7 | 1.2e-7 / 2.1e-6 / 2.0e-4 | 1.6e-7 / 2.7e-6 / 4.7e-4 |
+| ray | 123200 | 105867 | 2.4e-7 / 3.9e-5 / 6.4e-3 | 1.2e-7 / 3.8e-5 / 6.4e-3 | 5.4e-8 / 5.9e-5 / 2.8e-2 |
+
+| operation | mismatch | count | of calls |
+|---|---|---:|---:|
+| (engine's move from 0.01 mm away) | ends over 1 cm apart | 98 | 0.318% |
+| (engine's move from 0.01 mm away) | ends over 1 mm apart | 118 | 0.383% |
+| (engine's move from 0.01 mm away) | other number of hits | 136 | 0.442% |
+| (engine's move from 0.01 mm away) | other targets hit | 959 | 3.114% |
+| cast all | other number found | 3114 | 20.221% |
+| cast box | normal off by over 0.01 | 94 | 0.610% |
+| cast box | only one starts overlapping | 1 | 0.006% |
+| cast box | other target | 1 | 0.006% |
+| cast box | point off by over 1 cm | 5865 | 38.084% |
+| cast box | point off the contact plane by over 1 mm | 15 | 0.097% |
+| cast capsule | distance off by over 1 mm | 5 | 0.016% |
+| cast capsule | normal off by over 0.01 | 123 | 0.399% |
+| cast capsule | point off by over 1 cm | 240 | 0.779% |
+| cast sphere | distance off by over 1 mm | 1 | 0.003% |
+| cast sphere | normal off by over 0.01 | 19 | 0.062% |
+| move | ends over 1 cm apart | 124 | 0.403% |
+| move | ends over 1 mm apart | 153 | 0.497% |
+| move | other number of hits | 245 | 0.795% |
+| move | other targets hit | 11 | 0.036% |
+| move | same targets in another order, same end | 787 | 2.555% |
+| overlap capsule | only one finds anything | 5 | 0.016% |
+| overlap capsule | other number found | 5 | 0.016% |
+| ray | distance off by over 1 mm | 6 | 0.005% |
+| ray | normal off by over 0.01 | 2 | 0.002% |
+
+| operation | exact check (f64), size of the error | cases | median / p99 / worst |
+|---|---|---:|---|
+| cast all | found by jolt alone: miss in m | 3114 | 3.0e-8 / 3.0e-8 / 3.0e-8 |
+| cast box | normals apart: jolt's error in m | 94 | 5.7e-1 / 4.6e1 / 4.6e1 |
+| cast box | normals apart: the engine's error in m | 94 | 1.7e-7 / 1.7e-6 / 1.7e-6 |
+| cast box | points apart: jolt's off the engine's contact plane | 5772 | 0.0e0 / 9.6e-7 / 2.9e-1 |
+| cast capsule | normals apart: jolt's error in m | 24 | 3.8e-2 / 3.4e-1 / 3.4e-1 |
+| cast capsule | normals apart: the engine's error in m | 24 | 3.8e-7 / 4.6e-4 / 4.6e-4 |
+| cast capsule | points apart: jolt's off the engine's contact plane | 238 | 1.0e-7 / 1.0e-6 / 1.8e-6 |
+| cast sphere | normals apart: jolt's error in m | 19 | 3.0e-2 / 1.3e-1 / 1.3e-1 |
+| cast sphere | normals apart: the engine's error in m | 19 | 6.1e-7 / 5.5e-6 / 5.5e-6 |
+
+- (engine's move from 0.01 mm away), ends over 1 cm apart: 
+- (engine's move from 0.01 mm away), ends over 1 mm apart: 
+- (engine's move from 0.01 mm away), other number of hits: 
+- (engine's move from 0.01 mm away), other targets hit: 
+- cast all, other number found: tick 8: Sphere { radius: 0.4 } from Vec3(-0.85074973, 1.4882684, -0.806714) along Vec3(1.0, 0.0, 0.0)
+        engine Overlaps { found: 1, written: 1 } [ShapeHit { target: Body(BodyId(101)), distance: 0.3071797, fraction: 0.051196616, point: Vec3(-0.14767274, 1.4311255, -0.806714), normal: Vec3(-0.98974335, 0.14285715, 0.0), started_overlapping: false }]
+        jolt   Overlaps { found: 2, written: 2 } [ShapeHit { target: Body(BodyId(101)), distance: 0.3071796, fraction: 0.0511966, point: Vec3(-0.14767277, 1.4311255, -0.806714), normal: Vec3(-0.9897433, 0.14285715, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(100)), distance: 0.9894984, fraction: 0.1649164, point: Vec3(0.14475006, 1.0882345, -0.806714), normal: Vec3(-0.015000629, 0.99988747, 0.0), started_overlapping: false }]
+- cast box, normal off by over 0.01: tick 47: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(2.0449524, 2.4774368, 3.9438431) along Vec3(-1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(107)), 0.0402859, Vec3(1.7046664, 2.1774368, 3.3438435), Vec3(0.64156455, 0.0, 0.7670692)))
+        jolt   Some((Static(ColliderId(107)), 0.040285807, Vec3(1.7046666, 2.7774367, 3.3438432), Vec3(0.50461906, -0.10156244, 0.8573475)))
+- cast box, only one starts overlapping: tick 1797: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(14.298832, 2.4678273, -1.1401665) along Vec3(-1.0, 0.0, 0.0)
+        engine ShapeHit { target: Static(ColliderId(134)), distance: 2.8332124, fraction: 0.47220206, point: Vec3(11.165621, 2.7638812, -1.059465), normal: Vec3(1.0000001, 0.0, 0.0), started_overlapping: false }
+        jolt   ShapeHit { target: Static(ColliderId(148)), distance: 0.0, fraction: 0.0, point: Vec3(14.298832, 2.4678273, -1.1401665), normal: Vec3(1.0, 0.0, 0.0), started_overlapping: true }
+- cast box, other target: tick 1797: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(14.298832, 2.4678273, -1.1401665) along Vec3(-1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(134)), 2.8332124, Vec3(11.165621, 2.7638812, -1.059465), Vec3(1.0000001, 0.0, 0.0)))
+        jolt   Some((Static(ColliderId(148)), 0.0, Vec3(14.298832, 2.4678273, -1.1401665), Vec3(1.0, 0.0, 0.0)))
+- cast box, point off by over 1 cm: tick 5: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(3.8671575, 2.5252361, 0.51851124) along Vec3(-1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(107)), 1.4384123, Vec3(2.128745, 2.2252364, 1.1185112), Vec3(0.7670692, 0.0, -0.64156455)))
+        jolt   Some((Static(ColliderId(107)), 1.4384125, Vec3(2.128745, 2.351883, 1.1185112), Vec3(0.76706904, 0.0, -0.6415645)))
+- cast box, point off the contact plane by over 1 mm: tick 674: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(4.2924347, 2.451236, 4.537915) along Vec3(-1.0, 0.0, 0.0)
+        engine ShapeHit { target: Static(ColliderId(211)), distance: 0.0, fraction: 0.0, point: Vec3(4.2924347, 2.451236, 4.537915), normal: Vec3(1.0, -0.0, -0.0), started_overlapping: true }
+        jolt   ShapeHit { target: Static(ColliderId(211)), distance: 0.0, fraction: 0.0, point: Vec3(4.0, 2.1871061, 4.0), normal: Vec3(1.0, 0.0, 0.0), started_overlapping: true }
+- cast capsule, distance off by over 1 mm: tick 788: Capsule { half_height: 0.55, radius: 0.35 } from Vec3(-0.6700364, 2.4286258, -15.329431) along Vec3(0.6, 0.0, 0.8)
+        engine Some((Static(ColliderId(103)), 2.327813, Vec3(1.0149417, 2.1119518, -13.665678), Vec3(-0.8236442, -6.811607e-7, 0.56710714)))
+        jolt   Some((Static(ColliderId(103)), 2.3264654, Vec3(1.0149417, 2.1119516, -13.665678), Vec3(-0.8258195, 1.7026251e-7, 0.5639346)))
+- cast capsule, normal off by over 0.01: tick 130: Capsule { half_height: 0.55, radius: 0.35 } from Vec3(3.0661914, 2.4445298, 1.4347701) along Vec3(0.0, -1.0, 0.0)
+        engine Some((Static(ColliderId(226)), 1.5102313, Vec3(3.1072407, 0.042211257, 1.4963455), Vec3(-0.11728703, 0.9773905, -0.17593032)))
+        jolt   Some((Static(ColliderId(226)), 1.5102327, Vec3(3.1071632, 0.04286027, 1.5000072), Vec3(-0.11705764, 0.9754792, -0.1863811)))
+- cast capsule, point off by over 1 cm: tick 25: Capsule { half_height: 0.55, radius: 0.35 } from Vec3(3.4900985, 2.5184917, 2.3964021) along Vec3(0.6, 0.0, 0.8)
+        engine Some((Static(ColliderId(211)), 1.4296649, Vec3(4.1366806, 2.3117623, 3.8192172), Vec3(0.6030835, 0.0, -0.79767805)))
+        jolt   Some((Static(ColliderId(211)), 1.4296016, Vec3(4.1367154, 1.9684918, 3.819244), Vec3(0.60323805, 0.0, -0.7975612)))
+- cast sphere, distance off by over 1 mm: tick 2022: Sphere { radius: 0.3 } from Vec3(18.870062, 2.409997, 0.57036674) along Vec3(1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(221)), 5.1077886, Vec3(23.989494, 2.409997, 0.2705228), Vec3(-0.038804594, 0.0, 0.99924684)))
+        jolt   Some((Static(ColliderId(221)), 5.1091614, Vec3(23.990145, 2.409997, 0.27054724), Vec3(-0.036402855, 0.0, 0.99933714)))
+- cast sphere, normal off by over 0.01: tick 1108: Sphere { radius: 0.3 } from Vec3(9.064891, 2.487235, -0.6852143) along Vec3(1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(134)), 0.062221866, Vec3(9.416401, 2.4872353, -0.76466405), Vec3(-0.9642942, 3.7252914e-8, 0.26483393)))
+        jolt   Some((Static(ColliderId(134)), 0.06222158, Vec3(9.41494, 2.4909647, -0.76998514), Vec3(-0.95918703, -0.012429771, 0.2824991)))
+- move, ends over 1 cm apart: tick 131: BodyId(1) from Vec3(3.0661914, 0.94452983, 1.4347701) by Vec3(-0.065321416, -0.10000001, 0.07571732)
+        engine to Vec3(2.9896805, 0.9510367, 1.4929074) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000003 n Vec3(-0.117286794, 0.97739065, -0.1759303) p Vec3(3.1084137, 0.042668685, 1.4981041)][Static(ColliderId(226)) at 0.011914 n Vec3(-0.11723397, 0.9769493, -0.17840004) p Vec3(3.1070423, 0.04284513, 1.5)][Static(ColliderId(226)) at 0.033410 n Vec3(0.1759303, 0.9773906, 0.117286876) p Vec3(2.9991493, 0.04271761, 1.395298)]
+        jolt   to Vec3(3.059437, 0.944848, 1.4398389) push Vec3(0.0, 0.0, 0.0) left Vec3(-0.06979981, 0.006027237, 0.05304714) [Static(ColliderId(226)) at 0.000012 n Vec3(-0.11728681, 0.9773905, -0.17593025) p Vec3(3.1084125, 0.042668045, 1.4981055)][Static(ColliderId(226)) at 0.011445 n Vec3(-0.11723092, 0.97692484, -0.1785354) p Vec3(3.1070957, 0.042852215, 1.5000081)][Static(ColliderId(226)) at 0.032559 n Vec3(0.17360745, 0.9777999, 0.11733593) p Vec3(2.9999952, 0.042568155, 1.3952726)][Static(ColliderId(226)) at 0.059785 n Vec3(0.17593032, 0.9773905, 0.117286816) p Vec3(2.9961004, 0.042987432, 1.3976147)]
+- move, ends over 1 mm apart: tick 131: BodyId(1) from Vec3(3.0661914, 0.94452983, 1.4347701) by Vec3(-0.065321416, -0.10000001, 0.07571732)
+        engine to Vec3(2.9896805, 0.9510367, 1.4929074) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000003 n Vec3(-0.117286794, 0.97739065, -0.1759303) p Vec3(3.1084137, 0.042668685, 1.4981041)][Static(ColliderId(226)) at 0.011914 n Vec3(-0.11723397, 0.9769493, -0.17840004) p Vec3(3.1070423, 0.04284513, 1.5)][Static(ColliderId(226)) at 0.033410 n Vec3(0.1759303, 0.9773906, 0.117286876) p Vec3(2.9991493, 0.04271761, 1.395298)]
+        jolt   to Vec3(3.059437, 0.944848, 1.4398389) push Vec3(0.0, 0.0, 0.0) left Vec3(-0.06979981, 0.006027237, 0.05304714) [Static(ColliderId(226)) at 0.000012 n Vec3(-0.11728681, 0.9773905, -0.17593025) p Vec3(3.1084125, 0.042668045, 1.4981055)][Static(ColliderId(226)) at 0.011445 n Vec3(-0.11723092, 0.97692484, -0.1785354) p Vec3(3.1070957, 0.042852215, 1.5000081)][Static(ColliderId(226)) at 0.032559 n Vec3(0.17360745, 0.9777999, 0.11733593) p Vec3(2.9999952, 0.042568155, 1.3952726)][Static(ColliderId(226)) at 0.059785 n Vec3(0.17593032, 0.9773905, 0.117286816) p Vec3(2.9961004, 0.042987432, 1.3976147)]
+- move, other number of hits: tick 57: BodyId(2) from Vec3(1.5473781, 0.9970521, 4.526199) by Vec3(-0.06641201, -0.10000001, 0.0747626)
+        engine to Vec3(1.4750029, 1.0026664, 4.566683) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.011092 n Vec3(0.13197885, 0.98858565, 0.07266371) p Vec3(1.4991283, 0.0900522, 4.5008698)][Static(ColliderId(108)) at 0.077476 n Vec3(-0.4306941, -3.3106028e-7, -0.9024978) p Vec3(1.6967306, 0.9330603, 4.859762)][Static(ColliderId(226)) at 0.096503 n Vec3(0.13410819, 0.9881382, 0.0748199) p Vec3(1.4908619, 0.0905483, 4.509138)]
+        jolt   to Vec3(1.4749616, 1.0026037, 4.5666103) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.011084 n Vec3(0.13197502, 0.9885865, 0.072659716) p Vec3(1.4991317, 0.090052545, 4.500871)][Static(ColliderId(108)) at 0.076350 n Vec3(-0.43069297, 0.0, -0.90249854) p Vec3(1.6967305, 0.93306077, 4.859762)]
+- move, other targets hit: tick 153: BodyId(1) from Vec3(-6.134917, 0.9266587, -0.86705065) by Vec3(-0.09025996, -0.10000001, -0.04304813)
+        engine to Vec3(-6.209289, 0.94137293, -0.878111) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(78)) at 0.000000 n Vec3(-0.25278437, -0.0, 0.9675228) p Vec3(-6.043938, 1.1291065, -1.2152666)][Static(ColliderId(226)) at 0.000000 n Vec3(0.17593029, 0.9773905, 0.11728688) p Vec3(-6.1982517, 0.024798032, -0.90927315)]
+        jolt   to Vec3(-6.2069902, 0.94264317, -0.8858813) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000000 n Vec3(0.17593026, 0.9773905, 0.11728681) p Vec3(-6.1982512, 0.024799705, -0.9092736)][Static(ColliderId(78)) at 0.000000 n Vec3(-0.25278437, 0.0, 0.9675226) p Vec3(-6.0439386, 1.1291068, -1.2152667)]
+- move, same targets in another order, same end: tick 58: BodyId(1) from Vec3(2.198816, 0.9443901, -4.6544166) by Vec3(0.04088392, -0.10000001, -0.09126065)
+        engine to Vec3(2.2692025, 0.94165844, -4.716517) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000000 n Vec3(-0.11728685, 0.9773906, -0.1759303) p Vec3(2.2410393, 0.04252994, -4.5910816)][Static(ColliderId(105)) at 0.000000 n Vec3(0.6615899, 9.830631e-8, 0.7498659) p Vec3(1.9606438, 0.69618297, -4.924368)]
+        jolt   to Vec3(2.2692022, 0.94165796, -4.716517) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(105)) at 0.000000 n Vec3(0.6615899, 0.0, 0.74986583) p Vec3(1.9606438, 0.69618297, -4.924368)][Static(ColliderId(226)) at 0.000007 n Vec3(-0.11728991, 0.9773902, -0.1759302) p Vec3(2.241041, 0.042528927, -4.591082)]
+- overlap capsule, only one finds anything: tick 1968: capsule at Vec3(-2.6451318, 1.4285867, 1.1537497)
+        engine 1 [Static(ColliderId(93))]
+        jolt   0 []
+- overlap capsule, other number found: tick 1968: capsule at Vec3(-2.6451318, 1.4285867, 1.1537497)
+        engine 1 [Static(ColliderId(93))]
+        jolt   0 []
+- ray, distance off by over 1 mm: tick 296: from Vec3(5.2998095, 1.1835573, -0.2702758) along Vec3(1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(221)), 18.684572, Vec3(23.984383, 1.1835573, -0.2702758), Vec3(-0.05769389, -2.2016536e-7, -0.9983344)))
+        jolt   Some((Static(ColliderId(221)), 18.685757, Vec3(23.985565, 1.1835573, -0.2702758), Vec3(-0.0533282, 0.0, -0.99857706)))
+- ray, normal off by over 0.01: tick 1286: from Vec3(3.7734149, 1.1847984, -13.709097) along Vec3(0.0, 0.0, 1.0)
+        engine Some((Static(ColliderId(211)), 17.704288, Vec3(3.7734149, 1.1847984, 3.9951916), Vec3(-0.9997749, 0.0, -0.021216499)))
+        jolt   Some((Static(ColliderId(211)), 17.709095, Vec3(3.7734149, 1.1847984, 3.999998), Vec3(-1.0, 0.0, -8.417801e-6)))
+
+### 28 extra hurtboxes
+| operation | calls | both hit | distance | position | normal |
+|---|---:|---:|---|---|---|
+| (engine's move from 0.01 mm away) | 30800 | 0 | - | 9.6e-6 / 2.1e-5 / 1.0e-1 | - |
+| cast all | 15400 | 28739 | 8.9e-8 / 1.2e-5 / 7.9e-4 | 0.0e0 / 1.9e-6 / 1.9e-6 | 6.1e-8 / 2.0e-6 / 3.3e-6 |
+| cast box | 15400 | 10488 | 0.0e0 / 3.8e-6 / 2.8e0 | 9.8e-2 / 6.7e-1 / 7.8e-1 | 3.0e-8 / 7.1e-4 / 9.0e-1 |
+| cast capsule | 30800 | 27930 | 2.4e-7 / 1.0e-4 / 1.6e-3 | 1.1e-6 / 5.9e-3 / 1.1e0 | 3.8e-7 / 2.3e-3 / 4.1e-1 |
+| cast sphere | 30800 | 14982 | 2.4e-7 / 1.7e-4 / 1.4e-3 | 2.7e-7 / 7.6e-5 / 7.1e-3 | 4.3e-7 / 3.2e-4 / 2.4e-2 |
+| move | 30800 | 45421 | 1.6e-7 / 3.7e-5 / 1.1e-1 | 7.1e-7 / 9.7e-5 / 1.1e-1 | 3.4e-7 / 1.8e-4 / 4.2e-1 |
+| overlap box | 15400 | 6918 | - | - | - |
+| overlap capsule | 30800 | 10056 | - | - | - |
+| overlap sphere | 30800 | 23558 | - | - | - |
+| penetration | 15400 | 9455 | 8.9e-8 / 4.3e-7 / 6.3e-7 | 1.2e-7 / 2.1e-6 / 2.0e-4 | 1.6e-7 / 2.7e-6 / 4.7e-4 |
+| ray | 123200 | 105867 | 2.4e-7 / 3.9e-5 / 6.4e-3 | 1.2e-7 / 3.8e-5 / 6.4e-3 | 5.4e-8 / 5.9e-5 / 2.8e-2 |
+
+| operation | mismatch | count | of calls |
+|---|---|---:|---:|
+| (engine's move from 0.01 mm away) | ends over 1 cm apart | 98 | 0.318% |
+| (engine's move from 0.01 mm away) | ends over 1 mm apart | 118 | 0.383% |
+| (engine's move from 0.01 mm away) | other number of hits | 136 | 0.442% |
+| (engine's move from 0.01 mm away) | other targets hit | 959 | 3.114% |
+| cast all | other number found | 3114 | 20.221% |
+| cast box | normal off by over 0.01 | 94 | 0.610% |
+| cast box | only one starts overlapping | 1 | 0.006% |
+| cast box | other target | 1 | 0.006% |
+| cast box | point off by over 1 cm | 5865 | 38.084% |
+| cast box | point off the contact plane by over 1 mm | 15 | 0.097% |
+| cast capsule | distance off by over 1 mm | 5 | 0.016% |
+| cast capsule | normal off by over 0.01 | 123 | 0.399% |
+| cast capsule | point off by over 1 cm | 240 | 0.779% |
+| cast sphere | distance off by over 1 mm | 1 | 0.003% |
+| cast sphere | normal off by over 0.01 | 19 | 0.062% |
+| move | ends over 1 cm apart | 124 | 0.403% |
+| move | ends over 1 mm apart | 153 | 0.497% |
+| move | other number of hits | 245 | 0.795% |
+| move | other targets hit | 11 | 0.036% |
+| move | same targets in another order, same end | 787 | 2.555% |
+| overlap capsule | only one finds anything | 5 | 0.016% |
+| overlap capsule | other number found | 5 | 0.016% |
+| ray | distance off by over 1 mm | 6 | 0.005% |
+| ray | normal off by over 0.01 | 2 | 0.002% |
+
+| operation | exact check (f64), size of the error | cases | median / p99 / worst |
+|---|---|---:|---|
+| cast all | found by jolt alone: miss in m | 3114 | 3.0e-8 / 3.0e-8 / 3.0e-8 |
+| cast box | normals apart: jolt's error in m | 94 | 5.7e-1 / 4.6e1 / 4.6e1 |
+| cast box | normals apart: the engine's error in m | 94 | 1.7e-7 / 1.7e-6 / 1.7e-6 |
+| cast box | points apart: jolt's off the engine's contact plane | 5772 | 0.0e0 / 9.6e-7 / 2.9e-1 |
+| cast capsule | normals apart: jolt's error in m | 24 | 3.8e-2 / 3.4e-1 / 3.4e-1 |
+| cast capsule | normals apart: the engine's error in m | 24 | 3.8e-7 / 4.6e-4 / 4.6e-4 |
+| cast capsule | points apart: jolt's off the engine's contact plane | 238 | 1.0e-7 / 1.0e-6 / 1.8e-6 |
+| cast sphere | normals apart: jolt's error in m | 19 | 3.0e-2 / 1.3e-1 / 1.3e-1 |
+| cast sphere | normals apart: the engine's error in m | 19 | 6.1e-7 / 5.5e-6 / 5.5e-6 |
+
+- (engine's move from 0.01 mm away), ends over 1 cm apart: 
+- (engine's move from 0.01 mm away), ends over 1 mm apart: 
+- (engine's move from 0.01 mm away), other number of hits: 
+- (engine's move from 0.01 mm away), other targets hit: 
+- cast all, other number found: tick 8: Sphere { radius: 0.4 } from Vec3(-0.85074973, 1.4882684, -0.806714) along Vec3(1.0, 0.0, 0.0)
+        engine Overlaps { found: 1, written: 1 } [ShapeHit { target: Body(BodyId(101)), distance: 0.3071797, fraction: 0.051196616, point: Vec3(-0.14767274, 1.4311255, -0.806714), normal: Vec3(-0.98974335, 0.14285715, 0.0), started_overlapping: false }]
+        jolt   Overlaps { found: 2, written: 2 } [ShapeHit { target: Body(BodyId(101)), distance: 0.3071796, fraction: 0.0511966, point: Vec3(-0.14767277, 1.4311255, -0.806714), normal: Vec3(-0.9897433, 0.14285715, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(100)), distance: 0.9894984, fraction: 0.1649164, point: Vec3(0.14475006, 1.0882345, -0.806714), normal: Vec3(-0.015000629, 0.99988747, 0.0), started_overlapping: false }]
+- cast box, normal off by over 0.01: tick 47: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(2.0449524, 2.4774368, 3.9438431) along Vec3(-1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(107)), 0.0402859, Vec3(1.7046664, 2.1774368, 3.3438435), Vec3(0.64156455, 0.0, 0.7670692)))
+        jolt   Some((Static(ColliderId(107)), 0.040285807, Vec3(1.7046666, 2.7774367, 3.3438432), Vec3(0.50461906, -0.10156244, 0.8573475)))
+- cast box, only one starts overlapping: tick 1797: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(14.298832, 2.4678273, -1.1401665) along Vec3(-1.0, 0.0, 0.0)
+        engine ShapeHit { target: Static(ColliderId(134)), distance: 2.8332124, fraction: 0.47220206, point: Vec3(11.165621, 2.7638812, -1.059465), normal: Vec3(1.0000001, 0.0, 0.0), started_overlapping: false }
+        jolt   ShapeHit { target: Static(ColliderId(148)), distance: 0.0, fraction: 0.0, point: Vec3(14.298832, 2.4678273, -1.1401665), normal: Vec3(1.0, 0.0, 0.0), started_overlapping: true }
+- cast box, other target: tick 1797: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(14.298832, 2.4678273, -1.1401665) along Vec3(-1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(134)), 2.8332124, Vec3(11.165621, 2.7638812, -1.059465), Vec3(1.0000001, 0.0, 0.0)))
+        jolt   Some((Static(ColliderId(148)), 0.0, Vec3(14.298832, 2.4678273, -1.1401665), Vec3(1.0, 0.0, 0.0)))
+- cast box, point off by over 1 cm: tick 5: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(3.8671575, 2.5252361, 0.51851124) along Vec3(-1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(107)), 1.4384123, Vec3(2.128745, 2.2252364, 1.1185112), Vec3(0.7670692, 0.0, -0.64156455)))
+        jolt   Some((Static(ColliderId(107)), 1.4384125, Vec3(2.128745, 2.351883, 1.1185112), Vec3(0.76706904, 0.0, -0.6415645)))
+- cast box, point off the contact plane by over 1 mm: tick 674: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(4.2924347, 2.451236, 4.537915) along Vec3(-1.0, 0.0, 0.0)
+        engine ShapeHit { target: Static(ColliderId(211)), distance: 0.0, fraction: 0.0, point: Vec3(4.2924347, 2.451236, 4.537915), normal: Vec3(1.0, -0.0, -0.0), started_overlapping: true }
+        jolt   ShapeHit { target: Static(ColliderId(211)), distance: 0.0, fraction: 0.0, point: Vec3(4.0, 2.1871061, 4.0), normal: Vec3(1.0, 0.0, 0.0), started_overlapping: true }
+- cast capsule, distance off by over 1 mm: tick 788: Capsule { half_height: 0.55, radius: 0.35 } from Vec3(-0.6700364, 2.4286258, -15.329431) along Vec3(0.6, 0.0, 0.8)
+        engine Some((Static(ColliderId(103)), 2.327813, Vec3(1.0149417, 2.1119518, -13.665678), Vec3(-0.8236442, -6.811607e-7, 0.56710714)))
+        jolt   Some((Static(ColliderId(103)), 2.3264654, Vec3(1.0149417, 2.1119516, -13.665678), Vec3(-0.8258195, 1.7026251e-7, 0.5639346)))
+- cast capsule, normal off by over 0.01: tick 130: Capsule { half_height: 0.55, radius: 0.35 } from Vec3(3.0661914, 2.4445298, 1.4347701) along Vec3(0.0, -1.0, 0.0)
+        engine Some((Static(ColliderId(226)), 1.5102313, Vec3(3.1072407, 0.042211257, 1.4963455), Vec3(-0.11728703, 0.9773905, -0.17593032)))
+        jolt   Some((Static(ColliderId(226)), 1.5102327, Vec3(3.1071632, 0.04286027, 1.5000072), Vec3(-0.11705764, 0.9754792, -0.1863811)))
+- cast capsule, point off by over 1 cm: tick 25: Capsule { half_height: 0.55, radius: 0.35 } from Vec3(3.4900985, 2.5184917, 2.3964021) along Vec3(0.6, 0.0, 0.8)
+        engine Some((Static(ColliderId(211)), 1.4296649, Vec3(4.1366806, 2.3117623, 3.8192172), Vec3(0.6030835, 0.0, -0.79767805)))
+        jolt   Some((Static(ColliderId(211)), 1.4296016, Vec3(4.1367154, 1.9684918, 3.819244), Vec3(0.60323805, 0.0, -0.7975612)))
+- cast sphere, distance off by over 1 mm: tick 2022: Sphere { radius: 0.3 } from Vec3(18.870062, 2.409997, 0.57036674) along Vec3(1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(221)), 5.1077886, Vec3(23.989494, 2.409997, 0.2705228), Vec3(-0.038804594, 0.0, 0.99924684)))
+        jolt   Some((Static(ColliderId(221)), 5.1091614, Vec3(23.990145, 2.409997, 0.27054724), Vec3(-0.036402855, 0.0, 0.99933714)))
+- cast sphere, normal off by over 0.01: tick 1108: Sphere { radius: 0.3 } from Vec3(9.064891, 2.487235, -0.6852143) along Vec3(1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(134)), 0.062221866, Vec3(9.416401, 2.4872353, -0.76466405), Vec3(-0.9642942, 3.7252914e-8, 0.26483393)))
+        jolt   Some((Static(ColliderId(134)), 0.06222158, Vec3(9.41494, 2.4909647, -0.76998514), Vec3(-0.95918703, -0.012429771, 0.2824991)))
+- move, ends over 1 cm apart: tick 131: BodyId(1) from Vec3(3.0661914, 0.94452983, 1.4347701) by Vec3(-0.065321416, -0.10000001, 0.07571732)
+        engine to Vec3(2.9896805, 0.9510367, 1.4929074) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000003 n Vec3(-0.117286794, 0.97739065, -0.1759303) p Vec3(3.1084137, 0.042668685, 1.4981041)][Static(ColliderId(226)) at 0.011914 n Vec3(-0.11723397, 0.9769493, -0.17840004) p Vec3(3.1070423, 0.04284513, 1.5)][Static(ColliderId(226)) at 0.033410 n Vec3(0.1759303, 0.9773906, 0.117286876) p Vec3(2.9991493, 0.04271761, 1.395298)]
+        jolt   to Vec3(3.059437, 0.944848, 1.4398389) push Vec3(0.0, 0.0, 0.0) left Vec3(-0.06979981, 0.006027237, 0.05304714) [Static(ColliderId(226)) at 0.000012 n Vec3(-0.11728681, 0.9773905, -0.17593025) p Vec3(3.1084125, 0.042668045, 1.4981055)][Static(ColliderId(226)) at 0.011445 n Vec3(-0.11723092, 0.97692484, -0.1785354) p Vec3(3.1070957, 0.042852215, 1.5000081)][Static(ColliderId(226)) at 0.032559 n Vec3(0.17360745, 0.9777999, 0.11733593) p Vec3(2.9999952, 0.042568155, 1.3952726)][Static(ColliderId(226)) at 0.059785 n Vec3(0.17593032, 0.9773905, 0.117286816) p Vec3(2.9961004, 0.042987432, 1.3976147)]
+- move, ends over 1 mm apart: tick 131: BodyId(1) from Vec3(3.0661914, 0.94452983, 1.4347701) by Vec3(-0.065321416, -0.10000001, 0.07571732)
+        engine to Vec3(2.9896805, 0.9510367, 1.4929074) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000003 n Vec3(-0.117286794, 0.97739065, -0.1759303) p Vec3(3.1084137, 0.042668685, 1.4981041)][Static(ColliderId(226)) at 0.011914 n Vec3(-0.11723397, 0.9769493, -0.17840004) p Vec3(3.1070423, 0.04284513, 1.5)][Static(ColliderId(226)) at 0.033410 n Vec3(0.1759303, 0.9773906, 0.117286876) p Vec3(2.9991493, 0.04271761, 1.395298)]
+        jolt   to Vec3(3.059437, 0.944848, 1.4398389) push Vec3(0.0, 0.0, 0.0) left Vec3(-0.06979981, 0.006027237, 0.05304714) [Static(ColliderId(226)) at 0.000012 n Vec3(-0.11728681, 0.9773905, -0.17593025) p Vec3(3.1084125, 0.042668045, 1.4981055)][Static(ColliderId(226)) at 0.011445 n Vec3(-0.11723092, 0.97692484, -0.1785354) p Vec3(3.1070957, 0.042852215, 1.5000081)][Static(ColliderId(226)) at 0.032559 n Vec3(0.17360745, 0.9777999, 0.11733593) p Vec3(2.9999952, 0.042568155, 1.3952726)][Static(ColliderId(226)) at 0.059785 n Vec3(0.17593032, 0.9773905, 0.117286816) p Vec3(2.9961004, 0.042987432, 1.3976147)]
+- move, other number of hits: tick 57: BodyId(2) from Vec3(1.5473781, 0.9970521, 4.526199) by Vec3(-0.06641201, -0.10000001, 0.0747626)
+        engine to Vec3(1.4750029, 1.0026664, 4.566683) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.011092 n Vec3(0.13197885, 0.98858565, 0.07266371) p Vec3(1.4991283, 0.0900522, 4.5008698)][Static(ColliderId(108)) at 0.077476 n Vec3(-0.4306941, -3.3106028e-7, -0.9024978) p Vec3(1.6967306, 0.9330603, 4.859762)][Static(ColliderId(226)) at 0.096503 n Vec3(0.13410819, 0.9881382, 0.0748199) p Vec3(1.4908619, 0.0905483, 4.509138)]
+        jolt   to Vec3(1.4749616, 1.0026037, 4.5666103) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.011084 n Vec3(0.13197502, 0.9885865, 0.072659716) p Vec3(1.4991317, 0.090052545, 4.500871)][Static(ColliderId(108)) at 0.076350 n Vec3(-0.43069297, 0.0, -0.90249854) p Vec3(1.6967305, 0.93306077, 4.859762)]
+- move, other targets hit: tick 153: BodyId(1) from Vec3(-6.134917, 0.9266587, -0.86705065) by Vec3(-0.09025996, -0.10000001, -0.04304813)
+        engine to Vec3(-6.209289, 0.94137293, -0.878111) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(78)) at 0.000000 n Vec3(-0.25278437, -0.0, 0.9675228) p Vec3(-6.043938, 1.1291065, -1.2152666)][Static(ColliderId(226)) at 0.000000 n Vec3(0.17593029, 0.9773905, 0.11728688) p Vec3(-6.1982517, 0.024798032, -0.90927315)]
+        jolt   to Vec3(-6.2069902, 0.94264317, -0.8858813) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000000 n Vec3(0.17593026, 0.9773905, 0.11728681) p Vec3(-6.1982512, 0.024799705, -0.9092736)][Static(ColliderId(78)) at 0.000000 n Vec3(-0.25278437, 0.0, 0.9675226) p Vec3(-6.0439386, 1.1291068, -1.2152667)]
+- move, same targets in another order, same end: tick 58: BodyId(1) from Vec3(2.198816, 0.9443901, -4.6544166) by Vec3(0.04088392, -0.10000001, -0.09126065)
+        engine to Vec3(2.2692025, 0.94165844, -4.716517) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000000 n Vec3(-0.11728685, 0.9773906, -0.1759303) p Vec3(2.2410393, 0.04252994, -4.5910816)][Static(ColliderId(105)) at 0.000000 n Vec3(0.6615899, 9.830631e-8, 0.7498659) p Vec3(1.9606438, 0.69618297, -4.924368)]
+        jolt   to Vec3(2.2692022, 0.94165796, -4.716517) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(105)) at 0.000000 n Vec3(0.6615899, 0.0, 0.74986583) p Vec3(1.9606438, 0.69618297, -4.924368)][Static(ColliderId(226)) at 0.000007 n Vec3(-0.11728991, 0.9773902, -0.1759302) p Vec3(2.241041, 0.042528927, -4.591082)]
+- overlap capsule, only one finds anything: tick 1968: capsule at Vec3(-2.6451318, 1.4285867, 1.1537497)
+        engine 1 [Static(ColliderId(93))]
+        jolt   0 []
+- overlap capsule, other number found: tick 1968: capsule at Vec3(-2.6451318, 1.4285867, 1.1537497)
+        engine 1 [Static(ColliderId(93))]
+        jolt   0 []
+- ray, distance off by over 1 mm: tick 296: from Vec3(5.2998095, 1.1835573, -0.2702758) along Vec3(1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(221)), 18.684572, Vec3(23.984383, 1.1835573, -0.2702758), Vec3(-0.05769389, -2.2016536e-7, -0.9983344)))
+        jolt   Some((Static(ColliderId(221)), 18.685757, Vec3(23.985565, 1.1835573, -0.2702758), Vec3(-0.0533282, 0.0, -0.99857706)))
+- ray, normal off by over 0.01: tick 1286: from Vec3(3.7734149, 1.1847984, -13.709097) along Vec3(0.0, 0.0, 1.0)
+        engine Some((Static(ColliderId(211)), 17.704288, Vec3(3.7734149, 1.1847984, 3.9951916), Vec3(-0.9997749, 0.0, -0.021216499)))
+        jolt   Some((Static(ColliderId(211)), 17.709095, Vec3(3.7734149, 1.1847984, 3.999998), Vec3(-1.0, 0.0, -8.417801e-6)))
+
+### 124 extra hurtboxes
+| operation | calls | both hit | distance | position | normal |
+|---|---:|---:|---|---|---|
+| (engine's move from 0.01 mm away) | 30800 | 0 | - | 9.6e-6 / 2.1e-5 / 1.0e-1 | - |
+| cast all | 15400 | 33982 | 1.2e-7 / 1.2e-4 / 1.6e-3 | 0.0e0 / 1.9e-6 / 1.9e-6 | 6.1e-8 / 2.0e-6 / 4.6e-6 |
+| cast box | 15400 | 10488 | 0.0e0 / 3.8e-6 / 2.8e0 | 9.8e-2 / 6.7e-1 / 7.8e-1 | 3.0e-8 / 7.1e-4 / 9.0e-1 |
+| cast capsule | 30800 | 27930 | 2.4e-7 / 1.0e-4 / 1.6e-3 | 1.1e-6 / 5.9e-3 / 1.1e0 | 3.8e-7 / 2.3e-3 / 4.1e-1 |
+| cast sphere | 30800 | 14982 | 2.4e-7 / 1.7e-4 / 1.4e-3 | 2.7e-7 / 7.6e-5 / 7.1e-3 | 4.3e-7 / 3.2e-4 / 2.4e-2 |
+| move | 30800 | 45421 | 1.6e-7 / 3.7e-5 / 1.1e-1 | 7.1e-7 / 9.7e-5 / 1.1e-1 | 3.4e-7 / 1.8e-4 / 4.2e-1 |
+| overlap box | 15400 | 6918 | - | - | - |
+| overlap capsule | 30800 | 10056 | - | - | - |
+| overlap sphere | 30800 | 23558 | - | - | - |
+| penetration | 15400 | 9455 | 8.9e-8 / 4.3e-7 / 6.3e-7 | 1.2e-7 / 2.1e-6 / 2.0e-4 | 1.6e-7 / 2.7e-6 / 4.7e-4 |
+| ray | 123200 | 105867 | 2.4e-7 / 3.9e-5 / 6.4e-3 | 1.2e-7 / 3.8e-5 / 6.4e-3 | 5.4e-8 / 5.9e-5 / 2.8e-2 |
+
+| operation | mismatch | count | of calls |
+|---|---|---:|---:|
+| (engine's move from 0.01 mm away) | ends over 1 cm apart | 98 | 0.318% |
+| (engine's move from 0.01 mm away) | ends over 1 mm apart | 118 | 0.383% |
+| (engine's move from 0.01 mm away) | other number of hits | 136 | 0.442% |
+| (engine's move from 0.01 mm away) | other targets hit | 959 | 3.114% |
+| cast all | distance off by over 1 mm | 1 | 0.006% |
+| cast all | other number found | 3114 | 20.221% |
+| cast all | other targets or order | 1 | 0.006% |
+| cast box | normal off by over 0.01 | 94 | 0.610% |
+| cast box | only one starts overlapping | 1 | 0.006% |
+| cast box | other target | 1 | 0.006% |
+| cast box | point off by over 1 cm | 5865 | 38.084% |
+| cast box | point off the contact plane by over 1 mm | 15 | 0.097% |
+| cast capsule | distance off by over 1 mm | 5 | 0.016% |
+| cast capsule | normal off by over 0.01 | 123 | 0.399% |
+| cast capsule | point off by over 1 cm | 240 | 0.779% |
+| cast sphere | distance off by over 1 mm | 1 | 0.003% |
+| cast sphere | normal off by over 0.01 | 19 | 0.062% |
+| move | ends over 1 cm apart | 124 | 0.403% |
+| move | ends over 1 mm apart | 153 | 0.497% |
+| move | other number of hits | 245 | 0.795% |
+| move | other targets hit | 11 | 0.036% |
+| move | same targets in another order, same end | 787 | 2.555% |
+| overlap capsule | only one finds anything | 5 | 0.016% |
+| overlap capsule | other number found | 5 | 0.016% |
+| ray | distance off by over 1 mm | 6 | 0.005% |
+| ray | normal off by over 0.01 | 2 | 0.002% |
+
+| operation | exact check (f64), size of the error | cases | median / p99 / worst |
+|---|---|---:|---|
+| cast all | found by jolt alone: miss in m | 3114 | 3.0e-8 / 3.0e-8 / 3.0e-8 |
+| cast box | normals apart: jolt's error in m | 94 | 5.7e-1 / 4.6e1 / 4.6e1 |
+| cast box | normals apart: the engine's error in m | 94 | 1.7e-7 / 1.7e-6 / 1.7e-6 |
+| cast box | points apart: jolt's off the engine's contact plane | 5772 | 0.0e0 / 9.6e-7 / 2.9e-1 |
+| cast capsule | normals apart: jolt's error in m | 24 | 3.8e-2 / 3.4e-1 / 3.4e-1 |
+| cast capsule | normals apart: the engine's error in m | 24 | 3.8e-7 / 4.6e-4 / 4.6e-4 |
+| cast capsule | points apart: jolt's off the engine's contact plane | 238 | 1.0e-7 / 1.0e-6 / 1.8e-6 |
+| cast sphere | normals apart: jolt's error in m | 19 | 3.0e-2 / 1.3e-1 / 1.3e-1 |
+| cast sphere | normals apart: the engine's error in m | 19 | 6.1e-7 / 5.5e-6 / 5.5e-6 |
+
+- (engine's move from 0.01 mm away), ends over 1 cm apart: 
+- (engine's move from 0.01 mm away), ends over 1 mm apart: 
+- (engine's move from 0.01 mm away), other number of hits: 
+- (engine's move from 0.01 mm away), other targets hit: 
+- cast all, distance off by over 1 mm: tick 2153: Sphere { radius: 0.4 } from Vec3(-1.9521337, 1.432834, 1.5486841) along Vec3(1.0, 0.0, 0.0)
+        engine Overlaps { found: 5, written: 4 } [ShapeHit { target: Body(BodyId(103)), distance: 0.3071797, fraction: 0.051196616, point: Vec3(-1.2490567, 1.3756912, 1.5486841), normal: Vec3(-0.98974335, 0.14285715, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(1077)), distance: 0.9120935, fraction: 0.15201558, point: Vec3(-1.017844, 1.185475, 1.2351183), normal: Vec3(-0.05947972, 0.61825, 0.7837276), started_overlapping: false }, ShapeHit { target: Body(BodyId(102)), distance: 0.9894944, fraction: 0.16491573, point: Vec3(-0.95663553, 1.0328003, 1.5486841), normal: Vec3(-0.0150063, 0.99988747, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(1078)), distance: 2.9121263, fraction: 0.4853544, point: Vec3(0.98271114, 1.1854951, 1.2351439), normal: Vec3(-0.057629447, 0.61831725, 0.7838128), started_overlapping: false }]
+        jolt   Overlaps { found: 5, written: 4 } [ShapeHit { target: Body(BodyId(103)), distance: 0.3071796, fraction: 0.0511966, point: Vec3(-1.2490567, 1.3756912, 1.5486841), normal: Vec3(-0.9897433, 0.14285715, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(1077)), distance: 0.91049206, fraction: 0.15174867, point: Vec3(-1.017844, 1.185475, 1.2351183), normal: Vec3(-0.05947988, 0.6182501, 0.78372765), started_overlapping: false }, ShapeHit { target: Body(BodyId(102)), distance: 0.9894954, fraction: 0.1649159, point: Vec3(-0.9566351, 1.0328003, 1.5486841), normal: Vec3(-0.015004887, 0.99988747, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(1078)), distance: 2.9117918, fraction: 0.48529863, point: Vec3(0.9827111, 1.1854951, 1.2351439), normal: Vec3(-0.05762963, 0.6183173, 0.7838128), started_overlapping: false }]
+- cast all, other number found: tick 8: Sphere { radius: 0.4 } from Vec3(-0.85074973, 1.4882684, -0.806714) along Vec3(1.0, 0.0, 0.0)
+        engine Overlaps { found: 5, written: 4 } [ShapeHit { target: Body(BodyId(1065)), distance: 0.0, fraction: 0.0, point: Vec3(-0.91798407, 1.268313, -0.8937856), normal: Vec3(0.27338645, 0.8943767, 0.3540481), started_overlapping: true }, ShapeHit { target: Body(BodyId(101)), distance: 0.3071797, fraction: 0.051196616, point: Vec3(-0.14767274, 1.4311255, -0.806714), normal: Vec3(-0.98974335, 0.14285715, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(1066)), distance: 1.387895, fraction: 0.23131584, point: Vec3(0.8016287, 1.2092538, -0.91716474), normal: Vec3(-0.66123754, 0.69751275, 0.27611753), started_overlapping: false }, ShapeHit { target: Body(BodyId(1067)), distance: 3.3878949, fraction: 0.56464916, point: Vec3(2.801616, 1.2092433, -0.9171689), normal: Vec3(-0.66128045, 0.6974775, 0.2761036), started_overlapping: false }]
+        jolt   Overlaps { found: 6, written: 4 } [ShapeHit { target: Body(BodyId(1065)), distance: 0.0, fraction: 0.0, point: Vec3(-0.91798407, 1.268313, -0.8937856), normal: Vec3(0.27338645, 0.8943767, 0.3540481), started_overlapping: true }, ShapeHit { target: Body(BodyId(101)), distance: 0.3071796, fraction: 0.0511966, point: Vec3(-0.14767277, 1.4311255, -0.806714), normal: Vec3(-0.9897433, 0.14285715, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(100)), distance: 0.9894984, fraction: 0.1649164, point: Vec3(0.14475006, 1.0882345, -0.806714), normal: Vec3(-0.015000629, 0.99988747, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(1066)), distance: 1.3878744, fraction: 0.2313124, point: Vec3(0.8016287, 1.2092538, -0.91716474), normal: Vec3(-0.66123766, 0.6975127, 0.27611747), started_overlapping: false }]
+- cast all, other targets or order: tick 19: Sphere { radius: 0.4 } from Vec3(3.9624438, 1.4730687, -0.48623833) along Vec3(1.0, 0.0, 0.0)
+        engine Overlaps { found: 5, written: 4 } [ShapeHit { target: Body(BodyId(103)), distance: 0.30717963, fraction: 0.051196605, point: Vec3(4.6655207, 1.4159259, -0.48623833), normal: Vec3(-0.98974335, 0.14285697, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(102)), distance: 0.9894944, fraction: 0.16491573, point: Vec3(4.957942, 1.073035, -0.48623833), normal: Vec3(-0.0150063, 0.99988747, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(1068)), distance: 0.9900564, fraction: 0.1650094, point: Vec3(4.9791713, 1.2027215, -0.7798406), normal: Vec3(-0.06942874, 0.67573833, 0.73386467), started_overlapping: false }, ShapeHit { target: Body(BodyId(1069)), distance: 2.9900684, fraction: 0.49834475, point: Vec3(6.979586, 1.2027409, -0.77981955), normal: Vec3(-0.06804598, 0.6758029, 0.7339348), started_overlapping: false }]
+        jolt   Overlaps { found: 5, written: 4 } [ShapeHit { target: Body(BodyId(103)), distance: 0.3071796, fraction: 0.0511966, point: Vec3(4.6655207, 1.4159259, -0.48623833), normal: Vec3(-0.9897433, 0.14285699, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(1068)), distance: 0.9889499, fraction: 0.16482498, point: Vec3(4.979171, 1.2027215, -0.7798406), normal: Vec3(-0.06942991, 0.6757382, 0.7338646), started_overlapping: false }, ShapeHit { target: Body(BodyId(102)), distance: 0.9894954, fraction: 0.1649159, point: Vec3(4.9579425, 1.073035, -0.48623833), normal: Vec3(-0.015004887, 0.99988747, 0.0), started_overlapping: false }, ShapeHit { target: Body(BodyId(1069)), distance: 2.9899225, fraction: 0.49832043, point: Vec3(6.9795856, 1.2027409, -0.77981955), normal: Vec3(-0.0680471, 0.67580277, 0.7339347), started_overlapping: false }]
+- cast box, normal off by over 0.01: tick 47: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(2.0449524, 2.4774368, 3.9438431) along Vec3(-1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(107)), 0.0402859, Vec3(1.7046664, 2.1774368, 3.3438435), Vec3(0.64156455, 0.0, 0.7670692)))
+        jolt   Some((Static(ColliderId(107)), 0.040285807, Vec3(1.7046666, 2.7774367, 3.3438432), Vec3(0.50461906, -0.10156244, 0.8573475)))
+- cast box, only one starts overlapping: tick 1797: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(14.298832, 2.4678273, -1.1401665) along Vec3(-1.0, 0.0, 0.0)
+        engine ShapeHit { target: Static(ColliderId(134)), distance: 2.8332124, fraction: 0.47220206, point: Vec3(11.165621, 2.7638812, -1.059465), normal: Vec3(1.0000001, 0.0, 0.0), started_overlapping: false }
+        jolt   ShapeHit { target: Static(ColliderId(148)), distance: 0.0, fraction: 0.0, point: Vec3(14.298832, 2.4678273, -1.1401665), normal: Vec3(1.0, 0.0, 0.0), started_overlapping: true }
+- cast box, other target: tick 1797: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(14.298832, 2.4678273, -1.1401665) along Vec3(-1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(134)), 2.8332124, Vec3(11.165621, 2.7638812, -1.059465), Vec3(1.0000001, 0.0, 0.0)))
+        jolt   Some((Static(ColliderId(148)), 0.0, Vec3(14.298832, 2.4678273, -1.1401665), Vec3(1.0, 0.0, 0.0)))
+- cast box, point off by over 1 cm: tick 5: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(3.8671575, 2.5252361, 0.51851124) along Vec3(-1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(107)), 1.4384123, Vec3(2.128745, 2.2252364, 1.1185112), Vec3(0.7670692, 0.0, -0.64156455)))
+        jolt   Some((Static(ColliderId(107)), 1.4384125, Vec3(2.128745, 2.351883, 1.1185112), Vec3(0.76706904, 0.0, -0.6415645)))
+- cast box, point off the contact plane by over 1 mm: tick 674: Box { half_extents: Vec3(0.3, 0.3, 0.6) } from Vec3(4.2924347, 2.451236, 4.537915) along Vec3(-1.0, 0.0, 0.0)
+        engine ShapeHit { target: Static(ColliderId(211)), distance: 0.0, fraction: 0.0, point: Vec3(4.2924347, 2.451236, 4.537915), normal: Vec3(1.0, -0.0, -0.0), started_overlapping: true }
+        jolt   ShapeHit { target: Static(ColliderId(211)), distance: 0.0, fraction: 0.0, point: Vec3(4.0, 2.1871061, 4.0), normal: Vec3(1.0, 0.0, 0.0), started_overlapping: true }
+- cast capsule, distance off by over 1 mm: tick 788: Capsule { half_height: 0.55, radius: 0.35 } from Vec3(-0.6700364, 2.4286258, -15.329431) along Vec3(0.6, 0.0, 0.8)
+        engine Some((Static(ColliderId(103)), 2.327813, Vec3(1.0149417, 2.1119518, -13.665678), Vec3(-0.8236442, -6.811607e-7, 0.56710714)))
+        jolt   Some((Static(ColliderId(103)), 2.3264654, Vec3(1.0149417, 2.1119516, -13.665678), Vec3(-0.8258195, 1.7026251e-7, 0.5639346)))
+- cast capsule, normal off by over 0.01: tick 130: Capsule { half_height: 0.55, radius: 0.35 } from Vec3(3.0661914, 2.4445298, 1.4347701) along Vec3(0.0, -1.0, 0.0)
+        engine Some((Static(ColliderId(226)), 1.5102313, Vec3(3.1072407, 0.042211257, 1.4963455), Vec3(-0.11728703, 0.9773905, -0.17593032)))
+        jolt   Some((Static(ColliderId(226)), 1.5102327, Vec3(3.1071632, 0.04286027, 1.5000072), Vec3(-0.11705764, 0.9754792, -0.1863811)))
+- cast capsule, point off by over 1 cm: tick 25: Capsule { half_height: 0.55, radius: 0.35 } from Vec3(3.4900985, 2.5184917, 2.3964021) along Vec3(0.6, 0.0, 0.8)
+        engine Some((Static(ColliderId(211)), 1.4296649, Vec3(4.1366806, 2.3117623, 3.8192172), Vec3(0.6030835, 0.0, -0.79767805)))
+        jolt   Some((Static(ColliderId(211)), 1.4296016, Vec3(4.1367154, 1.9684918, 3.819244), Vec3(0.60323805, 0.0, -0.7975612)))
+- cast sphere, distance off by over 1 mm: tick 2022: Sphere { radius: 0.3 } from Vec3(18.870062, 2.409997, 0.57036674) along Vec3(1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(221)), 5.1077886, Vec3(23.989494, 2.409997, 0.2705228), Vec3(-0.038804594, 0.0, 0.99924684)))
+        jolt   Some((Static(ColliderId(221)), 5.1091614, Vec3(23.990145, 2.409997, 0.27054724), Vec3(-0.036402855, 0.0, 0.99933714)))
+- cast sphere, normal off by over 0.01: tick 1108: Sphere { radius: 0.3 } from Vec3(9.064891, 2.487235, -0.6852143) along Vec3(1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(134)), 0.062221866, Vec3(9.416401, 2.4872353, -0.76466405), Vec3(-0.9642942, 3.7252914e-8, 0.26483393)))
+        jolt   Some((Static(ColliderId(134)), 0.06222158, Vec3(9.41494, 2.4909647, -0.76998514), Vec3(-0.95918703, -0.012429771, 0.2824991)))
+- move, ends over 1 cm apart: tick 131: BodyId(1) from Vec3(3.0661914, 0.94452983, 1.4347701) by Vec3(-0.065321416, -0.10000001, 0.07571732)
+        engine to Vec3(2.9896805, 0.9510367, 1.4929074) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000003 n Vec3(-0.117286794, 0.97739065, -0.1759303) p Vec3(3.1084137, 0.042668685, 1.4981041)][Static(ColliderId(226)) at 0.011914 n Vec3(-0.11723397, 0.9769493, -0.17840004) p Vec3(3.1070423, 0.04284513, 1.5)][Static(ColliderId(226)) at 0.033410 n Vec3(0.1759303, 0.9773906, 0.117286876) p Vec3(2.9991493, 0.04271761, 1.395298)]
+        jolt   to Vec3(3.059437, 0.944848, 1.4398389) push Vec3(0.0, 0.0, 0.0) left Vec3(-0.06979981, 0.006027237, 0.05304714) [Static(ColliderId(226)) at 0.000012 n Vec3(-0.11728681, 0.9773905, -0.17593025) p Vec3(3.1084125, 0.042668045, 1.4981055)][Static(ColliderId(226)) at 0.011445 n Vec3(-0.11723092, 0.97692484, -0.1785354) p Vec3(3.1070957, 0.042852215, 1.5000081)][Static(ColliderId(226)) at 0.032559 n Vec3(0.17360745, 0.9777999, 0.11733593) p Vec3(2.9999952, 0.042568155, 1.3952726)][Static(ColliderId(226)) at 0.059785 n Vec3(0.17593032, 0.9773905, 0.117286816) p Vec3(2.9961004, 0.042987432, 1.3976147)]
+- move, ends over 1 mm apart: tick 131: BodyId(1) from Vec3(3.0661914, 0.94452983, 1.4347701) by Vec3(-0.065321416, -0.10000001, 0.07571732)
+        engine to Vec3(2.9896805, 0.9510367, 1.4929074) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000003 n Vec3(-0.117286794, 0.97739065, -0.1759303) p Vec3(3.1084137, 0.042668685, 1.4981041)][Static(ColliderId(226)) at 0.011914 n Vec3(-0.11723397, 0.9769493, -0.17840004) p Vec3(3.1070423, 0.04284513, 1.5)][Static(ColliderId(226)) at 0.033410 n Vec3(0.1759303, 0.9773906, 0.117286876) p Vec3(2.9991493, 0.04271761, 1.395298)]
+        jolt   to Vec3(3.059437, 0.944848, 1.4398389) push Vec3(0.0, 0.0, 0.0) left Vec3(-0.06979981, 0.006027237, 0.05304714) [Static(ColliderId(226)) at 0.000012 n Vec3(-0.11728681, 0.9773905, -0.17593025) p Vec3(3.1084125, 0.042668045, 1.4981055)][Static(ColliderId(226)) at 0.011445 n Vec3(-0.11723092, 0.97692484, -0.1785354) p Vec3(3.1070957, 0.042852215, 1.5000081)][Static(ColliderId(226)) at 0.032559 n Vec3(0.17360745, 0.9777999, 0.11733593) p Vec3(2.9999952, 0.042568155, 1.3952726)][Static(ColliderId(226)) at 0.059785 n Vec3(0.17593032, 0.9773905, 0.117286816) p Vec3(2.9961004, 0.042987432, 1.3976147)]
+- move, other number of hits: tick 57: BodyId(2) from Vec3(1.5473781, 0.9970521, 4.526199) by Vec3(-0.06641201, -0.10000001, 0.0747626)
+        engine to Vec3(1.4750029, 1.0026664, 4.566683) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.011092 n Vec3(0.13197885, 0.98858565, 0.07266371) p Vec3(1.4991283, 0.0900522, 4.5008698)][Static(ColliderId(108)) at 0.077476 n Vec3(-0.4306941, -3.3106028e-7, -0.9024978) p Vec3(1.6967306, 0.9330603, 4.859762)][Static(ColliderId(226)) at 0.096503 n Vec3(0.13410819, 0.9881382, 0.0748199) p Vec3(1.4908619, 0.0905483, 4.509138)]
+        jolt   to Vec3(1.4749616, 1.0026037, 4.5666103) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.011084 n Vec3(0.13197502, 0.9885865, 0.072659716) p Vec3(1.4991317, 0.090052545, 4.500871)][Static(ColliderId(108)) at 0.076350 n Vec3(-0.43069297, 0.0, -0.90249854) p Vec3(1.6967305, 0.93306077, 4.859762)]
+- move, other targets hit: tick 153: BodyId(1) from Vec3(-6.134917, 0.9266587, -0.86705065) by Vec3(-0.09025996, -0.10000001, -0.04304813)
+        engine to Vec3(-6.209289, 0.94137293, -0.878111) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(78)) at 0.000000 n Vec3(-0.25278437, -0.0, 0.9675228) p Vec3(-6.043938, 1.1291065, -1.2152666)][Static(ColliderId(226)) at 0.000000 n Vec3(0.17593029, 0.9773905, 0.11728688) p Vec3(-6.1982517, 0.024798032, -0.90927315)]
+        jolt   to Vec3(-6.2069902, 0.94264317, -0.8858813) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000000 n Vec3(0.17593026, 0.9773905, 0.11728681) p Vec3(-6.1982512, 0.024799705, -0.9092736)][Static(ColliderId(78)) at 0.000000 n Vec3(-0.25278437, 0.0, 0.9675226) p Vec3(-6.0439386, 1.1291068, -1.2152667)]
+- move, same targets in another order, same end: tick 58: BodyId(1) from Vec3(2.198816, 0.9443901, -4.6544166) by Vec3(0.04088392, -0.10000001, -0.09126065)
+        engine to Vec3(2.2692025, 0.94165844, -4.716517) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(226)) at 0.000000 n Vec3(-0.11728685, 0.9773906, -0.1759303) p Vec3(2.2410393, 0.04252994, -4.5910816)][Static(ColliderId(105)) at 0.000000 n Vec3(0.6615899, 9.830631e-8, 0.7498659) p Vec3(1.9606438, 0.69618297, -4.924368)]
+        jolt   to Vec3(2.2692022, 0.94165796, -4.716517) push Vec3(0.0, 0.0, 0.0) left Vec3(0.0, 0.0, 0.0) [Static(ColliderId(105)) at 0.000000 n Vec3(0.6615899, 0.0, 0.74986583) p Vec3(1.9606438, 0.69618297, -4.924368)][Static(ColliderId(226)) at 0.000007 n Vec3(-0.11728991, 0.9773902, -0.1759302) p Vec3(2.241041, 0.042528927, -4.591082)]
+- overlap capsule, only one finds anything: tick 1968: capsule at Vec3(-2.6451318, 1.4285867, 1.1537497)
+        engine 1 [Static(ColliderId(93))]
+        jolt   0 []
+- overlap capsule, other number found: tick 1968: capsule at Vec3(-2.6451318, 1.4285867, 1.1537497)
+        engine 1 [Static(ColliderId(93))]
+        jolt   0 []
+- ray, distance off by over 1 mm: tick 296: from Vec3(5.2998095, 1.1835573, -0.2702758) along Vec3(1.0, 0.0, 0.0)
+        engine Some((Static(ColliderId(221)), 18.684572, Vec3(23.984383, 1.1835573, -0.2702758), Vec3(-0.05769389, -2.2016536e-7, -0.9983344)))
+        jolt   Some((Static(ColliderId(221)), 18.685757, Vec3(23.985565, 1.1835573, -0.2702758), Vec3(-0.0533282, 0.0, -0.99857706)))
+- ray, normal off by over 0.01: tick 1286: from Vec3(3.7734149, 1.1847984, -13.709097) along Vec3(0.0, 0.0, 1.0)
+        engine Some((Static(ColliderId(211)), 17.704288, Vec3(3.7734149, 1.1847984, 3.9951916), Vec3(-0.9997749, 0.0, -0.021216499)))
+        jolt   Some((Static(ColliderId(211)), 17.709095, Vec3(3.7734149, 1.1847984, 3.999998), Vec3(-1.0, 0.0, -8.417801e-6)))
+
+## Free running: JoltSettings { box_radius: 0.0, update: true }, 124 extra hurtboxes, 3 scripts of 2200 steps
+| against the engine | script | apart at 100 | 500 | 1,000 | last | median | worst | first over 1 cm |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| the engine, 0.01 mm over | 0 | 0.0014 | 0.0000 | 0.1135 | 1.4861 | 0.0046 | 2.9687 | tick 130 |
+| the engine, 0.01 mm over | 1 | 0.0017 | 0.0003 | 1.4381 | 19.8445 | 5.2555 | 20.2707 | tick 130 |
+| the engine, 0.01 mm over | 2 | 0.1008 | 0.0170 | 4.8767 | 3.4508 | 2.9961 | 7.0367 | tick 17 |
+| jolt, Ported | 0 | 0.0018 | 2.6797 | 9.7443 | 14.0165 | 8.3987 | 14.1445 | tick 134 |
+| jolt, Ported | 1 | 0.0007 | 0.2035 | 5.0643 | 11.1645 | 5.1060 | 11.2547 | tick 143 |
+| jolt, Ported | 2 | 0.1009 | 0.0588 | 4.7890 | 7.0103 | 4.2860 | 8.1611 | tick 17 |
+| jolt, Character | 0 | 0.0494 | 11.3884 | 32.7310 | 150.2162 | 41.7027 | 150.2162 | tick 2 |
+| jolt, Character | 1 | 0.5654 | 4.1831 | 9.7044 | 12.8701 | 8.5637 | 14.4582 | tick 5 |
+| jolt, Character | 2 | 1.5579 | 2.3894 | 45.5864 | 167.2836 | 55.2432 | 167.2836 | tick 6 |
+
+| mover | script | the engine's lowest capsule, m | jolt's | jolt's first under the ground |
+|---|---|---:|---:|---|
+| Ported | 0 | 0.91 | 0.91 | never |
+| Ported | 1 | 0.91 | 0.91 | never |
+| Ported | 2 | 0.91 | 0.91 | never |
+| Character | 0 | 0.91 | -147.12 | tick 581, 0 after a push into it |
+| Character | 1 | 0.91 | 0.56 | never |
+| Character | 2 | 0.91 | -165.72 | tick 581, 0 after a push into it |
+
+| mover | script | arm | sweeps a move | hits a move | overlapped moves | squeezed | tests a step |
+|---|---|---|---:|---:|---:|---:|---:|
+| Ported | 0 | engine | 2.651 | 1.665 | 22 | 0 | 125.7 shapes and triangles |
+| Ported | 0 | jolt | 2.637 | 1.655 | 22 (31 pushes) | 0 | 38.0 bodies |
+| Ported | 1 | engine | 2.513 | 1.520 | 22 | 0 | 98.6 shapes and triangles |
+| Ported | 1 | jolt | 2.522 | 1.528 | 22 (31 pushes) | 0 | 34.0 bodies |
+| Ported | 2 | engine | 2.479 | 1.491 | 22 | 0 | 78.4 shapes and triangles |
+| Ported | 2 | jolt | 2.496 | 1.505 | 22 (28 pushes) | 0 | 34.1 bodies |
+| Character | 0 | jolt | 0.000 | 2.228 | 0 (0 pushes) | 0 | 26.5 bodies |
+| Character | 1 | jolt | 0.000 | 1.939 | 0 (0 pushes) | 0 | 31.7 bodies |
+| Character | 2 | jolt | 0.000 | 1.546 | 0 (0 pushes) | 0 | 21.4 bodies |
+

@@ -9,7 +9,7 @@ This is the procedure for watching someone play the Lantern Ward, M3's slice, on
 | Bring it back and read it | 2 minutes | Nothing |
 | Talk it through, with the sheet | 20 minutes | The report, and the person |
 
-**Nobody has run this with a person.** Every command below has run on this Mac, the iOS Simulator and the Android emulator with scripted input ([m4-plan.md](m4-plan.md) F1 and F2). A phone's own install is owed: `--platform ios` has never reached a device.
+**Nobody has run this with a person.** Every command below has run on this Mac, the iOS Simulator and the Android emulator with scripted input ([m4-plan.md](m4-plan.md) F1 and F2). The game itself has run on one Android phone, a Galaxy S10e, but no playtest session has come back from a phone, and `--platform ios` has never reached a device.
 
 ## Before they play
 

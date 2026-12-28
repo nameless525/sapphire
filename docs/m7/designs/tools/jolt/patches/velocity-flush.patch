@@ -1,0 +1,55 @@
+diff --git a/Jolt/Physics/Body/MotionProperties.h b/Jolt/Physics/Body/MotionProperties.h
+index 56db574..515b759 100644
+--- a/Jolt/Physics/Body/MotionProperties.h
++++ b/Jolt/Physics/Body/MotionProperties.h
+@@ -29,6 +29,13 @@ enum class ECanSleep
+ class JPH_EXPORT MotionProperties
+ {
+ public:
++#ifdef JPH_VELOCITY_FLUSH
++	/// Set components with a magnitude below 2^-52 to +0, so that damping never makes a velocity subnormal (keeps NaN)
++	static JPH_INLINE Vec3	sFlushVelocity(Vec3Arg inV)										{ return Vec3::sSelect(inV, Vec3::sZero(), Vec3::sLess(inV.Abs(), Vec3::sReplicate(0x1.0p-52f))); }
++#else
++	static JPH_INLINE Vec3	sFlushVelocity(Vec3Arg inV)										{ return inV; }
++#endif
++
+ 	JPH_OVERRIDE_NEW_DELETE
+ 
+ 	/// Motion quality, or how well it detects collisions when it has a high velocity
+diff --git a/Jolt/Physics/Body/MotionProperties.inl b/Jolt/Physics/Body/MotionProperties.inl
+index 5b6abc3..bd47574 100644
+--- a/Jolt/Physics/Body/MotionProperties.inl
++++ b/Jolt/Physics/Body/MotionProperties.inl
+@@ -140,8 +140,8 @@ void MotionProperties::ApplyForceTorqueAndDragInternal(QuatArg inBodyRotation, V
+ 	// Solution: v(t) = v(0) * e^(-c * t) or v2 = v1 * e^(-c * dt)
+ 	// Taylor expansion of e^(-c * dt) = 1 - c * dt + ...
+ 	// Since dt is usually in the order of 1/60 and c is a low number too this approximation is good enough
+-	mLinearVelocity *= max(0.0f, 1.0f - mLinearDamping * inDeltaTime);
+-	mAngularVelocity *= max(0.0f, 1.0f - mAngularDamping * inDeltaTime);
++	mLinearVelocity = sFlushVelocity(mLinearVelocity * max(0.0f, 1.0f - mLinearDamping * inDeltaTime));
++	mAngularVelocity = sFlushVelocity(mAngularVelocity * max(0.0f, 1.0f - mAngularDamping * inDeltaTime));
+ 
+ 	// Clamp velocities
+ 	ClampLinearVelocity();
+diff --git a/Jolt/Physics/SoftBody/SoftBodyMotionProperties.cpp b/Jolt/Physics/SoftBody/SoftBodyMotionProperties.cpp
+index cfb95e2..2ddeb8f 100644
+--- a/Jolt/Physics/SoftBody/SoftBodyMotionProperties.cpp
++++ b/Jolt/Physics/SoftBody/SoftBodyMotionProperties.cpp
+@@ -340,7 +340,7 @@ void SoftBodyMotionProperties::IntegratePositions(const SoftBodyUpdateContext &i
+ 			v.mVelocity += sub_step_gravity + sub_step_impulse * v.mInvMass;
+ 
+ 			// Damping
+-			v.mVelocity *= linear_damping;
++			v.mVelocity = sFlushVelocity(v.mVelocity * linear_damping);
+ 		}
+ 
+ 		// Integrate
+@@ -354,7 +354,7 @@ void SoftBodyMotionProperties::IntegratePositions(const SoftBodyUpdateContext &i
+ 	for (RodState &r : mRodStates)
+ 	{
+ 		// Damping
+-		r.mAngularVelocity *= linear_damping;
++		r.mAngularVelocity = sFlushVelocity(r.mAngularVelocity * linear_damping);
+ 
+ 		// Integrate
+ 		Quat rotation = r.mRotation;

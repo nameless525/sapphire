@@ -1,0 +1,95 @@
+--- resident.rs
++++ resident.rs
+@@ -659,18 +659,25 @@
+         phase: &mut Phases,
+     ) -> Result<Work, Denied> {
+         cursors.fill(0);
+-        for row in rows {
+-            if row.id == 0 {
+-                continue;
+-            }
+-            let h = home::<M>(hash(row.id));
+-            let count = &mut cursors[h];
+-            if *count == 16 {
+-                return self.radix(rows, n, cap);
+-            }
+-            *count += 1;
+-        }
+-
++        // Count and scatter visit the identical slot stream in groups of four.
++        // Both full owner capacities are divisible by four, even if n is odd.
++        let (groups, rest) = rows.as_chunks::<4>();
++        if !rest.is_empty() {
++            return Err(Denied::Resources);
++        }
++        for group in groups {
++            for row in group {
++                if row.id == 0 {
++                    continue;
++                }
++                let h = home::<M>(hash(row.id));
++                let count = &mut cursors[h];
++                if *count == 16 {
++                    return self.radix(rows, n, cap);
++                }
++                *count += 1;
++            }
++        }
+         if TRACE {
+             phase.split(1)
+         }
+@@ -758,29 +765,32 @@
+             return Err(Denied::Cost);
+         }
+         self.0.fill(0);
+-        for (slot, row) in rows.iter().enumerate() {
+-            if row.id == 0 {
+-                continue;
+-            }
+-            let h = hash(row.id);
+-            let b = home::<M>(h);
+-            let cursor = cursors[b];
+-            // Legal on the last use only: a 16th slot or displacement
+-            // 4095 may carry out. Undo the final +1 before reading length.
+-            cursors[b] = cursor.wrapping_add(4097);
+-            let place = b + ((cursor & 4095) as usize);
+-            let p = if place < M { place } else { place - M };
+-            if Self::B == 16 {
+-                self.put(p, Self::code(slot, h));
+-            } else {
+-                let start = p * 18 / 8;
+-                if p + 1 < M {
+-                    let bytes = &mut self.0[start..start + 4];
+-                    let w = u32::from_le_bytes((&*bytes).try_into().unwrap());
+-                    let v = Self::code(slot, h) << ((p & 3) * 2);
+-                    bytes.copy_from_slice(&(w | v).to_le_bytes());
++        for (group, chunk) in groups.iter().enumerate() {
++            for (j, row) in chunk.iter().enumerate() {
++                let slot = group * 4 + j;
++                if row.id == 0 {
++                    continue;
++                }
++                let h = hash(row.id);
++                let b = home::<M>(h);
++                let cursor = cursors[b];
++                // Legal on the last use only: a 16th slot or displacement
++                // 4095 may carry out. Undo the final +1 before reading length.
++                cursors[b] = cursor.wrapping_add(4097);
++                let place = b + ((cursor & 4095) as usize);
++                let p = if place < M { place } else { place - M };
++                if Self::B == 16 {
++                    self.put(p, Self::code(slot, h));
+                 } else {
+-                    self.put(p, Self::code(slot, h));
++                    let start = p * 18 / 8;
++                    if p + 1 < M {
++                        let bytes = &mut self.0[start..start + 4];
++                        let w = u32::from_le_bytes((&*bytes).try_into().unwrap());
++                        let v = Self::code(slot, h) << ((p & 3) * 2);
++                        bytes.copy_from_slice(&(w | v).to_le_bytes());
++                    } else {
++                        self.put(p, Self::code(slot, h));
++                    }
+                 }
+             }
+         }

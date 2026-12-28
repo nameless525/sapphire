@@ -1,0 +1,125 @@
+diff --git a/Jolt/Core/LockFreeHashMap.h b/Jolt/Core/LockFreeHashMap.h
+index 575280a..d7df636 100644
+--- a/Jolt/Core/LockFreeHashMap.h
++++ b/Jolt/Core/LockFreeHashMap.h
+@@ -29,6 +29,9 @@ public:
+ 	/// @param ioEnd Should be the byte beyond the current memory block on input, will contain the byte beyond the allocated block on return.
+ 	inline void				Allocate(uint32 inBlockSize, uint32 &ioBegin, uint32 &ioEnd);
+ 
++	/// Get the number of bytes reserved for all key value pairs
++	uint32					GetSize() const					{ return mObjectStoreSizeBytes; }
++
+ 	/// Convert a pointer to an offset
+ 	template <class T>
+ 	inline uint32			ToOffset(const T *inData) const;
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.cpp b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+index 7bc0140..bf39200 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -542,6 +542,33 @@ void ContactConstraintManager::ManifoldCache::SaveState(StateRecorder &inStream,
+ 		inStream.Write(m_kv->GetKey());
+ }
+ 
++uint32 ContactConstraintManager::ManifoldCache::GetRestoreSize()
++{
++	JPH_ASSERT(mIsFinalized);
++
++	// RestoreState writes every body pair followed by its manifolds and then the CCD manifolds, using a single allocator context
++	uint32 num_bytes = 0, num_unaligned = 0;
++	for (const BPKeyValue &pair : mCachedBodyPairs)
++	{
++		uint32 pair_bytes = sizeof(BPKeyValue);
++		for (uint32 handle = pair.GetValue().mFirstCachedManifold; handle != ManifoldMap::cInvalidHandle; )
++		{
++			const CachedManifold &cm = FromHandle(handle)->GetValue();
++			pair_bytes += sizeof(MKeyValue) + CachedManifold::sGetRequiredExtraSize(cm.mNumContactPoints);
++			handle = cm.mNextWithSameBodyPair;
++		}
++		num_bytes += pair_bytes;
++		num_unaligned += pair_bytes % alignof(BPKeyValue) != 0? 1 : 0;
++	}
++	for (const MKeyValue &manifold : mCachedManifolds)
++		if ((manifold.GetValue().mFlags & (uint16)CachedManifold::EFlags::CCDContact) != 0)
++			num_bytes += sizeof(MKeyValue);
++
++	// A body pair that follows an unaligned end is moved up to its alignment
++	static_assert(alignof(BPKeyValue) == 2 * alignof(MKeyValue));
++	return num_bytes + num_unaligned * alignof(MKeyValue);
++}
++
+ bool ContactConstraintManager::ManifoldCache::RestoreState(const ManifoldCache &inReadCache, StateRecorder &inStream, const StateRecorderFilter *inFilter)
+ {
+ 	JPH_ASSERT(!mIsFinalized);
+@@ -2024,6 +2051,11 @@ void ContactConstraintManager::FinishConstraintBuffer()
+ 	mWriteCache = nullptr;
+ }
+ 
++uint32 ContactConstraintManager::GetRestoreSize()
++{
++	return mCache[mCacheWriteIdx ^ 1].GetRestoreSize();
++}
++
+ void ContactConstraintManager::SaveState(StateRecorder &inStream, const StateRecorderFilter *inFilter) const
+ {
+ 	mCache[mCacheWriteIdx ^ 1].SaveState(inStream, inFilter);
+@@ -2033,6 +2065,13 @@ bool ContactConstraintManager::RestoreState(StateRecorder &inStream, const State
+ {
+ 	bool success = mCache[mCacheWriteIdx].RestoreState(mCache[mCacheWriteIdx ^ 1], inStream, inFilter);
+ 
++	// Drop a partial restore, the read cache still has the contacts of the last update
++	if (!success)
++	{
++		mCache[mCacheWriteIdx].Clear();
++		return false;
++	}
++
+ 	// If this is the last part, the cache is finalized
+ 	if (inStream.IsLastPart())
+ 	{
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.h b/Jolt/Physics/Constraints/ContactConstraintManager.h
+index ed6f06d..fdceda7 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.h
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.h
+@@ -257,9 +257,15 @@ public:
+ 	/// Saving state for replay
+ 	void						SaveState(StateRecorder &inStream, const StateRecorderFilter *inFilter) const;
+ 
+-	/// Restoring state for replay. Returns false when failed.
++	/// Restoring state for replay. Returns false when failed. In that case the contacts of the last update are kept and the restore must be abandoned.
+ 	bool						RestoreState(StateRecorder &inStream, const StateRecorderFilter *inFilter);
+ 
++	/// Number of bytes that the current contacts need in the cache when they are restored in one part. Store it in the header of a snapshot.
++	uint32						GetRestoreSize();
++
++	/// O(1) check whether contacts with this GetRestoreSize fit in the cache. Call it before PhysicsSystem::RestoreState, which changes the bodies first.
++	bool						CanRestore(uint32 inRestoreSize) const								{ return mCache[mCacheWriteIdx].CanStore(inRestoreSize); }
++
+ private:
+ 	/// Local space contact point, used for caching impulses
+ 	class CachedContactPoint
+@@ -402,6 +408,10 @@ private:
+ 		void					Finalize();
+ #endif
+ 
++		/// See ContactConstraintManager::GetRestoreSize and CanRestore
++		uint32					GetRestoreSize();
++		bool					CanStore(uint32 inNumBytes) const			{ return inNumBytes <= mAllocator.GetSize(); }
++
+ 		/// Saving / restoring state for replay
+ 		void					SaveState(StateRecorder &inStream, const StateRecorderFilter *inFilter) const;
+ 		bool					RestoreState(const ManifoldCache &inReadCache, StateRecorder &inStream, const StateRecorderFilter *inFilter);
+diff --git a/Jolt/Physics/PhysicsSystem.h b/Jolt/Physics/PhysicsSystem.h
+index b244a51..c3b5c8d 100644
+--- a/Jolt/Physics/PhysicsSystem.h
++++ b/Jolt/Physics/PhysicsSystem.h
+@@ -167,6 +167,10 @@ public:
+ 	/// Restoring state for replay. Returns false if failed.
+ 	bool						RestoreState(StateRecorder &inStream, const StateRecorderFilter *inFilter = nullptr);
+ 
++	/// Size of the contacts for the header of a snapshot and the O(1) check to do with it before RestoreState changes anything
++	uint32						GetContactsRestoreSize()									{ return mContactManager.GetRestoreSize(); }
++	bool						CanRestoreContacts(uint32 inRestoreSize) const				{ return mContactManager.CanRestore(inRestoreSize); }
++
+ 	/// Saving state of a single body.
+ 	void						SaveBodyState(const Body &inBody, StateRecorder &inStream) const;
+ 

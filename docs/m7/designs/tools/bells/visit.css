@@ -1,0 +1,180 @@
+/* Shared Valley paper, masthead, text and buttons come from afternoon/studio.css. */
+.frame {max-width:1300px}
+.intro h1 em {white-space:normal}
+#restart {white-space:nowrap}
+.garden-spread {display:grid;grid-template-columns:minmax(0,1.44fr) minmax(409px,1fr);
+  align-items:start;gap:clamp(36px,4.6vw,76px)}
+.garden-spread > * {min-width:0}
+#willows {aspect-ratio:6/5;isolation:isolate;overflow:hidden;border-radius:14px;background:#b6cda8;
+  box-shadow:0 1px 0 1px #29463814,0 7px 14px -7px #49352428}
+#willows svg {display:block;width:100%;height:100%}
+#seatings {margin:14px 0 0;list-style:none;padding:0 3%;display:grid;grid-template-columns:repeat(3,1fr);
+  line-height:1.26;color:var(--muted);font-size:.9rem;text-align:center}
+#seatings li {padding:4px 6px}
+#seatings li + li {border-left:1px solid var(--line)}
+#seatings b {display:block;font:400 1.42rem/1.1 var(--serif);color:var(--ink);margin-bottom:3px}
+#seatings li.chosen b {color:#9f441e}
+#story > p+p {margin-top:13px}
+#story p.bulletin {font-size:.94rem;background:#eee9d7;border-radius:6px;padding:12px 16px;margin:19px 0}
+.bell-options {display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0 10px}
+#story .bell-options button {background:var(--pine);border-color:var(--pine);color:#fffffa;font-weight:540}
+#story .bell-options button:hover:enabled {background:#0a483a}
+#story .bell-options button:disabled {background:var(--wash);color:var(--muted);border-color:var(--line)}
+.bell-options button span {display:block;font:400 1.65rem/1.16 var(--serif)}
+.bell-options small {font-size:.82rem}
+.wait {width:100%;min-height:45px}
+#story p.next-stop {margin-top:19px}
+.your-plan {margin:22px 0 12px}
+.your-plan button {
+  display:flex;align-items:center;width:100%;gap:16px;background:none;border:0;border-radius:0;
+  padding:16px 10px 16px 0;border-top:1px solid var(--line);text-align:left;font-size:1.03rem
+}
+.your-plan button:last-child {border-bottom:1px solid var(--line)}
+.your-plan button > :last-child {margin-left:auto;font-size:1.35rem}
+.stamp {display:grid;place-items:center;background:#e3ebdf;border:1px solid #b2c5af;
+  width:52px;flex-shrink:0;border-radius:50%;height:52px;color:#205a57;font-size:1.84rem}
+.your-plan button + button .stamp {background:#f5e4c6;color:#ac552f;border-color:#d6b68c}
+.your-plan small,.person small {display:block;font-size:.85rem;color:var(--muted);font-weight:400;margin-top:2px}
+#locals,#local-rules {border-top:1px solid var(--line);margin-top:17px}
+.person {display:flex;align-items:center;gap:12px;justify-content:space-between;padding:13px 0;border-bottom:1px solid var(--line)}
+.person .presets {margin:0;width:48%}
+.person .presets button {min-width:48px}
+#story .presets button[aria-pressed=true]:hover {color:var(--pine)}
+#ending {margin:20px 0;padding:14px 16px;background:#e4edde;border-radius:7px}
+#ending.short {background:#f5e2ce}
+#ending strong,#proof strong,#cart-result strong {display:block;font:400 1.65rem/1.19 var(--serif);letter-spacing:-.024em}
+#story #ending p {font-size:.94rem;margin-top:4px}
+#story .actions {margin-top:18px}
+.actions button {padding-inline:10px}
+dialog form {float:right;margin-left:10px}
+dialog button {font-size:.87rem;padding:5px 9px;min-height:36px}
+
+
+/* Two fixed-size ledgers for the six outings and five observed crossing classes. */
+#planner,#carts {border-top:2px solid var(--ink);padding-top:22px}
+:is(#planner,#carts) .garden-spread {grid-template-columns:minmax(0,1.22fr) minmax(380px,1fr)}
+.ledger h2,.binder h2 {margin:8px 0 14px;font-size:clamp(1.85rem,2.45vw,2.5rem)}
+.ledger > p:not(.eyebrow),.binder > p:not(.eyebrow) {color:#354e45}
+.ledger table {border-collapse:collapse;width:100%;margin:18px 0 6px;font-size:.94rem}
+.ledger table caption {color:var(--muted);text-align:left;padding-bottom:8px;font-size:.87rem}
+.ledger tr {border-bottom:1px solid var(--line)}
+.ledger th,.ledger td {text-align:center;padding:9px 2px;line-height:1.35}
+.ledger th {font-weight:620}
+.ledger thead {color:var(--pine);background:#e6ecde}
+.ledger :is(th,td):first-child {text-align:left;padding-left:10px}
+.ledger td {color:var(--muted)}
+.ledger .yes {color:var(--pine);font-weight:720}
+.ledger .clash {color:var(--rust);font-weight:660}
+#outcomes tbody tr:not(.other) {background:#e7efe577}
+#proof {border:0;margin:22px 0 18px}
+#proof p {margin-top:6px}
+#cart-result {margin-top:16px}
+#cart-result strong {display:inline;color:var(--pine)}
+.ledger .actions {gap:12px}
+button:hover:not(.primary,:disabled),select:hover {border-color:var(--pine)}
+button:disabled {background:var(--wash);border-color:var(--line);color:#475b51}
+.mini {margin-top:13px;font-size:.87rem;color:var(--muted)}
+.binder {padding:22px 28px;background:#efeede;border:1px solid #dbdbcb;border-radius:10px}
+.binder .setting {justify-content:space-between;margin-top:10px;cursor:auto}
+.binder .setting:first-child {margin-top:0;padding-top:0}
+.binder output {font-size:.97rem;font-weight:560;color:#165e4c}
+.binder input[type=range] {width:100%;margin:0;height:22px}
+.binder .presets {margin-top:7px}
+.binder .ramp {display:flex;align-items:center;gap:10px;padding:14px 0;margin-top:12px;
+  border-block:1px solid #ced2c2;font-size:.94rem;font-weight:560;cursor:pointer}
+.binder .ramp input {margin:0;width:19px;height:19px;flex-shrink:0}
+#places {display:flex;justify-content:space-between;align-items:center;gap:5px}
+#places > div {display:flex;gap:7px;align-items:center}
+#places label {font-size:.92rem}
+#places select {padding:5px 7px;min-height:38px}
+.overall {color:white;background:var(--deep);margin-top:20px;padding:18px;border-radius:8px}
+.overall b {font:400 1.42rem/1.2 var(--serif);color:#ffdd95;letter-spacing:-.02em}
+.overall div {display:flex;align-items:center;justify-content:space-between;margin-top:10px;gap:8px}
+.overall strong {white-space:nowrap}
+.overall p {color:#e3f1e9;margin-top:10px;font-size:.875rem}
+details {margin-top:24px;max-width:920px}
+details summary {padding:8px 0}
+details p {margin-top:8px}
+.cart-key {display:grid;grid-template-columns:auto 1fr 1fr;align-items:center;gap:9px 14px;
+  font-size:.93rem;margin:18px 0}
+.cart-key span {text-align:center;font-weight:560;border-radius:4px;padding:7px 10px}
+.a-cart {background:#f5ddac;color:#6e3a13}
+.b-cart {background:#d5e4e9;color:#204864}
+#local-rules .person {padding:10px 0}
+#local-rules .presets {margin-top:0}
+#solve-carts {margin-top:20px;width:100%}
+#cart-advice {margin-top:13px;font-size:.93rem}
+
+
+@media(max-width:1100px) {
+  .garden-spread {gap:30px;grid-template-columns:minmax(0,1fr) minmax(380px,1fr)}
+  .binder {padding:20px}
+  #places > div {flex-direction:column;gap:4px}
+  #story .actions {flex-wrap:wrap}
+  .person small {font-size:.79rem}
+}
+@media(max-width:900px) {
+  .frame {max-width:700px}
+  .intro {display:block;position:relative}
+  .intro > div {padding-right:78px}
+  #restart {position:absolute;right:0;top:0}
+  .intro p {max-width:52ch}
+  .garden-spread,:is(#planner,#carts) .garden-spread {grid-template-columns:minmax(0,1fr)}
+  #willows {width:min(100%,520px);margin-inline:auto}
+  #seatings {max-width:520px;margin-inline:auto}
+  .series {display:none}
+  .ledger table {font-size:.92rem}
+  .binder {padding:22px}
+  #places > div {flex-direction:row;gap:7px}
+  .person small {font-size:.85rem}
+}
+@media(max-width:580px) {
+  .intro > div {padding-right:0}
+  .intro p {padding-right:68px}
+  #restart {top:auto;bottom:0;font-size:.81rem}
+  h1 {font-size:clamp(1.8rem,7.85vw,2.4rem)}
+  .garden-spread {gap:20px}
+  #seatings {font-size:.8rem;margin-top:9px}
+  #seatings b {font-size:1.24rem}
+  #story #chapter {font-size:1.89rem;margin-block:13px}
+  .bell-options {gap:6px}
+  #story .bell-options button {padding:12px 4px}
+  .bell-options button span {font-size:1.42rem}
+  .person {flex-wrap:wrap;gap:7px}
+  .person small {display:inline;margin-left:9px;font-size:.77rem}
+  #locals .presets {width:100%}
+  .binder {padding:15px}
+  .binder .setting {font-size:.89rem}
+  .binder output {font-size:.86rem;white-space:nowrap}
+  #places > div {flex-direction:column}
+  .ledger table {font-size:.81rem}
+  .ledger th,.ledger td {padding:8px 1px}
+  .ledger :is(th,td):first-child {padding-left:3px}
+  .cart-key {font-size:.86rem;gap:5px}
+  .cart-key span {padding:6px}
+  .overall {padding:13px;font-size:.9rem}
+  .mini {font-size:.83rem}
+  .actions button,button.primary {font-size:.89rem;padding:10px 8px}
+  #guide form button {min-height:32px;font-size:.78rem}
+}
+@media(max-width:410px) {
+  .brand small {display:none}
+  .mast,.modes {gap:5px}
+  .modes button {padding-inline:4px}
+  .ledger table {font-size:.745rem}
+  .binder {padding:11px}
+  .binder .setting {font-size:.84rem;gap:4px}
+  .binder output {font-size:.8rem}
+  .bell-options {gap:5px}
+  #local-rules .presets {width:53%}
+  #local-rules b {font-size:.89rem}
+  .person small {margin-left:5px}
+}
+@media(max-width:348px) {
+  .brand {font-size:0;gap:0}
+  .brand svg {width:32px}
+  #windows thead tr th {font-size:.71rem}
+}
+@media(forced-colors:active) {
+  button[aria-pressed=true],#seatings .chosen {outline:2px solid Highlight}
+}

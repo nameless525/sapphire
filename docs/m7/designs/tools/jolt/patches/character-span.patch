@@ -1,0 +1,345 @@
+diff --git a/Jolt/Physics/Character/CharacterVirtual.cpp b/Jolt/Physics/Character/CharacterVirtual.cpp
+index a6b6ddd..6962206 100644
+--- a/Jolt/Physics/Character/CharacterVirtual.cpp
++++ b/Jolt/Physics/Character/CharacterVirtual.cpp
+@@ -430,6 +430,7 @@ void CharacterVirtual::GetContactsAtPosition(RVec3Arg inPosition, Vec3Arg inMove
+ 
+ 	// Flag if we exceeded the max number of hits
+ 	mMaxHitsExceeded = collector.mMaxHitsExceeded;
++	mContactOverflow |= collector.mMaxHitsExceeded;
+ 
+ 	// Reduce distance to contact by padding to ensure we stay away from the object by a little margin
+ 	// (this will make collision detection cheaper - especially for sweep tests as they won't hit the surface if we're properly sliding)
+@@ -515,6 +516,11 @@ void CharacterVirtual::ContactAdded(const CharacterContact &inContact, Character
+ 				ioSettings = it->second.mSettings;
+ 			}
+ 		}
++		else if (mContactLane != nullptr && mListenerContacts.size() >= mContactLane->mMaxListenerContacts)
++		{
++			// The map may not grow, the step is refused
++			mContactOverflow = true;
++		}
+ 		else
+ 		{
+ 			// New contact
+@@ -1253,7 +1259,7 @@ void CharacterVirtual::StoreActiveContacts(const TempContactList &inContacts, Te
+ {
+ 	StartTrackingContactChanges();
+ 
+-	mActiveContacts.assign(inContacts.begin(), inContacts.end());
++	mContactOverflow |= !mActiveContacts.Assign(inContacts.data(), uint(inContacts.size()));
+ 
+ 	UpdateSupportingContact(true, inAllocator);
+ 
+@@ -1326,7 +1332,7 @@ void CharacterVirtual::MoveShape(RVec3 &ioPosition, Vec3Arg inVelocity, float in
+ 
+ 		// Store the contacts now that the colliding ones have been marked
+ 		if (outActiveContacts != nullptr)
+-			outActiveContacts->assign(contacts.begin(), contacts.end());
++			mContactOverflow |= !outActiveContacts->Assign(contacts.data(), uint(contacts.size()));
+ 
+ 		// Do a sweep to test if the path is really unobstructed
+ 		CharacterContact cast_contact;
+@@ -1413,6 +1419,10 @@ void CharacterVirtual::FinishTrackingContactChanges()
+ 	if (count > 0)
+ 		return;
+ 
++	// Contacts that won't be remembered must be reported as removed
++	if (mContactLane != nullptr)
++		TrimToRestingContacts();
++
+ 	// No need to track anything if we don't have a listener
+ 	if (mListener == nullptr)
+ 		return;
+@@ -1427,8 +1437,9 @@ void CharacterVirtual::FinishTrackingContactChanges()
+ 		if (c.mHadCollision)
+ 		{
+ 			ListenerContacts::iterator it = mListenerContacts.find(c);
+-			JPH_ASSERT(it != mListenerContacts.end());
+-			it->second.mCount = 1;
++			JPH_ASSERT(it != mListenerContacts.end() || mContactOverflow);
++			if (it != mListenerContacts.end())
++				it->second.mCount = 1;
+ 		}
+ 
+ 	// Call contact removal callbacks
+@@ -1444,6 +1455,90 @@ void CharacterVirtual::FinishTrackingContactChanges()
+ 	mListenerContacts.ClearAndKeepMemory();
+ }
+ 
++void CharacterVirtual::TrimToRestingContacts()
++{
++	// Remove the contacts that did not collide, SaveState doesn't store them either
++	CharacterContact *begin = mActiveContacts.begin(), *end = mActiveContacts.end();
++	end = std::remove_if(begin, end, [](const CharacterContact &inContact) { return !inContact.mHadCollision; });
++
++	// Remove the least important contact until the rest fits: ground contacts go last, then the deepest contacts, then the lowest IDs
++	auto is_more_important = [this](const CharacterContact &inLHS, const CharacterContact &inRHS) {
++		bool ground_lhs = inLHS.mBodyB == mGroundBodyID && inLHS.mSubShapeIDB == mGroundBodySubShapeID;
++		bool ground_rhs = inRHS.mBodyB == mGroundBodyID && inRHS.mSubShapeIDB == mGroundBodySubShapeID;
++		if (ground_lhs != ground_rhs)
++			return ground_lhs;
++		if (inLHS.mDistance != inRHS.mDistance)
++			return inLHS.mDistance < inRHS.mDistance;
++		return ContactOrderingPredicate()(inLHS, inRHS);
++	};
++	for (; uint(end - begin) > mRestingCapacity; --end, ++mNumTrimmedContacts)
++	{
++		CharacterContact *least = begin;
++		for (CharacterContact *c = begin + 1; c < end; ++c)
++			if (is_more_important(*least, *c))
++				least = c;
++		std::move(least + 1, end, least);
++	}
++
++	mActiveContacts.Resize(uint(end - begin));
++}
++
++bool CharacterVirtual::SetRestingContactStorage(CharacterContact *inStorage, uint inCapacity)
++{
++	JPH_ASSERT(mContactLane == nullptr);
++	uint num_collided = uint(std::count_if(mActiveContacts.begin(), mActiveContacts.end(), [](const CharacterContact &inContact) { return inContact.mHadCollision; }));
++	if (num_collided > inCapacity)
++		return false;
++
++	mRestingCapacity = inCapacity;
++	TrimToRestingContacts();
++	mActiveContacts.SetFixed(inStorage, inCapacity);
++	return true;
++}
++
++CharacterVirtual::ContactScope::ContactScope(CharacterVirtual &ioCharacter, ContactLane &ioLane) :
++	mCharacter(ioCharacter),
++	mLane(ioLane),
++	mResting(ioCharacter.mActiveContacts.mFixed),
++	mRestingCapacity(ioCharacter.mActiveContacts.mFixedCapacity),
++	mRestingSize(ioCharacter.mActiveContacts.mFixedSize),
++	mIsActive(!ioLane.mInUse && ioCharacter.mContactLane == nullptr && ioCharacter.mRestoredAllContacts && mResting != nullptr && ioCharacter.mTrackingContactChanges == 0 && ioCharacter.mMaxNumHits < ioLane.mMaxContacts && mRestingCapacity <= min(ioLane.mMaxContacts, ioLane.mMaxListenerContacts))
++{
++	if (!mIsActive)
++		return;
++
++	mLane.mInUse = true;
++	mCharacter.mContactLane = &mLane;
++	mCharacter.mContactOverflow = false;
++	mCharacter.mNumTrimmedContacts = 0;
++	mCharacter.mRestingCapacity = mRestingCapacity;
++	mCharacter.mActiveContacts.SetFixed(mLane.mContacts, mLane.mMaxContacts);
++	mCharacter.mListenerContacts.swap(mLane.mListenerContacts);
++}
++
++CharacterVirtual::ContactScope::~ContactScope()
++{
++	if (!mIsActive)
++		return;
++
++	JPH_ASSERT(mCharacter.mTrackingContactChanges == 0);
++	if (HasFailed())
++	{
++		// The step is refused, continue with the contacts from before the scope
++		mCharacter.mActiveContacts.mFixed = mResting;
++		mCharacter.mActiveContacts.mFixedCapacity = mRestingCapacity;
++		mCharacter.mActiveContacts.mFixedSize = mRestingSize;
++	}
++	else
++	{
++		mCharacter.TrimToRestingContacts();
++		mCharacter.mActiveContacts.SetFixed(mResting, mRestingCapacity);
++	}
++	mCharacter.mListenerContacts.swap(mLane.mListenerContacts);
++	mCharacter.mContactLane = nullptr;
++	mLane.mInUse = false;
++}
++
+ void CharacterVirtual::Update(float inDeltaTime, Vec3Arg inGravity, const BroadPhaseLayerFilter &inBroadPhaseLayerFilter, const ObjectLayerFilter &inObjectLayerFilter, const BodyFilter &inBodyFilter, const ShapeFilter &inShapeFilter, TempAllocator &inAllocator)
+ {
+ 	// If there's no delta time, we don't need to do anything
+@@ -1977,13 +2072,17 @@ void CharacterVirtual::RestoreState(StateRecorder &inStream)
+ 	if (inStream.IsValidating())
+ 		for (int i = (int)mActiveContacts.size() - 1; i >= 0; --i)
+ 			if (!mActiveContacts[i].mHadCollision)
+-				mActiveContacts.erase(mActiveContacts.begin() + i);
++			{
++				std::move(mActiveContacts.begin() + i + 1, mActiveContacts.end(), mActiveContacts.begin() + i);
++				mActiveContacts.Resize(mActiveContacts.size() - 1);
++			}
+ 
+ 	uint32 num_contacts = (uint32)mActiveContacts.size();
+ 	inStream.Read(num_contacts);
+-	mActiveContacts.resize(num_contacts);
+-	for (CharacterContact &c : mActiveContacts)
+-		c.RestoreState(inStream);
++	mRestoredAllContacts = mActiveContacts.Resize(num_contacts);
++	CharacterContact excess;
++	for (uint32 i = 0; i < num_contacts; ++i)
++		(i < mActiveContacts.size()? mActiveContacts[i] : excess).RestoreState(inStream);
+ }
+ 
+ CharacterVirtualSettings CharacterVirtual::GetCharacterVirtualSettings() const
+diff --git a/Jolt/Physics/Character/CharacterVirtual.h b/Jolt/Physics/Character/CharacterVirtual.h
+index 64a22ed..6b2dbb8 100644
+--- a/Jolt/Physics/Character/CharacterVirtual.h
++++ b/Jolt/Physics/Character/CharacterVirtual.h
+@@ -504,7 +504,130 @@ public:
+ #endif
+ 
+ 	using TempContactList = Array<CharacterContact, STLTempAllocator<CharacterContact>>;
+-	using ContactList = Array<CharacterContact>;
++
++	/// List of contacts. Lives on the heap, or in memory of the application that is never resized.
++	class ContactList
++	{
++	public:
++		const CharacterContact *		begin() const											{ return mFixed != nullptr? mFixed : mHeap.data(); }
++		CharacterContact *				begin()													{ return mFixed != nullptr? mFixed : mHeap.data(); }
++		const CharacterContact *		end() const												{ return begin() + size(); }
++		CharacterContact *				end()													{ return begin() + size(); }
++		uint							size() const											{ return mFixed != nullptr? mFixedSize : uint(mHeap.size()); }
++		bool							empty() const											{ return size() == 0; }
++		const CharacterContact &		operator [] (uint inIdx) const							{ JPH_ASSERT(inIdx < size()); return begin()[inIdx]; }
++		CharacterContact &				operator [] (uint inIdx)								{ JPH_ASSERT(inIdx < size()); return begin()[inIdx]; }
++
++	private:
++		friend class CharacterVirtual;
++
++		bool							IsFixed() const											{ return mFixed != nullptr; }
++
++		// Continue in other memory, the contacts that fit move along
++		void							SetFixed(CharacterContact *inStorage, uint inCapacity)
++		{
++			uint count = min(size(), inCapacity);
++			for (uint i = 0; i < count; ++i)
++				inStorage[i] = begin()[i];
++			mFixed = inStorage;
++			mFixedCapacity = inCapacity;
++			mFixedSize = count;
++		}
++
++		// Returns false when not everything fits, in that case the first contacts are kept
++		bool							Resize(uint inSize)
++		{
++			if (mFixed == nullptr)
++			{
++				mHeap.resize(inSize);
++				return true;
++			}
++			mFixedSize = min(inSize, mFixedCapacity);
++			return inSize <= mFixedCapacity;
++		}
++
++		bool							Assign(const CharacterContact *inContacts, uint inSize)
++		{
++			if (mFixed == nullptr)
++			{
++				mHeap.assign(inContacts, inContacts + inSize);
++				return true;
++			}
++			bool fits = Resize(inSize);
++			for (uint i = 0; i < mFixedSize; ++i)
++				mFixed[i] = inContacts[i];
++			return fits;
++		}
++
++		Array<CharacterContact>			mHeap;
++		CharacterContact *				mFixed = nullptr;
++		uint							mFixedCapacity = 0;
++		uint							mFixedSize = 0;
++	};
++
++private:
++	// View from a contact listener perspective on which contacts have been added/removed
++	struct ListenerContactValue
++	{
++										ListenerContactValue() = default;
++		explicit						ListenerContactValue(const CharacterContactSettings &inSettings) : mSettings(inSettings) { }
++
++		CharacterContactSettings		mSettings;
++		int								mCount = 0;
++	};
++
++	using ListenerContacts = UnorderedMap<CharacterContactKey, ListenerContactValue>;
++
++public:
++	class ContactScope;
++
++	/// Memory that ContactScope lends to one character at a time. Allocates only in the constructor.
++	class ContactLane
++	{
++	public:
++		/// @param inContacts Memory for inMaxContacts contacts, this must be more than GetMaxNumHits() of the characters that use it because MoveToContact can add one contact
++		/// @param inMaxListenerContacts Max number of different contacts that a scope can report to a CharacterContactListener, including those at its start
++										ContactLane(CharacterContact *inContacts, uint inMaxContacts, uint inMaxListenerContacts) : mContacts(inContacts), mMaxContacts(inMaxContacts), mMaxListenerContacts(inMaxListenerContacts) { mListenerContacts.reserve(inMaxListenerContacts); }
++
++	private:
++		friend class CharacterVirtual;
++		friend class ContactScope;
++
++		CharacterContact *				mContacts;
++		uint							mMaxContacts;
++		uint							mMaxListenerContacts;
++		ListenerContacts				mListenerContacts;
++		bool							mInUse = false;
++	};
++
++	/// Keep the contacts in inStorage from now on. Between two ContactScopes only the contacts that collided are kept, at most inCapacity of them.
++	/// Returns false and changes nothing when the character has more of them now.
++	bool								SetRestingContactStorage(CharacterContact *inStorage, uint inCapacity);
++
++	/// False when the last RestoreState had more contacts than the storage and dropped some. Every ContactScope then fails until a state that fits is restored.
++	bool								HasRestoredAllContacts() const							{ return mRestoredAllContacts; }
++
++	/// Lends a ContactLane to a character for all operations of one step (e.g. ExtendedUpdate). Needs SetRestingContactStorage.
++	class JPH_EXPORT ContactScope : public NonCopyable
++	{
++	public:
++										ContactScope(CharacterVirtual &ioCharacter, ContactLane &ioLane);
++										~ContactScope();
++
++		/// If any collision query or list since the start of the scope needed more than its limit, if the lane was taken or if contacts are missing after a RestoreState. The step must then be refused.
++		bool							HasFailed() const										{ return !mIsActive || mCharacter.mContactOverflow || !mCharacter.mRestoredAllContacts; }
++
++		/// Number of colliding contacts that did not fit in the resting contacts
++		uint							GetNumTrimmed() const									{ return mCharacter.mNumTrimmedContacts; }
++
++	private:
++		CharacterVirtual &				mCharacter;
++		ContactLane &					mLane;
++		CharacterContact *				mResting;
++		uint							mRestingCapacity;
++		uint							mRestingSize;
++		bool							mIsActive;
++	};
+ 
+ 	/// Access to the internal list of contacts that the character has found.
+ 	/// Note that only contacts that have their mHadCollision flag set are actual contacts.
+@@ -733,17 +856,21 @@ private:
+ 	int									mTrackingContactChanges = 0;
+ 
+ 	// View from a contact listener perspective on which contacts have been added/removed
+-	struct ListenerContactValue
+-	{
+-										ListenerContactValue() = default;
+-		explicit						ListenerContactValue(const CharacterContactSettings &inSettings) : mSettings(inSettings) { }
++	ListenerContacts					mListenerContacts;
+ 
+-		CharacterContactSettings		mSettings;
+-		int								mCount = 0;
+-	};
++	// Only keep the most important contacts that collided, in their current order
++	void								TrimToRestingContacts();
+ 
+-	using ListenerContacts = UnorderedMap<CharacterContactKey, ListenerContactValue>;
+-	ListenerContacts					mListenerContacts;
++	// Set while a ContactScope is active
++	ContactLane *						mContactLane = nullptr;
++	uint								mRestingCapacity = 0;
++	uint								mNumTrimmedContacts = 0;
++
++	// Remembers that a contact limit was exceeded since the start of the ContactScope
++	mutable bool						mContactOverflow = false;
++
++	// If the contacts of the last RestoreState did all fit
++	bool								mRestoredAllContacts = true;
+ 
+ 	// Remembers the delta time of the last update
+ 	float								mLastDeltaTime = 1.0f / 60.0f;

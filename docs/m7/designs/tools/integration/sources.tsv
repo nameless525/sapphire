@@ -1,0 +1,623 @@
+type	path	briefs	support
+research	README.md	ED7	-
+research	designs/luau/README.md	SC0	-
+research	designs/luau/tests/v5_harness.luau	SC9	-
+research	designs/luau/tests/v5_sim_suite.luau	SC9	-
+research	designs/luau/v5/living_kernel_vm_district.luau	SC3 SC8	-
+research	designs/luau/v5/sim_nav_tactical_ai_batch.luau	AI5 SC3	-
+research	designs/m7-acceptance.md	I11	-
+research	designs/m7-afternoon.html	ST3 LC7 LC8	-
+research	designs/m7-animation.md	M8 AK12 AK13 AK15 AK16 AK19 AK20	-
+research	designs/m7-architecture.md	D0 WK0	-
+research	designs/m7-bells.html	SL6 LC2 LC17	-
+research	designs/m7-capacity.md	I5 Q9 L6 MD0 LC0	-
+research	designs/m7-checks.md	ED14	-
+research	designs/m7-fieldbook.html	ED7	-
+research	designs/m7-five-rounds.md	I20 ED7	-
+research	designs/m7-integrated-review.md	I20	-
+research	designs/m7-kernel-delta.md	I20 ED4	-
+research	designs/m7-kernel-evidence.md	I20 WL0 BI10 AK10 AI0 SC5 SC10 CR5 HI9	-
+research	designs/m7-line78.md	D0 O1 AN0 WL4 WL8 WL11 WL12 BI0 BI3 BI4 BI6 BI10 VX4 ED14 ED5 CC0 CR0 HI0 HI1 HI2 HI6 HI8	-
+research	designs/m7-manifest.json	D0 ED14	-
+research	designs/m7-native-life.md	LC11 LC15 LC17	-
+research	designs/m7-optimization.md	D0 I20	-
+research	designs/m7-options.md	I20	-
+research	designs/m7-plan.md	D0	-
+research	designs/m7-research.md	ED13 ED7 LC9	-
+research	designs/m7-results.md	D0 I20	-
+research	designs/m7-systems.md	I20	-
+research	designs/m7-valley-lab.html	ED7 ST6 LC8	-
+research	designs/m7-valley.md	ST6 LC8	-
+research	designs/subsystems/01-character-and-physics/m7-d1-contact-posing.md	I1 I4 I5 I6 I8 I10 I11 I18 I19	-
+research	designs/subsystems/01-character-and-physics/m7-d10-fluid-strands-decals.md	O16 O17	-
+research	designs/subsystems/01-character-and-physics/m7-d11-audio-camera-lod-tooling.md	I20 Q21 Q22	-
+research	designs/subsystems/01-character-and-physics/m7-d2-multi-actor-scenes.md	Q2 Q4 Q5 Q7 Q8 Q9 Q12	-
+research	designs/subsystems/01-character-and-physics/m7-d3-physical-response.md	R0 R1 R3 R11 R12 R13 R14 R15	-
+research	designs/subsystems/01-character-and-physics/m7-d4-deformation.md	L6 L8 L9 L10 L11 L12 L13 L24	-
+research	designs/subsystems/01-character-and-physics/m7-d5-garments.md	L2 L4 L15 L16 L17 L19 L20 L21 L23	-
+research	designs/subsystems/01-character-and-physics/m7-d6-face-skin-shadows.md	O1 O2 O3 O5 O10 O12	-
+research	designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md	D0 D1 D2 D3 D5 D6 D7 D9	-
+research	designs/subsystems/01-character-and-physics/m7-d8-ananta-world-physics.md	M0 M1 M2 M3 M5 M7 M8 M9 M12	-
+research	designs/subsystems/01-character-and-physics/m7-d9-soft-tissue-upgrade.md	L31 L32 L33 L34 L35 L36 L37	-
+research	designs/subsystems/02-rendering-and-world/m7-d12-anime-polish.md	AN0 AN1 AN2 AN3 AN4 AN6 AN7	-
+research	designs/subsystems/02-rendering-and-world/m7-d13-anime-movie-studio.md	FM1 FM2 FM3 FM4 FM8 FM9	-
+research	designs/subsystems/02-rendering-and-world/m7-d14-dense-worlds-crowds-life.md	WL0 WL1 WL2 WL3 WL4 WL5 WL8 WL10 WL11 WL12 WL13	-
+research	designs/subsystems/02-rendering-and-world/m7-d15-biomes-weather-procedural-worlds.md	BI0 BI1 BI2 BI3 BI4 BI5 BI6 BI8 BI9 BI10	-
+research	designs/subsystems/02-rendering-and-world/m7-d16-studio-anime-animation.md	AK0 AK1 AK3 AK4 AK5 AK6 AK7 AK8 AK9 AK10 AK12 AK13 AK15 AK16 AK17 AK18 AK19 AK20	-
+research	designs/subsystems/02-rendering-and-world/m7-d17-stylized-vfx-material-graph.md	VX0 VX1 VX2 VX3 VX4 VX7	-
+research	designs/subsystems/02-rendering-and-world/m7-d18-dynamic-navmesh-tactical-ai.md	AI0 AI1 AI2 AI3 AI4 AI5 AI6	-
+research	designs/subsystems/02-rendering-and-world/m7-d38-creatures-mounts-swarms.md	CR0 CR1 CR2 CR3 CR4 CR5	-
+research	designs/subsystems/02-rendering-and-world/m7-d39-open-world-gi-upscaling-flight-underwater.md	HI0 HI1 HI2 HI3 HI4 HI5 HI6 HI7 HI8 HI9	-
+research	designs/subsystems/03-living-world/m7-d21-lifelike-ai-cognition-models.md	CG1 CG2 CG6 CG7	-
+research	designs/subsystems/03-living-world/m7-d22-character-studio-ruri-mascot.md	CC0 CC1 CC2 CC3 CC6	-
+research	designs/subsystems/03-living-world/m7-d23-emergent-social-life-sim.md	SO1 SO2 SO3 SO4 SO5 SO6 SO7	-
+research	designs/subsystems/03-living-world/m7-d24-world-scale-living-simulation.md	WS0 WS1 WS2 WS3 WS4	-
+research	designs/subsystems/03-living-world/m7-d25-worldsim-governor-platform.md	WK0	-
+research	designs/subsystems/03-living-world/m7-d26-ambient-fields-reaction-effects.md	FD0 FD1 FD2 FD4 FD6	-
+research	designs/subsystems/03-living-world/m7-d27-physicalized-objects-synthesis-trade.md	OB0 OB1 OB3 OB4 OB6	-
+research	designs/subsystems/03-living-world/m7-d28-biosphere-sdf-portals-colossal.md	BS0 BS1 BS2 BS6	-
+research	designs/subsystems/03-living-world/m7-d29-polities-law-runtime-settlements.md	PL1 PL2 PL3 PL4 PL5	-
+research	designs/subsystems/03-living-world/m7-d30-mastery-overrides-squads-recovery.md	PR1 PR2 PR3 PR4 PR5	-
+research	designs/subsystems/03-living-world/m7-d31-presence-discourse-cycles-morphology.md	IM2 IM3 IM4 IM5 IM6	-
+research	designs/subsystems/03-living-world/m7-d32-dualvm-modding-worldforge-presets.md	MD0 MD1 MD3 MD4	-
+research	designs/subsystems/03-living-world/m7-d33-second-life-everyday-society.md	SL0 SL1 SL2 SL3 SL4 SL6 SL7	-
+research	designs/subsystems/03-living-world/m7-d34-composable-politics-geopolitics-mandates.md	GP0 GP1 GP2 GP3 GP5 GP6	-
+research	designs/subsystems/03-living-world/m7-d44-living-campaigns.md	LC0 LC1 LC2 LC3 LC4 LC5 LC6 LC7 LC8 LC10 LC11 LC12 LC13 LC14 LC15 LC16 LC17 LC9	-
+research	designs/subsystems/04-gameplay-and-scripting/m7-d35-luau-scripting-unified-host-abi.md	SC0 SC1 SC2 SC3 SC4 SC5 SC7 SC8 SC9 SC10 SC11	-
+research	designs/subsystems/04-gameplay-and-scripting/m7-d36-action-combat-battalions-dungeons.md	CB1 CB6 BT1 BT2 BT4	-
+research	designs/subsystems/04-gameplay-and-scripting/m7-d37-branching-narrative-quests-voice.md	NV1 NV2 NV4 NV5	-
+research	designs/subsystems/04-gameplay-and-scripting/m7-d42-immsim-stealth-contraptions-arcane.md	IS1 IS6 IS7 IS8	-
+research	designs/subsystems/04-gameplay-and-scripting/m7-d43-firstperson-foley-variety-photo-ops.md	PX2 PX6 PX7	-
+research	designs/subsystems/05-ux-studio-and-liveops/m7-d19-motion-ui-interactive-audio-loc.md	UX0 UX1 UX2 UX3 UX4 UX5 UX6 UX7 UX12	-
+research	designs/subsystems/05-ux-studio-and-liveops/m7-d20-studio-editor-hotreload-hardening.md	ED12 ED13 ED14 ED1 ED2 ED3 ED4 ED5 ED6 ED7	-
+research	designs/subsystems/05-ux-studio-and-liveops/m7-d40-desktop-scaling-coop-liveops.md	NW0 NW1 NW2 NW4 NW5	-
+research	designs/subsystems/05-ux-studio-and-liveops/m7-d41-aaa-studio-pipeline-debugger-accessibility.md	ST0 ST1 ST2 ST3 ST6 ST7 ST8	-
+research	designs/tools/afternoon/README.md	LC8 LC17	-
+research	designs/tools/afternoon/__init__.py	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/channels.md	LC7	-
+research	designs/tools/afternoon/channels.py	WL3	-
+research	designs/tools/afternoon/check.cjs	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/chime.luau	SC1	-
+research	designs/tools/afternoon/chime.py	-	SC1 LC7
+research	designs/tools/afternoon/chime_check.luau	-	SC1 LC7
+research	designs/tools/afternoon/clock_bench.rs	-	WL2 WL10 LC8
+research	designs/tools/afternoon/clock_filter.rs	-	WL2 WL10 LC8
+research	designs/tools/afternoon/clock_tests.rs	-	WL2 WL10 LC8
+research	designs/tools/afternoon/counter.js	-	SC1 LC7
+research	designs/tools/afternoon/crossings.js	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/day.js	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/day.py	WL3	-
+research	designs/tools/afternoon/dispatch.luau	SC1 LC7	-
+research	designs/tools/afternoon/dispatch.md	SC1 LC7	-
+research	designs/tools/afternoon/dispatch.py	-	SC1 LC7
+research	designs/tools/afternoon/dispatch_check.luau	-	SC1 LC7
+research	designs/tools/afternoon/gate.css	-	WL2 WL10 LC8
+research	designs/tools/afternoon/gate.js	-	WL2 WL10 LC8
+research	designs/tools/afternoon/holds.py	-	WL2 WL10 LC8
+research	designs/tools/afternoon/interrupt.md	WL2 WL10 ST3 LC7 LC8	-
+research	designs/tools/afternoon/interrupt.py	-	WL2 WL10 LC8
+research	designs/tools/afternoon/keeper.luau	SC1	-
+research	designs/tools/afternoon/keeper_check.luau	-	SC1 LC7
+research	designs/tools/afternoon/lost.md	LC7	-
+research	designs/tools/afternoon/lost.py	-	SC1 LC7
+research	designs/tools/afternoon/menu.md	ST3 LC17	-
+research	designs/tools/afternoon/menu.rs	LC17	-
+research	designs/tools/afternoon/menu_bench.rs	-	ST3 LC17
+research	designs/tools/afternoon/menu_checks.rs	-	ST3 LC17
+research	designs/tools/afternoon/menu_times.csv	-	ST3 LC17
+research	designs/tools/afternoon/questions.py	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/scenery.css	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/scenery.js	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/signals.py	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/silence.py	-	SC1 LC7
+research	designs/tools/afternoon/silence.rs	-	SC1 LC7
+research	designs/tools/afternoon/stream_check.luau	ED12 SC1 LC7	-
+research	designs/tools/afternoon/studio.css	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/studio.js	-	WL2 LC7 LC8 LC17
+research	designs/tools/afternoon/visit.py	-	WL2 LC7 LC8 LC17
+research	designs/tools/age_transfer/README.md	IM5	-
+research	designs/tools/age_transfer/age.rs	IM5	-
+research	designs/tools/age_transfer/bench.rs	-	WS3 IM5 NW2
+research	designs/tools/age_transfer/career.rs	-	WS3 IM5 NW2
+research	designs/tools/age_transfer/fixture.rs	-	WS3 IM5 NW2
+research	designs/tools/age_transfer/main.rs	-	WS3 IM5 NW2
+research	designs/tools/age_transfer/masked.rs	WS3	-
+research	designs/tools/age_transfer/reservation.rs	-	WS3 IM5 NW2
+research	designs/tools/age_transfer/resident.rs	-	WS3 IM5 NW2
+research	designs/tools/age_transfer/roster.rs	WS3 IM5	-
+research	designs/tools/age_transfer/snapshot.rs	WK0	-
+research	designs/tools/age_transfer/tests.rs	-	WS3 IM5 NW2
+research	designs/tools/alarms/README.md	-	WS1
+research	designs/tools/alarms/alarms_arm64.json	-	WS1
+research	designs/tools/alarms/bench.rs	-	WS1
+research	designs/tools/alarms/group.rs	-	WS1
+research	designs/tools/alarms/index.rs	-	WS1
+research	designs/tools/alarms/lib.rs	-	WS1
+research	designs/tools/alarms/main.rs	-	WS1
+research	designs/tools/alarms/tests.rs	WS1	-
+research	designs/tools/alarms/timings.py	-	WS1
+research	designs/tools/anim_core_v2.rs	I4 I19 L11 L24 O2 O12 WL1 AK0 AK4 AK8 AK15 AK19	-
+research	designs/tools/baskets/README.md	-	OB1 LC13 LC16
+research	designs/tools/baskets/capacity.md	-	OB1 LC13 LC16
+research	designs/tools/baskets/capacity.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/capacity_bench.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/capacity_checks.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/expiry.md	-	OB1 LC13 LC16
+research	designs/tools/baskets/expiry.rs	OB1	-
+research	designs/tools/baskets/expiry_bench.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/expiry_checks.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/expiry_word.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/recall.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/recall_bench.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/recall_checks.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/recall_image.rs	-	OB1 LC13 LC16
+research	designs/tools/baskets/retention.md	OB1 LC16	-
+research	designs/tools/bells/README.md	SL6 LC2	-
+research	designs/tools/bells/__init__.py	-	SL6 ST3 LC2 LC17
+research	designs/tools/bells/bells.rs	-	SL6 ST3 LC2 LC17
+research	designs/tools/bells/bench.rs	-	SL6 ST3 LC2 LC17
+research	designs/tools/bells/carts.md	ST3 LC17	-
+research	designs/tools/bells/carts.py	LC17	-
+research	designs/tools/bells/check.cjs	-	SL6 ST3 LC2 LC17
+research	designs/tools/bells/checks.rs	-	SL6 ST3 LC2 LC17
+research	designs/tools/bells/garden.js	-	SL6 ST3 LC2 LC17
+research	designs/tools/bells/solver.md	SL6 ST3	-
+research	designs/tools/bells/solver.rs	LC2	-
+research	designs/tools/bells/view.js	-	SL6 ST3 LC2 LC17
+research	designs/tools/bells/visit.css	-	SL6 ST3 LC2 LC17
+research	designs/tools/bells/visit.py	SL6	-
+research	designs/tools/bells/willows.js	-	SL6 ST3 LC2 LC17
+research	designs/tools/bylaw/README.md	-	GP1 GP3 LC16
+research	designs/tools/bylaw/__init__.py	-	GP1 GP3 LC16
+research	designs/tools/bylaw/bench.rs	-	GP1 GP3 LC16
+research	designs/tools/bylaw/bench_council.rs	-	GP1 GP3 LC16
+research	designs/tools/bylaw/council.rs	GP1	-
+research	designs/tools/bylaw/hall.rs	GP3	-
+research	designs/tools/bylaw/main.rs	-	GP1 GP3 LC16
+research	designs/tools/bylaw/market.py	-	GP1 GP3 LC16
+research	designs/tools/bylaw/play.py	GP6	-
+research	designs/tools/bylaw/policy.py	GP0 GP3	-
+research	designs/tools/bylaw/street.py	-	GP1 GP3 LC16
+research	designs/tools/bylaw/studio.py	-	GP1 GP3 LC16
+research	designs/tools/check_links.py	ED14	-
+research	designs/tools/commute/README.md	LC9	-
+research	designs/tools/commute/agenda.rs	-	WS4 WK0 LC9
+research	designs/tools/commute/audit.rs	WS4 MD4 LC9	-
+research	designs/tools/commute/bench.py	-	WS4 WK0 LC9
+research	designs/tools/commute/bench.rs	-	WS4 WK0 LC9
+research	designs/tools/commute/booking.rs	WS0 WS4	-
+research	designs/tools/commute/cohorts.rs	-	WS4 WK0 LC9
+research	designs/tools/commute/history.rs	-	WS4 WK0 LC9
+research	designs/tools/commute/index.rs	WS0	-
+research	designs/tools/commute/journal.rs	-	WS4 WK0 LC9
+research	designs/tools/commute/lease.rs	-	WS4 WK0 LC9
+research	designs/tools/commute/main.rs	-	WS4 WK0 LC9
+research	designs/tools/commute/needs.rs	-	WS4 WK0 LC9
+research	designs/tools/commute/orchard/README.md	WS4	-
+research	designs/tools/commute/orchard/controls.hpp	-	WS4 LC5
+research	designs/tools/commute/orchard/main.cpp	-	WS4 LC5
+research	designs/tools/commute/orchard/plot.hpp	-	WS4 LC5
+research	designs/tools/commute/orchard/recovery.hpp	LC6	-
+research	designs/tools/commute/orchard/verify.py	BS6 LC6	-
+research	designs/tools/commute/panel.rs	WS0	-
+research	designs/tools/commute/plot.rs	-	WS4 WK0 LC9
+research	designs/tools/commute/pressure.rs	WK0	-
+research	designs/tools/commute/resume.rs	-	WS4 WK0 LC9
+research	designs/tools/contact_field/README.md	L9	-
+research	designs/tools/contact_field/lib.rs	I18 L8 L10 L12 L31	-
+research	designs/tools/contact_field/main.rs	-	I18 L10 L31
+research	designs/tools/daylight/README.md	-	AN6 HI4
+research	designs/tools/daylight/ambient/README.md	AN6	-
+research	designs/tools/daylight/ambient/checks.rs	-	AN6 HI4
+research	designs/tools/daylight/ambient/cpu.rs	-	AN6 HI4
+research	designs/tools/daylight/ambient/diffuse.wgsl	HI4	-
+research	designs/tools/daylight/ambient/gpu.rs	-	AN6 HI4
+research	designs/tools/daylight/ambient/nodes.rs	-	AN6 HI4
+research	designs/tools/daylight/ambient/probe.py	-	AN6 HI4
+research	designs/tools/daylight/ambient/project.rs	-	AN6 HI4
+research	designs/tools/daylight/device.rs	-	AN6 HI4
+research	designs/tools/daylight/harness.py	-	AN6 HI4
+research	designs/tools/daylight/main.rs	-	AN6 HI4
+research	designs/tools/daylight/probe.py	-	AN6 HI4
+research	designs/tools/daylight/score.rs	-	AN6 HI4
+research	designs/tools/daylight/sky.wgsl	HI4	-
+research	designs/tools/deck_recovery/README.md	-	R3 AK16
+research	designs/tools/deck_recovery/benchmark_arm64.txt	-	R3 AK16
+research	designs/tools/deck_recovery/capture.rs	R3 M5	-
+research	designs/tools/deck_recovery/cpu_arm64.txt	-	R3 AK16
+research	designs/tools/deck_recovery/lib.rs	-	R3 AK16
+research	designs/tools/deck_recovery/main.rs	-	R3 AK16
+research	designs/tools/deck_recovery/matcher.rs	AK16	-
+research	designs/tools/deck_recovery/pins.rs	Q8 R3 AK16	-
+research	designs/tools/deck_recovery/tests.rs	-	R3 AK16
+research	designs/tools/field_transport/README.md	-	FD1 FD6
+research	designs/tools/field_transport/__init__.py	-	FD1 FD6
+research	designs/tools/field_transport/bench.rs	-	FD1 FD6
+research	designs/tools/field_transport/bronze.py	-	FD1 FD6
+research	designs/tools/field_transport/forecast.md	-	FD1 FD6
+research	designs/tools/field_transport/forecast.py	FD6	-
+research	designs/tools/field_transport/main.rs	-	FD1 FD6
+research	designs/tools/field_transport/test_forecast.py	FD6 IS8	-
+research	designs/tools/field_transport/tests.rs	-	FD1 FD6
+research	designs/tools/field_transport/tiles.rs	FD1	-
+research	designs/tools/field_transport/transport.rs	FD1	-
+research	designs/tools/fieldbook/__init__.py	-	ED7 ST6
+research	designs/tools/fieldbook/check.cjs	ED7	-
+research	designs/tools/fieldbook/data.js	-	ED7 ST6
+research	designs/tools/fieldbook/entries.py	ED7 ST6	-
+research	designs/tools/fieldbook/view.css	-	ED7 ST6
+research	designs/tools/fieldbook/view.js	-	ED7 ST6
+research	designs/tools/fieldbook/work.js	-	ED7 ST6
+research	designs/tools/fieldbook/work.py	ED7	-
+research	designs/tools/film_precision/README.md	FM4	-
+research	designs/tools/film_precision/apple_m5.txt	-	FM4 FM8
+research	designs/tools/film_precision/haze.py	AN6 BI5	-
+research	designs/tools/film_precision/haze.wgsl	BI5	-
+research	designs/tools/film_precision/probe.rs	FM8 FM9	-
+research	designs/tools/film_precision/raster.rs	-	FM4 FM8
+research	designs/tools/film_precision/shutter.rs	FM4 FM9	-
+research	designs/tools/film_precision/shutter.wgsl	FM4	-
+research	designs/tools/film_precision/timing.rs	FM8	-
+research	designs/tools/fixation/README.md	O5	-
+research	designs/tools/fixation/bench.rs	-	O3 AK4 AK15
+research	designs/tools/fixation/main.rs	-	O3 AK4 AK15
+research	designs/tools/fixation/rail.rs	AK15	-
+research	designs/tools/fixation/scalar.rs	-	O3 AK4 AK15
+research	designs/tools/fixation/solve.rs	O3 AK7 CC3	-
+research	designs/tools/fixation/tests.rs	-	O3 AK4 AK15
+research	designs/tools/gait/README.md	CR1	-
+research	designs/tools/gait/bench.rs	-	AK12 AK13 CR1
+research	designs/tools/gait/bind.rs	-	AK12 AK13 CR1
+research	designs/tools/gait/checks.rs	-	AK12 AK13 CR1
+research	designs/tools/gait/contact.rs	-	AK12 AK13 CR1
+research	designs/tools/gait/decode.rs	-	AK12 AK13 CR1
+research	designs/tools/gait/flat.rs	-	AK12 AK13 CR1
+research	designs/tools/gait/gait.rs	-	AK12 AK13 CR1
+research	designs/tools/gait/host.csv	-	AK12 AK13 CR1
+research	designs/tools/gait/interval.rs	CR1	-
+research	designs/tools/gait/main.rs	-	AK12 AK13 CR1
+research	designs/tools/gait/proof.md	-	AK12 AK13 CR1
+research	designs/tools/gait/tests.rs	CR1	-
+research	designs/tools/gangway/README.md	-	WL2 WL10 WS4
+research	designs/tools/gangway/bench.rs	-	WL2 WL10 WS4
+research	designs/tools/gangway/check-gangway-walk.cjs	-	WL2 WL10 WS4
+research	designs/tools/gangway/demo.rs	-	WL2 WL10 WS4
+research	designs/tools/gangway/envelope.rs	-	WL2 WL10 WS4
+research	designs/tools/gangway/explain.rs	-	WL2 WL10 WS4
+research	designs/tools/gangway/long.rs	-	WL2 WL10 WS4
+research	designs/tools/gangway/main.rs	-	WL2 WL10 WS4
+research	designs/tools/gangway/motion.rs	-	WL2 WL10 WS4
+research	designs/tools/gangway/oracle.py	WL2	-
+research	designs/tools/gangway/plan.rs	WL2	-
+research	designs/tools/gangway/quay.rs	WL2	-
+research	designs/tools/gangway/query.rs	WL3	-
+research	designs/tools/gangway/strips.rs	WL2	-
+research	designs/tools/gangway/studio.py	-	WL2 WL10 WS4
+research	designs/tools/gangway/sweep.rs	-	WL2 WL10 WS4
+research	designs/tools/gangway/tests.rs	-	WL2 WL10 WS4
+research	designs/tools/gangway/verify.py	-	WL2 WL10 WS4
+research	designs/tools/gangway/wire.rs	-	WL2 WL10 WS4
+research	designs/tools/garment/README.md	-	L2 L15 L16
+research	designs/tools/garment/bench.rs	L15	-
+research	designs/tools/garment/bind.rs	L4 L16	-
+research	designs/tools/garment/cases.rs	-	L2 L15 L16
+research	designs/tools/garment/cover.rs	L16	-
+research	designs/tools/garment/edge.rs	L17 L21	-
+research	designs/tools/garment/first_gap.rs	-	L2 L15 L16
+research	designs/tools/garment/host.csv	-	L2 L15 L16
+research	designs/tools/garment/host.py	L15	-
+research	designs/tools/garment/main.rs	-	L2 L15 L16
+research	designs/tools/garment/moments.rs	-	L2 L15 L16
+research	designs/tools/garment/proof.md	L2	-
+research	designs/tools/garment/tests.rs	-	L2 L15 L16
+research	designs/tools/garment/vectors.txt	-	L2 L15 L16
+research	designs/tools/graph_v2/README.md	D0	-
+research	designs/tools/hearing/README.md	UX12 PX2	-
+research	designs/tools/hearing/controls.rs	AI5	-
+research	designs/tools/hearing/mod.rs	AI5	-
+research	designs/tools/hearing/tests.rs	WL13 AI5 AI6 SO4 SC3 NV2 IS1	-
+research	designs/tools/interior_light/README.md	-	WL13 HI1
+research	designs/tools/interior_light/__init__.py	-	WL13 HI1
+research	designs/tools/interior_light/__main__.py	-	WL13 HI1
+research	designs/tools/interior_light/cook.py	-	WL13 HI1
+research	designs/tools/interior_light/demo.py	-	WL13 HI1
+research	designs/tools/interior_light/native.rs	-	WL13 HI1
+research	designs/tools/interior_light/readback.py	-	WL13 HI1
+research	designs/tools/interior_light/readback.rs	-	WL13 HI1
+research	designs/tools/interior_light/receiver.wgsl	VX4	-
+research	designs/tools/interior_light/view.py	WL13	-
+research	designs/tools/jolt_v2/README.md	D0 D2 D5 D9 M3 M9	-
+research	designs/tools/jolt_v2/run_points.py	D1	-
+research	designs/tools/kernel_evidence/arm64.json	-	I20 ED4
+research	designs/tools/kernel_evidence/before-after.json	-	I20 ED4
+research	designs/tools/kernel_evidence/m7-start-sources.zip	-	I20 ED4
+research	designs/tools/life_time/README.md	-	WS1 IM4 SL1
+research	designs/tools/life_time/lib.rs	-	WS1 IM4 SL1
+research	designs/tools/life_time/main.rs	-	WS1 IM4 SL1
+research	designs/tools/life_time/scalar.rs	-	WS1 IM4 SL1
+research	designs/tools/life_time/tests.rs	-	WS1 IM4 SL1
+research	designs/tools/lighting/README.md	HI0 HI1	-
+research	designs/tools/lighting/dfg.rs	WL0 VX4	-
+research	designs/tools/lighting/lobe.md	-	AN1 VX7
+research	designs/tools/lighting/lobe.py	-	AN1 VX7
+research	designs/tools/lighting/oracle.py	VX7	-
+research	designs/tools/load_transfer/README.md	Q9 AK6 CC6	-
+research	designs/tools/load_transfer/certify.rs	I10 AK9	-
+research	designs/tools/load_transfer/dynamics.rs	-	I6 Q4 AK6
+research	designs/tools/load_transfer/episode.rs	I6 Q4 Q5 Q7 L12 AK6	-
+research	designs/tools/load_transfer/grip_limit.rs	Q5	-
+research	designs/tools/load_transfer/lib.rs	-	I6 Q4 AK6
+research	designs/tools/load_transfer/main.rs	-	I6 Q4 AK6
+research	designs/tools/load_transfer/math.rs	-	I6 Q4 AK6
+research	designs/tools/load_transfer/scene.rs	Q7	-
+research	designs/tools/load_transfer/search.rs	AK9	-
+research	designs/tools/load_transfer/studio.py	-	I6 Q4 AK6
+research	designs/tools/load_transfer/swivel_studio.py	-	I6 Q4 AK6
+research	designs/tools/load_transfer/tests.rs	-	I6 Q4 AK6
+research	designs/tools/luau_runner.cpp	SC3 SC8 SC9	-
+research	designs/tools/luau_vm/README.md	-	SC0 SC3 SC5
+research	designs/tools/luau_vm/host_checks.cpp	SC4	-
+research	designs/tools/luau_vm/slab_alloc.hpp	-	SC0 SC3 SC5
+research	designs/tools/luau_vm/v5_bench.cpp	SC5	-
+research	designs/tools/luau_vm/v5_bench.py	SC5	-
+research	designs/tools/m7.py	ED14	-
+research	designs/tools/m7_api.py	SC0	-
+research	designs/tools/m7_check.py	ED14	-
+research	designs/tools/m7_core_truth.py	I20	-
+research	designs/tools/m7_fieldbook.py	ED7	-
+research	designs/tools/m7_focus.py	ED14	-
+research	designs/tools/m7_kernel_delta.py	I20 ED4	-
+research	designs/tools/m7_kernels.py	I20	-
+research	designs/tools/m7_lc5.py	LC5	-
+research	designs/tools/m7_line78.py	D0 AN0 WL4 WL8 WL11 BI0 BI3 BI4 BI6 BI10 ED14 ED5 HI1 HI6 HI8	-
+research	designs/tools/m7_native.py	ED14	-
+research	designs/tools/m7_release_review.py	D0	-
+research	designs/tools/m7_valley.py	ST6 LC8	-
+research	designs/tools/metal/backend/README.md	-	VX7 HI1
+research	designs/tools/metal/backend/src/bin/light_probe.rs	-	VX7 HI1
+research	designs/tools/motion/coast.md	AK3	-
+research	designs/tools/motion/coast.rs	AK3	-
+research	designs/tools/motion/distance.rs	AK5 AK12 AK18	-
+research	designs/tools/motion/limb.rs	I8 AK13	-
+research	designs/tools/motion/pose.rs	L11 L24 AK1	-
+research	designs/tools/motion/search.rs	AK0 AK5 AK12	-
+research	designs/tools/motion/spring.rs	O2 O10	-
+research	designs/tools/motion/sweep.rs	AK3	-
+research	designs/tools/opportunity/README.md	UX3 UX7	-
+research	designs/tools/opportunity/audit.py	ED6	-
+research	designs/tools/opportunity/phase.py	NV1	-
+research	designs/tools/opportunity/probe.rs	UX4 UX6 NV5 NW0 NW2	-
+research	designs/tools/opportunity/timeline.py	NV1 NW0	-
+research	designs/tools/ops_pacing/main.rs	-	NW2
+research	designs/tools/ops_pacing/pacer.rs	NW2	-
+research	designs/tools/ops_pacing/tests.rs	-	NW2
+research	designs/tools/ops_studio_core_v2.rs	ST0	-
+research	designs/tools/ops_studio_v2/audio_dsp.rs	WL13 UX0 UX5 UX12 PX2 PX7	-
+research	designs/tools/ops_studio_v2/debug_ai_a11y.rs	UX4 SC2 ST1 ST7 ST8	-
+research	designs/tools/ops_studio_v2/studio_coop_ops.rs	ED2 ED3 NW1 NW2 NW4 NW5 ST0 ST2	-
+research	designs/tools/orchard_native/README.md	BS0 LC0	-
+research	designs/tools/orchard_native/benchmark.hpp	-	BS1 LC5
+research	designs/tools/orchard_native/checks.hpp	-	BS1 LC5
+research	designs/tools/orchard_native/orchard.cpp	-	BS1 LC5
+research	designs/tools/orchard_native/orchard.hpp	LC5	-
+research	designs/tools/orchard_native/reader.rs	LC5	-
+research	designs/tools/physics_core_v2.rs	D6 D7 I1 I4 I5 Q22 R0 R3 L13 L37 O16 O17 M9	-
+research	designs/tools/physics_v2/adversarial.rs	D3 L37 M2 M9 BS2	-
+research	designs/tools/physics_v2/capsules.rs	R1 R11	-
+research	designs/tools/physics_v2/cloth.rs	R11 R12 R13 R15	-
+research	designs/tools/physics_v2/cloth_packets.rs	R12 R13	-
+research	designs/tools/physics_v2/columns.rs	D1	-
+research	designs/tools/physics_v2/grazing.md	D3 M2	-
+research	designs/tools/physics_v2/onsets.rs	Q21	-
+research	designs/tools/physics_v2/overlap.rs	D3 M2	-
+research	designs/tools/physics_v2/projectile_probe.rs	-	D3
+research	designs/tools/physics_v2/restore.rs	D3	-
+research	designs/tools/physics_v2/sweep.rs	D3	-
+research	designs/tools/physics_v2/tet.rs	L32 L33 L34 L36	-
+research	designs/tools/physics_v2/waterline.rs	M12	-
+research	designs/tools/physics_v2/wheel.rs	M3 M5	-
+research	designs/tools/playback-arm64.json	ED14	-
+research	designs/tools/procgen_core_v2.rs	BI8 BT2	-
+research	designs/tools/procgen_v2/README.md	BI8	-
+research	designs/tools/procgen_v2/ford-history.json	BI2 BI4 PL4 PL5 MD4	-
+research	designs/tools/procgen_v2/hydrology.rs	BI8 BI9 MD4	-
+research	designs/tools/procgen_v2/proc_pcg.rs	-	BI8
+research	designs/tools/procgen_v2/scatter.rs	BI9	-
+research	designs/tools/procgen_v2/scatter_cold.rs	BI8	-
+research	designs/tools/procgen_v2/wfc.rs	BT2	-
+research	designs/tools/readable/README.md	-	IS1 LC14
+research	designs/tools/readable/__init__.py	-	IS1 LC14
+research	designs/tools/readable/bench.rs	-	IS1 LC14
+research	designs/tools/readable/blackout.md	-	IS1 LC14
+research	designs/tools/readable/blackout.py	-	IS1 LC14
+research	designs/tools/readable/blackout.rs	IS1	-
+research	designs/tools/readable/direct.rs	-	IS1 LC14
+research	designs/tools/readable/main.rs	-	IS1 LC14
+research	designs/tools/readable/native.py	-	IS1 LC14
+research	designs/tools/readable/owner.py	-	IS1 LC14
+research	designs/tools/readable/reference.py	-	IS1 LC14
+research	designs/tools/readable/repair.md	-	IS1 LC14
+research	designs/tools/readable/repair.rs	IS8	-
+research	designs/tools/readable/solve.rs	IS1	-
+research	designs/tools/readable/stream.rs	-	IS1 LC14
+research	designs/tools/readable/studio.py	-	IS1 LC14
+research	designs/tools/readable/test_blackout.py	IS8	-
+research	designs/tools/readable/tests.rs	-	IS1 LC14
+research	designs/tools/recollection/README.md	-	SO4 NV4 LC12
+research	designs/tools/recollection/bench.rs	-	SO4 NV4 LC12
+research	designs/tools/recollection/check.rs	NV4	-
+research	designs/tools/recollection/main.rs	-	SO4 NV4 LC12
+research	designs/tools/recollection/oracle.py	SO4 PR1	-
+research	designs/tools/recollection/scalar.rs	-	SO4 NV4 LC12
+research	designs/tools/recollection/studio.py	SL1 LC12	-
+research	designs/tools/recollection/tape.rs	NV4	-
+research	designs/tools/render_core_v2.rs	AN1 AN4 WL1 WL4 WL5 WL11 BI3 BI4 HI2	-
+research	designs/tools/route_dag/kernel.rs	WS2	-
+research	designs/tools/route_dag/main.rs	-	WS2 PR5
+research	designs/tools/shade/README.md	-	LC12 LC13
+research	designs/tools/shade/check.rs	CG7	-
+research	designs/tools/sim_kernel_vm_alloc.rs	SC7 SC8	-
+research	designs/tools/sim_kernel_vm_v1.rs	SC7 SC10 SC11	-
+research	designs/tools/swivel/README.md	-	I8 Q12 AK9
+research	designs/tools/swivel/access.rs	-	I8 Q12 AK9
+research	designs/tools/swivel/check.rs	-	I8 Q12 AK9
+research	designs/tools/swivel/enclose.py	-	I8 Q12 AK9
+research	designs/tools/swivel/inn.rs	Q12	-
+research	designs/tools/swivel/oracle.rs	-	I8 Q12 AK9
+research	designs/tools/swivel/packed.rs	-	I8 Q12 AK9
+research	designs/tools/swivel/pulse.rs	-	I8 Q12 AK9
+research	designs/tools/swivel/reference.rs	-	I8 Q12 AK9
+research	designs/tools/swivel/solve.rs	I8	-
+research	designs/tools/swivel/tests.rs	-	I8 Q12 AK9
+research	designs/tools/test_m7_afternoon.py	WL3 WL10 LC8 LC17 LC9	-
+research	designs/tools/test_m7_age_transfer.py	WS3 WS4 WK0 PR3 IM5 IM6 MD3 NW2	-
+research	designs/tools/test_m7_agency.py	ED7 ST3 LC17	-
+research	designs/tools/test_m7_anim_core_v2.py	I4 I11 I19 L6 L11 L24 O2 O10 O12 WL1 AK0 AK3 AK4 AK5 AK8 AK10 AK13 AK18	-
+research	designs/tools/test_m7_baskets.py	OB1 SL3 SL7 LC13 LC16	-
+research	designs/tools/test_m7_bells.py	WL3 SL6 LC2 LC17	-
+research	designs/tools/test_m7_bylaw.py	GP1 GP3 GP6 LC16	-
+research	designs/tools/test_m7_carts.py	ST3 LC17	-
+research	designs/tools/test_m7_check.py	ED14	-
+research	designs/tools/test_m7_chronicle_soak.py	IM3 LC4 LC10	-
+research	designs/tools/test_m7_commute.py	WS0 WS4 WK0 MD3 LC9	-
+research	designs/tools/test_m7_contact_field.py	D7 I18 I19 L8 L9 L10 L12 L31	-
+research	designs/tools/test_m7_daylight.py	AN6 HI4	-
+research	designs/tools/test_m7_deck_recovery.py	Q8 R3 M5 AK16 AK20	-
+research	designs/tools/test_m7_editor.py	UX0 UX5 UX6 UX7 ED1 ED2 ED3 ED6 ST1 ST2 ST7	-
+research	designs/tools/test_m7_field_transport.py	FD0 FD1 FD6 IS8	-
+research	designs/tools/test_m7_film_precision.py	AN6 FM4 FM8 FM9 BI5	-
+research	designs/tools/test_m7_fixation.py	O3 O5 AK4 AK7 AK15 AK18 AK20 CC3 CC6	-
+control	designs/tools/test_m7_gait_search.py	AK12	-
+research	designs/tools/test_m7_gangway.py	WL2 WL10 WS4 LC8	-
+research	designs/tools/test_m7_garment.py	L2 L4 L15 L16 L17 L19 L21 L23	-
+control	designs/tools/test_m7_group_pose.py	Q2	-
+research	designs/tools/test_m7_holds.py	WL10 LC7 LC8	-
+research	designs/tools/test_m7_interior_light.py	WL13 VX4 HI1	-
+research	designs/tools/test_m7_jolt_v2.py	D0 D1 D2 D9 R0	-
+research	designs/tools/test_m7_kernels.py	I20 ED4 ED7 SC5	-
+research	designs/tools/test_m7_life_time.py	WS1 IM4 IM6 SL1 SL2 SL7	-
+research	designs/tools/test_m7_light_readback.py	VX7 HI1	-
+research	designs/tools/test_m7_links.py	ED14	-
+research	designs/tools/test_m7_load_transfer.py	I6 I10 Q2 Q4 Q5 Q7 Q9 AK6 AK9 AK16 AK20 CC3 CC6 SO6	-
+research	designs/tools/test_m7_lobe.py	VX7	-
+research	designs/tools/test_m7_luau_hosts.py	SC0 SC4	-
+research	designs/tools/test_m7_luau_idl.py	SC0 ST8	-
+research	designs/tools/test_m7_luau_v5_native.py	MD1 SC1 SC2 SC3 SC5 SC8 SC9 BT4	-
+control	designs/tools/test_m7_market_settlement.py	GP3	-
+research	designs/tools/test_m7_native.py	I20 ED14	-
+research	designs/tools/test_m7_opportunity.py	UX3 UX6 UX7 ED6 NV1 NV5 NW0 NW2 ST3 ST8	-
+research	designs/tools/test_m7_ops_pacing.py	NW2	-
+research	designs/tools/test_m7_ops_studio_core_v2.py	FM3 WL13 UX1 UX2 UX3 UX4 UX5 UX6 UX12 ED1 ED2 ED3 ED4 ED6 ED7 WK0 NW1 NW2 NW4 NW5 ST0 ST1 ST2 ST7 ST8 PX2 PX6 PX7	-
+research	designs/tools/test_m7_orchard_native.py	BS6 LC5 LC6 LC15	-
+research	designs/tools/test_m7_pbr_workflows.py	VX4	-
+control	designs/tools/test_m7_persistence.py	MD3	-
+research	designs/tools/test_m7_physics_core_v2.py	D0 D3 D5 D6 D7 I1 I4 I5 I11 Q21 Q22 R1 R11 R12 R13 R14 R15 L13 L23 L32 L33 L34 L35 L36 L37 O16 O17 M0 M2 M3 M5 M9 M12 BI1 BS2 CB1 NW2 PX2	-
+research	designs/tools/test_m7_procgen_core_v2.py	BI2 BI3 BI8 BI9 VX0 VX1 VX3 VX4 UX3 BS2 PL4 MD4 SC2 SC7 SC11 BT2 BT4	-
+research	designs/tools/test_m7_readable.py	IS1	-
+research	designs/tools/test_m7_recollection.py	SO4 SO6 SO7 PR1 NV4 NV5 LC11 LC12	-
+research	designs/tools/test_m7_regional_ecology.py	BS0 BS1 BS6 LC0 LC3 LC5 LC14 LC15	-
+research	designs/tools/test_m7_release_review.py	D0 O1 BI0 ED14 ED5 CC0 CR0 HI8	-
+research	designs/tools/test_m7_render_core_v2.py	AN0 AN1 AN4 WL1 WL4 WL5 WL11 BI3 BI4 VX0 VX1 VX4 VX7 UX3 HI1 HI2 HI6 HI9 ST8	-
+research	designs/tools/test_m7_screen.py	AN2 FM3 ST8	-
+research	designs/tools/test_m7_shade.py	CG7 SO2 SO7 OB3 IM2 IM6 LC12 LC13	-
+research	designs/tools/test_m7_shelf.py	OB1 LC13 LC16	-
+research	designs/tools/test_m7_silence.py	ED12 SC1 NW2 LC7 LC8 LC9	-
+research	designs/tools/test_m7_sim_kernel_vm.py	MD1 SC7 SC8 SC9 SC10 SC11 NW2	-
+research	designs/tools/test_m7_swivel.py	I8 Q12	-
+control	designs/tools/test_m7_traversal_reach.py	M7 M8	-
+research	designs/tools/test_m7_valley_coverage.py	ST6 LC8 LC9	-
+research	designs/tools/test_m7_valley_event.py	SO1 SO7 WS1 OB6 PL1 SL1 SL7 GP6 LC8 LC16	-
+research	designs/tools/test_m7_valley_lab.py	ED13 ED7 LC8 LC11	-
+research	designs/tools/test_m7_valley_rescue.py	AI6 SO4 WS2 PR5 NV2 NV5 IS6 IS7 IS8	-
+research	designs/tools/test_m7_valley_routes.py	WS2 OB4 OB6 LC3	-
+research	designs/tools/test_m7_valley_society.py	SO3 SO7 OB3 PR1 PR3 PR5 IM2 SL3 SL4 GP0 GP1 GP6 LC1 LC13	-
+research	designs/tools/test_m7_valley_visibility.py	WL4 WL5 WL12 PL4 PL5 HI5 LC14	-
+control	designs/tools/test_m7_ward.py	SC5	-
+control	designs/tools/test_m7_wasmi.py	WK0 MD0 MD1	-
+research	designs/tools/test_m7_watch.py	SL1 SL7 LC11	-
+research	designs/tools/test_m7_wgsl_naga.py	AN0 WL0 VX0 VX1 HI0	-
+research	designs/tools/test_m7_world_render_core_v2.py	M1 M12 AN0 AN2 AN3 AN4 AN7 FM1 FM2 FM4 WL2 WL3 WL5 WL8 WL13 BI1 BI5 BI6 BI10 AK1 AK10 AK17 AK19 VX1 VX2 VX3 AI0 AI1 AI2 AI3 AI4 AI5 AI6 FD4 FD6 CB6 BT1 CR1 CR2 CR3 CR4 CR5 HI1 HI3 HI4 HI5 HI7 HI8 HI9 IS1 IS7	-
+research	designs/tools/test_m7_world_sim_core_v2.py	L20 WL13 AI1 CG1 CG2 CG6 CG7 CC1 CC2 SO1 SO2 SO3 SO5 SO7 WS1 WS2 WS3 WS4 WK0 FD0 FD1 FD2 OB0 OB1 OB4 BS1 BS2 BS6 PL2 PL3 PL4 PL5 PR2 PR4 IM2 IM4 IM6 MD1 MD3 SL0 SL2 SL3 GP1 GP2 GP5 SC7 CB1 BT1 NV2 NV4 NW2 LC4 LC5	-
+research	designs/tools/test_m7_zone_current.py	BI10 AI1 ED3	-
+research	designs/tools/valley/__init__.py	-	ED7 ST6 LC8
+research	designs/tools/valley/agency.py	LC9	-
+research	designs/tools/valley/baskets/__init__.py	-	ED7 OB1 LC13
+research	designs/tools/valley/baskets/capacity.py	-	ED7 OB1 LC13
+research	designs/tools/valley/baskets/perishable.py	-	ED7 OB1 LC13
+research	designs/tools/valley/baskets/practice.py	LC6 LC13	-
+research	designs/tools/valley/baskets/projection.py	-	ED7 OB1 LC13
+research	designs/tools/valley/baskets/proof.py	SL3	-
+research	designs/tools/valley/baskets/shelf.py	-	ED7 OB1 LC13
+research	designs/tools/valley/check-lab.cjs	-	ED7 ST6 LC8
+research	designs/tools/valley/contracts.py	PL1 LC16	-
+research	designs/tools/valley/courier.py	-	ED7 WS2 OB4
+research	designs/tools/valley/coverage.py	ST6	-
+research	designs/tools/valley/customs.py	SO3 SL4 LC1	-
+research	designs/tools/valley/event.py	OB6 PL1	-
+research	designs/tools/valley/fixtures.py	-	ED7 ST6 LC8
+research	designs/tools/valley/kettle.py	LC11	-
+research	designs/tools/valley/market.py	OB4 LC3	-
+research	designs/tools/valley/regulars.py	LC11	-
+research	designs/tools/valley/rescue.py	AI6 PR3 PR5 BT2 NV2 IS7	-
+research	designs/tools/valley/review.py	ED7 ST3	-
+research	designs/tools/valley/routes.py	-	ED7 WS2
+research	designs/tools/valley/shade.py	CG2 CG7 SO3 LC13	-
+research	designs/tools/valley/society.py	GP0	-
+research	designs/tools/valley/studio.py	-	ED7 ST6 LC8
+research	designs/tools/valley/studio/atlas.js	-	ED7 ST6 LC8
+research	designs/tools/valley/studio/bronze-data.js	-	ED7 IS1 LC14
+research	designs/tools/valley/studio/bronze.css	-	ED7 IS1 LC14
+research	designs/tools/valley/studio/bronze.js	-	ED7 IS1 LC14
+research	designs/tools/valley/studio/bylaw-data.js	-	ED7 GP1 LC16
+research	designs/tools/valley/studio/bylaw.css	-	ED7 GP1 LC16
+research	designs/tools/valley/studio/bylaw.js	-	ED7 GP1 LC16
+research	designs/tools/valley/studio/gangway-data.js	-	WL2 ED7
+research	designs/tools/valley/studio/gangway-scene.js	-	WL2 ED7
+research	designs/tools/valley/studio/gangway-walk.js	-	WL2 ED7
+research	designs/tools/valley/studio/gangway.css	-	WL2 ED7
+research	designs/tools/valley/studio/gangway.js	-	WL2 ED7
+research	designs/tools/valley/studio/hook.js	-	ED7 OB1 LC13
+research	designs/tools/valley/studio/kettle.css	-	ED7 LC11
+research	designs/tools/valley/studio/kettle.js	-	ED7 LC11
+research	designs/tools/valley/studio/lab.css	-	ED7 ST6 LC8
+research	designs/tools/valley/studio/lab.js	-	ED7 ST6 LC8
+research	designs/tools/valley/studio/load-data.js	-	Q4 ED7
+research	designs/tools/valley/studio/load.css	-	Q4 ED7
+research	designs/tools/valley/studio/load.js	-	Q4 ED7
+research	designs/tools/valley/studio/optics.js	-	WL13 ED7 HI1
+research	designs/tools/valley/studio/shade.js	-	ED7 LC12 LC13
+research	designs/tools/valley/studio/swivel-data.js	-	I8 ED7
+research	designs/tools/valley/studio/swivel.js	-	I8 ED7
+research	designs/tools/valley/studio/winter.js	-	ED7 ST6 LC8
+research	designs/tools/valley/studio/workshops.css	-	ED7 ST6 LC8
+research	designs/tools/valley/visibility.py	WL4 WL12 BI2 ED7 PL4 LC14	-
+research	designs/tools/valley/workshop.py	SO3 SL3 GP1	-
+control	designs/tools/wasmi/guest_reset.rs	WK0	-
+control	designs/tools/wasmi/guest_state.rs	MD1	-
+research	designs/tools/watch/README.md	-	SL1 LC11
+research	designs/tools/watch/__init__.py	-	SL1 LC11
+research	designs/tools/watch/bench.rs	-	SL1 LC11
+research	designs/tools/watch/controls.rs	-	SL1 LC11
+research	designs/tools/watch/main.rs	-	SL1 LC11
+research	designs/tools/watch/motif.rs	-	SL1 LC11
+research	designs/tools/water/README.md	M12 BI1 IS7	-
+research	designs/tools/water/phase.rs	M1 M12 BI1	-
+research	designs/tools/wgsl_rules.rs	VX0	-
+research	designs/tools/world_render_core_v2.rs	AK1 CR3 CR5	-
+research	designs/tools/world_render_v2/city_crowd_biome.rs	BI1	-
+research	designs/tools/world_render_v2/creatures_openworld.rs	FD0 FD2 CR1 CR2 CR3 CR4 HI1 HI5 HI7 HI9	-
+research	designs/tools/world_render_v2/nav_tactical_ai.rs	AI0 AI1 AI2 AI4 CB6 BT1	-
+research	designs/tools/world_sim_core_v2.rs	WK0	-
+research	designs/tools/world_sim_v2/cognition_social.rs	CG1 CG2 CG6 SO1 SO2 SO3 SO5 WS1 WK0	-
+research	designs/tools/world_sim_v2/polities_society_camp.rs	BS1 PL2 PL3 IM2 IM4 MD3 SL0 SL2 SL3 LC4 LC10	-
+research	designs/tools/world_sim_v2/seams_sandbox_parallel.rs	CC1 CC2 WS1 WS3 MD1	-
+research	designs/tools/world_sim_v2/worldscale_fields_econ.rs	AI1 WS1 WS2 WK0 FD0 FD1 FD2 OB0 OB1 OB4 OB6 BS0 BS1 BS2 LC15	-
+research	designs/tools/zone/README.md	AI1 ED3	-
+research	designs/tools/zone/current.py	-	BI10 AI1 ED3
+research	designs/tools/zone/current.rs	-	BI10 AI1 ED3
+research	designs/tools/zone/current_arm64.txt	-	BI10 AI1 ED3
+research	designs/tools/zone/history.txt	-	BI10 AI1 ED3
+research	designs/tools/zone/navigation.rs	-	BI10 AI1 ED3
+research	designs/tools/zone/shared.rs	-	BI10 AI1 ED3
+research	designs/tools/zone/stage32.rs	-	BI10 AI1 ED3
+research	designs/tools/zone/zone_handoff.rs	-	BI10 AI1 ED3

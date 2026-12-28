@@ -1,0 +1,8 @@
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+RGBA32F=896x504 R32F=512x864 logical_bytes alpha=7225344 separate=8994816 saved=1769472
+four_tap_logical_loads alpha=8/128B separate=12/144B
+tau=120,496 common_delta_T=[1.0, -1.5258789e-5, 0.25, 0.0]
+  xyzu=[6.0, 0.0, 0.0, 0.0078125] red=0.6083943844 f64=0.6083943733
+  xyzu=[7.0, 0.0, 0.0, 0.0078125] red=0.9792456627 f64=0.9792456621
+  xyzu=[0.25, 0.5, 0.0, 0.5] red=0.2632074356 f64=0.2632074594
+PASS queries=4033 slices=48 identical_bytes=193584 peak_abs_ratio_delta_resolved=[0.0000001116, 0.0000000971, 0.0000001691] peak_relative_delta_pct=0.000026249

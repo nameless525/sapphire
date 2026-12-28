@@ -1,0 +1,133 @@
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+GI1 Packed Pitched stride=256 copies=24 staging=6144
+PASS GI1 planes=2 bytes=24576
+GI1 Packed Tight stride=64 copies=24 staging=1536
+PASS GI1 planes=2 bytes=24576
+GI1 Vertical Pitched stride=256 copies=32 staging=8192
+PASS GI1 planes=2 bytes=32768
+GI1 Vertical Tight stride=24 copies=32 staging=768
+PASS GI1 planes=2 bytes=32768
+GI1 Transposed Pitched stride=256 copies=64 staging=16384
+PASS GI1 planes=2 bytes=24576
+GI1 Transposed Tight stride=24 copies=64 staging=1536
+PASS GI1 planes=2 bytes=24576
+GI1 SingleX Pitched stride=256 copies=32 staging=8192
+PASS GI1 planes=2 bytes=24576
+GI1 SingleX Tight stride=24 copies=32 staging=768
+PASS GI1 planes=2 bytes=24576
+GI1 Climb Pitched stride=256 copies=384 staging=98304
+PASS GI1 planes=2 bytes=24576
+GI1 Climb Tight stride=4 copies=384 staging=1536
+PASS GI1 planes=2 bytes=24576
+GI1 Desktop Pitched stride=256 copies=144 staging=36864
+PASS GI1 planes=2 bytes=294912
+GI1 Desktop Tight stride=128 copies=144 staging=18432
+PASS GI1 planes=2 bytes=294912
+GI1 Alternate Pitched stride=256 copies=144 staging=36864
+PASS GI1 planes=2 bytes=294912
+GI1 Alternate Tight stride=128 copies=144 staging=18432
+PASS GI1 planes=2 bytes=294912
+GI1 Alternate Merged stride=256 copies=6 staging=36864
+PASS GI1 planes=2 bytes=294912
+GI1 Alternate Lanes stride=256 copies=4 staging=18432
+PASS GI1 planes=2 bytes=294912
+GI1 Transposed Lanes stride=256 copies=8 staging=1984
+PASS GI1 planes=2 bytes=24576
+GI1 SingleX Lanes stride=256 copies=8 staging=960
+PASS GI1 planes=2 bytes=24576
+GI1 Climb Lanes stride=256 copies=64 staging=1536
+PASS GI1 planes=2 bytes=24576
+PASS L31 256x96x32 Full changed=24 copies=1 staging=786432 bytes=786432
+PASS L31 256x96x32 Runs changed=1 copies=1 staging=262144 bytes=786432
+PASS L31 256x96x32 Dx12Slab changed=1 copies=1 staging=262144 bytes=786432
+PASS L31 256x96x32 Dense changed=1 copies=8 staging=32768 bytes=786432
+PASS L31 256x96x32 Runs changed=3 copies=1 staging=262144 bytes=786432
+PASS L31 256x96x32 Dx12Slab changed=3 copies=1 staging=262144 bytes=786432
+PASS L31 256x96x32 Runs changed=12 copies=12 staging=3145728 bytes=786432
+PASS L31 256x96x32 Dx12Slab changed=12 copies=12 staging=3145728 bytes=786432
+PASS L31 256x96x32 Dx12Linear changed=12 dispatches=1 staging=393216 bytes=786432
+PASS L31 256x96x32 Whole changed=12 copies=12 staging=524288 bytes=786432
+PASS L31 256x96x32 Dense changed=12 copies=16 staging=393216 bytes=786432
+PASS L31 256x32x96 Full changed=24 copies=1 staging=786432 bytes=786432
+PASS L31 256x32x96 Runs changed=1 copies=1 staging=262144 bytes=786432
+PASS L31 256x32x96 Dx12Slab changed=1 copies=1 staging=262144 bytes=786432
+PASS L31 256x32x96 Dense changed=1 copies=8 staging=32768 bytes=786432
+PASS L31 256x32x96 Runs changed=3 copies=1 staging=262144 bytes=786432
+PASS L31 256x32x96 Dx12Slab changed=3 copies=1 staging=262144 bytes=786432
+PASS L31 256x32x96 Runs changed=12 copies=12 staging=3145728 bytes=786432
+PASS L31 256x32x96 Dx12Slab changed=12 copies=12 staging=3145728 bytes=786432
+PASS L31 256x32x96 Dx12Linear changed=12 dispatches=1 staging=393216 bytes=786432
+PASS L31 256x32x96 Whole changed=12 copies=12 staging=524288 bytes=786432
+PASS L31 256x32x96 Dense changed=12 copies=16 staging=393216 bytes=786432
+PASS L31 256x64x32 Full changed=16 copies=1 staging=524288 bytes=524288
+PASS L31 256x64x32 Runs changed=1 copies=1 staging=262144 bytes=524288
+PASS L31 256x64x32 Dx12Slab changed=1 copies=1 staging=262144 bytes=524288
+PASS L31 256x64x32 Dense changed=1 copies=8 staging=32768 bytes=524288
+PASS L31 256x64x32 Runs changed=3 copies=1 staging=262144 bytes=524288
+PASS L31 256x64x32 Dx12Slab changed=3 copies=1 staging=262144 bytes=524288
+PASS L31 256x64x32 Runs changed=8 copies=8 staging=2097152 bytes=524288
+PASS L31 256x64x32 Dx12Slab changed=8 copies=8 staging=2097152 bytes=524288
+PASS L31 256x64x32 Dx12Linear changed=8 dispatches=1 staging=262144 bytes=524288
+PASS L31 256x64x32 Whole changed=8 copies=8 staging=262144 bytes=524288
+PASS L31 256x64x32 Dense changed=8 copies=8 staging=262144 bytes=524288
+PASS L31 256x32x64 Full changed=16 copies=1 staging=524288 bytes=524288
+PASS L31 256x32x64 Runs changed=1 copies=1 staging=262144 bytes=524288
+PASS L31 256x32x64 Dx12Slab changed=1 copies=1 staging=262144 bytes=524288
+PASS L31 256x32x64 Dense changed=1 copies=8 staging=32768 bytes=524288
+PASS L31 256x32x64 Runs changed=3 copies=1 staging=262144 bytes=524288
+PASS L31 256x32x64 Dx12Slab changed=3 copies=1 staging=262144 bytes=524288
+PASS L31 256x32x64 Runs changed=8 copies=8 staging=2097152 bytes=524288
+PASS L31 256x32x64 Dx12Slab changed=8 copies=8 staging=2097152 bytes=524288
+PASS L31 256x32x64 Dx12Linear changed=8 dispatches=1 staging=262144 bytes=524288
+PASS L31 256x32x64 Whole changed=8 copies=8 staging=262144 bytes=524288
+PASS L31 256x32x64 Dense changed=8 copies=8 staging=262144 bytes=524288
+PASS L31 array 256x128x24 changed=24 copies=24 staging=786432 bytes=786432
+PASS L31 array 256x128x24 changed=12 copies=12 staging=393216 bytes=786432
+PASS L31 array 256x128x16 changed=16 copies=16 staging=524288 bytes=524288
+PASS L31 array 256x128x16 changed=8 copies=8 staging=262144 bytes=524288
+PASS D12 17x9 mips=4 chain_bytes=780 range_bytes=1088
+PASS D12 sampled=M0..M3 attachment=M1 rejected
+PASS D12 640x295 mips=4 chain_bytes=1001600 range_bytes=1410560
+PASS D12 sampled=M0..M3 attachment=M1 rejected
+PASS all transfer and view checks
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+PASS Xy Vertical copies=11 written=651616 staged=769280 draws=3 breaks=2 checked=2838528 mismatches=0
+PASS Xy Folded copies=11 written=651616 staged=652544 draws=3 breaks=2 checked=2838528 mismatches=0
+PASS Xy Coalesced copies=9 written=651616 staged=652544 draws=3 breaks=2 checked=2838528 mismatches=0
+PASS Xy Warm copies=9 written=576000 staged=576512 draws=3 breaks=2 checked=2838528 mismatches=0
+PASS Xy Fresh copies=7 written=908192 staged=908544 draws=3 breaks=2 checked=2838528 mismatches=0
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+adapter max_texture_dimension_3d=2048 requested=1024
+device max_texture_dimension_3d=1024
+PASS Xz Vertical copies=11 written=651616 staged=769280 draws=3 breaks=2 checked=2838528 mismatches=0
+PASS Xz Folded copies=11 written=651616 staged=652544 draws=3 breaks=2 checked=2838528 mismatches=0
+PASS Xz Coalesced copies=9 written=651616 staged=652544 draws=3 breaks=2 checked=2838528 mismatches=0
+PASS Xz Warm copies=9 written=576000 staged=576512 draws=3 breaks=2 checked=2838528 mismatches=0
+PASS Xz Fresh copies=7 written=908192 staged=908544 draws=3 breaks=2 checked=2838528 mismatches=0
+PASS XY/XZ linear compared=3686400 mismatches=0 unclamped_differences=293436
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+PASS CR3 Pattern bmt_words=6144 changed_words=0 vat_pairs=55296 bitwise_changed_pairs=0 max_rgb_error=3.064715848e-8 max_alpha_error=1.986821496e-8 max_integral_code_ulp=1
+PASS CR3 Tagged bmt_words=6144 changed_words=0 vat_pairs=55296 bitwise_changed_pairs=0 max_rgb_error=3.064715848e-8 max_alpha_error=1.986821496e-8 max_integral_code_ulp=1
+PASS CR3 Loop bmt_words=6144 changed_words=0 vat_pairs=55296 bitwise_changed_pairs=0 max_rgb_error=3.064715848e-8 max_alpha_error=1.986821496e-8 max_integral_code_ulp=1
+PASS CR3 Fractional bmt_words=6144 changed_words=0 vat_pairs=55296 bitwise_changed_pairs=0 max_rgb_error=1.222192367e-4 max_alpha_error=1.986821496e-8 max_integral_code_ulp=1
+PASS CR3 Poison bmt_words=6144 changed_words=3 vat_pairs=55296 bitwise_changed_pairs=17 max_rgb_error=3.064715848e-8 max_alpha_error=1.986821496e-8 max_integral_code_ulp=1
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+sparse lanes=32 copies=1 written=128 staged=4096 verified=524288
+sparse lanes=32 copies=31 written=3968 staged=4096 verified=524288
+sparse lanes=32 copies=32 written=4096 staged=4096 verified=524288
+sparse lanes=32 copies=33 written=4224 staged=8192 verified=524288
+sparse lanes=1 copies=512 written=65536 staged=2097152 verified=524288
+sparse lanes=32 copies=512 written=65536 staged=65536 verified=524288
+bump_shelf copies=1 glyphs=512 written=65536 staged=65536 verified=524288
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+GI1 pitch=Some(256) mismatched texels [initial,X,Z,Y] × [rgb,dir]: [0, 0, 0, 0, 0, 0, 0, 0]
+GI1 pitch=None mismatched texels [initial,X,Z,Y] × [rgb,dir]: [0, 0, 36, 36, 72, 72, 98, 98]
+REJECT omitted pitch on this adapter
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+PASS packed=false phase=cold copies=2 written=147456 staged=163840 lanes=594956 checked=661004 mismatches=0
+PASS packed=false phase=dirty copies=2 written=153 staged=2048 lanes=594956 checked=661004 mismatches=0
+PASS packed=false phase=warm copies=0 written=0 staged=0 lanes=594956 checked=661004 mismatches=0
+PASS packed=false phase=square_rows copies=8 written=153 staged=156 lanes=594956 checked=661004 mismatches=0
+PASS packed=true phase=cold copies=2 written=147456 staged=147456 lanes=594956 checked=661004 mismatches=0
+PASS packed=true phase=dirty copies=8 written=173 staged=176 lanes=594956 checked=661004 mismatches=0
+PASS packed=true phase=warm copies=0 written=0 staged=0 lanes=594956 checked=661004 mismatches=0

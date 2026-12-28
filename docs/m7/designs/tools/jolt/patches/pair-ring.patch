@@ -1,0 +1,146 @@
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 6cf2b07..690d04c 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -236,7 +236,11 @@ EPhysicsUpdateError PhysicsSystem::Update(float inDeltaTime, int inCollisionStep
+ 
+ 	// Allocate space for body pairs
+ 	JPH_ASSERT(context.mBodyPairs == nullptr);
+-	context.mBodyPairs = static_cast<BodyPair *>(inTempAllocator->Allocate(sizeof(BodyPair) * mPhysicsSettings.mMaxInFlightBodyPairs));
++	static_assert(sizeof(BodyPair) == sizeof(atomic<uint64>) && alignof(BodyPair) <= alignof(atomic<uint64>) && atomic<uint64>::is_always_lock_free);
++	context.mBodyPairs = static_cast<atomic<uint64> *>(inTempAllocator->Allocate(sizeof(BodyPair) * mPhysicsSettings.mMaxInFlightBodyPairs));
++	uint32 num_ring_slots = mPhysicsSettings.mMaxInFlightBodyPairs / context.GetMaxConcurrency() * context.GetMaxConcurrency();
++	for (uint32 i = 0; i < num_ring_slots; ++i)
++		new (context.mBodyPairs + i) atomic<uint64>; // Starts the lifetime, writes nothing
+ 
+ 	// Lock all bodies for write so that we can freely touch them
+ 	mStepListenersMutex.lock();
+@@ -318,6 +322,7 @@ EPhysicsUpdateError PhysicsSystem::Update(float inDeltaTime, int inCollisionStep
+ 			// This job will find all collisions
+ 			step.mBodyPairQueues.resize(max_concurrency);
+ 			step.mMaxBodyPairsPerQueue = mPhysicsSettings.mMaxInFlightBodyPairs / max_concurrency;
++			step.mBodyPairsReciprocal = step.mMaxBodyPairsPerQueue > 0? ~uint64(0) / step.mMaxBodyPairsPerQueue + 1 : 0;
+ 			step.mActiveFindCollisionJobs.store(~PhysicsUpdateContext::JobMask(0) >> (sizeof(PhysicsUpdateContext::JobMask) * 8 - num_find_collisions_jobs), memory_order_release);
+ 			step.mFindCollisions.resize(num_find_collisions_jobs);
+ 			for (int i = 0; i < num_find_collisions_jobs; ++i)
+@@ -901,12 +906,9 @@ static void sFinalizeContactAllocator(PhysicsUpdateContext::Step &ioStep, const
+ 	ioStep.mContext->mErrors.fetch_or((uint32)inAllocator.mErrors, memory_order_relaxed);
+ }
+ 
+-// Disable TSAN for this function. It detects a benign race condition on mBodyPairs.
+-// mBodyPairs is a ring buffer per job: the owning job writes a pair and then does mWriteIdx++, other jobs check mWriteIdx before reading a pair.
+-// A reader copies a pair out of the buffer and only then claims it through a compare exchange on mReadIdx. If another job claimed the pair first,
+-// the owning job can already have reused that slot (the buffer wrapped around) while the reader was copying, so the copy can be torn.
+-// In that case the compare exchange fails and the copy is discarded, so the race is harmless.
+-JPH_TSAN_NO_SANITIZE
++// mBodyPairs is a ring buffer per job: the owning job writes a pair and then publishes mWriteIdx, other jobs check mWriteIdx before reading a pair.
++// A reader loads a pair and only then claims it through a compare exchange on mReadIdx. If another job claimed the pair first, the owning job can
++// already have reused that slot. In that case the compare exchange fails and the loaded pair is discarded.
+ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int inJobIndex)
+ {
+ #ifdef JPH_ENABLE_ASSERTS
+@@ -946,7 +948,8 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 											MyBodyPairCallback(PhysicsUpdateContext::Step *inStep, ContactAllocator &ioContactAllocator, int inJobIndex) :
+ 						mStep(inStep),
+ 						mContactAllocator(ioContactAllocator),
+-						mJobIndex(inJobIndex)
++						mJobIndex(inJobIndex),
++						mWriteSlot(PhysicsUpdateContext::sGetRingSlot(inStep->mBodyPairQueues[inJobIndex].mWriteIdx.load(memory_order_relaxed), inStep->mMaxBodyPairsPerQueue, inStep->mBodyPairsReciprocal))
+ 					{
+ 					}
+ 
+@@ -955,7 +958,8 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 					{
+ 						// Check if we have space in our write queue
+ 						PhysicsUpdateContext::BodyPairQueue &queue = mStep->mBodyPairQueues[mJobIndex];
+-						uint32 body_pairs_in_queue = queue.mWriteIdx - queue.mReadIdx;
++						uint32 write_idx = queue.mWriteIdx.load(memory_order_relaxed);
++						uint32 body_pairs_in_queue = write_idx - queue.mReadIdx.load(memory_order_acquire);
+ 						if (body_pairs_in_queue >= mStep->mMaxBodyPairsPerQueue)
+ 						{
+ 							// Buffer full, process the pair now
+@@ -964,8 +968,11 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 						else
+ 						{
+ 							// Store the pair in our own queue
+-							mStep->mContext->mBodyPairs[mJobIndex * mStep->mMaxBodyPairsPerQueue + queue.mWriteIdx % mStep->mMaxBodyPairsPerQueue] = inPair;
+-							++queue.mWriteIdx;
++							uint64 packed = uint64(inPair.mBodyA.GetIndexAndSequenceNumber()) | (uint64(inPair.mBodyB.GetIndexAndSequenceNumber()) << 32);
++							mStep->mContext->mBodyPairs[mJobIndex * mStep->mMaxBodyPairsPerQueue + mWriteSlot].store(packed, memory_order_relaxed);
++							uint32 next_slot = mWriteSlot + 1;
++							mWriteSlot = next_slot == mStep->mMaxBodyPairsPerQueue? 0 : next_slot;
++							queue.mWriteIdx.store(write_idx + 1, memory_order_release);
+ 						}
+ 					}
+ 
+@@ -973,6 +980,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 					PhysicsUpdateContext::Step *	mStep;
+ 					ContactAllocator &				mContactAllocator;
+ 					int								mJobIndex;
++					uint32							mWriteSlot;
+ 				};
+ 				MyBodyPairCallback add_pair(ioStep, contact_allocator, inJobIndex);
+ 
+@@ -1000,10 +1008,10 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 				PhysicsUpdateContext::BodyPairQueue &queue = ioStep->mBodyPairQueues[read_queue_idx];
+ 
+ 				// Get the next pair to process
+-				uint32 pair_idx = queue.mReadIdx;
++				uint32 pair_idx = queue.mReadIdx.load(memory_order_relaxed);
+ 
+ 				// If the pair hasn't been written yet
+-				if (pair_idx >= queue.mWriteIdx)
++				if (pair_idx >= queue.mWriteIdx.load(memory_order_acquire))
+ 				{
+ 					// Go to the next queue
+ 					read_queue_idx = (read_queue_idx + 1) % ioStep->mBodyPairQueues.size();
+@@ -1028,10 +1036,12 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 				}
+ 
+ 				// Copy the body pair out of the buffer
+-				const BodyPair bp = context->mBodyPairs[read_queue_idx * ioStep->mMaxBodyPairsPerQueue + pair_idx % ioStep->mMaxBodyPairsPerQueue];
++				uint32 read_slot = PhysicsUpdateContext::sGetRingSlot(pair_idx, ioStep->mMaxBodyPairsPerQueue, ioStep->mBodyPairsReciprocal);
++				uint64 packed = context->mBodyPairs[read_queue_idx * ioStep->mMaxBodyPairsPerQueue + read_slot].load(memory_order_relaxed);
++				const BodyPair bp(BodyID(uint32(packed)), BodyID(uint32(packed >> 32)));
+ 
+ 				// Mark this pair as taken
+-				if (queue.mReadIdx.compare_exchange_strong(pair_idx, pair_idx + 1))
++				if (queue.mReadIdx.compare_exchange_weak(pair_idx, pair_idx + 1, memory_order_acq_rel, memory_order_acquire))
+ 				{
+ 					// Process the actual body pair
+ 					ProcessBodyPair(contact_allocator, bp);
+diff --git a/Jolt/Physics/PhysicsUpdateContext.h b/Jolt/Physics/PhysicsUpdateContext.h
+index 01f4a14..e9a8573 100644
+--- a/Jolt/Physics/PhysicsUpdateContext.h
++++ b/Jolt/Physics/PhysicsUpdateContext.h
+@@ -46,6 +46,13 @@ public:
+ 		uint8				mPadding2[JPH_CACHE_LINE_SIZE - sizeof(atomic<uint32>)];///< Moved to own cache line to avoid conflicts with producer/consumer jobs
+ 	};
+ 
++	/// Calculates inIndex % mMaxBodyPairsPerQueue without a division (Lemire et al., exact for every 32 bit index and divisor)
++	static uint32			sGetRingSlot(uint32 inIndex, uint32 inLength, uint64 inReciprocal)
++	{
++		uint64 fraction = inReciprocal * inIndex;
++		return uint32(((fraction >> 32) * inLength + (((fraction & 0xffffffff) * inLength) >> 32)) >> 32);
++	}
++
+ 	using BodyPairQueues = StaticArray<BodyPairQueue, cMaxConcurrency>;
+ 
+ 	using JobMask = uint32;															///< A mask that has as many bits as we can have concurrent jobs
+@@ -87,6 +94,7 @@ public:
+ 		BodyPairQueues		mBodyPairQueues;										///< Queues in which to put body pairs that need to be tested by the narrowphase
+ 
+ 		uint32				mMaxBodyPairsPerQueue;									///< Amount of body pairs that we can queue per queue
++		uint64				mBodyPairsReciprocal;									///< See sGetRingSlot
+ 
+ 		atomic<JobMask>		mActiveFindCollisionJobs;								///< A bitmask that indicates which jobs are still active
+ 
+@@ -162,7 +170,7 @@ public:
+ 
+ 	Constraint **			mActiveConstraints = nullptr;							///< Constraints that were active at the start of the physics update step (activating bodies can activate constraints and we need a consistent snapshot). Only these constraints will be resolved.
+ 
+-	BodyPair *				mBodyPairs = nullptr;									///< A list of body pairs found by the broadphase
++	atomic<uint64> *		mBodyPairs = nullptr;									///< A list of body pairs found by the broadphase (body A in the low, body B in the high 32 bits)
+ 
+ 	BodyManager *			mBodyManager;											///< Keeps track of all bodies in the simulation
+ 	IslandBuilder *			mIslandBuilder;											///< Keeps track of connected bodies and builds islands for multithreaded velocity/position update

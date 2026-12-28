@@ -1,0 +1,19 @@
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+PASS matched columns=9216 rejected=1677 edges=451584 seed_words=552960 max_abs_vs_mode_f64=0.000487331
+  guards depth=1119 scatter=276 prefix=282 traces=1617
+  neutral_rgb=0 all_edges=49 storage_vs_pack_different_channels=132897/1806336
+  haze_f32 rgb=0 T=1 pack2x16float rgb=0 T=1
+  haze rgb=0 T=1 relative_rgb=-100.00000% abs_T=0.0231650
+  shadow=[-0.6328125, -0.6328125, 0.6328125] foreground=0.00030517578125 weak=0 tiny=0 green_0.10=0.125 green_0.09=0
+PASS fresh columns=9216 rejected=1677 edges=451584 seed_words=442368 max_abs_vs_mode_f64=0.000488611
+  guards depth=1119 scatter=276 prefix=282 traces=1617
+  neutral_rgb=0 all_edges=49 storage_vs_pack_different_channels=156275/1806336
+  haze_f32 rgb=0.023170599713921547 T=0.9768323302268982 pack2x16float rgb=0.0231781005859375 T=0.97705078125
+  haze rgb=0.023162841796875 T=0.9765625 relative_rgb=-0.00921% abs_T=0.0002725
+  shadow=[-0.6328125, -0.6328125, 0.6328125] foreground=0.00030517578125 weak=0 tiny=0.000244140625 green_0.10=0.125 green_0.09=0
+PASS dense columns=9216 rejected=1677 edges=451584 seed_words=0 max_abs_vs_mode_f64=0.000480471
+  guards depth=1119 scatter=0 prefix=558 traces=1617
+  neutral_rgb=0 all_edges=49 storage_vs_pack_different_channels=250793/1806336
+  haze_f32 rgb=0.023164942860603333 T=0.9768323302268982 pack2x16float rgb=0.023162841796875 T=0.97705078125
+  haze rgb=0.023162841796875 T=0.9765625 relative_rgb=-0.00921% abs_T=0.0002725
+  shadow=[-0.6318359375, -0.6318359375, 0.6318359375] foreground=0.0003063678741455078 weak=0.00099945068359375 tiny=0.000244140625 green_0.10=0.06317138671875 green_0.09=0.056884765625

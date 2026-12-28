@@ -1,0 +1,45 @@
+rows=56169 inside=9 far=21941 proximity=0 closest=34219 mover_supports=165471 ties=46147 lengths={2: 6693, 3: 45835, 4: 3635, 5: 4, 10: 2} native_diffs=9 closest_diffs=[7, 8, 9, 3]
+control h=1 calls=0 sequence= transforms=0
+control h=1 calls=1 sequence=a transforms=1
+control h=1 calls=3 sequence=bbb transforms=1
+control h=1 calls=2 sequence=ba transforms=2
+control h=1 calls=4 sequence=abab transforms=2
+control h=0.001 calls=3 sequence=bab transforms=2
+stock_diff row=996 split=Closest([0, 3205287116, 0], [3194854613, 3205508441, 1058219350], [3200229249, 3165539813, 1064129790], 1058977874) stock=Closest([0, 3205287117, 0], [3194854614, 3205508442, 1058219350], [3200229251, 3165539834, 1064129790], 1058977874)
+stock_diff row=5834 split=Closest([0, 3205287117, 0], [3197008415, 3206275226, 1057818617], [3202731323, 3183643623, 1063483448], 1058977874) stock=Closest([0, 3205287117, 0], [3197008415, 3206275226, 1057818617], [3202731322, 3183643625, 1063483448], 1058977874)
+stock_diff row=41884 split=Closest([0, 1045139589, 0], [3196467170, 1045139586, 1053679444], [3205222283, 3007840256, 1062630220], 1056293521) stock=Closest([0, 1045139585, 0], [3196467170, 1045139587, 1053679444], [3205222283, 864376148, 1062630219], 1056293520)
+stock_diff row=50226 split=Closest([0, 1051645297, 0], [1055127298, 1051645297, 1054664791], [1060624311, 2147483648, 1060251323], 1058977873) stock=Closest([0, 1051645296, 0], [1055127296, 1051645296, 1054664791], [1060624312, 2983097247, 1060251324], 1058977873)
+stock_diff row=52949 split=Closest([0, 1052857941, 0], [1055578408, 1052857941, 1054184266], [1060988111, 2999874462, 1059863803], 1058977874) stock=Closest([0, 1052857939, 0], [1055578408, 1052857940, 1054184267], [1060988111, 2147483648, 1059863803], 1058977874)
+stock_diff row=53015 split=Closest([0, 3185198032, 0], [3197494727, 3185198028, 1054607467], [3205505499, 866728721, 1062441455], 1057300152) stock=Closest([0, 3185198039, 0], [3197494728, 3185198031, 1054607466], [3205505501, 871769953, 1062441455], 1057300153)
+stock_diff row=53981 split=Closest([0, 1033932782, 0], [3189217657, 1033932775, 1060568861], [3192892329, 3008402990, 1065004577], 1060823367) stock=Closest([0, 1033932774, 0], [3189217656, 1033932775, 1060568862], [3192892327, 833574828, 1065004577], 1060823368)
+stock_diff row=54154 split=Closest([0, 3196397686, 0], [3193215943, 3196397686, 1058377279], [3198907742, 2994800706, 1064384515], 1058977875) stock=Closest([0, 3196397686, 0], [3193215941, 3196397685, 1058377279], [3198907743, 2147483648, 1064384514], 1058977875)
+stock_diff row=54637 split=Closest([0, 1043275324, 0], [1052274763, 1043275328, 1054574114], [1059368293, 862229063, 1061421286], 1057971242) stock=Closest([0, 1043275327, 0], [1052274764, 1043275328, 1054574113], [1059368295, 862229063, 1061421285], 1057971242)
+sequence=aa transforms=1 rows=341
+sequence=aaa transforms=1 rows=1331
+sequence=aaba transforms=2 rows=10
+sequence=aabb transforms=2 rows=8
+sequence=aabba transforms=2 rows=2
+sequence=aabbb transforms=2 rows=1
+sequence=ab transforms=2 rows=81
+sequence=aba transforms=2 rows=1657
+sequence=abaa transforms=2 rows=698
+sequence=abab transforms=2 rows=262
+sequence=abb transforms=2 rows=18130
+sequence=abba transforms=2 rows=489
+sequence=abbaaabaaa transforms=2 rows=1
+sequence=abbb transforms=2 rows=660
+sequence=ba transforms=2 rows=2737
+sequence=baa transforms=2 rows=465
+sequence=baaa transforms=2 rows=204
+sequence=baaaaabaaa transforms=2 rows=1
+sequence=baab transforms=2 rows=234
+sequence=bab transforms=2 rows=22087
+sequence=baba transforms=2 rows=433
+sequence=babab transforms=2 rows=1
+sequence=babb transforms=2 rows=603
+sequence=bb transforms=1 rows=3534
+sequence=bba transforms=2 rows=6
+sequence=bbaa transforms=2 rows=19
+sequence=bbab transforms=2 rows=15
+sequence=bbb transforms=1 rows=2159
+rows=56169 supports=165471 transforms=104973 hits=60498 payload_bytes=24 mask_bytes=1 slots_bytes=28 mover_bytes=32 memo_bytes=64 stock_diffs=9 sha256=21259425095b6c31819537441717f39eed47b4c9b46dab2ff92104a30f62f1db

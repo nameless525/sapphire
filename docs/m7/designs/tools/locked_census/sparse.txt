@@ -1,0 +1,50 @@
+Darwin 27.0.0 arm64
+Apple clang version 17.0.0 (clang-1700.6.3.2)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off mixed.cpp
+All 524289 producer masses, every single-unit veto position, separate and aliased outputs matched.
+Saved fixture zero matched both independent scalar incident results.
+saved 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+dense 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+producer 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+alternating 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+first 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+last 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+101 shuffled rounds x 1024 calls, 32 warmups. Numeric directory. No WU credit.
+family      detail          base ns median/p95/max   trial ns median/p95/max   paired change
+saved       scalar-detail   397.79   409.75   427.98   300.90   312.17   333.78  -24.27%
+saved       442-detail      393.80   405.15   428.75   300.38   311.24   323.24  -23.70%
+dense       scalar-detail   396.00   411.13   424.80   398.52   410.03   426.43   +0.24%
+dense       442-detail      393.27   408.16   419.07   394.12   408.08   419.31   +0.53%
+producer    scalar-detail   403.44   415.00   435.87   306.88   322.47   344.56  -23.47%
+producer    442-detail      400.07   421.26   442.95   306.11   320.03   332.80  -23.33%
+alternating scalar-detail   397.87   412.60   436.08   342.16   358.52   364.01  -14.32%
+alternating 442-detail      396.69   415.36   455.20   340.78   355.63   384.64  -14.09%
+first       scalar-detail   397.18   407.88   419.27   398.03   411.62   425.13   +0.50%
+first       442-detail      394.78   407.02   419.23   397.05   409.38   414.51   +0.71%
+last        scalar-detail   398.36   413.00   426.31   413.62   426.27   446.90   +3.88%
+last        442-detail      396.00   413.41   425.29   412.60   427.33   441.77   +4.27%
+Darwin 27.0.0 arm64
+Apple clang version 17.0.0 (clang-1700.6.3.2)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off mixed.cpp
+All 524289 producer masses, every single-unit veto position, separate and aliased outputs matched.
+Saved fixture zero matched both independent scalar incident results.
+saved 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+dense 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+producer 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+alternating 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+first 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+last 20 fixtures x 2 route verdicts x 4 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+101 shuffled rounds x 1024 calls, 32 warmups. Numeric directory. No WU credit.
+family      detail          base ns median/p95/max   trial ns median/p95/max   paired change
+saved       scalar-detail   403.89   422.04   426.07   305.22   322.92   329.39  -24.45%
+saved       442-detail      398.97   421.22   433.84   304.73   327.19   330.20  -23.71%
+dense       scalar-detail   403.24   426.64   474.69   404.42   420.65   474.85   +0.38%
+dense       442-detail      399.09   418.62   484.17   400.96   421.39   453.25   +0.52%
+producer    scalar-detail   404.26   413.05   426.35   308.92   317.91   323.53  -23.68%
+producer    442-detail      403.56   414.67   418.25   310.22   320.68   329.87  -23.42%
+alternating scalar-detail   406.21   413.98   431.44   347.41   359.66   371.83  -14.38%
+alternating 442-detail      407.15   419.47   434.12   350.79   359.17   371.66  -13.97%
+first       scalar-detail   406.09   411.87   415.57   407.59   413.09   551.03   +0.24%
+first       442-detail      400.88   412.31   596.31   403.81   412.15   442.18   +0.70%
+last        scalar-detail   404.70   426.23   438.31   420.57   441.94   452.72   +4.03%
+last        442-detail      403.32   424.32   450.56   419.88   442.22   484.54   +3.98%

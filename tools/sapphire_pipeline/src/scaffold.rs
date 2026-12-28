@@ -3,7 +3,7 @@
 //!
 //! `sapphire_pipeline new-character --model <vrm|glb|fbx> [--out <dir>] [--role <role>]
 //! [--preset <file>] [--part <slot>=<part>]…` does what a person did by hand before it, copying a
-//! worked character's documents and making every ID afresh (m6-handoff's "A playable kind", step 1):
+//! worked character's documents and making every ID afresh (docs/how-to-add.md's "A playable kind", step 1):
 //!
 //! 1. **The model** is copied into `--out` (the model's own folder when left out), unless it is there.
 //! 2. **Its sidecar** starts from a preset ([`crate::preset`]): the document `--preset` names, or the

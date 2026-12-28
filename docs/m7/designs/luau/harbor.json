@@ -1,0 +1,26 @@
+{
+  "action": {
+    "key": "whistle",
+    "context": "play",
+    "route": "project_action",
+    "owner": "whistle_input",
+    "listener": "whistle"
+  },
+  "quest": {
+    "key": "harbor_watch",
+    "repeatable": true,
+    "start_on_first_rise": "signal_heard",
+    "initial": "recover_lens",
+    "on_fail": "light_beacon",
+    "lights": 2,
+    "reward_per_completion": 1
+  },
+  "public_flags": ["signal_heard", "used_diagram", "harbor_veteran"],
+  "diagram": "beacon_diagram",
+  "grants": {
+    "whistle_input": ["Stage.input"],
+    "whistle": ["sapphire.world", "sapphire.events", "sapphire.coop", "sapphire.flow"],
+    "quest": ["sapphire.events", "sapphire.quest", "sapphire.flow"],
+    "beacon": ["sapphire.world", "sapphire.save", "sapphire.events", "sapphire.quest", "sapphire.codex", "sapphire.flow"]
+  }
+}

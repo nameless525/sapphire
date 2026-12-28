@@ -1,0 +1,12 @@
+Sharp-box research probe
+
+compat.rs adapts numerical decisions from parry3d 0.31.1 by Sébastien Crozet
+and contributors (https://github.com/dimforge/parry), Apache License 2.0.
+See LICENSE-APACHE. The source is the crate pinned by the M6 Cargo.lock
+(SHA-256 7b626edc0b497dba4bdf6e1e0797895294ed9f61dac2bd28cb5d34d37ad2ca7e).
+The simplex, projection and support routines are rewritten for a single
+shape pair, using fixed arrays, table-driven feature tests and glam.
+
+The contact, cast and response policies adapt Sapphire M6 a73ae4f by
+nameless525 (https://github.com/nameless525/sapphire), MIT, see LICENSE-MIT.
+They are specialized to one static target and at most one movement sweep.

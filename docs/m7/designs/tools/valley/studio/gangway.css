@@ -1,0 +1,180 @@
+/* Studio's quay trial. Keep the timeline, camera and live hold in reach
+   of the scene even when the ledger drops below it on narrow screens. */
+.gangway-compare {flex:none}
+.gangway-presets, .gangway-playback, .gangway-heading, .gangway-jumps,
+.gangway-camera, .gangway-camera label, .gangway-adjust, .gangway-result dl {
+  display:flex; gap:7px; align-items:center;
+}
+.gangway-presets {margin-top:7px;gap:4px}
+.gangway-presets button {min-height:42px}
+.gangway-layout {display:grid; grid-template-columns:minmax(0,1fr) minmax(340px,29%); align-items:start; gap:24px}
+.gangway-stage, .gangway-desk, .gangway-choice, .gangway-ledger {min-width:0}
+.gangway-stage figure {overflow:hidden; border-radius:13px; color:var(--card); background:#133d33}
+.gangway-scene {display:block; width:100%; height:clamp(315px,29vw,428px); cursor:grab; touch-action:pan-y}
+.gangway-scene:active {cursor:grabbing}
+.gangway-camera {padding:8px 18px; justify-content:space-between; color:var(--ink); background:#e4ebde; font-size:.88rem}
+.gangway-camera label {font-weight:550}
+.gangway-camera select {padding:5px 8px; font-size:.87rem; min-height:32px}
+.gangway-camera input {width:clamp(82px,9vw,134px); min-height:28px; margin:0; cursor:ew-resize}
+.gangway-orbit span {min-width:4ch; text-align:right; font:.82rem var(--mono)}
+.gangway-caption {padding:14px 20px; min-height:83px; display:grid; grid-template-columns:151px 1fr; align-items:center; gap:16px; line-height:1.45}
+.gangway-caption strong {font:normal 1.48rem/1.08 var(--serif); color:#fad391; letter-spacing:-.03em}
+.gangway-playback {margin:13px 0 9px}
+.gangway-play {min-width:77px}
+.gangway-step {font-size:1rem; padding:5px 10px; min-width:38px}
+.gangway-rate {padding-inline:8px}
+.gangway-live {min-width:95px; color:#754416; background:#f9e4b2; border-color:#dbb475}
+.gangway-live:not(:disabled):hover {background:#f6d991; border-color:#865724}
+.gangway-time {margin-left:auto; display:flex; gap:15px; align-items:center; font:.87rem var(--mono)}
+.gangway-time span:first-child {color:var(--muted)}
+.gangway-chart {display:grid; align-items:center; grid-template-columns:auto 1fr; gap:3px}
+.gangway-track {height:76px; position:relative}
+.gangway-track svg {position:absolute; inset:6px; width:calc(100% - 12px); height:64px; background:#e5e7de; border-radius:5px; overflow:hidden}
+.gangway-track input {appearance:none; border:none; background:none; width:100%; height:100%; inset:0; position:absolute; margin:0; cursor:ew-resize}
+.gangway-track input::-webkit-slider-thumb {
+  appearance:none; width:12px; height:74px; border:3px solid var(--card); background:var(--ink);
+  border-radius:4px; box-shadow:0 0 0 1px var(--ink);
+}
+.gangway-track input::-moz-range-thumb {
+  width:6px; height:68px; border:3px solid var(--card); background:var(--ink);
+  border-radius:4px; box-shadow:0 0 0 1px var(--ink);
+}
+.gangway-ticket {width:23px; height:23px; display:inline-grid; place-items:center; border-radius:50%; font:650 .84rem/1 var(--mono); color:white}
+.gangway-0 {background:#155e4a}
+.gangway-1 {background:#9e4124}
+.gangway-keys {display:grid; gap:1px}
+.gangway-keys span {height:15px; width:15px; font-size:.72rem}
+.gangway-jumps {flex-wrap:wrap; gap:5px; margin:9px 0 10px}
+.gangway-jumps button {
+  font-size:.85rem; min-height:34px; padding:6px 8px; background:transparent; border-color:#c8d1c6; color:var(--pine);
+}
+.gangway-jumps button::before {content:attr(value); margin-right:6px; font:.78rem var(--mono)}
+.gangway-jumps button[aria-current] {background:var(--wash); border-color:#719887}
+#gangway-live-help {max-width:76ch}
+.gangway-desk {border:1px solid var(--line); border-radius:13px; overflow:hidden; background:var(--card)}
+.gangway-choice,.gangway-ledger {padding:22px}
+.gangway-choice {background:#e5ecdf}
+.gangway-heading {justify-content:space-between; margin:5px 0 11px}
+.gangway-heading strong {font:630 1.33rem var(--mono); color:var(--pine)}
+.gangway-desk h2 {font-size:1.85rem}
+.gangway-adjust {gap:12px}
+.gangway-adjust button {padding:4px; font-size:1.1rem; width:38px; flex:none}
+.gangway-adjust input {margin:0; min-height:34px; flex:1; min-width:0; cursor:ew-resize}
+.gangway-result p {font-size:.96rem; line-height:1.45; margin-top:14px; min-height:4.35em; color:#2e4e42}
+.gangway-result dl {border-top:1px solid #c3d0bf; padding-top:12px; margin:13px 0 0; justify-content:space-between; gap:18px}
+.gangway-result dl div {flex:1; display:flex; gap:7px; align-items:center; justify-content:space-between}
+.gangway-result dt {font-size:.9rem}
+.gangway-result dd {margin:0; font:600 .99rem var(--mono)}
+.gangway-ledger h2 {margin:6px 0 11px}
+#gangway th, #gangway td {text-align:right; padding:9px 2px; font-size:.91rem}
+#gangway th:first-child {text-align:left}
+#gangway thead th {font-size:.82rem; font-weight:520; color:var(--muted)}
+#gangway .gangway-ledger td {padding-block:5px}
+.gangway-ledger td button {color:var(--pine); padding:6px; min-width:56px; min-height:36px; font-family:var(--mono)}
+.gangway-ledger .mini {margin-top:14px}
+.gangway-reading {margin:25px 0 38px}
+.gangway-reading>div, .gangway-proof-grid {display:grid; grid-template-columns:1fr 1fr; align-items:start; gap:42px}
+.gangway-reading p,.gangway-proof details p,.gangway-reason {color:#435950; margin-bottom:9px; max-width:89ch}
+.gangway-proof {border-top:2px solid var(--ink); padding-top:26px}
+.gangway-proof h2 {margin:7px 0 9px; font-size:clamp(1.97rem,3.15vw,2.86rem)}
+.gangway-proof .dek {max-width:84ch}
+.gangway-proof-grid {margin:23px 0 15px; gap:24px; grid-template-columns:minmax(0,1.08fr) minmax(0,1fr)}
+.gangway-proof-grid>div {min-width:0; border:1px solid var(--line); border-radius:12px; padding:20px 22px; background:var(--card)}
+.gangway-proof-grid .mini {margin:8px 0 15px; max-width:56ch}
+.gangway-orders {display:grid; grid-template-columns:1fr 1fr; gap:8px}
+.gangway-orders button {display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:.89rem; padding:9px 12px}
+.gangway-orders button>span {display:flex; gap:5px}
+.gangway-orders button[aria-pressed=true] {background:#e3eddf; border-color:var(--pine); color:var(--pine); box-shadow:inset 0 0 0 1px var(--pine)}
+.gangway-orders button[aria-pressed=true]:hover {background:#d8e7d3; color:var(--pine)}
+.gangway-proof-grid .gangway-attack {background:#f5ebe0; border-color:#e4d7ca}
+.gangway-attack .kicker {color:var(--rust)}
+.gangway-attack h3 {font:normal 1.8rem/1.15 var(--serif); color:#8a391e; letter-spacing:-.03em; margin:6px 0 10px}
+.gangway-attack p {max-width:62ch; font-size:.94rem}
+.gangway-attack table {margin-top:9px}
+#gangway .gangway-attack td,#gangway .gangway-attack th {padding:5px 2px; border-color:#dbcec1}
+#gangway .gangway-attack tr:last-child td {color:#8a391e; font-weight:680; border:none}
+#gangway .gangway-attack tbody tr:last-child th {border:none}
+.gangway-reason {max-width:100ch; margin:21px 0}
+@media(max-width:1200px) {
+  .gangway-layout {grid-template-columns:minmax(0,1fr) 322px; gap:17px}
+  .gangway-caption {grid-template-columns:126px 1fr; padding:13px 16px; gap:12px; min-height:91px}
+  .gangway-choice,.gangway-ledger {padding:17px 16px}
+  .gangway-proof-grid {gap:14px}
+  .gangway-orders button {padding-inline:8px}
+  .gangway-time {display:block; line-height:1.4; text-align:right; font-size:.82rem}
+  .gangway-time span {display:block}
+}
+@media(max-width:1040px) {
+  #gangway .intro {gap:16px}
+  .gangway-camera {padding:8px 11px}
+  .gangway-camera input {width:78px}
+  .gangway-camera label {gap:5px}
+  .gangway-presets button {padding-inline:10px}
+  .gangway-orders button {flex-direction:column; gap:5px}
+}
+@media(max-width:960px) {
+  .gangway-layout {grid-template-columns:minmax(0,1fr)}
+  .gangway-desk {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .gangway-choice,.gangway-ledger {padding:18px}
+  .gangway-scene {height:clamp(282px,43vw,395px)}
+  .gangway-caption {min-height:78px; grid-template-columns:146px 1fr}
+  .gangway-proof-grid>div {padding:16px}
+  .gangway-reading>div {grid-template-columns:minmax(0,1fr); gap:18px}
+}
+@media(max-width:790px) {
+  #gangway .intro {align-items:start; flex-direction:column; gap:13px}
+  .gangway-presets {margin-top:5px}
+  .gangway-proof-grid, .gangway-desk {grid-template-columns:minmax(0,1fr)}
+  .gangway-orders button {flex-direction:row; gap:5px}
+  .gangway-result p {min-height:0}
+  .gangway-result dl {max-width:365px}
+  .gangway-result dd {font-size:.95rem}
+}
+@media(max-width:630px) {
+  .gangway-scene {height:clamp(224px,64vw,290px)}
+  .gangway-camera {flex-wrap:wrap; padding:6px 11px; gap:6px; font-size:.85rem}
+  .gangway-contact {width:100%; order:3; text-align:center; font-size:.82rem}
+  .gangway-caption {display:block; min-height:116px; padding:12px 14px; font-size:.92rem}
+  .gangway-caption strong {display:block; margin-bottom:5px; font-size:1.28rem}
+  .gangway-playback {flex-wrap:wrap; gap:5px; margin-top:9px}
+  .gangway-play,.gangway-live {padding-inline:5px; min-width:62px; font-size:.86rem}
+  .gangway-live {min-width:77px}
+  .gangway-step {padding-inline:5px; min-width:33px}
+  .gangway-rate {padding-inline:3px; font-size:.85rem}
+  .gangway-time {font-size:.76rem}
+  .gangway-choice,.gangway-ledger {padding:16px}
+  .gangway-reading {margin:16px 0 22px}
+  .gangway-orders button {flex-direction:column; gap:6px}
+  .gangway-jumps {margin-top:6px}
+  .gangway-jumps button {padding-inline:6px}
+  #gangway .gangway-reading td,#gangway .gangway-reading th {font-size:.83rem}
+}
+@media(max-width:440px) {
+  #gangway .intro {margin:20px 0 15px}
+  #gangway h1 {font-size:2.25rem}
+  #gangway .dek {font-size:.96rem}
+  .gangway-compare {width:100%}
+  .gangway-presets button {flex:1; min-height:38px; padding-inline:5px}
+  .gangway-time {display:flex; padding-top:3px; width:100%; justify-content:space-between; font-size:.8rem}
+  .gangway-live {margin-left:auto}
+  .gangway-rate {flex:1; min-width:0; max-width:70px}
+  .gangway-camera label:first-child {font-size:0; gap:0}
+  .gangway-camera select {font-size:.87rem}
+  .gangway-orbit input {width:68px}
+  .gangway-jumps {gap:4px}
+  .gangway-jumps button {font-size:.82rem}
+  .gangway-proof-grid>div {padding:13px}
+  #gangway .gangway-ledger td {font-size:.86rem}
+  .gangway-attack h3 {font-size:1.5rem}
+}
+@media(max-width:360px) {
+  .gangway-choice,.gangway-ledger {padding:13px}
+  #gangway .gangway-reading td,#gangway .gangway-reading th {font-size:.76rem}
+  .gangway-orders button {padding-inline:5px}
+  .gangway-orders button>span {gap:3px}
+  .gangway-playback {gap:4px}
+}
+@media print {
+  .gangway-playback,.gangway-jumps,.gangway-adjust,.gangway-orbit {display:none}
+  .gangway-proof,.gangway-layout {break-inside:avoid}
+}

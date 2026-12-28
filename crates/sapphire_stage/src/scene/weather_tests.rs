@@ -145,14 +145,14 @@ fn starting_a_run_over_allocates_nothing() {
     }
 }
 
-/// The "Zone weather" recipe in `docs/m6-handoff.md` (M6 Y6), walked from its own documents: its weather document
+/// The "Zone weather" recipe in `docs/how-to-add.md` (M6 Y6), walked from its own documents: its weather document
 /// of the zone's own states and the plan of its zone's document (a schedule, a region and a story beat) cook into a
 /// zone, which the stage reads as a trip does; the schedule shows outside the region, the region's state inside it,
 /// and the flag the recipe's script sets brings the gale, held to its state, over both. An edit to the recipe's
 /// documents is an edit to this test's.
 #[test]
 fn the_zone_weather_recipe_walks_from_its_documents() {
-    let handoff = include_str!("../../../../docs/m6-handoff.md");
+    let handoff = include_str!("../../../../docs/how-to-add.md");
     let start = handoff.find("### Zone weather: ").expect("the recipe");
     let recipe = &handoff[start..];
     let recipe = &recipe[..recipe[4..].find("\n### ").map_or(recipe.len(), |end| end + 4)];

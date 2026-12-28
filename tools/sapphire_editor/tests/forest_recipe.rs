@@ -1,4 +1,4 @@
-//! The recipe "A plant" and "A forest" of docs/m6-handoff.md walked as a person would (M6 G8, exit test 11): a tree
+//! The recipe "A plant" and "A forest" of docs/how-to-add.md walked as a person would (M6 G8, exit test 11): a tree
 //! and a grass no one else has, a wood of them on a terrain of its own, the cook, a glade stroked in both, and the
 //! cook again. It reads the commands from the document's own `sh` blocks and runs them in the order they stand, on a
 //! repository holding what a reader's does before the first one: nothing of the walk's in `content/`, no cook, and no
@@ -36,7 +36,7 @@ const WALK: &str = "tools/sapphire_editor/walks/ember_wood";
 /// Where the recipe puts the zone, from the repository's root.
 const ZONE: &str = "content/zones/ember_wood";
 /// The document, and the headings its two recipes stand between.
-const RECIPE: &str = "docs/m6-handoff.md";
+const RECIPE: &str = "docs/how-to-add.md";
 const FROM: &str = "### A plant: ";
 const TO: &str = "### A zone's look: ";
 

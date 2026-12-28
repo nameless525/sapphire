@@ -1,0 +1,10 @@
+[package]
+name = "m7-transfer-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "m7-transfer-probe"
+
+[dependencies]
+pollster = "=1.0.1"
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "metal"] }

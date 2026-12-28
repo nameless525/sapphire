@@ -1,0 +1,15 @@
+--- a/crates/sapphire_body_pose/src/graph/v2_tests.rs
++++ b/crates/sapphire_body_pose/src/graph/v2_tests.rs
+@@ -135,7 +135,11 @@
+         let sampled = sample::SAMPLED.with(std::cell::Cell::get) - before;
+         shown.write(&[u8::from(changed)]);
+         shown.write(&sampled.to_le_bytes());
+-        shown.write(player.state().to_string().as_bytes());
++        // The v1 pin hashes the spelling. Name displays its numeric hash in release builds.
++        let state = player.state();
++        let label = player.label(state).expect("bound state has a label");
++        assert_eq!(Name::new(label), state, "wrong state name at frame {frame}");
++        shown.write(label.as_bytes());
+         let stats = player.stats();
+         for count in [stats.transitions, stats.unmapped_moves, stats.missing_clips, player.teleports()] {
+             shown.write(&count.to_le_bytes());

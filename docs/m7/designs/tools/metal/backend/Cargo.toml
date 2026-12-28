@@ -1,0 +1,14 @@
+[package]
+name = "m7-metal-backend"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "m7-metal-backend"
+
+[dependencies]
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "metal"] }
+pollster = "=1.0.1"
+objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLResource", "MTLTexture", "MTLPixelFormat", "MTLDevice", "MTLAllocation"] }
+
+[profile.dev]
+debug = 0

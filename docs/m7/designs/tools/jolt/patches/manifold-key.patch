@@ -1,0 +1,75 @@
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 6cf2b07..bc6995f 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -1137,6 +1137,8 @@ void PhysicsSystem::ProcessBodyPair(ContactAllocator &ioContactAllocator, const
+ 			{
+ 			public:
+ 				Vec3				mFirstWorldSpaceNormal;
++				uint64				mKey1;
++				uint64				mKey2;
+ 			};
+ 
+ 			// A temporary structure that allows us to keep track of the all manifolds between this body pair
+@@ -1187,11 +1189,17 @@ void PhysicsSystem::ProcessBodyPair(ContactAllocator &ioContactAllocator, const
+ 					// Calculate normal
+ 					Vec3 world_space_normal = inResult.mPenetrationAxis.Normalized();
+ 
++					// Hits with different keys never share a manifold
++					ManifoldKeyFunction key_function = mSystem->mManifoldKeyFunction;
++					uint64 key1 = key_function != nullptr? key_function(*mBody1, inResult.mSubShapeID1) : 0;
++					uint64 key2 = key_function != nullptr? key_function(*mBody2, inResult.mSubShapeID2) : 0;
++
+ 					// Check if we can add it to an existing manifold
+ 					Manifolds::iterator manifold;
+ 					float contact_normal_cos_max_delta_rot = mSystem->mPhysicsSettings.mContactNormalCosMaxDeltaRotation;
+ 					for (manifold = mManifolds.begin(); manifold != mManifolds.end(); ++manifold)
+-						if (world_space_normal.Dot(manifold->mFirstWorldSpaceNormal) >= contact_normal_cos_max_delta_rot)
++						if (manifold->mKey1 == key1 && manifold->mKey2 == key2
++							&& world_space_normal.Dot(manifold->mFirstWorldSpaceNormal) >= contact_normal_cos_max_delta_rot)
+ 						{
+ 							// Update average normal
+ 							manifold->mWorldSpaceNormal += world_space_normal;
+@@ -1214,12 +1222,12 @@ void PhysicsSystem::ProcessBodyPair(ContactAllocator &ioContactAllocator, const
+ 								return;
+ 
+ 							// Replace the manifold
+-							*manifold = { { mBody1->GetCenterOfMassPosition(), world_space_normal, inResult.mPenetrationDepth, inResult.mSubShapeID1, inResult.mSubShapeID2, { }, { } }, world_space_normal };
++							*manifold = { { mBody1->GetCenterOfMassPosition(), world_space_normal, inResult.mPenetrationDepth, inResult.mSubShapeID1, inResult.mSubShapeID2, { }, { } }, world_space_normal, key1, key2 };
+ 						}
+ 						else
+ 						{
+ 							// Not full, create new manifold
+-							mManifolds.push_back({ { mBody1->GetCenterOfMassPosition(), world_space_normal, inResult.mPenetrationDepth, inResult.mSubShapeID1, inResult.mSubShapeID2, { }, { } }, world_space_normal });
++							mManifolds.push_back({ { mBody1->GetCenterOfMassPosition(), world_space_normal, inResult.mPenetrationDepth, inResult.mSubShapeID1, inResult.mSubShapeID2, { }, { } }, world_space_normal, key1, key2 });
+ 							manifold = mManifolds.end() - 1;
+ 						}
+ 					}
+diff --git a/Jolt/Physics/PhysicsSystem.h b/Jolt/Physics/PhysicsSystem.h
+index b244a51..99639d5 100644
+--- a/Jolt/Physics/PhysicsSystem.h
++++ b/Jolt/Physics/PhysicsSystem.h
+@@ -81,6 +81,13 @@ public:
+ 	void						SetCombineRestitution(ContactConstraintManager::CombineFunction inCombineRestitution) { mContactManager.SetCombineRestitution(inCombineRestitution); }
+ 	ContactConstraintManager::CombineFunction GetCombineRestitution() const					{ return mContactManager.GetCombineRestitution(); }
+ 
++	/// Key of a sub shape for manifold reduction (e.g. its material, or its material and chunk). When set, a hit only joins a manifold when the keys
++	/// on both bodies are equal to those of the hit that started the manifold. The function runs on the physics jobs and must be pure.
++	/// The default (nullptr) ignores the keys. Bodies that are in contact need InvalidateContactCache after a change.
++	using ManifoldKeyFunction = uint64 (*)(const Body &inBody, const SubShapeID &inSubShapeID);
++	void						SetManifoldKeyFunction(ManifoldKeyFunction inFunction)		{ mManifoldKeyFunction = inFunction; }
++	ManifoldKeyFunction			GetManifoldKeyFunction() const								{ return mManifoldKeyFunction; }
++
+ 	/// Set/get the shape filter that will be used during simulation. This can be used to exclude shapes within a body from colliding with each other.
+ 	/// E.g. if you have a high detail and a low detail collision model, you can attach them to the same body in a StaticCompoundShape and use the ShapeFilter
+ 	/// to exclude the high detail collision model when simulating and exclude the low detail collision model when casting rays. Note that in this case
+@@ -366,6 +373,9 @@ private:
+ 	/// The collision function that is used to collide two shapes during simulation
+ 	SimCollideBodyVsBody		mSimCollideBodyVsBody = &sDefaultSimCollideBodyVsBody;
+ 
++	/// Optional key that hits must share to be merged into one manifold
++	ManifoldKeyFunction			mManifoldKeyFunction = nullptr;
++
+ 	/// Simulation settings
+ 	PhysicsSettings				mPhysicsSettings;
+ 

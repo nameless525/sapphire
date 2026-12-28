@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light">
+  <title>Valley field studies · Sapphire M7</title>
+  <link rel="stylesheet" href="tools/valley/studio/lab.css">
+  <link rel="stylesheet" href="tools/valley/studio/load.css">
+  <link rel="stylesheet" href="tools/valley/studio/workshops.css">
+  <link rel="stylesheet" href="tools/valley/studio/kettle.css">
+  <link rel="stylesheet" href="tools/valley/studio/gangway.css">
+  <link rel="stylesheet" href="tools/valley/studio/bylaw.css">
+  <link rel="stylesheet" href="tools/valley/studio/bronze.css">
+  <script defer src="tools/valley/studio/winter.js"></script>
+  <script defer src="tools/valley/studio/atlas.js"></script>
+  <script defer src="tools/valley/studio/load-data.js"></script>
+  <script defer src="tools/valley/studio/swivel-data.js"></script>
+  <script defer src="tools/valley/studio/swivel.js"></script>
+  <script defer src="tools/valley/studio/load.js"></script>
+  <script defer src="tools/valley/studio/optics.js"></script>
+  <script defer src="tools/valley/studio/hook.js"></script>
+  <script defer src="tools/valley/studio/shade.js"></script>
+  <script defer src="tools/valley/studio/kettle.js"></script>
+  <script defer src="tools/valley/studio/gangway-data.js"></script>
+  <script defer src="tools/valley/studio/gangway-walk.js"></script>
+  <script defer src="tools/valley/studio/gangway-scene.js"></script>
+  <script defer src="tools/valley/studio/gangway.js"></script>
+  <script defer src="tools/valley/studio/bylaw-data.js"></script>
+  <script defer src="tools/valley/studio/bylaw.js"></script>
+  <script defer src="tools/valley/studio/bronze-data.js"></script>
+  <script defer src="tools/valley/studio/bronze.js"></script>
+  <script defer src="tools/valley/studio/lab.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the experiment</a>
+<header>
+  <div class="mast frame">
+    <a class="brand" href="#winter" aria-label="Sapphire Valley field studies">
+      <svg width="38" height="36" viewBox="0 0 38 36" aria-hidden="true">
+        <path fill="#efca8d" d="M0 12 10 2h18l10 10-19 22z"/>
+        <path fill="#a7cdb5" d="M0 12h11l8 22zM27 12l-8 22 19-22z"/>
+        <path fill="#619f8b" d="m0 12 10-10 1 10zM19 2l8 10 1-10zM11 12h16l-8 22z"/>
+        <path fill="#e0ede1" d="M11 12 19 2H10zM28 2l-1 10h11z"/>
+      </svg>
+      <span>Sapphire <small>M7</small></span>
+    </a>
+    <nav aria-label="Field studies">
+      <a href="#winter" aria-current="page">Winter freight</a>
+      <a href="#kettle">Two minutes</a>
+      <a href="#gangway">Gangway</a>
+      <a href="#alley">Alley of Ovens</a>
+      <a href="#trade">Apprenticeship</a>
+      <a href="#hook">Fourth hook</a>
+      <a href="#shade">Moon cloth</a>
+      <a href="#watch">Bronze Watch</a>
+      <a href="#load">Shared weight</a>
+      <a href="#light">Light &amp; water</a>
+    </nav>
+    <button class="help" id="guide-open" aria-haspopup="dialog">Field guide</button>
+  </div>
+</header>
+<noscript>This offline tool uses JavaScript to read stored replays. Run python3 -ISB designs/tools/m7_valley.py case 1014 to inspect one without JavaScript.</noscript>
+<main id="main" class="frame" tabindex="-1">
+  <section id="winter" class="experiment" aria-labelledby="winter-title">
+    <div class="intro">
+      <div>
+        <p class="kicker">The valley &nbsp; / &nbsp; Winter freight</p>
+        <h1 id="winter-title">Six sacks before winter</h1>
+        <p class="dek">Two towns need grain. The road closes at the start of day 10. Follow a delivery or change the conditions.</p>
+      </div>
+      <div class="choose">
+        <label for="preset">Explore a story</label>
+        <select id="preset">
+          <option value="1014">The flood that helped</option>
+          <option value="1012">A letter without a reply</option>
+          <option value="3062">The straps don’t fit</option>
+          <option value="2036">A porter on standby</option>
+          <option value="1023">Last seat on the ferry</option>
+          <option value="5119">Rider 23 keeps the seat</option>
+          <option value="767">Two stalls next season</option>
+          <option value="511">The last sack arrives late</option>
+          <option value="" disabled>Custom history</option>
+        </select>
+      </div>
+    </div>
+    <div class="winter-grid">
+      <div class="arc">
+        <figure class="map" id="atlas">
+          <div class="art"></div>
+          <figcaption id="telling" aria-live="polite" aria-atomic="true"></figcaption>
+        </figure>
+        <div class="date-strip">
+          <button type="button" id="play" class="solid" aria-label="Play dates from the start">Play</button>
+          <div id="dates" role="group" aria-label="End of day"></div>
+          <button type="button" id="earlier" aria-label="Previous day">←</button>
+          <button type="button" id="later" aria-label="Next day">→</button>
+        </div>
+        <div class="compare" id="compare"></div>
+      </div>
+      <aside class="switches" aria-label="Change the conditions">
+        <div class="lineup">
+          <h2>Conditions</h2>
+          <label class="jump">Case <input id="number" type="number" min="0" max="8191" value="1014" required></label>
+        </div>
+        <div id="factors"></div>
+        <div class="twins">
+          <button id="pin">Pin this case</button>
+          <button id="swap">Swap cases</button>
+        </div>
+      </aside>
+    </div>
+    <div class="notebook">
+      <div>
+        <p class="kicker">Evidence &nbsp; / &nbsp; Confirmed events</p>
+        <div class="lineup">
+          <h2 id="journal-heading">The day’s record</h2>
+          <select id="perspective" aria-label="Read as">
+            <option value="studio">Studio</option><option value="courier">Courier 24</option>
+            <option value="guest">Guest 25</option><option value="operator">Operator 90</option>
+          </select>
+        </div>
+        <div id="journal"></div>
+      </div>
+      <div>
+        <p class="kicker">Studio &nbsp; / &nbsp; All 8,192 endings</p>
+        <h2 id="outcome-title">What changes the ending?</h2>
+        <div id="explain"></div>
+      </div>
+    </div>
+    <div id="visits" class="visits"></div>
+    <details class="research">
+      <summary>Compare one condition across all winters</summary>
+      <p>Each pair differs in exactly one setting. A gain means the high setting delivers all six sacks where the low setting falls short. The pairs are authored cases with equal weight. They give no estimate of the odds in play.</p>
+      <div id="counts"></div>
+    </details>
+  </section>
+  <section id="kettle" class="experiment" hidden aria-labelledby="kettle-title"></section>
+  <section id="gangway" class="experiment" hidden aria-labelledby="gangway-title"></section>
+  <section id="alley" class="experiment" hidden aria-labelledby="alley-title"></section>
+  <section id="trade" class="experiment" hidden aria-labelledby="trade-title"></section>
+  <section id="hook" class="experiment" hidden aria-labelledby="hook-title"></section>
+  <section id="shade" class="experiment" hidden aria-labelledby="shade-title"></section>
+  <section id="watch" class="experiment" hidden aria-labelledby="watch-title"></section>
+  <section id="load" class="experiment" hidden aria-labelledby="load-title"></section>
+  <section id="light" class="experiment" hidden aria-labelledby="light-title"></section>
+</main>
+<footer class="frame"><span>Valley field studies &nbsp; / &nbsp; Sapphire M7</span>
+  <span>Offline Studio evidence · No campaign writes</span></footer>
+<dialog id="guide" aria-labelledby="guide-title">
+  <button id="guide-close" class="close" aria-label="Close guide">×</button>
+  <p class="kicker">Sapphire &nbsp; / &nbsp; M7</p>
+  <h2 id="guide-title">Reading the valley</h2>
+  <p>These are small, authored experiments. The winter study reads the ends of ten dates for 8,192 combinations of thirteen conditions. The 100,000 appointments are spread over a calendar. One pool of 128 is due at the ferry.</p>
+  <p>Start with cases 1012 and 1014. Compare their oil routes on day 3, then the ridge on day 5. Change the packing customs or put a porter on standby for four coins. A late final date always loses the last sack.</p>
+  <p>Pin a case to keep it for comparison. Switch the journal to a person to read their own facts. The map and explanations remain privileged Studio views. Never ship this file to a player as a permissions boundary.</p>
+  <p>In Two minutes, take one second off Kit’s visit. Follow the effect on the packing bench, a sketch break and a purchase. Try giving Nell the lesson and letting her decline the shift. Select Player receipt to see how little a visitor can infer.</p>
+  <p>In Gangway, compare requests at ticks 264 and 265. Follow ticket 4. Restart and press Hold now before the last traveler leaves. The gate must respect both the committed walkers and the people still waiting.</p>
+  <p>In the Alley of Ovens, work both shifts. Swap the stops on nights four and five, then compare Jun’s trip. Test a hearing without Mira to see why two stops can need the same signer.</p>
+  <p>The map is a schematic. Each line shows a confirmed route or service. The map does not track moving characters. The orchard reflects a preceding five-season history. The ridge, quay and market have separate budgets.</p>
+  <p>Apprenticeship and Bronze Watch use separate exercises. The first inspects offered work. The second tries to save both carriers before a crossing closes. Nothing here books a worker or changes a live save.</p>
+  <p>Further down Bronze Watch, give Kit one extra millimetre of room to lean. Then test the warning against a single dark tick. A plan that works at every sampled setting can still fail between samples.</p>
+  <p>In Fourth hook, compare harvest 24 to 56. Try commissioning the hook only after the rack fills. In Moon cloth, change the length of cord. Can Milo lift the wing without deciding what Rin will do?</p>
+  <p>Shared weight uses a recorded movement trace. Light &amp; water displays the actual small test images at the ford and a schematic of light traveling through three rooms.</p>
+  <p>From the kit root, verify the stored histories with <code>python3 -ISB designs/tools/m7_valley.py lab</code>. Inspect the solver with <code>python3 -ISB designs/tools/m7_valley.py why 1014</code>.</p>
+</dialog>
+</body>
+</html>

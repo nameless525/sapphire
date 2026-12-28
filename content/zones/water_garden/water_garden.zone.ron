@@ -1,5 +1,5 @@
 // The water garden (M6 W3b): a small zone for the water surface's golden scenes and the "How to add a water body"
-// recipe (docs/m6-handoff.md), with no Rust of its own. Its ground (`prefabs/garden_ground.assembly.ron`) is 48 m
+// recipe (docs/how-to-add.md), with no Rust of its own. Its ground (`prefabs/garden_ground.assembly.ron`) is 48 m
 // of paving with a pond's basin stepped from a 0.3 m shelf to 2.5 m at its north end, and a brook's channel 0.8 m
 // deep across it from west to east; `water_garden.colliders.ron` holds the same boxes, which the water's cook
 // reads as each body's bed. The pond, a tiled basin, and the brook each name a preset (`content/water/pool.material.ron`

@@ -1,0 +1,174 @@
+diff --git a/Jolt/Physics/Body/BodyManager.cpp b/Jolt/Physics/Body/BodyManager.cpp
+index 1c93df2..aa211d8 100644
+--- a/Jolt/Physics/Body/BodyManager.cpp
++++ b/Jolt/Physics/Body/BodyManager.cpp
+@@ -1102,6 +1102,56 @@ void BodyManager::ValidateContactCacheForAllBodies()
+ 	mBodiesCacheInvalid.clear();
+ }
+ 
++void BodyManager::SaveInvalidContactCaches(StateRecorder &inStream) const
++{
++	// Not in the order of mBodiesCacheInvalid, which depends on the order of the calls
++	LockAllBodies();
++
++	uint32 num_bodies = 0;
++	for (const Body *b : mBodies)
++		if (sIsValidBodyPointer(b) && b->IsCollisionCacheInvalid())
++			++num_bodies;
++	inStream.Write(num_bodies);
++	for (const Body *b : mBodies)
++		if (sIsValidBodyPointer(b) && b->IsCollisionCacheInvalid())
++			inStream.Write(b->GetID());
++
++	UnlockAllBodies();
++}
++
++bool BodyManager::RestoreInvalidContactCaches(StateRecorder &inStream)
++{
++	// When validating, start with the current bodies
++	BodyIDVector bodies;
++	if (inStream.IsValidating())
++		for (const Body *b : mBodies)
++			if (sIsValidBodyPointer(b) && b->IsCollisionCacheInvalid())
++				bodies.push_back(b->GetID());
++
++	uint32 num_bodies = uint32(bodies.size());
++	inStream.Read(num_bodies);
++	if (num_bodies > mBodies.size())
++		return false;
++	bodies.resize(num_bodies);
++	for (BodyID &id : bodies)
++		inStream.Read(id);
++	if (static_cast<StreamIn &>(inStream).IsFailed())
++		return false;
++
++	if (inStream.IsLastPart())
++	{
++		// Flags from after the snapshot don't belong to the restored contacts
++		ValidateContactCacheForAllBodies();
++		for (const BodyID &id : bodies)
++		{
++			Body *body = TryGetBody(id);
++			if (body != nullptr)
++				InvalidateContactCacheForBody(*body);
++		}
++	}
++	return true;
++}
++
+ #ifdef JPH_DEBUG
+ void BodyManager::ValidateActiveBodyBounds()
+ {
+diff --git a/Jolt/Physics/Body/BodyManager.h b/Jolt/Physics/Body/BodyManager.h
+index 61599d6..0a66be3 100644
+--- a/Jolt/Physics/Body/BodyManager.h
++++ b/Jolt/Physics/Body/BodyManager.h
+@@ -203,6 +203,12 @@ public:
+ 	/// Reset the Body::EFlags::InvalidateContactCache flag for all bodies. All contact pairs in the contact cache will now by valid again.
+ 	void							ValidateContactCacheForAllBodies();
+ 
++	/// Save which bodies have the Body::EFlags::InvalidateContactCache flag, in the order of their index
++	void							SaveInvalidContactCaches(StateRecorder &inStream) const;
++
++	/// Give exactly the bodies of SaveInvalidContactCaches the flag again, returns false when failed. Every part of a state has all of them, the last part is used.
++	bool							RestoreInvalidContactCaches(StateRecorder &inStream);
++
+ 	/// Return the BroadPhaseLayerInterface that this class has been initialized with
+ 	const BroadPhaseLayerInterface &GetBroadPhaseLayerInterface() const			{ return *mBroadPhaseLayerInterface; }
+ 
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.cpp b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+index 7bc0140..88ef542 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -1130,6 +1130,13 @@ ContactConstraintManager::BodyPairHandle ContactConstraintManager::AddBodyPair(C
+ 	return cbp;
+ }
+ 
++const ContactConstraintManager::MKeyValue *ContactConstraintManager::FindOldManifold(const Body &inBody1, const Body &inBody2, const SubShapeIDPair &inKey, uint64 inKeyHash) const
++{
++	if (mPhysicsSettings.mForgetInvalidatedContacts && (inBody1.IsCollisionCacheInvalid() || inBody2.IsCollisionCacheInvalid()))
++		return nullptr;
++	return mReadCache->Find(inKey, inKeyHash);
++}
++
+ template <EMotionType Type1, EMotionType Type2>
+ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &ioContactAllocator, bool &ioActivateAndLinkBodies, BodyPairHandle inBodyPairHandle, Body &inBody1, Body &inBody2, const ContactManifold &inManifold)
+ {
+@@ -1163,7 +1170,7 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
+ 	settings.mIsSensor = inBody1.IsSensor() || inBody2.IsSensor();
+ 
+ 	// Get the contact points for the old cache entry
+-	const MKeyValue *old_manifold_kv = mReadCache->Find(key, key_hash);
++	const MKeyValue *old_manifold_kv = FindOldManifold(inBody1, inBody2, key, key_hash);
+ 	const CachedContactPoint *ccp_start;
+ 	const CachedContactPoint *ccp_end;
+ 	if (old_manifold_kv != nullptr)
+@@ -1435,7 +1442,7 @@ void ContactConstraintManager::OnCCDContactAdded(ContactAllocator &ioContactAllo
+ 		if (new_manifold_kv.second)
+ 		{
+ 			// This contact is new for this physics update, check if previous update we already had this contact.
+-			const MKeyValue *old_manifold_kv = mReadCache->Find(key, key_hash);
++			const MKeyValue *old_manifold_kv = FindOldManifold(*body1, *body2, key, key_hash);
+ 			if (old_manifold_kv == nullptr)
+ 			{
+ 				// New contact
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.h b/Jolt/Physics/Constraints/ContactConstraintManager.h
+index ed6f06d..94dc660 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.h
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.h
+@@ -521,6 +521,9 @@ private:
+ 	template <EMotionType Type1, EMotionType Type2>
+ 	void						TemplatedAddContactConstraint(ContactAllocator &ioContactAllocator, bool &ioActivateAndLinkBodies, BodyPairHandle inBodyPairHandle, Body &inBody1, Body &inBody2, const ContactManifold &inManifold);
+ 
++	/// Find the contact of the previous update, null when the contacts of one of the bodies must be forgotten
++	inline const MKeyValue *	FindOldManifold(const Body &inBody1, const Body &inBody2, const SubShapeIDPair &inKey, uint64 inKeyHash) const;
++
+ 	/// Read the velocities from the motion properties
+ 	template <EMotionType Type1, EMotionType Type2>
+ 	static JPH_INLINE void		sGetVelocities(const MotionProperties *inMotionProperties1, const MotionProperties *inMotionProperties2, Vec3 &outLinearVelocity1, Vec3 &outAngularVelocity1, Vec3 &outLinearVelocity2, Vec3 &outAngularVelocity2);
+diff --git a/Jolt/Physics/PhysicsSettings.h b/Jolt/Physics/PhysicsSettings.h
+index bf70053..152c656 100644
+--- a/Jolt/Physics/PhysicsSettings.h
++++ b/Jolt/Physics/PhysicsSettings.h
+@@ -110,6 +110,12 @@ struct PhysicsSettings
+ 	/// Whether or not to use the body pair cache, which removes the need for narrow phase collision detection when orientation between two bodies didn't change
+ 	bool		mUseBodyPairContactCache = true;
+ 
++	/// If BodyInterface::InvalidateContactCache also ends the old contacts of the body: a contact that is found again is reported as
++	/// added (not persisted), starts without impulses and the old contact is reported as removed. Both calls have the same SubShapeIDPair and
++	/// the removed call can come last, so a listener must count the calls of a pair. PhysicsSystem::SaveState then also stores the invalidated
++	/// bodies, so save and restore with the same value.
++	bool		mForgetInvalidatedContacts = false;
++
+ 	/// Whether or not to reduce manifolds with similar contact normals into one contact manifold (see description at Body::SetUseManifoldReduction)
+ 	bool		mUseManifoldReduction = true;
+ 
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 6cf2b07..e2596b3 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -2877,8 +2877,14 @@ void PhysicsSystem::SaveState(StateRecorder &inStream, EStateRecorderState inSta
+ 		mBodyManager.SaveState(inStream, inFilter);
+ 
+ 	if (uint8(inState) & uint8(EStateRecorderState::Contacts))
++	{
+ 		mContactManager.SaveState(inStream, inFilter);
+ 
++		// Which of the contacts the next update must forget
++		if (mPhysicsSettings.mForgetInvalidatedContacts)
++			mBodyManager.SaveInvalidContactCaches(inStream);
++	}
++
+ 	if (uint8(inState) & uint8(EStateRecorderState::Constraints))
+ 		mConstraintManager.SaveState(inStream, inFilter);
+ }
+@@ -2917,6 +2923,9 @@ bool PhysicsSystem::RestoreState(StateRecorder &inStream, const StateRecorderFil
+ 	{
+ 		if (!mContactManager.RestoreState(inStream, inFilter))
+ 			return false;
++
++		if (mPhysicsSettings.mForgetInvalidatedContacts && !mBodyManager.RestoreInvalidContactCaches(inStream))
++			return false;
+ 	}
+ 
+ 	if (uint8(state) & uint8(EStateRecorderState::Constraints))

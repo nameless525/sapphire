@@ -1,0 +1,541 @@
+# Modules that the two WGSL gates of the kit must judge as written here: R12 (render_core_v2.rs) and P6
+# (procgen_v2/proc_gfx.rs). test_m7_wgsl_naga.py runs Naga, with all its
+# capabilities, over the same modules.
+# Head of a case: == name | R12 | P6 | Naga | reason
+# Both gates give the same answer unless the case names a reason. Each reason is a rule that D17 lists as a rule of
+# one gate only. P6 reads a case as a fragment shader if it has a fragment entry point.
+
+== compute | accept | accept | accept |
+@compute @workgroup_size(1) fn main() {  }
+
+== fragment | accept | accept | accept |
+@fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f { return vec4f(uv, 0.0, 1.0); }
+
+== enable f16 | refuse | refuse | accept |
+enable f16;
+@compute @workgroup_size(1) fn main() {  }
+
+== enable clip distances | refuse | refuse | accept |
+enable clip_distances;
+@compute @workgroup_size(1) fn main() {  }
+
+== enable dual source blending | refuse | refuse | accept |
+enable dual_source_blending;
+@compute @workgroup_size(1) fn main() {  }
+
+== enable ray queries | refuse | refuse | accept |
+enable wgpu_ray_query;
+@compute @workgroup_size(1) fn main() {  }
+
+== enable subgroups | refuse | refuse | refuse |
+enable subgroups;
+@compute @workgroup_size(1) fn main() {  }
+
+== half precision type | refuse | refuse | refuse |
+@compute @workgroup_size(1) fn main() { var a: vec3h; }
+
+== half precision literal | refuse | refuse | refuse |
+@compute @workgroup_size(1) fn main() { let a = 0.5h; }
+
+== 64-bit float type | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { var a: f64; }
+
+== 64-bit integer types | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { var a: i64; var b: u64; }
+
+== 64-bit float literal | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { let a = 1.0lf; }
+
+== 64-bit integer literals | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { let a = 1lu; let b = 0x1li; }
+
+== 16,384 B of 64-bit private memory | refuse | refuse | accept |
+var<private> p: array<vec4<u64>, 512>;
+@compute @workgroup_size(1) fn main() { let a = p[0]; }
+
+== 8,192 B of 64-bit workgroup memory | refuse | refuse | accept |
+var<workgroup> m: array<vec4<u64>, 256>;
+@compute @workgroup_size(1) fn main() { let a = m[0]; }
+
+== override | refuse | refuse | accept |
+override K: u32 = 4u;
+@compute @workgroup_size(1) fn main() {  }
+
+== alias | refuse | refuse | accept |
+alias T = u32;
+@compute @workgroup_size(1) fn main() { var a: T; }
+
+== subgroup function | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { let a = subgroupAdd(1u); }
+
+== quad function | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { let a = quadSwapX(1.0); }
+
+== binding array | refuse | refuse | refuse |
+@group(0) @binding(0) var t: binding_array<texture_2d<f32>, 4>;
+@compute @workgroup_size(1) fn main() {  }
+
+== name that is not ASCII | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { let café = 1u; }
+
+== names of 33 B | accept | accept | accept |
+struct SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS { mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm: u32 }
+fn fffffffffffffffffffffffffffffffff() { }
+@compute @workgroup_size(1) fn main() { var vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv: SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS; vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm = 1u; fffffffffffffffffffffffffffffffff(); }
+
+== comment that is not ASCII | accept | accept | accept |
+// café
+@compute @workgroup_size(1) fn main() {  }
+
+== open comment | refuse | refuse | refuse |
+@compute @workgroup_size(1) fn main() {  } /* open
+
+== override after a comment that a next line ends | refuse | refuse | accept |
+// aoverride K: u32 = 4u;
+@compute @workgroup_size(1) fn main() {  }
+
+== override after a comment that a line separator ends | refuse | refuse | accept |
+// a override K: u32 = 4u;
+@compute @workgroup_size(1) fn main() {  }
+
+== override after a comment that a paragraph separator ends | refuse | refuse | accept |
+// a override K: u32 = 4u;
+@compute @workgroup_size(1) fn main() {  }
+
+== struct with the name of a vector | refuse | refuse | accept |
+struct vec2f { a: array<u32, 2000> }
+var<private> p: vec2f;
+@compute @workgroup_size(1) fn main() { _ = p.a[0]; }
+
+== struct with the name array | refuse | refuse | accept |
+struct array { a: u32 }
+@compute @workgroup_size(1) fn main() {  }
+
+== function with the name of a vector | refuse | refuse | accept |
+fn vec4f() -> u32 { return 1u; }
+@compute @workgroup_size(1) fn main() {  }
+
+== names that start like a type | accept | accept | accept |
+struct texture_set { vec2f_a: u32 }
+fn texture_fetch(array_a: u32) -> u32 { return array_a; }
+@compute @workgroup_size(1) fn main() { let a = texture_fetch(1u); }
+
+== 16 structs | accept | accept | accept |
+struct S0 { a: vec4f }
+struct S1 { a: vec4f }
+struct S2 { a: vec4f }
+struct S3 { a: vec4f }
+struct S4 { a: vec4f }
+struct S5 { a: vec4f }
+struct S6 { a: vec4f }
+struct S7 { a: vec4f }
+struct S8 { a: vec4f }
+struct S9 { a: vec4f }
+struct S10 { a: vec4f }
+struct S11 { a: vec4f }
+struct S12 { a: vec4f }
+struct S13 { a: vec4f }
+struct S14 { a: vec4f }
+struct S15 { a: vec4f }
+@compute @workgroup_size(1) fn main() {  }
+
+== 17 structs | refuse | refuse | accept |
+struct S0 { a: vec4f }
+struct S1 { a: vec4f }
+struct S2 { a: vec4f }
+struct S3 { a: vec4f }
+struct S4 { a: vec4f }
+struct S5 { a: vec4f }
+struct S6 { a: vec4f }
+struct S7 { a: vec4f }
+struct S8 { a: vec4f }
+struct S9 { a: vec4f }
+struct S10 { a: vec4f }
+struct S11 { a: vec4f }
+struct S12 { a: vec4f }
+struct S13 { a: vec4f }
+struct S14 { a: vec4f }
+struct S15 { a: vec4f }
+struct S16 { a: vec4f }
+@compute @workgroup_size(1) fn main() {  }
+
+== 4 storage buffers | accept | accept | accept |
+@group(0) @binding(0) var<storage, read> b0: array<u32>;
+@group(0) @binding(1) var<storage, read> b1: array<u32>;
+@group(0) @binding(2) var<storage, read> b2: array<u32>;
+@group(0) @binding(3) var<storage, read> b3: array<u32>;
+@compute @workgroup_size(1) fn main() { let a = b0[0] + b1[0] + b2[0] + b3[0]; }
+
+== 5 storage buffers | refuse | refuse | accept |
+@group(0) @binding(0) var<storage, read> b0: array<u32>;
+@group(0) @binding(1) var<storage, read> b1: array<u32>;
+@group(0) @binding(2) var<storage, read> b2: array<u32>;
+@group(0) @binding(3) var<storage, read> b3: array<u32>;
+@group(0) @binding(4) var<storage, read> b4: array<u32>;
+@compute @workgroup_size(1) fn main() { let a = b0[0] + b1[0] + b2[0] + b3[0] + b4[0]; }
+
+== pointer parameter to a storage buffer | accept | accept | refuse |
+@group(0) @binding(0) var<storage, read> b0: array<u32>;
+@group(0) @binding(1) var<storage, read> b1: array<u32>;
+@group(0) @binding(2) var<storage, read> b2: array<u32>;
+@group(0) @binding(3) var<storage, read> b3: array<u32>;
+fn first(p: ptr<storage, array<u32>, read>) -> u32 { return (*p)[0]; }
+@compute @workgroup_size(1) fn main() { let a = first(&b0); }
+
+== variables with the name storage | accept | accept | accept |
+fn f0() -> u32 { let storage = 0u; return storage; }
+fn f1() -> u32 { let storage = 1u; return storage; }
+fn f2() -> u32 { let storage = 2u; return storage; }
+fn f3() -> u32 { let storage = 3u; return storage; }
+fn f4() -> u32 { let storage = 4u; return storage; }
+@compute @workgroup_size(1) fn main() { let a = f0(); }
+
+== 4 textures and 4 texture parameters | accept | accept | accept |
+@group(0) @binding(0) var t0: texture_2d<f32>;
+@group(0) @binding(1) var t1: texture_2d<f32>;
+@group(0) @binding(2) var t2: texture_2d<f32>;
+@group(0) @binding(3) var t3: texture_2d<f32>;
+fn load0(t: texture_2d<f32>) -> vec4f { return textureLoad(t, vec2u(0u), 0); }
+fn load1(t: texture_2d<f32>) -> vec4f { return textureLoad(t, vec2u(0u), 0); }
+fn load2(t: texture_2d<f32>) -> vec4f { return textureLoad(t, vec2u(0u), 0); }
+fn load3(t: texture_2d<f32>) -> vec4f { return textureLoad(t, vec2u(0u), 0); }
+@compute @workgroup_size(1) fn main() { let a = load0(t0) + load1(t1) + load2(t2) + load3(t3); }
+
+== 5 textures | accept | refuse | accept | textures
+@group(0) @binding(0) var t0: texture_2d<f32>;
+@group(0) @binding(1) var t1: texture_2d<f32>;
+@group(0) @binding(2) var t2: texture_2d<f32>;
+@group(0) @binding(3) var t3: texture_2d<f32>;
+@group(0) @binding(4) var t4: texture_2d<f32>;
+@compute @workgroup_size(1) fn main() {  }
+
+== 16 textures | accept | refuse | accept | textures
+@group(0) @binding(0) var t0: texture_2d<f32>;
+@group(0) @binding(1) var t1: texture_2d<f32>;
+@group(0) @binding(2) var t2: texture_2d<f32>;
+@group(0) @binding(3) var t3: texture_2d<f32>;
+@group(0) @binding(4) var t4: texture_2d<f32>;
+@group(0) @binding(5) var t5: texture_2d<f32>;
+@group(0) @binding(6) var t6: texture_2d<f32>;
+@group(0) @binding(7) var t7: texture_2d<f32>;
+@group(0) @binding(8) var t8: texture_2d<f32>;
+@group(0) @binding(9) var t9: texture_2d<f32>;
+@group(0) @binding(10) var t10: texture_2d<f32>;
+@group(0) @binding(11) var t11: texture_2d<f32>;
+@group(0) @binding(12) var t12: texture_2d<f32>;
+@group(0) @binding(13) var t13: texture_2d<f32>;
+@group(0) @binding(14) var t14: texture_2d<f32>;
+@group(0) @binding(15) var t15: texture_2d<f32>;
+@compute @workgroup_size(1) fn main() {  }
+
+== 17 textures | refuse | refuse | accept |
+@group(0) @binding(0) var t0: texture_2d<f32>;
+@group(0) @binding(1) var t1: texture_2d<f32>;
+@group(0) @binding(2) var t2: texture_2d<f32>;
+@group(0) @binding(3) var t3: texture_2d<f32>;
+@group(0) @binding(4) var t4: texture_2d<f32>;
+@group(0) @binding(5) var t5: texture_2d<f32>;
+@group(0) @binding(6) var t6: texture_2d<f32>;
+@group(0) @binding(7) var t7: texture_2d<f32>;
+@group(0) @binding(8) var t8: texture_2d<f32>;
+@group(0) @binding(9) var t9: texture_2d<f32>;
+@group(0) @binding(10) var t10: texture_2d<f32>;
+@group(0) @binding(11) var t11: texture_2d<f32>;
+@group(0) @binding(12) var t12: texture_2d<f32>;
+@group(0) @binding(13) var t13: texture_2d<f32>;
+@group(0) @binding(14) var t14: texture_2d<f32>;
+@group(0) @binding(15) var t15: texture_2d<f32>;
+@group(0) @binding(16) var t16: texture_2d<f32>;
+@compute @workgroup_size(1) fn main() {  }
+
+== 17 textures behind an alias | refuse | refuse | accept |
+alias T = texture_2d<f32>;
+@group(0) @binding(0) var t0: T;
+@group(0) @binding(1) var t1: T;
+@group(0) @binding(2) var t2: T;
+@group(0) @binding(3) var t3: T;
+@group(0) @binding(4) var t4: T;
+@group(0) @binding(5) var t5: T;
+@group(0) @binding(6) var t6: T;
+@group(0) @binding(7) var t7: T;
+@group(0) @binding(8) var t8: T;
+@group(0) @binding(9) var t9: T;
+@group(0) @binding(10) var t10: T;
+@group(0) @binding(11) var t11: T;
+@group(0) @binding(12) var t12: T;
+@group(0) @binding(13) var t13: T;
+@group(0) @binding(14) var t14: T;
+@group(0) @binding(15) var t15: T;
+@group(0) @binding(16) var t16: T;
+@compute @workgroup_size(1) fn main() {  }
+
+== 13 uniform buffers | refuse | accept | accept | uniform buffers
+@group(0) @binding(0) var<uniform> u0: vec4f;
+@group(0) @binding(1) var<uniform> u1: vec4f;
+@group(0) @binding(2) var<uniform> u2: vec4f;
+@group(0) @binding(3) var<uniform> u3: vec4f;
+@group(0) @binding(4) var<uniform> u4: vec4f;
+@group(0) @binding(5) var<uniform> u5: vec4f;
+@group(0) @binding(6) var<uniform> u6: vec4f;
+@group(0) @binding(7) var<uniform> u7: vec4f;
+@group(0) @binding(8) var<uniform> u8: vec4f;
+@group(0) @binding(9) var<uniform> u9: vec4f;
+@group(0) @binding(10) var<uniform> u10: vec4f;
+@group(0) @binding(11) var<uniform> u11: vec4f;
+@group(0) @binding(12) var<uniform> u12: vec4f;
+@compute @workgroup_size(1) fn main() {  }
+
+== uniform array with a stride of 4 B | refuse | accept | refuse | uniform buffers
+@group(0) @binding(0) var<uniform> u: array<u32, 64>;
+@compute @workgroup_size(1) fn main() { let a = u[0]; }
+
+== uniform struct with a member at 16 B after a struct | accept | accept | accept |
+struct I { a: f32 }
+struct P { a: I, b: vec4f }
+@group(0) @binding(0) var<uniform> u: P;
+@compute @workgroup_size(1) fn main() { let a = u.b; }
+
+== bind group 7, which only the cook refuses | accept | accept | accept |
+@group(7) @binding(0) var<uniform> u: vec4f;
+@compute @workgroup_size(1) fn main() { let a = u; }
+
+== 17 samplers, which only the cook refuses | accept | accept | accept |
+@group(0) @binding(0) var s0: sampler;
+@group(0) @binding(1) var s1: sampler;
+@group(0) @binding(2) var s2: sampler;
+@group(0) @binding(3) var s3: sampler;
+@group(0) @binding(4) var s4: sampler;
+@group(0) @binding(5) var s5: sampler;
+@group(0) @binding(6) var s6: sampler;
+@group(0) @binding(7) var s7: sampler;
+@group(0) @binding(8) var s8: sampler;
+@group(0) @binding(9) var s9: sampler;
+@group(0) @binding(10) var s10: sampler;
+@group(0) @binding(11) var s11: sampler;
+@group(0) @binding(12) var s12: sampler;
+@group(0) @binding(13) var s13: sampler;
+@group(0) @binding(14) var s14: sampler;
+@group(0) @binding(15) var s15: sampler;
+@group(0) @binding(16) var s16: sampler;
+@compute @workgroup_size(1) fn main() {  }
+
+== uniform buffer of 32 KiB, which only the cook refuses | accept | accept | accept |
+@group(0) @binding(0) var<uniform> u: array<vec4f, 2048>;
+@compute @workgroup_size(1) fn main() { let a = u[0]; }
+
+== 5 storage textures | accept | refuse | accept | textures
+@group(0) @binding(0) var t0: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(1) var t1: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var t2: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(3) var t3: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(4) var t4: texture_storage_2d<rgba8unorm, write>;
+@compute @workgroup_size(1) fn main() {  }
+
+== 8,192 B of private memory | accept | accept | accept |
+var<private> p: array<u32, 2048>;
+@compute @workgroup_size(1) fn main() { p[0] = 1u; }
+
+== 8,196 B of private memory | refuse | refuse | accept |
+var<private> p: array<u32, 2048>;
+var<private> q: u32;
+@compute @workgroup_size(1) fn main() { p[0] = q; }
+
+== 4,000,000 B of private memory | refuse | refuse | accept |
+var<private> p: array<u32, 1000000>;
+@compute @workgroup_size(1) fn main() { p[0] = 1u; }
+
+== private memory of two entry points | accept | accept | accept |
+var<private> p: array<u32, 2000>;
+var<private> q: array<u32, 2000>;
+@compute @workgroup_size(1) fn a() { p[0] = 1u; }
+@compute @workgroup_size(1) fn b() { q[0] = 1u; }
+
+== private memory reached through calls | refuse | refuse | accept |
+var<private> p: array<u32, 2000>;
+var<private> q: array<u32, 2000>;
+@compute @workgroup_size(1) fn a() { p[0] = 1u; f(); }
+fn f() { g(); }
+fn g() { q[0] = 1u; }
+
+== private memory that no entry point reaches | accept | accept | accept |
+var<private> p: array<u32, 4000>;
+fn f() { p[0] = 1u; }
+@compute @workgroup_size(1) fn main() {  }
+
+== private variable declared twice | refuse | refuse | refuse |
+var<private> a: array<f32, 2049>;
+var<private> a: f32;
+@compute @workgroup_size(1) fn main() { a = 1.0; }
+
+== private memory without a type | refuse | refuse | accept |
+var<private> p = array<vec4<f32>, 513>();
+@compute @workgroup_size(1) fn main() { p[0].x = 1.0; }
+
+== 8,192 B of variables in a function | accept | accept | accept |
+@compute @workgroup_size(1) fn main() { var a: array<f32, 2048>; a[0] = 1.0; }
+
+== 8,192 B in each of two functions | accept | accept | accept |
+fn f() { var a: array<f32, 2048>; a[0] = 1.0; }
+@compute @workgroup_size(1) fn main() { var a: array<f32, 2048>; a[0] = 1.0; f(); }
+
+== 8,196 B in blocks and a loop header | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { var a: array<f32, 1024>; { var b: array<f32, 1024>; } for (var i = 0u; i < 4u; i++) { a[i] = 1.0; } }
+
+== variable that a constructor makes | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { var a = array<f32, 2049>(); a[0] = 1.0; }
+
+== variable that a function returns | refuse | refuse | accept |
+struct Big { a: array<vec4f, 513> }
+@compute @workgroup_size(1) fn main() { var a = make(); a.a[0] = vec4f(1.0); }
+fn make() -> Big { return Big(); }
+
+== variable that copies a constant | refuse | refuse | accept |
+const N = 0x801u;
+const TABLE = array<f32, N>();
+@compute @workgroup_size(1) fn main() { var a = TABLE; a[0] = 1.0; }
+
+== variable that copies a member through a pointer | refuse | refuse | accept |
+struct Big { a: u32, b: array<f32, 2049> }
+fn f(p: ptr<function, Big>) { var a = (*p).b; a[0] = 1.0; }
+@compute @workgroup_size(1) fn main() {  }
+
+== variable that copies the outer one of two names | refuse | refuse | accept |
+fn f(a: array<f32, 2049>) { { let a = 1.0; var b = a; } var c = a; c[0] = 1.0; }
+@compute @workgroup_size(1) fn main() {  }
+
+== variable that copies the inner one of two names | accept | accept | accept |
+fn f(a: array<f32, 2049>) { { let a = 1.0; var b = a; var c = b; } }
+@compute @workgroup_size(1) fn main() {  }
+
+== variables that copy what a pointer names | accept | accept | accept |
+fn step_seed(state: ptr<function, u32>) -> u32 { var s = *state; s = s * 3u; *state = s; var t = (*state); return s + t; }
+@compute @workgroup_size(1) fn main() { var seed = 1u; let a = step_seed(&seed); var rows: array<u32, 4>; let p: ptr<function, array<u32, 4>> = &rows; var b = *p; let c = *p; var d = c; b[0] = d[1]; d = b; }
+
+== variable that copies a large array through a pointer | refuse | refuse | accept |
+fn f(p: ptr<function, array<f32, 2049>>) { var a = *p; a[0] = 1.0; }
+@compute @workgroup_size(1) fn main() {  }
+
+== variable that loads a small array through a workgroup pointer | accept | accept | accept |
+var<workgroup> m: array<u32, 4>;
+@compute @workgroup_size(1) fn main() { let p: ptr<workgroup, array<u32, 4>> = &m; var a = workgroupUniformLoad(p); a[0] = 1u; }
+
+== variables that read one element of large memory | accept | accept | accept |
+struct Row { a: vec4f, b: array<u32, 4> }
+@group(0) @binding(0) var<storage, read> rows: array<Row>;
+var<workgroup> grid: array<u32, 1024>;
+@compute @workgroup_size(1) fn main() { var a = rows[1]; var b = rows[2].b[3]; var c = grid[4]; var d = a.a.xy; a.b[0] = b + c + u32(d.x); }
+
+== variables that operators and built-in functions make | accept | accept | accept |
+@compute @workgroup_size(1) fn main() { var a = 1.0; var b = a * 2.0 + 1.0; var c = clamp(b, 0.0, 1.0); var d = -c; var e = !(d > 1.0); a = d; }
+
+== array length from a constant with a type | accept | accept | accept |
+const N: u32 = M;
+const M = 2048u;
+@compute @workgroup_size(1) fn main() { var a: array<f32, N>; a[0] = 1.0; }
+
+== large array length from a constant of the function | refuse | refuse | accept |
+const N = 4u;
+@compute @workgroup_size(1) fn main() { const N: u32 = 2049u; var a: array<f32, N>; a[0] = 1.0; }
+
+== parameter with the name of its array length | refuse | refuse | accept |
+const N = 1000000u;
+fn g(N: array<f32, N>) { let z = 1u; var c = N; c[0] = 1.0; }
+@compute @workgroup_size(1) fn main() {  }
+
+== parameter with the name of the array length of another | refuse | refuse | accept |
+const N = 4096u;
+fn g(N: u32, b: array<f32, N>) { let z = 1u; var c = b; c[0] = 1.0; }
+@compute @workgroup_size(1) fn main() {  }
+
+== parameter with the name of the array length of the result | refuse | refuse | accept |
+const N = 4096u;
+@compute @workgroup_size(1) fn main() { var a = g(1u); a[0] = 1.0; }
+fn g(N: u32) -> array<f32, N> { let z = 1u; return array<f32, 4096>(); }
+
+== small array length with the name of a parameter | accept | accept | accept |
+const N = 4u;
+fn g(N: u32, b: array<f32, N>) -> array<f32, N> { var c = b; c[N] = 1.0; return c; }
+@compute @workgroup_size(1) fn main() { var a = g(1u, array<f32, 4>()); a[0] = 1.0; }
+
+== name that its own value reads as the outer one | accept | accept | accept |
+const N = 4u;
+@compute @workgroup_size(1) fn main() { let N = array<f32, N>(); var a = N; a[0] = 1.0; }
+
+== array length from a value that is no constant | refuse | refuse | refuse |
+@compute @workgroup_size(1) fn main() { let n = 4u; var a: array<f32, n>; a[0] = 1.0; }
+
+== array length that is an expression | refuse | refuse | accept |
+const N = 4u;
+@compute @workgroup_size(1) fn main() { var a: array<f32, N * 2>; a[0] = 1.0; }
+
+== 8,192 B of bool | accept | accept | accept |
+@compute @workgroup_size(1) fn main() { var a: array<bool, 2048>; a[0] = true; }
+
+== 8,196 B of bool | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { var a: array<bool, 2049>; a[0] = true; }
+
+== 127 levels of braces | accept | accept | accept |
+@compute @workgroup_size(1) fn main() { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }
+
+== 128 levels of braces | refuse | refuse | refuse |
+@compute @workgroup_size(1) fn main() { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { { } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }
+
+== 127 levels of parentheses | accept | accept | accept |
+@compute @workgroup_size(1) fn main() { let a = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1u))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }
+
+== 128 levels of parentheses | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { let a = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1u)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }
+
+== 127 levels of index brackets | accept | accept | accept |
+@compute @workgroup_size(1) fn main() { var a: array<u32, 2>; let b = a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]; }
+
+== 128 levels of index brackets | refuse | refuse | accept |
+@compute @workgroup_size(1) fn main() { var a: array<u32, 2>; let b = a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[a[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]; }
+
+== 127 levels of calls | accept | accept | accept |
+fn f(x: u32) -> u32 { return x; }
+@compute @workgroup_size(1) fn main() { let a = f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(1u))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }
+
+== 128 levels of calls | refuse | refuse | accept |
+fn f(x: u32) -> u32 { return x; }
+@compute @workgroup_size(1) fn main() { let a = f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(1u)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }
+
+== 4,100 B of workgroup memory | accept | refuse | accept | workgroup
+var<workgroup> m: array<u32, 1025>;
+@compute @workgroup_size(1) fn main() { m[0] = 1u; }
+
+== 256 invocations | accept | refuse | accept | workgroup
+@compute @workgroup_size(256) fn main() {}
+
+== @size in a struct | accept | refuse | accept | workgroup
+struct S { @size(32) a: vec4f }
+@compute @workgroup_size(1) fn main() { var s: S; s.a.x = 1.0; }
+
+== loop | accept | refuse | accept | loops and exits
+@compute @workgroup_size(1) fn main() { loop { break; } }
+
+== while | accept | refuse | accept | loops and exits
+@compute @workgroup_size(1) fn main() { while false { } }
+
+== for with 257 rounds | accept | refuse | accept | loops and exits
+@compute @workgroup_size(1) fn main() { for (var i = 0u; i < 257u; i++) { } }
+
+== loop variable with a name of 33 B | accept | refuse | accept | loops and exits
+@compute @workgroup_size(1) fn main() { for (var iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii = 0u; iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii < 4u; iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii++) { } }
+
+== nested return in a fragment shader | accept | refuse | accept | loops and exits
+@fragment fn main(@location(0) u: f32) -> @location(0) vec4f { if u > 0.5 { return vec4f(1.0); } return vec4f(u); }
+
+== two discards | accept | refuse | accept | loops and exits
+@fragment fn main(@location(0) u: f32) -> @location(0) vec4f { if u > 0.5 { discard; } if u > 0.7 { discard; } return vec4f(u); }
+
+== name map_read | accept | refuse | accept | readback
+@compute @workgroup_size(1) fn main() { let map_read = 1u; }
+
+== comparison that a NaN passes | refuse | accept | accept | numeric rules
+fn f(x: f32) -> f32 { if x < 0.0 { return 0.0; } return x; }
+@compute @workgroup_size(1) fn main() { let a = f(1.0); }
+
+== bits of a possible -0.0 | refuse | accept | accept | numeric rules
+fn f(x: f32) -> u32 { return bitcast<u32>(x); }
+@compute @workgroup_size(1) fn main() { let a = f(1.0); }

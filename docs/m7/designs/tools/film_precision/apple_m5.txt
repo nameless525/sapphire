@@ -1,0 +1,123 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+rustc 1.99.0 (b940084d7 2026-09-28)
+wgpu 30.0.2, pollster 1.0.1, Metal backend
+8dc55bc5a47f7c11093293c109cd02cb69592c1305456c94a0a47ca8adeb8c4b  probe.rs
+c51bc5e11084683f43d30c0af8e981ec2ae294caca257c9c22cf6f50b1f3eae9  raster.rs
+bc4bb1028f3b545040002987a9796ba6cb4a84c3f82ade4dcabc6b714d9b1ec1  shutter.rs
+4f17b363803d11e3e39a28473a01d9a291f257c29d735c6071ac2883065c5b8a  timing.rs
+08595057ca2e80e16beb992b77a8d9d2db49e941f9b0b9913b064ffa9db6a59f  haze.wgsl
+b8715c3d42df7e60e76cd7bb995bb6d662712f83bd07025977b716e3ce210aaa  shutter.wgsl
+
+probe --timing
+Apple M5 Metal 130x127 WG 16x8
+transport 0/66040 mismatches, RGBA loads at 16 taps 264160 -> 222304
+Native dense: sum 0 divide 248643 mean [0, 0, 16483, 0, 11501, 18977, 36290, 0, 6102, 11469, 20172, 18852, 29126, 36227, 43444, 0] canary [3fd55556, 45800000]
+Native runs: sum 0 divide 248643 mean [0, 0, 16483, 0, 11501, 18977, 36290, 0, 6102, 11469, 20172, 18852, 29126, 36227, 43444, 0] canary [3fd55556, 45800000]
+Native split: sum 0 divide 248643 mean [0, 0, 16483, 0, 11501, 18977, 36290, 0, 6102, 11469, 20172, 18852, 29126, 36227, 43444, 0] canary [3fd55556, 45800000]
+Divide dense: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Divide runs: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Divide split: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Product dense: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Product runs: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Product split: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Pair dense: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Pair runs: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Pair split: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+PairProduct dense: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+PairProduct runs: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+PairProduct split: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+GPU timestamp period 1 ns, 12 passes per mode, 16 dispatches/pass
+timing n=1 native us/dispatch median 11.535 min 11.474 max 11.599
+timing n=1 divide us/dispatch median 11.978 min 11.927 max 123.849
+timing n=1 product us/dispatch median 11.964 min 11.925 max 12.052
+timing n=1 pair us/dispatch median 31.247 min 31.172 max 142.909
+timing n=1 pair-product us/dispatch median 31.233 min 31.151 max 31.365
+timing n=1 pair-product-runs us/dispatch median 31.579 min 31.443 max 31.802
+timing n=3 native us/dispatch median 16.216 min 16.078 max 128.026
+timing n=3 divide us/dispatch median 21.755 min 21.651 max 21.865
+timing n=3 product us/dispatch median 19.260 min 19.219 max 131.115
+timing n=3 pair us/dispatch median 59.883 min 59.771 max 225.583
+timing n=3 pair-product us/dispatch median 57.043 min 56.901 max 57.211
+timing n=3 pair-product-runs us/dispatch median 55.540 min 55.398 max 221.091
+timing n=8 native us/dispatch median 26.872 min 26.713 max 28.359
+timing n=8 divide us/dispatch median 27.303 min 27.190 max 194.917
+timing n=8 product us/dispatch median 27.296 min 27.135 max 27.477
+timing n=8 pair us/dispatch median 111.763 min 111.620 max 275.656
+timing n=8 pair-product us/dispatch median 111.737 min 111.411 max 111.896
+timing n=8 pair-product-runs us/dispatch median 106.688 min 106.357 max 107.315
+timing n=15 native us/dispatch median 42.250 min 30.307 max 43.513
+timing n=15 divide us/dispatch median 48.374 min 34.125 max 49.768
+timing n=15 product us/dispatch median 39.417 min 32.383 max 213.073
+timing n=15 pair us/dispatch median 193.216 min 138.672 max 310.089
+timing n=15 pair-product us/dispatch median 176.108 min 136.555 max 322.227
+timing n=15 pair-product-runs us/dispatch median 180.432 min 129.156 max 186.135
+timing n=16 native us/dispatch median 31.853 min 24.633 max 32.050
+timing n=16 divide us/dispatch median 32.155 min 29.206 max 32.695
+timing n=16 product us/dispatch median 32.128 min 24.737 max 110.479
+timing n=16 pair us/dispatch median 142.730 min 112.997 max 221.312
+timing n=16 pair-product us/dispatch median 142.793 min 117.518 max 143.091
+timing n=16 pair-product-runs us/dispatch median 135.380 min 110.690 max 135.758
+stale mask dense=false: 56998/66040 channels differ
+stale mask dense=true: 0/66040 channels differ
+haze 0 coverage 1152 max [v-ref, f-ref, v-interp, affine-interp, half-v] [0.12297685, 0.00000007, 0.00000002, 0.00000002, 0.00004597]
+haze 1 coverage 1152 max [v-ref, f-ref, v-interp, affine-interp, half-v] [0.02963399, 0.00000008, 0.00000004, 0.00000004, 0.00010860]
+haze 2 coverage 18 max [v-ref, f-ref, v-interp, affine-interp, half-v] [0.00245611, 0.00000003, 0.00000002, 0.00000002, 0.00002697]
+haze 3 coverage 288 max [v-ref, f-ref, v-interp, affine-interp, half-v] [0.01042395, 0.00000047, 0.00000013, 0.01280325, 0.00020683]
+
+probe --timing
+Apple M5 Metal 130x127 WG 16x8
+transport 0/66040 mismatches, RGBA loads at 16 taps 264160 -> 222304
+Native dense: sum 0 divide 248643 mean [0, 0, 16483, 0, 11501, 18977, 36290, 0, 6102, 11469, 20172, 18852, 29126, 36227, 43444, 0] canary [3fd55556, 45800000]
+Native runs: sum 0 divide 248643 mean [0, 0, 16483, 0, 11501, 18977, 36290, 0, 6102, 11469, 20172, 18852, 29126, 36227, 43444, 0] canary [3fd55556, 45800000]
+Native split: sum 0 divide 248643 mean [0, 0, 16483, 0, 11501, 18977, 36290, 0, 6102, 11469, 20172, 18852, 29126, 36227, 43444, 0] canary [3fd55556, 45800000]
+Divide dense: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Divide runs: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Divide split: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Product dense: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Product runs: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Product split: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Pair dense: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Pair runs: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+Pair split: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+PairProduct dense: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+PairProduct runs: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+PairProduct split: sum 0 divide 0 mean [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] canary [3fd55555, 45800000]
+GPU timestamp period 1 ns, 12 passes per mode, 16 dispatches/pass
+timing n=1 native us/dispatch median 11.548 min 11.497 max 11.596
+timing n=1 divide us/dispatch median 11.975 min 11.906 max 123.445
+timing n=1 product us/dispatch median 11.977 min 11.953 max 12.039
+timing n=1 pair us/dispatch median 31.197 min 30.958 max 142.760
+timing n=1 pair-product us/dispatch median 31.210 min 31.102 max 31.406
+timing n=1 pair-product-runs us/dispatch median 31.646 min 31.440 max 31.773
+timing n=3 native us/dispatch median 16.217 min 16.146 max 16.531
+timing n=3 divide us/dispatch median 21.753 min 21.688 max 21.831
+timing n=3 product us/dispatch median 19.285 min 19.213 max 19.555
+timing n=3 pair us/dispatch median 59.909 min 59.672 max 171.841
+timing n=3 pair-product us/dispatch median 56.983 min 56.701 max 222.872
+timing n=3 pair-product-runs us/dispatch median 55.645 min 55.378 max 55.849
+timing n=8 native us/dispatch median 26.755 min 26.612 max 26.971
+timing n=8 divide us/dispatch median 27.294 min 27.091 max 138.909
+timing n=8 product us/dispatch median 27.247 min 27.154 max 27.565
+timing n=8 pair us/dispatch median 111.685 min 111.383 max 277.461
+timing n=8 pair-product us/dispatch median 111.719 min 111.510 max 274.688
+timing n=8 pair-product-runs us/dispatch median 106.674 min 106.070 max 112.263
+timing n=15 native us/dispatch median 30.423 min 30.250 max 43.245
+timing n=15 divide us/dispatch median 34.479 min 29.357 max 49.367
+timing n=15 product us/dispatch median 32.564 min 32.375 max 46.734
+timing n=15 pair us/dispatch median 153.978 min 138.651 max 330.245
+timing n=15 pair-product us/dispatch median 139.257 min 132.393 max 169.492
+timing n=15 pair-product-runs us/dispatch median 134.887 min 109.620 max 241.208
+timing n=16 native us/dispatch median 31.881 min 24.565 max 31.974
+timing n=16 divide us/dispatch median 31.693 min 24.768 max 32.859
+timing n=16 product us/dispatch median 28.174 min 24.651 max 32.188
+timing n=16 pair us/dispatch median 135.415 min 109.242 max 143.206
+timing n=16 pair-product us/dispatch median 131.835 min 109.039 max 255.130
+timing n=16 pair-product-runs us/dispatch median 116.578 min 103.578 max 238.453
+stale mask dense=false: 56998/66040 channels differ
+stale mask dense=true: 0/66040 channels differ
+haze 0 coverage 1152 max [v-ref, f-ref, v-interp, affine-interp, half-v] [0.12297685, 0.00000007, 0.00000002, 0.00000002, 0.00004597]
+haze 1 coverage 1152 max [v-ref, f-ref, v-interp, affine-interp, half-v] [0.02963399, 0.00000008, 0.00000004, 0.00000004, 0.00010860]
+haze 2 coverage 18 max [v-ref, f-ref, v-interp, affine-interp, half-v] [0.00245611, 0.00000003, 0.00000002, 0.00000002, 0.00002697]
+haze 3 coverage 288 max [v-ref, f-ref, v-interp, affine-interp, half-v] [0.01042395, 0.00000047, 0.00000013, 0.01280325, 0.00020683]

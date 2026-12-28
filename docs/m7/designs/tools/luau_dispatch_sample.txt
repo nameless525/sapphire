@@ -1,0 +1,38 @@
+Exact trace parity: seed=730035 MC=0x6dc29866b43937c9 DA=0x6844f90a1b5a40af
+Native scope selection + digest only, no Luau VM. Apple LLVM 17.0.0 (clang-1700.6.3.2)
+Median of 9 warm alternating pairs, 16384 14-event batches per arm over 64 fixtures. 512 full rebuilds per separate sample.
+MC/DA mask bytes per layout 512/1024 + metadata 256/512 + shared union 32.
+Retain forward on empty or unless indexed dispatch Q3 is below forward Q1.
+profile case fanout visits_f visits_i calls_per_batch ns_f ns_i rebind_ns_f rebind_ns_i break_even_batches equal_hash
+MC zero 0 0.00 0.00 0.00 28.32 28.12 8.71 21.08 retain-forward 0x7fb048db6c16125
+MC sparse 1 224.00 14.00 14.00 156.09 53.77 8.30 109.94 1.00 0xfd228a9f3f6bc525
+MC moderate 4 224.00 56.00 56.00 136.22 133.89 8.22 364.01 retain-forward 0xae8e960f11ad125
+MC filtered 8 224.00 56.84 56.84 196.02 133.69 8.14 1228.68 20.00 0x3f1cd4978b1ba325
+MC near-dense 15 224.00 210.00 210.00 415.46 406.21 8.06 2194.09 retain-forward 0xb7d6a6fc5d362125
+MC dense 16 224.00 224.00 224.00 438.46 424.36 8.14 108.56 8.00 0xa098dd770b289b25
+DA zero 0 0.00 0.00 0.00 26.17 25.96 15.54 45.90 retain-forward 0xffa2c605266dd925
+DA sparse 1 448.00 14.00 14.00 224.67 53.21 15.54 143.23 1.00 0x4967c01d13dabd25
+DA moderate 8 448.00 112.00 112.00 325.55 234.11 15.71 823.16 9.00 0x10a018c6c4116f25
+DA filtered 16 448.00 111.44 111.44 1018.25 233.91 15.62 2562.50 4.00 0xa6eb7215f094c725
+DA near-dense 31 448.00 434.00 434.00 824.22 813.55 15.54 3805.50 retain-forward 0x669282722973ab25
+DA dense 32 448.00 448.00 448.00 846.46 822.45 15.62 310.38 13.00 0x4f4b160fc3d05725
+
+Repeat after rebuilding the binary on the same host
+Exact trace parity: seed=730035 MC=0x6dc29866b43937c9 DA=0x6844f90a1b5a40af
+Native scope selection + digest only, no Luau VM. Apple LLVM 17.0.0 (clang-1700.6.3.2)
+Median of 9 warm alternating pairs, 16384 14-event batches per arm over 64 fixtures. 512 full rebuilds per separate sample.
+MC/DA mask bytes per layout 512/1024 + metadata 256/512 + shared union 32.
+Retain forward on empty or unless indexed dispatch Q3 is below forward Q1.
+profile case fanout visits_f visits_i calls_per_batch ns_f ns_i rebind_ns_f rebind_ns_i break_even_batches equal_hash
+MC zero 0 0.00 0.00 0.00 26.22 26.14 8.63 19.53 retain-forward 0x7fb048db6c16125
+MC sparse 1 224.00 14.00 14.00 144.29 52.34 8.63 106.77 2.00 0xfd228a9f3f6bc525
+MC moderate 4 224.00 56.00 56.00 131.74 134.43 8.63 354.49 retain-forward 0xae8e960f11ad125
+MC filtered 8 224.00 56.84 56.84 204.46 132.52 8.79 1200.03 17.00 0x3f1cd4978b1ba325
+MC near-dense 15 224.00 210.00 210.00 421.92 419.80 8.71 2185.14 retain-forward 0xb7d6a6fc5d362125
+MC dense 16 224.00 224.00 224.00 449.40 445.30 8.87 113.85 retain-forward 0xa098dd770b289b25
+DA zero 0 0.00 0.00 0.00 26.51 26.30 16.28 47.04 retain-forward 0xffa2c605266dd925
+DA sparse 1 448.00 14.00 14.00 225.90 52.97 16.03 147.87 1.00 0x4967c01d13dabd25
+DA moderate 8 448.00 112.00 112.00 329.35 238.69 16.28 861.49 10.00 0x10a018c6c4116f25
+DA filtered 16 448.00 111.44 111.44 1071.52 239.28 16.28 2639.89 4.00 0xa6eb7215f094c725
+DA near-dense 31 448.00 434.00 434.00 851.87 849.89 16.36 3878.99 retain-forward 0x669282722973ab25
+DA dense 32 448.00 448.00 448.00 890.68 882.77 16.36 331.46 retain-forward 0x4f4b160fc3d05725

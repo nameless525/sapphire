@@ -1,0 +1,40 @@
+diff --git a/Jolt/Physics/Vehicle/MotorcycleController.cpp b/Jolt/Physics/Vehicle/MotorcycleController.cpp
+index acfa1a4..b838c2a 100644
+--- a/Jolt/Physics/Vehicle/MotorcycleController.cpp
++++ b/Jolt/Physics/Vehicle/MotorcycleController.cpp
+@@ -265,6 +265,7 @@ void MotorcycleController::SaveState(StateRecorder &inStream) const
+ 	WheeledVehicleController::SaveState(inStream);
+ 
+ 	inStream.Write(mTargetLean);
++	inStream.Write(mLeanSpringIntegratedDeltaAngle);
+ }
+ 
+ void MotorcycleController::RestoreState(StateRecorder &inStream)
+@@ -272,6 +273,7 @@ void MotorcycleController::RestoreState(StateRecorder &inStream)
+ 	WheeledVehicleController::RestoreState(inStream);
+ 
+ 	inStream.Read(mTargetLean);
++	inStream.Read(mLeanSpringIntegratedDeltaAngle);
+ }
+ 
+ #ifdef JPH_DEBUG_RENDERER
+diff --git a/Jolt/Physics/Vehicle/VehicleConstraint.cpp b/Jolt/Physics/Vehicle/VehicleConstraint.cpp
+index cf961ec..e61a5f3 100644
+--- a/Jolt/Physics/Vehicle/VehicleConstraint.cpp
++++ b/Jolt/Physics/Vehicle/VehicleConstraint.cpp
+@@ -654,6 +654,7 @@ void VehicleConstraint::SaveState(StateRecorder &inStream) const
+ 		inStream.Write(w->mAngularVelocity);
+ 		inStream.Write(w->mAngle);
+ 		inStream.Write(w->mContactBodyID); // Used by MotorcycleController::PreCollide
++		inStream.Write(w->mContactSubShapeID);
+ 		inStream.Write(w->mContactPosition); // Used by VehicleCollisionTester::PredictContactProperties
+ 		inStream.Write(w->mContactNormal); // Used by MotorcycleController::PreCollide
+ 		inStream.Write(w->mContactLateral); // Used by MotorcycleController::PreCollide
+@@ -681,6 +682,7 @@ void VehicleConstraint::RestoreState(StateRecorder &inStream)
+ 		inStream.Read(w->mAngularVelocity);
+ 		inStream.Read(w->mAngle);
+ 		inStream.Read(w->mContactBodyID);
++		inStream.Read(w->mContactSubShapeID);
+ 		inStream.Read(w->mContactPosition);
+ 		inStream.Read(w->mContactNormal);
+ 		inStream.Read(w->mContactLateral);

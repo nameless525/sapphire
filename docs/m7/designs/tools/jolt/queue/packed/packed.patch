@@ -1,0 +1,132 @@
+diff --git a/Jolt/Core/LockFreeHashMap.h b/Jolt/Core/LockFreeHashMap.h
+index 575280a..d50059b 100644
+--- a/Jolt/Core/LockFreeHashMap.h
++++ b/Jolt/Core/LockFreeHashMap.h
+@@ -113,8 +113,8 @@ public:
+ 
+ 	/// Insert a new element, returns null if map full.
+ 	/// Multiple threads can be inserting in the map at the same time.
+-	template <class... Params>
+-	inline KeyValue *		Create(LFHMAllocatorContext &ioContext, const Key &inKey, uint64 inKeyHash, int inExtraBytes, Params &&... inConstructorParams);
++	template <class AllocatorContext, class... Params>
++	inline KeyValue *		Create(AllocatorContext &ioContext, const Key &inKey, uint64 inKeyHash, int inExtraBytes, Params &&... inConstructorParams);
+ 
+ 	/// Find an element, returns null if not found
+ 	inline const KeyValue *	Find(const Key &inKey, uint64 inKeyHash) const;
+diff --git a/Jolt/Core/LockFreeHashMap.inl b/Jolt/Core/LockFreeHashMap.inl
+index dd6d00e..8c5a5fc 100644
+--- a/Jolt/Core/LockFreeHashMap.inl
++++ b/Jolt/Core/LockFreeHashMap.inl
+@@ -183,8 +183,8 @@ void LockFreeHashMap<Key, Value>::SetNumBuckets(uint32 inNumBuckets)
+ }
+ 
+ template <class Key, class Value>
+-template <class... Params>
+-inline typename LockFreeHashMap<Key, Value>::KeyValue *LockFreeHashMap<Key, Value>::Create(LFHMAllocatorContext &ioContext, const Key &inKey, uint64 inKeyHash, int inExtraBytes, Params &&... inConstructorParams)
++template <class AllocatorContext, class... Params>
++inline typename LockFreeHashMap<Key, Value>::KeyValue *LockFreeHashMap<Key, Value>::Create(AllocatorContext &ioContext, const Key &inKey, uint64 inKeyHash, int inExtraBytes, Params &&... inConstructorParams)
+ {
+ 	// This is not a multi map, test the key hasn't been inserted yet
+ 	JPH_ASSERT(Find(inKey, inKeyHash) == nullptr);
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.cpp b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+index a363527..5cd5dd6 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -300,7 +300,18 @@ void ContactConstraintManager::ManifoldCache::Init(uint inMaxBodyPairs, uint inM
+ 
+ #ifdef M7_SEPARATE_STORES
+ 	mPairAllocator.Init(max_body_pairs * sizeof(BPKeyValue));
++#ifdef M7_EXTRA_POINTS
++	static_assert(sizeof(MKeyValue) == 80 && alignof(MKeyValue) == 4 && sizeof(CachedContactPoint) == 28);
++	constexpr uint32 extra_limit { M7_EXTRA_POINTS };
++	const uint32 records = inCachedManifoldsSize / 164;
++	const uint32 extras = min(extra_limit, 3u * records);
++	mPacked.mRecords = records;
++	mPacked.mExtras = extras;
++	mPacked.Reset();
++	mManifoldAllocator.Init(80u * mPacked.mRecords + 28u * mPacked.mExtras);
++#else
+ 	mManifoldAllocator.Init(inCachedManifoldsSize);
++#endif
+ #else
+ 	mAllocator.Init(uint(min(uint64(max_body_pairs) * sizeof(BPKeyValue) + inCachedManifoldsSize, uint64(~uint(0)))));
+ #endif
+@@ -318,6 +329,9 @@ void ContactConstraintManager::ManifoldCache::Clear()
+ #ifdef M7_SEPARATE_STORES
+ 	mPairAllocator.Clear();
+ 	mManifoldAllocator.Clear();
++#ifdef M7_EXTRA_POINTS
++	mPacked.Reset();
++#endif
+ #else
+ 	mAllocator.Clear();
+ #endif
+@@ -348,9 +362,14 @@ ContactConstraintManager::MKeyValue *ContactConstraintManager::ManifoldCache::Cr
+ {
+ 	JPH_ASSERT(!mIsFinalized);
+ #ifdef M7_SEPARATE_STORES
++#ifdef M7_EXTRA_POINTS
++	// Exact zero-stranding reservation without function-local thread_local (zero __emutls malloc).
++	PackedSlots &slot = mPacked;
++#else
+ 	// Zero points is valid for CCD. Abandon the tail even for a short entry.
+ 	constexpr uint32 cStride = sizeof(MKeyValue) + CachedManifold::sGetRequiredExtraSize(MaxContactPoints);
+ 	LFHMAllocatorContext slot(mManifoldAllocator, cStride);
++#endif
+ 	MKeyValue *kv = nullptr;
+ 	if (inNumContactPoints >= 0 && inNumContactPoints <= MaxContactPoints)
+ 		kv = mCachedManifolds.Create(slot, inKey, inKeyHash, CachedManifold::sGetRequiredExtraSize(inNumContactPoints));
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.h b/Jolt/Physics/Constraints/ContactConstraintManager.h
+index e727aae..87d4721 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.h
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.h
+@@ -411,6 +411,49 @@ private:
+ 		bool					RestoreState(const ManifoldCache &inReadCache, StateRecorder &inStream, const StateRecorderFilter *inFilter);
+ 
+ 	private:
++#ifdef M7_EXTRA_POINTS
++	#ifndef M7_SEPARATE_STORES
++		#error M7_EXTRA_POINTS requires M7_SEPARATE_STORES
++	#endif
++		// Two independent quotas in one atomic, updated via CAS so failed reservations
++		// NEVER overshoot or poison mUsed > mExtras for subsequent 1-point contacts.
++		struct PackedSlots
++		{
++			atomic<uint64>	mUsed { 0 };       // high 32 bits count records, low 32 count extra points
++			uint32			mRecords = 0;
++			uint32			mExtras = 0;
++
++			void Reset()
++			{
++				mUsed.store(0, memory_order_relaxed);
++			}
++
++			// Exact CAS reservation: guarantees zero stranding and mUsed <= (mRecords, mExtras).
++			bool Allocate(uint32 inSize, uint32 inAlignment, uint32 &outOffset)
++			{
++				if (inAlignment != 4 || inSize < 80 || inSize > 164 || (inSize - 80) % 28 != 0)
++					return false;
++				const uint32 extra = (inSize - 80) / 28;
++				uint64 cur = mUsed.load(memory_order_relaxed);
++				for (;;)
++				{
++					const uint32 recs = uint32(cur >> 32);
++					const uint32 exts = uint32(cur);
++					if (recs >= mRecords || uint64(exts) + extra > mExtras)
++						return false;
++					const uint64 next = (uint64(recs + 1) << 32) | uint64(exts + extra);
++					if (mUsed.compare_exchange_weak(cur, next, memory_order_relaxed, memory_order_relaxed))
++					{
++						outOffset = recs * 80u + exts * 28u;
++						return true;
++					}
++				}
++			}
++		};
++		static_assert(atomic<uint64>::is_always_lock_free);
++		static_assert(sizeof(PackedSlots) == 16);
++		PackedSlots				mPacked;
++#endif
+ #ifdef M7_SEPARATE_STORES
+ 		// One naturally aligned slot per insertion. Keep each map's offsets local to its own store.
+ 		LFHMAllocator			mPairAllocator;

@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-24",
+  "target": "aarch64-apple-darwin",
+  "toolchain": "1.99.0",
+  "package": "sapphire_replay",
+  "profile": "dev",
+  "frozen": true,
+  "distinct_target_directories": true,
+  "cases_per_archive": {
+    "v1": 39,
+    "v2": 13
+  },
+  "historical_cross_controls_passed": 12,
+  "builds": [
+    {
+      "commit": "bed1a153d8de9b81fabaffc868fb7fb60684687b",
+      "executable_sha256": "31157135963ad0b8a15c06e2ca2d205b6824fd6dc6b53d5b971d7f0d83a441d9",
+      "lock_sha256": "13ea311ebb4d76f40acad7e76d46574abf835e6cf8c59202c840c15854b65503",
+      "archive_sha256": "b52012f835087cfd808a162ccb8c5dbffca058af4efcbbfb90b1294cc4acca72",
+      "trail_sha256": "f56e118882bdc11f060d3d47ae7bc3b6eccff61eeee65b889e76731f8c7f292c",
+      "replay_tests": 30,
+      "completed": 52,
+      "ticks": 90558,
+      "host_allocations_in_fixed_steps_excluding_vm": 0
+    },
+    {
+      "commit": "a73ae4fcc6ec799488fe037bdacd6dceb476742e",
+      "executable_sha256": "2060c49d311ea129864b9d5885a868270cb9b74b2dfe153ff1d623015a9e18e2",
+      "lock_sha256": "31c6ddda491e385ac28884a7d4953843eff45bf4114fdb9899524ba9c4e2f7f6",
+      "archive_sha256": "3caa146eab241dd7803c0db2e8118f803f184f004defc928b80a88552e98b1c6",
+      "trail_sha256": "d69e867b9c8f2b2771ddf1e6d57017d100cbbf6c4e2733448e33ccba68d0663d",
+      "replay_tests": 30,
+      "completed": 52,
+      "ticks": 90558,
+      "host_allocations_in_fixed_steps_excluding_vm": 0
+    },
+    {
+      "commit": "b04f89ad8e1fe7f6fb8923bb4ec8050885b7c98d",
+      "executable_sha256": "fe94433b53bcc11710a5baf1d9294855b4e5251821a228bd4055576139251ed0",
+      "lock_sha256": "31c6ddda491e385ac28884a7d4953843eff45bf4114fdb9899524ba9c4e2f7f6",
+      "archive_sha256": "3caa146eab241dd7803c0db2e8118f803f184f004defc928b80a88552e98b1c6",
+      "trail_sha256": "d69e867b9c8f2b2771ddf1e6d57017d100cbbf6c4e2733448e33ccba68d0663d",
+      "replay_tests": 30,
+      "completed": 52,
+      "ticks": 90558,
+      "host_allocations_in_fixed_steps_excluding_vm": 0
+    },
+    {
+      "commit": "185b06b484655979c4fe93ca5cab5c281037c3d1",
+      "executable_sha256": "31c11550b03b029f11b6e0a2bcd3312c46d4083a8e8de2048af54172c094ac2a",
+      "lock_sha256": "31c6ddda491e385ac28884a7d4953843eff45bf4114fdb9899524ba9c4e2f7f6",
+      "archive_sha256": "3caa146eab241dd7803c0db2e8118f803f184f004defc928b80a88552e98b1c6",
+      "trail_sha256": "d69e867b9c8f2b2771ddf1e6d57017d100cbbf6c4e2733448e33ccba68d0663d",
+      "replay_tests": 30,
+      "completed": 52,
+      "ticks": 90558,
+      "host_allocations_in_fixed_steps_excluding_vm": 0
+    },
+    {
+      "commit": "4aee1aaee375e10e34b6fc1e17b08b90ef66b5fb",
+      "executable_sha256": "211d4c00b2da35dfbf41867265dfb586843ad4e0c58be1076c12553f07e212fd",
+      "lock_sha256": "53cc8e900b5af79d312994fdc6a6ad90fabd7469481d644959f550ca34f1039f",
+      "archive_sha256": "3caa146eab241dd7803c0db2e8118f803f184f004defc928b80a88552e98b1c6",
+      "trail_sha256": "d69e867b9c8f2b2771ddf1e6d57017d100cbbf6c4e2733448e33ccba68d0663d",
+      "replay_tests": 30,
+      "completed": 52,
+      "ticks": 90558,
+      "host_allocations_in_fixed_steps_excluding_vm": 0
+    },
+    {
+      "commit": "08a7245043f33f74bcdf5e78e7fb7412a2870211",
+      "executable_sha256": "982e71557f3204053c119f827999c938149aab1d8e9da549b1d8ee268af112d4",
+      "lock_sha256": "ece87e3249f57b0d64c4e22182b30beb45c0f194eb8e4eab04c92be6d7c53465",
+      "archive_sha256": "ff24e18412f7b004b5fe3e6f514eb1319323fd05c7ac3d7853607016b698983d",
+      "trail_sha256": "20d4425cb3d3c817d643218fb32d52d111d996721d30b60ab84f49181be0de56",
+      "replay_tests": 30,
+      "completed": 52,
+      "ticks": 90558,
+      "host_allocations_in_fixed_steps_excluding_vm": 0
+    },
+    {
+      "commit": "0d3897b427c601406e8dc3f9cb594137131d6c76",
+      "executable_sha256": "184947283da8985c8bdd9476ad9810f628177a8369a201eb8f30ce5a41fbeefb",
+      "lock_sha256": "ece87e3249f57b0d64c4e22182b30beb45c0f194eb8e4eab04c92be6d7c53465",
+      "archive_sha256": "ff24e18412f7b004b5fe3e6f514eb1319323fd05c7ac3d7853607016b698983d",
+      "trail_sha256": "20d4425cb3d3c817d643218fb32d52d111d996721d30b60ab84f49181be0de56",
+      "replay_tests": 30,
+      "completed": 52,
+      "ticks": 90558,
+      "host_allocations_in_fixed_steps_excluding_vm": 0
+    }
+  ]
+}

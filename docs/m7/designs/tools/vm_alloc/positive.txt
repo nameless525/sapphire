@@ -1,0 +1,10 @@
+baseline
+capacity=0 warm=false binds=0/0 fire=1/16 fire=1/16360
+capacity=0 warm=true binds=1/16 fire=0/0 fire=1/16360
+capacity=128 warm=false binds=0/0 fire=2/2064 fire=2/18408
+capacity=128 warm=true binds=1/16 fire=1/2048 fire=2/18408
+borrowed
+capacity=0 warm=false binds=0/0 fire=0/0 fire=1/16360
+capacity=0 warm=true binds=1/16 fire=0/0 fire=1/16360
+capacity=128 warm=false binds=0/0 fire=1/2048 fire=2/18408
+capacity=128 warm=true binds=1/16 fire=1/2048 fire=2/18408

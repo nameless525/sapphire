@@ -1,0 +1,27 @@
+Darwin 27.0.0 arm64
+Apple clang version 17.0.0 (clang-1700.6.3.2)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off mixed.cpp
+20 fixtures x 2 route verdicts x 3 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+Exact original order only, 5 chunks of 4 names x 20 fixtures x 2 route verdicts. 19 rotations and 4 damaged descriptors refused. No ORD1 or address table on this path.
+Each replay visits 256 habitats, 1024 lane steps, 10 preparations and 10 folds.
+Stale binding, directory, payload, calendar and cohort controls passed.
+Warm host, original order, open route 9. Full replays include freeze, guard, 20 reads, both halves, preparation, fold, route and output copy. Activation is separate. No WU credit.
+31 shuffled rounds x 1024 calls, 64 warmups, ns per phase or complete replay
+phase                median       p95       max
+activate-ORD1        75.235    79.550    82.560
+freeze-copy          43.010    43.294    45.654
+eligibility          20.305    24.943    28.117
+directory-20         87.077    93.262    97.127
+ORD1-20              36.865    40.853    43.701
+exact-5x4            24.374    26.326    26.407
+BS1a                602.986   613.443   616.740
+prepare-scalar       25.879    29.460    42.032
+prepare-442          25.513    25.595    25.635
+BS1b                603.435   622.925   628.011
+fold-scalar          19.449    19.815    24.251
+fold-442             15.300    15.544    15.625
+route-and-copy       44.556    60.303    60.507
+scalar-directory   1445.598  1466.756  1486.002
+scalar-ORD1        1392.375  1410.278  1412.598
+442-ORD1           1370.280  1398.396  1419.434
+442-exact-5x4      1364.421  1389.771  1393.880

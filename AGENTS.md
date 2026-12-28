@@ -4,9 +4,9 @@ The entry point for anyone, agent or person, who lands in this repository. It's 
 
 ## What Sapphire is
 
-A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's over 600k lines of Rust (a third of them tests) in 63 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
+A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's about 1.2 million lines of Rust (over two fifths of them tests) in 66 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
 
-- **Where it stands:** version **0.2.0** ([CHANGELOG.md](CHANGELOG.md)): milestones M0 to M5 are built: bring-up, the data path and the look, a combat slice, world and tools, ship readiness (0.1.0), and fidelity at scale (0.2.0, 2026-11-17). The game is one slice, the Lantern Ward, from the title to its boss, packaged for three stores. [docs/engine-spec.md §10](docs/engine-spec.md#10-milestones) has the milestones. M5 finished with its exit test 1 not met on Desktop-High, by 0.03 ms of GPU frame on one valid round, and the maintainer carried the rest to the next milestone ([docs/m5-plan.md](docs/m5-plan.md)'s status). What that milestone inherits is [docs/m6-handoff.md](docs/m6-handoff.md), and [docs/m6-plan.md](docs/m6-plan.md) is its plan, under way: performance and production (the editor, the content pipeline, the world's look, animation, audio, foliage, water, weather, environment effects and particles).
+- **Where it stands:** version **0.3.0** ([CHANGELOG.md](CHANGELOG.md)): milestones M0 to M6 are built: bring-up, the data path and the look, a combat slice, world and tools, ship readiness (0.1.0), fidelity at scale (0.2.0), and performance and production (0.3.0, 2026-12-28). The game is one slice, the Lantern Ward, from the title to its boss, packaged for three stores. [docs/engine-spec.md §10](docs/engine-spec.md#10-milestones) has the milestones. M6 closed with exit tests 6, 11 and 15 not met in full ([docs/m6-exit-run.md](docs/m6-exit-run.md)), and what it left open moved to M7. The plan for M7 is [docs/m7/README.md](docs/m7/README.md), and [docs/m7-handoff.md](docs/m7-handoff.md) is what it inherits. Nobody has playtested the game, and one phone, a Galaxy S10e, has run it.
 - **Words:** say "anime-aesthetic" and "anime character shading", never "toon", in code, docs, comments and commit text. Proper names such as MToon are fine.
 
 ## Read first
@@ -18,7 +18,9 @@ A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Wav
 | 3 | [docs/conventions.md](docs/conventions.md) | How code reads: errors, unsafe, logging, GPU structs, tests |
 | 4 | [docs/development-iteration.md](docs/development-iteration.md) | The smallest useful check for each kind of edit; replays; build profiles |
 | 5 | [docs/getting-started.md](docs/getting-started.md) | Requirements, running on each platform, the sandbox, hot reload and live link |
-| 6 | [docs/m6-handoff.md](docs/m6-handoff.md) | Where things stand, "How to add" recipes, rules the reviews made, known risks |
+| 6 | [docs/m7-handoff.md](docs/m7-handoff.md) | Where things stand after 0.3.0, what is owed and the known risks |
+| 7 | [docs/how-to-add.md](docs/how-to-add.md) | The "How to add" recipes and the rules the reviews made: before adding content or a feature |
+| 8 | [docs/m7/README.md](docs/m7/README.md) | The plan for M7, the next milestone: only when you work on it |
 
 [docs/engine-spec.md](docs/engine-spec.md) is the design reference, thousands of lines long. Don't read it top to bottom: open the §5 section of the crate you're changing (§5.0 is the module index), and §4 for the architecture.
 
@@ -197,13 +199,13 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 
 | Task | Start at |
 |---|---|
-| Add a move, kind of enemy, playable kind, authored character (Blender to a look-dev capture), cloth, boss, encounter, zone and its look, ambient characters, dialogue, cutscene, face track, voiced line, effect mesh, decal, screen, music phase | [m6-handoff.md "How to add"](docs/m6-handoff.md#how-to-add): each is documents under `content/`, with Rust steps marked |
-| Add or re-baseline a golden | [m6-handoff.md "A golden"](docs/m6-handoff.md#a-golden); `tests/golden/scenes.ron`'s header |
+| Add a move, kind of enemy, playable kind, authored character (Blender to a look-dev capture), cloth, boss, encounter, zone and its look, ambient characters, dialogue, cutscene, face track, voiced line, effect mesh, decal, screen, music phase, terrain, plant, forest, water body, zone weather, traversal station, effect | [how-to-add.md](docs/how-to-add.md#how-to-add): each is documents under `content/`, with Rust steps marked |
+| Add or re-baseline a golden | [how-to-add.md "A golden"](docs/how-to-add.md#a-golden); `tests/golden/scenes.ron`'s header |
 | Add a replay, or move checksums | [development-iteration.md "Replays"](docs/development-iteration.md#replays) |
 | Change a shader or the look | `crates/sapphire_render/shaders/`, the module's `//!` docs, [spec §5.12](docs/engine-spec.md#512-sapphire_render-l3); look changes for the look-dev stage go in `content/lookdev/` so other goldens stay put |
 | Add a cvar | `sapphire_core::cvar` (its module docs); set one live with `cargo xtask link cvar <name> <value>` |
-| Add a setting, a tier, a rung, a GPU row | [m6-handoff.md "A setting"](docs/m6-handoff.md#a-setting), ["A rung of the ladder, or a tier"](docs/m6-handoff.md#a-rung-of-the-ladder-or-a-tier), ["A GPU"](docs/m6-handoff.md#a-gpu) |
-| Ship a patch | [m6-handoff.md "A patch"](docs/m6-handoff.md#a-patch) |
+| Add a setting, a tier, a rung, a GPU row | [how-to-add.md "A setting"](docs/how-to-add.md#a-setting), ["A rung of the ladder, or a tier"](docs/how-to-add.md#a-rung-of-the-ladder-or-a-tier), ["A GPU"](docs/how-to-add.md#a-gpu) |
+| Ship a patch | [how-to-add.md "A patch"](docs/how-to-add.md#a-patch) |
 | Change a platform's packaging | `platform/`, `xtask/src/platforms/`, [spec §7.4](docs/engine-spec.md#74-xtask-commands); `packages.yml` runs on PRs touching those |
 | A store's checklist | [docs/store/](docs/store/) (Apple, Google Play, Steam, privacy policy) |
 | Add a crate | Place it in `xtask/layers.toml`; `license.workspace = true`, `[lints] workspace = true`, a `//!` doc; dependencies only in the root `[workspace.dependencies]` |

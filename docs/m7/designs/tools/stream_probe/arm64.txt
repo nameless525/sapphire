@@ -1,0 +1,4 @@
+libzstd 1.5.7  readonly_seg0=65536  ddict=27352,27352  dctx=95968
+bound(65250)=65536  bound(65251)=65537
+content noise decoded/stored  65536/65550 rejected  65250/65264  65248/65262
+raw+RLE decoded/stored 65536/65536  short tails, padding, dictionary matches and rejection checks passed

@@ -1,0 +1,25 @@
+--- a/crates/sapphire_physics/examples/physics_bench.rs
++++ b/crates/sapphire_physics/examples/physics_bench.rs
+@@ -109,5 +109,8 @@
+     let mut rows = CROWDS.map(|_| Rounds::new("p99", 990));
+-    for _ in 0..ROUNDS {
++    let mut saved = Vec::with_capacity(ROUNDS * CROWDS.len());
++    for cycle in 1..=ROUNDS {
+         for (crowd, row) in CROWDS.iter().zip(&mut rows) {
+-            row.add(round(document, *crowd, steps));
++            let ordered = round(document, *crowd, steps);
++            saved.push((cycle, *crowd, ordered.clone()));
++            row.add(ordered);
+         }
+@@ -125,2 +128,11 @@
+     );
++    use std::io::{BufWriter, Write};
++    let mut out = BufWriter::new(std::fs::File::create("../raw.csv")?);
++    writeln!(out,"cycle,extra_hurtboxes,tick,elapsed_ns")?;
++    for (cycle, crowd, times) in saved {
++        for (tick, time) in (WARM_STEPS..).zip(times) {
++            writeln!(out,"{cycle},{crowd},{tick},{}",time.as_nanos())?;
++        }
++    }
++    out.flush()?;
+     Ok(())

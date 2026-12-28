@@ -1,0 +1,233 @@
+--- a/Jolt/Core/LockFreeHashMap.h
++++ b/Jolt/Core/LockFreeHashMap.h
+@@ -114,6 +114,6 @@
+ 	/// Insert a new element, returns null if map full.
+ 	/// Multiple threads can be inserting in the map at the same time.
+-	template <class... Params>
+-	inline KeyValue *		Create(LFHMAllocatorContext &ioContext, const Key &inKey, uint64 inKeyHash, int inExtraBytes, Params &&... inConstructorParams);
++	template <class AllocatorContext, class... Params>
++	inline KeyValue *		Create(AllocatorContext &ioContext, const Key &inKey, uint64 inKeyHash, int inExtraBytes, Params &&... inConstructorParams);
+ 
+ 	/// Find an element, returns null if not found
+--- a/Jolt/Core/LockFreeHashMap.inl
++++ b/Jolt/Core/LockFreeHashMap.inl
+@@ -184,6 +184,6 @@
+ 
+ template <class Key, class Value>
+-template <class... Params>
+-inline typename LockFreeHashMap<Key, Value>::KeyValue *LockFreeHashMap<Key, Value>::Create(LFHMAllocatorContext &ioContext, const Key &inKey, uint64 inKeyHash, int inExtraBytes, Params &&... inConstructorParams)
++template <class AllocatorContext, class... Params>
++inline typename LockFreeHashMap<Key, Value>::KeyValue *LockFreeHashMap<Key, Value>::Create(AllocatorContext &ioContext, const Key &inKey, uint64 inKeyHash, int inExtraBytes, Params &&... inConstructorParams)
+ {
+ 	// This is not a multi map, test the key hasn't been inserted yet
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.h
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.h
+@@ -82,8 +82,23 @@
+ 
+ 	/// Contacts are allocated in a lock free hash map
++#ifdef M7_STRIPED_STORES
++	#ifndef M7_SEPARATE_STORES
++		#error M7_STRIPED_STORES requires M7_SEPARATE_STORES
++	#endif
++	static constexpr uint32	cNumStripes = 8;
++
++	class ContactAllocator : public NonCopyable
++	{
++	public:
++		explicit ContactAllocator(uint32 inJob) : mPairStripe(inJob % cNumStripes), mManifoldStripe(mPairStripe) { }
++
++		uint32					mPairStripe;
++		uint32					mManifoldStripe;
++#else
+ 	class ContactAllocator : public LFHMAllocatorContext
+ 	{
+ 	public:
+ 		using LFHMAllocatorContext::LFHMAllocatorContext;
++#endif
+ 
+ 		uint					mNumBodyPairs = 0;													///< Total number of body pairs added using this allocator
+@@ -93,5 +108,9 @@
+ 
+ 	/// Get a new allocator context for storing contacts. Note that you should call this once and then add multiple contacts using the context.
++#ifdef M7_STRIPED_STORES
++	ContactAllocator			GetContactAllocator(uint32 inJob = 0)								{ return mCache[mCacheWriteIdx].GetContactAllocator(inJob); }
++#else
+ 	ContactAllocator			GetContactAllocator()												{ return mCache[mCacheWriteIdx].GetContactAllocator(); }
++#endif
+ 
+ 	/// Check if the contact points from the previous frame are reusable and if so copy them.
+@@ -374,5 +393,7 @@
+ 
+ 		/// Get a new allocator context for storing contacts. Note that you should call this once and then add multiple contacts using the context.
+-#ifdef M7_SEPARATE_STORES
++#ifdef M7_STRIPED_STORES
++		ContactAllocator		GetContactAllocator(uint32 inJob = 0)		{ return ContactAllocator(inJob); }
++#elif defined(M7_SEPARATE_STORES)
+ 		ContactAllocator		GetContactAllocator()						{ return ContactAllocator(mPairAllocator, sizeof(BPKeyValue)); }
+ #else
+@@ -413,4 +434,62 @@
+ 	private:
+ #ifdef M7_SEPARATE_STORES
++#ifdef M7_STRIPED_STORES
++		// Keep hot pairs separated from other stripes and adjacent state without over-aligning PhysicsSystem.
++		struct alignas(8) Stripe
++		{
++			atomic<uint32>		mPairs { 0 }, mManifolds { 0 };
++			[[maybe_unused]] uint8				mPadding[JPH_CACHE_LINE_SIZE - 8];
++		};
++		static_assert(sizeof(Stripe) == 128 && alignof(Stripe) == 8);
++		static_assert(sizeof(atomic<uint32>) == 4 && atomic<uint32>::is_always_lock_free);
++
++		uint32					mPairCount, mManifoldCount;
++		[[maybe_unused]] uint8					mPadding[JPH_CACHE_LINE_SIZE - 8];
++		Stripe					mStripes[cNumStripes];
++
++		static constexpr uint32 Boundary(uint32 inIndex, uint32 inCount)
++		{
++			return uint32(uint64(inIndex) * inCount / cNumStripes);
++		}
++
++		void ResetStripes()
++		{
++			for (uint32 i = 0; i < cNumStripes; ++i)
++			{
++				mStripes[i].mPairs.store(Boundary(i, mPairCount), memory_order_relaxed);
++				mStripes[i].mManifolds.store(Boundary(i, mManifoldCount), memory_order_relaxed);
++			}
++		}
++
++		template <atomic<uint32> Stripe::*Field, uint32 Stride>
++		struct Slot
++		{
++			Stripe *			mStripes;
++			uint32				mCount;
++			uint32 &			mIndex;
++
++			bool Allocate([[maybe_unused]] uint32 inSize, [[maybe_unused]] uint32 inAlignment, uint32 &outOffset)
++			{
++				JPH_ASSERT(inSize <= Stride && Stride % inAlignment == 0);
++				for (uint32 n = 0; n < cNumStripes; ++n)
++				{
++					atomic<uint32> &next = mStripes[mIndex].*Field;
++					const uint32 end = Boundary(mIndex + 1, mCount);
++					// Limit overshoot to racing writers. The map publishes the initialized key.
++					if (next.load(memory_order_relaxed) < end)
++					{
++						uint32 i = next.fetch_add(1, memory_order_relaxed);
++						if (i < end)
++						{
++							outOffset = i * Stride;
++							return true;
++						}
++					}
++					mIndex = (mIndex + 1) % cNumStripes;
++				}
++				return false;
++			}
++		};
++#endif
+ 		// One naturally aligned slot per insertion. Keep each map's offsets local to its own store.
+ 		LFHMAllocator			mPairAllocator;
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -302,4 +302,10 @@
+ 	mPairAllocator.Init(max_body_pairs * sizeof(BPKeyValue));
+ 	mManifoldAllocator.Init(inCachedManifoldsSize);
++#ifdef M7_STRIPED_STORES
++	constexpr uint32 cStride = sizeof(MKeyValue) + CachedManifold::sGetRequiredExtraSize(MaxContactPoints);
++	mPairCount = max_body_pairs;
++	mManifoldCount = inCachedManifoldsSize / cStride;
++	ResetStripes();
++#endif
+ #else
+ 	mAllocator.Init(uint(min(uint64(max_body_pairs) * sizeof(BPKeyValue) + inCachedManifoldsSize, uint64(~uint(0)))));
+@@ -317,6 +323,10 @@
+ 	mCachedBodyPairs.Clear();
+ #ifdef M7_SEPARATE_STORES
++#ifdef M7_STRIPED_STORES
++	ResetStripes();
++#else
+ 	mPairAllocator.Clear();
+ 	mManifoldAllocator.Clear();
++#endif
+ #else
+ 	mAllocator.Clear();
+@@ -351,5 +361,9 @@
+ 	// Zero points is valid for CCD. Abandon the tail even for a short entry.
+ 	constexpr uint32 cStride = sizeof(MKeyValue) + CachedManifold::sGetRequiredExtraSize(MaxContactPoints);
++#ifdef M7_STRIPED_STORES
++	Slot<&Stripe::mManifolds, cStride> slot { mStripes, mManifoldCount, ioContactAllocator.mManifoldStripe };
++#else
+ 	LFHMAllocatorContext slot(mManifoldAllocator, cStride);
++#endif
+ 	MKeyValue *kv = nullptr;
+ 	if (inNumContactPoints >= 0 && inNumContactPoints <= MaxContactPoints)
+@@ -402,5 +416,10 @@
+ {
+ 	JPH_ASSERT(!mIsFinalized);
++#ifdef M7_STRIPED_STORES
++	Slot<&Stripe::mPairs, sizeof(BPKeyValue)> slot { mStripes, mPairCount, ioContactAllocator.mPairStripe };
++	BPKeyValue *kv = mCachedBodyPairs.Create(slot, inKey, inKeyHash, 0);
++#else
+ 	BPKeyValue *kv = mCachedBodyPairs.Create(ioContactAllocator, inKey, inKeyHash, 0);
++#endif
+ 	if (kv == nullptr)
+ 	{
+--- a/Jolt/Physics/PhysicsSystem.h
++++ b/Jolt/Physics/PhysicsSystem.h
+@@ -281,5 +281,9 @@
+ 	void						JobIntegrateVelocity(const PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep);
+ 	void						JobPostIntegrateVelocity(PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep) const;
++#ifdef M7_STRIPED_STORES
++	void						JobFindCCDContacts(const PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep, int inJobIndex);
++#else
+ 	void						JobFindCCDContacts(const PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep);
++#endif
+ 	void						JobResolveCCDContacts(PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep);
+ 	void						JobContactRemovedCallbacks(const PhysicsUpdateContext::Step *ioStep);
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -913,5 +913,9 @@
+ 
+ 	// Allocation context for allocating new contact points
++#ifdef M7_STRIPED_STORES
++	ContactAllocator contact_allocator(mContactManager.GetContactAllocator(inJobIndex));
++#else
+ 	ContactAllocator contact_allocator(mContactManager.GetContactAllocator());
++#endif
+ 
+ 	// Determine initial queue to read pairs from if no broadphase work can be done
+@@ -1710,7 +1714,13 @@
+ 		for (int i = 0; i < num_continuous_collision_jobs; ++i)
+ 		{
++#ifdef M7_STRIPED_STORES
++			JobHandle job = ioContext->mJobSystem->CreateJob("FindCCDContacts", cColorFindCCDContacts, [ioContext, ioStep, i]()
++			{
++				ioContext->mPhysicsSystem->JobFindCCDContacts(ioContext, ioStep, i);
++#else
+ 			JobHandle job = ioContext->mJobSystem->CreateJob("FindCCDContacts", cColorFindCCDContacts, [ioContext, ioStep]()
+ 			{
+ 				ioContext->mPhysicsSystem->JobFindCCDContacts(ioContext, ioStep);
++#endif
+ 
+ 				ioStep->mResolveCCDContacts.RemoveDependency();
+@@ -1764,5 +1774,9 @@
+ }
+ 
++#ifdef M7_STRIPED_STORES
++void PhysicsSystem::JobFindCCDContacts(const PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep, int inJobIndex)
++#else
+ void PhysicsSystem::JobFindCCDContacts(const PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep)
++#endif
+ {
+ #ifdef JPH_ENABLE_ASSERTS
+@@ -1772,5 +1786,9 @@
+ 
+ 	// Allocation context for allocating new contact points
++#ifdef M7_STRIPED_STORES
++	ContactAllocator contact_allocator(mContactManager.GetContactAllocator(inJobIndex));
++#else
+ 	ContactAllocator contact_allocator(mContactManager.GetContactAllocator());
++#endif
+ 
+ 	// Settings

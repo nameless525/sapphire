@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light">
+  <title>Research fieldbook · Sapphire M7</title>
+  <link rel="stylesheet" href="tools/fieldbook/view.css">
+  <script defer src="tools/fieldbook/data.js"></script>
+  <script defer src="tools/afternoon/scenery.js"></script>
+  <script defer src="tools/fieldbook/work.js"></script>
+  <script defer src="tools/fieldbook/view.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the fieldbook</a>
+<header>
+  <div class="frame mast">
+    <a class="brand" href="m7-fieldbook.html" aria-label="Sapphire M7 fieldbook home">
+      <svg width="36" height="34" viewBox="0 0 38 36" aria-hidden="true">
+        <path fill="#efca8d" d="M0 12 10 2h18l10 10-19 22z"/>
+        <path fill="#a7cdb5" d="M0 12h11l8 22zM27 12l-8 22 19-22z"/>
+        <path fill="#619f8b" d="m0 12 10-10 1 10zM19 2l8 10 1-10zM11 12h16l-8 22z"/>
+        <path fill="#e0ede1" d="M11 12 19 2H10zM28 2l-1 10h11z"/>
+      </svg>
+      Sapphire <small>M7</small>
+    </a>
+    <h1>Research <em>fieldbook</em></h1>
+    <nav id="sections" aria-label="Fieldbook" hidden>
+      <a id="designs" href="#designs">Designs<small></small></a>
+      <a id="work" href="#work">Work<small></small></a>
+      <a id="timings" href="#timings"><span><span class="wide">Revision </span>timings</span><small></small></a>
+      <a id="studies" href="#studies">Valley studies<small></small></a>
+    </nav>
+  </div>
+</header>
+<main class="frame" id="main" tabindex="-1">
+  <p id="missing">This offline fieldbook uses JavaScript. Keep the tools folder beside the page.
+    You can also read the <a href="m7-results.md">results</a> and
+    <a href="m7-kernel-delta.md">revision measurements</a> or visit
+    <a href="m7-afternoon.html">An afternoon of your own</a> and the
+    <a href="m7-valley-lab.html">Valley lab</a>.</p>
+  <div id="reader" hidden>
+    <aside aria-label="Index">
+      <button id="browse" type="button" aria-expanded="false" aria-controls="directory">
+        <svg width="20" height="20" aria-hidden="true"><use href="#magnifier"/></svg>
+        <span></span>
+        <svg width="20" height="20" aria-hidden="true"><use href="#chevron"/></svg>
+      </button>
+      <div id="directory">
+        <label class="search">
+          <svg width="20" height="20" aria-hidden="true"><use href="#magnifier"/></svg>
+          <input id="query" type="search" aria-keyshortcuts="Control+K Meta+K" aria-controls="index" aria-label="Search" autocomplete="off" spellcheck="false" placeholder="Search">
+          <kbd aria-hidden="true">Ctrl K</kbd>
+        </label>
+        <div class="filters">
+          <select id="group" aria-label="Group" aria-controls="index"></select>
+          <select id="comparison" aria-label="Comparison" aria-controls="index" hidden>
+            <option value="">All rows</option>
+            <option value="less">Time fell</option>
+            <option value="more">Time rose</option>
+            <option value="same">Same pins</option>
+            <option value="recounted">Counters changed</option>
+            <option value="changed">Output or workload changed</option>
+            <option value="untimed">Untimed</option>
+          </select>
+        </div>
+        <div class="summary">
+          <span id="count" role="status"></span>
+          <button type="button" id="reset" hidden>Clear filters</button>
+        </div>
+        <p class="sr" id="index-help">Use the up and down arrow keys to browse entries. Press Enter to read the selected entry.</p>
+        <nav id="index" aria-label="Entries" aria-describedby="index-help"></nav>
+      </div>
+    </aside>
+    <div id="page">
+      <div class="line" id="pager">
+        <p class="kicker" id="section-name"></p>
+        <div class="step">
+          <span id="position"></span>
+          <button type="button" id="prev" aria-label="Previous entry" aria-controls="entry">
+            <svg width="20" height="20" aria-hidden="true"><use href="#chevron"/></svg>
+          </button>
+          <button type="button" id="next" aria-label="Next entry" aria-controls="entry">
+            <svg width="20" height="20" aria-hidden="true"><use href="#chevron"/></svg>
+          </button>
+        </div>
+      </div>
+      <article id="entry" aria-labelledby="entry-title" tabindex="-1"></article>
+      <p id="announcement" class="sr" role="status"></p>
+    </div>
+  </div>
+  <section id="valley" aria-labelledby="valley-title" hidden>
+    <div class="cover">
+      <p class="kicker">Interactive studies</p>
+      <h2 id="valley-title">Sapphire Valley</h2>
+      <p>Change one decision and follow the consequences. These small experiments include the author’s view of events.</p>
+      <a id="afternoon" href="m7-afternoon.html">
+        <div id="harbor" aria-hidden="true"></div>
+        <div class="caption"></div>
+      </a>
+      <a class="guide" href="m7-valley.md">Read the field guide</a>
+    </div>
+    <nav id="walks" aria-label="More Valley studies"></nav>
+  </section>
+</main>
+<footer class="frame">
+  <p>Offline research · Engine integration, device tests and player trials remain open.</p>
+  <nav aria-label="Technical notes">
+    <a href="../README.md">Developer guide</a>
+    <a href="m7-results.md">Results</a>
+    <a href="m7-plan.md">Plan</a>
+    <a href="m7-qualification.md">Qualification</a>
+    <a href="release-study/calculator.html">Release calculator</a>
+    <a href="m7-checks.md">Checks</a>
+  </nav>
+</footer>
+
+<!-- Small field illustrations, one for each pillar. These share a drawing scale and inks. -->
+<svg width="0" height="0" class="plates" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <g id="magnifier" stroke="currentColor" stroke-width="1.7" fill="none">
+      <circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 5 5"/>
+    </g>
+    <path id="chevron" d="m7 4 6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <pattern id="squares" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path stroke="#aec8b4" fill="none" d="M0 16V0h16"/>
+    </pattern>
+    <g id="sheet">
+      <rect x="32" y="32" width="224" height="128" fill="url(#squares)" opacity=".45"/>
+      <path stroke="#86a594" fill="none" d="M25 32h14m-7-7v14m217-7h14m-7-7v14M25 160h14m-7-7v14m217-7h14m-7-7v14"/>
+    </g>
+    <g id="jewel" stroke="#174c48" stroke-width="1.4">
+      <path fill="#3a9680" d="M-25-6-12-19h24L25-6 0 23Z"/>
+      <path stroke="none" fill="#a7e8cb" d="M-25-6h14l11 29Zm14 0 11-13h-12zM12-19 11-6h14Z"/>
+      <path stroke="none" fill="#165955" d="M-11-6h22L0 23Z"/>
+      <path fill="none" stroke="#fff6c2" stroke-width="1" d="M-24-6h48M-11-6 0-18 11-6 0 21Z"/>
+    </g>
+    <g id="hinge" stroke="#184f4a" stroke-width="1.6">
+      <circle r="16" fill="#edd5a0"/>
+      <circle r="12" fill="#cb7e3a"/>
+      <circle r="8" fill="#f9c266"/>
+      <path d="M-5 0H5M0-5V5"/>
+    </g>
+    <g id="plate-1">
+      <use href="#sheet"/>
+      <path d="M35 94Q70 12 165 16M182 17Q250 25 276 107M218 51v117" stroke="#a86735" stroke-dasharray="4 5" fill="none"/>
+      <path fill="#deaa54" d="m156 12 13 4-13 4zm111 88 10 10-1-14z"/>
+      <ellipse cx="147" cy="161" rx="102" ry="8" fill="#9db7a0" opacity=".32"/>
+      <g stroke="#184f4a" stroke-width="2">
+        <path d="M39 160v-10l17-9h36l15 9v10Z" fill="#246858"/>
+        <path d="M40 150h66M67 117Q59 60 98 44M85 123q33-21 54-61l64 25" fill="none"/>
+        <path d="m53 122 50-77 25 18-36 79Z" fill="#79b49b"/>
+        <path d="m60 116 43-69 8 6-34 61Z" fill="#dbe7c9" stroke="none"/>
+        <path d="m82 116 28-46 7 4-24 48Z" fill="#20594d"/>
+        <path d="M110 62q-3-31 18-27l77 25-6 24Z" fill="#40917a"/>
+        <path d="M128 37l76 24-3 7-76-20Z" fill="#a8d8b7" stroke="none"/>
+        <path d="m140 57 44 12m-29-9 4-11m2 13 4-11m2 13 4-11" fill="none" stroke-width="1.4"/>
+        <path d="m196 78-15 16 3 32 12 6-6-12 4-20 19-9 27 9 4 21-6 12 13-9 2-29-31-20Z" fill="#c68944"/>
+        <path d="m191 93 22-12 30 12M48 154h52" stroke="#ffde90" fill="none"/>
+        <circle cx="74" cy="129" r="20" fill="#20594d"/>
+        <circle cx="116" cy="49" r="20" fill="#20594d"/>
+      </g>
+      <use href="#hinge" transform="translate(74 129)"/>
+      <use href="#hinge" transform="translate(116 49)"/>
+      <use href="#hinge" transform="translate(208 73) scale(.86)"/>
+      <use href="#jewel" transform="translate(217 121) scale(.94)"/>
+      <path d="M218 97v-9m-5 5h10m-47 35v18m-9-9h18m73-25v10m-5-5h10" stroke="#b37231" stroke-width="1.5"/>
+    </g>
+    <g id="fir" stroke="#194d43" stroke-width="1.35">
+      <path fill="#8c673d" d="M-2-15h4V3h-4Z"/>
+      <path d="M0-52-10-28h4l-8 13h6l-9 9 17 3 16-4-8-9h5l-8-13h4Z" fill="#377963"/>
+      <path fill="#92b46c" stroke="none" d="m0-50-8 20h5l-9 14h6l-9 9 15 3Z"/>
+    </g>
+    <g id="land">
+      <use href="#sheet"/>
+      <path fill="#8ba896" opacity=".3" d="m10 134 129-39 140 38-115 44-45-2Z"/>
+      <g stroke="#194d43" stroke-width="1.5">
+        <path fill="#38745d" d="m21 113 124-44 121 43v13l-121 47-124-47Z"/>
+        <path fill="#6b9771" d="M21 113v12l124 47v-14Z"/>
+        <path fill="#aec881" d="m21 113 124-44 121 43-121 46Z"/>
+      </g>
+      <path fill="none" stroke="#c9d39c" d="m28 121 72 27m70 9 53-21"/>
+    </g>
+    <g id="plate-2">
+      <use href="#land"/>
+      <circle cx="190" cy="53" r="33" fill="#efb95e"/>
+      <path fill="none" stroke="#c98f40" stroke-width="1.5" d="m186 12-1-9m19 12 4-9m11 19 10-8m-2 23 14-3m-14 16 8 1"/>
+      <path d="M66 113 113 24l24 27 16-14 52 69Z" fill="#83ab94" stroke="#225649" stroke-width="1.7"/>
+      <path d="m113 25 24 27 16-14 51 68-71 3Z" fill="#347569"/>
+      <path d="m90 69 23-43 24 26 16-13 25 34-26-15-5 12-11-10-11 9-16-18-5 11-3-6Z" fill="#ffffe7"/>
+      <path d="m113 26 21 25 5 3-10 4-7-2Zm39 14-5 23 6-6 19 12Z" fill="#d3e3ce"/>
+      <path d="m73 110 31-36 14 15 19-11 16 17 12-8 38 16-42 18Z" fill="#46896f"/>
+      <path d="M105 143q94-13 30-25t22-20q-39 10-11 12t36 12q8 5-6 9l31 3-62 23Z" fill="#72bfc0"/>
+      <path d="m109 144 36 13 59-23v6l-59 23-36-14Z" fill="#369392"/>
+      <path stroke="#fff6c9" stroke-width="1.6" fill="none" d="M143 140h24m-16 6h8m-5-30h12m-17-6h-9m4 26h12"/>
+      <use href="#fir" transform="translate(83 112) scale(1.12)"/>
+      <use href="#fir" transform="translate(59 118) scale(.67)"/>
+      <use href="#fir" transform="translate(97 129) scale(.79)"/>
+      <use href="#fir" transform="translate(224 111) scale(.84)"/>
+      <use href="#fir" transform="translate(205 121) scale(.57)"/>
+      <path d="M48 50q8-2 12 3 3-7 11-8m-3-18q6-1 10 3 1-5 9-6" stroke="#225649" stroke-width="2" fill="none"/>
+    </g>
+    <g id="house" stroke="#345448" stroke-width="1.7">
+      <path fill="#ffdfa4" d="M-23-23 8-36l17 18V-2L-5 8l-18-7Z"/>
+      <path fill="#d59b65" d="M-5-14 25-25v23L-5 8Z"/>
+      <path fill="#b15539" d="m-26-21 12-20 31-10 12 22-32 11-12-16-8 15Z"/>
+      <path fill="#ea8645" d="m-14-41 31-10 12 22-32 11Z"/>
+      <path fill="#3b7060" d="M-17 3V-9l6 2V5ZM3-10l5-2v6L3-4Zm11-4 5-2v6l-5 2Z"/>
+    </g>
+    <g id="sail">
+      <path d="M0 0V-44" stroke="#275244" stroke-width="3"/>
+      <path d="M0-12v-32l12 1-6 30Z" fill="#fff5cf" stroke="#71503a" stroke-width="1.5"/>
+      <path d="M2-39h7m-7 6h6m-6 6h5m-5 6h4" stroke="#ca995e" fill="none"/>
+    </g>
+    <g id="plate-3">
+      <use href="#land"/>
+      <path d="M83 112Q185 98 179 83m-54 42q28 15 69-18m-96-3q13 14 42 24" fill="none" stroke="#fff2b6" stroke-width="9"/>
+      <use href="#fir" transform="translate(126 81) scale(.84)"/>
+      <use href="#fir" transform="translate(45 111) scale(.66)"/>
+      <use href="#fir" transform="translate(223 95) scale(.82)"/>
+      <use href="#house" transform="translate(79 107) scale(1.11)"/>
+      <use href="#house" transform="translate(132 130) scale(.84)"/>
+      <g stroke="#275244" stroke-width="1.8">
+        <path fill="#ffdda5" d="M168 58h33l10 49-21 8-26-7Z"/>
+        <path fill="#c4905e" d="m190 115 3-55 8-2 10 49Z"/>
+        <path fill="#bf6042" d="M159 57q26-58 49 0l-16 5Z"/>
+        <path fill="#316453" d="M174 111V98a5 5 0 0 1 10 0v15Z"/>
+      </g>
+      <g transform="translate(181 58) rotate(33)">
+        <use href="#sail"/><use href="#sail" transform="rotate(90)"/>
+        <use href="#sail" transform="rotate(180)"/><use href="#sail" transform="rotate(270)"/>
+        <circle r="5.5" stroke="#275244" fill="#ffc458" stroke-width="2"/>
+      </g>
+      <use href="#fir" transform="translate(106 126) scale(.56)"/>
+      <use href="#fir" transform="translate(232 113) scale(.6)"/>
+      <path d="M49 65q17-33 48-31t46 33" stroke="#b46537" stroke-dasharray="3 5" fill="none" stroke-width="1.7"/>
+      <path d="M141 58l4 13-11-8Z" fill="#b46537"/>
+    </g>
+    <g id="plate-4">
+      <use href="#sheet"/>
+      <ellipse cx="143" cy="151" rx="115" ry="16" fill="#90a48e" opacity=".3"/>
+      <g stroke="#225649" stroke-width="2">
+        <path d="M21 122 54 62l90 13 90-13 33 60v13l-111 24q-12 12-24 0L21 135Z" fill="#287467"/>
+        <path d="M25 123 58 62l86 11 86-11 33 61v7l-119 24-119-24Z" fill="#e9c582"/>
+        <path d="m29 122 24-66q63-10 91 17 28-27 91-17l24 66q-72 0-115 27-43-27-115-27Z" fill="#ffefc4"/>
+        <path d="M144 73v76" fill="none"/>
+        <path d="m194 125 17-4 3 32-9-7-6 10Z" fill="#cd6943"/>
+      </g>
+      <path d="M61 73q49-3 67 15m-70-6q49-2 70 15m-74-4q51-2 74 15m-78-5q42 0 78 17m38-34q23-16 60-15m-60 26q29-18 63-17m-63 29q29-17 65-17m-65 28q37-20 69-17" fill="none" stroke="#b38a58" stroke-width="2"/>
+      <path d="M145 132Q123 74 151 41t33-28q-53 24-37 119" fill="#39836e" opacity=".42"/>
+      <path d="M141 123V65h-38V40m38 25h41V40m-41 35V22" stroke="#225649" stroke-width="3" fill="none"/>
+      <g stroke="#225649" stroke-width="2">
+        <circle cx="103" cy="39" r="10" fill="#ecae4c"/>
+        <circle cx="182" cy="39" r="10" fill="#ecae4c"/>
+        <circle cx="141" cy="22" r="10" fill="#76ad91"/>
+        <path d="m141 49 16 16-16 16-16-16Z" fill="#e2814c"/>
+      </g>
+      <path d="M142 55v20m-10-10h18" stroke="#fff5cf" stroke-width="2"/>
+    </g>
+    <g id="plate-5">
+      <use href="#sheet"/>
+      <path d="m42 144 94-38 109 40-97 33Z" fill="#c7d6be" opacity=".5"/>
+      <path d="m68 125 73-30 73 30-73 30Zm73 30V95m-73 30h146" stroke="#2d7764" stroke-dasharray="4 4" fill="none"/>
+      <ellipse cx="141" cy="125" rx="73" ry="30" fill="none" stroke="#b17833" stroke-width="1.5"/>
+      <path d="M40 85q98 58 201 0M43 84l-3 9m12-4-3 9m13-6-3 10m13-5-3 9m14-6-3 9m14-7-2 9m14-6-1 10m13-8-1 9m13-8v9m24-9v9m12-10v9m13-11 1 9m11-12 2 9m8-11 3 9m8-13 3 9m8-13 3 9m8-13 3 9" stroke="#50826d" stroke-width="1.4" fill="none"/>
+      <g stroke="#194941" stroke-width="2">
+        <path d="m62 123 67-92 16 9-68 84-16 12Z" fill="#8dc4a6"/>
+        <path d="m220 123-67-92-16 9 68 84 16 12Z" fill="#367964"/>
+        <path d="m65 113 20 13m111 0 20-13M136 30V8h10v22Z" fill="#e0a443"/>
+        <path d="M84 95h115" fill="none" stroke-width="4"/>
+        <path d="M128 83h26v24h-26Z" fill="#f0b756"/>
+        <path d="M134 86v18m7-18v18m7-18v18"/>
+      </g>
+      <use href="#hinge" transform="translate(141 38) scale(1.18)"/>
+      <use href="#jewel" transform="translate(141 132) scale(.62)"/>
+    </g>
+  </defs>
+</svg>
+</body>
+</html>

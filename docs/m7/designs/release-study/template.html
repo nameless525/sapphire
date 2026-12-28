@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>M7 · Qualification timing</title>
+<style>
+*{box-sizing:border-box}body{background:#f6f6f2;color:#152d3a;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;font-variant-numeric:tabular-nums}
+main{max-width:1240px;margin:auto;padding:32px 4%}header,section,footer,.unit{border-top:1px solid #c4d0ce;padding:18px 0}header{border-top:4px solid #173739;display:flex;align-items:center;justify-content:space-between;gap:15px}
+h1,h2,h3,p{margin:0 0 10px}h1{font-family:Georgia,serif;font-weight:normal;font-size:clamp(31px,4vw,52px);line-height:1.05;letter-spacing:-.03em}
+h2{font-size:20px;letter-spacing:-.02em}h3{font-size:15px}small,.meta,label{font-size:13px;font-weight:600}small,.meta{color:#405f67}strong{font-weight:650}
+.meta{text-transform:uppercase;letter-spacing:.13em;margin-bottom:10px;font-size:11px}
+.layout{display:grid;grid-template-columns:minmax(245px,29%) minmax(0,1fr);gap:4%}
+label{display:block}select,input,button{color:inherit;border:1px solid #acc0bf;background:#fff;font:inherit;font-weight:500;padding:9px;border-radius:5px;max-width:100%}
+select{width:100%;margin:5px 0 14px}input{width:70px;padding:7px}button{cursor:pointer;font-size:14px}.presets button{padding:8px 5px}.assign td:last-child{white-space:normal;overflow-wrap:anywhere}.assign td:last-child{width:25%}button:hover{background:#e6efea}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #2377b9}
+button[aria-pressed="true"]{background:#155e56;color:white;border-color:#155e56}button[aria-pressed="true"]:hover{background:#11453f}.presets{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 16px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}.item{display:flex;align-items:center;gap:5px;justify-content:space-between;margin:8px 0}.item span{max-width:72%}
+summary{cursor:pointer;font-weight:600;padding:8px 0}.stats{background:#12383d;color:white;padding:24px;display:grid;grid-template-columns:1fr 1fr;gap:14px;border-radius:8px}
+.stats .meta{color:#b0d4d0;margin-bottom:5px}.num{font-size:clamp(25px,3vw,39px);line-height:1.1;letter-spacing:-.03em;font-weight:580}
+.full{grid-column:1/-1;color:#dcf0ed;font-size:14px}
+.warn{border-left:3px solid #b26a27;padding:10px 14px;background:#fff2df;color:#703d19;font-size:14px;margin:14px 0}
+.legends{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;line-height:1.25;margin:16px 0}.legends span:before{display:inline-block;content:"";width:9px;height:9px;background:var(--c);border-radius:2px;margin-right:5px}
+.track{height:22px;background:#e5eae7;display:flex;border-radius:3px;overflow:hidden}.track i{display:block;background:var(--c);border-right:1px solid #f6f6f2}.bar{margin-bottom:14px}.bar label{display:flex;justify-content:space-between;gap:10px;margin-bottom:5px}
+table{font-size:14px;width:100%;border-collapse:collapse;margin:10px 0}th,td{text-align:right;border-bottom:1px solid #dce2df;padding:8px 4px;vertical-align:top}th:first-child,td:first-child{text-align:left}th{font-size:13px}td b{color:#04695b}caption{text-align:left;font-size:14px;margin-bottom:5px}
+p,footer{font-size:14px;color:#40565c}details p{font-size:13px}.hide{display:none}aside{min-width:0}.assign{font-size:13px}.assign td:nth-child(2){text-align:left;overflow-wrap:anywhere}.assign td:first-child{width:16%}
+#caution{margin:0 0 14px}#caution.active{border-color:#155e56;background:#e2efea;color:#11453f}
+#base{margin:0 0 12px}.presets button{flex:auto}.presets{margin-bottom:10px}#alternatives{margin:0 0 12px}a{color:#155e56}
+@media(max-width:790px){.layout{display:flex;flex-direction:column}main{padding:20px 5%}.stats{padding:16px}.unit{padding:12px 0}table{font-size:13px}.item span{max-width:none}header{align-items:start}#reset{font-size:12px}.stats .meta{font-size:10px}.legends{gap:8px}}
+@media(max-width:450px){.stats{grid-template-columns:1fr;gap:12px}.stats .meta{margin-bottom:2px}.full{font-size:13px}.bar label{font-size:12px}th,td{padding:7px 2px}h2{font-size:18px}}
+@media print{.layout{display:block}.stats{background:white;color:#173739;border:1px solid}.stats .meta,.full{color:#173739}.presets,button,form{display:none}section{break-inside:avoid}.track,.legends{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+</style>
+<main><header><div><div class="meta">Sapphire &nbsp; / &nbsp; Milestone 7 &nbsp; / &nbsp; Qualification schedule</div><h1>What sets the release date?</h1></div><button id="reset">Reset</button></header>
+<div class="layout">
+<aside><form id="controls">
+<div class="unit"><div class="meta">Continuity hours per week</div>
+<div class="presets"><button type="button" data-p="10">10 h</button><button type="button" data-p="15">15 h</button><button type="button" data-p="20">20 h</button><button type="button" data-p="24">24 h</button><button type="button" data-p="25">25 h</button></div>
+<p><strong>10 h</strong> is the default. Validate <strong>15 h</strong> first. Every faster pace needs separate independent approval before recruitment and the common lock.</p>
+<p>Only one rehearsal (S) and two final (H) Continuity histories vary. The other 55 stay at or below ten hours per week.</p>
+<details id="alternatives"><summary>Relief, fallbacks and research</summary>
+<button type="button" data-p="10" id="base">Historical · 4 / 4 readers at 10 h play</button>
+<label>Human readers in S / H<select id="staff">
+<optgroup label="34 production days · 8/30/4">
+<option value="primary" selected>12 / 28 · primary</option>
+<option value="relief_S">10 / 28 · S relief</option>
+<option value="relief_H">12 / 18 · H relief</option>
+<option value="relief">10 / 18 · both relief</option></optgroup>
+<optgroup label="Production fallback · primary readers">
+<option value="fallback40">40 days · 8/29/4</option><option value="fallback59">59 days · 8/24/4</option></optgroup>
+<optgroup label="Historical · 8/24/4, weekly"><option value="buffered">12 / 20 · 20 h per week</option><option value="current">4 / 4 · 20 h per week</option></optgroup>
+<optgroup label="Research · 8/24/4, weekly"><option value="six_eight">6 / 8 · 28 h per week</option><option value="same_intensity">10 / 18 · 20 h per week</option>
+<option value="smaller_team">6 / 12 · 30 h per week</option><option value="sprint">6 / 26 · 28 h per week</option></optgroup></select></label>
+<div class="pair"><label>Continuity S<select id="S"></select></label><label>Continuity H<select id="H"></select></label></div>
+<p>Presets restore the primary roster. Mixed rates are for research only. Agree on relief before dispatch and book the longer windows.</p></details>
+<label class="item"><span>Validation delay, weeks total</span><input id="pilot" type="number" required value="0" min="0" max="104" step=".25"></label>
+</div>
+<div class="unit"><div class="meta">At each seal</div>
+<label class="item"><span>Reference machines</span><input id="machines" type="number" required value="24" min="1" max="120" step="1"></label>
+<label class="item"><span>Extra pre-play weeks</span><input id="gap" type="number" required value="0" min="0" max="52" step=".25"></label>
+<label class="item"><span>Joint admission weeks</span><input id="witness" type="number" required value="0" min="0" max="52" step=".25"></label>
+<label class="item"><span>Approval weeks</span><input id="sign" type="number" required value="0" min="0" max="52" step=".25"></label>
+<details id="other"><summary>Parallel evidence</summary>
+<label class="item"><span>Minutes per route ballot</span><input id="minutes" type="number" required value="3" min=".5" max="90" step=".5"></label>
+<label class="item"><span>Extra device / tier cases</span><input id="devices" type="number" required min="0" max="60" value="0" step="1"></label>
+<label class="item"><span>Panel hours each week</span><input id="panel" type="number" required min="1" max="40" value="20" step="1"></label>
+<label class="item"><span>Weeks to start route review</span><input id="route" type="number" required min="0" max="52" value="0" step=".25"></label>
+<label class="item"><span>Motion weeks after play</span><input id="motion" type="number" required min="0" max="52" value="0" step=".25"></label>
+<label class="item"><span>Other lane, calendar days</span><input id="soak" type="number" required min="0" max="365" value="43.8" step=".1"></label>
+<p>Independent pools. Five route readers. A 43.8-day test lane is held at each seal as a conservative example. Set this to the longest applicable concurrent job.</p></details>
+</div></form></aside>
+<div id="invalid" class="warn" hidden role="alert">Enter valid, nonnegative delays and positive capacities within the field limits.</div><div id="output">
+<div class="warn" id="caution" role="status"></div>
+<div class="stats" aria-live="polite"><div><div class="meta">Comparable weeks</div><div id="compare" class="num"></div></div><div><div class="meta">With main runs + waits</div><div id="total" class="num"></div></div><div id="gain" class="full"></div></div>
+<section><h2>Where the weeks go</h2><p id="choice"></p><div id="legend" class="legends"></div><div id="timeline"></div><p>Bars show the seven-day recall case using the same exclusions as the original comparison. The other endpoint uses fourteen days in both waves. Both assume first-pass success from verified M6 handoff.</p></section>
+<section><h2>What must finish before sign-off</h2><p>Weeks from each seal at seven-day recall. The longest lane in each column controls the join. Then add approval time.</p><table><thead><tr><th>Independent lane</th><th>S rehearsal</th><th>H final</th></tr></thead><tbody id="lanes"></tbody></table><p id="dates"></p></section>
+<section><h2>Reservation check</h2><p id="booking"></p>
+<table><thead><tr><th>Capacity</th><th>S</th><th>H</th></tr></thead><tbody id="capacity"></tbody></table>
+<p id="load"></p><details id="scripts"><summary>Inspect the pre-enrollment script assignments</summary>
+<p>Each four-hour script gets one reader from the human pool who avoids the corresponding human route and magic policy. The active lists follow day order.</p>
+<table class="assign"><thead><tr><th>Reader</th><th>Route and magic policy</th><th>Hours</th></tr></thead><tbody id="scriptReads"></tbody></table></details>
+<details id="pairs"><summary>Inspect the independent reading plan</summary><p>Role IDs only. A and B in each pair independently read every assigned history after all recalls and joint admission. Keep the same readers across weeks. Each number shows hours per reader.</p><table class="assign" id="roster"><thead><tr><th>Pair</th><th>Histories</th><th><span id="period"></span></th></tr></thead><tbody id="reads"></tbody></table></details></section>
+</div></div>
+<footer><strong>Timing model only.</strong> The 8/30/4 plan includes 34 production days and supplies 36.3 and 5.1 engineering weeks. All options keep 58 histories, 4,237 active hours, 1,012 review hours and all release gates. The comparable range excludes the extra waits and reference execution. The adjusted range includes 24 continuous 100-hour main traces per seal at real time, plus the entered delays. Add actual uncovered control, recruitment, access, dispute, failure and repeat time. This tool makes no bookings or approval decisions. See the <a href="../m7-qualification.md">qualification schedule</a> and <a href="continuity/explorer.html">weekday analysis</a>.</footer></main>
+<script>
+"use strict";
+const data=/*generated*/null;
+const $=id=>document.getElementById(id), val=id=>Number($(id).value), fmt=n=>n.toFixed(2), span=(a,b,d=2)=>a.toFixed(d)+'–'+b.toFixed(d);
+const phases=['Engineering','Scripts','Play','Recall','Human reads'],colors=['#173e53','#9f5a20','#1c8076','#9477a7','#4675bb'];
+for(const s of "SH") $(s).innerHTML=[10,15,20,24,25].map(n=>'<option value="'+n+'">'+n+' h/week</option>').join('');
+$('legend').innerHTML=phases.map((p,i)=>'<span style="--c:'+colors[i]+'">'+p+'</span>').join('');
+function engineering(plan){
+  const days=data.calendars[plan.content_days];
+  return [days.before_S_days/5,days.after_signed_S_days/5];
+}
+const playWeeks=rate=>Math.max(10,Math.ceil(300/rate));
+function pieces(plan,rates,lag){
+  const eng=engineering(plan);
+  return ['S','H'].flatMap((s,i)=>[eng[i],plan[s].script_weeks,playWeeks(rates[i]),lag,plan[s].human_weeks]);
+}
+function total(x){return x.reduce((a,b)=>a+b,0)}
+function joined(plan,rates,lag){
+  const eng=engineering(plan);
+  let now=val('pilot'),rows=[];
+  for(const [i,s] of ['S','H'].entries()){
+    now+=eng[i];
+    const pre=Math.ceil(24/val('machines'))*100/168+plan[s].script_weeks+val('gap');
+    const played=pre+playWeeks(rates[i]);
+    const path=[played+lag+val('witness')+plan[s].human_weeks,
+      val('route')+(13200+1320*val('devices'))*val('minutes')/(300*val('panel')),
+      played+val('motion'),val('soak')/7];
+    const peak=Math.max(...path);
+    now+=peak+val('sign');
+    rows.push({path,peak,now});
+  }
+  return rows;
+}
+function show(){
+  const ok=$('controls').checkValidity();
+  $('output').hidden=!ok;
+  $('invalid').hidden=ok;
+  if(!ok)return;
+  const name=$('staff').value,plan=data.review_plans[name],rates=[val('S'),val('H')];
+  for(const b of document.querySelectorAll('[data-p]')){
+    const active=name===(b.id==='base'?'current':'primary')&&rates.every(r=>r===Number(b.dataset.p));
+    b.setAttribute('aria-pressed',String(active));
+  }
+  const eng=engineering(plan),daily=Boolean(plan.S.dispatch),common=rates[0]===rates[1];
+  const history=pieces(data.review_plans.current,[10,10],1),previous=pieces(data.review_plans.buffered,[10,10],1);
+  const base=pieces(data.review_plans.primary,[10,10],1),items=pieces(plan,rates,1);
+  const historical=['current','buffered'].includes(name)&&rates.every(r=>r===10);
+  const active=name==='primary'&&common&&rates[0]===10;
+  const early=joined(plan,rates,1),late=joined(plan,rates,2);
+  const gain=total(base)-total(items);
+  $('compare').textContent=span(total(items),total(items)+2,1);
+  $('total').textContent=span(early[1].now,late[1].now);
+  const delta=Math.abs(gain)<.01?'Matches the 10 h default':Math.abs(gain).toFixed(1)+' weeks '+(gain>0?'earlier':'later')+' than the 10 h default';
+  $('gain').textContent=delta+' on the comparable basis. Main runs and waits add '+fmt(early[1].now-total(items))+' weeks at seven-day recall.';
+  $('caution').classList.toggle('active',active);
+  const labels={15:'First pace to validate.',20:'Accelerated scenario.',24:'Four starts on six days. Hold three spare days in week 13.',25:'Five starts on five days. Week 12 has no spare days.'};
+  const paceNote=rates[0]===10?'10 h/week is the player default.':
+    rates[0]+' h · '+labels[rates[0]]+' Require independent approval before recruitment and before the common lock for both waves. Otherwise keep 10 h. Allow 31–32 weeks through recall for a full comparison plus preparation and analysis.';
+  const rosterNote=name.startsWith('relief')?'Relief · Authorize and rebook before dispatch. ':
+    name.startsWith('fallback')?'Production fallback · Recheck each ordered receipt. ':'';
+  $('caution').textContent=historical?'Historical comparison only. The weekly roster and delivery schedule have been superseded.':
+    !daily||!common?'Research only. Historical staffing and mixed S/H paces cannot authorize qualification.':
+    active?'Active default · 10 h/week. Verify production handoffs, reader qualifications and conflicts, device resets and attendance. All checkpoints remain open.':
+    rosterNote+paceNote;
+  const play=common?rates[0]+' h/week in both waves':rates[0]+' h/week in S and '+rates[1]+' h/week in H';
+  $('choice').textContent=plan.content_days+' production days within '+total(eng).toFixed(1)+' engineering weeks. Human review needs '+plan.S.pairs*2+' readers in S and '+plan.H.pairs*2+' in H at '+plan.S.hours+' h/week. Continuity uses '+play+'.';
+  const bars=[['Historical · 4 / 4',history],['Previous · 12 / 20',previous],['Default · 12 / 28',base]];
+  if(!active&&!historical)bars.push(['Selected',items]);
+  $('timeline').innerHTML=bars.map(([label,x])=>'<div class="bar"><label><span>'+label+'</span><span>'+total(x).toFixed(1)+' weeks</span></label><div class="track">'+x.map((v,i)=>'<i title="'+(i<5?'S':'H')+' · '+phases[i%5]+' · '+v+' weeks" style="--c:'+colors[i%5]+';width:'+v*100/total(history)+'%"></i>').join('')+'</div></div>').join('');
+  const row=(label,values)=>'<tr><td>'+label+'</td>'+values.map(v=>'<td>'+v+'</td>').join('')+'</tr>';
+  $('lanes').innerHTML=['S108 through human reads','S125 route panel','S123 through motion review','Other independent work'].map((x,i)=>row(x,early.map(w=>w.path[i]===w.peak?'<b>'+fmt(w.peak)+' ◆</b>':fmt(w.path[i])))).join('')+row('Including approvals',early.map(w=>fmt(w.peak+val('sign'))));
+  $('dates').textContent='At seven-day recall, the projected S decision falls in week '+fmt(early[0].now)+' and H engineering would finish in week '+fmt(early[0].now+eng[1])+'. The model places any pacing delay before S.';
+  const stages=['S','H'];
+  const waves=stages.map((s,i)=>(daily||rates[i]===24?data.waves:data.historical).filter(w=>w.stage===s&&w.continuity_hours===rates[i]));
+  const dedicated=waves.some(ws=>ws[0].backup_hours);
+  $('booking').textContent=(daily?'':'Historical shared-device examples. The 24 h case uses the new dedicated calendar. ')+
+    (dedicated?'Dedicated devices at 20, 24 and 25 h on the new calendar. Hold both recall slots, use one only. Standby counts include endpoint coverage.':'Buffered sharing needs verified resets between histories.')+
+    (rates.includes(24)?' Reserve a separate Saturday shift for 24 h.':'')+' Unused starts do not guarantee coverage.';
+  const report=[['Play weeks','play_weeks'],['Active hours','play_hours'],['Peak starts per week','peak_starts_week'],['Observers','observers'],['Interviewers at endpoints','interviewers']];
+  if(dedicated)report.push(['Interviewers with standby','standby_interviewers'],['Backup hours','backup_hours'],['Spare days per long player','reserve_days_per_continuity_player']);
+  report.push(['Devices','devices'],['ML Android units','android'],['Unused starts over wave','unused_starts_within_selected_cap'],['Shortest staffed reset, min','shortest_reset_staffed_minutes_09_17']);
+  $('capacity').innerHTML=report.map(([label,k])=>row(label,waves.map(ws=>k==='android'?ws[0].inventory['ML/Android']:
+    ws[0][k]==null?'—':Math.max(...ws.map(w=>w[k]))))).join('')+
+    row('Script / human readers',stages.map(s=>(plan[s].script_readers||(['buffered','same_intensity'].includes(name)?6:2*plan[s].pairs))+' / '+2*plan[s].pairs))+
+    row(daily?'Script / human days':'Script / human weeks',stages.map(s=>(daily?5:1)*plan[s].script_weeks+' / '+(daily?5:1)*plan[s].human_weeks));
+  const hours=total(stages.map(s=>daily?plan[s].reserved_hours:2*plan[s].pairs*plan[s].hours*(plan[s].script_weeks+plan[s].human_weeks)));
+  $('load').textContent=hours.toLocaleString('en-US')+' reader-hours if the full pool is held throughout each review window, including 1,012 hours of core work. Hold relief separately.';
+  $('scripts').hidden=$('pairs').hidden=!daily&&!['buffered','same_intensity'].includes(name);
+  if(daily){
+    $('load').textContent=hours.toLocaleString('en-US')+' hours in review windows including 1,012 core hours. Keep the 1,280-hour envelope. '+
+      'Reserve '+plan.standby_hours+' hours separately for coverage and extensions. Add training and adjudication.';
+  }else if(!$('pairs').hidden){
+    const lean=hours-20*(2*plan.S.pairs+2*plan.H.pairs-12);
+    $('load').textContent='Six readers from each wave’s human pool cover scripts at 16 hours each. Total reservation is '+lean.toLocaleString('en-US')+' reader-hours including 1,012 hours of core work. Hold relief, calibration and adjudication separately.';
+  }
+  const title=k=>k.split('/').slice(2).join(' ');
+  const assigned=s=>daily?data.assignments[s][plan[s].dispatch]:data.separated_assignments[plan[s].pairs];
+  $('period').textContent=daily?'Hours by day':'Hours by week';
+  $('scriptReads').innerHTML=$('scripts').hidden?'':stages.map(s=>Object.entries(daily?assigned(s).script_readers:assigned(s).six_script_readers).map(([id,keys])=>row(s+' '+id,[keys.map(title).join(', '),4*keys.length])).join('')).join('');
+  $('reads').innerHTML=$('pairs').hidden?'':stages.map(s=>assigned(s).human_pairs.map(p=>row(s+' '+p.reviewers[0].slice(0,-1),[Object.keys(p.reading_hours_per_person_by_history_and_week).map(title).join(', '),(daily?p.hours_each_by_day:p.hours_each_by_week).join(' / ')])).join('')).join('');
+}
+$('controls').addEventListener('input',show);
+$('controls').addEventListener('change',show);
+$('controls').addEventListener('submit',ev=>ev.preventDefault());
+for(const b of document.querySelectorAll('[data-p]'))b.onclick=()=>{
+  $('staff').value=b.id==='base'?'current':'primary';
+  $('S').value=$('H').value=b.dataset.p;show();
+};
+$('reset').onclick=()=>{$('controls').reset();show()};
+show();
+</script></html>

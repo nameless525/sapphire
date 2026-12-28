@@ -30,6 +30,7 @@ use sapphire_gameplay::replay::document::ScenarioDocument;
 use sapphire_gameplay::replay::find_scenario;
 use sapphire_gameplay::{ActorActions, ActorId, Buttons, EncounterPhase, Simulation, Stick, TickActions};
 use sapphire_moves::Phase;
+use sapphire_serialize::AssetId;
 use sapphire_zone::ZoneDocument;
 
 #[global_allocator]
@@ -452,6 +453,69 @@ fn records_the_whole_walk() {
         std::fs::write(&out, &bytes).expect("written where it was asked for");
         eprintln!("wrote {}", Path::new(&out).display());
     }
+}
+
+/// The meter the market's fight filled, spent on the court's threshold: the ultimate carries the player over it,
+/// so the court's fight starts beneath the cinematic. The ultimate plays out where it was pressed, and the
+/// gate's cutscene plays after it rather than being passed over.
+#[test]
+fn an_ultimate_across_the_courts_threshold_plays_out_and_then_the_gates_cutscene() {
+    /// content/zones/lantern_ward/court.encounter.ron
+    const COURT: AssetId = AssetId::from_text("3e7d6965-beed-4aee-86c8-ea292239a816");
+    /// The threshold's near side is at z = -60, and the ultimate's bound is about 1.4 m.
+    const PRESSED_FROM: f32 = -59.0;
+    let mut game = game(GameSetup::default());
+    let mut combat = Combat::new(&game.first_run()).expect("the ward's run stands");
+    assert_eq!(game.command(FlowCommand::NewGame), None);
+    let player = combat.cast()[0];
+    let me = |combat: &Combat| {
+        let sim = combat.simulation();
+        sim.actor(sim.party().on_field(player)).expect("the player stands")
+    };
+    // Through the market, then back and straight to the court.
+    let there = [[0.0, 6.0], [8.0, 3.0], [20.0, 0.0], [46.0, 0.0], [64.0, 0.0]];
+    let back = [[46.0, 0.0], [20.0, 0.0], [8.0, 3.0], [0.0, -18.0], [0.0, -100.0]];
+    let mut walker = Walker { tour: [there, back].concat(), ..Walker::default() };
+    let ultimate = Name::new("ultimate");
+    let is_ultimate = |combat: &Combat| me(combat).moves.current.is_some_and(|mv| mv.name == ultimate);
+    while !is_ultimate(&combat) {
+        let sim = combat.simulation();
+        assert!(sim.tick() < MOST_TICKS, "never pressed: {}", describe(sim, player));
+        let (mut actions, _) = walker.actions(sim, player);
+        let mut mine = actions.get(player);
+        mine.buttons = mine.buttons.minus(Buttons::ULTIMATE);
+        if me(&combat).position.z < PRESSED_FROM {
+            mine.buttons = Buttons::ULTIMATE;
+        }
+        actions.set(player, mine).expect("one actor fits a tick");
+        combat.step(&mut |_: u64, _: &[ActorId]| actions);
+        assert_eq!(game.after_step(&mut combat), None);
+        assert_eq!(game.flow().state(), FlowState::Playing, "{}", describe(combat.simulation(), player));
+    }
+
+    let mut neutral = |_: u64, _: &[ActorId]| TickActions::NEUTRAL;
+    let court = |combat: &Combat| {
+        let encounters = combat.simulation().zone().expect("the ward").encounters();
+        encounters.iter().find(|held| held.id() == COURT).expect("the ward has the court").phase()
+    };
+    assert_eq!(court(&combat), EncounterPhase::Waiting);
+    let teleports = me(&combat).teleports;
+    let mut started_beneath = false;
+    while combat.simulation().timeline_steps_held() > 1 {
+        combat.step(&mut neutral);
+        assert_eq!(game.after_step(&mut combat), None);
+        let at = describe(combat.simulation(), player);
+        started_beneath |= court(&combat) == EncounterPhase::Running;
+        assert!(is_ultimate(&combat), "cut short: {at}");
+        assert_eq!((me(&combat).teleports, game.flow().state()), (teleports, FlowState::Playing), "{at}");
+    }
+    assert!(started_beneath, "{}", describe(combat.simulation(), player));
+    let played = combat.simulation().timelines_played();
+    combat.step(&mut neutral);
+    assert_eq!(game.after_step(&mut combat), None);
+    assert!(matches!(game.flow().state(), FlowState::Cutscene { .. }), "{:?}", game.flow().state());
+    assert_eq!(combat.simulation().timelines_played(), played + 1, "the gate's");
+    assert_eq!((me(&combat).teleports, game.stats().refused), (teleports + 1, 0));
 }
 
 #[test]

@@ -833,11 +833,14 @@ fn game_event(hud: Option<&mut FightHud>, input: &mut SandboxInput, event: &Even
 }
 
 /// Whether this step of `fight` waits, for a cutscene or a trip. One that does forgets what's been pressed: that
-/// was at what holds it, not meant for the fight.
+/// was at what holds it, not meant for the fight. What's held as a move's cinematic takes the input is let go, or
+/// it would be a press after it.
 fn holds_step(fight: &mut Fight, input: &mut SandboxInput) -> bool {
     let holds = fight.holds_step();
     if holds {
         input.forget_presses();
+    } else if fight.starts_holding_input() {
+        input.let_go();
     }
     holds
 }

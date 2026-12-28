@@ -106,9 +106,9 @@ pub struct BetweenSteps;
 pub struct SimRng(pub Pcg32);
 
 /// Replays recorded before the format 5 exact-timing flag used a whole-tick recovery
-/// estimate, rounded sweep angles, truncated cinematic compensation and the original
-/// navigation, climbing, swimming and movement clearance rules. Live simulations
-/// never install this resource.
+/// estimate, rounded sweep angles, truncated cinematic compensation, no lock or thumb
+/// beneath a cinematic, a cinematic that outlived a cut move and the original navigation,
+/// climbing, swimming and movement clearance rules. Live simulations never install this resource.
 #[derive(Resource)]
 pub(crate) struct LegacyTiming;
 
@@ -907,12 +907,13 @@ impl Simulation {
     }
 
     /// Stands a live actor at `place` between steps, at once, as a spawn there would stand: a checkpoint's
-    /// return, the one way anything but its own movement or a zone's entry moves one. What it was doing
-    /// stops: its move, its presses, its slide, what its swings remember having hit, its controller's state
-    /// and motion. Its capsule moves with it, its hurtboxes follow on its next step, and it takes nothing
-    /// from the heap. Its health and clock go on, and it keeps its aim, its brain and whether it prepares its
-    /// jumps ([`Self::prepare_standing_jump`]). See [`crate::checkpoint`]. What happens next comes from its
-    /// next step, and presentation sees it counted in [`ActorView::teleports`](crate::ActorView::teleports).
+    /// return, the one way anything but its own movement or a zone's entry moves one. What it was doing stops:
+    /// its move and that move's cinematic, its presses, its slide, what its swings remember having hit, its
+    /// controller's state and motion. Its capsule moves with it, its hurtboxes follow on its next step, and it
+    /// takes nothing from the heap. Its health and clock go on, and it keeps its aim, its brain and whether it
+    /// prepares its jumps ([`Self::prepare_standing_jump`]). See [`crate::checkpoint`]. What happens next comes
+    /// from its next step, and presentation sees it counted in
+    /// [`ActorView::teleports`](crate::ActorView::teleports).
     ///
     /// Moving it is a change of state as any other, so a replay has to make the same call at the same tick:
     /// nothing records this one by itself. [`Self::return_to_checkpoint`] and [`Self::enter_zone`] are the
@@ -926,6 +927,7 @@ impl Simulation {
             return Err(TeleportError::NotFinite);
         }
         if zone::place(self.ecs.world_mut(), actor, place.position, place.yaw, zone::Capsule::Moved) {
+            timeline::end_with_its_move(self.ecs.world_mut());
             Ok(())
         } else {
             Err(TeleportError::UnknownActor(actor))
@@ -1087,6 +1089,7 @@ impl Simulation {
         actors::resolve_actor_requests(requests, table, clock, library, hits, actors, characters);
         if alive {
             self.cut_body(id);
+            timeline::end_with_its_move(self.ecs.world_mut());
         }
         alive
     }
@@ -1106,8 +1109,9 @@ impl Simulation {
         let allocations = AllocScope::begin();
 
         let world = self.ecs.world_mut();
+        timeline::end_with_its_move(world);
         let held = world.resource::<TimelineRun>().holds_input();
-        world.resource_mut::<CurrentActions>().0 = if held { TickActions::NEUTRAL } else { *actions };
+        *world.resource_mut::<CurrentActions>() = CurrentActions { actions: *actions, held };
         world.resource_mut::<CueQueue>().clear();
         self.ecs.fixed_step();
 
@@ -1508,7 +1512,7 @@ impl Simulation {
     pub fn play_timeline(&mut self, id: TimelineId) -> Result<(), TimelinePlayError> {
         let world = self.ecs.world_mut();
         let mut run = *world.resource::<TimelineRun>();
-        run.start(world.resource::<TimelineLibrary>(), id, None)?;
+        run.start(world.resource::<TimelineLibrary>(), id)?;
         *world.resource_mut::<TimelineRun>() = run;
         Ok(())
     }

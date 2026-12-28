@@ -592,6 +592,9 @@ impl SceneShow for ViewShow {
             self.fight.step(scene, laps);
             return;
         };
+        if self.fight.starts_holding_input() {
+            controls.let_go();
+        }
         let mut stopwatch = Stopwatch::start();
         let mut bindings = controls.source(self.camera_yaw);
         read_bindings(self.fight.combat.as_mut(), &mut bindings, PLAYER);

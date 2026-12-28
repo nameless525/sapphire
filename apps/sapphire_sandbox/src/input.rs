@@ -270,6 +270,11 @@ impl SandboxInput {
         self.controls.forget_presses();
     }
 
+    /// Lets go of what's held, for steps that read nothing of it ([`CombatControls::let_go`]).
+    pub fn let_go(&mut self) {
+        self.controls.let_go();
+    }
+
     /// This frame's orbit and zoom, the sandbox's own or combat's: radians of yaw and pitch, and the
     /// log of a factor on the distance. Sources go to one or the other, by context, so they add.
     pub fn camera_motion(&self) -> (Vec2, f32) {

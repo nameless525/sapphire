@@ -606,7 +606,7 @@ pub struct FightShow {
     focus: FocusFollow,
     /// This frame's focus, for post.
     frame_focus: Focus,
-    /// Fighters draw on the latest step, not between it and the one before: a timeline has held the
+    /// Fighters draw on the latest step, not between it and the one before: something has held the
     /// simulation, and the next step hasn't come. Past that, a frame can't draw earlier than this one did.
     draws_latest: bool,
     /// Made once: a query made each frame would allocate.
@@ -1695,8 +1695,16 @@ impl FightShow {
         }
     }
 
-    /// Where a frame at `alpha` draws the fighters: see [`Self::draws_latest`].
-    fn alpha_of_fighters(&self, alpha: f32) -> f32 {
+    /// Draws the fighters and what's on their clocks on the latest step until the next one follows: for whoever
+    /// holds a step, since the frames' alphas go round through held steps as through any others.
+    pub fn draw_latest(&mut self) {
+        self.draws_latest = true;
+    }
+
+    /// Where a frame at `alpha` draws the fighters: on the latest step while the simulation's held
+    /// ([`Self::draw_latest`]).
+    #[must_use]
+    pub fn alpha_of_fighters(&self, alpha: f32) -> f32 {
         if self.draws_latest { 1.0 } else { alpha }
     }
 
@@ -2047,12 +2055,12 @@ impl FightShow {
         self.arena.as_deref_mut()
     }
 
-    /// Where the player's head is, `alpha` of the way between the last two steps: what photo mode's camera turns
-    /// round (M6 W18). `None` with no arena.
+    /// Where a frame at `alpha` draws the player's head ([`Self::alpha_of_fighters`]): what photo mode's camera
+    /// turns round (M6 W18). `None` with no arena.
     #[must_use]
     pub fn player_head(&self, alpha: f32) -> Option<Vec3> {
         let arena = self.arena.as_deref()?;
-        (arena.fighter_count() > 0).then(|| arena.head(0, alpha))
+        (arena.fighter_count() > 0).then(|| arena.head(0, self.alpha_of_fighters(alpha)))
     }
 
     /// Where the player's feet are, this frame, at `alpha`: her drawn root, under [`Self::player_head`]. What
@@ -2060,6 +2068,7 @@ impl FightShow {
     #[must_use]
     pub fn player_feet(&self, alpha: f32) -> Option<Vec3> {
         let arena = self.arena.as_deref()?;
+        let alpha = self.alpha_of_fighters(alpha);
         (arena.fighter_count() > 0).then(|| arena.drawn(0, alpha).w_axis.truncate())
     }
 
@@ -2819,6 +2828,8 @@ impl SceneShow for FightShow {
     }
 
     fn write_effects(&mut self, frame: &mut VfxFrame, alpha: f32) {
+        // With the fighters they're on, as the trails' samples were taken.
+        let alpha = self.alpha_of_fighters(alpha);
         if let Some(cues) = &mut self.cues {
             cues.write(frame, alpha);
         }
@@ -3215,6 +3226,15 @@ impl Fight {
     #[must_use]
     pub fn held_steps(&self) -> u64 {
         self.held_steps
+    }
+
+    /// Whether the next step is the first a move's cinematic holds the player's input for. The steps beneath one
+    /// read nothing, so to the step after them a button held all through is a press: a loop with someone playing
+    /// lets go of what's down here (`sapphire_controls`' `CombatControls::let_go`).
+    #[must_use]
+    pub fn starts_holding_input(&self) -> bool {
+        let Some(sim) = self.combat.as_ref().map(Combat::simulation) else { return false };
+        sim.timeline_steps_held() > 0 && sim.timeline().is_some_and(|playing| playing.tick == 0)
     }
 
     /// One step of the fight with no one playing it, after the scene's: the simulation, then what follows

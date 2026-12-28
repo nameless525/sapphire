@@ -29,7 +29,13 @@ impl FlowView for Quiet {
     fn timeline_ended(&self, _: AssetId) -> bool {
         false
     }
+    fn plays_another(&self, _: AssetId) -> bool {
+        false
+    }
     fn checkpoint_reached(&self, name: &str) -> bool {
+        name == self.checkpoint
+    }
+    fn checkpoint_reached_this_run(&self, name: &str) -> bool {
         name == self.checkpoint
     }
     fn latest_checkpoint(&self) -> Option<&str> {

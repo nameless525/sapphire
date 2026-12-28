@@ -771,7 +771,17 @@ pub(crate) fn think(
         }
         let Ok((transform, runner, _, fighter)) = bodies.get(entity) else { continue };
         let Some(set) = runner.set().and_then(|set| library.current(set)) else { continue };
-        let Some(def) = runner.set().and_then(|id| library.brain(id, brain.mind)) else { continue };
+        let Some(def) = runner.set().and_then(|id| library.brain(id, brain.mind)) else {
+            // An edit has taken away what its kind presses. It decides nothing until one gives that back, and
+            // keeps no token past the attack it was on, which others may be waiting for.
+            if let (Some(index), Some(zone)) = (brain.encounter, zone.as_deref_mut()) {
+                let playing = runner.running.map(|running| running.serial);
+                let attacking = !fighter.is_defeated()
+                    && matches!(brain.state, BrainState::Attacking { serial } if playing == Some(serial));
+                zone.settle(index, id, attacking, false, world_clock.0.ticks());
+            }
+            continue;
+        };
 
         let delta = clock.0.last_delta();
         if delta == SimDuration::ZERO {

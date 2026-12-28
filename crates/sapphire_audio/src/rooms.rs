@@ -8,6 +8,11 @@
 use sapphire_core::Name;
 use sapphire_math::Vec3;
 
+/// How far under a box a point is still in it, in metres. A room's box ends at its floor, and an actor's emitter is
+/// its feet, which a controller leaves up to 0.1 mm under the ground: without this, sounds would leave the room and
+/// come back as their actor moved.
+const FLOOR_SLACK: f32 = 0.01;
+
 /// A room's shape, about its position.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RoomShape {
@@ -40,7 +45,9 @@ impl Room {
     fn holds(&self, point: Vec3) -> bool {
         let offset = point - self.position;
         match self.shape {
-            RoomShape::Box { half_extents } => offset.abs().cmple(half_extents).all(),
+            RoomShape::Box { half_extents } => {
+                offset.cmple(half_extents).all() && offset.cmpge(-half_extents - Vec3::Y * FLOOR_SLACK).all()
+            }
             RoomShape::Sphere { radius } => {
                 radius.is_finite() && radius > 0.0 && offset.length_squared() <= radius * radius
             }
@@ -131,6 +138,19 @@ mod tests {
             Some(1),
             "about the zone's origin"
         );
+    }
+
+    /// A fighter who has walked or landed rests a few hundredths of a millimetre under a floor or over it.
+    #[test]
+    fn a_box_on_the_floor_holds_the_feet_of_who_stands_in_it() {
+        let half_extents = Vec3::new(3.0, 1.75, 2.15);
+        let shelter = [room(Vec3::new(-24.0, 1.75, 29.85), RoomShape::Box { half_extents }, 2, false)];
+        let rooms = Rooms { rooms: &shelter, origin: Vec3::ZERO };
+        for feet in [-1e-4, -2e-5, 0.0, 2e-5] {
+            let space = rooms.space_at(Vec3::new(-24.0, feet, 30.0));
+            assert_eq!(space, Space::Room(0), "feet at {feet} m");
+        }
+        assert_eq!(rooms.space_at(Vec3::new(-24.0, -0.1, 30.0)), Space::Outdoors, "under the floor");
     }
 
     #[test]

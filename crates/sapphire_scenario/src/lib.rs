@@ -27,7 +27,8 @@
 //! committed document reads as it did.
 //!
 //! **A kind's name** is its file's, before `.moves.ron` for a set of moves or `.enemy.ron` for a kind of enemy
-//! ([`kind_of`]): what a cast member's `moves` and a zone's spawner's `spawns` say. **Where someone stands:**
+//! ([`kind_of`]): what a cast member's `moves` and a zone's spawner's `spawns` say, and a name both have means the
+//! kind of enemy. **Where someone stands:**
 //! `at` is one of the zone's spawners or checkpoints, in a scenario that has a zone, and otherwise one of the
 //! arena's spawn points (`player`, `enemy`, `crowd_0`...).
 

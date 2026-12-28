@@ -43,7 +43,7 @@
         ],
         cues: [
             // The warden's blade comes down on the paving as it's seen.
-            (at: 3.7, cue: "court_stomp", place: Some((0.0, 0.0, -89.2))),
+            (at: 3.52, cue: "court_stomp", place: Some((0.0, 0.0, -89.2))),
             // The character's blade turning into guard.
             (at: 5.9, cue: "court_draw", place: Some((0.3, 1.3, -63.4))),
         ],

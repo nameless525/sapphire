@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use game_combat::combat::{Combat, CombatOption};
 use game_flow::document::FlowDocument;
-use game_flow::flow::{FlowCommand, FlowState, Run};
+use game_flow::flow::{Banner, FlowCommand, FlowState, Run};
 use game_flow::game::{FlowContent, Game, GameSetup};
 use game_flow::progress::{self, Progress, progress_store};
 use sapphire_core::Name;
@@ -157,6 +157,49 @@ fn a_new_game_goes_out_and_back_saves_at_a_checkpoint_and_continues_there() {
     assert!(near(player(&combat), PLATFORM), "the next launch's continue starts there too");
 }
 
+/// Going back to a zone a trip left shows no banner for the checkpoint reached there before: only one reached
+/// since does.
+#[test]
+fn a_zone_gone_back_to_shows_no_banner_for_its_old_checkpoint() {
+    /// Steps for longer than a banner holds, and says whether a checkpoint's showed.
+    fn banner(game: &mut Game, combat: &mut Combat) -> bool {
+        let mut shown = false;
+        for _ in 0..5 {
+            steps(game, combat, 1);
+            shown |= game.flow().banner() == Some(Banner::Checkpoint);
+            game.update(1.0);
+        }
+        assert_eq!(game.flow().banner(), None, "its hold is over");
+        shown
+    }
+
+    let dir = Scratch::new("banner-after-a-trip");
+    let mut game = game(&dir);
+    let mut combat = Combat::new(&game.first_run()).expect("the run behind the title stands");
+    game.command(FlowCommand::NewGame);
+    banner(&mut game, &mut combat);
+    let travel = |combat: &mut Combat, zone: AssetId| {
+        combat.enter_zone(zone, "", Name::new("player_start").as_u64(), |_| None).expect("on the shelf");
+    };
+    // The first way back starts the ground over, on the shelf's copy, which the next trip leaves as it is.
+    for zone in [HUB, GROUND] {
+        travel(&mut combat, zone);
+        banner(&mut game, &mut combat);
+    }
+    combat.return_to_checkpoint("platform").expect("the ground has one");
+    assert!(banner(&mut game, &mut combat), "a checkpoint's reached");
+    travel(&mut combat, HUB);
+    banner(&mut game, &mut combat);
+
+    travel(&mut combat, GROUND);
+    assert!(!banner(&mut game, &mut combat), "reached before, and only gone back to");
+    let zone = combat.simulation().zone().expect("the ground");
+    let latest = zone.latest_checkpoint().and_then(|id| zone.checkpoint_name(id));
+    assert_eq!(latest, Some("platform"), "still where the player would come back to");
+    combat.return_to_checkpoint("lane_end").expect("the ground has one");
+    assert!(banner(&mut game, &mut combat), "another one reached there shows");
+}
+
 #[test]
 fn a_failed_stand_requires_a_fresh_run_before_continuing() {
     let dir = Scratch::new("retry-kept-run");
@@ -295,6 +338,47 @@ fn the_title_uses_the_latest_compatible_place_or_stands_fresh_without_writing() 
             }
         }
     }
+}
+
+/// `ward-ground-trip`, which reaching the court wins.
+const REACH_FLOW: &str = r#"(type: "sapphire::game::FlowDocument", version: 1, data: (
+    scenario: "ward-ground-trip",
+    zone: "f15b7d04-631d-59b5-8c42-338147fc4e86",
+    beats: [(when: Reached("court"), then: Victory)],
+    music: (title: "waiting", victory: "cleared", defeat: "waiting"),
+    holds: (banner: 2.0, defeat: 3.0, victory: 5.0),
+))"#;
+
+/// A run won by reaching a checkpoint is saved there, so a continue stands on it. Like one won by a fight, it
+/// plays on rather than winning again, until the player reaches the checkpoint anew.
+#[test]
+fn a_run_won_at_a_checkpoint_continues_there_without_winning_again() {
+    let content =
+        FlowContent { document: FlowDocument::from_ron(REACH_FLOW).expect("reads"), registered: Vec::new() };
+    let mut game = Game::new(content, GameSetup::default()).expect("the game has what it names");
+    let mut combat = Combat::new(&game.first_run()).expect("the run behind the title stands");
+    game.command(FlowCommand::NewGame);
+    steps(&mut game, &mut combat, 1);
+    combat.return_to_checkpoint("court").expect("the ward has one");
+    steps(&mut game, &mut combat, 1);
+    assert!(matches!(game.flow().state(), FlowState::Victory { .. }), "{:?}", game.flow().state());
+    assert_eq!(game.progress().and_then(|saved| saved.start.checkpoint.as_deref()), Some("court"));
+
+    // The win's hold ends at the title, over the run the save says.
+    game.update(6.0);
+    let option = game.wipe(true, false).expect("covered: the saved run stands");
+    let mut combat = Combat::new(&option).expect("the saved run stands");
+    game.wipe(true, true);
+    assert_eq!(game.flow().state(), FlowState::Title { stood: Run::Saved });
+    game.command(FlowCommand::Continue);
+    steps(&mut game, &mut combat, 10);
+    assert_eq!(game.flow().state(), FlowState::Playing, "won before this run, so not won again");
+    combat.return_to_checkpoint("start").expect("the ward has one");
+    steps(&mut game, &mut combat, 10);
+    assert_eq!(game.flow().state(), FlowState::Playing, "nor as the player leaves it");
+    combat.return_to_checkpoint("court").expect("the ward has one");
+    steps(&mut game, &mut combat, 1);
+    assert!(matches!(game.flow().state(), FlowState::Victory { .. }), "reached in this run");
 }
 
 /// A beat's step that saves nothing allocates nothing either: a continue at the court, which the save

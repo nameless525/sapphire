@@ -6,8 +6,8 @@ use glam::Vec3;
 use parry3d::bounding_volume::{Aabb, BoundingVolume};
 use parry3d::math::Pose as ParryPose;
 use parry3d::partitioning::{BvhLeafCost, BvhNode};
-use parry3d::query::{self, Ray, RayCast, RayIntersection};
-use parry3d::shape::{FeatureId, Shape as ParryShape, TriMesh, Triangle};
+use parry3d::query::{self, Ray, RayCast, RayIntersection, sat};
+use parry3d::shape::{Cuboid, FeatureId, Shape as ParryShape, TriMesh, Triangle};
 use sapphire_colliders::{CollisionGroups, Group, GroupMask};
 
 use crate::narrow::{self, Contact, Core, Sweep, SweepMode};
@@ -946,7 +946,19 @@ fn deepest_in_mesh(
 }
 
 fn overlaps(pose1: &ParryPose, shape1: &dyn ParryShape, pose2: &ParryPose, shape2: &dyn ParryShape) -> bool {
+    if let (Some(box1), Some(box2)) = (shape1.as_cuboid(), shape2.as_cuboid()) {
+        return boxes_overlap(box1, box2, &pose1.inv_mul(pose2));
+    }
     query::intersection_test(pose1, shape1, pose2, shape2).is_ok_and(|result| result.intersecting)
+}
+
+/// Whether two boxes meet, the second at `pose12` in the first's space, by the axes parry's own test takes. That
+/// one asserts that a box past two of the other's faces is past the edge between them, which rounding breaks when
+/// the two stand edge to edge.
+fn boxes_overlap(box1: &Cuboid, box2: &Cuboid, pose12: &ParryPose) -> bool {
+    sat::cuboid_support_map_find_local_separating_normal_oneway(box1, box2, pose12).0 <= 0.0
+        && sat::cuboid_support_map_find_local_separating_normal_oneway(box2, box1, &pose12.inverse()).0 <= 0.0
+        && sat::cuboid_cuboid_find_local_separating_edge_twoway(box1, box2, pose12).0 <= 0.0
 }
 
 fn swept_box(shape: &Convex, start: &ParryPose, bounds: &Aabb, direction: Vec3, distance: f32) -> Aabb {

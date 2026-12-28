@@ -68,7 +68,10 @@ pub enum When {
     Cleared(AssetId),
     /// The timeline, by its ID, has played to its end or been skipped there.
     Ended(AssetId),
-    /// The checkpoint, by its name in the zone, has been reached.
+    /// The checkpoint, by its name in the zone, has been reached. One a save starts the run at counts at once,
+    /// but not for a beat that wins: that waits for the player to reach another and come back. So a run saved
+    /// there before it was won, by a quit in an earlier beat's cutscene or as a fight's retry point, has to do
+    /// that too.
     Reached(String),
 }
 

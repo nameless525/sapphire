@@ -15,6 +15,7 @@ use sapphire_gameplay::{
 use sapphire_math::Vec3;
 use sapphire_moves::{MoveSet, MoveSetDocument};
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
+use sapphire_timeline::TimelineDocument;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator<System> = CountingAllocator::new(System);
@@ -305,6 +306,30 @@ fn a_thumbs_soft_lock_weighs_by_the_players_strength() {
     assert!(!strong_hashes_as_normal);
     let (_, _, _, normal_hashes_as_normal) = scene(AutoTarget::Normal);
     assert!(normal_hashes_as_normal);
+}
+
+/// A cinematic holds a thumb's input, not that it's a thumb: the soft lock goes on weighing as it did, rather
+/// than turning to who a pad would take and back again at its end.
+#[test]
+fn a_thumbs_soft_lock_stays_on_its_target_through_a_cinematic() {
+    const CINEMATIC: &str = include_str!("../../sapphire_timeline/test_content/cinematic.timeline.ron");
+    let mut floor = Floor::new(SimConfig::default());
+    let timeline = TimelineDocument::from_ron(CINEMATIC).expect("reads").cook().expect("cooks").simulation;
+    let timeline = floor.sim.add_timeline(timeline).expect("loads");
+    let player = floor.fighter(0.0, 0.0, SIDE_A);
+    let ahead = floor.fighter(0.0, 6.0, SIDE_B);
+    let near_behind = floor.fighter(0.0, -2.0, SIDE_B);
+    floor.sim.give_soft_lock(player);
+    let thumb = pushing(player, Buttons::TOUCH, 0.0, 0.0);
+    floor.sim.step(&thumb);
+    assert_eq!(floor.lock_of(player), Some(near_behind), "a thumb's nearest, not {ahead:?}");
+
+    floor.sim.play_timeline(timeline).expect("plays");
+    while floor.sim.timeline_steps_held() > 0 {
+        floor.sim.step(&thumb);
+        let left = floor.sim.timeline_steps_held();
+        assert_eq!(floor.lock_of(player), Some(near_behind), "{left} steps from its end");
+    }
 }
 
 /// A move bends toward one target from start to end: the lock can change its mind with the stick, and the

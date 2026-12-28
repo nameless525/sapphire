@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use sapphire_cues::CueTable;
-use sapphire_gameplay::{ActorId, CueEvent, HitCue};
+use sapphire_gameplay::{ActorId, CueEvent, DialogueId, HitCue};
 use sapphire_math::Vec2;
 use sapphire_render::VfxFrame;
 use sapphire_time::SimDuration;
@@ -89,8 +89,11 @@ impl Fight {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/replays")
             .join(format!("{replay}.sreplay"));
-        let combat =
-            Combat::new(&CombatOption::Replay { path, to_end: true }).expect("a committed recording");
+        Self::of(&CombatOption::Replay { path, to_end: true }, cue)
+    }
+
+    fn of(option: &CombatOption, cue: &str) -> Self {
+        let combat = Combat::new(option).expect("it sets up");
         let (mut scene, _) = arena_stage(ArenaShot::Follow);
         let presets = probe_presets();
         let show = CueShow::with_table(probe_table(cue), probe_effects(), VfxBudget::DESKTOP_LOW, &presets)
@@ -285,6 +288,79 @@ fn a_hit_shows_with_its_pose_and_stays_with_it_through_slow_motion() {
     let watched = watch("dodge-counter", "hit_counter", 40);
     assert!(watched.world_slowed > 0, "the slow motion is in the watch: {watched:?}");
     assert!(watched.attacker_frozen > 0, "and so is the hit's hitstop: {watched:?}");
+}
+
+/// Steps go on coming while a conversation holds the fight, so its frames' alphas go round as ever: each draws
+/// the attacker and its spark where the latest step left them, not back and forth from the step before.
+#[test]
+fn a_fight_held_by_a_conversation_draws_on_its_latest_step() {
+    let option = CombatOption::Fight { script: Some("fight-back".to_owned()), party: false };
+    let mut fight = Fight::of(&option, "hit_landed");
+    let (event, hit) = fight.run_to_first_hit("hit_landed");
+    let (attacker, started) = (event.actor, fight.simulation().actor(hit.target).expect("hit").position);
+    // On past the hitstop, to a step that moved them.
+    for _ in 0..60 {
+        fight.step();
+        if fight.pose_ticks(attacker, 0.0) < fight.pose_ticks(attacker, 1.0) {
+            break;
+        }
+    }
+    let (pose, spark) = (fight.pose_ticks(attacker, 1.0), fight.drawn(started, 1.0).actor_particle);
+    assert!(fight.pose_ticks(attacker, 0.25) < pose && fight.drawn(started, 0.25).actor_particle < spark);
+
+    let greeting = sapphire_dialogue::DialogueDocument::from_ron(
+        r#"(type:"sapphire::dialogue::DialogueDocument",version:2,
+        data:(start:"ask",nodes:[
+        (name:"ask",say:(speaker:"dialogue-guide-name",line:"dialogue-guide-ask"))
+        ]))"#,
+    );
+    let greeting = greeting.unwrap().cook(&sapphire_dialogue::FlagRegistry::default(), |_| Ok(())).unwrap();
+    let Fight { mut scene, combat } = fight;
+    let mut held = super::Fight {
+        combat: Some(combat),
+        show: std::mem::take(&mut scene.show),
+        dialogue: DialogueRunner::new(vec![Arc::new(greeting)]),
+        ..super::Fight::default()
+    };
+    held.dialogue.open(DialogueId::from_raw(0), held.combat.as_mut().expect("on")).unwrap();
+    assert!(held.holds_step());
+    scene.show = held.show;
+    let mut fight = Fight { scene, combat: held.combat.expect("on") };
+    for alpha in [0.25, 0.75, 0.25] {
+        let drawn_at = fight.scene.show.alpha_of_fighters(alpha);
+        assert_eq!(fight.pose_ticks(attacker, drawn_at), pose, "the pose, alpha {alpha}");
+        assert_eq!(fight.drawn(started, alpha).actor_particle, spark, "its spark, alpha {alpha}");
+    }
+}
+
+/// Photo mode opens over a pause in a conversation or a cutscene too, so the feet and the head its camera keeps to
+/// are where a frame draws the player, held on the latest step or not.
+#[test]
+fn the_players_feet_and_head_are_where_a_frame_draws_her() {
+    let option = CombatOption::Fight { script: Some("fight-back".to_owned()), party: false };
+    let mut fight = Fight::of(&option, "hit_landed");
+    let feet = |fight: &Fight, alpha| fight.scene.show.player_feet(alpha).expect("feet");
+    for _ in 0..600 {
+        fight.step();
+        if feet(&fight, 0.0).distance(feet(&fight, 1.0)) > 0.01 {
+            break;
+        }
+    }
+    let (before, latest) = (feet(&fight, 0.25), feet(&fight, 1.0));
+    assert!(before.distance(latest) > 0.005, "she moved on the last step: {before} to {latest}");
+    for held in [false, true] {
+        if held {
+            fight.scene.show.draw_latest();
+        }
+        let _ = fight.scene.frame_packet(0.25, Some((64, 36)));
+        fight.scene.end_frame();
+        let player = fight.scene.show.arena.as_ref().expect("an arena").entity(0);
+        let drawn = fight.scene.world().get::<RenderTransform>(player).expect("drawn").0.w_axis.truncate();
+        assert_eq!(drawn, if held { latest } else { before }, "held {held}");
+        assert_eq!(feet(&fight, 0.25), drawn, "her feet, held {held}");
+        let head = fight.scene.show.player_head(0.25).expect("a head");
+        assert_eq!(head, drawn + Vec3::Y * PLAYER_EYES, "her head, held {held}");
+    }
 }
 
 /// Shown time never steps back through a whole fight, in frames that come as a window's do, late in each

@@ -1419,14 +1419,19 @@ impl ArenaActors {
             }
         }
         // Keep the preview warrior for a wave still to come. A cleared walk has nobody left
-        // to bind it to, so put it with the hidden spares until a later run needs it.
+        // to bind it to, and a trip leaves the zone it stood in, so put it with the hidden
+        // spares until a later wave or run needs it.
+        let cleared = || {
+            simulation.zone().is_some_and(|zone| {
+                !zone.encounters().is_empty()
+                    && zone
+                        .encounters()
+                        .iter()
+                        .all(|encounter| encounter.phase() == sapphire_gameplay::EncounterPhase::Cleared)
+            })
+        };
         if let Some(free) = self.seen.iter().skip(1).position(Option::is_none)
-            && let Some(zone) = simulation.zone()
-            && !zone.encounters().is_empty()
-            && zone
-                .encounters()
-                .iter()
-                .all(|encounter| encounter.phase() == sapphire_gameplay::EncounterPhase::Cleared)
+            && (simulation.current_zone().is_some() || cleared())
         {
             return Some(self.take_off(free + 1));
         }
@@ -1487,7 +1492,17 @@ impl ArenaActors {
             if self.fighters[place].kind != FighterKind::Enemy(self.kind_of_set(set)) {
                 return Some(self.take_off(place));
             }
-            self.seen[place] = simulation.actor(id);
+            let actor = simulation.actor(id);
+            // A wave's first can come anywhere in its zone: it stands there, as `Self::stand` puts the rest,
+            // rather than sweeping across from where the warrior stood.
+            let fighter = &mut self.fighters[place];
+            if let Some(actor) = &actor
+                && fighter.root.position.distance(actor.position) > 1.0
+            {
+                fighter.root = Root::standing(actor.position, actor.yaw);
+                fighter.signals = FighterSignals { cut: true, ..Default::default() };
+            }
+            self.seen[place] = actor;
         }
         None
     }
@@ -1910,8 +1925,9 @@ impl ArenaActors {
     /// Takes the fixed step's roots from `simulation`, after each of its steps and [`Self::next_change`]'s.
     /// `cast` is the scenario's, the player first. A tick that went back or a changed run generation is a
     /// new fight, which stands where it stands with the camera cut to it, rather than sliding back across
-    /// the square. A fighter a teleport put somewhere stands there too, its graph cut, and the camera cuts
-    /// if that's the player. Returns whether someone else came in for the player, and for the foe it has.
+    /// the square; the stage's first stands where it starts. A fighter a teleport put somewhere stands there
+    /// too, its graph cut, and the camera cuts if that's the player. Returns whether someone else came in for
+    /// the player, and for the foe it has.
     pub(crate) fn follow(&mut self, simulation: &Simulation, cast: &[ActorId]) -> [bool; 2] {
         self.fighting = true;
         self.bind_free_warriors(simulation, cast);
@@ -1921,8 +1937,9 @@ impl ArenaActors {
         let started_over = self
             .followed_run
             .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
+        let first = self.followed_run.is_none();
         // The stage's first run or another's place taken, and nobody's turned yet.
-        let starts = (started_over || self.followed_run.is_none()) && run.2 == 0;
+        let starts = (started_over || first) && run.2 == 0;
         // The latest step's cues, heard once: following again with no step between hears nothing new.
         let stepped = self.followed_run != Some(run);
         self.followed_run = Some(run);
@@ -2005,7 +2022,8 @@ impl ArenaActors {
                 signals.hear_hits(simulation.cues(), &actor, attacker, held);
             }
             signals.powered = if place == 0 { None } else { powered_move(simulation, &actor) };
-            if started_over || teleported {
+            // A stage's first run too: its save may start it far from the spawner the stage stood on.
+            if first || started_over || teleported {
                 fighter.root = Root::standing(actor.position, actor.yaw);
             } else {
                 fighter.root.advance(actor.position, actor.yaw);
@@ -3741,6 +3759,61 @@ mod tests {
         assert!(!actors.graph_input(0, 1.0).expect("a fight").cut);
     }
 
+    /// A run goes on from a save's checkpoint, far from where its zone starts: the first frames, drawn before
+    /// any fixed step, have the player there with the camera behind them, not on the way from the zone's start.
+    #[test]
+    fn a_stages_first_run_stands_where_it_starts() {
+        let scenario = find_scenario(&SCENARIOS, "cart-yard").expect("listed");
+        let spawns = scenario.zone_fight().expect("a zone of its own").expect("it stands").spawns;
+        let start = spawns.player.position();
+        let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
+        let saved = sapphire_gameplay::Place { position: Vec3::new(9.0, 0.0, 10.0), yaw: 1.0 };
+        sim.teleport(cast[0], saved).expect("the player is alive");
+        let ground = ArenaGround::of_zone(built().share(), spawns);
+        let (mut actors, mut world) = actors_on(ground, ArenaShot::Director);
+        follow_all(&mut actors, &mut world, &sim, &cast);
+
+        let player = sim.actor(cast[0]).expect("alive");
+        assert!(player.position.distance(start) > 5.0, "far off: {} from {start}", player.position);
+        for alpha in [0.0, 0.25, 1.0] {
+            let root = actors.fighters[0].root;
+            assert_eq!((root.position(alpha), root.yaw(alpha)), (player.position, player.yaw), "at {alpha}");
+        }
+        world.insert_resource(ArenaShot::Director.camera(start));
+        actors.drive_camera(0.001, Vec2::ZERO, 0.0);
+        actors.present(&mut world, 0.0, Some(16.0 / 9.0));
+        let eye = world.resource::<OrbitCamera>().eye();
+        assert!(eye.distance(player.position) < 8.0, "{eye} from {}", player.position);
+    }
+
+    /// The warrior who stands in a zone before its first wave draws whoever comes first, wherever they come: it
+    /// stands there at every `alpha`, its graph cut, rather than sweeping across from where it stood. The cart
+    /// yard's preview is at the spawner nearest the player, and its first wave starts at another.
+    #[test]
+    fn a_waves_first_stands_where_it_came() {
+        let scenario = find_scenario(&SCENARIOS, "cart-yard").expect("listed");
+        let spawns = scenario.zone_fight().expect("a zone of its own").expect("it stands").spawns;
+        let stood = spawns.enemy.position();
+        let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
+        let ground = ArenaGround::of_zone(built().share(), spawns);
+        let (mut actors, mut world) = actors_on(ground, ArenaShot::Director);
+        follow_all(&mut actors, &mut world, &sim, &cast);
+        assert!(actors.seen[1].is_none(), "nobody's come yet");
+
+        let yard = sapphire_gameplay::Place { position: Vec3::new(9.0, 0.0, 10.0), yaw: 0.0 };
+        sim.teleport(cast[0], yard).expect("the player is alive");
+        while actors.seen[1].is_none() {
+            assert!(sim.tick() < 60, "the first wave comes");
+            sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+            follow_all(&mut actors, &mut world, &sim, &cast);
+        }
+        let came = actors.seen[1].as_ref().expect("just came").position;
+        assert!(came.distance(stood) > 2.0, "somewhere else: {came} and {stood}");
+        assert_eq!(actors.fighters[1].root.position(0.0), came, "nothing sweeps across the yard");
+        assert_eq!(actors.fighters[1].root.position(1.0), came);
+        assert!(actors.graph_input(1, 1.0).expect("a fight").cut, "its springs start over");
+    }
+
     #[test]
     fn a_frame_without_a_surface_consumes_only_that_frames_camera_input() {
         let (mut actors, mut world, _, _) = fight();
@@ -3807,6 +3880,31 @@ mod tests {
         step(&mut actors, Buttons::LOCK_ON);
         step(&mut actors, Buttons::NONE);
         assert!(actors.locked_on);
+    }
+
+    /// An ultimate's cinematic holds what the player presses, not the lock they have on: the rig is still up
+    /// when the shot comes back to the fight.
+    #[test]
+    fn the_lock_stays_on_through_a_cinematic() {
+        use sapphire_gameplay::{ActorActions, TickActions};
+        use sapphire_timeline::TimelineSimulation;
+        let (mut actors, _, mut sim, cast) = fight();
+        actors.set_lock_on_level(true);
+        let mut locked = TickActions::NEUTRAL;
+        let held = ActorActions { buttons: Buttons::LOCK_ON, ..ActorActions::NEUTRAL };
+        locked.set(cast[0], held).expect("room");
+        let id = sim.add_timeline(TimelineSimulation { ticks: 3, beats: Vec::new() }).expect("loads");
+        sim.step(&locked);
+        actors.follow(&sim, &cast);
+        sim.play_timeline(id).expect("plays");
+        while sim.timeline_steps_held() > 0 {
+            sim.step(&locked);
+            actors.follow(&sim, &cast);
+            assert!(actors.locked_on);
+        }
+        sim.step(&TickActions::NEUTRAL);
+        actors.follow(&sim, &cast);
+        assert!(!actors.locked_on, "let go of once the input is the player's again");
     }
 
     /// What a canvas is asked to draw, whatever it is.

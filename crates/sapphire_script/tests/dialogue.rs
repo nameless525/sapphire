@@ -83,6 +83,22 @@ fn the_guides_dialogue_cooks_against_the_registry_and_binds() {
     assert!(["ward_lit", "met_guide", "ward_answered"].iter().all(|flag| registry.has(flag)));
 }
 
+/// A fight held for a talk takes any number of edits of its dialogue between two steps.
+#[test]
+fn a_paused_fights_dialogue_edits_never_fill_the_conditions_heap() {
+    let recording = Recording::new(scenario(), scenario().config).expect("starts");
+    let host = host_of(recording.simulation());
+    let mut edited = ward_guide();
+    for revision in 0..4000 {
+        edited.presentation.source = format!(
+            "return {{ names = {{}}, conditions = {{ function() return {revision} end, function() end }} }}"
+        );
+        if let Err(error) = host.bind_conditions(&edited, "=edited") {
+            panic!("edit {revision}: {error}");
+        }
+    }
+}
+
 #[test]
 fn a_condition_reads_the_flags_as_they_stand() {
     let mut recording = Recording::new(scenario(), scenario().config).expect("starts");

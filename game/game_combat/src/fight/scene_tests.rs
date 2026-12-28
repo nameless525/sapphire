@@ -609,6 +609,30 @@ fn a_precleared_walk_parks_the_preview_warrior_and_its_blade_until_needed() {
     }
 }
 
+/// The preview warrior stands where the first zone's encounter would bring one. A trip that leaves before the
+/// encounter starts leaves it behind too, rather than taking it to those coordinates in the next zone, and it's
+/// there for a wave on the way back.
+#[test]
+fn a_trip_leaves_the_preview_warrior_behind() {
+    use sapphire_gameplay::replay::{GROUND_START, HUB_FROM_GROUND, SCENARIOS, find_scenario};
+
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    let (body, blade) = pair(&scene.show.warriors[0]);
+    let scenario = find_scenario(&SCENARIOS, "ground-trip").expect("listed");
+    let (mut sim, cast) = scenario.start(scenario.config).expect("starts");
+    scene.follow_simulation(&sim, &cast);
+    assert!(scene.world().get::<RenderMesh>(body).is_some(), "it waits for the yard's first wave");
+    for entry in [HUB_FROM_GROUND, GROUND_START] {
+        sim.enter_zone(entry, cast[0]).expect("on the shelf");
+        scene.follow_simulation(&sim, &cast);
+        for entity in [body, blade] {
+            assert!(scene.world().get::<RenderMesh>(entity).is_none(), "{entry:?}");
+        }
+        assert!(scene.show.warriors.is_empty());
+        assert!(scene.show.spares.iter().any(|spare| spare.body == body), "it stands by");
+    }
+}
+
 /// An encounter's waves come in fixed steps, with the fight well under way, so the warriors who'll draw them
 /// were there before its first step. Their arrival takes the heap for nothing, here or in the simulation, and
 /// the spares cost a frame nothing until then.
@@ -2400,6 +2424,42 @@ fn the_ultimate_plays_on_its_owner_and_blends_in_and_out_with_no_pop() {
     println!(
         "ultimate eye: fastest {fastest} m a frame, sharpest {sharpest}, the fight's own {fights_sharpest}"
     );
+}
+
+/// A move cut short takes its cinematic off the stage with it: the shot, the scene's slow time, and the cues it
+/// hadn't reached, which would otherwise all fire on the frame it ends.
+#[test]
+fn a_cinematic_cut_short_leaves_the_stage_without_its_later_cues() {
+    use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+    use sapphire_gameplay::{ActorActions, Buttons, Place, TickActions};
+
+    let scenario = find_scenario(&SCENARIOS, crate::arena::FIGHT_SCENARIO).expect("listed");
+    let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
+    let mut scene = scene();
+    scene.show.timelines = vec![ultimate()];
+    let mut pressed = TickActions::NEUTRAL;
+    let ultimate = ActorActions { buttons: Buttons::ULTIMATE, ..ActorActions::NEUTRAL };
+    pressed.set(cast[0], ultimate).expect("room");
+    sim.step(&pressed);
+    scene.follow_simulation(&sim, &cast);
+    for _ in 0..10 {
+        sim.step(&TickActions::NEUTRAL);
+        scene.follow_simulation(&sim, &cast);
+        timeline_frame(&mut scene, 1.0 / 60.0);
+    }
+    let said = |scene: &Staged| {
+        let player = scene.show.timeline_player().expect("playing");
+        (player.state(), player.stats().cues_fired, player.stats().cues_skipped)
+    };
+    assert_eq!(said(&scene), (Playing::Yes, 1, 0));
+
+    sim.teleport(cast[0], Place { position: Vec3::new(8.6, 0.0, 7.0), yaw: 1.0 }).expect("alive");
+    sim.step(&TickActions::NEUTRAL);
+    scene.follow_simulation(&sim, &cast);
+    assert_eq!(said(&scene), (Playing::Skipped, 1, 2));
+    timeline_frame(&mut scene, 1.0 / 60.0);
+    assert!(scene.show.timeline_player().is_none());
+    assert_eq!(scene.world_clock_mut().0.effective_scale(), 1.0);
 }
 
 /// The player's flashes and camera motion (M4 A2, A3) reach the fight's screen effects after anything else that

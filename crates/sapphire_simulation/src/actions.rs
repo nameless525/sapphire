@@ -30,6 +30,10 @@ impl Buttons {
     /// still read, and an older build refuses a new file's button rather than ignoring it.
     pub const ALL: Self = Self((1 << 9) - 1);
 
+    /// What a tick says of how things stand, rather than what was pressed: a cinematic that holds the player's
+    /// input leaves these as they were.
+    const LEVELS: Self = Self(Self::LOCK_ON.0 | Self::TOUCH.0);
+
     /// The set these bits name, or `None` if a bit names no button.
     #[must_use]
     pub const fn from_bits(bits: u16) -> Option<Self> {
@@ -58,6 +62,11 @@ impl Buttons {
     #[must_use]
     pub const fn minus(self, other: Self) -> Self {
         Self(self.0 & !other.0)
+    }
+
+    /// The buttons in both sets.
+    const fn common(self, other: Self) -> Self {
+        Self(self.0 & other.0)
     }
 
     /// The buttons in either set.
@@ -325,7 +334,12 @@ impl TickActions {
 
 /// This tick's input, set by [`crate::Simulation::step`] and read once, in [`read_actions`].
 #[derive(Resource, Debug, Default)]
-pub(crate) struct CurrentActions(pub(crate) TickActions);
+pub(crate) struct CurrentActions {
+    pub(crate) actions: TickActions,
+    /// Whether a timeline holds the player's input this step
+    /// ([`TimelineRun::holds_input`](crate::timeline::TimelineRun::holds_input)), so nothing reads `actions`.
+    pub(crate) held: bool,
+}
 
 /// An actor's input this tick and last. Edges are read from these, in simulated state, so a press
 /// is seen once however a replay splits its frames.
@@ -345,17 +359,28 @@ impl Controls {
 
 /// [`sapphire_ecs::SimSet::Input`]: hands each live actor its input. An ID the tick mentions that
 /// isn't alive any more is ignored. A party's input reaches whoever's on the field, whichever member's
-/// on it: [`crate::Party::input_actor`].
+/// on it: [`crate::Party::input_actor`]. While a timeline holds input, all it reads is what it held already of
+/// [`Buttons::LEVELS`]: never the tick's, so a skip can step on any input. Recordings on the legacy timing kept
+/// nothing.
 pub(crate) fn read_actions(
-    actions: Res<'_, CurrentActions>,
+    input: Res<'_, CurrentActions>,
     table: Res<'_, crate::ActorTable>,
     party: Res<'_, crate::Party>,
+    legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
     mut controls: Query<'_, '_, &mut Controls>,
 ) {
+    let kept = if legacy.is_some() { Buttons::NONE } else { Buttons::LEVELS };
     for (id, entity) in table.iter() {
         let Ok(mut controls) = controls.get_mut(entity) else { continue };
         controls.previous = controls.current;
-        controls.current = party.input_of(id).map_or(ActorActions::NEUTRAL, |input| actions.0.get(input));
+        controls.current = match party.input_of(id) {
+            Some(_) if input.held => {
+                let buttons = controls.previous.buttons.common(kept);
+                ActorActions { buttons, stick: Stick::CENTER }
+            }
+            Some(from) => input.actions.get(from),
+            None => ActorActions::NEUTRAL,
+        };
     }
 }
 

@@ -116,8 +116,12 @@ pub struct GameStats {
 struct RunSeen {
     /// By checkpoint, one bit each: past 64, a checkpoint counts as reached only while it's the latest.
     reached: u64,
+    /// As [`Self::reached`], but not the one the run started at until it's reached again.
+    reached_this_run: u64,
     /// An encounter's awarded retry point, until the next physical checkpoint activation.
     retry: Option<(u64, CheckpointId)>,
+    /// A retry point won while another encounter still ran, awarded once none does.
+    owed: Option<(u64, CheckpointId)>,
     /// By place in [`Game::timelines`], allocated before the first step.
     ended: Box<[bool]>,
     /// The timeline a beat played, by place in [`Game::timelines`], until it ends.
@@ -141,7 +145,9 @@ impl RunSeen {
 
     fn reset(&mut self) {
         self.reached = 0;
+        self.reached_this_run = 0;
         self.retry = None;
+        self.owed = None;
         self.ended.fill(false);
         self.playing = None;
         self.cleared_before.fill(false);
@@ -174,16 +180,29 @@ impl FlowView for RunView<'_> {
         place.is_some_and(|place| self.seen.ended[place])
     }
 
+    /// A replay's run has started a beat's own timeline by now, which isn't another.
+    fn plays_another(&self, timeline: AssetId) -> bool {
+        let own = self.timelines.iter().find(|&&(asset, _)| asset == timeline).map(|&(_, id)| id);
+        self.sim.timeline().is_some_and(|playing| Some(playing.id) != own)
+    }
+
     fn checkpoint_reached(&self, name: &str) -> bool {
         let Some(zone) = self.sim.zone().filter(|_| self.home) else { return false };
         let Some(id) = zone.checkpoint(name) else { return false };
-        zone.latest_checkpoint() == Some(id) || (id.raw() < 64 && self.seen.reached & (1 << id.raw()) != 0)
+        zone.latest_checkpoint() == Some(id) || self.seen.reached & checkpoint_bit(id) != 0
     }
 
-    /// Wherever the run is: a banner shows for another zone's checkpoint too.
+    fn checkpoint_reached_this_run(&self, name: &str) -> bool {
+        let Some(zone) = self.sim.zone().filter(|_| self.home) else { return false };
+        let Some(id) = zone.checkpoint(name) else { return false };
+        zone.checkpoint_this_visit() == Some(id) || self.seen.reached_this_run & checkpoint_bit(id) != 0
+    }
+
+    /// Wherever the run is: a banner shows for another zone's checkpoint too, but not for one a trip only came
+    /// back to.
     fn latest_checkpoint(&self) -> Option<&str> {
         let zone = self.sim.zone()?;
-        zone.latest_checkpoint().and_then(|id| zone.checkpoint_name(id))
+        zone.checkpoint_this_visit().and_then(|id| zone.checkpoint_name(id))
     }
 
     fn flag(&self, name: &str) -> i32 {
@@ -402,11 +421,9 @@ impl Game {
                 *cleared = encounter.phase() == EncounterPhase::Cleared;
             }
         }
-        if let Some(zone) = sim.zone().filter(|_| home)
-            && let Some(latest) = zone.latest_checkpoint()
-            && latest.raw() < 64
-        {
-            self.seen.reached |= 1 << latest.raw();
+        if let Some(zone) = sim.zone().filter(|_| home) {
+            self.seen.reached |= zone.latest_checkpoint().map_or(0, checkpoint_bit);
+            self.seen.reached_this_run |= zone.checkpoint_this_visit().map_or(0, checkpoint_bit);
         }
         if let Some(place) = self.seen.playing {
             let id = self.timelines[place].1;
@@ -445,27 +462,34 @@ impl Game {
         let Some(progress) = &self.progress else { return };
         let Some(zone) = sim.zone().filter(|_| in_zone(sim, progress.zone)) else { return };
         // An alignment teleports the player during combat. A retry can only be awarded after
-        // that encounter clears, without moving the player again or changing the simulation.
+        // that encounter clears and no other runs, without moving the player again or changing the
+        // simulation.
+        let running = zone.encounters().iter().any(|encounter| encounter.phase() == EncounterPhase::Running);
         let reached = zone.stats().checkpoints_reached;
-        if self.seen.retry.is_some_and(|(at, _)| at != reached) {
-            self.seen.retry = None;
+        for point in [&mut self.seen.retry, &mut self.seen.owed] {
+            if point.is_some_and(|(at, _)| at != reached) {
+                *point = None;
+            }
+        }
+        if !running && let Some(owed) = self.seen.owed.take() {
+            self.seen.retry = Some(owed);
         }
         let checkpoint = self.seen.retry.map(|(_, id)| id).or_else(|| zone.latest_checkpoint());
         if !progress.moved_on_at(zone, sim.flags(), checkpoint.and_then(|id| zone.checkpoint_name(id))) {
             return;
         }
         let mut start = zone.zone_start();
-        if !zone.encounters().iter().any(|encounter| encounter.phase() == EncounterPhase::Running) {
-            for beat in &self.flow.document().beats {
-                if beat.retry_after_clear
-                    && let When::Started(id) = beat.when
-                    && start.cleared.contains(&id)
-                    && !progress.start.cleared.contains(&id)
-                    && let Some(point) = beat.align.as_deref().and_then(|name| zone.checkpoint(name))
-                {
-                    self.seen.retry = Some((reached, point));
-                    break;
-                }
+        for beat in &self.flow.document().beats {
+            if beat.retry_after_clear
+                && let When::Started(id) = beat.when
+                && start.cleared.contains(&id)
+                && !progress.start.cleared.contains(&id)
+                && let Some(point) = beat.align.as_deref().and_then(|name| zone.checkpoint(name))
+            {
+                // The save says it's cleared from here on, so one that has to wait is kept for later.
+                let award = if running { &mut self.seen.owed } else { &mut self.seen.retry };
+                *award = Some((reached, point));
+                break;
             }
         }
         if let Some((_, point)) = self.seen.retry {
@@ -568,9 +592,10 @@ impl Game {
     }
 }
 
-/// A beat's timeline: the player brought to `align` first, then it plays, each a recorded command. One the
-/// run can't play, as when a move's cinematic is playing, has ended, so the flow goes on. What takes
-/// allocates nothing.
+/// A beat's timeline: the player brought to `align` first, then it plays, each a recorded command. The flow
+/// waits for a move's cinematic to end before it asks ([`FlowView::plays_another`]). One the run can't play
+/// all the same, as when its recording has stopped, has ended, so the flow goes on. What takes allocates
+/// nothing.
 ///
 /// A replay's run is asked nothing: it applies what it recorded by itself, a boundary's commands right after
 /// the step before it, so a timeline the recording's beat played is already playing when the same beat fires
@@ -608,7 +633,11 @@ fn play_beat(
         combat.play_timeline(timelines[place].1)
     };
     match played {
-        Ok(()) => seen.playing = Some(place),
+        Ok(()) => {
+            seen.playing = Some(place);
+            // An earlier beat's play of it may have ended this run: this one hasn't yet.
+            seen.ended[place] = false;
+        }
         Err(error) => {
             stats.refused += 1;
             tracing::warn!(target: LOG_TARGET, %timeline, %error, "a beat's timeline didn't play");
@@ -616,6 +645,11 @@ fn play_beat(
             seen.ended[place] = true;
         }
     }
+}
+
+/// A checkpoint's bit in [`RunSeen::reached`]: none past 64.
+fn checkpoint_bit(id: CheckpointId) -> u64 {
+    1_u64.checked_shl(id.raw()).unwrap_or(0)
 }
 
 /// Whether `sim`'s run is in `zone`: a run that's taken no trip is in the zone it started in, which no shelf row
@@ -816,9 +850,8 @@ mod tests {
         refuses("beats[0].align", |flow| flow.beats[0].align = Some("platform".into()));
     }
 
-    /// A beat's timeline the run refuses (a fight with no file plays none, and a recording refuses one while
-    /// a move's cinematic plays) has ended where the flow looks for it, so its cutscene doesn't wait for
-    /// ever, and nothing grows.
+    /// A beat's timeline the run refuses (a fight with no file plays none) has ended where the flow looks for
+    /// it, so its cutscene doesn't wait for ever, and nothing grows.
     #[test]
     fn a_timeline_the_run_refuses_has_ended() {
         let mut game = ward();
@@ -843,6 +876,38 @@ mod tests {
         game.seen.cleared_before[64] = true;
         game.seen.reset();
         assert!(!game.seen.ended[64] && !game.seen.cleared_before[64]);
+    }
+
+    /// Two beats may play one timeline, as two fights sharing an opening. On the steps' clock the run goes on
+    /// beneath it, and the second cutscene lasts as long as the first did, though its timeline has ended once.
+    #[test]
+    fn a_timeline_a_second_beat_plays_holds_its_cutscene_again() {
+        let mut content = ward_content();
+        let beats = &mut content.document.beats;
+        (beats[0].when, beats[0].retry_after_clear) = (When::Reached("court".into()), false);
+        beats[1].then = Then::Timeline(COURT_GATE);
+        let mut game = Game::new(content, GameSetup::default()).expect("stands");
+        let mut combat = Combat::new(&game.first_run()).expect("the run stands");
+        // The gate holds the steps, so the run's other timeline, on their clock, stands in for it.
+        let mut loaded = combat.simulation().timeline_presentations();
+        let over_steps = loaded.position(|(asset, _)| asset != Some(COURT_GATE)).expect("a move's cinematic");
+        drop(loaded);
+        game.timelines = vec![(COURT_GATE, TimelineId::from_raw(over_steps as u32))];
+        game.command(FlowCommand::NewGame);
+        combat.return_to_checkpoint("court").expect("the ward has one");
+        for beat in [0, 1] {
+            let mut steps = 0;
+            while game.flow().state() != (FlowState::Cutscene { beat }) {
+                step(&mut game, &mut combat);
+                steps += 1;
+                assert!(steps < 600, "beat {beat} never played: {:?}", game.stats());
+            }
+            for _ in 0..3 {
+                step(&mut game, &mut combat);
+                assert!(combat.simulation().timeline().is_some());
+                assert_eq!(game.flow().state(), FlowState::Cutscene { beat }, "its timeline still plays");
+            }
+        }
     }
 
     /// A step of `combat` with nobody pressing anything, and the game after it.
@@ -944,6 +1009,59 @@ mod tests {
         let restarting =
             FlowState::Restarting { run: Run::New, then: crate::flow::After::Playing, covered: false };
         assert_eq!(game.flow().state(), restarting);
+    }
+
+    /// A fight that owes a retry point can end while another still runs, as when the player ran on into it. The
+    /// point waits for that one to end too, as a save is never of a fight in progress, and isn't lost.
+    #[test]
+    fn a_retry_point_won_during_another_fight_is_awarded_when_that_one_ends() {
+        let phase = |sim: &Simulation, id: AssetId| {
+            let encounters = sim.zone().expect("the ward").encounters();
+            encounters.iter().find(|encounter| encounter.id() == id).expect("the ward's").phase()
+        };
+        let mut game = ward();
+        let When::Started(court) = game.flow.document().beats[0].when else { panic!("the court's beat") };
+        game.command(FlowCommand::NewGame);
+        let scenario = find_scenario(&SCENARIOS, &game.flow.document().scenario).expect("listed");
+        let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
+        let go = |sim: &mut Simulation, game: &mut Game, x: f32, z: f32| {
+            let place = sapphire_gameplay::Place { position: [x, 0.0, z].into(), yaw: 0.0 };
+            sim.teleport(cast[0], place).expect("the player is alive");
+            sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+            game.save(sim);
+        };
+        // Into the market's fight, on into the court's, then where no checkpoint is.
+        go(&mut sim, &mut game, 43.0, 0.0);
+        let mut encounters = sim.zone().expect("the ward").encounters().iter();
+        let market = encounters.find(|encounter| encounter.phase() == EncounterPhase::Running);
+        let market = market.expect("the market's fight").id();
+        go(&mut sim, &mut game, 0.0, -61.0);
+        go(&mut sim, &mut game, 0.0, -75.0);
+        assert_eq!([market, court].map(|id| phase(&sim, id)), [EncounterPhase::Running; 2]);
+
+        let win = |sim: &mut Simulation, game: &mut Game, id: AssetId| {
+            for _ in 0..600 {
+                let encounters = sim.zone().expect("the ward").encounters();
+                let fight = encounters.iter().find(|encounter| encounter.id() == id).expect("the ward's");
+                for fighter in fight.fighters().collect::<Vec<_>>() {
+                    sim.despawn(fighter);
+                }
+                sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+                game.save(sim);
+                if phase(sim, id) == EncounterPhase::Cleared {
+                    return;
+                }
+            }
+            panic!("its waves never ended");
+        };
+        let saved = |game: &Game| game.progress().expect("a save").start.clone();
+        win(&mut sim, &mut game, court);
+        assert_eq!(phase(&sim, market), EncounterPhase::Running);
+        assert_eq!(saved(&game).cleared, [court]);
+        assert_eq!(saved(&game).checkpoint, None, "the market's fight still runs");
+        win(&mut sim, &mut game, market);
+        assert_eq!(saved(&game).cleared.len(), 2);
+        assert_eq!(saved(&game).checkpoint.as_deref(), Some("court"), "the court's retry point");
     }
 
     /// M6 W19: a look worn is kept in the save once there's one, and a new game keeps the looks chosen.

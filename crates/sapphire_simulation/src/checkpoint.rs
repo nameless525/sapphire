@@ -134,6 +134,9 @@ pub(crate) struct Checkpoints {
     latest: Option<CheckpointId>,
     /// Times the latest has changed: a report, not in the checksum.
     pub(crate) reached: u64,
+    /// What [`Self::reached`] was when this visit to the zone began, a start's own checkpoint counted: a
+    /// report too.
+    before_visit: u64,
 }
 
 impl Checkpoints {
@@ -149,7 +152,7 @@ impl Checkpoints {
                 volume: checkpoint.volume.to_native(),
             })
             .collect();
-        Self { list, latest: None, reached: 0 }
+        Self { list, latest: None, reached: 0, before_visit: 0 }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -179,6 +182,17 @@ impl Checkpoints {
     pub(crate) fn restart(&mut self) {
         self.latest = None;
         self.reached = 0;
+        self.before_visit = 0;
+    }
+
+    /// What's the latest now was reached before the visit that follows.
+    pub(crate) fn visit(&mut self) {
+        self.before_visit = self.reached;
+    }
+
+    /// The latest, if this visit reached it.
+    pub(crate) fn this_visit(&self) -> Option<CheckpointId> {
+        self.latest.filter(|_| self.reached != self.before_visit)
     }
 
     pub(crate) fn set_latest(&mut self, id: CheckpointId) {

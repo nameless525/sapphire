@@ -7,10 +7,10 @@ mod support;
 use sapphire_core::Name;
 use sapphire_gameplay::replay::{PlayError, Recording, SCENARIOS, find_scenario, find_script};
 use sapphire_gameplay::{
-    ActorId, ActorSpawn, Buttons, CinematicError, SimConfig, Simulation, TickActions, TimelineProgress,
+    ActorId, ActorSpawn, Buttons, CinematicError, Place, SimConfig, Simulation, TickActions, TimelineProgress,
 };
 use sapphire_math::Vec3;
-use sapphire_moves::{MoveSet, MoveSetDocument};
+use sapphire_moves::{EnergyDocument, MoveSet, MoveSetDocument};
 use sapphire_time::SUBTICKS_PER_TICK;
 use sapphire_timeline::{TimelineDocument, TimelineSimulation};
 use support::{SLICE, press};
@@ -119,6 +119,123 @@ fn the_others_are_held_while_the_owners_move_plays_through() {
     let steps = sim.tick() * tick;
     assert!(steps - now(owner) <= u64::from(CINEMATIC_TICKS), "the owner lost {}", steps - now(owner));
     assert!(steps - now(other) > 30 * tick, "the other lost {}", steps - now(other));
+}
+
+/// What a spin costs in [`costly_fight`], of a meter of [`METER`].
+const SPIN_COST: u32 = 20;
+const METER: u32 = 30;
+
+/// As [`fight`], with a meter to pay the spin from, full, and a spin that lasts past its cinematic.
+fn costly_fight() -> (Simulation, ActorId, ActorId) {
+    let mut document = MoveSetDocument::parse(SLICE).expect("parses");
+    document.fighter.as_mut().expect("the test content fights").energy =
+        Some(EnergyDocument { max: METER, landed: 0, taken: 0 });
+    let spin = document.moves.iter_mut().find(|mv| mv.name == "spin").expect("the test content spins");
+    spin.cinematic = Some(FINISHER.to_owned());
+    spin.cost = SPIN_COST;
+    spin.recovery = CINEMATIC_TICKS;
+    let (mut sim, owner, other) = fight_on(document.compile().expect("compiles"), true);
+    assert!(sim.fill_energy(owner));
+    (sim, owner, other)
+}
+
+/// Spins, and `cut`s the move short after `steps` of it.
+fn cut_after(steps: u32, cut: impl FnOnce(&mut Simulation, ActorId)) -> (Simulation, ActorId, ActorId) {
+    let (mut sim, owner, other) = costly_fight();
+    sim.step(&press(owner, Buttons::ULTIMATE));
+    for _ in 1..steps {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    assert_eq!(current(&sim, owner), Some(Name::intern("spin")));
+    assert_eq!(sim.actor(owner).expect("alive").fighter.energy(), METER - SPIN_COST);
+    cut(&mut sim, owner);
+    sim.step(&TickActions::NEUTRAL);
+    (sim, owner, other)
+}
+
+/// What cuts a fighter's move short.
+type Cut = fn(&mut Simulation, ActorId);
+
+fn stagger(sim: &mut Simulation, owner: ActorId) {
+    assert!(sim.force_move(owner, Name::intern("stagger")));
+    sim.step(&TickActions::NEUTRAL);
+    assert_eq!(current(sim, owner), Some(Name::intern("stagger")));
+}
+
+fn move_away(sim: &mut Simulation, owner: ActorId) {
+    sim.teleport(owner, Place { position: Vec3::new(5.0, 0.0, 0.0), yaw: 0.0 }).expect("alive");
+    assert_eq!(sim.timeline(), None, "it's over at once, for a timeline to play from here");
+}
+
+/// A move cut short takes its cinematic with it, whatever cut it: the input it held, the world's slow time and
+/// its owner's own. One cut before it could strike gives back what it cost, and one that has struck doesn't.
+#[test]
+fn a_move_cut_short_ends_its_cinematic() {
+    let cuts: [(&str, Cut); 2] = [("forced", stagger), ("moved", move_away)];
+    let tick = u64::from(SUBTICKS_PER_TICK);
+    for (how, cut) in cuts {
+        for (steps, energy) in [(3, METER), (60, METER - SPIN_COST)] {
+            let (sim, owner, other) = cut_after(steps, cut);
+            assert_eq!((sim.timeline(), sim.timeline_steps_held()), (None, 0), "{how} after {steps}");
+            assert_eq!((delta(&sim, owner), delta(&sim, other)), (tick, tick), "{how} after {steps}");
+            assert_eq!(
+                sim.actor(owner).expect("alive").fighter.energy(),
+                energy,
+                "{how} after {steps}: what it cost"
+            );
+        }
+    }
+
+    // Its owner gone, there's no one to give anything back to.
+    let (mut sim, owner, other) = costly_fight();
+    sim.step(&press(owner, Buttons::ULTIMATE));
+    for _ in 0..60 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    assert!(delta(&sim, other) < tick);
+    assert!(sim.despawn(owner));
+    sim.step(&TickActions::NEUTRAL);
+    assert_eq!((sim.timeline(), delta(&sim, other)), (None, tick));
+}
+
+/// A forced start pays nothing, so one cut short has nothing to give back.
+#[test]
+fn a_forced_move_cut_short_gives_back_nothing() {
+    let (mut sim, owner, _) = costly_fight();
+    sim.step(&press(owner, Buttons::ULTIMATE));
+    // Cut once it has struck, so what it cost stays spent, and forced again.
+    for _ in 0..30 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    stagger(&mut sim, owner);
+    sim.step(&TickActions::NEUTRAL);
+    assert!(sim.force_move(owner, Name::intern("spin")));
+    sim.step(&TickActions::NEUTRAL);
+    assert_eq!(sim.timeline().map(|run| run.owner), Some(Some(owner)), "a second one plays");
+    stagger(&mut sim, owner);
+    sim.step(&TickActions::NEUTRAL);
+    assert_eq!(sim.timeline(), None);
+    assert_eq!(sim.actor(owner).expect("alive").fighter.energy(), METER - SPIN_COST);
+}
+
+/// A cinematic longer than its move goes on past the move's own end, and an older recording's past any end.
+#[test]
+fn a_cinematic_outlasts_a_move_that_ends_by_itself() {
+    let (mut sim, owner, _) = fight(true);
+    sim.step(&press(owner, Buttons::ULTIMATE));
+    for _ in 1..60 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    assert_eq!(current(&sim, owner), None, "the spin is over");
+    assert_eq!(sim.timeline().map(|run| run.tick), Some(59));
+
+    let (mut sim, owner, _) = costly_fight();
+    sim.use_legacy_timing();
+    sim.step(&press(owner, Buttons::ULTIMATE));
+    stagger(&mut sim, owner);
+    sim.step(&TickActions::NEUTRAL);
+    assert!(sim.timeline().is_some());
+    assert_eq!(sim.actor(owner).expect("alive").fighter.energy(), METER - SPIN_COST);
 }
 
 #[test]

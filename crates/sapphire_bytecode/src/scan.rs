@@ -18,6 +18,7 @@ mod op {
     pub const DIV: u8 = 36;
     pub const MOD: u8 = 37;
     pub const POW: u8 = 38;
+    pub const MODK: u8 = 43;
     pub const POWK: u8 = 44;
     pub const MINUS: u8 = 51;
     pub const IDIV: u8 = 81;
@@ -150,9 +151,12 @@ pub struct Findings {
     pub pow: u32,
     /// `POWK` by a constant other than 2, 3 and 0.5, the three the VM works out exactly.
     pub pow_constants: Vec<f64>,
-    /// `POW` and `MOD` of constant expressions: what a compiler above level 0 works out on the host, in C.
-    /// Seen only in level 0's bytes, where nothing's been folded.
+    /// `POW` and `MOD` of what were constant expressions when their registers were loaded: what a compiler
+    /// above level 0 may work out on the host, in C. Seen only in level 0's bytes, where nothing's been
+    /// folded. A local that's assigned again counts here too, though no compiler folds it.
     pub folded: u32,
+    /// Every `^` and `%` left for the VM, by a register or a constant.
+    pub powers_and_remainders: u32,
     /// `POW` by a literal, at level 0, where a literal exponent is a `POW` too: what it'd be above it.
     pub pow_literals: Vec<f64>,
     /// Library calls by `FASTCALL` outside the allowed ones, as `LuauBuiltinFunction` numbers.
@@ -188,6 +192,13 @@ impl Findings {
         if self.pow > 0 {
             return Some("`^` by anything but the literals 2, 3 and 0.5 reaches the C library".to_owned());
         }
+        // These bytes hold a literal exponent as a `POWK`, so a `POW` here is by a local that changes. What
+        // it was loaded with says nothing of what it is by then, as when a loop comes round.
+        if !self.pow_literals.is_empty() {
+            return Some(
+                "`^` by a local that changes reaches the C library, whatever it's set to".to_owned(),
+            );
+        }
         if let Some(constant) = self.pow_constants.first() {
             return Some(format!("`^ {constant}` reaches the C library: only 2, 3 and 0.5 are exact"));
         }
@@ -217,9 +228,11 @@ impl Findings {
 
     /// The first rule this chunk breaks, read from its bytes at level 0, before folding hides it: there
     /// a `^` is always a `POW` with its exponent in a register, so what loaded that register says.
+    /// `shipped` is what the same source came to at the level it ships at: a `^` or `%` gone from it was
+    /// folded, or was in code that never runs.
     #[must_use]
-    pub fn violation_unfolded(&self) -> Option<String> {
-        if self.folded > 0 {
+    pub fn violation_unfolded(&self, shipped: &Self) -> Option<String> {
+        if self.folded > 0 && shipped.powers_and_remainders < self.powers_and_remainders {
             return Some(
                 "the host folds `^` or `%` of two literals or constant expressions at compile time"
                     .to_owned(),
@@ -416,6 +429,8 @@ fn function(reader: &mut Reader<'_>, version: u8, findings: &mut Findings) -> Re
             operands.fill(Operand::Unknown);
         }
         findings.instructions += 1;
+        findings.powers_and_remainders +=
+            u32::from(matches!(opcode, op::POW | op::MOD | op::POWK | op::MODK));
         match opcode {
             op::POW | op::MOD => {
                 if operands[b].constant() && operands[c].constant() {

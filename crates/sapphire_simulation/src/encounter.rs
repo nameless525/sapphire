@@ -602,6 +602,13 @@ impl SimZone {
         self.checkpoints.latest()
     }
 
+    /// [`Self::latest_checkpoint`], if it was reached since the zone was last entered or the run started:
+    /// `None` at a zone start's checkpoint, or back in a zone a trip had left, until another is.
+    #[must_use]
+    pub fn checkpoint_this_visit(&self) -> Option<CheckpointId> {
+        self.checkpoints.this_visit()
+    }
+
     /// What a save written now would hold. See [`crate::checkpoint`].
     #[must_use]
     pub fn zone_start(&self) -> ZoneStart {
@@ -633,6 +640,7 @@ impl SimZone {
         }
         Ok(checkpoint.map(|id| {
             self.checkpoints.set_latest(id);
+            self.checkpoints.visit();
             self.checkpoints.place(id).expect("found in the list")
         }))
     }
@@ -669,6 +677,7 @@ impl SimZone {
                 encounter.restart();
             }
         }
+        self.checkpoints.visit();
     }
 
     /// After [`Self::left`], these are the only ways this row can differ from its initial state.
@@ -803,10 +812,12 @@ pub(crate) fn direct(
             let Ok(health) = fighters.get(entity) else { continue };
             let def =
                 runner.set().and_then(|set| library.brain_for(set, health.health(), health.max_health()));
-            if let Some(def) = def {
-                *brain = Brain::fighting(def, actor_clock.0.now(), &mut rng.0);
-                brain.encounter = Some(index as u8);
-            }
+            *brain = match def {
+                Some(def) => Brain::fighting(def, actor_clock.0.now(), &mut rng.0),
+                // An edit has taken away what its kind presses. It stands still until one gives that back.
+                None => Brain { on: true, ..Brain::default() },
+            };
+            brain.encounter = Some(index as u8);
         }
 
         let standing = encounter
@@ -856,8 +867,8 @@ mod tests {
     /// What's changed, and how.
     type Flip = (&'static str, fn(&mut SimZone));
 
-    /// A trigger, a wave and a fighter holding a token.
-    fn running() -> Simulation {
+    /// A trigger with a player in it, and a wave of one on the moves returned, before its first step.
+    fn waiting() -> (Simulation, MoveSetId) {
         let zone = ZoneDocument::from_ron(
             r#"(
             type:"sapphire::zone::ZoneDocument",version:2,data:(
@@ -896,13 +907,67 @@ mod tests {
         sim.give_soft_lock(player);
         let cast = ZoneCast { moves: &[("slice", id)], controller: None };
         sim.set_zone(Zone::read(&zone).unwrap(), cast, |_| Some(&encounter)).unwrap();
+        (sim, id)
+    }
+
+    /// Steps until a fighter holds a token.
+    fn until_attacked(sim: &mut Simulation) {
         for _ in 0..120 {
             sim.step(&crate::TickActions::NEUTRAL);
             if sim.zone().unwrap().encounters()[0].tokens_held() > 0 {
-                return sim;
+                return;
             }
         }
         panic!("the spawned fighter never attacked")
+    }
+
+    /// A trigger, a wave and a fighter holding a token.
+    fn running() -> Simulation {
+        let (mut sim, _) = waiting();
+        until_attacked(&mut sim);
+        sim
+    }
+
+    /// The slice's moves with the intent its enemy's brains press under another name.
+    fn without_light() -> sapphire_moves::MoveSet {
+        let edited =
+            include_str!("../../sapphire_moves/test_content/slice.moves.ron").replace("\"light\"", "\"jab\"");
+        sapphire_moves::MoveSetDocument::parse(&edited).unwrap().compile().unwrap()
+    }
+
+    /// One attacking as such an edit comes keeps its token until its attack ends, and no longer.
+    #[test]
+    fn an_edit_that_leaves_no_brain_leaves_no_token_out() {
+        let (mut sim, id) = waiting();
+        until_attacked(&mut sim);
+        sim.replace_move_set(id, without_light()).unwrap();
+        sim.step(&crate::TickActions::NEUTRAL);
+        sim.step(&crate::TickActions::NEUTRAL);
+        let held = |sim: &Simulation| sim.zone().unwrap().encounters()[0].tokens_held();
+        assert_eq!(held(&sim), 1, "its attack plays on");
+        for _ in 0..60 {
+            sim.step(&crate::TickActions::NEUTRAL);
+        }
+        assert_eq!(held(&sim), 0, "and is over");
+
+        sim.replace_move_set(id, crate::fixtures::slice().compile().unwrap()).unwrap();
+        until_attacked(&mut sim);
+    }
+
+    /// One who comes while an edit has taken away an intent its brain presses stands still, as those
+    /// already there do, and fights once the edit's undone.
+    #[test]
+    fn a_fighter_who_comes_during_an_edit_that_leaves_no_brain_fights_once_its_undone() {
+        let (mut sim, id) = waiting();
+        sim.replace_move_set(id, without_light()).unwrap();
+        for _ in 0..60 {
+            sim.step(&crate::TickActions::NEUTRAL);
+        }
+        let encounter = &sim.zone().unwrap().encounters()[0];
+        assert_eq!((encounter.fighters().count(), encounter.tokens_held()), (1, 0), "it came, and stands");
+
+        sim.replace_move_set(id, crate::fixtures::slice().compile().unwrap()).unwrap();
+        until_attacked(&mut sim);
     }
 
     /// Every field of what a director does goes in the checksum, and what only reports on it doesn't.

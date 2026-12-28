@@ -3,8 +3,8 @@
 //! The owner decided on 27 December 2026 that Jolt becomes the core backend for collision and ragdolls ([ADR
 //! 0005](https://github.com/nameless525/sapphire/blob/main/docs/adr/0005-jolt-physics-core.md)). This crate is
 //! the library only. `sapphire_physics` puts a safe API on top, and is the one crate that may depend on it, which
-//! `cargo xtask check-layers` enforces. The game's collision goes through the [static sets](#two-halves). The
-//! worlds are for dynamics, and nothing uses them yet: the XPBD ragdolls stay live until their replacement passes.
+//! `cargo xtask check-layers` enforces. The game's collision goes through the [static sets](#two-halves), and its
+//! ragdolls through the worlds, one each.
 //!
 //! # Two halves
 //!

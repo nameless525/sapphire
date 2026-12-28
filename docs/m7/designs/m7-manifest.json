@@ -22710,7 +22710,7 @@
         "W12b"
       ],
       "record": "m7-plan.md#pkg-d3",
-      "specification": "**Migrate `sapphire_physics::SimPhysicsWorld`.** `D3a` moves the [inherited queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#inherited-query) onto Jolt's own narrow phase under the M6 mover, with bounded results, 4-tree broadphase (`BP_SLEEPING`), `static_bp_epoch: u64`, and off-step `HeightField`. `D3b` runs 1 `S1` step (8 vel iters, `LargeIslandSplitter`), applies fixture fracture deltas and executes Two-Tier Physics LOD (`44/48 m` `G8`-invariant anchors, `LAYER_TIER2_PARKED`, pure-Rust Tier-2 with M6/fixture floor data) + read-only Tier-1 `CharacterVirtual` sweeps (serial `PersistentNpcId` post-pass), `W→SF1→SF2` + `XXH3-64` digest, and replaces runtime `parry3d`. Own the solo `u64` control index and [four-slot L4 writer](m7-architecture.md#clocks-and-receipts). Reserve before each control, join all writers and seal even a no-carry receipt before the next step. Land the solo v6 reader, finalized writer and layout-12 digest over canonical layout-2 inputs. Keep the historical G1 reader and checksum path isolated. Capture both sets of traces before comparing migration deltas. [Active 18.5 owner-days](m7-delivery.md#job-d3). **Integration** Give exact ties to the lower ID. For native queries certify rounded frame bounds, fill unfiltered outward-rounded windows and recheck containment, tags and live filters. Limit static shortcuts to straight horizontal chords with both endpoints inside a skin-adjusted clearance disk with clear flags and matching epochs. Merge by both chunks and materials. Export bounded post-Update crush loads separately. Sum forces in ID order and classify closed sphere sweeps before rounding entry. Canonicalize typed values on write, preserve native bits and fold identity-tagged body leaves independently of islands. Preflight split deltas and decode privately before binding.",
+      "specification": "**Migrate `sapphire_physics::SimPhysicsWorld`.** `D3a` moves the [inherited queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#inherited-query) onto Jolt's own narrow phase under the M6 mover, with bounded results, 4-tree broadphase (`BP_SLEEPING`), `static_bp_epoch: u64`, and off-step `HeightField`. `D3b` comes in three parts: A, [rigid bodies in a `PhysicsWorld`](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#rigid-bodies); B, the tick, characters and hits that push them, and the checksum; C, props in a zone's document, cooked and drawn. The rest comes with what needs it. It runs 1 `S1` step (8 vel iters, one thread, `LargeIslandSplitter` off until more threads are timed), applies fixture fracture deltas and executes Two-Tier Physics LOD (`44/48 m` `G8`-invariant anchors, `LAYER_TIER2_PARKED`, pure-Rust Tier-2 with M6/fixture floor data) + read-only Tier-1 `CharacterVirtual` sweeps (serial `PersistentNpcId` post-pass), `W→SF1→SF2` + `XXH3-64` digest, and replaces runtime `parry3d`. Own the solo `u64` control index and [four-slot L4 writer](m7-architecture.md#clocks-and-receipts). Reserve before each control, join all writers and seal even a no-carry receipt before the next step. Land the solo v6 reader, finalized writer and layout-12 digest over canonical layout-2 inputs. Keep the historical G1 reader and checksum path isolated. Capture both sets of traces before comparing migration deltas. [Active 18.5 owner-days](m7-delivery.md#job-d3). **Integration** Give exact ties to the lower ID. For native queries certify rounded frame bounds, fill unfiltered outward-rounded windows and recheck containment, tags and live filters. Limit static shortcuts to straight horizontal chords with both endpoints inside a skin-adjusted clearance disk with clear flags and matching epochs. Merge by both chunks and materials. Export bounded post-Update crush loads separately. Sum forces in ID order and classify closed sphere sweeps before rounding entry. Canonicalize typed values on write, preserve native bits and fold identity-tagged body leaves independently of islands. Preflight split deltas and decode privately before binding.",
       "done_when": "at least 66 mover tests, the [marks for native queries](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#native-marks) against the frozen M6 suite covering Sapphire milestones 1–6, 0 tick allocs, and cross-host replays pass before the [re-baseline of the rest of `D3`](#replay-compatibility). For layout 12 pin both [D40 assist roots](subsystems/05-ux-studio-and-liveops/m7-d40-desktop-scaling-coop-liveops.md) and the solo slot 0 owner first. **Regression** Measure cost and compare direct, cold and warm paths on signed-zero grazing edges at ±50 km, embedded separation, hash collisions, head strikes and static commits. Check cancelling force bits and near-tangent casts against exact controls. Match full serial and parallel layout-12 digests, first read and next update across every split. Charge CRC, prior-image checks, product XXH3 and private restore reserves. Require agreement with the scalar solver on all 655,360 grazing probes including the 105,464 previously missed hits. Retain the rejected P4 island shortcut as a negative control.",
       "verification_and_fallback": "Reserve the final half day after ED12–ED14 for integration. Before landing, rerun [D1 on the ED12–ED14 game build](#first-shipping-build). Verify sharp-box witnesses and equal-depth ties with a third nonhit, reordered streams, platform unload (`<=1 mm`), `LargeIslandSplitter` `G2` parity, mandatory promotion vs exhaustive oracle, per-operation hit overflow and `TLS_JPH_ARENA_SCOPE`. Give every own query the [tie rule](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#collector-ties) and enforce the [world limits](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#world-limits). Repeat the [S17](m7-acceptance.md#scenario-register) parity, change, overflow, cost and restore tests with M5/M9 in C, WL4/WL5/WL12 in E, AI1/AI2 `.snav v5` in J, WS2 in P, WK0 and FD0/FD1 in Q and BS2 in R. Fallback: canonical state rebuild; keep prior replay reader. **Recovery** Use full queries and scans on regression. Keep malformed restores unpublished and replay active Jolt steps in full. [S17](m7-integration.md#work-d3)",
       "original_days": 6.5,
@@ -38713,8 +38713,8 @@
       "passages": [
         "L5",
         "L35",
-        "L228",
-        "L232-L233"
+        "L241",
+        "L245-L246"
       ],
       "scenarios": {
         "S17": [
@@ -38744,8 +38744,8 @@
       "passages": [
         "L5",
         "L35",
-        "L228-L233",
-        "L245"
+        "L241-L246",
+        "L258"
       ],
       "scenarios": {
         "S17": [
@@ -38773,7 +38773,7 @@
       "groups": [],
       "passages": [
         "L5",
-        "L313"
+        "L326"
       ],
       "scenarios": {
         "S1": [
@@ -38814,10 +38814,10 @@
         "L161",
         "L163-L164",
         "L172-L174",
-        "L228-L231",
-        "L235-L240",
-        "L242-L243",
-        "L245"
+        "L241-L244",
+        "L248-L253",
+        "L255-L256",
+        "L258"
       ],
       "scenarios": {
         "S17": [
@@ -38846,7 +38846,7 @@
       ],
       "groups": [],
       "passages": [
-        "L313"
+        "L326"
       ],
       "scenarios": {
         "S1": [
@@ -38870,8 +38870,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L313",
-        "L317"
+        "L326",
+        "L330"
       ],
       "scenarios": {
         "S1": [
@@ -38898,8 +38898,8 @@
       ],
       "groups": [],
       "passages": [
-        "L317",
-        "L333"
+        "L330",
+        "L346"
       ],
       "scenarios": {
         "S12": [

@@ -40,13 +40,14 @@ The build copies `Jolt/` into Cargo's `OUT_DIR` and applies the patches there, s
 | `query-bounds` | `NarrowPhaseQuery.cpp` | Every query tests each reported body's own bounds again. A box in the tree can be wider than its body, by how the body moved before, and no body is found or missed for that |
 | `wheel-tie` | `VehicleCollisionTester.cpp` | `character-tie`'s rule for a wheel's casts |
 | `ccd-tie` | `PhysicsSystem.cpp` | `character-tie`'s rule for continuous collision |
+| `contact-forget` | `BodyManager.cpp`, `ContactConstraintManager.cpp` | After `BodyInterface::InvalidateContactCache`, what held a body in the step before isn't used in the next. Upstream finds its contacts again but starts them with the old impulses, which may be another shape's or another body's of the same number. A listener is called as upstream calls it. The list of such bodies has its room from `Init`, so the call never allocates |
 | `late-tables` | `Vec3.{h,cpp}`, `CapsuleShape.cpp`, `ConvexShape.{h,cpp}`, `CylinderShape.cpp`, `SphereShape.cpp` | The tables of points for drawing shapes are filled at their first use. Upstream fills them before `main` with SSE4.1's instructions, which would end the process on an older x86-64 CPU before anything could check it |
 
 The four patches for queries and ties change a result only at an exact tie, or where the tree's box and the body's own bounds disagree. They're there so that a state restored from a save, whose tree has another history, goes on as the original does.
 
 `query-bounds` doesn't settle ties. A query's hits come in the tree's order, and a closest-hit ray skips a body whose bounds start behind the hit it has. So of two bodies whose hits are close together, which one it returns can depend on the tree. For a box, a cylinder or a hull, close is within `f32`'s rounding there (millimetres at 40 km). It can be centimetres or more where a long ray grazes a round shape, or on a shape with no ray test of its own, such as a tapered capsule: up to 0.6 m in our tests. A caller that needs the same one every time takes every hit and settles it, as the other three patches do for a character, a wheel and continuous collision.
 
-`crates/sapphire_jolt_sys/tests/patches.rs` holds each of the four to its row above, and checks that upstream's own files fail.
+`crates/sapphire_jolt_sys/tests/patches.rs` holds each of the four, and `contact-forget`, to its row above, and checks that upstream's own files fail.
 
 No two patches touch one file, so their order doesn't matter.
 

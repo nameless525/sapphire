@@ -1,4 +1,4 @@
-// The probe behind patches.rs: what each of the four result patches promises, asked of Jolt itself, since the bridge has
+// The probe behind patches.rs: what each of the five result patches promises, asked of Jolt itself, since the bridge has
 // no queries, characters, vehicles or continuous collision.
 //
 // It prints a line for each promise, `<name> <broken> <asked>`: how often it was asked, and how often it didn't hold.
@@ -352,16 +352,116 @@ void WheelTie()
     }
 }
 
+// ---- contact-forget: a body whose contacts are invalid begins the next step without their impulses, and no other body
+// does. To a listener they go on
+
+uint sAllocations = 0;
+
+// Two crates at rest on the ground, apart.
+struct Crates
+{
+    // How often it's told of each.
+    struct Heard final : public ContactListener
+    {
+        void OnContactAdded(const Body &, const Body &, const ContactManifold &, ContactSettings &) override { ++added; }
+        void OnContactPersisted(const Body &, const Body &, const ContactManifold &, ContactSettings &) override { ++persisted; }
+        void OnContactRemoved(const SubShapeIDPair &) override { ++removed; }
+
+        uint added = 0, persisted = 0, removed = 0;
+    };
+
+    Crates()
+    {
+        world.system.SetContactListener(&heard);
+        BodyCreationSettings ground(new BoxShape(Vec3(20, 0.5f, 20)), RVec3(0, -0.5, 0), Quat::sIdentity(), EMotionType::Static, 0);
+        world.Bodies().CreateAndAddBody(ground, EActivation::DontActivate);
+        for (uint i = 0; i < 2; ++i)
+        {
+            BodyCreationSettings crate(new BoxShape(Vec3::sReplicate(0.5f)), RVec3(5.0 * i, 0.49, 0), Quat::sIdentity(), EMotionType::Dynamic, 0);
+            crate.mAllowSleeping = false;
+            ids[i] = world.Bodies().CreateAndAddBody(crate, EActivation::Activate);
+        }
+    }
+
+    void Step() { world.system.Update(1.0f / 60.0f, 1, &temp, &jobs); }
+
+    // Puts them where another's are, and as fast.
+    void Copy(Crates &from)
+    {
+        for (uint i = 0; i < 2; ++i)
+        {
+            RVec3 at;
+            Quat turn;
+            Vec3 linear, angular;
+            from.world.Bodies().GetPositionAndRotation(from.ids[i], at, turn);
+            from.world.Bodies().GetLinearAndAngularVelocity(from.ids[i], linear, angular);
+            world.Bodies().SetPositionRotationAndVelocity(ids[i], at, turn, linear, angular);
+        }
+    }
+
+    bool IsAs(Crates &other, uint i)
+    {
+        BodyInterface &mine = world.Bodies(), &others = other.world.Bodies();
+        BodyID a = ids[i], b = other.ids[i];
+        return mine.GetPosition(a) == others.GetPosition(b) && mine.GetRotation(a) == others.GetRotation(b)
+            && mine.GetLinearVelocity(a) == others.GetLinearVelocity(b) && mine.GetAngularVelocity(a) == others.GetAngularVelocity(b);
+    }
+
+    Heard heard;
+    World world;
+    BodyID ids[2];
+    TempAllocatorMalloc temp;
+    JobSystemSingleThreaded jobs { cMaxPhysicsJobs };
+};
+
+void ContactForget()
+{
+    Tally impulses { "contact-forget/impulses" }, room { "contact-forget/room" };
+    for (uint steps : { 5, 20, 60 })
+    {
+        Crates kept, forgotten, fresh;
+        for (uint i = 0; i < steps; ++i)
+        {
+            kept.Step();
+            forgotten.Step();
+        }
+        fresh.Copy(kept);
+        forgotten.world.Bodies().InvalidateContactCache(forgotten.ids[0]);
+        for (Crates *crates : { &kept, &forgotten, &fresh })
+        {
+            for (BodyID id : crates->ids)
+                crates->world.Bodies().AddLinearVelocity(id, Vec3(0.1f, 0, 0));
+            crates->Step();
+        }
+        const Crates::Heard &heard = forgotten.heard;
+        bool goes_on = heard.added == 2 && heard.persisted == 2 * steps && heard.removed == 0;
+        impulses.Add(!kept.IsAs(fresh, 0) && forgotten.IsAs(fresh, 0) && forgotten.IsAs(kept, 1) && goes_on);
+    }
+    impulses.Print();
+
+    Crates crates;
+    uint before = sAllocations;
+    for (BodyID id : crates.ids)
+        crates.world.Bodies().InvalidateContactCache(id);
+    room.Add(sAllocations == before);
+    room.Print();
+}
+
 } // namespace
 
 int main()
 {
     RegisterDefaultAllocator();
+    static const AllocateFunction allocate = Allocate;
+    static const ReallocateFunction reallocate = Reallocate;
+    Allocate = [](size_t size) { return ++sAllocations, allocate(size); };
+    Reallocate = [](void *block, size_t old_size, size_t new_size) { return ++sAllocations, reallocate(block, old_size, new_size); };
     Factory::sInstance = new Factory();
     RegisterTypes();
     QueryBounds();
     CcdTie();
     CharacterTie();
     WheelTie();
+    ContactForget();
     return 0;
 }

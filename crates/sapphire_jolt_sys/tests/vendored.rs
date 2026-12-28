@@ -72,6 +72,7 @@ fn the_locked_patches_apply_and_change_what_they_name() {
             "Jolt/Core/FixedSizeFreeList.inl",
             "Jolt/Math/Vec3.cpp",
             "Jolt/Math/Vec3.h",
+            "Jolt/Physics/Body/BodyManager.cpp",
             "Jolt/Physics/Character/CharacterVirtual.cpp",
             "Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.cpp",
             "Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.h",
@@ -83,6 +84,7 @@ fn the_locked_patches_apply_and_change_what_they_name() {
             "Jolt/Physics/Collision/Shape/ConvexShape.h",
             "Jolt/Physics/Collision/Shape/CylinderShape.cpp",
             "Jolt/Physics/Collision/Shape/SphereShape.cpp",
+            "Jolt/Physics/Constraints/ContactConstraintManager.cpp",
             "Jolt/Physics/PhysicsSystem.cpp",
             "Jolt/Physics/Vehicle/VehicleCollisionTester.cpp",
         ]

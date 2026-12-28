@@ -21,6 +21,7 @@
 #include <Jolt/Physics/StateRecorder.h>
 
 #include <cmath>
+#include <cstring>
 #include <new>
 #include <optional>
 

@@ -13,7 +13,7 @@
 //!
 //! Combat's and magic's end by themselves, so a cue row can play them (rows refuse an endless effect); the world's
 //! play until they're stopped, as a zone's placed effects loop. Every shape is generated: a game lays painted sheets
-//! over a copy in its own library (m6-handoff.md, "How to add", "An effect"), as the shipped library names none. Each
+//! over a copy in its own library (docs/how-to-add.md, "An effect"), as the shipped library names none. Each
 //! preset alone draws whole within every tier's caps, its set's world's rows (combat's for combat and magic, the
 //! world's for the world's): nothing it spawns, joins, admits or fires is dropped
 //! (`every_preset_draws_whole_within_each_tiers_caps`). `--vfx library-combat`, `library-magic` and `library-world`

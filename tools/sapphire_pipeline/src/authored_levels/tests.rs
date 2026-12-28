@@ -615,7 +615,7 @@ fn outputs(report: &cook::CookReport) -> Vec<String> {
     names
 }
 
-/// The handoff's recipe for a levelled character (docs/m6-handoff.md, "With levels you modelled"), walked: its
+/// The recipe for a levelled character (docs/how-to-add.md, "With levels you modelled"), walked: its
 /// clips in a file of their own (`limb_clips.glb`) whose sidecar makes it an animation source (`GltfClips`, with
 /// the `clips` settings, and `humanoid` where there is one, the model's sidecar can't hold), the levelled model's
 /// sidecar naming that file's ID as its `skeleton`. It cooks, on both cooks and through the audit: the clips

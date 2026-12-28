@@ -1,4 +1,4 @@
-//! "How to add an effect" (`docs/m6-handoff.md`, M6 N11) walked from nothing, with no Rust: a game's library
+//! "How to add an effect" (`docs/how-to-add.md`, M6 N11) walked from nothing, with no Rust: a game's library
 //! made from the shipped one with a preset copied, renamed and recoloured as an artist edits the text, cooked
 //! into a pack beside its sidecar as `cargo xtask content` cooks it, loaded through the asset server as a fight
 //! loads it, and fired by a cue row of the table that names it, in a recorded fight.

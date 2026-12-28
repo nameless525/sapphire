@@ -1,4 +1,4 @@
-//! The authored station walk in docs/m6-handoff.md. Record the scenario and give its
+//! The authored station walk in docs/how-to-add.md. Record the scenario and give its
 //! replay to this test. The ordinary suite exercises the same check on the course.
 
 use std::path::{Path, PathBuf};

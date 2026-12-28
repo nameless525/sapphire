@@ -1,0 +1,27 @@
+diff --git a/Jolt/Physics/Character/CharacterVirtual.cpp b/Jolt/Physics/Character/CharacterVirtual.cpp
+index a6b6ddd..07dc49a 100644
+--- a/Jolt/Physics/Character/CharacterVirtual.cpp
++++ b/Jolt/Physics/Character/CharacterVirtual.cpp
+@@ -336,7 +336,11 @@ void CharacterVirtual::ContactCollector::AddHit(const CollideShapeResult &inResu
+ template <bool IgnoreInitialOverlap>
+ void CharacterVirtual::ContactCastCollector<IgnoreInitialOverlap>::AddHit(const ShapeCastResult &inResult)
+ {
+-	if (inResult.mFraction < mContact.mFraction // Since we're doing checks against the world and against characters, we may get a hit with a higher fraction than the previous hit
++	// Of two hits at the same fraction the lower (body, sub-shape) wins, so the order in which the broadphase
++	// reports the bodies does not reach the result.
++	const bool tie = inResult.mFraction == mContact.mFraction && !mContact.mBodyB.IsInvalid() && !inResult.mBodyID2.IsInvalid()
++		&& (inResult.mBodyID2 < mContact.mBodyB || (inResult.mBodyID2 == mContact.mBodyB && inResult.mSubShapeID2.GetValue() < mContact.mSubShapeIDB.GetValue()));
++	if ((inResult.mFraction < mContact.mFraction || tie) // Since we're doing checks against the world and against characters, we may get a hit with a higher fraction than the previous hit
+ 		&& (!IgnoreInitialOverlap || inResult.mFraction > 0.0f) // Ignore collisions at fraction = 0
+ 		&& inResult.mPenetrationAxis.Dot(mDisplacement) > 0.0f) // Ignore penetrations that we're moving away from
+ 	{
+@@ -378,7 +382,8 @@ void CharacterVirtual::ContactCastCollector<IgnoreInitialOverlap>::AddHit(const
+ 			&& mCharacter->ValidateContact(contact))
+ 		{
+ 			mContact = contact;
+-			UpdateEarlyOutFraction(contact.mFraction);
++			// Leave room for a hit at the same fraction; AddHit does the exact comparison.
++			ResetEarlyOutFraction(min(GetEarlyOutFraction(), contact.mFraction + 1.0e-4f));
+ 		}
+ 	}
+ }

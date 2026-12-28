@@ -46,6 +46,8 @@ public:
     JPH::uint32 TriangleOf(const JPH::SubShapeID &id) const;
     // False if there's none of that number.
     bool CornersOf(JPH::uint32 triangle, JPH::Vec3 (&out)[3]) const;
+    // Whether two points, or one given twice, lie over one of its four sides.
+    bool IsOnRim(JPH::Vec3Arg a, JPH::Vec3Arg b) const;
 
 private:
     struct Square
@@ -57,6 +59,7 @@ private:
     float Height(JPH::uint32 i, JPH::uint32 j) const;
     bool IsHole(JPH::uint32 square) const { return (mHoles[square / 32] >> (square % 32) & 1) != 0; }
     Square SquareAt(JPH::uint32 i, JPH::uint32 j) const;
+    JPH::uint8 ActiveEdges(JPH::uint32 triangle, JPH::Vec3Arg a, JPH::Vec3Arg b, JPH::Vec3Arg c) const;
     bool Span(float low, float high, JPH::uint32 count, JPH::uint32 &first, JPH::uint32 &last) const;
 
     // Hands `visit` the squares a box reaches as it moves, nearest line of them first, as far as `reach()`, which the
@@ -64,9 +67,9 @@ private:
     template <class Reach, class Visit>
     void Walk(const JPH::AABox &box, JPH::Vec3Arg direction, Reach reach, Visit visit) const;
 
-    // Its triangles that a box reaches, with their IDs, until `visit` returns false.
+    // Its triangles that a box reaches, with their active edges and IDs, until `visit` returns false.
     template <class Reach, class Visit>
-    void Triangles(const JPH::AABox &box, JPH::Vec3Arg direction, const JPH::SubShapeIDCreator &creator, Reach reach, Visit visit) const;
+    void Triangles(const JPH::AABox &box, JPH::Vec3Arg direction, const JPH::SubShapeIDCreator &creator, JPH::EActiveEdgeMode edges, Reach reach, Visit visit) const;
 
     template <class Against>
     static void sCast(const JPH::ShapeCast &cast, const JPH::ShapeCastSettings &settings, const JPH::Shape *shape, JPH::Vec3Arg scale, const JPH::ShapeFilter &filter, JPH::Mat44Arg transform, const JPH::SubShapeIDCreator &creator1, const JPH::SubShapeIDCreator &creator2, JPH::CastShapeCollector &collector);

@@ -263,7 +263,6 @@ Ref<Shape> MeshPart(const Triangles &mesh, const IndexedTriangleList &triangles,
     settings.mPerTriangleUserData = true;
     // Each triangle in a leaf a cast reaches is a search of its own, so a deeper tree pays.
     settings.mMaxTrianglesPerLeaf = 2;
-    settings.mActiveEdgeCosThresholdAngle = -1.0f; // every edge is met as what it is
 
     // The corners it uses, in their order in the mesh.
     Array<uint32> used;

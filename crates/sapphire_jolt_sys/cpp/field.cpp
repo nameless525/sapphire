@@ -1,6 +1,7 @@
 #include "field.h"
 #include "wide.h"
 
+#include <Jolt/Physics/Collision/ActiveEdges.h>
 #include <Jolt/Physics/Collision/CastConvexVsTriangles.h>
 #include <Jolt/Physics/Collision/CastSphereVsTriangles.h>
 #include <Jolt/Physics/Collision/CollideConvexVsTriangles.h>
@@ -19,6 +20,11 @@ namespace {
 
 // How far past a box's edges a walk looks: more than rounding moves a box or a square in a field as large as a zone.
 constexpr float cMargin = 1.0e-3f;
+
+// Two triangles that turn by less than 5° from each other are one surface, as Jolt's meshes have it.
+constexpr float cActiveEdgeCos = 0.996195f;
+
+Vec3 NormalOf(Vec3Arg a, Vec3Arg b, Vec3Arg c) { return (b - a).Cross(c - a).Normalized(); }
 
 } // namespace
 
@@ -99,6 +105,42 @@ Field::Square Field::SquareAt(uint32 i, uint32 j) const
         min(min(h00, h10), min(h01, h11)), max(max(h00, h10), max(h01, h11)) };
 }
 
+bool Field::IsOnRim(Vec3Arg a, Vec3Arg b) const
+{
+    auto on = [&](int axis, float side) { return std::abs(a[axis] - side) < cMargin && std::abs(b[axis] - side) < cMargin; };
+    return on(0, 0.0f) || on(0, float(mColumns) * mSpacing) || on(2, 0.0f) || on(2, float(mRows) * mSpacing);
+}
+
+// A triangle's edges, a bit each from its first corner on, that a body sliding over them may catch on: a ridge and the
+// edge of a hole, and not the field's rim, where a terrain's next field goes on.
+uint8 Field::ActiveEdges(uint32 triangle, Vec3Arg a, Vec3Arg b, Vec3Arg c) const
+{
+    uint32 square = triangle / 2, i = square % mColumns, j = square / mColumns;
+    Vec3 normal = NormalOf(a, b, c);
+    auto active = [&](bool inside, uint32 beside, Vec3Arg from, Vec3Arg to) {
+        if (!inside)
+            return false;
+        Vec3 at[3];
+        if (IsHole(beside / 2) || !CornersOf(beside, at))
+            return true;
+        return JPH::ActiveEdges::IsEdgeActive(normal, NormalOf(at[0], at[1], at[2]), to - from, cActiveEdgeCos);
+    };
+    bool first, second, third;
+    if ((triangle & 1) == 0) // (i, j), (i, j + 1), (i + 1, j + 1)
+    {
+        first = active(i > 0, triangle - 1, a, b);
+        second = active(j + 1 < mRows, triangle + 2 * mColumns + 1, b, c);
+        third = active(true, triangle + 1, c, a);
+    }
+    else // (i, j), (i + 1, j + 1), (i + 1, j)
+    {
+        first = active(true, triangle - 1, a, b);
+        second = active(i + 1 < mColumns, triangle + 1, b, c);
+        third = active(j > 0, triangle - 2 * mColumns - 1, c, a);
+    }
+    return uint8((first ? 1 : 0) | (second ? 2 : 0) | (third ? 4 : 0));
+}
+
 // The squares along one axis that low to high reaches, as a half-open range.
 bool Field::Span(float low, float high, uint32 count, uint32 &first, uint32 &last) const
 {
@@ -164,13 +206,16 @@ void Field::Walk(const AABox &box, Vec3Arg direction, Reach reach, Visit visit) 
 }
 
 template <class Reach, class Visit>
-void Field::Triangles(const AABox &box, Vec3Arg direction, const SubShapeIDCreator &creator, Reach reach, Visit visit) const
+void Field::Triangles(const AABox &box, Vec3Arg direction, const SubShapeIDCreator &creator, EActiveEdgeMode edges, Reach reach, Visit visit) const
 {
     Walk(box, direction, reach, [&](const Square &square, uint32 index) {
+        auto hand = [&](uint32 triangle, Vec3Arg a, Vec3Arg b, Vec3Arg c) {
+            uint8 active = edges == EActiveEdgeMode::CollideWithAll ? 0b111 : ActiveEdges(triangle, a, b, c);
+            return visit(a, b, c, active, creator.PushID(triangle, mTriangleBits).GetID());
+        };
         // Cut from (i, j) to (i + 1, j + 1), each half counter-clockwise from above.
         const Vec3(&at)[4] = square.corners;
-        return visit(at[0], at[2], at[3], creator.PushID(2 * index, mTriangleBits).GetID())
-            && visit(at[0], at[3], at[1], creator.PushID(2 * index + 1, mTriangleBits).GetID());
+        return hand(2 * index, at[0], at[2], at[3]) && hand(2 * index + 1, at[0], at[3], at[1]);
     });
 }
 
@@ -181,11 +226,11 @@ void Field::sCast(const ShapeCast &cast, const ShapeCastSettings &settings, cons
     AABox box = cast.mShapeWorldBounds;
     box.ExpandBy(Vec3::sReplicate(settings.mExtraConvexRadius));
     auto reach = [&] { return collector.GetPositiveEarlyOutFraction(); };
-    static_cast<const Field *>(shape)->Triangles(box, cast.mDirection, creator2, reach, [&](Vec3Arg a, Vec3Arg b, Vec3Arg c, const SubShapeID &id) {
+    static_cast<const Field *>(shape)->Triangles(box, cast.mDirection, creator2, settings.mActiveEdgeMode, reach, [&](Vec3Arg a, Vec3Arg b, Vec3Arg c, uint8 active, const SubShapeID &id) {
         if (IsWide(a, b, c))
             CastAtWide(cast, settings, transform, creator1, a, b, c, id, collector);
         else
-            against.Cast(a, b, c, 0b111, id);
+            against.Cast(a, b, c, active, id);
         return !collector.ShouldEarlyOut();
     });
 }
@@ -196,11 +241,11 @@ void Field::sCollide(const Shape *shape1, const Shape *shape2, Vec3Arg scale1, V
     Against against(static_cast<const Moving *>(shape1), scale1, scale2, transform1, transform2, creator1.GetID(), settings, collector);
     AABox box = shape1->GetLocalBounds().Scaled(scale1).Transformed(transform2.InversedRotationTranslation() * transform1);
     box.ExpandBy(Vec3::sReplicate(settings.mMaxSeparationDistance));
-    static_cast<const Field *>(shape2)->Triangles(box, Vec3::sZero(), creator2, [] { return 0.0f; }, [&](Vec3Arg a, Vec3Arg b, Vec3Arg c, const SubShapeID &id) {
+    static_cast<const Field *>(shape2)->Triangles(box, Vec3::sZero(), creator2, settings.mActiveEdgeMode, [] { return 0.0f; }, [&](Vec3Arg a, Vec3Arg b, Vec3Arg c, uint8 active, const SubShapeID &id) {
         if (IsWide(a, b, c))
             CollideWithWide(shape1, transform1, transform2, creator1, settings, a, b, c, id, collector);
         else
-            against.Collide(a, b, c, 0b111, id);
+            against.Collide(a, b, c, active, id);
         return !collector.ShouldEarlyOut();
     });
 }

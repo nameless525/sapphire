@@ -20,8 +20,8 @@
             (
                 name: "head",
                 parent: "root",
-                // Nothing on the right: the longest notice about the save needs that room to stay on one line on a small
-                // phone, where a second line would hide half the menu's last row.
+                // Nothing on the right: the longest notice in the tagline's place needs that room to stay on one line on
+                // a small phone, where a second line would hide half the menu's last row.
                 layout: (direction: Column, gap: 4, margin: (left: 6, right: 0, bottom: 13), shrink: 0),
             ),
             (
@@ -41,9 +41,10 @@
                     key: "title-tagline",
                     key_from: (path: "save_notice", prefix: "title-tagline"),
                     style: "tagline",
-                    // A notice about the save stands here too, and is far longer.
+                    // A notice about the save stands here too, or how much room the update lacks, and is far longer.
                     wrap: true,
                     color: (255, 255, 255, 255),
+                    args: [(name: "megabytes", path: "update_room_megabytes")],
                 ),
             ),
             // The menu, and the build's version in the corner across from it (0.1.0). Where there's no room

@@ -155,7 +155,8 @@ pub fn capture_timed(
         if let Some(update) = update {
             boot = boot.with_update(update);
         }
-        let (stage, report) = boot.run_offscreen(capture.size, true)?;
+        let (mut stage, report) = boot.run_offscreen(capture.size, true)?;
+        stage.show.set_room_short(report.room_short);
         (stage, Some(report))
     } else {
         let mut desc = fight_stage(StageDesc::new(host, &gpu, FORMAT, capture.quality));

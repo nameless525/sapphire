@@ -341,10 +341,10 @@ fn every_subtitle_stays_on_the_screen_at_the_largest_sizes_at_every_aspect() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// What the title says about the save, in its tagline's place, is far longer than the tagline: each such
+/// What the title says about the save or an update, in its tagline's place, is far longer than the tagline: each such
 /// notice stays on the screen, at the default sizes and at the largest, at every aspect, in both languages.
 #[test]
-fn every_notice_about_the_save_fits_the_title_at_every_aspect() {
+fn every_notice_in_the_tagline_s_place_fits_the_title_at_every_aspect() {
     let mut wrong = Vec::new();
     for language in ["en", "ja"] {
         let table = support::table(language);
@@ -361,6 +361,7 @@ fn every_notice_about_the_save_fits_the_title_at_every_aspect() {
                 for &notice in &notices {
                     let model = menus.model_mut::<MenuModel>(MenuScreen::TITLE).expect("the title is up");
                     model.save_notice = notice.to_owned();
+                    model.update_room_megabytes = 99_999;
                     for frame in 1..=30u64 {
                         menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
                         list.reset();

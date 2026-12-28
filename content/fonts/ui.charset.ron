@@ -5,7 +5,7 @@
 // punctuation, CJK punctuation, kana, and fullwidth forms. A test holds the list below in M PLUS 1, and the
 // arrows and shapes that name keys and buttons, which it lacks, come from Dela Gothic One. It also holds
 // every character the string tables use (M3 C3, then M3 Q2's dialogue, Z3's boss names, M4 A3's notice,
-// M4 Z3b's privacy page and M6 U15's 延, for the audio delay: 606 Han), so a key code picks at run time
+// M4 Z3b's privacy page and M6 U15's 延, for the audio delay: 607 Han), so a key code picks at run time
 // draws whatever screen shows it: `game_ui`'s strings test says which are missing.
 (
     type: "sapphire::pipeline::CharacterSet",
@@ -39,7 +39,7 @@
             泳海消涼深混減温港満準滅潜潮激火灯炎点烈無焼煙熟熱父版物特状獣獲率王現理生用画界番痺癒
             発登白百皆目相盾真眠着瞬知短石破確示社祝神福秋秒称移空突竜章端筋答箱節範簡籠精約紙級素索
             細終経結絵絶続緑緒線編置美義習老者耐聖聞肉能脇脱自舟船色花若英草落葉著蒼薬行術街表装製複
-            西見規覚角解言計記設詞話詳認語誤説読調談謝警護谷貨販買質購赤走起越足距跳転軽輪込送逃
+            西要見規覚角解言計記設詞話詳認語誤説読調談謝警護谷貨販買質購赤走起越足距跳転軽輪込送逃
             通速造連週進遅遊運過道達遠選避還邪部郭配酬醒醜重量金鉄銀録鍵鎧鏡鐘長門閉開間関闇闘防降
             限除険陽隊階集離難雨雪雲雷霊霧青静非面鞘韓音響頼題願風飛首験驚骨骸高鬼魂魔魚鳥鳴麻黄
             黒龍

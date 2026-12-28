@@ -29,6 +29,7 @@ title-tagline-newer = Update the game to use this save.
 title-tagline-unreadable = Cannot read the save. Restart after restoring access.
 title-tagline-restart = Could not start the run. Choose again to retry.
 title-tagline-failed = Recent progress was not saved. Check storage.
+title-tagline-update-room = The update needs { $megabytes } MB more free space.
 title-new-temporary = Play without saving
 title-continue = Continue
 title-new = New game

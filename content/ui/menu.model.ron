@@ -69,6 +69,7 @@
             (path: "subtitles", kind: Text),
             (path: "text_size", kind: Text),
             (path: "timing_assist", kind: Text),
+            (path: "update_room_megabytes", kind: Number),
             (path: "version", kind: Text),
             (path: "voice", kind: Number),
             (path: "voice_language", kind: Text),

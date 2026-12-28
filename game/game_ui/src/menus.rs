@@ -242,9 +242,11 @@ pub struct MenuModel {
     /// Whether there's a run to go on with: the title's row comes first, and with none, focus starts on a new
     /// game.
     pub can_continue: bool,
-    /// Optional title keys explaining a recovery choice or a session without saving.
+    /// Optional title keys explaining a recovery choice or a session without saving, or that the update had no room.
     pub save_notice: String,
     pub new_game: String,
+    /// What the player has to free for the update that had no room, in whole megabytes.
+    pub update_room_megabytes: i32,
     /// The key of the language's name.
     pub language: String,
     /// Visible portion of the packaged notices and its one-based position.

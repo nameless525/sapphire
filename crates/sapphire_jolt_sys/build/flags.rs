@@ -5,6 +5,9 @@
 //! last word wins. It can't see what a compiler takes from anywhere else: MSVC's `CL` variable, or a
 //! configuration file of Clang's.
 
+use std::ffi::OsString;
+use std::path::Path;
+
 /// Preprocessor definitions. `src/lib.rs` holds what the built library says it was built with to its own
 /// constants, so a change here fails until it's made there too.
 pub const DEFINITIONS: &[(&str, Option<&str>)] = &[
@@ -85,7 +88,7 @@ pub fn flags(compiler: Compiler, arch: &str, vendor: &str) -> Vec<&'static str> 
             "-fno-fast-math",
             "-ffp-contract=off",
         ],
-        // No `/EH` flag: exceptions are off until one turns them on. The build adds `cpp/no_contract.h`.
+        // No `/EH` flag: exceptions are off until one turns them on.
         Compiler::Msvc => {
             vec!["/GR-", "/wd4577", "/GL-", "/Zc:__cplusplus", "/bigobj", "/fp:precise", "/fp:except-"]
         }
@@ -116,6 +119,20 @@ pub fn flags(compiler: Compiler, arch: &str, vendor: &str) -> Vec<&'static str> 
         flags.splice(0..0, define);
     }
     flags
+}
+
+/// The flags that put a header of `cpp` ahead of every file, for the compilers that need one. `cpp` is the folder's
+/// path.
+pub fn header(compiler: Compiler, cpp: &Path) -> Vec<OsString> {
+    match compiler {
+        Compiler::Gnu => vec!["-include".into(), cpp.join("gcc10.h").into()],
+        Compiler::Msvc => {
+            let mut flag = OsString::from("/FI");
+            flag.push(cpp.join("no_contract.h"));
+            vec![flag]
+        }
+        Compiler::Clang | Compiler::ClangCl => Vec::new(),
+    }
 }
 
 /// Refuses a command line that would compute something else than [`flags`] says. That's fused operations on, another
@@ -156,9 +173,15 @@ pub fn check(compiler: Compiler, arch: &str, args: &[String]) -> Result<(), Stri
                 shown = format!("{arg} {target}");
                 is_arch(target, arch)
             }
+            "-include" if compiler == Compiler::Gnu => {
+                let header = args.next().map_or("", String::as_str);
+                shown = format!("{arg} {header}");
+                is_file(header, "gcc10.h")
+            }
             _ if compiler.is_msvc() && flag.starts_with("-FI") => {
-                includes_no_contract |= flag.ends_with("no_contract.h");
-                flag.ends_with("no_contract.h")
+                let ours = is_file(&flag[3..], "no_contract.h");
+                includes_no_contract |= ours;
+                ours
             }
             _ if flag.starts_with("--target=") => is_arch(&flag["--target=".len()..], arch),
             _ if flag.starts_with("-D") => defines(&flag[2..], arch, &mut defined),
@@ -187,6 +210,10 @@ pub fn check(compiler: Compiler, arch: &str, args: &[String]) -> Result<(), Stri
         return Err("cpp/no_contract.h isn't included, so MSVC may fuse multiply-adds".to_owned());
     }
     Ok(())
+}
+
+fn is_file(path: &str, name: &str) -> bool {
+    Path::new(path).file_name().is_some_and(|file| file == name)
 }
 
 /// Whether a target, or the architecture it starts with, is `arch` as Rust names it and no more.

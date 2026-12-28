@@ -164,6 +164,73 @@ fn a_part_deep_in_a_seam_is_pushed_up() {
     }
 }
 
+const LIMB: Part = Part { size: [0.2, 0.05, 0.05], shape: SHAPE_BOX, mass: 2.0, inertia: [0.02; 3] };
+
+/// A limb lies on two triangles that bend down where they meet, one end at the seam or a little over it. The plane of the
+/// triangle behind is over the one it lies on, and isn't what holds it: it lies along the slope.
+#[test]
+fn a_part_past_a_seam_lies_on_the_slope() {
+    for degrees in [2.0_f32, 4.0, 4.8] {
+        let slope = degrees.to_radians();
+        let [near, far] = [[0.0, 0.0, -2.0], [0.0, 0.0, 2.0]];
+        let ground = [[near, [-4.0, 0.0, 0.0], far], [near, far, [4.0, -4.0 * slope.tan(), 0.0]]]
+            .map(|corners| piece(SHAPE_TRIANGLE, corners.as_flattened()));
+        for end in [0.01, -0.004] {
+            let (along, up) = (end + LIMB.size[0], LIMB.size[1] - 0.004);
+            let mut states = lying(0.0);
+            states[0] = PartState {
+                position: [
+                    along * slope.cos() + up * slope.sin(),
+                    up * slope.cos() - along * slope.sin(),
+                    0.0,
+                ],
+                rotation: [0.0, 0.0, -(0.5 * slope).sin(), (0.5 * slope).cos()],
+                ..PartState::default()
+            };
+            let (world, alone) = (world(), [LIMB]);
+            assert_eq!(world.figure(&figure(&alone, &[]), &states[..1]), Status::OK);
+            assert_eq!(world.ground(&ground), Status::OK);
+            assert_eq!(world.start(&figure(&alone, &[]), &states[..1]), Status::OK);
+            for _ in 0..240 {
+                assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK);
+            }
+            let lies = -2.0 * states[0].rotation[2].atan2(states[0].rotation[3]).to_degrees();
+            assert!((lies - degrees).abs() < 0.5, "{degrees}° down, its end at {end} m: it lies at {lies}°");
+        }
+    }
+}
+
+/// A limb over the rim of a wall of triangles, 6 mm into the top and its middle just off the face. The face's lower
+/// triangle has no part of the rim, and must not push it off the wall.
+#[test]
+fn a_part_over_a_rim_is_not_thrown_off() {
+    let [low, high, back] = [[0.0, 0.0], [0.0, 0.1], [2.0, 0.1]].map(|[x, y]| [-3.0, 3.0].map(|z| [x, y, z]));
+    let ground = [
+        [low[0], low[1], high[1]],
+        [low[0], high[1], high[0]],
+        [high[0], high[1], back[1]],
+        [high[0], back[1], back[0]],
+    ]
+    .map(|corners: [V; 3]| piece(SHAPE_TRIANGLE, corners.as_flattened()));
+    for (speed, z) in [-0.5, 0.0, 1.0, 2.0].into_iter().flat_map(|speed| [-2.7, 0.0, 2.7].map(|z| (speed, z)))
+    {
+        let mut states = lying(0.0);
+        states[0] = PartState {
+            position: [-0.02, 0.144, z],
+            rotation: UPRIGHT,
+            linear: [speed, -0.3, 0.0],
+            ..PartState::default()
+        };
+        let (world, alone) = (world(), [LIMB]);
+        assert_eq!(world.figure(&figure(&alone, &[]), &states[..1]), Status::OK);
+        assert_eq!(world.ground(&ground), Status::OK);
+        assert_eq!(world.start(&figure(&alone, &[]), &states[..1]), Status::OK);
+        assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK);
+        let went = states[0].position[0] + 0.02;
+        assert!((went - speed / 120.0).abs() < 0.01, "at {speed} m/s, {z} m along: it went {went} m");
+    }
+}
+
 /// Four corners in the ground are put right as one would be: together they don't send the part up out of it.
 #[test]
 fn a_part_put_right_does_not_hop() {

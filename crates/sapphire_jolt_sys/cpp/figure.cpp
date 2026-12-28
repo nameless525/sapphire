@@ -58,7 +58,7 @@ bool IsTurn(const float (&q)[4]) { return Within(q, 1.1f) && NearUnit(Vec4(q[0],
 constexpr float cMaxSpeed = 500.0f;
 constexpr float cMaxSpin = 0.25f * JPH_PI * 60.0f;
 constexpr float cMaxAway = 1.0e4f;
-constexpr float cFastest = 1.0e12f; // more than a step can return, a held part's speed included
+constexpr float cFastest = 1.0e15f; // more than a step returns, a held part's speed included, wherever it fell to
 // How much of a joint's gap, or of its turn past a limit, a position pass puts right. By Jolt's 0.2 an arm caught under
 // a chest stays past its limits for most of a second.
 constexpr float cJointCorrection = 0.5f;

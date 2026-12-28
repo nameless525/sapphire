@@ -39,11 +39,13 @@ pub fn scan(root: &Path) -> io::Result<Vec<CodeName>> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if entry.file_type()?.is_dir() {
-                // Exclude workspace tools and build/test roots, not modules of those names
-                // under a runtime source tree. Dot directories may hold other checkouts.
-                let workspace_tool = !in_source && directory == root && matches!(&*name, "tools" | "xtask");
+                // Exclude workspace tools, the documents (the M7 kit's prototypes among them, which no app
+                // links) and build/test roots, not modules of those names under a runtime source tree. Dot
+                // directories may hold other checkouts.
+                let outside_apps =
+                    !in_source && directory == root && matches!(&*name, "docs" | "tools" | "xtask");
                 let auxiliary = !in_source && matches!(&*name, "target" | "tests");
-                if !name.starts_with('.') && !workspace_tool && !auxiliary {
+                if !name.starts_with('.') && !outside_apps && !auxiliary {
                     directories.push((path, in_source || name == "src"));
                 }
             } else if name.ends_with(".rs") {
@@ -142,7 +144,7 @@ let escaped = "\" // "; let q = '\"'; let raw = r#"{TWO}"#;
     }
 
     #[test]
-    fn it_reads_runtime_code_and_leaves_out_tools_and_other_checkouts() {
+    fn it_reads_runtime_code_and_leaves_out_tools_documents_and_other_checkouts() {
         let root = std::env::temp_dir().join(format!("sapphire_code_names_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let write = |relative: &str, id: &str| {
@@ -151,8 +153,10 @@ let escaped = "\" // "; let q = '\"'; let raw = r#"{TWO}"#;
             fs::write(path, format!("\n\"{id}\"\n")).unwrap();
         };
         write("crates/stage/src/tools/lookdev.rs", ONE);
+        write("crates/stage/src/docs/mod.rs", ONE);
         write("tools/cooker/src/main.rs", TWO);
         write("xtask/src/main.rs", TWO);
+        write("docs/m7/designs/tools/zone/navigation.rs", TWO);
         write("crates/stage/tests/walk.rs", TWO);
         write(".claude/worktrees/other/crates/stage/src/lib.rs", TWO);
         write("target/debug/build/out.rs", TWO);
@@ -160,9 +164,12 @@ let escaped = "\" // "; let q = '\"'; let raw = r#"{TWO}"#;
 
         let names = scan(&root).unwrap();
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!(names.len(), 1, "{names:?}");
-        assert_eq!(names[0].id, ONE.parse().unwrap());
-        assert_eq!(names[0].line, 2);
-        assert!(names[0].path.ends_with("crates/stage/src/tools/lookdev.rs"));
+        let mut files: Vec<_> = names.iter().map(|name| name.path.strip_prefix(&root).unwrap()).collect();
+        files.sort_unstable();
+        assert_eq!(
+            files,
+            ["crates/stage/src/docs/mod.rs", "crates/stage/src/tools/lookdev.rs"].map(Path::new)
+        );
+        assert!(names.iter().all(|name| name.id == ONE.parse().unwrap() && name.line == 2), "{names:?}");
     }
 }

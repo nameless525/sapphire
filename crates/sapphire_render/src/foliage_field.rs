@@ -150,7 +150,7 @@
 //!   level switches draws both levels for [`CROSSFADE_SECONDS`], each through its kind's
 //!   alpha-tested variants under complementary halves of a 4 × 4 ordered dither (its draws'
 //!   crossfade word, `fade_words`), so the two levels cover each pixel once, in the main pass and
-//!   the scene prepass alike (an impostor, which draws in no prepass, in the main pass alone), and
+//!   the scene prepass where the level or impostor draws there, and
 //!   the incoming one's share grows in 15 steps. Steady chunks keep
 //!   the opaque variants and their hidden-surface removal, and the fade needs no pipeline of its
 //!   own. A cut, a cull, a forced level, a still preview or the tier's crossfade off ends a fade,
@@ -4237,8 +4237,8 @@ impl FieldPass<'_> {
                 let offset =
                     u32::try_from(u64::from(draw.block) * self.field.gpu.block_stride).unwrap_or(u32::MAX);
                 pass.set_bind_group(2, group, &[offset]);
-                pass.draw(0..6, 0..draw.plants);
-                counts.mesh_call(draw.plants, 2, draw.level, false);
+                pass.draw(draw.indices.clone(), 0..draw.plants);
+                counts.mesh_call(draw.plants, draw.indices.len() as u32, draw.level, false);
                 continue;
             }
             if bound != Some((draw.format, draw.coverage)) {
@@ -4258,6 +4258,8 @@ impl FieldPass<'_> {
             pass.draw_indexed(draw.indices.clone(), 0, 0..draw.plants);
             counts.mesh_call(draw.plants, draw.indices.len() as u32, draw.level, false);
         }
+        // Field lists have already culled their chunks. Each submitted plant counts per submesh.
+        counts.considered = counts.instances;
         draws.counter.add(&counts);
     }
 }

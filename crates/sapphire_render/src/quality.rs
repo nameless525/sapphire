@@ -1618,6 +1618,22 @@ impl Quality {
         &self.ladder
     }
 
+    /// Set the rung before preparation fixes the frame's bloom depth, even on a new renderer.
+    /// A forced depth is known now. Heat and pressure still follow the prepared world.
+    pub fn prepare_rung(&self, renderer: &mut crate::Renderer) -> Result<(), crate::RenderError> {
+        if self.pinned.is_some() {
+            return Ok(());
+        }
+        let mut state = self.ladder.state();
+        if let Ok(depth) = usize::try_from(RUNG.get()) {
+            let depth = depth.min(self.ladder.rungs().len());
+            if depth != state.depth {
+                state = self.ladder.state_at(depth);
+            }
+        }
+        state.apply_to(renderer)
+    }
+
     /// Follows heat and dynamic resolution's pressure along the active tier's ladder ([`ladder`]):
     /// call it once a frame, after [`Self::follow_renderer`] and before [`Self::render_scale`], with the app's
     /// clock (it only moves forward) and the platform's reading. A move is logged and returned for the app to apply:

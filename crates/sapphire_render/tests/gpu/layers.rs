@@ -615,6 +615,25 @@ fn ambient_scale(sky: SkyGradient, ambient: AmbientLight) -> Vec3 {
 
 #[test]
 #[ignore = "needs a GPU adapter"]
+fn a_skipped_sky_face_updates_the_light_without_refiltering_the_cube() {
+    let mut settings = RenderSettings { msaa: Msaa::Off, ..RenderSettings::default() };
+    settings.sky.cube_interval = 2;
+    let mut harness = Harness::with(settings);
+    harness.sky.zenith = Vec3::ONE;
+    harness.ambient = AmbientLight { sky: Vec3::ONE, ground: Vec3::ZERO, intensity: 1.0 };
+    ball(&mut harness, &metal([0.8, 0.6, 0.4], 1.0, 0.0));
+    assert_eq!(harness.render().stats.ambient.prefiltered_faces, 6);
+
+    harness.sky.zenith *= 0.99;
+    harness.ambient.intensity = 0.5;
+    let skipped = harness.render().stats.ambient;
+    assert_eq!(skipped.dispatches, 1);
+    assert_eq!(skipped.prefiltered_faces, 6);
+    assert_eq!(harness.render().stats.ambient.prefiltered_faces, 7);
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
 fn the_reflection_add_shows_the_sky_at_the_ambients_strength_above_the_gate() {
     let mut harness = Harness::new();
     harness.sky = SkyGradient {

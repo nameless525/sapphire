@@ -2501,11 +2501,10 @@ impl Ambient {
             let texels = [work.bricks.start * BRICK_PROBES, work.bricks.end * BRICK_PROBES];
             stats.relit_bricks = work.bricks.len() as u32;
             block.ambient.counts[2..].copy_from_slice(&[work.faces.start, work.faces.len() as u32]);
-            // Mip zero bakes a scale shared by every face. Reconcile all six when an
-            // incremental turn finishes, or the projection only changed the scale.
+            // Mip zero bakes a shared scale. Reconcile all six at rest or on the last face.
+            // A moving sky can skip a frame while the light still needs a new projection.
             let projected_faces = work.faces.len() as u32;
-            let faces =
-                if work.project && (cube.caught_up || work.faces.is_empty()) { 0..6 } else { work.faces };
+            let faces = if work.project && cube.caught_up { 0..6 } else { work.faces };
             let mut prefilter = None;
             if let (Some(reflection), Some(pipeline)) =
                 (reflected.filter(|_| !faces.is_empty()), &pipelines.prefilter)

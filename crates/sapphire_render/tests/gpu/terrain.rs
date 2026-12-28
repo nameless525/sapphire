@@ -381,6 +381,26 @@ fn a_bad_edit_before_the_first_terrain_retries_the_pipeline_before_drawing() {
     assert!(harness.renderer.stats().terrain.patches_drawn() > 0);
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_bad_terrain_debug_entry_recovers_on_the_first_replay() {
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    let mut edited = ShaderSources::compiled_in();
+    for (file, entry) in
+        [(ShaderFile::TerrainDraw, "fs_terrain_debug"), (ShaderFile::TerrainOpaque, "fs_opaque_debug")]
+    {
+        edited.set(file, edited.get(file).replace(entry, &format!("{entry}_missing")));
+    }
+    harness.renderer.set_shader_sources(&edited).expect("no debug pipelines yet");
+    harness.renderer.set_debug_view(DebugView::MaterialIds);
+    let errors = harness.gpu.errors();
+    let first = harness.render(view);
+    assert!(harness.renderer.shader_sources().is_compiled_in());
+    assert_eq!(harness.gpu.errors(), errors);
+    assert_eq!(first.pixels, harness.render(view).pixels);
+}
+
 /// A hole (M6 W13b): the quarters over it draw through the alpha-tested variants, so the sky shows through it in
 /// the main pass on every path (its prepass and the `Equal` twin's too, which a frame keeping the prepass's depth
 /// tests against), and the ground stands whole around it.
@@ -581,6 +601,15 @@ fn a_layer_drawn_through_its_stand_in_takes_its_stand_in_colour() {
         let mut harness = Harness::new(settings);
         harness.renderer.set_terrain(Some(tinted.clone())).expect("the test terrain draws");
         let frame = harness.render(view);
+        // Force the full layer search by painting the same ground as a full-strength overlay.
+        let mut overlay = tinted.clone();
+        for tile in &mut overlay.tiles {
+            for control in &mut tile.control {
+                *control = (*control << 4) | (255 << 8);
+            }
+        }
+        harness.renderer.set_terrain(Some(overlay)).expect("the overlay draws");
+        assert!(frame.pixels == harness.render(view).pixels, "base and overlay with {layers} layers");
         let mut plain = Harness::new(settings);
         plain.renderer.set_terrain(Some(six_layers())).expect("the test terrain draws");
         counted.push((reds(&frame), frame.pixels == plain.render(view).pixels));
@@ -1326,14 +1355,51 @@ fn the_slope_rule_covers_a_ledge_drawn_coarser_than_its_samples() {
     }
 }
 
-/// The frame from `camera` of `height`'s ground over `shape`, painted red, with the slope rule laying blue over it
-/// between the two angles of `rule`, in degrees, with equal heights and no noise.
+/// Level 1 draws a 4 m rise every 2 m. Both faces must be rock. The crest at x = 2 projects
+/// between columns 64 and 65 of one pixel quad. A derivative across the fold cancels the rise.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_drawn_slope_stays_steep_across_a_coarse_fold() {
+    let height = |[x, _]: [i32; 2]| 4.0 - 2.0 * (x.rem_euclid(4) - 2).abs() as f32;
+    let eye = Vec3::new(1.8, 104.0, 100.0);
+    let camera = CameraData::look_at(eye, Vec3::new(1.8, 4.0, 0.0), Vec3::Y, 0.18, 1.0, 0.05);
+    let interior = || (32..96).flat_map(|y| (16..112).map(move |x| (x, y)));
+    for msaa in [Msaa::Off, Msaa::X4] {
+        let mut harness = ruled_ground(SHAPE, [50.0, 51.0], height, msaa);
+        harness.render(seen_from(camera));
+        let frame = harness.render(seen_from(camera));
+        let painted = interior().filter(|&p| !is_rock(frame.linear(p))).count();
+        assert_eq!(painted, 0, "painted pixels at {msaa:?}");
+
+        // The slope rule covers the whole fold, so the layer view must show only grey stripes.
+        harness.renderer.set_debug_view(DebugView::MaterialIds);
+        let view = harness.render(seen_from(camera));
+        let unstriped =
+            interior().map(|p| view.linear(p)).filter(|c| c.min_element() != c.max_element()).count();
+        assert_eq!(unstriped, 0, "unstriped pixels at {msaa:?}");
+    }
+}
+
+/// The second frame of [`ruled_ground`] from `camera`.
 fn ruled(
     shape: TerrainShape,
     rule: [f32; 2],
     height: impl Fn([i32; 2]) -> f32,
     camera: CameraData,
 ) -> super::vfx::Frame {
+    let mut harness = ruled_ground(shape, rule, height, Msaa::Off);
+    harness.render(seen_from(camera));
+    harness.render(seen_from(camera))
+}
+
+/// Red ground with the slope rule laying blue over it between the two angles of `rule`
+/// in degrees, with equal heights and no noise.
+fn ruled_ground(
+    shape: TerrainShape,
+    rule: [f32; 2],
+    height: impl Fn([i32; 2]) -> f32,
+    msaa: Msaa,
+) -> Harness {
     let colors = [[170, 60, 60], [60, 60, 170]];
     let mut tiles = painted_over(shape, &colors, height, |_| 0);
     tiles.look.params.blend[1] = 0.0;
@@ -1342,10 +1408,9 @@ fn ruled(
     tiles.look.params.modes[2] = 2;
     let luminance = |color: [u8; 3]| luminance(Vec3::from_array(color.map(srgb_linear)));
     tiles.look.params.layers[1][3] = luminance(colors[0]) - luminance(colors[1]);
-    let mut harness = Harness::new(flat_settings());
+    let mut harness = Harness::new(RenderSettings { msaa, ..flat_settings() });
     harness.renderer.set_terrain(Some(tiles)).expect("the test terrain draws");
-    harness.render(seen_from(camera));
-    harness.render(seen_from(camera))
+    harness
 }
 
 /// Whether a pixel of [`ruled`]'s frame is the slope rule's blue.

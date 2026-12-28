@@ -653,11 +653,10 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
     /// caller's.
     fn follow_heat(&mut self) -> Result<(), AppInitError> {
         let now = self.ladder_clock.advance(self.quality.frame_rate());
-        self.quality.follow_heat(now, &self.thermal);
-        // Every frame rather than on a step, so a renderer made since gets the rung's shed too.
-        let state = self.quality.ladder().state();
-        self.renderer.set_shed(state.shed).map_err(AppInitError::msg)?;
-        self.renderer.set_rung_lod_bias(state.lod_bias).map_err(AppInitError::msg)
+        if let Some(step) = self.quality.follow_heat(now, &self.thermal) {
+            step.to.apply_to(&mut self.renderer).map_err(AppInitError::msg)?;
+        }
+        Ok(())
     }
 
     /// Hands the ladder this frame's real length, `dt`, from the window's clock: its holds count real time, so a
@@ -1057,6 +1056,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         if debug_view == DebugView::Textures {
             self.renderer.set_texture_tops(self.content.streamed_tops());
         }
+        self.quality.prepare_rung(&mut self.renderer).map_err(AppInitError::msg)?;
         self.renderer.prepare(&self.gpu, packet);
         self.laps.prepare += laps.lap();
         self.laps.prepare_allocations = next_scope(&mut scope);

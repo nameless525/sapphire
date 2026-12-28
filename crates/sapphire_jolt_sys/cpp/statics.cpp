@@ -6,6 +6,7 @@
 // - A round shape's stop goes on to where the two touch, by Jolt's closest points (Met::Touches).
 // - A sharp box's normal and distance come from the directions that can part it from what it met (BoxMeets).
 // - Cores that all but touch, and any core and a box, get their nearest points by formula (closest.h).
+// - Shapes that touch along a line or over a face touch at the middle of it (middle.h, ToMiddle and WhereFacesMeet).
 // - A core that goes through the ground leaves by the side its centre is on, and one in a box by the nearest face
 //   (Inside).
 // - Whether a round shape overlaps something where it stands is settled by how far apart the two are (RoundOverlapped).
@@ -21,6 +22,7 @@
 
 #include "closest.h"
 #include "field.h"
+#include "middle.h"
 #include "wide.h"
 
 #include <Jolt/Core/ByteBuffer.h>
@@ -614,6 +616,9 @@ struct Overlap
     DVec3 point;
     // How fast it closes the slowest of the ways it was already touching where it started.
     float pressed = FLT_MAX;
+    // The nearest point of the core that `Apart` measured, a round moving shape's or else its target's, from the moving
+    // shape's centre.
+    DVec3 core = DVec3::sZero();
 };
 
 // A box and a convex shape where they stand. This is Jolt's own search and in its own order, kept apart here for what its last
@@ -782,7 +787,35 @@ bool Apart(const Pair &pair, const SubShapeID &part, DVec3Arg at, Vec3Arg guess,
         return false;
     gap = float(double(apart) - double(radius) - double(moving.without->GetConvexRadius()));
     out = { max(-gap, 0.0f), into / apart, at + DVec3(on_target - into * (radius / apart)) };
+    out.core = !nearest ? DVec3(on_moving) : IsRound(pair.moving) ? nearest->on : nearest->other;
     return true;
+}
+
+// Puts the point where two shapes touch, which `Apart` found with their cores apart, in the middle of what's as near, with the
+// moving one's centre at `at`. A ball has one point nearest to anything.
+void ToMiddle(const Pair &pair, const SubShapeID &part, DVec3Arg at, Overlap &out)
+{
+    DVec3 along(Core(pair.target)), end(pair.start.Multiply3x3(Core(pair.moving)));
+    if (!IsRound(pair.moving))
+    {
+        if (along == DVec3::sZero())
+            return;
+        // By the box's own axes, as in `Apart`.
+        Quat back = pair.turned.Conjugated();
+        BoxTarget box { DVec3::sZero(), DVec3(static_cast<const BoxShape *>(pair.moving)->GetHalfExtent()) };
+        DVec3 middle = Turned(pair.turned, MiddleOfNearest(Turned(back, along - at), Turned(back, -along - at), Turned(back, out.core), box));
+        out.point = at + middle - DVec3(out.into * Radius(pair.target));
+        return;
+    }
+    if (end == DVec3::sZero())
+        return;
+    auto on = [&](const auto &target) { return target.On(MiddleOfNearest(end, -end, out.core, target)); };
+    if (pair.target->GetSubType() == EShapeSubType::Box)
+        out.point = at + on(BoxTarget { -at, DVec3(static_cast<const BoxShape *>(pair.target)->GetHalfExtent()) });
+    else if (pair.IsConvex())
+        out.point = at + on(SegmentTarget { along - at, -along - at }) - DVec3(out.into * Radius(pair.target));
+    else if (DVec3 corners[3]; Corners(pair, part, at, corners))
+        out.point = at + on(TriangleTarget(corners));
 }
 
 // Jolt's way out of an overlap is the shortest. Where a round shape's core goes through a triangle, that can lie past the
@@ -947,58 +980,20 @@ bool EachParting(const Flat &target, const Flat &moving, Visit visit)
     return true;
 }
 
-// Whether a box touches its target along `into` at a point, which is `from_box` from its centre.
-bool TouchesAt(const Pair &pair, const Flat &moving, DVec3Arg from_box, DVec3Arg point, DVec3Arg into)
+// Where a box touches its target along `into`, from `at`: the target's as `target` has it, and the box's centre at `to`.
+DVec3 WhereFacesMeet(const Pair &pair, const Flat &target, DVec3Arg to, DVec3Arg into)
 {
-    // More than this off is a point somewhere else: a box may come down so nearly flat that a hair of height is far along it.
-    constexpr double cNearPoint = 5.0e-6;
-    double least, most;
-    moving.Reach(into, least, most);
-    if (std::abs(from_box.Dot(into) - most) > cNearPoint)
-        return false;
-    for (uint i = 1; i < 4; ++i)
-        if (double half = moving.at[i].Length(); std::abs(from_box.Dot(moving.at[i])) > half * (half + cNearPoint))
-            return false;
-    if (!pair.IsConvex())
-        return true;
-    DVec3 past = point.Abs() - DVec3(static_cast<const BoxShape *>(pair.target)->GetHalfExtent());
-    return max(past.GetX(), max(past.GetY(), past.GetZ())) <= cNearPoint;
-}
-
-// Where a box's target, a box or a triangle, is nearest to it with the box's centre at `at`, a little before they touch
-// along `into`.
-DVec3 NearestOn(const Pair &pair, const SubShapeID &part, DVec3Arg at, DVec3Arg into)
-{
-    double room = 2.0 * double(static_cast<const BoxShape *>(pair.moving)->GetHalfExtent().Length()) + 1.0;
-    Supported box(pair.moving);
-    TransformedConvexObject moving(pair.start.GetRotation(), *box.without);
-    Vec3 way(into), on_moving, on_target = Vec3::sZero();
-    GJKClosestPoint search;
-    if (pair.IsConvex())
-    {
-        AABox piece;
-        CutBox(pair.target, at, room, piece);
-        if (piece.IsValid())
-            search.GetClosestPoints(moving, piece, cSame, FLT_MAX, way, on_moving, on_target);
-    }
-    else if (DVec3 corners[3]; Corners(pair, part, at, corners))
-    {
-        Piece piece;
-        CutTo(corners, DVec3::sReplicate(-room), DVec3::sReplicate(room), piece);
-        StaticArray<Vec3, 9> seen;
-        for (const DVec3 &corner : piece)
-            seen.push_back(Vec3(corner));
-        if (!seen.empty())
-            search.GetClosestPoints(moving, PolygonConvexSupport(seen), cSame, FLT_MAX, way, on_moving, on_target);
-    }
-    return at + DVec3(on_target);
+    auto sides = [](DVec3Arg centre, Mat44Arg turn, const Shape *box) {
+        return Sides { centre, { DVec3(turn.GetAxisX()), DVec3(turn.GetAxisY()), DVec3(turn.GetAxisZ()) }, DVec3(static_cast<const BoxShape *>(box)->GetHalfExtent()) };
+    };
+    Piece face = pair.IsConvex() ? sides(target.at[0], Mat44::sIdentity(), pair.target).Face(-into) : Piece { target.at[0], target.at[1], target.at[2] };
+    return MiddleOfFaces(face, sides(to, pair.start, pair.moving), into);
 }
 
 // A box's cast at a box or a triangle, from where Jolt says they meet, `distance` on its way. A sharp box has no radius to
 // hide where Jolt's search gets too thin to tell the normal, but there are only so many directions one can have: it's the
-// one that closes last, and what's left to close that way puts the distance right. Where they touch is Jolt's, if it's on
-// both: a wide triangle is met a piece at a time, and the first piece needn't be the one the box comes down on. False if
-// they pass each other within Jolt's tolerance.
+// one that closes last, and what's left to close that way puts the distance right. False if they pass each other within
+// Jolt's tolerance.
 bool BoxMeets(const Pair &pair, const SubShapeID &part, DVec3Arg direction, double &distance, Overlap &overlap)
 {
     DVec3 at = pair.from + distance * direction;
@@ -1042,17 +1037,16 @@ bool BoxMeets(const Pair &pair, const SubShapeID &part, DVec3Arg direction, doub
     if (apart == 0.0)
     {
         // It starts touching, whichever way it's headed.
-        distance = 0.0;
         overlap.into = Vec3(side);
+        overlap.point = at + WhereFacesMeet(pair, target, -distance * direction, side);
+        distance = 0.0;
         return true;
     }
     if (further > leave)
         return false;
     overlap.into = Vec3(last);
     distance = max(distance + further, 0.0);
-    DVec3 stop = at + further * direction;
-    if (!TouchesAt(pair, moving, overlap.point - stop, overlap.point, last))
-        overlap.point = NearestOn(pair, part, stop - 0.01 * last, last);
+    overlap.point = at + WhereFacesMeet(pair, target, further * direction, last);
     return true;
 }
 
@@ -1112,8 +1106,14 @@ public:
                 return;
             distance = mSkipped + along;
         }
-        else if (!Touches(hit.mSubShapeID2, distance, overlap))
-            return;
+        else
+        {
+            bool apart = true;
+            if (!Touches(hit.mSubShapeID2, distance, overlap, apart))
+                return;
+            if (apart)
+                ToMiddle(mPair, hit.mSubShapeID2, mPair.from + (distance - mSkipped) * mDirection, overlap);
+        }
         mTeller.Tell(mPair, hit.mSubShapeID2, float(distance), overlap);
         ResetEarlyOutFraction(Wanted());
     }
@@ -1122,8 +1122,8 @@ private:
     // Goes on from where Jolt's cast stopped to where the shapes touch, by the gap that's left and how fast it closes: a gap
     // between convex shapes never closes faster later, so no step goes past. The cast stops once it's within its tolerance,
     // before it knows the normal to a hundredth, and now and then it stops well short, or past where they touch: then
-    // this starts over from where the shape does. False if they pass each other.
-    bool Touches(const SubShapeID &part, double &distance, Overlap &overlap) const
+    // this starts over from where the shape does. False if they pass each other. `apart` is whether their cores are, there.
+    bool Touches(const SubShapeID &part, double &distance, Overlap &overlap, bool &apart) const
     {
         bool over = false, crept = false;
         double before = 0.0; // the furthest known to be short of it
@@ -1137,7 +1137,7 @@ private:
         for (uint step = 0;; ++step)
         {
             float gap = -FLT_MAX;
-            bool apart = Apart(mPair, part, mPair.from + (distance - mSkipped) * mDirection, overlap.into, gap, overlap);
+            apart = Apart(mPair, part, mPair.from + (distance - mSkipped) * mDirection, overlap.into, gap, overlap);
             double closing = DVec3(overlap.into).Dot(mDirection);
             if (gap < -cTouching && distance > 0.0)
             {
@@ -1235,6 +1235,8 @@ public:
         {
             if (gap > 0.0f)
                 return;
+            if (mDepth)
+                ToMiddle(mPair, part, mPair.from, overlap);
         }
         else if (mDepth)
             Inside(mPair, part, overlap);

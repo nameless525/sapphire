@@ -199,7 +199,7 @@ typedef struct SjHit
     float distance;    // metres on the way, 0 where it starts
     float depth;       // metres the two overlap where the shape starts, and 0 for one met further on
     float normal[3];   // a unit vector from the part toward the shape: the way out of an overlap
-    float point[3];    // on the part
+    float point[3];    // on the part, to a millimetre: where they touch along a line or over a face, the middle of it
     // How fast a box closes the slowest of the ways it was already touching the part, for a metre a second: about 0 for
     // one that slides flush along it. FLT_MAX for none, or a round shape.
     float pressed;

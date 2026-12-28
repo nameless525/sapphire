@@ -86,7 +86,8 @@ pub struct ShapeHit {
     pub distance: f32,
     /// [`Self::distance`] as a share of the cast's length.
     pub fraction: f32,
-    /// On the target's surface.
+    /// On the target's surface, to a millimetre. Where the two touch along a line or over a face, the middle of it: of one
+    /// triangle, on a mesh or a height field.
     pub point: Vec3,
     /// Away from the target. For a box that starts overlapping, back along the cast: it has no thin core
     /// to measure a way out from.
@@ -121,7 +122,7 @@ pub struct Penetration {
     pub normal: Vec3,
     /// Metres, always positive.
     pub depth: f32,
-    /// On the target's surface, or as near as an overlap has one.
+    /// On the target's surface, or as near as an overlap has one: the middle, as for [`ShapeHit::point`].
     pub point: Vec3,
 }
 

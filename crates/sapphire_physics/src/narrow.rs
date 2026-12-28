@@ -480,10 +480,12 @@ mod tests {
             )
             .unwrap_or_else(|| panic!("case {case}: a box {height} m over the {name} went through it"));
             let left = height + direction.y * hit.distance;
-            let corner = rotation.inverse() * (hit.point - start - direction * hit.distance);
+            // The box is no more than a millimetre over where it touches, since what's as near as that counts.
+            let within =
+                rotation.inverse() * (hit.point + Vec3::Y * 1.1e-3 - start - direction * hit.distance);
             assert!(
-                (corner.abs() - half_extents).abs().max_element() < 1e-3 && (hit.point.y - top).abs() < 1e-3,
-                "case {case}: over the {name} it touched at {}, off its corner at {corner}",
+                (within.abs() - half_extents).max_element() < 1e-4 && (hit.point.y - top).abs() < 1e-3,
+                "case {case}: over the {name} it touched at {}, which isn't under it: {within}",
                 hit.point
             );
             assert!(
@@ -522,13 +524,13 @@ mod tests {
             Vec3::Y,
             Vec3::new(0.0, 0.0, 20.0),
         );
-        // The top of a post, in the middle of a wide box's face: level, they touch all over it, and any of that will do.
+        // The top of a post, in the middle of a wide box's face: level, they touch all over it.
         let post = StaticShape::Convex(cube(Vec3::new(0.1, 1.0, 0.1)));
         let hit = onto(&post, Vec3::new(5.0, 0.5, 5.0), Vec3::new(1.0, 4.5, 1.0), level, Vec3::NEG_Y)
             .expect("they meet");
         let point = hit.point;
         assert!(hit.distance == 3.0 && point.y == 1.0, "{hit:?}");
-        assert!(point.x.abs().max(point.z.abs()) < 0.1 + 1e-5, "{hit:?}");
+        assert!(point.x.abs().max(point.z.abs()) < 1e-5, "{hit:?}");
         // Two planks laid across each other, from square to nearly along: no corner of either is on the other.
         let plank = StaticShape::Convex(cube(Vec3::new(4.0, 0.5, 0.25)));
         for degrees in [90.0_f32, 45.0, 20.0, 10.0, 8.0] {
@@ -539,7 +541,7 @@ mod tests {
             assert!((hit.distance - 2.0).abs() < 1e-6 && hit.normal == Vec3::Y, "{degrees}: {hit:?}");
             let on_other = turned.inverse() * (hit.point - Vec3::Y);
             for on in [hit.point, on_other] {
-                assert!(on.x.abs() < 4.001 && on.z.abs() < 0.251, "{degrees}: {hit:?}, {on} on one of them");
+                assert!(on.x.abs() < 1e-3 && on.z.abs() < 1e-3, "{degrees}: {hit:?}, {on} on one of them");
             }
         }
         // Just over it, sliding along, it touches nothing.

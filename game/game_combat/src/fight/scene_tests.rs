@@ -2660,6 +2660,36 @@ fn a_kind_that_doesnt_breathe_stands_breathless() {
     }
 }
 
+#[cfg(feature = "dev")]
+#[test]
+fn a_cue_reload_changes_cut_ins_and_their_warm_up_together() {
+    let mut staged = scene();
+    staged.play_cues(VfxBudget::DESKTOP_LOW).expect("the shipped table");
+    let Staged { scene, show } = &mut staged;
+    let insets = |show: &FightShow| {
+        let mut inventory = PipelineInventory::default();
+        show.declare_pipelines(&mut inventory);
+        inventory.insets
+    };
+    let silent = sapphire_cues::CueTable::new(Vec::new()).expect("no cues");
+    show.set_cue_table(scene, silent.clone()).expect("no panels");
+    assert!(!insets(show));
+    let other = silent.clone().with_effect_library(Some(AssetId::from_bytes([8; 16])));
+    assert!(show.set_cue_table(scene, other).expect_err("another library").contains("restart"));
+    let missing = sapphire_cues::CueTable::from_ron(
+        r#"(type: "sapphire::cues::CueTable", version: 1, data: (rows: [
+            (cue: "ultimate_cutin", cutin: Some("missing")),
+        ]))"#,
+    )
+    .expect("a valid table");
+    assert!(show.set_cue_table(scene, missing).expect_err("unknown panel").contains("missing"));
+    assert_eq!(show.cue_show().expect("still playing").table(), &silent);
+    assert!(!insets(show));
+    show.set_cue_table(scene, sapphire_cues::default_table()).expect("the first panel");
+    assert!(insets(show));
+    assert!(show.cutins.as_mut().expect("player").ask(0, None, None).is_some());
+}
+
 /// A tier change reaches the zones a trip brings (M6 Z3; they kept the old tier's way): the fight's show streams them
 /// as the new tier does, its proxies where that tier draws them, as a load's do.
 #[test]

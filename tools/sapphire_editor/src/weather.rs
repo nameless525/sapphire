@@ -182,8 +182,7 @@ impl Band {
 }
 
 /// The plan's day 0 as the strip draws it, on a day of `day_seconds`: from midnight, the slot running past it from
-/// the day before, with what is left of its change if that runs past midnight too, then each slot by its index (never
-/// an hour fed back through [`WeatherSchedule::slot_at`], which can land a hundredth short).
+/// the day before, with what is left of its change if that runs past midnight too, then each slot by its index.
 #[must_use]
 pub fn strip(states: &WeatherDocument, schedule: &WeatherSchedule, day_seconds: f32) -> Vec<Band> {
     let starts: Vec<(usize, f32)> = schedule.starts().collect();
@@ -416,7 +415,7 @@ mod tests {
         }
     }
 
-    /// The strip walks the slots by index: a slot at an hour whose f32 reads back a hundredth short (18.3, 9.9, 4.2)
+    /// The strip walks the slots by index: a slot at a fractional hour (18.3, 9.9, 4.2)
     /// is one band from its hour to the next slot's, and the slot after it shows, each with the change into it.
     #[test]
     fn the_strip_shows_every_slot_once_whatever_its_hour() {

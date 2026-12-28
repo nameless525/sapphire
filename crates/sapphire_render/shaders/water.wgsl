@@ -1032,10 +1032,7 @@ fn water_reflection(position: vec3<f32>, reflected: vec3<f32>, roughness: f32) -
         let probe = reflection.probes[index];
         var direction = reflected;
         if WATER_REFLECTION == 2u {
-            // Where the ray leaves the box, seen from where the probe was baked (as `environment_reflection`).
-            let toward = select(reflected, vec3<f32>(1e-6), abs(reflected) < vec3<f32>(1e-6));
-            let far = max((probe.box_max.xyz - position) / toward, (probe.box_min.xyz - position) / toward);
-            let distance = max(min(min(far.x, far.y), far.z), 0.0);
+            let distance = probe_exit(probe, position, reflected);
             direction = position + reflected * distance - probe.position.xyz;
         }
         let level = roughness * (probe_cube_levels() - 1.0);

@@ -231,7 +231,7 @@ fn cull(
     );
     let widest = reach.iter().map(|reach| reach.pixels).fold(0.0, f32::max);
     let mut views = [None; CULL_VIEWS];
-    views[0] = Some(CullView::new(camera, SIZE, SIZE.1, PAD_PIXELS, widest));
+    views[0] = Some(CullView::new(camera, SIZE, SIZE, PAD_PIXELS, widest));
     let inputs = CullInputs {
         list,
         slots,
@@ -625,7 +625,7 @@ fn a_warm_frame_culls_without_allocating() {
         0..200,
     );
     let mut views = [None; CULL_VIEWS];
-    views[0] = Some(CullView::new(&camera, SIZE, SIZE.1, PAD_PIXELS, 0.0));
+    views[0] = Some(CullView::new(&camera, SIZE, SIZE, PAD_PIXELS, 0.0));
     let inputs = CullInputs {
         list: &list,
         slots: &slots,
@@ -664,7 +664,7 @@ const CHAIN: [f32; 4] = [0.0, 0.002, 0.01, 0.03];
 /// rows, chosen fresh.
 fn level_at(camera: &CameraData, errors: &[f32], nearest: f32, stretch: f32, scale: f32) -> u8 {
     let size = ((SIZE.0 as f32 * scale) as u32, (SIZE.1 as f32 * scale) as u32);
-    let view = CullView::new(camera, size, SIZE.1, PAD_PIXELS, 0.0);
+    let view = CullView::new(camera, size, SIZE, PAD_PIXELS, 0.0);
     let ahead = camera.position + Vec3::NEG_Z * (nearest + stretch);
     let sphere = Sphere { center: ahead, radius: stretch };
     main_level(LevelSettings::ON, errors, stretch, view.meters_per_pixel(&sphere), None)
@@ -695,8 +695,8 @@ fn the_main_view_chooses_by_projected_error_in_output_pixels() {
     assert_eq!([scaled(1.2), scaled(1.3), scaled(6.2), scaled(6.3)], [0, 1, 1, 2]);
     // The camera inside the bounds: the near plane's distance, so LOD0, but for a zero-error chain.
     let inside = Sphere { center: Vec3::NEG_Z * 0.5, radius: 1.0 };
-    let view = CullView::new(&camera, SIZE, SIZE.1, PAD_PIXELS, 0.0);
-    assert!((view.meters_per_pixel(&inside) - NEAR / ppm).abs() < 1e-9);
+    let view = CullView::new(&camera, SIZE, SIZE, PAD_PIXELS, 0.0);
+    assert!(view.meters_per_pixel(&inside) <= NEAR / ppm);
     assert_eq!(main_level(LevelSettings::ON, &CHAIN, 1.0, view.meters_per_pixel(&inside), None), 0);
     assert_eq!(main_level(LevelSettings::ON, &[0.0; 3], 1.0, view.meters_per_pixel(&inside), None), 2);
     // One level, and the modes that force one.
@@ -708,6 +708,18 @@ fn the_main_view_chooses_by_projected_error_in_output_pixels() {
     // A bias of 1: two pixels' allowance, so each switch at half the distance.
     let biased = LevelSettings { bias: 1.0, ..LevelSettings::ON };
     assert_eq!(main_level(biased, &CHAIN, 1.0, 0.0051, None), 2);
+}
+
+#[test]
+fn edge_size_and_error_cover_the_full_perspective_stretch() {
+    let camera = camera();
+    let view = CullView::new(&camera, SIZE, SIZE, PAD_PIXELS, 0.0);
+    let sphere = Sphere { center: at([0.95, 0.0], 10.0), radius: 0.1 };
+    let focal = camera.proj.y_axis.y * SIZE.1 as f32 * 0.5;
+    let stretch = focal * sphere.center.length() / 100.0;
+    assert!(view.pixels(&sphere) >= 2.0 * sphere.radius * stretch);
+    let meters = view.meters_per_pixel(&sphere);
+    assert_eq!(main_level(LevelSettings::ON, &[0.0, 0.03], 1.0, meters, None), 0);
 }
 
 #[test]
@@ -751,7 +763,7 @@ fn levels_over(
         let (on, none) = (CullingMode::On, CullingThresholds::NONE);
         culling.prepare(on, none, Some(&camera), &list, &slots, &meshes, characters.table(), fresh);
         let mut views = [None; CULL_VIEWS];
-        views[0] = Some(CullView::new(&camera, SIZE, SIZE.1, PAD_PIXELS, 0.0));
+        views[0] = Some(CullView::new(&camera, SIZE, SIZE, PAD_PIXELS, 0.0));
         let inputs = CullInputs {
             list: &list,
             slots: &slots,
@@ -875,7 +887,7 @@ fn character_levels(
         let (on, none) = (CullingMode::On, CullingThresholds::NONE);
         culling.prepare(on, none, Some(&camera), &list, &slots, &meshes, characters.table(), fresh);
         let mut views = [None; CULL_VIEWS];
-        views[0] = Some(CullView::new(&camera, SIZE, SIZE.1, PAD_PIXELS, 0.0));
+        views[0] = Some(CullView::new(&camera, SIZE, SIZE, PAD_PIXELS, 0.0));
         let inputs = CullInputs {
             list: &list,
             slots: &slots,
@@ -983,7 +995,7 @@ fn a_far_cell_swaps_to_its_proxy_and_back_past_a_margin() {
         );
         verdicts(culling, 4)
     };
-    use Verdict::{Drawn, Swapped};
+    use Verdict::{Drawn, Frustum, Swapped};
     let (swapped, instanced) = ([Swapped, Swapped, Drawn, Drawn], [Drawn, Drawn, Swapped, Drawn]);
     // 99 m to its nearest member: past the line.
     assert_eq!(frame(&mut culling, line, 0.0), swapped);
@@ -1000,7 +1012,38 @@ fn a_far_cell_swaps_to_its_proxy_and_back_past_a_margin() {
     let stats = culling.stats();
     assert_eq!((stats.proxied_cells, stats.culled_by_distance), (0, 0), "the near proxy uncounted");
     assert_eq!(frame(&mut culling, line, 0.0), swapped, "past it again");
-    // Off: the proxy never draws, wherever the camera is.
+    // From behind, count only the chosen representation and the unproxied member.
+    assert_eq!(frame(&mut culling, line, 200.0), [Swapped, Swapped, Frustum, Frustum]);
+    assert_eq!(culling.stats().culled, 2);
+    assert_eq!(frame(&mut culling, line, 120.0), [Frustum, Frustum, Swapped, Frustum]);
+    assert_eq!(culling.stats().culled, 3);
+    // With the line disabled the proxy never draws, wherever the camera is.
     assert_eq!(frame(&mut culling, CullingThresholds::NONE, 0.0), instanced, "off");
     assert_eq!(culling.stats().proxied_cells, 0);
+}
+
+#[test]
+fn a_variant_without_draws_never_publishes_a_skinning_level() {
+    let meshes = meshes();
+    let (slots, mut list) = scene(&meshes, &[place(0, 0, Mat4::from_translation(Vec3::NEG_Z * 5.0))]);
+    let mut culling = ViewCull::default();
+    let mut frame = |list: &DrawList| {
+        cull(
+            &mut culling,
+            (CullingMode::Off, CullingThresholds::NONE),
+            &camera(),
+            &meshes,
+            (&slots, list),
+            &[],
+            (0.0, None),
+            &[],
+        );
+        culling.publish(&[], &[true; CULL_VIEWS], |_| None);
+        culling.drawn(0)
+    };
+    assert_eq!(frame(&list), Some(0));
+    let hidden = std::mem::take(&mut list.cullable);
+    assert_eq!(frame(&list), None);
+    list.cullable = hidden;
+    assert_eq!(frame(&list), Some(0));
 }

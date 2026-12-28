@@ -1217,8 +1217,9 @@ impl WeatherSchedule {
     /// The slot `hours` of day `day` falls in, and the day that slot began on: the day before for an
     /// hour before the first slot, which belongs to the last slot of the night before.
     pub fn slot_at(&self, day: i64, hours: f32) -> (i64, usize) {
-        let hundredths = if hours.is_finite() { (hours.rem_euclid(DAY_HOURS) * 100.0) as u32 } else { 0 };
-        match self.slots.partition_point(|slot| slot.from <= hundredths) {
+        // Compare to the same float a slot publishes. Multiplying that hour back can round down.
+        let hours = if hours.is_finite() { hours.rem_euclid(DAY_HOURS) } else { 0.0 };
+        match self.slots.partition_point(|slot| slot.from as f32 / 100.0 <= hours) {
             0 => (day - 1, self.slots.len() - 1),
             next => (day, next - 1),
         }
@@ -1227,7 +1228,12 @@ impl WeatherSchedule {
     /// The state slot `slot` shows on day `day`. Allocates nothing.
     pub fn pick(&self, day: i64, slot: usize) -> usize {
         let Some(slot_choices) = self.slots.get(slot) else { return 0 };
-        let mut roll = u64::from(hash(self.seed, day, slot as u32)) % slot_choices.total;
+        let mut draw = u64::from(hash(self.seed, day, slot as u32));
+        // Preserve existing sequences wherever one word spans the whole range.
+        if slot_choices.total > 1_u64 << 32 {
+            draw |= u64::from(hash(!self.seed, day, slot as u32)) << 32;
+        }
+        let mut roll = draw % slot_choices.total;
         for &(state, weight) in &slot_choices.choices {
             if roll < u64::from(weight) {
                 return state;
@@ -1250,9 +1256,7 @@ impl WeatherSchedule {
         (start, self.slots[slot].from as f32 / 100.0)
     }
 
-    /// Each slot's first hour, by its index, in the day's order (M6 Y8, the editor's strip of a day). An hour read
-    /// back through [`Self::slot_at`] can land a hundredth short (18.3 is 18.2999…), so walk the slots by these
-    /// indices, never by feeding an hour back.
+    /// Each slot's first hour, by its index, in the day's order (M6 Y8, the editor's strip of a day).
     pub fn starts(&self) -> impl ExactSizeIterator<Item = (usize, f32)> + '_ {
         self.slots.iter().enumerate().map(|(index, slot)| (index, slot.from as f32 / 100.0))
     }

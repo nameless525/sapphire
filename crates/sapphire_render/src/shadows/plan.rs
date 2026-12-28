@@ -443,15 +443,22 @@ pub(crate) struct ShadowPlan {
     /// Per instance slot, this frame: it changes its depth without the plan seeing it (skinned or
     /// morphed, moved this frame, or reading a texture on a frame a texture changed).
     moving: Vec<bool>,
-    /// Per instance slot, this frame: foliage the wind carries, or rooted where grass's trail moves a
-    /// plant (M6 S1g), which the fresh cascades draw again every frame and the cached ones leave at
-    /// rest (the module docs).
+    /// Cascades holding foliage rooted where the trail moves a plant (M6 S1g). GrassTrail::stirred
+    /// already includes the last frame that ran, so the fresh maps draw the return to rest too.
+    trailed_maps: u8,
+    /// Per instance slot, this frame: foliage the wind carries, which the fresh cascades draw again
+    /// every frame and the cached ones leave at rest (the module docs).
     windy: Vec<bool>,
+    /// Fresh cascades drawn with displaced foliage. They owe one more draw when the wind stops.
+    windy_maps: u8,
     /// The cache the last frame planned with.
     cache: CascadeCache,
     /// Bit `m % 64` of word `m / 64`: a texture material `m` binds was raised, lowered or rewritten
     /// since the last frame planned, so what casts through it reading a texture may cast other depth.
     textures_changed: Vec<u64>,
+    /// Per material, included in the signature of tiles with a caster that reads its texture.
+    /// A tile out of view on the frame of a rewrite may still be in the atlas when it returns.
+    texture_revisions: Vec<u32>,
     /// Some bit of `textures_changed` is set.
     any_texture_changed: bool,
     /// Bit `i`: cached cascade `i` is drawn this frame under the fit it already had.
@@ -652,7 +659,10 @@ impl ShadowPlan {
         let (word, bit) = (material as usize / 64, material % 64);
         if self.textures_changed.len() <= word {
             self.textures_changed.resize(word + 1, 0);
+            self.texture_revisions.resize((word + 1) * 64, 0);
         }
+        let revision = &mut self.texture_revisions[material as usize];
+        *revision = revision.wrapping_add(1);
         self.textures_changed[word] |= 1 << bit;
         self.any_texture_changed = true;
     }
@@ -1146,7 +1156,9 @@ impl ShadowPlan {
         self.kept.resize(slots.len(), KeptCaster::default());
         let tier = ((1u16 << cascades) - 1) as u8;
         self.field_restaled = field.changed & tier;
-        let mut changed = field.changed | if field.windy || field.trailed { fresh_mask } else { 0 };
+        let trailed = if field.trailed { fresh_mask } else { self.trailed_maps & fresh_mask };
+        let mut changed = field.changed | trailed | (self.windy_maps & fresh_mask);
+        self.windy_maps = if field.windy { fresh_mask } else { 0 };
         // What the maps held of an instance that left, and of one that came or changed mesh, in
         // its slot (whatever they held of the slot's last instance included).
         for &slot in slots.freed() {
@@ -1170,15 +1182,13 @@ impl ShadowPlan {
                     differs |= bit;
                 }
             }
-            let moved = if self.moving[slot] {
-                fitted | kept.maps
-            } else if self.windy[slot] {
-                (fitted | kept.maps) & fresh_mask
-            } else {
-                0
-            };
+            if self.windy[slot] {
+                self.windy_maps |= fitted & fresh_mask;
+            }
+            let moved = if self.moving[slot] { fitted | kept.maps } else { 0 };
             changed |= differs | moved;
         }
+        changed |= self.windy_maps;
         self.check_refits(slots, held);
         // A fresh map culled to the receivers in view (M6 S1g) lacks the casters no receiver read then: it holds what
         // this frame's receivers need only while they lie within the region it was culled to. Drawn again for that
@@ -1305,6 +1315,7 @@ impl ShadowPlan {
         self.characters.resize(slots.len(), SlotCharacter::Environment);
         self.moving.clear();
         self.moving.resize(slots.len(), false);
+        self.trailed_maps = 0;
         self.windy.clear();
         self.windy.resize(slots.len(), false);
         // Characters: the instances with an entry in the character buffer, grouped by the body
@@ -1417,7 +1428,7 @@ impl ShadowPlan {
                     // A spot tile draws it at the tile's texel as its map does: kept whole, at
                     // level 0; by error, at the level the tile asks for, so a lamp doesn't make
                     // skinning skin it whole.
-                    if !self.spots.is_empty() {
+                    if !self.spots.is_empty() && !characters.unseen(slot) {
                         let stretch = max_stretch(transform);
                         spot_caster =
                             slots.world_bounds(slot, meshes).map(|sphere| (sphere, true, errors, stretch));
@@ -1461,7 +1472,7 @@ impl ShadowPlan {
                     // What changes its depth without the plan seeing it (M5 D8). Foliage in the
                     // wind, or where grass's trail moves it (M6 S1g), only in the fresh cascades: its
                     // flutter is under the cached cascades' texels (the module docs), which draw in turns.
-                    self.windy[slot as usize] = windy || trailed;
+                    self.windy[slot as usize] = windy;
                     self.moving[slot as usize] =
                         deformed || slots.moved(slot) || self.read_changed[slot as usize];
                     // One that casts into the fresh cascades alone (M6 H5) is none of a cached one's, so its
@@ -1506,6 +1517,9 @@ impl ShadowPlan {
                             }
                         }
                     }
+                    if trailed {
+                        self.trailed_maps |= caster.fitted();
+                    }
                     // A spot tile follows the swap (M6 J7b), not the tier's distance.
                     if !self.spots.is_empty() && !caster.swapped {
                         spot_caster = sphere.map(|sphere| (sphere, windy, errors, stretch));
@@ -1526,8 +1540,25 @@ impl ShadowPlan {
                 caster.spots |= 1 << tile;
                 caster.spot_levels[tile] = level;
                 signatures[index].caster(slot, mesh.index() as u32, level, &transform);
-                // A texture it reads as it casts changed: its tile casts other depth.
-                moving[index] |= moves || self.read_changed[slot as usize];
+                moving[index] |= moves;
+            }
+        }
+        // Cutouts alone depend on texture revisions. Unlike a one-frame dirty flag, these also
+        // catch edits made while a lamp was absent or one of its casters was off stage.
+        if !self.spots.is_empty() {
+            for &(material, slot) in &self.cutout {
+                let Some(&revision) = self.texture_revisions.get(material as usize) else { continue };
+                if revision == 0 {
+                    continue;
+                }
+                let Some(caster) = self.casters.get(slot as usize) else { continue };
+                for (index, spot) in self.spots.iter().enumerate() {
+                    if caster.spots & (1 << spot.tile) != 0 {
+                        signatures[index].word(material);
+                        signatures[index].word(slot);
+                        signatures[index].word(revision);
+                    }
+                }
             }
         }
         // The foliage field's plants in each tile (M6 G2d), which it lists after the plan.
@@ -1539,6 +1570,8 @@ impl ShadowPlan {
                 signatures[index].word((field >> 32) as u32);
             }
             moving[index] |= cull.field.spots_windy & (1 << tile) != 0;
+            // Even when nothing moves now, a tile that held a windy pose needs a calm draw.
+            signatures[index].word(u32::from(moving[index]));
         }
         self.decide_spots(&signatures, &moving);
         self.stats.character_maps = self.maps.len() as u32;
@@ -3131,19 +3164,30 @@ mod tests {
         // cached cascade again, and the fresh ones it is in every frame, as in turns.
         let mut slots = near_and_far();
         let mut plan = ShadowPlan::default();
-        let mut frame = |plan: &mut ShadowPlan| {
-            update_capped(plan, &KEPT, &packet(Vec::new()), &mut slots, MAX_CAPSULES, 1.0);
+        let mut frame = |plan: &mut ShadowPlan, wind| {
+            update_capped(plan, &KEPT, &packet(Vec::new()), &mut slots, MAX_CAPSULES, wind);
             slots.settle_drawn();
             slots.apply(&InstanceDeltas::default());
             plan.drawn_mask()
         };
-        assert_eq!(frame(&mut plan), 0b1111);
+        assert_eq!(frame(&mut plan, 1.0), 0b1111);
         for _ in 0..3 {
             let fresh = plan.casters[0].cascades & 0b0011;
             assert_ne!(fresh, 0, "the near cube is in a fresh cascade");
-            assert_eq!(frame(&mut plan), fresh, "the fresh cascades it is in, alone");
+            assert_eq!(frame(&mut plan, 1.0), fresh, "the fresh cascades it is in, alone");
             assert_eq!(plan.stats.moving_casters, 0);
         }
+        let fresh = plan.casters[0].cascades & 0b0011;
+        // A cube can leave the third cascade when its wind margin shrinks.
+        // This is that cascade's turn, so its change of membership also earns a draw.
+        let windy = [plan.casters[0].cascades, plan.casters[1].cascades];
+        let calm = frame(&mut plan, 0.0);
+        let left = (windy[0] & !plan.casters[0].cascades) | (windy[1] & !plan.casters[1].cascades);
+        assert_eq!(left & !0b0100, 0);
+        assert_eq!(calm, fresh | left, "the first calm pose");
+        plan.not_drawn();
+        assert_eq!(frame(&mut plan, 0.0), calm, "the dropped calm draw is retried");
+        assert_eq!(frame(&mut plan, 0.0), 0, "calm settles again");
     }
 
     #[test]
@@ -3996,17 +4040,8 @@ mod tests {
         assert_eq!(plan.maps.len(), 3, "a map each");
     }
 
-    /// A far cell's swap holds in the spot tiles as in the cascades (M6 J7b): a tile takes a cell's proxy only
-    /// when the cell is swapped, and its members only when it isn't; and what the swap leaves out no cascade
-    /// counts as looked at.
-    #[test]
-    fn a_spot_tile_takes_a_cells_proxy_or_its_members_as_the_swap_says() {
-        // A lamp over two members of a cell and its proxy, before the camera.
-        let instances: Vec<MeshInstance> =
-            (0..3).map(|id| instance(id, 0, Vec3::new(id as f32 - 1.0, 0.5, 0.0))).collect();
-        let slots = slots(&instances);
-        let mut packet = packet(Vec::new());
-        packet.lights.push(LocalLight {
+    fn overhead_spot() -> LocalLight {
+        LocalLight {
             position: Vec3::new(0.0, 4.0, 0.0),
             color: Vec3::ONE,
             intensity: 2.0,
@@ -4017,7 +4052,37 @@ mod tests {
                 outer_angle: 40f32.to_radians(),
                 shadow: true,
             },
-        });
+        }
+    }
+
+    #[test]
+    fn only_a_fully_faded_character_leaves_the_spot_tile() {
+        let mut slots = slots(&[instance(1, 0, Vec3::ZERO)]);
+        for body in [CharacterBody::default(), CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3)] {
+            let mut plan = ShadowPlan::default();
+            let mut packet = packet(vec![character(1, body)]);
+            packet.lights.push(overhead_spot());
+            for opacity in [1.0, 0.5, 0.0, 1.0] {
+                packet.characters[0].opacity = opacity;
+                plan.choose_spots(&SETTINGS, &packet);
+                update(&mut plan, &SETTINGS, &packet, &mut slots);
+                assert_eq!(plan.casters[0].spots != 0, opacity > 0.0);
+                assert_eq!(plan.spots_drawn().count_ones(), 1, "refresh the tile on every change");
+            }
+        }
+    }
+
+    /// A far cell's swap holds in the spot tiles as in the cascades (M6 J7b): a tile takes a cell's proxy only
+    /// when the cell is swapped, and its members only when it isn't; and what the swap leaves out no cascade
+    /// counts as looked at.
+    #[test]
+    fn a_spot_tile_takes_a_cells_proxy_or_its_members_as_the_swap_says() {
+        // A lamp over two members of a cell and its proxy, before the camera.
+        let instances: Vec<MeshInstance> =
+            (0..3).map(|id| instance(id, 0, Vec3::new(id as f32 - 1.0, 0.5, 0.0))).collect();
+        let slots = slots(&instances);
+        let mut packet = packet(Vec::new());
+        packet.lights.push(overhead_spot());
         let meshes = meshes();
         let mut list = DrawList::default();
         for (slot, _) in slots.live() {

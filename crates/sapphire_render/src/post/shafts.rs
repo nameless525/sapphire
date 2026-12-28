@@ -81,9 +81,8 @@ pub const MAX_TAPS: u32 = 160;
 /// fades (`sapphire_tod`'s horizon fade).
 pub const HORIZON_FADE: f32 = 0.017_452;
 
-/// What a bloom level holds at most: half float's largest, which is also 11-bit float's (`post.wgsl`'s
-/// `BLOOM_MAX`).
-const BLOOM_MAX: f32 = 65_024.0;
+/// The shafts' own up pass uses half float even on a compact bloom chain.
+const SHAFT_MAX: f32 = 65_504.0;
 
 /// The march's taps for shafts `length` frame heights long over a mask `mask_rows` tall: one a mask texel along
 /// the longest line a lit pixel marches, within [`MIN_TAPS`] and [`MAX_TAPS`].
@@ -256,7 +255,7 @@ impl ShaftFrame {
     pub(crate) fn uniforms(&self, input: (u32, u32), intensity: f32) -> ShaftUniforms {
         let mask = mask_size(input);
         let taps = taps(self.length, mask.1);
-        let light = (self.light / intensity.max(1e-6)).clamp(Vec3::ZERO, Vec3::splat(BLOOM_MAX));
+        let light = (self.light / intensity.max(1e-6)).clamp(Vec3::ZERO, Vec3::splat(SHAFT_MAX));
         ShaftUniforms {
             sun: [self.uv.x, self.uv.y, self.length, self.aspect],
             light: [light.x, light.y, light.z, taps as f32],
@@ -542,7 +541,7 @@ mod tests {
         }
         // Held within a bloom level's range at an intensity that rounds to nothing.
         let held = ahead.uniforms((1920, 1080), 0.0);
-        assert!(held.light[..3].iter().all(|&light| light.is_finite() && light <= BLOOM_MAX));
+        assert!(held.light[..3].iter().all(|&light| light.is_finite() && light <= SHAFT_MAX));
         let uniforms = ahead.uniforms((1920, 1080), 1.0);
         assert_eq!(uniforms.light[3], 81.0);
         assert_eq!(uniforms.mask[..2], [1.0 / 240.0, 1.0 / 135.0]);

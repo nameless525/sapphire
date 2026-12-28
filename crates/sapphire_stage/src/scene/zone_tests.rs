@@ -1956,6 +1956,77 @@ fn a_trip_brings_the_water_of_the_zone_it_arrives_in() {
     }
 }
 
+/// Two full wet zones and a second exit may overlap. Only the current zone draws, including after
+/// a return trip that finds the outgoing room already resident.
+#[test]
+#[ignore = "needs a GPU"]
+fn water_draw_slots_are_per_zone_during_a_trip() {
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[], no_limits());
+    for (room, count) in [(0, 16), (1, 16), (2, 9), (3, 8)] {
+        let mut assets = Vec::new();
+        let mut ponds = Vec::new();
+        for index in 0..count {
+            let (mut volume, mut mesh) = pond(index % 2 == 0);
+            volume.name = format!("pond_{index}");
+            volume.id = sapphire_core::Name::new(&volume.name).as_u64();
+            mesh.body = volume.id;
+            let id = SyntheticZone::room_id(room).sub_asset(&volume.name);
+            let bytes = mesh.to_cooked().expect("a water mesh");
+            assets.push(
+                PackAsset::encode(id, AssetKind::WaterMesh, Codec::Lz4, &bytes, Vec::new(), 3).unwrap(),
+            );
+            ponds.push((volume, id));
+        }
+        ponds.sort_by_key(|(volume, _)| volume.id);
+        let exits = [room ^ 1, room ^ 2].map(|next| CookedExit {
+            id: exit_to(next),
+            name: format!("to_room_{next}"),
+            to: SyntheticZone::room_id(next),
+            pack: room_pack(next),
+            arrive: 0,
+            prefetch: true,
+        });
+        let bytes = SMALL
+            .dressed_zone_pack(room, exits.to_vec(), assets, |zone| {
+                for (volume, id) in ponds {
+                    zone.presentation.water.push(sapphire_zone::CookedWaterSurface {
+                        id: volume.id,
+                        material: None,
+                        probe: None,
+                        shore_margin: 0.5,
+                        mesh: Some(id),
+                        river: None,
+                    });
+                    zone.simulation.water.push(volume);
+                }
+            })
+            .expect("a pack");
+        source.insert(&room_pack(room), bytes);
+    }
+    walk.look_from(Vec3::new(8.0, 0.5, 8.0));
+    let settings = small_settings();
+    for (to, shown) in [(0, 16), (1, 16), (0, 16), (2, 9), (3, 8)] {
+        walk.trip(to, settings);
+        walk.scene.prefetch_exits(&mut walk.content, settings);
+        for next in [to ^ 1, to ^ 2] {
+            for _ in 0..10_000 {
+                if walk.scene.zone_load(room(next).zone) != ZoneLoad::Waiting {
+                    break;
+                }
+                walk.frame();
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            assert_eq!(walk.scene.zone_load(room(next).zone), ZoneLoad::Ready);
+        }
+        walk.frame();
+        let stats = walk.renderer.stats().water;
+        assert_eq!(stats.shown, shown);
+        assert!(stats.bodies > 16);
+        assert_eq!(walk.scene.water_twin().bodies().len(), shown as usize);
+    }
+}
+
 /// A frozen pond draws as ice (M6 V6): each room's inventory declares ice where its pond is frozen and water where
 /// it's liquid, and neither without one; in a room whose pond is frozen the renderer draws it through the ice
 /// pipeline and never as water, and a room with a liquid pond draws no ice. The first trip, into the frozen room
@@ -2343,6 +2414,34 @@ fn a_camera_behind_the_nature_falls_is_in_no_water_where_the_land_closed_the_hol
     }
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn closing_a_wet_zone_gives_back_the_stage_and_releases_its_look() {
+    let look = RoomLook {
+        grid: Some(vec![6.0]),
+        reflections: Some(1),
+        sky: true,
+        water: true,
+        day: true,
+        weather: Some(ZoneWeather { wetness: 0.25, puddles: 0.5 }),
+        ..RoomLook::default()
+    };
+    let mut walk = Walk::dressed_rooms(SMALL, &[look], no_limits());
+    let day = walk.scene.time_of_day().timeline().clone();
+    walk.trip(0, small_settings());
+    walk.frame_seeing(|packet| assert_eq!(packet.weather.wetness, 0.25));
+    assert!(walk.content.zone_sky_material().is_some());
+    assert!(!walk.content.water_bodies().is_empty());
+    let report = walk.scene.close_zone(&mut walk.content).expect("open").expect("closed");
+    assert_eq!(report.held, 0, "{report:?}");
+    walk.frame_seeing(|packet| assert_eq!(packet.weather.wetness, 0.0));
+    assert_eq!(walk.scene.time_of_day().timeline(), &day);
+    assert!(walk.content.zone_sky_material().is_none());
+    assert!(walk.content.water_bodies().is_empty());
+    assert!(walk.content.probe_hours().is_empty());
+    assert!(walk.content.reflection_hours().is_empty());
+}
+
 /// A trip brings the look of the zone it arrives in (M5 M6): its probe grid on the renderer in place of the
 /// last one's, or none, its day, its sky material and its air; and a zone that names none of them gives the
 /// stage its own back. A zone coming next leaves the grid on the renderer the one on stage's until it's arrived
@@ -2546,6 +2645,72 @@ fn the_tools_weather_plan_holds_over_a_zones_and_gives_it_back() {
     walk.frame();
     assert!(walk.scene.tool_weather_plan().is_none());
     assert_eq!(walk.scene.weather_system().stats().state, mist, "the zone's own plan, back at once");
+}
+
+/// Two distant gates share a pack. A trip or restart must settle the selected cells even after the
+/// other gate was fully prefetched, and a speculative request cannot change the selection.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_settles_the_selected_gate_or_checkpoint() {
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[RoomLook::default()], no_limits());
+    let target = |name: &str| ZoneTarget { arrive: sapphire_core::Name::new(name).as_u64(), ..room(1) };
+    let bytes = SyntheticZone::SMALL
+        .dressed_zone_pack(1, vec![], vec![], |zone| {
+            for (name, x) in [("west", 16.0), ("east", 240.0)] {
+                zone.simulation.spawners.push(sapphire_zone::CookedSpawner {
+                    name: name.into(),
+                    id: target(name).arrive,
+                    position: [x, 0.0, 16.0],
+                    yaw_degrees: 0.0,
+                    spawns: "player".into(),
+                    patrol: None,
+                });
+            }
+            zone.simulation.spawners.sort_by_key(|s| s.id);
+            zone.simulation.checkpoints.push(sapphire_zone::CookedCheckpoint {
+                name: "home".into(),
+                id: target("home").arrive,
+                position: [240.0, 0.0, 240.0],
+                yaw_degrees: 0.0,
+                volume: sapphire_zone::CookedVolume::Box { half_extents: [1.0; 3] },
+            });
+        })
+        .expect("a pack");
+    source.insert(&room_pack(1), bytes);
+    let settings = StreamSettings::MOBILE;
+    let ready = |walk: &mut Walk| {
+        for _ in 0..10_000 {
+            if walk.scene.zone_load(room(1).zone) != ZoneLoad::Waiting {
+                break;
+            }
+            walk.frame();
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        assert_eq!(walk.scene.zone_load(room(1).zone), ZoneLoad::Ready);
+    };
+    walk.scene.prefetch_zone(target("west"), settings);
+    walk.scene.select_zone(target("east"), settings, &mut walk.content);
+    ready(&mut walk);
+    for name in ["west", "east", "home"] {
+        walk.scene.select_zone(target(name), settings, &mut walk.content);
+        assert_eq!(walk.scene.zone_load(room(1).zone), ZoneLoad::Waiting);
+        walk.scene.prefetch_zone(target("west"), settings);
+        ready(&mut walk);
+        walk.scene.select_zone(target(name), settings, &mut walk.content);
+        assert_eq!(walk.scene.zone_load(room(1).zone), ZoneLoad::Ready);
+    }
+    let arrived = walk.scene.arrive_in_zone(room(1).zone, &mut walk.content).expect("ready");
+    assert_eq!(arrived.focus, Vec3::new(240.0, 0.0, 240.0));
+    let mut cells = Vec::new();
+    for _ in 0..1_000 {
+        walk.frame_seeing(|packet| cells.extend(packet.instances.cells.iter().map(|(_, entry)| entry.cell)));
+        if walk.scene.zone_settled() {
+            break;
+        }
+    }
+    assert!(walk.scene.zone_settled());
+    assert!(cells.contains(&63) && !cells.contains(&0) && !cells.contains(&56), "{cells:?}");
 }
 
 /// A tier change reaches a zone already coming (fixes after M6 Z3's review): asked for under one tier's streaming and
@@ -3212,6 +3377,70 @@ fn a_zone_whose_look_does_not_read_cannot_come() {
     assert_eq!(&walk.scene.ecs.world().resource::<LightRigs>().0, &rigs, "and the rigs");
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_prefetched_zone_rechecks_its_look_before_arrival_after_a_recook() {
+    let settings = small_settings();
+    for bad in [false, true] {
+        let looks = [
+            RoomLook { grid: Some(vec![6.0]), ..RoomLook::default() },
+            RoomLook { weather: Some(ZoneWeather { wetness: 0.25, puddles: 0.0 }), ..RoomLook::default() },
+        ];
+        let source = Arc::new(MemoryPackSource::new());
+        let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &looks, no_limits());
+        walk.trip(0, settings);
+        let target = room(1);
+        let zone = target.zone;
+        walk.scene.select_zone(target.clone(), settings, &mut walk.content);
+        let wait = |walk: &mut Walk| {
+            for _ in 0..10_000 {
+                if walk.scene.zone_load(zone) != ZoneLoad::Waiting {
+                    return;
+                }
+                walk.frame();
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            panic!("the zone never finished");
+        };
+        wait(&mut walk);
+        assert_eq!(walk.scene.zone_load(zone), ZoneLoad::Ready);
+        let handle = walk.content.streaming_parts().0.load::<Zone>(zone).expect("held");
+        let before = walk.content.version_of(&handle);
+        let edit = RoomLook {
+            weather: Some(ZoneWeather { wetness: 0.75, puddles: 0.0 }),
+            rigs: bad.then_some(TWICE_NAMED_RIGS),
+            sky: true,
+            day: true,
+            ..RoomLook::default()
+        };
+        source.insert(&target.pack, dressed_room(SMALL, 1, 2, &edit));
+        walk.content.remount(&target.pack).expect("recooked");
+        for _ in 0..10_000 {
+            walk.content.update(&mut walk.renderer, &walk.gpu);
+            if walk.content.version_of(&handle) != before {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        assert_ne!(walk.content.version_of(&handle), before);
+        assert!(walk.scene.arrive_in_zone(zone, &mut walk.content).is_none());
+        assert_eq!(walk.scene.zone_load(zone), ZoneLoad::Waiting);
+        wait(&mut walk);
+        if bad {
+            assert!(
+                matches!(walk.scene.zone_load(zone), ZoneLoad::Failed(error) if error.contains("light rigs"))
+            );
+            assert_eq!(walk.scene.zone_on_stage(), Some(room(0).zone));
+            assert_eq!(walk.content.probe_hours(), [6.0]);
+        } else {
+            walk.scene.arrive_in_zone(zone, &mut walk.content).expect("new look");
+            walk.frame_seeing(|packet| assert_eq!(packet.weather.wetness, 0.75));
+            assert_eq!(walk.scene.time_of_day().timeline(), &lookdev::day());
+            assert!(walk.content.zone_sky_material().is_some());
+        }
+    }
+}
+
 /// A save of a zone's own day or rigs reaches the stage as the zone recooks (Z3 review F5): the zone on stage, at a
 /// new version, brings its look again. Here the recook leaves its day out, which gives the stage's own back, and
 /// names rigs of its own.
@@ -3398,13 +3627,15 @@ fn a_memory_warning_between_a_trips_exit_and_its_swap_reads_nothing_held_again()
 #[ignore = "needs a GPU"]
 fn a_zone_that_cannot_come_leaves_what_is_on_stage() {
     let settings = small_settings();
-    let mut walk = Walk::rooms(SMALL, 1, no_limits(), Vec::new());
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[RoomLook::default()], no_limits());
     walk.look_from(Vec3::new(16.0, 0.0, 16.0));
     walk.trip(0, settings);
     let held = walk.holds();
 
-    let nowhere = ZoneTarget { zone: SyntheticZone::room_id(9), pack: "zone_nowhere".to_owned(), arrive: 0 };
+    let nowhere = room(1);
     walk.scene.prefetch_zone(nowhere.clone(), settings);
+    walk.scene.hurry_zone(nowhere.zone);
     let mut frames = 0;
     while !matches!(walk.scene.zone_load(nowhere.zone), ZoneLoad::Failed(_)) {
         walk.frame();
@@ -3415,8 +3646,15 @@ fn a_zone_that_cannot_come_leaves_what_is_on_stage() {
     assert!(walk.scene.arrive_in_zone(nowhere.zone, &mut walk.content).is_none());
     assert!(walk.scene.zone_settled(), "the zone on stage stays");
     assert_eq!(walk.holds(), held);
+    source.insert(&nowhere.pack, dressed_room(SMALL, 1, 2, &RoomLook::default()));
+    for _ in 0..3 {
+        walk.frame();
+        assert!(matches!(walk.scene.zone_load(nowhere.zone), ZoneLoad::Failed(_)));
+    }
     walk.scene.prefetch_zone(nowhere.clone(), settings);
     assert_eq!(walk.scene.zone_load(nowhere.zone), ZoneLoad::Waiting, "trying again");
+    walk.trip(1, settings);
+    assert!(walk.scene.zone_settled());
 }
 
 /// A hub stays within streaming's budgets: past nine tenths of the room meshes have, a zone coming next
@@ -4418,4 +4656,55 @@ fn a_walk_among_a_zones_plants_builds_no_pipeline_after_its_load() {
     assert_eq!(after.pipelines.frame_thread_builds, before.pipelines.frame_thread_builds);
     let report = walk.renderer.first_use_report().to_string();
     assert!(!report.contains("foliage field"), "{report}");
+}
+
+#[cfg(any(feature = "dev", feature = "tools"))]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_pond_changes_the_draw_and_twin_together() {
+    for layout in [false, true] {
+        let source = Arc::new(MemoryPackSource::new());
+        let pond = RoomLook { water: true, ..RoomLook::default() };
+        let mut walk =
+            Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&pond), no_limits());
+        let pack = room_pack(0);
+        if layout {
+            walk.scene
+                .lay_out_whole_zone(&mut walk.content, &pack, &[], &mut walk.renderer, &walk.gpu)
+                .unwrap();
+        } else {
+            walk.trip(0, small_settings());
+        }
+        walk.look_from(Vec3::new(8.0, 0.5, 8.0));
+        walk.frame();
+        assert!(!walk.scene.water_twin().bodies()[0].frozen);
+        for (water, frozen) in [(true, true), (true, false), (false, false)] {
+            let look = RoomLook { water, frozen, ..RoomLook::default() };
+            source.insert(&pack, dressed_room(SMALL, 0, 1, &look));
+            walk.content.remount(&pack).expect("a new cook");
+            if layout {
+                walk.scene.close_layout();
+                walk.scene
+                    .lay_out_whole_zone(&mut walk.content, &pack, &[], &mut walk.renderer, &walk.gpu)
+                    .unwrap();
+            }
+            let mut frames = 0;
+            loop {
+                walk.frame();
+                let bodies = walk.scene.water_twin().bodies();
+                if bodies.len() == usize::from(water)
+                    && bodies.first().is_none_or(|body| body.frozen == frozen)
+                {
+                    break;
+                }
+                frames += 1;
+                assert!(frames < 1000, "the cook did not reach the water twin");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(walk.content.pipeline_inventory().ice, frozen);
+            assert_eq!(walk.renderer.stats().water.shown, u32::from(water));
+            assert_eq!(walk.renderer.stats().ice_surfaces.draws, u32::from(frozen));
+            assert_eq!(walk.content.water_volumes().len(), usize::from(water));
+        }
+    }
 }

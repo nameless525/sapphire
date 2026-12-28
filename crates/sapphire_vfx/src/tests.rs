@@ -906,7 +906,7 @@ fn a_rates_duration_bounds_how_many_it_emits() {
         world.advance(&ALL_RUN);
     }
     let particles = world.stats().particles;
-    assert!((29..=31).contains(&particles), "half a second at 60: {particles}");
+    assert_eq!(particles, 30);
 }
 
 /// Sub-tick samples, smoothed: the strip runs through every sample, with points between.
@@ -1397,6 +1397,12 @@ fn a_stateless_emitter_moves_no_cpu_spark() {
     assert_eq!(stats.particles as usize, alone.len());
     let (after, stats) = sprites(vec![effect("motes", vec![motes()]), effect("sparks", vec![sparks()])]);
     assert_eq!(after, alone, "after an effect of stateless emitters");
+    let library = EffectLibrary::default_effects();
+    let mut colored = effect("motes", vec![motes()]);
+    colored.meshes = library.effect(library.find("shock_ring").unwrap()).unwrap().meshes.clone();
+    assert!(colored.meshes.iter().any(|layer| layer.has_color()));
+    let (after, _) = sprites(vec![colored, effect("sparks", vec![sparks()])]);
+    assert_eq!(after, alone, "adding color beside motes leaves the sparks alone");
     assert_eq!(stats.effects, 2, "the stateless effect keeps its place while its motes may show (M6 N9)");
 }
 
@@ -1439,9 +1445,9 @@ fn a_stateless_effect_lasts_until_its_last_particle_could() {
         }
         None
     };
-    // Its delay, 15 ticks, its half second of births, 30, and its longest life, 60.
+    // Its delay, 15 ticks, its fifteenth birth at tick 28, and its longest life, 60.
     assert!(
-        lasts("rate", None).is_some_and(|ticks| (104..=106).contains(&ticks)),
+        lasts("rate", None).is_some_and(|ticks| (103..=104).contains(&ticks)),
         "{:?}",
         lasts("rate", None)
     );
@@ -1842,4 +1848,156 @@ fn a_world_writes_its_stateless_instances_into_the_frame() {
         frame.stateless.iter().map(|instance| instance.seed()).collect();
     assert_eq!(seeds.len(), 5, "a seed each");
     assert_eq!(frame.sprites.len(), 3, "the CPU's sparks as before");
+}
+
+#[test]
+fn ending_a_play_frees_all_its_layers_and_invalidates_the_handle() {
+    let mut mixed = endless_motes();
+    mixed.trail = trail(48).trail;
+    mixed.emitters.push(dots("dots", Spawn::Burst { count: 2 }));
+    let budget = VfxBudget { max_effects: 1, max_trails: 1, ..VfxBudget::DESKTOP_HIGH };
+    let mut world = world_of(vec![mixed], budget);
+    let play = |world: &mut VfxWorld| world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    let handle = play(&mut world);
+    for _ in 0..5 {
+        world.advance(&ALL_RUN);
+        world.sample_trail(handle, Vec3::ZERO, Vec3::Y, 0.0);
+    }
+    world.stop(handle);
+    assert!(!frame_of(&mut world).stateless.is_empty());
+    world.end(handle);
+    assert!(!world.is_playing(handle));
+    assert_eq!(world.stats().particles, 0);
+    assert!(frame_of(&mut world).stateless.is_empty());
+    let next = play(&mut world);
+    world.end(handle);
+    world.advance(&ALL_RUN);
+    assert!(world.is_playing(next));
+    assert_eq!(world.stats().dropped_trails, 0);
+    assert_eq!(world.stats().particles, 2);
+}
+
+#[test]
+fn world_aged_motes_stop_on_the_same_clock_they_draw_on() {
+    let effect = endless_motes();
+    let emitter = effect.emitters[0].stateless().unwrap();
+    let budget = VfxBudget { max_effects: 1, ..VfxBudget::WORLD_DESKTOP_HIGH };
+    let mut world = world_of(vec![effect], budget);
+    world.advance(&OwnerSteps { world: 1200.0, owners: &[] });
+    let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    world.set_world_aged(handle);
+    world.advance(&OwnerSteps { world: 2400.0, owners: &[] });
+    for tick in 1..=600 {
+        world.advance(&ALL_RUN);
+        if tick == 300 || tick == 600 {
+            world.stop(handle);
+            let clock = 3600.0 + f64::from(tick) * f64::from(TICK);
+            let (_, stop) = emitter.wrapped_age(clock, Some(clock));
+            let instance = frame_of(&mut world).stateless[0];
+            assert_eq!(instance, instance.stopped_at(stop.unwrap()));
+            if tick == 300 {
+                assert!(world.resume(handle));
+            }
+        }
+    }
+    world.advance(&OwnerSteps { world: 1.1, owners: &[] });
+    assert!(!world.is_playing(handle));
+}
+
+#[test]
+fn a_finite_rate_owes_its_whole_births_across_tick_rates_and_drops() {
+    for (per_second, duration, expected) in [(5.0, 0.2, 1), (4.0, 1.0, 4), (9.9, 0.2, 1)] {
+        let mut effect = burst(1);
+        effect.emitters[0].spawn = Spawn::Rate { per_second, duration };
+        effect.emitters[0].delay = 0.125;
+        effect.emitters[0].lifetime = (3.0, 3.0);
+        for max_particles in [0, 8] {
+            for step in [1.0 / 30.0, TICK, TICK * 0.5, 0.13] {
+                let budget = VfxBudget { max_particles, ..VfxBudget::DESKTOP_LOW };
+                let mut world = world_of(vec![effect.clone()], budget);
+                world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+                for _ in 0..(1.5 / step) as u32 {
+                    world.advance(&OwnerSteps { world: step, owners: &[] });
+                }
+                let stats = world.stats();
+                assert_eq!(u64::from(stats.particles) + stats.dropped_particles, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stateless_burst_releases_its_place_after_one_life() {
+    for delay in [0.0, 0.5] {
+        let mut effect = burst(1);
+        effect.emitters[0].sim = Sim::Stateless;
+        effect.emitters[0].delay = delay;
+        let mut world = world_of(vec![effect], VfxBudget { max_effects: 1, ..VfxBudget::DESKTOP_LOW });
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+        world.advance(&ALL_RUN);
+        assert!(!world.has_room());
+        if delay > 0.0 {
+            world.stop(handle);
+            world.advance(&ALL_RUN);
+        } else {
+            world.advance(&OwnerSteps { world: 1.0, owners: &[] });
+        }
+        assert!(world.has_room());
+        assert!(frame_of(&mut world).stateless.is_empty());
+    }
+}
+
+#[test]
+fn a_blade_takes_a_whole_stretch_in_start_order_even_after_slot_reuse() {
+    for room in [4, 5] {
+        let budget = VfxBudget { max_ribbon_points: room, trail_subdivisions: 4, ..VfxBudget::DESKTOP_LOW };
+        let mut world = world_of(vec![trail(32)], budget);
+        let play = |world: &mut VfxWorld| world.spawn(EffectId(0), OwnerId(1), Placement::default()).unwrap();
+        let retired = play(&mut world);
+        let first = play(&mut world);
+        world.end(retired);
+        let second = play(&mut world);
+        for x in [0.0, 1.0] {
+            world.advance(&ALL_RUN);
+            for (handle, z) in [(first, 1.0), (second, 2.0)] {
+                world.sample_trail(handle, Vec3::new(x, 0.0, z), Vec3::new(x, 1.0, z), 0.0);
+            }
+        }
+        let frame = frame_of(&mut world);
+        let drawn = if room == 4 { 0 } else { 5 };
+        assert_eq!(frame.ribbon_points.len(), drawn);
+        assert_eq!(frame.stats.dropped_ribbon_points, (10 - drawn) as u64);
+        assert!(frame.ribbon_points.iter().all(|point| point.base.z == 1.0));
+    }
+}
+
+#[test]
+fn a_new_stateless_mark_cycle_rebuilds_the_table() {
+    let mut world = world_of(vec![endless_motes()], VfxBudget::DESKTOP_HIGH);
+    world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    world.advance(&ALL_RUN);
+    world.wrap_stateless_mark();
+    let first = frame_of(&mut world);
+    assert!(!first.stateless_emitters.is_empty());
+    world.wrap_stateless_mark();
+    assert_eq!(frame_of(&mut world).stateless_emitters, first.stateless_emitters);
+}
+
+#[test]
+fn appended_effect_owners_never_wrap_into_the_first_world() {
+    let mut world = world_of(vec![burst(1)], VfxBudget::DESKTOP_HIGH);
+    for _ in 0..2 {
+        world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    }
+    world.advance(&ALL_RUN);
+    let mut frame = VfxFrame::default();
+    frame.effects.resize(65535, sapphire_look::VfxBound::EMPTY);
+    world.append_frame(&mut frame, 1.0);
+    assert!(frame.sprites.is_empty());
+    assert_eq!(frame.appended_from, None);
+    assert_eq!(frame.effects.len(), 65535);
+    frame.effects.pop();
+    world.append_frame(&mut frame, 1.0);
+    assert_eq!(frame.appended_from, Some(65534));
+    assert_eq!(frame.owners.sprites, [65534, 65535]);
 }

@@ -67,7 +67,7 @@
 //! # Levels of detail (M5 D4)
 //!
 //! The main view's verdict comes with the level of detail the main view's family draws the
-//! instance at (the `levels` module: its error projected at its bounds' nearest point, in output
+//! instance at (the `levels` module: its error bounded over its sphere, in output
 //! pixels, with hysteresis from the level drawn last frame), worked out in the same chunks.
 //! [`Culled::level`] gives it to the lists; [`DrawnBy`] says what level each view drew, a frame
 //! late.
@@ -421,8 +421,8 @@ pub(crate) struct CullView {
     /// The frustum padded for the frame's widest hull too.
     hulled: Frustum,
     position: Vec3,
-    /// Output pixels a sphere one meter across shows at one meter: the projection's vertical focal
-    /// length × half the output's height. An orthographic view's at any distance.
+    forward: Vec3,
+    /// The larger focal length in output pixels.
     pixels_per_meter: f32,
     near: f32,
     /// The projection is orthographic: sizes don't shrink with distance.
@@ -431,12 +431,12 @@ pub(crate) struct CullView {
 
 impl CullView {
     /// The view of `camera` drawn at `size` (the scene's pixels, which pad and lines are in) onto
-    /// `output_height` rows, its sides moved out by `pad` pixels, and by `hull_pixels` (of a
+    /// `output` pixels, its sides moved out by `pad` pixels, and by `hull_pixels` (of a
     /// 1080-row target) more for hulled instances.
     pub(crate) fn new(
         camera: &CameraData,
         size: (u32, u32),
-        output_height: u32,
+        output: (u32, u32),
         pad: f32,
         hull_pixels: f32,
     ) -> Self {
@@ -444,12 +444,14 @@ impl CullView {
         // A hull's line is `pixels × rows / 1080` of the scene's pixels wide, and at least the
         // narrowest line its samples draw (`whole_line`, under a pixel), within the padding.
         let hull = hull_pixels * size.1 as f32 / 1080.0;
-        let focal = camera.proj.y_axis.y.abs();
+        let focal =
+            (camera.proj.x_axis.x.abs() * output.0 as f32).max(camera.proj.y_axis.y.abs() * output.1 as f32);
         Self {
             frustum: Frustum::new(clip_from_world, size, pad),
             hulled: Frustum::new(clip_from_world, size, pad + hull),
             position: camera.position,
-            pixels_per_meter: focal * output_height as f32 * 0.5,
+            forward: -camera.view.row(2).xyz(),
+            pixels_per_meter: focal * 0.5,
             near: camera.proj.w_axis.z.abs().max(1e-4),
             orthographic: camera.proj.z_axis.w == 0.0,
         }
@@ -457,21 +459,33 @@ impl CullView {
 
     /// The pixels `sphere` shows across at most, as far as it is.
     fn pixels(&self, sphere: &Sphere) -> f32 {
-        if self.orthographic {
-            return 2.0 * sphere.radius * self.pixels_per_meter;
-        }
-        let distance = (sphere.center.distance(self.position) - sphere.radius).max(self.near);
-        2.0 * sphere.radius * self.pixels_per_meter / distance
+        2.0 * sphere.radius / self.meters_per_pixel(sphere)
     }
 
-    /// The meters an output pixel covers at `sphere`'s nearest point, at least the near plane's
-    /// distance away: the least it covers anywhere on the sphere.
+    /// Least meters per output pixel over the sphere, including perspective stretch near a corner.
     pub(crate) fn meters_per_pixel(&self, sphere: &Sphere) -> f32 {
         if self.orthographic {
             return 1.0 / self.pixels_per_meter;
         }
-        let distance = (sphere.center.distance(self.position) - sphere.radius).max(self.near);
-        distance / self.pixels_per_meter
+        let offset = sphere.center - self.position;
+        let depth = offset.dot(self.forward);
+        let across = (offset - depth * self.forward).length();
+        let radius = sphere.radius;
+        let front = depth - radius;
+        // At depth z the largest stretch is focal × distance / z². Even at the near plane
+        // the lateral distance is at most across + radius.
+        if front <= self.near {
+            return self.near
+                / self.pixels_per_meter
+                / (1.0 + ((across + radius) / self.near).powi(2)).sqrt();
+        }
+        // At z = front + t the slice's radius is sqrt(2rt - t²), at most r. Expanding
+        // z² + (across + slice radius)² and bounding only the cross term gives distance²
+        // <= base + 2 × depth × t. This over z⁴ peaks at t below (or the front).
+        let base = front * front + across * (across + 2.0 * radius);
+        let t = ((depth * front - 2.0 * base) / (3.0 * depth)).max(0.0);
+        let z = front + t;
+        z * z / (self.pixels_per_meter * (base + 2.0 * depth * t).sqrt())
     }
 }
 
@@ -480,6 +494,8 @@ impl CullView {
 pub(crate) struct SlotCull {
     /// Whether the view it stands in draws it.
     pub verdict: Verdict,
+    /// At least one surface of the current variant made the draw list.
+    listed: bool,
     /// Past the tier's distance (with hysteresis): no view draws it.
     pub far: bool,
     /// Below the least size in the main view (with hysteresis).
@@ -524,6 +540,7 @@ impl SlotCull {
     pub(crate) fn of(verdicts: &[Verdict]) -> Vec<SlotCull> {
         let cull = |&verdict| SlotCull {
             verdict,
+            listed: true,
             far: verdict == Verdict::Distance,
             group: NO_GROUP,
             character: NO_GROUP,
@@ -957,11 +974,12 @@ impl ViewCull {
             let end = start + chunk.len();
             let (mut counts, mut counted_draws, mut seen, mut switches) = ([0u32; 3], 0, 0, [0u32; 2]);
             for cull in chunk.iter_mut() {
-                (cull.verdict, cull.band) = (Verdict::Drawn, 0);
+                (cull.verdict, cull.band, cull.listed) = (Verdict::Drawn, 0, false);
             }
             let within = candidates[first..].iter().take_while(|candidate| (candidate.slot as usize) < end);
             for candidate in within {
                 let cull = &mut chunk[candidate.slot as usize - start];
+                cull.listed = true;
                 // The level the main view drew last frame, which the hysteresis holds: none after a
                 // cut, for a new instance, or for one the main view didn't draw.
                 let held = (!inputs.cut && !cull.fresh && cull.drawn_by & BY_VIEW != 0).then_some(cull.level);
@@ -1101,6 +1119,11 @@ impl ViewCull {
         shadow: impl Fn(u32) -> Option<u8>,
     ) {
         for (slot, cull) in (0..).zip(&mut self.slots) {
+            if !cull.listed {
+                cull.drawn_by = 0;
+                cull.finest = 0;
+                continue;
+            }
             let stand = stands.get(slot as usize).copied().unwrap_or(0);
             let drawn =
                 cull.verdict == Verdict::Drawn && views.get(usize::from(stand)).copied().unwrap_or(false);
@@ -1254,10 +1277,10 @@ fn verdict<M: Fn(&MeshRecord, &Sphere) -> f32>(
     };
     let outside = frustum
         && if reach.hulled { view.hulled.excludes_beside(&sphere) } else { view.frustum.excludes(&sphere) };
-    let verdict = if outside {
-        Verdict::Frustum
-    } else if cull.swapped && stand == 0 {
+    let verdict = if frustum && cull.swapped && stand == 0 {
         Verdict::Swapped
+    } else if outside {
+        Verdict::Frustum
     } else if cull.far && stand == 0 {
         Verdict::Distance
     } else if cull.small {

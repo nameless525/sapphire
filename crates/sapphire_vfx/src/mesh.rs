@@ -2,9 +2,9 @@
 //! colored, patterned, scrolled, eroded and flipped through over its own life, all from the document. See
 //! [`MeshLayerDesc`].
 //!
-//! A layer takes no random numbers, so adding one to an effect moves no spark of it or of any effect spawned
-//! after it, and it resolves on its owner's clock as sprites do: frozen in its owner's hitstop, read back
-//! along the owner's last step.
+//! A layer takes no random numbers. Adding one beside emitters leaves their sequence and later sparks alone.
+//! For compatibility, a standalone colored mesh still counts as a spawn in the sequence. A layer resolves
+//! on its owner's clock as sprites do, frozen in its owner's hitstop and read back along its last step.
 
 use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
 use glam::{Quat, Vec2, Vec3};
@@ -122,6 +122,7 @@ pub struct Erosion {
 /// When a flipbook turns its frames.
 #[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum FrameTiming {
     /// Every frame once over the layer's life, evenly.
     #[default]
@@ -274,7 +275,7 @@ impl MeshLayerDesc {
         require(self.lifetime.is_finite() && self.lifetime > 0.0, "lifetime", "must be above 0")?;
         require(self.offset.iter().all(|c| c.is_finite()), "offset", "must be finite")?;
         require(self.rotation.iter().all(|c| c.is_finite()), "rotation", "must be finite")?;
-        require(self.spin.is_finite(), "spin", "must be finite")?;
+        require((self.spin * self.lifetime).is_finite(), "spin", "must stay finite over the lifetime")?;
         curve_ok(&self.scale, "scale")?;
         require(self.scale.never_negative(), "scale", "can't be negative")?;
         if self.has_color() || self.distortion.is_none() {
@@ -295,7 +296,11 @@ impl MeshLayerDesc {
         require(share_ok(self.fog), "fog", "must be 0 to 1")?;
         require(self.soft.is_finite() && self.soft > 0.0, "soft", "must be above 0")?;
         require(finite2(self.tiling) && self.tiling.iter().all(|c| *c > 0.0), "tiling", "must be above 0")?;
-        require(finite2(self.scroll), "scroll", "must be finite")?;
+        require(
+            finite2(self.scroll.map(|rate| rate * self.lifetime)),
+            "scroll",
+            "must stay finite over the lifetime",
+        )?;
         if let Some(erosion) = &self.erosion {
             require(
                 erosion.mask != Pattern::Burst,
@@ -345,6 +350,11 @@ impl MeshLayerDesc {
                 )?;
                 if let FrameTiming::PerSecond { rate, .. } = book.timing {
                     require(rate.is_finite() && rate > 0.0, "flipbook", "a rate must be above 0")?;
+                    require(
+                        (rate * self.lifetime).is_finite(),
+                        "flipbook",
+                        "a rate must stay finite over the lifetime",
+                    )?;
                 }
             }
             None => require(
@@ -502,6 +512,7 @@ mod tests {
         let library = library(r#"(shape: Ring, lifetime: 0.4, color: [(0.0, (1.0, 0.8, 0.5))])"#);
         let ring = layer(&library);
         assert_eq!(ring.shape, MeshShape::Ring);
+        assert_eq!(ring.color.try_sample(0.1), Some([1.0, 0.8, 0.5]));
         assert_eq!((ring.delay, ring.spin, ring.scroll, ring.tiling), (0.0, 0.0, [0.0; 2], [1.0; 2]));
         assert_eq!(
             (ring.pattern, ring.erosion.is_none(), ring.flipbook.is_none()),
@@ -516,6 +527,12 @@ mod tests {
     fn every_bad_layer_field_is_named_with_its_reason() {
         let cases = [
             ("lifetime: 0.0", "`lifetime` must be above 0"),
+            ("lifetime: 3.0, scroll: (0.0, 3.4e38)", "`scroll` must stay finite"),
+            ("lifetime: 3.0, spin: 3.4e38", "`spin` must stay finite"),
+            (
+                "lifetime: 3.0, pattern: Burst, flipbook: Some((columns: 4, rows: 4, frames: 16, timing: PerSecond(rate: 3.4e38, looped: true)))",
+                "`flipbook` a rate must stay finite",
+            ),
             ("lifetime: 1.0, delay: -1.0", "`delay` can't be negative"),
             ("lifetime: 1.0, additive: 2.0", "`additive` must be 0 to 1"),
             ("lifetime: 1.0, soft: 0.0", "`soft` must be above 0"),
@@ -664,6 +681,25 @@ mod tests {
         assert!(frame.meshes.is_empty() && !world.is_playing(handle), "{:?}", frame.stats);
     }
 
+    #[test]
+    fn scaled_or_unusable_placement_turns_apply_consistently_to_mesh_offsets() {
+        let ring = format!("(shape: Ring, lifetime: 1.0, offset: (1.0,0.0,0.0), {WHITE})");
+        let mut world = world(&ring, "", VfxBudget::DESKTOP_LOW);
+        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let place = |rotation| Placement::turned(Vec3::ZERO, rotation);
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, place(turn * 2.0)).unwrap();
+        let frame = step(&mut world, 0.1);
+        let mesh = &frame.meshes[0];
+        assert!((mesh.position - turn * Vec3::X).length() < 1e-5);
+        assert!((mesh.position - mesh.rotation * Vec3::X).length() < 1e-5);
+        for bad in [Quat::from_array([0.0; 4]), Quat::NAN] {
+            world.set_placement(handle, place(bad));
+            let frame = step(&mut world, 0.1);
+            let mesh = &frame.meshes[0];
+            assert_eq!((mesh.position, mesh.rotation), (Vec3::X, Quat::IDENTITY));
+        }
+    }
+
     /// Adding a layer to an effect moves none of its particles: a layer takes no random numbers.
     #[test]
     fn a_layer_moves_no_spark() {
@@ -757,6 +793,7 @@ mod tests {
         let library = library(HAZE);
         let haze = layer(&library);
         assert!(haze.bends_only() && !haze.has_color());
+        assert_eq!(haze.color.try_sample(0.1), None);
         assert!(library.has_distortion() && !library.has_meshes());
         assert!(haze.resolve(&Placement::default(), 0.5).is_none(), "no light");
         let bend = haze.resolve_distortion(&Placement::default(), 0.25).expect("bending");

@@ -32,6 +32,7 @@
 //! Nothing here runs in the simulation or reads it, and no replay's checksum or zone's digest moves with it.
 //! [`WorldEffects::step`] allocates nothing.
 
+use sapphire_assets::AssetId;
 use sapphire_look::{VfxFrame, VfxStats};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_render::quality::TierId;
@@ -99,6 +100,11 @@ struct Resident {
     placement: Placement,
     hours: Option<Hours>,
     looped: bool,
+    zone: Option<AssetId>,
+    /// A loop with endless stateless emitters shares its history with its previous play.
+    history: bool,
+    /// The whole play shares that history, without other layers to restart.
+    resumable: bool,
     /// It's a river's site (M6 H3b).
     site: bool,
     /// It's a fall's mist, which plays thinned however far the eye goes, never stopped (M6 H8b): it marks the fall
@@ -122,6 +128,60 @@ struct Resident {
     thinned: bool,
 }
 
+/// A stopped loop whose old particles may still be visible. Random keys are not unique.
+struct Fading {
+    zone: Option<AssetId>,
+    effect: EffectId,
+    key: u32,
+    placement: Placement,
+    handle: EffectHandle,
+}
+
+impl Resident {
+    fn stop(&mut self, world: &mut VfxWorld, fading: &mut Vec<Fading>, handle: EffectHandle) {
+        world.stop(handle);
+        self.playing = None;
+        if self.history
+            && let Some(effect) = self.effect
+        {
+            // Each record owns one live slot, so there can be no more than the world's budget.
+            fading.push(Fading { zone: self.zone, effect, key: self.key, placement: self.placement, handle });
+        }
+    }
+
+    fn start(
+        &self,
+        world: &mut VfxWorld,
+        fading: &mut Vec<Fading>,
+        effect: EffectId,
+    ) -> Option<EffectHandle> {
+        let previous = fading.iter().position(|play| {
+            self.history
+                && play.zone == self.zone
+                && play.effect == effect
+                && play.key == self.key
+                && play.placement == self.placement
+        });
+        if let Some(index) = previous
+            && self.resumable
+            && world.resume(fading[index].handle)
+        {
+            return Some(fading.swap_remove(index).handle);
+        }
+        if self.waiting && !world.has_room() {
+            return None;
+        }
+        // CPU emitters use the placement key and play number, endless stateless ones the key alone.
+        let handle = world.spawn_keyed(effect, OwnerId::WORLD, self.placement, self.key, self.plays)?;
+        if let Some(index) = previous {
+            // A mixed effect restarts its finite layers. Leave their old particles to fade, but only
+            // the new play should draw the endless emitters' shared world history.
+            world.end_world_history(fading.swap_remove(index).handle);
+        }
+        Some(handle)
+    }
+}
+
 /// A placed effect [`WorldEffects::place`] gave: what [`WorldEffects::release`] takes back. One released does
 /// nothing more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -134,6 +194,7 @@ pub struct PlacedEffect {
 pub struct WorldEffects {
     world: VfxWorld,
     residents: Vec<Resident>,
+    fading: Vec<Fading>,
     /// Residents' places not in use.
     free: Vec<u32>,
     /// The residents a step starts, in the order of their keys (M6 S1e): kept, so a step allocates nothing.
@@ -154,6 +215,7 @@ impl WorldEffects {
         Self {
             world: VfxWorld::new(library, budget, WORLD_SEED),
             residents: Vec::new(),
+            fading: Vec::with_capacity(budget.max_effects.min(u32::from(u16::MAX)) as usize),
             free: Vec::new(),
             starting: Vec::new(),
             hour: 12.0,
@@ -167,7 +229,10 @@ impl WorldEffects {
     /// [`VfxWorld::set_budget`] says, and the placed ones that loop start again at the next step. Allocates, so it's
     /// for a pause or a wipe.
     pub fn set_budget(&mut self, budget: VfxBudget) {
-        self.world.set_budget(budget);
+        if self.budget() != budget {
+            self.fading = Vec::with_capacity(budget.max_effects.min(u32::from(u16::MAX)) as usize);
+            self.world.set_budget(budget);
+        }
     }
 
     pub fn budget(&self) -> VfxBudget {
@@ -282,6 +347,16 @@ impl WorldEffects {
     /// zone's space to the world's: it starts at the next step its hours hold. Allocates only while its residents
     /// grow past their most yet.
     pub fn place(&mut self, effect: &ArchivedCookedEffect, to_world: Mat4) -> PlacedEffect {
+        self.place_in_zone(effect, to_world, None)
+    }
+
+    /// Like [`Self::place`], with the zone that owns the placement so adjacent zones cannot resume each other's loops.
+    pub fn place_in_zone(
+        &mut self,
+        effect: &ArchivedCookedEffect,
+        to_world: Mat4,
+        zone: Option<AssetId>,
+    ) -> PlacedEffect {
         let name = effect.effect.as_str();
         let found = self.find(name);
         if found.is_none() {
@@ -292,6 +367,13 @@ impl WorldEffects {
             to_world.transform_point3(Vec3::from(effect.position())),
             (turn * Quat::from_array(effect.rotation())).normalize(),
         );
+        let desc = found.and_then(|id| self.world.library().effect(id));
+        let endless = desc.filter(|_| effect.looped).map_or(0, |desc| {
+            desc.emitters
+                .iter()
+                .filter(|emitter| emitter.stateless().is_some_and(|form| form.is_endless()))
+                .count()
+        });
         let resident = Resident {
             live: true,
             generation: 0,
@@ -299,6 +381,14 @@ impl WorldEffects {
             placement,
             hours: effect.hours(),
             looped: effect.looped,
+            zone,
+            history: endless > 0,
+            resumable: desc.is_some_and(|desc| {
+                desc.trail.is_none()
+                    && desc.meshes.is_empty()
+                    && desc.decals.is_empty()
+                    && endless == desc.emitters.len()
+            }),
             site: [RAPIDS_EFFECT, FALL_FOOT_EFFECT].contains(&name),
             in_sight: name == FALL_FOOT_EFFECT,
             started: false,
@@ -306,9 +396,7 @@ impl WorldEffects {
             playing: None,
             key: placement_key(name, effect.position()),
             plays: 0,
-            thinned: found
-                .and_then(|effect| self.world.library().effect(effect))
-                .is_some_and(|effect| effect.thinned_on_mobile_low),
+            thinned: desc.is_some_and(|effect| effect.thinned_on_mobile_low),
         };
         let index = match self.free.pop() {
             Some(index) => {
@@ -333,7 +421,7 @@ impl WorldEffects {
         if let Some(handle) = resident.playing.take()
             && self.world.is_playing(handle)
         {
-            self.world.stop(handle);
+            resident.stop(&mut self.world, &mut self.fading, handle);
             self.since.1 += 1;
             self.stats.total_stopped += 1;
         }
@@ -347,7 +435,7 @@ impl WorldEffects {
     pub fn step(&mut self, seconds: f32) {
         profiling::scope!("WorldEffects::step");
         let stopwatch = Stopwatch::start();
-        let Self { world, residents, starting, hour, stats, since, .. } = self;
+        let Self { world, residents, fading, starting, hour, stats, since, .. } = self;
         starting.clear();
         for (index, resident) in residents.iter_mut().enumerate().filter(|(_, resident)| resident.live) {
             let playing = resident.playing.filter(|&handle| world.is_playing(handle));
@@ -355,8 +443,7 @@ impl WorldEffects {
             let open = resident.hours.is_none_or(|hours| hours.holds(*hour));
             match playing {
                 Some(handle) if !open => {
-                    world.stop(handle);
-                    resident.playing = None;
+                    resident.stop(world, fading, handle);
                     since.1 += 1;
                     stats.total_stopped += 1;
                 }
@@ -377,13 +464,7 @@ impl WorldEffects {
         for &index in starting.iter() {
             let resident = &mut residents[index as usize];
             let Some(effect) = resident.effect else { continue };
-            if resident.waiting && !world.has_room() {
-                continue;
-            }
-            // Drawn from its placement's key and its plays, its CPU emitters too (M6 N16, S1e): the order its cell
-            // streamed in among others' and whatever else the world spawned move nothing it draws.
-            resident.playing =
-                world.spawn_keyed(effect, OwnerId::WORLD, resident.placement, resident.key, resident.plays);
+            resident.playing = resident.start(world, fading, effect);
             if let Some(handle) = resident.playing.filter(|_| resident.in_sight) {
                 world.keep_in_sight(handle);
             }
@@ -404,6 +485,7 @@ impl WorldEffects {
             }
         }
         world.advance(&OwnerSteps { world: seconds, owners: &[] });
+        fading.retain(|play| world.is_playing(play.handle));
         self.stepping += stopwatch.elapsed();
     }
 

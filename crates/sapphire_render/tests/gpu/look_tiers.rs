@@ -624,3 +624,29 @@ fn the_ladder_walks_down_and_back_without_building_on_the_frame() {
         }
     }
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn shedding_the_only_bloom_level_between_prepare_and_record_waits_a_frame() {
+    use sapphire_render::quality::OptionalPasses;
+    let gpu = gpu();
+    let settings = RenderSettings { bloom_levels: 1, ..RenderSettings::default() };
+    let mut renderer = Renderer::new(&gpu, FORMAT, settings).unwrap();
+    let texture = target(&gpu, (128, 128));
+    let view = texture.create_view(&Default::default());
+    let mut packets = FramePacketRing::new();
+    let mut executor = GraphExecutor::new();
+    let off = OptionalPasses::NONE.with(OptionalPass::BloomLevel);
+    for (shed, blooms) in [(off, true), (OptionalPasses::NONE, false), (off, true)] {
+        let packet = packets.begin();
+        packet.views.push(ViewData::new(CameraData::look_at(Vec3::Z, Vec3::ZERO, Vec3::Y, 1.0, 1.0, 0.05)));
+        packet.post.bloom = BloomParams::default();
+        renderer.prepare(&gpu, packets.current());
+        renderer.set_shed(shed).unwrap();
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &view);
+        renderer.record(&mut graph, target);
+        executor.execute(&gpu, graph).unwrap();
+        assert_eq!(renderer.stats().post.bloom_chain, blooms);
+    }
+}

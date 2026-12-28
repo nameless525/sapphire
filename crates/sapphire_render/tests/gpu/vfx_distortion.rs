@@ -21,7 +21,7 @@ use sapphire_render::{
     CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, Crt, DepthOfFieldSettings,
     DirectionalLight, DistortionResolution, Focus, FrameCounts, Glitch, MaterialDrive, MeshInstance, Msaa,
     PassCounts, PipelineInventory, PostParams, PostVariants, RenderSettings, Upscaler, VfxBend,
-    VfxDistortion, VfxMesh, VfxMeshShape, VfxPattern, VfxSpriteBend,
+    VfxDistortion, VfxFlipbook, VfxMesh, VfxMeshShape, VfxPattern, VfxSpriteBend,
 };
 
 use super::vfx::{Frame, Harness, SIDE, passthrough, wall};
@@ -131,6 +131,25 @@ fn edge_at(frame: &Frame, row: u32, columns: std::ops::Range<u32>, levels: (f32,
         }
     }
     panic!("no edge on row {row} in {columns:?}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_shimmer_blends_to_the_same_picture_as_advancing_the_sheet() {
+    let mut harness = Harness::new(paths()[0].1);
+    add_edge(&mut harness, 0.0);
+    let mut sample = |frame, next, blend| {
+        let mut card = bend(Vec2::ZERO, STRENGTH);
+        card.bend = VfxBend::Shimmer;
+        card.mesh.pattern = VfxPattern::Burst;
+        card.mesh.flipbook = Some(VfxFlipbook { columns: 4, rows: 4, frame, next, blend });
+        draw(&mut harness, 1, passthrough(), &[card]).pixels
+    };
+    let first = sample(0, 15, 0.0);
+    let middle = sample(0, 15, 0.5);
+    let last = sample(0, 15, 1.0);
+    assert!(first != middle && middle != last && first != last);
+    assert!(last == sample(15, 0, 0.0));
 }
 
 /// A bend moves the edge by its strength in output pixels, a share of the frame's height: at two sizes, one

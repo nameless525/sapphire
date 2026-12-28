@@ -2577,7 +2577,7 @@ mod tests {
 
     #[test]
     fn the_values_codes_match_between_the_shaders() {
-        // `character_debug_values` writes them (anime_character.wgsl); `debug_view.wgsl`, which
+        // `character_debug_values` writes them (character_surface.wgsl); `debug_view.wgsl`, which
         // doesn't include that file, reads them.
         let writer = Program::AnimeCharacter.files().last().expect("its own file last").compiled_in();
         let reader = Program::DebugView.files().last().expect("its own file last").compiled_in();

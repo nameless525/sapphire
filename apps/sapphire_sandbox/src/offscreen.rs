@@ -176,11 +176,58 @@ impl App for OffscreenApp {
     }
 }
 
-/// The stage `options` ask for. Offscreen modes run on desktops only.
-/// `--cutin-library`'s document, read and checked, or `None` for the shipped one.
-pub(crate) fn cutin_library(
+/// The window and offscreen modes share the game's library selection. Preview switches overlay
+/// matching emitters in that library, including a game's own effects.
+pub(crate) fn play_cues(
     options: &Options,
-) -> Result<Option<sapphire_world::cutin::CutInLibrary>, AppInitError> {
+    fight: &mut game_combat::fight::FightShow,
+    scene: &mut Scene,
+    content: &mut sapphire_stage::Content,
+    renderer: &mut sapphire_render::Renderer,
+    gpu: &sapphire_rhi::GpuContext,
+    tier: TierId,
+) -> Result<(), AppInitError> {
+    fight.set_cutins(!options.cutins_off);
+    fight.set_cutins_full_frame(options.cutins_full);
+    fight.set_cutin_library(cutin_library(options)?);
+    let mut effects = game_combat::cues::CueShow::load_effects(content)?;
+    if options.effect_sheets {
+        sapphire_stage::vfx::lay_placeholder_sheets(&mut effects);
+        if options.effect_terms {
+            sapphire_stage::vfx::lay_placeholder_terms(&mut effects);
+        }
+    }
+    if options.strip_bands {
+        sapphire_stage::vfx::lay_banded_strips(&mut effects);
+    }
+    let loaded = content.load_effect_atlas(&effects, sapphire_stage::vfx::atlas_top(tier), renderer, gpu)?;
+    fight
+        .play_cues_with(scene, sapphire_stage::vfx::budget(tier), Some(effects))
+        .map_err(AppInitError::msg)?;
+    if let Some(loaded) = loaded {
+        fight.set_effect_sheets(&loaded.sheets);
+    }
+    fight.set_decals(options.decals != Some(false));
+    fight.set_distortion(options.distortion != Some(false));
+    #[cfg(feature = "dev")]
+    fight.set_heavy_effects(options.effects_heavy);
+    #[cfg(feature = "dev")]
+    fight.set_ribbon_effects(options.vfx_ribbons);
+    #[cfg(feature = "dev")]
+    fight.set_mesh_particle_effects(options.vfx_mesh_particles);
+    #[cfg(feature = "dev")]
+    if let Some(lights) = options.vfx_lights {
+        fight.set_lit_effects(lights);
+    }
+    #[cfg(feature = "dev")]
+    if let Some(bends) = options.vfx_bends {
+        fight.set_bending_effects(bends);
+    }
+    Ok(())
+}
+
+/// `--cutin-library`'s document, read and checked, or `None` for the shipped one.
+fn cutin_library(options: &Options) -> Result<Option<sapphire_world::cutin::CutInLibrary>, AppInitError> {
     let Some(path) = &options.cutin_library else { return Ok(None) };
     let text = std::fs::read_to_string(path)
         .map_err(|error| AppInitError::msg(format!("--cutin-library {}: {error}", path.display())))?;
@@ -189,6 +236,7 @@ pub(crate) fn cutin_library(
         .map_err(|error| AppInitError::msg(format!("--cutin-library {}: {error}", path.display())))
 }
 
+/// The stage `options` ask for.
 pub(crate) fn stage(platform: &Platform, options: &Options) -> Result<Stage, AppInitError> {
     let mut stage = scene_stage(platform.host(), options)?;
     // `--max-encoders` (M6 J3), held by the stage across every tier it takes, for every offscreen mode that makes
@@ -725,47 +773,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             scene.set_vfx_distortion(options.distortion != Some(false));
         }
         if options.cues {
-            fight.set_cutins(!options.cutins_off);
-            fight.set_cutins_full_frame(options.cutins_full);
-            fight.set_cutin_library(cutin_library(options)?);
-            let budget = sapphire_stage::vfx::budget(quality.active().id);
-            if options.effect_sheets {
-                // The placeholder map over the shipped library, its sheets from the shared pack (M6 N4b).
-                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
-                sapphire_stage::vfx::lay_placeholder_sheets(&mut effects);
-                // And the look's terms over them (M6 N5).
-                if options.effect_terms {
-                    sapphire_stage::vfx::lay_placeholder_terms(&mut effects);
-                }
-                // And banded light on its strips (M6 N6b).
-                if options.strip_bands {
-                    sapphire_stage::vfx::lay_banded_strips(&mut effects);
-                }
-                fight.play_cues_with(scene, budget, Some(effects)).map_err(AppInitError::msg)?;
-            } else if options.strip_bands {
-                // The shipped library with its strips in banded light (M6 N6b), for `--vfx-ribbons on` to lay.
-                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
-                sapphire_stage::vfx::lay_banded_strips(&mut effects);
-                fight.play_cues_with(scene, budget, Some(effects)).map_err(AppInitError::msg)?;
-            } else {
-                fight.play_cues(scene, budget).map_err(AppInitError::msg)?;
-            }
-            fight.set_decals(options.decals != Some(false));
-            fight.set_distortion(options.distortion != Some(false));
-            #[cfg(feature = "dev")]
-            fight.set_heavy_effects(options.effects_heavy);
-            #[cfg(feature = "dev")]
-            fight.set_ribbon_effects(options.vfx_ribbons);
-            #[cfg(feature = "dev")]
-            fight.set_mesh_particle_effects(options.vfx_mesh_particles);
-            #[cfg(feature = "dev")]
-            if let Some(lights) = options.vfx_lights {
-                fight.set_lit_effects(lights);
-            }
-            #[cfg(feature = "dev")]
-            if let Some(bends) = options.vfx_bends {
-                fight.set_bending_effects(bends);
-            }
+            play_cues(options, fight, scene, content, renderer, gpu, quality.active().id)?;
         }
         crate::app::load_effect_sheets(scene, fight, content, renderer, gpu, quality.active().id)?;
         // The stage after the hour, which places its pillars.

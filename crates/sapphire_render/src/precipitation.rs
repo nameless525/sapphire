@@ -863,7 +863,7 @@ pub(crate) struct PrecipitationDraw {
     /// Each kind's far sheets' phases, summed from frame to frame (M6 Y5), by its kind (M6 Z3).
     phases: [SheetPhase; KIND_COUNT],
     /// The group its draws last read and what it was made of, made again only when one of those changes.
-    bound: Mutex<Option<(BindKey, wgpu::BindGroup)>>,
+    bound: Mutex<crate::bind_cache::DepthBindings<BindKey>>,
 }
 
 /// The pass's pipelines, for a rebuild: the plain ones and, once built, those over froxel fog's grid (M6 V14b).
@@ -978,7 +978,6 @@ struct BindKey {
     wind: wgpu::Buffer,
     shelter: wgpu::TextureView,
     water: wgpu::TextureView,
-    depth: Option<wgpu::TextureView>,
 }
 
 impl PrecipitationDraw {
@@ -1084,8 +1083,13 @@ impl PrecipitationDraw {
             streaks,
             draws: Vec::with_capacity(MAX_LAYERS),
             phases: [SheetPhase::default(); KIND_COUNT],
-            bound: Mutex::new(None),
+            bound: Mutex::default(),
         }
+    }
+
+    /// Settings change the draw's target, but its weather is already in motion.
+    pub(crate) fn take_phases(&mut self, previous: &Self) {
+        self.phases = previous.phases;
     }
 
     /// Takes the frame's layers: each one this pass draws, with drops, writes its uniform, and a copy of it for
@@ -1115,6 +1119,9 @@ impl PrecipitationDraw {
             };
             let streaks = streak_table(layer.kind).map_or(0, |table| (table * STREAK_TABLE_BYTES) as u32);
             self.draws.push(LayerDraw { offset, drops_offset, streaks, drops, sheets, at_water });
+        }
+        if self.draws.is_empty() {
+            self.skip();
         }
     }
 
@@ -1242,6 +1249,7 @@ impl PrecipitationDraw {
 
     /// Has the frame draw nothing.
     pub(crate) fn skip(&mut self) {
+        self.bound = Mutex::default();
         self.draws.clear();
     }
 
@@ -1299,13 +1307,10 @@ impl PrecipitationDraw {
     fn bind(&self, inputs: &DrawInputs<'_>, depth: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
         let same = |key: &BindKey| {
-            key.wind == *inputs.wind
-                && key.shelter == *inputs.shelter
-                && key.water == *inputs.water
-                && key.depth.as_ref() == depth
+            key.wind == *inputs.wind && key.shelter == *inputs.shelter && key.water == *inputs.water
         };
-        if let Some((_, group)) = bound.as_ref().filter(|(key, _)| same(key)) {
-            return group.clone();
+        if let Some(group) = bound.get(depth, same) {
+            return group;
         }
         let layer = wgpu::BufferBinding {
             buffer: &self.uniforms,
@@ -1340,9 +1345,8 @@ impl PrecipitationDraw {
             wind: inputs.wind.clone(),
             shelter: inputs.shelter.clone(),
             water: inputs.water.clone(),
-            depth: depth.cloned(),
         };
-        *bound = Some((key, group.clone()));
+        bound.insert(key, depth, &group);
         group
     }
 
@@ -1502,7 +1506,13 @@ fn pack(
         let drift = gpu.motion[1];
         let carry = [frame.air[0] * drift, frame.air[1] * drift];
         let fall = (gpu.motion[0], 2.0 * gpu.shape[1]);
-        (gpu.phases, gpu.carries) = phases[kind_place(layer.kind)].at(frame.time, fall, carry);
+        let phase = &mut phases[kind_place(layer.kind)];
+        (gpu.phases, gpu.carries) = phase.at(frame.time, fall, carry);
+        if layer.kind == PrecipitationKind::Snow {
+            // The speed above drives the integrated cycle. Keep the flake's path along it fixed:
+            // changing the period used to evaluate wind and flutter moves a flake even at a pause.
+            gpu.motion[0] = *phase.snow_path.get_or_insert(fall.0);
+        }
         *packed = Some((gpu, drops, sheets));
     }
     packed
@@ -1570,14 +1580,17 @@ const SHEET_CARRY_SPAN: f64 = 12.0;
 /// the pattern moves, never where it stands. The carries are flow-map-like: each
 /// runs a saw over [`SHEET_CARRY_SPAN`] meters of wind, half a saw apart, weighted by a triangle that is nought
 /// where it is set back, so the pattern is never carried more than a few meters (an unbounded carry, dotted
-/// with each pixel's own tangent around the ring, shears the pattern finer the longer the wind blows). A tier
-/// change rebuilds the draw and sets the phases back, so the sheets jump once there.
+/// with each pixel's own tangent around the ring, shears the pattern finer the longer the wind blows).
 #[derive(Clone, Copy, Debug, Default)]
 struct SheetPhase {
+    /// The reference speed along snow's path, fixed when the layer first draws.
+    snow_path: Option<f32>,
     /// The fall's, the carry's and the wind's speed's rates, m/s, as they were last frame; `None` before a
     /// first frame.
     rates: Option<[f64; 4]>,
     offsets: [f64; 4],
+    /// Hold the last valid frame through an invalid clock or wind sample.
+    last: ([f32; 4], [f32; 4]),
     /// Each carry's saw, as last set back, and where the wind's whole carry stood then, less half a span.
     bases: [Option<(f64, [f64; 2])>; 2],
 }
@@ -1587,23 +1600,32 @@ impl SheetPhase {
     /// m/s: the fall, wrapped to [`SHEET_FALL_PERIOD`], the first carry's weight, and the drops' cycles, the fall
     /// in boxes' heights wrapped to [`DROP_CYCLES`]; and the two carries, meters.
     fn at(&mut self, time: f64, (fall, height): (f32, f32), carry: [f32; 2]) -> ([f32; 4], [f32; 4]) {
+        if !time.is_finite()
+            || !fall.is_finite()
+            || !height.is_finite()
+            || height <= 0.0
+            || !carry.into_iter().all(f32::is_finite)
+        {
+            return self.last;
+        }
+        let mut next = *self;
         let (x, z) = (f64::from(carry[0]), f64::from(carry[1]));
         let speed = x.hypot(z);
         let rates = [f64::from(fall), x, z, speed];
-        if let Some(held) = self.rates
+        if let Some(held) = next.rates
             && held != rates
         {
-            for ((offset, held), rate) in self.offsets.iter_mut().zip(held).zip(rates) {
+            for ((offset, held), rate) in next.offsets.iter_mut().zip(held).zip(rates) {
                 *offset += (held - rate) * time;
             }
         }
-        self.rates = Some(rates);
+        next.rates = Some(rates);
         let [fall, across, along, travelled] =
-            [0, 1, 2, 3].map(|axis| rates[axis] * time + self.offsets[axis]);
+            [0, 1, 2, 3].map(|axis| rates[axis] * time + next.offsets[axis]);
         let toward = if speed > 0.0 { [x / speed, z / speed] } else { [0.0; 2] };
         let mut carries = [0.0; 4];
         let mut weight = 0.0;
-        for (index, base) in self.bases.iter_mut().enumerate() {
+        for (index, base) in next.bases.iter_mut().enumerate() {
             let saws = travelled / SHEET_CARRY_SPAN + 0.5 * index as f64;
             let (saw, share) = (saws.floor(), saws - saws.floor());
             // Set back where its weight is nought: to half a span against the wind, then carried on.
@@ -1619,7 +1641,13 @@ impl SheetPhase {
             }
         }
         let cycles = (fall / f64::from(height)).rem_euclid(DROP_CYCLES);
-        ([fall.rem_euclid(SHEET_FALL_PERIOD) as f32, weight as f32, cycles as f32, 0.0], carries)
+        let phases = [fall.rem_euclid(SHEET_FALL_PERIOD) as f32, weight as f32, cycles as f32, 0.0];
+        // Finite inputs can still overflow while integrating a rate change.
+        if phases.into_iter().chain(carries).all(f32::is_finite) {
+            next.last = (phases, carries);
+            *self = next;
+        }
+        self.last
     }
 }
 
@@ -1886,6 +1914,22 @@ mod tests {
         assert_eq!(map.bytes(), 32);
         assert!(!ShelterMap { size: 3, ..map.clone() }.is_valid(), "a texel short");
         assert!(!ShelterMap { texels_per_meter: 0.0, ..map }.is_valid());
+    }
+
+    #[test]
+    fn a_bad_sample_cannot_poison_later_sheet_motion() {
+        let mut phase = SheetPhase::default();
+        let valid = phase.at(1.0, (8.0, 20.0), [1.0, 0.0]);
+        let mut reference = phase;
+        for time in [f64::NAN, f64::INFINITY, f64::MAX] {
+            assert_eq!(phase.at(time, (10.0, 20.0), [2.0, 1.0]), valid);
+        }
+        assert_eq!(phase.at(1.1, (f32::INFINITY, 20.0), [1.0, 0.0]), valid);
+        assert_eq!(phase.at(1.1, (10.0, 20.0), [f32::NAN, 1.0]), valid);
+        for time in [1.2, 1.3] {
+            let resumed = phase.at(time, (10.0, 20.0), [2.0, 1.0]);
+            assert_eq!(resumed, reference.at(time, (10.0, 20.0), [2.0, 1.0]));
+        }
     }
 
     /// The sheets' phases (M6 Y5): steady weather is the closed form at any frame rate, to rounding, and a change

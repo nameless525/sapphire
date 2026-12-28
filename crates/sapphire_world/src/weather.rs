@@ -213,7 +213,10 @@ impl WeatherPlan {
     /// before had finished by then; a probe in a region shows the region's state settled, as one standing in it
     /// does. With time of day standing still (no day length) a state is settled. Allocates nothing.
     pub fn played(&self, document: &WeatherDocument, clock: WeatherClock, probe: Vec3) -> WeatherBlend {
-        let (state, _) = self.state_at(clock.day, clock.hours, probe);
+        let (state, region) = self.state_at(clock.day, clock.hours, probe);
+        if region.is_some() {
+            return WeatherBlend::settled(state);
+        }
         let Some(length) = clock.day_length.filter(|length| length.is_finite() && *length > 0.0) else {
             return WeatherBlend::settled(state);
         };
@@ -221,10 +224,12 @@ impl WeatherPlan {
         let (day, from) = self.schedule.slot_start(clock.day, clock.hours);
         let game = |day: i64, hours: f32| day as f64 * f64::from(DAY_HOURS) + f64::from(hours);
         let since = (game(clock.day, clock.hours) - game(day, from)).max(0.0) * hour_seconds;
-        // Just before the slot: a hundredth of an hour, the schedule's own step.
-        let (before_day, before) =
-            if from >= 0.01 { (day, from - 0.01) } else { (day - 1, DAY_HOURS - 0.01) };
-        let (outgoing, _) = self.state_at(before_day, before, probe);
+        // Directly index the preceding slot. Subtracting a hundredth can skip a short slot.
+        let (_, slot) = self.schedule.slot_at(clock.day, clock.hours);
+        let outgoing = match slot {
+            0 => self.schedule.pick(day - 1, self.schedule.starts().len() - 1),
+            _ => self.schedule.pick(day, slot - 1),
+        };
         let seconds = f64::from(document.seconds(outgoing, state));
         if outgoing == state || since >= seconds {
             return WeatherBlend::settled(state);

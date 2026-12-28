@@ -37,7 +37,7 @@ pub struct VfxBudget {
     /// Whether a decal's edge is broken by its noise: off, a scorch draws a clean edge.
     pub decal_noise: bool,
     /// What a decal's fixed life is multiplied by, 0 to 1: under 1, scorches go sooner. A telegraph's life,
-    /// till its strike, is never shortened.
+    /// till its strike, is never shortened. Worlds take a non-finite multiplier as 1.
     pub decal_life: f32,
     /// Whether a noise force runs only every other step of its owner's clock, over both steps' time (M6 N2's
     /// switch, should its measure find noise too dear at a tier's cap): its swirl then turns on twos, as an
@@ -86,9 +86,10 @@ pub enum VfxLevel {
 /// effect's bound (M6 E1's, [`VfxBound`](sapphire_look::VfxBound)) to the eye, in metres. Past `thin` an effect's CPU
 /// emitters fire every second particle and its stateless instances draw every second slot; past `stop` its emitters
 /// fire none and its particles, CPU and stateless, draw nothing. Coming back it takes its level again only
-/// `hysteresis` metres inside each distance, so an effect on a line doesn't flicker between two. Its ribbons, meshes,
-/// decals and bends draw at every level: they're whole draws, under caps of their own, and a decal may be a
-/// telegraph. Presentation alone: no simulation reads an effect's particles.
+/// `hysteresis` metres inside each distance, so an effect on a line doesn't flicker between two. This includes particles
+/// forming ribbons and beams, mesh particles and sprite bends. Weapon trails, independent mesh layers and their
+/// distortion, and decals draw at every level under their own caps, so a telegraph remains visible. Presentation
+/// alone: no simulation reads an effect's particles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VfxLevels {
     pub thin: f32,
@@ -133,6 +134,11 @@ impl VfxLevels {
 }
 
 impl VfxBudget {
+    pub(crate) fn for_world(mut self) -> Self {
+        self.decal_life = if self.decal_life.is_finite() { self.decal_life.clamp(0.0, 1.0) } else { 1.0 };
+        self
+    }
+
     /// A duel's worst moment (two sword trails, 200 sparks and 50 dust particles) fits every row,
     /// with room for a second hit landing on top of it. Combat's levels lie past a fight's framing (M6 N10): a far
     /// enemy's skills thin; effects on the party's own clocks never do ([`VfxWorld::set_eye`](crate::VfxWorld::set_eye)).

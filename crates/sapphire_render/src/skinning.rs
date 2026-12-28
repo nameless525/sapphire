@@ -162,7 +162,7 @@ pub struct SkinningStats {
     /// Poses the last recorded frame left for the next (review RA-004): its jobs, palettes and
     /// weights are one storage binding too, and these would have passed its limit (about 2 800
     /// poses of 1 000 joints on the device floor). Their instances keep drawing their last pose,
-    /// or nothing before their first.
+    /// or nothing before their first or while waiting for a held pose or longer prefix.
     pub deferred_poses: u32,
     /// Skinned instances exposing conservative posed bounds beyond their mesh's cooked bounds
     /// (M2 N4; shadow maps, hull cutoffs and lights follow). Before admission these cover both
@@ -373,6 +373,8 @@ struct Deformed {
     /// Skinned in this recorded frame, after an earlier one drew it: its last drawn positions
     /// are in the other half.
     moved: bool,
+    /// The view needs a held pose or a longer prefix that did not fit this frame.
+    deferred_return: bool,
     /// The skin the next recorded frame applies.
     pending: Option<Pending>,
     /// The last skin a record took from it, skinned or kept, was a pose (M6 B8): not the bind pose,
@@ -521,6 +523,9 @@ pub(crate) struct Skinning {
     /// The palettes and weights the recorded frame uploads: the first of each. The rest are the
     /// poses it left waiting.
     uploaded: (usize, usize),
+    /// Admission repacked the pending arrays. Offscreen poses can then be recovered
+    /// from their held copies only.
+    repacked: bool,
     /// Poses the last record left waiting ([`SkinningStats::deferred_poses`]).
     deferred: u32,
     /// Poses were left waiting and logged: once.
@@ -568,6 +573,7 @@ impl Skinning {
             palettes: Vec::new(),
             weights: Vec::new(),
             uploaded: (0, 0),
+            repacked: false,
             deferred: 0,
             warned: false,
             recorded: false,
@@ -705,9 +711,20 @@ impl Skinning {
                     .filter(|state| state.drawn)
                 {
                     state.drawn_bounds = taken.bounds;
-                    slots.set_posed(taken.slot, taken.bounds);
+                    let bounds = if state.pending.is_some() {
+                        let cooked = meshes[state.mesh.index()].bounds;
+                        pending_pose_bounds(cooked, state.drawn_bounds, state.pending_bounds)
+                    } else {
+                        taken.bounds
+                    };
+                    slots.set_posed(taken.slot, bounds);
                 }
             }
+        }
+        // A stream of viewless prepares can remove and replace skins indefinitely
+        // without a record to drain their queued palettes.
+        if self.queued.len() > self.live.len() * 2 {
+            self.prune_removed();
         }
         let mut ignored = 0;
         for skinned in &packet.skinned {
@@ -793,6 +810,7 @@ impl Skinning {
             prefix: 0,
             drawn: false,
             moved: false,
+            deferred_return: false,
             pending: Some(Pending::Rest),
             taken_pose: false,
             joints_taken: 0,
@@ -821,6 +839,39 @@ impl Skinning {
         self.ranges.free(state.first, state.vertex_count);
         let index = self.live.iter().position(|&live| live == slot).expect("deformed slots are live");
         self.live.swap_remove(index);
+    }
+
+    /// Discard stale queue entries without changing surviving poses' order.
+    fn prune_removed(&mut self) {
+        if self.live.is_empty() {
+            self.queued.clear();
+            self.palettes.clear();
+            self.weights.clear();
+            return;
+        }
+        let mut seen = vec![false; self.instances.len()];
+        // Reuse the record scratch, idle between frames.
+        self.held_rows.clear();
+        self.held_weights.clear();
+        self.queued.retain(|&slot| {
+            let Some(state) = self.instances[slot as usize].as_mut() else { return false };
+            if std::mem::replace(&mut seen[slot as usize], true) {
+                return false;
+            }
+            if let Some(Pending::Pose { palette, weights, .. }) = &mut state.pending {
+                let rows = &self.palettes[*palette as usize..][..state.palette_len as usize];
+                let words = &self.weights[*weights as usize..][..state.morph_targets as usize];
+                *palette = self.held_rows.len() as u32;
+                *weights = self.held_weights.len() as u32;
+                self.held_rows.extend_from_slice(rows);
+                self.held_weights.extend_from_slice(words);
+            }
+            state.pending.is_some()
+        });
+        std::mem::swap(&mut self.palettes, &mut self.held_rows);
+        std::mem::swap(&mut self.weights, &mut self.held_weights);
+        self.held_rows.clear();
+        self.held_weights.clear();
     }
 
     /// Keeps `skinned`'s pose for the next record. Returns `false` if it is ignored.
@@ -922,6 +973,7 @@ impl Skinning {
         for &slot in &self.live {
             if let Some(state) = self.instances[slot as usize].as_mut() {
                 state.moved = false;
+                state.deferred_return = false;
             }
         }
         if self.held.len() < self.instances.len() {
@@ -936,17 +988,24 @@ impl Skinning {
         // The kept poses skinned again take their room first: a job each, with their palettes and
         // weights. Those of instances drawn again (M5 D3), and of those whose prefix grows (M5 D5).
         let mut returning = (0, 0, 0);
+        let mut deferred = 0;
         for &slot in &self.live {
             let held = &self.held[slot as usize];
-            let Some(state) = self.instances[slot as usize].as_ref() else { continue };
+            let Some(state) = self.instances[slot as usize].as_mut() else { continue };
             let Some(vertex_count) = needs(state, slot) else { continue };
             if held.active || (held.drawn && state.drawn && vertex_count > state.prefix) {
-                returning.0 += 1;
-                returning.1 += held.rows[held.current].len();
-                returning.2 += held.weights[held.current].len();
+                let jobs = returning.0 + 1;
+                let rows = returning.1 + held.rows[held.current].len();
+                let words = returning.2 + held.weights[held.current].len();
+                if self.frame.fits(frame_bytes(jobs, rows, words)) {
+                    returning = (jobs, rows, words);
+                } else {
+                    state.deferred_return = true;
+                    deferred += 1;
+                }
             }
         }
-        self.admit(records, returning);
+        self.admit(records, returning, deferred);
         let (mut skinned, mut vertices, mut joints) = (0, 0, 0);
         let (mut same_pose, mut same_pose_vertices) = (0, 0);
         let (mut still_vertices, mut still_instances) = (0, 0);
@@ -1045,7 +1104,7 @@ impl Skinning {
             let record = &records[state.mesh.index()];
             let vertex_count = prefix(record, level);
             let grown = held.drawn && state.drawn && vertex_count > state.prefix;
-            if !held.active && !grown {
+            if state.deferred_return || (!held.active && !grown) {
                 continue;
             }
             let Some(source) = state.source(records) else { continue };
@@ -1136,15 +1195,22 @@ impl Skinning {
 
     /// The frame [`Self::begin_record`] took its skins for never ran, so what it took is back as
     /// it was: the half each instance draws from, the skins, first in line before the poses the
-    /// frame left waiting, and the kept poses (M5 D3). Their palettes and weights are where those
-    /// skins say: only a frame that ran lets the next `prepare` drain them.
+    /// frame left waiting, and the kept poses (M5 D3).
     pub(crate) fn frame_lost(&mut self) {
         self.recorded = false;
-        let Self { taken, instances, queued, held, .. } = self;
-        for taken in taken.iter() {
+        let Self { taken, instances, queued, held, palettes, weights, repacked, .. } = self;
+        for taken in taken.iter_mut() {
             let state = instances[taken.slot as usize].as_mut().expect("only `prepare` removes instances");
             let held = &mut held[taken.slot as usize];
             if taken.kept {
+                // Compaction omitted this pose once it went offscreen. Restore the
+                // omitted data and offsets before winding back the held copy.
+                if *repacked && let Some(Pending::Pose { palette, weights: first, .. }) = &mut taken.pending {
+                    *palette = palettes.len() as u32;
+                    *first = weights.len() as u32;
+                    palettes.extend_from_slice(&held.rows[held.current]);
+                    weights.extend_from_slice(&held.weights[held.current]);
+                }
                 // The pose went into the other copy, with no job: the older copy is the latest again.
                 held.current ^= 1;
             } else {
@@ -1210,8 +1276,8 @@ impl Skinning {
     /// are taken in the order they were queued while they fit, and the others keep their poses
     /// for the next record: the palettes and weights are put in order, the frame's first (the
     /// `uploaded` ones), then the waiting poses'. `returning` is the room the kept poses drawn
-    /// again take (M5 D3): their jobs, palette rows and weights, always taken.
-    fn admit(&mut self, records: &[MeshRecord], returning: (usize, usize, usize)) {
+    /// again take (M5 D3), excluding those whose return itself is deferred.
+    fn admit(&mut self, records: &[MeshRecord], returning: (usize, usize, usize), deferred: u32) {
         let Self { queued, waiting, instances, palettes, weights, frame, .. } = self;
         waiting.clear();
         let pending = |slot: &u32| {
@@ -1222,7 +1288,13 @@ impl Skinning {
         // Repeated slots count twice here, which only errs toward taking the path below.
         let jobs = queued.iter().filter(|slot| pending(slot)).count();
         let (held_jobs, held_rows, held_words) = returning;
-        if frame.fits(frame_bytes(jobs + held_jobs, palettes.len() + held_rows, weights.len() + held_words)) {
+        self.repacked = deferred > 0
+            || !frame.fits(frame_bytes(
+                jobs + held_jobs,
+                palettes.len() + held_rows,
+                weights.len() + held_words,
+            ));
+        if !self.repacked {
             self.uploaded = (palettes.len(), weights.len());
             self.deferred = 0;
             return;
@@ -1244,7 +1316,8 @@ impl Skinning {
                 Pending::Pose { .. } => (source.palette_len() as usize, source.morph_targets() as usize),
                 Pending::Rest => (0, 0),
             };
-            let taken = frame.fits(frame_bytes(jobs + 1, rows + len, words + targets));
+            let taken =
+                !state.deferred_return && frame.fits(frame_bytes(jobs + 1, rows + len, words + targets));
             let (into_palettes, into_weights) = if taken {
                 (jobs, rows, words) = (jobs + 1, rows + len, words + targets);
                 (&mut taken_palettes, &mut taken_weights)
@@ -1274,7 +1347,7 @@ impl Skinning {
         taken_weights.append(&mut waiting_weights);
         (*palettes, *weights) = (taken_palettes, taken_weights);
         self.uploaded = uploaded;
-        self.deferred = waiting.len() as u32;
+        self.deferred = deferred + waiting.len() as u32;
         if self.deferred > 0 && !std::mem::replace(&mut self.warned, true) {
             tracing::warn!(
                 target: crate::LOG_TARGET,
@@ -1419,7 +1492,11 @@ impl SkinnedOutputs<'_> {
     /// The instance in `slot`'s streams, if it is deformed and has been skinned: one whose first
     /// skin waits for room in a frame's data (review RA-004) has nothing to draw yet.
     pub(crate) fn get(&self, slot: u32) -> Option<InstanceOutputs> {
-        self.instances.get(slot as usize)?.as_ref().filter(|state| state.drawn).map(Deformed::outputs)
+        self.instances
+            .get(slot as usize)?
+            .as_ref()
+            .filter(|state| state.drawn && !state.deferred_return)
+            .map(Deformed::outputs)
     }
 }
 
@@ -1776,6 +1853,7 @@ mod tests {
             current: 0,
             drawn: false,
             moved: false,
+            deferred_return: false,
             pending: None,
             taken_pose: false,
             joints_taken: 0,

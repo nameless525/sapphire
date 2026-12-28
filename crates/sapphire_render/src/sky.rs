@@ -455,9 +455,8 @@ struct SkyLook {
     over: [Vec3; 5],
     /// Toward the key light, the sun and the moon.
     toward: [Vec3; 3],
-    /// How much of each layer shows: the card clouds, the cirrus, the stars, the storm's deck and its darkness, the
-    /// rainbow, the halo and the aurora.
-    layers: [f32; 8],
+    /// Only the layers reflected in the cube contribute to a jump.
+    layers: [f32; 4],
 }
 
 impl SkyLook {
@@ -474,16 +473,7 @@ impl SkyLook {
                 rgb(&uniforms.moon_glow),
             ],
             toward: [-packet.sun.direction, rgb(&uniforms.sun), rgb(&uniforms.moon)],
-            layers: [
-                uniforms.cloud_lit[3],
-                uniforms.cloud_shade[3],
-                uniforms.stars[0],
-                uniforms.storm[0],
-                uniforms.storm[1],
-                uniforms.rainbow[3],
-                uniforms.halo[3],
-                uniforms.aurora[0],
-            ],
+            layers: [uniforms.cloud_lit[3], uniforms.cloud_shade[3], uniforms.storm[0], uniforms.storm[1]],
         }
     }
 
@@ -1283,10 +1273,10 @@ impl Sky {
             tier: settings,
             measure_deck: false,
         };
-        // The plainest material's variants now, behind the load, so night falling never
-        // compiles a pipeline mid-game; a material with more builds its own when it arrives.
-        // The main pass's take the fog's constants, which a load decides: they wait for the first warm-up, or
-        // the first frame without one ([`Self::owes_start`], M6 Z1c).
+        // Build the plain material's cube variants now. A material with more
+        // features builds its own variants when it arrives.
+        // Main-pass variants need the load's fog constants, so they wait for warm-up
+        // or the first frame without one ([`Self::owes_start`], M6 Z1c).
         let mut pipelines = SkyPipelines::new(shaders::module(device, Program::Sky, sources), &builder);
         pipelines.build_cube(&builder, Layers::drawable(Features::default(), false, false), BuildOn::Jobs);
         tracing::debug!(
@@ -1472,8 +1462,10 @@ impl Sky {
 
     /// Draws `held`'s default material, which another renderer's material store holds, in place of its own
     /// (M4 T3): every renderer's default is the same block, so the sky taking another's place draws it the same.
-    pub(crate) fn share_default_material(&mut self, held: &Self) {
+    /// Keep the accumulated storm drift and its clock across the same change.
+    pub(crate) fn take_live_state(&mut self, held: &Self) {
         self.default_material = held.default_material;
+        self.deck_drift = held.deck_drift;
     }
 
     /// Takes in what a warm-up built that isn't built yet; and with `fog_volumes`, the constants the warm-up's
@@ -1588,7 +1580,7 @@ impl Sky {
             });
         let material_index = material.index() as u32;
         let material = materials[material.index()].bind_group();
-        let built = "`prepare` builds every variant its sky material can draw, the plainest at creation";
+        let built = "sky variants must be ready after warm-up or deferred startup and frame preparation";
         let pipeline = self.pipelines.main[layers.index()].as_ref().expect(built);
         let cube_pipeline = self.pipelines.cube[layers.cube_index()].as_ref().expect(built);
         let inputs = CubeInputs {
@@ -1831,7 +1823,10 @@ fn unit(value: f32) -> f32 {
 /// as long as the session runs.
 fn drift(speed: f32, seconds: f64) -> f32 {
     let repeats = f64::from(speed) * seconds;
-    if repeats.is_finite() { repeats.rem_euclid(1.0) as f32 } else { 0.0 }
+    // Narrowing can round the last fraction to one. Canonicalize negative zero
+    // too because the cube compares the shader inputs byte for byte.
+    let phase = repeats.rem_euclid(1.0) as f32;
+    if phase > 0.0 && phase < 1.0 { phase } else { 0.0 }
 }
 
 /// Whether `uniforms` draw the cirrus on a tier with `settings`: it has a share, and the tier draws it.
@@ -1846,6 +1841,9 @@ impl SkyUniforms {
     fn cube_share(&self) -> Self {
         let none = [0.0; 4];
         Self {
+            // Glows read the directions, while the main pass alone reads the disc radii.
+            sun: [self.sun[0], self.sun[1], self.sun[2], 0.0],
+            moon: [self.moon[0], self.moon[1], self.moon[2], 0.0],
             sun_disc: none,
             moon_disc: none,
             moon_right: none,
@@ -2190,6 +2188,8 @@ mod tests {
         let moved = (at(late + step) - at(late)).rem_euclid(1.0);
         assert!((moved - speed * step as f32).abs() < 1e-6, "a frame's drift late in a session: {moved}");
         assert_eq!(drift(speed, f64::NAN), 0.0);
+        assert_eq!(drift(1.0, 1.0 - 1e-9).to_bits(), drift(1.0, 1.0).to_bits());
+        assert_eq!(drift(-1.0, 1.0).to_bits(), 0.0_f32.to_bits());
         assert!((drift(-speed, 250.0) - 0.5).abs() < 1e-6, "negative speeds drift the other way");
     }
 
@@ -2223,6 +2223,30 @@ mod tests {
             Mat3::from_cols_array_2d(&uniforms.celestial.map(|column| [column[0], column[1], column[2]]));
         let star = Vec3::new(0.3, 0.5, 0.8).normalize();
         assert!((celestial * (packet.celestial.sphere * star)).abs_diff_eq(star, 1e-6));
+    }
+
+    #[test]
+    fn display_only_layers_do_not_mark_a_drifting_cube_as_turning() {
+        let packet = FramePacket::default();
+        let mut sky = SkyUniforms::zeroed();
+        let material = MaterialHandle::from_raw(0);
+        let mut turn = FaceTurn::default();
+        turn.follow(SkyLook::new(&packet, &sky, material), 0..6, true);
+        sky.cloud_lit[3] = 0.01;
+        turn.follow(SkyLook::new(&packet, &sky, material), 0..1, false);
+        let drifting = sky.cube_share();
+        sky.rainbow[3] = 1.0;
+        sky.halo[3] = 1.0;
+        sky.aurora[0] = 1.0;
+        sky.stars[0] = 1.0;
+        sky.sun[3] = 0.1;
+        sky.moon[3] = 0.2;
+        assert_eq!(bytemuck::bytes_of(&sky.cube_share()), bytemuck::bytes_of(&drifting));
+        turn.follow(SkyLook::new(&packet, &sky, material), 1..2, false);
+        assert_eq!(turn.old, 0);
+        sky.cloud_lit[3] = 1.0;
+        turn.follow(SkyLook::new(&packet, &sky, material), 2..3, false);
+        assert_eq!(turn.old, 0b11_1011);
     }
 
     /// The cube's faces are old from the frame its sky jumps until each is drawn again (M6 Z3): a trip's other sky, a

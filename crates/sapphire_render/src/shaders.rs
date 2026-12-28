@@ -54,6 +54,8 @@ pub enum ShaderFile {
     /// Local lights and their lists.
     Lights,
     Sky,
+    /// Surface materials and lighting shared by the anime character and its outlines.
+    CharacterSurface,
     AnimeCharacter,
     /// The environment shader (M1 W4).
     Environment,
@@ -187,11 +189,12 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 60] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
         Self::Sky,
+        Self::CharacterSurface,
         Self::AnimeCharacter,
         Self::Environment,
         Self::FogCard,
@@ -256,6 +259,7 @@ impl ShaderFile {
             Self::Materials => "materials.wgsl",
             Self::Lights => "lights.wgsl",
             Self::Sky => "sky.wgsl",
+            Self::CharacterSurface => "character_surface.wgsl",
             Self::AnimeCharacter => "anime_character.wgsl",
             Self::Environment => "environment.wgsl",
             Self::FogCard => "fog_card.wgsl",
@@ -354,6 +358,7 @@ impl ShaderFile {
             Self::Materials => include_str!("../shaders/materials.wgsl"),
             Self::Lights => include_str!("../shaders/lights.wgsl"),
             Self::Sky => include_str!("../shaders/sky.wgsl"),
+            Self::CharacterSurface => include_str!("../shaders/character_surface.wgsl"),
             Self::AnimeCharacter => include_str!("../shaders/anime_character.wgsl"),
             Self::Environment => include_str!("../shaders/environment.wgsl"),
             Self::FogCard => include_str!("../shaders/fog_card.wgsl"),
@@ -521,6 +526,7 @@ impl Program {
                 F::Ambient,
                 F::ProbeFaces,
                 F::Reflections,
+                F::CharacterSurface,
                 F::AnimeCharacter,
             ],
             Self::Environment => &[
@@ -538,14 +544,13 @@ impl Program {
             ],
             Self::FogCard => &[F::Frame, F::Materials, F::FogCard],
             Self::Outline => &[
-                F::PrecisionFull,
                 F::Frame,
                 F::Materials,
                 F::Lights,
                 F::Ambient,
                 F::ProbeFaces,
                 F::Reflections,
-                F::AnimeCharacter,
+                F::CharacterSurface,
                 F::Outline,
             ],
             Self::Clusters => &[F::Frame, F::Materials, F::Lights, F::Clusters],
@@ -632,6 +637,7 @@ impl Program {
                 F::Ambient,
                 F::ProbeCubes,
                 F::Reflections,
+                F::CharacterSurface,
                 F::AnimeCharacter,
             ],
             (Self::Environment, ProbeRead::CubeArray) => &[
@@ -661,14 +667,13 @@ impl Program {
                 F::Water,
             ],
             (Self::Outline, ProbeRead::CubeArray) => &[
-                F::PrecisionFull,
                 F::Frame,
                 F::Materials,
                 F::Lights,
                 F::Ambient,
                 F::ProbeCubes,
                 F::Reflections,
-                F::AnimeCharacter,
+                F::CharacterSurface,
                 F::Outline,
             ],
             _ => self.listed(),
@@ -725,8 +730,7 @@ impl Program {
     }
 
     /// The programs built in half precision where a renderer takes it (M6 P7, [`Precision::Half`]): the anime
-    /// character's surfaces, whose colour assembly names `h16`, and post's, whose edge upscale does. The outlines'
-    /// program names it too, through the character's file, and is always built [`Precision::Full`].
+    /// character's surfaces, whose colour assembly names `h16`, and post's, whose edge upscale does.
     pub(crate) const HALF: [Self; 2] = [Self::AnimeCharacter, Self::Post];
 
     /// Its module's label built in half (M6 P7).
@@ -1473,11 +1477,22 @@ mod tests {
                 "vs_through_hair",
                 "fs_through_hair",
                 "fs_through_hair_covered",
+                "fs_anime_character_debug",
+                "fs_through_hair_debug",
             ],
         ),
         (
             Program::Environment,
-            &["vs_environment", "fs_environment", "vs_environment_prepass", "fs_environment_prepass"],
+            &[
+                "vs_environment",
+                "fs_environment",
+                "vs_environment_prepass",
+                "fs_environment_prepass",
+                "vs_ice",
+                "vs_ice_equal",
+                "vs_ice_prepass",
+                "fs_ice_prepass",
+            ],
         ),
         (Program::FogCard, &["vs_fog_card", "fs_fog_card"]),
         (
@@ -1490,6 +1505,8 @@ mod tests {
                 "fs_outline_prepass",
                 "vs_outline_prepass_masked",
                 "fs_outline_prepass_masked",
+                "vs_outline_debug",
+                "fs_outline_debug",
             ],
         ),
         (Program::Clusters, &["cs_cluster_lights", "cs_clusters"]),
@@ -1529,6 +1546,18 @@ mod tests {
                 "fs_composite_distorted",
                 "cs_eye_adaptation",
                 "cs_lens_flare",
+                "fs_bloom_up_glare",
+                "fs_inset",
+                "fs_focus_prepare",
+                "fs_focus_gather",
+                "fs_focus_composite",
+                "fs_soft_backdrop",
+                "fs_upscale_edge",
+                "fs_upscale_sharpen",
+                "fs_upscale_sharpen_display",
+                "fs_shaft_mask",
+                "fs_shaft_march",
+                "fs_bloom_up_shafts",
             ],
         ),
         (
@@ -1539,6 +1568,7 @@ mod tests {
                 "cs_temporal_resolve",
                 "cs_temporal_resolve_display",
                 "cs_temporal_resolve_masked",
+                "fs_upscaler_inputs",
             ],
         ),
         (
@@ -1563,6 +1593,13 @@ mod tests {
                 "fs_foliage_caster",
                 "vs_grass_trail",
                 "fs_grass_trail",
+                "vs_foliage_field",
+                "vs_foliage_field_prepass",
+                "vs_foliage_field_caster",
+                "vs_foliage_impostor",
+                "fs_foliage_impostor",
+                "vs_foliage_impostor_prepass",
+                "fs_foliage_impostor_prepass",
             ],
         ),
         (
@@ -1577,6 +1614,7 @@ mod tests {
                 "cs_gtao_depths",
                 "cs_gtao",
                 "cs_gtao_denoise",
+                "cs_compose",
             ],
         ),
         (
@@ -1589,16 +1627,55 @@ mod tests {
                 "fs_debug_object_lights",
                 "fs_debug_wireframe",
                 "cs_debug_lines",
+                "fs_debug_material_ids",
+                "fs_debug_ramp_rows",
+                "fs_debug_outline_widths",
+                "fs_debug_water_depth",
+                "fs_debug_water_shore",
+                "fs_debug_water_flow",
+                "fs_debug_levels",
+                "fs_debug_textures",
+                "fs_debug_culling",
+                "fs_debug_runs",
             ],
         ),
         (Program::DebugDraw, &["vs_debug_line", "fs_debug_line"]),
-        (Program::Vfx, &["vs_vfx", "fs_vfx", "fs_vfx_mask"]),
-        (Program::VfxMesh, &["vs_vfx_mesh", "fs_vfx_mesh", "fs_vfx_mesh_mask"]),
+        (
+            Program::Vfx,
+            &[
+                "vs_vfx",
+                "fs_vfx",
+                "fs_vfx_mask",
+                "vs_vfx_froxels",
+                "fs_vfx_sheet",
+                "fs_vfx_banded",
+                "fs_vfx_sheet_banded",
+                "fs_vfx_sheet_mask",
+            ],
+        ),
+        (
+            Program::VfxMesh,
+            &["vs_vfx_mesh", "fs_vfx_mesh", "fs_vfx_mesh_mask", "vs_vfx_mesh_banded", "fs_vfx_mesh_banded"],
+        ),
         (Program::VfxDecal, &["vs_vfx_decal", "fs_vfx_decal", "vs_vfx_stamp", "fs_vfx_stamp"]),
-        (Program::VfxDistortion, &["vs_vfx_distortion", "fs_vfx_distortion"]),
-        (Program::Ui, &["vs_ui", "fs_ui"]),
+        (
+            Program::VfxDistortion,
+            &["vs_vfx_distortion", "fs_vfx_distortion", "vs_vfx_sprite_bend", "fs_vfx_sprite_bend"],
+        ),
+        (Program::Ui, &["vs_ui", "fs_ui", "vs_held", "fs_held"]),
         (Program::Measure, &["cs_measure_pixels", "cs_measure_upscale"]),
-        (Program::Precipitation, &["vs_precipitation", "fs_precipitation", "fs_precipitation_resolved"]),
+        (
+            Program::Precipitation,
+            &[
+                "vs_precipitation",
+                "fs_precipitation",
+                "fs_precipitation_resolved",
+                "fs_precipitation_froxels",
+                "vs_precipitation_sheets",
+                "fs_precipitation_sheets",
+                "fs_precipitation_sheets_froxels",
+            ],
+        ),
         (Program::Beams, &["vs_beam", "fs_beam", "fs_beam_resolved"]),
         (
             Program::Froxels,
@@ -1614,6 +1691,11 @@ mod tests {
                 "vs_water_dive",
                 "fs_water_dive",
                 "fs_water_dive_flat",
+                "vs_water_rest",
+                "vs_ocean",
+                "vs_refraction_copy",
+                "fs_refraction_copy",
+                "fs_water_debug",
             ],
         ),
         (
@@ -1628,10 +1710,24 @@ mod tests {
                 "fs_terrain_prepass_holes",
                 "vs_terrain_caster_holes",
                 "fs_terrain_caster_holes",
+                "fs_terrain_debug",
             ],
         ),
-        (Program::VfxStateless, &["vs_vfx_stateless", "fs_vfx", "fs_vfx_sheet"]),
-        (Program::ScreenReflections, &["cs_screen_reflections"]),
+        (
+            Program::VfxStateless,
+            &[
+                "vs_vfx_stateless",
+                "fs_vfx",
+                "fs_vfx_sheet",
+                "vs_vfx",
+                "vs_vfx_froxels",
+                "fs_vfx_banded",
+                "fs_vfx_sheet_banded",
+                "fs_vfx_sheet_mask",
+                "fs_vfx_mask",
+            ],
+        ),
+        (Program::ScreenReflections, &["cs_screen_reflections", "cs_screen_reflections_counted"]),
         (Program::SnowPress, &["cs_snow_press"]),
     ];
 
@@ -1667,6 +1763,29 @@ mod tests {
             ShaderError::Invalid { ref report, .. } => panic!("{error}\n{report}"),
             ShaderError::Pipeline { .. } => unreachable!("validation builds no pipelines"),
         })
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn temporal_history_has_finite_highlights_and_rejects_the_opposite_sky() {
+        let mut uniforms =
+            TemporalUniforms { history: [0.085377514, 0.0, 0.0, 0.0], ..TemporalUniforms::default() };
+        let shader = GpuEvaluator::new(
+            ShaderFile::Temporal.compiled_in(),
+            Some(size_of::<TemporalUniforms>()),
+            "vec4<f32>(camera_motion(vec2<f32>(0.5), 0.0), expand(compress(input.xyz)).g, input.w)",
+            2,
+        );
+        for w in [1.0, -1.0, 0.0, 1e-8] {
+            uniforms.previous_clip_from_clip[3][3] = w;
+            let values = shader.evaluate(
+                Some(bytemuck::bytes_of(&uniforms)),
+                &[[0.0, 65504.0, 0.0, 0.0], [0.0, 10.0, 0.0, 0.0]],
+            );
+            assert!((65000.0..=65504.0).contains(&values[0][2]));
+            assert!((values[1][2] - 10.0).abs() < 0.001);
+            assert_eq!(&values[0][..2], if w == 1.0 { &[0.0; 2] } else { &[2.0; 2] });
+        }
     }
 
     #[test]
@@ -1749,6 +1868,8 @@ mod tests {
             include_str!("../shaders/probe_faces.wgsl"),
             "\n",
             include_str!("../shaders/reflections.wgsl"),
+            "\n",
+            include_str!("../shaders/character_surface.wgsl"),
             "\n",
             include_str!("../shaders/anime_character.wgsl")
         );
@@ -1925,6 +2046,8 @@ mod tests {
         );
         let (sources, line) = at(ShaderFile::AnimeCharacter, anchor, "    let broken = ;");
         assert!(sources.differs(&compiled_in, Program::AnimeCharacter));
+        assert!(!sources.differs(&compiled_in, Program::Outline));
+        validate_at(Program::Outline, &sources, Precision::Full).expect("outlines use only shared helpers");
         assert!(!sources.differs(&compiled_in, Program::Sky));
         match validate_sources(Program::AnimeCharacter, &sources) {
             ShaderError::Invalid { file, line: found, column, .. } => {
@@ -2029,18 +2152,65 @@ mod tests {
         }
     }
 
+    /// Check the complete interface, including entries inherited from shared files. A new entry needs a
+    /// place in the inventory too, so the check cannot silently lose coverage as pipelines are added.
+    fn check_entries(program: Program, module: &naga::Module, required: &[&str]) -> Result<(), String> {
+        for &name in required {
+            let stage = match &name[..2] {
+                "vs" => naga::ShaderStage::Vertex,
+                "fs" => naga::ShaderStage::Fragment,
+                "cs" => naga::ShaderStage::Compute,
+                _ => panic!("unknown stage of {name}"),
+            };
+            if !module.entry_points.iter().any(|ep| ep.stage == stage && ep.name == name) {
+                return Err(format!("{} has no {stage:?} entry {name}", program.name()));
+            }
+        }
+        for ep in &module.entry_points {
+            if !required.contains(&ep.name.as_str()) {
+                return Err(format!("{} has an unlisted {:?} entry {}", program.name(), ep.stage, ep.name));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn every_pass_parses_and_validates() {
         assert_eq!(PASSES.map(|(program, _)| program), Program::ALL);
-        for (program, entry_points) in PASSES {
-            let name = program.name();
-            let module = validate(program);
-            for &entry_point in entry_points {
-                assert!(
-                    module.entry_points.iter().any(|ep| ep.name == entry_point),
-                    "the {name} program has no entry point {entry_point}"
-                );
+        for read in [ProbeRead::Faces, ProbeRead::CubeArray] {
+            let sources = ShaderSources::compiled_in().reading(read);
+            for (program, entries) in PASSES {
+                for precision in [Precision::Full, Precision::Half] {
+                    if precision == Precision::Half && !Program::HALF.contains(&program) {
+                        continue;
+                    }
+                    let module = validate_at(program, &sources, precision).unwrap();
+                    check_entries(program, &module, entries).unwrap();
+                }
             }
+        }
+    }
+
+    #[test]
+    fn a_valid_rename_still_breaks_the_pipeline_interface() {
+        for (program, file, name, stage) in [
+            (
+                Program::ScreenReflections,
+                ShaderFile::ScreenReflections,
+                "cs_screen_reflections_counted",
+                "Compute",
+            ),
+            (Program::Ui, ShaderFile::Ui, "vs_held", "Vertex"),
+            (Program::Post, ShaderFile::Focus, "fs_focus_gather", "Fragment"),
+        ] {
+            let mut sources = ShaderSources::compiled_in();
+            sources.set(file, file.compiled_in().replace(name, "renamed_entry"));
+            let module = super::validate(program, &sources).unwrap();
+            let (_, entries) = PASSES.into_iter().find(|(p, _)| *p == program).unwrap();
+            assert_eq!(
+                check_entries(program, &module, entries),
+                Err(format!("{} has no {stage} entry {name}", program.name()))
+            );
         }
     }
 
@@ -2440,6 +2610,94 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         };
     }
 
+    /// Check the records reached from the actual bindings, including the header and array stride.
+    #[test]
+    fn uploaded_arrays_match_wgsl_field_by_field() {
+        use crate::beams::{DRAWN_ROOM, GpuBeam};
+        use crate::foliage_field::FieldInstance;
+        use crate::vfx::distortion::GpuVfxSpriteBend;
+        use crate::water::{GpuRingEvents, MAX_RING_EVENTS};
+        use naga::{ArraySize, Type, TypeInner};
+
+        fn binding<'a>(module: &'a naga::Module, name: &str) -> &'a Type {
+            let (_, global) = module
+                .global_variables
+                .iter()
+                .find(|(_, g)| g.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no WGSL binding {name}"));
+            &module.types[global.ty]
+        }
+
+        fn record<'a, T>(ty: &'a Type, name: &str, fields: Vec<(&str, usize)>) -> &'a [naga::StructMember] {
+            assert_eq!(ty.name.as_deref(), Some(name));
+            let TypeInner::Struct { members, span } = &ty.inner else { panic!("{name} is a struct") };
+            assert_eq!(*span as usize, size_of::<T>(), "{name} size");
+            let wgsl: Vec<_> = members
+                .iter()
+                .map(|member| (member.name.as_deref().unwrap_or_default(), member.offset as usize))
+                .collect();
+            assert_eq!(wgsl, fields, "{name} offsets");
+            members
+        }
+
+        fn element<'a, T>(module: &'a naga::Module, ty: &Type, count: Option<usize>) -> &'a Type {
+            let TypeInner::Array { base, stride, size } = ty.inner else { panic!("expected an array") };
+            assert_eq!(stride as usize, size_of::<T>());
+            if let Some(n) = count {
+                assert!(matches!(size, ArraySize::Constant(len) if len.get() as usize == n));
+            } else {
+                assert_eq!(size, ArraySize::Dynamic);
+            }
+            &module.types[base]
+        }
+
+        let bends = validate(Program::VfxDistortion);
+        record::<GpuVfxSpriteBend>(
+            element::<GpuVfxSpriteBend>(&bends, binding(&bends, "vfx_sprite_bends"), None),
+            "VfxSpriteBend",
+            offsets!(GpuVfxSpriteBend {
+                position,
+                half_width,
+                scroll,
+                rotation,
+                alpha,
+                soft,
+                strength,
+                flags,
+                padding
+            }),
+        );
+
+        let foliage = validate(Program::Foliage);
+        record::<FieldInstance>(
+            element::<FieldInstance>(&foliage, binding(&foliage, "field_plants"), None),
+            "FieldPlant",
+            offsets!(FieldInstance { position, packed }),
+        );
+
+        let beams = validate(Program::Beams);
+        let list =
+            record::<[GpuBeam; DRAWN_ROOM]>(binding(&beams, "beam_list"), "BeamList", vec![("beams", 0)]);
+        record::<GpuBeam>(
+            element::<GpuBeam>(&beams, &beams.types[list[0].ty], Some(DRAWN_ROOM)),
+            "GpuBeam",
+            offsets!(GpuBeam { apex, axis, cone, color }),
+        );
+
+        let water = validate(Program::Water);
+        let rings = record::<GpuRingEvents>(
+            binding(&water, "water_ring_events"),
+            "WaterRingEvents",
+            offsets!(GpuRingEvents { count, reach, events }),
+        );
+        // RingEvent::gpu packs two vec4s into eight consecutive floats.
+        record::<[f32; 8]>(
+            element::<[f32; 8]>(&water, &water.types[rings[2].ty], Some(MAX_RING_EVENTS)),
+            "WaterRingEvent",
+            vec![("place", 0), ("motion", size_of::<[f32; 4]>())],
+        );
+    }
+
     /// Material blocks are copied into their buffers byte for byte, so beyond their sizes, every
     /// field must sit where the WGSL struct reads it.
     #[test]
@@ -2733,6 +2991,16 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             naga::Expression::Literal(naga::Literal::U32(value)) => value,
             ref other => panic!("{name} is {other:?}, not a u32 literal"),
         }
+    }
+
+    #[test]
+    fn storm_cell_ceiling_includes_the_highest_billow() {
+        let sky = validate(Program::Sky);
+        let height = crate::sky::storm::MAX_CELL_HEIGHT;
+        assert_eq!(wgsl_f32(&sky, "CELL_MAX_HEIGHT"), height);
+        let top = height * (1.0 + 0.5 * wgsl_f32(&sky, "CELL_LIFT"));
+        assert!(top > height);
+        assert_eq!(wgsl_f32(&sky, "CELL_CEILING"), top);
     }
 
     /// The sky's optics (M6 V11) stand at the CPU model's angles: `sky.wgsl` keeps them in radians.

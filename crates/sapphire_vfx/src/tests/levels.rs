@@ -270,3 +270,33 @@ fn a_worlds_stateless_count_falls_to_none_when_nothing_plays() {
     world.clear();
     assert_eq!(world.stats().stateless, 0);
 }
+
+#[test]
+fn thinning_precedes_the_particle_cap_and_only_eligible_births_can_drop() {
+    for (count, particles, drops) in [(510, 255, 0), (511, 256, 0), (512, 256, 0), (514, 256, 1)] {
+        let mut world = world_of(vec![burst(count)], VfxBudget::WORLD_MOBILE_LOW);
+        world.set_eye(Some(Vec3::X * 40.0));
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+        assert_eq!(world.level(handle), Some(VfxLevel::Thinned));
+        world.advance(&ALL_RUN);
+        let stats = world.stats();
+        assert_eq!((stats.particles, stats.dropped_particles), (particles, drops));
+    }
+}
+
+#[test]
+fn visibility_before_the_first_step_keeps_a_distant_burst() {
+    let mut world = world_of(vec![burst(4)], BUDGET);
+    world.set_eye(Some(Vec3::X * 200.0));
+    let play = |world: &mut VfxWorld, owner| world.spawn(EffectId(0), owner, Placement::default()).unwrap();
+    let seen = play(&mut world, OwnerId(1));
+    let party = play(&mut world, OwnerId(2));
+    let far = play(&mut world, OwnerId(3));
+    world.keep_in_sight(seen);
+    world.set_party(&[OwnerId(2)]);
+    assert_eq!(world.level(seen), Some(VfxLevel::Thinned));
+    assert_eq!(world.level(party), Some(VfxLevel::Whole));
+    assert_eq!(world.level(far), Some(VfxLevel::Stopped));
+    world.advance(&ALL_RUN);
+    assert_eq!(world.stats().particles, 6);
+}

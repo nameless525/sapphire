@@ -82,9 +82,13 @@ fn stage_state(stage: &Stage<GameShow>) -> (String, String) {
 }
 
 fn picture(stage: &mut Stage<GameShow>, scale: u32, walk: &mut Walk) -> Option<Picture> {
-    take_picture(stage, 1.0, SIZE, scale)
+    let taken = take_picture(stage, 1.0, SIZE, scale)
         .map_err(|error| walk.failed.push(format!("a picture: {error}")))
-        .ok()
+        .ok();
+    if taken.is_some() && stage.show.shows_photo_mode() && !stage.renderer.stats().post.settled {
+        walk.failed.push("the picture's readback frame didn't settle the eye and flares".to_owned());
+    }
+    taken
 }
 
 impl Walk {

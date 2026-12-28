@@ -140,7 +140,8 @@ impl GpuVfxMesh {
             flags |= FLIPBOOK;
             let (columns, rows) = (book.columns as f32, book.rows as f32);
             let corner = |frame: u32| {
-                let frame = frame.min(book.columns * book.rows - 1);
+                // If the count exceeds u32, every representable frame is in range.
+                let frame = book.columns.checked_mul(book.rows).map_or(frame, |count| frame.min(count - 1));
                 [(frame % book.columns) as f32 / columns, (frame / book.columns) as f32 / rows]
             };
             let (now, next) = (corner(book.frame), corner(book.next));
@@ -200,34 +201,10 @@ impl GpuVfxMesh {
 /// The patterns at each level of a square of `size`: `VfxPattern::ALL`'s layers, each level a mean of the one
 /// above, down to one texel. Generated in code, so no art is involved.
 fn generate_patterns(size: u32) -> Vec<Vec<Vec<u8>>> {
-    let levels = u32::BITS - size.leading_zeros();
     VfxPattern::ALL
-        .map(|pattern| {
-            let at = |index: u32| (index as f32 + 0.5) / size as f32;
-            let mut mips: Vec<Vec<f32>> = Vec::with_capacity(levels as usize);
-            mips.push(
-                (0..size)
-                    .flat_map(|y| (0..size).map(move |x| (x, y)))
-                    .map(|(x, y)| pattern.coverage(at(x), at(y)))
-                    .collect(),
-            );
-            for level in 1..levels {
-                let side = (size >> level).max(1) as usize;
-                let above = &mips[level as usize - 1];
-                let mut mip = Vec::with_capacity(side * side);
-                for y in 0..side {
-                    for x in 0..side {
-                        let texel = |dx: usize, dy: usize| above[(2 * y + dy) * (2 * side) + 2 * x + dx];
-                        mip.push((texel(0, 0) + texel(1, 0) + texel(0, 1) + texel(1, 1)) * 0.25);
-                    }
-                }
-                mips.push(mip);
-            }
-            mips.into_iter()
-                .map(|mip| mip.into_iter().map(|value| (value * 255.0).round() as u8).collect())
-                .collect()
-        })
-        .to_vec()
+        .into_iter()
+        .map(|pattern| super::coverage_mips(size, |u, v| pattern.coverage(u, v)))
+        .collect()
 }
 
 /// The patterns on the GPU, every level uploaded.
@@ -281,7 +258,7 @@ pub(super) struct ShapeRange {
 }
 
 /// Every shape's triangles in one vertex buffer and one index buffer.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Shapes {
     pub(super) vertices: wgpu::Buffer,
     pub(super) indices: wgpu::Buffer,
@@ -663,12 +640,13 @@ fn buffers_group(
 
 impl MeshGpu {
     fn new(
-        device: &wgpu::Device,
+        maker: &VfxMaker,
         queue: &wgpu::Queue,
         builder: MeshBuilder,
         pipelines: MeshPipelines,
         layouts: MeshLayouts,
     ) -> Self {
+        let device = &maker.device;
         let limit = device.limits().max_storage_buffer_binding_size;
         let capacity = INITIAL_MESHES * size_of::<GpuVfxMesh>() as u64;
         let meshes = GrowableBuffer::new(device, "vfx meshes", wgpu::BufferUsages::STORAGE, capacity, limit);
@@ -687,7 +665,7 @@ impl MeshGpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let patterns = upload_patterns(device, queue);
+        let (shapes, patterns) = maker.meshes(queue);
         let stand_in = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("vfx mesh depth stand-in"),
@@ -712,7 +690,7 @@ impl MeshGpu {
         Self {
             builder,
             pipelines,
-            shapes: Shapes::new(device),
+            shapes,
             meshes,
             uniforms,
             sampler,
@@ -762,7 +740,7 @@ impl VfxMeshes {
             let (builder, layouts) = builder(maker);
             let module = shaders::module(&maker.device, Program::VfxMesh, sources);
             let pipelines = MeshPipelines::new(module);
-            self.gpu = Some(Box::new(MeshGpu::new(&maker.device, queue, builder, pipelines, layouts)));
+            self.gpu = Some(Box::new(MeshGpu::new(maker, queue, builder, pipelines, layouts)));
         }
         let gpu = self.gpu.as_mut().expect("made above");
         gpu.pipelines.build_missing(&gpu.builder, &MeshPipelines::wanted((mask, banded)), on);
@@ -823,7 +801,7 @@ impl VfxMeshes {
             let module = shaders::module(&maker.device, Program::VfxMesh, sources);
             let mut pipelines = MeshPipelines::new(module);
             pipelines.build_missing(&builder, &MeshPipelines::wanted(parts), on);
-            WarmedMeshes::Made(Box::new(MeshGpu::new(&maker.device, &queue, builder, pipelines, layouts)))
+            WarmedMeshes::Made(Box::new(MeshGpu::new(&maker, &queue, builder, pipelines, layouts)))
         }))
     }
 
@@ -967,7 +945,7 @@ impl VfxMeshes {
     /// This frame's upload and draws, `None` with no meshes to draw. `emissive` is 1 / exposure.
     pub(super) fn split_for_record(
         &mut self,
-        output: (u32, u32),
+        target: (u32, u32),
         emissive: f32,
         after_resolve: bool,
         mask: bool,
@@ -979,10 +957,10 @@ impl VfxMeshes {
         let color = gpu.pipelines.color.as_ref()?;
         let uniforms = GpuVfxMeshUniforms {
             target_size: [
-                output.0 as f32,
-                output.1 as f32,
-                1.0 / output.0.max(1) as f32,
-                1.0 / output.1.max(1) as f32,
+                target.0 as f32,
+                target.1 as f32,
+                1.0 / target.0.max(1) as f32,
+                1.0 / target.1.max(1) as f32,
             ],
             emissive,
             padding: [0.0; 3],
@@ -1246,6 +1224,13 @@ mod tests {
     }
 
     #[test]
+    fn a_large_sheet_holds_both_cells_even_when_the_frame_count_exceeds_u32() {
+        let book = VfxFlipbook { columns: 65536, rows: 65536, frame: 32768, next: 1 << 31, blend: 0.5 };
+        let packed = GpuVfxMesh::new(&VfxMesh { flipbook: Some(book), ..mesh() }).unwrap();
+        assert_eq!(packed.cells, [0.5, 0.0, 0.0, 0.5]);
+    }
+
+    #[test]
     fn a_mesh_packs_its_cells_and_flags_and_bad_values_are_made_safe() {
         let book = VfxFlipbook { columns: 4, rows: 4, frame: 5, next: 6, blend: 0.25 };
         let erosion = VfxErosion {
@@ -1264,6 +1249,9 @@ mod tests {
             ..mesh()
         })
         .expect("finite");
+        let huge = VfxFlipbook { columns: 65536, rows: 65536, frame: u32::MAX, ..book };
+        let wide = GpuVfxMesh::new(&VfxMesh { flipbook: Some(huge), ..mesh() }).expect("finite");
+        assert_eq!(wide.cells[..2], [65535.0 / 65536.0; 2]);
         assert_eq!(packed.flags, ERODES | FLIPBOOK);
         assert_eq!(packed.cells, [0.25, 0.25, 0.5, 0.25]);
         assert_eq!((packed.cell_size, packed.blend), ([0.25, 0.25], 0.25));

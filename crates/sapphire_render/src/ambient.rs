@@ -41,7 +41,7 @@
 //!    its cost is latency, which a sixth of the samples cuts by about as much. The threads' sums
 //!    pass between dispatches through a buffer of the pass's own, not workgroup memory (below,
 //!    "Cost").
-//! 2. **The prefilter** of the same faces (below, "Reflections").
+//! 2. **The prefilter** of those faces, all six once the scale settles (below, "Reflections").
 //! 3. **The relight:** atlas texels relit as sky visibility × the sky plus the bounce of the keys
 //!    the frame blends ([`FramePacket::probe_keys`]: time of day resolves keys and weights from
 //!    the hour and the grid's key hours, rule R4; the renderer never sees an hour), each key's
@@ -123,7 +123,9 @@
 //! With a grid and environment specular on, the sky cube's faces drawn each frame are prefiltered
 //! into a reflection cube's roughness mips (`cs_prefilter`; [`ReflectionSettings`] per tier): mip
 //! 0 is the sky at the ambient's scale, and each rougher mip filters the one before it with GGX's
-//! lobe for the difference of their roughnesses, 32 importance samples a texel. The environment's
+//! lobe for the difference of their roughnesses, 32 importance samples a texel. The scale depends
+//! on all six faces. When the sky catches up, or the ambient alone changes, one prefilter of all
+//! faces reconciles the moving cube's incremental work to the same scale. The environment's
 //! ambient specular reads the mip for its roughness where the grid's sky visibility along the
 //! reflection vector sees the sky, and the grid's irradiance from that direction where geometry
 //! blocks it. The cube and its prefilter are made with the first grid where environment specular
@@ -883,6 +885,8 @@ struct RelightSchedule {
     /// The last frame's keys, and the authored ambient sky the projection last ran with.
     keys: ProbeKeys,
     sky: Vec3,
+    /// Last observed ambient, including small changes deferred until the next face.
+    seen: Vec3,
     /// Slices still due since the last change, and the slice the next one is.
     remaining: u32,
     next: u32,
@@ -939,7 +943,11 @@ impl RelightSchedule {
         let faces = if arrived || reproject { 0..6 } else { faces };
         let sky_jump =
             arrived || (sky - self.sky).abs().max_element() > SKY_JUMP * sky.max(self.sky).max_element();
-        let project = sky_jump || !faces.is_empty();
+        // Accumulate slow changes against the last projection. Once a fade stops, even the
+        // remainder below the jump threshold must reach a sky whose cube now draws nothing.
+        let settled = self.seen == sky && self.sky != sky;
+        self.seen = sky;
+        let project = sky_jump || settled || !faces.is_empty();
         let changed = project || keys != self.keys;
         let jump = sky_jump
             || keys_change(&self.keys, &keys) > KEY_JUMP
@@ -1828,13 +1836,14 @@ impl Ambient {
                 let origin = grid.origin();
                 let spacing = grid.spacing.to_native();
                 let bricks = grid.bricks();
-                let atlas = atlas_layout(grid.brick_count() as u32);
+                let [x, y, z, layer_depth] = self.grid.as_ref().expect("just installed").relight.atlas;
+                let atlas = [x, y, z];
                 let texels = atlas.map(|bricks| bricks * BRICK_SIDE);
                 uniforms.grid_origin = [origin[0], origin[1], origin[2], spacing];
                 let cells = bricks.map(|bricks| (bricks * BRICK_CELLS) as f32);
                 uniforms.grid_cells = [cells[0], cells[1], cells[2], 0.0];
                 uniforms.grid_bricks = [bricks[0], bricks[1], bricks[2], 1];
-                uniforms.atlas = [atlas[0], atlas[1], atlas[2], texels[2]];
+                uniforms.atlas = [x, y, z, layer_depth];
                 let depth = texels[2] * ATLAS_SUB_VOLUMES;
                 uniforms.atlas_texel[..3]
                     .copy_from_slice(&[texels[0], texels[1], depth].map(|size| (size as f32).recip()));
@@ -1844,7 +1853,7 @@ impl Ambient {
                     bricks: grid.brick_count() as u32,
                     brick_positions: grid.brick_table.len() as u32,
                     keys: grid.key_hours.len() as u32,
-                    grid_bytes: grid_bytes(grid),
+                    grid_bytes: grid_bytes(grid, atlas),
                     ..*stats
                 };
                 tracing::info!(
@@ -2437,6 +2446,9 @@ impl Ambient {
             composing = active.schedule.frame(keys, sky, faces, cube.caught_up, eye, &active.boxes);
             if composing != 0 {
                 block.compose = active.compose_uniforms(keys);
+                // Composition must see the scale for the ambient it is accepting, even if
+                // the last change was too small to project on its own (including a capture).
+                schedule.seen = sky;
                 if !*projected {
                     schedule.reproject();
                 }
@@ -2457,9 +2469,11 @@ impl Ambient {
             let texels = [work.bricks.start * BRICK_PROBES, work.bricks.end * BRICK_PROBES];
             stats.relit_bricks = work.bricks.len() as u32;
             block.ambient.counts[2..].copy_from_slice(&[work.faces.start, work.faces.len() as u32]);
-            // The prefilter, for the faces the projection projects (whose scale mip 0 reads).
-            let faces = work.faces;
-            let projected_faces = faces.len() as u32;
+            // Mip zero bakes a scale shared by every face. Reconcile all six when an
+            // incremental turn finishes, or the projection only changed the scale.
+            let projected_faces = work.faces.len() as u32;
+            let faces =
+                if work.project && (cube.caught_up || work.faces.is_empty()) { 0..6 } else { work.faces };
             let mut prefilter = None;
             if let (Some(reflection), Some(pipeline)) =
                 (reflected.filter(|_| !faces.is_empty()), &pipelines.prefilter)
@@ -2607,17 +2621,17 @@ fn compute_frame_group(
 
 /// The atlas's bricks along each axis for `kept` bricks: rows of up to [`ATLAS_ROW`], up to
 /// [`ATLAS_ROW`] rows a layer.
-fn atlas_layout(kept: u32) -> [u32; 3] {
+fn atlas_layout(kept: u32, max_side: u32) -> [u32; 3] {
+    let row = (max_side / BRICK_SIDE).clamp(1, ATLAS_ROW);
     let kept = kept.max(1);
-    let x = kept.min(ATLAS_ROW);
-    let y = kept.div_ceil(ATLAS_ROW).min(ATLAS_ROW);
-    let z = kept.div_ceil(ATLAS_ROW * ATLAS_ROW);
+    let x = kept.min(row);
+    let y = kept.div_ceil(row).min(row);
+    let z = kept.div_ceil(row * row);
     [x, y, z]
 }
 
 /// The GPU memory a grid takes: its words, the atlas and the brick table.
-fn grid_bytes(grid: &ArchivedProbeGrid) -> u64 {
-    let atlas = atlas_layout(grid.brick_count() as u32);
+fn grid_bytes(grid: &ArchivedProbeGrid, atlas: [u32; 3]) -> u64 {
     let texels = atlas.iter().map(|&bricks| u64::from(bricks * BRICK_SIDE)).product::<u64>();
     let atlas_bytes = texels * u64::from(ATLAS_SUB_VOLUMES) * 8;
     let table_bytes = grid.brick_table.len() as u64 * 4;
@@ -2715,11 +2729,11 @@ impl GpuGrid {
     ) -> Result<Self, RenderError> {
         let kept = grid.brick_count() as u32;
         let limits = device.limits();
-        let atlas = atlas_layout(kept);
-        let texels = kept * BRICK_PROBES;
         let max_side = limits.max_texture_dimension_3d;
-        let fits = atlas[2] * BRICK_SIDE * ATLAS_SUB_VOLUMES <= max_side
-            && atlas[0] * BRICK_SIDE <= max_side
+        let atlas = atlas_layout(kept, max_side);
+        let texels = kept.checked_mul(BRICK_PROBES).ok_or(RenderError::ProbeGridTooLarge { bricks: kept })?;
+        let fits = atlas[2] <= max_side / (BRICK_SIDE * ATLAS_SUB_VOLUMES)
+            && atlas[0].max(atlas[1]) <= max_side / BRICK_SIDE
             && grid.bricks().iter().all(|&bricks| bricks <= max_side)
             && texels.div_ceil(WORKGROUP) <= limits.max_compute_workgroups_per_dimension;
         if !fits {
@@ -3387,9 +3401,12 @@ mod tests {
         assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky), work(false, 0..0, 0..10));
         assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.2), work(true, 0..0, 0..10));
         assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(false, 0..0, 0..0));
-        // A key entering at no weight is no change of the blend's light.
+        assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(true, 0..0, 0..3));
         // A reflective character's prefilter starting again (M1 C7): every face, and the bricks
         // in slices, as after any projection: from the first, since the jumps relit every brick.
+        for _ in 0..3 {
+            schedule.frame(10, 0..0, drift(0.1), sky * 1.21);
+        }
         schedule.reproject();
         assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(true, 0..6, 0..3));
         // A change while slices are due goes on from the next; once every slice has relit, the next change
@@ -3457,11 +3474,13 @@ mod tests {
 
     #[test]
     fn the_atlas_lays_bricks_in_rows_and_layers() {
-        assert_eq!(atlas_layout(0), [1, 1, 1]);
-        assert_eq!(atlas_layout(80), [64, 2, 1]);
-        assert_eq!(atlas_layout(64 * 64 + 1), [64, 64, 2]);
+        assert_eq!(atlas_layout(52, 256), [51, 2, 1]);
+        assert_eq!(atlas_layout(51 * 51 + 1, 256), [51, 51, 2]);
+        assert_eq!(atlas_layout(0, 2048), [1, 1, 1]);
+        assert_eq!(atlas_layout(80, 2048), [64, 2, 1]);
+        assert_eq!(atlas_layout(64 * 64 + 1, 2048), [64, 64, 2]);
         for kept in [1, 63, 64, 65, 4096, 5000] {
-            let [x, y, z] = atlas_layout(kept);
+            let [x, y, z] = atlas_layout(kept, 2048);
             assert!(x * y * z >= kept, "{kept} bricks fit");
         }
     }
@@ -3518,7 +3537,7 @@ mod tests {
             let index = (3 + 2) * 12 + 4;
             assert_eq!(decode(words[bounce + index / 2], index % 2 == 1), -(index as f32));
             assert_eq!(words.len(), bounce + probes * 3 * 6);
-            assert_eq!(grid_bytes(archived), {
+            assert_eq!(grid_bytes(archived, [1, 1, 1]), {
                 let atlas = 5 * 5 * 5 * 5 * 8;
                 (atlas + 2 * 4 + words.len() * 4) as u64
             });

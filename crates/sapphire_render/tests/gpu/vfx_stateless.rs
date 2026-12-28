@@ -169,6 +169,17 @@ fn the_cap_leaves_out_the_farthest_slots() {
     let stats = harness.renderer.stats().vfx;
     assert_eq!((stats.stateless_instances, stats.stateless_left_out), (1, 2));
     assert_eq!((stats.stateless_particles, stats.stateless_particles_left_out), (12, 24));
+    // The selected emitter need not be first. Unused records and invalid instances cost no upload.
+    harness.render(|packet| {
+        let invalid = at(-2.0, 4).with_wind(Vec3::NAN);
+        let mut frame = frame_of(emitter, &[instances[1].of_emitter(511), invalid]);
+        let first = frame.stateless_emitters[0];
+        frame.stateless_emitters.resize(512, first);
+        packet.vfx = frame;
+    });
+    let compact = harness.renderer.stats().vfx;
+    assert_eq!((compact.rejected, compact.stateless_instances, compact.stateless_left_out), (1, 1, 0));
+    assert_eq!(compact.stateless_bytes, stats.stateless_bytes);
 }
 
 /// A load that declares stateless effects builds their pipeline before the first frame, and the frame builds

@@ -48,7 +48,12 @@ impl DiscOnScreen {
     /// screen: the flare's step finds that out).
     pub(crate) fn new(camera: &CameraData, disc: BodyDisc) -> Option<Self> {
         let luminance = Vec3::new(0.2126, 0.7152, 0.0722).dot(disc.radiance);
-        if !(disc.angular_radius > 0.0 && luminance > 0.0 && luminance.is_finite()) {
+        // A disc reaching the projection plane has no finite forward tangent.
+        if !(disc.angular_radius > 0.0
+            && disc.angular_radius < std::f32::consts::FRAC_PI_2
+            && luminance > 0.0
+            && luminance.is_finite())
+        {
             return None;
         }
         if disc.toward.y <= -disc.angular_radius.sin() {
@@ -64,7 +69,7 @@ impl DiscOnScreen {
         // Half the NDC height per frame height; the disc is small, so its size is the one it
         // has near the view's axis.
         let radius = disc.angular_radius.tan() * focal_y(&camera.proj) * 0.5;
-        (uv.is_finite() && radius.is_finite()).then_some(Self { uv, radius, luminance })
+        (uv.is_finite() && radius.is_finite() && radius > 0.0).then_some(Self { uv, radius, luminance })
     }
 }
 
@@ -799,6 +804,9 @@ mod tests {
         assert_eq!(DiscOnScreen::new(&camera, BodyDisc { toward: Vec3::Z, ..disc }), None, "behind");
         assert_eq!(DiscOnScreen::new(&camera, BodyDisc { angular_radius: 0.0, ..disc }), None, "no disc");
         assert_eq!(DiscOnScreen::new(&camera, BodyDisc { radiance: Vec3::ZERO, ..disc }), None, "dark");
+        for angular_radius in [FRAC_PI_2, 100.0_f32.to_radians(), PI * 2.0 + 0.01] {
+            assert_eq!(DiscOnScreen::new(&camera, BodyDisc { angular_radius, ..disc }), None);
+        }
         // A disc wholly under the horizon throws none (M6 V10b); one partly under it still does.
         let low = |y: f32| BodyDisc { toward: Vec3::new(0.0, y, -1.0).normalize(), ..disc };
         assert_eq!(DiscOnScreen::new(&camera, low(-0.02)), None, "under the horizon");

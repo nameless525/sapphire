@@ -189,13 +189,19 @@ fn fs_ui(in: UiVertex) -> @location(0) vec4<f32> {
     // The sweep: a share of a turn clockwise from the quad's top, around its middle.
     var swept = 1.0;
     if (flags & UI_SWEPT) != 0u {
-        let sweep = (*quad).shape.w;
-        let turn = fract(atan2(from_middle.x, -from_middle.y) / 6.2831853);
-        let reach = length(middle_x) + length(middle_y);
-        let pixel_turn = max(reach / (6.2831853 * max(length(from_middle), 1e-3)), 1e-5);
-        let inside_sweep = clamp((sweep - turn) / pixel_turn + 0.5, 0.0, 1.0)
-            + clamp((turn - 1.0) / pixel_turn + 0.5, 0.0, 1.0);
-        swept = min(inside_sweep, 1.0);
+        let sweep = saturate((*quad).shape.w);
+        let radius = length(from_middle);
+        swept = sweep; // The exact center sees every angle.
+        if radius > 1e-6 {
+            let turn = fract(atan2(from_middle.x, -from_middle.y) / 6.2831853);
+            let reach = length(middle_x) + length(middle_y);
+            let width = clamp(reach / (6.2831853 * radius), 1e-5, 1.0);
+            // Intersect the pixel's angular interval with the sweep on both sides of the wrap.
+            let start = fract(turn - width * 0.5);
+            let end = start + width;
+            let covered = max(0.0, min(sweep, end) - start) + clamp(end - 1.0, 0.0, sweep);
+            swept = saturate(covered / width);
+        }
     }
 
     var shaded = vec4<f32>(rgb, alpha);

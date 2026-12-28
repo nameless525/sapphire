@@ -260,12 +260,25 @@ fn plays(cue: &CueEvent, footed: &[ActorId]) -> bool {
     cue.cue != Name::new(STEP) || !footed.contains(&cue.actor)
 }
 
+/// The requested dev loads, independent of which optional names the current library can resolve.
+#[cfg(any(test, feature = "dev"))]
+#[derive(Default)]
+struct Loads {
+    heavy: bool,
+    ribbons: bool,
+    meshes: bool,
+    lit: bool,
+    hazy: bool,
+}
+
 /// What's firing, and what it fires into that the scene doesn't hold itself.
 pub struct CueShow {
     table: CueTable,
     /// The sounds of the table it started with: what an app loads for it, once.
     #[cfg(any(test, feature = "dev"))]
     loaded_sounds: Vec<sapphire_assets::AssetId>,
+    #[cfg(any(test, feature = "dev"))]
+    loads: Loads,
     /// The presets a dev build lays on every fighter each step (M6 N10, [`Self::set_heavy`]): none, off.
     #[cfg(any(test, feature = "dev"))]
     heavy: Vec<sapphire_vfx::EffectId>,
@@ -342,6 +355,24 @@ impl CueShow {
         Self::with_table(sapphire_cues::default_table(), VfxLibrary::default_effects(), budget, presets)
     }
 
+    /// Loads the cooked effects named by the shipped cue table before resolving its rows. Both the
+    /// game and the sandbox use the compiled-in library only when the table names none.
+    pub fn load_effects(
+        content: &mut sapphire_stage::Content,
+    ) -> Result<VfxLibrary, sapphire_platform::AppInitError> {
+        Self::effects_for(&sapphire_cues::default_table(), |id| content.load_effects(id))
+    }
+
+    fn effects_for<E>(
+        table: &CueTable,
+        load: impl FnOnce(sapphire_assets::AssetId) -> Result<VfxLibrary, E>,
+    ) -> Result<VfxLibrary, E> {
+        match table.effect_library() {
+            Some(id) => load(id),
+            None => Ok(VfxLibrary::default_effects()),
+        }
+    }
+
     /// The shipped table, firing `effects` within `budget`. An error names a row they don't have.
     pub(crate) fn with_effects(
         effects: VfxLibrary,
@@ -363,6 +394,8 @@ impl CueShow {
         Ok(Self {
             #[cfg(any(test, feature = "dev"))]
             loaded_sounds: table.sound_cues(),
+            #[cfg(any(test, feature = "dev"))]
+            loads: Loads::default(),
             #[cfg(any(test, feature = "dev"))]
             heavy: Vec::new(),
             #[cfg(any(test, feature = "dev"))]
@@ -449,18 +482,10 @@ impl CueShow {
     /// Plays effects within `budget` from now on: a quality tier's change, at a pause or a wipe (M4 T3). Effects
     /// playing end.
     pub(crate) fn set_budget(&mut self, budget: VfxBudget) {
-        if self.world.budget() == budget {
-            return;
-        }
-        self.world.set_budget(budget);
-        // The pool discarded every old effect. Recompute the enabled loads from its new limits.
-        #[cfg(any(test, feature = "dev"))]
-        {
-            self.set_ribbons(self.ribbons.is_some());
-            self.set_mesh_particles(self.meshes.is_some());
-            self.set_lit(self.lit.is_some());
-            self.set_hazy(self.hazy.is_some());
-            self.heavy_events = self.world.stats().events;
+        if self.world.budget() != budget {
+            self.world.set_budget(budget);
+            #[cfg(any(test, feature = "dev"))]
+            self.refresh_loads();
         }
     }
 
@@ -701,6 +726,7 @@ impl CueShow {
     /// `fight-effects-heavy`'s load. Their bursts end by themselves; a library without one of them lays the rest.
     #[cfg(any(test, feature = "dev"))]
     pub(crate) fn set_heavy(&mut self, on: bool) {
+        self.loads.heavy = on;
         self.heavy.clear();
         self.heavy_events = self.world.stats().events;
         if on {
@@ -758,6 +784,7 @@ impl CueShow {
     /// A library without either lays none.
     #[cfg(any(test, feature = "dev"))]
     pub(crate) fn set_ribbons(&mut self, on: bool) {
+        self.loads.ribbons = on;
         for (_, handles) in self.ribboned.drain(..) {
             for handle in handles.into_iter().flatten() {
                 self.world.stop(handle);
@@ -819,6 +846,7 @@ impl CueShow {
     /// particles, at most [`FOOTED`]: 5, 4, 2 and 1 down the tiers. A library without either lays none.
     #[cfg(any(test, feature = "dev"))]
     pub(crate) fn set_mesh_particles(&mut self, on: bool) {
+        self.loads.meshes = on;
         for (_, handles) in self.meshed.drain(..) {
             for handle in handles.into_iter().flatten() {
                 self.world.stop(handle);
@@ -875,6 +903,7 @@ impl CueShow {
     /// none.
     #[cfg(any(test, feature = "dev"))]
     pub(crate) fn set_lit(&mut self, on: bool) {
+        self.loads.lit = on;
         for (_, handle) in self.lit_laid.drain(..) {
             if let Some(handle) = handle {
                 self.world.stop(handle);
@@ -899,6 +928,7 @@ impl CueShow {
     /// The `sprite-bends` probe's load. A library without it lays none.
     #[cfg(any(test, feature = "dev"))]
     pub(crate) fn set_hazy(&mut self, on: bool) {
+        self.loads.hazy = on;
         for (_, handle) in self.hazy_laid.drain(..) {
             if let Some(handle) = handle {
                 self.world.stop(handle);
@@ -1072,7 +1102,19 @@ impl CueShow {
         self.dispatcher.resolve(&self.table, &effects, presets, &self.shakes.tuning)?;
         self.trails.take_effects(&effects);
         self.world.set_library(effects);
+        self.refresh_loads();
         Ok(())
+    }
+
+    /// After the world clears its old handles, resolve every active load and size it again against
+    /// the new emitter counts and the current tier, before the renderer asks what can play.
+    #[cfg(any(test, feature = "dev"))]
+    fn refresh_loads(&mut self) {
+        self.set_heavy(self.loads.heavy);
+        self.set_ribbons(self.loads.ribbons);
+        self.set_mesh_particles(self.loads.meshes);
+        self.set_lit(self.loads.lit);
+        self.set_hazy(self.loads.hazy);
     }
 
     /// Takes new camera tuning, or says why not: the table names a shake it doesn't have. A shake's ID is
@@ -1762,6 +1804,79 @@ mod tests {
         show.take_effects(VfxLibrary::default_effects(), &presets).expect("the same names");
         let ((), counts) = sapphire_core::alloc::count_in_scope(|| show.prepare(&large));
         assert_eq!(counts.allocations, 0);
+    }
+
+    #[test]
+    fn a_fight_loads_the_named_library_before_resolving_its_rows() {
+        let id = sapphire_assets::AssetId::from_bytes([7; 16]);
+        let table = CueTable::from_ron(
+            r#"(type: "sapphire::cues::CueTable", version: 1, data: (
+            rows: [(cue: "hit_landed", effects: [(effect: "ember_hit")])]))"#,
+        )
+        .expect("a table");
+        let fallback = CueShow::effects_for::<()>(&table, |_| panic!("no ID")).expect("built in");
+        assert_eq!(fallback, VfxLibrary::default_effects());
+        let table = table.with_effect_library(Some(id));
+        assert_eq!(CueShow::effects_for(&table, Err).expect_err("missing asset"), id);
+        let effects = CueShow::effects_for::<()>(&table, |asked| {
+            assert_eq!(asked, id);
+            let mut effects = fallback.effects().to_vec();
+            let mut ember =
+                effects.iter().find(|effect| effect.name == "cut_spark").expect("shipped").clone();
+            ember.name = "ember_hit".into();
+            effects.push(ember);
+            Ok(VfxLibrary::new(effects).expect("custom"))
+        })
+        .expect("loads");
+        let presets = ScreenLibrary::default_effects();
+        let show = CueShow::with_table(table, effects, VfxBudget::DESKTOP_LOW, &presets).expect("resolves");
+        assert!(show.playable().expect("a row").find("ember_hit").is_some());
+    }
+
+    #[test]
+    fn edited_loads_match_a_fresh_fight_after_reordering_removal_and_a_tier_change() {
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let presets = ScreenLibrary::default_effects();
+        let scenario = find_scenario(&SCENARIOS, crate::arena::THREE_KINDS_SCENARIO).expect("listed");
+        let (sim, _) = scenario.start(scenario.config).expect("sets up");
+        let loaded = |library, budget| {
+            let mut show = CueShow::with_table(sapphire_cues::default_table(), library, budget, &presets)
+                .expect("resolves");
+            show.set_heavy(true);
+            show.set_ribbons(true);
+            show.set_mesh_particles(true);
+            show.set_lit(true);
+            show.set_hazy(true);
+            show
+        };
+        let high = VfxBudget::DESKTOP_HIGH;
+        let mut show = loaded(VfxLibrary::default_effects(), high);
+        show.lay_hazy(&sim);
+        assert!(!show.hazy_laid.is_empty());
+        let mut effects = show.world.library().effects().to_vec();
+        effects.reverse();
+        let haze = effects.iter_mut().find(|effect| effect.name == "heat_haze").expect("shipped");
+        haze.emitters[0].spawn = sapphire_vfx::Spawn::Rate { per_second: 6.0, duration: 0.0 };
+        let edited = VfxLibrary::new(effects.clone()).expect("valid");
+        effects.retain(|effect| effect.name != "heat_haze");
+        let absent = VfxLibrary::new(effects).expect("optional load removed");
+        for library in [edited.clone(), absent, edited] {
+            show.take_effects(library.clone(), &presets).expect("rows still resolve");
+            assert!(show.hazy_laid.is_empty());
+            for budget in [high, VfxBudget::MOBILE_HIGH] {
+                show.set_budget(budget);
+                let fresh = loaded(library.clone(), budget);
+                assert_eq!(show.playable(), fresh.playable());
+                assert_eq!(show.heavy, fresh.heavy);
+                assert_eq!((show.ribbons, show.ribbon_fighters), (fresh.ribbons, fresh.ribbon_fighters));
+                assert_eq!((show.meshes, show.mesh_fighters), (fresh.meshes, fresh.mesh_fighters));
+                assert_eq!((show.lit, show.lit_fighters), (fresh.lit, fresh.lit_fighters));
+                assert_eq!((show.hazy, show.hazy_fighters), (fresh.hazy, fresh.hazy_fighters));
+            }
+        }
+        show.lay_hazy(&sim);
+        assert!(!show.hazy_laid.is_empty(), "the missing name came back");
     }
 
     /// New effects reach what plays a fight's, as long as the table still finds its names.

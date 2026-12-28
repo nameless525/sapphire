@@ -148,6 +148,8 @@ pub fn picture_render_scale(size: (u32, u32), budget: u64) -> f32 {
 pub struct PhotoChoices {
     pub distance: usize,
     pub focus: usize,
+    /// Whether the renderer currently supports focus in the main view.
+    pub focus_available: bool,
     pub look: usize,
     pub hour: usize,
     pub weather: usize,
@@ -157,16 +159,31 @@ pub struct PhotoChoices {
 impl Default for PhotoChoices {
     /// Everything as the world has it, the camera at its middle distance.
     fn default() -> Self {
-        Self { distance: 1, focus: 0, look: 0, hour: 0, weather: 0, expression: 0 }
+        Self { distance: 1, focus: 0, focus_available: true, look: 0, hour: 0, weather: 0, expression: 0 }
     }
 }
 
 impl PhotoChoices {
+    fn follow_renderer(&mut self, settings: &sapphire_render::RenderSettings) {
+        self.focus_available = settings.depth_of_field.with_temporal(settings.temporal).view;
+    }
+
+    fn focus_name(self) -> &'static str {
+        if self.focus_available { FOCUSES[self.focus] } else { "unavailable" }
+    }
+
+    /// Active choices at the current tier. Keep a disabled focus row in the controller's
+    /// order so its localized explanation can still be read.
+    #[must_use]
+    pub fn active_count(self, ask: PhotoAsk, has: impl Fn(&str) -> bool) -> usize {
+        if ask == PhotoAsk::Focus && !self.focus_available { 0 } else { Self::count(ask, has) }
+    }
+
     /// Steps the choice `ask` names on, round to its first, past any weather whose state the document hasn't
     /// (`has` says whether it has a state, by name). Nothing for a turn or a picture.
     pub fn step(&mut self, ask: PhotoAsk, has: impl Fn(&str) -> bool) {
         let count = Self::listed(ask);
-        if count == 0 {
+        if count == 0 || (ask == PhotoAsk::Focus && !self.focus_available) {
             return;
         }
         if ask == PhotoAsk::Weather {
@@ -189,7 +206,7 @@ impl PhotoChoices {
         *place = (*place + 1) % count;
     }
 
-    /// How many choices the row asking `ask` steps through, a weather's only those whose state the document has
+    /// Choice count with focus available. A weather row counts only states the document has
     /// (`has`, as for [`Self::step`]): none for a turn or a picture.
     #[must_use]
     pub fn count(ask: PhotoAsk, has: impl Fn(&str) -> bool) -> usize {
@@ -215,7 +232,7 @@ impl PhotoChoices {
     /// Shows each choice by name in `model`, allocating nothing once the model has held a longer name.
     pub fn show(&self, model: &mut PhotoModel) {
         PhotoModel::show(&mut model.distance, "distance", DISTANCES[self.distance].0);
-        PhotoModel::show(&mut model.focus, "focus", FOCUSES[self.focus]);
+        PhotoModel::show(&mut model.focus, "focus", self.focus_name());
         PhotoModel::show(&mut model.look, "look", LOOKS[self.look]);
         PhotoModel::show(&mut model.hour, "hour", HOURS[self.hour].0);
         PhotoModel::show(&mut model.weather, "weather", WEATHERS[self.weather].0);
@@ -380,7 +397,7 @@ impl PhotoMode {
         for grade in [&mut post.grade_a, &mut post.grade_b] {
             *grade = look(LOOKS[self.choices.look], *grade);
         }
-        match FOCUSES[self.choices.focus] {
+        match self.choices.focus_name() {
             "character" => {
                 post.focus = Focus { distance: subject, sharp: 0.35, near: 0.6, far: 4.0, blur: 0.012 };
             }
@@ -457,6 +474,9 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
         }
         (true, true) => {}
     }
+    if let Some(photo) = stage.show.photo.as_deref_mut() {
+        photo.choices.follow_renderer(stage.renderer.settings());
+    }
     let turned = stage.show.menus().map_or(Vec2::ZERO, game_ui::menus::GameMenus::turned);
     let mut picture = false;
     for index in 0..stage.show.photo_asked.len() {
@@ -485,8 +505,6 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
         stage.show.pictures.saved = Saved::Failed;
     } else if picture && let Some((pictures, size)) = pictures {
         let scale = picture_scale(Os::CURRENT);
-        // The picture is a frame of its own, so it settles as the window's frames do.
-        stage.renderer.settle_eye();
         let taken = take_picture(stage, alpha, size, scale);
         match taken {
             Ok(taken) => {
@@ -628,13 +646,22 @@ pub fn take_picture<H: FrameHooks<GameShow>>(
     if pinned < 1.0 {
         tracing::info!(target: LOG_TARGET, width, height, scale = pinned, "the picture is drawn smaller and upscaled");
     }
+    let settle = stage.show.shows_photo_mode();
     stage.show.taking_picture = true;
     let drawn = stage.draw_aside(pinned, |stage| {
-        for _ in 0..PICTURE_FRAMES {
-            stage.render(&view, alpha, |_, _| {})?;
-        }
         let readback = Readback::new(&stage.gpu, width, height);
-        stage.render(&view, alpha, |graph, target| readback.record(graph, target))?;
+        for sample in 0..=PICTURE_FRAMES {
+            // Each render consumes the request. With the clock stopped, the eye and flares must
+            // still follow the resolving picture, including the frame we actually read.
+            if settle {
+                stage.renderer.settle_eye();
+            }
+            stage.render(&view, alpha, |graph, target| {
+                if sample == PICTURE_FRAMES {
+                    readback.record(graph, target);
+                }
+            })?;
+        }
         stage.check_gpu()?;
         readback.read(&stage.gpu).map_err(AppInitError::msg)
     });
@@ -701,6 +728,28 @@ mod tests {
             (model.weather.as_str(), model.expression.as_str()),
             ("photo-weather-clear", "photo-expression-happy")
         );
+    }
+
+    #[test]
+    fn focus_choices_follow_the_main_view_across_tiers() {
+        use sapphire_render::quality::{TierId, TierTable};
+        let mut choices = PhotoChoices::default();
+        let mut model = PhotoModel::default();
+        let tiers = TierTable::shipped();
+        choices.step(PhotoAsk::Focus, |_| true);
+        for id in [TierId::MobileHigh, TierId::MobileLow] {
+            choices.follow_renderer(&tiers.get(id).render_settings());
+            assert_eq!(choices.active_count(PhotoAsk::Focus, |_| true), 0);
+            choices.step(PhotoAsk::Focus, |_| true);
+            choices.show(&mut model);
+            assert_eq!(model.focus, "photo-focus-unavailable");
+        }
+        for id in [TierId::DesktopLow, TierId::DesktopHigh] {
+            choices.follow_renderer(&tiers.get(id).render_settings());
+            assert_eq!(choices.active_count(PhotoAsk::Focus, |_| true), 3);
+            choices.show(&mut model);
+            assert_eq!(model.focus, "photo-focus-character");
+        }
     }
 
     /// A weather whose state the document hasn't is passed over as the row steps, and isn't counted.

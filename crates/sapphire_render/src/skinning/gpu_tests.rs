@@ -603,9 +603,13 @@ struct Skinner {
 
 impl Skinner {
     fn new(limit: u64) -> Self {
+        Self::with_settings(limit, every_pose())
+    }
+
+    fn with_settings(limit: u64, settings: RenderSettings) -> Self {
         let gpu = gpu();
         let mut renderer =
-            Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb, every_pose()).expect("renderer");
+            Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb, settings).expect("renderer");
         renderer.limit_buffers(1024, 1024, None, Some(limit));
         let view = target(&gpu, (64, 64)).create_view(&Default::default());
         Self { gpu, renderer, packets: FramePacketRing::new(), executor: GraphExecutor::new(), view }
@@ -1044,4 +1048,77 @@ fn an_unplaced_instance_removed_under_a_hold_is_forgotten() {
     assert!(frame(true, &[], &[1]).0, "the one waiting leaves under the hold");
     assert!(frame(true, &[2], &[0]).0, "and the one placed, for another");
     assert_eq!(frame(false, &[], &[]), (false, 1, 0), "which has its room");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn hidden_poses_survive_lost_compaction_and_return_within_the_frame_limit() {
+    let mut rng = Rng(71);
+    let mesh = random_mesh(&mut rng, 200, 40, PositionFormat::Unorm16);
+    let settings = RenderSettings { view_culling: CullingMode::FrustumOnly, ..every_pose() };
+    let mut skinner = Skinner::with_settings(2032, settings);
+    let handle = upload(&mut skinner.renderer, &mesh);
+    let poses = [random_pose(&mut rng, &mesh), random_pose(&mut rng, &mesh)];
+    let place = |skinner: &mut Skinner, hidden: bool, pose: bool| {
+        let packet = skinner.packets.begin();
+        packet.views.push(ViewData::new(camera(1.0)));
+        for (slot, (palette, weights)) in poses.iter().enumerate() {
+            let id = InstanceId(slot as u64);
+            let transform = if hidden { Mat4::from_translation(Vec3::X * 10000.0) } else { Mat4::IDENTITY };
+            packet.instances.changed.push(MeshInstance { id, mesh: handle, transform });
+            if pose {
+                packet.push_skinned(id, palette.iter().copied(), weights.iter().copied());
+            }
+        }
+        skinner.renderer.prepare(&skinner.gpu, skinner.packets.current());
+    };
+    // The two hidden poses alone overflow the limit. No uploaded palette
+    // survives compaction. Dropping the graph must give both back.
+    place(&mut skinner, true, true);
+    {
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &skinner.view);
+        skinner.renderer.record(&mut graph, target);
+    }
+    place(&mut skinner, true, false);
+    skinner.run();
+    assert_eq!(skinner.renderer.skinning().stats().skinned, 0);
+    place(&mut skinner, false, false);
+    let (_, words) = skinner.run();
+    assert!(skinner.error(&words, 0, &mesh, &poses[0]).is_some_and(|error| error < 2e-6));
+    assert!(skinner.renderer.skinning().outputs().get(1).is_none(), "no uninitialized draw");
+    let (stats, words) = skinner.frame(&[], &[]);
+    assert_eq!(stats.deferred_poses, 1);
+    assert!(skinner.error(&words, 1, &mesh, &poses[1]).is_some_and(|error| error < 2e-6));
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn viewless_removals_release_queued_skin_data_without_a_record() {
+    let mut rng = Rng(79);
+    let mesh = random_mesh(&mut rng, 200, 40, PositionFormat::Unorm16);
+    let mut skinner = Skinner::new(2032);
+    let handle = upload(&mut skinner.renderer, &mesh);
+    let pose = random_pose(&mut rng, &mesh);
+    for id in 0..20 {
+        let packet = skinner.packets.begin();
+        if id > 1 {
+            packet.instances.removed.push(InstanceId(id - 1));
+        }
+        packet.instances.changed.push(MeshInstance {
+            id: InstanceId(id),
+            mesh: handle,
+            transform: Mat4::IDENTITY,
+        });
+        packet.push_skinned(InstanceId(id), pose.0.iter().copied(), pose.1.iter().copied());
+        skinner.renderer.prepare(&skinner.gpu, skinner.packets.current());
+        let skins = skinner.renderer.skinning();
+        assert!(skins.queued.len() <= 4 && skins.palettes.len() <= 4 * pose.0.len());
+        assert!(skins.weights.len() <= 4 * pose.1.len());
+    }
+    let packet = skinner.packets.begin();
+    packet.instances.removed.push(InstanceId(19));
+    skinner.renderer.prepare(&skinner.gpu, skinner.packets.current());
+    let (_, words) = skinner.frame(&[], &[]);
+    assert!(skinner.error(&words, 0, &mesh, &pose).is_some_and(|error| error < 2e-6));
 }

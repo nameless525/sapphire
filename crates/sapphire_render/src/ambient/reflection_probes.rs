@@ -23,7 +23,7 @@
 //! A probe's cube is its keys blended by the frame's weights ([`FramePacket::reflection_keys`], the same
 //! blend as the probe grid's), plus the live sky toward each texel times the texel's baked sky share, at the
 //! ambient's scale (`cs_compose`), then prefiltered level by level (`cs_prefilter`, the reflection cube's).
-//! A probe is out of date when the keys' weights change, when the authored sky jumps, and while the sky
+//! A probe is out of date when the keys' weights change, when the authored sky jumps or settles, and while the sky
 //! cube redraws its faces after a jump, until it has caught up ([`ComposeSchedule`]; a jump of the ambient's
 //! sky alone, which the cube doesn't draw, has it caught up at once, M6 line 51); one is composed a frame, the
 //! oldest first and the nearest the camera among equals, so after a jump the nearest goes first and a slowly
@@ -204,8 +204,13 @@ impl CellTable {
         let mut side = CELL_SIDE;
         let dims = loop {
             let dims = (extent / side).ceil().max(Vec3::ONE).as_uvec3();
-            let cells = (dims.x as usize) * (dims.y as usize) * (dims.z as usize);
-            if cells <= MAX_CELLS && dims.max_element() <= max_side {
+            if dims.max_element() <= max_side
+                && dims
+                    .to_array()
+                    .into_iter()
+                    .try_fold(1u32, u32::checked_mul)
+                    .is_some_and(|cells| cells as usize <= MAX_CELLS)
+            {
                 break dims;
             }
             if dims == glam::UVec3::ONE {
@@ -337,13 +342,13 @@ pub(crate) struct ComposeSchedule {
     /// The keys and authored sky the last frame composed against.
     keys: ProbeKeys,
     sky: Vec3,
+    /// Last ambient seen, including changes too small to recompose during a fade.
+    seen: Vec3,
     /// Sky cube faces still to redraw since the sky jumped, while every frame is a change: none once the cube has
     /// caught up, which a jump of the ambient's sky alone, which the cube doesn't draw, leaves it (M6 line 51).
     settling: u32,
-    /// The sky cube still shows the sky from before a jump on some face ([`Self::follow_cube`]), and the probes
-    /// last composed while it did, as bits (M6 Z3).
+    /// The sky cube still shows the sky from before a jump on some face ([`Self::follow_cube`]).
     turning: bool,
-    stale: u64,
     /// Mobile-Low's: the hour's slow moves change nothing; only jumps do.
     frozen: bool,
     /// Compose every probe out of date in the next frame: a set just shown, or a capture's.
@@ -368,7 +373,7 @@ impl ComposeSchedule {
             sky: Vec3::ZERO,
             settling: 0,
             turning: false,
-            stale: 0,
+            seen: Vec3::ZERO,
             frozen,
             finish: true,
             unmade: (1 << count) - 1,
@@ -405,44 +410,17 @@ impl ComposeSchedule {
         self.composed[..self.count].iter().any(|&composed| composed < self.epoch)
     }
 
-    /// Before [`Self::frame`]: whether the sky cube, with the faces this frame draws, still shows the sky from before
-    /// a jump on some face, `turning` (M6 Z3). A probe composed while it does keeps part of that sky, so it's out of
-    /// date once none does, and no other is: a set shown as the sky jumps with it, a trip's whose probes were in
-    /// first, is made again where it was made too early, and one shown under a sky that had settled isn't.
+    /// When the last old face goes, every probe already composed still holds some of the
+    /// previous sky, including probes that were current throughout the turn.
     pub(crate) fn follow_cube(&mut self, turning: bool) {
+        if self.turning && !turning {
+            self.epoch += 1;
+        }
         self.turning = turning;
-        if turning || self.stale == 0 {
-            return;
-        }
-        let stale = std::mem::take(&mut self.stale);
-        self.epoch += 1;
-        for (probe, composed) in self.composed[..self.count].iter_mut().enumerate() {
-            if *composed + 1 == self.epoch && stale & (1 << probe) == 0 {
-                *composed = self.epoch;
-            }
-        }
     }
 
     /// The probes a frame composes, as bits (probe `i` at bit `i`), after [`Self::follow_cube`].
     pub(crate) fn frame(
-        &mut self,
-        keys: ProbeKeys,
-        sky: Vec3,
-        faces: u32,
-        caught_up: bool,
-        eye: Option<Vec3>,
-        boxes: &[ProbeBox],
-    ) -> u64 {
-        let bits = self.due(keys, sky, faces, caught_up, eye, boxes);
-        self.stale = if self.turning { self.stale | bits } else { self.stale & !bits };
-        bits
-    }
-
-    /// The probes a frame composes: the frame blends `keys` under the authored ambient sky `sky`, its sky cube
-    /// drew `faces` faces and then has `caught_up` (no face due: since M6 line 51 a still cube draws none, so the
-    /// faces alone never tell a jump the cube has nothing to draw for), and its camera is at `eye`; `boxes` are the
-    /// probes'.
-    fn due(
         &mut self,
         keys: ProbeKeys,
         sky: Vec3,
@@ -460,11 +438,21 @@ impl ComposeSchedule {
             self.composed = [0; MAX_PROBES];
             self.settling = self.settling.max(u32::from(sky_jump) * SKY_FACES);
         }
-        if jump || self.settling > 0 || (!self.frozen && keys != self.keys) {
+        // A still cube can draw no face for an entire ambient fade. Accumulate its drift
+        // against the last accepted input, then flush the remainder on a still or capture frame.
+        let settled = !self.frozen && sky != self.sky && (self.seen == sky || self.finish);
+        let refreshed = caught_up && faces > 0 && (!self.frozen || faces == SKY_FACES);
+        if jump || settled || refreshed || self.settling > 0 || (!self.frozen && keys != self.keys) {
             self.epoch += 1;
+            self.sky = sky;
+        }
+        // Mobile-Low freezes slow drift and reacts only to jumps between frames.
+        if first || self.frozen {
+            self.sky = sky;
         }
         self.settling = if caught_up { 0 } else { self.settling.saturating_sub(faces) };
-        (self.keys, self.sky) = (keys, sky);
+        self.keys = keys;
+        self.seen = sky;
         let epoch = self.epoch;
         if std::mem::take(&mut self.finish) {
             let mut bits = 0;
@@ -1023,6 +1011,9 @@ mod tests {
         }
         assert_eq!(CellTable::build(&[street], 4096).expect("fits").side, 1.0, "within both at 1 m");
         assert!(CellTable::build(&[street], 0).is_none());
+        let vast = probe(Vec3::ZERO, Vec3::ZERO, Vec3::splat(1e12));
+        let table = CellTable::build(&[vast], 256).expect("coarsens before multiplying");
+        assert!(table.cells.len() <= MAX_CELLS);
         let endless = probe(Vec3::ZERO, Vec3::ZERO, Vec3::new(f32::INFINITY, 3.0, 2.0));
         assert!(CellTable::build(&[endless], 2048).is_none());
     }
@@ -1241,7 +1232,7 @@ mod tests {
                 assert_eq!(frames.iter().map(|bits| bits.count_ones()).sum::<u32>(), composed, "{case}");
                 assert!(frames[2..].iter().all(|bits| bits.count_ones() <= 1), "{case}: one a frame after");
                 assert!(frames[2..turning.max(2)].iter().all(|&bits| bits == 0), "{case}: none too early");
-                assert!(!schedule.any_due() && schedule.stale == 0, "{case}");
+                assert!(!schedule.any_due() && !schedule.turning, "{case}");
             }
         }
         // Made at once, as a capture or a stand makes it, it's the same.
@@ -1251,6 +1242,29 @@ mod tests {
         schedule.follow_cube(false);
         let again = (0..8).map(|_| schedule.frame(keys(0, 1, 0.3), Vec3::ONE, 1, false, eye, &boxes));
         assert_eq!(again.fold(0, |all, bits| all | bits), 0xff);
+    }
+
+    #[test]
+    fn settled_probes_follow_a_new_gradient_and_a_slow_ambient_fade() {
+        let boxes = [probe(Vec3::ZERO, Vec3::splat(-1.0), Vec3::ONE)];
+        let keys = keys(0, 1, 0.3);
+        for frozen in [false, true] {
+            let mut schedule = ComposeSchedule::new(1, frozen);
+            assert_eq!(schedule.frame(keys, Vec3::ONE, 6, true, None, &boxes), 1);
+            schedule.follow_cube(true);
+            assert_eq!(schedule.frame(keys, Vec3::ONE, 1, false, None, &boxes), 0);
+            schedule.follow_cube(false);
+            assert_eq!(schedule.frame(keys, Vec3::ONE, 1, false, None, &boxes), 1);
+            let mut updates = 0;
+            for step in 1..=14 {
+                let sky = Vec3::splat(1.0 + 0.01 * step as f32);
+                updates += schedule.frame(keys, sky, 0, true, None, &boxes);
+            }
+            assert_eq!(updates > 0, !frozen);
+            let sky = Vec3::splat(1.0 + 0.01 * 14.0);
+            assert_eq!(schedule.frame(keys, sky, 0, true, None, &boxes), u64::from(!frozen));
+            assert_eq!(schedule.frame(keys, sky, 0, true, None, &boxes), 0);
+        }
     }
 
     #[test]

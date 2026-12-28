@@ -438,6 +438,8 @@ pub(crate) struct TextureLevels {
     streaming: Option<TextureStreaming>,
     /// The coverage estimate last read ([`sapphire_render::TextureCoverageFrame::frame`]).
     seen: u64,
+    /// The current plan cannot fit even the tails beside non-reclaimable bytes.
+    tails_over_pool: bool,
     stats: TextureStreamingStats,
     /// Scratch, kept so a steady frame allocates nothing.
     order: Vec<(Rank, AssetId)>,
@@ -802,6 +804,7 @@ impl TextureLevels {
     /// material binds whole, as before the streamer.
     pub(crate) fn set_streaming(&mut self, streaming: Option<TextureStreaming>) {
         self.streaming = streaming;
+        self.tails_over_pool = false;
     }
 
     pub(crate) fn streaming(&self) -> Option<TextureStreaming> {
@@ -1231,7 +1234,8 @@ impl TextureLevels {
         // starts fit beside everything the server holds. A pool too small for the tails and that is a
         // configuration error, counted and logged, which no plan can take back.
         let room = streaming.pool.saturating_sub(in_use.saturating_sub(counted));
-        if tails > room {
+        self.tails_over_pool = tails > room;
+        if self.tails_over_pool {
             if self.stats.tails_over_pool == 0 {
                 tracing::error!(
                     target: LOG_TARGET,
@@ -1468,7 +1472,7 @@ impl TextureLevels {
     /// after [`ARRIVAL_HOLD`] updates of an arrival whatever they hold, so no fault holds a wipe for ever.
     pub(crate) fn at_plan(&self, shape: impl Fn(AssetId) -> Option<Shape>) -> bool {
         self.streaming.is_none()
-            || self.stats.tails_over_pool > 0
+            || self.tails_over_pool
             || self.arrival_updates >= ARRIVAL_HOLD
             || self.plan_reached(shape)
     }

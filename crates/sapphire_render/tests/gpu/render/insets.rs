@@ -49,6 +49,10 @@ impl Showcase {
 
     /// Draws a frame, returning how many insets it drew and the linear color at the sphere's center.
     fn frame(&mut self, gpu: &GpuContext) -> (u32, [f32; 3]) {
+        self.frame_with(gpu, Some(&[InstanceId(SPHERE)]), false)
+    }
+
+    fn frame_with(&mut self, gpu: &GpuContext, ids: Option<&[InstanceId]>, hold: bool) -> (u32, [f32; 3]) {
         let frames = &mut self.frames;
         let packet = frames.packets.begin();
         packet.views.push(ViewData::new(self.camera));
@@ -60,13 +64,17 @@ impl Showcase {
             packet.instances.changed.push(instance(SPHERE, self.mesh, Mat4::IDENTITY));
         }
         let inset = InsetView::new(1, self.camera, SIZE, frames.ambient);
-        packet.push_inset(inset, [InstanceId(SPHERE)]);
+        if let Some(ids) = ids {
+            packet.push_inset(inset, ids.iter().copied());
+        }
+        packet.hold_scene = hold;
         packet.ui.clone_from(&self.ui);
         frames.renderer.prepare(gpu, frames.packets.current());
         let drawn = frames.renderer.stats().insets.drawn;
         let mut graph = FrameGraph::new();
         let target = graph.import_texture("target", &self.view);
-        frames.renderer.record(&mut graph, target).expect("a view and a target");
+        let recorded = frames.renderer.record(&mut graph, target);
+        assert!(hold || recorded.is_some());
         frames.graph.execute(gpu, graph).expect("a valid graph");
         let pixels = read_back(gpu, &self.texture);
         (drawn, linear_at(&pixels, SIZE, SIZE.0 as usize / 2))
@@ -87,6 +95,64 @@ fn bluest(rgb: [f32; 3]) -> bool {
     rgb[2] > 0.5 && rgb[0] < 0.1 && rgb[1] < 0.1
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_still_inset_follows_membership_and_retires_when_a_held_menu_drops_it() {
+    let gpu = gpu();
+    let mut showcase = Showcase::new(&gpu);
+    let sphere = [InstanceId(SPHERE)];
+    assert!(reddest(showcase.frame(&gpu).1));
+    let (drawn, center) = showcase.frame_with(&gpu, Some(&[InstanceId(99)]), false);
+    assert_eq!(drawn, 1, "same range but another instance");
+    assert!(center.iter().all(|&c| c < 0.02), "empty backdrop: {center:?}");
+    assert_eq!(showcase.frame_with(&gpu, Some(&[]), false).0, 1);
+    assert_eq!(showcase.frame_with(&gpu, Some(&[]), false).0, 0);
+    assert!(reddest(showcase.frame_with(&gpu, Some(&sphere), true).1));
+    assert_eq!(showcase.frame_with(&gpu, Some(&sphere), true).0, 0);
+    showcase.frame_with(&gpu, None, true);
+    let insets = showcase.frames.renderer.stats().insets;
+    assert_eq!((insets.shown, insets.held_bytes), (0, 0));
+    showcase.frame_with(&gpu, None, true);
+    assert!(showcase.frames.renderer.stats().hold.unprepared);
+    assert_eq!(showcase.frame(&gpu).0, 1, "the retired picture is gone");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_held_picture_draws_again_for_a_rewritten_base_map() {
+    use sapphire_assets::texture::{Texture, TextureDesc, TextureFormat, TextureTail};
+    use sapphire_render::texture::GpuTexture;
+
+    let gpu = gpu();
+    let mut showcase = Showcase::new(&gpu);
+    let id: sapphire_assets::AssetId = "7c4b0a9e-3f1d-4c2a-9b8e-5d6f7a8b9c0d".parse().unwrap();
+    let desc = TextureDesc {
+        format: TextureFormat::Rgba8UnormSrgb,
+        width: 4,
+        height: 4,
+        mip_level_count: 1,
+        swizzle: Swizzle::IDENTITY,
+    };
+    let red = [255, 0, 0, 255].repeat(16);
+    let blue = [0, 0, 255, 255].repeat(16);
+    let map = GpuTexture::upload(&gpu, &Texture { desc, levels: vec![&red] }, "red").unwrap();
+    let document = AnimeCharacterMaterial { base_color_map: Some(id), ..colored([1.0; 3]) };
+    let swizzles = [Swizzle::IDENTITY; AnimeCharacterMaterial::TEXTURE_SLOTS.len()];
+    let bytes = cooked_with(&document, &swizzles);
+    showcase
+        .frames
+        .renderer
+        .update_material(showcase.material, Material::read(&bytes).unwrap(), |_| Some(&map))
+        .unwrap();
+    assert!(reddest(showcase.frame(&gpu).1));
+    assert_eq!(showcase.frame(&gpu).0, 0);
+    let tail = TextureTail { texture: Texture { desc, levels: vec![&blue] }, above: 0 };
+    showcase.frames.renderer.rewrite_texture_tail(id, &map, &tail).unwrap();
+    let (drawn, center) = showcase.frame(&gpu);
+    assert!(drawn == 1 && bluest(center), "{center:?}");
+    assert_eq!(showcase.frame(&gpu).0, 0);
+}
+
 /// Each replacement draws the held picture again on the next frame, showing the new result, and the
 /// frame after it holds again. Without the redraw, each `drawn` after a replacement reads 0 and the
 /// picture keeps the old color.
@@ -98,6 +164,11 @@ fn a_held_picture_draws_again_after_a_reload() {
     let (drawn, center) = showcase.frame(&gpu);
     assert!(drawn == 1 && reddest(center), "the first frame draws the red sphere: {drawn}, {center:?}");
     assert_eq!(showcase.frame(&gpu).0, 0, "an unchanged inset holds its picture");
+
+    showcase.frames.renderer.set_outline_distance(0.0);
+    assert_eq!(showcase.frame(&gpu).0, 1, "a new outline cutoff redraws the held picture");
+    showcase.frames.renderer.set_outline_distance(-1.0);
+    assert_eq!(showcase.frame(&gpu).0, 0, "the normalized cutoff is unchanged");
 
     // A material reloaded in place, as hot reload applies one.
     let blue = cooked_material([0.0, 0.0, 1.0]);
@@ -480,4 +551,36 @@ fn an_inset_takes_no_storm_decks_shadow() {
     };
     let calm = inset_picture(&gpu, clouded, 0.0, StormSky::default());
     assert!(calm == inset_picture(&gpu, clouded, 0.0, storm), "the storm reached the inset");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn only_an_admitted_blurred_inset_builds_its_pipeline() {
+    let gpu = gpu();
+    let settings = RenderSettings {
+        depth_of_field: DepthOfFieldSettings { view: false, insets: true },
+        ..RenderSettings::default()
+    };
+    let camera = framing_camera(38.0, SIZE, 0.6);
+    for soft in [3, 2] {
+        let mut frames = Frames::with_settings(&gpu, FORMAT, settings).unwrap();
+        let packet = frames.packets.begin();
+        packet.views.push(ViewData::new(camera));
+        for id in 1..=3 {
+            let mut view = InsetView::new(id, camera, SIZE, frames.ambient);
+            if id == soft {
+                view.soft_backdrop = 0.02;
+            }
+            packet.push_inset(view, []);
+        }
+        frames.renderer.prepare(&gpu, frames.packets.current());
+        assert_eq!(frames.renderer.stats().insets.over_limit, 1);
+        let backdrops = frames
+            .renderer
+            .built_pipelines()
+            .iter()
+            .filter(|built| built.state.contains("fs_soft_backdrop"))
+            .count();
+        assert_eq!(backdrops, usize::from(soft == 2));
+    }
 }

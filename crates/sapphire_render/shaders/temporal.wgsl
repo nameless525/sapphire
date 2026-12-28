@@ -197,7 +197,10 @@ fn compress(color: vec3<f32>) -> vec3<f32> {
 
 // The inverse of `compress`, back to linear HDR scene color.
 fn expand(compressed: vec3<f32>) -> vec3<f32> {
-    return compressed / (max(1.0 - dot(compressed, LUMA), 1e-4) * taa.history.x);
+    // The inverse magnifies rounding near a compressed luminance of one. Bound the result before
+    // storing it in the half-float history, independently of the sample weight.
+    let color = compressed / (max(1.0 - dot(compressed, LUMA), 1e-4) * taa.history.x);
+    return clamp(color, vec3<f32>(0.0), vec3<f32>(COLOR_MAX));
 }
 
 // YCoCg separates brightness from chroma, so the clip box hugs the neighborhood's colors more
@@ -268,7 +271,12 @@ fn reproject(uv: vec2<f32>, depth: f32) -> vec4<f32> {
 // The camera's motion at `uv` and `depth`, in texture coordinates like the prepass's velocity.
 fn camera_motion(uv: vec2<f32>, depth: f32) -> vec2<f32> {
     let previous = reproject(uv, depth);
-    return (ndc(uv) - previous.xy / previous.w) * vec2<f32>(0.5, -0.5);
+    // A ray behind the previous eye has no history. Send a finite, offscreen velocity to the upscaler too.
+    if previous.w <= 1e-6 {
+        return vec2<f32>(2.0);
+    }
+    let motion = (ndc(uv) - previous.xy / previous.w) * vec2<f32>(0.5, -0.5);
+    return clamp(motion, vec2<f32>(-2.0), vec2<f32>(2.0));
 }
 
 // Whether the surface at `uv` and reverse-Z `depth` was hidden last frame where it came from
@@ -280,6 +288,9 @@ fn camera_motion(uv: vec2<f32>, depth: f32) -> vec2<f32> {
 // depth.
 fn disoccluded(uv: vec2<f32>, depth: f32, previous_uv: vec2<f32>) -> bool {
     let previous = reproject(uv, depth);
+    if previous.w <= 1e-6 {
+        return true;
+    }
     let expected = previous.z / previous.w;
     // Gathers at the four corners of the pixel there cover the 3 × 3 around it.
     let size = vec2<f32>(textureDimensions(previous_depth));
@@ -574,7 +585,7 @@ fn resolve_pixel(output: vec2<u32>, tile_origin: vec2<i32>) -> vec4<f32> {
         velocity = camera_motion(uv, 0.0);
     }
     // A line's pixels, and those beside one that its antialiased edges reach, follow the line.
-    if responsive > taa.outlines.y {
+    if taa.history.y == 0.0 && responsive > taa.outlines.y {
         velocity = line_motion(uv, velocity, source_depth, neighborhood.filtered / weight);
     }
     let previous_uv = uv - velocity;

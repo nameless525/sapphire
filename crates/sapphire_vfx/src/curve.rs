@@ -55,22 +55,29 @@ impl<T> Curve<T> {
 
 impl<T: CurveValue> Curve<T> {
     /// The value at `t`.
+    ///
+    /// # Panics
+    /// If there are no keys. Use [`Self::try_sample`] for optional fields such as a distortion's color.
     pub fn sample(&self, t: f32) -> T {
+        self.try_sample(t).expect("a required curve has at least one key")
+    }
+
+    /// The value at `t`, or no value when the curve was omitted.
+    pub fn try_sample(&self, t: f32) -> Option<T> {
         let keys = &self.0;
-        // Validation holds at least one key, and `t` is clamped by the first and last.
-        let mut previous = keys[0];
+        let mut previous = *keys.first()?;
         if t <= previous.0 {
-            return previous.1;
+            return Some(previous.1);
         }
         for &key in &keys[1..] {
             if t <= key.0 {
                 let span = key.0 - previous.0;
                 let share = if span > 0.0 { (t - previous.0) / span } else { 1.0 };
-                return T::lerp(previous.1, key.1, share);
+                return Some(T::lerp(previous.1, key.1, share));
             }
             previous = key;
         }
-        previous.1
+        Some(previous.1)
     }
 
     /// Why this curve isn't valid, if it isn't: at most [`MAX_KEYS`], at least one, finite, with

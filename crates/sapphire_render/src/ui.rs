@@ -355,7 +355,7 @@ enum UiTexture {
     Atlas,
     Page(u16),
     /// By its place in `Built::fields`.
-    Field(u16),
+    Field(u32),
     /// The inset whose picture it reads (M3 U6).
     Inset(u16),
 }
@@ -407,6 +407,12 @@ pub(crate) struct UiPipelines {
     held: Option<wgpu::RenderPipeline>,
 }
 
+impl UiPipelines {
+    pub(crate) fn count(&self) -> u32 {
+        1 + u32::from(self.held.is_some())
+    }
+}
+
 /// The interface's GPU half. See the module docs.
 #[derive(Debug)]
 pub(crate) struct Ui {
@@ -431,7 +437,7 @@ pub(crate) struct Ui {
     bands: UiPageBands,
     /// Where each of this frame's list's fields is in `Built::fields`, if it could be uploaded. Its
     /// capacity stays.
-    field_slots: Vec<Option<u16>>,
+    field_slots: Vec<Option<u32>>,
     /// Each display-encoded code in linear light: [`linear_codes`].
     linear: Box<[f32; 256]>,
 }
@@ -737,7 +743,7 @@ impl Ui {
                     built.fields.len() - 1
                 }),
             };
-            self.field_slots.push(slot.and_then(|slot| u16::try_from(slot).ok()));
+            self.field_slots.push(slot.and_then(|slot| u32::try_from(slot).ok()));
         }
         count_fields(&mut self.stats, built);
         let has_atlas = list.atlas.is_some() && built.atlas.is_some();
@@ -762,9 +768,7 @@ impl Ui {
                 UiSource::Page(page) => {
                     (applied && built.pages.contains_key(&page)).then_some(UiTexture::Page(page))
                 }
-                UiSource::Field(at) => {
-                    field_slots.get(usize::from(at)).copied().flatten().map(UiTexture::Field)
-                }
+                UiSource::Field(at) => field_slots.get(at as usize).copied().flatten().map(UiTexture::Field),
             },
             &mut self.draws,
         );
@@ -1247,7 +1251,7 @@ impl<'f> UiOverlay<'f> {
                     None => continue,
                 },
                 (UiTexture::Page(page), _) => &built.pages[&page].bind_group,
-                (UiTexture::Field(at), _) => &built.fields[usize::from(at)].bind_group,
+                (UiTexture::Field(at), _) => &built.fields[at as usize].bind_group,
                 (UiTexture::Atlas, Some(atlas)) => &atlas.bind_group,
                 (UiTexture::Atlas, None) => continue,
             };

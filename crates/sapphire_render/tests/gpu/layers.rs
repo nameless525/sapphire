@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 
+use crate::{look_tiers::passthrough, srgb_to_linear};
 use glam::{Mat4, Vec3};
 use half::f16;
 use sapphire_assets::AssetId;
@@ -33,9 +34,9 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBloom, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, ColorGrade, DirectionalLight, FramePacketRing, HalfPrecision, HeadBasis, InstanceId,
+    CharacterLighting, DirectionalLight, FramePacketRing, HalfPrecision, HeadBasis, InstanceId,
     MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings, RenderStats,
-    Renderer, ScreenReflections, SkyGradient, ToneCurve, ViewData, Vignette,
+    Renderer, ScreenReflections, SkyGradient, ViewData,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -52,31 +53,6 @@ const CARD: &str = "0c7a1c4e-4444-4c7a-8c7a-0000000000a4";
 
 fn id(text: &str) -> AssetId {
     text.parse().expect("a valid asset ID")
-}
-
-/// Post-processing that shows linear values below about 0.98 as they are.
-fn passthrough() -> PostParams {
-    PostParams {
-        exposure: 0.0,
-        bloom: BloomParams { intensity: 0.0, ..BloomParams::default() },
-        tone_curve: ToneCurve {
-            linear_start: 0.001,
-            linear_length: 0.99,
-            black_tightness: 1.0,
-            ..ToneCurve::default()
-        },
-        grade_a: ColorGrade::NEUTRAL,
-        grade_b: ColorGrade::NEUTRAL,
-        grade_blend: 0.0,
-        filter_strength: 1.0,
-        vignette: Vignette { intensity: 0.0, ..Vignette::default() },
-        ..PostParams::default()
-    }
-}
-
-fn srgb_to_linear(value: u8) -> f32 {
-    let c = f32::from(value) / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
 fn assert_near(actual: [f32; 3], expected: [f32; 3], what: &str) {
@@ -689,7 +665,25 @@ fn the_reflection_add_shows_the_sky_at_the_ambients_strength_above_the_gate() {
     let sky = harness.sky;
     harness.sky.zenith *= 0.99;
     assert_eq!(harness.render().stats.ambient.prefiltered_faces, 7);
+    for _ in 0..4 {
+        harness.render();
+    }
+    let settled = harness.render();
+    assert_eq!(settled.stats.ambient.prefiltered_faces, 17, "five single faces, then all six");
+    let faces = settled.stats.sky.cube_faces;
+    harness.ambient.intensity = 0.5;
+    let dimmed = harness.render();
+    assert_eq!(dimmed.stats.ambient.prefiltered_faces, 23);
+    assert_eq!(dimmed.stats.sky.cube_faces, faces);
+    for normal in normals {
+        let (point, _) = reflected(normal);
+        assert_near(dimmed.at(point), settled.at(point).map(|v| v * 0.5), "half the ambient");
+    }
+    harness.ambient.intensity = 1.0;
     harness.sky = sky;
+    for _ in 0..6 {
+        harness.render();
+    }
     // A rough metal reads a rougher mip: the gradient between the zenith and below the horizon
     // blurs toward its mean.
     harness.update(material, &metal(albedo, 1.0, 1.0));
@@ -725,6 +719,36 @@ fn floor_part(y: f32) -> Part {
         .collect();
     // a (−x, −z), b (+x, −z), c (+x, +z), d (−x, +z): a, d, c and a, c, b, as a lake's squares.
     Part { vertices, indices: vec![0, 3, 2, 0, 2, 1] }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_dry_metals_reflection_mask_is_the_same_in_separate_prepasses() {
+    let marched = |separate, masked, metallic| {
+        let mut harness = Harness::with(RenderSettings {
+            temporal: true,
+            msaa: Msaa::Off,
+            measure_separate_prepasses: separate,
+            screen_reflections: ScreenReflections::Half,
+            measure_pixels: true,
+            ..RenderSettings::default()
+        });
+        let mut material = metal([0.9; 3], metallic, 0.0);
+        if masked {
+            material.alpha = AlphaMode::Mask { cutoff: 0.3 };
+        }
+        ball(&mut harness, &material);
+        for _ in 0..5 {
+            harness.complete();
+        }
+        harness.render().stats.screen_reflections.counted.marched
+    };
+    for masked in [false, true] {
+        let shared = marched(false, masked, 1.0);
+        assert!(shared > 0);
+        assert_eq!(marched(true, masked, 1.0), shared);
+        assert_eq!(marched(true, masked, 0.0), 0);
+    }
 }
 
 /// Screen-space reflections on a metal (M6 W10): on a renderer that traces, a metal ball's reflection add takes

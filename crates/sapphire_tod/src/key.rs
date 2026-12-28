@@ -985,8 +985,8 @@ impl TodKey {
             if gradients.len() > MAX_GRADIENT_LAYERS {
                 return Err(("gradients", "can have at most 4 layers"));
             }
-            for layer in gradients {
-                gradient(layer)?;
+            for (index, layer) in gradients.iter().enumerate() {
+                gradient(index, layer)?;
             }
         }
         if let Some(flare) = &self.lens_flare {
@@ -1050,19 +1050,32 @@ fn disc(
     within(key.glow_size, 0.0, 180.0, glow_size, "must be within 0..=180 degrees")
 }
 
-fn gradient(layer: &GradientKey) -> Check {
+fn gradient(index: usize, layer: &GradientKey) -> Check {
+    // TodError keeps a static path, including the index of the failing layer.
+    macro_rules! field {
+        ($name:literal) => {{
+            const PATHS: [&str; MAX_GRADIENT_LAYERS] = [
+                concat!("gradients[0].", $name),
+                concat!("gradients[1].", $name),
+                concat!("gradients[2].", $name),
+                concat!("gradients[3].", $name),
+            ];
+            PATHS[index]
+        }};
+    }
+
     match layer.shape {
-        GradientShapeKey::Linear { edge } => finite(edge, "gradients.shape.edge")?,
+        GradientShapeKey::Linear { edge } => finite(edge, field!("shape.edge"))?,
         GradientShapeKey::Radial { center } => {
             if !center.iter().all(|v| v.is_finite()) {
-                return Err(("gradients.shape.center", "must be finite"));
+                return Err((field!("shape.center"), "must be finite"));
             }
         }
     }
-    color(layer.color, "gradients.color")?;
-    within(layer.opacity, 0.0, 1.0, "gradients.opacity", "must be within 0..=1")?;
-    finite(layer.start, "gradients.start")?;
-    finite(layer.end, "gradients.end")
+    color(layer.color, field!("color"))?;
+    within(layer.opacity, 0.0, 1.0, field!("opacity"), "must be within 0..=1")?;
+    finite(layer.start, field!("start"))?;
+    finite(layer.end, field!("end"))
 }
 
 fn color(rgb: Rgb, field: &'static str) -> Check {
@@ -1141,6 +1154,22 @@ mod tests {
         let fog =
             FogKey { far: FogLayerKey { density: -0.1, ..FogLayerKey::default() }, ..FogKey::default() };
         assert_eq!(check(TodKey { fog: Some(fog), ..TodKey::default() }), Some("fog.far.density"));
+        let mut layers = vec![
+            GradientKey {
+                shape: GradientShapeKey::Linear { edge: 0.0 },
+                blend: GradientBlendKey::default(),
+                color: [1.0; 3],
+                opacity: 1.0,
+                start: 0.0,
+                end: 1.0,
+            };
+            4
+        ];
+        layers[2].opacity = 2.0;
+        assert_eq!(
+            check(TodKey { gradients: Some(layers), ..TodKey::default() }),
+            Some("gradients[2].opacity")
+        );
         let bloom = BloomKey { knee: 2.0, ..BloomKey::default() };
         assert_eq!(check(TodKey { bloom: Some(bloom), ..TodKey::default() }), Some("bloom.knee"));
         assert_eq!(check(TodKey { emission: Some(0.0), ..TodKey::default() }), None, "none shows");

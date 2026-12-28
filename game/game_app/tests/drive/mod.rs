@@ -12,7 +12,6 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use game_app::GameShow;
-use game_flow::photo::PhotoChoices;
 use game_ui::menus::{MenuCommand, MenuScreen, PlayerSettings, RowAction, Setting};
 use game_ui::photo::PhotoAsk;
 use sapphire_platform::{
@@ -208,7 +207,8 @@ impl<D: Draw> Driver<D> {
                 RowAction::Command(MenuCommand::Photo(ask)) if ask != PhotoAsk::Capture => {
                     self.focus(screen, &row.node)?;
                     let document = self.stage.scene.weather_system().document().clone();
-                    for _ in 0..PhotoChoices::count(ask, |state| document.state(state).is_some()).max(1) {
+                    let choices = self.stage.show.photo_mode().expect("photo screen").choices();
+                    for _ in 0..choices.active_count(ask, |state| document.state(state).is_some()).max(1) {
                         self.what = format!("photo mode's {ask:?}");
                         self.press(Scancode::RETURN)?;
                     }

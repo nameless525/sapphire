@@ -68,7 +68,7 @@ fn bend_at(here: vec2<f32>, uv: vec2<f32>) -> Bend {
 fn bent_scene(position: vec2<f32>, uv: vec2<f32>, bend: Bend) -> vec3<f32> {
     var scene = scene_at(position, uv);
     if bend.bent {
-        scene = textureSampleLevel(texture0, linear_clamp, bend.uv, 0.0).rgb;
+        scene = scene_hdr(textureSampleLevel(texture0, linear_clamp, bend.uv, 0.0).rgb);
     }
     return scene;
 }
@@ -109,7 +109,7 @@ fn composited_bent(scene: vec3<f32>, in: FullscreenVaryings, bent: vec2<f32>, si
 // does, filtered at its place, unsharpened.
 fn bent_plain_scene(position: vec2<f32>, uv: vec2<f32>, bend: Bend) -> vec3<f32> {
     if bend.bent {
-        return textureSampleLevel(texture0, linear_clamp, bend.uv, 0.0).rgb * post.composite.x;
+        return scene_hdr(textureSampleLevel(texture0, linear_clamp, bend.uv, 0.0).rgb) * post.composite.x;
     }
     return plain_scene(position, uv);
 }
@@ -135,9 +135,9 @@ fn fs_composite_distorted(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let bent_position = at.position.xy + bend.pixels;
     var scene: vec3<f32>;
     if POST_LENS_EFFECTS {
-        scene = lens_scene(bent_position, bend.uv) * post.composite.x;
+        scene = lens_scene(bent_position, bend.uv, bend.bent) * post.composite.x;
     } else if glitched {
-        scene = glitch_scene(bent_position, bend.uv, split);
+        scene = glitch_scene(bent_position, bend.uv, split, bend.bent);
     } else {
         scene = bent_plain_scene(in.position.xy, in.uv, bend);
     }

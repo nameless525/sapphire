@@ -575,3 +575,59 @@ fn a_far_mesh_particle_is_drawn_at_least_three_pixels_long() {
         assert!((3..=5).contains(&near), "{path}: a near leaf is {near} rows tall");
     }
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_translucent_solid_covers_the_character_mask_once() {
+    use sapphire_render::{
+        CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, EffectCoverage, Inversion,
+        MaterialDrive,
+    };
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        let character = CharacterInstance {
+            id: super::vfx::character_wall(&mut harness, -6.0),
+            lighting: CharacterLighting::unstyled(DirectionalLight {
+                direction: Vec3::NEG_Y,
+                color: Vec3::ONE,
+                intensity: 1.0,
+            }),
+            face: CharacterFace::default(),
+            body: CharacterBody::default(),
+            opacity: 1.0,
+            drive: MaterialDrive::NONE,
+        };
+        for banded in [false, true] {
+            let mut sample = |shape, alpha| {
+                let draw = |packet: &mut FramePacket| {
+                    packet.characters.push(character);
+                    packet.post.effects.inversion =
+                        Inversion { amount: 1.0, coverage: EffectCoverage::WORLD };
+                    // Add black to leave the colour untouched. Only the mask changes the inversion.
+                    packet.vfx.mesh_particles.push(VfxMeshParticle {
+                        shape,
+                        scale: 4.0,
+                        color: Vec3::ZERO,
+                        alpha,
+                        additive: 1.0,
+                        ..shard(Vec3::new(0.0, 0.0, -2.5), banded)
+                    });
+                };
+                harness.render(draw);
+                harness.render(draw).linear((70, 57)).x
+            };
+            let clear = sample(VfxMeshShape::Card, 0.0);
+            for alpha in [0.25, 0.5, 0.75] {
+                let card = sample(VfxMeshShape::Card, alpha);
+                assert!(card > clear + 0.01);
+                for shape in [VfxMeshShape::Shard, VfxMeshShape::Chip] {
+                    let solid = sample(shape, alpha);
+                    assert!(
+                        (card - solid).abs() < 0.01,
+                        "{path} {banded} {shape:?} {alpha}: {solid} vs {card}"
+                    );
+                }
+            }
+        }
+    }
+}

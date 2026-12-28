@@ -21,7 +21,7 @@
 //! - **Costs nothing while off:** Mobile-Low has none ([`DistortionResolution::Off`]): no pipeline, no target, no
 //!   pass, whatever the effects ask. A tier with it builds its pipeline only for a frame with a bend or a load that
 //!   declares them ([`PipelineInventory::distortion`](crate::PipelineInventory)), and a frame without a bend adds
-//!   no pass and no texture. Shapes and patterns are its own, made with the pipeline, so a library whose meshes
+//!   no pass and no texture. It shares shapes and patterns with effect meshes, yet a library whose meshes
 //!   only bend makes none of the effect meshes' part. A tier change (M4 T3) builds what the tier left had asked
 //!   for, not only what it built: Mobile-Low keeps a load's declaration, so the tier a player changes back to
 //!   from it has the bends' pipelines, with post's distorted composites, before its first bend.
@@ -133,15 +133,15 @@ pub(crate) struct GpuVfxDistortion {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuVfxSpriteBend {
-    position: [f32; 3],
-    half_width: f32,
-    scroll: [f32; 2],
-    rotation: f32,
-    alpha: f32,
-    soft: f32,
-    strength: f32,
-    flags: u32,
-    padding: u32,
+    pub(crate) position: [f32; 3],
+    pub(crate) half_width: f32,
+    pub(crate) scroll: [f32; 2],
+    pub(crate) rotation: f32,
+    pub(crate) alpha: f32,
+    pub(crate) soft: f32,
+    pub(crate) strength: f32,
+    pub(crate) flags: u32,
+    pub(crate) padding: u32,
 }
 
 impl GpuVfxSpriteBend {
@@ -326,8 +326,13 @@ impl DistortionBuilder {
     }
 
     /// Both pipelines, from one module.
-    fn pipelines(&self, module: &wgpu::ShaderModule) -> DistortionPipeline {
-        DistortionPipeline { pipeline: self.pipeline(module), sprites: self.sprite_pipeline(module) }
+    fn pipelines(&self, module: &wgpu::ShaderModule, on: BuildOn) -> DistortionPipeline {
+        let builds = [false, true]
+            .into_iter()
+            .map(|sprite| move || if sprite { self.sprite_pipeline(module) } else { self.pipeline(module) })
+            .collect();
+        let [pipeline, sprites] = on.run(builds).try_into().expect("one build for each kind of bend");
+        DistortionPipeline { pipeline, sprites }
     }
 }
 
@@ -336,6 +341,10 @@ impl DistortionBuilder {
 pub(crate) struct DistortionPipeline {
     pipeline: wgpu::RenderPipeline,
     sprites: wgpu::RenderPipeline,
+}
+
+impl DistortionPipeline {
+    pub(super) const COUNT: u32 = 2;
 }
 
 /// Groups 0 and 1's layouts.
@@ -473,11 +482,11 @@ fn buffers_group(
 
 impl DistortionGpu {
     /// Makes the bends' resources and builds their pipeline from `sources`.
-    fn new(maker: &VfxMaker, queue: &wgpu::Queue, sources: &ShaderSources) -> Self {
+    fn new(maker: &VfxMaker, queue: &wgpu::Queue, sources: &ShaderSources, on: BuildOn) -> Self {
         let device = &maker.device;
         let (builder, layouts) = builder(maker);
         let module = shaders::module(device, Program::VfxDistortion, sources);
-        let pipeline = builder.pipelines(&module);
+        let pipeline = builder.pipelines(&module, on);
         let limit = device.limits().max_storage_buffer_binding_size;
         let capacity = INITIAL_BENDS * size_of::<GpuVfxDistortion>() as u64;
         let bends =
@@ -504,7 +513,7 @@ impl DistortionGpu {
             label: Some("vfx distortion depth"),
             ..Default::default()
         });
-        let patterns = mesh::upload_patterns(device, queue);
+        let (shapes, patterns) = maker.meshes(queue);
         let stand_in = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("vfx distortion depth stand-in"),
@@ -530,7 +539,7 @@ impl DistortionGpu {
         Self {
             builder,
             pipeline,
-            shapes: Shapes::new(device),
+            shapes,
             bends,
             sprite_bends,
             uniforms,
@@ -589,10 +598,16 @@ impl VfxDistortions {
     }
 
     /// Makes what the first bend needs and builds its pipeline, unless made, on a tier with bends.
-    pub(super) fn build(&mut self, maker: &VfxMaker, queue: &wgpu::Queue, sources: &ShaderSources) {
+    pub(super) fn build(
+        &mut self,
+        maker: &VfxMaker,
+        queue: &wgpu::Queue,
+        sources: &ShaderSources,
+        on: BuildOn,
+    ) {
         self.asked = true;
         if self.gpu.is_none() && self.resolution.any() {
-            self.gpu = Some(Box::new(DistortionGpu::new(maker, queue, sources)));
+            self.gpu = Some(Box::new(DistortionGpu::new(maker, queue, sources, on)));
         }
     }
 
@@ -613,10 +628,8 @@ impl VfxDistortions {
             return None;
         }
         let queue = queue.clone();
-        // One pipeline: `on` spreads nothing, so it builds where the step runs.
-        let _ = on;
         Some(Box::new(move |sources, _| {
-            WarmedDistortion(Box::new(DistortionGpu::new(&maker, &queue, sources)))
+            WarmedDistortion(Box::new(DistortionGpu::new(&maker, &queue, sources, on)))
         }))
     }
 
@@ -628,14 +641,14 @@ impl VfxDistortions {
 
     /// The meshes' and the particles', built together.
     pub(super) fn pipelines(&self) -> u32 {
-        2 * u32::from(self.gpu.is_some())
+        DistortionPipeline::COUNT * u32::from(self.gpu.is_some())
     }
 
     pub(super) fn rebuild(&self) -> Option<Step<DistortionPipeline>> {
         let builder = self.gpu.as_ref()?.builder.clone();
         Some(Box::new(move |sources, _cancel| {
             let module = shaders::module(&builder.device, Program::VfxDistortion, sources);
-            builder.pipelines(&module)
+            builder.pipelines(&module, BuildOn::ThisThread)
         }))
     }
 

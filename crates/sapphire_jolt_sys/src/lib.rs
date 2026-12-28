@@ -291,7 +291,8 @@ pub const MOTION_DYNAMIC: u32 = 1;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BodyDesc {
     pub pose: Pose,
-    /// Each from 1 mm to 10 km, and 0 where the shape has none.
+    /// Each from 1 mm to 10 km, and 0 where the shape has none. A dynamic body has a larger minimum:
+    /// [`sj_body_add`].
     pub size: [f32; 3],
     pub shape: u32,
     pub motion: u32,
@@ -329,6 +330,9 @@ unsafe extern "C" {
     /// it takes, and `buffer` may be null when `capacity` is 0. Uses the heap.
     pub fn sj_world_state(world: u64, buffer: *mut u8, capacity: u64, out_size: *mut u64) -> Status;
 
+    /// A dynamic body too small for Jolt to turn is [`Status::INVALID_VALUE`]: one whose moments of inertia, as a
+    /// vector, are no longer than 1e-6 kg m². That's a sphere under 1.3 cm in radius or a cube under about 2 cm
+    /// a side, which Jolt would give the inertia of a sphere of 1 m radius. A static body may be 1 mm.
     pub fn sj_body_add(world: u64, desc: *const BodyDesc, out_body: *mut u64) -> Status;
     pub fn sj_body_pose(world: u64, body: u64, out: *mut Pose) -> Status;
     pub fn sj_body_velocity(world: u64, body: u64, out: *mut Velocity) -> Status;

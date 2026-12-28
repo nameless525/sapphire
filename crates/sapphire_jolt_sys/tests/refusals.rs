@@ -148,14 +148,14 @@ fn a_bad_shape_is_refused() {
         assert_eq!(world.add(&BodyDesc { shape: unknown, ..ball() }), Err(Status::INVALID_VALUE));
         assert_eq!(world.add(&BodyDesc { motion: unknown, ..ball() }), Err(Status::INVALID_VALUE));
     }
-    // The four places are all still free, for the smallest and the largest of each.
-    for (shape, size) in [
-        (SHAPE_BOX, [1.0e-3; 3]),
-        (SHAPE_BOX, [1.0e4; 3]),
-        (SHAPE_SPHERE, [1.0e-3, 0.0, 0.0]),
-        (SHAPE_CAPSULE, [1.0e4, 1.0e-3, 0.0]),
+    // The four places are all still free, for the smallest and the largest.
+    for (shape, size, motion) in [
+        (SHAPE_BOX, [1.0e-3; 3], MOTION_STATIC),
+        (SHAPE_BOX, [1.0e4; 3], MOTION_DYNAMIC),
+        (SHAPE_SPHERE, [1.0e-3, 0.0, 0.0], MOTION_STATIC),
+        (SHAPE_CAPSULE, [1.0e4, 1.0e-3, 0.0], MOTION_DYNAMIC),
     ] {
-        world.add(&BodyDesc { size, shape, ..ball() }).unwrap();
+        world.add(&BodyDesc { size, shape, motion, ..ball() }).unwrap();
     }
     world.step();
 }

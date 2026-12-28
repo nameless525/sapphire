@@ -641,6 +641,14 @@ SjStatus sj_body_add(uint64_t world, const SjBodyDesc *desc, uint64_t *out_body)
         moves ? EMotionType::Dynamic : EMotionType::Static, moves ? cLayerMoving : cLayerStatic);
     settings.mMaxLinearVelocity = cMaxLinear;
     settings.mMaxAngularVelocity = cMaxAngular;
+    if (moves)
+    {
+        // As MotionProperties::SetMassProperties asks, which takes the inertia of a sphere of 1 m radius instead.
+        Mat44 rotation;
+        Vec3 inertia;
+        if (!settings.GetMassProperties().DecomposePrincipalMomentsOfInertia(rotation, inertia) || inertia.IsNearZero())
+            return SJ_INVALID_VALUE;
+    }
     BodyID id = into.system.GetBodyInterfaceNoLock().CreateAndAddBody(settings, moves ? EActivation::Activate : EActivation::DontActivate);
     if (id.IsInvalid())
         return SJ_WORLD_FULL;

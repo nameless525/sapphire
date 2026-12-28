@@ -114,7 +114,7 @@ enum { SJ_STATIC = 0, SJ_DYNAMIC = 1 };
 typedef struct SjBodyDesc
 {
     SjPose pose;
-    // Each from 1 mm to 10 km, and 0 where a shape has none.
+    // Each from 1 mm to 10 km, and 0 where a shape has none. A dynamic body has a larger minimum: sj_body_add.
     //   box:     half extents along x, y and z
     //   sphere:  radius, 0, 0
     //   capsule: half height of the cylinder between the caps along y, radius, 0
@@ -147,6 +147,9 @@ SjStatus sj_world_step(uint64_t world, float seconds, SjStepReport *out) noexcep
 // takes, and `buffer` may be null when `capacity` is 0. Uses the heap.
 SjStatus sj_world_state(uint64_t world, uint8_t *buffer, uint64_t capacity, uint64_t *out_size) noexcept;
 
+// A dynamic body too small for Jolt to turn is SJ_INVALID_VALUE: one whose moments of inertia, as a vector, are no
+// longer than 1e-6 kg m². That's a sphere under 1.3 cm in radius or a cube under about 2 cm a side, which Jolt would
+// give the inertia of a sphere of 1 m radius. A static body may be 1 mm.
 SjStatus sj_body_add(uint64_t world, const SjBodyDesc *desc, uint64_t *out_body) noexcept;
 SjStatus sj_body_pose(uint64_t world, uint64_t body, SjPose *out) noexcept;
 SjStatus sj_body_velocity(uint64_t world, uint64_t body, SjVelocity *out) noexcept;

@@ -3,8 +3,8 @@ use sapphire_math::Mat3;
 
 use super::{
     Affine3A, Angles, Bounds, CharacterPose, Contact, DrawSample, Field, Link, LockProfile, MAX_ANGLE,
-    MAX_RATE, Node, Patch, Point, Quat, Sample, SamplePart, Strand, SurfaceVertex, Triangle, Vec3,
-    WeightedPoint, Zone, jacobian, layout, place_links, posed_sample, sample_position,
+    MAX_RATE, Node, Patch, Point, Quat, Sample, SamplePart, Strand, Triangle, Vec3, WeightedPoint, Zone,
+    affected_link, jacobian, layout, patch_index, place_links, posed_sample, sample_levers, sample_position,
 };
 
 const FAMILIES: [&str; 5] =
@@ -241,10 +241,7 @@ impl Skin {
         for (out, p) in self.current.iter_mut().zip(&self.points) {
             *out = chest.transform_point3(p.model(pose.model()));
         }
-        self.field.refit(&self.nodes, &self.patches, |v| match v {
-            SurfaceVertex::Skin(i) => self.current[i],
-            SurfaceVertex::Tee(_) => unreachable!(),
-        });
+        self.field.refit(&self.nodes, &self.patches, &[], &self.current);
     }
 }
 
@@ -292,7 +289,8 @@ pub(super) struct DistalHand {
     fingertips: [Vec3; 5],
     shaft: Vec3,
     skin: Vec<Skin>,
-    samples: Vec<Sample>,
+    // Each ribbon sample is a single skinned vertex, with four influences.
+    samples: Vec<Sample<4>>,
     faces: Vec<[usize; 3]>,
     points: Vec<Vec3>,
     preceding: Vec<Vec3>,
@@ -302,9 +300,8 @@ pub(super) struct DistalHand {
     side: [Option<Vec3>; FINGERS],
     extra: DistalAngles,
     final_angles: Option<DistalAngles>,
-    /// A frame's posed samples, one for each of `samples`: kept, since on the stack the most a hand
-    /// can have would take about 240 KB of a mobile worker thread's stack every call, and filling it.
-    posed: Vec<DrawSample>,
+    /// Reuse storage across frames and keep it off the mobile worker's stack.
+    posed: Vec<DrawSample<4>>,
 }
 
 impl DistalHand {
@@ -369,14 +366,14 @@ impl DistalHand {
                     return None;
                 }
                 let vertices = std::array::from_fn(|i| {
-                    SurfaceVertex::Skin(*map[face[i] as usize].get_or_insert_with(|| {
+                    *map[face[i] as usize].get_or_insert_with(|| {
                         let index = points.len();
                         points.push([a.1, b.1, c.1][i]);
                         index
-                    }))
+                    })
                 });
                 patches.push(Patch {
-                    vertices,
+                    vertices: vertices.map(patch_index),
                     rest_center: (a.0 + b.0 + c.0) / 3.0,
                     source: face,
                     zone: Zone::Arm,
@@ -398,8 +395,7 @@ impl DistalHand {
         let mut map = vec![None; mesh.streams.len()];
         let mut samples = Vec::new();
         let mut faces = Vec::new();
-        let affected =
-            |joint| strand.joints.iter().position(|&j| j == joint).filter(|&i| i >= 2).map(|i| i.min(3));
+        let affected = |joint| affected_link(strand, joint).filter(|&i| i >= 2);
         for &source in hair_faces {
             let [Some(a), Some(b), Some(c)] = source.map(|i| vertex(i as usize).map(|v| v.1)) else {
                 continue;
@@ -414,15 +410,12 @@ impl DistalHand {
             }
             faces.push(std::array::from_fn(|i| {
                 *map[source[i] as usize].get_or_insert_with(|| {
-                    let mut parts = [SamplePart::default(); 12];
-                    for (out, p) in parts.iter_mut().zip(skin_points[i].parts) {
-                        *out = SamplePart {
-                            joint: p.joint,
-                            affected: affected(p.joint),
-                            local: p.local,
-                            weight: p.weight,
-                        };
-                    }
+                    let parts = skin_points[i].parts.map(|p| SamplePart {
+                        joint: p.joint,
+                        affected: affected(p.joint),
+                        local: p.local,
+                        weight: p.weight,
+                    });
                     let index = samples.len();
                     samples.push(Sample { source: [source[i]; 3], parts });
                     index
@@ -436,7 +429,7 @@ impl DistalHand {
         let preceding = points.clone();
         let triangle_bounds = vec![Bounds::EMPTY; faces.len()];
         let empty = WeightedPoint { position: Vec3::ZERO, affected: None, weight: 0.0 };
-        let posed = vec![[empty; 12]; samples.len()];
+        let posed = vec![[empty; 4]; samples.len()];
         let shaft =
             Vec3::from_array(skeleton.rest[lock.joints[3]].to_native().translation).normalize_or_zero();
         Some(Self {
@@ -491,9 +484,9 @@ impl DistalHand {
         }
     }
 
-    fn position_ribbon(&mut self, samples: &[DrawSample], links: &[super::PlacedLink; 4]) {
+    fn position_ribbon(&mut self, samples: &[DrawSample<4>], links: &[super::PlacedLink; 4]) {
         for (point, sample) in self.points.iter_mut().zip(samples) {
-            *point = sample_position(*sample, links).0;
+            *point = sample_position(sample, links);
         }
     }
 
@@ -553,7 +546,7 @@ impl DistalHand {
 
     fn evaluate(
         &mut self,
-        samples: &[DrawSample],
+        samples: &[DrawSample<4>],
         parents: &[Link; 4],
         bones: &[Bone; FINGERS],
         extra: DistalAngles,
@@ -633,7 +626,7 @@ impl DistalHand {
             if exit == EXIT || signed.abs() > 0.018 || depth == 0.0 {
                 continue;
             }
-            let levers = ids.map(|v| sample_position(samples[v], &links).1);
+            let levers = ids.map(|v| sample_levers(&samples[v], &links));
             let lever = std::array::from_fn(|k| interpolate(levers.map(|l| l[k]), support.weights));
             let row = jacobian(Contact { normal: direction, depth }, lever, &links);
             let row = Vec3::new(row[6] + row[9], row[7] + row[10], row[8] + row[11]);
@@ -889,7 +882,7 @@ impl DistalHand {
             }
             let links = place_links(&parents, [Vec3::ZERO, Vec3::ZERO, self.extra[0], self.extra[1]]);
             for (point, sample) in self.preceding.iter_mut().zip(posed) {
-                *point = sample_position(*sample, &links).0;
+                *point = sample_position(sample, &links);
             }
             self.previous_bones = bones;
             self.had_pose = true;

@@ -9,30 +9,30 @@ use distal_hand::DistalHand;
 const LINKS: usize = 4;
 const DOFS: usize = LINKS * 3;
 const SAMPLES: usize = 100;
+const TEE_PATCHES: usize = 720;
 const FIND_RADIUS: f32 = 0.025;
 const MARGIN: f32 = 0.006;
 const HYSTERESIS: f32 = 0.002;
 const MAX_ANGLE: [f32; LINKS] = [4.0, 16.0, 12.0, 8.0];
 const MAX_RATE: [f32; LINKS] = [4.5, 2.5, 2.5, 2.0];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SurfaceVertex {
-    Tee(usize),
-    Skin(usize),
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct SamplePart {
     joint: usize,
-    affected: Option<usize>,
+    affected: Option<u8>,
     local: Vec3,
     weight: f32,
 }
 
+fn affected_link(strand: &Strand, joint: usize) -> Option<u8> {
+    const _: () = assert!(LINKS <= u8::MAX as usize + 1);
+    strand.joints.iter().position(|&j| j == joint).map(|i| i.min(LINKS - 1) as u8)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Sample {
+struct Sample<const N: usize> {
     source: [u32; 3],
-    parts: [SamplePart; 12],
+    parts: [SamplePart; N],
 }
 type Angles = [Vec3; LINKS];
 
@@ -40,15 +40,21 @@ type Angles = [Vec3; LINKS];
 struct LockProfile {
     strand: usize,
     joints: [usize; LINKS],
-    samples: Vec<Sample>,
+    samples: Vec<Sample<12>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Patch {
-    vertices: [SurfaceVertex; 3],
+    /// All corners are on the same surface. The zone selects shirt or skin.
+    vertices: [u32; 3],
     rest_center: Vec3,
     source: [u32; 3],
     zone: Zone,
+}
+
+// Each dense index replaces one distinct u32 mesh index.
+fn patch_index(i: usize) -> u32 {
+    u32::try_from(i).expect("mesh indices fit u32")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,17 +118,99 @@ impl Triangle {
         Bounds::EMPTY.with_point(self.a).with_point(self.a + self.e).with_point(self.a + self.f)
     }
 
+    fn plane_limit(limit: f32) -> f32 {
+        limit + limit * 1.0e-4 + 1.0e-9
+    }
+
     /// Whether `point` is farther from the triangle's plane than `limit`, a squared distance, by more
     /// than rounding could make up. A triangle is no nearer than its plane, so then [`Self::distance`]
     /// is past `limit` too, and the triangle can be passed over without changing which is nearest.
     fn beyond(self, point: Vec3, limit: f32) -> bool {
-        let plane = (point - self.a).dot(self.normal);
-        plane * plane > limit + limit * 1.0e-4 + 1.0e-9
+        let plane = self.signed(point);
+        plane * plane > Self::plane_limit(limit)
+    }
+
+    /// Test a leaf's first four triangles together, one triangle per lane.
+    #[inline]
+    fn search_group(group: &[Self], start: usize, point: Vec3, best: &mut (f32, Option<usize>)) {
+        use sapphire_math::Vec4;
+
+        debug_assert_eq!(group.len(), 4);
+        let batch = [&group[0], &group[1], &group[2], &group[3]];
+        let scalar = |get: fn(&Self) -> f32| Vec4::from_array(batch.map(get));
+        let vector = |get: fn(&Self) -> Vec3| {
+            let v = batch.map(get);
+            [
+                Vec4::from_array(v.map(|p| p.x)),
+                Vec4::from_array(v.map(|p| p.y)),
+                Vec4::from_array(v.map(|p| p.z)),
+            ]
+        };
+        let sub = |a: [Vec4; 3], b: [Vec4; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let dot = |a: [Vec4; 3], b: [Vec4; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+        // Keep every lane in the operation order of distance(), including the edge divisions.
+        let delta = sub(point.to_array().map(Vec4::splat), vector(|p| p.a));
+        let normal = vector(|p| p.normal);
+        let plane = dot(delta, normal);
+        let squared = plane * plane;
+        if squared.cmpgt(Vec4::splat(Self::plane_limit(best.0))).all() {
+            return;
+        }
+        let e = vector(|p| p.e);
+        let f = vector(|p| p.f);
+        let ee = scalar(|p| p.ee);
+        let ef = scalar(|p| p.ef);
+        let ff = scalar(|p| p.ff);
+        let inv = scalar(|p| p.inv_det);
+        let ed = dot(delta, e);
+        let fd = dot(delta, f);
+        let s = (ed * ff - fd * ef) * inv;
+        let t = (fd * ee - ed * ef) * inv;
+        let valid = normal[0].cmpne(Vec4::ZERO) | normal[1].cmpne(Vec4::ZERO) | normal[2].cmpne(Vec4::ZERO);
+        let inside = valid & s.cmpge(Vec4::ZERO) & t.cmpge(Vec4::ZERO) & (s + t).cmple(Vec4::ONE);
+        let edge = |d: [Vec4; 3], e: [Vec4; 3], ee: Vec4| {
+            // Some SIMD clamp instructions turn unordered inputs into an endpoint.
+            // Use the scalar comparisons explicitly, including for collapsed edges.
+            let floor = Vec4::splat(1.0e-14);
+            let fraction = dot(d, e) / Vec4::select(ee.cmpgt(floor), ee, floor);
+            let fraction = Vec4::select(fraction.cmplt(Vec4::ZERO), Vec4::ZERO, fraction);
+            let fraction = Vec4::select(fraction.cmpgt(Vec4::ONE), Vec4::ONE, fraction);
+            let v = sub(d, e.map(|x| x * fraction));
+            dot(v, v)
+        };
+        let ab = edge(delta, e, ee);
+        let ac = edge(delta, f, ff);
+        let bc = edge(sub(delta, e), sub(f, e), ff + ee - 2.0 * ef);
+        // Match scalar f32::min even on targets whose vector minimum propagates a NaN.
+        let min = |a: Vec4, b: Vec4| Vec4::select(a.cmple(b) | b.is_nan_mask(), a, b);
+        let distances = Vec4::select(inside, squared, min(min(ab, ac), bc));
+
+        // Visit candidates in index order and retest the plane against the running
+        // limit, which may have tightened since evaluating this group.
+        let mut candidates = distances.cmple(Vec4::splat(best.0)).bitmask();
+        while candidates != 0 {
+            let lane = candidates.trailing_zeros() as usize;
+            if squared[lane].is_nan() || squared[lane] <= Self::plane_limit(best.0) {
+                Self::consider(start + lane, distances[lane], best);
+            }
+            candidates &= candidates - 1;
+        }
+    }
+
+    fn consider(index: usize, distance: f32, best: &mut (f32, Option<usize>)) {
+        if distance < best.0 || (distance == best.0 && best.1.is_some_and(|old| index < old)) {
+            *best = (distance, Some(index));
+        }
+    }
+
+    fn signed(self, point: Vec3) -> f32 {
+        (point - self.a).dot(self.normal)
     }
 
     fn distance(self, point: Vec3) -> (f32, f32) {
         let delta = point - self.a;
-        let plane = delta.dot(self.normal);
+        let plane = self.signed(point);
         let ed = delta.dot(self.e);
         let fd = delta.dot(self.f);
         let s = (ed * self.ff - fd * self.ef) * self.inv_det;
@@ -160,9 +248,10 @@ impl Field {
         Self { triangles: vec![Triangle::EMPTY; patches], bounds: vec![Bounds::EMPTY; nodes] }
     }
 
-    fn refit(&mut self, nodes: &[Node], patches: &[Patch], mut position: impl FnMut(SurfaceVertex) -> Vec3) {
+    fn refit(&mut self, nodes: &[Node], patches: &[Patch], tee: &[Vec3], skin: &[Vec3]) {
         for (out, patch) in self.triangles.iter_mut().zip(patches) {
-            *out = Triangle::new(patch.vertices.map(&mut position));
+            let points = if patch.zone == Zone::Tee { tee } else { skin };
+            *out = Triangle::new(patch.vertices.map(|i| points[i as usize]));
         }
         for (i, node) in nodes.iter().enumerate().rev() {
             self.bounds[i] = match *node {
@@ -202,14 +291,17 @@ impl Field {
                 }
             }
             Node::Leaf { start, len } => {
-                for index in start..start + usize::from(len) {
-                    let triangle = self.triangles[index];
-                    if triangle.beyond(point, best.0) {
-                        continue;
-                    }
-                    let distance = triangle.distance(point).0;
-                    if distance < best.0 || (distance == best.0 && best.1.is_some_and(|old| index < old)) {
-                        *best = (distance, Some(index));
+                let end = start + usize::from(len);
+                let tail = if len >= 4 {
+                    Triangle::search_group(&self.triangles[start..start + 4], start, point, best);
+                    start + 4
+                } else {
+                    start
+                };
+                for i in tail..end {
+                    let triangle = self.triangles[i];
+                    if !triangle.beyond(point, best.0) {
+                        Triangle::consider(i, triangle.distance(point).0, best);
                     }
                 }
             }
@@ -232,13 +324,21 @@ impl Field {
         {
             best = (distance, Some(i));
         }
-        self.search(nodes, 0, point, &mut best);
-        if let Some(root) = leg_root {
-            self.search(nodes, root, point, &mut best);
+        // Even a patch at distance zero cannot displace a remembered one inside the band.
+        if best.0.sqrt() > HYSTERESIS {
+            self.search(nodes, 0, point, &mut best);
+            if let Some(root) = leg_root {
+                self.search(nodes, root, point, &mut best);
+            }
         }
         let nearest = remembered
             .filter(|&(_, (distance, _))| distance.sqrt() <= best.0.sqrt() + HYSTERESIS)
-            .or_else(|| best.1.map(|i| (i, self.triangles[i].distance(point))));
+            .or_else(|| {
+                best.1.map(|i| {
+                    // The search already measured the distance. Recover only the signed projection.
+                    (i, (best.0, self.triangles[i].signed(point)))
+                })
+            });
         let Some((i, (distance, signed))) = nearest else { return (Contact::default(), None) };
         let triangle = self.triangles[i];
         let distance = distance.sqrt();
@@ -295,6 +395,7 @@ pub(super) struct Residual {
     fields: [Field; 2],
     skin: Vec<Vec3>,
     previous_skin: Vec<Vec3>,
+    ahead_tee: Vec<Vec3>,
     history: bool,
     distal: Option<DistalHand>,
 }
@@ -367,6 +468,7 @@ impl Residual {
         fit: &super::Fit<'_>,
         strands: &[Strand],
         tee_map: &[Option<usize>],
+        tee_len: usize,
         vertex: impl Fn(usize) -> Option<(Vec3, Point)>,
     ) -> Option<Self> {
         let (mesh, skeleton, profile) = (fit.mesh, fit.skeleton, &fit.profile);
@@ -385,7 +487,7 @@ impl Residual {
         let mut skin_map = vec![None; mesh.streams.len()];
         let mut patches = Vec::new();
         for (material, limit, zone) in [
-            (profile.shirt_material, 720, Zone::Tee),
+            (profile.shirt_material, TEE_PATCHES, Zone::Tee),
             (profile.body_material, 240, Zone::Arm),
             (profile.body_material, 48, Zone::LeftLeg),
             (profile.body_material, 48, Zone::RightLeg),
@@ -402,23 +504,28 @@ impl Residual {
                 return None;
             }
             for face in spread(&candidates, limit) {
-                let mut out = [SurfaceVertex::Tee(0); 3];
+                let mut out = [0; 3];
                 let mut center = Vec3::ZERO;
                 for (&id, slot) in face.iter().zip(&mut out) {
                     let id = id as usize;
                     let (rest, point) = vertex(id)?;
                     center += rest / 3.0;
                     *slot = if zone == Zone::Tee {
-                        SurfaceVertex::Tee(tee_map[id]?)
+                        tee_map[id]?
                     } else {
-                        SurfaceVertex::Skin(*skin_map[id].get_or_insert_with(|| {
+                        *skin_map[id].get_or_insert_with(|| {
                             let i = skin.len();
                             skin.push(point);
                             i
-                        }))
+                        })
                     };
                 }
-                patches.push(Patch { vertices: out, rest_center: center, source: face, zone });
+                patches.push(Patch {
+                    vertices: out.map(patch_index),
+                    rest_center: center,
+                    source: face,
+                    zone,
+                });
             }
         }
         let mut locks = Vec::new();
@@ -456,11 +563,7 @@ impl Residual {
                         let p = points[i / 4].parts[i % 4];
                         SamplePart {
                             joint: p.joint,
-                            affected: strand
-                                .joints
-                                .iter()
-                                .position(|&j| j == p.joint)
-                                .map(|j| j.min(LINKS - 1)),
+                            affected: affected_link(strand, p.joint),
                             local: p.local,
                             weight: p.weight / 3.0,
                         }
@@ -512,6 +615,7 @@ impl Residual {
             fields,
             skin: posed.clone(),
             previous_skin: posed,
+            ahead_tee: vec![Vec3::ZERO; tee_len],
             history: false,
             distal,
         })
@@ -554,13 +658,13 @@ impl Residual {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct WeightedPoint {
     position: Vec3,
-    affected: Option<usize>,
+    affected: Option<u8>,
     weight: f32,
 }
 
-type DrawSample = [WeightedPoint; 12];
+type DrawSample<const N: usize> = [WeightedPoint; N];
 
-fn posed_sample(sample: &Sample, model: &[Affine3A], chest: Affine3A) -> DrawSample {
+fn posed_sample<const N: usize>(sample: &Sample<N>, model: &[Affine3A], chest: Affine3A) -> DrawSample<N> {
     sample.parts.map(|p| WeightedPoint {
         position: if p.weight == 0.0 {
             Vec3::ZERO
@@ -618,27 +722,35 @@ fn place_links(links: &[Link; LINKS], angles: Angles) -> [PlacedLink; LINKS] {
     })
 }
 
-fn sample_position(sample: DrawSample, links: &[PlacedLink; LINKS]) -> (Vec3, [Vec3; LINKS]) {
-    let mut position = Vec3::ZERO;
-    let mut lever = [Vec3::ZERO; LINKS];
-    for part in sample {
-        if part.weight == 0.0 {
-            continue;
+fn placed_parts<const N: usize>(
+    sample: &DrawSample<N>,
+    links: &[PlacedLink; LINKS],
+) -> impl Iterator<Item = WeightedPoint> {
+    sample.iter().copied().filter(|p| p.weight != 0.0).map(|mut p| {
+        if let Some(last) = p.affected {
+            p.position = links[usize::from(last)].transform.transform_point3(p.position);
         }
-        if let Some(last) = part.affected {
-            let at = links[last].transform.transform_point3(part.position);
-            position += at * part.weight;
-            for i in 0..=last {
-                lever[i] += (at - links[i].pivot) * part.weight;
-            }
-        } else {
-            position += part.position * part.weight;
-        }
-    }
-    (position, lever)
+        p
+    })
 }
 
-fn base_position(sample: DrawSample) -> Vec3 {
+fn sample_position<const N: usize>(sample: &DrawSample<N>, links: &[PlacedLink; LINKS]) -> Vec3 {
+    placed_parts(sample, links).fold(Vec3::ZERO, |sum, part| sum + part.position * part.weight)
+}
+
+fn sample_levers<const N: usize>(sample: &DrawSample<N>, links: &[PlacedLink; LINKS]) -> [Vec3; LINKS] {
+    let mut lever = [Vec3::ZERO; LINKS];
+    for part in placed_parts(sample, links) {
+        if let Some(last) = part.affected {
+            for i in 0..=usize::from(last) {
+                lever[i] += (part.position - links[i].pivot) * part.weight;
+            }
+        }
+    }
+    lever
+}
+
+fn base_position<const N: usize>(sample: DrawSample<N>) -> Vec3 {
     sample.iter().fold(Vec3::ZERO, |sum, part| sum + part.position * part.weight)
 }
 
@@ -757,7 +869,9 @@ impl Fit {
                 for i in 0..DOFS {
                     let weighted = c.row[i] * weight;
                     rhs[i] += weighted * c.depth;
-                    for (entry, &component) in matrix[i][..=i].iter_mut().zip(&c.row[..=i]) {
+                    // A fixed row width allows vectorizing the outer product. Cholesky
+                    // reads the lower triangle, accumulated in the same constraint order.
+                    for (entry, &component) in matrix[i].iter_mut().zip(&c.row) {
                         *entry += weighted * component;
                     }
                 }
@@ -857,15 +971,27 @@ impl Residual {
         let [here, ahead] = &mut self.fields;
         let profile = &self.profile;
         if dt > 0.0 {
-            here.refit(&profile.nodes, &profile.patches, |vertex| match vertex {
-                SurfaceVertex::Tee(i) => tee[i],
-                SurfaceVertex::Skin(i) => self.skin[i],
-            });
+            here.refit(&profile.nodes, &profile.patches, tee, &self.skin);
             if horizon > 0.0 {
-                ahead.refit(&profile.nodes, &profile.patches, |vertex| match vertex {
-                    SurfaceVertex::Tee(i) => predict(tee[i], previous_tee[i], horizon),
-                    SurfaceVertex::Skin(i) => predict(self.skin[i], self.previous_skin[i], horizon),
-                });
+                // A dense pass reuses each shirt forecast across adjacent patches. On a
+                // large shirt stay within the original bound of three corners per patch.
+                let forecast = |i: usize| predict(tee[i], previous_tee[i], horizon);
+                if tee.len() <= TEE_PATCHES * 3 {
+                    for (i, out) in self.ahead_tee.iter_mut().enumerate() {
+                        *out = forecast(i);
+                    }
+                } else {
+                    for patch in profile.patches.iter().filter(|p| p.zone == Zone::Tee) {
+                        for i in patch.vertices.map(|i| i as usize) {
+                            self.ahead_tee[i] = forecast(i);
+                        }
+                    }
+                }
+                // Positive elapsed time advances history below, so the previous skin is free.
+                for (prior, &now) in self.previous_skin.iter_mut().zip(&self.skin) {
+                    *prior = predict(now, *prior, horizon);
+                }
+                ahead.refit(&profile.nodes, &profile.patches, &self.ahead_tee, &self.previous_skin);
             }
         }
         let mut wrote = false;
@@ -875,12 +1001,24 @@ impl Residual {
             let prev_root = state.total_root.unwrap_or(p8);
             // Keep all weighted constituent points until after link placement. In particular,
             // averaging a triangle first would lose its blend across two different link pivots.
-            let samples: [DrawSample; SAMPLES] = std::array::from_fn(|i| {
+            let samples: [DrawSample<12>; SAMPLES] = std::array::from_fn(|i| {
                 lock.samples.get(i).map_or(
                     [WeightedPoint { position: Vec3::ZERO, affected: None, weight: 0.0 }; 12],
                     |sample| posed_sample(sample, pose.model(), chest),
                 )
             });
+            // Forecast motion is measured from the uncorrected samples. It does not
+            // change as the solver iterates over possible link rotations.
+            let mut offsets = [Vec3::ZERO; SAMPLES];
+            if dt > 0.0 || elapsed.is_none() || !self.history {
+                for ((&sample, prior), offset) in samples.iter().zip(&mut state.previous).zip(&mut offsets) {
+                    let base = base_position(sample);
+                    if horizon > 0.0 {
+                        *offset = predict(base, *prior, horizon) - base;
+                    }
+                    *prior = base;
+                }
+            }
             let mut target = state.angles;
             if dt > 0.0 {
                 let release = (-dt / 4.0).exp2();
@@ -888,30 +1026,25 @@ impl Residual {
                 for _ in 0..3 {
                     let links = place_links(&parents, target);
                     let mut fit = Fit::new();
-                    for (i, &sample) in samples.iter().take(lock.samples.len()).enumerate() {
-                        let (position, lever) = sample_position(sample, &links);
-                        let (contact, patch) =
+                    for (i, sample) in samples.iter().take(lock.samples.len()).enumerate() {
+                        let position = sample_position(sample, &links);
+                        let (current, patch) =
                             here.contact(&profile.nodes, profile.leg_root, position, state.patch[i]);
                         state.patch[i] = patch;
-                        if contact.depth > 0.0 {
-                            fit.push(
-                                false,
-                                Constraint { row: jacobian(contact, lever, &links), depth: contact.depth },
-                            );
-                        }
-                        if horizon > 0.0 {
-                            let base = base_position(sample);
-                            let predicted = position + (predict(base, state.previous[i], horizon) - base);
-                            let (contact, _) =
-                                ahead.contact(&profile.nodes, profile.leg_root, predicted, state.patch[i]);
-                            if contact.depth > 0.0 {
-                                fit.push(
-                                    true,
-                                    Constraint {
-                                        row: jacobian(contact, lever, &links),
-                                        depth: contact.depth,
-                                    },
-                                );
+                        let forecast = if horizon > 0.0 {
+                            ahead.contact(&profile.nodes, profile.leg_root, position + offsets[i], patch).0
+                        } else {
+                            Contact::default()
+                        };
+                        // Only samples inside the margin need lever arms. The forecast offsets the
+                        // position by a constant, so both contacts use the same levers.
+                        if current.depth > 0.0 || forecast.depth > 0.0 {
+                            let lever = sample_levers(sample, &links);
+                            for (predicted, contact) in [(false, current), (true, forecast)] {
+                                if contact.depth > 0.0 {
+                                    let row = jacobian(contact, lever, &links);
+                                    fit.push(predicted, Constraint { row, depth: contact.depth });
+                                }
                             }
                         }
                     }
@@ -929,11 +1062,6 @@ impl Residual {
             }
             state.angles = project(target, state.angles, prev_root, parents[0].parent, p8, dt, draw_dt);
             state.total_root = Some(total_root(parents[0].parent, state.angles, p8));
-            if dt > 0.0 || elapsed.is_none() || !self.history {
-                for (&sample, prior) in samples.iter().zip(&mut state.previous) {
-                    *prior = base_position(sample);
-                }
-            }
             for (&joint, angle) in lock.joints.iter().zip(state.angles) {
                 if angle.length_squared() <= 1.0e-12 {
                     continue;
@@ -944,7 +1072,7 @@ impl Residual {
             }
         }
         if dt > 0.0 || elapsed.is_none() || !self.history {
-            self.previous_skin.copy_from_slice(&self.skin);
+            std::mem::swap(&mut self.previous_skin, &mut self.skin);
         }
         self.history = true;
         if wrote {
@@ -963,7 +1091,7 @@ impl Residual {
                         let posed = posed_sample(sample, pose.model(), chest);
                         let (before, _) =
                             here.contact(&profile.nodes, profile.leg_root, base_position(posed), None);
-                        let after = sample_position(posed, links).0;
+                        let after = sample_position(&posed, links);
                         let (after, _) = here.contact(&profile.nodes, profile.leg_root, after, None);
                         after.depth - (before.depth + 0.001)
                     })

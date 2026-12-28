@@ -1,5 +1,5 @@
 //! Current-pose cheek clearance for the heroine's three short front locks.
-use super::{Field, Node, Patch, Point, SurfaceVertex, Zone, layout, spread};
+use super::{Field, Node, Patch, Point, Zone, layout, patch_index, spread};
 use crate::springs::clearance::{
     Affine3A, CharacterPose, Frame, MorphPoint, Probe, Quat, Strand, Vec3, limited_turn,
 };
@@ -15,18 +15,29 @@ pub(in crate::springs::clearance) const LOCKS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sample {
-    points: [Point; 3],
     rest: Vec3,
     allowance: f32,
     head_bind: Vec3,
     exposed: f32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Lock {
     strand: usize,
     root: usize,
-    samples: Vec<Sample>,
+    points: Vec<Point>,
+    samples: Vec<([usize; 3], Sample)>,
+    split: Vec<Probe>,
+}
+
+impl PartialEq for Lock {
+    fn eq(&self, other: &Self) -> bool {
+        // A seam can duplicate a vertex without changing the samples carried across a reload.
+        fn samples(lock: &Lock) -> impl Iterator<Item = ([Point; 3], Sample)> {
+            lock.samples.iter().map(|&(slots, sample)| (slots.map(|i| lock.points[i]), sample))
+        }
+        self.strand == other.strand && self.root == other.root && samples(self).eq(samples(other))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,44 +95,44 @@ impl ShortFace {
                     >= 0.60
             };
             let mut candidates = Vec::new();
+            let mut add = |rest: Vec3, source: [usize; 3]| {
+                let exposed = feather(rest.distance(pivot), 0.018 * profile.scale, 0.036 * profile.scale);
+                let head_bind = from_rest.transform_point3(rest);
+                candidates.push((rest, (source, Sample { rest, allowance: GAP, head_bind, exposed })));
+            };
             let mut seen = vec![false; mesh.streams.len()];
             for triangle in &hair {
                 let [Some(a), Some(b), Some(c)] = triangle.map(|id| vertex(id as usize)) else { continue };
                 for (id, (rest, point)) in triangle.iter().zip([a, b, c]) {
                     if !seen[*id as usize] && owned(point) {
                         seen[*id as usize] = true;
-                        candidates.push((rest, [point; 3]));
+                        add(rest, [*id as usize; 3]);
                         support.push(rest);
                     }
                 }
                 if [a.1, b.1, c.1].into_iter().all(owned) {
-                    candidates.push(((a.0 + b.0 + c.0) / 3.0, [a.1, b.1, c.1]));
+                    add((a.0 + b.0 + c.0) / 3.0, triangle.map(|id| id as usize));
                 }
             }
-            let samples = spread(
-                &candidates
-                    .iter()
-                    .map(|&(rest, points)| {
-                        let exposed =
-                            feather(rest.distance(pivot), 0.018 * profile.scale, 0.036 * profile.scale);
-                        (
-                            rest,
-                            Sample {
-                                points,
-                                rest,
-                                allowance: GAP,
-                                head_bind: from_rest.transform_point3(rest),
-                                exposed,
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-                SAMPLES,
-            );
+            let mut samples = spread(&candidates, SAMPLES);
             if samples.is_empty() {
                 return None;
             }
-            locks.push(Lock { strand, root, samples });
+            // Only the selected corners need skinning. A vertex sample uses the same corner three times.
+            let mut mapped = std::collections::BTreeMap::new();
+            let mut points = Vec::new();
+            for (slots, _) in &mut samples {
+                for id in slots {
+                    let slot = *mapped.entry(*id).or_insert(points.len());
+                    if slot == points.len() {
+                        points.push(vertex(*id)?.1);
+                    }
+                    *id = slot;
+                }
+            }
+            points.shrink_to_fit();
+            let split = vec![Probe::default(); points.len()];
+            locks.push(Lock { strand, root, samples, points, split });
         }
         if locks.len() != LOCKS {
             return None;
@@ -148,14 +159,19 @@ impl ShortFace {
             let vertices = std::array::from_fn(|i| {
                 let id = source[i] as usize;
                 let (rest, point) = [a, b, c][i];
-                SurfaceVertex::Skin(*mapped[id].get_or_insert_with(|| {
+                *mapped[id].get_or_insert_with(|| {
                     let slot = skin.len();
                     skin.push(point);
                     rest_skin.push(rest);
                     slot
-                }))
+                })
             });
-            patches.push(Patch { vertices, rest_center: center, source, zone: Zone::Arm });
+            patches.push(Patch {
+                vertices: vertices.map(patch_index),
+                rest_center: center,
+                source,
+                zone: Zone::Arm,
+            });
         }
         if patches.is_empty() || patches.len() > MAX_PATCHES {
             return None;
@@ -174,9 +190,9 @@ impl ShortFace {
         let mut nodes = Vec::new();
         layout(&mut patches, 0, &mut nodes);
         let mut field = Field::new(patches.len(), nodes.len());
-        field.refit(&nodes, &patches, |slot| rest_skin[skin_index(slot)]);
+        field.refit(&nodes, &patches, &[], &rest_skin);
         for lock in &mut locks {
-            for sample in &mut lock.samples {
+            for (_, sample) in &mut lock.samples {
                 // Leave intentional rest crossings and near-attachment contact in place.
                 let (contact, _) = field.contact(&nodes, None, sample.rest, None);
                 sample.allowance = (super::MARGIN - contact.depth - 0.001).min(GAP);
@@ -255,10 +271,10 @@ impl ShortFace {
                 }
                 self.posed[morph.shirt_point] += from_model.transform_vector3(delta) * weight;
             }
-            self.field.refit(&self.nodes, &self.patches, |slot| self.posed[skin_index(slot)]);
+            self.field.refit(&self.nodes, &self.patches, &[], &self.posed);
         }
         let mut offsets = [Quat::IDENTITY; LOCKS];
-        for (i, (lock, dt)) in self.locks.iter().zip(dts).enumerate() {
+        for (i, (lock, dt)) in self.locks.iter_mut().zip(dts).enumerate() {
             let previous = self.drawn[i];
             let mut target = previous;
             if dt > 0.0 {
@@ -269,13 +285,20 @@ impl ShortFace {
                 }
                 let pivot = from_model.transform_point3(model[lock.root].translation.into());
                 let joints = &strands[lock.strand].joints;
+                // Divide each corner before summing in source order, even for three copies of one vertex.
+                for (out, point) in lock.split.iter_mut().zip(&lock.points) {
+                    let probe = point.split(model, from_model, pivot, joints);
+                    out.fixed = probe.fixed / 3.0;
+                    out.rotating = probe.rotating / 3.0;
+                }
                 let mut probes = [Probe::default(); SAMPLES];
                 let mut allowances = [0.0; SAMPLES];
-                for ((out, allowance), sample) in probes.iter_mut().zip(&mut allowances).zip(&lock.samples) {
-                    for point in sample.points {
-                        let probe = point.split(model, from_model, pivot, joints);
-                        out.fixed += probe.fixed / 3.0;
-                        out.rotating += probe.rotating / 3.0;
+                for ((out, allowance), (slots, sample)) in
+                    probes.iter_mut().zip(&mut allowances).zip(&lock.samples)
+                {
+                    for &slot in slots {
+                        out.fixed += lock.split[slot].fixed;
+                        out.rotating += lock.split[slot].rotating;
                     }
                     // Test the uncorrected spring pose in the current head frame.
                     // Using the iterated correction here would change the target
@@ -335,13 +358,6 @@ impl ShortFace {
     }
 }
 
-fn skin_index(vertex: SurfaceVertex) -> usize {
-    match vertex {
-        SurfaceVertex::Skin(index) => index,
-        SurfaceVertex::Tee(_) => unreachable!(),
-    }
-}
-
 fn feather(value: f32, low: f32, high: f32) -> f32 {
     let x = ((value - low) / (high - low)).clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
@@ -388,13 +404,17 @@ mod tests {
             .map(|root| Lock {
                 strand: root - 1,
                 root,
-                samples: vec![Sample {
-                    points: [point(root, Vec3::new(0.02, -0.08, 0.0)); 3],
-                    rest: Vec3::new(0.02, -0.08, 0.0),
-                    allowance: GAP,
-                    head_bind: Vec3::new(0.02, -0.08, 0.0),
-                    exposed: 1.0,
-                }],
+                points: vec![point(root, Vec3::new(0.02, -0.08, 0.0))],
+                split: vec![Probe::default()],
+                samples: vec![(
+                    [0; 3],
+                    Sample {
+                        rest: Vec3::new(0.02, -0.08, 0.0),
+                        allowance: GAP,
+                        head_bind: Vec3::new(0.02, -0.08, 0.0),
+                        exposed: 1.0,
+                    },
+                )],
             })
             .collect();
         let short = ShortFace {
@@ -406,7 +426,7 @@ mod tests {
                 joint_offsets: [Vec3::new(0.0, 0.0, -0.04); 4],
             }],
             patches: vec![Patch {
-                vertices: [0, 1, 2].map(SurfaceVertex::Skin),
+                vertices: [0, 1, 2],
                 rest_center: Vec3::ZERO,
                 source: [0, 1, 2],
                 zone: Zone::Arm,
@@ -434,6 +454,34 @@ mod tests {
 
     fn degrees(a: Quat, b: Quat) -> f32 {
         2.0 * a.dot(b).abs().clamp(0.0, 1.0).acos().to_degrees()
+    }
+
+    #[test]
+    fn a_reload_compares_sampled_points_across_seams() {
+        let (face, _, _) = fixture();
+        let old = &face.locks[0];
+        let mut lock = old.clone();
+        lock.points.push(lock.points[0]);
+        lock.points[1].parts[0].local.z = -0.0;
+        lock.samples[0].0 = [0, 1, 0];
+        lock.split.push(Probe::default());
+        assert_eq!(&lock, old);
+        lock.points[1].parts[0].local.x += 0.001;
+        assert_ne!(&lock, old);
+    }
+
+    #[test]
+    fn a_held_lock_uses_the_new_pose_on_its_next_solve() {
+        let (mut face, mut pose, strands) = fixture();
+        let first = [Some(1.0), None, None];
+        face.apply(&mut pose.clone(), &strands, first);
+        let contact = face.drawn[0];
+        pose.locals_mut()[1].rotation = Quat::from_rotation_x(-1.0);
+        pose.finish();
+        face.apply(&mut pose.clone(), &strands, [None, Some(1.0), None]);
+        assert_eq!(face.drawn[0], contact);
+        face.apply(&mut pose, &strands, first);
+        assert!(degrees(face.drawn[0], Quat::IDENTITY) < degrees(contact, Quat::IDENTITY));
     }
 
     #[test]

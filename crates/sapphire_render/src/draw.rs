@@ -1,13 +1,13 @@
-//! Recording a pass's mesh draws on the CPU-driven path (see the crate docs). Mesh streams use
-//! buffer offsets with `base_vertex` 0. Slot 0 selects records by first instance where supported,
-//! by buffer offset everywhere else.
+//! Recording a pass's mesh draws on the CPU-driven path (see the crate docs). Where supported,
+//! `base_vertex` selects a static mesh in its slab when every stream shares the slab's numbering,
+//! and first instance selects records in slot 0. Buffer offsets handle the other cases.
 //!
 //! A static mesh's streams come from its slab at the mesh's first vertex, and its foliage stream
 //! (M1 W6) from the pool's foliage buffer at the mesh's first element; a skinned or morphed
 //! instance's positions and normals from its skinning outputs, and its surface stream from its
-//! mesh's sources. Each pass binds only the streams it reads ([`MeshPass`]). Streams are rebound
-//! only when the next draw's mesh (or deformed instance) differs, so a mesh's submeshes share
-//! one binding. Passes that shade bind each draw's material (group 3) the same way: only when
+//! mesh's sources. Each pass binds only the streams it reads ([`MeshPass`]). A slab bound from
+//! its start serves the whole group. Otherwise only a change of mesh or deformed instance
+//! rebinds the streams. Passes that shade bind each draw's material (group 3) the same way: only when
 //! it changes. Draws come in groups of one surface variant (the draw list's), each drawn
 //! through its own pipeline; outline hulls are drawn for the draws that have one and are within
 //! their material's LOD cutoff this frame (`outlines`), eyes through hair for the draws whose
@@ -84,7 +84,7 @@ pub(crate) struct MeshDraws<'a> {
     pub list: &'a DrawList,
     /// The draw records.
     pub records: &'a GrowableBuffer,
-    /// Whether the device supports selecting those records by first instance (ADR 0002).
+    /// Whether direct draws support first instance and base vertex (ADR 0002).
     pub first_instance: bool,
     pub skinned: SkinnedOutputs<'a>,
     /// Every uploaded material, by handle: their group 3.
@@ -414,8 +414,8 @@ impl MeshDraws<'_> {
                 );
                 let indices = self.indices(command, level);
                 let count = indices.len() as u32;
-                self.bind_static(pass, kind, format, command, &mut bound);
-                self.draw_from(pass, &mut bound, run.record, run.count, indices);
+                let base = self.bind_static(pass, kind, format, command, &mut bound);
+                self.draw_from(pass, &mut bound, run.record, run.count, indices, base);
                 counts.considered += run.count;
                 counts.mesh_call(run.count, count, level, hull);
                 self.count_control(&mut counts, command.material);
@@ -467,12 +467,12 @@ impl MeshDraws<'_> {
         indices: Range<u32>,
         bound: &mut Bound,
     ) {
-        self.bind_static(pass, kind, format, command, bound);
-        self.draw_from(pass, bound, command.draw_id, 1, indices);
+        let base = self.bind_static(pass, kind, format, command, bound);
+        self.draw_from(pass, bound, command.draw_id, 1, indices, base);
     }
 
     /// Binds the streams and material of `command`, a static mesh's in `format`, unless `bound`
-    /// says they are bound already.
+    /// says they are bound already. Returns the base vertex relative to those bindings.
     fn bind_static(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -480,12 +480,18 @@ impl MeshDraws<'_> {
         format: PositionFormat,
         command: &DrawCommand,
         bound: &mut Bound,
-    ) {
+    ) -> i32 {
         self.bind_material(pass, kind, command.material, bound);
-        let streams = Streams::Static { format, first_vertex: command.first_vertex };
+        // Foliage elements have their own numbering, so that stream and the slab need separate
+        // offsets. The iOS Simulator needs offsets for every mesh (ADR 0002).
+        let (first_vertex, base) = match i32::try_from(command.first_vertex) {
+            Ok(base) if self.first_instance && !kind.reads_foliage() => (0, base),
+            _ => (command.first_vertex, 0),
+        };
+        let streams = Streams::Static { format, first_vertex };
         if bound.streams != Some(streams) {
             let slab = self.meshes.slab(format);
-            let vertex = u64::from(command.first_vertex);
+            let vertex = u64::from(first_vertex);
             let positions = slab.positions().slice(vertex * slab.position_stride()..);
             pass.set_vertex_buffer(slot::POSITIONS, positions);
             if kind.reads_previous() {
@@ -506,6 +512,7 @@ impl MeshDraws<'_> {
             bound.changes.vertex_buffers += streams_bound(kind);
             bound.streams = Some(streams);
         }
+        base
     }
 
     /// Draws `set` of the skinned or morphed instances of `variant` with the streams `kind`
@@ -611,7 +618,7 @@ impl MeshDraws<'_> {
             bound.streams = Some(streams);
         }
         self.bind_material(pass, kind, command.material, bound);
-        self.draw_from(pass, bound, command.draw_id, 1, indices);
+        self.draw_from(pass, bound, command.draw_id, 1, indices, 0);
         true
     }
 
@@ -718,6 +725,7 @@ impl MeshDraws<'_> {
         first: u32,
         instances: u32,
         indices: Range<u32>,
+        base: i32,
     ) {
         let runs = instances > 1;
         let records = if runs { self.run_records } else { self.records.buffer() };
@@ -745,12 +753,12 @@ impl MeshDraws<'_> {
         } else {
             indices
         };
-        pass.draw_indexed(indices, 0, instances);
+        pass.draw_indexed(indices, base, instances);
     }
 }
 
-/// The streams a run of draws has bound: a static mesh's from its first vertex in a format's
-/// slab, or a deformed instance's outputs.
+/// The streams a run of draws has bound: a format's slab from the given vertex, or a
+/// deformed instance's outputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Streams {
     Static { format: PositionFormat, first_vertex: u32 },

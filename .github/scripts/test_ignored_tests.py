@@ -21,7 +21,6 @@ A table entry that matches nothing fails too, so a renamed or removed test takes
 
 from fnmatch import fnmatchcase
 from functools import cache
-from pathlib import Path
 import re
 import shlex
 import subprocess

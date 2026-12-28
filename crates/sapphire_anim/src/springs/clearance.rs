@@ -201,6 +201,42 @@ impl Interval {
     }
 }
 
+/// Inclusive bounds on all three grids. The clamped cell index is monotone, so
+/// taking the bounds of the projected vertices gives the same cells as projecting
+/// the triangle's bounds. Keep the original points for barycentric interpolation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cells {
+    low: [u8; 3],
+    high: [u8; 3],
+}
+
+impl Cells {
+    const EMPTY: Self = Self { low: [u8::MAX; 3], high: [0; 3] };
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            low: std::array::from_fn(|i| self.low[i].min(other.low[i])),
+            high: std::array::from_fn(|i| self.high[i].max(other.high[i])),
+        }
+    }
+
+    fn span(self, axis: usize) -> (usize, usize) {
+        (usize::from(self.low[axis]), usize::from(self.high[axis]))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ProjectedFace {
+    indices: [u32; 3],
+    cells: Cells,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ProjectedVertex {
+    point: Vec3,
+    cell: [u8; 3],
+}
+
 /// Orthographic depth ranges along the chest's local axes. A point must lie inside all
 /// three projections to belong to the garment envelope.
 ///
@@ -214,13 +250,13 @@ impl Interval {
 #[derive(Clone, Debug, PartialEq)]
 struct Garment {
     /// The garment's triangles, in the order of `nodes`' leaves.
-    triangles: Vec<[usize; 3]>,
+    triangles: Vec<ProjectedFace>,
     /// A tree over `triangles`, grouped as they lie at rest: each node's left child follows it.
     nodes: Vec<Node>,
-    /// Per node, the bounds of its triangles where the garment was last posed.
-    bounds: Vec<(Vec3, Vec3)>,
+    /// Per node, the cell bounds of its triangles where the garment was last posed.
+    bounds: Vec<Cells>,
     /// Where the garment was last posed, which its axes raster.
-    vertices: Vec<Vec3>,
+    vertices: Vec<ProjectedVertex>,
     /// Per axis, each cell's depth range.
     grids: [Vec<Interval>; 3],
     /// One bit per tile in each row. The first mask tracks tiles rastered for this pose,
@@ -235,7 +271,7 @@ struct Garment {
 
 /// A tree of triangles split down the widest axis of their rest centers.
 /// Children follow their parent, the left child immediately after it. Only leaves
-/// need a triangle range, and hold at most eight entries.
+/// need a range of entries, up to the leaf size chosen for each tree.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Node {
     Branch { right: usize },
@@ -287,6 +323,7 @@ impl Node {
 const TILE: usize = 8;
 const TILES: usize = GRID / TILE;
 const _: () = assert!(GRID.is_multiple_of(TILE) && TILES <= u16::BITS as usize);
+const _: () = assert!(GRID - 1 <= u8::MAX as usize);
 
 /// The cell along a grid's axis that `x` falls in, clamped to the grid.
 fn cell_index(x: f32) -> usize {
@@ -308,6 +345,7 @@ static CENTRES: [f32; GRID + 3] = {
 
 /// Adds to `grid`, across `axis`, the triangle's depth at the centre of each cell of `cells`
 /// (its columns, then its rows, inclusive) that it covers.
+#[inline(always)]
 fn cover(
     grid: &mut [Interval],
     axis: usize,
@@ -361,12 +399,30 @@ impl Garment {
         let mut ordered: Vec<_> =
             triangles.iter().map(|&t| ((rest[t[0]] + rest[t[1]] + rest[t[2]]) / 3.0, t)).collect();
         let mut nodes = Vec::new();
-        Node::layout(&mut ordered, 0, &mut nodes, 8, |&item| item);
+        // A leaf can now reject faces by their cell bounds before fetching any vertices.
+        Node::layout(&mut ordered, 0, &mut nodes, 32, |&item| item);
+        // Keep the original eight-face ordering inside larger leaves too. This preserves
+        // the order in which equal depths (including signed zeros) reach a cell.
+        let count = nodes.len();
+        for i in 0..count {
+            if let Node::Leaf { start, len } = nodes[i] {
+                let leaf = &mut ordered[start..start + usize::from(len)];
+                Node::layout(leaf, start, &mut nodes, 8, |&item| item);
+                nodes.truncate(count);
+            }
+        }
         Self {
-            triangles: ordered.into_iter().map(|(_, t)| t).collect(),
-            bounds: vec![(Vec3::ZERO, Vec3::ZERO); nodes.len()],
+            triangles: ordered
+                .into_iter()
+                .map(|(_, t)| ProjectedFace {
+                    // Each distinct mesh index contributes at most one garment vertex.
+                    indices: t.map(|i| u32::try_from(i).expect("mesh indices fit u32")),
+                    cells: Cells::EMPTY,
+                })
+                .collect(),
+            bounds: vec![Cells::EMPTY; nodes.len()],
             nodes,
-            vertices: vec![Vec3::ZERO; rest.len()],
+            vertices: vec![ProjectedVertex { point: Vec3::ZERO, cell: [0; 3] }; rest.len()],
             grids: std::array::from_fn(|_| vec![Interval::EMPTY; GRID * GRID]),
             tiles: [[0; TILES]; 3],
             read: [[0; TILES]; 3],
@@ -386,26 +442,36 @@ impl Garment {
 
     /// Poses the envelope at `vertices`, which its axes are then refit from, and bounds it.
     fn bound(&mut self, vertices: &[Vec3]) {
+        self.bound_from(vertices.iter().copied());
+    }
+
+    fn bound_from(&mut self, vertices: impl ExactSizeIterator<Item = Vec3>) {
         // A change of interval can bring a starved strand due before an axis refits.
         // Its reads must raster the new pose, even on tiles ready for the previous one.
         self.posed = [true; 3];
         self.tiles = [[0; TILES]; 3];
-        self.vertices.copy_from_slice(vertices);
-        self.min = vertices.iter().copied().fold(Vec3::splat(f32::INFINITY), Vec3::min);
-        self.max = vertices.iter().copied().fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
+        assert_eq!(self.vertices.len(), vertices.len());
+        self.min = Vec3::splat(f32::INFINITY);
+        self.max = Vec3::splat(f32::NEG_INFINITY);
+        for (vertex, point) in self.vertices.iter_mut().zip(vertices) {
+            self.min = self.min.min(point);
+            self.max = self.max.max(point);
+            *vertex = ProjectedVertex { point, cell: point.to_array().map(|v| cell_index(v) as u8) };
+        }
+        for face in &mut self.triangles {
+            let [a, b, c] = face.indices.map(|i| self.vertices[i as usize].cell);
+            face.cells = Cells {
+                low: std::array::from_fn(|i| a[i].min(b[i]).min(c[i])),
+                high: std::array::from_fn(|i| a[i].max(b[i]).max(c[i])),
+            };
+        }
         for (i, node) in self.nodes.iter().enumerate().rev() {
             self.bounds[i] = match *node {
-                Node::Branch { right } => {
-                    let (a, b) = (self.bounds[i + 1], self.bounds[right]);
-                    (a.0.min(b.0), a.1.max(b.1))
-                }
-                Node::Leaf { start, len } => self.triangles[start..start + usize::from(len)].iter().fold(
-                    (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                    |(lo, hi), triangle| {
-                        let [a, b, c] = triangle.map(|i| vertices[i]);
-                        (lo.min(a).min(b).min(c), hi.max(a).max(b).max(c))
-                    },
-                ),
+                Node::Branch { right } => self.bounds[i + 1].union(self.bounds[right]),
+                Node::Leaf { start, len } => self.triangles[start..start + usize::from(len)]
+                    .iter()
+                    .map(|f| f.cells)
+                    .fold(Cells::EMPTY, Cells::union),
             };
         }
     }
@@ -422,7 +488,11 @@ impl Garment {
         let reading = std::mem::take(&mut self.read[axis]);
         if whole {
             self.tiles[axis].fill(0);
-            self.raster_whole(axis);
+            match axis {
+                0 => self.raster_whole::<0>(),
+                1 => self.raster_whole::<1>(),
+                _ => self.raster_whole::<2>(),
+            }
         } else {
             // Walk the tree once per rectangle. Extend each run down only while every
             // tile in it was read, so no holes are rastered or tiles visited twice.
@@ -446,27 +516,24 @@ impl Garment {
 
     /// Rasters across `axis` every tile the garment reaches, from every triangle at once: the tiles
     /// past it are rastered if they're read.
-    fn raster_whole(&mut self, axis: usize) {
+    fn raster_whole<const AXIS: usize>(&mut self) {
         let Self { triangles, vertices, grids, tiles, min, max, .. } = self;
         if vertices.is_empty() {
             return;
         }
-        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let (u, v) = ((AXIS + 1) % 3, (AXIS + 2) % 3);
         let xs = (cell_index(min[u]) / TILE, cell_index(max[u]) / TILE);
         let ys = (cell_index(min[v]) / TILE, cell_index(max[v]) / TILE);
-        let grid = &mut grids[axis];
+        let grid = &mut grids[AXIS];
         for y in ys.0 * TILE..(ys.1 + 1) * TILE {
             grid[y * GRID + xs.0 * TILE..y * GRID + (xs.1 + 1) * TILE].fill(Interval::EMPTY);
         }
         for triangle in triangles.iter() {
-            let [a, b, c] = triangle.map(|i| vertices[i]);
-            let (low, high) = (a.min(b).min(c), a.max(b).max(c));
-            let cells =
-                ((cell_index(low[u]), cell_index(high[u])), (cell_index(low[v]), cell_index(high[v])));
-            cover(grid, axis, [a, b, c], cells);
+            let cells = (triangle.cells.span(u), triangle.cells.span(v));
+            cover(grid, AXIS, triangle.indices.map(|i| vertices[i as usize].point), cells);
         }
         let row = (xs.0..=xs.1).fold(0, |row, x| row | 1 << x);
-        tiles[axis][ys.0..=ys.1].fill(row);
+        tiles[AXIS][ys.0..=ys.1].fill(row);
     }
 
     /// The depth range of cell `x`, `y` across `axis`, rastering its tile if needed for this pose.
@@ -482,20 +549,35 @@ impl Garment {
     }
 
     /// Rasters the rectangle of tiles from `(left, top)` inclusive to `(right, bottom)` exclusive.
-    fn raster(&mut self, axis: usize, (left, top): (usize, usize), (right, bottom): (usize, usize)) {
+    fn raster(&mut self, axis: usize, low: (usize, usize), high: (usize, usize)) {
+        // Select the projection once for the whole rectangle. In particular, the
+        // swizzle in cover is then fixed throughout the triangle loop.
+        match axis {
+            0 => self.raster_axis::<0>(low, high),
+            1 => self.raster_axis::<1>(low, high),
+            _ => self.raster_axis::<2>(low, high),
+        }
+    }
+
+    fn raster_axis<const AXIS: usize>(
+        &mut self,
+        (left, top): (usize, usize),
+        (right, bottom): (usize, usize),
+    ) {
         let Self { triangles, nodes, bounds, vertices, grids, .. } = self;
-        let grid = &mut grids[axis];
+        let grid = &mut grids[AXIS];
         let (x0, y0) = (left * TILE, top * TILE);
         let (x1, y1) = (right * TILE - 1, bottom * TILE - 1);
         for y in y0..=y1 {
             grid[y * GRID + x0..=y * GRID + x1].fill(Interval::EMPTY);
         }
-        let u = (axis + 1) % 3;
-        let v = (axis + 2) % 3;
-        // The columns and rows of the rectangle that `min` to `max` reach, if any.
-        let reach = |min: Vec3, max: Vec3| {
-            let x = (cell_index(min[u]).max(x0), cell_index(max[u]).min(x1));
-            let y = (cell_index(min[v]).max(y0), cell_index(max[v]).min(y1));
+        let u = (AXIS + 1) % 3;
+        let v = (AXIS + 2) % 3;
+        // The columns and rows of the rectangle that these bounds reach, if any.
+        let reach = |face: Cells| {
+            let (xs, ys) = (face.span(u), face.span(v));
+            let x = (xs.0.max(x0), xs.1.min(x1));
+            let y = (ys.0.max(y0), ys.1.min(y1));
             (x.0 <= x.1 && y.0 <= y.1).then_some((x, y))
         };
         let mut stack = [0; 64];
@@ -503,8 +585,7 @@ impl Garment {
         while depth > 0 {
             depth -= 1;
             let i = stack[depth];
-            let (min, max) = bounds[i];
-            if reach(min, max).is_none() {
+            if reach(bounds[i]).is_none() {
                 continue;
             }
             let range = match nodes[i] {
@@ -517,9 +598,8 @@ impl Garment {
                 Node::Leaf { start, len } => start..start + usize::from(len),
             };
             for triangle in &triangles[range] {
-                let [a, b, c] = triangle.map(|i| vertices[i]);
-                if let Some(cells) = reach(a.min(b).min(c), a.max(b).max(c)) {
-                    cover(grid, axis, [a, b, c], cells);
+                if let Some(cells) = reach(triangle.cells) {
+                    cover(grid, AXIS, triangle.indices.map(|i| vertices[i as usize].point), cells);
                 }
             }
         }
@@ -574,7 +654,6 @@ pub(super) struct Clearance {
     ahead_garment: Garment,
     posed_shirt: Vec<Vec3>,
     previous_shirt: Vec<Vec3>,
-    ahead_shirt: Vec<Vec3>,
     posed_limbs: Vec<Placed>,
     previous_limbs: Vec<Placed>,
     ahead_limbs: Vec<Placed>,
@@ -939,7 +1018,7 @@ impl Clearance {
                 Some(Limb { joint, offset, tail, radius })
             })
             .collect();
-        let residual = Residual::new(&fit, &strands, &mapped, point);
+        let residual = Residual::new(&fit, &strands, &mapped, shirt.len(), point);
 
         let short_face = {
             ShortFace::new(
@@ -981,8 +1060,7 @@ impl Clearance {
             ahead_garment: garment.clone(),
             garment,
             posed_shirt: shirt_points.clone(),
-            previous_shirt: shirt_points.clone(),
-            ahead_shirt: shirt_points,
+            previous_shirt: shirt_points,
             posed_limbs: placed.clone(),
             previous_limbs: placed.clone(),
             ahead_limbs: placed,
@@ -1570,6 +1648,7 @@ impl Clearance {
         };
         let chest = Frame::of(&pose.model()[self.chest]);
         let forecast = self.forecast;
+        let mut limb_bins = None;
         let predict = |now: Vec3, before: Vec3| now + ((now - before) * forecast).clamp_length_max(0.07);
         let mut wrote = false;
         for (index, strand) in self.strands.iter_mut().enumerate() {
@@ -1639,6 +1718,12 @@ impl Clearance {
                     let fore = ((middle.z - pivot(arm).z - 0.04) / 0.06).clamp(-0.8, 0.8);
                     Vec3::new(strand.side, 0.3, fore)
                 });
+                let (current_limbs, ahead_limbs) = limb_bins.get_or_insert_with(|| {
+                    (
+                        LimbBins::new(&self.posed_limbs, bounded),
+                        LimbBins::new(if forecast > 0.0 { &self.ahead_limbs } else { &[] }, bounded),
+                    )
+                });
                 // The bounded search tests a probe only against the arms its solve's turns can bring it within
                 // reach of, found once the solve measures a second turn: every turn it measures lies within
                 // its limit of what the strand held.
@@ -1678,7 +1763,7 @@ impl Clearance {
                         let current = depth_of(
                             rotation,
                             &mut self.garment,
-                            &self.posed_limbs,
+                            current_limbs,
                             &self.probes,
                             masked.then_some(&self.masks[..]),
                             &mut self.measures,
@@ -1687,7 +1772,7 @@ impl Clearance {
                         let ahead = depth_of(
                             rotation,
                             &mut self.ahead_garment,
-                            &self.ahead_limbs,
+                            ahead_limbs,
                             &self.ahead_probes,
                             masked.then_some(&self.ahead_masks[..]),
                             &mut self.measures,
@@ -1747,6 +1832,7 @@ impl Clearance {
     ) -> (u32, [f32; 32]) {
         let count = self.strands.len();
         let mut depths = [0.0; 32];
+        let current_limbs = LimbBins::new(&self.posed_limbs, bounded);
         let mut cut = 0;
         for (index, strand) in self.strands.iter().enumerate() {
             if self.pending[Self::strand_part(index)] < CUT {
@@ -1758,7 +1844,7 @@ impl Clearance {
                 depths[index] = penetration(
                     strand.relief.rotation,
                     &mut self.garment,
-                    &self.posed_limbs,
+                    &current_limbs,
                     &built.probes,
                     &mut self.measures,
                 );
@@ -1794,6 +1880,7 @@ impl Clearance {
         depths: Option<&[f32; 32]>,
         bounded: bool,
     ) -> u32 {
+        let current_limbs = LimbBins::new(&self.posed_limbs, bounded);
         let mut lying = 0;
         for (index, strand) in self.strands.iter().enumerate() {
             let part = Self::strand_part(index);
@@ -1811,7 +1898,7 @@ impl Clearance {
                         penetration(
                             strand.relief.rotation,
                             &mut self.garment,
-                            &self.posed_limbs,
+                            &current_limbs,
                             &built.probes,
                             &mut self.measures,
                         )
@@ -1867,12 +1954,9 @@ impl Clearance {
         }
         self.garment.bound(&self.posed_shirt);
         if forecast > 0.0 {
-            for ((ahead, &now), &before) in
-                self.ahead_shirt.iter_mut().zip(&self.posed_shirt).zip(&self.previous_shirt)
-            {
-                *ahead = predict(now, before);
-            }
-            self.ahead_garment.bound(&self.ahead_shirt);
+            let ahead =
+                self.posed_shirt.iter().zip(&self.previous_shirt).map(|(&now, &before)| predict(now, before));
+            self.ahead_garment.bound_from(ahead);
         }
         for (out, limb) in self.posed_limbs.iter_mut().zip(&self.limbs) {
             let transform = chest_from_model * pose.model()[limb.joint];
@@ -1929,7 +2013,7 @@ fn strand_probes(
     for (a, b) in pivots().zip(pivots().skip(1)) {
         for sample in 1..=6 {
             let at = a.lerp(b, sample as f32 / 6.0);
-            probes.push(Probe { fixed: root, rotating: at - root, radius: 0.002 });
+            probes.push(Probe { fixed: root, rotating: at - root, radius: LINK_RADIUS });
         }
     }
     Some(along)
@@ -2040,6 +2124,92 @@ fn spread(candidates: &[(Vec3, Point)], spacing: f32) -> Vec<Point> {
     result
 }
 
+/// The largest probe is a sample along a link. Skin samples are points.
+const LINK_RADIUS: f32 = 0.002;
+
+/// Project each arm capsule onto three short rows. Intersecting the rows rejects distant
+/// limbs before projecting a probe onto any of their axes. The end bins extend to infinity.
+struct LimbBins<'a> {
+    limbs: &'a [Placed],
+    rows: Option<[[u16; 32]; 3]>,
+}
+
+impl<'a> LimbBins<'a> {
+    // Cover a metre around the chest in 1/32 m steps. Clamping only adds candidates.
+    fn cell(x: f32) -> usize {
+        (((x + 0.5) * 32.0) as u32).min(31) as usize
+    }
+
+    fn new(limbs: &'a [Placed], bounded: bool) -> Self {
+        if !bounded {
+            return Self { limbs, rows: None };
+        }
+        let mut rows = [[0; 32]; 3];
+        for (i, limb) in limbs.iter().take(u16::BITS as usize).enumerate() {
+            let reach = limb.radius + LINK_RADIUS + LIMB_GAP;
+            let start = limb.start;
+            // The clamped projection in nearest() stays between these rounded endpoints.
+            let end = start + limb.axis;
+            for (axis, row) in rows.iter_mut().enumerate() {
+                let lo = Self::cell(start[axis].min(end[axis]) - reach);
+                let hi = Self::cell(start[axis].max(end[axis]) + reach);
+                for slot in &mut row[lo..=hi] {
+                    *slot |= 1 << i;
+                }
+            }
+        }
+        Self { limbs, rows: Some(rows) }
+    }
+
+    fn depth(
+        &self,
+        point: Vec3,
+        radius: f32,
+        reachable: Option<u32>,
+        measures: &mut ClearanceMeasures,
+    ) -> f32 {
+        let mut depth = 0.0_f32;
+        let mut test = |limb: &Placed| {
+            measures.limb_tests += 1;
+            let reach = limb.radius + radius + LIMB_GAP;
+            let delta = point - limb.nearest(point);
+            if delta.length_squared() < reach * reach {
+                depth = depth.max(reach - delta.length());
+            }
+        };
+        // Full searches test every limb. A probe larger than the bins allow
+        // still uses its reach mask, but must skip the spatial cull.
+        let Some(rows) = self.rows.as_ref().filter(|_| radius <= LINK_RADIUS) else {
+            for (arm, limb) in self.limbs.iter().enumerate() {
+                if reachable.is_none_or(|mask| mask & 1 << arm != 0) {
+                    test(limb);
+                }
+            }
+            return depth;
+        };
+        let mut mask = rows[0][Self::cell(point.x)]
+            & rows[1][Self::cell(point.y)]
+            & rows[2][Self::cell(point.z)]
+            & reachable.unwrap_or(u32::MAX) as u16;
+        while mask != 0 {
+            test(&self.limbs[mask.trailing_zeros() as usize]);
+            mask &= mask - 1;
+        }
+        // Reach masks cover at most 32 limbs. Larger rigs use the z rejection alone here.
+        for (arm, limb) in self.limbs.iter().enumerate().skip(u16::BITS as usize) {
+            if reachable.is_some_and(|mask| mask & 1 << arm == 0) {
+                continue;
+            }
+            let a = limb.start.z;
+            let b = a + limb.axis.z;
+            if (point.z - a.max(b)).max(a.min(b) - point.z) < limb.radius + radius + LIMB_GAP {
+                test(limb);
+            }
+        }
+        depth
+    }
+}
+
 /// How far past an arm's radius and a probe's a probe still counts as lying in the arm, in meters.
 const LIMB_GAP: f32 = 0.003;
 /// What [`reach_masks`] widens a solve's turn limit by, as a share of it and in degrees, and the reach it
@@ -2072,7 +2242,7 @@ fn build(
 fn penetration(
     rotation: Quat,
     garment: &mut Garment,
-    limbs: &[Placed],
+    limbs: &LimbBins<'_>,
     probes: &[Probe],
     measures: &mut ClearanceMeasures,
 ) -> f32 {
@@ -2088,7 +2258,7 @@ fn penetration(
 fn depth_of(
     rotation: Quat,
     garment: &mut Garment,
-    limbs: &[Placed],
+    limbs: &LimbBins<'_>,
     probes: &[Probe],
     masks: Option<&[u32]>,
     measures: &mut ClearanceMeasures,
@@ -2107,24 +2277,12 @@ fn depth_of(
     for (index, probe) in probes.iter().enumerate() {
         let point = probe.fixed + rotation * probe.rotating;
         measures.probe_reads += 1;
-        let mut deep = garment.depth(point, probe.radius, measures);
-        for (arm, limb) in limbs.iter().enumerate() {
-            if masks.is_some_and(|masks| masks[index] & 1 << arm == 0) {
-                continue;
-            }
-            let reach = limb.radius + probe.radius + LIMB_GAP;
-            // The clamped projection stays between the rounded endpoints on z.
-            let a = limb.start.z;
-            let b = a + limb.axis.z;
-            if (point.z - a.max(b)).max(a.min(b) - point.z) >= reach {
-                continue;
-            }
-            measures.limb_tests += 1;
-            let delta = point - limb.nearest(point);
-            if delta.length_squared() < reach * reach {
-                deep = deep.max(reach - delta.length());
-            }
-        }
+        let deep = garment.depth(point, probe.radius, measures).max(limbs.depth(
+            point,
+            probe.radius,
+            masks.map(|masks| masks[index]),
+            measures,
+        ));
         worst = worst.max(deep);
         sum += deep * deep;
         if deep > 0.0
@@ -2406,12 +2564,33 @@ mod tests {
                     let actual = penetration(
                         Quat::IDENTITY,
                         &mut garment,
-                        &[limb],
+                        &LimbBins::new(&[limb], true),
                         &[probe],
                         &mut ClearanceMeasures::default(),
                     );
                     assert_eq!(actual, depth + (depth * depth).sqrt(), "{limb:?} at {z}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn limb_bins_keep_link_contacts_across_cell_boundaries_and_beyond_the_mask() {
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let mut limbs = [Placed::default(); u16::BITS as usize + 1];
+            let last = limbs.len() - 1;
+            // Only the extra link radius reaches the next cell at 0.125.
+            limbs[last - 1] = Placed { start: axis * 0.121, axis: -axis * 1.5, radius: 0.0 };
+            limbs[last].start = axis * 2.0;
+            let bins = LimbBins::new(&limbs, true);
+            for p in [0.125, -1.38, 2.0] {
+                let point = axis * p;
+                let expected = limbs
+                    .iter()
+                    .map(|limb| LINK_RADIUS + LIMB_GAP - point.distance(limb.nearest(point)))
+                    .fold(0.0, f32::max);
+                assert!(expected > 0.0);
+                assert_eq!(bins.depth(point, LINK_RADIUS, None, &mut ClearanceMeasures::default()), expected);
             }
         }
     }
@@ -2539,11 +2718,11 @@ mod tests {
         };
         let rest: Vec<_> = (0..240).map(|_| random_point(&mut random)).collect();
         let triangles: Vec<_> = (0..300).map(|_| [0; 3].map(|_| (random() * 239.99) as usize)).collect();
-        let whole = |vertices: &[Vec3], axis: usize| {
+        let whole = |vertices: &[Vec3], triangles: &[[usize; 3]], axis: usize| {
             let mut grid = vec![Interval::EMPTY; GRID * GRID];
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
             let coordinate = |i: usize| (i as f32 + 0.5) * CELL - HALF;
-            for triangle in &triangles {
+            for triangle in triangles {
                 let [a, b, c] = triangle.map(|i| vertices[i]);
                 let (min, max) = (a.min(b).min(c), a.max(b).max(c));
                 let (ab, ac) = (b - a, c - a);
@@ -2566,7 +2745,33 @@ mod tests {
             }
             grid
         };
+        // A vertex at a cell centre, another on the grid boundary and the third past it.
+        // The negative winding gives two negative-zero barycentric weights at the first vertex.
+        let mid = GRID / 2;
+        let centre = CENTRES[mid];
+        let edge = [
+            Vec3::new(centre, centre, -0.0),
+            Vec3::new(centre, HALF, 1.0),
+            Vec3::new(2.0 * HALF, centre, 1.0),
+        ];
+        let face = [[0, 1, 2]];
+        let expected = whole(&edge, &face, 2);
+        assert_eq!(expected[mid * GRID + mid].lo.to_bits(), (-0.0_f32).to_bits());
+        let mut boundary = Garment::new(&edge, &face);
+        boundary.refit(&edge);
+        for (x, y) in [(mid, mid), (mid, GRID - 1), (GRID - 1, mid)] {
+            let cell = boundary.cell(2, x, y);
+            let want = expected[y * GRID + x];
+            assert_eq!((cell.lo.to_bits(), cell.hi.to_bits()), (want.lo.to_bits(), want.hi.to_bits()));
+        }
+
         let mut garment = Garment::new(&rest, &triangles);
+        // The larger leaves must still visit tied faces in the original order.
+        let mut original = triangles.clone();
+        Node::layout(&mut original, 0, &mut Vec::new(), 8, |&t| {
+            ((rest[t[0]] + rest[t[1]] + rest[t[2]]) / 3.0, t)
+        });
+        assert!(garment.triangles.iter().map(|face| face.indices.map(|i| i as usize)).eq(original));
         let mut vertices = rest.clone();
         for pose in 0..4 {
             if pose > 0 {
@@ -2582,7 +2787,7 @@ mod tests {
                 if !entry || axis != 2 {
                     garment.refit_axis(axis, pose >= 2);
                 }
-                let expected = whole(&vertices, axis);
+                let expected = whole(&vertices, &triangles, axis);
                 // Read a scattered few first, as the strands do, then every cell.
                 for _ in 0..40 {
                     let (x, y) = ((random() * 127.99) as usize, (random() * 127.99) as usize);
@@ -2857,7 +3062,7 @@ mod tests {
                     depth_of(
                         rotation,
                         garment,
-                        &limbs,
+                        &LimbBins::new(&limbs, masks.is_some()),
                         &probes,
                         masks,
                         &mut ClearanceMeasures::default(),
@@ -3113,7 +3318,6 @@ mod tests {
             ahead_garment: Garment::new(&[], &[]),
             posed_shirt: Vec::new(),
             previous_shirt: Vec::new(),
-            ahead_shirt: Vec::new(),
             posed_limbs: Vec::new(),
             previous_limbs: Vec::new(),
             ahead_limbs: Vec::new(),
@@ -3360,7 +3564,7 @@ mod tests {
             penetration(
                 held.relief.rotation,
                 &mut clearance.garment,
-                &clearance.posed_limbs,
+                &LimbBins::new(&clearance.posed_limbs, true),
                 &clearance.probes,
                 &mut ClearanceMeasures::default(),
             )
@@ -3757,7 +3961,6 @@ mod tests {
         clearance.triangles = triangles;
         clearance.posed_shirt = vec![Vec3::ZERO; rest.len()];
         clearance.previous_shirt = vec![Vec3::ZERO; rest.len()];
-        clearance.ahead_shirt = vec![Vec3::ZERO; rest.len()];
         (pose, clearance)
     }
 
@@ -3884,7 +4087,13 @@ mod tests {
         let held = clearance.strands[strand].clone();
         strand_probes(&held, pose.model(), chest_from_model, &mut clearance.probes).expect("a strand");
         let measures = &mut ClearanceMeasures::default();
-        penetration(rotation, &mut clearance.garment, &clearance.posed_limbs, &clearance.probes, measures)
+        penetration(
+            rotation,
+            &mut clearance.garment,
+            &LimbBins::new(&clearance.posed_limbs, false),
+            &clearance.probes,
+            measures,
+        )
     }
 
     /// The swap back's cut on each tier (M6 J1c), with six of the twelve strands through the shirt: the

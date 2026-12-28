@@ -22,13 +22,13 @@
 //!   shows in any view keep it everywhere: transparent surfaces and eyes' layers blend in it, eyes
 //!   through hair and outline hulls draw at depths that tie, and skinned or morphed instances bind
 //!   by instance.
-//! - **A view's list is compacted each frame** ([`ViewList`]): walking its groups in key order, it
+//! - **A view's list** ([`ViewList`]) walks its groups in key order when compacted. It
 //!   keeps the draws that stand in the view and pass its tests (its instance's culling verdict, M5
 //!   D3's `view_cull`; an outline hull's cutoff, a cascade's casters, a character map's character,
 //!   the listed characters) and counts the rest by the test that left them out, as the passes
-//!   counted them before. The lists
-//!   keep their capacity, so a warm frame allocates nothing; the shadow views are compacted in one
-//!   walk, beside the world's other views ([`ViewLists::compact_world`]).
+//!   counted them before. The lists keep their capacity. The shadow views compact in one walk
+//!   beside the world's other views ([`ViewLists::compact_world`]). When the draw list and all
+//!   its tests agree, [`ViewLists::start_world`] can reuse the lists and runs together.
 //! - **Then it forms its runs** (M5 D2, the `runs` module), if its view runs ([`DrawRuns`]: by
 //!   default every view, each in the groups it sorts, but the opaque surfaces in the main view and
 //!   the insets and opaque foliage in the scene prepass, a Metal finding the `runs` module gives): neighbours in a sorted group that draw the
@@ -770,11 +770,41 @@ pub(crate) struct CasterTests<'a, P> {
     pub plan: P,
 }
 
+/// During a walk or a load, changes can be continual. After a miss, amortize the cost of
+/// saving the next snapshot over at least this many frames.
+const RETRY_FRAMES: u8 = 64;
+
+/// The per-instance decisions shared by every draw of an instance. Compare exact values since
+/// a disagreement can affect a pass count even if it doesn't affect a visible draw.
+#[derive(Debug, PartialEq, Eq)]
+struct Selection {
+    verdict: Verdict,
+    level: u8,
+    stands: bool,
+    casts: bool,
+    drawn: bool,
+    listed: bool,
+    caster: SlotCaster,
+}
+
+#[derive(Debug, Default)]
+struct WorldLists {
+    /// The prefix shared by the world lists. Insets and the mirror append their own records.
+    records: Option<usize>,
+    shared: bool,
+    maps: usize,
+    slots: Vec<Selection>,
+    hulls: Vec<bool>,
+    /// Skip sampling for a few frames if successive frames chose different lists.
+    wait: u8,
+}
+
 /// Every view's list, kept across frames (boxed by the renderer).
 #[derive(Debug)]
 pub(crate) struct ViewLists {
     /// Per [`ViewKind`], the groups its passes walk.
     groups: [Vec<u16>; ViewKind::ALL.len()],
+    world: WorldLists,
     main: ViewList,
     scene: ViewList,
     characters: ViewList,
@@ -813,6 +843,7 @@ impl Default for ViewLists {
     fn default() -> Self {
         Self {
             groups: ViewKind::ALL.map(ViewKind::groups),
+            world: WorldLists::default(),
             main: ViewList::default(),
             scene: ViewList::default(),
             characters: ViewList::default(),
@@ -835,6 +866,85 @@ impl Default for ViewLists {
 }
 
 impl ViewLists {
+    /// The next frame must compact the world's lists. Called for every change to the source
+    /// draw list, including patches and changes to a material's through-hair flag.
+    pub(crate) fn forget_world(&mut self) {
+        if self.world.records.take().is_some() {
+            self.world.wait = RETRY_FRAMES;
+        }
+    }
+
+    /// The world is first in the run buffer. If every decision that went into its lists is
+    /// unchanged, keep their entries, runs, counts and prefix of record indices. The transforms
+    /// come from the new frame, and the other views compact anew. Returns how many records at
+    /// the start of the run buffer are unchanged, including their contents.
+    pub(crate) fn start_world<P, J, I>(
+        &mut self,
+        list: &DrawList,
+        view: &ViewTests<'_, I>,
+        listed: J,
+        casters: &CasterTests<'_, P>,
+        shared: bool,
+        runs: DrawRuns,
+    ) -> usize
+    where
+        J: Fn(u32) -> bool + Sync,
+        I: Fn(u32) -> bool + Sync,
+        P: Fn(u32) -> SlotCaster + Sync,
+    {
+        let selection = || {
+            list.cullable.iter().map(|candidate| {
+                let slot = candidate.slot;
+                Selection {
+                    verdict: view.verdict(slot),
+                    level: view.level(slot),
+                    stands: view.stands_here(slot),
+                    casts: casters.stands.get(slot as usize).copied().unwrap_or(0) == 0,
+                    drawn: (view.instance)(slot),
+                    listed: listed(slot),
+                    caster: (casters.plan)(slot),
+                }
+            })
+        };
+        let prior = &mut self.world;
+        let same_views = self.runs == runs
+            && prior.shared == shared
+            && prior.maps == casters.maps
+            && self.cascades_drawn == casters.cascades
+            && self.spots_drawn == casters.spots;
+        if let Some(end) = prior.records {
+            if same_views
+                && prior.hulls == view.hulls
+                && prior.slots.len() == list.cullable.len()
+                && prior.slots.iter().zip(selection()).all(|(a, b)| a == &b)
+            {
+                self.records.truncate(end);
+                for list in self.insets.iter_mut().flatten().chain([&mut self.mirror, &mut self.unculled]) {
+                    list.runs.clear();
+                }
+                return end;
+            }
+            prior.wait = RETRY_FRAMES;
+        }
+        let sample = prior.wait == 0;
+        prior.shared = shared;
+        prior.maps = casters.maps;
+        if sample {
+            prior.slots.clear();
+            prior.slots.extend(selection());
+            prior.hulls.clear();
+            prior.hulls.extend_from_slice(view.hulls);
+        } else if same_views {
+            // Cascades that take turns can rule out reuse before we read a single instance.
+            prior.wait -= 1;
+        }
+        self.begin_frame(runs);
+        let characters = view.with_instance(listed);
+        self.compact_world(list, view, &characters, casters, shared);
+        self.world.records = sample.then_some(self.records.len());
+        0
+    }
+
     /// Starts a frame's lists: no runs, nor run records, until each list is compacted, when it
     /// forms its runs if `runs` takes its view (M5 D2).
     pub(crate) fn begin_frame(&mut self, runs: DrawRuns) {
@@ -845,6 +955,7 @@ impl ViewLists {
     /// Forgets the frame's runs and their records, so every draw is a call: for a frame whose run
     /// records don't fit their buffer (review RA-004).
     pub(crate) fn drop_runs(&mut self) {
+        self.forget_world();
         self.records.clear();
         self.each_list_mut(|list| list.runs.clear());
     }
@@ -856,16 +967,15 @@ impl ViewLists {
 
     /// What this frame's lists made of their draws: every list's runs, an undrawn scene prepass's
     /// too.
-    pub(crate) fn run_stats(&mut self) -> RunStats {
-        let Self { main, scene, characters, cascades, maps, spots, insets, mirror, records, lengths, .. } =
-            self;
+    pub(crate) fn run_stats(&mut self, uploads: usize) -> RunStats {
+        let Self { main, scene, characters, cascades, maps, spots, insets, mirror, lengths, .. } = self;
         let lists = [&*main, &*scene, &*characters, &*mirror]
             .into_iter()
             .chain(&*cascades)
             .chain(&*maps)
             .chain(&*spots);
         let runs = lists.chain(insets.iter().flatten()).flat_map(|list| list.runs.all());
-        RunStats::of(runs, records.len(), lengths)
+        RunStats::of(runs, uploads, lengths)
     }
 
     fn each_list_mut(&mut self, mut f: impl FnMut(&mut ViewList)) {

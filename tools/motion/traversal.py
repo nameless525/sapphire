@@ -34,7 +34,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from frames import move_keys, move_set, ron_fields, write_changed
-from moves import FIST, IDLE_BODY, IDLE_HIPS, LEFT_OPEN, finish
+from moves import FIST, IDLE_BODY, LEFT_OPEN, finish
 from pose import REST, RIG as BONES, Foot, Move, Pose, add, from_basis, length, qaxis, qmul, sub, turn
 from rig import REPO
 
@@ -332,10 +332,6 @@ def staged(m, keys, tick, say, hips, body, hands, feet, look=(0, 0), ease='Smoot
     m.key(tick, say, ease=ease, hips=model_hips, body=body, look=look, **targets, **ELBOWS, **arms_extra,
           L=shoe(lx - root[0], ly - root[1], lz - root[2], pitch=lp),
           R=shoe(rx - root[0], ry - root[1], rz - root[2], pitch=rp), **KNEES, fingers=fingers)
-
-
-def rest_hips(at):
-    return add(add(REST['Hips'], IDLE_HIPS), at)
 
 
 def mantle_low():

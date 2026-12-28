@@ -67,8 +67,8 @@ pub struct GpuCaps {
     /// lack this and can only time whole passes.
     pub timestamp_query_inside_passes: bool,
     /// Non-zero `base_vertex` and `first_instance` in direct indexed draws. The CPU-driven
-    /// renderer uses `first_instance` to select draw records where available and falls back
-    /// to buffer offsets on the iOS Simulator.
+    /// renderer uses them to select static meshes and draw records where available, and
+    /// falls back to buffer offsets on the iOS Simulator.
     pub base_vertex_first_instance: bool,
     /// Indirect draws whose `first_instance` selects the draw record: the GPU-driven
     /// multi-draw-indirect path (later, desktop first). Implies

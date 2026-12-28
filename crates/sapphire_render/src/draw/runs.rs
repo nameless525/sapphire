@@ -32,8 +32,8 @@
 //!   list's records lie in slot order, an instance's submeshes together, so a run's seldom do. Each
 //!   frame, as each list forms its runs, a run of more than one draw lists its records' indices in
 //!   the frame's run records, which the uploads pass copies into their own buffer
-//!   ([`RunRecords`]) through the staging belt. A run of one reads its record directly from
-//!   the draw list's buffer. Where the main view formed runs, the
+//!   ([`RunRecords`]) through the staging belt, skipping any retained world records. A run of one
+//!   reads its record directly from the draw list's buffer. Where the main view formed runs, the
 //!   scene prepass takes them wherever its group lists what the main view's does (always, as they
 //!   share one view's tests and one key), and writes no records of those; the opaque surfaces,
 //!   which only it runs, it forms and lists itself. Nothing changes in a shader or a
@@ -42,6 +42,8 @@
 //!   before: for the test that draws scenes both ways and compares every byte, and for the bench.
 //!
 //! Lists keep their runs' capacity, as they keep their draws', so a warm frame allocates nothing.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sapphire_assets::mesh::PositionFormat;
 use sapphire_rhi::wgpu;
@@ -292,13 +294,14 @@ pub struct RunStats {
     pub longest: u32,
     /// The median run's instances, of the runs of more than one (the lower middle of an even count).
     pub median: u32,
-    /// Bytes of records the frame wrote for them (each a `DrawData` of 48 bytes): the run records,
-    /// which the scene prepass shares with the main view.
+    /// Bytes of run records scheduled for upload when this frame was recorded (each a
+    /// `DrawData` of 48 bytes). Shared and retained records aren't uploaded again. As with
+    /// other recorded counts, dropping the graph later doesn't change this reading.
     pub record_bytes: u64,
 }
 
 impl RunStats {
-    /// The stats of `runs`, every run the frame formed, with `records` listed for them; `lengths` is
+    /// The stats of `runs`, every run of the frame, with `records` to upload for them; `lengths` is
     /// scratch, kept so a warm frame allocates nothing.
     pub(crate) fn of<'a>(
         runs: impl Iterator<Item = &'a Run>,
@@ -327,10 +330,14 @@ impl RunStats {
 
 /// The frame's run records on the GPU: for each run of more than one draw, its draws' records side
 /// by side, in the order the lists formed them, read as instance-step vertex data as the draw
-/// records are. Rewritten every frame; it only grows.
+/// records are. Unchanged world records stay in the buffer across frames.
 #[derive(Debug)]
 pub(crate) struct RunRecords {
     buffer: GrowableBuffer,
+    /// The previous frame's upload ran. An abandoned graph leaves this clear.
+    uploaded: AtomicBool,
+    /// Unchanged prefix with a completed upload on this buffer.
+    kept: usize,
 }
 
 impl RunRecords {
@@ -343,7 +350,7 @@ impl RunRecords {
             1024 * RECORD_BYTES,
             limit,
         );
-        Self { buffer }
+        Self { buffer, uploaded: AtomicBool::new(false), kept: 0 }
     }
 
     /// Whether `records` records fit the buffer's limit (review RA-004): if not, the frame draws a call a
@@ -352,10 +359,19 @@ impl RunRecords {
         self.buffer.fits(records as u64 * RECORD_BYTES)
     }
 
-    /// Makes room for `records` records, which must [fit](Self::fits). Nothing is kept: the frame writes
-    /// them all.
-    pub(crate) fn reserve(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, records: usize) {
-        self.buffer.reserve(device, queue, records as u64 * RECORD_BYTES, 0);
+    /// Makes room for `records` records. A new buffer, a graph that never ran or the fallback
+    /// to single draws (zero records) leaves no prefix to keep. Returns the number to write.
+    pub(crate) fn reserve(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        records: usize,
+        kept: usize,
+    ) -> usize {
+        let grew = self.buffer.reserve(device, queue, records as u64 * RECORD_BYTES, 0);
+        let uploaded = std::mem::take(self.uploaded.get_mut());
+        self.kept = if uploaded && !grew { kept.min(records) } else { 0 };
+        records - self.kept
     }
 
     pub(crate) fn buffer(&self) -> &wgpu::Buffer {
@@ -371,13 +387,21 @@ impl RunRecords {
         records: &[u32],
         draws: &[DrawData],
     ) {
-        let Some(size) = wgpu::BufferSize::new(records.len() as u64 * RECORD_BYTES) else { return };
-        let Some(mut view) = buffer::staged(belt, encoder, self.buffer.buffer(), 0, size) else { return };
+        let records = &records[self.kept..];
+        let Some(size) = wgpu::BufferSize::new(records.len() as u64 * RECORD_BYTES) else {
+            self.uploaded.store(true, Ordering::Relaxed);
+            return;
+        };
+        let offset = self.kept as u64 * RECORD_BYTES;
+        let Some(mut view) = buffer::staged(belt, encoder, self.buffer.buffer(), offset, size) else {
+            return;
+        };
         // Mapped memory is written, never read: record by record, through the view's slices.
         let bytes = RECORD_BYTES as usize;
         for (at, &record) in (0..).step_by(bytes).zip(records) {
             view.slice(at..at + bytes).copy_from_slice(bytemuck::bytes_of(&draws[record as usize]));
         }
+        self.uploaded.store(true, Ordering::Relaxed);
     }
 }
 

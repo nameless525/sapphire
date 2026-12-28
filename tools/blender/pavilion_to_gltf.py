@@ -36,7 +36,6 @@ import argparse
 import math
 import sys
 
-import bmesh
 import bpy
 import mathutils
 

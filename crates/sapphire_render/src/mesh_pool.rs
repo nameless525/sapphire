@@ -13,9 +13,8 @@
 //! streams.
 //!
 //! Indices stay mesh-relative, exactly as cooked. A draw locates its mesh's vertices by
-//! binding the stream buffers at the mesh's first vertex (the CPU-driven path, which needs no
-//! base-vertex support and so runs on the iOS Simulator) or, on the future GPU-driven path,
-//! through `base_vertex`. Relative indices also let compute skinning write each instance's
+//! `base_vertex` where supported and all streams share the slab's numbering. Else it binds the
+//! stream buffers at the mesh's first vertex (as on the iOS Simulator). Relative indices also let compute skinning write each instance's
 //! vertices to buffers of its own, and the pool compact, without rewriting indices.
 //!
 //! Every LOD's indices are uploaded with the mesh and its index ranges recorded, each coarser

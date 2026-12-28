@@ -148,9 +148,7 @@ for side in ('Left', 'Right'):
 ORDER = list(PARENT.keys())
 REST = {b: tuple(RIG[b[0].lower() + b[1:]]['pos']) for b in ORDER}
 
-SOLE = 0.0
 TOE_HEIGHT = REST['LeftToes'][1]
-ANKLE_FROM_TOE = sub(REST['LeftFoot'], REST['LeftToes'])
 # Contact landmarks measured on the flat sole of the hero's bind mesh.
 HEEL_FROM_TOE = (0.0, -TOE_HEIGHT, -0.159)
 TIP_FROM_TOE = (0.0, -TOE_HEIGHT, 0.056)

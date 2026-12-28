@@ -1145,6 +1145,52 @@ fn a_discrete_test_would_step_over_the_fast_pass() {
     assert!(out.x > now.start.x, "ahead of it, on the side it started: {out}");
 }
 
+#[test]
+fn grouped_colliders_keep_the_scalar_order_after_a_hit() {
+    let mut springs = Character::new(&rig(vec![strand(0.0, 0.0, 0.0)]), Substeps::Two).springs;
+    let sphere = |x| Placed { start: Vec3::X * x, axis: Vec3::ZERO, radius: 0.06 };
+    let far = Placed { start: Vec3::Z, axis: Vec3::Y, radius: 0.1 };
+    // The first sphere crosses the tail and pushes it into the second. The second would
+    // miss had it been tested against the original path. A cloth pass sees neither move.
+    springs.colliders_was = vec![far, sphere(-0.13), sphere(0.22), far];
+    springs.colliders_now = vec![far, sphere(0.12), sphere(0.22), far];
+    springs.collider_lists = vec![0, 1, 2, 3, 0, 2, 3];
+    let bone = Bone { head: Vec3::NEG_Y, length: 1.0, hit_radius: 0.01, fallback: Vec3::Y };
+    let mut sweeps = Sweeps::default();
+    let solve = |sweeps: &mut Sweeps, range, to| springs.collide(range, sweeps, &bone, Vec3::ZERO, to);
+    let first = solve(&mut sweeps, (0, 2), Vec3::ZERO);
+    let both = solve(&mut sweeps, (2, 4), first);
+    assert!(first.x > both.x && both.x > 0.0);
+    // Reuse the same slot for a different list, then again for the original one.
+    assert_eq!(solve(&mut sweeps, (4, 7), Vec3::ZERO), Vec3::ZERO);
+    assert_eq!(solve(&mut sweeps, (0, 4), Vec3::ZERO), both);
+    assert_eq!(solve(&mut sweeps, (0, 3), Vec3::ZERO), both);
+    sweeps.fixed = true;
+    assert_eq!(solve(&mut sweeps, (0, 4), Vec3::ZERO), Vec3::ZERO);
+}
+
+#[test]
+fn grouped_sweeps_reject_misses_and_keep_boundary_contacts() {
+    let far = Placed { start: Vec3::Y * 8.0, axis: Vec3::ZERO, radius: 0.125 };
+    let capsule = Placed { start: -Vec3::Y, axis: 2.0 * Vec3::Y, radius: 0.125 };
+    let shapes = [far, far, capsule, far];
+    let axes = Axes::of(shapes);
+    let sweep = Sweep { ids: [0, 1, 2, 3], was: axes, now: axes, radius: Vec4::splat(0.125) };
+    for (x0, x1, z, rejected, hit) in [
+        (-1.0, 1.0, 0.25, true, false),    // misses the capsule
+        (-1.0, -0.5, 0.0, true, false),    // stops short
+        (-0.125, -0.25, 0.0, true, false), // escapes from the surface
+        (-0.125, 0.25, 0.0, false, true),  // crosses from the surface
+        (-0.0625, 0.25, 0.0, false, true), // starts inside
+        (-1.0, 1.0, 0.125, false, false),  // tangent: the scalar path decides
+    ] {
+        let from = Vec3::new(x0, 0.0, z);
+        let to = Vec3::new(x1, 0.0, z);
+        assert_eq!(sweep.clear(from, to, 0.0, false), rejected);
+        assert_eq!(shapes.iter().any(|p| contact(from, to, p, p, 0.0).is_some()), hit);
+    }
+}
+
 /// A chain with a center doesn't swing when the center moves, as far as its tails are carried.
 #[test]
 fn a_center_carries_its_chain_along() {

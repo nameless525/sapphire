@@ -43,6 +43,8 @@ pub struct GraphExecutor {
     pool: TransientPool,
     /// The pooled texture behind each of the plan's slots.
     slot_textures: Vec<TransientTexture>,
+    /// One output list per encoder. Only the empty lists survive submission.
+    outputs: Vec<Vec<wgpu::CommandBuffer>>,
     stats: GraphStats,
     /// What the last graph's [`Plan::compile`] took on the CPU (M6 J6): a reading, kept apart from
     /// [`Self::stats`]' counters, which compare exactly.
@@ -69,6 +71,7 @@ impl Default for GraphExecutor {
             plan: Plan::default(),
             pool: TransientPool::default(),
             slot_textures: Vec::new(),
+            outputs: Vec::new(),
             stats: GraphStats::default(),
             compile_time: Duration::ZERO,
             frames: 0,
@@ -201,13 +204,19 @@ impl GraphExecutor {
             accesses: &shape.accesses,
             queries,
         };
-        let recorded = if encoders <= 1 {
-            vec![recorder.record(&mut jobs)]
+        // This frame owns the output lists while recording. A panic must
+        // drop any finished buffers with this frame. Most chunks record a single buffer.
+        let mut outputs = std::mem::take(&mut self.outputs);
+        if outputs.len() < encoders {
+            outputs.resize_with(encoders, || Vec::with_capacity(1));
+        }
+        if encoders <= 1 {
+            recorder.record(&mut jobs, &mut outputs[0]);
         } else {
-            sapphire_jobs::scope(|scope| {
+            sapphire_jobs::scope_each(|scope| {
                 let mut left: u64 = jobs.iter().map(|job| u64::from(job.pass.weight)).sum();
                 let mut rest = jobs.as_mut_slice();
-                for encoder in 0..encoders {
+                for (encoder, output) in outputs[..encoders].iter_mut().enumerate() {
                     if rest.is_empty() {
                         break;
                     }
@@ -219,14 +228,12 @@ impl GraphExecutor {
                         left -= u64::from(job.pass.weight);
                     }
                     let recorder = &recorder;
-                    scope.spawn(move || recorder.record(chunk));
+                    scope.spawn(move || recorder.record(chunk, output));
                 }
             })
-        };
-        // Each encoder's command buffers, and a raw-encoder pass's own between them, in the passes' order.
-        let mut command_buffers: Vec<wgpu::CommandBuffer> = recorded.into_iter().flatten().collect();
+        }
         let timed = recorder.queries.is_some();
-        self.stats = self.frame_stats(shape.passes.len(), command_buffers.len());
+        self.stats = self.frame_stats(shape.passes.len(), outputs.iter().map(Vec::len).sum());
         if let Some(report) = &mut self.report {
             // Chunks submit in order, but a raw pass may have split one into several buffers.
             let mut buffer = 0;
@@ -235,19 +242,24 @@ impl GraphExecutor {
                 buffer
             });
         }
-        if timed && let Some(timer) = &mut self.timer {
+        // Drain in pass order, including the raw buffers between ordinary runs.
+        let mut command_buffers = outputs.iter_mut().flat_map(|output| output.drain(..));
+        let resolve = if timed && let Some(timer) = &mut self.timer {
             let mut passes = jobs.iter().map(|job| (job.pass.name, job.timed));
             let resolve = timer.finish(gpu.device(), &mut passes);
             if held && self.time_held {
                 // The frame's passes finish on the GPU before their timestamps resolve (`set_time_held`).
-                gpu.queue().submit(std::mem::take(&mut command_buffers));
+                gpu.queue().submit(command_buffers.by_ref());
                 if let Err(error) = gpu.device().poll(wgpu::PollType::wait_indefinitely()) {
                     tracing::warn!(target: LOG_TARGET, frame = self.frames, %error, "held frame: waiting for the GPU failed");
                 }
             }
-            command_buffers.extend(resolve);
-        }
-        self.submitted = Some(gpu.queue().submit(command_buffers));
+            resolve
+        } else {
+            None
+        };
+        self.submitted = Some(gpu.queue().submit(command_buffers.chain(resolve)));
+        self.outputs = outputs;
         if let Some(timer) = &mut self.timer {
             timer.submitted();
         }
@@ -286,8 +298,12 @@ impl GraphExecutor {
         for job in jobs.iter_mut() {
             let pass = job.pass.name;
             tracing::debug!(target: LOG_TARGET, frame, pass, "pass: recording and submitting");
-            let buffers = recorder.record(std::slice::from_mut(job));
-            submitted = Some(gpu.queue().submit(buffers));
+            let buffer = if job.pass.raw_encoder {
+                recorder.record_raw(job)
+            } else {
+                recorder.record_run(std::slice::from_mut(job))
+            };
+            submitted = Some(gpu.queue().submit([buffer]));
             if let Err(error) = gpu.device().poll(wgpu::PollType::wait_indefinitely()) {
                 tracing::warn!(target: LOG_TARGET, frame, pass, %error, "pass: waiting for the GPU failed");
             }
@@ -447,8 +463,8 @@ impl Recorder<'_> {
     /// Records `jobs` in order into a new encoder, cut around each raw-encoder pass
     /// ([`PassBuilder::raw_encoder`](super::PassBuilder::raw_encoder)), which records alone into an encoder of
     /// its own: the command buffers, in the passes' order. Without such a pass that is one buffer.
-    fn record(&self, jobs: &mut [Job<'_, '_>]) -> Vec<wgpu::CommandBuffer> {
-        let mut buffers = Vec::with_capacity(1);
+    fn record(&self, jobs: &mut [Job<'_, '_>], buffers: &mut Vec<wgpu::CommandBuffer>) {
+        debug_assert!(buffers.is_empty());
         let mut start = 0;
         loop {
             let (end, raw) = next_run(start, jobs.len(), |index| jobs[index].pass.raw_encoder);
@@ -458,7 +474,7 @@ impl Recorder<'_> {
             }
             buffers.push(if raw { self.record_raw(&mut run[0]) } else { self.record_run(run) });
             if end == jobs.len() {
-                return buffers;
+                return;
             }
             start = end;
         }

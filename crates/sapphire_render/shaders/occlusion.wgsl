@@ -53,8 +53,6 @@ struct GtaoUniforms {
 const GTAO_WORKGROUP: u32 = 8u;
 // Mips of the view distance (`ambient::GTAO_DEPTH_MIPS`).
 const GTAO_DEPTH_MIPS: u32 = 4u;
-// A sample `n` half-resolution texels from its texel reads mip log2(n) − this (XeGTAO's 3.3).
-const GTAO_MIP_OFFSET: f32 = 3.3;
 const GTAO_PI: f32 = 3.14159265358979;
 const GTAO_HALF_PI: f32 = 1.5707963;
 // The view depth stored where nothing was drawn (the sky): f16's largest.
@@ -100,11 +98,21 @@ fn gtao_view_position(pixel: vec2<f32>, distance: f32) -> vec3<f32> {
     );
 }
 
-// The view distance a sample at `pixel` (framebuffer coordinates) `texels` half-resolution
-// texels from its center reads: the half-resolution texel holding it, in the mip for that
-// reach, clamped to the mip.
-fn gtao_sample_distance(pixel: vec2<f32>, texels: f32) -> f32 {
-    let mip = u32(clamp(log2(max(texels, 1.0)) - GTAO_MIP_OFFSET, 0.0, f32(GTAO_DEPTH_MIPS - 1u)));
+// XeGTAO's log2(length(offset)) − 3.3, clamped to mips 0 through 3. Mip k starts at
+// squared distance 2^(2 × (k + 3.3)), about 388.023, 1552.094 and 6208.375 for k = 1, 2, 3.
+// The offsets are rounded to whole texels. Their squared length is an exact integer in
+// this range, so compare to the next integers. Beyond the last cutoff the mip stays at 3.
+const_assert GTAO_DEPTH_MIPS == 4u;
+
+fn gtao_sample_mip(offset: vec2<f32>) -> u32 {
+    let squared = dot(offset, offset);
+    let low = select(0u, 1u, squared >= 389.0);
+    let high = select(2u, 3u, squared >= 6209.0);
+    return select(low, high, squared >= 1553.0);
+}
+
+// The view distance at the framebuffer pixel, clamped to the chosen mip.
+fn gtao_sample_distance(pixel: vec2<f32>, mip: u32) -> f32 {
     let last = vec2<i32>(textureDimensions(gtao_depths, mip)) - 1;
     let texel = clamp(vec2<i32>(floor(pixel * 0.5)) >> vec2<u32>(mip), vec2<i32>(0), last);
     return textureLoad(gtao_depths, texel, i32(mip)).x;
@@ -264,11 +272,11 @@ fn cs_gtao(@builtin(global_invocation_id) id: vec3<u32>) {
             // its mirror.
             let texel_offset = round(s * omega * 0.5);
             let offset = texel_offset * 2.0;
-            let texels = length(texel_offset);
+            let mip = gtao_sample_mip(texel_offset);
             let at0 = pixel + offset;
             let at1 = pixel - offset;
-            let delta0 = gtao_view_position(at0, gtao_sample_distance(at0, texels)) - center;
-            let delta1 = gtao_view_position(at1, gtao_sample_distance(at1, texels)) - center;
+            let delta0 = gtao_view_position(at0, gtao_sample_distance(at0, mip)) - center;
+            let delta1 = gtao_view_position(at1, gtao_sample_distance(at1, mip)) - center;
             let distance0 = max(length(delta0), 1e-6);
             let distance1 = max(length(delta1), 1e-6);
             let weight0 = saturate(distance0 * falloff_mul + falloff_add);

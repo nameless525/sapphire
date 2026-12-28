@@ -24,7 +24,7 @@ from pathlib import Path
 
 from pose import (
     QI, add, cross, dot, forearm_twist, from_basis, length, lerp, mul, norm, qinv, qmul, qnorm, qrot,
-    reach_chain, reject, slerp, sub, to_euler, turn, weight,
+    reach_chain, reject, sub, to_euler, turn, weight,
 )
 
 REPO = Path(__file__).resolve().parents[2]

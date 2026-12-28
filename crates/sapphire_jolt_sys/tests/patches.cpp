@@ -221,7 +221,9 @@ void QueryBounds()
                 overlap.Add(Overlap(fresh, ball, apart, cSeparation) == Overlap(used, ball, apart, cSeparation));
                 RVec3 start = face + RVec3(cRadius, 0, 0) + back;
                 cast.Add(Cast(fresh, ball, start, along) == Cast(used, ball, start, along));
-                AABox beside(Vec3(face), Vec3(face) + Vec3::sReplicate(0.1f));
+                // Named, since GCC before 13 takes `beside(Vec3(face), Vec3(face) + ...)` for a function's declaration.
+                Vec3 from(face);
+                AABox beside(from, from + Vec3::sReplicate(0.1f));
                 collect.Add(Collect(fresh, beside) == Collect(used, beside));
 
                 // A hit that must come before the ray enters the body's own bounds. Rounding can put one there.

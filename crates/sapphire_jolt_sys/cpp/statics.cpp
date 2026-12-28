@@ -733,7 +733,7 @@ bool Apart(const Pair &pair, const SubShapeID &part, DVec3Arg at, Vec3Arg guess,
     Supported moving(pair.moving);
     TransformedConvexObject core(pair.start.GetRotation(), *moving.without);
     Vec3 into = guess, on_moving, on_target;
-    float radius = 0.0f, apart;
+    float radius = 0.0f, apart = 0.0f; // until it's measured: the formula measures what the search doesn't
     GJKClosestPoint search;
     Vec3 end = pair.start.Multiply3x3(Core(pair.moving));
     double reach = double(end.Length() + moving.without->GetConvexRadius());

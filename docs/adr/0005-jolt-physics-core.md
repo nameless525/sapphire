@@ -66,7 +66,18 @@ Both builds ran the same scripts in step, each from the same poses, and we count
 | The same at 8 km | 0.55 | 1.02 |
 | A mesh 12 km wide | 0.67 | 0.62 |
 
-**These rounds were run twice, and gave these counts both times.** The first run was on the design as it was finished. An outside review then found faults that no round shows: shapes that fell through a mesh far from its own origin, ways out that left a capsule inside, and rays off by millimetres. The second run was on the code with those put right. Nothing was changed for the figures' sake, before it or after. That the counts are the same is no slip: on the seven rounds we tuned on, in three of the scenes, the fixes moved 96 of 92,400 moves' ends, the furthest by 4 µm.
+**These rounds were run three times, and gave these figures each time.** The first run was on the design as it was finished. An outside review then found faults that no round shows: shapes that fell through a mesh far from its own origin, ways out that left a capsule inside, and rays off by millimetres. The second run was on the code with those put right. A second review found contact points that jumped along a line, and a way out up to 0.8 mm short on a triangle 12 km wide. The third run was on the code with those put right: of 739,200 moves in the six scenes one more ended over 1 mm and over 1 cm apart, on the benchmark's script. Nothing was changed for the figures' sake, before them or after. That the figures are the same is no slip: on the seven rounds we tuned on, in three of the scenes, the first review's fixes moved 96 of 92,400 moves' ends, the furthest by 4 µm.
+
+**And call by call, from the same poses**, over seven rounds of the benchmark's script, how far 99 in 100 of the answers are at most from M6's:
+
+| Call | Distance, m | Normal | Contact point, m |
+|---|---:|---:|---:|
+| A ball's cast | 1.7e-6 | 2.6e-4 | 5.0e-5 |
+| A capsule's cast | 9.5e-7 | 1.3e-4 | 0.25 |
+| A box's cast | 9.5e-7 | 1.7e-6 | 0.67 |
+| The deepest overlap | 3.6e-7 | 2.6e-6 | 1.9e-6 |
+
+A capsule's and a box's points are that far off because the two touch along a line or over a face there: M6 had some point of it, and this has the middle.
 
 An earlier version of this design missed the limit over 1 mm on the first seven rounds we tuned on: 1.51 on the benchmark's script and 1.55 in any direction. The sample was made larger after that. On those seven the finished one gives 1.37 and 1.42.
 
@@ -78,7 +89,7 @@ An earlier version of this design missed the limit over 1 mm on the first seven 
 - Every build that reaches physics compiles 124 C++ files, about 15 seconds on an Apple M5. A build of a package that doesn't reach the crate compiles none of them.
 - A new Jolt version is a deliberate change: replace the source, port the patches, pin the digests again.
 - **x86-64 needs a CPU with SSE4.2 and POPCNT.** The engine's own Rust is built for Rust's default x86-64, which asks for SSE3 at most on Windows and SSE2 on Linux, so the first world of a process checks the CPU and refuses by name, before any of Jolt's code runs. Intel's CPUs have had both since 2008 and AMD's since 2011 to 2013, and Android's x86-64 ABI promises them.
-- A fixed step's collision takes about as long as it did, but rays take four times as long and overlaps twice, and a world two to three times as long to build (spec §5.14 has the figures).
+- A fixed step's collision takes about a tenth longer than it did, and a third on a mesh 12 km wide. Rays take four times as long and overlaps twice, and a world two to three times as long to build (spec §5.14 has the figures).
 - **A shallow overlap can be missed on wide triangles.** Of 100,000 places each, a box on triangles 40 m wide and more missed up to 14 at 0.2 mm in, 3 at 5 mm and none at 1 cm, and a capsule up to 4 at 0.2 mm and none at 1 mm. On triangles and boxes smaller than that it was 2 at most, at 0.5 mm or less. `parry3d`'s build missed thousands at 0.2 mm in on ground kilometres wide.
 - A mesh's and a height field's data is held twice: by Jolt for its queries, and by Rust for rays, the probe and the tools.
 - Steps of one world run on the calling thread. More threads are a later decision.

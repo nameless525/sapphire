@@ -40,6 +40,11 @@ const KEYED_SEED: u64 = 0x6B65_7965_6421;
 /// hop between zones, and it lays no line of particles across the gap.
 const MAX_STEP_MOVE: f32 = 3.0;
 
+/// The age in seconds past which an effect's is summed in 64 bits. In 32 a sixtieth of a second rounds the more the
+/// longer it plays: a sixteenth too little after nine hours, and to nothing after six days. Below it a step loses at
+/// most a part in 500, and an effect's look stays to the bit what a sum in 32 bits gives.
+const LONG_AGE: f32 = 1024.0;
+
 /// An emitter that isn't stateless, in [`VfxWorld`]'s map of each effect's emitters into its stateless table.
 const NOT_STATELESS: u32 = u32::MAX;
 
@@ -144,7 +149,8 @@ pub struct EffectHandle {
 struct EmitterState {
     /// A burst has fired.
     fired: bool,
-    /// A burst with none left can release its bending places while another emitter keeps playing.
+    /// Its live particles: a bending emitter with none left and none to fire releases its places while another
+    /// emitter keeps playing.
     live: u32,
     /// Fractions of a particle a rate, or a rate a meter, has owed since its last one.
     owed: f32,
@@ -178,6 +184,8 @@ struct Slot {
     events: Rng,
     /// Seconds on the owner's clock since it spawned.
     age: f32,
+    /// `age` as it's summed past [`LONG_AGE`].
+    long_age: f64,
     /// This step's time on the owner's clock, which a frame reads back along ([`VfxWorld::write_frame`]).
     step: f32,
     /// No more emission or samples; it ends when what it holds has.
@@ -284,6 +292,7 @@ impl Slot {
             rng: Rng::new(0, 0),
             events: Rng::new(0, 0),
             age: 0.0,
+            long_age: 0.0,
             step: 0.0,
             stopped: false,
             stopped_at: 0.0,
@@ -395,9 +404,11 @@ pub struct VfxWorld {
     marks: u64,
     slots: Vec<Slot>,
     /// The generation its slots started at: 0, or past every one a handle was given before the last
-    /// [`Self::set_budget`], so none of those names an effect started since (M6 N9).
+    /// [`Self::set_budget`], so none of those names an effect started since (M6 N9). A slot a budget's change kept
+    /// goes on from its own, the last its place was given.
     first_generation: u32,
-    /// Slots not in use, the next last.
+    /// Slots not in use, the next last. With those in use, as many as the budget's effects, which `slots` may be
+    /// longer than where a smaller budget kept an effect past its end.
     free_slots: Vec<u16>,
     /// Slots in use, in the order their effects started: what a cap keeps of equal priority, whichever slot an
     /// effect took ([`write_capped`]).
@@ -613,10 +624,13 @@ impl VfxWorld {
         self.budget
     }
 
-    /// Plays within `budget` from now on (a quality tier's change, M4 T3), resizing what it's sized by: every
-    /// effect playing ends, as with [`Self::clear`], and the seeded sequence and the world's clock go on. Old handles stay invalid, as
-    /// after [`Self::clear`]: the resized slots start past every generation a handle was given, whatever slots
-    /// there were (M6 N9, where a placed effect's stale handle named another's effect). Allocates, so a game
+    /// Plays within `budget` from now on (a quality tier's change, M4 T3), resizing what it's sized by: the
+    /// effects playing end, as with [`Self::clear`], but those of ground decals alone, and the seeded sequence and
+    /// the world's clock go on. An effect of ground decals alone, a telegraph's, holds nothing the budget sizes and
+    /// draws no random number, so it plays on under its own handle, the oldest first where the new budget has room
+    /// for fewer: a foe's warning outlives a tier's change in mid-attack. The handles of those that ended stay
+    /// invalid, as after [`Self::clear`]: the resized slots start past every generation a handle was given, whatever
+    /// slots there were (M6 N9, where a placed effect's stale handle named another's effect). Allocates, so a game
     /// calls it at a pause or a wipe, never in a step. Nothing changes for the budget it has.
     pub fn set_budget(&mut self, budget: VfxBudget) {
         let budget = budget.for_world();
@@ -624,11 +638,12 @@ impl VfxWorld {
             return;
         }
         let given = self.slots.iter().map(|slot| slot.generation).fold(self.first_generation, u32::max);
-        let first_generation = given.wrapping_add(1);
         let mut fresh = Self::new(self.library.clone(), budget, self.seed);
+        fresh.first_generation = given.wrapping_add(1);
         for slot in &mut fresh.slots {
-            slot.generation = first_generation;
+            slot.generation = fresh.first_generation;
         }
+        fresh.keep_ground_decals(self);
         let (spawned, marks, wind, wrap_center) = (self.spawned, self.marks, self.wind, self.wrap_center);
         let world_clock = self.world_clock;
         let (eye, party, party_len) = (self.eye, self.party, self.party_len);
@@ -643,11 +658,38 @@ impl VfxWorld {
             eye,
             party,
             party_len,
-            first_generation,
             sheets,
             emitter_sheets,
             ..fresh
         };
+    }
+
+    /// Takes over what `old`, a world of its library, plays of ground decals alone, for [`Self::set_budget`] on a
+    /// world that plays nothing yet. Each keeps its slot's place and generation, so its handle: past the budget's
+    /// slots there are more, and as many fewer to take, so no more play than its effects.
+    fn keep_ground_decals(&mut self, old: &Self) {
+        let cap = self.free_slots.len();
+        for &index in &old.by_age {
+            let slot = &old.slots[usize::from(index)];
+            let alone =
+                self.library.effect(EffectId(slot.effect)).is_some_and(Effect::is_ground_decals_alone);
+            if alone && self.by_age.len() < cap {
+                self.by_age.push(index);
+            }
+        }
+        let places = self.by_age.iter().map(|&index| usize::from(index) + 1).fold(cap, usize::max);
+        let unused = Slot { generation: self.first_generation, ..Slot::new() };
+        self.slots.resize(places, unused);
+        self.resolved.resize(places * MAX_EMITTERS, Resolved::NONE);
+        self.light_sums.resize(places * MAX_EMITTERS, LightSum::default());
+        for &index in &self.by_age {
+            self.slots[usize::from(index)] = old.slots[usize::from(index)].clone();
+        }
+        let Self { slots, free_slots, by_age, .. } = self;
+        free_slots.retain(|&index| !slots[usize::from(index)].live);
+        // Those next to be taken are last.
+        free_slots.drain(..free_slots.len() + by_age.len() - cap);
+        self.effects = self.by_age.len() as u32;
     }
 
     /// Shows `sheets`, each a painted sheet's ID and where its library's effects atlas holds it (M6 N4b, what the
@@ -727,8 +769,10 @@ impl VfxWorld {
     /// stay invalid, including when their slots are reused. Allocates nothing.
     pub fn start_over(&mut self) {
         self.clear();
+        // As many as the budget's effects, all free now.
+        let effects = self.free_slots.len() as u16;
         self.free_slots.clear();
-        self.free_slots.extend((0..self.slots.len() as u16).rev());
+        self.free_slots.extend((0..effects).rev());
         for slot in &mut self.slots {
             slot.begun = slot.generation;
         }
@@ -1096,7 +1140,7 @@ impl VfxWorld {
     }
 
     /// Ends `handle`'s effect now (M6 G5): it's stopped, its particles are gone from the next frame, and its slot is
-    /// free from the next step, whatever its level, where [`Self::stop`] lets what it put out play out, and an
+    /// free at once, whatever its level, where [`Self::stop`] lets what it put out play out, and an
     /// effect too far to step never would. What lets go of a play it has no more use for, as a falling leaf left far
     /// behind. Allocates nothing.
     pub fn end(&mut self, handle: EffectHandle) {
@@ -1177,7 +1221,13 @@ impl VfxWorld {
         self.world_clock += f64::from(steps.of(OwnerId::WORLD));
         for slot in self.slots.iter_mut().filter(|slot| slot.live) {
             slot.step = steps.of(slot.owner);
-            slot.age = (slot.age + slot.step).min(f32::MAX);
+            if slot.age < LONG_AGE {
+                slot.age = (slot.age + slot.step).min(f32::MAX);
+                slot.long_age = f64::from(slot.age);
+            } else {
+                slot.long_age = (slot.long_age + f64::from(slot.step)).min(f64::from(f32::MAX));
+                slot.age = slot.long_age as f32;
+            }
         }
         self.resolve_forces();
         self.update_particles();
@@ -1536,13 +1586,13 @@ impl VfxWorld {
     /// Which live effects' bending particles draw this frame (M6 N13), under [`VfxBudget::max_sprite_bends`] on both
     /// worlds together. Each effect holds its places whole, its bending emitters' most particles alive at once
     /// ([`Effect::most_bending`]), not its live count, so an older effect's particles growing never push a younger
-    /// one out. First the effects admitted last frame keep their places, in the order they started; then those
-    /// waiting take what's left, in the same order, each that fits whole. So an admitted effect stays admitted until
-    /// it ends, and a refused one bends nothing until there's room for it whole, then joins. A stopped effect (M6
-    /// N10) draws nothing and gives its places up, asking again when it comes back. Combat writes first, and the
-    /// world takes what combat's places leave (`frame.stats`, [`VfxStats::reserved_sprite_bends`]): so only an
-    /// effect combat starts can push one of the world's out, whole, until there's room again. Returns the places
-    /// held. No allocation.
+    /// one out. An emitter with nothing left to fire and no particle alive gives its own up. First the effects
+    /// admitted last frame keep their places, in the order they started; then those waiting take what's left, in the
+    /// same order, each that fits whole. So an admitted effect stays admitted until it ends, and a refused one bends
+    /// nothing until there's room for it whole, then joins. A stopped effect (M6 N10) draws nothing and gives its
+    /// places up, asking again when it comes back. Combat writes first, and the world takes what combat's places
+    /// leave (`frame.stats`, [`VfxStats::reserved_sprite_bends`]): so only an effect combat starts can push one of
+    /// the world's out, whole, until there's room again. Returns the places held. No allocation.
     fn admit_bends(&mut self, frame: &VfxFrame) -> u32 {
         let max_bends = self.budget.max_sprite_bends;
         if !self.has_bends || max_bends == 0 {
@@ -1557,12 +1607,8 @@ impl VfxWorld {
             if places != 0 {
                 let emitters = &library.effects()[usize::from(slot.effect)].emitters;
                 for (emitter, state) in emitters.iter().zip(&slot.emitters) {
-                    if state.fired
-                        && state.live == 0
-                        && emitter.render.is_bend()
-                        && let Spawn::Burst { count } = emitter.spawn
-                    {
-                        places = places.saturating_sub(u64::from(count));
+                    if state.live == 0 && emitter.render.is_bend() && spent(emitter, state) {
+                        places = places.saturating_sub(emitter.most_alive().unwrap_or(0));
                     }
                 }
             }
@@ -2469,7 +2515,7 @@ fn decals_done(effect: &Effect, slot: &Slot, budget: &VfxBudget) -> bool {
 /// Whether every mesh layer of `effect` has played out: a stop doesn't cut one short, as it doesn't a
 /// particle already born.
 fn meshes_done(effect: &Effect, slot: &Slot) -> bool {
-    effect.meshes.iter().all(|layer| slot.age >= layer.end())
+    effect.meshes.iter().all(|layer| layer.done(slot.age))
 }
 
 /// Whether every stateless emitter of `effect` (M6 N8a) can show nothing more: its effect keeps its place until its
@@ -2488,17 +2534,20 @@ fn stateless_done(effect: &Effect, slot: &Slot, clock: f64) -> bool {
 /// Whether every CPU emitter of `effect` has nothing left to emit.
 fn emitters_done(effect: &Effect, slot: &Slot, links: &Links) -> bool {
     effect.emitters.iter().zip(&slot.emitters).enumerate().all(|(place, (emitter, state))| {
-        match emitter.spawn {
-            // The GPU's (M6 N8a): nothing here waits on it.
-            _ if emitter.is_stateless() => true,
-            // A sub-emitter fires only at its events (M6 N3), which particles still alive keep the effect for.
-            _ if links.is_sub(place) => true,
-            Spawn::Burst { .. } => state.fired,
-            Spawn::Rate { duration, .. } => duration > 0.0 && state.elapsed >= f64::from(duration),
-            Spawn::Repeat { times, .. } => times > 0 && state.bursts >= times,
-            Spawn::PerMeter { .. } => false,
-        }
+        // A stateless one is the GPU's (M6 N8a): nothing here waits on it. A sub-emitter fires only at its events
+        // (M6 N3), which particles still alive keep the effect for.
+        emitter.is_stateless() || links.is_sub(place) || spent(emitter, state)
     })
+}
+
+/// Whether an emitter that fires on its own has fired all it ever will.
+fn spent(emitter: &EmitterDesc, state: &EmitterState) -> bool {
+    match emitter.spawn {
+        Spawn::Burst { .. } => state.fired,
+        Spawn::Rate { duration, .. } => duration > 0.0 && state.elapsed >= f64::from(duration),
+        Spawn::Repeat { times, .. } => times > 0 && state.bursts >= times,
+        Spawn::PerMeter { .. } => false,
+    }
 }
 
 /// `library`'s stateless emitters resolved (M6 N8b), in order, and each effect's emitters' places among them.

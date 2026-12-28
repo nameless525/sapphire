@@ -2254,10 +2254,15 @@ impl Scene {
         self.follow_zone_look(content);
         self.stream_zone(content);
         // A worn look's new version (hot reload) frees the mesh the character drew: it draws the new one, whose
-        // parts it then holds (M6 W19b). A party's members drawn by the show are the show's.
+        // parts it then holds (M6 W19b). A party's members drawn by the show are the show's. A cut-in's stand
+        // drew the character's mesh too.
         for (old, new) in content.take_replaced_looks() {
-            if self.ecs.world().get::<RenderMesh>(self.character).is_some_and(|mesh| mesh.0 == old) {
-                self.set_character_mesh(new);
+            for entity in [Some(self.character), self.cutin].into_iter().flatten() {
+                if let Some(mut mesh) = self.ecs.world_mut().get_mut::<RenderMesh>(entity)
+                    && mesh.0 == old
+                {
+                    mesh.0 = new;
+                }
             }
         }
         self.follow_worn_parts(content);
@@ -2969,12 +2974,13 @@ impl Scene {
 
     /// Plays the zone's crowd and the world's effects as `tier` does, from the next step on: how many ambient
     /// characters it draws and their animation levels (M5 C10), the world's effects' row of caps and levels by
-    /// distance (M6 N10, [`world_budget`]), whose change ends what plays and starts the placed loops again, and the
-    /// ambient motes its zone's ambience lays within (M6 V9, [`ambient_motes`]) and the prints its footprints' pool
-    /// holds (M6 V7, [`footprint_cap`]), together, so a tier change can't take one without the other: the trimmed
-    /// copies of a drop end with the rest. And how the picture wobbles under water (M6 H4): the desktops bend it, the
-    /// phones sway the drawn camera. A stage's build, a zone stage's setup and the editor's tier picker call
-    /// it; [`Self::set_motion_tier`] calls it with the springs, ragdolls and the stage's own animation levels.
+    /// distance (M6 N10, [`world_budget`]), whose change ends what plays but ground decals alone and starts the placed
+    /// loops that ended again, and the ambient motes its zone's ambience lays within (M6 V9, [`ambient_motes`]) and the
+    /// prints its footprints' pool holds (M6 V7, [`footprint_cap`]), together, so a tier change can't take one without
+    /// the other: the trimmed copies of a drop end with the rest. And how the picture wobbles under water (M6 H4): the
+    /// desktops bend it, the phones sway the drawn camera. A stage's build, a zone stage's setup and the editor's tier
+    /// picker call it; [`Self::set_motion_tier`] calls it with the springs, ragdolls and the stage's own animation
+    /// levels.
     pub fn set_world_tier(&mut self, tier: TierId) {
         self.set_ambient_tier(tier);
         if self.world_effects.budget() != world_budget(tier) {
@@ -3226,6 +3232,46 @@ impl Scene {
     pub fn end_cutin(&mut self) {
         if let Some(stand) = self.cutin.take() {
             self.ecs.world_mut().despawn(stand);
+        }
+    }
+
+    /// Draws the cut-in's stand with its mesh on a new renderer, after GPU device loss or for a new tier, once the
+    /// character has its own: the character's while it draws as the stand's kind, which may be a party's recolor,
+    /// else the mesh of the stand's kind. Nothing without a stand.
+    pub fn follow_cutin_mesh(&mut self, content: &Content) {
+        let Some(entity) = self.cutin else { return };
+        let world = self.ecs.world_mut();
+        let Some(kind) = world.get::<CutInStand>(entity).map(|stand| stand.kind) else { return };
+        let mesh = if content.character_kind() == Some(kind) {
+            world.get::<RenderMesh>(self.character).copied()
+        } else {
+            content.playable_mesh_on_renderer(kind).map(RenderMesh)
+        };
+        if let Some(mesh) = mesh {
+            world.entity_mut(entity).insert(mesh);
+        }
+    }
+
+    /// Draws the character in the look the playable kind `kind` now wears, if it draws as `kind`
+    /// ([`crate::Stage::wear`]), and a cut-in's stand of the kind too if it drew `before`, the mesh the kind drew
+    /// until then: a look taken off is freed. A stand in a party's recolor keeps it.
+    pub(crate) fn follow_wear(
+        &mut self,
+        content: &Content,
+        kind: sapphire_assets::AssetId,
+        before: Option<MeshHandle>,
+    ) {
+        let Some(mesh) = content.playable_mesh_on_renderer(kind) else { return };
+        if content.character_kind() == Some(kind) {
+            self.set_character_mesh(mesh);
+        }
+        let Some(entity) = self.cutin else { return };
+        let world = self.ecs.world_mut();
+        if world.get::<CutInStand>(entity).is_some_and(|stand| stand.kind == kind)
+            && let Some(mut drawn) = world.get_mut::<RenderMesh>(entity)
+            && before == Some(drawn.0)
+        {
+            drawn.0 = mesh;
         }
     }
 

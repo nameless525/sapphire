@@ -563,11 +563,15 @@ impl VfxPlayer {
         let budget = self.show.budget(tier);
         if budget != self.world.budget() {
             self.world.set_budget(budget);
-            // A budget change ends all effects. The next spawn needs fresh handles.
+            // A budget's change ends all effects but those of ground decals alone, which the show starts again too.
+            self.world.clear();
+            // The next spawn needs fresh handles.
             self.blades.fill(None);
             self.arcs.fill(None);
             self.streaks.fill(None);
             self.shown.fill(None);
+            // The show starts over with it: some effects start on its first tick alone.
+            self.world_ticks = 0;
         }
     }
 
@@ -1549,6 +1553,29 @@ mod tests {
                 player.set_tier(tier);
                 assert_eq!(player.world.stats().particles, live.particles);
             }
+        }
+    }
+
+    /// A tier change ends every effect, those a show starts only once among them: they start again on the new tier.
+    #[test]
+    fn a_show_plays_on_after_a_live_tier_change() {
+        for show in VfxShow::ALL {
+            let mut player = VfxPlayer::new(show, show.budget(TierId::DesktopHigh));
+            // Whole swings, so the character's clock comes round to where a new show's starts.
+            for _ in 0..3 * SWING_PERIOD {
+                player.tick();
+            }
+            player.set_tier(TierId::MobileLow);
+            assert_eq!(
+                player.world.stats().effects,
+                0,
+                "{show:?}: none plays beside the one that starts again"
+            );
+            for _ in 0..150 {
+                player.tick();
+            }
+            let (new, _) = frame_after(show, show.budget(TierId::MobileLow), 150);
+            assert_eq!(player.world.stats().effects, new.world.stats().effects, "{show:?}");
         }
     }
 

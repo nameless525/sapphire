@@ -401,6 +401,18 @@ pub(super) fn mounted() -> Content {
     Stage::mount(pack(0.0, 0)).1
 }
 
+/// As [`mounted`], with the zone `id` in and loaded, which names no assets.
+pub(super) fn mounted_with_zone(id: AssetId, zone: &sapphire_zone::Zone) -> Content {
+    let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+    assets.push(packed(id, AssetKind::Zone, &zone.to_cooked().expect("cooked")));
+    let load = |server: &mut AssetServer| {
+        let zone = server.load_with::<sapphire_zone::Zone>(id, LoadPriority::Critical).expect("loading");
+        server.finish_without_uploads(&zone, &|| Duration::from_secs(10)).expect("loaded");
+        server.pin(&zone);
+    };
+    Stage::mount_loading(write_pack(assets).expect("a pack"), load).1
+}
+
 impl Stage {
     fn new() -> Self {
         Self::over_pack(pack(0.0, 0))
@@ -433,12 +445,18 @@ impl Stage {
     }
 
     fn mount(pack: Vec<u8>) -> (Arc<MemoryPackSource>, Content) {
+        Self::mount_loading(pack, |_| ())
+    }
+
+    /// [`Self::mount`], with what `load` loads first.
+    fn mount_loading(pack: Vec<u8>, load: impl FnOnce(&mut AssetServer)) -> (Arc<MemoryPackSource>, Content) {
         let source = Arc::new(MemoryPackSource::new());
         source.insert(PACK, pack);
         let live_packs = Arc::new(LivePacks::new(source.clone()));
         let budgets = AssetBudgets::UNLIMITED;
         let mut server = AssetServer::new(live_packs.clone(), budgets);
         server.mount_now(PACK).expect("the pack");
+        load(&mut server);
         let character = server.load_with(heroine_look().mesh, LoadPriority::Critical).expect("loading");
         let mut content = Content::over_server(server, heroine_look().mesh, character, SKY, live_packs);
         content.keep_character_mesh();

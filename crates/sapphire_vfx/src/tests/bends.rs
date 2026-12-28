@@ -340,3 +340,35 @@ fn a_spent_muted_burst_releases_its_places_but_a_delayed_one_keeps_them() {
         assert_eq!(frame_of(&mut world).sprite_bends.len(), 1);
     }
 }
+
+/// A bend whose rate or repeats have run out holds no places once its last particle is gone, as a spent burst
+/// holds none, though its effect's smoke plays on; one that may still fire keeps them.
+#[test]
+fn a_bend_with_nothing_left_to_fire_releases_its_places() {
+    let spawns = [
+        (Spawn::Rate { per_second: 60.0, duration: 0.05 }, true),
+        (Spawn::Repeat { count: 1, interval: 0.02, times: 2 }, true),
+        (Spawn::Rate { per_second: 60.0, duration: 0.0 }, false),
+        (Spawn::Repeat { count: 1, interval: 5.0, times: 2 }, false),
+    ];
+    for (spawn, released) in spawns {
+        let mut first = bending("first", 1, 0.01);
+        first.emitters[0].spawn = spawn;
+        first.emitters[0].lifetime = (0.05, 0.05);
+        first.emitters.push(dots("smoke", Spawn::Rate { per_second: 60.0, duration: 0.0 }));
+        let places = first.most_bending() as u32;
+        let budget = VfxBudget { max_sprite_bends: places, ..VfxBudget::DESKTOP_HIGH };
+        let mut world = world_of(vec![first, bending("second", 1, 0.02)], budget);
+        world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+        world.advance(&ALL_RUN);
+        assert_eq!(frame_of(&mut world).stats.reserved_sprite_bends, places, "{spawn:?}");
+        for _ in 0..30 {
+            world.advance(&ALL_RUN);
+        }
+        world.spawn(EffectId(1), OwnerId::WORLD, Placement::default()).unwrap();
+        world.advance(&ALL_RUN);
+        let stats = frame_of(&mut world).stats;
+        assert_eq!(stats.reserved_sprite_bends, if released { 1 } else { places }, "{spawn:?}");
+        assert_eq!(stats.dropped_sprite_bends == 0, released, "{spawn:?}");
+    }
+}

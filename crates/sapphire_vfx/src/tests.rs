@@ -1069,8 +1069,8 @@ fn bad_sockets_are_ignored() {
     assert!(frame_of(&mut world).ribbon_points.is_empty(), "one sample draws no strip");
 }
 
-/// A new budget (a tier's change) ends every effect, and no handle given before it names an effect started after,
-/// in a slot of the same place or one a smaller budget dropped and a larger made again (M6 N9).
+/// A new budget (a tier's change) ends every effect of particles, and no handle given before it names an effect
+/// started after, in a slot of the same place or one a smaller budget dropped and a larger made again (M6 N9).
 #[test]
 fn a_new_budget_invalidates_every_handle_given_before_it() {
     let budget = VfxBudget { max_effects: 3, ..VfxBudget::DESKTOP_LOW };
@@ -2032,4 +2032,25 @@ fn appended_effect_owners_never_wrap_into_the_first_world() {
     world.append_frame(&mut frame, 1.0);
     assert_eq!(frame.appended_from, Some(65534));
     assert_eq!(frame.owners.sprites, [65534, 65535]);
+}
+
+/// An effect that has played for days still ages by each step: a trail stopped then plays out as at any time, where a
+/// clock that summed steps in 32 bits would stand still, and the strip with it.
+#[test]
+fn an_effect_days_old_still_ages() {
+    let mut world = world_of(vec![trail(48)], VfxBudget::DESKTOP_HIGH);
+    let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    // Six days: past them, 32 bits hold no sixtieth of a second.
+    world.advance(&OwnerSteps { world: 524_288.0, owners: &[] });
+    for tick in 0..30 {
+        world.advance(&ALL_RUN);
+        let x = tick as f32 * 0.1;
+        world.sample_trail(handle, Vec3::new(x, 0.0, 0.0), Vec3::new(x, 1.0, 0.0), 0.0);
+    }
+    assert!(!frame_of(&mut world).ribbon_points.is_empty());
+    world.stop(handle);
+    for _ in 0..60 {
+        world.advance(&ALL_RUN);
+    }
+    assert!(!world.is_playing(handle), "a trail of half a second, a second after it stopped");
 }

@@ -174,6 +174,27 @@ fn a_fade_starts_on_the_bar_line_and_takes_its_beats() {
     assert!((level(BAR + BEAT + BUFFER) - 0.25).abs() < 0.01, "{}", level(BAR + BEAT + BUFFER));
 }
 
+/// A phase asked part way through the last one's fade changes nothing before its own bar line: the fade under way ends
+/// on time, and the next starts from there.
+#[test]
+fn a_phase_asked_mid_fade_lets_the_fade_finish_first() {
+    let mut system = system(2.0);
+    let mut out = Vec::new();
+    play_until(&mut system, "waiting", &[], GAME_FRAME + BEAT, &mut out);
+    let origin = first_beat(&out);
+    // The layer fades in from beat 4 to beat 6. Asked out at beat 5, it goes from beat 8 to beat 10.
+    play_until(&mut system, "running", &[], origin + BAR + BEAT, &mut out);
+    play_until(&mut system, "waiting", &[], origin + 3 * BAR, &mut out);
+    let level = |at: usize| -out[origin + at + 1] / 0.25;
+    let (halfway, in_full) = (level(BAR + BEAT), level(BAR + 2 * BEAT + BUFFER));
+    assert!(halfway > 0.01 && halfway < 0.1, "half way in, linear in decibels: {halfway}");
+    assert!((in_full - 1.0).abs() < 0.01, "the fade in stopped at {in_full}");
+    assert!((level(2 * BAR - BUFFER) - 1.0).abs() < 0.01, "{}", level(2 * BAR - BUFFER));
+    let falling = level(2 * BAR + BEAT);
+    assert!(falling > 0.01 && falling < 0.1, "half way out: {falling}");
+    assert!(level(2 * BAR + 2 * BEAT + BUFFER) < 1e-3, "{}", level(2 * BAR + 2 * BEAT + BUFFER));
+}
+
 #[test]
 fn the_music_goes_down_under_a_line_and_comes_back() {
     let mut system = system(0.0);

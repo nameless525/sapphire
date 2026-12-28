@@ -32,7 +32,7 @@ use kira::clock::ClockTime;
 use kira::command::{CommandReader, CommandWriter, command_writer_and_reader};
 use kira::info::{Info, WhenToStart};
 use kira::sound::{Sound, SoundData};
-use kira::{Decibels, Frame, Parameter, Tween, Value};
+use kira::{Decibels, Frame, Parameter, StartTime, Tween, Value};
 use sapphire_assets::cue::SILENCE_DB;
 use sapphire_assets::sound::DecodedSound;
 
@@ -383,8 +383,9 @@ struct Shared {
 }
 
 impl VoiceHandle {
-    /// Moves the voice to `params` by `tween`, which may wait for a clock's time. A change not yet read
-    /// by the mixer is replaced.
+    /// Moves the voice to `params` by `tween`, which may wait for a clock's time: until then a change under way goes
+    /// on, and this starts from wherever that got to. A change not yet begun, or not yet read by the mixer, is
+    /// replaced.
     pub(crate) fn set(&mut self, params: VoiceParams, tween: Tween) {
         self.set.write(Set { params, tween });
     }
@@ -591,6 +592,9 @@ struct VoiceSound {
     /// Its state and the time it has sat out, for the calling thread (M6 Z3: its playhead holds back by that time).
     shared: Arc<Shared>,
     set: CommandReader<Set>,
+    /// New parameters waiting for a clock's time, until which a change under way goes on (kira's own parameter would
+    /// hold where it is instead).
+    waiting: Option<(ClockTime, Set)>,
     freeze: CommandReader<Freeze>,
     stop: CommandReader<Duration>,
 }
@@ -637,6 +641,7 @@ impl SoundData for Voice {
             state,
             shared: Arc::clone(&shared),
             set,
+            waiting: None,
             freeze,
             stop,
         };
@@ -658,6 +663,17 @@ fn fade_rate(fade: Duration) -> f32 {
 }
 
 impl VoiceSound {
+    /// Moves the parameters from wherever they are.
+    fn apply(&mut self, Set { params, tween }: Set) {
+        self.gain_target = matches!(tween.start_time, StartTime::Immediate).then_some(params.gain_db);
+        self.gain_db.set(Value::Fixed(params.gain_db), tween);
+        self.pan.set(Value::Fixed(params.pan), tween);
+        self.pitch.set(Value::Fixed(params.pitch), tween);
+        self.cutoff_hz.set(Value::Fixed(cutoff_of(params.low_pass_hz)), tween);
+        self.send_db.set(Value::Fixed(params.send_db), tween);
+        self.opening = !params.low_pass_hz.is_finite();
+    }
+
     fn set_state(&mut self, state: State) {
         self.state = state;
         self.shared.state.store(state as u8, Ordering::Release);
@@ -737,15 +753,13 @@ impl VoiceSound {
 
 impl Sound for VoiceSound {
     fn on_start_processing(&mut self) {
-        if let Some(Set { params, tween }) = self.set.read() {
-            self.gain_target =
-                matches!(tween.start_time, kira::StartTime::Immediate).then_some(params.gain_db);
-            self.gain_db.set(Value::Fixed(params.gain_db), tween);
-            self.pan.set(Value::Fixed(params.pan), tween);
-            self.pitch.set(Value::Fixed(params.pitch), tween);
-            self.cutoff_hz.set(Value::Fixed(cutoff_of(params.low_pass_hz)), tween);
-            self.send_db.set(Value::Fixed(params.send_db), tween);
-            self.opening = !params.low_pass_hz.is_finite();
+        if let Some(set) = self.set.read() {
+            // Either way it takes the place of one still waiting.
+            self.waiting = None;
+            match set.tween.start_time {
+                StartTime::ClockTime(time) => self.waiting = Some((time, set)),
+                _ => self.apply(set),
+            }
         }
         // A whole callback passed without processing the voice. Set both ends of the next
         // ramp while the track is held, including the gain that feeds the room.
@@ -774,6 +788,8 @@ impl Sound for VoiceSound {
         if let Some(fade) = self.stop.read()
             && self.state != State::Stopped
         {
+            // A change still waiting is no part of its end: the clock may start over under the next score.
+            self.waiting = None;
             self.fade_rate = fade_rate(fade);
             let silent = self.playhead.fade == 0.0 || matches!(self.start, Start::OnClock(_));
             self.set_state(if silent { State::Stopped } else { State::Stopping });
@@ -783,6 +799,12 @@ impl Sound for VoiceSound {
     fn process(&mut self, out: &mut [Frame], dt: f64, info: &Info<'_>) {
         self.processed = true;
         let length = dt * out.len() as f64;
+        if let Some((time, set)) = self.waiting
+            && info.when_to_start(time) == WhenToStart::Now
+        {
+            self.waiting = None;
+            self.apply(set);
+        }
         self.gain_db.update(length, info);
         self.pan.update(length, info);
         self.pitch.update(length, info);
@@ -1150,6 +1172,83 @@ mod tests {
         handle.stop(Duration::from_secs(1));
         let _ = render(&mut *sound, BUFFER, &waiting);
         assert!(sound.finished());
+    }
+
+    /// A change waiting for its clock's time leaves the one under way to go on, and begins from where that got to; one
+    /// asked at once in its place forgets it.
+    #[test]
+    fn a_change_waiting_for_its_time_lets_the_last_go_on() {
+        let info_at = |ticks| {
+            let mut info = MockInfoBuilder::new();
+            let clock = info.add_clock(true, ticks, 0.0);
+            (info.build(), clock)
+        };
+        let ((before, clock), (after, _)) = (info_at(0), info_at(1));
+        let on_tick = StartTime::ClockTime(ClockTime { clock, ticks: 1, fraction: 0.0 });
+        let level = |gain_db| VoiceParams { gain_db, ..VoiceParams::NEUTRAL };
+        let over = |duration| Tween { duration, ..Tween::default() };
+        let (quick, slow) = (Duration::from_millis(100), Duration::from_millis(200));
+        let decibels = |frame: &Frame| 20.0 * (frame.left / 0.25).log10();
+        let tone = storage(vec![0.25; RATE as usize], 1);
+        let start = || play(&tone, VoiceSettings::once(level(-40.0), false));
+
+        // Asked half way up, it's all the way up while it waits: 100 ms of it are 4800 frames.
+        let (mut sound, mut handle) = start();
+        handle.set(level(0.0), over(quick));
+        let half = render(&mut *sound, 2_400, &before);
+        assert!((decibels(&half[2_399]) + 20.0).abs() < 0.5, "{}", decibels(&half[2_399]));
+        handle.set(level(-40.0), Tween { start_time: on_tick, ..over(quick) });
+        let up = render(&mut *sound, 4_800, &before);
+        assert!(decibels(&up[4_799]).abs() < 0.01, "it held at {}", decibels(&up[4_799]));
+        let down = render(&mut *sound, 4_992, &after);
+        assert!((decibels(&down[2_399]) + 20.0).abs() < 0.5, "{}", decibels(&down[2_399]));
+        assert!((decibels(&down[4_991]) + 40.0).abs() < 0.01, "{}", decibels(&down[4_991]));
+
+        // Its time come half way up, it goes down from there, with no step.
+        let (mut sound, mut handle) = start();
+        handle.set(level(0.0), over(slow));
+        let _ = render(&mut *sound, 2_400, &before);
+        handle.set(level(-40.0), Tween { start_time: on_tick, ..over(quick) });
+        let up = render(&mut *sound, 2_400, &before);
+        let down = render(&mut *sound, 4_992, &after);
+        let (top, next) = (decibels(&up[2_399]), decibels(&down[0]));
+        assert!((top + 20.0).abs() < 0.5 && (next - top).abs() < 0.02, "{top} to {next}");
+        assert!((decibels(&down[2_399]) + 30.0).abs() < 0.5, "{}", decibels(&down[2_399]));
+
+        // Another asked at once takes its place, and its time passes with nothing done.
+        let (mut sound, mut handle) = start();
+        handle.set(level(-20.0), Tween { start_time: on_tick, ..over(quick) });
+        let _ = render(&mut *sound, 480, &before);
+        handle.set(level(0.0), over(quick));
+        let _ = render(&mut *sound, 4_992, &before);
+        let kept = render(&mut *sound, 4_992, &after);
+        assert!(decibels(&kept[4_991]).abs() < 0.01, "{}", decibels(&kept[4_991]));
+    }
+
+    /// A voice stopped with a change still waiting for its clock's time only fades: a score's stem doesn't rise as the
+    /// next score's beats come to the line it was waiting for.
+    #[test]
+    fn a_stopped_voice_forgets_the_change_it_waited_for() {
+        let mut before = MockInfoBuilder::new();
+        let clock = before.add_clock(true, 0, 0.0);
+        let before = before.build();
+        let mut after = MockInfoBuilder::new();
+        after.add_clock(true, 1, 0.0);
+        let after = after.build();
+        let quiet = VoiceParams { gain_db: -20.0, ..VoiceParams::NEUTRAL };
+        let tone = storage(vec![0.25; RATE as usize], 1);
+        let (mut sound, mut handle) = play(&tone, VoiceSettings::once(quiet, false));
+        let on_tick = StartTime::ClockTime(ClockTime { clock, ticks: 1, fraction: 0.0 });
+        let up = Tween { start_time: on_tick, duration: Duration::from_millis(100), ..Tween::default() };
+        handle.set(VoiceParams::NEUTRAL, up);
+        let _ = render(&mut *sound, 480, &before);
+        handle.stop(Duration::from_millis(500));
+        let fading = render(&mut *sound, 2_400, &before);
+        let last = fading[2_399].left;
+        assert!(last > 0.0 && last < 0.025, "it fades from -20 dB: {last}");
+        let beat = render(&mut *sound, 4_800, &after);
+        let loudest = beat.iter().map(|frame| frame.left).fold(0.0, f32::max);
+        assert!(loudest <= last, "and rises no more: {loudest} after {last}");
     }
 
     /// One pole's gain at `hz` for a `cutoff`: `a / |1 - (1 - a)e^-jw|`.

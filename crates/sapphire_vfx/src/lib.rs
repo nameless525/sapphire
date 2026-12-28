@@ -78,7 +78,8 @@
 //! - **Particles' bends** (M6 N13, [`Render::Bend`]): an emitter's particles may bend the picture behind them rather
 //!   than draw, each a round quad facing the camera in [`VfxFrame::sprite_bends`](sapphire_look::VfxFrame), capped by
 //!   [`VfxBudget::max_sprite_bends`] on both worlds together (none on Mobile-Low): an effect holds its most bending
-//!   particles alive at once as its places, whole, until it ends, and one with no room waits, counted.
+//!   particles alive at once as its places, whole, until it ends or has none left to fire or draw, and one with no
+//!   room waits, counted.
 //!
 //! # Does not own
 //!

@@ -330,6 +330,10 @@ pub struct Master {
     volume_follow: f32,
 }
 
+/// The loudest sample taken for sound, 120 dB over full scale: far past any mix, and its square is far from
+/// overflowing.
+const LOUDEST: f32 = 1e6;
+
 impl Master {
     /// The stages at `rate`, with nothing playing. Allocates their buffers, for [`MAX_RATE`].
     #[must_use]
@@ -375,11 +379,12 @@ impl Master {
     }
 
     /// Runs interleaved stereo `samples` through, in place, under `range` toward `target_lufs`.
-    /// A sample that isn't a finite number comes in as silence, so it can't stay in the filters for good.
+    /// A sample that isn't a finite number, or is over 120 dB past full scale, comes in as silence, so it can't stay
+    /// in the filters for good.
     pub fn process(&mut self, samples: &mut [f32], range: DynamicRange, target_lufs: f32) {
         let curve = range.curve();
         for frame in samples.as_chunks_mut::<2>().0 {
-            let [left, right] = frame.map(|sample| if sample.is_finite() { sample } else { 0.0 });
+            let [left, right] = frame.map(|sample| if sample.abs() <= LOUDEST { sample } else { 0.0 });
             let gain = self.range.frame(left, right, curve, target_lufs);
             let [left, right] = self.limiter.frame(left * gain, right * gain);
             self.volume_now += (self.volume - self.volume_now) * self.volume_follow;
@@ -665,6 +670,27 @@ mod tests {
             clean.range.gain
         );
         assert!(master.range.level.is_finite() && master.range.mean.is_finite());
+    }
+
+    /// A finite sample whose square isn't can't stay in the range's level either: once it's past, the range hears
+    /// what plays again, and the output is finite throughout.
+    #[test]
+    fn a_sample_too_loud_to_square_passes() {
+        let tone = sine(1_000.0, gain_of(-20.0), RATE as usize * 8);
+        let mut spiked = tone.clone();
+        spiked[RATE as usize] = f32::MAX;
+        let (mut clean, mut master) = (Master::new(RATE), Master::new(RATE));
+        let mut heard = tone;
+        clean.process(&mut heard, DynamicRange::Night, -24.0);
+        master.process(&mut spiked, DynamicRange::Night, -24.0);
+        assert!(spiked.iter().all(|sample| sample.is_finite()));
+        assert!(master.range.level.is_finite() && master.range.mean.is_finite());
+        assert!(
+            (master.range.gain - clean.range.gain).abs() < 1e-2,
+            "{} and {}",
+            master.range.gain,
+            clean.range.gain
+        );
     }
 
     /// A gain that has moved settles exactly where it's going: the limiter's back at 1 after a peak, and the range's

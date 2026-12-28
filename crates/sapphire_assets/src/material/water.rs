@@ -595,7 +595,7 @@ pub fn foam_cover(params: &WaterParams, shore: f32) -> f32 {
     if width <= 0.0 {
         return 0.0;
     }
-    let soft = params.surface[0].clamp(1e-4, width);
+    let soft = params.surface[0].clamp(1e-4, width.max(1e-4));
     // None on the bank past the waterline's tenth of a metre, which the shader's wet film draws.
     let bank = smoothstep(-FOAM_BANK, 0.0, shore);
     (1.0 - smoothstep(width - soft, width, shore.max(0.0))) * bank

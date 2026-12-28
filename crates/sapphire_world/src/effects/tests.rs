@@ -498,7 +498,7 @@ fn a_placed_effect_waiting_for_room_is_dropped_once() {
     effects.release(second);
 }
 
-/// A tier's change ends every effect playing, and each placed one that loops starts again at the next step as
+/// A tier's change ends every effect of particles, and each placed one that loops starts again at the next step as
 /// itself: no handle from before the change names an effect started after it (N9-1). Two placed in one order
 /// and started in the other, the evening's in the world's second slot and the other's in its first, both play
 /// again, and the evening's hours closing stops the evening's alone.
@@ -532,6 +532,23 @@ fn a_tier_change_starts_each_placed_effect_again_as_itself() {
     assert_eq!(stats.vfx.effects, 1, "and the other plays on");
     effects.release(first);
     effects.release(second);
+}
+
+/// A placed effect of ground decals alone plays on through a tier's change, still its place's: it doesn't start a
+/// second time beside itself, and leaving takes it away.
+#[test]
+fn a_tier_change_keeps_a_placed_ground_decal_once() {
+    let mut effects = world();
+    let mark = effects.place(archived(&effect("telegraph_ground", None, true)), Mat4::IDENTITY);
+    let (_, before) = run_frames(&mut effects, 2);
+    effects.set_budget(world_budget(TierId::MobileLow));
+    let (stats, after) = run_frames(&mut effects, 1);
+    assert_eq!((stats.total_spawned, stats.vfx.effects), (1, 1));
+    let fill = |frame: &VfxFrame| frame.decals.iter().map(|decal| decal.fill).collect::<Vec<_>>();
+    let (before, after) = (fill(&before), fill(&after));
+    assert!(before.len() == 1 && after.len() == 1 && after[0] > before[0], "{before:?} {after:?}");
+    effects.release(mark);
+    assert_eq!(run_frames(&mut effects, 120).0.vfx.effects, 0);
 }
 
 const TIERS: [TierId; 4] = [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow];

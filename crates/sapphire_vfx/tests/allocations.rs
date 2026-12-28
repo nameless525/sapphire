@@ -84,6 +84,31 @@ fn stepping_spawning_and_resolving_allocate_nothing_once_warmed() {
     assert!(frame.stats.dropped_particles == 0 && frame.stats.dropped_ribbon_points == 0);
 }
 
+/// A tier's change that a telegraph outlives leaves room for all the new budget may play: the step it ends on, and
+/// the effects that fill the budget then, take nothing from the heap.
+#[test]
+fn a_telegraph_kept_by_a_new_budget_ends_without_allocating() {
+    let library = EffectLibrary::default_effects();
+    let telegraph = library.find("telegraph_ground").expect("an effect");
+    let mut world = VfxWorld::new(library, VfxBudget::DESKTOP_HIGH, 7);
+    let budget = VfxBudget { max_effects: 4, ..VfxBudget::MOBILE_LOW };
+    for _ in 0..6 {
+        world.spawn(telegraph, OwnerId(1), Placement::default()).expect("room");
+    }
+    world.set_budget(budget);
+    assert_eq!(world.stats().effects, 4, "as many as it has room for");
+    let run = |world: &mut VfxWorld| {
+        for _ in 0..120 {
+            world.advance(&OwnerSteps { world: TICK, owners: &[] });
+        }
+    };
+    let (started, counts) = count_in_scope(|| {
+        run(&mut world);
+        (0..6).filter(|_| world.spawn(telegraph, OwnerId(1), Placement::default()).is_some()).count()
+    });
+    assert_eq!((started, counts.allocations), (4, 0));
+}
+
 /// A library's forces, its ground and its new spawns (M6 N2) step and resolve with nothing from the heap: the
 /// shipped embers, bouncing sparks and charge, and a dust trail fired along the way it's moved under every
 /// force at once, in a breeze that changes every step, one owner frozen now and then.

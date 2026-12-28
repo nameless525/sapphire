@@ -4,7 +4,8 @@
 //! Every stem of the segment playing loops from the same first frame, the silent ones at [`SILENCE_DB`], so they
 //! stay in time with one another; a phase is a segment and the set of its stems that's up. A change of phase within
 //! the segment fades the stems that differ on its next bar line of the music's clock, as the mixer counts it, so the
-//! frame that asks only has to ask a little ahead: [`LEAD_SECONDS`].
+//! frame that asks only has to ask a little ahead: [`LEAD_SECONDS`]. Nothing changes before the line: a stem still
+//! fading from the last change goes on, and the new fade starts from wherever that got to.
 //!
 //! **Transitions** (M6 U9). A change to a phase of another segment readies that segment's stems on the frame it's
 //! asked ([`AudioBackend::ready_segment`]), each a voice not yet played, its stream opened if it streams; once every
@@ -47,6 +48,7 @@ use crate::LOG_TARGET;
 use crate::backend::{AudioBackend, STOP_FADE, StartError, StemStart};
 use crate::events::FrameParameters;
 use crate::stream::STREAM_WAKE;
+use crate::system::add_db;
 use crate::voice::fnv1a;
 
 /// How far ahead of a bar line a change must be asked to land on it. The clock a frame reads is up to
@@ -176,9 +178,13 @@ impl LoadedScore {
         levels
     }
 
-    /// The gain of stem `stem` under `mask` at `level`.
+    /// The gain of stem `stem` under `mask` at `level`: silence at the floor, however loud the score.
     fn gain_of(&self, mask: u8, stem: usize, level: f32) -> f32 {
-        if mask & (1 << stem) != 0 { (self.score.volume_db + level).min(MAX_VOLUME_DB) } else { SILENCE_DB }
+        if mask & (1 << stem) != 0 {
+            add_db(self.score.volume_db, level).min(MAX_VOLUME_DB)
+        } else {
+            SILENCE_DB
+        }
     }
 
     /// `segment`'s stems as they start under `mask` at `levels`: on the stack, past the segment's own count never
@@ -254,7 +260,8 @@ struct Playing {
     /// The intensity its stems' levels were last sent at, and those levels, in decibels.
     intensity: f32,
     levels: [f32; MAX_STEMS],
-    /// Each stem's fade under way, on the bar of a phase change.
+    /// Each stem's last fade asked, on the bar of a phase change: while it waits for its line, one before it may
+    /// still be under way in the mixer.
     fades: [Option<Fade>; MAX_STEMS],
     moving: Option<Move>,
     /// The beat of its clock the last score's stems are surely silent by, which they fade out over in real time
@@ -1421,6 +1428,48 @@ mod tests {
         assert_eq!((stats.music_phase_changes, stats.music_transitions, stats.music_stingers), (3, 2, 1));
     }
 
+    /// A stinger is silent until its line, so a rule its bus sets off holds off until then too.
+    #[test]
+    fn a_stinger_ducks_from_its_line_on() {
+        let sfx = BusId::category(Bus::Sfx);
+        let ducked = |calls: &[MockCall]| {
+            calls.iter().rev().find_map(|call| match *call {
+                MockCall::SetBusGain { bus, gain_db, .. } if bus == sfx => Some(gain_db),
+                _ => None,
+            })
+        };
+        let mut mix = ducking_mix();
+        mix.ducking[0].when = "music".to_owned();
+        mix.ducking[0].duck[0].bus = "sfx".to_owned();
+        let mut system = system();
+        system.set_mix(&mix).unwrap();
+        for _ in 0..2 {
+            update(&mut system, Some("waiting"), &[]);
+        }
+        system.backend_mut().set_music_beats(Some(5.3));
+        let calls = update(&mut system, Some("furious"), &[]);
+        assert_eq!(stinger_of(&calls).map(|(_, beat)| beat), Some(Some(6)));
+        assert_eq!(ducked(&calls), None, "nothing sounds yet: {calls:?}");
+        system.backend_mut().set_music_beats(Some(5.9));
+        assert_eq!(ducked(&update(&mut system, Some("furious"), &[])), None);
+        system.backend_mut().set_music_beats(Some(6.01));
+        assert_eq!(ducked(&update(&mut system, Some("furious"), &[])), Some(-10.0));
+    }
+
+    /// A stinger's cue stays while its score is held, whoever else lets go of it: a language whose line speaks by it,
+    /// or a zone that plays it too. Without it the next transition would have none.
+    #[test]
+    fn a_stingers_cue_outlasts_its_other_uses() {
+        let mut system = playing();
+        let line = VoiceLine { key: "toll".to_owned(), cue: STINGER };
+        system.add_voice_lines(&VoiceLines { locale: "fr".to_owned(), lines: vec![line] }).unwrap();
+        assert!(system.remove_voice_lines("fr"));
+        assert!(!system.remove_cue(STINGER), "the score names it");
+        system.backend_mut().set_music_beats(Some(5.3));
+        assert!(stinger_of(&update(&mut system, Some("furious"), &[])).is_some());
+        assert_eq!(system.stats().music_stingers_refused, 0);
+    }
+
     #[test]
     fn a_stinger_waits_for_the_beat_even_at_double_pitch() {
         let mut system = playing();
@@ -1882,6 +1931,24 @@ mod tests {
         assert_eq!(calls[..2], [MockCall::ReadySegment, MockCall::EnterSegment { beat: 2, fade: A_SECOND }]);
         let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
         assert_eq!(gains, [VOLUME_DB - 3.0, DRIVE_QUIET_DB]);
+    }
+
+    /// A stem its intensity takes to the silence floor is silent, in a score turned up too.
+    #[test]
+    fn a_stem_at_the_floor_is_silent_however_loud_its_score() {
+        let mut system = playing();
+        let mut loud = Score { volume_db: 6.0, ..score() };
+        loud.segments[1].stems[1].intensity =
+            vec![CurvePoint { at: 0.0, value: SILENCE_DB }, CurvePoint { at: 1.0, value: 0.0 }];
+        assert_eq!(system.add_score(SCORE, loud), ScoreAdded::InPlace);
+        system.backend_mut().take_calls();
+        system.backend_mut().set_music_beats(Some(1.0));
+        ask_at(&mut system, "furious", None);
+        let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
+        assert_eq!(gains, [6.0, SILENCE_DB]);
+        let drive = |gain_db: f32| MockCall::FadeStem { stem: 1, gain_db, beat: 0, fade: INTENSITY_TWEEN };
+        assert_eq!(ask_at(&mut system, "furious", Some(1.0)), [drive(6.0)]);
+        assert_eq!(ask_at(&mut system, "furious", Some(0.0)), [drive(SILENCE_DB)]);
     }
 
     /// M6 U9: the boss's drive follows the frame's intensity as it moves, over a voice's tween while no fade is under

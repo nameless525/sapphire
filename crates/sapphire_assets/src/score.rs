@@ -300,8 +300,8 @@ pub struct Stem {
     /// The sound, by asset ID: the segment's loop exactly.
     pub sound: AssetId,
     /// Decibels on its level along the score's [`Intensity`] (M6 U9), as a cue's volume curve reads its parameter:
-    /// straight between points, lowest `at` first, flat past the ends, each value from [`SILENCE_DB`] to
-    /// [`MAX_VOLUME_DB`]. None leaves it as the phase has it.
+    /// straight between points, lowest `at` first, flat past the ends, each value from [`SILENCE_DB`],
+    /// which is silent whatever the score's volume, to [`MAX_VOLUME_DB`]. None leaves it as the phase has it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub intensity: Vec<CurvePoint>,
 }

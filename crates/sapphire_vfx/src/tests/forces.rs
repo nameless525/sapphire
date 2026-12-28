@@ -97,6 +97,23 @@ fn an_attractor_gathers_particles_and_ends_them_at_its_radius() {
     assert!(!world.is_playing(handle));
 }
 
+/// With no kill radius a particle passes through the point, one born right on it too: an effect that throws its
+/// particles out of its middle and draws them back, or pushes them off it.
+#[test]
+fn an_attractor_without_a_radius_ends_no_particle_at_its_point() {
+    for strength in [4.0, -4.0] {
+        let mut effect = mote(vec![Force::Attract { point: [0.0; 3], strength, kill_radius: 0.0 }], None);
+        effect.emitters[0].spawn = Spawn::Burst { count: 8 };
+        effect.emitters[0].motion = Motion { speed: (2.0, 2.0), spread: 180.0, ..Motion::default() };
+        let mut world = world_of(vec![effect], VfxBudget::DESKTOP_LOW);
+        world.spawn(EffectId(0), OwnerId::WORLD, Placement::at(Vec3::new(3.0, 0.0, 0.0))).expect("spawned");
+        assert_eq!(after(&mut world, 1).len(), 8, "born at the point");
+        let away = after(&mut world, 10);
+        assert_eq!(away.len(), 8, "strength {strength}: they live on");
+        assert!(away.iter().all(|at| at.distance(Vec3::new(3.0, 0.0, 0.0)) > 0.1), "{away:?}");
+    }
+}
+
 #[test]
 fn a_speed_limit_holds_after_the_forces_before_it() {
     let forces = vec![

@@ -1217,8 +1217,8 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// on the caller's thread: the audio thread only finishes the stopped voices.
     pub fn remove_voice_lines(&mut self, locale: &str) -> bool {
         let Some(mut cues) = self.voice.remove(locale) else { return false };
-        // A cue another language's line names stays.
-        cues.retain(|&cue| !self.voice.speaks_by(cue));
+        // A cue another language's line or a score's transition names stays.
+        cues.retain(|&cue| !self.named(cue));
         self.drop_cues(&cues);
         tracing::info!(target: LOG_TARGET, locale, cues = cues.len(), "a voice language's lines left the mixer");
         true
@@ -1232,14 +1232,21 @@ impl<B: AudioBackend> AudioSystem<B> {
 
     /// Takes cue `id` out of the mixer (M6 line 51), as [`Self::remove_voice_lines`] takes a language's: every voice
     /// it plays stopped at once, the cue, and each sound and mouth curve no cue left and no score uses. Whether it
-    /// had it; one a voice line names stays. Allocates nothing, so a frame may let go of a cue whose last voice has
-    /// ended: load-time work, on the caller's thread, the audio thread only finishing the voices it stopped.
+    /// had it; one a voice line names, or a score as a stinger, stays. Allocates nothing, so a frame may let go of a
+    /// cue whose last voice has ended: load-time work, on the caller's thread, the audio thread only finishing the
+    /// voices it stopped.
     pub fn remove_cue(&mut self, id: AssetId) -> bool {
-        if !self.cues.contains_key(&id) || self.voice.speaks_by(id) {
+        if !self.cues.contains_key(&id) || self.named(id) {
             return false;
         }
         self.drop_cues(&[id]);
         true
+    }
+
+    /// Whether a voice line speaks by `cue`, or a score plays it as a stinger.
+    fn named(&self, cue: AssetId) -> bool {
+        self.voice.speaks_by(cue)
+            || self.music.scores().any(|(_, score)| score.stingers().any(|stinger| stinger == cue))
     }
 
     /// Stops every voice of `cues` and takes them out, with each sound and mouth curve no cue left and no score uses.
@@ -1929,7 +1936,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// waits: frozen or held, on a paused bus, the output not running, or its stream short of frames (M6 Z3). A voice told to wait plays on through
     /// the fade to its stop, the freeze's or its bus's pause's, and its playhead counts that much of the wait
     /// (fixed after M6 U2's review: it fell behind what was heard by the fade, each pause and each freeze). A
-    /// virtual one-shot whose playhead has passed its end has ended unheard; a virtual loop goes round.
+    /// virtual one-shot whose playhead has passed its end has ended unheard; a loop goes round.
     fn advance_voices(&mut self, dt: f32, state: DeviceState) {
         if state != DeviceState::Running || !(dt > 0.0 && dt.is_finite()) {
             return;
@@ -1957,6 +1964,9 @@ impl<B: AudioBackend> AudioSystem<B> {
                     let held_back = voice.sat_out_owed.min(f64::from(played));
                     voice.sat_out_owed -= held_back;
                     voice.seconds += (f64::from(played) - held_back) * f64::from(voice.sent.pitch);
+                    if voice.looped && voice.length > 0.0 {
+                        voice.seconds %= voice.length;
+                    }
                 }
                 Mode::Virtual => {
                     voice.seconds += f64::from(played) * f64::from(voice.params.pitch);
@@ -2642,7 +2652,9 @@ impl<B: AudioBackend> AudioSystem<B> {
                 .iter()
                 .filter(|voice| {
                     let bus = BusId::category(voice.bus).index();
+                    // A stinger waiting for its line isn't heard yet.
                     matches!(voice.mode, Mode::Real(_))
+                        && voice.beat.is_none()
                         && !voice.frozen
                         && mix.is_under(bus, when)
                         && !mix.now(bus).held
@@ -2810,7 +2822,7 @@ fn relative(listener: &Listener, position: Vec3) -> (f32, f32) {
 }
 
 /// The silence floor represents zero amplitude. No boost can bring it back.
-fn add_db(a: f32, b: f32) -> f32 {
+pub(crate) fn add_db(a: f32, b: f32) -> f32 {
     if a > SILENCE_DB && b > SILENCE_DB { (a + b).max(SILENCE_DB) } else { SILENCE_DB }
 }
 
@@ -4736,6 +4748,34 @@ mod tests {
         system.update(&frame(&[], &[]), &mut rng);
         assert_eq!(stopped(&system.backend_mut().take_calls()), [(VoiceSlot(0), STOP_FADE)]);
         assert_eq!(system.stats().voices, 1, "fading out");
+    }
+
+    /// A loop's playhead goes round with its sound, so its mouth ducks the music each time round, not only the first.
+    #[test]
+    fn a_loop_ducks_by_its_mouth_every_time_round() {
+        let rate = 48_000;
+        let samples = (0..rate / 2).map(|frame| 0.5 * (frame as f32 * 0.05).sin()).collect();
+        let sound = DecodedSound { sample_rate: rate, channels: 1, samples };
+        let mut system = system_with(Cue { looped: true, bus: Bus::Voice, ..plain_cue() });
+        system.add_sound(SOUND_A, &sound);
+        system.add_mouth(SOUND_A, MouthCurve::analyze(&sound));
+        system.set_mix(&shipped()).unwrap();
+        let mut rng = CueRng::new(1);
+        let here = [actor_at(Vec3::ZERO)];
+        system.update(&frame(&here, &play(CueTarget::On(ACTOR))), &mut rng);
+        // Half way through the sound, the first time round and the fourth.
+        for frames in [15, 90] {
+            for _ in 0..frames {
+                system.update(&frame(&here, &[]), &mut rng);
+            }
+            let gain_db = system.backend().calls().iter().rev().find_map(|call| match *call {
+                MockCall::SetBusGain { bus, gain_db, .. } if bus == music_bus() => Some(gain_db),
+                _ => None,
+            });
+            assert!(gain_db.is_some_and(|gain| (gain + 9.0).abs() < 0.2), "{gain_db:?}");
+            let voice = system.playing().next().expect("the loop plays on");
+            assert!((voice.seconds - 0.25).abs() < 0.02, "{}", voice.seconds);
+        }
     }
 
     /// M6 U3: the caps are held to what there's room for.

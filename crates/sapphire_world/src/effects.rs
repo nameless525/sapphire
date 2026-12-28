@@ -225,9 +225,10 @@ impl WorldEffects {
         }
     }
 
-    /// Plays within `budget` from now on (a quality tier's change): every effect playing ends, as
-    /// [`VfxWorld::set_budget`] says, and the placed ones that loop start again at the next step. Allocates, so it's
-    /// for a pause or a wipe.
+    /// Plays within `budget` from now on (a quality tier's change): the effects playing end, as
+    /// [`VfxWorld::set_budget`] says, and the placed ones that loop start again at the next step. Those of ground
+    /// decals alone play on, a placed one still its place's, so it doesn't start twice. Allocates, so it's for a
+    /// pause or a wipe.
     pub fn set_budget(&mut self, budget: VfxBudget) {
         if self.budget() != budget {
             self.fading = Vec::with_capacity(budget.max_effects.min(u32::from(u16::MAX)) as usize);
@@ -299,7 +300,7 @@ impl WorldEffects {
         self.world.set_ground(handle, height);
     }
 
-    /// Ends `handle`'s effect now, its particles gone and its slot free from the next step ([`VfxWorld::end`]): a
+    /// Ends `handle`'s effect now, its particles gone and its slot free at once ([`VfxWorld::end`]): a
     /// falling leaf left behind (M6 G5).
     pub fn end(&mut self, handle: EffectHandle) {
         self.world.end(handle);

@@ -141,6 +141,7 @@ pub(super) fn section(
     inputs: &super::Inputs<'_>,
     units: &[Unit],
     statuses: &std::collections::BTreeMap<&str, Option<Status>>,
+    devices: &super::DeviceRounds,
 ) {
     let manifest = inputs.manifest;
     let _ = writeln!(out, "## Verdicts\n");
@@ -157,6 +158,8 @@ pub(super) fn section(
     let _ = writeln!(out, "| Exit test | Tier | Verdict | Judged here | Why |");
     let _ = writeln!(out, "|---|---|---|---|---|");
     let mut beside = Vec::new();
+    let device_table: Vec<_> =
+        (0..manifest.devices.len()).flat_map(|device| device_rows(manifest, devices, device)).collect();
     for (test, judged_here, elsewhere) in TESTS {
         for (tier_index, tier) in manifest.tiers.iter().enumerate() {
             let mut findings = Findings::default();
@@ -189,7 +192,7 @@ pub(super) fn section(
                             ));
                             continue;
                         }
-                        let rounds = gather(inputs, units, statuses, run_index, tier_index, variant, None);
+                        let rounds = gather(inputs, units, statuses, run_index, tier_index, variant);
                         findings.absorb(judge(test, run, &name, tier, &rounds));
                     }
                 }
@@ -225,22 +228,18 @@ pub(super) fn section(
                 if why.is_empty() { String::new() } else { short(&why) }
             );
         }
-        for device in 0..manifest.devices.len() {
-            for row in device_rows(inputs, units, statuses, device).into_iter().filter(|row| row.test == test)
-            {
-                if row.failed {
-                    failures.extend(
-                        row.why.iter().map(|what| format!("exit test {test} on {}: {what}", row.tier)),
-                    );
-                }
-                let _ = writeln!(
-                    out,
-                    "| {test} | {} | {} | {judged_here} | {} |",
-                    row.tier,
-                    if row.failed { "**fail**" } else { row.verdict },
-                    short(&row.why)
-                );
+        for row in device_table.iter().filter(|row| row.test == test) {
+            if row.failed {
+                failures
+                    .extend(row.why.iter().map(|what| format!("exit test {test} on {}: {what}", row.tier)));
             }
+            let _ = writeln!(
+                out,
+                "| {test} | {} | {} | {judged_here} | {} |",
+                row.tier,
+                if row.failed { "**fail**" } else { row.verdict },
+                short(&row.why)
+            );
         }
     }
     let _ = writeln!(out);
@@ -275,12 +274,10 @@ impl DeviceRow {
 /// Device `device`'s verdicts (by its index): one for each exit test a run on it serves and each tier it walks,
 /// by the same rules as this Mac's, from its own units. A tier with no unit complete is "not run".
 pub(super) fn device_rows(
-    inputs: &super::Inputs<'_>,
-    units: &[Unit],
-    statuses: &std::collections::BTreeMap<&str, Option<Status>>,
+    manifest: &crate::scale::manifest::ScaleBench,
+    devices: &super::DeviceRounds,
     device: usize,
 ) -> Vec<DeviceRow> {
-    let manifest = inputs.manifest;
     let about = &manifest.devices[device].about;
     let mut rows = Vec::new();
     for (test, judged_here, _) in TESTS {
@@ -304,9 +301,9 @@ pub(super) fn device_rows(
             let mut findings = Findings::default();
             let mut ran = false;
             for (run_index, run) in walks {
-                let rounds = gather(inputs, units, statuses, run_index, tier_index, None, Some(device));
+                let rounds = &devices[&(device, run_index, tier_index)];
                 ran |= !rounds.rounds.is_empty();
-                findings.absorb(judge(test, run, &run.name, tier, &rounds));
+                findings.absorb(judge(test, run, &run.name, tier, rounds));
             }
             let verdict = Verdict::of(&findings);
             let (text, why) = match (ran, &verdict) {
@@ -500,13 +497,10 @@ pub(super) const DEPTH_ONLY: &str = "gpu depth only";
 /// Every timed row `keep` takes, in the `cpu` and `gpu` phases: the least round's p95 against its budget, by the
 /// rules the module's doc gives for a backend that overlaps its passes and a void round.
 fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl Fn(&str) -> bool) {
-    let Some(first) = rounds.rounds.first() else { return };
-    let rows: Vec<(String, String)> = first
-        .log
-        .timed
-        .iter()
-        .filter(|((phase, row), _)| (phase == "cpu" || phase == "gpu") && keep(row))
-        .map(|(key, _)| key.clone())
+    let rows: Vec<_> = rounds
+        .timed_keys()
+        .filter(|(phase, row)| (phase == "cpu" || phase == "gpu") && keep(row))
+        .cloned()
         .collect();
     if rows.is_empty() {
         findings.fail(format!("{name}: no timed row logged"));
@@ -514,10 +508,10 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
     }
     // A tier's column is adopted when its pass rows carry budgets (M5 B4): Desktop-High's and Mobile-High's carry
     // only proposed figures, so a row with no budget there is one the runbook leaves unjudged ("no column").
-    let figures: Vec<(bool, bool)> = first
-        .log
-        .timed
+    let figures: Vec<(bool, bool)> = rounds
+        .rounds
         .iter()
+        .flat_map(|round| &round.log.timed)
         .filter(|((phase, row), _)| phase == "gpu" && row != "gpu frame")
         .filter_map(|(_, entry)| match entry {
             Entry::Read(timed) => Some((timed.budget.is_some(), timed.proposed.is_some())),
@@ -571,6 +565,19 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
         }
     }
     for (phase, row) in rows {
+        let mut budget = None;
+        for round in &rounds.rounds {
+            match round.log.timed(&phase, &row) {
+                None => findings.fail(format!("{name} r{} {phase}: missing {row}", round.round)),
+                Some(Entry::Read(timed)) => {
+                    let figure = (timed.budget, timed.proposed);
+                    if *budget.get_or_insert(figure) != figure {
+                        findings.fail(format!("{name} r{} {row}: inconsistent budget", round.round));
+                    }
+                }
+                Some(Entry::NotExercised) => {}
+            }
+        }
         if phase == "cpu" {
             let timed = match rounds.judged(&phase, &row) {
                 TimedCell::Round(_, timed) => timed,
@@ -589,13 +596,7 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
         }
         let pass_row = overlaps && row != "gpu frame";
         // A row no round read (not exercised) judges nothing, as a row with no budget fails nothing.
-        let Some(first) = rounds.rounds.iter().find_map(|round| match round.log.timed(&phase, &row) {
-            Some(Entry::Read(timed)) => Some(timed),
-            _ => None,
-        }) else {
-            continue;
-        };
-        let (budget, proposed) = (first.budget, first.proposed);
+        let Some((budget, proposed)) = budget else { continue };
         unadopted(findings, &row, budget, proposed);
         // The least valid round's p95, as the report's tables read it: a pass row's on its frames with no upload
         // in flight (`Rounds::quiet`), every other row's on every frame.
@@ -692,6 +693,9 @@ fn counts(findings: &mut Findings, name: &str, rounds: &Rounds, phases: &[&str],
 /// streaming run with no line fails, as the sandbox logs both while streaming. The reasons' other fields, and
 /// `texture streaming cpu`, are shown only.
 fn waits(findings: &mut Findings, name: &str, rounds: &Rounds, pace: Option<u32>) {
+    if pace.is_some() && rounds.rounds.iter().all(|round| round.busy.is_some()) {
+        findings.unjudged.push(format!("{name}: every round void for paced waits"));
+    }
     for round in &rounds.rounds {
         if round.log.waits.is_empty() {
             findings.fail(format!("{name} r{}: no texture waits line", round.round));
@@ -707,6 +711,10 @@ fn waits(findings: &mut Findings, name: &str, rounds: &Rounds, pace: Option<u32>
                      its frames aren't the rule's; p99 {} frames, worst {}, longest open {}, the pool's longest open {}",
                     round.round, waits.p99, waits.worst, waits.longest_open, waits.pool_longest_open
                 ));
+            } else if let Some(load) = round.busy {
+                findings
+                    .notes
+                    .push(format!("{name} r{} {phase} waits void at a load of {load:.1}", round.round));
             } else {
                 let mut over = Vec::new();
                 let p99 = judged_p99(waits);
@@ -962,6 +970,27 @@ mod tests {
         )
     }
 
+    #[test]
+    fn each_report_discovers_late_rows_and_flags_the_incomplete_round() {
+        let frame = timed("gpu", "gpu frame", 7000.0, 8000.0, "Some(10000)", "None");
+        let both = format!(
+            "{frame}{}{}",
+            timed("gpu", "gpu main", 15000.0, 18000.0, "Some(10000)", "None"),
+            count("lights", 30, "Some(25)")
+        );
+        for logs in [[&frame, &both], [&both, &frame]] {
+            let readings = rounds(&[logs[0], logs[1]]);
+            let mut findings = Findings::default();
+            timed_rows(&mut findings, "walk", &readings, |_| true);
+            assert!(findings.failed.iter().any(|issue| issue.contains("missing gpu main")));
+            assert!(findings.failed.iter().any(|issue| issue.contains("gpu main p95")));
+            let mut table = String::new();
+            super::super::timed_table(&mut table, &readings, None, "prior", "gpu", |_| true);
+            assert_eq!(table.to_lowercase().matches("| gpu main |").count(), 1);
+            assert_eq!(super::super::budgeted_counts(&readings), ["lights"]);
+        }
+    }
+
     fn waits(p99: &str, longest_open: u32) -> String {
         format!(
             "x INFO sapphire::sandbox: texture waits phase=\"drawn\" completed=12 p50_frames=1 p99_frames={p99} \
@@ -969,6 +998,20 @@ mod tests {
              longest_open_frames={longest_open} pool_open=0 pool_longest_open_frames=0\n{}",
             reasons(0, 41)
         )
+    }
+
+    #[test]
+    fn paced_waits_need_a_quiet_round_but_the_reasons_are_always_checked() {
+        let mut readings = rounds(&[&waits("45", 60)]);
+        readings.rounds[0].busy = Some(12.0);
+        let check = |readings: &Rounds| {
+            let mut findings = Findings::default();
+            super::waits(&mut findings, "walk", readings, Some(60));
+            Verdict::of(&findings)
+        };
+        assert_eq!(check(&readings), Verdict::NotJudged);
+        readings.rounds[0].log.wait_reasons.clear();
+        assert_eq!(check(&readings), Verdict::Fail);
     }
 
     fn reasons(tails_over_pool: u32, arrived_at_update: u32) -> String {
@@ -1540,9 +1583,8 @@ mod tests {
         let units = manifest.every_unit(None);
         let verdicts = |log: String| {
             std::fs::write(out.join(format!("{unit}.log")), log).unwrap();
-            let statuses: std::collections::BTreeMap<&str, Option<Status>> =
-                units.iter().map(|unit| (unit.name.as_str(), Status::read(&out, &unit.name))).collect();
-            device_rows(&inputs, &units, &statuses, device)
+            let (_, devices) = super::super::checked_units(&out, &units, &mut Vec::new());
+            device_rows(&manifest, &devices, device)
                 .into_iter()
                 .map(|row| (row.test, row.tier, row.verdict))
                 .collect::<Vec<_>>()
@@ -1561,9 +1603,9 @@ mod tests {
         // This Mac's exit test 2 on Mobile-High reads its own runs, none of them made here.
         let mut text = String::new();
         let mut failures = Vec::new();
-        let statuses =
-            units.iter().map(|unit| (unit.name.as_str(), Status::read(&out, &unit.name))).collect();
-        section(&mut text, &mut failures, &inputs, &units, &statuses);
+        let (statuses, devices) = super::super::checked_units(&out, &units, &mut failures);
+        std::fs::remove_file(out.join(format!("{unit}.log"))).unwrap();
+        section(&mut text, &mut failures, &inputs, &units, &statuses, &devices);
         let mac = text.lines().find(|line| line.starts_with("| 2 | Mobile-High | ")).expect(&text);
         assert!(mac.contains("not judged here") && !mac.contains("device-streaming"), "{mac}");
         assert!(text.contains(&format!("| 2 | {} | **fail** |", android("Mobile-High"))), "{text}");

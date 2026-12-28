@@ -4766,6 +4766,8 @@ impl SharedSkin {
     pub(crate) fn apply(&self, path: &Path, mesh: &mut ImportedMesh) -> Result<Vec<u16>, CookError> {
         let error = |source| CookError::Clip { path: path.to_owned(), source: Box::new(source) };
         let skin = mesh.skin.as_mut().ok_or_else(|| error(ClipCookError::NoSkeleton))?;
+        clip::source::check_cut_names(&skin.joints, &self.skeleton, &self.dropped)
+            .map_err(|source| error(source.into()))?;
         skeleton::cut_shared(skin, &self.dropped);
         joint_remap(&skin.joints, &self.skeleton).map_err(|source| error(source.into()))
     }

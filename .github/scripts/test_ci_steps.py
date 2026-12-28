@@ -59,25 +59,55 @@ def environment(text: str) -> dict[str, str]:
     return dict(re.findall(r"^\s+([A-Z][A-Z0-9_]*): ([a-z0-9_]+)\s*$", text, re.M))
 
 
+def job_body(text: str, name: str) -> str:
+    """A job's fields up to the next job or comment at its indentation."""
+    match = re.search(rf"^  {re.escape(name)}:\n((?:(?:    .*)?\n)*)", text, re.M)
+    return match[1] if match else ""
+
+
+def scheduled_steps(text: str) -> str:
+    """Check each App tests lane guard and expand the tier substitution in the steps it selects."""
+    job = job_body(text, "app-tests")
+    if not job:
+        return text
+    header, *steps = re.split(r"(?=^      - )", job, flags=re.M)
+    matrix = re.search(r"\blane: \[([^]]+)\]", header)
+    lanes = re.findall(r"[\w-]+", matrix[1]) if matrix else []
+    expanded = [header]
+    for step in steps:
+        guard = re.search(r"^ +(?:- )?if: (.*matrix\.lane.*)$", step, re.M)
+        if not guard:
+            expanded.append(step)
+            continue
+        literal = re.search(r"""matrix\.lane\s*==\s*['"]([^'"]+)['"]""", guard[1])
+        prefix = re.search(r"""startsWith\(matrix\.lane,\s*['"]([^'"]+)['"]\)""", guard[1])
+        selected = [lane for lane in lanes if (literal and lane == literal[1])
+                    or (prefix and lane.startswith(prefix[1]))]
+        if not selected:
+            raise ValueError(f"App tests: no matching matrix lane for {guard[1]}")
+        if "${tier//-/_}" not in step:
+            expanded.append(step)
+            continue
+        if not prefix or 'tier="${LANE#' + prefix[1] + '}"' not in step:
+            raise ValueError(f"App tests: tier prefix differs from {guard[1]}")
+        for lane in selected:
+            tier = lane.removeprefix(prefix[1]).replace("-", "_")
+            expanded.append(step.replace("${tier//-/_}", tier))
+    return text.replace(job, "".join(expanded), 1)
+
+
 def runs(text: str) -> list[tuple[str, list[str]]]:
     """Each `app_tests_bundle.py run <target> -- <arguments>`, with the environment's names put in, and the flash
     lanes' filters (`flash_lanes.py`), which their step passes through `$FLASH_FILTER`."""
     env = environment(text)
     found = []
-    for command in commands(text):
+    for command in commands(scheduled_steps(text)):
         match = re.search(r"app_tests_bundle\.py run (\w+)(?: --)?(.*)$", command)
         if not match:
             continue
         rest = match.group(2)
         for name, value in env.items():
             rest = rest.replace("${" + name + "}", value).replace("$" + name, value)
-        if "${tier//-/_}" in rest:
-            # The step strips its lane prefix and turns the tier into the test's suffix.
-            prefix = "nature" if "${EVERY_FEATURE_WALK}" in command else "exit-day"
-            lanes = " ".join(re.findall(r"\blane: \[([^]]+)\]", text))
-            for tier in sorted(re.findall(rf"\b{prefix}-([a-z]+(?:-[a-z]+)*)", lanes)):
-                found.append((match.group(1), shlex.split(rest.replace("${tier//-/_}", tier.replace("-", "_")))))
-            continue
         if "$FLASH_FILTER" in rest:
             for lane in flash_lanes.LANES:
                 if lane["test"] == match.group(1):
@@ -102,13 +132,69 @@ def names(arguments: list[str]) -> list[str]:
     return named
 
 
+# Ignore comments and literals so quoted braces and example tests cannot
+# open or close a namespace. Keep each attribute with its following item.
+RUST = re.compile(
+    r"""'["{}]'|"""
+    r'//[^\n]*|/\*.*?\*/|\b(?:br|r)(?P<hashes>#{0,255})".*?"(?P=hashes)|"(?:\\.|[^"\\])*"'
+    r"""|(?P<attribute>#\[(?:[^\]"]|"(?:\\.|[^"\\])*")*\])"""
+    r"|\bmod\s+(?P<module>\w+)\s*\{|[{}]|\bfn\s+(?P<function>\$?\w+)", re.S,
+)
+
+
+def module_base(path: Path) -> list[str]:
+    """Rust's normal module layout below a crate or integration-test root."""
+    if path.name in ("lib.rs", "main.rs"):
+        return []
+    for directory in path.parents:
+        if directory.name in ("src", "tests", "bin", "benches", "examples"):
+            parts = list(path.relative_to(directory).with_suffix("").parts)
+            if directory.name != "src":
+                if len(parts) == 1:
+                    return []
+                if (directory / parts[0] / "main.rs").is_file():
+                    parts = parts[1:]
+            if parts and parts[-1] == "mod":
+                parts.pop()
+            return parts
+    return []
+
+
+def rust_functions(path: Path, code: str):
+    """Yield a function's libtest name and its attributes, including inline modules."""
+    base = module_base(path)
+    stack, attributes = [], []
+    for token in RUST.finditer(code):
+        if token["attribute"]:
+            attributes.append((token.start(), token["attribute"]))
+            continue
+        if attributes and not token["function"] and (token["module"] or token[0] in ("{", "}")):
+            yield None, attributes
+        if token["function"]:
+            full = [*base, *(part for part in stack if part), token["function"]]
+            yield "::".join(full), attributes
+        elif token["module"] or token[0] == "{":
+            stack.append(token["module"])
+        elif token[0] == "}" and stack:
+            stack.pop()
+        else:
+            continue
+        attributes = []
+    if attributes:
+        yield None, attributes
+
+
 def sources(target: str) -> list[Path]:
     """The integration test `target`'s sources: its file and, beside it, its folder's modules."""
     files = []
     for pattern in TEST_DIRS:
         for directory in ROOT.glob(pattern):
-            if (directory / f"{target}.rs").is_file():
-                files.append(directory / f"{target}.rs")
+            root = directory / f"{target}.rs"
+            if root.is_file():
+                files.append(root)
+                for module in re.findall(r"^\s*(?:pub\s+)?mod\s+(\w+)\s*;", root.read_text(), re.M):
+                    files.extend(sorted((directory / module).rglob("*.rs")))
+            elif (directory / target / "main.rs").is_file():
                 files.extend(sorted((directory / target).rglob("*.rs")))
     return files
 
@@ -132,13 +218,23 @@ class CiStepsTests(unittest.TestCase):
 
     def test_the_exit_days_tier_is_each_lanes(self):
         text = (
-            "        lane: [walk-desktop-low, exit-day-desktop-high, exit-day-mobile-low]\n"
-            "      - name: day\n        run: |\n"
+            "  app-tests:\n        lane: [walk-desktop-low, exit-day-desktop-high, exit-day-mobile-low]\n"
+            "      - name: day\n        if: startsWith(matrix.lane, 'exit-day-')\n"
+            '        run: |\n          tier="${LANE#exit-day-}"\n'
             "          python3 .github/scripts/app_tests_bundle.py run replays -- --exact \"d_on_${tier//-/_}\"\n"
         )
         self.assertEqual(
             runs(text), [("replays", ["--exact", "d_on_desktop_high"]), ("replays", ["--exact", "d_on_mobile_low"])]
         )
+
+    def test_unreachable_lane_guards_fail(self):
+        text = WORKFLOW.read_text()
+        for guard in ("matrix.lane == 'the-rest'", "startsWith(matrix.lane, 'nature-')"):
+            with self.assertRaisesRegex(ValueError, "never-scheduled"):
+                runs(text.replace(guard, guard.replace("'", "'never-scheduled-", 1), 1))
+
+        with self.assertRaisesRegex(ValueError, "tier prefix"):
+            runs(text.replace("startsWith(matrix.lane, 'nature-')", "startsWith(matrix.lane, 'exit-day-')"))
 
     def test_both_nature_walks_run_once_per_tier(self):
         text = WORKFLOW.read_text()
@@ -150,7 +246,7 @@ class CiStepsTests(unittest.TestCase):
     def test_every_step_runs_a_built_target_and_names_tests_that_exist(self):
         text = WORKFLOW.read_text()
         # What the App tests' producer builds, not what another job's `cargo test` names.
-        producer = "".join(re.findall(r"^  app-tests-build:\n((?:(?:    .*)?\n)*)", text, re.M))
+        producer = job_body(text, "app-tests-build")
         built = set(re.findall(r"--test (\w+)", producer))
         found = runs(text)
         self.assertGreater(len(found), 20, "the reader found too few steps: has the workflow's shape changed?")
@@ -164,14 +260,14 @@ class CiStepsTests(unittest.TestCase):
             if not files:
                 problems.append(f"{target}: no tests/{target}.rs in any package")
                 continue
-            code = "\n".join(path.read_text() for path in files)
+            tests = {
+                name for path in files for name, attrs in rust_functions(path, path.read_text())
+                if name and any(re.match(r"#\[\s*test\s*\]", attr) for _, attr in attrs)
+            }
             for name in names(arguments):
-                last = name.rsplit("::", 1)[-1]
-                pattern = re.sub(r"\\\$\\\{[^}]*\\\}", r"\\w*", re.escape(last))
-                # Without `--exact` libtest matches a filter or a skip anywhere in a test's name.
-                if "--exact" not in arguments:
-                    pattern = rf"\w*{pattern}\w*"
-                if not re.search(rf"\bfn {pattern}\s*\(", code):
+                pattern = re.sub(r"\\\$\\\{[^}]*\\\}", r"\\w*", re.escape(name))
+                match = re.fullmatch if "--exact" in arguments else re.search
+                if not any(match(pattern, test) for test in tests):
                     problems.append(f"{target}: no test named {name}")
         self.assertEqual(problems, [])
 

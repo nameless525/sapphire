@@ -653,7 +653,11 @@ fn run_scene(
     let keep = || fs::copy(&capture, &kept).map(drop).map_err(|e| io_error("failed to write", &kept, e));
     // This scene's failure, not the run's: a golden of another size, a capture cut short.
     let unreadable = |why: golden::GoldenError| -> Result<Outcome, String> {
-        let what = if capture.is_file() {
+        let what = if matches!(&why, golden::GoldenError::Io { path, .. } if path == &capture) {
+            // The original is still in the output folder. Trying to copy an inaccessible file
+            // would turn this scene's error into a runner error.
+            why.to_string()
+        } else if capture.is_file() {
             keep()?;
             format!("{why}; the capture is at {}", kept.display())
         } else {
@@ -743,8 +747,17 @@ pub(crate) fn run_with_deadline(
 ) -> io::Result<Option<ExitStatus>> {
     let stdout = File::create(log)?;
     let stderr = stdout.try_clone()?;
-    let mut child = command.stdin(Stdio::null()).stdout(stdout).stderr(stderr).spawn()?;
-    let waited = wait_with_deadline(&mut child, timeout);
+    run_redirected(command.stdout(stdout).stderr(stderr), timeout, || false)
+}
+
+/// Poll a command whose output goes to files, stopping early if its measurement window closes.
+pub(crate) fn run_redirected(
+    command: &mut Command,
+    timeout: Duration,
+    ended: impl Fn() -> bool,
+) -> io::Result<Option<ExitStatus>> {
+    let mut child = command.stdin(Stdio::null()).spawn()?;
+    let waited = wait_with_deadline(&mut child, timeout, ended);
     if waited.is_err() {
         // Never leave it running.
         let _ = child.kill();
@@ -753,7 +766,11 @@ pub(crate) fn run_with_deadline(
     waited
 }
 
-fn wait_with_deadline(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+fn wait_with_deadline(
+    child: &mut Child,
+    timeout: Duration,
+    ended: impl Fn() -> bool,
+) -> io::Result<Option<ExitStatus>> {
     let clock = Stopwatch::start();
     let mut delay = FIRST_POLL;
     loop {
@@ -761,7 +778,7 @@ fn wait_with_deadline(child: &mut Child, timeout: Duration) -> io::Result<Option
             return Ok(Some(status));
         }
         let elapsed = clock.elapsed();
-        if elapsed >= timeout {
+        if elapsed >= timeout || ended() {
             // An error means it exited meanwhile; the wait reaps it either way.
             let _ = child.kill();
             child.wait()?;
@@ -1865,7 +1882,7 @@ mod tests {
                 std::process::exit(42);
             }
             "chatty" | "wrong-size-golden" | "corrupt-golden" | "truncated" | "missing-count"
-            | "one-code" => {
+            | "missing-capture" | "one-code" => {
                 assert_eq!(std::env::var("SAPPHIRE_LOG").unwrap(), "info");
                 if behaviour != "missing-count" {
                     eprintln!("captured frame first_use=0");
@@ -1877,7 +1894,9 @@ mod tests {
                 if behaviour == "one-code" {
                     image.rgba[0] += 1;
                 }
-                image.write_png(&capture).expect("the capture");
+                if behaviour != "missing-capture" {
+                    image.write_png(&capture).expect("the capture");
+                }
                 if behaviour == "truncated" {
                     let bytes = fs::read(&capture).expect("the capture");
                     fs::write(&capture, &bytes[..bytes.len() / 2]).expect("half the capture");
@@ -1932,6 +1951,7 @@ mod tests {
             "unreadable",
             Mode::Compare,
             &[
+                ("fake-missing-capture", "error"),
                 ("fake-wrong-size-golden", "error"),
                 ("fake-corrupt-golden", "error"),
                 ("fake-truncated", "error"),
@@ -2020,6 +2040,7 @@ mod tests {
             fs::create_dir_all(&paths.goldens).unwrap();
             for &(name, _) in expected {
                 match name {
+                    "fake-missing-capture" => {}
                     "fake-wrong-size-golden" => {
                         fake_image(FAKE_SIDE * 2).write_png(&golden_of(name)).unwrap()
                     }
@@ -2046,6 +2067,9 @@ mod tests {
             };
             if status == "timed-out" {
                 assert!(failure.starts_with(&format!("{name}: timed out after 3 s")), "{failure}");
+            } else if name == "fake-missing-capture" {
+                assert!(failure.contains("fake-missing-capture.png"), "{failure}");
+                assert!(!golden_of(name).exists());
             } else if name == "fake-missing-count" {
                 assert!(failure.contains("missing or invalid first_use"), "{failure}");
                 assert!(mode == Mode::Compare || !golden_of(name).exists());

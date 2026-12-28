@@ -1,0 +1,22 @@
+[package]
+name = "sapphire_pose_formats"
+description = "Cooked clips, rigs, skeletons and animation graph programs shared by pose evaluation and asset loading."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy_reflect.workspace = true
+bytemuck.workspace = true
+rkyv.workspace = true
+# Graph parameters use the simulation's traversal mode.
+sapphire_moves.workspace = true
+sapphire_reflect.workspace = true
+sapphire_serialize.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

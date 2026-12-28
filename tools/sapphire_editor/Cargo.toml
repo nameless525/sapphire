@@ -88,6 +88,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 egui_kittest.workspace = true
+# Shared humanoid fixture from sapphire_body_pose.
+sapphire_pose_formats.workspace = true
 
 [lints]
 workspace = true

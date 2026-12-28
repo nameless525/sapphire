@@ -381,19 +381,39 @@ impl Sample {
         }
     }
 
-    fn take(&self, program: &str, leading: &[String], out: &Path, finished: bool) -> Result<(), String> {
-        let text = if finished {
+    fn take(
+        &self,
+        program: &str,
+        leading: &[String],
+        out: &Path,
+        finished: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        let text = if finished() {
             SKIPPED.to_owned()
         } else {
-            match Command::new(program).args(leading).args(["read", self.what.name()]).output() {
-                Ok(output) if output.status.success() => {
-                    String::from_utf8(output.stdout).unwrap_or_else(|error| format!("{FAILED_READ}: {error}"))
+            // Never block a later mark indefinitely or wait for a pipe inherited by a tool's children.
+            // Keep stderr separate: diagnostics alone are not a reading.
+            let stdout = out.join(format!("{}.stdout", self.file));
+            let stderr = out.join(format!("{}.stderr", self.file));
+            let read = || -> std::io::Result<String> {
+                let mut command = Command::new(program);
+                command
+                    .args(leading)
+                    .args(["read", self.what.name()])
+                    .stdout(fs::File::create(&stdout)?)
+                    .stderr(fs::File::create(&stderr)?);
+                match crate::scenes::run_redirected(&mut command, Duration::from_secs(10), finished)? {
+                    None => Ok(format!("{FAILED_READ}: timed out or window ended")),
+                    Some(status) if status.success() => fs::read_to_string(&stdout),
+                    Some(status) => {
+                        Ok(format!("{FAILED_READ} ({status}):\n{}", fs::read_to_string(&stderr)?))
+                    }
                 }
-                Ok(output) => {
-                    format!("{FAILED_READ} ({}):\n{}", output.status, String::from_utf8_lossy(&output.stderr))
-                }
-                Err(error) => format!("{FAILED_READ}: it couldn't start: {error}"),
-            }
+            };
+            let result = read();
+            let _ = fs::remove_file(stdout);
+            let _ = fs::remove_file(stderr);
+            result.unwrap_or_else(|error| format!("{FAILED_READ}: {error}"))
         };
         // A partial dump left by a full disk or interrupted run is never a completed sample.
         let partial = out.join(format!("{}.partial", self.file));
@@ -519,8 +539,8 @@ fn run(
         eprintln!("reading {} of {}: {}", index + 1, session.readings.len(), reading.title);
         let planned = plan(reading, probes, target, replays, quick);
         for (unit, args) in &planned.units {
-            let rows = &probes.runs[unit.run].rows;
-            if arm_ended(out, &unit.name, rows) == Ended::Complete {
+            let rows = columns(&probes.runs[unit.run]);
+            if arm_ended(out, &unit.name, &rows) == Ended::Complete {
                 eprintln!("skipped  {} (complete)", unit.name);
                 continue;
             }
@@ -531,7 +551,7 @@ fn run(
                 crate::scale::run_named(out, &unit.name, unit.seconds, None, command, line, deadline)?
             {
                 failures.push(failure);
-            } else if let Ended::Failed(why) = arm_ended(out, &unit.name, rows) {
+            } else if let Ended::Failed(why) = arm_ended(out, &unit.name, &rows) {
                 // The launcher said 0; the log says otherwise (`simctl launch` exits 0 whatever the app did).
                 failures.push(format!("{}: {why}", unit.name));
             }
@@ -561,7 +581,7 @@ fn run(
                 while start.elapsed() < sample.at && !window.is_finished() {
                     std::thread::sleep(Duration::from_millis(250));
                 }
-                if let Err(error) = sample.take(program, leading, out, window.is_finished()) {
+                if let Err(error) = sample.take(program, leading, out, || window.is_finished()) {
                     failures.push(error);
                 }
             }
@@ -588,6 +608,8 @@ fn run(
 pub enum Standing {
     /// Every step ran on a phone, and what this command reads of the device it read.
     Read,
+    /// The window ended before a final device read could start.
+    Skipped,
     /// Every step ran on a simulator or the emulator: the figures are its own and decide nothing.
     Ran,
     /// Nothing ran: it needs a phone.
@@ -608,6 +630,7 @@ impl Standing {
     fn words(&self) -> &'static str {
         match self {
             Self::Read => "read",
+            Self::Skipped => "ran, final sample skipped when the window ended",
             Self::Ran => "ran here; its figures decide nothing",
             Self::NeedsDevice => "not read here: needs a device",
             Self::ByHand => "ran; part read by hand",
@@ -741,16 +764,22 @@ pub fn standing(
     let mut ended: Vec<Ended> = planned
         .units
         .iter()
-        .map(|(unit, _)| arm_ended(out, &unit.name, &probes.runs[unit.run].rows))
+        .map(|(unit, _)| arm_ended(out, &unit.name, &columns(&probes.runs[unit.run])))
         .collect();
+    let mut skipped = false;
     if let Some((stem, _, seconds)) = planned.window {
-        ended.push(window_result(out, &stem, seconds, &samples(reading, target, seconds)));
+        let reads = samples(reading, target, seconds);
+        ended.push(window_result(out, &stem, seconds, &reads));
+        skipped = reads.iter().any(|sample| sample.final_mark && sample.result(out) == Ended::Missing);
     }
     if ended.iter().any(|ended| matches!(ended, Ended::Failed(_))) {
         return Standing::Failed;
     }
     if ended.contains(&Ended::Missing) {
         return Standing::Missing;
+    }
+    if skipped {
+        return Standing::Skipped;
     }
     let by_hand = reading.needs.iter().any(|need| !need.on_a_phone(target.os).0);
     match (&reading.step, target.phone) {
@@ -836,7 +865,7 @@ fn report(session: &PhoneSession, probes: &ScaleBench, target: &Target, out: &Pa
                 (false, _) => {
                     format!("**Not read here: needs a device**, for {}. On a phone: {how}.", need.words())
                 }
-                (true, true) => format!("**Read by this command,** {}: {how}.", need.words()),
+                (true, true) => format!("**Device reading,** {}: {how}.", need.words()),
                 (true, false) => format!("**By hand,** {}: {how}.", need.words()),
             };
             let _ = writeln!(text, "\n{line}");
@@ -871,7 +900,7 @@ fn arms(text: &mut String, probes: &ScaleBench, out: &Path, units: &[(Unit, Vec<
         let arm = unit.variant.map_or("base", |index| named.variants[index].name.as_str());
         let tier = &probes.tiers[unit.tier].name;
         let seconds = Status::read(out, &unit.name).map_or(0.0, |status| status.seconds);
-        let ran = arm_ended(out, &unit.name, &named.rows).words(|| format!("{seconds:.0} s"));
+        let ran = arm_ended(out, &unit.name, &columns(named)).words(|| format!("{seconds:.0} s"));
         let log = fs::read_to_string(out.join(format!("{}.log", unit.name))).map(|text| Log::parse(&text));
         let cells: Vec<String> = columns(named)
             .iter()
@@ -909,15 +938,22 @@ fn cell(log: &Log, column: &str) -> String {
         log.memory
             .values()
             .filter_map(|memory| memory.fields.get(field).map(|[_, most, _]| *most))
+            .filter(|most| most.is_finite())
             .reduce(f64::max)
             .map_or_else(|| "not logged".to_owned(), |most| format!("{most:.1} MiB"))
     };
     match column {
-        LOAD => log.startup_ms.map_or_else(|| "not logged".to_owned(), |ms| format!("{ms:.0} ms")),
+        LOAD => log
+            .startup_ms
+            .filter(|ms| ms.is_finite())
+            .map_or_else(|| "not logged".to_owned(), |ms| format!("{ms:.0} ms")),
         BUILT_IN_PLAY if log.pipelines.is_empty() => "not logged".to_owned(),
-        BUILT_IN_PLAY => {
-            log.pipelines.values().map(|pipelines| pipelines.first_use).max().unwrap_or(0).to_string()
-        }
+        BUILT_IN_PLAY => log
+            .pipelines
+            .iter()
+            .map(|(phase, built)| format!("{phase}: {built}"))
+            .collect::<Vec<_>>()
+            .join("<br>"),
         PROCESS => most("process_mib"),
         MEMORYLESS => most("memoryless_mib"),
         row => median(log, row),
@@ -984,6 +1020,8 @@ pub struct FrameStats {
     /// Lines read.
     pub windows: u32,
     pub fps: Vec<f64>,
+    /// Present but malformed or nonfinite fps or interpolation readings.
+    pub invalid: usize,
     /// Each distinct thermal reading in the order first seen.
     pub thermal: Vec<String>,
     /// The hint session's threads, where one ran.
@@ -998,7 +1036,11 @@ impl FrameStats {
         for line in log.lines().filter(|line| line.contains(" frame stats ")) {
             let fields = crate::scale::log::fields(line);
             let field = |name: &str| fields.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
-            let float = |name: &str| field(name).and_then(|value| value.parse::<f64>().ok());
+            let mut float = |name: &str| {
+                let value = field(name)?.parse::<f64>().ok().filter(|value| value.is_finite());
+                stats.invalid += usize::from(value.is_none());
+                value
+            };
             stats.windows += 1;
             stats.fps.extend(float("fps"));
             stats.alpha_drift.extend(float("alpha_drift"));
@@ -1024,9 +1066,13 @@ impl FrameStats {
             let most = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             if values.is_empty() { "-".to_owned() } else { format!("{least:.3} to {most:.3}") }
         };
+        let warning = match self.invalid {
+            0 => String::new(),
+            count => format!(" **Invalid numeric readings excluded: {count}.**"),
+        };
         format!(
             "`frame stats`, {} lines: fps {}; thermal {}; the hint session's threads {}; the interpolation \
-             fraction's mean {} and its walk a frame {}.",
+             fraction's mean {} and its walk a frame {}.{warning}",
             self.windows,
             spread(&self.fps),
             if self.thermal.is_empty() { "not logged".to_owned() } else { self.thermal.join(", then ") },
@@ -1121,8 +1167,10 @@ mod tests {
         assert!(PhoneSession::parse(&unknown, &probes).unwrap_err().contains("pk-lodz"));
         let desktop = text.replacen("\"pk-lods\"", "\"main-depth-fight\"", 1);
         assert!(PhoneSession::parse(&desktop, &probes).unwrap_err().contains("main-depth-fight"));
-        let late = text.replacen("marks: [15, 30]", "marks: [15, 31]", 1);
-        assert!(PhoneSession::parse(&late, &probes).unwrap_err().contains("marks"));
+        for marks in ["15, 31", "2, 1", "2, 2"] {
+            let invalid = text.replacen("marks: [15, 30]", &format!("marks: [{marks}]"), 1);
+            assert!(PhoneSession::parse(&invalid, &probes).unwrap_err().contains("marks"));
+        }
     }
 
     /// A reading that decides by a time runs an arm that reads one (M6 Z3): the nature zone's, against 13 and 26 ms of
@@ -1264,6 +1312,28 @@ mod tests {
         fs::remove_dir_all(&out).unwrap();
     }
 
+    #[test]
+    fn frames_alone_do_not_complete_the_warm_up_or_memory_probe() {
+        let probes = probes();
+        let measured = "INFO frames measured by phase measured=[200, 200, 0]\n";
+        let memory = format!(
+            "{measured}INFO zone memory, start/most@tick/end: phase=first process_mib=1/2@0/1 memoryless_mib=0/0@0/0"
+        );
+        for (name, full) in
+            [("phone-memory", memory.as_str()), ("phone-warm-up", include_str!("phone/fixtures/warm-up.log"))]
+        {
+            let rows = columns(probes.run(name).unwrap());
+            assert!(arm_fault(measured, &rows).is_some());
+            assert_eq!(arm_fault(full, &rows), None);
+        }
+        let log = Log::parse(
+            "INFO fight pipelines phase=first first_use=0 frame_thread=1 frame_waits=0 rebuilt=1\nINFO fight pipelines phase=cpu first_use=0 frame_thread=0 frame_waits=1 rebuilt=0",
+        );
+        let pipelines = cell(&log, BUILT_IN_PLAY);
+        assert!(pipelines.contains("first: first use 0, frame thread 1, frames waiting 0, rebuilt 1"));
+        assert!(pipelines.contains("cpu: first use 0, frame thread 0, frames waiting 1, rebuilt 0"));
+    }
+
     /// A launcher's exit 0 says nothing of the app on iOS (`simctl launch`, `devicectl`): an arm stands complete
     /// only with a bench result and every one of its rows in its log, a window only with its `quit` and its
     /// `frame stats` lines, and a device read that failed fails its reading.
@@ -1366,14 +1436,27 @@ mod tests {
         assert!(samples(sitting, &simulator(), 60).is_empty());
         assert_eq!(reads.len(), 7);
         for sample in &reads {
-            sample.take("", &[], &out, true).unwrap();
+            sample.take("", &[], &out, || true).unwrap();
             if sample.at == Duration::from_secs(60) {
                 assert_eq!(sample.result(&out), Ended::Missing);
             } else {
                 assert!(matches!(sample.result(&out), Ended::Failed(_)));
             }
         }
-        assert!(reads[0].take("", &[], &file.join("missing"), true).is_err());
+        let stem = window_stem(sitting, &target);
+        status(&stem, 61.0);
+        fs::write(out.join(format!("{stem}.log")), include_str!("phone/fixtures/window.log").repeat(10))
+            .unwrap();
+        let probes = probes();
+        let summary = || standing(sitting, &probes, &target, &out, true);
+        assert_eq!(summary(), Standing::Failed);
+        for sample in &reads[..reads.len() - 1] {
+            fs::write(out.join(&sample.file), "device read").unwrap();
+        }
+        assert_eq!(summary(), Standing::Skipped);
+        fs::write(out.join(&reads.last().unwrap().file), "thermal read").unwrap();
+        assert_eq!(summary(), Standing::Read);
+        assert!(reads[0].take("", &[], &file.join("missing"), || true).is_err());
         fs::remove_dir_all(&out).unwrap();
     }
 
@@ -1436,9 +1519,11 @@ mod tests {
             run(&session, &probes, &target, &tool, "", &out, false).unwrap()
         };
         assert!(!attempt("exit 1").is_empty());
+        assert!(!attempt("echo Display; exec sleep 4").is_empty());
+        assert!(fs::read_to_string(out.join("pre-rotation.surfaces.mid.txt")).unwrap().contains("timed out"));
         assert!(attempt("echo Display").is_empty());
         assert!(attempt("exit 1").is_empty());
-        assert_eq!(fs::read_to_string(marker).unwrap(), "ran\nran\n");
+        assert_eq!(fs::read_to_string(marker).unwrap(), "ran\nran\nran\n");
         fs::remove_dir_all(&out).unwrap();
     }
 
@@ -1466,5 +1551,9 @@ mod tests {
         assert_eq!(stats.hint_threads.as_deref(), Some("Some(4)"));
         assert_eq!(stats.alpha_drift, [0.0, 0.0, 0.012]);
         assert_eq!(FrameStats::read("no such line").windows, 0);
+        let log = include_str!("phone/fixtures/window.log").replace("fps=58.4", "fps=NaN");
+        let stats = FrameStats::read(&log);
+        assert_eq!(stats.fps, [59.9, 60.0]);
+        assert!(stats.describe().contains("Invalid numeric readings excluded: 1"));
     }
 }

@@ -683,11 +683,11 @@ impl Log {
                 {
                     log.fields.insert(MAIN_DEPTH_PREPASS.to_owned(), 100.0 * prepass / frames);
                 }
-            } else if has(line, "bench of a fight") || has(line, "bench") || has(line, "bench gpu") {
+            } else if let Some(header) = bench_header(line) {
                 if let Some(startup) = float("startup_ms") {
                     log.startup_ms = Some(startup);
                 }
-                if has(line, "bench") || has(line, "bench gpu") {
+                if header != "bench of a fight" {
                     log.plain_bench = true;
                     for (name, value) in &fields {
                         if let Ok(number) = value.parse::<f64>() {
@@ -709,6 +709,15 @@ impl std::fmt::Display for Pipelines {
             self.first_use, self.frame_thread, self.frame_waits, self.rebuilt
         )
     }
+}
+
+/// Match the whole message between the target and first field. A diagnostic such as
+/// "preparing bench" must not overwrite the numbers that decide a plain run.
+fn bench_header(line: &str) -> Option<&str> {
+    let (before, _) = line.split_once('=')?;
+    let (message, _) = before.rsplit_once(' ')?;
+    let header = message.rsplit_once(": ").map_or(message, |(_, header)| header);
+    matches!(header, "bench" | "bench gpu" | "bench of a fight").then_some(header)
 }
 
 /// Match only the message itself, never words inside a quoted field.
@@ -935,6 +944,17 @@ mod tests {
         let levels: Vec<_> = log.by_core.iter().map(|((_, core), by)| (core.as_str(), by.level)).collect();
         assert_eq!(levels, [("efficiency", Some(1)), ("performance", Some(0)), ("performance", Some(1))]);
         assert!(log.timed.is_empty(), "neither is a fight row");
+    }
+
+    #[test]
+    fn diagnostics_ending_in_bench_do_not_replace_the_bench_header() {
+        let extra = "x INFO monitor: preparing bench frames=7 startup_ms=3";
+        let plain = Log::parse(&format!("x INFO sapphire::sandbox: bench frames=200\n{extra}"));
+        assert_eq!(plain.fields["frames"], 200.0);
+        let fight =
+            Log::parse(&format!("x INFO sapphire::sandbox: bench of a fight startup_ms=123\n{extra}"));
+        assert_eq!(fight.startup_ms, Some(123.0));
+        assert!(!fight.plain_bench);
     }
 
     /// An overlapped phase's reading (M6 B7) is read, and is not a plain bench's fields; a phase with nothing to

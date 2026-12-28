@@ -35,14 +35,11 @@ use serde::{Deserialize, Serialize};
 
 use super::document::INPUTS_DOCUMENTS;
 use super::file::{MAX_TICKS, ReplayCommand};
-use crate::actions::{ActorActions, Buttons, Stick, TickActions};
-use crate::actors::ActorId;
 use crate::assist::TimingAssist;
 use crate::checkpoint::CheckpointId;
-use crate::dialogue::{DialogueEffect, DialogueId};
 use crate::targeting::AutoTarget;
-use crate::timeline::TimelineId;
 use crate::zone::{ZoneEntry, ZoneId};
+use crate::{ActorActions, ActorId, Buttons, DialogueEffect, DialogueId, Stick, TickActions, TimelineId};
 
 /// A scripted input document (see the [module docs](self)).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypePath)]

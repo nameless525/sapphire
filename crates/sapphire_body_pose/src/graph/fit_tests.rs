@@ -1,8 +1,8 @@
 //! The feet fitted to the controller (M6 A7): presentation fits the ground blend's legs where its feet
 //! don't keep pace, changes nothing else a frame says, and the fixed step never fits them.
 
-use sapphire_assets::graph::v2::{AnimGraph, GraphProgram, LayerMotion, Target};
-use sapphire_assets::graph::{Fit, FitLean};
+use sapphire_pose_formats::graph::v2::{AnimGraph, GraphProgram, LayerMotion, Target};
+use sapphire_pose_formats::graph::{Fit, FitLean};
 use sapphire_time::{SUBTICKS_PER_TICK, SimTime};
 
 use super::*;

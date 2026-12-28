@@ -1,8 +1,8 @@
 //! The animation graph (spec §5.13, `docs/m2-plan.md`'s N3): one character's layered state machine,
 //! plain and allocation-free once built, evaluated on its owner's clock.
 //!
-//! [`GraphBinding`] is a [graph](sapphire_assets::graph)'s compiled
-//! [`GraphProgram`](sapphire_assets::graph::v2::GraphProgram) resolved for one skeleton and rig
+//! [`GraphBinding`] is a [graph](sapphire_pose_formats::graph)'s compiled
+//! [`GraphProgram`](sapphire_pose_formats::graph::v2::GraphProgram) resolved for one skeleton and rig
 //! ([`GraphBinding::from_program`]): indices where the program has names and masks. [`GraphPlayer`]
 //! plays a binding: each frame the app hands it a plain [`GraphInput`] and it writes a [`CharacterPose`].
 //!
@@ -115,17 +115,17 @@ pub use impact::{HitTaken, MAX_HITS};
 
 use std::sync::Arc;
 
-use sapphire_assets::AssetId;
-use sapphire_assets::clip::{ArchivedClip, ClipError, DEFAULT_RATE};
-use sapphire_assets::graph::v2::program::{ConditionOp, Span, Target};
-use sapphire_assets::graph::v2::{
-    self, MAX_GAME_SLOTS, MAX_LAYERS, MAX_MACHINE_DEPTH, MAX_PARAMETERS, TransitionRules, TraversalMode,
-};
-use sapphire_assets::graph::{GraphMask, MAX_ADDITIVE_LAYERS, MAX_BLEND_SAMPLES};
-use sapphire_assets::rig::{ArchivedCharacterRig, HumanBone};
-use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_core::Name;
 use sapphire_math::{Transform, Vec2, Vec3};
+use sapphire_pose_formats::clip::{ArchivedClip, ClipError, DEFAULT_RATE};
+use sapphire_pose_formats::graph::v2::program::{ConditionOp, Span, Target};
+use sapphire_pose_formats::graph::v2::{
+    self, MAX_GAME_SLOTS, MAX_LAYERS, MAX_MACHINE_DEPTH, MAX_PARAMETERS, TransitionRules, TraversalMode,
+};
+use sapphire_pose_formats::graph::{GraphMask, MAX_ADDITIVE_LAYERS, MAX_BLEND_SAMPLES};
+use sapphire_pose_formats::rig::{ArchivedCharacterRig, HumanBone};
+use sapphire_pose_formats::skeleton::ArchivedSkeleton;
+use sapphire_serialize::AssetId;
 
 use crate::blend::{JointMask, add_with_math, blend_with_math, make_delta_with_math};
 use crate::blend_space::{BlendPoint, blend_weights_with_math};
@@ -405,7 +405,7 @@ struct BoundEvent {
 #[derive(Clone, Debug, PartialEq)]
 enum EventFrom {
     /// A contact marker of a foot's track, and the foot's joint in the rig, if it maps one.
-    Foot { foot: HumanBone, marker: sapphire_assets::clip::Marker, joint: Option<u16> },
+    Foot { foot: HumanBone, marker: sapphire_pose_formats::clip::Marker, joint: Option<u16> },
     /// A clip's own event of this name.
     Clip(String),
 }
@@ -601,7 +601,7 @@ pub struct GraphBinding {
     /// A program's game slots, by name, in their registers' order.
     slots: Vec<Name>,
     /// A program's sync groups: a foot and the marker its phase counts from.
-    sync: Vec<(HumanBone, sapphire_assets::clip::Marker)>,
+    sync: Vec<(HumanBone, sapphire_pose_formats::clip::Marker)>,
     events: Vec<BoundEvent>,
     ops: Vec<LayerOp>,
     /// The base machine's start, entered to its leaf.
@@ -794,7 +794,7 @@ fn bind_mask(
 }
 
 fn bind_blink(
-    blink: &sapphire_assets::graph::Blink,
+    blink: &sapphire_pose_formats::graph::Blink,
     rig: Option<&ArchivedCharacterRig>,
     morph_targets: usize,
 ) -> Result<BoundBlink, GraphBindError> {
@@ -1943,7 +1943,7 @@ impl GraphPlayer {
     fn heel_phase(&self, side: usize, clips: &(impl ClipSource + ?Sized)) -> f32 {
         let nominal = 0.5 * side as f32;
         let foot = if side == 0 { HumanBone::LeftFoot } else { HumanBone::RightFoot };
-        let marker = sapphire_assets::clip::Marker::Down;
+        let marker = sapphire_pose_formats::clip::Marker::Down;
         let down = |clip: u16, group: Option<u8>, phase: f32| {
             if self.graph.target() == Target::Simulation && group.is_none() {
                 return None;
@@ -2738,8 +2738,8 @@ impl GraphPlayer {
                     EventFrom::Foot { foot, marker, joint } => Some(FiredFoot {
                         foot: if foot == HumanBone::LeftFoot { v2::Foot::Left } else { v2::Foot::Right },
                         contact: match marker {
-                            sapphire_assets::clip::Marker::Down => v2::Contact::Down,
-                            sapphire_assets::clip::Marker::Up => v2::Contact::Up,
+                            sapphire_pose_formats::clip::Marker::Down => v2::Contact::Down,
+                            sapphire_pose_formats::clip::Marker::Up => v2::Contact::Up,
                         },
                         joint,
                     }),
@@ -3617,7 +3617,7 @@ impl Layers {
                 // touchdown already behind would pull a later plant of the heaviest back to it, and a shot with
                 // fewer plants leaves that one's place to the rest.
                 let ahead =
-                    |foot: HumanBone, marker: sapphire_assets::clip::Marker, nth: usize, base: f32| {
+                    |foot: HumanBone, marker: sapphire_pose_formats::clip::Marker, nth: usize, base: f32| {
                         let shots = shots().filter_map(|(clip, weight, time)| {
                             let clip = clip.filter(|_| weight > 0.0)?;
                             Some((weight, ahead_in(clip, time)(nth_marker(clip, foot, marker, reads, nth)?)))
@@ -3629,11 +3629,12 @@ impl Layers {
                     let from = clip_position(clip, time - step) as f32;
                     let feet = (stepping == Some(index)).then_some(layer * share);
                     let own = ahead_in(clip, time);
-                    let feet_at = |foot: HumanBone, marker: sapphire_assets::clip::Marker, tick: f32| {
-                        let nth =
-                            marker_ticks(clip, foot, marker, reads).filter(|&other| other < tick).count();
-                        ahead(foot, marker, nth, own(tick))
-                    };
+                    let feet_at =
+                        |foot: HumanBone, marker: sapphire_pose_formats::clip::Marker, tick: f32| {
+                            let nth =
+                                marker_ticks(clip, foot, marker, reads).filter(|&other| other < tick).count();
+                            ahead(foot, marker, nth, own(tick))
+                        };
                     let placed = feet.is_some().then_some(&feet_at as &dyn Fn(_, _, _) -> _);
                     let to = clip_position(clip, time) as f32;
                     visit(clip, (Some(layer * weight), feet), mask, from, to, reads, placed);
@@ -3655,7 +3656,7 @@ impl Layers {
                     wrap_half(graph.synced_phase(clip, space.group, tick) - offset - phase)
                 };
                 // Where the synced samples that step put the foot's marker the heaviest has `base` ahead.
-                let ahead = |foot: HumanBone, marker: sapphire_assets::clip::Marker, base: f32| {
+                let ahead = |foot: HumanBone, marker: sapphire_pose_formats::clip::Marker, base: f32| {
                     let synced = samples().filter_map(|(sample, weight, clip)| {
                         let clip = clip.filter(|_| weight > 0.0 && sample.sync)?;
                         let ahead = |tick| ahead_in(clip, sample.phase, tick);
@@ -3681,9 +3682,10 @@ impl Layers {
                     };
                     let feet = (stepping == Some(index)).then_some(layer * share);
                     let own = |tick| ahead_in(clip, sample.phase, tick);
-                    let feet_at = |foot: HumanBone, marker: sapphire_assets::clip::Marker, tick: f32| {
-                        ahead(foot, marker, own(tick))
-                    };
+                    let feet_at =
+                        |foot: HumanBone, marker: sapphire_pose_formats::clip::Marker, tick: f32| {
+                            ahead(foot, marker, own(tick))
+                        };
                     let synced = (feet.is_some() && sample.sync).then_some(&feet_at as &dyn Fn(_, _, _) -> _);
                     let reads = Reads::cycle(clip, sample.sync, then, now);
                     visit(clip, (Some(layer * weight), feet), mask, at(then), at(now), reads, synced);
@@ -3831,23 +3833,26 @@ fn line_weights(samples: &[Sample], value: f32, weights: &mut [f32; MAX_BLEND_SA
 }
 
 /// Whether a cooked marker is `wanted`.
-fn is_marker(marker: &sapphire_assets::clip::ArchivedMarker, wanted: sapphire_assets::clip::Marker) -> bool {
-    use sapphire_assets::clip::{ArchivedMarker, Marker};
+fn is_marker(
+    marker: &sapphire_pose_formats::clip::ArchivedMarker,
+    wanted: sapphire_pose_formats::clip::Marker,
+) -> bool {
+    use sapphire_pose_formats::clip::{ArchivedMarker, Marker};
     matches!((marker, wanted), (ArchivedMarker::Down, Marker::Down) | (ArchivedMarker::Up, Marker::Up))
 }
 
 /// In place of a clip's window, how far ahead a foot's marker at a tick of the clip lies, placed by the clips
 /// stepping together: a synced blend's in cycles, a landing's in clip lengths.
-type FeetAt<'a> = Option<&'a dyn Fn(HumanBone, sapphire_assets::clip::Marker, f32) -> f32>;
+type FeetAt<'a> = Option<&'a dyn Fn(HumanBone, sapphire_pose_formats::clip::Marker, f32) -> f32>;
 
 /// A foot track's markers as footsteps read them (M6 A6), at their ticks: its own, and for a looping clip whose
 /// foot starts planted and whose last marker is `Up`, a `Down` at tick 0. That foot lands at the loop's seam,
 /// which the cook leaves unmarked (its markers start at tick 1), as her gaits' left heels do. Read here, so no
 /// cook or fingerprint moves.
 pub fn foot_markers(
-    track: &sapphire_assets::clip::ArchivedContactTrack,
+    track: &sapphire_pose_formats::clip::ArchivedContactTrack,
     looping: bool,
-) -> impl Iterator<Item = (f32, sapphire_assets::clip::Marker)> + '_ {
+) -> impl Iterator<Item = (f32, sapphire_pose_formats::clip::Marker)> + '_ {
     read_markers(track, Reads::of(looping))
 }
 
@@ -3884,11 +3889,11 @@ const NOWHERE: PlacedIn = (usize::MAX, u16::MAX, 0);
 /// A foot track's markers as `reads` reads them: its own, a looping one's `Down` at its seam ([`foot_markers`]),
 /// and a landing's `Down` at tick 0 for a foot that starts planted, its touchdown.
 fn read_markers(
-    track: &sapphire_assets::clip::ArchivedContactTrack,
+    track: &sapphire_pose_formats::clip::ArchivedContactTrack,
     reads: Reads,
-) -> impl Iterator<Item = (f32, sapphire_assets::clip::Marker)> + '_ {
-    use sapphire_assets::clip::Marker;
-    let kind = |marker: &sapphire_assets::clip::ArchivedMarker| {
+) -> impl Iterator<Item = (f32, sapphire_pose_formats::clip::Marker)> + '_ {
+    use sapphire_pose_formats::clip::Marker;
+    let kind = |marker: &sapphire_pose_formats::clip::ArchivedMarker| {
         if is_marker(marker, Marker::Down) { Marker::Down } else { Marker::Up }
     };
     let start = match reads {
@@ -3960,7 +3965,7 @@ fn heaviest_stepping<'a>(
 fn marker_ticks(
     clip: &ArchivedClip,
     foot: HumanBone,
-    marker: sapphire_assets::clip::Marker,
+    marker: sapphire_pose_formats::clip::Marker,
     reads: Reads,
 ) -> impl Iterator<Item = f32> + '_ {
     clip.contacts
@@ -3976,7 +3981,7 @@ fn marker_ticks(
 fn nth_marker(
     clip: &ArchivedClip,
     foot: HumanBone,
-    marker: sapphire_assets::clip::Marker,
+    marker: sapphire_pose_formats::clip::Marker,
     reads: Reads,
     nth: usize,
 ) -> Option<f32> {
@@ -3988,7 +3993,7 @@ fn nth_marker(
 fn nearest_marker(
     clip: &ArchivedClip,
     foot: HumanBone,
-    marker: sapphire_assets::clip::Marker,
+    marker: sapphire_pose_formats::clip::Marker,
     reads: Reads,
     ahead: impl Fn(f32) -> f32,
     base: f32,

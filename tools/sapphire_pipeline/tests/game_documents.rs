@@ -9,7 +9,7 @@ use sapphire_gameplay::targeting::TargetingTuning;
 use sapphire_pipeline::cook::{Cook, CookOptions, cook_dir};
 use sapphire_pipeline::documents::{DocumentsError, ship_documents};
 
-const TARGETING: &str = include_str!("../../../crates/sapphire_gameplay/default_targeting.ron");
+const TARGETING: &str = include_str!("../../../crates/sapphire_simulation/default_targeting.ron");
 const HUD: &str = include_str!("../../../crates/sapphire_ui/default_hud.ron");
 
 /// A directory of its own, gone with the test.

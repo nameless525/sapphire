@@ -15,6 +15,7 @@
 //! replay runner is a
 //! tool of its own, `sapphire_replay`, so its job builds none of this.
 
+#[path = "../../output_paths.rs"]
 mod output_paths;
 
 pub mod counts;

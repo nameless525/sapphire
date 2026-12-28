@@ -86,7 +86,7 @@ pub fn fill(inputs: &Inputs<'_>, reference: &Reference, text: &str) -> Result<Fi
             if !manifest.runs[run].on(&figure.tier) {
                 return Read::NotHere;
             }
-            let rounds = gather(inputs, &units, &statuses, run, tier, variant, None).rounds;
+            let rounds = gather(inputs, &units, &statuses, run, tier, variant).rounds;
             read(figure, &rounds)
         })
         .collect();

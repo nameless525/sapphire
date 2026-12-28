@@ -4,13 +4,13 @@
 //! and nothing here needs one of its own: none of them allocates. Rotations blend along the short
 //! way round, whichever hemisphere each quaternion is written in, since `q` and `−q` are one
 //! rotation and a decoded key's sign is whatever made its largest component positive
-//! ([`PackedRotation`](sapphire_assets::clip::PackedRotation)).
+//! ([`PackedRotation`](sapphire_pose_formats::clip::PackedRotation)).
 //!
 //! The edges are exact, so a layer that fades out leaves nothing behind: a weight of 0 changes no
 //! bit of the pose, and a full [`blend`] leaves the other pose's bits.
 
-use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
 use sapphire_math::{Quat, Transform, Vec3};
+use sapphire_pose_formats::skeleton::{ArchivedSkeleton, NO_PARENT};
 
 use crate::pose_math::PoseMath;
 
@@ -203,8 +203,8 @@ fn added(joint: &mut Transform, delta: &Transform, weight: f32, math: PoseMath) 
 mod tests {
     use std::fmt::Write as _;
 
-    use sapphire_assets::clip::{Clip, DEFAULT_RATE, PackedRotation, RotationTrack};
-    use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
+    use sapphire_pose_formats::clip::{Clip, DEFAULT_RATE, PackedRotation, RotationTrack};
+    use sapphire_pose_formats::skeleton::{Joint, JointTransform, Skeleton};
 
     use super::*;
     use crate::{overlay, sample};
@@ -478,7 +478,7 @@ mod tests {
         let half = core::f32::consts::FRAC_1_SQRT_2;
         Clip {
             name: "turn".into(),
-            skeleton: Some(sapphire_assets::AssetId::from_bytes([2; 16])),
+            skeleton: Some(sapphire_serialize::AssetId::from_bytes([2; 16])),
             joint_count: 2,
             morph_target_count: 0,
             rate: DEFAULT_RATE,

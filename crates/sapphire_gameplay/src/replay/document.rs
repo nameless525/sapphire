@@ -96,18 +96,14 @@ use sapphire_zone::{BuiltZone, CookedWaterSurface, EncounterDocument, Zone, Zone
 
 use super::play::RunStart;
 use super::scenario::{ScenarioError, ZoneBuilders};
-use crate::actors::{ActorId, ActorSpawn};
 use crate::arena::SpawnPoint;
 use crate::checkpoint::{Place, ZoneStart};
-use crate::controller::ControllerProfile;
-use crate::dialogue::DialogueId;
 use crate::encounter::ZoneCast;
 use crate::faction::Faction;
-use crate::moves::WarpTarget;
-use crate::party::PartyTuning;
-use crate::simulation::{SimConfig, Simulation};
-use crate::stats::{BUDGET_DESKTOP_LOW, PHYSICS_BUDGET_DESKTOP_LOW};
-use crate::timeline::TimelineId;
+use crate::{
+    ActorId, ActorSpawn, BUDGET_DESKTOP_LOW, ControllerProfile, DialogueId, PHYSICS_BUDGET_DESKTOP_LOW,
+    PartyTuning, SimConfig, Simulation, TimelineId, WarpTarget,
+};
 
 include!(concat!(env!("OUT_DIR"), "/scenario_documents.rs"));
 
@@ -207,7 +203,7 @@ fn zone_pack(id: AssetId) -> Result<Option<String>, ScenarioError> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KindOfEnemy {
     /// The set its fighters play.
-    pub set: crate::moves::MoveSetId,
+    pub set: crate::MoveSetId,
     /// Its `.enemy.ron`'s ID, which its cook has.
     pub kind: AssetId,
     /// The key of its name in the game's words, as its document names it (M4 X2): presentation, which no
@@ -267,7 +263,7 @@ pub fn kinds_held() -> Result<Vec<(&'static str, &'static str)>, ScenarioError> 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentScript {
     /// The set its kind's fighters play, in a simulation the scenario sets up.
-    pub set: crate::moves::MoveSetId,
+    pub set: crate::MoveSetId,
     /// From the repository's root: what hot reload watches.
     pub path: &'static str,
     /// Its file's name: what it's bound by, and what an edit of it goes by.
@@ -434,7 +430,7 @@ impl ScenarioReads for ScenarioDocument {
         let roster = self.roster()?;
         let planned = roster.planned()?;
         let kinds = roster.enemies.iter().zip(planned).map(|(path, plan)| {
-            let set = crate::moves::MoveSetId(plan.set);
+            let set = crate::MoveSetId::from_raw(plan.set);
             Ok(KindOfEnemy { set, kind: id_of(path)?, name: plan.document.name, boss: plan.document.boss })
         });
         kinds.collect()
@@ -490,7 +486,7 @@ impl ScenarioReads for ScenarioDocument {
                 invalid(format!("enemies: {path}"), format!("this build holds no script {id}"))
             })?;
             let file = super::scenario::document_file_name(named);
-            let set = crate::moves::MoveSetId(plan.set);
+            let set = crate::MoveSetId::from_raw(plan.set);
             scripts.push(DocumentScript { set, path: named, file, source });
         }
         Ok(scripts)
@@ -597,10 +593,7 @@ impl ScenarioSetUp for ScenarioDocument {
             let document = DialogueDocument::from_ron(named(path)?).map_err(|error| refused(&error))?;
             // Its conditions' source is the pipeline's to check: this keeps only the effects.
             let dialogue = document.cook(&registry, |_| Ok(())).map_err(|error| refused(&error))?;
-            sim.resource_mut::<crate::DialogueLibrary>().needs_scripts |= dialogue.needs_scripts();
-            if sim.add_dialogue_asset(dialogue.simulation, Some(asset)).map_err(|error| refused(&error))?
-                != id
-            {
+            if sim.add_cooked_dialogue(dialogue, asset).map_err(|error| refused(&error))? != id {
                 return Err(refused(&"something else loaded a dialogue first"));
             }
         }
@@ -802,8 +795,8 @@ impl ScenarioSetUp for ScenarioDocument {
         let roster = self.roster()?;
         let first = sim.move_library().set_count();
         let read = roster.moves.iter().enumerate().map(|(index, &path)| {
-            let id = crate::moves::MoveSetId((first + index) as u32);
-            let set = sim.resource_mut::<crate::moves::MoveLibrary>().take_stand_in(id);
+            let id = crate::MoveSetId::from_raw((first + index) as u32);
+            let set = sim.resource_mut::<crate::MoveLibrary>().take_stand_in(id);
             Ok((
                 path,
                 match set {
@@ -899,7 +892,7 @@ impl ScenarioSetUp for ScenarioDocument {
                 sim.give_soft_lock(actor);
             }
             if member.standing_jump {
-                sim.prepare_standing_jump(actor);
+                assert!(sim.prepare_standing_jump(actor));
             }
         }
         for (member, &actor) in self.cast.iter().zip(&cast) {
@@ -1359,7 +1352,7 @@ mod tests {
         let boss: ScenarioDocument = sapphire_serialize::from_ron(boss).expect("reads");
         let captain = id_of("content/combat/enemy/captain.enemy.ron").expect("a sidecar");
         let kinds = boss.kinds_of_enemy().expect("it plans");
-        let set = crate::moves::MoveSetId(1);
+        let set = crate::MoveSetId::from_raw(1);
         assert_eq!(kinds, [KindOfEnemy { set, kind: captain, name: "boss-captain".to_owned(), boss: true }]);
     }
 
@@ -1520,7 +1513,7 @@ mod tests {
         let mut sim = Simulation::new(document.config());
         document.set_up(&mut sim, ZONES).expect("it starts");
         let kinds = document.kinds_of_enemy().expect("it plans");
-        let sets: Vec<u32> = kinds.iter().map(|kind| kind.set.0).collect();
+        let sets: Vec<u32> = kinds.iter().map(|kind| kind.set.raw()).collect();
         assert_eq!(sets, [1, 2]);
         assert_eq!(sim.move_library().set_count(), 3);
         assert_eq!(sim.move_library().mind(kinds[1].set).and_then(|mind| mind.boss()), Some("boss-captain"));

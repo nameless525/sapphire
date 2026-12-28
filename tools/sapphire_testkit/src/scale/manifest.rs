@@ -504,13 +504,13 @@ impl ScaleBench {
         };
         if self.rounds == 0
             || self.sitting_seconds == 0
-            || self.load_bound.is_nan()
+            || !self.load_bound.is_finite()
             || self.load_bound <= 0.0
-            || self.load_limit_ceiling.is_nan()
+            || !self.load_limit_ceiling.is_finite()
             || self.load_limit_ceiling < self.load_bound
         {
             return Err(
-                "rounds, sitting_seconds and load_bound must be above 0, and load_limit_ceiling at least load_bound"
+                "rounds, sitting_seconds and load_bound must be above 0, and load_limit_ceiling at least load_bound; both bounds finite"
                     .into(),
             );
         }
@@ -540,8 +540,12 @@ impl ScaleBench {
             {
                 return Err(format!("{what} names the tier {unknown:?}, which the manifest doesn't list"));
             }
-            if let Some(owned) = run.args.iter().find(|arg| RUNNER_FLAGS.contains(&arg.as_str())) {
+            if let Some(owned) = run.arguments().flatten().find(|arg| RUNNER_FLAGS.contains(&flag(arg))) {
                 return Err(format!("{what}: {owned} is the runner's: the tier, `size` or `frames` give it"));
+            }
+            // Time and wait limits are per tier. All arms of a pair share that pace.
+            if run.variants.iter().any(|v| v.args.iter().any(|arg| flag(arg) == PACE_FLAG)) {
+                return Err(format!("{what}: set {PACE_FLAG} on the run or tier, not a variant"));
             }
             if !self.replay_ticks.is_empty()
                 && let Some(file) = run.replay()
@@ -844,7 +848,7 @@ impl ScaleBench {
         for round in 1..=most {
             for (tier_index, tier) in self.tiers.iter().enumerate() {
                 for (run_index, run) in self.runs.iter().enumerate() {
-                    if (run.timed || run.paced()) != timed
+                    if (run.timed || run.pace(&tier.name).is_some()) != timed
                         || round > self.rounds_of(run)
                         || !run.on(&tier.name)
                         || !run.devices.is_empty()
@@ -886,25 +890,23 @@ impl ScaleBench {
             if run.stands.is_some() || !run.on(&tier.name) {
                 continue;
             }
-            let own = run.tier_args.get(&tier.name).into_iter().flatten();
-            let args: Vec<&String> = run.args.iter().chain(own).collect();
+            let own = run.tier_args.get(&tier.name).map_or(&[][..], Vec::as_slice);
             let arms: Vec<&[String]> = match run.variants.as_slice() {
                 [] => vec![&[]],
                 variants => variants.iter().map(|variant| variant.args.as_slice()).collect(),
             };
             for arm in arms {
-                let all: Vec<&String> = args.iter().copied().chain(arm).collect();
-                let Some(walk) =
-                    all.iter().rposition(|arg| *arg == "--zone-walk").and_then(|at| all.get(at + 1))
-                else {
+                let layers = [run.args.as_slice(), own, arm];
+                let Some(walk) = layers.iter().rev().find_map(|args| value(args, "--zone-walk")) else {
                     continue;
                 };
-                let (rail, speed) = walk.split_once(':').map_or((walk.as_str(), None), |(rail, speed)| {
+                let (rail, speed) = walk.split_once(':').map_or((walk, None), |(rail, speed)| {
                     (rail, Some(speed.parse::<f64>().unwrap_or(f64::INFINITY)))
                 });
-                let counts = all.iter().any(|arg| *arg == "--draw-every");
-                let steps = self.frames(run, tier, None) * if counts { 1 } else { tier.steps };
-                let walked = f64::from(steps) * speed.unwrap_or(WALK_SPEED) / 60.0;
+                let counts = layers.iter().any(|args| value(args, "--draw-every").is_some());
+                let steps =
+                    u64::from(self.frames(run, tier, None)) * u64::from(if counts { 1 } else { tier.steps });
+                let walked = steps as f64 * speed.unwrap_or(WALK_SPEED) / 60.0;
                 let length = rails.get(rail).copied().unwrap_or(0.0);
                 if walked > length + 0.01 {
                     found.push(format!(
@@ -1125,12 +1127,7 @@ impl Run {
     /// every texture whole. A timed run streams textures as a game does, and a counting run told to stream
     /// does too, so their streaming rows follow when each read lands.
     pub fn exact(&self) -> bool {
-        let streams =
-            |args: &[String]| args.windows(2).any(|pair| pair[0] == "--texture-streaming" && pair[1] == "on");
-        !self.timed
-            && !streams(&self.args)
-            && !self.variants.iter().any(|variant| streams(&variant.args))
-            && !self.tier_args.values().any(|args| streams(args))
+        !self.timed && !self.arguments().any(|args| value(args, "--texture-streaming") == Some("on"))
     }
 
     /// Whether an exit test judges it on this Mac (M6 Z3): it serves one that isn't a package's pair and stands in
@@ -1150,19 +1147,11 @@ impl Run {
     /// What kind of load it puts on the machine ([`Kind`]): a fight where it or any arm or tier plays one
     /// (`--arena`, `--replay`), else nature where it walks the nature zone (`--zone nature…`), else the rest.
     pub fn kind(&self) -> Kind {
-        let every = || {
-            let variants = self.variants.iter().map(|variant| variant.args.as_slice());
-            std::iter::once(self.args.as_slice())
-                .chain(self.tier_args.values().map(Vec::as_slice))
-                .chain(variants)
-        };
-        let fights = |args: &[String]| args.iter().any(|arg| arg == "--arena" || arg == "--replay");
-        let nature = |args: &[String]| {
-            args.windows(2).any(|pair| pair[0] == "--zone" && pair[1].starts_with("nature"))
-        };
-        if every().any(fights) {
+        let fights = |args: &[String]| args.iter().any(|arg| matches!(flag(arg), "--arena" | "--replay"));
+        let nature = |args: &[String]| value(args, "--zone").is_some_and(|zone| zone.starts_with("nature"));
+        if self.arguments().any(fights) {
             Kind::Fights
-        } else if every().any(nature) {
+        } else if self.arguments().any(nature) {
             Kind::Nature
         } else {
             Kind::Rest
@@ -1171,16 +1160,32 @@ impl Run {
 
     /// Whether it runs a day along its walk (`--day-length`), whose phases must start at one hour.
     pub fn runs_the_day(&self) -> bool {
-        self.args.iter().any(|arg| arg == "--day-length")
+        self.arguments().flatten().any(|arg| flag(arg) == "--day-length")
+    }
+
+    pub(super) fn day_on(&self, tier: &str, arm: Option<&Variant>) -> bool {
+        self.args
+            .iter()
+            .chain(self.tier_args.get(tier).into_iter().flatten())
+            .chain(arm.into_iter().flat_map(|variant| &variant.args))
+            .any(|arg| flag(arg) == "--day-length")
+    }
+
+    fn arguments(&self) -> impl Iterator<Item = &[String]> {
+        std::iter::once(self.args.as_slice())
+            .chain(self.tier_args.values().map(Vec::as_slice))
+            .chain(self.variants.iter().map(|variant| variant.args.as_slice()))
     }
 
     /// Its frames a second on the tier called `tier` under `--bench-pace` (M5 Z2): a walk paced at the tier's
     /// frame time, each frame a frame's time as a game's is, so the streamer's waits are read in frames that
     /// last one. `None` unpaced; `Some(0)` for a pace that isn't a count, which the check refuses.
     pub fn pace(&self, tier: &str) -> Option<u32> {
-        let mut args = self.args.iter().chain(self.tier_args.get(tier).into_iter().flatten());
-        args.position(|arg| arg == PACE_FLAG)?;
-        Some(args.next().and_then(|rate| rate.parse().ok()).unwrap_or(0))
+        self.tier_args
+            .get(tier)
+            .and_then(|args| value(args, PACE_FLAG))
+            .or_else(|| value(&self.args, PACE_FLAG))
+            .map(|rate| rate.parse().unwrap_or(0))
     }
 
     /// The arm a pair's others are read against ([`Run::base`]), by its index.
@@ -1191,7 +1196,7 @@ impl Run {
 
     /// Whether any tier's walk is paced: timed work all the same, planned into sittings, even of counts alone.
     pub fn paced(&self) -> bool {
-        self.args.iter().chain(self.tier_args.values().flatten()).any(|arg| arg == PACE_FLAG)
+        self.arguments().flatten().any(|arg| flag(arg) == PACE_FLAG)
     }
 }
 
@@ -1206,6 +1211,19 @@ pub const DEVICE_STARTUP_SECONDS: u32 = 12;
 /// ultimate". Neither is [`Run::judged`]: a `serves: [3]` marks a package's pair, a cost no verdict reads (M5's
 /// meaning, kept), so the fight that ships serves nothing and the cut-in's pair serves 3 as the packages' do.
 pub const EXIT_TEST_3: [&str; 2] = ["fight-ships", "fight-ships-cutin"];
+
+fn flag(arg: &str) -> &str {
+    arg.split_once('=').map_or(arg, |(key, _)| key)
+}
+
+/// The sandbox takes the last occurrence, inline or separate. An absent value is invalid, not an absent flag.
+fn value<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
+    let index = args.iter().rposition(|arg| flag(arg) == key)?;
+    Some(match args[index].split_once('=') {
+        Some((_, inline)) => inline,
+        None => args.get(index + 1).map_or("", String::as_str),
+    })
+}
 
 /// The sandbox's bench paced at a tier's frame rate (M5 Z2).
 const PACE_FLAG: &str = "--bench-pace";
@@ -1276,6 +1294,40 @@ mod tests {
     fn small() -> String {
         // The counting run's `--bench-trace` is the runner's: take it out for the manifest that parses.
         SMALL.replace(r#", "--bench-trace", "x""#, "")
+    }
+
+    #[test]
+    fn a_unit_keeps_the_runners_settings_across_all_argument_layers() {
+        let mut manifest = ScaleBench::parse(&small()).unwrap();
+        let tier = "desktop-low";
+        manifest.runs[1].tier_args.insert(tier.into(), vec!["--size=800x450".into()]);
+        assert!(manifest.check().unwrap_err().contains("--size"));
+        let run = &mut manifest.runs[1];
+        run.tier_args.insert(tier.into(), vec!["--bench-pace=30".into()]);
+        run.args.extend(["--bench-pace".into(), "60".into()]);
+        run.variants[0].args.push("--day-length=935".into());
+        assert!(run.runs_the_day() && run.day_on(tier, Some(&run.variants[0])));
+        assert!(!run.day_on(tier, Some(&run.variants[1])));
+        assert_eq!(run.pace(tier), Some(30));
+        manifest.check().unwrap();
+        for reserved in ["--bench", "--bench-trace=log", "--tier", "--bench-pace=15"] {
+            manifest.runs[1].variants[1].args.push(reserved.into());
+            assert!(manifest.check().unwrap_err().contains(flag(reserved)));
+            manifest.runs[1].variants[1].args.pop();
+        }
+    }
+
+    #[test]
+    fn walks_take_steps_and_load_bounds_are_finite() {
+        let mut manifest = ScaleBench::parse(&small()).unwrap();
+        manifest.tiers[1].steps = 0;
+        assert!(manifest.check().unwrap_err().contains("steps"));
+        manifest.tiers[1].steps = 2;
+        manifest.check().unwrap();
+        manifest.load_limit_ceiling = f32::INFINITY;
+        assert!(manifest.check().unwrap_err().contains("finite"));
+        manifest.load_bound = f32::INFINITY;
+        assert!(manifest.check().unwrap_err().contains("finite"));
     }
 
     /// A committed manifest of `bench/`, by its file's name.
@@ -1837,6 +1889,10 @@ mod tests {
         let tier = &manifest.tiers[3];
         assert_eq!(unit.unwrap().seconds, tier.startup_seconds + 7_600_u32.div_ceil(30));
         assert!(manifest.run("counted").unwrap().pace("desktop-high").is_none());
+        let mut mixed = ScaleBench::parse(&small()).unwrap();
+        mixed.runs[2].tier_args.insert("mobile-low".into(), vec!["--bench-pace=30".into()]);
+        assert!(mixed.units(None).iter().filter(|unit| unit.run == 2).all(|unit| unit.tier == 1));
+        assert!(mixed.counting(None).iter().any(|unit| unit.run == 2 && unit.tier == 0));
         let unpaced = include_str!("../../../../bench/scale.ron")
             .replace("\"--bench-pace\", \"30\"", "\"--bench-pace\"");
         assert!(ScaleBench::parse(&unpaced).unwrap_err().contains("--bench-pace on mobile-low"));

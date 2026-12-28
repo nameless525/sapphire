@@ -4,7 +4,8 @@
 //! `counts`, and `cargo xtask bench-scale` runs `scale`. `measure` reads lines and edges from two captures of one
 //! shot.
 
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -69,7 +70,8 @@ Usage:
       walking nothing, keeping each line's reason and naming each new line, which needs one.
   sapphire_testkit scale plan --manifest <file> [--smoke] [--out <dir>]
   sapphire_testkit scale run --manifest <file> --sandbox <exe> --desktop <dir> --mobile <dir>
-                             --replays <dir> --out <dir> [--smoke] [--sitting <n> | --counts]
+                             --replays <dir> --out <dir> [--smoke] [--sitting <n> | --sittings <first>-<last> | --counts]
+  sapphire_testkit scale calibrate --manifest <file> --out <dir> [--smoke] [--with <unit>]...
   sapphire_testkit scale run --manifest <file> --out <dir> --device <name> [--tier <name>]...
                              [--smoke] --launch <program> [<argument>...]
   sapphire_testkit scale preset --manifest <file> [--device <name>]
@@ -119,6 +121,8 @@ Usage:
       power or counters is marked so. --quick runs the arms at 200 frames at 320x180 and each
       sitting a minute. Only complete steps on the same device and build (xtask's fingerprints)
       and with the same manifests resume. `report` checks the original target and mode.
+  sapphire_testkit golden-mobile-args <goldens> <scene>
+      Resolve one mobile scene for the Android device check. Print each sandbox argument on its own line.
   sapphire_testkit measure <with lines.png> <without lines.png> [--region <x,y,width,height>]
       Measure two captures of one shot, drawn with lines and without (the sandbox's
       --outline-distance 0), over the region or the whole image, in output pixels: the
@@ -140,7 +144,7 @@ Usage:
       in the second ending there. Fails a sequence that doesn't pass.";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = std::env::args_os().skip(1).collect();
     match run(args) {
         Ok(failures) if failures.is_empty() => ExitCode::SUCCESS,
         Ok(failures) => {
@@ -154,13 +158,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
-    match args.first().map(String::as_str) {
-        Some("golden" | "store-shots") => {}
-        Some("golden-needs") => return golden_needs(args.split_off(1)).map(|()| Vec::new()),
+fn run(args: Vec<OsString>) -> Result<Vec<String>, String> {
+    // A capture path need not be Unicode, including the directory containing a frame sequence.
+    match args.first().and_then(|arg| arg.to_str()) {
         Some("measure") => return measure(&args[1..]).map(|()| Vec::new()),
         Some("compare") => return compare(&args[1..]).map(|()| Vec::new()),
         Some("flashes") => return flashes(&args[1..]),
+        _ => {}
+    }
+    let mut args = args
+        .into_iter()
+        .map(|arg| arg.into_string().map_err(|arg| format!("expected a Unicode argument, got {arg:?}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    match args.first().map(String::as_str) {
+        Some("golden" | "store-shots") => {}
+        Some("golden-mobile-args") => return mobile_args(&args[1..]).map(|()| Vec::new()),
+        Some("golden-needs") => return golden_needs(args.split_off(1)).map(|()| Vec::new()),
         Some("counts-needs") => {
             let walks = counts::select(&args[1..])?;
             print_needs(walks.iter().any(|w| w.tour.dev), walks.iter().any(|w| w.is_phone()));
@@ -171,7 +184,7 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
         Some("phone") => return phone(args.split_off(1)),
         _ => {
             return Err(
-                "expected the `golden`, `golden-needs`, `store-shots`, `counts-needs`, `counts`, `scale`, `phone`, `measure`, \
+                "expected the `golden`, `golden-needs`, `golden-mobile-args`, `store-shots`, `counts-needs`, `counts`, `scale`, `phone`, `measure`, \
                  `compare` or `flashes` command"
                     .into(),
             );
@@ -179,7 +192,7 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
     }
     let shots = args.remove(0) == "store-shots";
     let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|i| args.remove(i)).is_some();
-    let mode = if flag("--update") { Mode::Update } else { Mode::Compare };
+    let mode = if !shots && flag("--update") { Mode::Update } else { Mode::Compare };
     let exact = !shots && flag("--exact");
     if exact && mode == Mode::Update {
         return Err("--exact and --update can't be combined".to_owned());
@@ -283,20 +296,26 @@ fn print_needs(dev: bool, mobile: bool) {
 
 /// `counts`: the scale lane's walks against its table.
 fn counts(mut args: Vec<String>) -> Result<Vec<String>, String> {
-    let update = args.iter().position(|arg| arg == "--update").map(|i| args.remove(i)).is_some();
-    let mode = if update { Mode::Update } else { Mode::Compare };
+    let refresh = args.iter().any(|arg| arg == "--refresh");
+    let mode = if !refresh && flag_in(&mut args, "--update") { Mode::Update } else { Mode::Compare };
     let mut value = |name: &str| -> Result<Option<String>, String> {
         let Some(i) = args.iter().position(|arg| arg == name) else { return Ok(None) };
         args.remove(i);
         (i < args.len()).then(|| args.remove(i)).map(Some).ok_or_else(|| format!("{name} needs a value"))
     };
+    if refresh {
+        let mut folders = Vec::new();
+        while let Some(folder) = value("--refresh")? {
+            folders.push(PathBuf::from(folder));
+        }
+        let table = value("--table")?.ok_or("--refresh needs --table")?;
+        let differences = value("--differences")?.ok_or("--refresh needs --differences")?;
+        finish(&args)?;
+        return counts::refresh_differences(table.as_ref(), differences.as_ref(), &folders);
+    }
     let mut walks = Vec::new();
     while let Some(walk) = value("--walk")? {
         walks.push(walk);
-    }
-    let mut folders = Vec::new();
-    while let Some(folder) = value("--refresh")? {
-        folders.push(PathBuf::from(folder));
     }
     let mut named = |name: &str| value(name).map(|found| found.map(PathBuf::from));
     let sandbox = named("--sandbox")?;
@@ -312,15 +331,6 @@ fn counts(mut args: Vec<String>) -> Result<Vec<String>, String> {
     let walk_timeout = value("--walk-timeout")?;
     if let Some(unexpected) = args.first() {
         return Err(format!("unexpected argument `{unexpected}`"));
-    }
-    if !folders.is_empty() {
-        let (Some(table), Some(differences)) = (table, differences) else {
-            return Err("--refresh needs --table and --differences".into());
-        };
-        if update || !walks.is_empty() || sandbox.is_some() || out.is_some() {
-            return Err("--refresh walks nothing: it takes no --update, --walk, --sandbox or --out".into());
-        }
-        return counts::refresh_differences(&table, &differences, &folders);
     }
     let missing = |name: &str| format!("missing {name}");
     let paths = counts::Paths {
@@ -347,6 +357,9 @@ fn phone(mut args: Vec<String>) -> Result<Vec<String>, String> {
     }
     let command = args.remove(0);
     // `--tool` takes every argument after it, its program's own.
+    if command != "run" && args.iter().any(|arg| arg == "--tool") {
+        return Err("--tool goes with phone run".into());
+    }
     let tool = args.iter().position(|arg| arg == "--tool").map(|i| args.split_off(i).split_off(1));
     let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|i| args.remove(i)).is_some();
     let (quick, is_phone) = (flag("--quick"), flag("--phone"));
@@ -404,6 +417,15 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
     let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|i| args.remove(i)).is_some();
     let smoke = flag("--smoke").then_some(scale::manifest::SMOKE);
     let counts = flag("--counts");
+    if counts && command != "run" {
+        return Err("--counts goes with scale run".into());
+    }
+    if smoke.is_some() && matches!(command.as_str(), "preset" | "studio") {
+        return Err(format!("scale {command} takes no --smoke"));
+    }
+    if launch.is_some() && command != "run" {
+        return Err("--launch goes with scale run".into());
+    }
     let mut value = |name: &str| -> Result<Option<String>, String> {
         let Some(i) = args.iter().position(|arg| arg == name) else { return Ok(None) };
         args.remove(i);
@@ -444,6 +466,9 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
             scale::run_on_device(&manifest, &out, &device, &tiers, &launch, smoke)
         }
         ("preset", device) => {
+            if out.is_some() {
+                return Err("scale preset takes no --out".into());
+            }
             finish(&args)?;
             let preset = match device {
                 None => &manifest.preset,
@@ -591,12 +616,47 @@ fn whole_seconds(flag: &str, text: &str) -> Result<Duration, String> {
     }
 }
 
+/// Android uses `compare`'s default gates and bundles the mobile cook without external fixture paths.
+#[allow(clippy::print_stdout, reason = "one argument per line for xtask")]
+fn mobile_args(args: &[String]) -> Result<(), String> {
+    let [dir, name] = args else { return Err("golden-mobile-args expects a directory and scene".into()) };
+    let scene = scenes::scenes(dir.as_ref())?
+        .into_iter()
+        .find(|scene| &scene.name == name)
+        .ok_or_else(|| format!("no golden scene {name}"))?;
+    if scene.cook != scenes::Cook::Mobile
+        || scene.thresholds != Thresholds::default()
+        || scene
+            .args
+            .iter()
+            .any(|arg| arg.is_empty() || arg.contains(['\r', '\n']) || arg.starts_with("tests/"))
+    {
+        return Err(format!(
+            "{name} requires a mobile scene with default gates and self-contained arguments"
+        ));
+    }
+    for arg in scene.args {
+        println!("{arg}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_android_pair_uses_the_committed_mobile_scenes_and_default_gates() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden");
+    for scene in ["cook-face-mobile-low", "cook-pit-mobile-low"] {
+        mobile_args(&[dir.to_owned(), scene.to_owned()]).unwrap();
+    }
+    assert!(mobile_args(&[dir.to_owned(), "water-falls-mobile-low".to_owned()]).is_err());
+}
+
 /// `measure`: prints one line of the two captures' lines and edges.
 #[allow(clippy::print_stdout, reason = "the line is the command's output, for scripts to read")]
-fn measure(args: &[String]) -> Result<(), String> {
+fn measure(args: &[OsString]) -> Result<(), String> {
     let (paths, region) = match args {
         [with, without] => ([with, without], None),
         [with, without, flag, region] if flag == "--region" => {
+            let region = region.to_str().ok_or("--region expects text")?;
             ([with, without], Some(region.parse::<Region>()?))
         }
         _ => return Err("measure expects two captures and an optional --region".into()),
@@ -619,7 +679,7 @@ fn measure(args: &[String]) -> Result<(), String> {
 
 /// `compare`: prints one line of FLIP's numbers for a capture against a reference.
 #[allow(clippy::print_stdout, reason = "the line is the command's output, for scripts to read")]
-fn compare(args: &[String]) -> Result<(), String> {
+fn compare(args: &[OsString]) -> Result<(), String> {
     let [reference, capture] = args else { return Err("compare expects a reference and a capture".into()) };
     let thresholds = Thresholds::default();
     let comparison = golden::compare(&read(reference)?, &read(capture)?, &thresholds)
@@ -638,19 +698,22 @@ fn compare(args: &[String]) -> Result<(), String> {
 /// `flashes`: prints one line of WCAG 2.3.1's flash tests over a directory of frames, in the
 /// order of their names, and fails a sequence that doesn't pass.
 #[allow(clippy::print_stdout, reason = "the line is the command's output, for scripts to read")]
-fn flashes(args: &[String]) -> Result<Vec<String>, String> {
+fn flashes(args: &[OsString]) -> Result<Vec<String>, String> {
     let (mut dir, mut rate, mut length, mut trace) = (None, 60, None, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut number = |flag: &str, what: &str| {
             let value = args.next().ok_or_else(|| format!("{flag} expects {what}"))?;
-            value.parse::<u32>().map_err(|_| format!("invalid {flag} {value:?}: expected {what}"))
+            value
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or_else(|| format!("invalid {flag} {value:?}: expected {what}"))
         };
-        match arg.as_str() {
-            "--trace" => trace = true,
-            "--rate" => rate = number("--rate", "frames a second")?,
-            "--frames" => length = Some(number("--frames", "the sequence's length in frames")?),
-            _ if dir.is_none() && !arg.starts_with("--") => dir = Some(arg),
+        match arg.to_str() {
+            Some("--trace") => trace = true,
+            Some("--rate") => rate = number("--rate", "frames a second")?,
+            Some("--frames") => length = Some(number("--frames", "the sequence's length in frames")?),
+            _ if dir.is_none() && !arg.as_encoded_bytes().starts_with(b"--") => dir = Some(Path::new(arg)),
             _ => {
                 return Err(
                     "flashes expects a directory of frames, an optional --rate, --frames and --trace".into(),
@@ -659,18 +722,20 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         }
     }
     let Some(dir) = dir else { return Err("flashes expects a directory of frames".into()) };
-    let entries = std::fs::read_dir(dir).map_err(|error| format!("{dir}: {error}"))?;
+    let entries = std::fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let dir = dir.display();
     let mut frames = entries
         .map(|entry| entry.map(|entry| entry.path()).map_err(|error| format!("{dir}: {error}")))
         .collect::<Result<Vec<_>, _>>()?;
     frames.retain(|path| path.extension().is_some_and(|extension| extension == "png"));
     sort_frames(&mut frames);
-    let Some(first) = frames.first() else { return Err(format!("{dir} has no .png frames")) };
-    let first = read(&first.to_string_lossy())?;
+    let Some((path, rest)) = frames.split_first() else { return Err(format!("{dir} has no .png frames")) };
+    let first = Image::read_png(path).map_err(|error| error.to_string())?;
     let mut analyser =
         FlashAnalyser::new(first.width, first.height, rate).map_err(|error| error.to_string())?;
-    for path in &frames {
-        let frame = read(&path.to_string_lossy())?;
+    analyser.push(&first).map_err(|error| format!("{}: {error}", path.display()))?;
+    for path in rest {
+        let frame = Image::read_png(path).map_err(|error| error.to_string())?;
         analyser.push(&frame).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     let report = analyser.report(length).map_err(|error| format!("{dir}: {error}"))?;
@@ -678,7 +743,19 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         let [general, red] = analyser.trace();
         for (frame, (general, red)) in general.iter().zip(red).enumerate() {
             if general.transition || red.transition {
-                println!("trace frame={frame} general={} red={}", general.most, red.most);
+                let direction = |ways: [bool; 2], up: &'static str, down: &'static str| match ways {
+                    [true, true] => "both",
+                    [true, false] => up,
+                    [false, true] => down,
+                    _ => "-",
+                };
+                println!(
+                    "trace frame={frame} general={} red={} luminance={} saturated_red={}",
+                    general.most,
+                    red.most,
+                    direction(general.directions, "rise", "fall"),
+                    direction(red.directions, "to", "from"),
+                );
             }
         }
         for (test, verdict) in [("general", report.general), ("red", report.red)] {
@@ -710,9 +787,60 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         at(&report.red),
         if report.passes() { "pass" } else { "fail" },
     );
+    if !report.passes() {
+        eprintln!(
+            "The transition count is conservative. Separate areas changing in the same direction can count in succession. See --trace for directions."
+        );
+    }
     Ok(if report.passes() { Vec::new() } else { vec![format!("{dir} fails WCAG 2.3.1's flash tests")] })
 }
 
-fn read(path: &str) -> Result<Image, String> {
-    Image::read_png(path.as_ref()).map_err(|error| error.to_string())
+fn read(path: &OsStr) -> Result<Image, String> {
+    Image::read_png(Path::new(path)).map_err(|error| error.to_string())
+}
+
+#[test]
+fn options_belong_to_the_command_that_uses_them() {
+    for (line, unused) in [
+        ("store-shots --sandbox x --content x --tests x --out x --update", "--update"),
+        ("counts --refresh x --table x --differences x --walk-timeout bad", "--walk-timeout"),
+        ("phone report --tool x", "--tool"),
+        ("scale plan --counts", "--counts"),
+        ("scale preset --smoke", "--smoke"),
+    ] {
+        let error = run(line.split_whitespace().map(OsString::from).collect()).unwrap_err();
+        assert!(error.contains(unused), "{line}: {error}");
+    }
+    for form in ["scale calibrate", "--with <unit>", "--sittings <first>-<last>"] {
+        assert!(USAGE.contains(form));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn frame_paths_are_native_but_numeric_flags_require_text() {
+    use std::os::unix::ffi::OsStringExt;
+    let raw = OsString::from_vec(vec![0xff]);
+    let error = run(vec!["flashes".into(), raw.clone(), "--rate".into(), raw]).unwrap_err();
+    assert!(error.contains("invalid --rate"), "{error}");
+}
+
+// Linux accepts arbitrary bytes in the directory and file names.
+#[cfg(target_os = "linux")]
+#[test]
+fn distinct_frame_names_with_the_same_lossy_text_open_different_images() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir()
+        .join(format!("testkit-flashes-{}", std::process::id()))
+        .with_extension(OsStr::from_bytes(b"\xff"));
+    std::fs::create_dir(&dir).unwrap();
+    let raw = dir.join(OsStr::from_bytes(b"frame-\xff.png"));
+    let unicode = dir.join("frame-\u{fffd}.png");
+    assert_eq!(raw.to_string_lossy(), unicode.to_string_lossy());
+    Image { width: 1, height: 1, rgba: vec![0; 4] }.write_png(&raw).unwrap();
+    Image { width: 2, height: 1, rgba: vec![0; 8] }.write_png(&unicode).unwrap();
+    let result = run(vec!["flashes".into(), dir.clone().into_os_string(), "--rate".into(), "2".into()]);
+    std::fs::remove_dir_all(dir).unwrap();
+    let error = result.unwrap_err();
+    assert!(error.contains("a frame of (1, 1) in a sequence of (2, 1)"), "{error}");
 }

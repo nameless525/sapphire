@@ -1,17 +1,17 @@
 use std::sync::Arc;
 
-use sapphire_assets::AssetId;
-use sapphire_assets::clip::{
+use sapphire_core::Name;
+use sapphire_math::{Quat, Transform, Vec3};
+use sapphire_pose_formats::clip::{
     ArchivedClip, Clip, DEFAULT_RATE, PackedRotation, RotationTrack, WeightRange, WeightTrack,
 };
-use sapphire_assets::graph::v2::{AnimGraph, GraphProgram};
-use sapphire_assets::rig::{
+use sapphire_pose_formats::graph::v2::{AnimGraph, GraphProgram};
+use sapphire_pose_formats::rig::{
     CharacterRig, Expression, ExpressionOverride, ExpressionPreset, HumanBone, HumanoidJoint,
     MorphTargetWeight,
 };
-use sapphire_assets::skeleton::{ArchivedSkeleton, Joint, JointTransform, Skeleton};
-use sapphire_core::Name;
-use sapphire_math::{Quat, Transform, Vec3};
+use sapphire_pose_formats::skeleton::{ArchivedSkeleton, Joint, JointTransform, Skeleton};
+use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 
 use super::*;
@@ -2574,7 +2574,7 @@ fn test_body<'a>(
     source: &'a [(AssetId, &'a ArchivedClip)],
     legs: &[(HumanBone, usize); 8],
 ) -> FixedBody<&'a [(AssetId, &'a ArchivedClip)]> {
-    use sapphire_assets::rig::{Constraint, ConstraintKind};
+    use sapphire_pose_formats::rig::{Constraint, ConstraintKind};
     let constraint = Constraint { joint: 4, source: ARM, weight: 1.0, kind: ConstraintKind::Rotation };
     let pose = CharacterPose::new(fixture.skeleton(), &[], &[constraint], vec![0.0, 0.0, 0.0])
         .with_morph_names(vec!["rest".into(), "blink".into(), "sleeve".into()]);
@@ -2997,7 +2997,7 @@ fn legacy_sparse_draw_can_skip_descent_preparation_before_the_same_touchdown() {
 
 #[test]
 fn protected_body_closure_includes_transitive_cross_branch_constraint_sources() {
-    use sapphire_assets::rig::{AimAxis, Constraint, ConstraintKind};
+    use sapphire_pose_formats::rig::{AimAxis, Constraint, ConstraintKind};
     let (fixture, legs) = body_fixture();
     let source = fixture.source();
     let helper = 4;
@@ -3045,7 +3045,7 @@ fn protected_body_closure_includes_transitive_cross_branch_constraint_sources() 
 
 #[test]
 fn cosmetic_finish_runs_unprotected_constraints_and_preserves_authoritative_bits() {
-    use sapphire_assets::rig::{AimAxis, Constraint, ConstraintKind};
+    use sapphire_pose_formats::rig::{AimAxis, Constraint, ConstraintKind};
     let fixture = fixture();
     let source = fixture.source();
     let body_helper = 4;

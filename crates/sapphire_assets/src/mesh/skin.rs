@@ -1,9 +1,9 @@
 //! Skins: which skeleton a mesh deforms with, its skinning palette and each vertex's influences.
 
-use bytemuck::{Pod, Zeroable};
-
-use super::encoding::{pack_u16, packed, unpack_u16};
+use super::encoding::{pack_u16, unpack_u16};
 use crate::AssetId;
+use crate::skeleton::SkinBind;
+use sapphire_serialize::packed;
 
 /// Joint influences each vertex keeps.
 pub const MAX_INFLUENCES: usize = 4;
@@ -35,17 +35,6 @@ pub struct Skin {
     pub joint_count: u32,
     pub binds: Vec<SkinBind>,
     pub influences: Influences,
-}
-
-/// One skinning-palette entry: the joint it follows, and the matrix that takes bind-space
-/// positions into that joint's space.
-#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-#[rkyv(derive(Debug))]
-pub struct SkinBind {
-    /// An index into the skeleton's joints, below [`Skin::joint_count`].
-    pub joint: u16,
-    /// Column-major, as in glTF.
-    pub inverse_bind_matrix: [[f32; 4]; 4],
 }
 
 /// Every vertex's influences, in one of two widths of palette index.

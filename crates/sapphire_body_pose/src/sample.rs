@@ -1,13 +1,13 @@
 //! Sampling: what a clip says a skeleton's joints and morph targets hold at a position.
 //!
 //! Plain functions over the cooked formats, with no state between calls: the same arguments give
-//! the same bits, and a jump costs what a step costs (the [`clip`](sapphire_assets::clip) module's
+//! the same bits, and a jump costs what a step costs (the [`clip`](sapphire_pose_formats::clip) module's
 //! docs say why there is no cursor). A move's per-tick tables don't come through here: see the
 //! [crate docs](crate).
 
-use sapphire_assets::clip::ArchivedClip;
-use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_math::{Quat, Transform, Vec3};
+use sapphire_pose_formats::clip::ArchivedClip;
+use sapphire_pose_formats::skeleton::ArchivedSkeleton;
 
 use crate::pose_math::PoseMath;
 
@@ -105,7 +105,7 @@ pub fn root_motion(clip: &ArchivedClip, position: f32) -> Option<Transform> {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
+    use sapphire_pose_formats::skeleton::{Joint, JointTransform, Skeleton};
 
     use super::*;
 

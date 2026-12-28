@@ -1,7 +1,7 @@
 //! Canonical graph-history fields. This byte order is independent of Rust struct layout.
 
-use sapphire_assets::graph::v2::TraversalMode;
 use sapphire_math::{Affine3A, Transform, Vec2, Vec3};
+use sapphire_pose_formats::graph::v2::TraversalMode;
 
 use super::{Frame, GraphInput, GraphPlayer, Layers};
 

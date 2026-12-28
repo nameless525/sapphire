@@ -17,10 +17,10 @@
 //! aren't morphs, so for a look-at of bones the face layer's share comes back in through
 //! [`GraphPlayer::set_eyes_share`](super::GraphPlayer::set_eyes_share).
 
-use sapphire_assets::graph::Eyes;
-use sapphire_assets::rig::{ArchivedCharacterRig, HumanBone};
-use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_math::{Quat, det};
+use sapphire_pose_formats::graph::Eyes;
+use sapphire_pose_formats::rig::{ArchivedCharacterRig, HumanBone};
+use sapphire_pose_formats::skeleton::ArchivedSkeleton;
 
 use super::GraphBindError;
 use crate::character::CharacterPose;

@@ -18,31 +18,16 @@
 
 use sapphire_core::Name;
 use sapphire_moves::{MoveSet, MoveSetDocument};
-use sapphire_serialize::AssetId;
-use sapphire_timeline::{TimelineDocument, TimelineSimulation};
+use sapphire_timeline::TimelineDocument;
 
 use super::document::NAMED_DOCUMENTS;
 use super::scenario::ScenarioError;
-use crate::simulation::Simulation;
+use crate::Simulation;
 
 /// What a cinematic's document ends with.
 const TIMELINE: &str = ".timeline.ron";
 
-/// A move's cinematic, as a fight loads it: the name its moves give it, and its simulation half.
-#[derive(Clone, Debug)]
-pub struct Cinematic {
-    name: &'static str,
-    timeline: TimelineSimulation,
-    asset: Option<AssetId>,
-}
-
-impl Cinematic {
-    /// The name its moves give it: its document's, before `.timeline.ron`.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        self.name
-    }
-}
+pub use sapphire_simulation::fight::Cinematic;
 
 /// Every cinematic `sets` name, each a set and the document it comes from, from the repository's root: see
 /// the [module docs](self). Reads each from this build's documents.
@@ -58,15 +43,7 @@ pub fn add_cinematics<'a>(
     sim: &mut Simulation,
     sets: impl IntoIterator<Item = (&'a str, &'a MoveSet)>,
 ) -> Result<(), ScenarioError> {
-    load(sim, &cinematics_of(sets)?)
-}
-
-/// Loads `cinematics` into `sim`, in their order.
-pub(super) fn load(sim: &mut Simulation, cinematics: &[Cinematic]) -> Result<(), ScenarioError> {
-    for cinematic in cinematics {
-        sim.add_cinematic_asset(cinematic.name, cinematic.timeline.clone(), cinematic.asset)?;
-    }
-    Ok(())
+    Cinematic::load(sim, &cinematics_of(sets)?)
 }
 
 /// [`cinematics_of`], among `documents`, each `(path, text)`.
@@ -96,7 +73,7 @@ pub(super) fn cinematics_among<'a>(
                 .find(|(path, _)| *path == sidecar)
                 .map(|(_, text)| super::document::id_in(text, &sidecar))
                 .transpose()?;
-            found.push((name, Cinematic { name: stem, timeline, asset }));
+            found.push((name, Cinematic::new(stem, timeline, asset)));
         }
     }
     Ok(found.into_iter().map(|(_, cinematic)| cinematic).collect())
@@ -126,7 +103,7 @@ mod tests {
     use sapphire_moves::MoveSetDocument;
 
     use super::*;
-    use crate::simulation::SimConfig;
+    use crate::SimConfig;
 
     const MOVES: &str = include_str!("../../../sapphire_moves/test_content/slice.moves.ron");
     const ULTIMATE: &str = include_str!("../../../../content/combat/player/ultimate.timeline.ron");
@@ -159,13 +136,13 @@ mod tests {
         assert_eq!(names, ["finisher", "ultimate"], "in the order the set names them");
         let finisher = TimelineDocument::from_ron(FINISHER).expect("reads").cook().expect("cooks");
         assert_eq!(
-            found[0].timeline.digest(),
+            found[0].timeline().digest(),
             finisher.simulation.digest(),
             "this folder's, not the other's"
         );
 
         let mut sim = Simulation::new(SimConfig::default());
-        load(&mut sim, &found).expect("loads");
+        Cinematic::load(&mut sim, &found).expect("loads");
         sim.add_move_set(set);
         sim.check_cinematics().expect("both are loaded");
     }
@@ -181,7 +158,7 @@ mod tests {
 
         let hash = |sets: [(&'static str, &MoveSet); 2]| {
             let mut sim = Simulation::new(SimConfig::default());
-            load(&mut sim, &cinematics_among(sets, &DOCUMENTS).expect("found")).expect("loads");
+            Cinematic::load(&mut sim, &cinematics_among(sets, &DOCUMENTS).expect("found")).expect("loads");
             sim.tables_hash()
         };
         assert_eq!(hash([(FIGHT, &a), (FIGHT, &b)]), hash([(FIGHT, &a), (FIGHT, &b)]));

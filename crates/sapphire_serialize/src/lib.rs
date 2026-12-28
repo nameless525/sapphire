@@ -27,6 +27,7 @@ pub mod cooked;
 pub mod document;
 pub mod header;
 mod id;
+mod packed;
 pub mod save;
 
 pub use cooked::{CookedError, access, access_unchecked, to_cooked};

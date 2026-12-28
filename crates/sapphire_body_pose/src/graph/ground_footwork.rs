@@ -1,8 +1,8 @@
 //! Hero starts and stops. The key poses author the body above the legs. The matching footwork
 //! owns the two world-space sole paths and the clock on which the receiving gait begins.
 
-use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_math::ease::smoothstep;
+use sapphire_pose_formats::skeleton::ArchivedSkeleton;
 
 use super::{
     ClipSource, Frame, GraphBinding, GraphInput, GraphPlayer, JointMask, Moment, Motion, PoseMath, Transform,

@@ -5,12 +5,12 @@ A test is ignored because a plain `cargo test` can't run it: it needs a GPU, a c
 person. That made it easy to forget: the editor's cook tests and most of the viewport's stood unrun for a
 milestone. So each must be one of:
 
-- **run by CI,** found by reading the workflows: the GPU tests' shards, which list every ignored test of the
+- **run automatically by CI,** including schedules and reachable reusable workflows: the GPU tests' shards, which list every ignored test of the
   packages they build (`gpu_test_shards.py`), an App tests step (`app_tests_bundle.py run`, its filters applied as
   libtest applies them), or a step's own `cargo test ... -- --ignored` (the nightly `Nightly GPU tests (metal)` among
   them), its packages, targets, filters and skips read as the shell reads the step;
 - or **in the table,** `.github/ignored-tests.txt`, which says where it runs, and this test checks what it says:
-  - `workflow <file>`: that workflow names the test or runs its target with `--ignored` (a nightly lane);
+  - `workflow <file>`: that workflow names the test or runs its target with `--ignored` (including manual lanes);
   - `runbook <doc>`: that document names the test, as a step a person runs;
   - `prints`: it asserts nothing worth a lane, and its `#[ignore]` reason says so (`print`, `measure`);
   - `by-hand`: a person runs it to change the tree, never a lane, and its reason says it `writes`.
@@ -20,6 +20,7 @@ A table entry that matches nothing fails too, so a renamed or removed test takes
 """
 
 from fnmatch import fnmatchcase
+from functools import cache
 from pathlib import Path
 import re
 import shlex
@@ -27,21 +28,19 @@ import subprocess
 import tomllib
 import unittest
 
-from test_ci_steps import ROOT, commands, names, runs
+from test_ci_steps import ROOT, commands, job_body, names, runs, rust_functions
 from test_flash_lanes import workspace
 
 TABLE = ROOT / ".github/ignored-tests.txt"
 WORKFLOWS = ROOT / ".github/workflows"
 CI = WORKFLOWS / "ci.yml"
-# An attribute line (it starts with `#[`) holding `ignore`, alone or with a reason, on its own, after `#[test]` on
-# the same line, or inside a `cfg_attr`, as rustc reads them all.
-ATTRIBUTE = re.compile(r"^\s*#\[")
 IGNORE = re.compile(r'(?:#\[\s*|\bcfg_attr\(.*,\s*)ignore\b(?:\s*=\s*"((?:[^"\\]|\\.)*)")?\s*[\])]')
-FUNCTION = re.compile(r"(?:^|\]\s*)\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)")
-# A test made by a macro: its name is the macro's argument, not a name this can run.
-MACRO_FUNCTION = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+\$")
 # Cargo's options that take a value, so what follows isn't a filter.
-CARGO_VALUED = {"-p", "--package", "--test", "--features", "-F", "--target", "--profile", "--manifest-path", "-j"}
+CARGO_VALUED = {
+    "-p", "--package", "--test", "--bin", "--example", "--bench", "--features", "-F",
+    "--target", "--target-dir", "--profile", "--manifest-path", "-j", "--jobs",
+    "--config", "--color", "--message-format", "--exclude", "-Z",
+}
 PRINTS = re.compile(r"print|measure", re.I)
 BY_HAND = re.compile(r"writes", re.I)
 
@@ -50,35 +49,25 @@ def ignored_in(name: str, lines: list[str]) -> tuple[list[tuple[str, str, str]],
     """The `#[ignore]`d tests among `lines` of the file `name` (each its file, its function and its reason), and an
     #[ignore] this can't name a test for: one with no plain `fn` after it, such as a macro's `fn $name`."""
     found, unnamed = [], []
-    for index, line in enumerate(lines):
-        if not ATTRIBUTE.match(line):
-            continue
-        end = index
-        while "]" not in lines[end] and end + 1 < len(lines):
-            end += 1
-        attribute = " ".join(lines[index:end + 1])
-        match = IGNORE.search(attribute)
-        if not match:
-            continue
-        function = None
-        for later in [attribute, *lines[end + 1:end + 12]]:
-            if MACRO_FUNCTION.match(later):
-                break
-            if m := FUNCTION.search(later):
-                function = m.group(1)
-                break
-        if function is None:
-            unnamed.append(f"{name}:{index + 1}: an #[ignore] with no plain fn after it")
-            continue
-        found.append((name, function, match.group(1) or ""))
+    code = "\n".join(lines)
+    if "ignore" in code:
+        for test, attributes in rust_functions(ROOT / name, code):
+            for offset, attr in attributes:
+                if not (match := IGNORE.search(" ".join(attr.splitlines()))):
+                    continue
+                if not test or "$" in test:
+                    line = code.count("\n", 0, offset) + 1
+                    unnamed.append(f"{name}:{line}: an #[ignore] with no plain fn after it")
+                else:
+                    found.append((name, test, match.group(1) or ""))
     return found, unnamed
 
 
 def ignored_tests() -> tuple[list[tuple[str, str, str]], list[str]]:
     """Every `#[ignore]`d test in the workspace's tracked sources, and every #[ignore] that names none."""
-    files = subprocess.run(["git", "ls-files", "*.rs"], cwd=ROOT, capture_output=True, text=True, check=True)
+    files = subprocess.run(["git", "ls-files", "-z", "*.rs"], cwd=ROOT, capture_output=True, text=True, check=True)
     found, unnamed = [], []
-    for name in files.stdout.split():
+    for name in files.stdout.split("\0")[:-1]:
         tests, missed = ignored_in(name, (ROOT / name).read_text(encoding="utf-8").splitlines())
         found += tests
         unnamed += missed
@@ -108,14 +97,36 @@ def package_dirs() -> dict[str, str]:
 
 
 LIB = ""
-"""The key `targets_of` gives a library's or a binary's sources, and a `--lib` or `--bins` run."""
+# Keep integration-test names plain. Cargo can also build a binary with the
+# very same name. Its test harness belongs to a distinct target.
+TARGETS = {"--bin": "bin:", "--example": "example:", "--bench": "bench:", "--test": ""}
+GROUPS = {"--bins": "bin:*", "--examples": "example:*", "--benches": "bench:*", "--lib": LIB}
 
 
+@cache
 def targets_of(path: str) -> set[str]:
-    """The test targets a file is built into: its integration test's (`tests/<t>.rs`, `tests/<t>/main.rs` and that
-    folder's files), each target whose file declares a shared module folder (`mod foliage_cook;` for
-    `tests/foliage_cook/`), or [`LIB`] for a library's or a binary's sources."""
+    """The targets compiling this file, including a test shared by several harnesses."""
     parts = path.split("/")
+    if "src" in parts:
+        at = parts.index("src")
+        rest = parts[at + 1:]
+        if rest[0] == "bin":
+            return {"bin:" + rest[1].removesuffix(".rs")}
+        package = ROOT.joinpath(*parts[:at])
+        manifest = package / "Cargo.toml"
+        if manifest.is_file():
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            for target in data.get("bin", []):
+                if target.get("path") == "/".join(parts[at:]):
+                    return {"bin:" + target["name"]}
+            if rest == ["main.rs"]:
+                return {"bin:" + data["package"]["name"]}
+        if rest == ["main.rs"]:
+            return {"bin:" + parts[at - 1]}
+        return {LIB}
+    for folder, prefix in [("examples", "example:"), ("benches", "bench:")]:
+        if folder in parts:
+            return {prefix + parts[parts.index(folder) + 1].removesuffix(".rs")}
     if "tests" not in parts:
         return {LIB}
     at = parts.index("tests")
@@ -137,14 +148,31 @@ def package_of(path: str, dirs: dict[str, str]) -> str | None:
     return next((directory for directory in dirs.values() if path.startswith(directory + "/")), None)
 
 
+def has_dev(arguments: list[str]) -> bool:
+    """Check the shared dev feature the suites request for all selected packages."""
+    for index, token in enumerate(arguments):
+        flag, _, value = token.partition("=")
+        if flag in ("-F", "--features") and "dev" in re.split(r"[,\s]+", value or arguments[index + 1]):
+            return True
+    return "--all-features" in arguments
+
+
+DEV_LIBS = {"sapphire_sandbox", "sapphire_stage", "game_combat", "game_ui"}
+DEV_SANDBOX_TESTS = {"audio_link", "capture_sequence", "live_tuning", "replays", "terrain_link"}
+
+
 def app_builds(text: str, dirs: dict[str, str]) -> dict[str, set[str]]:
     """The App tests producer's builds: each `--test` target and the packages' directories it's built from."""
     built: dict[str, set[str]] = {}
-    job = "".join(re.findall(r"^  app-tests-build:\n((?:(?:    .*)?\n)*)", text, re.M))
-    for line in job.splitlines():
-        packages = [dirs[package] for package in re.findall(r"--package (\w+)", line)]
+    for line in commands(job_body(text, "app-tests-build")):
+        if not line.startswith("tests "):
+            continue
+        packages = re.findall(r"--package (\w+)", line)
         for target in re.findall(r"--test (\w+)", line):
-            built.setdefault(target, set()).update(packages)
+            for package in packages:
+                if package == "sapphire_sandbox" and target in DEV_SANDBOX_TESTS and not has_dev(shlex.split(line)):
+                    continue
+                built.setdefault(target, set()).add(dirs[package])
     return built
 
 
@@ -152,51 +180,86 @@ def gpu_shard_scopes(text: str, dirs: dict[str, str]) -> list[tuple[str, bool]]:
     """What the GPU tests' shards run: each built package's directory and whether its integration tests come too
     (`--tests`) or its library's alone (`--lib`). Every ignored test there is listed and run."""
     scopes = []
-    jobs = re.findall(r"^  gpu-tests-build:\n((?:(?:    .*)?\n)*)", text, re.M)
-    for line in "".join(jobs).splitlines():
-        if "cargo test" not in line or "--no-run" not in line:
+    for line in commands(job_body(text, "gpu-tests-build")):
+        if not line.startswith("cargo test ") or "--no-run" not in line:
             continue
         everything = " --tests " in f" {line} "
         for package in re.findall(r"--package (\w+)", line):
+            if package in DEV_LIBS and not has_dev(shlex.split(line)):
+                continue
             scopes.append((dirs[package], everything))
     return scopes
+
+
+def cargo_commands(text: str):
+    """Expand the WARP smoke tests' two positional arguments and stop at a tee pipeline."""
+    steps = commands(text)
+    for command in steps:
+        if not command.startswith("cargo ") or "ignored" not in command:
+            continue
+        tokens = shlex.split(command)
+        if "|" in tokens:
+            tokens = tokens[:tokens.index("|")]
+        if "$1" in tokens and "$2" in tokens:
+            for step in steps:
+                if step.startswith("live_edit "):
+                    _, target, name = shlex.split(step)
+                    bindings = {"$1": target, "$2": name}
+                    yield [bindings.get(token, token) for token in tokens]
+        else:
+            yield tokens
 
 
 def step_runs(
     text: str, dirs: dict[str, str]
 ) -> list[tuple[set[str] | None, set[str] | None, list[str], list[str], bool]]:
     """Each step's own `cargo test ... -- --ignored`, folded or continued as the shell reads it: its packages'
-    directories (None for the workspace), its targets (None for every one; [`LIB`] for `--lib` or `--bins`), its
+    directories (None for the workspace), its targets (None for every one), its
     filters, what it skips and whether they're exact."""
     found = []
-    for command in commands(text):
-        if not command.startswith("cargo ") or "--ignored" not in command:
+    for tokens in cargo_commands(text):
+        if "test" not in tokens or "--" not in tokens:
             continue
-        tokens = shlex.split(command)
-        if "test" not in tokens:
+        split = tokens.index("--")
+        cargo, rest = tokens[tokens.index("test") + 1:split], tokens[split + 1:]
+        if "--no-run" in cargo or not {"--ignored", "--include-ignored"}.intersection(rest) or "--list" in rest:
             continue
-        packages, targets, filters, after, every = set(), set(), [], None, False
-        for token in tokens[tokens.index("test") + 1:]:
-            if after:
-                if after in ("-p", "--package"):
-                    packages.add(dirs[token])
-                elif after == "--test":
-                    targets.add(token)
-                after = None
-            elif token in CARGO_VALUED:
-                after = token
-            elif token in ("--lib", "--bins"):
-                targets.add(LIB)
-            elif token == "--tests":
+        packages, targets, filters, every = set(), set(), [], False
+        excluded = set()
+        options = iter(cargo)
+        for token in options:
+            flag, equals, value = token.partition("=")
+            if flag in CARGO_VALUED:
+                if not equals:
+                    value = next(options)
+                if flag in ("-p", "--package"):
+                    packages.add(dirs[value])
+                elif flag == "--exclude":
+                    excluded.add(dirs[value])
+                elif flag in TARGETS:
+                    targets.add(TARGETS[flag] + value)
+            elif flag in GROUPS:
+                targets.add(GROUPS[flag])
+            elif flag == "--tests":
+                targets.update((LIB, "bin:*", "integration:*"))
+            elif flag == "--all-targets":
                 every = True
-            elif token == "--":
-                break
+            elif flag == "--doc":
+                targets.add("doc:*")
             elif not token.startswith("-"):
                 filters.append(token)
-        rest = tokens[tokens.index("--") + 1:] if "--" in tokens else []
+        if not has_dev(cargo):
+            if dirs.get("sapphire_sandbox") in packages and targets & DEV_SANDBOX_TESTS:
+                targets -= DEV_SANDBOX_TESTS
+                if not targets:
+                    continue
+            if LIB in targets and any(dirs.get(package) in packages for package in DEV_LIBS):
+                continue
         skips = [rest[i + 1] for i, argument in enumerate(rest[:-1]) if argument == "--skip"]
+        skips.extend(arg.split("=", 1)[1] for arg in rest if arg.startswith("--skip="))
         filters += [name for name in names(rest) if name not in skips]
-        found.append((packages or None, None if every or not targets else targets, filters, skips, "--exact" in rest))
+        selected = (packages or set(dirs.values())) - excluded if excluded else packages or None
+        found.append((selected, None if every or not targets else targets, filters, skips, "--exact" in rest))
     return found
 
 
@@ -209,15 +272,22 @@ def matches(test: str, filters: list[str], skips: list[str], exact: bool) -> boo
     return (not filters or any(hit(name) for name in filters)) and not any(hit(name) for name in skips)
 
 
+@cache
+def lanes(text: str, directories: tuple[tuple[str, str], ...]):
+    """Parse a workflow once for all tests that may run there."""
+    dirs = dict(directories)
+    return gpu_shard_scopes(text, dirs), app_builds(text, dirs), runs(text), step_runs(text, dirs)
+
+
 def run_by_ci(path: str, test: str, text: str, dirs: dict[str, str]) -> bool:
     """Whether a CI job runs the ignored test `test` of `path`."""
     targets = targets_of(path)
     package = package_of(path, dirs)
-    for directory, everything in gpu_shard_scopes(text, dirs):
+    gpu, built, app, cargo = lanes(text, tuple(dirs.items()))
+    for directory, everything in gpu:
         if package == directory and (everything or LIB in targets):
             return True
-    built = app_builds(text, dirs)
-    for name, arguments in runs(text):
+    for name, arguments in app:
         if "--ignored" not in arguments or name not in targets or package not in built.get(name, set()):
             continue
         exact = "--exact" in arguments
@@ -225,14 +295,89 @@ def run_by_ci(path: str, test: str, text: str, dirs: dict[str, str]) -> bool:
         filters = [name for name in names(arguments) if name not in skips]
         if matches(test, filters, skips, exact):
             return True
-    for packages, chosen, filters, skips, exact in step_runs(text, dirs):
+    for packages, chosen, filters, skips, exact in cargo:
         if packages is not None and package not in packages:
             continue
-        if chosen is not None and not chosen & targets:
-            continue
+        if chosen is not None and not targets & chosen:
+            groups = {target.partition(":")[0] + ":*" if ":" in target else "integration:*"
+                      for target in targets if target != LIB}
+            if not groups & chosen:
+                continue
         if matches(test, filters, skips, exact):
             return True
     return False
+
+
+def triggers(text: str) -> set[str]:
+    """Read top-level events in the scalar, list and mapping forms of on:."""
+    header = re.search(r"""^['"]?on['"]?:[ \t]*([^#\n]*)""", text, re.M)
+    if not header:
+        return set()
+    inline = header[1].strip()
+    if inline.startswith("{"):
+        return set(re.findall(r"""(?:\{|,)\s*['"]?(\w+)['"]?\s*:""", inline))
+    if inline:
+        return set(re.findall(r"\w+", inline))
+    events = set()
+    indent = None
+    for line in text[header.end():].splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            break
+        match = re.match(r"""^( +)(?:- )?['"]?(\w+)['"]?(?::|$)""", line)
+        if match and (indent is None or match[1] == indent):
+            indent = match[1]
+            events.add(match[2])
+    return events
+
+
+def automatic_jobs(text: str) -> str:
+    """Remove dispatch-only jobs and steps, even from a mixed-trigger file."""
+    lines = text.splitlines()
+    manual = set()
+    for index, line in enumerate(lines):
+        guard = re.match(r"^(\s*)(- )?if:\s*(.*)", line)
+        if not guard:
+            continue
+        condition = guard[3].split("#")[0].strip().removeprefix("${{").removesuffix("}}").strip()
+        if condition != "false" and not re.fullmatch(
+            r"""github\.event_name\s*==\s*['"]workflow_dispatch['"]""", condition
+        ):
+            continue
+        # A job's name or a step's dash is one indentation level above its fields.
+        width = len(guard[1]) if guard[2] else len(guard[1]) - 2
+        start = index
+        while start and (not lines[start].strip() or lines[start].startswith(" " * (width + 1))):
+            start -= 1
+        end = index + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end].startswith(" " * (width + 1))):
+            end += 1
+        manual.update(range(start, end))
+    return "\n".join(line for i, line in enumerate(lines) if i not in manual) + "\n"
+
+
+def automatic_workflows(files: dict[str, str]) -> dict[str, str]:
+    """Follow local reusable workflow calls from automatic events, including schedules."""
+    events = {name: triggers(text) for name, text in files.items()}
+    pending = [name for name, kinds in events.items() if kinds - {"workflow_dispatch", "workflow_call"}]
+    reached = {}
+    while pending:
+        name = pending.pop()
+        if name in reached:
+            continue
+        text = reached[name] = automatic_jobs(files[name])
+        for called in re.findall(r"""^\s*uses:\s*['"]?\./\.github/workflows/([\w.-]+)""", text, re.M):
+            if "workflow_call" in events.get(called, set()):
+                pending.append(called)
+    return reached
+
+
+def ci_workflows() -> dict[str, str]:
+    return automatic_workflows({
+        path.name: path.read_text(encoding="utf-8") for path in WORKFLOWS.iterdir()
+        if path.suffix in (".yml", ".yaml")
+    })
 
 
 def table() -> list[tuple[str, str, str, int]]:
@@ -311,6 +456,19 @@ class IgnoredTestsTests(unittest.TestCase):
         )
         self.assertEqual(unnamed, [])
 
+    def test_exact_filters_keep_inline_and_file_modules(self):
+        path = "p/src/math.rs"
+        found, missed = ignored_in(path, [
+            'mod first { #[test] #[ignore] fn same() { let _ = "}"; } }',
+            'mod second { #[test] #[ignore] fn same() {} }',
+        ])
+        self.assertEqual(missed, [])
+        cases = [test for _, test, _ in found]
+        self.assertEqual(cases, ["math::first::same", "math::second::same"])
+        for name, expected in [("same", 0), (cases[0], 1), (cases[1], 1)]:
+            step = f"    run: cargo test --package p --lib -- --ignored --exact {name}"
+            self.assertEqual(sum(run_by_ci(path, test, step, {"p": "p"}) for test in cases), expected)
+
     def test_a_multiline_attribute_still_needs_a_lane(self):
         lines = ["#[cfg_attr(", '    feature = "dev",', '    ignore = "needs a GPU"', ")]", "fn draw() {}"]
         self.assertEqual(ignored_in("a.rs", lines), ([("a.rs", "draw", "needs a GPU")], []))
@@ -335,6 +493,23 @@ class IgnoredTestsTests(unittest.TestCase):
         self.assertTrue(run_by_ci("crates/sapphire_crash/src/backtrace.rs", "modules_survive_x", text, dirs))
         self.assertFalse(run_by_ci("crates/sapphire_crash/tests/t.rs", "modules_survive_x", text, dirs))
 
+    def test_binary_selection_consumes_its_name_and_selects_only_that_target(self):
+        def selected(flags, path, test):
+            text = f"    run: cargo test --package=p {flags} -- --ignored"
+            return run_by_ci("p/" + path, test, text, {"p": "p"})
+
+        for flags in ("--bin alpha", "--bin=alpha"):
+            for name in ("one", "another"):
+                self.assertTrue(selected(flags, "src/bin/alpha.rs", name))
+            self.assertFalse(selected(flags, "src/bin/beta/main.rs", "alpha"))
+            self.assertFalse(selected(flags, "tests/alpha.rs", "alpha"))
+        self.assertTrue(selected("--bins", "src/bin/beta/main.rs", "one"))
+        self.assertFalse(selected("--bins", "src/lib.rs", "one"))
+        self.assertFalse(selected("--lib", "src/main.rs", "one"))
+        self.assertFalse(selected("--test alpha", "src/bin/alpha.rs", "one"))
+        self.assertFalse(selected("--example alpha", "src/bin/alpha.rs", "one"))
+        self.assertFalse(selected("--no-run", "src/bin/alpha.rs", "one"))
+
     def test_an_app_tests_target_is_its_packages(self):
         text = (
             "  app-tests-build:\n    steps:\n      - run: |\n"
@@ -349,10 +524,30 @@ class IgnoredTestsTests(unittest.TestCase):
         inactive = text.replace("--ignored", "")
         self.assertFalse(run_by_ci("game/game_app/tests/zone_trip.rs", "a_trip", inactive, dirs))
 
+    def test_dev_only_tests_need_the_feature_in_each_build(self):
+        dirs = package_dirs()
+        ci = CI.read_text()
+        sandbox, combat = dirs["sapphire_sandbox"], dirs["game_combat"]
+        self.assertIn(sandbox, app_builds(ci, dirs)["live_tuning"])
+        self.assertNotIn("live_tuning", app_builds(ci.replace("--features dev", ""), dirs))
+        for job, path, test in [
+            ("golden-build-windows", f"{sandbox}/tests/audio_link.rs",
+             "a_pushed_cue_plays_at_the_next_start_and_a_playing_voice_plays_on"),
+            ("nightly-metal", f"{sandbox}/tests/audio_link.rs",
+             "a_disk_recook_reaches_the_same_mixer_as_a_push"),
+            ("nightly-metal", f"{combat}/src/fight/content_tests.rs",
+             "fight::content_tests::every_look_of_the_heroine_stands_the_same_fight"),
+        ]:
+            body = job_body(ci, job)
+            self.assertTrue(run_by_ci(path, test, body, dirs), job)
+            self.assertFalse(run_by_ci(path, test, body.replace("--features dev", ""), dirs), job)
+
     def test_gpu_shards_run_each_package_built_for_their_backend(self):
         dirs = package_dirs()
+        reached = ci_workflows()
         for workflow in (CI, WORKFLOWS / "gpu-tests-warp.yml"):
-            text = workflow.read_text()
+            self.assertIn(workflow.name, reached)
+            text = reached[workflow.name]
             built = {directory for directory, _ in gpu_shard_scopes(text, dirs)}
             selected = set()
             for command in commands(text):
@@ -360,9 +555,31 @@ class IgnoredTestsTests(unittest.TestCase):
                     selected.update(set(shlex.split(command)) & set(dirs.values()))
             self.assertTrue(built, workflow.name)
             self.assertEqual(selected, built, workflow.name)
+            no_dev = gpu_shard_scopes(text.replace("--features dev", ""), dirs)
+            self.assertNotEqual(selected, {directory for directory, _ in no_dev}, workflow.name)
+
+    def test_dispatch_is_manual_but_schedules_and_reachable_calls_are_automatic(self):
+        job = "jobs:\n  tests:\n    steps:\n      - run: cargo test -p p --lib -- --ignored\n"
+        files = {
+            "manual.yml": "on: workflow_dispatch\n" + job,
+            "nightly.yml": "on:\n  schedule:\n    - cron: '0 0 * * *'\n" + job,
+            "unused.yml": "on: [workflow_dispatch, workflow_call]\n" + job,
+            "run.yml": "on:\n  workflow_call:\n" + job,
+            "pr.yml": "on: [pull_request]\njobs:\n  invoke:\n    uses: ./.github/workflows/run.yml\n",
+        }
+        reached = automatic_workflows(files)
+        self.assertEqual(set(reached), {"nightly.yml", "pr.yml", "run.yml"})
+        for name in ("nightly.yml", "run.yml"):
+            self.assertTrue(run_by_ci("p/src/lib.rs", "test", reached[name], {"p": "p"}))
+        files["pr.yml"] = files["pr.yml"].replace("    uses:", "    if: github.event_name == 'workflow_dispatch'\n    uses:")
+        self.assertNotIn("run.yml", automatic_workflows(files))
+        mixed = "on: [push, workflow_dispatch]\n" + job.replace(
+            "      - run:", "      - name: manual\n        if: ${{ github.event_name == 'workflow_dispatch' }}\n        run:"
+        )
+        self.assertFalse(commands(automatic_jobs(mixed)))
 
     def test_every_ignored_test_runs_somewhere(self):
-        text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(WORKFLOWS.glob("*.yml")))
+        workflows = ci_workflows()
         dirs = package_dirs()
         entries = table()
         used = set()
@@ -372,7 +589,7 @@ class IgnoredTestsTests(unittest.TestCase):
         self.assertGreater(len(tests), 1000, "the reader found too few ignored tests")
         problems += unnamed
         for path, test, reason in tests:
-            if run_by_ci(path, test, text, dirs):
+            if any(run_by_ci(path, test, text, dirs) for text in workflows.values()):
                 continue
             entry = next(
                 (entry for entry in entries

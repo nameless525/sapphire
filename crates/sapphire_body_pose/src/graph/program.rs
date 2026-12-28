@@ -2,12 +2,12 @@
 //! [`GraphPlayer`](super::GraphPlayer) plays. A graph converted from version 1 binds to what its version 1
 //! document did, rule for rule, so it plays the poses version 1's player did (`graph::v2_tests`).
 
-use sapphire_assets::clip::Marker;
-use sapphire_assets::graph::v2::program::{BlendAxes, GraphProgram, PoseOp, ProgramEntry};
-use sapphire_assets::graph::v2::{self, Contact, Foot, LayerBlend, LocomotionValue, ParameterSource};
-use sapphire_assets::rig::{ArchivedCharacterRig, HumanBone};
-use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_core::Name;
+use sapphire_pose_formats::clip::Marker;
+use sapphire_pose_formats::graph::v2::program::{BlendAxes, GraphProgram, PoseOp, ProgramEntry};
+use sapphire_pose_formats::graph::v2::{self, Contact, Foot, LayerBlend, LocomotionValue, ParameterSource};
+use sapphire_pose_formats::rig::{ArchivedCharacterRig, HumanBone};
+use sapphire_pose_formats::skeleton::ArchivedSkeleton;
 
 use super::ground_footwork::FootworkClips;
 use super::{

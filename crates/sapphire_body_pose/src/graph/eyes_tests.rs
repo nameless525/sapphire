@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use sapphire_assets::graph::v2::{self, GraphProgram, Target};
-use sapphire_assets::rig::{
+use sapphire_math::Vec3;
+use sapphire_pose_formats::graph::v2::{self, GraphProgram, Target};
+use sapphire_pose_formats::rig::{
     CharacterRig, Expression, ExpressionOverride, ExpressionPreset, HumanBone, LookAtKind, MorphTargetWeight,
 };
-use sapphire_math::Vec3;
 
 use super::*;
 
@@ -58,7 +58,7 @@ fn eyes_of(chance: f32) -> String {
 
 fn program(text: &str, target: Target) -> GraphProgram {
     let mut graph = v2::AnimGraph::from_document(text).expect("a good document");
-    graph.resolve(sapphire_assets::graph::clip_id);
+    graph.resolve(sapphire_pose_formats::graph::clip_id);
     graph.compile_for(target).unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -94,10 +94,10 @@ impl Character {
             expression(ExpressionPreset::LookRight, LOOK_RIGHT),
         ]);
         // As the shipped heroes': full weight at 30° of gaze.
-        let range = sapphire_assets::rig::LookAtRange { input_max_degrees: 30.0, output_scale: 1.0 };
-        rig.look_at = rig.look_at.map(|look| sapphire_assets::rig::LookAt {
+        let range = sapphire_pose_formats::rig::LookAtRange { input_max_degrees: 30.0, output_scale: 1.0 };
+        rig.look_at = rig.look_at.map(|look| sapphire_pose_formats::rig::LookAt {
             kind: LookAtKind::Expression,
-            horizontal_inner: sapphire_assets::rig::LookAtRange { output_scale: 0.5, ..range },
+            horizontal_inner: sapphire_pose_formats::rig::LookAtRange { output_scale: 0.5, ..range },
             horizontal_outer: range,
             vertical_down: range,
             vertical_up: range,

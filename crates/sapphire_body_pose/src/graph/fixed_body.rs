@@ -679,18 +679,17 @@ impl<C: ClipSource> FixedBody<C> {
 #[cfg(test)]
 mod impact_release_tests {
     use super::*;
-    use sapphire_assets::CpuResident;
-    use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
+    use sapphire_pose_formats::skeleton::{Joint, JointTransform, Skeleton};
     use sapphire_time::SimTime;
 
     #[test]
     fn cosmetic_slot_preserves_the_exact_sampled_authored_morphs() {
         let skeleton =
             Skeleton::new(&[Joint { name: "root".to_owned(), parent: None, rest: JointTransform::IDENTITY }]);
-        let skeleton = CpuResident::<Skeleton>::from_cooked(skeleton.to_cooked().unwrap()).unwrap();
+        let bytes = skeleton.to_cooked().unwrap();
+        let skeleton = Skeleton::read(&bytes).unwrap();
         let names = vec!["cosmetic".to_owned(), "authored".to_owned()];
-        let mut pose =
-            CharacterPose::new(skeleton.view(), &[], &[], vec![0.0, 0.2]).with_morph_names(names.clone());
+        let mut pose = CharacterPose::new(skeleton, &[], &[], vec![0.0, 0.2]).with_morph_names(names.clone());
         let layout = Arc::new(BodyLayout {
             joints: pose.joint_layout(),
             morph_names: Some(names),
@@ -724,8 +723,9 @@ mod impact_release_tests {
     fn zero_release_debt_preserves_live_translation_rotation_scale_and_morph_bits() {
         let skeleton =
             Skeleton::new(&[Joint { name: "root".to_owned(), parent: None, rest: JointTransform::IDENTITY }]);
-        let skeleton = CpuResident::<Skeleton>::from_cooked(skeleton.to_cooked().unwrap()).unwrap();
-        let pose = CharacterPose::new(skeleton.view(), &[], &[], vec![0.2]);
+        let bytes = skeleton.to_cooked().unwrap();
+        let skeleton = Skeleton::read(&bytes).unwrap();
+        let pose = CharacterPose::new(skeleton, &[], &[], vec![0.2]);
         let layout = Arc::new(BodyLayout {
             joints: pose.joint_layout(),
             morph_names: None,

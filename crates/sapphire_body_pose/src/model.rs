@@ -1,9 +1,8 @@
 //! Local-to-model: from each joint's transform relative to its parent to its transform in the
 //! model's space, then to the skinning palette the renderer reads.
 
-use sapphire_assets::mesh::SkinBind;
-use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
 use sapphire_math::{Affine3A, Mat4, Transform};
+use sapphire_pose_formats::skeleton::{ArchivedSkeleton, NO_PARENT, SkinBind};
 
 /// `locals` in `skeleton`'s model space: `model[joint]` is its parent's `model` times its local
 /// transform, walked once, parents first. Allocates nothing.

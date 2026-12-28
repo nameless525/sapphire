@@ -961,6 +961,37 @@ fn a_changed_collider_sidecar_refuses_the_whole_save() {
     assert_eq!(files.colliders().colliders[0].position[0], 2.0);
 }
 
+#[test]
+fn closing_one_layer_rolls_back_the_move_whole_or_keeps_both_open() {
+    for later in [false, true] {
+        let files = Files::new("close_layer");
+        let mut editor = files.editor();
+        files.run(
+            &mut editor,
+            r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+        );
+        if later {
+            files.run(&mut editor, r#"SetProperty(path: "lights[0].intensity", value: "9.0")"#);
+        }
+        files.run(&mut editor, r#"Open("z/dressing.zonelayer.ron"), Close"#);
+        assert!(editor.closing_note().expect("a question").contains("move to a layer"));
+        if later {
+            let why = editor.run(Command::CloseWithoutSaving).expect_err("a later edit");
+            assert!(why.contains("intensity"), "{why}");
+            assert_eq!(editor.documents().dirty().len(), 2);
+            files.run(&mut editor, "SaveAndClose");
+            assert!(files.zone().placements.is_empty());
+            let layer = files.layer(&files.dressing);
+            assert_eq!(layer.placements.len(), 2);
+            assert_eq!(layer.placements[1].colliders, ["post"]);
+        } else {
+            files.run(&mut editor, r#"CloseWithoutSaving, Open("z/square.zone.ron"), Save"#);
+            assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS]);
+            assert!(editor.documents().dirty().is_empty());
+        }
+    }
+}
+
 fn interrupt_layer_move(files: &Files) {
     let mut editor = files.editor();
     editor.keep_journal_at(&files.dir.0.join("journal"));
@@ -1415,35 +1446,4 @@ fn a_recorded_duplicate_keeps_supplied_and_generated_ids_across_layers() {
     let mut replay = files.editor();
     replay.run_script(&Script::read(&path).expect("recorded")).expect("replayed");
     assert_eq!(selected(&replay), copies);
-}
-
-#[test]
-fn closing_one_layer_rolls_back_the_move_whole_or_keeps_both_open() {
-    for later in [false, true] {
-        let files = Files::new("close_layer");
-        let mut editor = files.editor();
-        files.run(
-            &mut editor,
-            r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#,
-        );
-        if later {
-            files.run(&mut editor, r#"SetProperty(path: "lights[0].intensity", value: "9.0")"#);
-        }
-        files.run(&mut editor, r#"Open("z/dressing.zonelayer.ron"), Close"#);
-        assert!(editor.closing_note().expect("a question").contains("move to a layer"));
-        if later {
-            let why = editor.run(Command::CloseWithoutSaving).expect_err("a later edit");
-            assert!(why.contains("intensity"), "{why}");
-            assert_eq!(editor.documents().dirty().len(), 2);
-            files.run(&mut editor, "SaveAndClose");
-            assert!(files.zone().placements.is_empty());
-            let layer = files.layer(&files.dressing);
-            assert_eq!(layer.placements.len(), 2);
-            assert_eq!(layer.placements[1].colliders, ["post"]);
-        } else {
-            files.run(&mut editor, r#"CloseWithoutSaving, Open("z/square.zone.ron"), Save"#);
-            assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS]);
-            assert!(editor.documents().dirty().is_empty());
-        }
-    }
 }

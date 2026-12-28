@@ -91,7 +91,7 @@ jobs:
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
           # CI, 2026-12-12); nothing here installs from it, so every source naming it goes.
           sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends $SDL3_LINUX_DEPS
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends $SDL3_LINUX_DEPS python3-venv
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
         with:
@@ -103,8 +103,15 @@ jobs:
           save-if: ${{ env.SAVE_RUST_CACHE }}
       - name: Test CI setup and artifact verification
         run: python3 .github/scripts/run_tests.py -v
-      - name: Test who the motion tool writes
-        run: python3 -B -m unittest discover -s tools/motion -p 'test_*.py' -v
+      - name: Check generated motion against committed clips
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/motion"
+          python="$RUNNER_TEMP/motion/bin/python"
+          "$python" -m pip install --only-binary=:all: -r tools/motion/requirements.txt
+          "$python" -B -m unittest discover -s tools/motion -p 'test_*.py' -v
+          "$python" -B tools/motion/warrior.py
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -181,13 +188,13 @@ jobs:
       # --no-fail-fast: one failing crate shouldn't hide the results of the rest.
       - name: Test
         env:
-          SAPPHIRE_TEXT_DIGEST_DIR: ${{ runner.temp }}/text-digests
+          SAPPHIRE_TEST_DIGEST_DIR: ${{ runner.temp }}/test-digests
         run: cargo test --workspace --locked --no-fail-fast
-      - name: Retain text digests
+      - name: Retain determinism checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: text-digests-${{ matrix.os }}
-          path: ${{ runner.temp }}/text-digests
+          name: test-digests-${{ matrix.os }}
+          path: ${{ runner.temp }}/test-digests
           if-no-files-found: error
           retention-days: 7
       # The workspace tests build the pipeline and check the committed exports through the importer.
@@ -249,22 +256,29 @@ jobs:
       - name: The plant and forest recipe
         run: cargo test --workspace --locked --test forest_recipe -- --ignored
 
-  text-digests:
-    name: Compare shaped text and rasterized glyphs across platforms
+  test-digests:
+    name: Compare text and movement across platforms
     needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: text-digests-*
+          pattern: test-digests-*
       - name: Match both fixtures on all three platforms
         shell: bash
         run: |
           for fixture in embedded-latin japanese-variable; do
             for os in macos-26 windows-2025; do
-              diff -u "text-digests-ubuntu-24.04/$fixture" "text-digests-$os/$fixture"
+              diff -u "test-digests-ubuntu-24.04/$fixture" "test-digests-$os/$fixture"
             done
+          done
+
+      - name: Match the x86-64 clearance sweeps
+        shell: bash
+        run: |
+          for fixture in physics controller; do
+            diff -u "test-digests-ubuntu-24.04/$fixture" "test-digests-windows-2025/$fixture"
           done
 
   # Spec §9's gates 2 and 4: every recorded combat replay reaches its checksums for the runner's
@@ -1047,7 +1061,7 @@ jobs:
           tests --package sapphire_sandbox --features dev --test terrain_link
           tests --package sapphire_sandbox --features dev --test capture_sequence
           tests --package sapphire_editor --test preview --test sandbox_push --test play_in_game --test viewport_stage
-          cargo build --package sapphire_sandbox --package sapphire_livelink --features sapphire_sandbox/dev --locked
+          cargo build --package sapphire_sandbox --package sapphire_livelink_cli --features sapphire_sandbox/dev --locked
       # The desktop cook (`target/content/desktop`) and the `ci` district beside it, as the golden producers
       # cook them.
       - name: Cook the desktop content and the district
@@ -1588,7 +1602,7 @@ jobs:
           save-if: false
       # The dev sandbox the editor's stage and the sandbox's tests start, with the live-link tool.
       - name: Build the dev sandbox
-        run: cargo build --package sapphire_sandbox --package sapphire_livelink --features sapphire_sandbox/dev --locked
+        run: cargo build --package sapphire_sandbox --package sapphire_livelink_cli --features sapphire_sandbox/dev --locked
       # The desktop cook (`target/content/desktop`) with the `ci` district beside it, the editor's cook and the
       # phones' cook (`target/content/mobile`), whose probe grids the pipeline's room test reads (it failed for want
       # of it on the first night, 49481128722).

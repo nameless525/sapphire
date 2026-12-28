@@ -27,8 +27,9 @@
 //!   which of its spring chains it wears as cloth, cooked from `sapphire_anim`'s motion document.
 //! - Skeletons and animation clips ([`skeleton`], `.sskel`, and [`clip`], `.sclip`, M2 N1): a
 //!   character's joints as an asset that meshes and clips name, and motion as sparse tracks of
-//!   quantized keys, read in place. Their formats sit here with every other cooked format's,
-//!   because [`AssetKind::references`] checks each kind's bytes; `sapphire_anim` samples them.
+//!   quantized keys, read in place. Together with rigs and graph programs these formats come
+//!   from `sapphire_pose_formats`, so `sapphire_body_pose` can sample them without the asset server.
+//!   [`AssetKind::references`] checks their bytes and dependencies here.
 //! - Scripts (`.sscript`, M3 L2): `sapphire_bytecode`'s `ScriptChunk`, loaded like any kind and read by
 //!   whoever runs it, with no VM here.
 //! - Dialogues (`.sdialogue`, M3 Q2): `sapphire_dialogue`'s `Dialogue`, loaded like any kind and walked by
@@ -79,7 +80,7 @@
 //!   its slots by index drawn with other materials or hidden, and static meshes at its joints.
 //! - Animation graphs (M2 N3, spec §5.13): [`graph`], the RON documents (cooked to `.sgraph`) that say
 //!   how a character's clips play: which layers, which states, what plays for which move. Plain
-//!   data, with its clips as dependencies; `sapphire_anim` runs it.
+//!   data, with its clips as dependencies. `sapphire_body_pose` runs it.
 //! - Where string tables go (`.sloc`, M3 V2): [`AssetKind::Strings`] packs and loads them. Their format
 //!   is `sapphire_strings`', and running them `sapphire_loc`'s, which has no reason to know about packs.
 //! - Packs ([`pack`], M1 A4): the `.spack` files content ships in, cooked assets by ID in
@@ -138,14 +139,12 @@
 //!   rather than by handle. Packs stay read, not memory-mapped (spec §5.1, "File system").
 
 pub mod character_maps;
-pub mod clip;
 pub mod cue;
 pub mod cue_table;
 pub mod documents;
 pub mod effect_sheet;
 pub mod effects;
 pub mod font;
-pub mod graph;
 mod kind;
 pub mod manifest;
 pub mod material;
@@ -160,10 +159,8 @@ pub mod probes;
 pub mod ragdoll;
 pub mod ramp;
 pub mod reflections;
-pub mod rig;
 pub mod score;
 mod server;
-pub mod skeleton;
 pub mod sound;
 pub mod texture;
 pub mod texture_level;
@@ -173,6 +170,7 @@ pub mod voice;
 
 pub use kind::{AssetError, AssetKind};
 pub use pipeline_key::{PipelineKey, SlotMaterial};
+pub use sapphire_pose_formats::{clip, graph, rig, skeleton};
 pub use sapphire_serialize::{AssetId, ParseAssetIdError};
 pub use server::{
     Asset, AssetBudgets, AssetChange, AssetServer, AssetSlot, AssetStats, CpuResident, Handle, LoadError,

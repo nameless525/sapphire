@@ -12,7 +12,7 @@ same `CARGO_TARGET_DIR`.
 - While editing one crate: `cargo test -p <crate> --lib --locked`.
 - Before handing off a change: `cargo test-fast --locked` runs workspace unit and integration tests.
 - Full CPU coverage: `cargo test --workspace --locked --no-fail-fast`, including doctests. CI keeps this gate.
-- Moves, their documents and the simulation's determinism and allocation tests: `cargo test -p sapphire_moves -p sapphire_gameplay --locked`. They need no GPU. Its cost: `cargo run --release -p sapphire_gameplay --example step_bench`.
+- Moves, their documents and the simulation's determinism and allocation tests: `cargo test -p sapphire_moves -p sapphire_simulation -p sapphire_gameplay --locked`. They need no GPU. Its cost: `cargo run --release -p sapphire_gameplay --example step_bench`.
 - The recorded combat replays: `cargo xtask replay [--replay <name>]`. They need no GPU, and the suite itself takes under 0.2 s. See [Replays](#replays).
 - The same replays beside the renderer: `cargo xtask content`, then `cargo test -p sapphire_sandbox --test replays -- --ignored --test-threads=1`.
 - A stage from outside its crate, with only its public surface: `cargo xtask content`, then `cargo test -p sapphire_stage --test outside_caller -- --ignored`. The game, from its title to a fight going by: `cargo test -p game_app --test reaches_the_fight -- --ignored`; a conversation in it, `--test opens_the_guide` (M3 Q2b); a trip to the background and a lost device in it, `--test comes_back` (M4 S6).
@@ -207,11 +207,11 @@ tradeoff, not an increase in CI caches where incremental compilation is disabled
 Build the development sandbox and live-link CLI in one graph when both are needed:
 
 ```sh
-cargo build -p sapphire_sandbox -p sapphire_livelink --features sapphire_sandbox/dev --locked
+cargo build -p sapphire_sandbox -p sapphire_livelink_cli --features sapphire_sandbox/dev --locked
 ```
 
-This unifies their requested dependency features before compilation. Separate commands can build
-and link different renderer variants in succession.
+The sandbox and CLI share the desktop file watcher. The CLI package builds the `sapphire_livelink` binary.
+The editor and stage use the library alone, so building either separately skips the watcher.
 
 ## Golden comparisons
 

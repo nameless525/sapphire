@@ -19,8 +19,7 @@ use super::scenario::{
     CHASER_ENEMY, CHASER_MOVES, PLAYER_MOVES_PATH, PLAYERS, ScenarioError, WARRIORS, add_warrior,
     player_moves, test_moves,
 };
-use crate::actors::{ActorId, ActorSpawn};
-use crate::simulation::Simulation;
+use crate::{ActorId, ActorSpawn, Simulation};
 
 /// How many chase the player: the most P0 measured.
 pub const CHASERS: usize = 64;
@@ -188,7 +187,7 @@ mod tests {
 
     use super::super::{SCENARIOS, find_scenario, find_script};
     use super::*;
-    use crate::actions::TickActions;
+    use crate::TickActions;
     use crate::brain::BrainState;
 
     fn start(chaser: (MoveSet, EnemyMind), in_reverse: bool) -> (Simulation, ActorId, Vec<ActorId>) {
@@ -372,9 +371,18 @@ mod tests {
             .find(|chaser| sim.path_of(**chaser).is_some_and(|path| path.route_end().is_some()))
             .expect("someone has a wall in the way");
         let before = sim.checksum();
-        let world = sim.ecs_mut().world_mut();
-        let entity = world.resource::<crate::actors::ActorTable>().entity(walker).expect("alive");
-        world.get_mut::<crate::navigation::WalkPath>(entity).expect("it has one").0.clear();
+        let (mut sim, _, _) = start(chasers_apart(1.2), false);
+        for _ in 0..7 {
+            sim.step(&TickActions::NEUTRAL);
+        }
+        // Clear just this actor's path at the end of tick eight, after movement.
+        sim.add_combat_system(crate::CombatSet::Cues, move |world: &mut sapphire_ecs::prelude::World| {
+            let entity = world.resource::<crate::ActorTable>().entity(walker).expect("alive");
+            let mut path = world.get_mut::<crate::WalkPath>(entity).expect("it has one");
+            assert!(path.path().route_end().is_some());
+            *path = crate::WalkPath::default();
+        });
+        sim.step(&TickActions::NEUTRAL);
         assert_ne!(sim.checksum(), before);
     }
 
@@ -387,7 +395,7 @@ mod tests {
         let mut seen: Vec<Vec3> = Vec::new();
         for chaser in chasers {
             let view = sim.actor(chaser).expect("alive");
-            assert_eq!(view.controller.state.mode, crate::controller::GroundMode::Grounded);
+            assert_eq!(view.controller.state.mode, crate::GroundMode::Grounded);
             assert!(view.position.y.abs() < 1e-3, "{}", view.position);
             assert!(seen.iter().all(|other| other.distance(view.position) > 0.6), "{}", view.position);
             seen.push(view.position);

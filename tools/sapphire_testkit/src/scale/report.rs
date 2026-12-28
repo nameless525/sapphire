@@ -297,6 +297,7 @@ fn chance_text(chance: f64) -> String {
 }
 
 /// A run's rounds on a tier, one variant: what the tables read from, in round order.
+#[derive(Default)]
 struct Rounds {
     rounds: Vec<Round>,
 }
@@ -335,6 +336,16 @@ enum CountCell {
 }
 
 impl Rounds {
+    /// First-seen order across the entire run, including a pass missing in round one.
+    fn timed_keys(&self) -> impl Iterator<Item = &super::log::Key> {
+        let mut seen = BTreeSet::new();
+        self.rounds
+            .iter()
+            .flat_map(|round| &round.log.timed)
+            .map(|(key, _)| key)
+            .filter(move |&key| seen.insert(key))
+    }
+
     /// The row as a verdict reads it: the round with the least p95 of those that count ([`Round::valid`]), with that
     /// round's own p50 and worst frame, so the figures are a frame a round produced.
     fn judged(&self, phase: &str, row: &str) -> TimedCell {
@@ -548,17 +559,10 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
         return (out, failures);
     }
     let units: Vec<Unit> = manifest.every_unit(None);
-    let mut statuses: BTreeMap<&str, Option<Status>> =
-        units.iter().map(|unit| (unit.name.as_str(), Status::read(inputs.logs, &unit.name))).collect();
-    for (name, status) in &mut statuses {
-        if status.as_ref().is_some_and(Status::complete)
-            && let Err(error) = Status::checked_log(inputs.logs, name)
-        {
-            let why = format!("{name}: cannot read completed log: {error}");
-            let _ = writeln!(out, "**Fail:** {why}");
-            failures.push(why);
-            *status = None;
-        }
+    let before = failures.len();
+    let (statuses, devices) = checked_units(inputs.logs, &units, &mut failures);
+    for why in &failures[before..] {
+        let _ = writeln!(out, "**Fail:** {why}");
     }
     let done = statuses.values().filter(|status| status.as_ref().is_some_and(Status::complete)).count();
 
@@ -686,7 +690,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
     }
     // A manifest of probes (M6 B9) serves no exit test: it says which packages each run settles instead.
     if manifest.runs.iter().any(|run| !run.serves.is_empty()) {
-        verdict::section(&mut out, &mut failures, inputs, &units, &statuses);
+        verdict::section(&mut out, &mut failures, inputs, &units, &statuses, &devices);
     }
     if let Some(reference) = inputs.reference {
         translated::section(&mut out, &mut failures, inputs, reference, &units, &statuses);
@@ -706,8 +710,8 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
             if !run.on(&tier.name) || !run.variants.is_empty() || !run.devices.is_empty() {
                 continue;
             }
-            let rounds = gather(inputs, &units, &statuses, run_index, tier_index, None, None);
-            let beside = run.beside.as_deref().and_then(|name| baseline(inputs, manifest, name, tier));
+            let rounds = gather(inputs, &units, &statuses, run_index, tier_index, None);
+            let beside = run.beside.as_deref().and_then(|name| baseline(inputs, name, tier));
             section(&mut out, &mut failures, manifest, run, tier, &rounds, beside.as_ref());
         }
     }
@@ -748,7 +752,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 continue;
             }
             let variants: Vec<Rounds> = (0..run.variants.len())
-                .map(|variant| gather(inputs, &units, &statuses, run_index, tier_index, Some(variant), None))
+                .map(|variant| gather(inputs, &units, &statuses, run_index, tier_index, Some(variant)))
                 .collect();
             let arms: Vec<(&str, &Rounds)> =
                 run.variants.iter().map(|variant| variant.name.as_str()).zip(&variants).collect();
@@ -783,6 +787,9 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 exercised_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 stood_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 locks_note(&mut notes, rounds, &what);
+                if !rounds.rounds.is_empty() && run.day_on(&tier.name, Some(variant)) {
+                    day_check(&mut notes, &mut failures, run, tier, rounds, &format!("{what}: "));
+                }
                 rounds.check_counts(&mut notes, &mut failures, run, tier, &variant.name);
                 if run.read.contains(&Read::Pipelines) && !rounds.rounds.is_empty() {
                     pipelines(&mut notes, &mut failures, run, tier, rounds, &variant.name);
@@ -811,9 +818,8 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
             let _ = writeln!(out, "## {}, {}\n", capital(&device.about), title(&tier.name));
             let _ = writeln!(out, "{}\n", device_note(device));
             for (run_index, run) in walks {
-                let rounds =
-                    gather(inputs, &units, &statuses, run_index, tier_index, None, Some(device_index));
-                section(&mut out, &mut failures, manifest, run, tier, &rounds, None);
+                let rounds = &devices[&(device_index, run_index, tier_index)];
+                section(&mut out, &mut failures, manifest, run, tier, rounds, None);
             }
         }
     }
@@ -833,13 +839,11 @@ fn device_note(device: &Device) -> String {
 /// Each verdict of the units that walked on device `device` (by its index) in `logs`, a line each, and a line
 /// for each that failed (M5 Z2): what `bench-scale device` prints when its walks are done.
 pub fn device_verdicts(manifest: &ScaleBench, logs: &Path, device: usize) -> (Vec<String>, Vec<String>) {
-    let inputs = Inputs { manifest, logs, baseline: None, reference: None, commit: "", smoke: false };
     let units = manifest.on_device(device, &[], None);
-    let statuses: BTreeMap<&str, Option<Status>> =
-        units.iter().map(|unit| (unit.name.as_str(), Status::read(logs, &unit.name))).collect();
     let mut lines = vec![device_note(&manifest.devices[device])];
     let mut failures = Vec::new();
-    for row in verdict::device_rows(&inputs, &units, &statuses, device) {
+    let (_, devices) = checked_units(logs, &units, &mut failures);
+    for row in verdict::device_rows(manifest, &devices, device) {
         lines.push(format!("exit test {} on {}: {}{}", row.test, row.tier, row.verdict, row.why_suffix()));
         if row.failed {
             failures.push(format!("exit test {} on {}: {}", row.test, row.tier, row.why.join("; ")));
@@ -978,8 +982,8 @@ fn section(
             Read::Pipelines => pipelines(out, failures, run, tier, rounds, ""),
         }
     }
-    if run.runs_the_day() {
-        day_check(out, failures, run, tier, rounds);
+    if run.day_on(&tier.name, None) {
+        day_check(out, failures, run, tier, rounds, "");
     }
 }
 
@@ -994,7 +998,10 @@ fn void_twice_by_its_end(
     let manifest = inputs.manifest;
     let Some(limits) = LoadLimits::read(inputs.logs) else { return Vec::new() };
     let mut said = Vec::new();
-    for unit in units.iter().filter(|unit| unit.device.is_none() && manifest.runs[unit.run].timed) {
+    for unit in units.iter().filter(|unit| {
+        let run = &manifest.runs[unit.run];
+        unit.device.is_none() && (run.timed || run.pace(&manifest.tiers[unit.tier].name).is_some())
+    }) {
         if statuses.get(unit.name.as_str()).is_none_or(Option::is_none) {
             continue;
         }
@@ -1025,7 +1032,7 @@ fn load_note(out: &mut String, manifest: &ScaleBench, rounds: &Rounds, what: &st
         let _ = writeln!(
             out,
             "{what}**void, the machine busy:** {}, above the load of {} as a sitting's first round started, or its \
-             kind's limit (`{}`) as a later one started or any ended; its times count for nothing.\n",
+             kind's limit (`{}`) as a later one started or any ended; its times and paced waits count for nothing.\n",
             busy.join(", "),
             manifest.load_bound,
             limits::FILE
@@ -1142,7 +1149,7 @@ fn companion<'run>(
         .iter()
         .position(|other| other.name == tier.name && on(other))
         .or_else(|| manifest.tiers.iter().position(on))?;
-    Some((name, gather(inputs, units, statuses, by, at, None, None)))
+    Some((name, gather(inputs, units, statuses, by, at, None)))
 }
 
 /// What a round counted of `row`, at `at`; 0 where nothing exercised it.
@@ -1296,8 +1303,11 @@ fn share_of(
         };
         (part > 0 && whole > 0).then_some((part, whole))
     };
-    let (part, whole) =
-        rounds.rounds.iter().filter_map(counts).min_by(|a, b| (a.0 * b.1).cmp(&(b.0 * a.1)))?;
+    let (part, whole) = rounds
+        .rounds
+        .iter()
+        .filter_map(counts)
+        .min_by(|a, b| (u128::from(a.0) * u128::from(b.1)).cmp(&(u128::from(b.0) * u128::from(a.1))))?;
     let of = share.whole.as_ref().map_or_else(|| "its cap".to_owned(), |row| format!("`{row}`"));
     let from = format!("`{}` {} of {of} {}, `{who}`", share.part, thousands(part), thousands(whole));
     Some((part as f64 * 100.0 / whole as f64, from))
@@ -1499,15 +1509,16 @@ fn locks_note(out: &mut String, rounds: &Rounds, what: &str) {
 /// Count rows that came with a budget, in the order the bench logged them, from the phase the table reads (a
 /// counting walk's `drawn` as a measured walk's `cpu`).
 fn budgeted_counts(rounds: &Rounds) -> Vec<String> {
-    let Some(first) = rounds.rounds.first() else { return Vec::new() };
     let read = phase_of_counts(rounds);
-    first
-        .log
-        .counted
+    let mut seen = BTreeSet::new();
+    rounds
+        .rounds
         .iter()
+        .flat_map(|round| &round.log.counted)
         .filter(|((phase, _), entry)| {
             phase == read && matches!(entry, Entry::Read(counted) if counted.budget.is_some())
         })
+        .filter(|((_, row), _)| seen.insert(row))
         .map(|((_, row), _)| row.clone())
         .collect()
 }
@@ -1520,14 +1531,8 @@ fn timed_table(
     phase: &str,
     keep: impl Fn(&str) -> bool,
 ) {
-    let Some(first) = rounds.rounds.first() else { return };
-    let rows: Vec<&str> = first
-        .log
-        .timed
-        .iter()
-        .filter(|((p, row), _)| p == phase && keep(row))
-        .map(|((_, row), _)| row.as_str())
-        .collect();
+    let rows: Vec<&str> =
+        rounds.timed_keys().filter(|(p, row)| p == phase && keep(row)).map(|(_, row)| row.as_str()).collect();
     let _ = writeln!(out, "{} rows ({} phase):\n", if phase == "gpu" { "GPU" } else { "CPU" }, phase);
     if rows.is_empty() {
         let _ = writeln!(out, "missing: the log has no {phase} rows.\n");
@@ -2141,7 +2146,7 @@ fn pace_note(run: &Run, tier: &Tier) -> String {
     match run.pace(&tier.name) {
         Some(rate) => format!(
             "**Paced** at {rate} frames a second (`--bench-pace`), a game's frames: exit test 2's 30 frames judge its \
-             waits."
+             waits on rounds within the load limits."
         ),
         None => {
             "**Not paced:** its frames run as fast as this Mac draws them, so 30 of them aren't 30 at the \
@@ -2384,6 +2389,8 @@ fn pipeline_phases(run: &Run) -> &'static [&'static str] {
     }
 }
 
+/// Exit test 7 already counts a judged phase's failures, including on a device.
+/// Keep the same detail in its table without charging the run twice.
 fn pipelines(
     out: &mut String,
     failures: &mut Vec<String>,
@@ -2392,6 +2399,9 @@ fn pipelines(
     rounds: &Rounds,
     arm: &str,
 ) {
+    let judged = run.serves.contains(&7)
+        && run.stands_in.is_none()
+        && (!run.devices.is_empty() || !run.serves.contains(&3));
     let arm = if arm.is_empty() { String::new() } else { format!(" {arm}") };
     let unit = format!("{}{arm} on {}", run.name, tier.name);
     let _ = writeln!(out, "Pipelines built after the load ({unit}, exit test 7, by counts):\n");
@@ -2401,14 +2411,23 @@ fn pipelines(
         }
         for problem in round.log.pipeline_failures(pipeline_phases(run)) {
             let _ = writeln!(out, "- **Fail** r{} {problem}", round.round);
-            failures.push(format!("{unit}: r{} {problem}", round.round));
+            if !judged {
+                failures.push(format!("{unit}: r{} {problem}", round.round));
+            }
         }
     }
     let _ = writeln!(out);
 }
 
-fn day_check(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tier, rounds: &Rounds) {
-    let _ = writeln!(out, "The running day (each phase must start the tour at one hour):\n");
+fn day_check(
+    out: &mut String,
+    failures: &mut Vec<String>,
+    run: &Run,
+    tier: &Tier,
+    rounds: &Rounds,
+    label: &str,
+) {
+    let _ = writeln!(out, "{label}The running day (each phase must start the tour at one hour):\n");
     for round in &rounds.rounds {
         let hours: Vec<(String, f64)> = round
             .log
@@ -2427,7 +2446,7 @@ fn day_check(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tie
         );
         if !same || hours.is_empty() {
             failures.push(format!(
-                "{} on {}: r{} the day's phases started at different hours ({})",
+                "{label}{} on {}: r{} the day's phases started at different hours ({})",
                 run.name,
                 tier.name,
                 round.round,
@@ -2524,7 +2543,45 @@ fn pair_quiet(rounds: &Rounds, phase: &str, row: &str) -> Option<String> {
     }
 }
 
-/// A run's rounds on a tier, one variant, on this Mac or one device: each round whose unit completed.
+/// Device runs are counts alone, each keyed by device, run and tier. They use no host
+/// load limits or traces. Keep their checked readings for the verdicts and detail tables.
+type DeviceRounds = BTreeMap<(usize, usize, usize), Rounds>;
+
+fn checked_units<'a>(
+    logs: &Path,
+    units: &'a [Unit],
+    failures: &mut Vec<String>,
+) -> (BTreeMap<&'a str, Option<Status>>, DeviceRounds) {
+    let mut statuses = BTreeMap::new();
+    let mut devices = DeviceRounds::new();
+    for unit in units {
+        let mut status = Status::read(logs, &unit.name);
+        let device = unit.device.map(|device| devices.entry((device, unit.run, unit.tier)).or_default());
+        if status.as_ref().is_some_and(Status::complete) {
+            match Status::checked_log(logs, &unit.name) {
+                Ok(text) => {
+                    if let Some(data) = device {
+                        data.rounds.push(Round {
+                            round: unit.round,
+                            log: Log::parse(&text),
+                            busy: None,
+                            end_load: None,
+                            trace: None,
+                        });
+                    }
+                }
+                Err(error) => {
+                    failures.push(format!("{}: cannot read completed log: {error}", unit.name));
+                    status = None;
+                }
+            }
+        }
+        statuses.insert(unit.name.as_str(), status);
+    }
+    (statuses, devices)
+}
+
+/// A run's rounds on a tier, one variant on this Mac: each round whose unit completed.
 fn gather(
     inputs: &Inputs<'_>,
     units: &[Unit],
@@ -2532,12 +2589,11 @@ fn gather(
     run: usize,
     tier: usize,
     variant: Option<usize>,
-    device: Option<usize>,
 ) -> Rounds {
     let mut rounds = Vec::new();
     let limits = LoadLimits::read(inputs.logs);
     for unit in units.iter().filter(|unit| {
-        unit.run == run && unit.tier == tier && unit.variant == variant && unit.device == device
+        unit.run == run && unit.tier == tier && unit.variant == variant && unit.device.is_none()
     }) {
         let Some(Some(status)) = statuses.get(unit.name.as_str()) else { continue };
         if !status.complete() {
@@ -2546,11 +2602,12 @@ fn gather(
         let text =
             std::fs::read_to_string(inputs.logs.join(format!("{}.log", unit.name))).unwrap_or_default();
         let trace = std::fs::read_to_string(inputs.logs.join(format!("{}.csv", unit.name))).ok();
-        // A round of counts alone reads no time, so no load voids it. A sitting's first unit's start is held to the
+        // Paced counting walks time streaming waits, but other counts and device runs are
+        // independent of this machine's load. A sitting's first unit's start is held to the
         // manifest's bound; a later one's, and every end, to its kind's limit, which the window's calibrating
         // sittings set: a bench's threads lift the load it leaves behind (`limits`).
         let manifest = inputs.manifest;
-        let timed = manifest.runs[run].timed;
+        let timed = manifest.runs[run].timed || manifest.runs[run].pace(&manifest.tiers[tier].name).is_some();
         let kind = manifest.runs[run].kind();
         let (start, end) =
             limits::bounds(manifest, limits.as_ref(), &manifest.tiers[tier].name, kind, status.opened);
@@ -2573,15 +2630,32 @@ fn gather(
 }
 
 /// The baseline's rounds of the run `name` on `tier`: its folder's `<name>.<tier>.r<n>.log`, every round there.
-fn baseline(inputs: &Inputs<'_>, manifest: &ScaleBench, name: &str, tier: &Tier) -> Option<Rounds> {
+fn baseline(inputs: &Inputs<'_>, name: &str, tier: &Tier) -> Option<Rounds> {
     let folder = inputs.baseline?;
-    let rounds: Vec<Round> = (1..=manifest.rounds.max(4))
-        .filter_map(|round| {
-            let text =
-                std::fs::read_to_string(folder.join(format!("{name}.{}.r{round}.log", tier.name))).ok()?;
-            Some(Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None })
-        })
-        .collect();
+    let prefix = format!("{name}.{}.r", tier.name);
+    let mut rounds = Vec::new();
+    for entry in std::fs::read_dir(folder).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "log") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+        let Some(round) = stem.strip_prefix(&prefix).and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if round == 0 || stem != format!("{prefix}{round}") {
+            continue;
+        }
+        let text = match path.with_extension("status").try_exists() {
+            Ok(false) => std::fs::read_to_string(&path), // legacy baselines
+            Ok(true) if Status::read(folder, stem).is_some_and(|status| status.complete()) => {
+                Status::checked_log(folder, stem)
+            }
+            _ => continue,
+        };
+        if let Ok(text) = text {
+            rounds.push(Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None });
+        }
+    }
+    rounds.sort_by_key(|r| r.round);
     (!rounds.is_empty()).then_some(Rounds { rounds })
 }
 
@@ -2653,6 +2727,74 @@ mod tests {
         ScaleBench::parse(&std::fs::read_to_string(fixtures().join("scale.ron")).unwrap()).unwrap()
     }
 
+    #[test]
+    fn the_opening_load_voids_a_paced_walk_but_not_a_walk_of_counts_alone() {
+        let mut batch = manifest();
+        let dir = std::env::temp_dir().join(format!("sapphire_scale_paced_{}", std::process::id()));
+        let run = batch.runs.iter().position(|run| run.name == "counted").unwrap();
+        for paced in [false, true] {
+            if paced {
+                batch.runs[run].args.push("--bench-pace=60".into());
+            }
+            let units = batch.every_unit(None);
+            let status = Status {
+                exit: Some(0),
+                timed_out: false,
+                seconds: 1.0,
+                load: Some(12.0),
+                load_end: None,
+                opened: true,
+                command: String::new(),
+            };
+            let statuses = units.iter().map(|unit| (unit.name.as_str(), Some(status.clone()))).collect();
+            let inputs = Inputs {
+                manifest: &batch,
+                logs: &dir,
+                baseline: None,
+                reference: None,
+                commit: "test",
+                smoke: false,
+            };
+            let rounds = gather(&inputs, &units, &statuses, run, 0, None);
+            assert_eq!(rounds.rounds[0].busy, paced.then_some(12.0));
+        }
+    }
+
+    #[test]
+    fn baseline_accepts_late_and_legacy_rounds_but_skips_recorded_failures() {
+        let batch = manifest();
+        let dir = std::env::temp_dir().join(format!("sapphire_scale_baseline_{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for round in [1, 5, 9] {
+            let name = format!("tour.desktop-low.r{round}");
+            std::fs::write(dir.join(format!("{name}.log")), "").unwrap();
+            if round != 5 {
+                Status {
+                    exit: Some(i32::from(round == 1)),
+                    timed_out: false,
+                    seconds: 1.0,
+                    load: None,
+                    load_end: None,
+                    opened: true,
+                    command: String::new(),
+                }
+                .write(&dir, &name)
+                .unwrap();
+            }
+        }
+        let inputs = Inputs {
+            manifest: &batch,
+            logs: &dir,
+            baseline: Some(&dir),
+            reference: None,
+            commit: "test",
+            smoke: false,
+        };
+        let read = baseline(&inputs, "tour", &batch.tiers[0]).unwrap();
+        assert_eq!(read.rounds.iter().map(|round| round.round).collect::<Vec<_>>(), [5, 9]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn generate(baseline: bool) -> (String, Vec<String>) {
         let manifest = manifest();
         let (logs, base) = (fixtures(), fixtures().join("baseline"));
@@ -2679,6 +2821,25 @@ mod tests {
                     trace: None,
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn large_shares_compare_without_wrapping() {
+        let mut batch = manifest();
+        let tier = &batch.tiers[0];
+        let run = &mut batch.runs[0];
+        run.share = Some(crate::scale::manifest::Share {
+            of: "pixels".into(),
+            row: 50.0,
+            part: "pixels".into(),
+            whole: None,
+            cap: [(tier.name.clone(), 1 << 32)].into(),
+        });
+        for [a, b] in [[1 << 32, 1 << 31], [1 << 31, 1 << 32]] {
+            let readings =
+                Rounds { rounds: vec![counted_round(1, "pixels", a), counted_round(2, "pixels", b)] };
+            assert_eq!(share_of(run, tier, &[], Some(&("walk", readings))).unwrap().0, 50.0);
         }
     }
 
@@ -3818,7 +3979,7 @@ mod tests {
                 commit: "",
                 smoke: false,
             };
-            gather(&inputs, &units, &statuses, 0, 0, None, None)
+            gather(&inputs, &units, &statuses, 0, 0, None)
         };
         let voids = |rounds: &Rounds| rounds.rounds.iter().map(Round::void).collect::<Vec<_>>();
 
@@ -4204,8 +4365,40 @@ mod tests {
     }
 
     #[test]
+    fn exit_seven_and_the_detail_table_count_one_failure_together() {
+        let mut batch = manifest();
+        batch.runs.retain(|run| run.name == "counted");
+        batch.runs[0].serves = vec![7];
+        batch.rounds = 1;
+        let unit = "counted.desktop-low.r1";
+        let dir = std::env::temp_dir().join(format!("sapphire_scale_once_{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::copy(fixtures().join("counted.desktop-low.r2.status"), dir.join(format!("{unit}.status")))
+            .unwrap();
+        std::fs::write(
+            dir.join(format!("{unit}.log")),
+            "x INFO sapphire::sandbox: zone walk first_use=1 frame_thread=0 frame_waits=0 rebuilt=0",
+        )
+        .unwrap();
+        let inputs = Inputs {
+            manifest: &batch,
+            logs: &dir,
+            baseline: None,
+            reference: None,
+            commit: "test",
+            smoke: false,
+        };
+        let (text, failures) = report(&inputs);
+        assert_eq!(failures.iter().filter(|why| why.contains("first use 1")).count(), 1, "{failures:?}");
+        assert!(text.matches("first use 1").count() >= 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn pipeline_tables_hold_each_phase_and_counter_in_each_round() {
-        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let mut batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        // This table runs alone, without the exit test that otherwise reports its failures.
+        batch.runs.iter_mut().for_each(|run| run.serves.clear());
         for name in ["counted-day", "counted-ships", "counted-nature", "district-fight"] {
             let run = batch.run(name).unwrap();
             let phases = match name {

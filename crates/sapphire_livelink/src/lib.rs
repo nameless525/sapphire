@@ -20,7 +20,7 @@
 //!   source the app's asset server reads through, serving pushed packs over the app's own, and
 //!   [`ReloadTracker`] answers a pushed pack once its reloads land. [`set_cvar`] sets a pushed
 //!   cvar through the app's `CvarRegistry`.
-//! - The desktop half. [`Client`], and the `sapphire_livelink` tool built on it (`src/main.rs`),
+//! - The desktop [`Client`], used by the editor and the `sapphire_livelink_cli` package,
 //!   which `cargo xtask link` builds and runs: `status`, `cvar`, `push` (packs, documents,
 //!   shaders), `capture` (the device's next frame, as a PNG) and `watch`, which pushes what
 //!   changes: packs after `cargo xtask content`, edited documents and WGSL sources. Each command

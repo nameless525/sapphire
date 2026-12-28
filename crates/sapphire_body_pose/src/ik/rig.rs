@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use sapphire_assets::rig::{ArchivedCharacterRig, HumanBone};
-use sapphire_assets::skeleton::NO_PARENT;
 use sapphire_math::{Affine3A, Vec3};
+use sapphire_pose_formats::rig::{ArchivedCharacterRig, HumanBone};
+use sapphire_pose_formats::skeleton::NO_PARENT;
 
 use crate::character::{CharacterPose, JointLayout};
 use crate::ik::feet::LegBones;

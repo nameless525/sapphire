@@ -14,39 +14,29 @@
 
 use std::sync::LazyLock;
 
-use sapphire_colliders::{ColliderError, ColliderSet};
 use sapphire_core::Name;
 use sapphire_dialogue::EffectId;
 use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
-use sapphire_moves::{Enemy, EnemyDocument, EnemyError, EnemyMind, MoveSet, MoveSetDocument, MoveSetError};
-use sapphire_physics::{
-    ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape, WorldError,
-};
+use sapphire_moves::{Enemy, EnemyDocument, EnemyMind, MoveSet, MoveSetDocument, MoveSetError};
+use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 use sapphire_time::ScaleSource;
-use sapphire_timeline::{TimelineDocument, TimelineError};
-use sapphire_zone::{BuildZone, Zone, ZoneError};
+use sapphire_timeline::TimelineDocument;
+use sapphire_zone::{BuildZone, Zone};
 
 use super::cinematics::{Cinematic, cinematics_of};
 use super::document::{KindOfEnemy, KindOfPlayable, ScenarioDocument, ScenarioReads, ScenarioSetUp};
 use super::play::RunStart;
-use crate::actions::{Buttons, Controls};
-use crate::actors::{ActorId, ActorRequests, ActorSpawn, ActorTable, SpawnError};
 use crate::checkpoint::Place;
-use crate::controller::{ControllerProfile, PhysicsWorldError, ProfileError, ProfileId};
-use crate::dialogue::{DialogueEffect, DialogueId};
-use crate::encounter::{ZoneCast, ZoneStartError};
 use crate::faction::Faction;
-use crate::movement::ActorTransform;
-use crate::moves::{MoveRunner, MoveSetId, WarpTarget};
-use crate::party::{PARTY_SLOTS, Party, PartyError, PartyTuning};
-use crate::resolve::SlowMotion;
-use crate::simulation::{CombatSet, SimConfig, SimRng, Simulation};
-use crate::stats::{BUDGET_DESKTOP_LOW, PHYSICS_BUDGET_DESKTOP_LOW};
-use crate::timeline::TimelineId;
-use crate::zone::{ZoneEntry, ZoneEntryError, ZoneGround, ZoneId, ZoneLoadError};
+use crate::zone::{ZoneEntry, ZoneGround, ZoneId};
+use crate::{
+    ActorId, ActorRequests, ActorSpawn, ActorTable, ActorTransform, BUDGET_DESKTOP_LOW, Buttons,
+    ControllerProfile, Controls, DialogueEffect, DialogueId, MoveRunner, MoveSetId, PARTY_SLOTS,
+    PHYSICS_BUDGET_DESKTOP_LOW, ProfileId, SimConfig, SimRng, Simulation, SlowMotion, TimelineId, WarpTarget,
+};
 
 /// The test content's document: see that file for its numbers. The real moves came beside it (M2 O3,
 /// `arena-fight`), and the older scenarios stay on it, so tuning those moves moves none of their replays.
@@ -161,57 +151,8 @@ pub const WARRIOR_ENEMY: &str = include_str!("../../../../content/combat/enemy/w
 /// What the party's tests add to [`TEST_MOVES`]: a swap and three assists.
 const PARTY_MOVES: &str = include_str!("../../../sapphire_moves/test_content/party.moves.ron");
 
-/// Why a scenario couldn't set its world up, as with a replay that asks for too small a pool.
-#[derive(Debug, thiserror::Error)]
-pub enum ScenarioError {
-    #[error(transparent)]
-    Spawn(#[from] SpawnError),
-    #[error(transparent)]
-    Moves(#[from] MoveSetError),
-    #[error(transparent)]
-    Colliders(#[from] WorldError),
-    #[error(transparent)]
-    ColliderDocument(#[from] ColliderError),
-    #[error(transparent)]
-    Patrol(#[from] crate::patrol::PatrolError),
-    #[error(transparent)]
-    World(#[from] PhysicsWorldError),
-    #[error(transparent)]
-    Profile(#[from] ProfileError),
-    #[error(transparent)]
-    Party(#[from] PartyError),
-    #[error(transparent)]
-    NavMesh(#[from] sapphire_navmesh::NavMeshError),
-    #[error(transparent)]
-    Timeline(#[from] TimelineError),
-    #[error(transparent)]
-    Cinematic(#[from] crate::CinematicError),
-    #[error("the zone has no spawner named `{0}`")]
-    MissingSpawner(&'static str),
-    #[error("the arena couldn't bind its runtime profiles: {0}")]
-    RuntimeProfiles(String),
-    #[error(transparent)]
-    ZoneDocument(#[from] ZoneError),
-    #[error(transparent)]
-    Enemy(#[from] EnemyError),
-    #[error(transparent)]
-    Zone(#[from] ZoneStartError),
-    /// A scenario's document names something it can't have.
-    #[error("`{field}`: {problem}")]
-    Document { field: String, problem: String },
-    /// The script a setup binds didn't cook or load.
-    #[error("script {name}: {problem}")]
-    Script { name: String, problem: String },
-    #[error(transparent)]
-    ZoneLoad(#[from] ZoneLoadError),
-}
-
-/// A document's own check names the field as [`ScenarioError::Document`] does (M6 T21: the document's crate).
-impl From<sapphire_scenario::DocumentError> for ScenarioError {
-    fn from(error: sapphire_scenario::DocumentError) -> Self {
-        Self::Document { field: error.field, problem: error.problem }
-    }
-}
+use sapphire_simulation::fight::FightSetup;
+pub use sapphire_simulation::fight::{FightWorld, PARTY_TUNING, PLAYERS, ScenarioError, WARRIORS};
 
 /// A named starting world.
 #[derive(Clone, Copy, Debug)]
@@ -319,7 +260,8 @@ impl Scenario {
     /// one when a second kind of enemy plays a copy of its moves (M3 B3b). A live edit goes to each.
     pub fn sets_of<'a>(&'a self, file_name: &'a str) -> impl Iterator<Item = MoveSetId> + 'a {
         let named = move |(index, path): (usize, &&str)| {
-            (document_file_name(path) == file_name).then(|| u32::try_from(index).ok().map(MoveSetId))?
+            (document_file_name(path) == file_name)
+                .then(|| u32::try_from(index).ok().map(MoveSetId::from_raw))?
         };
         self.documents.iter().enumerate().filter_map(named)
     }
@@ -356,10 +298,6 @@ pub fn document_file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// The side the arena's player is on: a party is all of it.
-pub const PLAYERS: Faction = Faction::new(1).expect("a faction's number");
-/// The side the arena's warriors are on, who leave each other alone.
-pub const WARRIORS: Faction = Faction::new(2).expect("a faction's number");
 /// A second side of warriors in `arena-skirmish`, who fight the first as readily as the player.
 pub const RIVALS: Faction = Faction::new(3).expect("a faction's number");
 
@@ -548,9 +486,6 @@ pub fn player_moves() -> Result<MoveSet, MoveSetError> {
     super::document::baked_moves("player").expect("`arena-fight` names them, so this build holds them")
 }
 
-/// What a party's swap takes in a test: a second on the field, and two and a half off it.
-pub const PARTY_TUNING: PartyTuning = PartyTuning { swap_cooldown: 60, rest: 150 };
-
 /// Each [`party_document`] member's health: little enough that a test's fight reaches a defeat soon, and
 /// different, so the three can't stand in for each other in a checksum.
 const PARTY_HEALTH: [u32; PARTY_SLOTS] = [60, 90, 120];
@@ -646,12 +581,12 @@ fn flat_ground(sim: &mut Simulation) -> Result<ProfileId, ScenarioError> {
     Ok(sim.add_controller_profile(&ControllerProfile::default())?)
 }
 
-/// Adds [`melee_buttons`] to `sim`, after the hits and perfect dodges of [`CombatSet::Resolve`]: it forces a
+/// Adds [`melee_buttons`] to `sim`, after the hits and perfect dodges of [`crate::CombatSet::Resolve`]: it forces a
 /// skill on an actor it spawned, as a hit can force a reaction, and so the later of the two is the one an
 /// actor plays. Without the order, which was later fell to how the schedule happened to sort them, and a
 /// new set of systems elsewhere (M3 Q3b's) or a body attached could swap them.
 pub fn add_melee_buttons(sim: &mut Simulation) {
-    sim.add_combat_system(CombatSet::Resolve, melee_buttons.after(crate::resolve::fire_perfect_dodges));
+    sim.add_after_dodges(melee_buttons);
 }
 
 /// Three characters that stand apart and turned differently, with [`melee_buttons`]: everything a step
@@ -747,8 +682,11 @@ impl PreparedFight {
         config: SimConfig,
         live: &super::LiveMoves,
     ) -> Result<(Simulation, Vec<ActorId>), ScenarioError> {
-        let mut sim = Simulation::new(config);
-        live.install_tuning(&mut sim);
+        let (sim, cast) = self.inputs(live)?.start(config)?;
+        Ok((sim, cast.to_vec()))
+    }
+
+    fn inputs(&self, live: &super::LiveMoves) -> Result<FightSetup<'_>, ScenarioError> {
         let (edited_player, edited_warrior) = (
             live.latest(document_file_name(PLAYER_MOVES_PATH)),
             live.latest(document_file_name(WARRIOR_MOVES_PATH)),
@@ -756,150 +694,27 @@ impl PreparedFight {
         let (player, warrior) =
             (edited_player.unwrap_or(&self.player), edited_warrior.unwrap_or(&self.warrior));
         // An edit can name a cinematic the sets this was prepared with don't, so an edited fight reads them again.
-        let edited;
         let cinematics = if edited_player.is_some() || edited_warrior.is_some() {
-            edited = cinematics_of([(PLAYER_MOVES_PATH, player), (WARRIOR_MOVES_PATH, warrior)])?;
-            &edited
+            std::borrow::Cow::Owned(cinematics_of([
+                (PLAYER_MOVES_PATH, player),
+                (WARRIOR_MOVES_PATH, warrior),
+            ])?)
         } else {
-            &self.cinematics
+            std::borrow::Cow::Borrowed(self.cinematics.as_slice())
         };
-        let cast = fight_on(
-            &mut sim,
-            player.clone(),
+        let spawns = &self.spawns;
+        Ok(FightSetup {
+            colliders: &self.colliders,
             cinematics,
-            warrior.clone(),
-            &self.warrior_mind,
-            &self.colliders,
-            &self.spawns,
-            self.party,
-        )?;
-        sim.check_cinematics()?;
-        Ok((sim, cast))
-    }
-}
-
-/// A built-in fight with an explicitly resettable lifetime. It exposes only stepping, move tuning
-/// and immutable simulation views: arbitrary systems, resources and world edits cannot enter this
-/// reset contract. Use a plain Simulation for custom scenarios instead.
-///
-/// Arbitrary simulation mutation cannot enter the reset boundary:
-/// ```compile_fail
-/// use sapphire_gameplay::{SimConfig, replay::{LiveMoves, PreparedFight}};
-/// let prepared = PreparedFight::new(false).unwrap();
-/// let mut fight = prepared.start_resettable(SimConfig::default(), &LiveMoves::default()).unwrap();
-/// fight.world_clock_mut(); // mutable Simulation access is deliberately unavailable
-/// ```
-pub struct FightWorld {
-    simulation: Simulation,
-    cast: [ActorId; 2],
-    config: SimConfig,
-    actors: FightActors,
-    initial_party: Party,
-    initial_flags: Box<crate::Flags>,
-    /// Where it last entered a zone, which a restart starts at.
-    door: Option<ZoneEntry>,
-}
-
-impl std::ops::Deref for FightWorld {
-    type Target = Simulation;
-
-    fn deref(&self) -> &Simulation {
-        &self.simulation
-    }
-}
-
-impl FightWorld {
-    pub fn cast(&self) -> &[ActorId] {
-        &self.cast
-    }
-
-    pub fn step(&mut self, actions: &crate::TickActions) {
-        self.simulation.step(actions);
-    }
-
-    pub fn tune_move_set(&mut self, id: MoveSetId, set: MoveSet) -> Option<crate::Tuned> {
-        self.simulation.tune_move_set(id, set)
-    }
-
-    /// Makes `tuning` the weights a soft lock is chosen by, between steps. A restart keeps them, as it keeps
-    /// tuned moves. Says whether that changed anything ([`Simulation::tune_targeting`]).
-    pub fn tune_targeting(&mut self, tuning: crate::targeting::TargetingTuning) -> bool {
-        self.simulation.tune_targeting(tuning)
-    }
-
-    /// Makes `strength` how hard auto-target pulls, between steps: the player's setting. A restart keeps it.
-    /// Says whether that changed anything ([`Simulation::set_auto_target`]).
-    pub fn set_auto_target(&mut self, strength: crate::targeting::AutoTarget) -> bool {
-        self.simulation.set_auto_target(strength)
-    }
-
-    /// Makes `step` how far the timing assist widens, between steps: the player's setting. A restart keeps it.
-    /// Says whether that changed anything ([`Simulation::set_timing_assist`]).
-    pub fn set_timing_assist(&mut self, step: crate::assist::TimingAssist) -> bool {
-        self.simulation.set_timing_assist(step)
-    }
-
-    /// Gives the terrain's colliders a brush's edit, between steps (M6 W14b), as [`Simulation::edit_terrain`]
-    /// does. A restart keeps it, as it keeps the zone's statics.
-    ///
-    /// # Errors
-    ///
-    /// As [`Simulation::edit_terrain`]'s, with nothing changed.
-    pub fn edit_terrain(&mut self, cells: &[crate::zone::TerrainCellEdit]) -> Result<u32, WorldError> {
-        self.simulation.edit_terrain(cells)
-    }
-
-    /// Start again at revision zero of the current moves, allocating no new storage. A live edit
-    /// that no longer supports this party is refused before changing any state, allowing recovery.
-    pub fn restart(&mut self) -> Result<(), ScenarioError> {
-        self.simulation.check_cinematics()?;
-        let party = self.initial_party.is_formed();
-        if party {
-            crate::party::check_member_set(
-                self.cast[0],
-                self.simulation.move_library().current(self.actors.player),
-            )?;
-        }
-        self.simulation.restart_builtin_fight(self.config);
-        self.simulation.resource_mut::<crate::Flags>().copy_from(&self.initial_flags);
-        self.cast = self
-            .actors
-            .spawn(&mut self.simulation, party, Some(self.initial_party))
-            .expect("the configured pool and preflighted move sets can spawn this fight");
-        if let Some(door) = self.door {
-            // The zone's statics, navmesh and row stayed, so this only stands the new cast at its door.
-            self.simulation.enter_zone(door, self.cast[0]).expect("the zone it was in is still its own");
-        }
-        Ok(())
-    }
-
-    /// Puts a zone on the shelf between steps, as [`Simulation::add_zone`] does. A restart keeps the shelf,
-    /// as it keeps the moves.
-    ///
-    /// # Errors
-    ///
-    /// As [`Simulation::add_zone`]'s.
-    pub fn add_zone(&mut self, zone: ZoneGround) -> Result<ZoneId, ZoneStartError> {
-        self.simulation.add_zone(zone)
-    }
-
-    /// Enters a zone on the shelf between steps with the player travelling, as [`Simulation::enter_zone`]
-    /// does. From then on [`Self::restart`] starts each new fight there, at the same spawner, in the same
-    /// retained storage: after the first, a restart in a zone allocates no more than one outside it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Simulation::enter_zone`]'s, in which case nothing has changed.
-    pub fn enter_zone(&mut self, entry: ZoneEntry) -> Result<(), ZoneEntryError> {
-        self.simulation.enter_zone(entry, self.cast[0])?;
-        self.door = Some(entry);
-        Ok(())
-    }
-
-    /// The zone and spawner a restart starts at, once it's entered one.
-    #[must_use]
-    pub fn door(&self) -> Option<ZoneEntry> {
-        self.door
+            tuning: live.tuning,
+            player: player.clone(),
+            warrior: warrior.clone(),
+            mind: self.warrior_mind.clone(),
+            controller: crate::arena::profile(),
+            party: self.party,
+            player_start: Place { position: spawns.player.position(), yaw: spawns.player.yaw() },
+            enemy_start: Place { position: spawns.enemy.position(), yaw: spawns.enemy.yaw() },
+        })
     }
 }
 
@@ -921,32 +736,7 @@ impl PreparedFight {
         live: &super::LiveMoves,
         setup: impl FnOnce(&mut Simulation, &[ActorId]) -> Result<(), ScenarioError>,
     ) -> Result<FightWorld, ScenarioError> {
-        let (mut simulation, cast) = self.start(config, live)?;
-        setup(&mut simulation, &cast)?;
-        let initial_party = *simulation.party();
-        let player = simulation.actor(cast[0]).expect("the player was spawned");
-        let warrior = simulation.actor(cast[1]).expect("the warrior was spawned");
-        let mut members = [Place { position: player.position, yaw: player.yaw }; PARTY_SLOTS];
-        for (place, slot) in members.iter_mut().zip(initial_party.slots()) {
-            let member = simulation.actor(slot.actor).expect("a party member was spawned");
-            *place = Place { position: member.position, yaw: member.yaw };
-        }
-        let actors = FightActors {
-            members,
-            enemy: Place { position: warrior.position, yaw: warrior.yaw },
-            player: player.moves.set.expect("the player has a set"),
-            warrior: warrior.moves.set.expect("the warrior has a set"),
-            controller: player.controller.profile().expect("the player has a controller"),
-        };
-        Ok(FightWorld {
-            initial_flags: Box::new(simulation.flags().clone()),
-            simulation,
-            cast: cast.try_into().expect("a built-in fight's cast has two actors"),
-            config,
-            actors,
-            initial_party,
-            door: None,
-        })
+        FightWorld::start(config, self.inputs(live)?, setup)
     }
 }
 
@@ -971,94 +761,6 @@ pub fn zone_trip(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
         sim.add_zone(baked.load()?)?;
     }
     Ok(cast)
-}
-
-/// The player's moves after the `cinematics` the fight's sets name, so the scenario's check finds them loaded.
-/// The warrior's set is a kind of enemy's, with `mind` (M3 B3).
-#[allow(clippy::too_many_arguments, reason = "a fight's inputs, from its two callers")]
-pub(super) fn fight_on(
-    sim: &mut Simulation,
-    player: MoveSet,
-    cinematics: &[Cinematic],
-    warrior: MoveSet,
-    mind: &EnemyMind,
-    cooked: &[u8],
-    spawns: &crate::arena::ArenaSpawns,
-    party: bool,
-) -> Result<Vec<ActorId>, ScenarioError> {
-    let set = ColliderSet::read(cooked)?;
-    sim.set_physics_world(PhysicsWorld::from_cooked(set, sim.body_capacity())?)?;
-    super::cinematics::load(sim, cinematics)?;
-    let actors = FightActors {
-        members: [Place { position: spawns.player.position(), yaw: spawns.player.yaw() }; PARTY_SLOTS],
-        enemy: Place { position: spawns.enemy.position(), yaw: spawns.enemy.yaw() },
-        controller: sim.add_controller_profile(&crate::arena::profile())?,
-        player: sim.add_move_set(player),
-        warrior: sim.add_move_set(warrior),
-    };
-    sim.add_enemy(actors.warrior, mind.clone())?;
-    let moves = [("player", actors.player), ("warrior", actors.warrior)];
-    sim.set_zone_cast(ZoneCast { moves: &moves, controller: Some(actors.controller) });
-    Ok(actors.spawn(sim, party, None)?.to_vec())
-}
-
-/// What a built-in fight spawns from. Keep configured transforms in radians without a lossy round trip.
-struct FightActors {
-    members: [Place; PARTY_SLOTS],
-    enemy: Place,
-    player: MoveSetId,
-    warrior: MoveSetId,
-    controller: ProfileId,
-}
-
-impl FightActors {
-    fn spawn(
-        &self,
-        sim: &mut Simulation,
-        party: bool,
-        initial_party: Option<Party>,
-    ) -> Result<[ActorId; 2], ScenarioError> {
-        let Self { members, enemy, player, warrior, controller } = self;
-        let (moves, warrior, controller) = (Some(*player), Some(*warrior), Some(*controller));
-        let member = |slot: usize| ActorSpawn {
-            position: members[slot].position,
-            yaw: members[slot].yaw,
-            moves,
-            controller,
-            faction: PLAYERS,
-        };
-        let first = sim.spawn(member(0))?;
-        let enemy = sim.spawn(ActorSpawn {
-            position: enemy.position,
-            yaw: enemy.yaw,
-            moves: warrior,
-            controller,
-            faction: WARRIORS,
-        })?;
-        // A built-in fight starts with the player's ultimate ready (M3 Q3c): every fight recorded before
-        // the meter was, and a full meter stays out of the checksum.
-        sim.fill_energy(first);
-        if party {
-            let members = [first, sim.spawn(member(1))?, sim.spawn(member(2))?];
-            for &member in &members[1..] {
-                sim.fill_energy(member);
-            }
-            if let Some(formation) = initial_party {
-                sim.restore_builtin_party(formation);
-            } else {
-                sim.form_party(&members, PARTY_TUNING)?;
-            }
-            for member in members {
-                sim.give_soft_lock(member);
-            }
-        } else {
-            sim.prepare_standing_jump(first);
-            sim.give_soft_lock(first);
-        }
-        // An edit can take the brain away, in which case the enemy stands there.
-        sim.give_brain(enemy);
-        Ok([first, enemy])
-    }
 }
 
 #[cfg(test)]
@@ -1120,7 +822,7 @@ mod tests {
         document.moves[0].cinematic = Some("missing".into());
         let edit = document.compile_over(&prepared.player).unwrap();
         fight.step(&crate::TickActions::NEUTRAL);
-        fight.tune_move_set(MoveSetId(0), edit).unwrap();
+        fight.tune_move_set(MoveSetId::from_raw(0), edit).unwrap();
         let before = fight.checksum();
         assert!(fight.restart().is_err());
         assert_eq!(fight.checksum(), before);
@@ -1138,15 +840,48 @@ mod tests {
             })
             .unwrap();
         let places = |world: &FightWorld| {
-            world.cast.map(|id| {
-                let actor = world.actor(id).unwrap();
-                Place { position: actor.position, yaw: actor.yaw }
-            })
+            world
+                .cast()
+                .iter()
+                .map(|&id| {
+                    let actor = world.actor(id).unwrap();
+                    Place { position: actor.position, yaw: actor.yaw }
+                })
+                .collect::<Vec<_>>()
         };
         let initial = places(&world);
         assert_eq!(initial[0], start);
         world.restart().unwrap();
         assert_eq!(places(&world), initial);
+    }
+
+    #[test]
+    fn resettable_setup_refuses_a_replaced_cast() {
+        let prepared = PreparedFight::new(false).unwrap();
+        let result = prepared.start_resettable_with_setup(
+            SimConfig::default(),
+            &super::super::LiveMoves::default(),
+            |sim, cast| {
+                assert!(sim.despawn(cast[0]));
+                sim.spawn(ActorSpawn::default())?;
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(ScenarioError::RuntimeProfiles(_))));
+    }
+
+    #[test]
+    fn resettable_setup_refuses_navigation_outside_a_zone() {
+        let prepared = PreparedFight::new(false).unwrap();
+        let result = prepared.start_resettable_with_setup(
+            SimConfig::default(),
+            &super::super::LiveMoves::default(),
+            |sim, _| {
+                sim.set_navigation(&crate::arena::cooked_navmesh())?;
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(ScenarioError::RuntimeProfiles(_))));
     }
 
     #[test]
@@ -1158,11 +893,19 @@ mod tests {
         let mut world = prepared
             .start_resettable_with_setup(scenario.config, &super::super::LiveMoves::default(), |sim, _| {
                 sim.start_with_flags(&[(first, 2)]).unwrap();
+                sim.add_combat_system(
+                    crate::CombatSet::Resolve,
+                    move |mut flags: ResMut<'_, crate::Flags>| {
+                        flags.set(first, 3);
+                        flags.set(later, 4);
+                    },
+                );
                 Ok(())
             })
             .unwrap();
-        world.simulation.resource_mut::<crate::Flags>().set(first, 3);
-        world.simulation.resource_mut::<crate::Flags>().set(later, 4);
+        world.step(&crate::TickActions::NEUTRAL);
+        assert_eq!(world.flags().get(first), 3);
+        assert_eq!(world.flags().get(later), 4);
         world.restart().unwrap();
         assert!(world.flags().iter().eq([(first, 2)]));
     }
@@ -1185,10 +928,13 @@ mod tests {
                 .expect("parses");
         document.moves.retain(|mv| mv.name != "swap_in");
         let no_assist = document.compile_over(&running_player).expect("compiles without the assist");
-        assert!(matches!(world.tune_move_set(MoveSetId(0), no_assist), Some(crate::Tuned::Replaced { .. })));
+        assert!(matches!(
+            world.tune_move_set(MoveSetId::from_raw(0), no_assist),
+            Some(crate::Tuned::Replaced { .. })
+        ));
         let before = world.checksum();
         let tick = world.tick();
-        assert!(matches!(world.restart(), Err(ScenarioError::Party(PartyError::NoSwapInMove { .. }))));
+        assert!(matches!(world.restart(), Err(ScenarioError::Party(crate::PartyError::NoSwapInMove { .. }))));
         assert_eq!(world.checksum(), before, "failed restart is atomic");
         assert_eq!(world.tick(), tick);
 
@@ -1196,10 +942,10 @@ mod tests {
         let mut warrior = MoveSetDocument::parse(WARRIOR_MOVES).expect("parses");
         warrior.moves[0].recovery += 1;
         let warrior = warrior.compile().expect("compiles");
-        world.tune_move_set(MoveSetId(1), warrior.clone()).expect("warrior's set");
+        world.tune_move_set(MoveSetId::from_raw(1), warrior.clone()).expect("warrior's set");
         live.remember("warrior.moves.ron", warrior);
         let player = player_moves().expect("loads");
-        world.tune_move_set(MoveSetId(0), player).expect("restored player's set");
+        world.tune_move_set(MoveSetId::from_raw(0), player).expect("restored player's set");
         world.restart().expect("the repair is taken");
         let (mut fresh, cast) = live.start(scenario, scenario.config).expect("independent fresh setup");
         for tick in 0..300 {
@@ -1211,8 +957,8 @@ mod tests {
         world.restart().expect("starts over again");
         let (fresh, _) = live.start(scenario, scenario.config).expect("fresh");
         assert_eq!(world.checksum(), fresh.checksum());
-        assert_eq!(world.move_library().current_revision(MoveSetId(0)), Some(0));
-        assert_eq!(world.move_library().current_revision(MoveSetId(1)), Some(0));
+        assert_eq!(world.move_library().current_revision(MoveSetId::from_raw(0)), Some(0));
+        assert_eq!(world.move_library().current_revision(MoveSetId::from_raw(1)), Some(0));
     }
 
     #[test]
@@ -1272,11 +1018,11 @@ mod tests {
         for scenario in WITH_ZONES.iter() {
             let (mut sim, cast) = scenario.start(scenario.config).expect("sets up");
             let put: Vec<_> = cast.iter().map(|&actor| sim.actor(actor).expect("there").position.y).collect();
-            sim.step(&crate::actions::TickActions::NEUTRAL);
+            sim.step(&crate::TickActions::NEUTRAL);
             for (actor, put) in cast.into_iter().zip(put) {
                 let view = sim.actor(actor).expect("alive");
                 assert!(view.controller.is_active(), "{}", scenario.name);
-                assert_eq!(view.controller.state.mode, crate::controller::GroundMode::Grounded);
+                assert_eq!(view.controller.state.mode, crate::GroundMode::Grounded);
                 let y = view.position.y;
                 assert!((y - put).abs() < 1e-5, "{}: {y} from {put}", scenario.name);
             }
@@ -1290,7 +1036,7 @@ mod tests {
         let (mut sim, cast) = scenario.start(scenario.config).expect("sets up");
         let spawns = crate::arena::spawns();
         assert_eq!(cast.len(), 2);
-        sim.step(&crate::actions::TickActions::NEUTRAL);
+        sim.step(&crate::TickActions::NEUTRAL);
         for (actor, spot) in cast.iter().zip([spawns.player, spawns.enemy]) {
             let view = sim.actor(*actor).expect("alive");
             assert_eq!(view.position, spot.position());
@@ -1323,7 +1069,7 @@ mod tests {
         let config = SimConfig { max_actors: 1, ..SCENARIOS[0].config };
         assert!(matches!(
             SCENARIOS[0].start(config),
-            Err(ScenarioError::Spawn(SpawnError::PoolFull { capacity: 1 }))
+            Err(ScenarioError::Spawn(crate::SpawnError::PoolFull { capacity: 1 }))
         ));
     }
 }

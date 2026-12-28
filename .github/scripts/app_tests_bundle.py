@@ -298,7 +298,7 @@ def unpack(workspace: Path, archive: Path, commit: str) -> dict:
 
 
 # libtest's last line, which a harness of the test's own (`harness = false`) doesn't print.
-RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; \d+ ignored; \d+ measured; \d+ filtered out", re.M)
+RESULT = re.compile(r"^test result: (\w+)\. (\d+) passed; (\d+) failed; \d+ ignored; \d+ measured; \d+ filtered out", re.M)
 # libtest's options that take the next argument as their value: what follows them isn't a filter.
 VALUED = {"--skip", "--format", "--color", "--logfile", "--test-threads", "--shuffle-seed", "-Z"}
 
@@ -319,15 +319,21 @@ def filters(arguments: list[str]) -> list[str]:
 def judged(status: int, output: str, arguments: list[str]) -> tuple[int, str | None]:
     """The run's status, and why a run that exited 0 still fails: libtest exits 0 when its filters match nothing,
     so a test renamed or removed would leave its step passing with nothing run (M6 Z3). A run that printed
-    libtest's result must have run a test, and with `--exact` one for each name it was given. A test with its own
-    harness prints no such line and answers for itself by its status."""
-    results = RESULT.findall(output)
-    if status == 0 and not results and "--ignored" not in arguments:
-        return 1, "custom app harness needs --ignored"
-    if status != 0 or not results:
+    libtest's result must have run a test. Named --exact lanes require a successful summary with one test
+    for each name. Custom harnesses run with --ignored without exact names and answer by their status."""
+    if status != 0:
         return status, None
-    ran = sum(int(passed) + int(failed) for passed, failed in results)
     names = filters(arguments)
+    results = RESULT.findall(output)
+    if "--exact" in arguments and names:
+        if len(results) != 1:
+            return 1, f"expected one complete libtest result for --exact {' '.join(names)}, found {len(results)}"
+        verdict, _, failed = results[0]
+        if verdict != "ok" or int(failed):
+            return 1, f"libtest reported {verdict} with {failed} failed for --exact {' '.join(names)}"
+    if not results:
+        return (0, None) if "--ignored" in arguments else (1, "custom app harness needs --ignored")
+    ran = sum(int(passed) + int(failed) for _, passed, failed in results)
     if ran == 0:
         return 1, f"ran no test: no test matches {' '.join(names) or 'the arguments'}"
     # With only skips there is no name to count: every test but those runs.

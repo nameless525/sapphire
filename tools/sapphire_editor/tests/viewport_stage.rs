@@ -63,7 +63,7 @@ mod foliage_cook;
 
 /// Moves that name no clip.
 const SLICE: &str = include_str!("../../../crates/sapphire_moves/test_content/slice.moves.ron");
-const TARGETING: &str = include_str!("../../../crates/sapphire_gameplay/default_targeting.ron");
+const TARGETING: &str = include_str!("../../../crates/sapphire_simulation/default_targeting.ron");
 
 const PLAIN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SRGB: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;

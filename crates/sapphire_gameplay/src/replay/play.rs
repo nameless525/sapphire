@@ -11,19 +11,15 @@ use super::inputs::Script;
 use super::scenario::{Scenario, ScenarioError, find_scenario};
 use super::script::ActionSource;
 use super::tuning::LiveMoves;
-use crate::actions::TickActions;
-use crate::actors::ActorId;
 use crate::assist::TimingAssist;
 use crate::checkpoint::{CheckpointId, TeleportError, ZoneStart};
-use crate::checksum::StateHasher;
-use crate::dialogue::{DialogueEffect, DialogueEffectError};
-use crate::moves::{MoveSetId, Tuned};
 use crate::script::HookFrame;
-use crate::simulation::{LendsFrame, SimConfig, Simulation, StartFlagsError};
-use crate::stats::SimStats;
 use crate::targeting::{AutoTarget, TargetingTuning};
-use crate::timeline::{TimelineId, TimelinePlayError};
 use crate::zone::{ZoneEntry, ZoneEntryError};
+use crate::{
+    ActorId, DialogueEffect, DialogueEffectError, LendsFrame, MoveSetId, SimConfig, SimStats, Simulation,
+    StartFlagsError, StateHasher, TickActions, TimelineId, TimelinePlayError, Tuned,
+};
 
 /// A replay that can't start, or a recording that can't.
 #[derive(Debug, thiserror::Error)]
@@ -308,7 +304,7 @@ impl Player {
 
     fn started(mut sim: Simulation, cast: Vec<ActorId>, replay: Replay) -> Self {
         if !replay.exact_timing() {
-            sim.insert_resource(crate::simulation::LegacyTiming);
+            sim.use_legacy_timing();
         }
         let mut player = Self {
             tracked: Tracked::new(sim, replay.ticks()),
@@ -863,7 +859,7 @@ impl LendsFrame for Recording {
 mod tests {
     use super::super::{MAX_ACTORS, SCENARIOS, SCRIPTS, ScenarioSetup, find_script};
     use super::*;
-    use crate::actions::{ActorActions, Buttons};
+    use crate::{ActorActions, Buttons};
 
     fn melee() -> &'static Scenario {
         &SCENARIOS[0]
@@ -1059,7 +1055,7 @@ mod tests {
         assert_eq!(now.finish().trail, recorded.trail);
 
         let (mut sim, _) = melee().start(current.config()).unwrap();
-        sim.insert_resource(crate::simulation::LegacyTiming);
+        sim.use_legacy_timing();
         let mut historical = Tracked::new(sim, current.ticks());
         let mut recorder =
             Recorder::new(current.scenario(), current.config(), current.tables_hash()).unwrap();
@@ -1073,7 +1069,7 @@ mod tests {
             panic!("legacy replay tried to load the optional profiles");
         })
         .unwrap();
-        assert!(player.simulation().world().contains_resource::<crate::simulation::LegacyTiming>());
+        assert!(player.simulation().uses_legacy_timing());
         player.run_to_end();
         assert_eq!(player.finish().trail, historical.trail);
         assert_ne!(historical.trail, recorded.trail, "clearance changes this run");
@@ -1380,7 +1376,7 @@ mod tests {
                 let replay = Replay::decode(&replay.encode()).unwrap();
                 assert!(replay.exact_timing());
                 let mut player = Player::new(replay, &crate::replay::scenario::WITH_ZONES).unwrap();
-                assert!(!player.simulation().world().contains_resource::<crate::simulation::LegacyTiming>());
+                assert!(!player.simulation().uses_legacy_timing());
                 player.run_to_end();
                 assert_eq!(player.finish().trail, recorded.trail, "{} {}", scenario.name, script.name);
             }

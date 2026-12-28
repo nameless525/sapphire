@@ -6,16 +6,14 @@ use sapphire_core::Name;
 use sapphire_serialize::AssetId;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::actions::{ActionsError, TickActions};
 use crate::assist::{TimingAssist, TimingAssistTuning};
 use crate::checkpoint::{CheckpointId, ZoneStart};
-use crate::checksum::StateHasher;
-use crate::dialogue::DialogueEffect;
-use crate::flags::{Flags, MAX_FLAGS};
-use crate::simulation::{SimConfig, Simulation};
 use crate::targeting::{AutoTarget, TargetingTuning};
-use crate::timeline::TimelineId;
 use crate::zone::ZoneEntry;
+use crate::{
+    ActionsError, DialogueEffect, Flags, MAX_FLAGS, SimConfig, Simulation, StateHasher, TickActions,
+    TimelineId,
+};
 
 /// What a replay holds beyond its actions, between two steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1231,10 +1229,10 @@ mod tests {
     /// A tick where actor 1 holds `buttons`.
     fn held(buttons: u16) -> TickActions {
         let mut tick = TickActions::NEUTRAL;
-        let actor = crate::actors::ActorId::from_raw(1).unwrap();
-        let actions = crate::actions::ActorActions {
-            buttons: crate::actions::Buttons::from_bits(buttons).unwrap(),
-            stick: crate::actions::Stick::CENTER,
+        let actor = crate::ActorId::from_raw(1).unwrap();
+        let actions = crate::ActorActions {
+            buttons: crate::Buttons::from_bits(buttons).unwrap(),
+            stick: crate::Stick::CENTER,
         };
         tick.set(actor, actions).unwrap();
         tick

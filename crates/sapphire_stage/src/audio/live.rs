@@ -371,7 +371,7 @@ fn replace_sounds<B: AudioBackend>(
         if let Some(mouth) = mouth {
             system.add_mouth(id, mouth);
         } else {
-            system.remove_mouth(id);
+            system.clear_mouth(id);
         }
         match held {
             Held::Whole(decoded) => system.add_sound(id, &decoded),

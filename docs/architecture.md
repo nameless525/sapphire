@@ -13,6 +13,7 @@ flowchart TB
         replay[sapphire_replay]
         testkit[sapphire_testkit]
         editor[sapphire_editor]
+        link_cli[sapphire_livelink_cli]
         xtask[xtask]
     end
     subgraph APPS["Apps"]
@@ -36,6 +37,7 @@ flowchart TB
     end
     subgraph L4["L4 framework"]
         gameplay[sapphire_gameplay]
+        simulation[sapphire_simulation]
         world[sapphire_world]
         camera[sapphire_camera]
         script[sapphire_script]
@@ -52,7 +54,7 @@ flowchart TB
         rhi[sapphire_rhi]
         ecs[sapphire_ecs]
         look[sapphire_look]
-        data2["plain data: moves, colliders, zone, scenario, navmesh, timeline, dialogue, bytecode, strings"]
+        data2["plain data: moves, pose formats, colliders, zone, scenario, navmesh, timeline, dialogue, bytecode, strings"]
     end
     subgraph L1["L1 platform and system"]
         platform["sapphire_platform (SDL3)"]
@@ -73,12 +75,15 @@ flowchart TB
     stage --> gameplay
     game_combat --> cues
     controls --> gameplay
-    gameplay --> physics
+    gameplay --> simulation
+    simulation --> physics
     render --> look
     render --> rhi
     pipeline --> assets
     pipeline --> look
     replay --> gameplay
+    link_cli --> livelink
+    editor --> livelink
     sandbox -. "dev feature" .-> debug
 ```
 
@@ -141,7 +146,9 @@ flowchart LR
 
 ## Determinism and replays
 
-The simulation gives one checksum for one set of inputs, per architecture ([spec §5.22](engine-spec.md#522-sapphire_gameplay-l4), [crates/sapphire_gameplay/src/lib.rs](../crates/sapphire_gameplay/src/lib.rs)).
+`sapphire_simulation` builds without the game content tree. `sapphire_gameplay` re-exports it and adds the arena, named scenarios and replays. Its build script owns the project registry.
+
+The simulation gives one checksum for one set of inputs, per architecture ([spec §5.22](engine-spec.md#522-sapphire_gameplay-l4), [crates/sapphire_simulation/src/lib.rs](../crates/sapphire_simulation/src/lib.rs)).
 
 - **Inputs are plain data.** A tick's input is `TickActions`, with a stable byte layout. Live input maps to it through `sapphire_controls`; a replay stores it.
 - **What keeps it deterministic:** owner clocks in integer ticks, never the OS clock; `sapphire_math::det` for transcendental math; a seeded `SimRng`; actors walked in `ActorId` order; no `HashMap` or `RandomState`; side effects through fixed queues. Each simulation crate's `clippy.toml` bans the alternatives ([crates/sapphire_gameplay/clippy.toml](../crates/sapphire_gameplay/clippy.toml), [conventions.md](conventions.md)). Luau is built with `-ffp-contract=off` ([.cargo/config.toml](../.cargo/config.toml)).

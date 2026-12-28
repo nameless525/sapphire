@@ -7,18 +7,19 @@ fn crate_file(path: &str) -> String {
     fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).expect(path)
 }
 
-/// No engine type leaks `parry3d`: a Rapier, parry or Jolt upgrade touches only this crate.
+/// No engine type leaks Jolt: an upgrade or another library touches only this crate.
 #[test]
-fn no_public_item_names_parry() {
+fn no_public_item_names_the_library() {
     for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).expect("src") {
         let path = entry.expect("an entry").path();
         let text = fs::read_to_string(&path).expect("a source file");
         for (number, line) in text.lines().enumerate() {
             let line = line.trim_start();
             if line.starts_with("pub ") {
+                let names = |library| line.to_ascii_lowercase().contains(library);
                 assert!(
-                    !line.to_ascii_lowercase().contains("parry"),
-                    "{}:{}: a public item names parry: {line}",
+                    !names("jolt") && !names("sys::") && !names("native"),
+                    "{}:{}: a public item names the library: {line}",
                     path.display(),
                     number + 1
                 );
@@ -27,8 +28,8 @@ fn no_public_item_names_parry() {
     }
 }
 
-/// `enhanced-determinism` would change glam for the whole process (M2 D3). Besides this reading of
-/// the manifest, `lib.rs` asserts glam's layouts at compile time, so a build where any crate turned
+/// `parry3d`'s and Rapier's `enhanced-determinism` would change glam for the whole process (M2 D3). Besides this
+/// reading of the manifests, `lib.rs` asserts glam's layouts at compile time, so a build where any crate turned
 /// the feature on doesn't compile.
 #[test]
 fn the_manifest_never_asks_for_enhanced_determinism() {

@@ -10,10 +10,10 @@ license.workspace = true
 [dependencies]
 bytemuck.workspace = true
 glam.workspace = true
-# parry3d's own features, never `enhanced-determinism`: see the workspace manifest.
-parry3d.workspace = true
 profiling.workspace = true
 sapphire_colliders.workspace = true
+# Jolt, behind the engine's own C interface (ADR 0005).
+sapphire_jolt_sys.workspace = true
 thiserror.workspace = true
 # The static colliders' digest: XXH3, frozen, as the simulation's own checksum is.
 xxhash-rust.workspace = true

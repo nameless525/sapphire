@@ -6,7 +6,7 @@
 //! [`EXPECTED`]'s entry for its architecture for the historical sweep. The clearance
 //! sweep also repeats the full script and has its own pin on measured architectures.
 //!
-//! - A changed checksum means the crate's numbers changed. If that's intended (a `parry3d` upgrade,
+//! - A changed checksum means the crate's numbers changed. If that's intended (a Jolt upgrade,
 //!   a change to the sweeps), update the constant, and expect replays to re-record.
 //! - **Linux and Windows failing with different values is the finding this test exists for:** it
 //!   means something on the x86-64 path reaches a platform's C math library. Don't pin either until
@@ -22,7 +22,8 @@ use sapphire_physics::{ColliderId, Group, HeightField, PhysicsWorld, Pose, Stati
 use xxhash_rust::xxh3::Xxh3;
 
 /// arm64: an Apple M5, in both the test and release profiles. CI's macOS runners must agree.
-const CHECKSUM_AARCH64: u64 = 0x3ab9_9ccb_45f3_adab;
+/// It moved with Jolt, whose distances, normals and points differ from `parry3d`'s in their last digits.
+const CHECKSUM_AARCH64: u64 = 0x7faf_1802_287c_c686;
 
 /// x86-64: what CI's Linux and Windows runners both print. They must reach one value.
 const CHECKSUM_X86_64: Option<u64> = Some(0x79cd_0524_43fd_cc6b);
@@ -65,8 +66,9 @@ fn the_scripted_run_matches_this_architectures_checksum() {
         std::fs::create_dir_all(&dir).expect("test digest directory");
         std::fs::write(dir.join("physics"), format!("{current:#018x}\n")).expect("clearance checksum");
     }
+    // It moved as `CHECKSUM_AARCH64` did, and for the same reason.
     #[cfg(target_arch = "aarch64")]
-    assert_eq!(current, 0x8415_4cb1_ca2a_5fac, "clearance sweep");
+    assert_eq!(current, 0x8a45_f119_f9a5_76ff, "clearance sweep");
     #[cfg(target_arch = "x86_64")]
     assert_eq!(current, 0x4605_12cf_cbf0_414f, "clearance sweep");
     match EXPECTED {

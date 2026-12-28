@@ -43,7 +43,7 @@ sapphire_reflect = { kind = "runtime", layer = 2 }
 sapphire_rhi = { kind = "runtime", layer = 2 }
 sapphire_serialize = { kind = "runtime", layer = 2 }
 # Static collision as plain data: groups, the document and the cooked format, beneath the physics
-# crate and the asset server, so the cooker can read and check them without linking parry (M2 D3).
+# crate and the asset server, so the cooker can read and check them without linking a collision library (M2 D3).
 sapphire_colliders = { kind = "runtime", layer = 2 }
 # Zones as plain data: the document and the cooked format, which the cooker writes and the simulation
 # and the world read (M3 W1): no renderer, world or physics, so all three can link it.
@@ -327,8 +327,7 @@ crates = ["sapphire_pipeline"]
 forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_jolt_sys", "sapphire_physics", "sapphire_render", "sapphire_world"]
 
 # Crates only the ones named may depend on, in any way: normal, optional, build or dev. Jolt's bindings are
-# `unsafe` functions over raw handles, and `sapphire_physics` is what makes them safe (ADR 0005). It doesn't use
-# them yet, so nothing does.
+# `unsafe` functions over raw handles, and `sapphire_physics` is what makes them safe (ADR 0005).
 [private]
 sapphire_jolt_sys = ["sapphire_physics"]
 

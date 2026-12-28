@@ -37,7 +37,8 @@ pub struct PhysicsStats {
     pub overlap_queries: u32,
     /// Penetration queries.
     pub penetration_queries: u32,
-    /// Shape pairs (triangles included) tested past the broadphase: the closest thing to a cost.
+    /// Colliders tested past the broadphase and their groups, and each triangle of theirs that a shape met: the closest
+    /// thing to a cost. The triangles Jolt tries and doesn't meet aren't told.
     pub narrow_tests: u32,
     /// Results that didn't fit the buffers callers gave. Non-zero means a query lost hits.
     pub results_dropped: u32,

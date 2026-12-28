@@ -1,41 +1,36 @@
 //! The collision world (spec §5.14): static colliders, kinematic bodies, a move-and-collide that
 //! character controllers build on, and ray, shape and overlap queries.
 //!
-//! Everything public here is an engine type. Geometry queries come from `parry3d`, which no public
-//! signature names, so changing that (or moving to Jolt) touches only this crate.
+//! Everything public here is an engine type. The statics lie in Jolt Physics ([ADR
+//! 0005](https://github.com/nameless525/sapphire/blob/main/docs/adr/0005-jolt-physics-core.md)), which no public
+//! signature names, so another version or another library touches only this crate.
 //!
 //! Queries with an invalid shape, pose or ray origin, or a negative or nonfinite range,
 //! report no hits. A zero range includes a hit at the start. [`PhysicsWorld::cast_body`]
 //! reports an invalid translated body pose as [`WorldError::InvalidBody`].
 //!
-//! # Why `parry3d` and not Rapier
+//! # Jolt answers, this crate chooses
 //!
-//! The plan's default was `rapier3d` with its `enhanced-determinism` feature. M2 D3's spike
-//! (m2-plan.md, the D3 row) measured it and took the plan's written fallback:
+//! Distances, normals, contact points, overlaps and depths are Jolt's, for statics and for bodies. Where one would
+//! break a rule the game rests on, `sapphire_jolt_sys`' bridge puts it right from Jolt's answer on. The rules
+//! themselves are this crate's (`narrow` and `query`): what stops a body, and which of two equal answers is first.
 //!
-//! - **`enhanced-determinism` changes glam for the whole process.** It turns on glam's `scalar-math`
-//!   and `libm`, and Cargo unifies features on the workspace's one glam 0.33. `Vec4`, `Quat` and
-//!   `Mat4` drop from 16-byte to 4-byte alignment, the renderer's trigonometry changes function,
-//!   and 3 of the 95 Metal goldens changed, the same way on every run.
-//! - **Rapier's controller and `step` allocate on every step, warmed:** 45 allocations a step on
-//!   the spike's scene, from per-call `Vec`s in its controller, in parry's manifolds and EPA, and
-//!   one in `PhysicsPipeline::step`. They're locals, so nothing can pre-size them, and R6 forbids
-//!   allocating in the fixed step.
-//! - **The slice has nothing for it to do.** No dynamic body exists, so a step has nothing to
-//!   integrate, and what remains of Rapier is parry behind a wrapper.
+//! - **A round shape's cast stops with the two within 0.1 mm of touching**, to either side. On a slope it closes on
+//!   at under about three degrees, that can be millimetres along the way, or metres where it all but runs beside it.
+//! - **A core pushed through the ground leaves by the side it came from**, where Jolt's shortest way out can lead
+//!   down through it.
+//! - **A ray on a triangle is this crate's own** (`ray`): one of Jolt's can slip between two that share an edge.
+//! - **Bodies aren't in Jolt's tree.** They're a short list sorted by ID, scanned by group and bounds, so nothing
+//!   about them depends on what came before. Each candidate is one call for the pair.
+//!
+//! The first world of a process starts Jolt. Where it can't run, on an x86-64 CPU without SSE4.2 and POPCNT, building
+//! a world is [`WorldError::Unsupported`], which says what's missing.
 //!
 //! # Allocation (rule R6)
 //!
 //! Building a world allocates. After that, [`PhysicsWorld::move_and_collide`], every query, and
 //! adding bodies within the capacity the world was built with allocate nothing, ever: no warmup,
-//! no pools to grow. `tests/allocations.rs` holds this under the counting allocator.
-//!
-//! This is why the crate measures with GJK's distance, or a box's few parting directions, rather than
-//! through `parry3d::query::cast_shapes`: when two shapes overlap at the start of a cast, that function and
-//! `query::contact` run EPA, which allocates afresh on every call. Its ray cast can also report a
-//! false miss, which would tunnel. Sweeps and overlaps of round shapes measure between their cores
-//! instead. A tree's traversal keeps its stack inline to a depth of 32, so building a world refuses
-//! a tree deeper than that.
+//! no pools to grow. `tests/allocations.rs` holds this for Rust's allocator, Jolt's and C++'s `new`.
 //!
 //! # Determinism
 //!
@@ -45,11 +40,13 @@
 //! fixed step's physics stage has nothing to do until something dynamic exists. Results are
 //! functions of the world's contents, not its history:
 //!
-//! - Static colliders sort by [`ColliderId`] before the tree is built, and bodies stay sorted by
-//!   [`BodyId`], so the order they were added in changes nothing.
+//! - Static colliders sort by [`ColliderId`] before Jolt's tree is built, and bodies stay sorted by
+//!   [`BodyId`], so the order they were added in changes nothing. Statics never change once built: an edit builds
+//!   others, and worlds share them.
+//! - Of two equal answers the lower [`HitTarget`] is first, then the lower triangle, whatever order Jolt met them in.
 //! - Lists of results are sorted by distance and [`HitTarget`], so a walk's order never shows.
 //! - No `std` transcendental functions (`[simulation]` in `xtask/layers.toml` holds this crate to
-//!   the simulation's `clippy.toml`), and `parry3d` never runs them on these paths.
+//!   the simulation's `clippy.toml`). Jolt is built to give one result an architecture, with no fused multiply-add.
 //!
 //! Replays reproduce per architecture (spec §9, gate 2): glam's NEON and SSE2 backends round
 //! differently, so arm64 and x86-64 have a checksum each, and x86-64's must agree between Linux and
@@ -82,26 +79,32 @@
 //!   [`PhysicsWorld::move_and_collide`] and the queries.
 //! - Hit queries and hurtboxes: `sapphire_gameplay`'s `hits` module (M2 D4), built on bodies,
 //!   [`Group::Hurtbox`], [`QueryFilter::excluding_bodies`] and [`PhysicsWorld::cast_shape_all`].
-//! - Dynamic bodies, joints and ragdolls: no package needs them yet.
+//! - Dynamic bodies, joints and ragdolls: `sapphire_jolt_sys`' worlds are for them, and nothing uses those yet.
 //! - The document and cooked format: `sapphire_colliders`, which the cooker links without this
 //!   crate. Terrain's are `sapphire_zone::terrain`'s, and its rule for a square's diagonal.
 
-// `enhanced-determinism` anywhere in a build turns on glam's `scalar-math` for every crate in it, and
-// these are the layouts that changes: see the crate docs. This makes such a build fail to compile.
+// `parry3d`'s and Rapier's `enhanced-determinism`, anywhere in a build, turns on glam's `scalar-math` for every
+// crate in it. These are the layouts that changes, and the renderer's goldens change with them. This makes such a
+// build fail to compile.
 const _: () = {
     assert!(align_of::<glam::Vec4>() == 16);
     assert!(align_of::<glam::Quat>() == 16);
     assert!(align_of::<glam::Mat4>() == 16);
 };
 
+mod bounds;
+mod closest;
 mod field;
 mod inspect;
 mod mesh_axis;
 mod mover;
 mod narrow;
+mod native;
 mod query;
+mod ray;
 mod shape;
 mod stats;
+mod tree;
 mod world;
 
 pub use field::HeightField;

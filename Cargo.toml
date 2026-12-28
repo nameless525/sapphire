@@ -270,11 +270,6 @@ lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "s
 ktx2 = "0.5.0"
 
 # --- Physics (spec §5.14) ---
-# Geometry only, and never with `enhanced-determinism`: that feature turns on glam's `scalar-math`
-# and `libm`, and Cargo unifies features on the workspace's one glam, so `Vec4`, `Quat` and `Mat4`
-# would lose their alignment and the renderer its goldens (M2 D3). These features leave glam's
-# behavior alone: `nostd-libm` does nothing beside `std`, and `approx` only adds trait impls.
-parry3d = { version = "0.31.1", default-features = false, features = ["required-features", "std", "alloc"] }
 # Compiles Jolt's C++ in `sapphire_jolt_sys`' build script, on Cargo's own job slots (ADR 0005). The version every
 # other C and C++ dependency's build script already brings.
 cc = { version = "1.10.0", features = ["parallel"] }

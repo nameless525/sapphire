@@ -7,12 +7,15 @@ use common::field_ground as ground;
 use glam::Vec3;
 use sapphire_physics::{
     BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, MoveOptions,
-    PhysicsWorld, Pose, QueryFilter, Shape, ShapeHit, StaticCollider, StaticShape, WorldError,
+    MoveOutcome, PhysicsWorld, Pose, QueryFilter, Shape, ShapeHit, StaticCollider, StaticShape, WorldError,
 };
 
 const ALL: QueryFilter = QueryFilter::new(GroupMask::ALL);
 /// How far a field's answer may stand from its mesh's: the row's 1e-5 m.
 const SAME: f32 = 1e-5;
+/// And where a shape may stop anywhere within Jolt's own tolerance of touching, or the mesh's own rounding of its corners
+/// adds up: 0.1 mm.
+const TOUCHING: f32 = 1e-4;
 
 /// The same ground as a mesh: each sample a vertex, each square that isn't a hole its two triangles, by
 /// [`HeightField::square`]'s diagonal.
@@ -72,7 +75,12 @@ fn world(meshes: bool) -> PhysicsWorld {
 
 #[track_caller]
 fn same(field: Vec3, mesh: Vec3, what: &str) {
-    assert!((field - mesh).abs().max_element() <= SAME, "{what}: the field says {field}, the mesh {mesh}");
+    same_within(SAME, field, mesh, what);
+}
+
+#[track_caller]
+fn same_within(far: f32, field: Vec3, mesh: Vec3, what: &str) {
+    assert!((field - mesh).abs().max_element() <= far, "{what}: the field says {field}, the mesh {mesh}");
 }
 
 /// How far apart two hits' points may be, in metres: a point where a shape touches a nearly flat face is poorly
@@ -83,6 +91,11 @@ const POINT: f32 = 1e-3;
 /// within [`POINT`]. Returns how far apart they are.
 #[track_caller]
 fn same_hit(field: Option<ShapeHit>, mesh: Option<ShapeHit>, what: &str) -> f32 {
+    same_hit_within(SAME, field, mesh, what)
+}
+
+#[track_caller]
+fn same_hit_within(far: f32, field: Option<ShapeHit>, mesh: Option<ShapeHit>, what: &str) -> f32 {
     match (field, mesh) {
         (None, None) => 0.0,
         (Some(field), Some(mesh)) => {
@@ -92,7 +105,7 @@ fn same_hit(field: Option<ShapeHit>, mesh: Option<ShapeHit>, what: &str) -> f32 
                 "{what}"
             );
             let apart = (field.distance - mesh.distance).abs();
-            assert!(apart <= SAME, "{what}: {field:?} against {mesh:?}");
+            assert!(apart <= far, "{what}: {field:?} against {mesh:?}");
             assert!(field.normal.dot(mesh.normal) > 0.999, "{what}: {field:?} against {mesh:?}");
             let off = (field.point - mesh.point).abs().max_element();
             assert!(off <= POINT, "{what}: {field:?} against {mesh:?}");
@@ -188,19 +201,27 @@ fn shapes_cast_onto_a_field_as_onto_its_mesh_once_a_cell() {
         common::CAPSULE,
         Shape::Box { half_extents: Vec3::new(0.4, 0.3, 0.5) },
     ];
-    let (mut hits, mut largest) = (0, [0.0f32; 3]);
+    let (mut hits, mut shallows, mut largest) = (0, 0, [0.0f32; 3]);
     for (k, (at, along)) in places(600).enumerate() {
         let shape = shapes[k % 3];
         let pose = Pose::at(at + Vec3::Y * 1.5);
         let [field, mesh] = [&fields, &meshes].map(|world| world.cast_shape(&shape, pose, along, 12.0, &ALL));
         hits += usize::from(field.is_some());
-        let apart = same_hit(field, mesh, &format!("{shape:?} from {at} along {along}"));
+        // A round shape that closes on the ground at under 0.05 is left where Jolt stops it, which is within 0.1 mm of
+        // touching: the field's triangle and the mesh's, a few micrometres apart as each stores it, stop it at two such
+        // places. A hair of height is twenty and more along so shallow a way. Every other cast ends where the two touch.
+        let shallow = k % 3 != 2
+            && field.is_some_and(|hit| !hit.started_overlapping && -hit.normal.dot(along.normalize()) < 0.05);
+        shallows += u32::from(shallow);
+        let far = if shallow { TOUCHING } else { SAME };
+        let apart = same_hit_within(far, field, mesh, &format!("{shape:?} from {at} along {along}"));
         largest[k % 3] = largest[k % 3].max(apart);
     }
     eprintln!(
         "casts onto a field stand from its mesh's by at most {largest:?} m: a sphere, a capsule, a box"
     );
     assert!(hits > 300, "most of them reach the ground: {hits}");
+    assert!(shallows < 20, "few of them graze it: {shallows}");
 
     // Along the seam's line, a sphere crosses both cells and each reports its first hit once.
     let mut out = [ShapeHit::NONE; 4];
@@ -355,8 +376,14 @@ fn a_capsule_moves_over_a_field_as_over_its_mesh() {
                 world.move_and_collide(BodyId(k), motion, &MoveOptions::default()).expect("it moves")
             });
             largest = largest.max((field.position - mesh.position).abs().max_element());
-            same(field.position, mesh.position, &format!("body {k} at tick {tick}"));
-            assert_eq!(field.hits().len(), mesh.hits().len(), "body {k} at tick {tick}");
+            // The mesh's corners are Jolt's, stored in steps of a two-millionth of each part's width, so its ground is a few
+            // micrometres off the field's, and a slide along an edge ends a few tens of them away.
+            let what = format!("body {k} at tick {tick}");
+            same_within(TOUCHING, field.position, mesh.position, &what);
+            let targets = |moved: &MoveOutcome| moved.hits().iter().map(|hit| hit.target).collect::<Vec<_>>();
+            assert_eq!(targets(&field), targets(&mesh), "body {k} at tick {tick}");
+            // Each move starts where the field's body is, so what's compared is one move and not where hundreds led.
+            meshes.set_body_pose(BodyId(k), Pose::at(field.position)).expect("a valid pose");
         }
     }
     eprintln!("a field's walks stand at most {largest:e} m from its mesh's");

@@ -132,6 +132,9 @@ bool IsValid(const SjCast &cast)
 {
     if (!(IsRay(cast) || IsValid(cast.shape)) || !IsValid(cast.place) || !Finite(cast.direction) || !(cast.reach >= 0.0f))
         return false;
+    // A box has no thin core to say how deep it is from.
+    if (cast.depth != 0 && cast.shape.shape == SJ_BOX)
+        return false;
     float length_squared = Load(cast.direction).LengthSq();
     // A ray that goes nowhere asks nothing.
     return length_squared == 0.0f ? !IsRay(cast) : NearUnit(length_squared);
@@ -661,34 +664,23 @@ struct Overlap
     DVec3 core = DVec3::sZero();
 };
 
-// A box and a convex shape where they stand. This is Jolt's own search and in its own order, kept apart here for what its last
-// step does with a core that overlaps the box: it lays flat faces inside round sides, and so falls short by up to a few
-// thousandths. Where the core only touches the box it can find nothing, so whether the two overlap at all is OverlapsRound's.
-bool OverlapsWhole(const Pair &pair, bool depth, Overlap &out)
+// Whether a box and a convex shape overlap where they stand. This is Jolt's own search and in its own order, kept apart here
+// for what its last step does with a core that overlaps the box: it lays flat faces inside round sides, and so falls short by
+// up to a few thousandths. Where the core only touches the box it can find nothing, so where one of the two is round, whether
+// they overlap at all is OverlapsRound's.
+bool OverlapsWhole(const Pair &pair)
 {
     Supported moving(pair.moving), target(pair.target);
     TransformedConvexObject moving_core(pair.start, *moving.without), moving_whole(pair.start, *moving.whole);
     Vec3 axis = -pair.start.GetTranslation(), on_moving, on_target;
     if (axis.IsNearZero())
         axis = Vec3::sAxisX();
-    // How far the target has to go along `way` to clear the other: Jolt's way is as good as single precision makes it, and
-    // off by a little, long shapes need a little more.
-    auto clears = [&](Vec3Arg way) { return (moving_whole.GetSupport(way) - target.whole->GetSupport(-way)).Dot(way); };
     EPAPenetrationDepth search;
     auto status = search.GetPenetrationDepthStepGJK(moving_core, moving.without->GetConvexRadius(), *target.without, target.without->GetConvexRadius(),
         cDefaultCollisionTolerance, axis, on_moving, on_target);
-    if (status == EPAPenetrationDepth::EStatus::NotColliding)
-        return false;
-    if (status == EPAPenetrationDepth::EStatus::Colliding)
-    {
-        out = { (on_target - on_moving).Length(), axis, DVec3(on_target) };
-        return true;
-    }
-    if (!search.GetPenetrationDepthStepEPA(moving_whole, *target.whole, depth ? cDefaultPenetrationTolerance : 1.0e6f, axis, on_moving, on_target))
-        return false;
-    axis = axis.NormalizedOr(Vec3::sAxisY());
-    out = { max(clears(axis), 0.0f), axis, DVec3(on_target) };
-    return true;
+    // How deep isn't asked, so the search for that may stop at once.
+    return status == EPAPenetrationDepth::EStatus::Colliding
+        || (status == EPAPenetrationDepth::EStatus::Indeterminate && search.GetPenetrationDepthStepEPA(moving_whole, *target.whole, 1.0e6f, axis, on_moving, on_target));
 }
 
 // The corners of one of a target's triangles, from `origin`.
@@ -724,9 +716,9 @@ bool CutBox(const Shape *shape, DVec3Arg at, double room, AABox &out)
 
 // The same, for a target of any width. Across a very wide box Jolt's search can miss a shape that's 20 cm in, so where it finds
 // nothing in one, it's asked of the piece nearby too.
-bool Overlaps(const Pair &pair, bool depth, Overlap &out)
+bool Overlaps(const Pair &pair)
 {
-    if (OverlapsWhole(pair, depth, out))
+    if (OverlapsWhole(pair))
         return true;
     if (!IsWideBox(pair.target))
         return false;
@@ -740,10 +732,7 @@ bool Overlaps(const Pair &pair, bool depth, Overlap &out)
     Pair close = pair;
     close.target = &piece;
     close.start.SetTranslation(-centre);
-    if (!OverlapsWhole(close, depth, out))
-        return false;
-    out.point += pair.from + DVec3(centre);
-    return true;
+    return OverlapsWhole(close);
 }
 
 // How far two shapes are apart where the moving one's centre is at `at`, and the way into the target: by Jolt's search for
@@ -924,16 +913,12 @@ void Inside(const Pair &pair, const SubShapeID &part, Overlap &overlap)
         LeaveAcross(pair, overlap);
 }
 
-// Whether a box overlaps a round shape: by how far apart they are, as when the round one asks. Jolt's search says how deep,
-// where that's asked.
-bool OverlapsRound(const Pair &pair, bool depth, Overlap &out)
+// Whether a box overlaps a round shape: by how far apart they are, as when the round one asks.
+bool OverlapsRound(const Pair &pair)
 {
-    out = { Radius(pair.target), Vec3::sAxisY(), pair.from };
-    if (float gap; Apart(pair, SubShapeID(), pair.from, Vec3::sAxisX(), gap, out) && gap > 0.0f)
-        return false;
-    if (depth)
-        Overlaps(pair, true, out);
-    return true;
+    float gap;
+    Overlap nearest;
+    return !Apart(pair, SubShapeID(), pair.from, Vec3::sAxisX(), gap, nearest) || gap <= 0.0f;
 }
 
 // How far a box or a triangle reaches along `way`, from its least to its most.
@@ -1343,9 +1328,8 @@ void MeetOne(Pair &pair, const Path &path, float enters, bool depth, Caller &cal
     }
     if (path.direction == Vec3::sZero() && pair.IsConvex())
     {
-        Overlap overlap;
-        if (IsRound(pair.target) ? OverlapsRound(pair, depth, overlap) : Overlaps(pair, depth, overlap))
-            Teller { caller }.Tell(pair, SubShapeID(), 0.0f, overlap);
+        if (IsRound(pair.target) ? OverlapsRound(pair) : Overlaps(pair))
+            Teller { caller }.Tell(pair, SubShapeID(), 0.0f, { 0.0f, Vec3::sAxisY(), pair.from });
         return;
     }
     if (path.direction == Vec3::sZero())
@@ -1353,9 +1337,8 @@ void MeetOne(Pair &pair, const Path &path, float enters, bool depth, Caller &cal
         CollideShapeSettings settings;
         settings.mActiveEdgeMode = EActiveEdgeMode::CollideWithAll;
         settings.mBackFaceMode = EBackFaceMode::CollideWithBackFaces;
-        // That two shapes overlap is known before how deep, so with nobody to ask, the search for it may stop at once.
-        if (!depth)
-            settings.mPenetrationTolerance = 1.0e6f;
+        // That two shapes overlap is known before how deep, and nobody asks that of a box, so the search for it may stop at once.
+        settings.mPenetrationTolerance = 1.0e6f;
         BoxOverlapped found(pair, caller);
         CollisionDispatch::sCollideShapeVsShape(pair.moving, pair.target, Vec3::sOne(), Vec3::sOne(), pair.start, Mat44::sIdentity(),
             SubShapeIDCreator(), SubShapeIDCreator(), settings, found);

@@ -161,7 +161,8 @@ fn casts() {
                 take: 1,
                 leave: 0,
                 all: turn % 2,
-                depth: turn / 2 % 2,
+                // Which no box may ask.
+                depth: if shape.shape == SHAPE_BOX { 0 } else { turn / 2 % 2 },
             };
             set.cast(&cast, &mut |_, _| {
                 parts += 1;

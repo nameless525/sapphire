@@ -188,7 +188,9 @@ typedef struct SjCast
     uint32_t take;      // entries with any of these memberships...
     uint32_t leave;     // ...and none of these
     uint32_t all;       // 1: what the caller returns bounds the rest of one entry, and not the rest of the cast
-    uint32_t depth;     // 1: a shape that stays in place is told how deep it is and the way out, and not only that it is
+    // 1: a round shape that stays in place is told how deep it is, the way out and where, which a hit says nothing of
+    // otherwise. A box can't ask.
+    uint32_t depth;
 } SjCast;
 
 // What a cast met of one part of an entry, in the world.

@@ -333,7 +333,9 @@ fn a_bad_set_or_cast_is_refused() {
         );
         casts.push(Cast { place, ..good });
     }
-    // Those are rays, but for the three with a bad shape. A shape is refused for the same.
+    // Nor may a box ask how deep it is.
+    casts.push(Cast { shape: Convex { size: [0.5; 3], shape: SHAPE_BOX }, depth: 1, ..good });
+    // Those are rays, but for the three with a bad shape and the box. A shape is refused for the same.
     let sound = |cast: &&Cast| cast.shape == good.shape;
     let shapes: Vec<Cast> = casts.iter().filter(sound).map(|cast| Cast { shape: BALL, ..*cast }).collect();
     casts.extend(shapes);

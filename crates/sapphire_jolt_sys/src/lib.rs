@@ -413,7 +413,8 @@ pub struct Cast {
     pub leave: u32,
     /// 1 if what [`Visit`] returns bounds the rest of one entry and not the rest of the cast, or 0.
     pub all: u32,
-    /// 1 if a shape that stays in place is told how deep it is and the way out, and not only that it is, or 0.
+    /// 1 if a round shape that stays in place is told how deep it is, the way out and where, which a [`Hit`] says nothing of
+    /// otherwise, or 0. A box can't ask.
     pub depth: u32,
 }
 
@@ -431,7 +432,7 @@ pub struct Hit {
     pub depth: f32,
     /// A unit vector from the part toward the shape: the way out of an overlap.
     pub normal: [f32; 3],
-    /// On the part.
+    /// On the part, to a millimetre: where they touch along a line or over a face, the middle of it.
     pub point: [f32; 3],
     /// How fast a box closes the slowest of the ways it was already touching the part, for a metre a second: about 0 for
     /// one that slides flush along it. [`f32::MAX`] for none, or a round shape.

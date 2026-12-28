@@ -408,11 +408,16 @@ public:
     {
         Build(figure);
         BodyInterface &bodies = mSystem.GetBodyInterfaceNoLock();
+        // Jolt meets pairs in the order of its tree, which it builds from the one before, and that says which contacts it
+        // drops when there's no room for all. So the tree is emptied first, and filled in the parts' order.
+        for (const Part &part : mParts)
+            bodies.RemoveBody(part.body->GetID());
+        mSystem.OptimizeBroadPhase();
         for (uint i = 0; i < mParts.size(); ++i)
         {
             BodyID id = mParts[i].body->GetID();
             bodies.SetPositionAndRotation(id, RVec3(Load(states[i].position)), Turn(states[i].rotation), EActivation::DontActivate);
-            bodies.ActivateBody(id);
+            bodies.AddBody(id, EActivation::Activate);
         }
         Nothing nothing(EStateRecorderState::Global | EStateRecorderState::Contacts);
         mSystem.RestoreState(nothing);

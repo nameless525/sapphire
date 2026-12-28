@@ -2,10 +2,10 @@
 
 mod common;
 
-use common::UPRIGHT;
 use common::figure::{
     LINKS, STEP, fall, figure, floor, joints, lying, made, parts, piece, sheet, slab, world,
 };
+use common::{UPRIGHT, World};
 use sapphire_jolt_sys::*;
 
 type V = [f32; 3];
@@ -488,6 +488,82 @@ fn a_start_forgets_what_came_before() {
         assert_eq!(world.ground(&ground), Status::OK);
         assert!(bits(&fall(&world, 0.6, 200)) == first, "after a fall of {steps} steps");
     }
+}
+
+/// Loose boxes in a heap on rough ground, with room for half of what they touch: which contacts are dropped is the same
+/// whatever fell before. It was by the tree of the fall before.
+#[test]
+fn a_fall_with_no_room_for_its_contacts_forgets_what_came_before() {
+    const BOXES: usize = 15;
+    let mut seed = 0x9e37_79b9_u32;
+    let mut any = |most: f32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        most * ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0)
+    };
+    let heights: [[f32; 9]; 9] = std::array::from_fn(|_| std::array::from_fn(|_| any(0.03)));
+    let corner = |i: usize, j: usize| [0.15 * i as f32 - 0.6, heights[i][j], 0.15 * j as f32 - 0.6];
+    let mut ground = Vec::new();
+    for (i, j) in (0..64).map(|square| (square % 8, square / 8)) {
+        let [a, b, c, d] = [corner(i, j), corner(i, j + 1), corner(i + 1, j + 1), corner(i + 1, j)];
+        ground.extend([[a, b, c], [a, c, d]].map(|corners| piece(SHAPE_TRIANGLE, corners.as_flattened())));
+    }
+    let boxes = [Part { size: [0.1, 0.08, 0.1], shape: SHAPE_BOX, mass: 2.0, inertia: [0.02; 3] }; BOXES];
+    let mut heap = || -> Vec<PartState> {
+        let each = |i: usize| {
+            let turn = [0.0; 4].map(|_| any(1.0));
+            let length = turn.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-3);
+            PartState {
+                position: [0.24 * (i % 4) as f32 - 0.36, 0.25, 0.24 * (i / 4) as f32 - 0.36],
+                rotation: turn.map(|x| x / length),
+                linear: [any(1.0), any(1.5) - 1.5, any(1.0)],
+                angular: [any(5.0), any(5.0), any(5.0)],
+            }
+        };
+        (0..BOXES).map(each).collect()
+    };
+    let figure = figure(&boxes, &[]);
+    // Boxes that overlap at first never meet: these are all apart.
+    let apart: Vec<PartState> = (0..BOXES)
+        .map(|i| PartState { position: [i as f32, 0.0, 0.0], rotation: UPRIGHT, ..PartState::default() })
+        .collect();
+    let make = || {
+        let world = World::try_new(&WorldConfig {
+            max_bodies: BOXES as u32 + 1,
+            max_body_pairs: 120,
+            max_contact_constraints: 64,
+            gravity: [0.0; 3],
+        })
+        .unwrap();
+        assert_eq!(world.figure(&figure, &apart), Status::OK);
+        assert_eq!(world.ground(&ground), Status::OK);
+        world
+    };
+    // Every step's states, and how many steps ran out of room.
+    let fall = |world: &World, from: &[PartState], steps: usize| {
+        let mut states = from.to_vec();
+        assert_eq!(world.start(&figure, &states), Status::OK);
+        let (mut all, mut over, mut report) = (Vec::new(), 0, FigureReport::default());
+        for _ in 0..steps {
+            // SAFETY: a state for each part, and a report.
+            let status = unsafe { sj_figure_step(world.0, &STEP, states.as_mut_ptr(), &mut report) };
+            assert!(status == Status::OK || status == Status::STEP_OVERFLOW, "{status:?}");
+            over += usize::from(status == Status::STEP_OVERFLOW);
+            all.extend(bits(&states));
+        }
+        (all, over)
+    };
+    let used = make();
+    let mut ran_out = 0;
+    for number in 0..40 {
+        let from = heap();
+        let (first, over) = fall(&make(), &from, 120);
+        ran_out += usize::from(over > 0);
+        fall(&used, &heap(), 37);
+        assert!(fall(&used, &from, 120).0 == first, "heap {number}, {over} steps with no room");
+    }
+    assert!(ran_out > 20, "{ran_out} of 40 ran out of room");
 }
 
 #[test]

@@ -610,7 +610,7 @@ class M7SpecificationTests(unittest.TestCase):
         )
         self.assertEqual(manifest, expected_manifest, "designs/m7-manifest.json drifted from contracts")
         self.assertEqual(manifest["inspected_revision"], m7.M6)
-        self.assertEqual(manifest["m6_handoff"]["status"], "unverified")
+        self.assertIn("verify-m6-handoff", manifest["m6_handoff"]["verified_by"])
         self.assertEqual(manifest["m6_handoff"]["required_tag"], "v0.3.0")
         # N14 stays an input and a gate for the release review. Line 77 closes it.
         self.assertEqual(manifest["m6_pending_gates"], ["N14", "W10"])

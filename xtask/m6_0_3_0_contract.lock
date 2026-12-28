@@ -1,0 +1,492 @@
+# What M7 takes from M6, as release 0.3.0 left it: read by `cargo xtask verify-m6-handoff` (xtask/src/handoff.rs),
+# which holds the tag and every checkout to it. docs/m7/designs/m7-plan.md, "M6 handoff", says why.
+#
+# What was at the tag never changes. These do, each in the pull request that makes them true:
+#
+# - A package that writes the version reserved for it sets `written = true` on that reservation.
+# - A package that needs a version nobody has reserved adds one at the end of the format's `next`, here and in M7's
+#   plan, before it writes it. A repair that is no package's does the same with `package = "repair"`.
+# - The first reservation of a cooked kind is also in the plan's tools. With it change WRITERS in
+#   docs/m7/designs/tools/m7_release_review.py and what test_m7_registry.py holds to it (the architecture, D20 and
+#   D25), and run that test, since CI doesn't.
+# - A format or the kinds' enum that moves to another file gets its new path in `now_file`, and a constant that is
+#   renamed its new name in `now_constant`. `file` and `constant` stay what the tag says.
+# - A format without a `kind` that M7 retires loses its row in the change that deletes its constant, and its name in
+#   xtask/src/handoff/tests.rs, which holds the list. The 42 cooked kinds keep their rows.
+# - A deferred gate that is settled moves to [gates.met] with its evidence, or to [gates.accepted] on the
+#   maintainer's word alone.
+
+
+planning_pin = "bed1a153d8de9b81fabaffc868fb7fb60684687b"
+
+[tag]
+name = "v0.3.0"
+object = "07a3743ca15d917bb9e4342af462be72ceff5fc5"
+commit = "d9cc22781655dfe904a2d585c67b2d18e9d0a630"
+
+# What M7 compares with, migrates or records again, by Git's ID at the tag.
+[objects]
+"Cargo.lock" = "62229ea8dd7dddc3aeb68091fde32148ec4ff381"
+"crates/sapphire_body_pose/tests/fixtures/graphs" = "b80cba5a952c60ca3f7c68defe48ec98975bad52"
+"crates/sapphire_gameplay/baked/zones" = "feb413c407f65ee2ea8bfcaa0611a856d0dcece9"
+"tests/golden" = "2f549d322ebea09283d56eec65d1cc735b253608"
+"tests/replays" = "d3958591fbc96f4ea45b507c42cae9bf85ac280b"
+"tests/saves" = "a42bbbe06b274760615aad15f4677a367038e990"
+
+# M7's own asset kinds, from `first_new` up in this order (docs/m7/designs/m7-architecture.md). M6's 1 to 42
+# are the formats below with a `kind`, and 43 to 63 stay free.
+[kinds]
+file = "crates/sapphire_assets/src/kind.rs"
+first_new = 64
+new = [
+    "AmbientField", "ObjectArchetype", "AuthoredDocument", "BiomeSpec", "MacroStamp",
+    "ProgressionSpec", "DiscourseRules", "StoryletDeck", "MorphologySpec", "ModManifest",
+    "UiTheme", "CartographyTile", "SecondLifeCatalog", "CultureSpec", "ClinicalSpec",
+    "QuestDef", "LootTable", "ContraptionBp", "SignedUgc", "Physique",
+    "InteractProfile", "ActorScene", "SoftProp", "PropColliders", "Destructible",
+    "SoftTissueTet", "InteriorCell", "HeightPatch", "TacticalPolicy", "CharacterDna",
+    "WorldTopology", "EpisodicRag", "RetargetMap", "BoneSdfAtlas", "PrefabCompiled",
+]
+
+# One line a format: where it's declared, its version at the planning pin and at the tag, and the versions
+# M7 has reserved, in the order they're written, each with the one package that writes it. `pin_file` is where
+# the pin had it, if elsewhere.
+[versions]
+# The cooked kinds, in number order.
+Mesh = { kind = 1, file = "crates/sapphire_assets/src/mesh/mod.rs", constant = "Mesh::VERSION", pin = 18, tag = 19, next = [{ version = 20, package = "L1" }] }
+Texture = { kind = 2, file = "crates/sapphire_assets/src/texture.rs", constant = "TEXTURE_VERSION", pin = 1, tag = 1 }
+Material = { kind = 3, file = "crates/sapphire_assets/src/material/mod.rs", constant = "Material::VERSION", pin = 18, tag = 20, next = [{ version = 21, package = "VX4" }] }
+Rig = { kind = 4, file = "crates/sapphire_pose_formats/src/rig.rs", constant = "CharacterRig::VERSION", pin = 2, pin_file = "crates/sapphire_assets/src/rig.rs", tag = 2 }
+ProbeGrid = { kind = 5, file = "crates/sapphire_assets/src/probes.rs", constant = "ProbeGrid::VERSION", pin = 1, tag = 1 }
+Skeleton = { kind = 6, file = "crates/sapphire_pose_formats/src/skeleton.rs", constant = "Skeleton::VERSION", pin = 1, pin_file = "crates/sapphire_assets/src/skeleton.rs", tag = 1, next = [{ version = 2, package = "L11" }] }
+Clip = { kind = 7, file = "crates/sapphire_pose_formats/src/clip.rs", constant = "Clip::VERSION", pin = 2, pin_file = "crates/sapphire_assets/src/clip.rs", tag = 2, next = [{ version = 3, package = "AK8" }] }
+Colliders = { kind = 8, file = "crates/sapphire_colliders/src/cooked.rs", constant = "ColliderSet::VERSION", pin = 1, tag = 1 }
+Sound = { kind = 9, file = "crates/sapphire_assets/src/sound.rs", constant = "Sound::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "UX5" }] }
+Cue = { kind = 10, file = "crates/sapphire_assets/src/cue.rs", constant = "Cue::VERSION", pin = 4, tag = 4 }
+MoveSet = { kind = 11, file = "crates/sapphire_moves/src/set.rs", constant = "MoveSet::VERSION", pin = 12, tag = 12, next = [{ version = 13, package = "CB1" }] }
+AnimGraph = { kind = 12, file = "crates/sapphire_pose_formats/src/graph/v2/program.rs", constant = "GraphProgram::VERSION", pin = 8, pin_file = "crates/sapphire_assets/src/graph/v2/program.rs", tag = 8, next = [{ version = 9, package = "AK0" }] }
+Zone = { kind = 13, file = "crates/sapphire_zone/src/cooked.rs", constant = "Zone::VERSION", pin = 29, tag = 33, next = [{ version = 34, package = "I9" }] }
+Strings = { kind = 14, file = "crates/sapphire_strings/src/table.rs", constant = "StringTable::VERSION", pin = 1, tag = 1, next = [{ version = 3, package = "UX6" }] }
+Font = { kind = 15, file = "crates/sapphire_assets/src/font.rs", constant = "Font::VERSION", pin = 2, tag = 2 }
+FontChains = { kind = 16, file = "crates/sapphire_assets/src/font.rs", constant = "FontChains::VERSION", pin = 2, tag = 2 }
+NavMesh = { kind = 17, file = "crates/sapphire_navmesh/src/lib.rs", constant = "NavMesh::VERSION", pin = 2, tag = 2, next = [{ version = 5, package = "AI1" }] }
+Timeline = { kind = 18, file = "crates/sapphire_timeline/src/cooked.rs", constant = "Timeline::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "O10" }] }
+Ui = { kind = 19, file = "crates/sapphire_assets/src/ui.rs", constant = "UiDocument::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "UX1" }] }
+Encounter = { kind = 20, file = "crates/sapphire_zone/src/encounter.rs", constant = "Encounter::VERSION", pin = 1, tag = 1 }
+Script = { kind = 21, file = "crates/sapphire_bytecode/src/lib.rs", constant = "ScriptChunk::VERSION", pin = 1, tag = 1, next = [{ version = 5, package = "SC1" }] }
+Dialogue = { kind = 22, file = "crates/sapphire_dialogue/src/cooked.rs", constant = "Dialogue::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "NV1" }] }
+Enemy = { kind = 23, file = "crates/sapphire_moves/src/enemy.rs", constant = "Enemy::VERSION", pin = 1, tag = 2 }
+Score = { kind = 24, file = "crates/sapphire_assets/src/score.rs", constant = "Score::VERSION", pin = 3, tag = 3, next = [{ version = 4, package = "Q21" }] }
+VoiceLines = { kind = 25, file = "crates/sapphire_assets/src/voice.rs", constant = "VoiceLines::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "UX6" }] }
+TextureLevel = { kind = 26, file = "crates/sapphire_assets/src/texture_level.rs", constant = "TextureLevel::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "WL4" }] }
+ReflectionProbes = { kind = 27, file = "crates/sapphire_assets/src/reflections.rs", constant = "ReflectionProbes::VERSION", pin = 1, tag = 1 }
+Playable = { kind = 28, file = "crates/sapphire_moves/src/playable.rs", constant = "Playable::VERSION", pin = 4, tag = 4 }
+Motion = { kind = 29, file = "crates/sapphire_assets/src/motion.rs", constant = "Motion::VERSION", pin = 2, tag = 2 }
+Ambient = { kind = 30, file = "crates/sapphire_zone/src/ambient.rs", constant = "Ambient::VERSION", pin = 1, tag = 1 }
+Mix = { kind = 31, file = "crates/sapphire_assets/src/mix.rs", constant = "Mix::VERSION", pin = 4, tag = 4 }
+Effects = { kind = 32, file = "crates/sapphire_assets/src/effects.rs", constant = "Effects::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "VX3" }] }
+EffectSheet = { kind = 33, file = "crates/sapphire_assets/src/effect_sheet.rs", constant = "EffectSheet::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "VX1" }] }
+Foliage = { kind = 34, file = "crates/sapphire_zone/src/foliage.rs", constant = "Foliage::VERSION", pin = 4, tag = 8, next = [{ version = 9, package = "BI3" }] }
+Scatter = { kind = 35, file = "crates/sapphire_zone/src/foliage.rs", constant = "ScatterSet::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "BI3" }] }
+WaterMesh = { kind = 36, file = "crates/sapphire_zone/src/water/drawn.rs", constant = "WaterMesh::VERSION", pin = 2, tag = 5, next = [{ version = 6, package = "BI1" }] }
+Variant = { kind = 37, file = "crates/sapphire_assets/src/variant.rs", constant = "Variant::VERSION", pin = 1, tag = 1, next = [{ version = 2, package = "L3" }] }
+TerrainTile = { kind = 38, file = "crates/sapphire_zone/src/terrain/tile.rs", constant = "TerrainTile::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "BI4" }] }
+TerrainLayers = { kind = 39, file = "crates/sapphire_zone/src/terrain.rs", constant = "TerrainLayers::VERSION", pin = 3, tag = 5 }
+Ragdoll = { kind = 40, file = "crates/sapphire_assets/src/ragdoll.rs", constant = "CookedRagdoll::VERSION", pin = 1, tag = 1 }
+Shelter = { kind = 41, file = "crates/sapphire_zone/src/shelter.rs", constant = "ShelterTile::VERSION", pin = 1, tag = 1 }
+Ambience = { kind = 42, file = "crates/sapphire_zone/src/ambience.rs", constant = "Ambience::VERSION", pin = 1, tag = 1 }
+# The rest of docs/m7-handoff.md's table: documents, packs, the link, replays and saves.
+"Zone document" = { file = "crates/sapphire_zone/src/document.rs", constant = "ZoneDocument::VERSION", pin = 2, tag = 2 }
+"Zone's simulation half" = { file = "crates/sapphire_zone/src/cooked.rs", constant = "ZoneSimulation::VERSION", pin = 5, tag = 5 }
+"Foliage document" = { file = "crates/sapphire_zone/src/foliage.rs", constant = "FoliageDocument::VERSION", pin = 2, tag = 5 }
+"Terrain tile file" = { file = "crates/sapphire_zone/src/terrain/tile.rs", constant = "FILE_VERSION", pin = 1, tag = 1 }
+"Animation graph document" = { file = "crates/sapphire_pose_formats/src/graph/v2.rs", constant = "AnimGraph::VERSION", pin = 2, pin_file = "crates/sapphire_assets/src/graph/v2.rs", tag = 2 }
+"Timeline document" = { file = "crates/sapphire_timeline/src/document.rs", constant = "TimelineDocument::VERSION", pin = 4, tag = 4, next = [{ version = 5, package = "O10" }] }
+"Dialogue document" = { file = "crates/sapphire_dialogue/src/document.rs", constant = "DialogueDocument::VERSION", pin = 2, tag = 2 }
+"Effect library" = { file = "crates/sapphire_vfx/src/document.rs", constant = "EffectLibrary::VERSION", pin = 5, tag = 5 }
+Pack = { file = "crates/sapphire_assets/src/pack/mod.rs", constant = "PACK_VERSION", pin = 6, tag = 6, next = [{ version = 7, package = "ED3" }] }
+"Release manifest" = { file = "crates/sapphire_assets/src/manifest/mod.rs", constant = "FORMAT_VERSION", pin = 2, tag = 2 }
+"Live link" = { file = "crates/sapphire_livelink/src/protocol.rs", constant = "PROTOCOL_VERSION", pin = 9, tag = 10, next = [{ version = 11, package = "ED3" }] }
+"Replay file" = { file = "crates/sapphire_gameplay/src/replay/file.rs", constant = "FORMAT_VERSION", pin = 4, tag = 5, next = [{ version = 6, package = "D3" }] }
+"Input layout" = { file = "crates/sapphire_simulation/src/actions.rs", constant = "TickActions::LAYOUT_VERSION", pin = 1, pin_file = "crates/sapphire_gameplay/src/actions.rs", tag = 1, next = [{ version = 2, package = "D3" }] }
+"Checksum layout" = { file = "crates/sapphire_simulation/src/checksum.rs", constant = "CHECKSUM_LAYOUT", pin = 10, pin_file = "crates/sapphire_gameplay/src/checksum.rs", tag = 10, next = [{ version = 12, package = "D3" }] }
+"Checksum layout with an assist" = { file = "crates/sapphire_simulation/src/checksum.rs", constant = "ASSISTED_CHECKSUM_LAYOUT", tag = 11 }
+"Save slot" = { file = "crates/sapphire_save/src/slot.rs", constant = "FORMAT", pin = 1, tag = 1, next = [{ version = 2, package = "CC1" }] }
+"Game's progress" = { file = "game/game_flow/src/progress.rs", constant = "Progress::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "CC1" }] }
+"Player's settings" = { file = "game/game_ui/src/menus/settings.rs", constant = "PlayerSettings::VERSION", pin = 4, tag = 4 }
+
+# The 46 packages of M6 that M7's own depend on (`M6_IDS` in docs/m7/designs/tools/m7.py), each decided by
+# reading its row in docs/m6-plan.md at the tag. `row` is that row's ID as `git hash-object` gives it.
+[inputs.A1]
+state = "built"
+row = "7e7a569ed55cf287ac8f578ad1dae266137c829d"
+decision = "Taken as built: contacts are an input of the simulation, so AK8 bumps the clip's cook stage with any change to the detector and writes Clip 3 once."
+
+[inputs.A4]
+state = "built"
+row = "b00f1f9731a58fbecbd7bdc410ae7756fe638382"
+decision = "Taken as built: AK2 and Q1 start from the root motion and planted feet of retargeted clips as they are: the held sole slides at most 1.1 mm."
+unsure = "A1's report still finds 8 to 40 mm on six clips, where the second sole rolls about the held one."
+
+[inputs.A5]
+state = "built"
+row = "0fd5d4b7ea2d1f14547af044cb26d04f3a1a088d"
+decision = "Taken as built, with A5c's test passing on the tag in dev and in release: AK0 keeps the seven frozen graphs and version 8's archives as its control, and writes AnimGraph 9 once."
+unsure = "The plan's limit was 8 clip samples an evaluation, A5a's review set 12, and the maintainer hasn't settled it."
+
+[inputs.A6]
+state = "built"
+row = "893a79cb62f65a2b501958dfc040b850a36545e6"
+decision = "Taken as built: PX2, Q14 and Q21 read its footstep events and surfaces."
+unsure = "No shipped zone names its surfaces, so every step sounds alike until content does."
+
+[inputs.A7]
+state = "built"
+row = "050c371ac5c1f05986f7841d5bbfadfb2155fa10"
+decision = "Taken as built for steady strides from 1 to 6 m/s and for stepping back, which slide under 2 cm: AK5 keeps the measured slides as its baseline."
+unsure = "0.5 m/s, strafes, the start, the 160 degree turn and the lean slide further, and were left to A7b."
+
+[inputs.A8]
+state = "built"
+row = "579db960184833e44767847df25cc172b72299cb"
+decision = "Taken as built: AN5 and R3 read its hit reactions, and a fixed body in the stock arena still plays its row's clip with no impact of its own."
+
+[inputs.A9]
+state = "built"
+row = "6e03b24ba7f1821b8962c643deba4c176cd61842"
+decision = "Taken as built: its snapshot, trace and overrides go on the link as version 7 added them, and ED3 carries them into version 11."
+unsure = "The arena over a real link, and an overhead pair refused end to end, were never run."
+
+[inputs.A10]
+state = "built"
+row = "e99e6bf499dc32f2930ef412ed08ba527ebc5b46"
+decision = "Taken as the baseline D4's ragdolls are compared with, whichever solver the game runs: M6's took 23.17 us at the median and 43.33 at worst against its 80, read at 43dee61e0."
+unsure = "Nobody has watched it in motion, and a body can pass a pole or rail under 5 cm in radius."
+
+[inputs.A11]
+state = "built"
+row = "fd7271e572877e66e543a7164c4f54e41169cb42"
+decision = "Taken as the baseline D4's death falls are compared with, whichever solver the game runs: at p95 M6's took 0.022, 0.014, 0.012 and 0.013 ms from Desktop-High to Mobile-Low, read at 3c48a7fb6."
+unsure = "Defeats close together were never tested, and nobody has watched the falls in motion."
+
+[inputs.A12]
+state = "built"
+row = "7d859246db13fc7569092bddc59a5a6d8078ff2e"
+decision = "Taken as the behaviour D4 must reproduce or better, its late poise break included."
+unsure = "The Ember Lancer's poise break came back late three times in four, counted before a later change to the damping and not since. The side-by-side with A8, the row's own kill line, and its timed rows are owed."
+
+[inputs.A13]
+state = "built"
+row = "fcb7ff0c412bdb2277dc699ce97fb83f1b7522d8"
+decision = "Taken and kept through the move to Jolt, as D0's brief says: D4 and I2 read Ragdoll 1 as cooked."
+unsure = "A kind that is already loaded doesn't take up its first profile until it loads again."
+
+[inputs.A20]
+state = "built"
+row = "c1cf9482de1bd1b47cf82c22e026b0eac83ae890"
+decision = "Taken as built: I7 starts from its traversal cameras and camera document 4."
+
+[inputs.A21]
+state = "built"
+row = "b7bd2c8ce08f4861c587c5aedd63b9cbeebf5e45"
+decision = "Taken as built: O5 extends its expression binds."
+unsure = "The rim and emission binds and the hull's line colour are undrawn by any test, and the bind block's cost was never timed."
+
+[inputs.A22]
+state = "built"
+row = "cb0b4060ce82786c95e26f78612659f41650beeb"
+decision = "Taken as built: AK4 and O2 start from its eyes."
+unsure = "Nobody has watched them in motion."
+
+[inputs.A23]
+state = "built"
+row = "6619ae6ab7a3da480aa9b3f93afa1bcd81676f26"
+decision = "Taken as built: O10 adds to Timeline 4 and writes 5 once, and O2 and Q17 read the face tracks."
+unsure = "No golden draws a face clip."
+
+[inputs.A24]
+state = "built"
+row = "390f6a72e88d23d8d40cca1eadb1f34e36b4ebbb"
+decision = "Taken as built: O2 and the voice packages read its viseme tables, a document for each language."
+unsure = "The smoothing's numbers are guesses nobody has watched."
+
+[inputs.B6]
+state = "built"
+row = "d8b8f32c22c8803aade9a82f0d01778ad24c4e39"
+decision = "Taken as built: O1 measures through its switches, which only the sandbox's `dev` flags set, and its counters: triangles in every build, pixels under `--measure-pixels`."
+unsure = "That the shipping program is unchanged rests on drivers folding the overrides, which its owed timing before and after would show."
+
+[inputs.C1]
+state = "built"
+row = "39355be5a5a8290403fe3e388bc550321613b725"
+decision = "Taken as built: L1 and L7 extend the audit's check, roles and waivers."
+unsure = "The limits by role are proposals the maintainer hasn't settled."
+
+[inputs.C3]
+state = "built"
+row = "d9c08fd819d9abb02da01538dcae995710ada545"
+decision = "Taken as built: M7's authoring packages extend the Blender add-on, which CI runs against Blender 5.2.5."
+
+[inputs.C9]
+state = "built"
+row = "9e1b333259a008c20533b1cd0bc2c313d4c3d42c"
+decision = "Taken as built: L3 adds to variant documents and writes Variant 2 once, and W19 already draws them."
+
+[inputs.F4]
+state = "built"
+row = "d0d10e107aca4de69e384ec720ee814ed65539c2"
+decision = "Taken as built: one geometry pass of a character on three tiers is what the consumers draw into."
+unsure = "Its kill line has no written verdict (the kill-lines gate)."
+
+[inputs.G1b]
+state = "built"
+part_of = "G1"
+row = "1a1ab4ed8860c3e7f1541b35237953189d551846"
+decision = "Taken as built: BI3 keeps each zone's own set of trunk colliders."
+unsure = "Each tree has one trunk, and it stands upright whatever the tree's lean."
+
+[inputs.N0]
+state = "built"
+row = "38176b031ea671da986e0066cac7bfb80a931d2a"
+decision = "Taken as the decision it is, two worlds of particles and a stateless path, which VX0 starts from."
+unsure = "All of its numbers are proposals."
+
+[inputs.N9]
+state = "built"
+row = "a77bc58e2f7bffdf6eb3eb75f3bb749e27d70897"
+decision = "Taken as built: with N8b it stands in for N14, and VX0, VX1 and VX3 build on the world's own effects."
+unsure = "It hasn't been compared on M7's workloads (the n8b-n9-for-n14 gate)."
+
+[inputs.N14]
+state = "killed unbuilt"
+row = "ea20890a1acfc15e65c240e70a7cf9c9f08e319f"
+decision = "Closed: killed unbuilt, since nothing had called for it by the end of batch III. VX0 and VX3 take N8b and N9 in its place (the n8b-n9-for-n14 gate)."
+
+[inputs.P1]
+state = "built"
+row = "52aef34083c1961020ecd75208e172f3d394d6d8"
+decision = "Taken as built: O1 and O8 keep its cap on the shadow maps a character receives, two on desktops and none on phones, where the rest are capsules."
+
+[inputs.P2]
+state = "built"
+row = "e28f70c3ed92cee301dd59e96b05e8e92c05f6e6"
+decision = "Taken as built: O8 keeps the hull's one read of shadow a pixel, and the pictures it moved are exit test 6's debt."
+unsure = "Nobody has looked at the lines that cross a shadow's edge."
+
+[inputs.P3]
+state = "built"
+row = "b486a5756d695b61f515ddc139a6b2ed64d9ecf3"
+decision = "Taken as built: AN0 and O5 start from the cleaned shader."
+unsure = "Whether it saved shader registers was never read."
+
+[inputs.T1]
+state = "built"
+row = "e1638fecedb4cf51d0a6ed2d4c2bed39eaec9e30"
+decision = "Taken as built: every editor package runs its edits as T1's named commands."
+
+[inputs.T16a]
+state = "built"
+row = "95c7bf56e744b10c7f325d401e7c3ac0dc693a34"
+decision = "Taken as built: AK1, FM6 and UX2 extend the sequencer's lanes, on timeline 4 since A23."
+unsure = "The pane matched a capture taken the viewport's own way. The sandbox's `--capture` of an edited timeline was never compared with it."
+
+[inputs.T17a]
+state = "built"
+row = "bc9da2f84a999e649349cfbe78d1c72b59af61dd"
+decision = "Taken as built: the graph panes of M7 stand on its canvas, which took at most 0.783 ms at p95 for 500 nodes at 43dee61e0 against 2."
+unsure = "It has no spatial index, so a graph well past 500 nodes needs one or a new reading."
+
+[inputs.T17b]
+state = "built"
+row = "6d52dbf509dc00c3eb0579738d24aab8cae07215"
+decision = "Taken as built: ST4 extends the pane, where an edit reaches the picture through a cook."
+unsure = "It can't add or delete a state, and has no comments, menus or snapping."
+
+[inputs.T18]
+state = "built"
+row = "5b8b956ababfc485fb92f1a9ac0467358bc63012"
+decision = "Taken as built: UX5 keeps the slot, which U12 has filled."
+unsure = "Nobody has used it in a window."
+
+[inputs.U1]
+state = "built"
+row = "233fb9da64ec256ad5727ec44f06ba72335696f4"
+decision = "Taken as built: UX0 and UX5 replace or extend a mixer whose voices allocate nothing in the mix."
+
+[inputs.U2]
+state = "built"
+row = "219302b086d01f9b7adce740840a564bea9ca305"
+decision = "Taken as built: UX0 and UX5 start from the bus graph and its snapshots, Mix now at 4."
+unsure = "Nobody has listened to it."
+
+[inputs.U8]
+state = "built"
+row = "44af36c3590b9d25135420f67745c3c144c19a89"
+decision = "Taken as built: UX0 and UX5 keep streamed sounds and lines."
+unsure = "A streamed line's lead on a phone, and the latency it reports, need a device, and nobody has listened."
+
+[inputs.U9]
+state = "built"
+row = "fc5f492d7b861dd0b0be4b115ab41e2d24ed5e7b"
+decision = "Taken as built: Q21 adds to Score 3 and writes 4 once, keeping the transitions and stingers."
+unsure = "Nobody has listened to it, and no shipped score has two segments."
+
+[inputs.U12]
+state = "built"
+row = "74425c104e3cec16ae54063f5b326824d61669eb"
+decision = "Taken as built: UX5 extends the audio pane and the desk."
+unsure = "The figures over a link need a phone, and the desk was never read in a window."
+
+[inputs.U13]
+state = "built"
+row = "5b50ce0ee5f4d9bff829d48b1ca33fb348c2da00"
+decision = "Taken as built: UX6 keeps voice packs by language and release manifest 2."
+unsure = "Nobody has listened to it."
+
+[inputs.U14]
+state = "built"
+row = "a35c09b84252380cc7f745f88316287f6d20dcf6"
+decision = "Taken as built: M7's voice and face packages build on its phoneme sidecars, which only the sound's cook reads."
+unsure = "Split sidecars and captions of sounds that aren't speech aren't built, and nobody has watched or read what it makes."
+
+[inputs.W9]
+state = "built"
+row = "dc5a36814af6fbd555742eeee77a1b0699572f1a"
+decision = "Taken as built: the wet character is what M7's shading and weather packages must keep."
+unsure = "Its timing has no verdict (the kill-lines gate), no golden holds a waterline, and no simulator check of it was made."
+
+[inputs.W10]
+state = "built"
+row = "225633dce7c6aa4cbe521803daa0b7982d7a1164"
+decision = "Taken as built and kept: nobody retires or replaces the screen-space reflections before they are timed."
+unsure = "They never have been (the w10-timing gate)."
+
+[inputs.W12b]
+state = "built"
+part_of = "W12"
+row = "828f248f709aa6bd6243d6e3f3ef9b16141c0b28"
+decision = "Taken as the behaviour D3 must keep under Jolt: the height field's diagonal, its holes, its casts' tolerance and no allocation in a query."
+
+[inputs.W19]
+state = "built"
+row = "6966b1d48bffc78edcd7038179b6f83d0d6a4bb1"
+decision = "Taken as built, with W19b's attachments: L3, VX4 and FM1 extend looks and variants."
+unsure = "A party member's worn look keeps its old version through a hot reload."
+
+[inputs.Y2]
+state = "built"
+row = "4888f759723e4e98768a3c71d35e74658ea49f03"
+decision = "Taken as built: BI6, WL3 and WL9 reproduce its weather, and a jump in time of day, which since Z3's review arrives with the weather settled."
+
+[inputs.Y3]
+state = "built"
+row = "a9d84dba53584d4aa4ee9733ba5816c911adcb51"
+decision = "Taken as built: I5, L13, R1 and R13 keep its wind on hair and cloth, by each chain's response, and the weather's sound. At Z2 it was under its line on Desktop-Low, 0.02 ms more."
+
+# What M7's plan asks for between the tag and M7-A. The register of open items is not repeated here:
+# docs/m7/designs/tools/m7_carryover.py checks it.
+
+[gates.met.a5c]
+what = "The seven graphs frozen at version 8 play what version 1's player played, all 14 digests, in dev and in release, compiled again and from their archives."
+evidence = [
+    { ran = "cargo test -p sapphire_body_pose --locked every_frozen_graph_plays_what_version_1_played, on macOS ARM64", where = "docs/m7/designs/tools/graph_v2/README.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+    { ran = "The same with --release, on macOS ARM64", where = "docs/m7/designs/tools/graph_v2/README.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+    { ran = "graph_v2/check.py --expect-fixed --rev v0.3.0 --exhaustive, on macOS ARM64", where = "docs/m7/designs/tools/graph_v2/README.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+]
+
+[gates.met.z1-z2-exit-run]
+what = "Each of the fifteen exit tests has a procedure, a run and a last verdict. Twelve are met, and 6, 11 and 15 are accepted below. The page cited last says what the twelve still owe: the phones' session, tests 7 and 10 on the Simulator, test 9 at the window and test 13 by ear. Four of the commits it names aren't in this repository, and no timed verdict is of the code 0.3.0 ships (release-timing)."
+evidence = [
+    { ran = "The final run", where = "docs/m6-exit-run.md#final-run-at-3c48a7fb6", at = "3c48a7fb6" },
+    { ran = "Exit tests 1, 3, 11 and 14 read again", where = "docs/m6-exit-run.md#the-end-of-m6-batch-timed-at-3731a8f1a", at = "3731a8f1a" },
+    { ran = "Read the last verdict on each, test by test, and where it was read", where = "docs/m7-handoff.md#the-exit-tests", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+]
+
+[gates.met.z3-reviews]
+what = "From 12 to 14 December 2026 a fresh reader went through each area of M6 as it stood at about lines 46 to 48, and the fixes landed in lines 47 to 52. Z3 covers nothing that landed later: the packages up to line 78, and pull requests 859 to 896."
+evidence = [{ ran = "Read Z3's row, which says what each review found and what is owed", where = "docs/m6-plan.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" }]
+
+[gates.met.z4-handoff]
+what = "The handoff, the spec's M6 status, the changelog's section, the workspace's version and the tag all say 0.3.0."
+evidence = [
+    { ran = "Read", where = "docs/m7-handoff.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+    { ran = "Read", where = "docs/engine-spec.md#10-milestones", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+    { ran = "Read", where = "CHANGELOG.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+]
+
+[gates.met.register-owners]
+what = "Every open item in the register of what M6 left has an owner in M7, the maintainer, or \"Not in M7\" with a reason."
+evidence = [{ ran = "docs/m7/designs/tools/m7_carryover.py: 161 open, 1 closed. CI runs it on every pull request", where = "docs/m7/designs/m7-m6-carryover.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" }]
+
+[gates.met.w11-mirror]
+what = "Mobile-High's mirror of characters, looked at apart from W10: built, under its lines at Z2, and its GPU tests pass at the tag. Its limits are C016's: no outlines, no blur, one pond at a time."
+evidence = [
+    { ran = "planar-characters on Mobile-High at Z2: +0.018 ms of the frame, 2.2%, against 0.3 ms and 5%", where = "docs/engine-spec.md#39-measured-for-m6-m6-b9", at = "3c48a7fb6" },
+    { ran = "The renderer's GPU tests on lavapipe, `water::`'s among them, in CI", where = "https://github.com/nameless525/sapphire/actions/runs/52323085904", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+    { ran = "Looked at the picture: the mirrored legs show, faintly, in a scene that faces the water steeply", where = "tests/golden/water-lake-character-mobile-high.metal.png", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+]
+
+[gates.accepted.exit-test-6]
+what = "98 Metal scenes moved with no row naming the change. Each is inside its limits, and nine packages were named afterwards."
+by = "the maintainer"
+on = "2026-12-28"
+owners = ["ED14"]
+evidence = [{ ran = "The final run's Metal goldens against v0.2.0's", where = "docs/m6-exit-run.md#where-exit-test-6s-unnamed-moves-came-from", at = "5443519e1" }]
+
+[gates.accepted.exit-test-11]
+what = "On Desktop-High the nature zone runs about 30% over its line at the median, and the forest walk 44%. On Mobile-High the `night-lamps` probe adds 0.038 ms against 0.017."
+by = "the maintainer"
+on = "2026-12-28"
+owners = ["BI3", "BI0", "O1", "FM4"]
+evidence = [
+    { ran = "The nature zone's units, timed", where = "docs/m6-exit-run.md#the-end-of-m6-batch-timed-at-3731a8f1a", at = "3731a8f1a" },
+    { ran = "`night-lamps`, timed", where = "docs/m7-handoff.md#the-exit-tests", at = "3c48a7fb6" },
+]
+
+[gates.accepted.exit-test-15]
+what = "On Desktop-High the storm adds 0.238 ms against 0.233, and the snowy night 0.352 on its worst round, about 0.30 over six, against 0.279."
+by = "the maintainer"
+on = "2026-12-28"
+owners = ["BI6", "HI6"]
+evidence = [{ ran = "The day probes, timed", where = "docs/m6-exit-run.md#line-78-timed-at-b15d1d324-and-a2f33b9ec", at = "a2f33b9ec", note = "The timing machine's own commit, which isn't in this repository. Line 78 landed as 0d3897b42." }]
+
+[gates.deferred.w10-timing]
+what = "The screen-space reflections' time on Desktop-High against their 0.6 ms (C017)."
+why = "It needs the timing machine, and on 2026-12-28 the maintainer put long timing work off until they are back at it."
+settled_by = "`ssr`, `ssr-lake` and `ssr-coast` of bench/probes.ron, with and without `--ssr off`, two valid rounds each at the tag"
+stops = ["AN0", "AN1", "BI1", "HI4", "O1"]
+stops_work = "nothing may retire or replace W10's reflections"
+
+[gates.deferred.release-timing]
+what = "The timed exit tests on the code 0.3.0 ships (C100). The last readings came before pull requests 859 to 896."
+why = "It needs the timing machine, and on 2026-12-28 the maintainer put long timing work off until they are back at it."
+settled_by = "docs/m6-exit-run.md's timed units at the tag, two valid rounds each, exit tests 2, 3, 11 and 15 first"
+stops = ["BI0", "BI2", "BI3", "BI6", "FM4", "HI6", "O1"]
+stops_work = "no timing of M7's may be compared with one of M6's"
+
+[gates.deferred.kill-lines]
+what = "36 packages of M6 with a kill line in milliseconds and no written verdict (C101)."
+why = "The final run's raw report should hold their figures and is on the timing machine."
+settled_by = "A verdict for each from that report, or from a new timing at the tag"
+stops = ["AN0", "BI0"]
+stops_work = "no cost of those 36 may be called inside its line"
+
+[gates.deferred.n8b-n9-for-n14]
+what = "N8b and N9 qualified in N14's place on the workloads VX0 and VX3 compare with."
+why = "M6 timed them on its own workloads, before pull requests 859 to 896 changed both, and M7's comparison needs the timing machine."
+settled_by = "VX0's comparison on matching workloads, beside `nature-storm-effects` and `stateless` read again at the tag"
+stops = ["VX0", "VX3"]
+evidence = [
+    { ran = "`stateless` on Mobile-Low at Z2: 3,000 particles add 0.010 ms at p95 against 0.4 (0.144 through the factor)", where = "docs/engine-spec.md#39-measured-for-m6-m6-b9", at = "3c48a7fb6" },
+    { ran = "Exit test 14, met on its timed rows", where = "docs/m7-handoff.md#the-exit-tests", at = "3731a8f1a" },
+]
+
+[gates.deferred.jolt-x86-64]
+what = "Jolt's digest on x86-64 equal to the one recorded on ARM64 (C155)."
+why = "Jolt isn't in this tree. Pull request 898, which brings it in, has passed the test that settles this, and it moves this gate to [gates.met]."
+settled_by = "crates/sapphire_jolt_sys/tests/determinism.rs passing in CI on Linux and Windows x86-64, with ARM64's digest, in the pull request that brings Jolt in. The kit's jolt_v2 suite on x86-64 is the check to repeat when Jolt is upgraded"
+stops = ["D0"]
+evidence = [
+    { ran = "That test on Linux and Windows x86-64, in CI", where = "https://github.com/nameless525/sapphire/actions/runs/52351646055", at = "f63913fea", note = "Pull request 898's, not merged when this was written." },
+    { ran = "The kit's J1 to J6 on macOS ARM64, against Jolt cf16769bb0ed", where = "docs/m7/designs/tools/jolt_v2/README.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+]

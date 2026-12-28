@@ -215,7 +215,7 @@ M6 also killed [W17a](https://github.com/nameless525/sapphire/blob/08a7245043f33
 1. **A5c.** `4e9b7f709` fixed the test before `v0.3.0`. On the tag pass all seven fixed and presentation digest pairs in dev and release.
 2. **W10 and N14.** [N14](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/docs/m6-plan.md#L850) is closed: M6 killed it unbuilt, so `VX0` and `VX3` use the stateless `N8b + N9` path. Qualify that path on the storm workload. [W10](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/docs/m6-plan.md#L614) is as built but untimed. Time `ssr`, `ssr-lake` and `ssr-coast`, on against `--ssr off`, on DH and DL. Read each through the factor of its lender: `ssr` borrows `tour-dusk`, and the other two borrow `nature-walk` (0.6 × 0.2819 = 0.169 ms on DH). Scale by the pixels of `counted-wet-tour`, `counted-lake` and `counted-beach`. Keep `BI1a`'s rest-depth fallback until `AN1` retires `G0 @25`.
 3. **Schema guards.** `L1` carries the hang byte and Mesh 19's embedded Material 20 fields into Mesh v20. `BI6` reads WeatherDocument v1–4 with white tint and zero shadow fade by default.
-4. **Tag and lock.** The maintainer cuts the tag. The M7 lead then builds `m6_0_3_0_contract.lock` and the verifier as a [handoff task](m7-plan.md#m6-handoff) and runs `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`.
+4. **Tag and lock.** Both exist since 2026-12-28: `v0.3.0`, and `m6_0_3_0_contract.lock` with its [verifier](m7-plan.md#m6-handoff), which records what of this list is met and what is deferred. Run `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`.
 
 ## Images and CI
 

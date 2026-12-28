@@ -1799,8 +1799,8 @@ def render_schedule(packages, edges, phase, exits, *, manifest=None, timing=None
         f"At line 77 (`{M6_LINE77[:9]}`) `N14` is closed: M6 killed it unbuilt, so `VX0` and `VX3` use the stateless `N8b` + `N9` path. "
         f"Recheck the [line 78 renderer changes](m7-line78.md#changes-by-package) (`{M6_LINE78[:9]}`) at the tag, "
         "including the `W16f` reversal and the outstanding [weather retest](m7-line78.md#exit-15). "
-        f"`W10` is as built with its kill line untimed. Give it tag evidence with its Desktop-High timing or a qualified fallback, and require the future `{M6_TAG}` release handoff, including `m6_0_3_0_contract.lock` and a passing `cargo --locked xtask --locked verify-m6-handoff --tag {M6_TAG}`, before proceeding. "
-        "Resolve the [A5c release failure](tools/graph_v2/README.md) against all seven frozen graphs in both dev and release. "
+        f"`W10` is as built with its kill line untimed. Its Desktop-High timing on the tag is [deferred](m7-plan.md#m6-handoff), so nothing retires or replaces it first. Require the `{M6_TAG}` release handoff, `m6_0_3_0_contract.lock` and a passing `cargo --locked xtask --locked verify-m6-handoff --tag {M6_TAG}`, before proceeding. "
+        "The [A5c release failure](tools/graph_v2/README.md#at-the-tag) is resolved: all seven frozen graphs pass on the tag in dev and release. "
         "The historical checks alone cannot clear this gate. Charge `D0` once within A.",
         "",
         f"1. **M7-A · Playable slice.** The {a_pkg_count} packages include [the inherited build checks](m7-plan.md#first-shipping-build) and `D1`/`D2` qualification and the `I11` acceptance binary. Land `R3.mobile` and `I20.capture` before `I11`. "
@@ -2671,7 +2671,8 @@ def build_manifest(packages, gates, scenarios, global_checks, exits, edges, phas
                                                   closed=dict(N14="killed unbuilt at M6 line 77 (docs/m6-plan.md:850). Use N8b + N9.")),
                                       proposed=dict(Zone=34, Enemy=2, Foliage=9, Material=21, Mesh=20, WaterMesh=6),
                                       input_review="W10", pending=["N14"], qualification_holds=M6_DEVELOPMENT_HOLDS),
-        m6_handoff=dict(status="unverified", required_tag=M6_TAG, required_lock="m6_0_3_0_contract.lock",
+        m6_handoff=dict(verified_by=f"cargo --locked xtask --locked verify-m6-handoff --tag {M6_TAG}",
+                        required_tag=M6_TAG, required_lock="m6_0_3_0_contract.lock",
                         review_required=M6_REVIEW),
         packages=packages,
         integration=m7_integration.build(sys.modules[__name__], packages, scenarios, exits),

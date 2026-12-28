@@ -1,0 +1,14 @@
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+adapter max_texture_dimension_3d=2048 requested=1024
+device max_texture_dimension_3d=1024
+min. storage/uniform alignments = 256/256
+case=fixed
+ring_bound=false taps=4688640 uniform_storage_theme=86624 final=524288 diagnostic_readback=5900288 remapped=true
+ring_bound=true taps=4688640 uniform_storage_theme=86624 final=524288 diagnostic_readback=5900288 remapped=true
+case=dense
+ring_bound=false taps=4688640 uniform_storage_theme=86624 final=524288 diagnostic_readback=5900288 remapped=true
+ring_bound=true taps=4688640 uniform_storage_theme=86624 final=524288 diagnostic_readback=5900288 remapped=true
+case=mixed
+ring_bound=false taps=4688640 uniform_storage_theme=86624 final=524288 diagnostic_readback=5900288 remapped=true
+ring_bound=true taps=4688640 uniform_storage_theme=86624 final=524288 diagnostic_readback=5900288 remapped=true
+PASS three screens, both buffer paths and all six remaps

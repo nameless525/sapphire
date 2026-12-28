@@ -1,0 +1,108 @@
+Darwin 27.0.0 arm64
+Apple clang version 17.0.0 (clang-1700.6.3.2)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off mixed.cpp
+20 fixtures x 2 route verdicts x 5 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+Exact original order, 5 chunks of 4 names x 20 fixtures x 2 route verdicts x 2 arms. 19 rotations and 4 damaged descriptors refused. No ORD1 or address table on this path.
+Each replay visits 256 habitats, 1024 lane steps, 10 preparations and 10 folds.
+Stale binding, directory, payload, calendar and cohort controls passed.
+All 524289 individual ordinary masses per lane and 1024 additional randomized banks matched scalar growth, with separate and aliased output.
+Warm host, original order, open route 9. Full replays include freeze, guard, 20 reads, both halves, preparation, fold, route and output copy. Activation is separate. No WU credit.
+31 shuffled rounds x 1024 calls, 64 warmups, ns per phase or complete replay
+phase                median       p95       max
+activate-ORD1        76.456    82.845    84.269
+freeze-copy          43.091    47.566    49.764
+eligibility          20.346    29.582    30.151
+directory-20         86.385   100.382   101.034
+ORD1-20              38.655    45.857    51.555
+exact-5x4            25.064    28.972    29.419
+BS1a                609.619   658.976   701.823
+prepare-scalar       25.879    27.751    29.622
+prepare-442          25.513    27.466    27.507
+BS1b                607.381   665.894   683.594
+fold-scalar          19.531    20.508    21.362
+fold-442             15.422    16.398    19.572
+route-and-copy       49.438    60.385    63.517
+scalar-directory   1453.653  1522.624  1554.932
+scalar-ORD1        1402.303  1510.539  1563.681
+442-ORD1           1391.073  1485.352  1522.624
+442-exact-5x4      1376.953  1479.045  1507.975
+simd-BS1a            84.757    92.122    94.034
+simd-BS1b            86.466    93.384   111.043
+simd-scalar         398.396   413.900   425.374
+simd-442-ORD1       346.720   375.448   378.052
+simd-442-exact      335.652   356.486   364.421
+
+Default repeat 1 (same host and checks, selected rows)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off mixed.cpp
+31 shuffled rounds x 1024 calls, 64 warmups, ns per phase or complete replay
+phase                median       p95       max
+BS1a                610.270   625.366   656.697
+BS1b                603.719   624.430   650.716
+scalar-directory   1444.295  1463.379  1561.971
+442-ORD1           1383.301  1419.026  1508.382
+442-exact-5x4      1374.878  1478.108  1480.998
+simd-BS1a            84.717    88.623    91.594
+simd-BS1b            86.466    93.465   100.179
+simd-scalar         396.525   415.976   426.921
+simd-442-ORD1       343.750   362.143   370.850
+simd-442-exact      331.584   356.729   358.479
+
+Default repeat 2 (same host and checks, selected rows)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off mixed.cpp
+31 shuffled rounds x 1024 calls, 64 warmups, ns per phase or complete replay
+phase                median       p95       max
+BS1a                607.992   623.779   652.710
+BS1b                605.957   628.296   665.202
+scalar-directory   1454.509  1514.729  1582.886
+442-ORD1           1391.154  1425.862  1516.316
+442-exact-5x4      1380.493  1480.875  1483.357
+simd-BS1a            84.717    91.309    92.163
+simd-BS1b            86.426    94.808    95.865
+simd-scalar         399.251   432.332   437.012
+simd-442-ORD1       350.586   382.446   386.475
+simd-442-exact      337.729   356.648   360.229
+
+--portable (same host and checks, selected rows)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off -DM7_PORTABLE_GROWTH mixed.cpp
+31 shuffled rounds x 1024 calls, 64 warmups, ns per phase or complete replay
+phase                median       p95       max
+BS1a                681.763  4740.520  5162.109
+BS1b               2048.015  4500.041  7822.510
+scalar-directory   2456.258 11177.694 23783.121
+442-ORD1           2698.079 12440.918 17042.033
+442-exact-5x4      4513.957 12364.827 14887.451
+simd-BS1a           131.755   311.401  1515.178
+simd-BS1b           254.476   932.820  7237.956
+simd-scalar        1046.712  4435.628  6925.862
+simd-442-ORD1       464.478  1126.099  6147.420
+simd-442-exact      914.062  4121.826 12504.191
+
+--portable repeat 1 (same host and checks, selected rows)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off -DM7_PORTABLE_GROWTH mixed.cpp
+31 shuffled rounds x 1024 calls, 64 warmups, ns per phase or complete replay
+phase                median       p95       max
+BS1a                681.193  6947.470 11793.010
+BS1b                677.734  2500.000  9174.032
+scalar-directory   1616.049  7385.173  7407.145
+442-ORD1           1551.351  6146.851  8905.151
+442-exact-5x4      1535.400  9872.722 15498.860
+simd-BS1a           131.795   256.917   257.650
+simd-BS1b           130.290   256.185   256.267
+simd-scalar         513.916  1609.091  1919.597
+simd-442-ORD1       463.175  1212.076 11256.104
+simd-442-exact      445.231  1016.439  2149.414
+
+--portable repeat 2 (same host and checks, selected rows)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off -DM7_PORTABLE_GROWTH mixed.cpp
+31 shuffled rounds x 1024 calls, 64 warmups, ns per phase or complete replay
+phase                median       p95       max
+BS1a                678.101  2092.733  2167.318
+BS1b                675.049  2059.773  2208.821
+scalar-directory   1617.920  4789.998  5225.342
+442-ORD1           1558.064  4580.607  4604.695
+442-exact-5x4      1652.385  4743.245  4812.094
+simd-BS1a           131.755   263.225   275.635
+simd-BS1b           130.249   256.104   262.003
+simd-scalar         523.682  1104.818  1253.865
+simd-442-ORD1       465.088   966.309  1186.727
+simd-442-exact      445.557   921.143   943.726

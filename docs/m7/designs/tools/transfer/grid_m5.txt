@@ -1,0 +1,6 @@
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+GVP1 slabs=6 slots=80 lod=3 points_per_arm=4259840 corners_per_arm=4259840 raw_words_per_arm=25559040 raw_and_id_mismatches=0
+hardware_fetch_mismatch_by_attribute builtin ordinary=[204800, 0, 0, 204800, 4259840] GVP1=[204800, 0, 0, 204800, 4259840]
+hardware_fetch_mismatch_by_attribute multiply ordinary=[0, 0, 0, 0, 0] GVP1=[0, 0, 0, 0, 0]
+hardware_fetch_mismatch_by_attribute exact ordinary=[204800, 0, 0, 204800, 4259840] GVP1=[204800, 0, 0, 204800, 4259840]
+PASS all five hardware attribute vectors, reciprocal multiply

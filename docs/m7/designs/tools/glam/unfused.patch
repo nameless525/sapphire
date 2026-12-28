@@ -1,0 +1,193 @@
+--- a/src/f32/math.rs
++++ b/src/f32/math.rs
+@@ -137,7 +137,7 @@
+ 
+     #[inline(always)]
+     pub(crate) fn mul_add(a: f32, b: f32, c: f32) -> f32 {
+-        libm::fmaf(a, b, c)
++        a * b + c
+     }
+ 
+     #[inline]
+@@ -262,7 +262,7 @@
+ 
+     #[inline(always)]
+     pub(crate) fn mul_add(a: f32, b: f32, c: f32) -> f32 {
+-        f32::mul_add(a, b, c)
++        a * b + c
+     }
+ 
+     #[inline]
+--- a/src/f32/neon/quat.rs
++++ b/src/f32/neon/quat.rs
+@@ -787,7 +787,7 @@
+             let theta_sin = vdupq_n_f32(vgetq_lane_f32(tmp, 2));
+ 
+             Self(vdivq_f32(
+-                vfmaq_f32(vmulq_f32(self.0, scale1), end.0, scale2),
++                vaddq_f32(vmulq_f32(self.0, scale1), vmulq_f32(end.0, scale2)),
+                 theta_sin,
+             ))
+         }
+@@ -913,9 +913,9 @@
+             let lzry_lwry_nlxry_nlyry = vmulq_f32(lzry_lwry_lxry_lyry, CONTROL_ZWXY);
+ 
+             let lyrz_lxrz_lwrz_lzrz = vmulq_f32(r_zzzz, l_yxwz);
+-            let result0 = vfmaq_f32(lxrw_lyrw_lzrw_lwrw, lwrx_lzrx_lyrx_lxrx, CONTROL_WZYX);
++            let result0 = vaddq_f32(lxrw_lyrw_lzrw_lwrw, vmulq_f32(lwrx_lzrx_lyrx_lxrx, CONTROL_WZYX));
+ 
+-            let result1 = vfmaq_f32(lzry_lwry_nlxry_nlyry, lyrz_lxrz_lwrz_lzrz, CONTROL_YXWZ);
++            let result1 = vaddq_f32(lzry_lwry_nlxry_nlyry, vmulq_f32(lyrz_lxrz_lwrz_lzrz, CONTROL_YXWZ));
+             Self(vaddq_f32(result0, result1))
+         }
+     }
+--- a/src/f32/neon/vec3a.rs
++++ b/src/f32/neon/vec3a.rs
+@@ -290,7 +290,7 @@
+             let rhs_yzx = vsetq_lane_f32(vgetq_lane_f32(rhs, 0), rhs_yzwx, 2);
+ 
+             // result = part_a - (a.zxy * b.yzx)
+-            let result = vfmsq_f32(part_a, lhs_zxy, rhs_yzx);
++            let result = vsubq_f32(part_a, vmulq_f32(lhs_zxy, rhs_yzx));
+             Self(result)
+         }
+     }
+@@ -401,7 +401,7 @@
+     #[inline]
+     #[must_use]
+     pub fn element_sum(self) -> f32 {
+-        unsafe { vaddvq_f32(vsetq_lane_f32(0.0, self.0, 3)) }
++        unsafe { (vgetq_lane_f32(self.0, 0) + vgetq_lane_f32(self.0, 1)) + (vgetq_lane_f32(self.0, 2) + 0.0) }
+     }
+ 
+     /// Returns the product of all elements of `self`.
+@@ -1032,7 +1032,7 @@
+     #[inline]
+     #[must_use]
+     pub fn lerp_monotonic(self, rhs: Self, s: f32) -> Self {
+-        Self(unsafe { vfmaq_f32(self.0, vsubq_f32(rhs.0, self.0), vdupq_n_f32(s)) })
++        Self(unsafe { vaddq_f32(self.0, vmulq_f32(vsubq_f32(rhs.0, self.0), vdupq_n_f32(s))) })
+     }
+ 
+     /// Moves towards `rhs` based on the value `d`.
+@@ -1142,7 +1142,7 @@
+     #[inline]
+     #[must_use]
+     pub fn mul_add(self, a: Self, b: Self) -> Self {
+-        Self(unsafe { vfmaq_f32(b.0, self.0, a.0) })
++        Self(unsafe { vaddq_f32(b.0, vmulq_f32(self.0, a.0)) })
+     }
+ 
+     /// Returns the reflection vector for a given incident vector `self` and surface normal
+--- a/src/f32/neon/vec4.rs
++++ b/src/f32/neon/vec4.rs
+@@ -365,7 +365,7 @@
+     #[inline]
+     #[must_use]
+     pub fn element_sum(self) -> f32 {
+-        unsafe { vaddvq_f32(self.0) }
++        unsafe { (vgetq_lane_f32(self.0, 0) + vgetq_lane_f32(self.0, 1)) + (vgetq_lane_f32(self.0, 2) + vgetq_lane_f32(self.0, 3)) }
+     }
+ 
+     /// Returns the product of all elements of `self`.
+@@ -1037,7 +1037,7 @@
+     #[inline]
+     #[must_use]
+     pub fn lerp_monotonic(self, rhs: Self, s: f32) -> Self {
+-        Self(unsafe { vfmaq_f32(self.0, vsubq_f32(rhs.0, self.0), vdupq_n_f32(s)) })
++        Self(unsafe { vaddq_f32(self.0, vmulq_f32(vsubq_f32(rhs.0, self.0), vdupq_n_f32(s))) })
+     }
+ 
+     /// Moves towards `rhs` based on the value `d`.
+@@ -1147,7 +1147,7 @@
+     #[inline]
+     #[must_use]
+     pub fn mul_add(self, a: Self, b: Self) -> Self {
+-        Self(unsafe { vfmaq_f32(b.0, self.0, a.0) })
++        Self(unsafe { vaddq_f32(b.0, vmulq_f32(self.0, a.0)) })
+     }
+ 
+     /// Returns the reflection vector for a given incident vector `self` and surface normal
+--- a/src/f64/math.rs
++++ b/src/f64/math.rs
+@@ -101,7 +101,7 @@
+ 
+     #[inline(always)]
+     pub(crate) fn mul_add(a: f64, b: f64, c: f64) -> f64 {
+-        libm::fma(a, b, c)
++        a * b + c
+     }
+ 
+     #[inline]
+@@ -224,7 +224,7 @@
+ 
+     #[inline(always)]
+     pub(crate) fn mul_add(a: f64, b: f64, c: f64) -> f64 {
+-        f64::mul_add(a, b, c)
++        a * b + c
+     }
+ 
+     #[inline]
+--- a/src/neon.rs
++++ b/src/neon.rs
+@@ -44,10 +44,11 @@
+ #[inline]
+ pub(crate) unsafe fn dot3(lhs: float32x4_t, rhs: float32x4_t) -> f32 {
+     let x2_y2_z2_w2 = vmulq_f32(lhs, rhs);
+-    let x2_y2_z2 = vsetq_lane_f32(0.0, x2_y2_z2_w2, 3);
+-    vaddvq_f32(x2_y2_z2)
+-    // let dot = dot3_in_x(lhs, rhs);
+-    // vdups_laneq_f32(dot, 0)
++    // Match SSE2 dot3_in_x & scalar left-to-right grouping: (x*x + y*y) + z*z.
++    let x2 = vgetq_lane_f32(x2_y2_z2_w2, 0);
++    let y2 = vgetq_lane_f32(x2_y2_z2_w2, 1);
++    let z2 = vgetq_lane_f32(x2_y2_z2_w2, 2);
++    (x2 + y2) + z2
+ }
+ 
+ #[inline]
+@@ -61,8 +62,9 @@
+ #[inline]
+ pub(crate) unsafe fn dot4(lhs: float32x4_t, rhs: float32x4_t) -> f32 {
+     let x2_y2_z2_w2 = vmulq_f32(lhs, rhs);
+-    // TODO: horizontal add - might perform bad?
+-    vaddvq_f32(x2_y2_z2_w2)
++    // Match SSE2 dot4_into_m128 grouping: (x + z) + (y + w).
++    let xz_yw = vadd_f32(vget_low_f32(x2_y2_z2_w2), vget_high_f32(x2_y2_z2_w2));
++    vget_lane_f32(xz_yw, 0) + vget_lane_f32(xz_yw, 1)
+ }
+ 
+ #[inline]
+@@ -78,7 +80,7 @@
+     // Modulo the range of the given angles such that -XM_PI <= Angles < XM_PI
+     let mut v = vmulq_f32(angles, F32X4_FRAC_1_TAU);
+     v = vrndnq_f32(v);
+-    vfmsq_f32(angles, v, F32X4_TAU)
++    vsubq_f32(angles, vmulq_f32(v, F32X4_TAU))
+ }
+ 
+ /// Computes the sine of the angle in each lane of `v`. Values outside
+@@ -107,18 +109,18 @@
+     const SC1: float32x4_t = F32X4_SIN_COEFFICIENTS1;
+     const SC0: float32x4_t = F32X4_SIN_COEFFICIENTS0;
+     let mut v_constants = vdupq_lane_f32(vget_high_f32(SC0), 1);
+-    let mut result = vfmaq_lane_f32(v_constants, x2, vget_low_f32(SC1), 0);
++    let mut result = vaddq_f32(v_constants, vmulq_lane_f32(x2, vget_low_f32(SC1), 0));
+ 
+     v_constants = vdupq_lane_f32(vget_high_f32(SC0), 0);
+-    result = vfmaq_f32(v_constants, result, x2);
++    result = vaddq_f32(v_constants, vmulq_f32(result, x2));
+ 
+     v_constants = vdupq_lane_f32(vget_low_f32(SC0), 1);
+-    result = vfmaq_f32(v_constants, result, x2);
++    result = vaddq_f32(v_constants, vmulq_f32(result, x2));
+ 
+     v_constants = vdupq_lane_f32(vget_low_f32(SC0), 0);
+-    result = vfmaq_f32(v_constants, result, x2);
++    result = vaddq_f32(v_constants, vmulq_f32(result, x2));
+ 
+-    result = vfmaq_f32(F32X4_ONE, result, x2);
++    result = vaddq_f32(F32X4_ONE, vmulq_f32(result, x2));
+     result = vmulq_f32(result, x);
+ 
+     result

@@ -1,0 +1,18 @@
+# ragdolls: pile
+jolt 5.7.0, upstream commit cf16769bb0ed, build plan: Info { double_precision: 1, deterministic: 1, patched: 1, fp_contract_off: 1 }
+rustc 1.99.0 (b940084d7 2026-09-28); Apple clang version 17.0.0 (clang-1700.6.3.2); Apple M5; macOS 27.0.1; 2026-12-27 19:26:18
+
+Pairs left apart beside parents and children, since they touch at rest: []
+
+## Six ragdolls dropped in a pile on a floor at 60 Hz, 10 s
+
+Limbs meet in the `jolt-self` arms. The others fall through each other, and are here for what that looks like.
+
+| arm | joint gap mm: p95 | worst | past a limit °, worst (Jolt's twist) | in the ground mm, worst | in each other mm: p95 frame | worst | at the end | still after, s | asleep after, s | NaN or blew up | no room for contacts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| jolt-self | 6.43 | 57.3 | 27.2 | 92.5 | 29.2 | 40.7 | 28.4 | 4.85 | 5.07 | no | none |
+| jolt-self+cond | 6.49 | 38.0 | 25.3 | 54.1 | 28.2 | 51.4 | 20.6 | 4.68 | 4.80 | no | none |
+| jolt-self-2+cond | 1.37 | 18.6 | 12.4 | 28.1 | 20.1 | 24.2 | 20.0 | 8.40 | 8.48 | no | none |
+| jolt-self-2+all | 8.60 | 28.2 | 13.1 | 10.0 | 8.2 | 13.8 | 8.2 | 2.58 | 2.65 | no | none |
+| xpbd-high | 1.25 | 20.6 | 8.9 | 1.8 | 154.1 | 184.5 | 154.1 | 2.25 | 2.63 | no | none |
+| jolt | 2.85 | 32.3 | 30.7 | 83.4 | 179.6 | 188.0 | 178.3 | 1.68 | 2.05 | no | none |

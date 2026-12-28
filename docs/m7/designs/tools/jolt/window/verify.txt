@@ -1,0 +1,12 @@
+native leaf candidate true maxX 15.874099731 half maxX 15.875000000 query minX 15.874548912 filter_calls=2 hits=0
+N=16 coincident=0 rotated=0 bypass=0 fill=1485 hit=8515 filters=19645 hits=5838
+N=31 coincident=0 rotated=1 bypass=5 fill=1483 hit=8512 filters=22840 hits=5855
+N=8 coincident=1 rotated=0 bypass=0 fill=14 hit=9986 filters=49344 hits=19399
+N=9 coincident=1 rotated=0 bypass=10000 fill=0 hit=0 filters=53341 hits=21681
+run tiles=16 stride=4 coincident=0 reps=4 steps=4096
+run tiles=32 stride=4 coincident=0 reps=4 steps=4096
+run tiles=32 stride=32 coincident=0 reps=4 steps=4096
+run tiles=32 stride=352 coincident=0 reps=4 steps=4096
+run tiles=8 stride=0 coincident=1 reps=4 steps=4096
+run tiles=9 stride=0 coincident=1 reps=4 steps=4096
+differential bypass=14101 fill=7969 reuse=42506

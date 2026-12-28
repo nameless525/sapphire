@@ -1,0 +1,13 @@
+queue/check.py --archive jolt.tar.gz --tsan --repeats 2, Jolt 5.7.0 (cf16769), Apple M5, macOS 27.0.1 arm64, 2026-12-22
+ThreadSanitizer of /Library/Developer/CommandLineTools/usr/bin/c++, Apple clang version 21.0.0 (clang-2100.4.1.1)
+tsan shared: 2 runs, 89 rows each, no report
+tsan separate: 2 runs, 80 rows each, no report
+tsan striped: 2 runs, 80 rows each, no report
+tsan shared plain: 2 runs, 89 rows each, reports [4, 4], all between AddHit and copy
+tsan separate plain: 2 runs, 80 rows each, reports [3, 4], all between AddHit and copy
+tsan shared without hooks: 64 and 1,024 contacts, widths 2, 4 and 8, 2 runs of 120 steps, states equal to one thread, no report
+tsan shared slot reuse without hooks: widths 2, 3, 4 and 8, 2 runs of 8 steps, states equal to one thread, no report
+tsan shared plain slot reuse without hooks: widths 4 and 8, 2 runs of 8 steps, reports [3, 2, 3, 3], all between AddHit and JobFindCollisions
+tsan separate without hooks: 64 and 1,024 contacts, widths 2, 4 and 8, 2 runs of 120 steps, states equal to one thread, no report
+tsan separate slot reuse without hooks: widths 2, 3, 4 and 8, 2 runs of 8 steps, states equal to one thread, no report
+tsan separate plain slot reuse without hooks: widths 4 and 8, 2 runs of 8 steps, reports [2, 2, 3, 2], all between AddHit and JobFindCollisions

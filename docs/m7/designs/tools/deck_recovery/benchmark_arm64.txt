@@ -1,0 +1,91 @@
+
+running 14 tests
+test tests::analytic_contact_and_load_onset ... ok
+test tests::arm_midpoint_kills_one_side_then_both ... ok
+test tests::bad_bindings_fail_before_reading_any_winner ... ok
+test tests::every_heading_and_phase_end ... ok
+test tests::anchor_gate_observes_every_intermediate_weight_and_held_sample ... ok
+test tests::late_miss_tries_next_qualified_ordinal ... ok
+test tests::one_sided_hold_still_needs_120_n ... ok
+test tests::ordinal_before_pose_even_if_lower_score ... ok
+test tests::release_generation_and_each_stale_field_invalidate_without_advancing ... ok
+test tests::slip_review_and_no_witness_on_refusal ... ok
+test tests::swing_obstruction_and_wrong_stance ... ok
+test tests::turning_and_mirrored_pressure ... ok
+test matcher::tests::rounded_root_seed_must_be_corrected ... ok
+test tests::exhaustive_static_masks_against_direct_scan ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+matcher::Bank 256 align 2
+Bound 8 align 8
+Context 32 align 8
+Work 12 align 4
+Sphere 32 align 8
+Hit 32 align 8
+Input 96 align 8
+Proposal 112 align 8
+Motion 304 align 8
+Reading 176 align 8
+Fall 176 align 8
+Report 296 align 8
+deck_recovery::pins::Pair 36 align 4
+deck_recovery::pins::Trace 96 align 8
+Variant 56 align 8
+Takes 32 align 8
+Check 112 align 8
+rows 256 repeats 128
+open wins 256 direct Work { scores: 4096, sweeps: 0, nodes: 0 } paired Work { scores: 2048, sweeps: 0, nodes: 0 } lazy Work { scores: 2048, sweeps: 0, nodes: 0 }
+open 0 elapsed_ns [2256292, 2246958, 2244584, 6963291, 6879416, 2227042, 2857875, 2251041, 2251458, 2249250, 2250000, 4284500, 2187542, 2245000, 2245333]
+open 0 ns/query 66.76 68.66 212.50
+open 1 elapsed_ns [2201583, 2314958, 1200292, 1212708, 3652542, 2084542, 4382834, 1201500, 1198917, 1198459, 3636708, 1157875, 1154625, 1199166, 1198958]
+open 1 ns/query 35.24 36.67 133.75
+open 2 elapsed_ns [4821708, 1629792, 2708292, 1722417, 6006208, 2311042, 4458625, 1623417, 1626667, 1623500, 3257583, 4165000, 1568709, 1622792, 1615750]
+open 2 ns/query 47.87 52.56 183.29
+rail wins 256 direct Work { scores: 4096, sweeps: 861, nodes: 335 } paired Work { scores: 2048, sweeps: 861, nodes: 335 } lazy Work { scores: 2279, sweeps: 483, nodes: 227 }
+rail 0 elapsed_ns [2683958, 2689667, 2682125, 2683333, 2598875, 2600334, 2706875, 2690083, 2691458, 5027583, 4126084, 7400459, 2587458, 2588375, 2694375]
+rail 0 ns/query 78.96 82.08 225.84
+rail 1 elapsed_ns [1646292, 1640417, 1645125, 1644042, 1581000, 1579125, 1644000, 1657291, 1644000, 4497083, 1590125, 2763834, 1577541, 1577583, 1584333]
+rail 1 ns/query 48.14 50.17 137.24
+rail 2 elapsed_ns [1810334, 1808709, 1815667, 1738375, 1737625, 1722584, 1797833, 1818166, 1819125, 3557500, 1735250, 3014959, 1744792, 1730667, 1801916]
+rail 2 ns/query 52.57 54.99 108.57
+one_hand wins 256 direct Work { scores: 2048, sweeps: 981, nodes: 625 } paired Work { scores: 2048, sweeps: 981, nodes: 625 } lazy Work { scores: 4750, sweeps: 730, nodes: 522 }
+one_hand 0 elapsed_ns [1769125, 1786916, 1766666, 1783959, 1710875, 1717042, 1822000, 1831542, 1796667, 1786333, 1767916, 1779458, 3232958, 3274250, 5010542]
+one_hand 0 ns/query 52.21 54.51 152.91
+one_hand 1 elapsed_ns [1836917, 1841292, 1835250, 1836375, 1767708, 1855959, 1837750, 1867875, 1868709, 1837209, 4961541, 1808416, 5002458, 1840583, 5183792]
+one_hand 1 ns/query 53.95 56.17 158.20
+one_hand 2 elapsed_ns [3584125, 3667333, 3675542, 3643417, 3539250, 3534333, 3684292, 3719333, 3662167, 3659500, 6903000, 5041542, 6939375, 3678125, 8930167]
+one_hand 2 ns/query 107.86 112.17 272.53
+mixed wins 219 direct Work { scores: 1385, sweeps: 491, nodes: 318 } paired Work { scores: 1207, sweeps: 491, nodes: 318 } lazy Work { scores: 1802, sweeps: 395, nodes: 278 }
+mixed 0 elapsed_ns [1096167, 3100917, 4563541, 1108542, 3674791, 1087167, 1107125, 1113167, 1104500, 1105417, 1108209, 3114583, 1126834, 1106542, 1567417]
+mixed 0 ns/query 33.18 33.83 139.27
+mixed 1 elapsed_ns [1043750, 3545292, 3301167, 1108041, 3100458, 1071875, 1093791, 1089792, 1090084, 1086333, 3024666, 1747834, 1089167, 1090458, 1092333]
+mixed 1 ns/query 31.85 33.34 108.19
+mixed 2 elapsed_ns [1372292, 3889959, 1439917, 1423709, 3876125, 2187167, 1425875, 1423708, 1421666, 1420625, 1823416, 3872625, 1440792, 1423333, 3886417]
+mixed 2 ns/query 41.88 43.94 118.71
+blocked wins 0 direct Work { scores: 4096, sweeps: 4096, nodes: 4096 } paired Work { scores: 2048, sweeps: 4096, nodes: 4096 } lazy Work { scores: 9216, sweeps: 4096, nodes: 4096 }
+blocked 0 elapsed_ns [16658500, 13395708, 4919625, 5158041, 6266500, 5260250, 12096833, 9074291, 14207417, 16370792, 4938417, 4981958, 14649625, 13969875, 13340666]
+blocked 0 ns/query 150.14 369.17 508.38
+blocked 1 elapsed_ns [4431125, 6243208, 8429583, 7182375, 6178542, 9459959, 5638083, 10289292, 15550375, 19167791, 3938125, 4085167, 20559958, 5867333, 9082417]
+blocked 1 ns/query 120.18 219.19 627.44
+blocked 2 elapsed_ns [11581792, 27928084, 19858208, 18130167, 20949542, 28551875, 24756209, 30555542, 8968458, 25994083, 19751958, 24815000, 12648917, 9555292, 22601250]
+blocked 2 ns/query 273.70 639.33 932.48
+sparse wins 256 direct Work { scores: 256, sweeps: 0, nodes: 0 } paired Work { scores: 256, sweeps: 0, nodes: 0 } lazy Work { scores: 256, sweeps: 0, nodes: 0 }
+sparse 0 elapsed_ns [1197292, 624459, 247000, 247417, 247917, 266459, 253084, 240250, 240958, 242000, 240042, 240541, 242583, 241083, 240250]
+sparse 0 ns/query 7.33 7.40 36.54
+sparse 1 elapsed_ns [908459, 674667, 476458, 725041, 385291, 687209, 407750, 402167, 370541, 371250, 371666, 370625, 370916, 371250, 370500]
+sparse 1 ns/query 11.31 11.76 27.72
+sparse 2 elapsed_ns [950667, 1457875, 401875, 410667, 410000, 403958, 431167, 418334, 388042, 387125, 388542, 387000, 386875, 386625, 389375]
+sparse 2 ns/query 11.80 12.26 44.49
+bind_bank n=16384 elapsed_ns [1006083, 1003125, 1001333, 1000250, 1001583, 1002083, 1002292, 1002208, 1001833, 1002750, 9137917, 3183084, 2613500, 2561417, 4359542]
+bind_bank ns/op 61.05 61.20 557.73
+bind_32 n=16384 elapsed_ns [1377125, 1377250, 1377750, 2836583, 3432584, 3642666, 8437458, 2942458, 1416917, 1357209, 1357459, 4937292, 3885042, 8195417, 3512708]
+bind_32 ns/op 82.84 179.59 514.98
+turn_plan n=16384 elapsed_ns [2829583, 2806875, 2792375, 2811125, 2075417, 1022291, 1017542, 983458, 983458, 983500, 983417, 980791, 981167, 980667, 981041]
+turn_plan ns/op 59.86 60.03 172.70
+first n=4096 elapsed_ns [648125, 647750, 647542, 647625, 649875, 2479500, 2324084, 2257791, 1845084, 1876667, 2756125, 2124375, 1776416, 652042, 650750]
+first ns/op 158.09 433.70 672.88
+last n=256 elapsed_ns [712667, 712416, 712292, 2492709, 2136917, 2061458, 2034458, 2018458, 3342959, 2155709, 2286917, 1237584, 738167, 738166, 738208]
+last ns/op 2782.39 7884.60 13058.43
+plan_plus_34 n=1024 elapsed_ns [3753417, 6333000, 3670834, 4689083, 1042333, 1042750, 3493000, 3500875, 3937083, 7059541, 3955167, 4334166, 3445875, 3460041, 3472125]
+plan_plus_34 ns/op 1017.90 3584.80 6894.08

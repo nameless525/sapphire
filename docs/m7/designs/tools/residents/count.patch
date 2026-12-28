@@ -1,0 +1,424 @@
+--- resident.rs
++++ resident.rs
+@@ -1,6 +1,6 @@
+ // D24 CompactReverseMap v1 private rebuild. See README for scope and budgets.
+ #![forbid(unsafe_code)]
+-use std::hint::black_box;
++use std::{cell::Cell, hint::black_box};
+ include!("radix.rs");
+ use std::time::Instant;
+ 
+@@ -11,6 +11,34 @@
+     id: u32,
+ }
+ const _: () = assert!(size_of::<Hot>() == 16);
++// Test-only tally of the accesses that Reservation bills: packed reads, owner reads, packed
++// writes, cursor or mask accesses, prefix accesses. A read-modify-write of a bucket inside
++// scatter_one or scatter_branchless counts as a read and a write, which is stricter than the bill.
++const PR: usize = 0;
++const OR: usize = 1;
++const PW: usize = 2;
++const CA: usize = 3;
++const PA: usize = 4;
++thread_local! {
++    static COUNTS: Cell<[u64; 5]> = const { Cell::new([0; 5]) };
++    static CLOSEST: Cell<[f64; 5]> = const { Cell::new([0.0; 5]) };
++}
++fn count(channel: usize, n: usize) {
++    let mut all = COUNTS.get();
++    all[channel] += n as u64;
++    COUNTS.set(all);
++}
++fn within(bill: Reservation) {
++    let limits = [bill.packed_reads, bill.owner_reads, bill.packed_writes, bill.cursor_accesses, bill.prefix_accesses];
++    let mut closest = CLOSEST.get();
++    for (i, (used, limit)) in COUNTS.get().into_iter().zip(limits).enumerate() {
++        assert!(used <= limit, "channel {i}: {used} accesses, {limit} reserved");
++        if limit != 0 {
++            closest[i] = closest[i].max(used as f64 / limit as f64);
++        }
++    }
++    CLOSEST.set(closest);
++}
+ const MUL: u32 = 0x9E3779B9;
+ #[inline(always)]
+ fn hash(id: u32) -> u32 {
+@@ -33,6 +61,7 @@
+     }
+     #[inline(always)]
+     fn get(&self, i: usize) -> u32 {
++        count(PR, 1);
+         let p = i * Self::B / 8;
+         if Self::B == 16 {
+             u16::from_le_bytes(self.0[p..p + 2].try_into().unwrap()) as u32
+@@ -43,6 +72,7 @@
+     }
+     #[inline(always)]
+     fn put(&mut self, i: usize, v: u32) {
++        count(PW, 1);
+         let p = i * Self::B / 8;
+         if Self::B == 16 {
+             self.0[p..p + 2].copy_from_slice(&(v as u16).to_le_bytes());
+@@ -59,6 +89,7 @@
+     }
+     #[inline(always)]
+     fn id(rows: &[Hot], code: u32) -> u32 {
++        count(OR, 1);
+         rows[(code & Self::MASK) as usize - 1].id
+     }
+     fn swap(&mut self, i: usize, j: usize) {
+@@ -118,6 +149,7 @@
+     #[inline(never)]
+     fn scalar(&mut self, rows: &[Hot], cap: u64) -> Result<Work, Denied> {
+         self.0.fill(0);
++        count(PW, M);
+         self.scalar_continue(rows, cap, 0, Work::default())
+     }
+     #[inline(never)]
+@@ -129,6 +161,7 @@
+         mut work: Work,
+     ) -> Result<Work, Denied> {
+         for (slot, row) in rows.iter().enumerate().skip(cut) {
++            count(OR, 1);
+             if row.id != 0 {
+                 self.insert(rows, slot, row.id, &mut work, cap)?
+             }
+@@ -259,6 +292,7 @@
+             return false;
+         }
+         let base = rows[0].id;
++        count(OR, 1);
+         if base == 0 {
+             return false;
+         }
+@@ -268,10 +302,12 @@
+         for k in 0..16 {
+             let idx = k * stride;
+             let expected = base.wrapping_add(idx as u32);
++            count(OR, 2);
+             if rows[idx].id != expected || rows[idx + 1].id != expected.wrapping_add(1) {
+                 return false;
+             }
+         }
++        count(OR, 1);
+         rows[len - 1].id == base.wrapping_add((len - 1) as u32)
+     }
+ 
+@@ -299,6 +335,8 @@
+     #[inline(always)]
+     fn insert_tie<const LEN: usize>(&mut self, rows: &[Hot], p: usize) -> u64 {
+         debug_assert!((LEN == 2 || LEN == 3) && p + LEN <= M);
++        count(PR, LEN);
++        count(PW, LEN);
+         if Self::B == 16 && LEN == 2 {
+             let raw = u32::from_le_bytes(self.0[p * 2..p * 2 + 4].try_into().unwrap());
+             let a = raw & 0xffff;
+@@ -355,6 +393,9 @@
+     #[inline(always)]
+     fn scatter_one(&mut self, cursors: &mut [u16], b: usize, slot: usize, h: u32) {
+         let cursor = cursors[b];
++        count(CA, 2);
++        count(PR, 1);
++        count(PW, 1);
+         cursors[b] = cursor.wrapping_add(4097);
+         let place = b + ((cursor & 4095) as usize);
+         let p = if place < M { place } else { place - M };
+@@ -376,6 +417,9 @@
+     fn scatter_branchless(&mut self, cursors: &mut [u16], b: usize, slot: usize, h: u32, live: bool) {
+         let keep = live as u16;
+         let cursor = cursors[b];
++        count(CA, 2);
++        count(PR, 1);
++        count(PW, 1);
+         cursors[b] = cursor.wrapping_add(4097 * keep);
+         let place = b + ((cursor & 4095) as usize);
+         let p = if place < M { place } else { place - M };
+@@ -426,7 +470,9 @@
+             let allowed = if low { 64u32 } else { 0 };
+             let mut repeats = 0u32;
+             flags.fill(0);
++            count(CA, M / 64);
+             for row in rows {
++                count(OR, 1);
+                 if row.id == 0 {
+                     continue;
+                 }
+@@ -436,6 +482,7 @@
+                 prefix_probes += 1;
+                 let b = home::<M>(hash(row.id));
+                 let word = &mut flags[b >> 6];
++                count(CA, 2);
+                 let bit = 1u64 << (b & 63);
+                 repeats += u32::from(*word & bit != 0);
+                 if repeats > allowed {
+@@ -461,6 +508,7 @@
+     }
+ 
+     fn staged_radix(&mut self, ids: &[u32], n: usize, stage: &mut [Hot], cap: u64) -> Result<Work, Denied> {
++        count(OR, ids.len());
+         for (row, &id) in stage.iter_mut().zip(ids) {
+             *row = Hot { other: [0; 12], id };
+         }
+@@ -481,6 +529,8 @@
+     ) -> Result<Work, Denied> {
+         cursors.fill(0);
+         let full = n == ids.len();
++        count(CA, M + 2 * n);
++        count(OR, ids.len());
+         if full {
+             let mut i = 0;
+             while i + 4 <= ids.len() {
+@@ -566,6 +616,7 @@
+             f2[block] = m2;
+             f3[block] = m3;
+         }
++        count(CA, 2 * M + M / 64);
+         if heavy_bits >= 16 || peak_bits >= 4096 {
+             return self.staged_radix(ids, n, stage, cap);
+         }
+@@ -586,11 +637,13 @@
+             incoming = backlog[j].max((q + totals[j]).saturating_sub(stride));
+             let lane = &mut cursors[j * stride..(j + 1) * stride];
+             for i in 0..stride {
++                count(CA, 1);
+                 let old = lane[i] as usize;
+                 let old_q = old & 4095;
+                 if q == old_q {
+                     break;
+                 }
++                count(CA, 1 + usize::from(i + 1 < stride));
+                 let next = if i + 1 < stride {
+                     (lane[i + 1] & 4095) as usize
+                 } else {
+@@ -616,6 +669,8 @@
+         }
+ 
+         self.0.fill(0);
++        count(PW, M);
++        count(OR, ids.len());
+         for (slot, &id) in ids.iter().enumerate() {
+             if id != 0 {
+                 let h = hash(id);
+@@ -623,12 +678,17 @@
+                 self.scatter_one(cursors, b, slot, h);
+             }
+         }
+-        let id_of = |code: u32| -> u32 { ids[(code & Self::MASK) as usize - 1] };
++        let id_of = |code: u32| -> u32 {
++            count(OR, 1);
++            ids[(code & Self::MASK) as usize - 1]
++        };
+         for (block, &bits) in flags.iter().enumerate() {
++            count(CA, 1);
+             let mut m = bits;
+             while m != 0 {
+                 let b = block * 64 + m.trailing_zeros() as usize;
+                 m &= m - 1;
++                count(CA, 1);
+                 let cursor = cursors[b].wrapping_sub(1);
+                 let len = 1 + ((cursor.wrapping_sub(4096) >> 12) as usize);
+                 let end = b + ((cursor & 4095) as usize) + 1;
+@@ -668,6 +728,8 @@
+     ) -> Result<Work, Denied> {
+         cursors.fill(0);
+         let full = n == rows.len();
++        count(CA, M + 2 * rows.len());
++        count(OR, rows.len());
+         if full {
+             let mut i = 0;
+             while i + 4 <= rows.len() {
+@@ -774,6 +836,7 @@
+             f2[block] = m2;
+             f3[block] = m3;
+         }
++        count(CA, 2 * M + M / 64);
+         if heavy_bits >= 16 || peak_bits >= 4096 {
+             return self.radix(rows, n, cap);
+         }
+@@ -796,11 +859,13 @@
+             incoming = backlog[j].max((q + totals[j]).saturating_sub(stride));
+             let lane = &mut cursors[j * stride..(j + 1) * stride];
+             for i in 0..stride {
++                count(CA, 1);
+                 let old = lane[i] as usize;
+                 let old_q = old & 4095;
+                 if q == old_q {
+                     break;
+                 }
++                count(CA, 1 + usize::from(i + 1 < stride));
+                 let next = if i + 1 < stride {
+                     (lane[i + 1] & 4095) as usize
+                 } else {
+@@ -829,6 +894,8 @@
+         }
+ 
+         self.0.fill(0);
++        count(PW, M);
++        count(OR, rows.len());
+         if full {
+             let mut slot = 0usize;
+             while slot + 4 <= rows.len() {
+@@ -885,11 +952,13 @@
+         // All slots in a tie are contiguous cyclically. Sort pairs first, then
+         // resolve groups with >= 3 entries using insert_tie::<3> + tail insertion.
+         for (block, &bits) in flags.iter().enumerate() {
++            count(CA, 1);
+             let mut m = bits;
+             let mut more = 0u64;
+             while m != 0 {
+                 let b = block * 64 + m.trailing_zeros() as usize;
+                 m &= m - 1;
++                count(CA, 1);
+                 let cursor = cursors[b].wrapping_sub(1);
+                 let len = 1 + ((cursor.wrapping_sub(4096) >> 12) as usize);
+                 let end = b + ((cursor & 4095) as usize) + 1;
+@@ -911,6 +980,7 @@
+             while more != 0 {
+                 let b = block * 64 + more.trailing_zeros() as usize;
+                 more &= more - 1;
++                count(CA, 1);
+                 let cursor = cursors[b].wrapping_sub(1);
+                 let len = 1 + ((cursor.wrapping_sub(4096) >> 12) as usize);
+                 let end = b + ((cursor & 4095) as usize) + 1;
+@@ -1060,14 +1130,17 @@
+         {
+             return Err(Denied::Resources);
+         }
+-        self.table.fast_soa(
++        COUNTS.set([0; 5]);
++        let result = self.table.fast_soa(
+             ids,
+             n,
+             &mut self.cursors,
+             &mut self.flags,
+             &mut self.stage,
+             cap,
+-        )
++        );
++        within(Reservation::columnar::<M>(n, cap));
++        result
+     }
+     fn candidate<const TRACE: bool>(
+         &mut self,
+@@ -1086,14 +1159,17 @@
+         {
+             return Err(Denied::Resources);
+         }
+-        self.table.adaptive::<TRACE>(
++        COUNTS.set([0; 5]);
++        let result = self.table.adaptive::<TRACE>(
+             rows,
+             n,
+             &mut self.cursors,
+             &mut self.flags,
+             cap,
+             phase,
+-        )
++        );
++        within(Reservation::adaptive::<M>(n, cap));
++        result
+     }
+ }
+ 
+@@ -1332,6 +1408,7 @@
+         for cap in [p - 1, p] {
+             for k in 0..5 {
+                 b.table.0.fill(0xa5);
++                COUNTS.set([0; 5]);
+                 let result = match k {
+                     0 => b.table.scalar(&rows, cap),
+                     1 => b.table.heap(&rows, n, cap),
+@@ -1346,6 +1423,9 @@
+                     ),
+                     _ => b.candidate::<false>(&rows, n, cap, budget, &mut phase),
+                 };
++                if k != 1 {
++                    within(budget);
++                }
+                 if cap < p {
+                     assert_eq!(result.unwrap_err(), Denied::Cost)
+                 } else {
+@@ -1405,10 +1485,12 @@
+         let cap = (c as u64).pow(2);
+         let heap = b.table.heap(&rows, n, cap).unwrap();
+         let expected = b.table.0.clone();
++        COUNTS.set([0; 5]);
+         let w = b
+             .table
+             .fast::<false>(&rows, n, &mut b.cursors, &mut b.flags, cap, &mut phase)
+             .unwrap();
++        within(Reservation::adaptive::<M>(n, cap));
+         assert_eq!(
+             w.route,
+             if group > 16 || n == 8192 {
+@@ -1549,7 +1631,30 @@
+             assert_eq!(&packed[..], &ref_t.0[..36]);
+         }
+     }
++    // The rows that bind the cursor bill: 256 paired rows leave the direct route for the cursor,
++    // which then visits every vacant row twice.
++    let mut rows = vec![Hot::default(); c];
++    for i in 0..256 {
++        rows[c - 256 + i].id = from_bucket::<M>(8 * (i / 2), i % 2);
++    }
++    let cap = 16 * 256;
++    let w = b
++        .candidate::<false>(&rows, 256, cap, Reservation::adaptive::<M>(256, cap), &mut phase)
++        .unwrap();
++    assert_eq!(w.route, "cursor");
++    let visits = (3 * M + 4 * c) as u64;
++    assert!((visits..visits + M as u64).contains(&COUNTS.get()[CA]));
++    let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
++    b.columnar(&ids, 256, cap, Reservation::columnar::<M>(256, cap)).unwrap();
++    let (rows, n) = fixture::<M>("sequential", 1);
++    COUNTS.set([0; 5]);
++    assert!(Table::<M>::looks_sequential(&rows, n));
++    assert_eq!(COUNTS.get(), [0, SEQUENTIAL_READS, 0, 0, 0]);
+     pathological::<M>(false);
++    let [pr, or, pw, ca, pa] = CLOSEST.take().map(|x| 100.0 * x);
++    eprintln!(
++        "M={M} accesses within the reservation, closest: packed reads {pr:.1}%, owner reads {or:.1}%, packed writes {pw:.1}%, cursor or mask {ca:.1}%, prefix {pa:.1}%"
++    );
+     eprintln!("M={M} exact checked");
+ }
+ 
+--- radix.rs
++++ radix.rs
+@@ -3,10 +3,12 @@
+ impl<const M: usize> Table<M> {
+     #[inline(always)]
+     fn tmp(&self, i: usize) -> u32 {
++        count(PA, 1);
+         u32::from_le_bytes(self.0[4 * i..4 * i + 4].try_into().unwrap())
+     }
+     #[inline(always)]
+     fn set_tmp(&mut self, i: usize, x: u32) {
++        count(PA, 1);
+         self.0[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
+     }
+     // Heavy groups split first by home, then by the four unsigned ID bytes.
+@@ -46,6 +48,7 @@
+             }
+         };
+         self.0[4 * scratch..4 * (scratch + radix)].fill(0);
++        count(PA, radix);
+         for j in start..stop {
+             let b = scratch + digit(self.get(j));
+             self.set_tmp(b, self.tmp(b) + 1);
+@@ -91,6 +94,8 @@
+         assert!(4 * (groups + (B + max_rows).max(2 * B + 4 * 512)) <= base * Self::B / 8);
+         // Counts become absolute cursors, then group ends after scatter.
+         self.0[..4 * groups].fill(0);
++        count(PA, groups);
++        count(OR, 2 * rows.len()); // the count and the scatter below
+         for row in rows {
+             if row.id != 0 {
+                 let k = home::<M>(hash(row.id)) / B;
+@@ -124,6 +129,7 @@
+             let mut heavy = len > max_rows;
+             if !heavy {
+                 self.0[4 * groups..4 * (groups + B)].fill(0);
++                count(PA, B);
+                 for j in 0..len {
+                     let slot = self.get(start + j);
+                     let h = home::<M>(hash(Self::id(rows, slot)));

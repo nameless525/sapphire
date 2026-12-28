@@ -1,0 +1,20 @@
+diff --git a/Jolt/Physics/PhysicsUpdateContext.h b/Jolt/Physics/PhysicsUpdateContext.h
+index 1c40b63..25c6dc6 100644
+--- a/Jolt/Physics/PhysicsUpdateContext.h
++++ b/Jolt/Physics/PhysicsUpdateContext.h
+@@ -41,7 +41,14 @@ public:
+ 	/// Uninitialized default ctor preserves TempAllocator tail bytes beyond W * floor(Q / W).
+ 	struct alignas(8) AtomicBodyPair
+ 	{
+-		atomic<uint64>		mBits;
++		// Negative control. The same ring with ordinary slots, which a losing reader copies while the owner writes.
++		struct PlainSlot
++		{
++			uint64			load(memory_order) const								{ return mValue; }
++			void			store(uint64 inValue, memory_order)						{ mValue = inValue; }
++			uint64			mValue;
++		};
++		PlainSlot			mBits;
+ 	};
+ 	static_assert(sizeof(AtomicBodyPair) == sizeof(BodyPair) && alignof(AtomicBodyPair) == 8);
+ 

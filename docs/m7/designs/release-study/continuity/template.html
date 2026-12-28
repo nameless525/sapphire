@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Sapphire M7 · The Continuity studies</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f5ef;color:#172f36;font:15px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1220px;margin:auto;padding:28px 4% 50px}
+header,section,footer{border-top:1px solid #c6d0ca;padding:20px 0}header{border-top:4px solid #143b3b}
+h1,h2,h3,p{margin:0 0 10px}h1{font:normal clamp(36px,5vw,60px)/1.08 Georgia,serif;letter-spacing:-.04em}
+h2{font-size:20px;letter-spacing:-.02em}h3{font-size:16px}p{max-width:80ch}small,.cap,label{font-size:13px;font-weight:600}small,.cap{color:#466466}
+.cap{display:block;text-transform:uppercase;letter-spacing:.115em;margin-bottom:10px;font-size:11px}
+.grid{display:grid;grid-template-columns:minmax(240px,28%) minmax(0,1fr);gap:4%}
+label{display:block}select,button{color:inherit;border:1px solid #acbfbd;background:#fff;font:inherit;font-weight:550;padding:10px;border-radius:5px;max-width:100%}
+select{width:100%;margin:5px 0 14px}button{cursor:pointer;font-size:13px}button:hover{background:#e6efea}
+:focus-visible{outline:3px solid #2377b9;outline-offset:2px}button[aria-pressed=true]{background:#145d57;color:white;border-color:#145d57}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px}
+.banner{background:#10393b;color:white;padding:23px;display:grid;grid-template-columns:1.5fr 1fr;gap:16px;border-radius:7px}
+.banner .cap{color:#b1d1ce;margin:0 0 6px}
+.num{font-size:clamp(24px,3.2vw,42px);line-height:1.16;letter-spacing:-.03em;font-weight:600}
+.wide{grid-column:1/-1;color:#deefed;font-size:14px}.note{border-left:3px solid #ad631f;background:#fff1dc;color:#723c0c;padding:11px 12px;font-size:14px;margin:15px 0}
+.track{display:flex;height:19px;border-radius:3px;overflow:hidden;background:#e0e6e3;margin:5px 0 13px}.key{display:flex;gap:6px 18px;flex-wrap:wrap;font-size:13px;margin:8px 0 20px}.key span:before{content:"";display:inline-block;background:var(--c);width:11px;height:11px;margin-right:5px;border-radius:2px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:22px}table{width:100%;border-collapse:collapse;margin-bottom:10px}
+th,td{text-align:left;border-bottom:1px solid #cdd9d6;padding:8px 0;font-size:14px}th{font-weight:500;padding-right:10px}td{font-weight:640;text-align:right}b{font-weight:650}
+.head{display:flex;align-items:center;justify-content:space-between;gap:1em}footer{font-size:13px}
+summary{cursor:pointer;font-weight:620}details{margin-top:12px}details p{margin:10px 0;font-size:14px}
+@media(max-width:820px){.grid{display:block}aside section:first-child{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}aside h2,aside p,aside .note{grid-column:1/-1}}
+@media(max-width:540px){.pair,.banner,aside section:first-child{display:block}.banner>div+div{margin-top:15px}main{padding-top:15px}.num{font-size:31px}.head{font-size:13px}}
+@media print{nav,select,button,aside{display:none}.grid{display:block}.banner,.track{print-color-adjust:exact}section{break-inside:avoid}}
+</style></head><body><main>
+<header><div class="cap">Sapphire &nbsp; / &nbsp; M7 release research &nbsp; / &nbsp; No approvals</div>
+<h1>The Continuity studies</h1>
+<p>Explore release timing with all three 300-hour histories intact. Ten hours a week remains the default. The historical 83.4–85.4-week comparison assumes approval for twenty. The current 8/30/4 plan uses 34 days of production and 12 / 28 daily readers.</p>
+<nav aria-label="Examples" id="presets"></nav></header>
+<div class="grid"><aside><section><h2>Assumptions</h2>
+<label>Content delivery<select id="prod"></select></label>
+<label>Independent readers<select id="roster"><option value="current">12 / 20 · weekly</option><option value="same">12 / 20 · daily</option><option value="expanded">12 / 28 · daily</option><option value="maximum">12 / 52 · daily</option></select></label>
+<label>Continuity hours per week<select id="pace"><option value="10">10 · default</option><option value="15">15 · validate first</option><option value="20">20 · conditional</option><option value="24">24 · six-day study</option><option value="25">25 · five starts daily</option><option value="30">30 · stress only</option></select></label>
+<label>Physics implementation<select id="move"><option value="0">After signed S</option><option value="1">Early · rule change</option></select></label>
+<div class="note" id="notice"></div>
+<p id="team"></p><p id="bench"></p>
+<label>Independent decision ready<select id="decision"><option value="0">By the required lock</option><option value="38">Week 38</option><option value="42">Week 42</option><option value="50">Week 50</option><option value="60">Week 60</option><option value="70">Week 70</option><option value="-1">Inconclusive or missing</option></select></label>
+<p id="late" aria-live="polite"></p>
+</section></aside>
+<div><section aria-live="polite">
+<div class="banner"><div><span class="cap">Comparison · weeks from M6</span><div class="num" id="result"></div></div>
+<div><span class="cap">vs 83.4–85.4</span><div class="num" id="delta"></div></div>
+<div class="wide" id="context"></div></div></section>
+<section><h2>Where the weeks go</h2><div id="bars"></div>
+<small>Bars use seven-day recall and the same scale. Fourteen days adds a week per wave. No uncovered waits enter these bars.</small></section>
+<section><h2>From a comparison to a working calendar</h2>
+<table aria-label="Timing variants"><tbody id="dates"></tbody></table><p id="timing"></p>
+<details><summary>What each clock includes</summary>
+<p>The comparison uses five working days per week and the chosen review reservations. Main runs add two 100-hour sets of 24 simultaneous real-time references, one set after each seal.</p>
+<p>Weekday replay starts on Monday, waits for the next working morning after each handoff and begins play on Mondays. It includes main runs and parallel motion, route and soak examples. The added allowance is one weekday each for pre-play work, admission and approval per wave. The single-annotator case repeats that test with one person classifying late motion instead of two.</p>
+<p>For backup bookings the two figures show all first appointments and all reserved alternatives. Only one uncued recall ever counts. The final row for 24 hours consumes three reserve days for each Continuity participant. Actual calendars must be rechecked.</p>
+</details></section>
+<section><h2>What if someone misses a day?</h2>
+<div class="pair"><label>Illustrative day-loss rate<select id="loss"><option value="0">0%</option><option value=".005">0.5%</option><option value=".01">1%</option><option value=".02" selected>2%</option><option value=".05">5%</option><option value=".1">10%</option></select></label>
+<label>Exposure<select id="scope"><option value="continuity">Three Continuity players</option><option value="site">Shared Continuity outages</option><option value="long">All 34 long histories</option></select></label></div>
+<table aria-label="Missed days"><tbody id="odds"></tbody></table>
+<p id="saturday"></p>
+<small>This sensitivity counts whole play weeks. Each lost date removes a full day. Shared outages affect both H players together. Other cases assume independent losses. Free rescheduling within caps is optimistic. Short studies, attrition, recall failures and other holds are outside this calculation. No rate is measured.</small>
+</section></div></div>
+<footer><b>Research only.</b> All 58 players, 4,237 active hours and 1,012 core reader-hours remain. Signed rehearsal precedes final qualification. Add uncovered validation, branch controls, staffing, enrollment, excluded time, other exits, appeals, repairs and repeats. No appointments or release decisions are made here.</footer>
+</main><script>
+const data=/*STUDY*/;
+const el=id=>document.getElementById(id), put=(id,s)=>el(id).textContent=s;
+const samples=[['10 h default',34,'expanded',10],['20 h reference',59,'current',20],['Smaller team',40,'same',20],['Keep 20 h',34,'expanded',20],['Six days',34,'expanded',24],['Five starts',34,'expanded',25],['Stress test',34,'expanded',30]];
+for(const {production:p,engineering:e} of data.cases){
+ const n=e.middle_counts.reduce((x,y)=>x+y);
+ el('prod').add(new Option(p.days+' days · '+n+' middle staff',p.days))}
+function preset(i){
+ const [_,p,r,h]=samples[i];el('prod').value=p;el('roster').value=r;el('pace').value=h;el('move').value=0;update()
+}
+samples.forEach(([name],i)=>{const b=document.createElement('button');b.textContent=name;b.onclick=()=>preset(i);el('presets').appendChild(b)});
+function table(id,rows){el(id).replaceChildren();
+ for(const [key,val] of rows){let tr=el(id).insertRow();let a=document.createElement('th');a.scope='row';a.textContent=key;tr.appendChild(a);tr.insertCell().textContent=val}}
+function update(){
+ const p=+el('prod').value,h=+el('pace').value,r=el('roster').value;
+ const eligible=data.rows.some(t=>t.production_days===p&&t.advanced);
+ el('move').options[1].disabled=!eligible;
+ if(!eligible) el('move').value='0';
+ const m=el('move').value==='1', z=data.rows.find(t=>t.production_days===p&&t.pace===h&&t.readers===r&&t.advanced===m);
+ const {engineering:e,production:c}=data.cases.find(t=>t.production.days===p);
+ samples.forEach((a,i)=>el('presets').children[i].setAttribute('aria-pressed',!m&&a[1]===p&&a[2]===r&&a[3]===h));
+ const range=(v,n=1)=>v.map(t=>t.toFixed(n)).join('–');
+ put('result',range(z.release));const diff=+(83.4-z.release[0]).toFixed(1);
+ put('delta',!diff?'Even':Math.abs(diff).toFixed(1)+' '+(diff>0?'saved':'longer'));
+ put('context',h+' h/week  ·  '+z.play_weeks+' play weeks per wave  ·  '+p+' production days  ·  '+el('roster').selectedOptions[0].text+'  ·  '+(m?'Revised phase order':'Current phase order'));
+ put('notice',[(h===10?'Keep the registered ten-hour cap.':h<=25?'Requires independent approval of this exact pace before lock.':'Outside the plan. A separate protocol and full-duration evidence are required.'),m?'The current order rejects early L32. Full H recertification still applies.':'',r!=='expanded'?'This roster is a comparison.':'' ,p!==34?'Alternative engineering plan. Rebook all affected work.':'Require pilot evidence before relying on 34 days.',p===27?'Two batches ship together. Art exceeds the current batch limit.':''].filter(Boolean).join(' '));
+ put('team','Reserve '+c.staff.writing+' writers, '+c.staff.art+' art and sound staff, '+c.staff.translation+' translators, nine independent text reviewers and '+c.staff.studio+' English studio'+(c.staff.studio>1?'s':'')+'.');
+ const d=data.staffing[r];
+ put('bench','Review days in order are '+d.join(' / ')+'. Keep two full reads of every human history after joint admission.');
+ const bars=el('bars');bars.replaceChildren();
+ const colors=['#284e68','#0d8076','#c88c33','#855780'];
+ for(const [label,parts] of [['20 h reference',[46.4,30,5,2]],['Selection',[z.pre_S+(m?1:5.1),2*z.play_weeks,d.reduce((a,b)=>a+b)/5,2]]]){
+ let top=document.createElement('div');top.className='head';let b=document.createElement('b'),v=document.createElement('span');b.textContent=label;v.textContent=parts.reduce((x,y)=>x+y).toFixed(1)+' weeks';top.append(b,v);bars.appendChild(top);
+ let bar=document.createElement('div'),key=document.createElement('div');bar.className='track';bar.setAttribute('aria-hidden','true');key.className='key';
+ parts.forEach((val,j)=>{let block=document.createElement('div'),k=document.createElement('span');block.style.width=(100*val/114)+'%';block.style.background=colors[j];bar.appendChild(block);k.style.setProperty('--c',colors[j]);k.textContent=['Engineering','Play','Review','Recall'][j]+' '+(+val.toFixed(1));key.appendChild(k)});bars.append(bar,key)}
+ const week=+el('decision').value,slip=Math.max(0,week-z.pre_S);
+ const fallback=data.rows.find(t=>t.production_days===p&&t.pace===10&&t.readers===r&&t.advanced===m);
+ el('decision').disabled=h===10;
+ put('late',h===10?'Ten hours requires no accelerated pace approval.':week<0?'Retain ten hours. At this staffing level the comparison becomes '+range(fallback.release)+' weeks.':slip>0?'Too late for S readiness. Keep ten hours at '+range(fallback.release)+' weeks. A separately authorized deferral would add at least '+slip.toFixed(1)+' weeks, giving '+range(z.release.map(n=>n+slip))+' before further waits.':'No delay modeled. Verify the actual lock deadline and eligibility before counting this saving.');
+ const dates=[['Signed S, comparison',range(z.signed_S)],['Finish with main runs',range(z.with_main,2)]];
+ for(const [k,label] of [['weekday','Weekday replay'],['allowance','With six added workdays'],['single','Same with one annotator'],['protected','First / backup recall'],['flex','After three lost days each']]) if(z[k]) dates.push([label,z[k].map(x=>x.toFixed(2)).join(k==='protected'||k==='flex'?' / ':'–')]);
+ table('dates',dates);
+ put('timing',(h<20?'Weekday replay covers the four new appointment examples at 20 hours and above. ':'')+(h===10?'The standard schedule avoids a pace comparison.':'A fresh ten-hour comparison needs 31–32 weeks through recall. To meet S readiness by week '+z.pre_S.toFixed(1)+', start by week '+(z.pre_S-32).toFixed(1)+'–'+(z.pre_S-31).toFixed(1)+' or earlier for setup, analysis and any earlier lock.'));
+ const a=data.risk.find(t=>t.pace===h&&t.lost_day===+el('loss').value&&t.scope===el('scope').value);
+ put('saturday',h===24&&a.lost_day===.02&&a.scope==='continuity'?'If weekday loss stays at 2% but Saturday loss rises to 10%, the share fitting both windows drops to '+(100*data.saturdays.find(t=>t[0]===.1)[1]).toFixed(2)+'%.':'');
+ table('odds',[['Both play waves fit their slots',a.on_time>0&&a.on_time<.0001?'<0.01%':(a.on_time*100).toFixed(2)+'%'],['Mean additional week reservations',a.added_mean.toFixed(2)],['90th percentile · combined play weeks',a.weeks+a.added_p90],['95th percentile · combined play weeks',a.weeks+a.added_p95]]);
+}
+document.querySelectorAll('select').forEach(s=>s.addEventListener('change',update));preset(0);
+</script></body></html>

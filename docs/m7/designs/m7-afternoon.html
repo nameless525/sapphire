@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light">
+  <title>An afternoon of your own · Sapphire M7</title>
+  <link rel="stylesheet" href="tools/afternoon/studio.css">
+  <link rel="stylesheet" href="tools/afternoon/scenery.css">
+  <link rel="stylesheet" href="tools/afternoon/gate.css">
+  <script defer src="tools/afternoon/crossings.js"></script>
+  <script defer src="tools/afternoon/counter.js"></script>
+  <script defer src="tools/afternoon/gate.js"></script>
+  <script defer src="tools/afternoon/day.js"></script>
+  <script defer src="tools/afternoon/scenery.js"></script>
+  <script defer src="tools/afternoon/studio.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the afternoon</a>
+<header>
+  <div class="mast frame">
+    <a class="brand" href="m7-valley-lab.html" aria-label="Sapphire M7 Valley field studies">
+      <svg width="36" height="34" viewBox="0 0 38 36" aria-hidden="true">
+        <path fill="#efca8d" d="M0 12 10 2h18l10 10-19 22z"/>
+        <path fill="#a7cdb5" d="M0 12h11l8 22zM27 12l-8 22 19-22z"/>
+        <path fill="#619f8b" d="m0 12 10-10 1 10zM19 2l8 10 1-10zM11 12h16l-8 22z"/>
+        <path fill="#e0ede1" d="M11 12 19 2H10zM28 2l-1 10h11z"/>
+      </svg>
+      Sapphire <small>M7</small>
+    </a>
+    <span class="series">Valley field studies</span>
+    <div class="modes" role="group" aria-label="Point of view">
+      <button type="button" id="visitor-mode" aria-pressed="true" aria-controls="visitor">Visitor</button>
+      <button type="button" id="studio-mode" aria-pressed="false" aria-controls="studio">Studio</button>
+      <button type="button" id="gate-mode" aria-pressed="false" aria-controls="gate" hidden>Gate</button>
+    </div>
+    <button type="button" id="help" aria-label="Field guide" aria-haspopup="dialog">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 5q6-2 10 1 4-3 10-1v14q-6-2-10 1-4-3-10-1zM12 6v14"/>
+      </svg><span>Field guide</span>
+    </button>
+  </div>
+</header>
+<main class="frame" id="main" tabindex="-1">
+  <p id="missing">This study uses JavaScript. Keep the local tools/afternoon folder beside this page and open the study in a modern browser.</p>
+  <section id="visitor" aria-labelledby="title" hidden>
+    <div class="intro">
+      <div>
+        <h1 id="title">An afternoon of <em>your own</em></h1>
+        <p>Pack two tools. Can you still choose any of three workshops after lunch?</p>
+      </div>
+      <ol id="itinerary" aria-label="Day seven itinerary">
+        <li>Market</li><li>Square</li><li>Outing</li><li>Garden</li>
+      </ol>
+    </div>
+    <a class="skip" href="#story">Skip the map</a>
+    <div class="spread">
+      <div id="quay" role="group" aria-label="Illustrated map of the two banks"></div>
+      <article id="story" tabindex="-1" aria-labelledby="chapter"></article>
+    </div>
+  </section>
+  <section id="studio" aria-labelledby="study-title" hidden></section>
+  <section id="gate" aria-labelledby="gate-title" hidden>
+    <section id="counter" class="g-signal" tabindex="-1" aria-labelledby="g-desk-title" hidden></section>
+  </section>
+</main>
+<footer class="frame">
+  <span>Offline Studio study · No campaign writes</span>
+  <nav aria-label="Related field studies">
+    <a href="m7-bells.html">The garden bells</a>
+    <a href="m7-valley-lab.html#kettle">Two minutes by the kettle</a>
+    <a href="m7-valley-lab.html#gangway">Gangway</a>
+  </nav>
+</footer>
+<dialog id="guide" aria-labelledby="guide-title">
+  <button type="button" id="dismiss" aria-label="Close field guide">×</button>
+  <p class="eyebrow">Sapphire Valley &nbsp; / &nbsp; Day 7</p>
+  <h2 id="guide-title">A day on the quay</h2>
+  <p>Spend two coins on ochre if you want to paint a ferry tile. The stall might sell out. Two unspent coins buy an outing in a paddle boat.</p>
+  <p><b>Borrow up to two tools.</b> The sail loft needs a shuttle, the glasshouse needs a polishing disc called a lap, and the observatory needs an awl. A tool in your bag works even if the workshop misses its delivery.</p>
+  <p>Leave the market at 12:02. Walk five minutes to the square and fold paper fish for thirteen. At 12:20 the workshops post their supplies. Choose one outing on the map or from the list. Finish with ten minutes in the willow garden by 13:15.</p>
+  <p>The map shows your stops. You cross on the public stone bridge. The narrow wooden gangway carries supplies.</p>
+  <p><b>Studio</b> can inspect the deliveries, try a public flag and test your bag across every timing. Choose <b>Visit this morning</b> to play with those changes or <b>Visitor</b> to return to your current day.</p>
+  <p><b>Gate</b> tests shorter interruptions. The original visitor and Studio use the full 528 ticks. Try 516 and 517 in Gate, then compare the cost of changing a signal and changing the order of travel. The Gate study leaves your current day untouched.</p>
+  <p>At the bottom of <b>Gate</b>, take a shift at the loan counter. Give a visitor a bag that keeps all three crafts open even if two notices go missing. Try waiting one tick in silence.</p>
+  <p>The offline study includes privileged records. Switching views only changes what the page shows.</p>
+</dialog>
+
+<!-- Small painted objects used in the visitor's journal. -->
+<svg class="objects" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="brass" x2=".4" y2="1">
+      <stop stop-color="#ffe8a0"/><stop offset=".6" stop-color="#efb94e"/><stop offset="1" stop-color="#d58432"/>
+    </linearGradient>
+    <linearGradient id="sienna">
+      <stop stop-color="#8c4226"/><stop offset=".3" stop-color="#d9854d"/><stop offset=".7" stop-color="#b85c34"/><stop offset="1" stop-color="#703825"/>
+    </linearGradient>
+    <linearGradient id="opal" x2=".7" y2="1">
+      <stop stop-color="#fff9cf"/><stop offset=".5" stop-color="#91cebb"/><stop offset="1" stop-color="#377e7b"/>
+    </linearGradient>
+    <g id="coin" stroke="#985220" stroke-linejoin="round">
+      <path fill="#c57929" d="M-24-2v6a24 13 0 0 0 48 0v-6Z"/>
+      <path stroke="#f8c75a" d="M-21 3v6m4-3v6m5-4v6m5-5v6m5-5v6m6-6v6m5-7v6m5-8v6m5-8v6"/>
+      <ellipse rx="24" ry="13" fill="url(#brass)"/>
+      <ellipse rx="19" ry="10" stroke="#fff2ab" fill="none"/>
+      <path fill="#cc7b27" stroke="none" d="M-11-2l7-4h11l6 5L1 7Z"/>
+      <path fill="#fff2ab" stroke="none" d="M-11-2l7-4-1 4 6 9zM-4-6h11L4-2Z"/>
+    </g>
+    <symbol id="coins" viewBox="0 0 90 55">
+      <use href="#coin" transform="translate(60 18) rotate(9)"/>
+      <use href="#coin" transform="translate(27 33) rotate(-12)"/>
+    </symbol>
+    <g id="twig">
+      <path d="M0 0Q52-13 87-55" fill="none" stroke="#407051" stroke-width="2"/>
+      <path fill="#789555" d="M19-6Q5-17 6-39q19 14 13 33M45-20q6-16 30-11-10 12-30 11M60-30q-11-14 1-41 7 26-1 41M75-42q5-13 32-25-8 20-32 25"/>
+      <path fill="#366952" d="M22-8Q47-12 57 1 33 3 22-8M44-19Q24-38 32-55q16 19 12 36M68-37q16-12 31-2-16 8-31 2"/>
+    </g>
+    <symbol id="tile" viewBox="0 0 148 110">
+      <g transform="rotate(-9 74 55)" stroke-linejoin="round">
+        <path fill="#ba6b43" stroke="#783f2e" d="M18 17h112v78H18z"/>
+        <path fill="#fff6d8" stroke="#a7663f" stroke-width="2" d="M18 15h112v74H18z"/>
+        <path fill="none" stroke="#42817b" stroke-width="3" d="M23 20h102v64H23z"/>
+        <circle cx="96" cy="38" r="10" fill="#efb04c"/>
+        <path fill="#225862" d="M28 70q13-7 24 0t23 0 22 0 23-1v10H28zM40 54h65l-15 12H54Z"/>
+        <path fill="#cd6536" d="M47 51h20V28Zm24 0h16L71 33z"/>
+        <path fill="none" stroke="#fff6d8" d="M33 74q10-4 20 0t20 0 20 0 22 0"/>
+      </g>
+    </symbol>
+    <symbol id="stall" viewBox="0 0 398 156">
+      <path fill="#d6be86" opacity=".34" d="M18 124q44-21 119-17l95-4 128 13-23 5 44 7q-53 10-142 7l-47 8-56-8-63 1 16-5z"/>
+      <use href="#twig" transform="translate(264 115) rotate(-10)"/>
+      <use href="#twig" transform="translate(308 122) rotate(37) scale(.7)"/>
+      <use href="#tile" width="152" height="113" x="180" y="8" transform="rotate(21 256 64)"/>
+      <path fill="#eed49b" stroke="#956240" stroke-linejoin="round" d="M83 113 110 36l97-17 38 42-12 55-71 10Z"/>
+      <path fill="#fff5d1" d="m110 36 64 12 33-29z"/>
+      <path fill="#c5874b" d="m110 36 64 12-12 78zM207 19l-8 55 46-13Z"/>
+      <path fill="#eab468" d="m110 36 23 36-50 41zM174 48l25 26 8-55Z"/>
+      <path fill="#753c23" d="m83 113 67-50 49 11 34 42-71 10Z"/>
+      <path fill="#cb5e18" d="m83 113 53-19 18-13 29 9 11-6 39 32-31 11-61 3Z"/>
+      <path fill="#faad27" d="m80 113 56-19 18-13 29 9-4 12-17-3-19 12-41 7Z"/>
+      <path fill="#f3dbad" stroke="#a27541" d="M83 113 110 36l23 36ZM199 74l46-13-12 55Z"/>
+      <path fill="#ffe3a0" d="M83 113l69 13 81-10-39 20-67-6z"/>
+      <g fill="#c86729">
+        <circle cx="109" cy="124" r="2"/><circle cx="119" cy="121" r="3"/><circle cx="142" cy="136" r="2"/>
+        <path d="m148 130 10-4 6 3 11-2 16 8-34 3Z"/>
+      </g>
+      <use href="#coins" x="238" y="89" width="85" height="52"/>
+      <g transform="translate(73 76)">
+        <path fill="url(#sienna)" stroke="#613927" d="M-25 0q4 9-3 17t5 28q23 9 46 0 12-20 5-28T25 0Z"/>
+        <ellipse rx="26" ry="11" fill="#ffe3a5" stroke="#9a572e" stroke-width="2"/>
+        <ellipse rx="21" ry="8" fill="#733825"/>
+        <path fill="#f6ac2e" d="M-20 3q20-12 40 0-15 10-40 0"/>
+        <path d="M-28 18q28 11 56 0M-29 25q29 11 58 0" stroke="#f0be7c" fill="none" stroke-width="2"/>
+        <g transform="rotate(-27)">
+          <path fill="#ae683a" stroke="#673e26" d="M-3-3v-61q3-6 6 0v61Z"/>
+          <path fill="#1a5156" d="M-4-22h8V-8h-8z"/>
+        </g>
+      </g>
+    </symbol>
+    <symbol id="shuttle" viewBox="0 0 144 96">
+      <ellipse cx="72" cy="76" rx="57" ry="7" fill="#d5ba88" opacity=".39"/>
+      <path d="M73 53q17 30 37 20t16-1q-3 12-52 14" fill="none" stroke="#b76036" stroke-width="2"/>
+      <g transform="rotate(-22 72 48)" stroke="#643723" stroke-linejoin="round" stroke-width="1.5">
+        <path fill="#7d442c" d="m3 44 41-17h63l34 17v7l-37 20H39L3 51Z"/>
+        <path fill="#e7ad62" d="M3 44q69-46 138 0Q72 90 3 44Z"/>
+        <path fill="#934d2a" d="M17 44q55-32 110 0-55 32-110 0Z"/>
+        <path fill="none" stroke="#ffdd91" d="M13 41q59-36 118 0M21 53q42 19 79 8"/>
+        <rect x="27" y="41" width="90" height="7" rx="3" fill="#ffe3a6"/>
+        <path fill="#197570" d="M45 30q26-5 54 0v28q-28 5-54 0Z"/>
+        <path fill="none" stroke="#78c9a7" stroke-width="3" d="m47 32 3 25m1-26 4 26m2-28 4 30m2-30 4 30m-2-30 13 30m0-30 3 30m2-30 3 29m2-29 4 29m2-28 3 27"/>
+      </g>
+    </symbol>
+    <symbol id="lap" viewBox="0 0 144 96">
+      <ellipse cx="69" cy="75" rx="63" ry="10" fill="#d5ba88" opacity=".39"/>
+      <g stroke="#275558" stroke-width="1.6">
+        <path fill="#405e62" d="M11 39v18a48 23 0 0 0 96 0V39Z"/>
+        <ellipse fill="#91aca3" cx="59" cy="39" rx="48" ry="23"/>
+        <path fill="none" stroke="#d7ebd3" d="M15 45a45 20 0 0 1 88-9m-83 9a40 17 0 0 0 74 2"/>
+        <ellipse cx="59" cy="39" rx="33" ry="15" fill="#65948e"/>
+        <ellipse cx="59" cy="39" rx="14" ry="7" fill="url(#brass)"/>
+        <path fill="#163d42" d="M29 57v18l5 1V59m6 1v17l4 1V61m6 1v16l4 1V62"/>
+        <g transform="rotate(-35 102 56)">
+          <ellipse cx="102" cy="56" rx="35" ry="22" fill="url(#opal)" stroke-width="3"/>
+          <path fill="none" stroke="#fffbe3" stroke-width="3" d="M74 57q10-21 41-17m-2 23 12-13m-9 19 14-15"/>
+        </g>
+      </g>
+    </symbol>
+    <symbol id="awl" viewBox="0 0 144 96">
+      <path fill="#d5ba88" opacity=".39" d="M11 76 92 57l44 10-42 18z"/>
+      <g transform="rotate(9 84 52)">
+        <path fill="#24545c" stroke="#173938" d="M59 27h71v49H59Z"/>
+        <path fill="none" stroke="#ffde8b" d="M63 31h63v41H63ZM71 53l21 7 19-17 8 13"/>
+        <path fill="#fff7c9" d="m92 52 2 6 5 2-5 2-2 6-2-6-5-2 5-2zM111 38l2 4 4 1-4 1-2 5-1-5-4-1 4-1Z"/>
+      </g>
+      <g transform="rotate(-33 64 45)" stroke="#57311e" stroke-linejoin="round" stroke-width="1.5">
+        <path fill="#aeb8b2" d="m0 45 64-4v8z"/>
+        <path fill="url(#brass)" d="M57 37h18v16H57Z"/>
+        <path fill="url(#sienna)" d="M73 35q11 4 24-6 31-9 31 16t-31 16q-13-10-24-6z"/>
+        <path stroke="#f9b56b" fill="none" stroke-width="3" d="M78 39q8 4 21-6t24 6"/>
+        <path stroke="#633720" fill="none" d="M78 50q11-4 22 5t23-5"/>
+      </g>
+    </symbol>
+    <symbol id="paddle" viewBox="0 0 144 96">
+      <path fill="#96c5b1" d="m3 76 24-6 60-2 48 7-21 3 10 5-69 1-20 4-11-9Z"/>
+      <path fill="none" stroke="#588355" stroke-width="2" d="M31 77Q23 44 30 16M41 79Q47 41 42 9M117 74q0-23 10-41"/>
+      <path fill="none" stroke="#964924" stroke-width="7" stroke-linecap="round" d="m29 24 1-10m13 8L42 8m82 34 4-12"/>
+      <path fill="#618a4c" d="M32 78Q3 35 9 29l27 47 22-56-17 57zM114 73l-10-43 12 35 19-18-14 27Z"/>
+      <g transform="rotate(-35 66 46)" stroke="#793e26" stroke-width="1.5">
+        <path fill="#d99855" d="M-4 45q31-13 51 0h80l-1-4h8v15h-8l1-5H47Q24 65-4 53Z"/>
+        <path fill="#a44b2c" d="M16 40q3 9 0 16l-8-1q3-7 0-13Z"/>
+        <path stroke="#ffce82" stroke-width="2" d="M-1 49h46"/>
+      </g>
+    </symbol>
+    <symbol id="fish" viewBox="0 0 110 75">
+      <path fill="#af4a2c" d="M31 36 100 8 90 41l14 28-42-14Z"/>
+      <path fill="#f6a849" d="M8 34 49 7l25 35-31 23Z"/>
+      <path fill="#e47739" d="M8 34 49 7l-8 32 33 3-31 23Z"/>
+      <path fill="#ffe8aa" d="m8 34 28-18-11 20-5 8Z"/>
+      <path fill="#b34d2f" d="m28 37 35-15-16 18Z"/>
+      <path fill="#ffc66b" d="M74 42 100 8 90 41l14 28Z"/>
+      <circle cx="23" cy="32" r="3" fill="#163b37"/>
+    </symbol>
+    <symbol id="willow" viewBox="0 0 385 123">
+      <path fill="#c3d9bd" d="m8 79 47-8 149 5 109-6 65 12-101 3 34 6-34 3-81-3-49 8-91-3 19-10Z"/>
+      <path fill="none" stroke="#719c84" stroke-width="2" d="M98 84h113m2 10h55M85 104h44m22 0h55m-81 8h24m156-30h51"/>
+      <use href="#fish" x="124" y="21" width="86" height="59"/>
+      <g fill="none" stroke="#769448" stroke-width="2">
+        <path d="M242 2q73 18 126 1M264 6q-4 53-37 74M286 11q-5 37-19 48M312 11q4 44-22 74M346 10q-10 43-22 52"/>
+      </g>
+      <path fill="#4d7c55" d="M253 41q-6-17-20-20 3 13 20 20m4-10q17-6 18-18-12 3-18 18m-4 15q-10 0-21 15 14-1 21-15m-19 26q14-9 29-8-11 11-29 8m47-33q-15-5-22 15 16-7 22-15m22 15q6-19-5-35-4 18 5 35m-3 12q21-5 28-24-18 9-28 24m41-39q-13-16-24-6 9 9 24 6m-8 15q15-3 25-21-14 5-25 21"/>
+      <use href="#twig" transform="translate(16 87) rotate(-4) scale(.8)"/>
+    </symbol>
+  </defs>
+</svg>
+</body>
+</html>

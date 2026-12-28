@@ -1,0 +1,24 @@
+## Time by operation, 0 extra hurtboxes, 2000 steps, JoltSettings { box_radius: 0.0, update: true }
+Mean ns a call and µs a step, every arm from the engine's poses, the clock's own cost included (16 ns a reading).
+| arm | set pose | move | ray | cast sphere | cast capsule | cast box | cast all | overlap | penetration |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| parry | 19 (0.08) | 5489 (10.98) | 153 (1.22) | 318 (0.64) | 1628 (3.26) | 414 (0.41) | 397 (0.40) | 196 (0.98) | 162 (0.16) |
+| jolt | 41 (0.17) | 4037 (8.07) | 327 (2.62) | 395 (0.79) | 1052 (2.10) | 475 (0.48) | 303 (0.30) | 370 (1.85) | 277 (0.28) |
+| jolt-cv | 42 (0.17) | 3476 (6.95) | 330 (2.64) | 397 (0.79) | 1053 (2.11) | 477 (0.48) | 303 (0.30) | 371 (1.86) | 281 (0.28) |
+
+## Time by operation, 28 extra hurtboxes, 2000 steps, JoltSettings { box_radius: 0.0, update: true }
+Mean ns a call and µs a step, every arm from the engine's poses, the clock's own cost included (15 ns a reading).
+| arm | set pose | move | ray | cast sphere | cast capsule | cast box | cast all | overlap | penetration |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| parry | 23 (0.09) | 5499 (11.00) | 153 (1.22) | 316 (0.63) | 1634 (3.27) | 416 (0.42) | 416 (0.42) | 197 (0.98) | 162 (0.16) |
+| jolt | 54 (0.22) | 4064 (8.13) | 329 (2.63) | 395 (0.79) | 1056 (2.11) | 477 (0.48) | 329 (0.33) | 372 (1.86) | 277 (0.28) |
+| jolt-cv | 58 (0.23) | 3508 (7.02) | 331 (2.65) | 399 (0.80) | 1054 (2.11) | 480 (0.48) | 331 (0.33) | 374 (1.87) | 280 (0.28) |
+
+## Time by operation, 124 extra hurtboxes, 2000 steps, JoltSettings { box_radius: 0.0, update: true }
+Mean ns a call and µs a step, every arm from the engine's poses, the clock's own cost included (16 ns a reading).
+| arm | set pose | move | ray | cast sphere | cast capsule | cast box | cast all | overlap | penetration |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| parry | 25 (0.10) | 5508 (11.02) | 153 (1.22) | 317 (0.63) | 1632 (3.26) | 414 (0.41) | 826 (0.83) | 196 (0.98) | 162 (0.16) |
+| jolt | 66 (0.26) | 4092 (8.18) | 329 (2.63) | 401 (0.80) | 1061 (2.12) | 482 (0.48) | 565 (0.57) | 378 (1.89) | 283 (0.28) |
+| jolt-cv | 69 (0.28) | 3559 (7.12) | 331 (2.65) | 402 (0.80) | 1060 (2.12) | 484 (0.48) | 569 (0.57) | 379 (1.90) | 288 (0.29) |
+

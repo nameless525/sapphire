@@ -1,0 +1,6 @@
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+  xyzu=[6.0, 0.0, 0.0, 0.0078125] red=0.6083943844 f64=0.6083943733
+  xyzu=[7.0, 0.0, 0.0, 0.0078125] red=0.9792456627 f64=0.9792456621
+PASS dense_tau -> alpha submissions=1 dispatches=2 atlas_bytes=7225344 edges=451584 rejected_columns=1152
+  queries=3840 result_bytes=184320 report_bytes=61952 accepted=2881 invalid=768 negative=191
+  peak_abs_edge_ratio_delta_resolved=[0.0000003701, 0.0000001013, 0.0000003872, 0.0000004442] peak_relative_delta_pct=0.000059807

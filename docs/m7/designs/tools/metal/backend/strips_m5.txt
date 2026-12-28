@@ -1,0 +1,12 @@
+Apple M5 Features { features_wgpu: FeaturesWGPU(0x0), features_webgpu: FeaturesWebGPU(RG11B10UFLOAT_RENDERABLE) } transient Some(true)
+rf1 words=32760 unused_zero=8 read_pitch=387072 draws=144 read_copies=168 write_copies=168 total_copies=336 staged_peak=4096 offset=154624
+transient Rgba16Float + D32 clear, resolve, discard, first pixel red
+strip-pack Rgba16Float captures=24 batch=false
+rf1 words=32760 unused_zero=8 read_pitch=387072 draws=240 read_copies=240 write_copies=240 total_copies=480 staged_peak=2048 offset=154624
+strip-pack Rgba16Float captures=24 batch=true
+rf1 words=32760 unused_zero=8 read_pitch=141312 draws=24 read_copies=48 write_copies=96 total_copies=144 staged_peak=4096 offset=154624
+transient Rg11b10Ufloat + D32 clear, resolve, discard, first pixel red
+strip-pack Rg11b10Ufloat captures=24 batch=false
+rf1 words=32760 unused_zero=8 read_pitch=387072 draws=240 read_copies=240 write_copies=240 total_copies=480 staged_peak=2048 offset=154624
+strip-pack Rg11b10Ufloat captures=24 batch=true
+rf1 words=32760 unused_zero=8 read_pitch=141312 draws=24 read_copies=48 write_copies=96 total_copies=144 staged_peak=4096 offset=154624

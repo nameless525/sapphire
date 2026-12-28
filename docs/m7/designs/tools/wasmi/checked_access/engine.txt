@@ -1,0 +1,155 @@
+base only                          Stock     fuel   4.00  kept   24.00 B  wasm   8.46 B
+base, 1 x i32.store                Stock     fuel   7.00  kept   40.00 B  wasm  15.46 B
+base, 1 x i32.store                HostCall  fuel  12.00  kept  128.00 B  wasm  25.46 B
+base, 1 x i32.store                Bias      fuel   9.00  kept   56.00 B  wasm  20.46 B
+base, 1 x i32.store                BiasMark  fuel  15.00  kept   88.00 B  wasm  33.47 B
+base, 1 x i32.store                Range     fuel  14.00  kept   88.00 B  wasm  31.46 B
+base, 3 x i64.store (24 B command) Stock     fuel  13.00  kept   72.00 B  wasm  29.46 B
+base, 3 x i64.store (24 B command) HostCall  fuel  28.00  kept  336.00 B  wasm  59.48 B
+base, 3 x i64.store (24 B command) Bias      fuel  19.00  kept  120.00 B  wasm  44.48 B
+base, 3 x i64.store (24 B command) BiasMark  fuel  37.00  kept  232.00 B  wasm  83.47 B
+base, 3 x i64.store (24 B command) Range     fuel  20.00  kept  136.00 B  wasm  45.48 B
+base, 4 x i32.store (16 B)         Stock     fuel  16.00  kept   88.00 B  wasm  36.47 B
+base, 4 x i32.store (16 B)         HostCall  fuel  36.00  kept  440.00 B  wasm  76.47 B
+base, 4 x i32.store (16 B)         Bias      fuel  24.00  kept  152.00 B  wasm  56.48 B
+base, 4 x i32.store (16 B)         BiasMark  fuel  48.00  kept  304.00 B  wasm 108.47 B
+base, 4 x i32.store (16 B)         Range     fuel  23.00  kept  160.00 B  wasm  52.48 B
+base, 8 x i64.store (64 B)         Stock     fuel  28.00  kept  152.00 B  wasm  64.47 B
+base, 8 x i64.store (64 B)         HostCall  fuel  68.00  kept  856.00 B  wasm 144.47 B
+base, 8 x i64.store (64 B)         Bias      fuel  44.00  kept  280.00 B  wasm 104.47 B
+base, 8 x i64.store (64 B)         BiasMark  fuel  92.00  kept  592.00 B  wasm 208.47 B
+base, 8 x i64.store (64 B)         Range     fuel  35.00  kept  256.00 B  wasm  80.47 B
+base, 1 x i32.load                 Stock     fuel   7.00  kept   40.00 B  wasm  15.46 B
+base, 1 x i32.load                 HostCall  fuel  12.00  kept  128.00 B  wasm  25.46 B
+base, 1 x i32.load                 Bias      fuel   9.00  kept   56.00 B  wasm  20.46 B
+base, 1 x i32.load                 BiasMark  fuel   9.00  kept   56.00 B  wasm  20.46 B
+base, 1 x i32.load                 Range     fuel   9.00  kept   56.00 B  wasm  20.46 B
+base, 4 x i32.load                 Stock     fuel  16.00  kept  112.00 B  wasm  36.47 B
+base, 4 x i32.load                 HostCall  fuel  36.00  kept  440.00 B  wasm  76.47 B
+base, 4 x i32.load                 Bias      fuel  24.00  kept  152.00 B  wasm  56.48 B
+base, 4 x i32.load                 BiasMark  fuel  24.00  kept  152.00 B  wasm  56.48 B
+base, 4 x i32.load                 Range     fuel  18.00  kept  128.00 B  wasm  41.48 B
+constant address, 1 x i32.store    Stock     fuel   3.00  kept   24.00 B  wasm   9.00 B
+constant address, 1 x i32.store    Range     fuel   3.00  kept   24.00 B  wasm   9.00 B
+base, mask, 1 x i32.store          Stock     fuel   9.00  kept   56.00 B  wasm  21.46 B
+constant address, 3 x i64.store    Stock     fuel   9.00  kept   72.00 B  wasm  24.00 B
+constant address, 3 x i64.store    Range     fuel   9.00  kept   72.00 B  wasm  24.00 B
+constant address, 3 x i64.store    HostCall  fuel   9.00  kept   72.00 B  wasm  24.00 B
+array i, 1 x i32.store offset 0x4000 Stock     fuel   7.00  kept   40.00 B  wasm  17.46 B
+array i, 1 x i32.store offset 0x4000 HostCall  fuel  12.00  kept  128.00 B  wasm  29.46 B
+array i, 1 x i32.store offset 0x4000 Bias      fuel   7.00  kept   40.00 B  wasm  17.46 B
+array i, 1 x i32.store offset 0x4000 BiasMark  fuel  13.00  kept   80.00 B  wasm  31.46 B
+array i, 1 x i32.store offset 0x4000 Range     fuel  12.00  kept   72.00 B  wasm  29.46 B
+copy 24 B with i64 words           Stock     fuel  12.00  kept   96.00 B  wasm  33.00 B
+copy 24 B with i64 words           HostCall  fuel  42.00  kept  576.00 B  wasm  96.00 B
+copy 24 B with i64 words           Range     fuel  12.00  kept   96.00 B  wasm  33.00 B
+copy 24 B: memory.copy                       fuel   6.00  kept   64.00 B  wasm  14.00 B
+copy 24 B: store check, memory.copy           fuel  10.00  kept  128.00 B  wasm  22.00 B
+copy 24 B: one host call                     fuel   6.00  kept   72.00 B  wasm  12.00 B
+copy 64 B with i64 words           Stock     fuel  32.00  kept  256.00 B  wasm  88.00 B
+copy 64 B with i64 words           HostCall  fuel 112.00  kept 1536.00 B  wasm 256.00 B
+copy 64 B with i64 words           Range     fuel  32.00  kept  256.00 B  wasm  88.00 B
+copy 64 B: memory.copy                       fuel   7.00  kept   64.00 B  wasm  15.00 B
+copy 64 B: store check, memory.copy           fuel  11.00  kept  128.00 B  wasm  24.00 B
+copy 64 B: one host call                     fuel   6.00  kept   72.00 B  wasm  13.00 B
+copy 256 B with i64 words          Stock     fuel 128.00  kept 1024.00 B  wasm 368.00 B
+copy 256 B with i64 words          HostCall  fuel 448.00  kept 6144.00 B  wasm 1064.00 B
+copy 256 B with i64 words          Range     fuel 128.00  kept 1024.00 B  wasm 368.00 B
+copy 256 B: memory.copy                      fuel  10.00  kept   64.00 B  wasm  15.00 B
+copy 256 B: store check, memory.copy           fuel  14.00  kept  128.00 B  wasm  24.00 B
+copy 256 B: one host call                    fuel   6.00  kept   72.00 B  wasm  13.00 B
+copy 1024 B with i64 words         Stock     fuel 512.00  kept 4096.00 B  wasm 1520.00 B
+copy 1024 B with i64 words         HostCall  fuel 1792.00  kept 24576.00 B  wasm 4328.00 B
+copy 1024 B with i64 words         Range     fuel 512.00  kept 4096.00 B  wasm 1520.00 B
+copy 1024 B: memory.copy                     fuel  22.00  kept   64.00 B  wasm  15.00 B
+copy 1024 B: store check, memory.copy           fuel  26.00  kept  128.00 B  wasm  24.00 B
+copy 1024 B: one host call                   fuel   6.00  kept   72.00 B  wasm  13.00 B
+memory.init   24 B alone             : fuel 4.00 kept 64.00 B
+memory.init   24 B after a host check: fuel 8.00 kept 128.00 B
+memory.init   64 B alone             : fuel 5.00 kept 64.00 B
+memory.init   64 B after a host check: fuel 9.00 kept 128.00 B
+memory.init 1024 B alone             : fuel 20.00 kept 64.00 B
+memory.init 1024 B after a host check: fuel 24.00 kept 128.00 B
+memory.init after a host check: 705 calls trap, write and mark exactly as the rule says, with the module handle dropped
+edges: 21504 accesses trap or pass exactly as the rule says
+memory   65536 B line   64 B count 1024: 1500 blocks, 358 with more than one mark; 60000 calls, 13567 trapped, 20673 with a mark at or past the count (17593 of them legal); highest table byte used 1031 of 1031
+memory   20001 B line   64 B count  313: 1500 blocks, 403 with more than one mark; 60000 calls, 16654 trapped, 13742 with a mark at or past the count (11459 of them legal); highest table byte used 320 of 320
+memory  261632 B line   64 B count 4088: 1500 blocks, 376 with more than one mark; 60000 calls, 11794 trapped, 20810 with a mark at or past the count (18059 of them legal); highest table byte used 4093 of 4095
+memory  261633 B line  128 B count 2045: 1500 blocks, 339 with more than one mark; 60000 calls, 12826 trapped, 5790 with a mark at or past the count (4760 of them legal); highest table byte used 2051 of 2052
+memory  327680 B line  128 B count 2560: 1500 blocks, 361 with more than one mark; 60000 calls, 12631 trapped, 24974 with a mark at or past the count (21236 of them legal); highest table byte used 2565 of 2567
+memory 4194304 B line 2048 B count 2048: 1500 blocks, 187 with more than one mark; 60000 calls, 11451 trapped, 26899 with a mark at or past the count (23134 of them legal); highest table byte used 2053 of 2055
+one i32.store at 65,532 of 65,536 B marks lines [1023, 1024]
+i32.eqz chain                                code  16007 | module     7095 with instance    10910 after Module drop    10207 peak    11022 | per code byte   0.69
+i32.const 1, i32.add                         code  16007 | module   223391 with instance   227206 after Module drop   226503 peak   227318 | per code byte  14.20
+local.get, i32.add                           code  16007 | module   223391 with instance   227206 after Module drop   226503 peak   227318 | per code byte  14.20
+local.get, local.set                         code  16007 | module    71775 with instance    75590 after Module drop    74887 peak    75702 | per code byte   4.73
+i64.const, local.set                         code  16007 | module   234079 with instance   237894 after Module drop   237191 peak   238006 | per code byte  14.87
+empty block                                  code  16006 | module   137903 with instance   141718 after Module drop   141015 peak   203097 | per code byte  12.69
+empty loop                                   code  16006 | module   354271 with instance   358086 after Module drop   357383 peak   358198 | per code byte  22.38
+block with br_if                             code  16002 | module   272879 with instance   276694 after Module drop   275991 peak   285145 | per code byte  17.82
+if else                                      code  16003 | module   767423 with instance   771238 after Module drop   770535 peak   771350 | per code byte  48.20
+i32.popcnt chain                             code  16007 | module   266063 with instance   269878 after Module drop   269175 peak   269990 | per code byte  16.87
+global-free load chain                       code  16007 | module   223391 with instance   227206 after Module drop   226503 peak   227318 | per code byte  14.20
+memory.size, drop                            code  16006 | module   223407 with instance   227222 after Module drop   226519 peak   227334 | per code byte  14.20
+v128 splat, extract                          code  16006 | module   240455 with instance   244270 after Module drop   243567 peak   244382 | per code byte  15.27
+200 nested blocks                            code  15607 | module   176207 with instance   180022 after Module drop   179319 peak   241401 | per code byte  15.47
+200 nested loops                             code  15607 | module   390447 with instance   394262 after Module drop   393559 peak   394374 | per code byte  25.27
+br_table of 1,000 targets                    code  15142 | module    32911 with instance    36726 after Module drop    36023 peak    43561 | per code byte   2.88
+100 pushed locals preserved by local.set     code  15815 | module   225743 with instance   229558 after Module drop   228855 peak   229670 | per code byte  14.52
+0 B of active data                           code      4 | module     6822 with instance    11164 after Module drop    10430 peak    11324 | per code byte 2831.00
+0 B of passive data                          code      4 | module     6838 with instance    11180 after Module drop    10446 peak    11340 | per code byte 2835.00
+4096 B of active data                        code      4 | module    10918 with instance    15260 after Module drop    10430 peak    15420 | per code byte 3855.00
+4096 B of passive data                       code      4 | module    10934 with instance    15276 after Module drop    14542 peak    15436 | per code byte 3859.00
+16384 B of active data                       code      4 | module    23206 with instance    27548 after Module drop    10430 peak    27708 | per code byte 6927.00
+16384 B of passive data                      code      4 | module    23222 with instance    27564 after Module drop    26830 peak    27724 | per code byte 6931.00
+1 empty functions, 1 types                   code      4 | module     6790 with instance    10604 after Module drop     9902 peak    10716 | per code byte 2679.00
+32 empty functions, 1 types                  code     97 | module     7782 with instance    12092 after Module drop    11142 peak    12948 | per code byte 133.48
+33 empty functions, 1 types                  code    100 | module    11910 with instance    18796 after Module drop    17838 peak    19676 | per code byte 196.76
+64 empty functions, 1 types                  code    193 | module    12902 with instance    20284 after Module drop    19078 peak    21908 | per code byte 113.51
+97 empty functions, 1 types                  code    292 | module    22150 with instance    35180 after Module drop    33710 peak    37596 | per code byte 128.75
+225 empty functions, 1 types                 code    677 | module    42630 with instance    67948 after Module drop    65454 peak    73436 | per code byte 108.47
+512 empty functions, 1 types                 code   1538 | module    84582 with instance   134972 after Module drop   130182 peak   147348 | per code byte  95.80
+1024 empty functions, 1 types                code   3074 | module   166502 with instance   266044 after Module drop   257158 peak   290708 | per code byte  94.57
+4096 empty functions, 1 types                code  12290 | module   658022 with instance  1052476 after Module drop  1019014 peak  1150868 | per code byte  93.64
+8000 empty functions, 1 types                code  24002 | module   782950 with instance  1239868 after Module drop  1175174 peak  1431956 | per code byte  59.66
+1 empty functions, 64 types                  code      4 | module    14310 with instance    18124 after Module drop    16918 peak    31274 | per code byte 7818.50
+1 x fn:32 | Range guests 1 functions 32 author 257 lowered 417 largest 12 other 100 data 0 | kept 20259 rounded 20304 peak 23236 temporary 97481 | admitted: kept 20259 B, peak 23236 B, temporary 97481 B
+1 x fn:64 | Range guests 1 functions 64 author 513 lowered 833 largest 12 other 132 data 0 | kept 25379 rounded 25424 peak 29380 temporary 104073 | admitted: kept 25379 B, peak 29380 B, temporary 104073 B
+1 x fn:128 | Range guests 1 functions 128 author 1026 lowered 1666 largest 12 other 198 data 0 | kept 43811 rounded 43856 peak 49860 temporary 125452 | admitted: kept 43811 B, peak 49860 B, temporary 125452 B
+1 x fn:512 | Range guests 1 functions 512 author 4098 lowered 6658 largest 12 other 582 data 0 | kept 154403 rounded 154448 peak 172740 temporary 253708 | refused in guest 1: interpreter 114093 B, temporary 154101 B
+1 x fn:1024 | Range guests 1 functions 1024 author 8194 lowered 13314 largest 12 other 1094 data 0 | kept 301859 rounded 301904 peak 336580 temporary 424716 | refused before the trial: functions
+8 x fn:4 | Range guests 8 functions 32 author 264 lowered 424 largest 12 other 568 data 0 | kept 23298 rounded 23504 peak 26812 temporary 385951 | admitted: kept 23298 B, peak 26812 B, temporary 385951 B
+8 x fn:8 | Range guests 8 functions 64 author 520 lowered 840 largest 12 other 600 data 0 | kept 28418 rounded 28624 peak 31916 temporary 391255 | admitted: kept 28418 B, peak 31916 B, temporary 391255 B
+8 x fn:16 | Range guests 8 functions 128 author 1032 lowered 1672 largest 12 other 672 data 0 | kept 46850 rounded 47056 peak 50316 temporary 410056 | admitted: kept 46850 B, peak 50316 B, temporary 410056 B
+8 x fn:64 | Range guests 8 functions 512 author 4104 lowered 6664 largest 12 other 1056 data 0 | kept 157442 rounded 157648 peak 161443 temporary 522856 | refused in guest 8: interpreter 140236 B, temporary 460689 B
+512 empty functions                      code  1538 | interpreter   152246 B temporary   199405 B | refused in guest 1: interpreter 152246 B, temporary 199405 B
+513 empty functions                      code  1541 | interpreter   152318 B temporary   199481 B | refused before the trial: functions
+6825 empty functions                     code 20477 | interpreter  1352254 B temporary  1424666 B | refused before the trial: bytes outside code and data
+8000 empty functions                     code 24002 | interpreter  1436854 B temporary  1513966 B | refused before the trial: bytes outside code and data
+br_if, 32 i32 local results, x1          code 20474 | interpreter  7308078 B temporary  7373790 B | refused before the trial: results
+br_if, 4 v128 constant results, x3       code 20467 | interpreter  1480798 B temporary  1546392 B | refused before the trial: results
+calls, 32 i32 local results, x8          code 20457 | interpreter  1751032 B temporary  1804446 B | refused before the trial: results
+br_table with 8000 targets, 0 i32 local results, x1 code 16023 | interpreter   865480 B temporary   914323 B | refused before the trial: bytes in one function
+calls, 1000 i32 results, x512            code 18434 | interpreter  8819038 B temporary  8887099 B | refused before the trial: results
+6000 nested blocks                       code 18006 | interpreter  1880968 B temporary  1931795 B | refused before the trial: bytes in one function
+a table of 1000000 entries               code     4 | interpreter  4017478 B temporary  4062600 B | refused before the trial: table entries
+two guests, br_if, 4 v128 constant results, x3 code 24559 | interpreter  2154062 B temporary  2640762 B | refused before the trial: bytes outside code and data
+scan of 10000 distinct types: 0 B held, module 230035 B, refused: bytes outside code and data
+scan of 1000000 distinct types: 0 B held, module 23000037 B, refused: bytes outside code and data
+scan of a type with 1000 parameters: 8096 B held, module 1037 B, refused: parameters
+scan of 1000000 globals: 0 B held, module 5000037 B, refused: bytes outside code and data
+scan of 1000000 empty data segments: 0 B held, module 2000036 B, refused: bytes outside code and data
+scan of 1000000 empty custom sections: 0 B held, module 3000029 B, refused: bytes outside code and data
+scan of 1000000 empty functions: 32 B held, module 4000050 B, refused: bytes outside code and data
+scan of 100000 nested blocks: 32 B held, module 300049 B, refused: bytes of code
+scan of 2700 nested blocks: 27456 B held, module 8147 B, refused: nested blocks
+scan of 200 locals and 4000 pushed operands: 28072 B held, module 8051 B, refused: slots in one frame
+scan of a function with 50000 locals: 53296 B held, module 49 B, refused: slots in one frame
+scan of a function with 2000 groups of locals: 31936 B held, module 4048 B, refused: slots in one frame
+scan of a code section that claims 4294967295 bodies: 32 B held, module 46 B, refused: functions
+scan of two memories of 2^48 B: 0 B held, module 23 B, refused: bytes of linear memory
+scan of a truncated module: 110 B held, module 70 B, refused: not a valid module
+scan of a component: 0 B held, module 8 B, refused: not a valid module
+the scan of these modules holds at most 53296 B
+the scan of one of these rosters takes at most 149477 B and frees them before the trial
+42218 hostile rosters inside the limits of the scan, 41714 of them refused in the trial: at most 1835991 B of temporary memory (4,000 locals and br_if, 2 v128 constant results + 4,000 locals and br_if, 2 v128 constant results + nested if, 2 v128 constant results x3, 477 empty functions, 20474 B of code, 3448 B of empty imports, 106057 B of data, after a guest with 89499 B of data)

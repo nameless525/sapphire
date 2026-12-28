@@ -1,0 +1,16 @@
+name,format,width,height,usage,storage,samples,mips,logical_bytes,allocated_bytes,pages16k,device
+full_color,RGBA16Float,1280,590,ShaderRead|RenderTarget,Private,1,1,6041600,6291456,384,Apple M5
+full_depth,Depth32Float,1280,590,RenderTarget,Private,1,1,3020800,3342336,204,Apple M5
+full_edges,RG8Unorm,1280,590,ShaderRead|RenderTarget,Private,1,1,1510400,1703936,104,Apple M5
+full_weights,RGBA8Unorm,1280,590,ShaderRead|RenderTarget,Private,1,1,3020800,3342336,204,Apple M5
+floor_color,RGBA16Float,896,416,ShaderRead|RenderTarget,Private,1,1,2981888,2998272,183,Apple M5
+floor_depth,Depth32Float,896,416,RenderTarget,Private,1,1,1490944,1622016,99,Apple M5
+floor_edges,RG8Unorm,896,416,ShaderRead|RenderTarget,Private,1,1,745472,819200,50,Apple M5
+floor_weights,RGBA8Unorm,896,416,ShaderRead|RenderTarget,Private,1,1,1490944,1622016,99,Apple M5
+area,RG8Unorm,160,560,ShaderRead,Private,1,1,179200,311296,19,Apple M5
+search,R8Unorm,64,16,ShaderRead,Private,1,1,1024,1152,1,Apple M5
+native_0,RGBA16Float,1280,590,ShaderRead|RenderTarget,Private,1,1,6041600,6291456,384,Apple M5
+native_1,RGBA16Float,1280,590,ShaderRead|RenderTarget,Private,1,1,6041600,6291456,384,Apple M5
+native_2,RGBA16Float,1280,590,ShaderRead|RenderTarget,Private,1,1,6041600,6291456,384,Apple M5
+msaa_color,RGBA16Float,1280,590,RenderTarget,Memoryless,4,1,24166400,0,0,Apple M5
+msaa_depth,Depth32Float,1280,590,RenderTarget,Memoryless,4,1,12083200,0,0,Apple M5

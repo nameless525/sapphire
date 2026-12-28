@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light">
+  <title>The last chair under the willows · Sapphire M7</title>
+  <link rel="stylesheet" href="tools/afternoon/studio.css">
+  <link rel="stylesheet" href="tools/bells/visit.css">
+  <script defer src="tools/afternoon/day.js"></script>
+  <script defer src="tools/bells/garden.js"></script>
+  <script defer src="tools/bells/willows.js"></script>
+  <script defer src="tools/bells/view.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the garden</a>
+<header>
+  <div class="mast frame">
+    <a class="brand" href="m7-fieldbook.html#studies" aria-label="Sapphire M7 Valley field studies">
+      <svg width="36" height="34" viewBox="0 0 38 36" aria-hidden="true">
+        <path fill="#efca8d" d="M0 12 10 2h18l10 10-19 22z"/>
+        <path fill="#a7cdb5" d="M0 12h11l8 22zM27 12l-8 22 19-22z"/>
+        <path fill="#619f8b" d="m0 12 10-10 1 10zM19 2l8 10 1-10zM11 12h16l-8 22z"/>
+        <path fill="#e0ede1" d="M11 12 19 2H10zM28 2l-1 10h11z"/>
+      </svg>
+      Sapphire <small>M7</small>
+    </a>
+    <span class="series">Valley field studies</span>
+    <div class="modes" role="group" aria-label="Choose a study">
+      <button type="button" data-open="visit" aria-pressed="true">Visit</button>
+      <button type="button" data-open="studio" aria-pressed="false">Studio</button>
+      <button type="button" data-open="carts" aria-pressed="false">Carts</button>
+    </div>
+    <button type="button" id="help" aria-label="Field guide" aria-haspopup="dialog">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 5q6-2 10 1 4-3 10-1v14q-6-2-10 1-4-3-10-1zM12 6v14"/>
+      </svg><span>Field guide</span>
+    </button>
+  </div>
+</header>
+<main id="main" class="frame" tabindex="-1">
+  <p id="missing">Open this offline study with JavaScript and keep its tools folder beside it.
+    You can also read the <a href="tools/bells/README.md">garden study</a>.</p>
+  <div class="intro">
+    <div><h1 id="name">The last chair <em>under the willows</em></h1>
+      <p id="lead">Can you promise your father a time without deciding for anyone else?</p>
+    </div>
+    <button type="button" class="text-button" id="restart" hidden>Start over</button>
+  </div>
+  <section id="visit" hidden aria-label="Spend the afternoon">
+    <div class="garden-spread">
+      <div>
+        <div id="willows"></div>
+        <ol id="seatings" aria-label="Shaded seats at each bell"></ol>
+      </div>
+      <article id="story" tabindex="-1"></article>
+    </div>
+  </section>
+  <section id="planner" aria-label="Garden timetable" hidden>
+    <div class="garden-spread">
+      <article class="ledger">
+        <p class="eyebrow" id="opening"></p>
+        <h2>Which bell can you promise?</h2>
+        <p id="delay"></p>
+        <table id="windows">
+          <caption>Three visitors, two plans each</caption>
+          <thead><tr><th>Visitor &amp; plan</th><th>Arrival</th><th></th><th></th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="proof" role="status"></div>
+        <div class="actions">
+          <button class="primary" id="try-day">Visit with these times</button>
+          <button id="buy-seats">Add missing places</button>
+        </div>
+        <p class="mini">Each extra place buys one more ten-minute sitting.
+          Test all three start times. Family members can sit on the grass.</p>
+      </article>
+      <aside aria-label="Change the town schedule" class="binder">
+        <div class="setting"><label for="when">Pause the supply crossing</label>
+          <output for="when" id="when-label"></output></div>
+        <input id="when" min="0" max="853" step="1" type="range" value="265">
+        <div class="presets" aria-label="Replay a request">
+          <button data-tick="264">264</button><button data-tick="265">265</button>
+          <button data-tick="769">769</button><button data-tick="853">No pause</button>
+        </div>
+        <div class="setting"><label for="first">First garden bell</label>
+          <output id="first-label" for="first"></output></div>
+        <input id="first" type="range" min="55" max="59" step="1" value="55">
+        <div class="setting"><label for="grace">Extra sail setup time</label>
+          <output id="grace-label" for="grace"></output></div>
+        <input id="grace" type="range" min="0" max="84" step="1" value="0">
+        <label class="ramp"><input type="checkbox" id="ramp"> Rue and Otis use the step-free route</label>
+        <div class="setting"><b>Extra places</b><button id="remove" class="text-button">Clear extras</button></div>
+        <div id="places"></div>
+        <div class="overall" id="across" aria-live="polite"></div>
+      </aside>
+    </div>
+    <details>
+      <summary>Why three chairs can still leave somebody standing</summary>
+      <p>When the shuttle misses setup, a sailor needs the first or middle bell. A paddler needs the middle or last.
+         If both choose sail, you must take the last seat. If both paddle, you need the first. Waiting until
+         each bell gives the keeper enough information to seat whoever has the earliest deadline.</p>
+      <p>For each run of consecutive bells, count every person who could need a place entirely inside it.
+        A shortage supplies an example of choices that fail. Cover the shortages at their last bell,
+        shortest deadline first. See the <a href="tools/bells/solver.md">proof of minimum cost</a>.</p>
+      <p>All counts include 853 possible pauses and one uninterrupted run. Advance booking sees the setup
+         bulletin and must keep both of your outings possible. The keeper can promise a different time in
+         a different bulletin. The other two visitors choose independently afterwards.</p>
+    </details>
+  </section>
+  <section id="carts" aria-label="Two private lamps" hidden>
+    <div class="garden-spread">
+      <article class="ledger">
+        <p class="eyebrow">11:59:59 &nbsp; · &nbsp; West and east counters</p>
+        <h2>Send them different carts</h2>
+        <p>Each cart has one kit for the day. Two visitors must pick the first or second call
+           at their own counter. They can agree on a rule beforehand. At order time they cannot
+           see each other’s lamp.</p>
+        <div class="cart-key" aria-label="Cart calls at each counter">
+          <b>West</b><span class="a-cart">Amber</span><span class="b-cart">Blue</span>
+          <b>East, on time</b><span class="a-cart">Amber</span><span class="b-cart">Blue</span>
+          <b>East, late awl</b><span class="b-cart">Blue</span><span class="a-cart">Amber</span>
+        </div>
+        <p>When the awl is late, the east counter misses Amber’s first call.
+           The setup bulletin goes up after both orders are sealed.</p>
+        <div id="cart-result" aria-live="polite"></div>
+        <table id="outcomes">
+          <caption>Every crossing grouped by the lamps and setup</caption>
+          <thead><tr><th>West</th><th>East</th><th>Flag</th><th>Awl</th><th>Runs</th><th>Result</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </article>
+      <aside class="binder" aria-label="Local orders">
+        <p class="eyebrow">Your instructions</p>
+        <h2>Pick a call</h2>
+        <p>West sees whether the shuttle stopped by tick 1,752.
+           East sees whether the awl stopped by tick 1,212.</p>
+        <label class="ramp"><input type="checkbox" id="signal"> Show both visitors the public flag</label>
+        <div class="presets" id="which-flag" role="group" aria-label="Edit the instructions for this flag" hidden>
+          <button data-flag="0">Flag down</button><button data-flag="1">Flag up</button>
+        </div>
+        <p id="flag-note" class="mini"></p>
+        <div id="local-rules"></div>
+        <button class="primary" id="solve-carts">Find the best rules</button>
+        <p id="cart-advice"></p>
+      </aside>
+    </div>
+    <details>
+      <summary>What one public bit changes</summary>
+      <p>If the two lamps agree, the visitors need different calls. West dark and east lit needs
+        different calls too. Only west lit and east dark needs the same call.
+        Following the four combinations in a loop forces one person to choose both calls for
+        the very same observation. One case must fail.</p>
+      <p>The flag separates enough cases for the visitors to coordinate, even
+        though each may still be unsure whether the awl was late. These orders use the original crossing.
+        The garden timetable has no effect here. <a href="tools/bells/carts.md">See the timing proof</a>.</p>
+    </details>
+  </section>
+</main>
+<footer class="frame">
+  <span>Offline Studio study · No campaign writes</span>
+  <nav aria-label="Related studies">
+    <a href="m7-afternoon.html">An afternoon of your own</a>
+    <a href="m7-fieldbook.html#studies">Fieldbook</a>
+  </nav>
+</footer>
+<dialog id="guide" aria-labelledby="guide-name">
+  <form method="dialog"><button aria-label="Close guide">Close</button></form>
+  <h2 id="guide-name">The garden bells</h2>
+  <p>The day starts at the square after you bought ochre. Your father can take one ten-minute
+    break. Pick a time and he will sit beside you on the grass. Otherwise, wait with
+    the other visitors and let the keeper assign the seats. Your father cannot promise to make it then.</p>
+  <p><b>Three different chairs.</b> Each is available for one sitting. A bell calls a new sitter at
+     12:55, 13:00 and 13:05. Everyone wants ten full minutes of shade. The garden closes at 13:15.
+     If you use a borrowed tool because a workshop missed setup, finish by 13:10 for its return.</p>
+  <p><b>Separate decisions.</b> Rue and Otis choose at the east fork after you leave.
+     Either can pass. Change their plans to test your promise. The keeper only seats guests who
+     have arrived, earliest deadline first. You, Rue, then Otis break ties.</p>
+  <p><b>Studio</b> lets you change the walking route, bell times and capacity. <b>Carts</b>
+    is a separate puzzle on the same ferry crossing. The files contain all alternate histories.</p>
+  <p><a href="tools/bells/README.md">Read the study</a></p>
+</dialog>
+</body>
+</html>

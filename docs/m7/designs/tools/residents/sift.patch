@@ -1,0 +1,167 @@
+--- resident.rs
++++ resident.rs
+@@ -182,7 +182,61 @@
+             i = j;
+         }
+     }
++    fn carry_sift(&mut self, rows: &[Hot], base: usize, mut i: usize, n: usize) {
++        let entry = |t: &Self, i: usize| {
++            let slot = t.get(base + i);
++            let id = Self::id(rows, slot);
++            ((home::<M>(hash(id)), id), slot)
++        };
++        if 2 * i + 1 >= n {
++            return;
++        }
++        // Retain one full (home, unsigned ID) and its packed slot.
++        let start = i;
++        let cur = entry(self, i);
++        while 2 * i + 1 < n {
++            let mut j = 2 * i + 1;
++            let mut best = entry(self, j);
++            if j + 1 < n {
++                let other = entry(self, j + 1);
++                if other.0 > best.0 {
++                    best = other;
++                    j += 1
++                }
++            }
++            if (Self::B == 16 || i == start) && cur.0 >= best.0 {
++                if i != start {
++                    self.put(base + i, cur.1);
++                }
++                return;
++            }
++            self.put(base + i, best.1);
++            i = j;
++        }
++        // The first promoted child won strictly. Its subtree can be
++        // repaired without rereading the winner. At d descending levels
++        // the total is <= 1+2d+(d-1) reads and d+(d-1)+1 writes.
++        while Self::B == 18 && (i - 1) / 2 > start {
++            let j = (i - 1) / 2;
++            let up = entry(self, j);
++            if up.0 >= cur.0 {
++                break;
++            }
++            self.put(base + i, up.1);
++            i = j;
++        }
++        self.put(base + i, cur.1);
++    }
+     fn heap(&mut self, rows: &[Hot], n: usize, cap: u64) -> Result<Work, Denied> {
++        self.heap_trial::<false>(rows, n, cap)
++    }
++    fn heap_trial<const CARRY: bool>(
++        &mut self,
++        rows: &[Hot],
++        n: usize,
++        cap: u64,
++    ) -> Result<Work, Denied> {
++        let sift = if CARRY { Self::carry_sift } else { Self::sift };
+         let base = M - n;
+         let mut dst = base;
+         for (slot, row) in rows.iter().enumerate() {
+@@ -193,11 +247,11 @@
+         }
+         assert_eq!(dst, M);
+         for i in (0..n / 2).rev() {
+-            self.sift(rows, base, i, n)
++            sift(self, rows, base, i, n)
+         }
+         for i in (1..n).rev() {
+             self.swap(base, base + i);
+-            self.sift(rows, base, 0, i)
++            sift(self, rows, base, 0, i)
+         }
+         let mut end = 0;
+         for i in base..M {
+@@ -743,7 +797,11 @@
+         bench.table.scalar(&rows, 16 * c as u64).unwrap_err(),
+         Denied::Cost
+     );
+-    if time {
++    if time && std::env::args().nth(1).as_deref() == Some("--sift") {
++        for round in 0..34 {
++            compare_sifts(&mut bench.table, &rows, c, p, &expect.0, "collision", round);
++        }
++    } else if time {
+         for round in 0..34 {
+             let mut times = [0u64; 4];
+             for i in 0..4 {
+@@ -968,11 +1026,65 @@
+         }
+     }
+ }
++// Same owners, private output and logical budget. Alternate order within
++// each pair. Neither heap arm qualifies the adaptive physical reservation.
++fn compare_sifts<const M: usize>(
++    table: &mut Table<M>,
++    rows: &[Hot],
++    n: usize,
++    probes: u64,
++    expected: &[u8],
++    case: &str,
++    round: usize,
++) {
++    let mut times = [0u64; 2];
++    for i in 0..2 {
++        let arm = i ^ (round & 1);
++        table.0.fill(0x77);
++        let input = black_box(rows);
++        let start = Instant::now();
++        let work = if arm == 0 {
++            table.heap(input, n, probes)
++        } else {
++            table.heap_trial::<true>(input, n, probes)
++        };
++        black_box((&table.0, &work));
++        times[arm] = start.elapsed().as_nanos() as u64;
++        assert!(work.unwrap().probes == probes && table.0 == expected);
++    }
++    if round >= 2 {
++        println!("{M},{case},{},{},{}", round - 2, times[0], times[1]);
++    }
++    if round == 0 {
++        assert_eq!(
++            table.heap_trial::<true>(rows, n, probes - 1).unwrap_err(),
++            Denied::Cost
++        );
++    }
++}
++fn sift_pairs<const M: usize>() {
++    let mut b = Bench::<M>::new();
++    for case in CASES {
++        for round in 0..34 {
++            let seed = 0x1234_5678 ^ (round as u32).wrapping_mul(0x7f4a7c15);
++            let (rows, n) = fixture::<M>(case, seed);
++            let w = b.table.by_id(&rows, &mut b.order, 16 * n as u64).unwrap();
++            let expected = b.table.0.clone();
++            compare_sifts(&mut b.table, &rows, n, w.probes, &expected, case, round);
++        }
++    }
++    pathological::<M>(true);
++}
+ fn main() {
+     match std::env::args().nth(1).as_deref() {
+         None | Some("--check") => {
+             verify::<30208>();
+             verify::<120832>();
++        }
++        Some("--sift") => {
++            println!("m,case,pair,heap_ns,carry_ns");
++            sift_pairs::<30208>();
++            sift_pairs::<120832>();
+         }
+         Some("--bench") => {
+             println!(
+@@ -986,6 +1098,6 @@
+             pathological::<30208>(true);
+             pathological::<120832>(true);
+         }
+-        _ => panic!("use --check, --bench or --stress"),
+-    }
+-}
++        _ => panic!("use --check, --bench, --stress or --sift"),
++    }
++}

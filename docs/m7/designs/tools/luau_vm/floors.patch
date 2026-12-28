@@ -1,0 +1,125 @@
+--- a/VM/src/ldo.cpp
++++ b/VM/src/ldo.cpp
+@@ -177,9 +177,15 @@
+         ci->base = (ci->base - oldstack) + L->stack;
+         ci->func = (ci->func - oldstack) + L->stack;
+     }
++    for (CallInfo* ci = L->ci + 1; ci < L->base_ci + L->size_ci && ci->top != nullptr; ci++)
++        ci->top = (ci->top - oldstack) + L->stack;
+     L->base = (L->base - oldstack) + L->stack;
+ }
+ 
++// The host returns a preallocated minimum or zero for ordinary threads.
++// Frame counts include the base CallInfo. Value counts exclude EXTRA_STACK.
++extern int sapphireStackFloor(lua_State* L, bool frames) noexcept;
++
+ void luaD_reallocstack(lua_State* L, int newsize, int fornewci)
+ {
+     // throw 'out of memory' error because space for a custom error message cannot be guaranteed here
+@@ -196,6 +202,16 @@
+         }
+ 
+         luaD_throw(L, LUA_ERRMEM);
++    }
++
++    int usable = L->stacksize - EXTRA_STACK;
++    if (newsize < usable)
++    {
++        int floor = sapphireStackFloor(L, false);
++        if (floor >= usable)
++            return;
++        if (newsize < floor)
++            newsize = floor;
+     }
+ 
+     TValue* oldstack = L->stack;
+@@ -212,11 +228,23 @@
+ 
+ void luaD_reallocCI(lua_State* L, int newsize)
+ {
++    if (newsize < L->size_ci)
++    {
++        int floor = sapphireStackFloor(L, true);
++        if (floor >= L->size_ci)
++            return;
++        if (newsize < floor)
++            newsize = floor;
++    }
++
+     CallInfo* oldci = L->base_ci;
++    int oldsize = L->size_ci;
+     luaM_reallocarray(L, L->base_ci, L->size_ci, newsize, CallInfo, L->memcat);
+     L->size_ci = newsize;
+     L->ci = (L->ci - oldci) + L->base_ci;
+     L->end_ci = L->base_ci + L->size_ci - 1;
++    for (int i = oldsize; i < newsize; i++)
++        L->base_ci[i].top = nullptr;
+ }
+ 
+ void luaD_growstack(lua_State* L, int n)
+--- a/VM/src/lstate.cpp
++++ b/VM/src/lstate.cpp
+@@ -17,6 +17,9 @@
+ LUAU_FASTFLAGVARIABLE(LuauEasyStateInit)
+ LUAU_FASTFLAGVARIABLE(LuauBufferCage)
+ 
++extern int sapphireStackFloor(lua_State* L, bool frames) noexcept;
++extern void sapphireOnThreadReset(lua_State* L, int cleared_slots) noexcept;
++
+ /*
+ ** Main thread combines a thread state and the global state
+ */
+@@ -33,6 +36,8 @@
+     L1->ci = L1->base_ci;
+     L1->size_ci = BASIC_CI_SIZE;
+     L1->end_ci = L1->base_ci + L1->size_ci - 1;
++    for (int i = 1; i < BASIC_CI_SIZE; i++)
++        L1->base_ci[i].top = nullptr;
+     // initialize stack array
+     L1->stack = luaM_newarray(L, BASIC_STACK_SIZE + EXTRA_STACK, TValue, L1->memcat);
+     L1->stacksize = BASIC_STACK_SIZE + EXTRA_STACK;
+@@ -175,6 +180,31 @@
+     // close upvalues before clearing anything
+     luaF_close(L, L->stack);
+ 
++    // Compute sound dirty stack high-water mark including base_ci[0].top before resetting CallInfo/top.
++    int clear_end = L->stacksize;
++    if (sapphireStackFloor(L, false) > 0)
++    {
++        int hwm = int(L->top - L->stack);
++        if (L->status != LUA_OK && hwm < L->stacksize)
++            ++hwm;
++        if (L->base_ci->top != nullptr)
++        {
++            int t0 = int(L->base_ci->top - L->stack);
++            if (t0 > hwm)
++                hwm = t0;
++        }
++        for (CallInfo* p = L->base_ci + 1; p < L->base_ci + L->size_ci && p->top != nullptr; ++p)
++        {
++            int ti = int(p->top - L->stack);
++            if (ti > hwm)
++                hwm = ti;
++            p->top = nullptr;
++        }
++        if (hwm < 1)
++            hwm = 1;
++        clear_end = hwm < L->stacksize ? hwm : L->stacksize;
++    }
++
+     // clear call frames
+     CallInfo* ci = L->base_ci;
+     ci->p = nullptr;
+@@ -193,8 +223,11 @@
+     // clear thread stack
+     if (L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
+         luaD_reallocstack(L, BASIC_STACK_SIZE, 0);
+-    for (int i = 0; i < L->stacksize; i++)
++    if (clear_end > L->stacksize)
++        clear_end = L->stacksize;
++    for (int i = 0; i < clear_end; i++)
+         setnilvalue(L->stack + i);
++    sapphireOnThreadReset(L, clear_end);
+     L->finalizers = nullptr;
+ }
+ 

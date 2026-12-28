@@ -1,0 +1,159 @@
+diff --git a/Jolt/Physics/Collision/NarrowPhaseQuery.cpp b/Jolt/Physics/Collision/NarrowPhaseQuery.cpp
+index c1da1a2..7ca7d23 100644
+--- a/Jolt/Physics/Collision/NarrowPhaseQuery.cpp
++++ b/Jolt/Physics/Collision/NarrowPhaseQuery.cpp
+@@ -5,6 +5,7 @@
+ #include <Jolt/Jolt.h>
+ 
+ #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
++#include <Jolt/Geometry/RayAABox.h>
+ #include <Jolt/Physics/Collision/CollisionDispatch.h>
+ #include <Jolt/Physics/Collision/RayCast.h>
+ #include <Jolt/Physics/Collision/AABoxCast.h>
+@@ -16,6 +17,11 @@
+ 
+ JPH_NAMESPACE_BEGIN
+ 
++// The boxes in the broadphase tree can be wider than the bodies, and how much wider depends on earlier steps. CastRay,
++// CollideShape and CastShape test the bounds of each reported body again, so the set of tested bodies depends on the state
++// only. The two shape queries give the broadphase a query box that is wider by this much, more than the rounding of that test.
++static inline Vec3 BroadPhaseMargin(const AABox &inBox) { return Vec3::sReplicate(1.0e-3f) + 0x1.0p-21f * Vec3::sMax(inBox.mMin.Abs(), inBox.mMax.Abs()); }
++
+ bool NarrowPhaseQuery::CastRay(const RRayCast &inRay, RayCastResult &ioHit, const BroadPhaseLayerFilter &inBroadPhaseLayerFilter, const ObjectLayerFilter &inObjectLayerFilter, const BodyFilter &inBodyFilter) const
+ {
+ 	JPH_PROFILE_FUNCTION();
+@@ -89,6 +95,8 @@ void NarrowPhaseQuery::CastRay(const RRayCast &inRay, const RayCastSettings &inR
+ 	public:
+ 							MyCollector(const RRayCast &inRay, const RayCastSettings &inRayCastSettings, CastRayCollector &ioCollector, const BodyLockInterface &inBodyLockInterface, const BodyFilter &inBodyFilter, const ShapeFilter &inShapeFilter) :
+ 			RayCastBodyCollector(ioCollector),
++			mOrigin(Vec3(inRay.mOrigin)),
++			mInvDirection(inRay.mDirection),
+ 			mRay(inRay),
+ 			mRayCastSettings(inRayCastSettings),
+ 			mCollector(ioCollector),
+@@ -111,6 +119,11 @@ void NarrowPhaseQuery::CastRay(const RRayCast &inRay, const RayCastSettings &inR
+ 				{
+ 					const Body &body = lock.GetBody();
+ 
++					// Test the bounds of the body itself, the box in the tree can be wider
++					AABox bounds = body.GetWorldSpaceBounds();
++					if (RayAABox(mOrigin, mInvDirection, bounds.mMin, bounds.mMax) > mCollector.GetPositiveEarlyOutFraction())
++						return;
++
+ 					// Check body filter again now that we've locked the body
+ 					if (mBodyFilter.ShouldCollideLocked(body))
+ 					{
+@@ -137,6 +150,8 @@ void NarrowPhaseQuery::CastRay(const RRayCast &inRay, const RayCastSettings &inR
+ 			}
+ 		}
+ 
++		Vec3						mOrigin;
++		RayInvDirection				mInvDirection;
+ 		RRayCast					mRay;
+ 		RayCastSettings				mRayCastSettings;
+ 		CastRayCollector &			mCollector;
+@@ -223,8 +238,9 @@ void NarrowPhaseQuery::CollideShape(const Shape *inShape, Vec3Arg inShapeScale,
+ 	class MyCollector : public CollideShapeBodyCollector
+ 	{
+ 	public:
+-							MyCollector(const Shape *inShape, Vec3Arg inShapeScale, RMat44Arg inCenterOfMassTransform, const CollideShapeSettings &inCollideShapeSettings, RVec3Arg inBaseOffset, CollideShapeCollector &ioCollector, const BodyLockInterface &inBodyLockInterface, const BodyFilter &inBodyFilter, const ShapeFilter &inShapeFilter) :
++							MyCollector(const AABox &inBounds, const Shape *inShape, Vec3Arg inShapeScale, RMat44Arg inCenterOfMassTransform, const CollideShapeSettings &inCollideShapeSettings, RVec3Arg inBaseOffset, CollideShapeCollector &ioCollector, const BodyLockInterface &inBodyLockInterface, const BodyFilter &inBodyFilter, const ShapeFilter &inShapeFilter) :
+ 			CollideShapeBodyCollector(ioCollector),
++			mBounds(inBounds),
+ 			mShape(inShape),
+ 			mShapeScale(inShapeScale),
+ 			mCenterOfMassTransform(inCenterOfMassTransform),
+@@ -248,6 +264,10 @@ void NarrowPhaseQuery::CollideShape(const Shape *inShape, Vec3Arg inShapeScale,
+ 				{
+ 					const Body &body = lock.GetBody();
+ 
++					// Test the bounds of the body itself, the box in the tree can be wider
++					if (!mBounds.Overlaps(body.GetWorldSpaceBounds()))
++						return;
++
+ 					// Check body filter again now that we've locked the body
+ 					if (mBodyFilter.ShouldCollideLocked(body))
+ 					{
+@@ -274,6 +294,7 @@ void NarrowPhaseQuery::CollideShape(const Shape *inShape, Vec3Arg inShapeScale,
+ 			}
+ 		}
+ 
++		const AABox						mBounds;
+ 		const Shape *					mShape;
+ 		Vec3							mShapeScale;
+ 		RMat44							mCenterOfMassTransform;
+@@ -290,7 +311,8 @@ void NarrowPhaseQuery::CollideShape(const Shape *inShape, Vec3Arg inShapeScale,
+ 	bounds.ExpandBy(Vec3::sReplicate(inCollideShapeSettings.mMaxSeparationDistance));
+ 
+ 	// Do broadphase test
+-	MyCollector collector(inShape, inShapeScale, inCenterOfMassTransform, inCollideShapeSettings, inBaseOffset, ioCollector, *mBodyLockInterface, inBodyFilter, inShapeFilter);
++	MyCollector collector(bounds, inShape, inShapeScale, inCenterOfMassTransform, inCollideShapeSettings, inBaseOffset, ioCollector, *mBodyLockInterface, inBodyFilter, inShapeFilter);
++	bounds.ExpandBy(BroadPhaseMargin(bounds));
+ 	mBroadPhaseQuery->CollideAABox(bounds, collector, inBroadPhaseLayerFilter, inObjectLayerFilter);
+ }
+ 
+@@ -316,8 +338,11 @@ void NarrowPhaseQuery::CastShape(const RShapeCast &inShapeCast, const ShapeCastS
+ 	class MyCollector : public CastShapeBodyCollector
+ 	{
+ 	public:
+-							MyCollector(const RShapeCast &inShapeCast, const ShapeCastSettings &inShapeCastSettings, RVec3Arg inBaseOffset, CastShapeCollector &ioCollector, const BodyLockInterface &inBodyLockInterface, const BodyFilter &inBodyFilter, const ShapeFilter &inShapeFilter) :
++							MyCollector(const AABox &inBounds, const RShapeCast &inShapeCast, const ShapeCastSettings &inShapeCastSettings, RVec3Arg inBaseOffset, CastShapeCollector &ioCollector, const BodyLockInterface &inBodyLockInterface, const BodyFilter &inBodyFilter, const ShapeFilter &inShapeFilter) :
+ 			CastShapeBodyCollector(ioCollector),
++			mOrigin(inBounds.GetCenter()),
++			mExtent(inBounds.GetExtent()),
++			mInvDirection(inShapeCast.mDirection),
+ 			mShapeCast(inShapeCast),
+ 			mShapeCastSettings(inShapeCastSettings),
+ 			mBaseOffset(inBaseOffset),
+@@ -330,8 +355,6 @@ void NarrowPhaseQuery::CastShape(const RShapeCast &inShapeCast, const ShapeCastS
+ 
+ 		virtual void		AddHit(const ResultType &inResult) override
+ 		{
+-			JPH_ASSERT(inResult.mFraction <= max(0.0f, mCollector.GetEarlyOutFraction()), "This hit should not have been passed on to the collector");
+-
+ 			// Only test shape if it passes the body filter
+ 			if (mBodyFilter.ShouldCollide(inResult.mBodyID))
+ 			{
+@@ -341,6 +364,11 @@ void NarrowPhaseQuery::CastShape(const RShapeCast &inShapeCast, const ShapeCastS
+ 				{
+ 					const Body &body = lock.GetBody();
+ 
++					// Test the bounds of the body itself, the box in the tree can be wider
++					AABox bounds = body.GetWorldSpaceBounds();
++					if (RayAABox(mOrigin, mInvDirection, bounds.mMin - mExtent, bounds.mMax + mExtent) > GetPositiveEarlyOutFraction())
++						return;
++
+ 					// Check body filter again now that we've locked the body
+ 					if (mBodyFilter.ShouldCollideLocked(body))
+ 					{
+@@ -360,13 +388,18 @@ void NarrowPhaseQuery::CastShape(const RShapeCast &inShapeCast, const ShapeCastS
+ 						// We do this before updating the early out fraction so that the collector can still modify it
+ 						mCollector.OnBodyEnd();
+ 
+-						// Update early out fraction based on narrow phase collector
+-						UpdateEarlyOutFraction(mCollector.GetEarlyOutFraction());
++						// Keep the early out fraction of the broadphase, unless the collector wants no more hits. The cast against a rounded
++						// shape can stop well before the two bounds touch, so a skipped body can still have the earlier hit.
++						if (mCollector.ShouldEarlyOut())
++							ForceEarlyOut();
+ 					}
+ 				}
+ 			}
+ 		}
+ 
++		Vec3						mOrigin;
++		Vec3						mExtent;
++		RayInvDirection				mInvDirection;
+ 		RShapeCast					mShapeCast;
+ 		const ShapeCastSettings &	mShapeCastSettings;
+ 		RVec3						mBaseOffset;
+@@ -381,7 +414,8 @@ void NarrowPhaseQuery::CastShape(const RShapeCast &inShapeCast, const ShapeCastS
+ 	bounds.ExpandBy(Vec3::sReplicate(inShapeCastSettings.mExtraConvexRadius));
+ 
+ 	// Do broadphase test
+-	MyCollector collector(inShapeCast, inShapeCastSettings, inBaseOffset, ioCollector, *mBodyLockInterface, inBodyFilter, inShapeFilter);
++	MyCollector collector(bounds, inShapeCast, inShapeCastSettings, inBaseOffset, ioCollector, *mBodyLockInterface, inBodyFilter, inShapeFilter);
++	bounds.ExpandBy(BroadPhaseMargin(bounds));
+ 	mBroadPhaseQuery->CastAABox({ bounds, inShapeCast.mDirection }, collector, inBroadPhaseLayerFilter, inObjectLayerFilter);
+ }
+ 

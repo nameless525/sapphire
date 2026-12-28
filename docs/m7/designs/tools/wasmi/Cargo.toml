@@ -1,0 +1,8 @@
+[package]
+name = "m7-wasmi-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "simd", "auto-dispatch", "validate", "deterministic"] }

@@ -1,0 +1,52 @@
+Darwin 27.0.0 arm64
+Apple clang version 17.0.0 (clang-1700.6.3.2)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off mixed.cpp
+dense ordinary rows
+20 fixtures x 2 route verdicts x 7 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+101 shuffled rounds x 1024 calls, 32 warmups. Numeric directory, open route. No WU credit.
+arm       median_ns   p95_ns   max_ns   paired_median_change_vs_32-442
+scalar      1571.61  4805.18  5046.31  +267.55%
+32-442       431.23   939.74  1291.06    +0.00%
+32-82        422.89   885.82   964.88    -1.03%
+64-442       423.62   894.53  1223.47    -1.04%
+64-82        423.38   870.24   902.83    -1.83%
+128-442      419.39   903.93  1139.61    -1.51%
+128-82       421.18   876.42   906.05    -2.26%
+Saved fixture 0 matched the opening and both scalar incident results for all 256 habitats.
+saved ordinary rows
+20 fixtures x 2 route verdicts x 7 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+101 shuffled rounds x 1024 calls, 32 warmups. Numeric directory, open route. No WU credit.
+arm       median_ns   p95_ns   max_ns   paired_median_change_vs_32-442
+scalar      1525.02  4674.03  4724.20  +256.51%
+32-442       430.22   900.15  1432.94    +0.00%
+32-82        426.03   895.22  1050.17    -0.87%
+64-442       423.05   883.71   997.52    -0.98%
+64-82        424.03   880.53   904.62    -1.91%
+128-442      423.83   877.48   962.04    -1.74%
+128-82       423.26   881.06   954.51    -2.16%
+Darwin 27.0.0 arm64
+Apple clang version 17.0.0 (clang-1700.6.3.2)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off mixed.cpp
+dense ordinary rows
+20 fixtures x 2 route verdicts x 7 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+101 shuffled rounds x 1024 calls, 32 warmups. Numeric directory, open route. No WU credit.
+arm       median_ns   p95_ns   max_ns   paired_median_change_vs_32-442
+scalar      1623.86  4592.45  4725.38  +262.65%
+32-442       456.30   885.13   912.72    +0.00%
+32-82        448.93   869.63   903.16    -0.94%
+64-442       449.62   867.43   924.03    -1.10%
+64-82        444.13   864.22   913.45    -1.86%
+128-442      445.96   869.06   892.05    -1.54%
+128-82       442.63   868.45   890.38    -2.35%
+Saved fixture 0 matched the opening and both scalar incident results for all 256 habitats.
+saved ordinary rows
+20 fixtures x 2 route verdicts x 7 arms matched all 20 reads, staged, grown and settled bytes, ceilings and transfer
+101 shuffled rounds x 1024 calls, 32 warmups. Numeric directory, open route. No WU credit.
+arm       median_ns   p95_ns   max_ns   paired_median_change_vs_32-442
+scalar      1584.84  4576.05  4672.49  +257.73%
+32-442       455.44   877.40   897.66    +0.00%
+32-82        444.91   864.50  1064.41    -0.90%
+64-442       447.51   869.59   883.46    -0.83%
+64-82        447.31   868.61   933.27    -1.61%
+128-442      443.69   863.77   901.73    -1.14%
+128-82       448.49   858.19   868.86    -1.94%

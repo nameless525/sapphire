@@ -1,0 +1,3 @@
+adapter=Apple M5 backend=Metal wgpu=30.0.2
+PASS D17 pitch=256 base=0 transfer=64 occupied=64 patches=3 post=1328 checked=1392 mismatches=0
+PASS D17 pitch=256 base=256 transfer=512 occupied=64 patches=3 post=1328 checked=1840 mismatches=0

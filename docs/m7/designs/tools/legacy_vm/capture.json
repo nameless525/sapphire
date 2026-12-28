@@ -1,0 +1,21 @@
+{
+  "m6": "a73ae4fcc6ec799488fe037bdacd6dceb476742e",
+  "engine": "4a949e8b413555b38e1caf9f4cef54c2b1e829bf3df9f983513ea7c7ced2d6b5",
+  "luau": "2505ceb888481fc470a0a7b49ef4f73e483f89d9e028b433f9848eb07b9fe196",
+  "harness": "1a424bbe9ca5e5a05766891704605df2d23cac9a982bfe7d6d4b8178d858bd7e",
+  "observed": {
+    "vm_stderr": [
+      "VM start",
+      "VM bind",
+      "VM bind",
+      "VM peak requested 562792 closed 0"
+    ],
+    "source_hits": {
+      "content/combat/knell_colossus/knell_colossus.luau": [
+        825,
+        "d9de04ed19b24ed251c0bc2b49eaac92a0153af4b6f74395ed1f3878e8d85b4e"
+      ]
+    },
+    "refusals": 17
+  }
+}

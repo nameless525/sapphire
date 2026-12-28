@@ -1,0 +1,61 @@
+--- crates/sapphire_gameplay/build.rs
++++ crates/sapphire_gameplay/build.rs
+@@ -202,6 +202,7 @@
+         named.extend(timelines.into_iter().map(|file| format!("{prefix}{file}")));
+     }
+     for relative in &named {
++        if relative.ends_with(".luau") { continue; }
+         embed(relative, &mut code);
+         // `root` is canonical, which on Windows is a `\\?\` path, where `/` isn't a separator: so join.
+         if root.join(format!("{relative}.meta")).is_file() {
+@@ -214,6 +215,12 @@
+                 baked.insert((stem.to_owned(), cooked));
+             }
+         }
++    }
++    code.push_str("];\n\npub(super) const SCRIPT_INDEX: &[(&str, &str)] = &[\n");
++    let mut ids = BTreeSet::new();
++    for (id, path) in found.iter().filter(|(_, path)| path.ends_with(".luau")) {
++        assert!(ids.insert(id), "duplicate script ID {id}");
++        writeln!(code, "    ({id:?}, {path:?}),").expect("a string");
+     }
+     code.push_str("];\n\npub(super) const BAKED_MOVES: &[(&str, &[u8])] = &[\n");
+     for (stem, cooked) in &baked {
+--- crates/sapphire_gameplay/src/replay/document.rs
++++ crates/sapphire_gameplay/src/replay/document.rs
+@@ -236,8 +236,8 @@
+     pub path: &'static str,
+     /// Its file's name: what it's bound by, and what an edit of it goes by.
+     pub file: &'static str,
+-    /// Its source, as this build holds it.
+-    pub source: &'static str,
++    /// Script sidecar identity, resolved before scenario setup.
++    pub id: AssetId,
+ }
+ 
+ /// What a scenario plays: its `moves` and `enemies`, then what its zone's encounters spawn that those don't
+@@ -447,15 +447,19 @@
+         let mut scripts: Vec<DocumentScript> = Vec::new();
+         for (path, plan) in roster.enemies.iter().zip(roster.planned()?) {
+             let Some(id) = plan.document.script else { continue };
+-            let found = NAMED_DOCUMENTS
+-                .iter()
+-                .find(|(named, _)| named.ends_with(".luau") && id_of(named).ok() == Some(id));
+-            let (named, source) = found.ok_or_else(|| {
++            let mut found = None;
++            for &(key, path) in SCRIPT_INDEX {
++                let candidate: AssetId = key.parse().map_err(|_| invalid(path, "bad script ID"))?;
++                if candidate == id && found.replace(path).is_some() {
++                    return Err(invalid(path, "ambiguous script ID"));
++                }
++            }
++            let named = found.ok_or_else(|| {
+                 invalid(format!("enemies: {path}"), format!("this build holds no script {id}"))
+             })?;
+             let file = super::scenario::document_file_name(named);
+             let set = crate::moves::MoveSetId(plan.set);
+-            scripts.push(DocumentScript { set, path: named, file, source });
++            scripts.push(DocumentScript { set, path: named, file, id });
+         }
+         Ok(scripts)
+     }

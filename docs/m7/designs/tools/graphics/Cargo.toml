@@ -1,0 +1,10 @@
+[package]
+name = "m7-graphics-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+naga = { version = "=30.0.2", default-features = false, features = ["wgsl-in", "wgsl-out"] }
+exr = { version = "=1.74.2", default-features = false }
+sha2 = { version = "=0.10.9", default-features = false }

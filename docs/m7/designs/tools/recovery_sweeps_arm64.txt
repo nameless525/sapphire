@@ -1,0 +1,39 @@
+run 1
+cached child_rss_bytes 3817472.0 max_rss_bytes 3833856 child_cpu_ms 291.934
+cached positions 64 credit true samples 216 median_ns 42459.5 p99_ns 45094
+cached positions 1024 credit true samples 216 median_ns 13490417.0 p99_ns 14243167
+cached positions 1024 credit false samples 216 median_ns 3571666.5 p99_ns 3718500
+previous child_rss_bytes 2785280.0 max_rss_bytes 2801664 child_cpu_ms 140.364
+previous positions 64 credit true samples 216 median_ns 16990.5 p99_ns 17541
+previous positions 1024 credit true samples 216 median_ns 3760562.5 p99_ns 3966250
+previous positions 1024 credit false samples 216 median_ns 3721312.5 p99_ns 3876291
+rolling child_rss_bytes 2654208.0 max_rss_bytes 2654208 child_cpu_ms 59.47
+rolling positions 64 credit true samples 216 median_ns 5951.5 p99_ns 16434
+rolling positions 1024 credit true samples 216 median_ns 1332125.0 p99_ns 1442250
+rolling positions 1024 credit false samples 216 median_ns 791999.5 p99_ns 814625
+run 2
+cached child_rss_bytes 3833856.0 max_rss_bytes 3833856 child_cpu_ms 293.843
+cached positions 64 credit true samples 216 median_ns 42589.5 p99_ns 43719
+cached positions 1024 credit true samples 216 median_ns 13572687.5 p99_ns 14369541
+cached positions 1024 credit false samples 216 median_ns 3612917.0 p99_ns 3727500
+previous child_rss_bytes 2785280.0 max_rss_bytes 2801664 child_cpu_ms 141.529
+previous positions 64 credit true samples 216 median_ns 17164.0 p99_ns 17776
+previous positions 1024 credit true samples 216 median_ns 3776562.5 p99_ns 3951709
+previous positions 1024 credit false samples 216 median_ns 3740021.0 p99_ns 3878458
+rolling child_rss_bytes 2654208.0 max_rss_bytes 2654208 child_cpu_ms 59.724
+rolling positions 64 credit true samples 216 median_ns 5998.5 p99_ns 6193
+rolling positions 1024 credit true samples 216 median_ns 1339563.0 p99_ns 1441208
+rolling positions 1024 credit false samples 216 median_ns 799292.0 p99_ns 830291
+run 3
+cached child_rss_bytes 3817472.0 max_rss_bytes 3833856 child_cpu_ms 295.649
+cached positions 64 credit true samples 216 median_ns 42997.0 p99_ns 43854
+cached positions 1024 credit true samples 216 median_ns 13622062.5 p99_ns 14470875
+cached positions 1024 credit false samples 216 median_ns 3621541.5 p99_ns 3740875
+previous child_rss_bytes 2785280.0 max_rss_bytes 2801664 child_cpu_ms 141.565
+previous positions 64 credit true samples 216 median_ns 17216.5 p99_ns 17861
+previous positions 1024 credit true samples 216 median_ns 3799458.0 p99_ns 3941416
+previous positions 1024 credit false samples 216 median_ns 3741270.5 p99_ns 3866083
+rolling child_rss_bytes 2654208.0 max_rss_bytes 2785280 child_cpu_ms 60.243
+rolling positions 64 credit true samples 216 median_ns 6005.0 p99_ns 6248
+rolling positions 1024 credit true samples 216 median_ns 1343563.0 p99_ns 1409458
+rolling positions 1024 credit false samples 216 median_ns 801646.0 p99_ns 2166500

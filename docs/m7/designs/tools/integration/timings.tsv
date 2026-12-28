@@ -1,0 +1,109 @@
+suite	row	packages
+anim_core_v2	K1	AK8
+anim_core_v2	K2	AK5
+anim_core_v2	K3	AK3
+anim_core_v2	K4	AK5
+anim_core_v2	K5	AK13 AK5 I4
+anim_core_v2	K6	L24 L11
+anim_core_v2	K7	AK4 O2
+anim_core_v2	K8	AK8 WL1
+ops_studio_core_v2	O1	UX1
+ops_studio_core_v2	O2	UX2
+ops_studio_core_v2	O3	UX3
+ops_studio_core_v2	O4	UX4
+ops_studio_core_v2	O5	UX6 UX3
+ops_studio_core_v2	O6	UX5
+ops_studio_core_v2	O7	UX5
+ops_studio_core_v2	O8	UX12 UX5 WL13
+ops_studio_core_v2	O9	PX2 UX5
+ops_studio_core_v2	O10	ED3 ED6 ST2
+ops_studio_core_v2	O11	ED1 ED3 ST2
+ops_studio_core_v2	O12	NW2
+ops_studio_core_v2	O13	NW2 NW4 WK0
+ops_studio_core_v2	O14	NW5 NW1
+ops_studio_core_v2	O15	ED4 ST7 ST1
+ops_studio_core_v2	O16	ED7 ST1 PX6
+ops_studio_core_v2	O17	ST1 ED2 ED7
+ops_studio_core_v2	O18	ST8 UX4
+physics_core_v2	P1	M9 D3
+physics_core_v2	P2	D3 M2
+physics_core_v2	P3	D3
+physics_core_v2	P4	D3
+physics_core_v2	P5	M3 M5 M2
+physics_core_v2	P6	M9
+physics_core_v2	P7	BS2
+physics_core_v2	P8	M12 BI1
+physics_core_v2	P9	R1
+physics_core_v2	P10	R13
+physics_core_v2	P11	D5 D7
+physics_core_v2	P12	L34
+physics_core_v2	P13	L37 O16 O17
+physics_core_v2	P14	I4 Q22 Q21
+physics_core_v2	P15	D3 CB1 PX2
+physics_core_v2	P16	NW2 D3
+procgen_core_v2	P1	VX1 SC2
+procgen_core_v2	P2	VX4 UX3 SC2
+procgen_core_v2	P3	BI8 VX4 SC7
+procgen_core_v2	P4	VX4 SC2 SC11
+procgen_core_v2	P5	VX4 VX3 SC2
+procgen_core_v2	P6	VX4 SC2
+procgen_core_v2	P7	BI8 BI9
+procgen_core_v2	P8	BI8
+procgen_core_v2	P9	BI8 BI3
+procgen_core_v2	P10	BT2 PL4
+procgen_core_v2	P11	PL4 BS2
+procgen_core_v2	P12	SC2 BI2 BI3
+render_core_v2	R1	VX4 VX0 AN0
+render_core_v2	R2	WL11
+render_core_v2	R3	WL4 WL11
+render_core_v2	R4	AN1 VX4
+render_core_v2	R5	HI1
+render_core_v2	R6	WL4 HI1
+render_core_v2	R7	HI1 HI9
+render_core_v2	R8	HI6 HI2 AN4
+render_core_v2	R9	WL4 WL11
+render_core_v2	R10	BI4 BI3
+render_core_v2	R11	WL4 VX1 UX3 ST8
+render_core_v2	R12	VX4 VX0
+sim_kernel_vm_v1	K1	SC7 SC8 SC9
+sim_kernel_vm_v1	K2	SC9 SC8 NW2
+sim_kernel_vm_v1	K3	SC11 SC7
+sim_kernel_vm_v1	K4	SC7
+sim_kernel_vm_v1	K5	SC7 SC10
+sim_kernel_vm_v1	K6	SC7 SC8 SC9
+world_render_core_v2	G1	AN2 AN3 AN7
+world_render_core_v2	G2	FM4 FM2 FM1
+world_render_core_v2	G3	AK1 AK19
+world_render_core_v2	G4	VX1 VX3
+world_render_core_v2	G5	VX1 VX2 AN4
+world_render_core_v2	G6	WL5
+world_render_core_v2	G7	WL2 WL3 WL8 WL13
+world_render_core_v2	G8	BI1
+world_render_core_v2	G9	BI5 BI6
+world_render_core_v2	G10	AI1 AI2
+world_render_core_v2	G11	AI1
+world_render_core_v2	G12	AI1 AI3
+world_render_core_v2	G13	AI4 AI5
+world_render_core_v2	G14	CR1 CR4
+world_render_core_v2	G15	CR2 CR3
+world_render_core_v2	G16	HI1 HI4
+world_render_core_v2	G17	HI3 HI5
+world_render_core_v2	G18	HI7 HI9
+world_sim_core_v2	W1	CG2 CG6
+world_sim_core_v2	W2	SO3 SO1 SO2
+world_sim_core_v2	W3	SO1 SO5 IM2
+world_sim_core_v2	W4	WK0 WS1 WS3
+world_sim_core_v2	W5	WS1 WS2 WS3
+world_sim_core_v2	W6	NW2 WK0
+world_sim_core_v2	W7	FD1 FD2
+world_sim_core_v2	W8	OB4 OB1
+world_sim_core_v2	W9	BS1 BS2
+world_sim_core_v2	W10	PL2 PL3 GP1
+world_sim_core_v2	W11	SL0 SL2
+world_sim_core_v2	W12	GP2 PL2 GP1 GP5
+world_sim_core_v2	W13	PL4 SL3
+world_sim_core_v2	W14	PR2 PR4 IM2 IM4
+world_sim_core_v2	W15	LC4 LC5 MD3
+world_sim_core_v2	W16	CB1 AI1 NV2 NV4 BT1 CC1 CC2 WL13
+world_sim_core_v2	W17	MD1 SC7
+world_sim_core_v2	W18	WS1 WS3 WK0

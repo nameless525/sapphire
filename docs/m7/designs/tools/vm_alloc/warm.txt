@@ -1,0 +1,24 @@
+pin=185b06b484655979c4fe93ca5cab5c281037c3d1 arch=aarch64 mode=warm
+bind =arena-scripted.luau hook=on_phase allocations=1 bytes=16
+bind =arena-scripted.luau hook=on_move allocations=1 bytes=16
+bind =arena-scripted.luau hook=on_hit allocations=1 bytes=16
+bind =arena-scripted.luau hook=on_defeat allocations=1 bytes=16
+bind =arena-scripted.luau hook=on_beat allocations=1 bytes=16
+arena-scripted hooks=216 vm=0 bytes=0 collections=1700 worst=0 scenario=arena-scripted script=crates/sapphire_script/test_content/arena-scripted.luau
+bind =dialogue-flag.luau hook=on_beat allocations=1 bytes=16
+dialogue-flag hooks=20 vm=0 bytes=0 collections=600 worst=0 scenario=dialogue-flag script=crates/sapphire_script/test_content/dialogue-flag.luau
+bind =knell_colossus.luau hook=on_phase allocations=1 bytes=16
+walk-the-ward hooks=0 vm=0 bytes=0 collections=4298 worst=0 scenario=lantern-walk script=content/combat/knell_colossus/knell_colossus.luau
+bind =knell_colossus.luau hook=on_phase allocations=1 bytes=16
+ward-court hooks=0 vm=0 bytes=0 collections=1200 worst=0 scenario=ward-court script=content/combat/knell_colossus/knell_colossus.luau
+bind =knell_colossus.luau hook=on_phase allocations=1 bytes=16
+ward-court-skipped hooks=0 vm=0 bytes=0 collections=1200 worst=0 scenario=ward-court script=content/combat/knell_colossus/knell_colossus.luau
+bind =knell_colossus.luau hook=on_phase allocations=1 bytes=16
+ward-court-watched hooks=0 vm=0 bytes=0 collections=1200 worst=0 scenario=ward-court script=content/combat/knell_colossus/knell_colossus.luau
+bind =knell_colossus.luau hook=on_phase allocations=1 bytes=16
+ward-market hooks=0 vm=0 bytes=0 collections=2400 worst=0 scenario=ward-market script=content/combat/knell_colossus/knell_colossus.luau
+bind =knell_colossus.luau hook=on_phase allocations=1 bytes=16
+ward-terrace hooks=1 vm=0 bytes=0 collections=3000 worst=0 scenario=ward-terrace script=content/combat/knell_colossus/knell_colossus.luau
+bind =knell_colossus.luau hook=on_phase allocations=1 bytes=16
+ward-whole-walk hooks=2 vm=0 bytes=0 collections=14320 worst=0 scenario=ward-run script=content/combat/knell_colossus/knell_colossus.luau
+replays=52 ticks=90558 scenarios=32 script_hosts=9 host_allocs=0 hooks=239 vm_allocs=0 bytes=0 collections=29918

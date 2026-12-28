@@ -1,0 +1,119 @@
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.h
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.h
+@@ -373,7 +373,11 @@
+ 		void					Prepare(uint inExpectedNumBodyPairs, uint inExpectedNumManifolds);
+ 
+ 		/// Get a new allocator context for storing contacts. Note that you should call this once and then add multiple contacts using the context.
++#ifdef M7_SEPARATE_STORES
++		ContactAllocator		GetContactAllocator()						{ return ContactAllocator(mPairAllocator, sizeof(BPKeyValue)); }
++#else
+ 		ContactAllocator		GetContactAllocator()						{ return ContactAllocator(mAllocator, cAllocatorBlockSize); }
++#endif
+ 
+ 		/// Find / create cached entry for SubShapeIDPair -> CachedManifold
+ 		const MKeyValue *		Find(const SubShapeIDPair &inKey, uint64 inKeyHash) const;
+@@ -407,6 +411,13 @@
+ 		bool					RestoreState(const ManifoldCache &inReadCache, StateRecorder &inStream, const StateRecorderFilter *inFilter);
+ 
+ 	private:
++#ifdef M7_SEPARATE_STORES
++		// One naturally aligned slot per insertion. Keep each map's offsets local to its own store.
++		LFHMAllocator			mPairAllocator;
++		LFHMAllocator			mManifoldAllocator;
++		ManifoldMap				mCachedManifolds { mManifoldAllocator };
++		BodyPairMap				mCachedBodyPairs { mPairAllocator };
++#else
+ 		/// Block size used when allocating new blocks in the contact cache
+ 		static constexpr uint32	cAllocatorBlockSize = 4096;
+ 
+@@ -418,6 +429,7 @@
+ 
+ 		/// Simple hash map for BodyPair -> CachedBodyPair
+ 		BodyPairMap				mCachedBodyPairs { mAllocator };
++#endif
+ 
+ #ifdef JPH_ENABLE_ASSERTS
+ 		bool					mIsFinalized = false;						///< Marks if this buffer is complete
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -3,6 +3,9 @@
+ // SPDX-License-Identifier: MIT
+ 
+ #include <Jolt/Jolt.h>
++#ifdef M7_SEPARATE_STORES
++	#include <cstdlib>
++#endif
+ 
+ #include <Jolt/Physics/Constraints/ContactConstraintManager.h>
+ #include <Jolt/Physics/Constraints/CalculateSolverSteps.h>
+@@ -295,7 +298,12 @@
+ 	JPH_ASSERT(max_body_pairs == inMaxBodyPairs, "Cannot support this many body pairs!");
+ 	max_body_pairs = max(max_body_pairs, 4u); // Because our hash map requires at least 4 buckets, we need to have a minimum number of body pairs
+ 
++#ifdef M7_SEPARATE_STORES
++	mPairAllocator.Init(max_body_pairs * sizeof(BPKeyValue));
++	mManifoldAllocator.Init(inCachedManifoldsSize);
++#else
+ 	mAllocator.Init(uint(min(uint64(max_body_pairs) * sizeof(BPKeyValue) + inCachedManifoldsSize, uint64(~uint(0)))));
++#endif
+ 
+ 	mCachedManifolds.Init(GetNextPowerOf2(inMaxContactConstraints));
+ 	mCachedBodyPairs.Init(GetNextPowerOf2(max_body_pairs));
+@@ -307,7 +315,12 @@
+ 
+ 	mCachedManifolds.Clear();
+ 	mCachedBodyPairs.Clear();
++#ifdef M7_SEPARATE_STORES
++	mPairAllocator.Clear();
++	mManifoldAllocator.Clear();
++#else
+ 	mAllocator.Clear();
++#endif
+ 
+ #ifdef JPH_ENABLE_ASSERTS
+ 	// Mark as incomplete
+@@ -334,7 +347,16 @@
+ ContactConstraintManager::MKeyValue *ContactConstraintManager::ManifoldCache::Create(ContactAllocator &ioContactAllocator, const SubShapeIDPair &inKey, uint64 inKeyHash, int inNumContactPoints)
+ {
+ 	JPH_ASSERT(!mIsFinalized);
++#ifdef M7_SEPARATE_STORES
++	// Zero points is valid for CCD. Abandon the tail even for a short entry.
++	constexpr uint32 cStride = sizeof(MKeyValue) + CachedManifold::sGetRequiredExtraSize(MaxContactPoints);
++	LFHMAllocatorContext slot(mManifoldAllocator, cStride);
++	MKeyValue *kv = nullptr;
++	if (inNumContactPoints >= 0 && inNumContactPoints <= MaxContactPoints)
++		kv = mCachedManifolds.Create(slot, inKey, inKeyHash, CachedManifold::sGetRequiredExtraSize(inNumContactPoints));
++#else
+ 	MKeyValue *kv = mCachedManifolds.Create(ioContactAllocator, inKey, inKeyHash, CachedManifold::sGetRequiredExtraSize(inNumContactPoints));
++#endif
+ 	if (kv == nullptr)
+ 	{
+ 		ioContactAllocator.mErrors |= EPhysicsUpdateError::ManifoldCacheFull;
+@@ -736,7 +758,27 @@
+ 	// Calculate worst case cache usage
+ 	constexpr uint cMaxManifoldSizePerConstraint = sizeof(MKeyValue) + CachedManifold::sGetRequiredExtraSize(MaxContactPoints);
+ 	static_assert(cMaxManifoldSizePerConstraint < cMaxConstraintSize); // If not true, then the next line can overflow
++#ifdef M7_SEPARATE_STORES
++	static_assert(sizeof(BPKeyValue) == 40 && alignof(BPKeyValue) == 8);
++	static_assert(MaxContactPoints == 4 && cMaxManifoldSizePerConstraint == 164 && alignof(MKeyValue) == 4);
++
++	// Allow for concurrent fetch_add calls that pass LFHMAllocator's precheck before exhaustion.
++	constexpr uint64 cWriters = PhysicsUpdateContext::cMaxConcurrency;
++	constexpr uint64 cMaxSlots = uint64(~uint32(0)) / cMaxManifoldSizePerConstraint - cWriters;
++#ifdef M7_MANIFOLD_SLOTS
++	constexpr uint64 slots { M7_MANIFOLD_SLOTS };
++	static_assert(slots > 0 && slots <= cMaxSlots);
++#else
++	uint64 slots = mMaxConstraints;
++#endif
++	// Init is void. Reject these profiles in the caller before world construction.
++	if (uint64(inMaxBodyPairs) + cWriters > uint64(~uint32(0)) / sizeof(BPKeyValue)
++		|| inMaxContactConstraints > cMaxContactConstraintsLimit || slots > cMaxSlots)
++		std::abort();
++	uint cached_manifolds_size = uint(slots * cMaxManifoldSizePerConstraint);
++#else
+ 	uint cached_manifolds_size = mMaxConstraints * cMaxManifoldSizePerConstraint;
++#endif
+ 
+ 	// Init the caches
+ 	mCache[0].Init(inMaxBodyPairs, mMaxConstraints, cached_manifolds_size);

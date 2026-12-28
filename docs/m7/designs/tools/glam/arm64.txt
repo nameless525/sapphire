@@ -1,0 +1,24 @@
+aarch64-apple-darwin Rust 1.99.0 -Cllvm-args=-fp-contract=off
+glam v0.33.12 all-types,approx,approx-05,default,f64,float-types,i16,i32,i64,i8,integer-types,isize,nostd-libm,serde,size-types,std,u16,u32,u64,u8,usize
+glam v0.34.2 all-types,default,f64,float-types,i16,i32,i64,i8,integer-types,isize,mint-05,size-types,std,u16,u32,u64,u8,usize
+base fat fmla  linear=0 product=2 cross=1 rotate=1 blend=7
+base fat SSE2 dot mismatches /4096 dot4=1626 dot3=0
+base thin fmla  linear=0 product=2 cross=1 rotate=1 blend=7
+base thin SSE2 dot mismatches /4096 dot4=1626 dot3=0
+base sha256 f47755af3db8016ab09be54edb89b353249a1acb1b9257a0c1ffae69355caa6f
+base thin M6 math tests passed=83 failed=0
+split fat fmla  linear=0 product=0 cross=0 rotate=0 blend=0
+split fat SSE2 dot mismatches /4096 dot4=0 dot3=0
+split thin fmla  linear=0 product=0 cross=0 rotate=0 blend=0
+split thin SSE2 dot mismatches /4096 dot4=0 dot3=0
+split sha256 b0c08caa6027d66bb5609212d26eb55518e878fc62beb8fafd5e1bf8d98f34df
+split thin M6 math tests passed=80 failed=3
+changed /4096 inputs=0 linear=0 product=0 rotate=1189 cross=2466 blend=2970 det=0
+case 0 a,b,t,v  be12bc7f bea4a7be 3f4da3f5 bef5f685 3f000000 bf000000 3f000000 bf000000 3ec00000 3e4c6cf0 3fedb55a 3f9b188e
+  base  rotate  3fcce05f bfc5acba 3dcc7e36
+  split rotate  3fcce05e bfc5acba 3dcc7e36
+case 2 a,b,t,v  bf0c2916 bf2fd7d8 3ee77c23 be1eb094 bedb7603 3f4e1594 3e5456d0 beb52dec 3dcf72b0 bd949110 bba95500 3f621a02
+  base  blend  beef33d0 bf475bd7 3ed04be2 bdca82ba
+  split blend  beef33ce bf475bd6 3ed04be0 bdca82b8
+base blend != det /4096 3957
+split blend != det /4096 3967

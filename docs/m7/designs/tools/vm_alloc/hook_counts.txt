@@ -1,0 +1,19 @@
+pin=185b06b484655979c4fe93ca5cab5c281037c3d1 arch=aarch64 mode=baseline
+allocation arena-scripted tick=1 hooks=1 vm=1 bytes=16
+allocation arena-scripted tick=26 hooks=1 vm=1 bytes=16
+allocation arena-scripted tick=60 hooks=1 vm=1 bytes=16
+allocation arena-scripted tick=92 hooks=2 vm=1 bytes=16
+allocation arena-scripted tick=472 hooks=3 vm=1 bytes=16
+arena-scripted hooks=216 vm=5 bytes=80 collections=1700 worst=1 scenario=arena-scripted script=crates/sapphire_script/test_content/arena-scripted.luau
+allocation dialogue-flag tick=30 hooks=1 vm=1 bytes=16
+dialogue-flag hooks=20 vm=1 bytes=16 collections=600 worst=1 scenario=dialogue-flag script=crates/sapphire_script/test_content/dialogue-flag.luau
+walk-the-ward hooks=0 vm=0 bytes=0 collections=4298 worst=0 scenario=lantern-walk script=content/combat/knell_colossus/knell_colossus.luau
+ward-court hooks=0 vm=0 bytes=0 collections=1200 worst=0 scenario=ward-court script=content/combat/knell_colossus/knell_colossus.luau
+ward-court-skipped hooks=0 vm=0 bytes=0 collections=1200 worst=0 scenario=ward-court script=content/combat/knell_colossus/knell_colossus.luau
+ward-court-watched hooks=0 vm=0 bytes=0 collections=1200 worst=0 scenario=ward-court script=content/combat/knell_colossus/knell_colossus.luau
+ward-market hooks=0 vm=0 bytes=0 collections=2400 worst=0 scenario=ward-market script=content/combat/knell_colossus/knell_colossus.luau
+allocation ward-terrace tick=1675 hooks=1 vm=1 bytes=16
+ward-terrace hooks=1 vm=1 bytes=16 collections=3000 worst=1 scenario=ward-terrace script=content/combat/knell_colossus/knell_colossus.luau
+allocation ward-whole-walk tick=13227 hooks=1 vm=1 bytes=16
+ward-whole-walk hooks=2 vm=1 bytes=16 collections=14320 worst=1 scenario=ward-run script=content/combat/knell_colossus/knell_colossus.luau
+replays=52 ticks=90558 scenarios=32 script_hosts=9 host_allocs=0 hooks=239 vm_allocs=8 bytes=128 collections=29918

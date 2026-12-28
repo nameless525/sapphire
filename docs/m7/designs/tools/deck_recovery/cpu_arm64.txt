@@ -1,0 +1,54 @@
+rows 256 repeats 128
+open wins 256 direct Work { scores: 4096, sweeps: 0, nodes: 0 } paired Work { scores: 2048, sweeps: 0, nodes: 0 } lazy Work { scores: 2048, sweeps: 0, nodes: 0 }
+queries 1048576
+open direct cpu_ns [129268000, 104257000, 127654000, 130807000, 79487000, 105501000, 98518000, 82769000, 119454000]
+open direct ns/query 75.8 100.61 124.75
+open paired cpu_ns [63419000, 56756000, 64498000, 66222000, 46154000, 67123000, 55421000, 48709000, 79161000]
+open paired ns/query 44.02 60.48 75.49
+open lazy cpu_ns [84935000, 66183000, 87138000, 77461000, 71318000, 65821000, 59133000, 79961000, 91057000]
+open lazy ns/query 56.39 73.87 86.84
+rows 256 repeats 128
+rail wins 256 direct Work { scores: 4096, sweeps: 861, nodes: 335 } paired Work { scores: 2048, sweeps: 861, nodes: 335 } lazy Work { scores: 2279, sweeps: 483, nodes: 227 }
+queries 1048576
+rail direct cpu_ns [140812000, 140929000, 110157000, 126490000, 138161000, 158342000, 125827000, 119903000, 129403000]
+rail direct ns/query 105.05 123.41 151.01
+rail paired cpu_ns [93710000, 80294000, 59250000, 71533000, 62210000, 89738000, 89108000, 86910000, 84046000]
+rail paired ns/query 56.51 80.15 89.37
+rail lazy cpu_ns [112816000, 88743000, 65404000, 69663000, 79203000, 83303000, 100612000, 88742000, 91099000]
+rail lazy ns/query 62.37 84.63 107.59
+rows 256 repeats 128
+mixed wins 219 direct Work { scores: 1385, sweeps: 491, nodes: 318 } paired Work { scores: 1207, sweeps: 491, nodes: 318 } lazy Work { scores: 1802, sweeps: 395, nodes: 278 }
+queries 1048576
+mixed direct cpu_ns [59512000, 56106000, 63262000, 56378000, 64098000, 36326000, 55730000, 61216000, 68215000]
+mixed direct ns/query 34.64 56.76 65.05
+mixed paired cpu_ns [44253000, 37375000, 76367000, 48348000, 67145000, 48636000, 52267000, 70800000, 64484000]
+mixed paired ns/query 35.64 49.85 72.83
+mixed lazy cpu_ns [80675000, 80604000, 76943000, 62021000, 67416000, 75750000, 85294000, 72093000, 78435000]
+mixed lazy ns/query 59.15 73.38 81.34
+rows 256 repeats 128
+one_hand wins 256 direct Work { scores: 2048, sweeps: 981, nodes: 625 } paired Work { scores: 2048, sweeps: 981, nodes: 625 } lazy Work { scores: 4750, sweeps: 730, nodes: 522 }
+queries 1048576
+one_hand direct cpu_ns [85676000, 88564000, 84782000, 80152000, 83084000, 94964000, 87649000, 85604000, 112254000]
+one_hand direct ns/query 76.44 81.71 107.05
+one_hand paired cpu_ns [98185000, 103910000, 84231000, 102821000, 81164000, 94627000, 99832000, 105154000, 83720000]
+one_hand paired ns/query 77.4 93.64 100.28
+one_hand lazy cpu_ns [183967000, 180472000, 181197000, 207707000, 178420000, 187975000, 204135000, 154982000, 184210000]
+one_hand lazy ns/query 147.8 175.44 198.08
+rows 256 repeats 128
+blocked wins 0 direct Work { scores: 4096, sweeps: 4096, nodes: 4096 } paired Work { scores: 2048, sweeps: 4096, nodes: 4096 } lazy Work { scores: 9216, sweeps: 4096, nodes: 4096 }
+queries 1048576
+blocked direct cpu_ns [246328000, 246486000, 238319000, 287733000, 246232000, 283160000, 249306000, 253658000, 248783000]
+blocked direct ns/query 227.28 237.26 274.4
+blocked paired cpu_ns [217118000, 235448000, 186129000, 207926000, 222793000, 248014000, 230985000, 201987000, 170515000]
+blocked paired ns/query 162.62 207.06 236.52
+blocked lazy cpu_ns [471520000, 450186000, 408276000, 392562000, 439652000, 461043000, 384644000, 404325000, 429082000]
+blocked lazy ns/query 366.83 409.2 449.68
+rows 256 repeats 128
+sparse wins 256 direct Work { scores: 256, sweeps: 0, nodes: 0 } paired Work { scores: 256, sweeps: 0, nodes: 0 } lazy Work { scores: 256, sweeps: 0, nodes: 0 }
+queries 1048576
+sparse direct cpu_ns [18977000, 20797000, 9616000, 19580000, 9559000, 18483000, 18170000, 9426000, 22151000]
+sparse direct ns/query 8.99 17.63 21.12
+sparse paired cpu_ns [24777000, 19365000, 21062000, 31101000, 18905000, 19478000, 22976000, 19416000, 19003000]
+sparse paired ns/query 18.03 18.58 29.66
+sparse lazy cpu_ns [19317000, 25184000, 20429000, 20041000, 25695000, 28583000, 14617000, 23252000, 19641000]
+sparse lazy ns/query 13.94 19.48 27.26

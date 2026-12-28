@@ -1,0 +1,111 @@
+# ragdolls: check
+jolt 5.7.0, upstream commit cf16769bb0ed, build plan: Info { double_precision: 1, deterministic: 1, patched: 1, fp_contract_off: 1 }
+rustc 1.99.0 (b940084d7 2026-09-28); Apple clang version 17.0.0 (clang-1700.6.3.2); Apple M5; macOS 27.0.1; 2026-12-27 19:25:42
+
+PASS the build is what its name says: Info { double_precision: 1, deterministic: 1, patched: 1, fp_contract_off: 1 }
+
+## The engine's arm against its own bench's loops, called directly
+
+PASS xpbd-high of drop, 60 Hz: 120 frames, every body and joint the same to the bit
+PASS xpbd-low of drop, 60 Hz: 120 frames, every body and joint the same to the bit
+PASS xpbd-mobile of drop, 60 Hz: 120 frames, every body and joint the same to the bit
+PASS xpbd-high of drop, 30 Hz: 71 frames, every body and joint the same to the bit
+PASS xpbd-low of drop, 30 Hz: 67 frames, every body and joint the same to the bit
+PASS xpbd-mobile of drop, 30 Hz: 67 frames, every body and joint the same to the bit
+PASS xpbd-high of thrown hard, 1/15 s: 35 frames, every body and joint the same to the bit
+PASS xpbd-low of thrown hard, 1/15 s: 35 frames, every body and joint the same to the bit
+PASS xpbd-mobile of thrown hard, 1/15 s: 35 frames, every body and joint the same to the bit
+PASS xpbd-high of powered, 60 Hz: 26 frames, every body and joint the same to the bit
+PASS xpbd-low of powered, 60 Hz: 26 frames, every body and joint the same to the bit
+PASS xpbd-mobile of powered, 60 Hz: 26 frames, every body and joint the same to the bit
+PASS xpbd-high of powered, 30 Hz: 13 frames, every body and joint the same to the bit
+PASS xpbd-low of powered, 30 Hz: 13 frames, every body and joint the same to the bit
+PASS xpbd-mobile of powered, 30 Hz: 13 frames, every body and joint the same to the bit
+PASS the pose writer on the engine's bodies: 30 of 30 frames the same to the bit
+
+## What Jolt says it holds, against the profile
+
+PASS jolt: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-2: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-cheap: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-4: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-4small: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt+cond (its joints; its masses are moved on purpose): furthest off: mass and damping 2.2e0, inertia 9.4e0 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-2+cond (its joints; its masses are moved on purpose): furthest off: mass and damping 2.2e0, inertia 9.4e0 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-cheap+cond (its joints; its masses are moved on purpose): furthest off: mass and damping 2.2e0, inertia 9.4e0 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-4small+cond (its joints; its masses are moved on purpose): furthest off: mass and damping 2.2e0, inertia 9.4e0 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt+cast: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-2+cast: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-2+cond+cast (its joints; its masses are moved on purpose): furthest off: mass and damping 2.2e0, inertia 9.4e0 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt+settle: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-2+settle: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-self: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-self+cond (its joints; its masses are moved on purpose): furthest off: mass and damping 2.2e0, inertia 9.4e0 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-self-2+cond (its joints; its masses are moved on purpose): furthest off: mass and damping 2.2e0, inertia 9.4e0 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt+all: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-2+all: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt-self-2+all: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt, friction 0.7: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt, slop 5 mm: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt, boxes rounded 2 cm: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt, no joint damping: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS jolt, all its own damping: furthest off: mass and damping 0.0e0, inertia 1.8e-7 (shares), anchors 0.0e0 m, axes 3.0e-7, limits 0.0e0 rad
+PASS a profile broken on the way in is noticed (mass 1%, inertia 1%, an anchor 1 mm, a limit 0.01 rad): 0.0101, 0.0099, 0.0010, 0.0100
+
+What `Stabilize` makes of the bodies (kg, and the largest of the inertia in kg m²):
+
+| body | mass | stabilized | inertia | stabilized |
+|---|---:|---:|---:|---:|
+| hips | 9.00 | 6.20 | 0.0897 | 0.1236 |
+| spine | 7.00 | 4.96 | 0.0335 | 0.0474 |
+| upperChest | 12.00 | 5.95 | 0.1406 | 0.1120 |
+| head | 5.00 | 4.76 | 0.0239 | 0.0228 |
+| leftUpperArm | 2.00 | 4.76 | 0.0081 | 0.0253 |
+| leftLowerArm | 1.60 | 3.81 | 0.0107 | 0.0253 |
+| rightUpperArm | 2.00 | 4.76 | 0.0081 | 0.0253 |
+| rightLowerArm | 1.60 | 3.81 | 0.0107 | 0.0253 |
+| leftUpperLeg | 7.00 | 4.96 | 0.0689 | 0.0518 |
+| leftLowerLeg | 3.50 | 3.97 | 0.0357 | 0.0405 |
+| leftFoot | 1.00 | 3.17 | 0.0036 | 0.0113 |
+| rightUpperLeg | 7.00 | 4.96 | 0.0689 | 0.0518 |
+| rightLowerLeg | 3.50 | 3.97 | 0.0357 | 0.0405 |
+| rightFoot | 1.00 | 3.17 | 0.0036 | 0.0113 |
+| all | 63.20 | 63.20 | | |
+
+## Falling free, nothing near
+
+PASS xpbd-high: 0.5 s of free fall: 10.1 mm from the exact path (43.9 allowed, half a step of gravity)
+PASS jolt: 0.5 s of free fall: 40.5 mm from the exact path (43.9 allowed, half a step of gravity)
+PASS jolt-2: 0.5 s of free fall: 20.2 mm from the exact path (43.9 allowed, half a step of gravity)
+PASS jolt-4: 0.5 s of free fall: 10.1 mm from the exact path (43.9 allowed, half a step of gravity)
+
+## The measurements, on answers known by hand
+
+PASS the pose it's built in has no gap, and no joint past a limit: 0.00006 mm, 0.0000°, 0.0000°
+PASS a forearm moved 10 mm: 10.0000 mm at joint 6
+PASS every joint turned 10° past each limit reads 10°, by both ways of reading a twist: off by at most 0.0000° and 0.0000°
+PASS and one inside its limits reads none: 0.0000°
+PASS lowered 7 mm into the floor: 7.0000 mm
+PASS a capsule by a floor and a block, five ways: off by at most 0.00003 mm
+PASS a foot on its corner: -8.9439 mm, -8.9439 by hand
+PASS two crossed limbs 10 mm into each other: 10.0000 mm
+PASS a slide of 1 s at 1 m/s, then stillness: at rest after Some(1.0) s, shaking 0.0000 mm
+PASS a tremble of 2 mm a frame: 60.00 mm of shaking in half a second (60 by hand), 120.0 mm/s (120)
+PASS one that creeps 30 mm/s to the end never rests: None
+PASS a hip under the floor for one frame, and a body that stays there: both noticed
+PASS a NaN, and a body thrown 2 m in a frame: both noticed
+PASS a forearm 10° off its target: 10.000°, its middle 27.3 mm
+PASS a middle that jumps a wall between frames: noticed, and one that stops short isn't
+
+## The seeded falls themselves
+
+PASS 240 falls, 60 to a ground, none starting in anything: 0.00 to 6.00 m/s across, the nearest 25 mm off, up to 128 shapes of ground
+
+## The same again, to the bit
+
+PASS every arm of every case, run again in its own world and in a new one: 15321 frames, all the same
+PASS 24 seeded falls on six threads, twice, by three arms: all the same
+     xpbd-high: four at once stray from one alone by at most 0.0010 mm over 2 s
+     jolt: four at once stray from one alone by at most 238.6267 mm over 2 s
+
+all held

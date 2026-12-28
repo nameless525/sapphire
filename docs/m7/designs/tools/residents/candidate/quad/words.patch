@@ -1,0 +1,47 @@
+--- resident.rs
++++ resident.rs
+@@ -294,19 +294,25 @@
+         dst[32..36].copy_from_slice(&w4.to_le_bytes());
+     }
+ 
+-    // Consecutive pairs and triples cover 4..=8 bytes. The two end words
+-    // can overlap. Merge their edits before storing either word so both
+-    // writes agree on the overlap and preserve the two outside neighbors.
++    // Use disjoint little-endian pieces. For the final DA group the
++    // private buffer ends inside the nominal window. Use its exact span.
+     #[inline(always)]
+     fn insert_tie<const LEN: usize>(&mut self, rows: &[Hot], p: usize) -> u64 {
+         debug_assert!((LEN == 2 || LEN == 3) && p + LEN <= M);
++        if Self::B == 18 && p + LEN == M {
++            return self.overlap::<LEN>(rows, p);
++        }
+         let start = p * Self::B / 8;
+         let shift = (p * Self::B) & 7;
+-        let end = (shift + LEN * Self::B).div_ceil(8) - 4;
++        let end = 2 * (LEN - 2) + 2 * usize::from(Self::B == 18);
+         let bytes = &mut self.0[start..start + end + 4];
+         let lo = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+-        let hi = u32::from_le_bytes(bytes[end..].try_into().unwrap());
+-        let raw = lo as u64 | ((hi as u64) << (end * 8));
++        let extra = match end {
++            0 => 0,
++            2 => u16::from_le_bytes(bytes[4..].try_into().unwrap()) as u64,
++            _ => u32::from_le_bytes(bytes[4..].try_into().unwrap()) as u64,
++        };
++        let raw = lo as u64 | (extra << 32);
+         let codes = raw >> shift;
+         let a = codes as u32;
+         let b = (codes >> Self::B) as u32;
+@@ -340,7 +346,11 @@
+             out = (raw & !bits) | (sorted << shift);
+         }
+         bytes[..4].copy_from_slice(&(out as u32).to_le_bytes());
+-        bytes[end..].copy_from_slice(&((out >> (end * 8)) as u32).to_le_bytes());
++        match end {
++            0 => (),
++            2 => bytes[4..].copy_from_slice(&((out >> 32) as u16).to_le_bytes()),
++            _ => bytes[4..].copy_from_slice(&((out >> 32) as u32).to_le_bytes()),
++        }
+         moves
+     }
+ 

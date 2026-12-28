@@ -84,6 +84,8 @@ members = [
     "tools/sapphire_testkit",
     "xtask",
 ]
+# The M7 kit's prototypes: crates of their own, built by the kit's scripts and by nothing here.
+exclude = ["docs/m7"]
 
 [workspace.package]
 version = "0.2.0"

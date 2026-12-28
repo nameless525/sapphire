@@ -1,0 +1,81 @@
+Darwin 27.0.0 arm64
+Apple clang version 17.0.0 (clang-1700.6.3.2)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off bloom.cpp
+Python D44 parity for 10 locked rows, staged and final, including ceilings
+Python LC15 post-growth parity for route 9 blocked/open, moved 0/65536 raw
+independent column partitions 401 x 401 passed
+parity 10001 x 10 rows, widths 2/3/4, 4 profile rejects
+31 shuffled rounds x 50000 iterations, ns/iteration (one job or all ten habitats)
+scope  N arm                jobs  median     p95      max
+single 1 old-prepare         1   2.998   3.830    6.022
+single 1 old-fold            1   5.515   6.442    6.563
+single 1 canonical-prepare   1   2.837   2.868    3.080
+single 1 retained-prepare    1   1.177   1.179    1.214
+single 1 retained-fold       1   3.292   3.320    3.607
+single 1 column-prepare      1   1.531   1.707    1.740
+single 1 column-fold         1   2.487   2.541    4.008
+single 2 old-prepare         1   2.983   3.105    3.149
+single 2 old-fold            1   5.464   5.504    5.509
+single 2 canonical-prepare   1   5.138   5.237    5.397
+single 2 retained-prepare    1   2.825   2.887    2.888
+single 2 retained-fold       1   4.899   4.988    5.032
+single 2 column-prepare      1   1.639   1.719    1.756
+single 2 column-fold         1   2.201   2.259    2.301
+single 3 old-prepare         1   2.982   3.000    3.374
+single 3 old-fold            1   5.465   5.572    5.576
+single 3 canonical-prepare   1   8.720   8.822    8.871
+single 3 retained-prepare    1   1.706   1.716    1.771
+single 3 retained-fold       1   7.833   8.206    8.371
+single 3 column-prepare      1   2.498   2.562    2.573
+single 3 column-fold         1   5.126   5.231    5.350
+single 4 old-prepare         1   2.998   3.002    3.012
+single 4 old-fold            1   5.492   5.681    5.747
+single 4 canonical-prepare   1  10.288  11.078   16.715
+single 4 retained-prepare    1   3.776   3.896    3.991
+single 4 retained-fold       1   8.928   9.046   21.058
+single 4 column-prepare      1   1.934   2.138    2.152
+single 4 column-fold         1   2.610   2.625    2.742
+ten    1 old-prepare        10  26.828  27.057   27.132
+ten    1 old-fold           10  58.393  58.797   59.469
+ten    1 canonical-prepare  10  26.615  27.042   27.057
+ten    1 retained-prepare   10  10.562  10.744   10.746
+ten    1 retained-fold      10  33.053  33.440   33.510
+ten    1 column-prepare     10  14.752  15.043   15.425
+ten    1 column-fold        10  24.708  25.253   25.266
+ten    2 old-prepare        10  26.775  27.429   27.884
+ten    2 old-fold           10  58.115  58.682   59.287
+ten    2 canonical-prepare   5  25.688  26.363   27.059
+ten    2 retained-prepare    5  14.083  14.645   15.176
+ten    2 retained-fold       5  24.630  25.224   25.594
+ten    2 column-prepare      5   7.784   7.822    7.947
+ten    2 column-fold         5  11.004  11.296   11.610
+ten    3 old-prepare        10  26.462  26.784   26.801
+ten    3 old-fold           10  57.407  58.112   61.511
+ten    3 canonical-prepare   4  29.338  29.648   29.875
+ten    3 retained-prepare    4   6.086   6.353    6.460
+ten    3 retained-fold       4  26.856  27.372   27.687
+ten    3 column-prepare      4   8.248   8.685    8.758
+ten    3 column-fold         4  17.411  17.694   17.718
+ten    4 old-prepare        10  26.381  26.733   26.858
+ten    4 old-fold           10  57.452  57.736   57.767
+ten    4 canonical-prepare   3  25.283  25.514   25.775
+ten    4 retained-prepare    3   9.983  10.531   10.593
+ten    4 retained-fold       3  22.217  22.545   22.776
+ten    4 column-prepare      3   5.154   5.213    5.215
+ten    4 column-fold         3   7.043   7.187    7.190
+pooled 1 old-prepare         1   2.772   3.209    3.343
+pooled 1 old-fold            1   5.409   5.603    5.811
+pooled 1 column-prepare      1   1.501   1.558    2.677
+pooled 1 column-fold         1   2.440   2.514    2.645
+pooled 2 column-prepare      1   1.617   1.676    1.972
+pooled 2 column-fold         1   2.226   2.842    3.109
+pooled 3 column-prepare      1   2.472   2.541    2.967
+pooled 3 column-fold         1   5.036   5.180    5.504
+pooled 4 column-prepare      1   1.897   1.964    2.257
+pooled 4 column-fold         1   2.856   3.290    3.573
+ten    - column-import       1  18.424  18.790   18.987
+ten    - column-export       1  19.922  20.254   20.427
+ten    - staged-export       1  24.485  24.883   24.977
+ten    - full-certify        1  25.605  25.898   25.971
+ten    - hot-guard           1   0.946   1.003    1.328
+ten    - one-row-refresh     1   2.972   3.025    3.032

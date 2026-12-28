@@ -1,0 +1,112 @@
+Homebrew clang version 23.1.4, Homebrew LLD 23.1.4
+pulse    Oz Stock     wasm code    42 B (author   42)  kept    921 B = 21.93 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 0, 0, 0, 0)
+pulse    Oz HostCall  wasm code    42 B (author   42)  kept   1066 B = 25.38 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 3, 0, 0, 0)
+pulse    Oz Bias      wasm code    42 B (author   42)  kept    921 B = 21.93 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 3, 0, 0, 0)
+pulse    Oz BiasMark  wasm code    42 B (author   42)  kept    921 B = 21.93 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 3, 0, 0, 0)
+pulse    Oz Range     wasm code    42 B (author   42)  kept    921 B = 21.93 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 3, 0, 0, 0)
+price    Oz Stock     wasm code   369 B (author  369)  kept   2448 B =  6.63 x author  fuel mean   936.7 max   1114  lines   0.0  (8, 8, 0, 0, 0, 0)
+price    Oz HostCall  wasm code   521 B (author  369)  kept   3905 B = 10.58 x author  fuel mean  1434.3 max   1710  lines   5.0  (8, 8, 1, 0, 0, 15)
+price    Oz Bias      wasm code   444 B (author  369)  kept   2712 B =  7.35 x author  fuel mean  1135.4 max   1352  lines   0.0  (8, 8, 1, 15, 0, 0)
+price    Oz BiasMark  wasm code   550 B (author  369)  kept   2992 B =  8.11 x author  fuel mean  1417.8 max   1689  lines   5.8  (8, 8, 1, 15, 8, 0)
+price    Oz Range     wasm code   463 B (author  369)  kept   2736 B =  7.41 x author  fuel mean  1190.8 max   1418  lines   5.8  (8, 8, 1, 10, 4, 0)
+quest    Oz Stock     wasm code   656 B (author  656)  kept   3376 B =  5.15 x author  fuel mean  3357.2 max   6511  lines   0.0  (15, 17, 0, 0, 0, 0)
+quest    Oz HostCall  wasm code   948 B (author  656)  kept   6033 B =  9.20 x author  fuel mean  5690.4 max  11261  lines   3.2  (15, 17, 3, 0, 0, 29)
+quest    Oz Bias      wasm code   801 B (author  656)  kept   3840 B =  5.85 x author  fuel mean  4290.5 max   8411  lines   0.0  (15, 17, 3, 29, 0, 0)
+quest    Oz BiasMark  wasm code   980 B (author  656)  kept   4312 B =  6.57 x author  fuel mean  5830.0 max  11621  lines   4.5  (15, 17, 3, 29, 14, 0)
+quest    Oz Range     wasm code   872 B (author  656)  kept   3984 B =  6.07 x author  fuel mean  4932.3 max   9717  lines   4.5  (15, 17, 3, 22, 9, 0)
+director Oz Stock     wasm code   531 B (author  531)  kept   3082 B =  5.80 x author  fuel mean  2067.4 max   4751  lines   0.0  (13, 10, 0, 0, 0, 0)
+director Oz HostCall  wasm code   673 B (author  531)  kept   4435 B =  8.35 x author  fuel mean  2732.6 max   6371  lines   1.7  (13, 10, 9, 0, 0, 14)
+director Oz Bias      wasm code   601 B (author  531)  kept   3306 B =  6.23 x author  fuel mean  2333.4 max   5399  lines   0.0  (13, 10, 9, 14, 0, 0)
+director Oz BiasMark  wasm code   681 B (author  531)  kept   3522 B =  6.63 x author  fuel mean  2426.0 max   5723  lines   2.8  (13, 10, 9, 14, 6, 0)
+director Oz Range     wasm code   614 B (author  531)  kept   3346 B =  6.30 x author  fuel mean  2351.4 max   5462  lines   2.3  (13, 10, 9, 10, 3, 0)
+flood    Oz Stock     wasm code   236 B (author  236)  kept   1665 B =  7.06 x author  fuel mean 66174.9 max  66434  lines   0.0  (4, 5, 0, 0, 0, 0)
+flood    Oz HostCall  wasm code   320 B (author  236)  kept   2402 B = 10.18 x author  fuel mean 86679.6 max  87019  lines   8.0  (4, 5, 2, 0, 0, 7)
+flood    Oz Bias      wasm code   241 B (author  236)  kept   1681 B =  7.12 x author  fuel mean 68037.6 max  68304  lines   0.0  (4, 5, 2, 1, 0, 0)
+flood    Oz BiasMark  wasm code   283 B (author  236)  kept   1801 B =  7.63 x author  fuel mean 79219.8 max  79530  lines   8.0  (4, 5, 2, 1, 3, 0)
+flood    Oz Range     wasm code   281 B (author  236)  kept   1785 B =  7.56 x author  fuel mean 78288.4 max  78595  lines   8.0  (4, 5, 2, 1, 3, 0)
+pulse    O2 Stock     wasm code    42 B (author   42)  kept    921 B = 21.93 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 0, 0, 0, 0)
+pulse    O2 HostCall  wasm code    42 B (author   42)  kept   1066 B = 25.38 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 3, 0, 0, 0)
+pulse    O2 Bias      wasm code    42 B (author   42)  kept    921 B = 21.93 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 3, 0, 0, 0)
+pulse    O2 BiasMark  wasm code    42 B (author   42)  kept    921 B = 21.93 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 3, 0, 0, 0)
+pulse    O2 Range     wasm code    42 B (author   42)  kept    921 B = 21.93 x author  fuel mean    17.0 max     17  lines   0.0  (2, 1, 3, 0, 0, 0)
+price    O2 Stock     wasm code   365 B (author  365)  kept   2448 B =  6.71 x author  fuel mean   742.6 max    912  lines   0.0  (8, 8, 0, 0, 0, 0)
+price    O2 HostCall  wasm code   517 B (author  365)  kept   3913 B = 10.72 x author  fuel mean  1168.7 max   1443  lines   4.8  (8, 8, 1, 0, 0, 15)
+price    O2 Bias      wasm code   440 B (author  365)  kept   2712 B =  7.43 x author  fuel mean   912.7 max   1124  lines   0.0  (8, 8, 1, 15, 0, 0)
+price    O2 BiasMark  wasm code   546 B (author  365)  kept   2992 B =  8.20 x author  fuel mean  1155.6 max   1425  lines   5.6  (8, 8, 1, 15, 8, 0)
+price    O2 Range     wasm code   459 B (author  365)  kept   2736 B =  7.50 x author  fuel mean   960.4 max   1183  lines   5.6  (8, 8, 1, 10, 4, 0)
+quest    O2 Stock     wasm code  1131 B (author 1131)  kept   4976 B =  4.40 x author  fuel mean  2581.0 max   5304  lines   0.0  (42, 36, 0, 0, 0, 0)
+quest    O2 HostCall  wasm code  1433 B (author 1131)  kept   7737 B =  6.84 x author  fuel mean  4404.4 max   9274  lines   3.1  (42, 36, 48, 0, 0, 30)
+quest    O2 Bias      wasm code  1281 B (author 1131)  kept   5472 B =  4.84 x author  fuel mean  3310.4 max   6892  lines   0.0  (42, 36, 48, 30, 0, 0)
+quest    O2 BiasMark  wasm code  1488 B (author 1131)  kept   6008 B =  5.31 x author  fuel mean  4573.6 max   9640  lines   4.4  (42, 36, 48, 30, 16, 0)
+quest    O2 Range     wasm code  1321 B (author 1131)  kept   5504 B =  4.87 x author  fuel mean  3785.4 max   7931  lines   4.4  (42, 36, 48, 19, 8, 0)
+director O2 Stock     wasm code   607 B (author  607)  kept   3266 B =  5.38 x author  fuel mean  1445.4 max   3647  lines   0.0  (14, 11, 0, 0, 0, 0)
+director O2 HostCall  wasm code   779 B (author  607)  kept   4875 B =  8.03 x author  fuel mean  2086.4 max   5332  lines   1.7  (14, 11, 8, 0, 0, 17)
+director O2 Bias      wasm code   692 B (author  607)  kept   3570 B =  5.88 x author  fuel mean  1701.8 max   4321  lines   0.0  (14, 11, 8, 17, 0, 0)
+director O2 BiasMark  wasm code   772 B (author  607)  kept   3778 B =  6.22 x author  fuel mean  1793.5 max   4717  lines   2.8  (14, 11, 8, 17, 6, 0)
+director O2 Range     wasm code   694 B (author  607)  kept   3554 B =  5.86 x author  fuel mean  1706.9 max   4343  lines   2.3  (14, 11, 8, 13, 2, 0)
+flood    O2 Stock     wasm code   424 B (author  424)  kept   2249 B =  5.30 x author  fuel mean 33174.1 max  33304  lines   0.0  (10, 11, 0, 0, 0, 0)
+flood    O2 HostCall  wasm code   644 B (author  424)  kept   3994 B =  9.42 x author  fuel mean 49943.4 max  50139  lines   8.0  (10, 11, 2, 0, 0, 19)
+flood    O2 Bias      wasm code   449 B (author  424)  kept   2329 B =  5.49 x author  fuel mean 35036.8 max  35174  lines   0.0  (10, 11, 2, 5, 0, 0)
+flood    O2 BiasMark  wasm code   569 B (author  424)  kept   2689 B =  6.34 x author  fuel mean 43983.7 max  44156  lines   8.0  (10, 11, 2, 5, 9, 0)
+flood    O2 Range     wasm code   561 B (author  424)  kept   2625 B =  6.19 x author  fuel mean 43238.6 max  43408  lines   8.0  (10, 11, 2, 5, 9, 0)
+five guests | Stock guests 5 functions 6 author 1834 lowered 1834 largest 653 other 650 data 192 | kept 32959 rounded 33104 peak 36529 temporary 272653 | admitted: kept 32959 B, peak 36529 B, temporary 272653 B
+five guests | Range guests 5 functions 6 author 1834 lowered 2272 largest 869 other 650 data 192 | kept 34239 rounded 34400 peak 37809 temporary 273933 | admitted: kept 34239 B, peak 37809 B, temporary 273933 B
+five guests | HostCall guests 5 functions 6 author 1834 lowered 2504 largest 945 other 931 data 192 | kept 42999 rounded 43152 peak 48060 temporary 282928 | admitted: kept 42999 B, peak 48060 B, temporary 282928 B
+eight guests | Stock guests 8 functions 10 author 3390 lowered 3390 largest 653 other 1139 data 192 | kept 40442 rounded 40656 peak 44076 temporary 403016 | admitted: kept 40442 B, peak 44076 B, temporary 403016 B
+eight guests | Range guests 8 functions 10 author 3390 lowered 4221 largest 869 other 1139 data 192 | kept 42882 rounded 43120 peak 46516 temporary 405456 | admitted: kept 42882 B, peak 46516 B, temporary 405456 B
+eight guests | HostCall guests 8 functions 10 author 3390 lowered 4646 largest 945 other 1585 data 192 | kept 58298 rounded 58528 peak 63423 temporary 421107 | admitted: kept 58298 B, peak 63423 B, temporary 421107 B
+8 pulse | Stock guests 8 functions 8 author 336 lowered 336 largest 40 other 600 data 0 | kept 20162 rounded 20432 peak 23828 temporary 382768 | admitted: kept 20162 B, peak 23828 B, temporary 382768 B
+8 pulse | Range guests 8 functions 8 author 336 lowered 336 largest 40 other 600 data 0 | kept 20162 rounded 20432 peak 23828 temporary 382768 | admitted: kept 20162 B, peak 23828 B, temporary 382768 B
+8 pulse | HostCall guests 8 functions 8 author 336 lowered 336 largest 40 other 1064 data 0 | kept 20706 rounded 20976 peak 25863 temporary 383547 | admitted: kept 20706 B, peak 25863 B, temporary 383547 B
+3 split40 | Stock guests 3 functions 153 author 54720 lowered 54720 largest 631 other 720 data 2064 | kept 261581 rounded 262320 peak 269188 temporary 443829 | refused before the trial: bytes of code
+3 split40 | Range guests 3 functions 153 author 54720 lowered 67824 largest 847 other 720 data 2064 | kept 299837 rounded 300912 peak 307444 temporary 486453 | refused before the trial: bytes of code
+3 split40 | HostCall guests 3 functions 153 author 54720 lowered 74820 largest 923 other 885 data 2064 | kept 434893 rounded 435632 peak 443019 temporary 624073 | refused before the trial: bytes of code
+8 mix3 | Stock guests 8 functions 40 author 12760 lowered 12760 largest 631 other 1512 data 304 | kept 82898 rounded 83296 peak 88873 temporary 448250 | admitted: kept 82898 B, peak 88873 B, temporary 448250 B
+8 mix3 | Range guests 8 functions 40 author 12760 lowered 15904 largest 847 other 1512 data 304 | kept 92178 rounded 92640 peak 98153 temporary 457923 | admitted: kept 92178 B, peak 98153 B, temporary 457923 B
+8 mix3 | HostCall guests 8 functions 40 author 12760 lowered 17448 largest 923 other 1952 data 304 | kept 127858 rounded 128256 peak 134444 temporary 494028 | refused in guest 6: interpreter 107082 B, temporary 347379 B
+8 split4 | Stock guests 8 functions 48 author 14632 lowered 14632 largest 631 other 1552 data 336 | kept 90098 rounded 90432 peak 96221 temporary 455793 | admitted: kept 90098 B, peak 96221 B, temporary 455793 B
+8 split4 | Range guests 8 functions 48 author 14632 lowered 18136 largest 847 other 1552 data 336 | kept 100338 rounded 100800 peak 106461 temporary 466471 | admitted: kept 100338 B, peak 106461 B, temporary 466471 B
+8 split4 | HostCall guests 8 functions 48 author 14632 lowered 19992 largest 923 other 1992 data 336 | kept 139794 rounded 140128 peak 146500 temporary 506391 | refused in guest 6: interpreter 120274 B, temporary 360926 B
+8 mixO2_3 | Stock guests 8 functions 32 author 17216 lowered 17216 largest 1116 other 1472 data 304 | kept 98322 rounded 98784 peak 104217 temporary 464186 | admitted: kept 98322 B, peak 104217 B, temporary 464186 B
+8 mixO2_3 | Range guests 8 functions 32 author 17216 lowered 20184 largest 1306 other 1472 data 304 | kept 111250 rounded 111712 peak 117145 temporary 477485 | refused in guest 8: interpreter 117145 B, temporary 439644 B
+8 mixO2_3 | HostCall guests 8 functions 32 author 17216 lowered 22224 largest 1418 other 1912 data 304 | kept 146226 rounded 146560 peak 152692 temporary 512948 | refused before the trial: bytes of code
+5 one4 | Stock guests 5 functions 5 author 12370 lowered 12370 largest 2471 other 870 data 80 | kept 86431 rounded 86608 peak 91826 temporary 329175 | admitted: kept 86431 B, peak 91826 B, temporary 329175 B
+5 one4 | Range guests 5 functions 5 author 12370 lowered 16660 largest 3329 other 870 data 80 | kept 98751 rounded 98928 peak 104146 temporary 342353 | admitted: kept 98751 B, peak 104146 B, temporary 342353 B
+5 one4 | HostCall guests 5 functions 5 author 12370 lowered 18180 largest 3633 other 1145 data 80 | kept 153487 rounded 153664 peak 159341 temporary 397625 | refused in guest 3: interpreter 120427 B, temporary 239060 B
+2 one8 | Stock guests 2 functions 2 author 9796 lowered 9796 largest 4895 other 348 data 80 | kept 99516 rounded 99600 peak 105103 temporary 221804 | admitted: kept 99516 B, peak 105103 B, temporary 221804 B
+2 one8 | Range guests 2 functions 2 author 9796 lowered 13224 largest 6609 other 348 data 80 | kept 109372 rounded 109456 peak 114959 temporary 233374 | refused in guest 2: interpreter 114959 B, temporary 195553 B
+2 one8 | HostCall guests 2 functions 2 author 9796 lowered 14440 largest 7217 other 458 data 80 | kept 172652 rounded 172736 peak 178762 temporary 297494 | refused in guest 1: interpreter 134201 B, temporary 174498 B
+one8 | Stock guests 1 functions 1 author 4898 lowered 4898 largest 4895 other 174 data 80 | kept 81547 rounded 81600 peak 83995 temporary 162875 | admitted: kept 81547 B, peak 83995 B, temporary 162875 B
+one8 | Range guests 1 functions 1 author 4898 lowered 6612 largest 6609 other 174 data 80 | kept 86475 rounded 86528 peak 88923 temporary 169517 | admitted: kept 86475 B, peak 88923 B, temporary 169517 B
+one8 | HostCall guests 1 functions 1 author 4898 lowered 7220 largest 7217 other 229 data 80 | kept 134555 rounded 134608 peak 137180 temporary 218437 | refused in guest 1: interpreter 134201 B, temporary 174498 B
+one4 + 7 split2 | Stock guests 8 functions 22 author 9810 lowered 9810 largest 2471 other 1441 data 112 | kept 82954 rounded 83280 peak 88665 temporary 447295 | admitted: kept 82954 B, peak 88665 B, temporary 447295 B
+one4 + 7 split2 | Range guests 8 functions 22 author 9810 lowered 12838 largest 3329 other 1441 data 112 | kept 91690 rounded 92016 peak 97401 temporary 456341 | admitted: kept 91690 B, peak 97401 B, temporary 456341 B
+one4 + 7 split2 | HostCall guests 8 functions 22 author 9810 lowered 14080 largest 3633 other 1881 data 112 | kept 136754 rounded 137024 peak 143036 temporary 501771 | refused in guest 4: interpreter 106872 B, temporary 264360 B
+one8 + 6 split2 | Stock guests 7 functions 19 author 11186 lowered 11186 largest 4895 other 1260 data 112 | kept 111249 rounded 111536 peak 114400 temporary 434630 | refused in guest 6: interpreter 109943 B, temporary 348852 B
+one8 + 6 split2 | Range guests 7 functions 19 author 11186 lowered 14760 largest 6609 other 1260 data 112 | kept 121553 rounded 121840 peak 124704 temporary 445244 | refused in guest 4: interpreter 108453 B, temporary 265752 B
+one8 + 6 split2 | HostCall guests 7 functions 19 author 11186 lowered 16172 largest 7217 other 1645 data 112 | kept 187585 rounded 187824 peak 193867 temporary 511642 | refused in guest 1: interpreter 134201 B, temporary 174498 B
+dq5 + 6 fl6 + pulse | Stock guests 8 functions 47 author 11692 lowered 11692 largest 2590 other 834 data 656 | kept 93754 rounded 94208 peak 97388 temporary 456328 | admitted: kept 93754 B, peak 97388 B, temporary 456328 B
+dq5 + 6 fl6 + pulse | Range guests 8 functions 47 author 11692 lowered 13943 largest 3269 other 834 data 656 | kept 99906 rounded 100464 peak 103540 temporary 462480 | admitted: kept 99906 B, peak 103540 B, temporary 462480 B
+dq5 + 6 fl6 + pulse | HostCall guests 8 functions 47 author 11692 lowered 15718 largest 3592 other 1295 data 656 | kept 140818 rounded 141280 peak 145687 temporary 503627 | refused in guest 4: interpreter 109855 B, temporary 267671 B
+dir7 + 5 fq4 + 2 pulse | Stock guests 8 functions 35 author 9995 lowered 9995 largest 3112 other 1232 data 1344 | kept 91498 rounded 91840 peak 95951 temporary 454072 | admitted: kept 91498 B, peak 95951 B, temporary 454072 B
+dir7 + 5 fq4 + 2 pulse | Range guests 8 functions 35 author 9995 lowered 11936 largest 3693 other 1232 data 1344 | kept 97386 rounded 97776 peak 101839 temporary 459960 | admitted: kept 97386 B, peak 101839 B, temporary 459960 B
+dir7 + 5 fq4 + 2 pulse | HostCall guests 8 functions 35 author 9995 lowered 13337 largest 4094 other 1678 data 1344 | kept 136082 rounded 136432 peak 141207 temporary 498891 | refused in guest 4: interpreter 115512 B, temporary 273209 B
+dir7 + 5 fq4 + 2 fn:15 | Stock guests 8 functions 63 author 10153 lowered 10153 largest 3112 other 1246 data 1344 | kept 92986 rounded 93312 peak 96424 temporary 456038 | admitted: kept 92986 B, peak 96424 B, temporary 456038 B
+dir7 + 5 fq4 + 2 fn:15 | Range guests 8 functions 63 author 10153 lowered 12244 largest 3693 other 1248 data 1344 | kept 99354 rounded 99728 peak 102792 temporary 462482 | admitted: kept 99354 B, peak 102792 B, temporary 462482 B
+dir7 + 5 fq4 + 2 fn:15 | HostCall guests 8 functions 63 author 10153 lowered 13855 largest 4094 other 1694 data 1344 | kept 139730 rounded 140304 peak 144667 temporary 503198 | refused in guest 4: interpreter 115512 B, temporary 273209 B
+dir7 + 5 fq4 + 2 fn:32 | Stock guests 8 functions 97 author 10425 lowered 10425 largest 3112 other 1282 data 1344 | kept 108474 rounded 108800 peak 111419 temporary 472224 | refused in guest 8: interpreter 106724 B, temporary 426569 B
+dir7 + 5 fq4 + 2 fn:32 | Range guests 8 functions 97 author 10425 lowered 12686 largest 3693 other 1282 data 1344 | kept 115386 rounded 115760 peak 118331 temporary 479296 | refused in guest 8: interpreter 113636 B, temporary 433641 B
+dir7 + 5 fq4 + 2 fn:32 | HostCall guests 8 functions 97 author 10425 lowered 14535 largest 4094 other 1728 data 1344 | kept 157666 rounded 158512 peak 160788 temporary 522035 | refused in guest 4: interpreter 115512 B, temporary 273209 B
+3 dir7 | Stock guests 3 functions 24 author 10668 lowered 10668 largest 3112 other 441 data 1344 | kept 84117 rounded 84208 peak 90658 temporary 248654 | admitted: kept 84117 B, peak 90658 B, temporary 248654 B
+3 dir7 | Range guests 3 functions 24 author 10668 lowered 12411 largest 3693 other 441 data 1344 | kept 89661 rounded 89776 peak 96202 temporary 254779 | admitted: kept 89661 B, peak 96202 B, temporary 254779 B
+3 dir7 | HostCall guests 3 functions 24 author 10668 lowered 13614 largest 4094 other 606 data 1344 | kept 128749 rounded 128864 peak 133181 temporary 294500 | refused in guest 2: interpreter 110604 B, temporary 190416 B
+1000 random rosters inside the guideline: 1000 admitted, highest interpreter peak 103680 B, highest temporary memory 464470 B
+random dir7 price-O2 split8 split2 price-O2 price-O2 director-Oz fn:37 | Range guests 8 functions 64 author 10176 lowered 12491 largest 3693 other 1295 data 1344 | kept 100330 rounded 100640 peak 103680 temporary 464470 | admitted: kept 100330 B, peak 103680 B, temporary 464470 B
+random dir7 split8 fq4 pulse-Oz pulse-O2 fl5 pulse-O2 price-O2 | Range guests 8 functions 34 author 10200 lowered 12240 largest 3693 other 1027 data 1344 | kept 97938 rounded 98320 peak 103477 temporary 461451 | admitted: kept 97938 B, peak 103477 B, temporary 461451 B
+random dir7 pf8 price-Oz split4 pulse-Oz mix3 pulse-Oz fn:33 | Range guests 8 functions 64 author 10211 lowered 12424 largest 3693 other 1146 data 1344 | kept 100034 rounded 100400 peak 103400 temporary 463990 | admitted: kept 100034 B, peak 103400 B, temporary 463990 B
+indirect-dispatch, five guests | Stock guests 5 functions 6 author 1834 lowered 1834 largest 653 other 650 data 192 | kept 25823 rounded 26000 peak 29692 temporary 265517 | admitted: kept 25823 B, peak 29692 B, temporary 265517 B
+indirect-dispatch, five guests | Range guests 5 functions 6 author 1834 lowered 2272 largest 869 other 650 data 192 | kept 27318 rounded 27504 peak 31149 temporary 267012 | admitted: kept 27318 B, peak 31149 B, temporary 267012 B
+indirect-dispatch, five guests | HostCall guests 5 functions 6 author 1834 lowered 2504 largest 945 other 931 data 192 | kept 31641 rounded 31824 peak 36702 temporary 271570 | admitted: kept 31641 B, peak 36702 B, temporary 271570 B
+indirect-dispatch, eight guests | Stock guests 8 functions 10 author 3390 lowered 3390 largest 653 other 1139 data 192 | kept 29980 rounded 30240 peak 33977 temporary 392554 | admitted: kept 29980 B, peak 33977 B, temporary 392554 B
+indirect-dispatch, eight guests | Range guests 8 functions 10 author 3390 lowered 4221 largest 869 other 1139 data 192 | kept 31908 rounded 32192 peak 35867 temporary 394482 | admitted: kept 31908 B, peak 35867 B, temporary 394482 B
+indirect-dispatch, eight guests | HostCall guests 8 functions 10 author 3390 lowered 4646 largest 945 other 1585 data 192 | kept 40750 rounded 41024 peak 45875 temporary 403559 | admitted: kept 40750 B, peak 45875 B, temporary 403559 B

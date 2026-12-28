@@ -1,0 +1,40 @@
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index 9ac9809..5dee103 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -956,7 +956,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 						static_assert(atomic<uint64>::is_always_lock_free);
+ 						PhysicsUpdateContext::BodyPairQueue &queue = mStep->mBodyPairQueues[mJobIndex];
+ 						const uint32 write_idx = queue.mWriteIdx.load(memory_order_relaxed);
+-						const uint32 read_idx = queue.mReadIdx.load(memory_order_acquire);
++						const uint32 read_idx = queue.mReadIdx.load(memory_order_relaxed);
+ 						const uint32 body_pairs_in_queue = write_idx - read_idx;
+ 						if (body_pairs_in_queue >= mStep->mMaxBodyPairsPerQueue)
+ 						{
+@@ -970,7 +970,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 							const uint64 packed = uint64(inPair.mBodyA.GetIndexAndSequenceNumber())
+ 								| (uint64(inPair.mBodyB.GetIndexAndSequenceNumber()) << 32);
+ 							mStep->mContext->mBodyPairs[slot_idx].mBits.store(packed, memory_order_relaxed);
+-							queue.mWriteIdx.store(write_idx + 1, memory_order_release);
++							queue.mWriteIdx.store(write_idx + 1, memory_order_relaxed);
+ 							if (++mWriteSlot == mStep->mMaxBodyPairsPerQueue)
+ 								mWriteSlot = 0;
+ 						}
+@@ -1011,7 +1011,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 				uint32 pair_idx = queue.mReadIdx.load(memory_order_relaxed);
+ 
+ 				// If the pair hasn't been written yet
+-				if (pair_idx >= queue.mWriteIdx.load(memory_order_acquire))
++				if (pair_idx >= queue.mWriteIdx.load(memory_order_relaxed))
+ 				{
+ 					// Go to the next queue
+ 					read_queue_idx = (read_queue_idx + 1) % ioStep->mBodyPairQueues.size();
+@@ -1043,7 +1043,7 @@ void PhysicsSystem::JobFindCollisions(PhysicsUpdateContext::Step *ioStep, int in
+ 				const BodyPair bp(BodyID(uint32(packed)), BodyID(uint32(packed >> 32)));
+ 
+ 				// Mark this pair as taken
+-				if (queue.mReadIdx.compare_exchange_weak(pair_idx, pair_idx + 1, memory_order_acq_rel, memory_order_acquire))
++				if (queue.mReadIdx.compare_exchange_weak(pair_idx, pair_idx + 1, memory_order_relaxed, memory_order_relaxed))
+ 				{
+ 					// Process the actual body pair
+ 					ProcessBodyPair(contact_allocator, bp);

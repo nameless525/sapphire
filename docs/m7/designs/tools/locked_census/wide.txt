@@ -1,0 +1,103 @@
+Darwin 27.0.0 arm64
+Apple clang version 17.0.0 (clang-1700.6.3.2)
+clang++ -O3 -std=c++17 -Wall -Wextra -Werror -ffp-contract=off wide.cpp
+4/4/2, 8/2, 1/8/1 and 2/8 matched byte for byte
+Python D44 parity for 10 locked rows, staged and final, including ceilings
+Python LC15 post-growth parity for route 9 blocked/open, moved 0/65536 raw
+independent column partitions 401 x 401 passed
+37 packet boundaries, 406 staged exports, 406 x 406 independent cuts passed
+10001 ten-row fixtures passed, including all three eight-row starts
+31 shuffled rounds x 50000 iterations, ns per complete cut
+cut     offset phase   entries  median     p95      max
+1         0    prepare    1     1.483   1.541    1.581
+1         0    fold       1     2.455   2.558    2.625
+1         1    prepare    1     1.484   1.599    1.643
+1         1    fold       1     2.483   2.540    2.595
+1         2    prepare    1     1.484   1.716    1.795
+1         2    fold       1     2.453   2.523    2.589
+1         3    prepare    1     1.483   1.615    1.667
+1         3    fold       1     2.434   2.616    2.739
+1         4    prepare    1     1.484   1.538    1.600
+1         4    fold       1     2.434   2.528    2.677
+1         5    prepare    1     1.484   1.696    1.699
+1         5    fold       1     2.455   2.726    4.519
+1         6    prepare    1     1.484   1.646    1.702
+1         6    fold       1     2.438   2.678    2.696
+1         7    prepare    1     1.483   1.688    1.745
+1         7    fold       1     2.438   2.567    3.074
+1         8    prepare    1     1.483   1.543    1.765
+1         8    fold       1     2.526   2.650    2.822
+1         9    prepare    1     1.484   1.659    1.690
+1         9    fold       1     2.480   2.718    2.824
+2         0    prepare    1     1.640   1.933    1.992
+2         0    fold       1     2.203   2.322    2.412
+2         1    prepare    1     1.639   1.648    1.649
+2         1    fold       1     2.573   2.680    2.684
+2         2    prepare    1     1.640   1.870    1.933
+2         2    fold       1     2.204   2.369    2.472
+2         3    prepare    1     1.639   1.760    1.767
+2         3    fold       1     2.878   2.937    3.082
+2         4    prepare    1     1.640   1.696    1.702
+2         4    fold       1     2.205   2.442    2.498
+2         5    prepare    1     1.639   1.703    1.793
+2         5    fold       1     2.572   2.587    2.857
+2         6    prepare    1     1.639   1.750    1.774
+2         6    fold       1     2.206   2.435    2.583
+2         7    prepare    1     1.640   1.700    1.770
+2         7    fold       1     2.881   2.938    3.165
+2         8    prepare    1     1.640   1.698    1.701
+2         8    fold       1     2.205   2.308    2.341
+3         0    prepare    1     2.511   2.578    2.749
+3         0    fold       1     5.122   5.514    6.099
+3         1    prepare    1     2.517   2.726    2.727
+3         1    fold       1     5.136   5.303    5.313
+3         2    prepare    1     2.506   2.579    2.659
+3         2    fold       1     5.101   5.212    5.280
+3         3    prepare    1     2.508   2.697    2.752
+3         3    fold       1     5.115   5.357    5.412
+3         4    prepare    1     2.515   2.572    2.661
+3         4    fold       1     5.056   5.176    5.427
+3         5    prepare    1     2.517   2.669    2.879
+3         5    fold       1     5.147   5.372    5.412
+3         6    prepare    1     2.516   2.705    2.731
+3         6    fold       1     5.138   5.392    6.310
+3         7    prepare    1     2.511   2.677    2.689
+3         7    fold       1     5.158   5.293    5.695
+4         0    prepare    1     1.924   1.934    1.948
+4         0    fold       1     2.638   2.659    2.668
+4         1    prepare    1     1.924   2.029    2.056
+4         1    fold       1     3.277   3.382    3.661
+4         2    prepare    1     1.924   2.080    2.192
+4         2    fold       1     2.894   2.978    3.002
+4         3    prepare    1     1.924   2.002    2.056
+4         3    fold       1     3.278   3.424    3.928
+4         4    prepare    1     1.924   1.952    1.978
+4         4    fold       1     2.595   2.654    2.657
+4         5    prepare    1     1.923   2.078    3.392
+4         5    fold       1     3.277   3.537    3.588
+4         6    prepare    1     1.925   2.034    2.243
+4         6    fold       1     2.890   3.044    3.092
+4/4       0    prepare    2     3.843   4.084    4.098
+4/4       0    fold       2     5.268   5.518    5.611
+4/4       1    prepare    2     3.842   4.041    4.081
+4/4       1    fold       2     6.582   6.740    6.802
+4/4       2    prepare    2     3.842   4.085    4.432
+4/4       2    fold       2     5.777   6.048    6.115
+8         0    prepare    1     3.652   3.993    4.033
+8         0    fold       1     5.256   5.463    5.570
+8         1    prepare    1     3.747   3.956    3.973
+8         1    fold       1     6.618   6.892    7.033
+8         2    prepare    1     3.652   3.934    3.973
+8         2    fold       1     5.688   5.863    6.651
+4/4/2     0    prepare    3     5.224   5.742    6.367
+4/4/2     0    fold       3     7.226   7.636    8.069
+8/2       0    prepare    2     5.052   5.210    5.700
+8/2       0    fold       2     7.169   7.403    7.495
+2/8       0    prepare    2     5.032   5.238    5.459
+2/8       0    fold       2     7.648   7.902    7.916
+1/8/1     0    prepare    3     5.589   5.790    5.878
+1/8/1     0    fold       3    10.771  11.322   11.999
+1/1/8     0    prepare    3     5.567   5.675    5.683
+1/1/8     0    fold       3     9.748  10.227   10.398
+8/1/1     0    prepare    3     5.629   5.848    7.004
+8/1/1     0    fold       3     9.727   9.907   10.008

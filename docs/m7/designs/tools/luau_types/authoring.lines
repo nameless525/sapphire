@@ -1,0 +1,140 @@
+@ f7bbd50f2db5703b92218380aca003c33fed325cea591b846367f2752072d5b8 8e2ca6842e56a2937c85afa64136841e147cba5ce69a874ca0b46af8146ec9a8
+B1 . --!strict
+B1 . --@sim
+B1 D Rule.when(Events.phase)
+B1 B     :where(function(ev)
+B1 P         return ev.phase == 1 and ev.health > 0
+B1 -     end)
+B1 B     :run(function(ev)
+B1 B         local err = Tx.run(function(tx)
+B1 D             tx:check(Ai.set_brain(ev.actor, "tolling"))
+B1 D             tx:check(Combat.force_move(ev.actor, "phase_shift"))
+B1 -         end)
+B1 -         if err then
+B1 -             return
+B1 -         end
+B1 -     end)
+@ 0d093dfee3fd28ddb597709465e69a2d59df9dfd339ce9b3e079d4ae43fdc3aa dca6466008f6a9cb1aefb9f5bb94dff7927e5c1bc55667332a822d236b953a68
+B2 . --!strict
+B2 . --@sim
+B2 D local state = Save.state("rift_surge", { charges = 0 })
+B2 D local stream = Rng.fork("rift_surge_arc")
+B2 .
+B2 D Rule.when(Events.field_reaction, { reaction = "arcane_overload" }):atomic():run(function(ev)
+B2 D     Query.actors_near(ev.origin, 12, { max_hits = 8 })
+B2 D         :filter_hostile(ev.caster)
+B2 D         :filter_alive()
+B2 B         :each(function(hit)
+B2 D             Combat.damage(hit.actor, 18 + Rng.int(stream, 0, 6), "arcane")
+B2 D             Fields.apply_gauge(hit.actor, "arcane", 128)
+B2 F             state.charges += 1
+B2 -         end)
+B2 - end)
+@ 82a72310fa349c75a61335821cabd8809365868d5978447f672edf74b64ba9eb 3356d27859400833bb121cd8170592aeabaee0e50ff72f07d694a37e876c2530
+B3 . --!strict
+B3 . --@sim
+B3 D local patrol = StateMachine.define("harbor_patrol", {
+B3 F     max_instances = 1,
+B3 F     initial = "watching",
+B3 F     states = {
+B3 F         watching = { next = "done" },
+B3 F         done = { terminal = true },
+B3 -     },
+B3 - })
+B3 .
+B3 D Rule.when(Events.quest_started, { key = "harbor_watch" }):atomic():run(function(ev)
+B3 D     StateMachine.start(patrol, ev.quest)
+B3 - end)
+B3 .
+B3 - local function watching(ev: QuestEvent): boolean
+B3 D     return StateMachine.is(patrol, ev.quest, "watching")
+B3 - end
+B3 .
+B3 - local function finish(ev: QuestEvent)
+B3 D     StateMachine.transition(patrol, ev.quest, "done")
+B3 - end
+B3 .
+B3 D Rule.when(Events.quest_failed, { key = "harbor_watch" }):where(watching):atomic():run(finish)
+B3 D Rule.when(Events.quest_completed, { key = "harbor_watch" }):where(watching):atomic():run(finish)
+@ 2cba6d704cac152504d407d22d6141fe0bc5f1b85d5f6ff07acdbf5822571fb3 6c614da5dac3f20b60afc296f0dee3b8858b94734c6a7e8bc38c757dc0877d14
+B4 . --!strict
+B4 . --@stage
+B4 D Stage.ui.bind_target("hud_target", {
+B4 F     hp = "hp_ratio",
+B4 F     name = "name_loc_id",
+B4 - })
+B5 D Stage.foley.bind_receipt("mug_shatter", {
+B5 F     is_shatter = true,
+B5 F     material = "ceramic_glass",
+B5 F     cue = "tavern_mug_shatter",
+B5 F     max_dist_m = 20,
+B5 F     chatter_ms = 60,
+B5 - })
+B5 .
+B6 D Stage.events.tick_receipts(function(receipts)
+B6 D     local slot = Stage.sim_read.local_slot()
+B6 -     if slot == nil then
+B6 -         return
+B6 -     end
+B6 D     local pending = Stage.sim_read.pending_mandate_for_slot(receipts, slot)
+B6 -     if pending == nil then
+B6 -         return
+B6 -     end
+B6 D     local info = Stage.sim_read.mandate_info(pending)
+B6 -     if info == nil then
+B6 -         return
+B6 -     end
+B6 D     local err = Stage.ui.request_consent_dialog({
+B6 F         kind = "hierarchical_mandate",
+B6 F         mandate = pending,
+B6 F         subject = info.external_party,
+B6 F         player_slot = slot,
+B6 -     })
+B6 -     if err then
+B6 -         return
+B6 -     end
+B6 - end)
+@ 62e926cbe261b627cea9842d99fd18b176078168d6ef4150bd72d63b0a3362ba b71ab424452f8771bc6ef6671642fbf96545a9e3622b7573466bed732acb6bf2
+B7 . --!strict
+B7 . --@cook
+B7 D Define.pack_manifest({
+B7 F     id = "aurelia:isekai",
+B7 F     version = "1.4.0",
+B7 F     mobile_compatible = true,
+B7 F     dependencies = { ["sapphire:core_world"] = "^0.2.0" },
+B7 - })
+B7 D Define.experience_dials({
+B7 F     social_norm_enforcement = "strict_witness_law",
+B7 F     tutorial_hint_mode = "adaptive_contextual",
+B7 F     intimacy_presentation = "fade_to_black",
+B7 - })
+B7 D Define.patch_table("core:loot/vault_chests", {
+B7 F     { op = "ModifyWeightMul", key = "silver_powder", mul = 1.5 },
+B7 - })
+B7 D Stage.define.ui("hud_target", {
+B7 F     anchor = "top_left",
+B7 F     size = { 240, 18 },
+B7 F     radius = 6,
+B7 F     theme_token = "accent_crimson",
+B7 - })
+@ 094c6dea657a83a65617923aa3fc3b7ab133f5c1cbeb8f4c3b70e2a4f8b83438 619ceb3ba7035e1f216b422828c5907f98af4d3f0dd751ebed99c2b0ea560551
+B8 . --!strict
+B8 . --@test
+B8 T Test.case("incapacitated_contact_is_blocked", function(t)
+B8 T     local citizen = t:npc("aria_verified_adult")
+B8 D     local actor = assert(Social.actor(citizen))
+B8 D     t:assert_eq(Actor.citizen(actor), citizen)
+B8 D     t:assert_eq(Stealth.incapacitate(actor, "unconscious", Ticks.min(2)), nil)
+B8 T     t:step_ticks(1)
+B8 D     t:assert_so6_rejected(Social.propose_offer_sheet(t:player_citizen(0), citizen, "marital_union"))
+B8 T     t:stage_step_frame()
+B8 T     t:assert_stage_sim_invariant()
+B8 T     t:assert_zero_fixed_step_allocs()
+B8 T     t:assert_save_invariant()
+B8 T     t:assert_mobile_budget({
+B8 T         max_vm_kib = 1280,
+B8 T         max_base_kib = 52,
+B8 T         max_hook_fuel = 1000,
+B8 T         max_bb_slots = 12,
+B8 -     })
+B8 - end)

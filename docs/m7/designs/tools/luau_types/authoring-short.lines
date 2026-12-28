@@ -1,0 +1,28 @@
+@ a202bc566fcf113eb5a2885de16a187e2b3e13a36735c411fbaa7f195484b8cd a202bc566fcf113eb5a2885de16a187e2b3e13a36735c411fbaa7f195484b8cd
+B1 . --!strict
+B1 . --@sim
+B1 D Rule.when(Events.phase)
+B1 B     :where(function(ev)
+B1 P         return ev.phase == 1 and ev.health > 0
+B1 -     end)
+B1 B     :atomic()
+B1 B     :run(function(ev)
+B1 D         Ai.set_brain(ev.actor, "tolling")
+B1 D         Combat.force_move(ev.actor, "phase_shift")
+B1 -     end)
+@ 1d6c2ba002b9ecccc443e41519fa731aaa0dd89f5d7636d5143a4377067d70e8 eba0cf408ab8dc187737b0fbcd273c0db09f4ae7b42a6862289f152b1d5d0008
+B4 . --!strict
+B4 . --@stage
+B4 D Stage.ui.bind_target("hud_target", {
+B4 F     hp = "hp_ratio",
+B4 F     name = "name_loc_id",
+B4 - })
+B5 D Stage.foley.bind_receipt("mug_shatter", {
+B5 F     is_shatter = true,
+B5 F     material = "ceramic_glass",
+B5 F     cue = "tavern_mug_shatter",
+B5 F     max_dist_m = 20,
+B5 F     chatter_ms = 60,
+B5 - })
+B5 .
+B6 D Stage.ui.bind_consent_prompt("hierarchical_mandate")

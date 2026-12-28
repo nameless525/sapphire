@@ -94,10 +94,12 @@ An earlier version of this design missed the limit over 1 mm on the first seven 
 
 **Drives are the engine's own rule**, not Jolt's motors: each body is turned toward its target in the world's space, and nothing pushes back on its parent. In the benchmark before this, motors by frequency never came back to the pose, and by stiffness only did with two steps.
 
-Two of Jolt's answers aren't used as they are, and a test in `sapphire_jolt_sys` holds each:
+Four of Jolt's answers aren't used as they are. A test in `sapphire_jolt_sys` holds each but the last, which `sapphire_ragdoll`'s `joints_keep_to_their_limits` does:
 
 - Its contact points can miss how deep a limb is across an edge: 3 mm where the limb is 28 mm in. Then its one deepest point is used instead.
 - Its way out of a box with sharp edges is now and then the wrong one. A figure's boxes and its ground's have edges rounded by up to 1 cm.
+- Where two triangles meet, its shortest way out of each may lead over the seam into the other. A limb driven down across a seam went through the ground, and one on top of a wall was thrown off its face. So such a way counts by its length: a limb deep in both goes up.
+- It puts a fifth of what's wrong right in each pass over positions, for contacts and joints alike, and an arm caught under a chest stayed past its limits for most of a second. A figure's joints take a half. Its contacts take a quarter, since Jolt works out a contact's four points from one place, and with more the limb hops.
 
 **Limbs of one character meet each other**, but not a body they're jointed to, nor one they overlap in the character's rest pose. Ragdolls don't meet each other.
 
@@ -112,7 +114,7 @@ Two of Jolt's answers aren't used as they are, and a test in `sapphire_jolt_sys`
 - A mesh's and a height field's data is held twice: by Jolt for its queries, and by Rust for rays, the probe and the tools.
 - A ragdoll's fall is one result per architecture, where the older solver's was one for all. Nothing in the simulation sees it.
 - A ragdoll holds about 280 kB, where the older solver's held about 40, so a fight keeps a few a kind and lends them out. A process may hold 256.
-- A frame of a ragdoll is at most six steps. In a frame of 1/15 s they are longer, and a hard landing may show a limb a few centimetres in the ground for that frame.
+- A frame of a ragdoll is at most six steps. In a frame of 1/15 s they are longer, and a hard landing may show a limb a few centimetres in the ground for that frame, and a joint rest up to about 10° past a limit.
 - The older solver stays in `sapphire_anim` as the reference for tests. When it goes is the owner's decision.
 - Steps of one world run on the calling thread. More threads are a later decision.
 - The digest of a falling pile is pinned for arm64 and for x86-64, where Linux and Windows agree. Both are the same value, so this pile falls alike on both, to the bit. The settled fall of `sapphire_ragdoll`'s `tests/drops.rs` is pinned for arm64 only: x86-64's is unset until CI's Linux and Windows runners have both printed it, and that test fails there until then.

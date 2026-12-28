@@ -7,6 +7,7 @@
 #include "library.h"
 
 #include "ground.h"
+#include "solver.h"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -161,66 +162,6 @@ private:
     uint32 mMasks[SJ_MAX_PARTS] = {};
 };
 
-// Jolt finds where two bodies touch by clipping their faces against each other. For a limb across a box's edge neither
-// face is what touches: the points it leaves may be apart, however deep the limb is, and nothing pushes it out. Without
-// the faces Jolt takes the deepest point alone.
-class Deepest final : public CollideShapeCollector
-{
-public:
-    explicit Deepest(CollideShapeCollector &to) : CollideShapeCollector(to), mTo(to) { }
-    void AddHit(const CollideShapeResult &hit) override
-    {
-        ContactPoints on1, on2;
-        ManifoldBetweenTwoFaces(hit.mContactPointOn1, hit.mContactPointOn2, hit.mPenetrationAxis, cFar, hit.mShape1Face, hit.mShape2Face, on1, on2);
-        Vec3 axis = hit.mPenetrationAxis.NormalizedOr(Vec3::sZero());
-        float deepest = -cFar;
-        for (uint i = 0; i < on1.size(); ++i)
-            deepest = max(deepest, axis.Dot(on1[i] - on2[i]));
-        if (deepest >= hit.mPenetrationDepth - cMissed)
-            mTo.AddHit(hit);
-        else
-        {
-            CollideShapeResult point = hit;
-            point.mShape1Face.clear();
-            point.mShape2Face.clear();
-            mTo.AddHit(point);
-        }
-        if (mTo.ShouldEarlyOut())
-            ForceEarlyOut();
-    }
-
-    static void sCollide(const Body &a, const Body &b, Mat44Arg at_a, Mat44Arg at_b, CollideShapeSettings &settings, CollideShapeCollector &to, const ShapeFilter &filter)
-    {
-        Deepest deepest(to);
-        PhysicsSystem::sDefaultSimCollideBodyVsBody(a, b, at_a, at_b, settings, deepest, filter);
-    }
-
-private:
-    static constexpr float cFar = 1.0f;
-    static constexpr float cMissed = 1.0e-3f;
-    CollideShapeCollector &mTo;
-};
-
-// A fixed number of things that never move.
-template <class T>
-class Row
-{
-public:
-    explicit Row(uint count) : mThings(new T[count]), mCount(count) { }
-    ~Row() { delete[] mThings; }
-    Row(const Row &) = delete;
-    Row &operator=(const Row &) = delete;
-
-    uint size() const { return mCount; }
-    T *begin() const { return mThings; }
-    T *end() const { return mThings + mCount; }
-    T &operator[](uint i) const { return mThings[i]; }
-
-private:
-    T *mThings;
-    uint mCount;
-};
-
 struct Part
 {
     JPH_OVERRIDE_NEW_DELETE
@@ -329,36 +270,11 @@ private:
     std::optional<FirmJoint> mFirm; // what the world holds
 };
 
-// A saved state with no contacts and, with `Global`, no step before it, which is how a world begins.
-class Nothing final : public StateRecorder
-{
-public:
-    explicit Nothing(EStateRecorderState has) : mHas(has) { }
-    void WriteBytes(const void *, size_t) override { }
-    void ReadBytes(void *data, size_t size) override
-    {
-        std::memset(data, 0, size);
-        if (!mBegan)
-        {
-            JPH_ASSERT(size == sizeof(EStateRecorderState));
-            std::memcpy(data, &mHas, sizeof(mHas));
-        }
-        mBegan = true;
-    }
-    bool IsEOF() const override { return false; }
-    bool IsFailed() const override { return false; }
-
-private:
-    EStateRecorderState mHas;
-    bool mBegan = false;
-};
-
-enum : ObjectLayer { cLayerStatic = 0, cLayerMoving = 1 }; // bridge.cpp's
-
 class Figure final : public WorldPart, public ContactListener
 {
 public:
     Figure(WorldView &world, const SjFigure &figure, const SjPartState *rest) :
+        WorldPart(EKind::Figure),
         mSystem(world.System()),
         mParts(figure.part_count),
         mJoints(figure.joint_count)
@@ -597,10 +513,11 @@ private:
 template <class Visit>
 SjStatus WithFigure(uint64_t world, Visit visit)
 {
-    return WithWorld(world, [&visit](WorldView &view) {
-        // Only this file makes a world's part.
-        Figure *figure = static_cast<Figure *>(view.Part());
-        return figure == nullptr ? SjStatus(SJ_NO_FIGURE) : visit(view, *figure);
+    return WithWorld(world, [&visit](WorldView &view) -> SjStatus {
+        WorldPart *part = view.Part();
+        if (part == nullptr || part->GetKind() != WorldPart::EKind::Figure)
+            return SJ_NO_FIGURE;
+        return visit(view, *static_cast<Figure *>(part));
     });
 }
 

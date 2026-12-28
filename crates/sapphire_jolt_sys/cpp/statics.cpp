@@ -1605,6 +1605,8 @@ SjStatus Hand(const Shape *shape, const SjShape **out, Triangles *mesh = nullptr
 
 } // namespace
 
+const Shape *ShapeOf(const SjShape *shape) { return shape->shape; }
+
 void RegisterTriangles()
 {
     for (EShapeSubType convex : { EShapeSubType::Box, EShapeSubType::Sphere, EShapeSubType::Capsule })

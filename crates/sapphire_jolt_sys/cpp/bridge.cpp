@@ -161,7 +161,7 @@ private:
 
 // Every temporary block one collision step of rigid bodies takes, at its largest. In the order of
 // PhysicsSystem::Update: ContactConstraintManager, IslandBuilder and LargeIslandSplitter. No constraints, soft bodies
-// or continuous collision: a figure adds its own.
+// or continuous collision: a part adds its own.
 size_t StepMemory(const SjWorldConfig &config, const PhysicsSettings &settings)
 {
     size_t bodies = config.max_bodies;
@@ -194,21 +194,27 @@ size_t StepMemory(const SjWorldConfig &config, const PhysicsSettings &settings)
 
 // ---- Layers: what stands still and what moves
 
-enum : ObjectLayer { cLayerStatic = 0, cLayerMoving = 1 };
 enum : BroadPhaseLayer::Type { cTreeStatic = 0, cTreeMoving = 1, cTreeCount = 2 };
 
 struct Layers final : public BroadPhaseLayerInterface, public ObjectVsBroadPhaseLayerFilter, public ObjectLayerPairFilter
 {
+    bool IsStatic(ObjectLayer layer) const { return groups == nullptr ? layer == cLayerStatic : layer >= groups->first_static; }
+
     uint GetNumBroadPhaseLayers() const override { return cTreeCount; }
     BroadPhaseLayer GetBroadPhaseLayer(ObjectLayer layer) const override
     {
-        return BroadPhaseLayer(layer == cLayerStatic ? cTreeStatic : cTreeMoving);
+        return BroadPhaseLayer(IsStatic(layer) ? cTreeStatic : cTreeMoving);
     }
     bool ShouldCollide(ObjectLayer layer, BroadPhaseLayer tree) const override
     {
-        return layer != cLayerStatic || tree != BroadPhaseLayer(cTreeStatic);
+        return !IsStatic(layer) || tree != BroadPhaseLayer(cTreeStatic);
     }
-    bool ShouldCollide(ObjectLayer a, ObjectLayer b) const override { return a != cLayerStatic || b != cLayerStatic; }
+    bool ShouldCollide(ObjectLayer a, ObjectLayer b) const override
+    {
+        return !(IsStatic(a) && IsStatic(b)) && (groups == nullptr || groups->Meet(a, b));
+    }
+
+    const GroupTable *groups = nullptr; // a part's, or none
 };
 
 // ---- Worlds
@@ -255,6 +261,7 @@ struct World final : public WorldView
     PhysicsSystem &System() override { return system; }
     WorldPart *Part() override { return part; }
     void SetPart(WorldPart *in_part) override { part = in_part; }
+    void SetGroups(const GroupTable *groups) override { layers.groups = groups; }
     void Reserve(size_t bytes) override { temp.Reserve(bytes); }
     void Step(float seconds, SjStepReport &out) override
     {
@@ -263,6 +270,8 @@ struct World final : public WorldView
         out.active_bodies = system.GetNumActiveBodies(EBodyType::RigidBody);
         out.temp_peak = temp.GetPeak();
         out.temp_capacity = temp.GetSize();
+        if (part != nullptr)
+            part->OnStepped();
     }
 
     SjWorldConfig config;
@@ -374,16 +383,6 @@ bool IsValid(const SjPose &pose)
         && std::abs(LengthSquared(pose.rotation) - 1.0f) <= 1.0e-5f;
 }
 
-// Jolt's own limits for a body, past which it would cut the velocity: refused, so what's set is what's read back.
-constexpr float cMaxLinear = 500.0f;
-constexpr float cMaxAngular = 0.25f * JPH_PI * 60.0f;
-
-bool IsValid(const SjVelocity &velocity)
-{
-    return Within(velocity.linear, cMaxLinear) && LengthSquared(velocity.linear) <= cMaxLinear * cMaxLinear
-        && Within(velocity.angular, cMaxAngular) && LengthSquared(velocity.angular) <= cMaxAngular * cMaxAngular;
-}
-
 bool IsValid(const SjWorldConfig &config)
 {
     return config.max_bodies >= 1 && config.max_bodies <= 65536
@@ -394,13 +393,7 @@ bool IsValid(const SjWorldConfig &config)
 
 bool IsValid(const SjBodyDesc &desc)
 {
-    if (desc.shape > SJ_CAPSULE || desc.motion > SJ_DYNAMIC || !IsValid(desc.pose))
-        return false;
-    uint sizes = desc.shape == SJ_BOX ? 3 : desc.shape == SJ_SPHERE ? 1 : 2;
-    for (uint i = 0; i < 3; ++i)
-        if (!(i < sizes ? desc.size[i] >= 1.0e-3f && desc.size[i] <= 1.0e4f : desc.size[i] == 0.0f))
-            return false;
-    return true;
+    return desc.motion <= SJ_DYNAMIC && IsValid(desc.pose) && IsSize(desc.shape, desc.size);
 }
 
 Quat ToQuat(const SjPose &pose) { return Quat(pose.rotation[0], pose.rotation[1], pose.rotation[2], pose.rotation[3]); }
@@ -451,6 +444,23 @@ bool Fuses(T e)
 } // namespace
 
 std::atomic<uint64> gHeld { 0 };
+
+bool IsSize(uint32_t shape, const float (&size)[3])
+{
+    if (shape > SJ_CAPSULE)
+        return false;
+    uint sizes = shape == SJ_BOX ? 3 : shape == SJ_SPHERE ? 1 : 2;
+    for (uint i = 0; i < 3; ++i)
+        if (!(i < sizes ? size[i] >= 1.0e-3f && size[i] <= 1.0e4f : size[i] == 0.0f))
+            return false;
+    return true;
+}
+
+bool IsValid(const SjVelocity &velocity)
+{
+    return Within(velocity.linear, cMaxLinear) && LengthSquared(velocity.linear) <= cMaxLinear * cMaxLinear
+        && Within(velocity.angular, cMaxAngular) && LengthSquared(velocity.angular) <= cMaxAngular * cMaxAngular;
+}
 
 SjStatus Running()
 {
@@ -679,7 +689,7 @@ SjStatus sj_body_add(uint64_t world, const SjBodyDesc *desc, uint64_t *out_body)
     if (in.status != SJ_OK)
         return in.status;
     World &into = *in.world;
-    if (into.part != nullptr || into.made.size() >= into.config.max_bodies) // a figure tells its bodies by their groups
+    if (into.part != nullptr || into.made.size() >= into.config.max_bodies) // a part's bodies are its own
         return SJ_WORLD_FULL;
 
     Ref<Shape> shape;

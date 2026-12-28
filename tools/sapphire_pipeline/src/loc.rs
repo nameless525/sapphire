@@ -364,7 +364,25 @@ impl Builder {
                     let key = match variant.key {
                         ast::VariantKey::Identifier { name } => VariantKey::Name(self.intern(name)),
                         ast::VariantKey::NumberLiteral { value } => {
-                            VariantKey::Number(self.number(place, value)?.0)
+                            let number = self.number(place, value)?.0;
+                            // An integer key must not silently become its neighbor in the cooked table.
+                            if number.fract() == 0. {
+                                let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+                                let digits = whole.trim_start_matches('-').trim_start_matches('0');
+                                let digits = if digits.is_empty() { "0" } else { digits };
+                                if !fraction.trim_matches('0').is_empty()
+                                    || format!("{:.0}", number.abs()) != digits
+                                {
+                                    return Err(LocCookError::BadNumber {
+                                        path: place.path.to_owned(),
+                                        key: place.key.to_owned(),
+                                        problem: format!(
+                                            "variant key `{value}` cannot be represented exactly"
+                                        ),
+                                    });
+                                }
+                            }
+                            VariantKey::Number(number)
                         }
                     };
                     lowered.push(Variant { key, pattern: self.pattern(place, &variant.value)? });

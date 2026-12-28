@@ -40,26 +40,40 @@ pub fn durable_replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// returns an error gets the temp cleaned up; one that panics is a process dying there, and
 /// leaves it.
 pub fn durable_replace_with(target: &Path, bytes: &[u8], steps: &mut impl ReplaceSteps) -> io::Result<()> {
+    publish_with(target, bytes, steps)?;
+    steps.sync_dir(containing_dir(target))
+}
+
+/// Publish a fully flushed file. The caller separately flushes the parent directory, which can
+/// fail after the complete file has become visible.
+pub(crate) fn publish_with(target: &Path, bytes: &[u8], steps: &mut impl ReplaceSteps) -> io::Result<()> {
     let temp = target.with_added_extension("tmp");
     let replaced = replace(&temp, target, bytes, steps);
     if replaced.is_err() {
-        // Gone already if only the directory's flush failed, and the next write overwrites it if
-        // this fails too, so there's nothing to report.
+        // The next attempt overwrites the temp if cleanup fails too.
         let _ = fs::remove_file(&temp);
     }
     replaced
 }
 
 /// Writes `bytes` into `target` at `at`, after cutting anything past `at`, then flushes it, and the directory
-/// too if `target` is new: a file that only grows, whose reader knows how long it should be (a playtest's run
-/// and its frames, M4 F3). `at` past the file's end is refused, as a file shorter than its writer thinks.
+/// too for the initial write at offset zero (including retries). For a file that only grows, whose reader
+/// knows how long it should be (a playtest's run and its frames, M4 F3). An offset past the end is refused.
 ///
 /// A kill or a power cut leaves the first `at` bytes as they were, and any of `bytes`, perhaps only their
 /// first part. A call that fails may have written some of them; the next call at the same `at` cuts them.
 /// The flushes are [`durable_replace`]'s, and stop where its table says.
 pub fn durable_append(target: &Path, at: u64, bytes: &[u8]) -> io::Result<()> {
-    let new = !target.exists();
-    let mut file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(target)?;
+    append_with(target, at, bytes, sync_dir)
+}
+
+fn append_with(
+    target: &Path,
+    at: u64,
+    bytes: &[u8],
+    flush: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().create(at == 0).truncate(false).write(true).open(target)?;
     let length = file.metadata()?.len();
     if length < at {
         return Err(io::Error::new(
@@ -72,7 +86,7 @@ pub fn durable_append(target: &Path, at: u64, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    if new { sync_dir(containing_dir(target)) } else { Ok(()) }
+    if at == 0 { flush(containing_dir(target)) } else { Ok(()) }
 }
 
 /// Moves `file`'s writes to its disk for a commit that follows to make lasting (M6 K2d): a file that matters only
@@ -132,12 +146,11 @@ fn replace(temp: &Path, target: &Path, bytes: &[u8], steps: &mut impl ReplaceSte
     steps.sync_temp(&file)?;
     // Windows can't rename a file that's still open.
     drop(file);
-    steps.rename(temp, target)?;
-    steps.sync_dir(containing_dir(target))
+    steps.rename(temp, target)
 }
 
 /// The directory holding `file`. `Path::parent` of a bare name is empty, which no OS opens.
-fn containing_dir(file: &Path) -> &Path {
+pub(crate) fn containing_dir(file: &Path) -> &Path {
     file.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
@@ -424,6 +437,25 @@ mod tests {
     fn a_bare_file_name_lives_in_the_current_directory() {
         assert_eq!(containing_dir(Path::new("save")), Path::new("."));
         assert_eq!(containing_dir(Path::new("user/save")), Path::new("user"));
+    }
+
+    #[test]
+    fn a_retry_at_zero_still_flushes_the_directory() {
+        let dir = TestDir::new("append-retry");
+        let path = dir.file();
+        assert!(durable_append(&path, 5, b"tail").is_err());
+        assert!(!path.exists());
+        File::create(&path).unwrap();
+        let mut flushes = 0;
+        let mut flush = |parent: &Path| {
+            assert_eq!(Some(parent), path.parent());
+            flushes += 1;
+            Ok(())
+        };
+        append_with(&path, 0, b"start", &mut flush).unwrap();
+        append_with(&path, 5, b"tail", &mut flush).unwrap();
+        assert_eq!(flushes, 1);
+        assert_eq!(fs::read(path).unwrap(), b"starttail");
     }
 
     /// An append makes the file, grows it where it's told, cuts what a torn write left past there, and refuses

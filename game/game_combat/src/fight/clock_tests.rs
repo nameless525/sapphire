@@ -328,7 +328,7 @@ fn the_scenes_world_clock_keeps_with_a_fights_slow_motion() {
     }
     assert!(slowed > 0, "the fight slowed");
     assert!(
-        fight.scene.show.slow_motion.is_none(),
+        fight.scene.show.slow_motion.iter().all(Option::is_none),
         "and it ended within the recording: {:?}",
         fight.scene.show.slow_motion
     );
@@ -520,4 +520,53 @@ fn a_trail_leaves_the_sword_as_drawn_and_a_hitstop_holds_it() {
     scene.follow_simulation(combat.simulation(), combat.cast());
     assert!(!scene.show.cues.as_ref().expect("on").trails_are_running(), "the last fight's trail has gone");
     assert!(trail_frame(&mut scene, &clips, 1.0).points.is_empty(), "and so has its strip");
+}
+
+#[test]
+fn overlapping_dodge_and_cinematic_scales_keep_fractional_subticks() {
+    use sapphire_gameplay::{SimConfig, TickActions};
+    use sapphire_timeline::{Beat, BeatKind, TimelineSimulation};
+
+    for (per_mille, ticks) in [(500, 61), (333, 61), (4, 61), (333, 30)] {
+        let mut scene =
+            Scene::with_character(MeshHandle::from_raw(0), [[-0.5, 0.0, -0.5], [0.5, 1.8, 0.5]], false);
+        let mut show = FightShow::default();
+        let mut simulation = Simulation::new(SimConfig::default());
+        let id = simulation
+            .add_timeline(TimelineSimulation {
+                ticks,
+                beats: vec![Beat { tick: 0, what: BeatKind::Scale { per_mille } }],
+            })
+            .expect("timeline");
+        simulation.play_timeline(id).expect("started");
+        simulation.request_slow_motion(200, 60);
+        for _ in 0..64 {
+            scene.step();
+            simulation.step(&TickActions::NEUTRAL);
+            show.follow_slow_motion(&mut scene, &simulation);
+            let world = &simulation.world().resource::<WorldClock>().0;
+            let shown = &scene.world().resource::<WorldClock>().0;
+            assert_eq!(shown.effective_scale(), world.effective_scale());
+            assert_eq!(shown.last_delta(), world.last_delta());
+            assert_eq!(shown.now(), world.now());
+        }
+    }
+}
+
+#[test]
+fn the_fights_scale_change_is_atomic_at_capacity() {
+    let mut scene =
+        Scene::with_character(MeshHandle::from_raw(0), [[-0.5, 0.0, -0.5], [0.5, 1.8, 0.5]], false);
+    let mut show = FightShow::default();
+    let mut simulation = Simulation::new(sapphire_gameplay::SimConfig::default());
+    for _ in 1..ScaledClock::SCALE_CAPACITY {
+        scene.world_clock_mut().0.push_scale(ScaleSource::Debug, 1000).expect("room");
+    }
+    simulation.world_clock_mut().0.push_scale(ScaleSource::Cinematic, 333).expect("room");
+    show.follow_slow_motion(&mut scene, &simulation);
+    let before = scene.world().resource::<WorldClock>().0.clone();
+    assert_eq!(before.scales().len(), ScaledClock::SCALE_CAPACITY);
+    simulation.world_clock_mut().0.push_scale(ScaleSource::PerfectDodge, 200).expect("room");
+    show.follow_slow_motion(&mut scene, &simulation);
+    assert_eq!(scene.world().resource::<WorldClock>().0, before);
 }

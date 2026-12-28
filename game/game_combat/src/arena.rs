@@ -1704,6 +1704,12 @@ impl ArenaActors {
         self.kinds.iter().find(|kind| kind.set == set).map(|kind| kind.name.as_str())
     }
 
+    /// The player's current and maximum health, from the same step as the HUD.
+    pub(crate) fn player_health(&self) -> Option<(u32, u32)> {
+        let fighter = &self.player_seen()?.fighter;
+        Some((fighter.health(), fighter.max_health()))
+    }
+
     /// What the HUD shows of the fighters, once a fight has stepped: the foe the player has whole, and of
     /// the others standing against it, as many bars as it has room for, in their places' order.
     pub(crate) fn hud_values(&self) -> Option<HudValues> {
@@ -3006,6 +3012,7 @@ mod tests {
         let values = actors.hud_values().expect("a fight");
         assert_eq!(values.player.hp, 1.0);
         assert_eq!(values.player.hp_points, Some(300));
+        assert_eq!(actors.player_health(), Some((300, 300)));
         let enemy = values.enemy.expect("there");
         assert_eq!((enemy.hp, enemy.poise, enemy.hp_points), (1.0, 1.0, None));
         // A built-in fight starts the player's meter full, with what its set's ultimate costs.
@@ -3027,6 +3034,7 @@ mod tests {
         assert!(player.health() < 300, "the overhead landed");
         assert_eq!(hurt.player.hp, player.health() as f32 / 300.0);
         assert_eq!(hurt.player.hp_points, Some(player.health()));
+        assert_eq!(actors.player_health(), Some((player.health(), player.max_health())));
         assert_eq!(hurt.player.poise, player.poise() as f32 / player.max_poise() as f32);
     }
 

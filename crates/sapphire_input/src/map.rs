@@ -315,7 +315,7 @@ fn compile(document: InputBindings, mut virtuals: Vec<String>) -> Result<InputMa
                 names.push(name);
             }
             if let Source::Key(key) = &binding.source
-                && usize::from(key.scancode().0) >= crate::devices::KEY_COUNT
+                && !key.is_supported()
             {
                 return Err(invalid("key HID usage is outside the supported 0..512 scancode range"));
             }

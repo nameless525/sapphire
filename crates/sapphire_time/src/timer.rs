@@ -200,6 +200,7 @@ mod tests {
     fn real_clock_is_a_clock() {
         let mut real = RealClock::new();
         let timer = Timer::start(&real, SimDuration::from_ticks(1_000_000));
+        assert_eq!(timer.remaining(&real), SimDuration::from_ticks(1_000_000));
         real.update();
         assert!(!timer.is_finished(&real));
         assert_eq!(Clock::now(&real), SimTime::ZERO + SimDuration::from_duration(real.elapsed()));

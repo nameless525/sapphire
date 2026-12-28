@@ -44,6 +44,12 @@ pub struct WindowMetrics {
 }
 
 impl WindowMetrics {
+    /// Give egui, screen layout and pointer conversion the same native scale.
+    pub(crate) fn normalized(mut self) -> Self {
+        self.display_scale = if self.display_scale.is_finite() { self.display_scale.max(0.25) } else { 1.0 };
+        self
+    }
+
     /// The metrics of `window` now.
     pub fn of(window: &Window, focused: bool) -> Self {
         Self {
@@ -596,6 +602,17 @@ mod tests {
         };
         input.set_metrics(&metrics, 2.0);
         input
+    }
+
+    #[test]
+    fn the_native_scale_round_trips_the_pointer() {
+        let mut input = EguiInput::default();
+        for scale in [0.0, 0.125, 1.5, f32::NAN, f32::INFINITY] {
+            let metrics = WindowMetrics::offscreen(800, 600, scale).normalized();
+            input.set_metrics(&metrics, metrics.display_scale);
+            let pixels = 80.0 * metrics.display_scale;
+            assert_eq!(input.to_points(pixels, pixels), egui::pos2(80.0, 80.0));
+        }
     }
 
     /// The next pass's events.

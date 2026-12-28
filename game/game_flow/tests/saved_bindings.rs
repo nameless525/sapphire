@@ -50,6 +50,7 @@ fn remapped_bindings_survive_a_restart_over_the_games_document() {
     assert_eq!(loaded.value, settings);
     let map = loaded.value.bindings_over(&default_bindings().unwrap());
     assert_eq!(source_of(&map, "dodge.keyboard"), Source::Key(Key::Space));
+    assert_eq!(source_of(&map, "jump.keyboard"), Source::Key(Key::LeftShift));
     assert_eq!(
         source_of(&map, "dodge.gamepad"),
         Source::Pad(PadButton::South),
@@ -89,4 +90,28 @@ fn a_broken_saved_binding_is_dropped_and_the_rest_stay() {
     let map = saved.bindings_over(&base);
     assert_eq!(source_of(&map, "light.keyboard"), Source::Key(Key::J));
     assert_eq!(source_of(&map, "jump.keyboard"), Source::Key(Key::F));
+}
+
+#[test]
+fn numeric_keys_cannot_steal_reserved_controls_or_invalidate_other_remaps() {
+    let file_dir = Dir::new("hid");
+    let file = file_dir.file();
+    for code in [Key::Escape.scancode().0, 282, 512] {
+        let saved = PlayerSettings {
+            remapped: vec![
+                Remapped {
+                    binding: "jump.keyboard".to_owned(),
+                    source: Source::Key(Key::Hid(Key::F.scancode().0)),
+                },
+                Remapped { binding: "light.keyboard".to_owned(), source: Source::Key(Key::Hid(code)) },
+            ],
+            ..PlayerSettings::default()
+        };
+        file.write(&file.snapshot(&saved).unwrap()).unwrap();
+        let loaded = file.load();
+        assert_eq!(loaded.value, saved);
+        let map = loaded.value.bindings_over(&default_bindings().unwrap());
+        assert_eq!(source_of(&map, "light.keyboard"), Source::Key(Key::J));
+        assert_eq!(source_of(&map, "jump.keyboard"), Source::Key(Key::F));
+    }
 }

@@ -361,14 +361,14 @@ impl Screens {
         let mut checked: BTreeSet<(&str, &str)> = BTreeSet::new();
         for shown in self.shown() {
             let (Some(list), Some(shows)) = (shown.families, &shown.shows) else { continue };
+            let chain =
+                chains.iter().flat_map(|chains| &chains.chains).find(|chain| chain.name == shown.role);
+            let Some(chain) = chain else {
+                return Err(Box::new(ScreenError::NoChain { role: shown.role.to_owned() }));
+            };
             if checked.insert((shown.locale, shown.role)) {
                 let names =
                     |family: &String| (shown.locale.to_owned(), shown.role.to_owned(), family.clone());
-                let chain =
-                    chains.iter().flat_map(|chains| &chains.chains).find(|chain| chain.name == shown.role);
-                let Some(chain) = chain else {
-                    return Err(Box::new(ScreenError::NoChain { role: shown.role.to_owned() }));
-                };
                 for family in list {
                     let (locale, role, name) = names(family);
                     let held = of_family(family);
@@ -380,7 +380,11 @@ impl Screens {
                     }
                 }
             }
-            let list_fonts: Vec<usize> = list.iter().flat_map(|family| of_family(family)).collect();
+            let list_fonts: Vec<usize> = list
+                .iter()
+                .flat_map(|family| of_family(family))
+                .filter(|&at| chain.fonts.contains(&fonts[at].0))
+                .collect();
             for &character in &shows.characters {
                 if character.is_control() || list_fonts.iter().any(|&at| font::covers(&opened[at], character))
                 {

@@ -10,7 +10,6 @@
 
 use sapphire_assets::ui::UiInset;
 use sapphire_look::UiQuad;
-use sapphire_math::Vec2;
 
 use super::paint::{on_screen, snapped};
 use super::{UiNodeId, UiTree};
@@ -48,6 +47,15 @@ pub(super) fn quad(rect: crate::layout::Rect, opacity: f32) -> UiQuad {
     UiQuad::picture(rect.min.to_array(), [size.x, 0.0], [0.0, size.y], opacity)
 }
 
+/// The quad and its camera request must agree even when an edge rounds to zero.
+pub(super) fn picture(node: &super::Node, scale: f32) -> Option<(crate::layout::Rect, (u32, u32))> {
+    let rect = snapped(node.rect, scale);
+    let placed = node.placed.rect(rect);
+    let pixels = |points: f32| (points * scale).round().max(0.0) as u32;
+    let size = (pixels(placed.width()), pixels(placed.height()));
+    (size.0 != 0 && size.1 != 0).then_some((rect, size))
+}
+
 impl UiTree {
     /// The insets the last draw showed, in drawing order. A node hidden, transparent, off screen or
     /// outside its mask shows none, as [`UiTree::draw`] draws none for it.
@@ -59,14 +67,7 @@ impl UiTree {
             if !node.visible || !shows {
                 return None;
             }
-            // The picture's quad, as `draw` places it: on the plate's whole pixels.
-            let drawn = node.placed.rect(snapped(node.rect, scale));
-            let size = drawn.max - drawn.min;
-            let pixels = |points: f32| (points * scale).round().max(0.0) as u32;
-            let size = (pixels(size.x), pixels(size.y));
-            if size.0 == 0 || size.1 == 0 {
-                return None;
-            }
+            let (_, size) = picture(node, scale)?;
             let yaw = inset.yaw.rem_euclid(360.0);
             Some(UiInsetShot { node: UiNodeId(at as u32), setup: &inset.setup, yaw, size })
         })
@@ -77,6 +78,19 @@ impl UiTree {
     #[must_use]
     pub fn holds_insets(&self) -> bool {
         self.nodes.iter().any(|node| node.inset.is_some())
+    }
+
+    /// Starts a new view of an existing showcase at the angle the player left it.
+    pub fn set_inset_yaw(&mut self, number: u16, yaw: f32) {
+        if yaw.is_finite()
+            && let Some(inset) = self
+                .nodes
+                .iter_mut()
+                .filter_map(|node| node.inset.as_mut())
+                .find(|inset| inset.setup.inset == number)
+        {
+            inset.yaw = yaw.rem_euclid(360.0);
+        }
     }
 
     /// Turns every inset shown by `across` of a drag over its whole width: a stick's x, from -1 to 1, times
@@ -90,18 +104,6 @@ impl UiTree {
                 inset.yaw = (inset.yaw + across * inset.setup.turn).rem_euclid(360.0);
             }
         }
-    }
-
-    /// The topmost inset under `point`, by the last frame's picture.
-    pub(super) fn inset_at(&self, point: Vec2) -> Option<u32> {
-        (0..self.nodes.len()).rev().find_map(|at| {
-            let node = &self.nodes[at];
-            let inside = node.screen.contains(point)
-                && node.own_mask.is_none_or(|[x0, y0, x1, y1]| {
-                    point.x >= x0 && point.y >= y0 && point.x <= x1 && point.y <= y1
-                });
-            (node.inset.is_some() && node.visible && node.final_opacity > 0.0 && inside).then_some(at as u32)
-        })
     }
 
     /// Inset `node`'s yaw, `moved` points across from where a drag started at `start` degrees.

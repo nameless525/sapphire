@@ -169,6 +169,7 @@ impl TierFollower {
     /// (`FightShow::hold_trip_for_tier`). Returns how to pace frames when that changed.
     pub fn frame(&mut self, stage: &mut Stage<GameShow>, reading: ThermalReading) -> Option<Pacing> {
         stage.thermal = self.graphics.heat(reading);
+        stage.quality.set_resolution_cap(self.graphics.cap());
         stage.prepare_tier_change();
         if stage.show.holds_still()
             && let Some(tier) = stage.take_tier_change()

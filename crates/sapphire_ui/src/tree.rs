@@ -67,6 +67,7 @@ mod scroll;
 mod style;
 
 use std::any::TypeId;
+use std::collections::BTreeMap;
 
 use sapphire_assets::font::Font;
 use sapphire_assets::ui::{
@@ -391,7 +392,9 @@ impl UiTree {
         if let Some(issue) = document.issues().into_iter().next() {
             return Err(issue.into());
         }
-        let order = drawing_order(document);
+        let names: BTreeMap<_, _> =
+            document.nodes.iter().enumerate().map(|(at, node)| (node.name.as_str(), at)).collect();
+        let order = drawing_order(document, &names);
         let mut taffy: TaffyTree<u32> = TaffyTree::with_capacity(document.nodes.len());
         // Points, snapped as they draw, so a layout is the same at any scale.
         taffy.disable_rounding();
@@ -400,9 +403,7 @@ impl UiTree {
         let mut parents: Vec<Option<u32>> = vec![None; document.nodes.len()];
         for (at, &source) in order.iter().enumerate() {
             let node = &document.nodes[source];
-            let parent = node.parent.as_deref().and_then(|name| {
-                document.nodes.iter().position(|other| other.name == name).and_then(|at| parents[at])
-            });
+            let parent = node.parent.as_deref().and_then(|name| parents[names[name]]);
             parents[source] = Some(at as u32);
             let style = style::taffy_style(&node.layout, Insets::default());
             let id = if node.text.is_some() {
@@ -468,7 +469,7 @@ impl UiTree {
         }
         let root =
             nodes.first().map(|node| node.id).ok_or_else(|| UiTreeError::Layout("no root".to_owned()))?;
-        let at_name = |name: &str| parents[document.nodes.iter().position(|node| node.name == name)?];
+        let at_name = |name: &str| parents[*names.get(name)?];
         let mut focusable = Vec::new();
         let mut first = None;
         for (at, &source) in order.iter().enumerate() {
@@ -548,6 +549,9 @@ impl UiTree {
     /// frame on whole pixels. Whatever drew under it shows nowhere, so a stack of screens can leave it out.
     #[must_use]
     pub fn covers_frame(&self) -> bool {
+        if self.metrics.is_none() || self.size.min_element() <= 0. {
+            return false;
+        }
         let Some(root) = self.nodes.first().filter(|root| root.parent.is_none()) else { return false };
         let Some(look) = self.look_of(0) else { return false };
         let opaque = match look.fill {
@@ -594,7 +598,11 @@ impl UiTree {
     /// Gives the screen's machine an event. Whether it moved: an event with no transition from the
     /// current state does nothing.
     pub fn fire(&mut self, event: &str, now: Timestamp) -> bool {
-        self.player.fire(event, now, &mut self.nodes)
+        let fired = self.player.fire(event, now, &mut self.nodes);
+        if !self.player.accepts_input() {
+            self.cancel_pointer();
+        }
+        fired
     }
 
     /// The state the screen's machine is in, if the document has one.
@@ -659,8 +667,10 @@ impl UiTree {
     pub fn overflowing(&self) -> Vec<(&str, &str)> {
         const SLACK: f32 = 0.5;
         let mut found = Vec::new();
-        for node in self.nodes.iter().filter(|node| node.text.is_some() && node.visible) {
-            let rect = node.rect;
+        for node in self.nodes.iter().filter(|node| node.visible) {
+            let Some(text) = &node.text else { continue };
+            let mut rect = node.rect;
+            rect.max = rect.max.max(node.content.min + Vec2::from_array(text.shaped));
             let (mut along_x, mut along_y) = (true, true);
             let mut holder = node.parent;
             let mut left = None;
@@ -709,6 +719,7 @@ impl UiTree {
         self.read_model(frame);
         self.resolve_strings(frame.loc);
         let metrics = UiMetrics { scale: frame.metrics.pixels_per_point(), ..frame.metrics };
+        let initial = self.metrics.is_none();
         if self.metrics != Some(metrics) {
             self.metrics = Some(metrics);
             self.follow_metrics(metrics);
@@ -718,9 +729,20 @@ impl UiTree {
         if self.dirty {
             self.dirty = false;
             self.lay_out(fonts);
+            for node in &mut self.nodes {
+                if let Some(scroll) = &mut node.scroll {
+                    scroll.constrain(frame.now);
+                }
+            }
         }
         self.resolve(frame.now);
+        let previous = self.focus;
         self.settle_focus();
+        if (initial || self.focus != previous)
+            && let Some(focus) = self.focus
+        {
+            self.reveal(focus, frame.now);
+        }
         self.stats.playing = self.player.playing() as u32;
         self.stats.problems = self.problems.len() as u32;
         self.update_cost = stopwatch.elapsed();
@@ -900,16 +922,27 @@ impl UiTree {
                 }
                 node.failed = node.binds.iter().any(|bind| bind.failed) || text.has_problem();
             }
-            let args: Vec<Arg<'_>> = text.args.iter().map(|arg| (&*arg.name, arg.value())).collect();
+            // A changing counter or label can borrow the usual few arguments on the stack.
+            let mut inline = [("", sapphire_loc::Value::Integer(0)); 8];
+            let extra: Vec<Arg<'_>>;
+            let values = text.args.iter().map(|arg| (&*arg.name, arg.value()));
+            let args = if let Some(slice) = inline.get_mut(..text.args.len()) {
+                for (dest, arg) in slice.iter_mut().zip(values) {
+                    *dest = arg;
+                }
+                &*slice
+            } else {
+                extra = values.collect();
+                &extra[..]
+            };
             let mut shown = std::mem::take(&mut text.resolved);
-            let resolved = loc.resolve(text.current_key(), &args, scratch);
+            let resolved = loc.resolve(text.current_key(), args, scratch);
             if resolved != shown {
                 shown.clear();
                 shown.push_str(resolved);
                 self.taffy.mark_dirty(node.id).expect("the tree's own node");
                 self.dirty = true;
             }
-            drop(args);
             text.resolved = shown;
         }
     }
@@ -1023,6 +1056,10 @@ impl UiTree {
                 node.rect.max - Vec2::new(layout.padding.right, layout.padding.bottom),
             );
             node.visible = parent_visible && node.shown;
+            if let Some(text) = &mut node.text {
+                text.wrap_width = (layout.size.width - layout.padding.left - layout.padding.right).max(0.);
+                text.shaped = [0.; 2];
+            }
         }
         self.measure_scrollers();
     }
@@ -1126,20 +1163,23 @@ impl UiTree {
                         &mut list.quads,
                     );
                 }
-                if let Some(inset) = &node.inset {
-                    let rect = paint::snapped(node.rect, scale);
+                if let Some(inset) = &node.inset
+                    && let Some((rect, _)) = inset::picture(node, scale)
+                {
                     list.push_inset_quad(inset.setup.inset, inset::quad(rect, node.final_opacity));
                 }
             }
-            if let Some(text) = &node.text
+            let node = &mut self.nodes[at];
+            if let Some(text) = &mut node.text
                 && let Some(family) = text.family
             {
                 let UiFonts { text: system, atlas: glyphs, families, locale, warm_left, .. } = fonts;
                 let times = self.text_scale * node.bound_text_scale;
                 let style =
                     text_style(&self.styles[usize::from(text.style)], times, families, family, locale);
-                let width = text.wrap.then_some(node.content.width());
+                let width = text.wrap.then_some(text.wrap_width);
                 let shaped = system.shape(&text.resolved, &style, scale, width);
+                text.shaped = [shaped.width / scale, shaped.height / scale];
                 if shows {
                     let origin = node.content.min;
                     if let Some(shadow) = &text.shadow {
@@ -1150,8 +1190,8 @@ impl UiTree {
                     }
                     let color = crate::paint::faded(text.color, node.final_opacity);
                     glyphs.draw(shaped, origin.to_array(), scale, color, list);
-                } else {
-                    // On its way in: the frame it shows has nothing to do.
+                } else if paint::on_screen(node.screen, node.own_mask, size) {
+                    // Warm a fade-in, but a clipped row must not compete with visible text.
                     glyphs.warm(shaped, warm_left, list);
                 }
             }
@@ -1225,13 +1265,11 @@ fn text_style<'a>(
 /// `document`'s nodes depth first, each followed by its subtree, siblings as the document lists them:
 /// the order they draw in. A document lists a parent before its children, and siblings may be anywhere
 /// after it.
-fn drawing_order(document: &UiDocument) -> Vec<usize> {
+fn drawing_order(document: &UiDocument, names: &BTreeMap<&str, usize>) -> Vec<usize> {
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); document.nodes.len()];
     for (at, node) in document.nodes.iter().enumerate() {
-        if let Some(parent) = node.parent.as_deref()
-            && let Some(parent) = document.nodes.iter().position(|other| other.name == parent)
-        {
-            children[parent].push(at);
+        if let Some(parent) = node.parent.as_deref() {
+            children[names[parent]].push(at);
         }
     }
     let mut order = Vec::with_capacity(document.nodes.len());

@@ -910,3 +910,24 @@ fn the_swap_takes_a_thumb_only_while_there_is_a_party() {
         controls.touch(ms(16), finger(3), TouchPhase::Up, outside);
     }
 }
+
+#[test]
+fn unusable_touch_geometry_never_poisons_a_captured_drag() {
+    let mut controls = TouchControls::new(layout());
+    let open = spots().open;
+    let id = finger(1);
+    assert!(!controls.touch(ms(0), id, TouchPhase::Down, Vec2::NAN));
+    assert!(controls.touch(ms(1), id, TouchPhase::Down, open));
+    assert!(controls.touch(ms(2), id, TouchPhase::Moved, Vec2::NAN));
+    controls.touch(ms(3), id, TouchPhase::Moved, open + Vec2::X * 7.);
+    controls.touch(ms(4), id, TouchPhase::Up, Vec2::NAN);
+    assert_eq!(controls.update(ms(5)).camera_delta, Vec2::X * 7.);
+    assert_eq!(controls.fingers(), 0);
+    for radius in [0., -1., f32::NAN] {
+        let mut layout = layout();
+        layout.stick.radius = radius;
+        let mut controls = TouchControls::new(layout);
+        assert!(!controls.touch(ms(1), id, TouchPhase::Down, spots().stick));
+        assert_eq!(controls.update(ms(2)).stick.value, Vec2::ZERO);
+    }
+}

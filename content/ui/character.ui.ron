@@ -81,7 +81,7 @@
             (
                 name: "skills",
                 parent: "side",
-                layout: (direction: Column, gap: 6, grow: 1, shrink: 1, min_height: Points(44), padding: (bottom: 2)),
+                layout: (direction: Column, gap: 6, grow: 1, shrink: 0, height: Points(44), padding: (bottom: 2)),
                 mask: true,
                 scroll: Vertical,
             ),
@@ -330,7 +330,10 @@
             (
                 name: "foot",
                 parent: "side",
-                layout: (direction: Column, gap: 6, shrink: 0, padding: (left: 2, right: 2)),
+                // When only one row fits after the skills and detail, drag or focus to reach the other.
+                layout: (direction: Column, gap: 6, min_height: Points(40), padding: (left: 2, right: 2)),
+                mask: true,
+                scroll: Vertical,
             ),
             (
                 name: "wardrobe",

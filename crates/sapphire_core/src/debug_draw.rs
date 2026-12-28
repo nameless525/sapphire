@@ -55,7 +55,7 @@
 //! - **One frame**, the default ([`Style::new`]), drawn by the next [`Collector::collect`].
 //! - **Inside a fixed step**, one frame means one step, because a frame may run no step at all (a
 //!   120 Hz display) or several (a phone at 30 fps). The app brackets the steps with
-//!   [`begin_step`] and [`end_step`], and what a step draws on that thread is held until a later
+//!   [`begin_step`] and [`end_step_with_clock`], and what a step draws on that thread is held until a later
 //!   step draws, or until a later step has run and the clock has moved on. So it neither flickers
 //!   between steps nor doubles when two steps share a frame, and a paused simulation keeps its
 //!   last step's shapes on screen to be looked at.
@@ -132,11 +132,18 @@ pub fn begin_step() {
     }
 }
 
-/// Ends what [`begin_step`] began.
+/// Ends a regular advancing step. A stopped frame clock still holds its shapes.
 #[inline]
 pub fn end_step() {
+    end_step_with_clock(true);
+}
+
+/// Ends what [`begin_step`] began, reporting whether the step advanced the clock that
+/// [`Collector::collect`] reads. Use this when advancing and paused steps can share a frame.
+#[inline]
+pub fn end_step_with_clock(advanced: bool) {
     // A tool may have disabled drawing inside this step. Clear its marker regardless.
-    buffer::end_step();
+    buffer::end_step(advanced);
 }
 
 /// A display color for debug draws: sRGB-encoded with straight alpha, drawn as is, past exposure

@@ -799,6 +799,111 @@ fn back_means_what_each_screen_says() {
 }
 
 #[test]
+fn a_slow_wipe_covers_the_hud_and_shares_its_language_and_pages() {
+    use game_ui::wipe::{WipeAsk, ZoneWipe};
+    use sapphire_look::UiPageState;
+
+    for (locale, loading) in [("en", "Loading"), ("ja", "読み込み中")] {
+        let mut layer = assets().assets;
+        layer.documents = vec![document_in("zone_wipe", &[content().join("ui")])];
+        let mut wipe = ZoneWipe::new(layer, Atlas::paint()).unwrap();
+        let mut walk = Walk::new(assets(), locale, false, (1920, 1080), Device::Keyboard);
+        walk.menus.open(MenuScreen::HUD);
+        let mut pages = UiPageState { store: 1, batch: 0 };
+        let mut resident = Vec::new();
+        let mut before = Vec::new();
+        for frame in 0..150 {
+            let ask = match frame {
+                0 => None,
+                1..=105 => Some(WipeAsk::Cover),
+                _ => Some(WipeAsk::Clear),
+            };
+            wipe.follow(ask, 1.0 / 60.0);
+            wipe.follow_warm_up(Default::default());
+            walk.frame += 1;
+            walk.menus.update(walk.now());
+            walk.menus.follow_pages(pages);
+            walk.list.reset();
+            walk.menus.draw_with_wipe(walk.size, &mut walk.list, &mut wipe);
+            let list = &walk.list;
+            pages = list.page_state;
+            assert_eq!(list.viewport, [1920.0, 1080.0]);
+            if frame == 0 {
+                resident.clone_from(&list.page_uploads);
+                before.clone_from(&list.quads);
+                assert!(!resident.is_empty());
+            } else {
+                for new in &list.page_uploads {
+                    assert!(
+                        resident.iter().all(|old| old.page != new.page
+                            || old.x + old.width <= new.x
+                            || new.x + new.width <= old.x
+                            || old.y + old.height <= new.y
+                            || new.y + new.height <= old.y),
+                        "a loading glyph overwrote the HUD"
+                    );
+                }
+            }
+            if frame == 50 {
+                assert!(wipe.covered());
+                let slats = &list.quads[before.len()..];
+                assert_eq!(slats.len(), 6);
+                for (row, slat) in slats.iter().enumerate() {
+                    assert_eq!(slat.origin, [0.0, row as f32 * 180.0]);
+                    assert_eq!(slat.axis_x, [1920.0, 0.0]);
+                    assert_eq!(slat.axis_y, [0.0, 180.0]);
+                    assert_eq!((slat.color[3], slat.color_end[3]), (255, 255));
+                }
+            }
+            if frame == 104 {
+                let tree = wipe.tree();
+                assert!(tree.is_visible(tree.find("loading-text").unwrap()));
+                assert!(tree.strings().any(|(node, text)| node == "loading-text" && text == loading));
+            }
+        }
+        assert!(wipe.clear());
+        assert_eq!(walk.list.quads, before);
+    }
+}
+
+#[test]
+fn leaving_settings_cancels_the_first_delete_press() {
+    let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Finger);
+    walk.menus.set_voice_pack(VoicePack::Held { megabytes: 48 });
+    walk.menus.open(MenuScreen::TITLE);
+    walk.settle();
+    for _ in 0..2 {
+        walk.choose(MenuScreen::TITLE, "settings");
+        walk.choose(SETTINGS, "voice-pack");
+        assert!(walk.commands.is_empty(), "each visit needs a second press");
+        walk.key(Scancode::ESCAPE);
+        walk.settle();
+        assert!(!walk.menus.is_open(SETTINGS));
+    }
+}
+
+#[test]
+fn a_capture_during_entry_closes_the_listener() {
+    for key in [Scancode::H, Scancode::ESCAPE, Scancode::K] {
+        let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Keyboard);
+        walk.menus.open(REMAP_KEYS);
+        walk.settle();
+        walk.focus(REMAP_KEYS, "light");
+        walk.key(Scancode::RETURN);
+        assert!(walk.menus.is_remapping());
+        walk.key(key);
+        walk.settle();
+        assert!(walk.menus.tree(MenuScreen::REMAP_LISTEN).is_none());
+        assert_eq!(walk.menus.is_open(MenuScreen::REMAP_TAKEN), key == Scancode::K);
+        assert_eq!(walk.menus.is_remapping(), key == Scancode::K);
+        assert_eq!(
+            walk.commands,
+            if key == Scancode::H { vec![MenuCommand::SettingsChanged] } else { vec![] }
+        );
+    }
+}
+
+#[test]
 fn a_platform_with_no_way_out_offers_none() {
     let settings = PlayerSettings::default();
     let Screens { assets, menus: screens } = assets();
@@ -826,6 +931,23 @@ fn a_platform_with_no_way_out_offers_none() {
     let tree = walk.tree(MenuScreen::TITLE);
     assert!(!tree.is_visible(tree.find("leave").unwrap()));
     assert_eq!(tree.unreachable(), Vec::<&str>::new());
+
+    let at = walk.now();
+    walk.menus.controls_mut().push(
+        at,
+        sapphire_input::RawInput::GamepadAdded { pad: 0, kind: sapphire_platform::GamepadType::XboxOne },
+    );
+    walk.key(Scancode::ESCAPE);
+    walk.key(Scancode::BACKSPACE);
+    walk.pad(sapphire_input::PadButton::East);
+    walk.pad(sapphire_input::PadButton::Back);
+    assert!(walk.commands.is_empty());
+    walk.choose(MenuScreen::TITLE, "settings");
+    assert!(walk.menus.is_open(SETTINGS));
+    walk.key(Scancode::ESCAPE);
+    walk.settle();
+    assert!(!walk.menus.is_open(SETTINGS));
+    assert!(walk.commands.is_empty());
 }
 
 /// What the documents say and what the code does agree: each screen's document is `<name>.ui.ron` with its
@@ -1005,4 +1127,168 @@ fn two_lines_said_at_once_both_show_on_the_band() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn movement_under_the_hud_leaves_the_pause_button_free() {
+    use sapphire_input::RawInput;
+    use sapphire_platform::TouchPhase;
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Finger);
+    walk.menus.open(MenuScreen::HUD);
+    walk.settle();
+    let hud = walk.tree(MenuScreen::HUD);
+    let pause = hud.screen_rect(hud.find("pause").unwrap()).center();
+    let at = walk.now();
+    walk.menus
+        .controls_mut()
+        .push(at, RawInput::Touch { finger: 0, phase: TouchPhase::Down, position: Vec2::new(85.0, 300.0) });
+    walk.frame();
+    walk.tap(pause);
+    assert_eq!(walk.commands, [MenuCommand::Pause]);
+}
+
+#[test]
+fn page_keys_read_a_short_privacy_list_without_activating_a_row() {
+    for locale in ["en", "ja"] {
+        let mut walk = Walk::new(assets(), locale, false, (480, 270), Device::Keyboard);
+        walk.menus.open(PRIVACY);
+        walk.settle();
+        let list = walk.tree(PRIVACY).find("list").unwrap();
+        let offset = |walk: &Walk| walk.tree(PRIVACY).scroll_offset(list).unwrap();
+        assert_eq!(offset(&walk), 0.0);
+        walk.key(Scancode::PAGE_DOWN);
+        walk.settle();
+        assert!(offset(&walk) > 0.0);
+        walk.key(Scancode::PAGE_UP);
+        walk.settle();
+        assert_eq!(offset(&walk), 0.0);
+        assert!(walk.commands.is_empty());
+    }
+}
+
+#[test]
+fn wardrobe_inherits_the_character_angle_then_turns_its_own_preview() {
+    use sapphire_input::RawInput;
+    use sapphire_platform::TouchPhase;
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Keyboard);
+    let room = MenuScreen::named("wardrobe");
+    let yaw = |walk: &Walk| {
+        let mut views = Vec::new();
+        walk.menus.inset_shots(&mut |shot| views.push((shot.inset, shot.yaw)));
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].0, 0);
+        views[0].1
+    };
+    walk.menus.open(CHARACTER);
+    walk.settle();
+    walk.menus.turn_insets(0.1);
+    walk.frame();
+    let character = yaw(&walk);
+    assert_ne!(character, 0.);
+    walk.choose(CHARACTER, "wardrobe");
+    assert_eq!(yaw(&walk), character);
+    let tree = walk.tree(room);
+    let from = tree.screen_rect(tree.find("showcase").unwrap()).center();
+    for (phase, dx) in
+        [(TouchPhase::Down, 0.), (TouchPhase::Moved, 15.), (TouchPhase::Moved, 80.), (TouchPhase::Up, 80.)]
+    {
+        let at = walk.now();
+        walk.menus
+            .controls_mut()
+            .push(at, RawInput::Touch { finger: 1, phase, position: from + Vec2::new(dx, 0.) });
+        walk.frame();
+    }
+    assert_ne!(yaw(&walk), character);
+    walk.back(room);
+    assert_eq!(yaw(&walk), character);
+}
+
+#[test]
+fn a_drag_turns_the_photo_only_if_it_begins_on_the_picture() {
+    use game_ui::photo::PhotoModel;
+    use sapphire_input::RawInput;
+    use sapphire_platform::TouchPhase;
+    for locale in ["en", "ja"] {
+        let mut walk = Walk::new(assets(), locale, false, (844, 390), Device::Finger);
+        walk.menus.open(PHOTO);
+        walk.settle();
+        let tree = walk.tree(PHOTO);
+        let list = tree.screen_rect(tree.find("list").unwrap()).center();
+        let outside = Vec2::new(700., 160.);
+        let drag = |walk: &mut Walk, phase, position| {
+            let at = walk.now();
+            walk.menus.controls_mut().push(at, RawInput::Touch { finger: 1, phase, position });
+            walk.frame();
+            walk.menus.turned()
+        };
+        assert_eq!(drag(&mut walk, TouchPhase::Down, outside), Vec2::ZERO);
+        assert_eq!(walk.menus.model_mut::<PhotoModel>(PHOTO).unwrap().saved, "photo-saved-touch");
+        assert_eq!(drag(&mut walk, TouchPhase::Moved, list), list - outside);
+        assert_eq!(drag(&mut walk, TouchPhase::Canceled, outside), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Down, list), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Moved, outside), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Up, outside), Vec2::ZERO);
+        assert!(walk.commands.is_empty());
+    }
+}
+
+#[test]
+fn reopening_dialogue_during_exit_updates_the_replacement() {
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Keyboard);
+    let panel = MenuScreen::DIALOGUE;
+    walk.menus.open(panel);
+    walk.settle();
+    walk.menus.close(panel);
+    assert!(!walk.menus.is_open(panel));
+    assert!(walk.menus.tree(panel).is_some());
+    walk.menus.open(panel);
+    assert!(walk.menus.is_open(panel));
+    walk.menus.model_mut::<DialogueModel>(panel).unwrap().line = "dialogue-guide-ask".to_owned();
+    walk.settle();
+    assert_eq!(walk.menus.model_mut::<DialogueModel>(panel).unwrap().line, "dialogue-guide-ask");
+    walk.menus.close(panel);
+    walk.settle();
+    assert!(walk.menus.tree(panel).is_none());
+}
+
+#[test]
+fn dismissing_modals_during_entry_or_capture_always_returns_to_the_hud() {
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Keyboard);
+    walk.menus.open(MenuScreen::HUD);
+    for frames in [0, 3, 30] {
+        walk.menus.open(MenuScreen::PAUSE);
+        for _ in 0..frames {
+            walk.frame();
+        }
+        walk.menus.close_all();
+        walk.menus.close_all();
+        walk.settle();
+        assert!(!walk.menus.is_modal());
+        assert!(walk.menus.tree(MenuScreen::PAUSE).is_none());
+        assert!(walk.menus.is_open(MenuScreen::HUD));
+    }
+    walk.menus.open(REMAP_KEYS);
+    walk.settle();
+    walk.choose(REMAP_KEYS, "light");
+    assert!(walk.menus.is_remapping());
+    walk.menus.close_all();
+    walk.settle();
+    walk.key(Scancode::F);
+    assert!(!walk.menus.is_remapping());
+    assert!(walk.menus.settings().remapped.is_empty());
+}
+
+#[test]
+fn a_nonmodal_screen_yields_its_controls_as_soon_as_it_leaves() {
+    let mut screens = assets();
+    screens.menus.screens.iter_mut().find(|entry| entry.name == "pause").unwrap().modal = false;
+    let mut walk = Walk::new(screens, "en", false, (1280, 720), Device::Finger);
+    walk.menus.open(MenuScreen::PAUSE);
+    walk.settle();
+    let tree = walk.tree(MenuScreen::PAUSE);
+    let share = tree.screen_rect(tree.find("settings").unwrap()).center() / tree.size();
+    assert!(walk.menus.hud_takes(share));
+    walk.menus.close(MenuScreen::PAUSE);
+    walk.frame();
+    assert!(!walk.menus.hud_takes(share));
 }

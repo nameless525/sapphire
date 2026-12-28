@@ -806,6 +806,21 @@ impl HudDesign {
                 return fail(field, value, SHARE);
             }
         }
+        for (field, start, end) in [
+            ("player.poise_top/poise_bottom", player.bars.poise_top, player.bars.poise_bottom),
+            ("player.poise_from/poise_to", player.bars.poise_from, player.bars.poise_to),
+            ("enemy.poise_top/poise_bottom", enemy.bars.poise_top, enemy.bars.poise_bottom),
+            ("enemy.poise_from/poise_to", enemy.bars.poise_from, enemy.bars.poise_to),
+            ("boss.poise_top/poise_bottom", boss.bars.poise_top, boss.bars.poise_bottom),
+            ("boss.poise_from/poise_to", boss.bars.poise_from, boss.bars.poise_to),
+            ("enemy.others_top/others_bottom", enemy.others_top, enemy.others_bottom),
+            ("energy.top/bottom", energy.top, energy.bottom),
+            ("energy.from/to", energy.from, energy.to),
+        ] {
+            if start >= end {
+                return fail(field, end, "must end after its start");
+            }
+        }
         Ok(())
     }
 }
@@ -1123,10 +1138,13 @@ impl CombatHud {
         self.last = Some(now);
         self.now = now;
 
-        let was_cooling = self.values.skill.cooldown > 0.0;
-        let was_charging = self.values.ultimate.is_some_and(|ultimate| !ultimate.ready);
+        let same_player = self.player_trail.seen;
+        let was_cooling = same_player && self.values.skill.cooldown > 0.0;
+        let was_charging = same_player && self.values.ultimate.is_some_and(|ultimate| !ultimate.ready);
         self.values = sanitized(values);
-        if was_cooling && self.values.skill.cooldown <= 0.0 {
+        if self.values.skill.cooldown > 0. {
+            self.ready_at = None;
+        } else if was_cooling {
             self.ready_at = Some(now);
         }
         // It flashes as it gets there, not when it first shows up ready.
@@ -1179,6 +1197,8 @@ impl CombatHud {
     pub fn fighters_came_in(&mut self, [player, enemy]: [bool; 2]) {
         if player {
             self.player_trail = Trail::default();
+            self.ready_at = None;
+            self.ultimate_ready_at = None;
         }
         if enemy {
             self.enemy_trail = Trail::default();
@@ -1295,7 +1315,8 @@ impl CombatHud {
         let row = layout.others;
         let (pitch, gap) = (OTHER_BAR_WIDTH * scale, OTHER_BAR_GAP * scale);
         // A frame too narrow for a whole row gets thinner bars rather than bars over the player's.
-        let pitch = pitch.min(row.width() / MAX_OTHER_FOES as f32);
+        let pitch = pitch.min(row.width() / bars.len().max(1) as f32);
+        let gap = gap.min(pitch * (OTHER_BAR_GAP / OTHER_BAR_WIDTH));
         let across = pitch * bars.len() as f32;
         let edge = row.min.x + (row.width() - across) * 0.5;
         for (index, hp) in bars.iter().enumerate() {

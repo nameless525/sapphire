@@ -92,10 +92,11 @@ impl Tree {
         )
         .unwrap();
         tree.chains("(name: \"display\", fonts: [\"ce9360bf-ac52-4ecc-9e73-75cd14b619d5\"])");
-        write(
-            &content.join("fonts/a.fontchains.ron.meta"),
-            &sidecar("00000000-0000-4000-8000-000000000001", "FontChains(())"),
-        );
+        fs::copy(
+            repo_content().join("fonts/ui.fontchains.ron.meta"),
+            content.join("fonts/a.fontchains.ron.meta"),
+        )
+        .unwrap();
         tree.locale("en", "", "\"Oxanium\"");
         write(
             &content.join("loc/en.locale.ron.meta"),
@@ -193,7 +194,28 @@ fn font_shows(report: &CookReport, family: &str, character: char) -> bool {
     let mut text = TextSystem::new();
     text.register_font(Arc::new(cooked.file.clone()));
     let style = TextStyle { families: family, size: 16.0, weight: 400.0, line_height: 1.3, locale: None };
-    text.shape(&character.to_string(), &style, 1.0, None).glyphs.iter().all(|glyph| glyph.id != 0)
+    let glyphs = &text.shape(&character.to_string(), &style, 1.0, None).glyphs;
+    !glyphs.is_empty() && glyphs.iter().all(|glyph| glyph.id != 0)
+}
+
+#[test]
+fn only_the_stage_manifest_can_supply_a_screen_role() {
+    let tree = Tree::new("ui_cook_stage_manifest");
+    let fonts = tree.content().join("fonts");
+    fs::copy(fonts.join("a.fontchains.ron"), fonts.join("extra.fontchains.ron")).unwrap();
+    write(
+        &fonts.join("extra.fontchains.ron.meta"),
+        &sidecar("00000000-0000-4000-8000-000000000001", "FontChains(())"),
+    );
+    tree.chains(r#"(name: "other", fonts: ["ce9360bf-ac52-4ecc-9e73-75cd14b619d5"])"#);
+    let cache = tree.root.join("cache");
+    for _ in 0..2 {
+        let error = tree.cook_with(Some(&cache)).expect_err("display is only in a second manifest");
+        says(&said_by(&error), &["display", "font chain"]);
+    }
+    tree.chains(r#"(name: "display", fonts: ["ce9360bf-ac52-4ecc-9e73-75cd14b619d5"])"#);
+    let report = tree.cook_with(Some(&cache)).unwrap();
+    assert!(font_shows(&report, "Oxanium", 'H'));
 }
 
 #[test]

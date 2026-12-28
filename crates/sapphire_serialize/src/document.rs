@@ -39,6 +39,8 @@ pub enum DocumentError {
     Parse(SpannedError),
     #[error("the document holds `{found}`, not `{expected}`")]
     WrongType { expected: &'static str, found: String },
+    #[error("the value shares the reflected name `{0}` but differs from the registered Rust type")]
+    TypeMismatch(&'static str),
     #[error("schema version {found} is newer than this build's {current}")]
     TooNew { found: u32, current: u32 },
     #[error("schema version {found} is older than the oldest supported, {oldest}")]
@@ -135,8 +137,10 @@ where
                 envelope.decode::<T>(text).map(|value| Box::new(value) as Box<dyn Reflect>)
             },
             save: |value| {
-                // Registrations are looked up by the value's own type path, so this is a `T`.
-                let value = value.downcast_ref::<T>().expect("a value of the registered type");
+                // A migration type may share the stable path with its current version.
+                let value = value
+                    .downcast_ref::<T>()
+                    .ok_or_else(|| DocumentError::TypeMismatch(stable_name::<T>()))?;
                 to_ron(value)
             },
         }
@@ -235,7 +239,8 @@ mod tests {
     }
 
     mod v1 {
-        #[derive(serde::Deserialize)]
+        #[derive(serde::Deserialize, bevy_reflect::Reflect)]
+        #[type_path = "sapphire::test"]
         pub struct Fog {
             pub thickness: f32,
         }
@@ -300,6 +305,11 @@ mod tests {
             to_ron(&Fog { density: 0.5, color: None }).expect("write")
         );
 
+        let old = v1::Fog { thickness: 0.5 };
+        assert!(matches!(
+            to_ron_dynamic(&registry, &old),
+            Err(DocumentError::TypeMismatch("sapphire::test::Fog"))
+        ));
         let unknown = r#"(type: "sapphire::test::Missing", version: 1, data: ())"#;
         assert!(matches!(from_ron_dynamic(&registry, unknown), Err(DocumentError::UnknownType(_))));
         assert!(matches!(to_ron_dynamic(&registry, &Undocumented), Err(DocumentError::NotADocument(_))));

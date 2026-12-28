@@ -316,6 +316,21 @@ fn back_is_the_same_from_every_device() {
 }
 
 #[test]
+fn a_second_direction_press_restarts_the_repeat_delay_between_frames() {
+    for scan in [ARROW_DOWN, KEY_S] {
+        let mut controls = MenuControls::with_defaults().unwrap();
+        let key = |down| RawInput::Key { scancode: scan, down };
+        controls.push(ms(90), key(true));
+        assert_eq!(controls.update(ms(96)).step, Some(UiStep::Down));
+        controls.push(ms(101), key(false));
+        controls.push(ms(119), key(true));
+        assert_eq!(controls.update(ms(128)).step, Some(UiStep::Down));
+        assert_eq!(controls.update(ms(496)).step, None);
+        assert_eq!(controls.update(ms(528)).step, Some(UiStep::Down));
+    }
+}
+
+#[test]
 fn a_held_direction_repeats_after_a_wait() {
     let mut controls = MenuControls::with_defaults().unwrap();
     controls.push(ms(0), RawInput::Key { scancode: ARROW_DOWN, down: true });
@@ -374,6 +389,7 @@ fn a_wheel_and_a_stick_go_through_a_list() {
     let mut show = Show::new();
     show.push(RawInput::MouseWheel { delta: Vec2::new(0.0, -2.0) });
     let input = show.controls.update(ms(16));
+    assert!(!input.scroll_focus);
     assert_eq!(input.scroll, Vec2::new(0.0, 96.0), "two notches toward you");
     show.tree.input(&input, ms(16));
     show.frame(1000);
@@ -382,7 +398,9 @@ fn a_wheel_and_a_stick_go_through_a_list() {
 
     show.push(RawInput::PadAxis { pad: 0, axis: PadAxis::RightY, value: 1.0 });
     show.frame(16);
-    let moved_at_first = show.controls.update(ms(show.now + 16)).scroll;
+    let input = show.controls.update(ms(show.now + 16));
+    assert!(input.scroll_focus);
+    let moved_at_first = input.scroll;
     assert!(moved_at_first.y > 10.0 && moved_at_first.y < 20.0, "{moved_at_first}");
 }
 
@@ -424,4 +442,36 @@ fn a_menu_s_frames_allocate_nothing_once_warm() {
         }
     });
     assert_eq!(counts.allocations, 0, "{counts:?}");
+}
+
+#[test]
+fn menu_replacement_checks_kinds_and_refreshes_reordered_handles() {
+    use sapphire_controls::{MenuError, menu_bindings};
+    use sapphire_input::{ActionKind, InputMap};
+    let mut controls = MenuControls::with_defaults().unwrap();
+    let mut bindings = menu_bindings().unwrap();
+    bindings.actions.reverse();
+    controls.replace_bindings(InputMap::new(bindings.clone()).unwrap()).unwrap();
+    let mut invalid = bindings.clone();
+    invalid.actions.iter_mut().find(|a| a.name == "ui_move").unwrap().kind = ActionKind::Button;
+    assert!(matches!(
+        controls.replace_bindings(InputMap::new(invalid).unwrap()),
+        Err(MenuError::WrongActionKind { name: "ui_move", .. })
+    ));
+    controls.push(ms(1), RawInput::Key { scancode: ARROW_DOWN, down: true });
+    assert_eq!(controls.update(ms(2)).step, Some(UiStep::Down));
+    controls.input_mut().replace_bindings(InputMap::new(menu_bindings().unwrap()).unwrap()).unwrap();
+    controls.push(ms(3), RawInput::Key { scancode: ARROW_DOWN, down: false });
+    controls.push(ms(4), RawInput::Key { scancode: ARROW_RIGHT, down: true });
+    assert_eq!(controls.update(ms(5)).step, Some(UiStep::Right));
+}
+
+#[test]
+fn repeat_deadlines_saturate_at_the_last_timestamp() {
+    let mut controls = MenuControls::with_defaults().unwrap();
+    let at = |n: u64| Timestamp::from_nanos(u64::MAX - n);
+    controls.push(at(3), RawInput::Key { scancode: ARROW_DOWN, down: true });
+    assert_eq!(controls.update(at(2)).step, Some(UiStep::Down));
+    assert_eq!(controls.update(at(1)).step, None);
+    assert_eq!(controls.update(at(0)).step, Some(UiStep::Down));
 }

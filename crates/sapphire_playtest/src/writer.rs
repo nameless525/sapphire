@@ -44,7 +44,6 @@ pub trait Disk: Send + Sync {
 }
 
 /// What one file is to hold, as the frame hands it over.
-#[derive(Clone)]
 pub(crate) enum Content {
     /// Replaced whole.
     Text(String),
@@ -57,7 +56,6 @@ pub(crate) enum Content {
 }
 
 /// A run as a keep found it: its file, the checksums it reached, and whether it had ended.
-#[derive(Clone)]
 pub(crate) struct RunKept {
     pub(crate) replay: Replay,
     pub(crate) trail: Trail,
@@ -82,7 +80,7 @@ enum Grown {
 pub struct WriterStats {
     /// Files written, or grown.
     pub written: u32,
-    /// Writes that failed, each logged. Each goes again with the next batch.
+    /// Writes that failed and runs rejected for mismatched checksums. Failed writes can retry.
     pub failed: u32,
     /// Files a newer copy replaced before they were written.
     pub overtaken: u32,
@@ -91,6 +89,9 @@ pub struct WriterStats {
     /// Batches written, and the most bytes one took.
     pub batches: u32,
     pub largest_batch: u64,
+    /// Session time of the most recent document acknowledged by the disk, independent of
+    /// later requested or in-flight keeps. None until the first successful document write.
+    pub committed_ms: Option<u64>,
 }
 
 /// How one file of a batch went.
@@ -100,19 +101,28 @@ struct Outcome {
     result: Result<u64, String>,
     /// Where it has grown to, for a growing file written.
     grown: Option<Grown>,
-    /// What it was to hold, for one that failed, to go again.
-    content: Option<Content>,
+    /// The snapshot acknowledged, or to retry on failure.
+    content: Arc<Content>,
+}
+
+/// Keep the batch until the worker acknowledges it. A disconnected job must not leave a
+/// session naming a lost settings file or the last ticks of a run.
+struct InFlight {
+    report: Receiver<Vec<Outcome>>,
+    sent: BTreeMap<PathBuf, Arc<Content>>,
 }
 
 /// See the module.
 pub(crate) struct Writer {
     disk: Arc<dyn Disk>,
     /// What's asked for and not yet in flight, by path.
-    waiting: BTreeMap<PathBuf, Content>,
+    waiting: BTreeMap<PathBuf, Arc<Content>>,
     /// The growing files, by how far they are on the disk as of the last batch's report.
     grown: HashMap<PathBuf, Grown>,
     /// The batch in flight.
-    in_flight: Option<Receiver<Vec<Outcome>>>,
+    in_flight: Option<InFlight>,
+    /// Whether a failed batch can retry immediately. Repeated failures wait for the next keep.
+    retry: bool,
     stats: WriterStats,
 }
 
@@ -123,6 +133,7 @@ impl Writer {
             waiting: BTreeMap::new(),
             grown: HashMap::new(),
             in_flight: None,
+            retry: false,
             stats: WriterStats::default(),
         }
     }
@@ -131,44 +142,64 @@ impl Writer {
         self.stats
     }
 
+    pub(crate) fn rejected_run(&mut self, ticks: u32, checksums: u32) {
+        self.stats.failed += 1;
+        tracing::warn!(target: LOG_TARGET, ticks, checksums, "replay ticks and checksum trail disagree");
+    }
+
     /// Asks for `path` to hold `content`, in place of anything waiting to go there.
     ///
     /// A run's record that overtakes one waiting takes the waiting document with it (M4 F4): that document names
     /// the record overtaken, which now won't be written, so it waits for the next document, which names the new
     /// one. Sent, it would name ticks the run's journal skips past.
     pub(crate) fn write(&mut self, path: PathBuf, content: Content) {
+        if matches!(content, Content::Document(_)) {
+            self.retry = true;
+        }
         let record = matches!(content, Content::Run(_));
-        let Some(overtaken) = self.waiting.insert(path, content) else { return };
+        let Some(overtaken) = self.waiting.insert(path, Arc::new(content)) else { return };
         self.stats.overtaken += 1;
-        if record && matches!(overtaken, Content::Run(_)) {
+        if record && matches!(&*overtaken, Content::Run(_)) {
             let before = self.waiting.len();
-            self.waiting.retain(|_, waiting| !matches!(waiting, Content::Document(_)));
+            self.waiting.retain(|_, waiting| !matches!(&**waiting, Content::Document(_)));
             self.stats.overtaken += (before - self.waiting.len()) as u32;
+        }
+    }
+
+    /// An ordinary frame between complete keeps. Never dispatch a partial batch.
+    pub(crate) fn advance(&mut self) {
+        if self.in_flight.is_some() {
+            self.poll();
         }
     }
 
     /// Hears how the batch in flight went, and sends what's waiting once it has.
     pub(crate) fn poll(&mut self) {
-        if let Some(in_flight) = &self.in_flight {
-            match in_flight.try_recv() {
+        if let Some(in_flight) = self.in_flight.take() {
+            let queued = !self.waiting.is_empty();
+            match in_flight.report.try_recv() {
                 Ok(outcomes) => self.report(outcomes),
-                Err(TryRecvError::Empty) => return,
-                // The job died, and its panic has been logged. What it held is lost to this writer, so the
-                // growing files are taken as unknown: the next batch begins each anew.
-                Err(TryRecvError::Disconnected) => self.lost(),
+                Err(TryRecvError::Empty) => {
+                    self.in_flight = Some(in_flight);
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => self.lost(in_flight),
             }
-            self.in_flight = None;
+            if !queued && !std::mem::take(&mut self.retry) {
+                return;
+            }
         }
         if self.waiting.is_empty() {
             return;
         }
+        let sent = self.waiting.clone();
         let batch = self.batch();
         let disk = Arc::clone(&self.disk);
         let (report, in_flight) = mpsc::channel();
         sapphire_jobs::spawn_async(move || {
             let _ = report.send(write_batch(&*disk, batch));
         });
-        self.in_flight = Some(in_flight);
+        self.in_flight = Some(InFlight { report: in_flight, sent });
     }
 
     /// Waits for the batch in flight, then writes what's waiting, here.
@@ -184,15 +215,15 @@ impl Writer {
     /// Waits for the batch in flight and hears how it went, sending nothing.
     pub(crate) fn wait_in_flight(&mut self) {
         if let Some(in_flight) = self.in_flight.take() {
-            match in_flight.recv() {
+            match in_flight.report.recv() {
                 Ok(outcomes) => self.report(outcomes),
-                Err(_) => self.lost(),
+                Err(_) => self.lost(in_flight),
             }
         }
     }
 
     /// What's waiting, each growing file with how far it is.
-    fn batch(&mut self) -> Vec<(PathBuf, Grown, Content)> {
+    fn batch(&mut self) -> Vec<(PathBuf, Grown, Arc<Content>)> {
         std::mem::take(&mut self.waiting)
             .into_iter()
             .map(|(path, content)| {
@@ -202,10 +233,12 @@ impl Writer {
             .collect()
     }
 
-    fn lost(&mut self) {
+    fn lost(&mut self, job: InFlight) {
         self.stats.failed += 1;
-        // A file begun again from nothing is cut to nothing first, so nothing half known stays in it.
-        self.grown.clear();
+        // Resume from the last acknowledged lengths, truncating only unconfirmed appends.
+        for (path, content) in job.sent {
+            self.waiting.entry(path).or_insert(content);
+        }
     }
 
     fn report(&mut self, outcomes: Vec<Outcome>) {
@@ -215,6 +248,9 @@ impl Writer {
                 Ok(bytes) => {
                     self.stats.written += 1;
                     batch += bytes;
+                    if let Content::Document(document) = &*content {
+                        self.stats.committed_ms = Some((document.seconds * 1e3).round() as u64);
+                    }
                     if let Some(grown) = grown {
                         self.grown.insert(path, grown);
                     }
@@ -223,9 +259,7 @@ impl Writer {
                     self.stats.failed += 1;
                     tracing::warn!(target: LOG_TARGET, path = %path.display(), %error, "a session's file wasn't written");
                     // It goes again with the next batch, unless something newer waits for it.
-                    if let Some(content) = content {
-                        self.waiting.entry(path).or_insert(content);
-                    }
+                    self.waiting.entry(path).or_insert(content);
                 }
             }
         }
@@ -237,9 +271,9 @@ impl Writer {
 
 /// Writes `batch`, `session.ron` last and only if everything else was written, each making its directory
 /// first. How each went.
-fn write_batch(disk: &dyn Disk, batch: Vec<(PathBuf, Grown, Content)>) -> Vec<Outcome> {
+fn write_batch(disk: &dyn Disk, batch: Vec<(PathBuf, Grown, Arc<Content>)>) -> Vec<Outcome> {
     let (documents, files): (Vec<_>, Vec<_>) =
-        batch.into_iter().partition(|(_, _, content)| matches!(content, Content::Document(_)));
+        batch.into_iter().partition(|(_, _, content)| matches!(&**content, Content::Document(_)));
     let mut outcomes: Vec<Outcome> =
         files.into_iter().map(|(path, grown, content)| write_one(disk, path, grown, content)).collect();
     let whole = outcomes.iter().all(|outcome| outcome.result.is_ok());
@@ -251,20 +285,20 @@ fn write_batch(disk: &dyn Disk, batch: Vec<(PathBuf, Grown, Content)>) -> Vec<Ou
                 path,
                 result: Err("not written, since a file it names wasn't".to_owned()),
                 grown: None,
-                content: Some(content),
+                content,
             }
         });
     }
     outcomes
 }
 
-fn write_one(disk: &dyn Disk, path: PathBuf, grown: Grown, content: Content) -> Outcome {
+fn write_one(disk: &dyn Disk, path: PathBuf, grown: Grown, content: Arc<Content>) -> Outcome {
     let written = (|| {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         }
         let failed = |error: io::Error| error.to_string();
-        match &content {
+        match &*content {
             Content::Text(text) => {
                 disk.replace(&path, text.as_bytes()).map_err(failed)?;
                 Ok((text.len() as u64, None))
@@ -298,7 +332,7 @@ fn write_one(disk: &dyn Disk, path: PathBuf, grown: Grown, content: Content) -> 
         }
     })();
     match written {
-        Ok((bytes, grown)) => Outcome { path, result: Ok(bytes), grown, content: None },
-        Err(error) => Outcome { path, result: Err(error), grown: None, content: Some(content) },
+        Ok((bytes, grown)) => Outcome { path, result: Ok(bytes), grown, content },
+        Err(error) => Outcome { path, result: Err(error), grown: None, content },
     }
 }

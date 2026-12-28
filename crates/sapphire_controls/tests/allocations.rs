@@ -105,3 +105,15 @@ fn steady_state_frames_do_not_allocate() {
     assert!(controls.stats().presses > 100, "and pressed things: {:?}", controls.stats());
     assert_eq!(counts.allocations, 0, "1000 frames allocated {} times", counts.allocations);
 }
+
+#[test]
+fn a_borrowed_keyboard_prompt_allocates_nothing() {
+    use sapphire_input::{GamepadFamily, Key, Source};
+    if PER_THREAD_COUNTS {
+        let (glyph, counts) = alloc::count_in_scope(|| {
+            sapphire_controls::glyph(&Source::Key(Key::LeftShift), GamepadFamily::Xbox)
+        });
+        assert_eq!(glyph, "Shift");
+        assert_eq!(counts.allocations, 0);
+    }
+}

@@ -1,6 +1,6 @@
 //! Does shaping and rasterizing give the same numbers on every OS and CPU? Goldens with text depend
 //! on it. Each test writes one `text-digest` line straight to stderr, past the test harness's capture,
-//! so a passing CI job shows it. Compare the lines across jobs: they must be equal.
+//! so a passing CI job shows it. CI also compares both fixtures across the test matrix.
 //!
 //! Ubuntu Light and Hack come from `epaint_default_fonts`, and the Japanese line from the fonts in
 //! `content/third_party/` (`tests/common`).
@@ -26,6 +26,15 @@ fn report(name: &str, positions: Digest, texels: Digest, glyphs: usize, texel_by
         positions.0,
         texels.0,
     );
+    if let Some(dir) = std::env::var_os("SAPPHIRE_TEXT_DIGEST_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("the text digest output folder");
+        let digest = format!(
+            "glyphs={glyphs} positions={:016x} texel_bytes={texel_bytes} texels={:016x}\n",
+            positions.0, texels.0
+        );
+        std::fs::write(dir.join(name), digest).expect("a text digest for cross-platform comparison");
+    }
     // Not `eprint!`: the harness captures that from a test that passes.
     std::io::stderr().write_all(line.as_bytes()).expect("stderr");
 }

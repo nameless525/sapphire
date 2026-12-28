@@ -298,3 +298,34 @@ fn punctuation_in_an_imported_family_selects_that_exact_font_before_its_fallback
     assert!(!shaped.runs.is_empty());
     assert!(shaped.runs.iter().all(|run| run.font.data.as_ref() == renamed.as_slice()));
 }
+
+#[test]
+fn malformed_style_metrics_still_produce_finite_positions() {
+    let mut text = system(&common::fonts_dir());
+    for invalid in [f32::INFINITY, f32::NAN, -1., f32::MAX] {
+        let mut bad = style(FAMILY_BODY, invalid, invalid, "en");
+        bad.line_height = invalid;
+        let shaped = text.shape("Level 90", &bad, invalid, Some(120.));
+        assert!(shaped.width.is_finite() && shaped.height.is_finite());
+        assert!(shaped.runs.iter().all(|run| run.ppem == 16.));
+        assert!(shaped.glyphs.iter().all(|glyph| glyph.x.is_finite() && glyph.y.is_finite()));
+    }
+}
+
+#[test]
+fn a_busy_label_stream_stays_bounded_and_retains_hot_text() {
+    let mut text = system(&common::fonts_dir());
+    let style = style(FAMILY_BODY, 16., 400., "en");
+    for frame in 0..60 {
+        text.begin_frame();
+        text.shape("hot", &style, 1., None);
+        for row in 0..100 {
+            text.shape(&format!("{frame}.{row}"), &style, 1., None);
+        }
+        let stats = text.take_stats();
+        assert!(stats.cached <= 4096);
+        if frame > 0 {
+            assert_eq!(stats.hits, 1);
+        }
+    }
+}

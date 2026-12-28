@@ -120,7 +120,7 @@ pub struct OverlayFrame<'a> {
 pub struct HotReloadStatus<'a> {
     /// What is watched, or why nothing is.
     pub watching: &'a str,
-    /// Times new shader sources were built.
+    /// Shader reloads completed for the watcher, across renderer replacements.
     pub shader_rebuilds: u32,
     /// Documents reloaded (the default day, the light rig presets).
     pub documents: u32,
@@ -382,8 +382,8 @@ impl DebugOverlay {
         // Hidden too, so the two-finger hold measures drift in the window as it is now: before
         // its first shown frame the router knew no size, and a pinch passed for a hold (DT-002).
         let zoom = UI_SCALE.get();
-        let metrics = frame.window;
-        let pixels_per_point = metrics.display_scale.max(0.25) * zoom;
+        let metrics = frame.window.normalized();
+        let pixels_per_point = metrics.display_scale * zoom;
         self.input.set_metrics(&metrics, pixels_per_point);
         self.router.set_window_size(metrics.size);
         self.router.set_points_per_coordinate(metrics.points_per_coordinate());

@@ -48,6 +48,9 @@ pub const FONT_EXTENSION: &str = "sfont";
 /// Conventional file extension for cooked font chains.
 pub const FONT_CHAINS_EXTENSION: &str = "sfontc";
 
+/// The UI font manifest loaded by the stage and required by locked cooks of game screens.
+pub const UI_FONT_CHAINS: AssetId = AssetId::from_text("6258611d-eb23-4958-9680-4e262a60a6ea");
+
 /// The pack font chains go in, as do the fonts a sidecar sends there.
 pub const FONTS_PACK: &str = "fonts";
 

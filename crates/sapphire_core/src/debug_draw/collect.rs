@@ -18,8 +18,8 @@ pub struct Collector {
     held: Vec<Command>,
     /// That step's number.
     held_step: u32,
-    /// The clock when it arrived.
-    held_at: f64,
+    /// Clock at the preceding presentation.
+    previous_time: f64,
     /// Timed draws, with when each ends on the clock.
     persistent: Vec<(Command, f64)>,
     /// The clock at the last collect.
@@ -35,7 +35,7 @@ impl Collector {
         Self {
             held: Vec::new(),
             held_step: 0,
-            held_at: 0.0,
+            previous_time: 0.0,
             persistent: Vec::new(),
             now: 0.0,
             dropped: 0,
@@ -71,13 +71,14 @@ impl Collector {
                 self.take(command, list, buffer::current_step());
             }
         });
-        self.finish(buffer::current_step(), list);
+        self.finish(buffer::current_step(), buffer::advanced_step(), list);
         list.stats.dropped += dropped.saturating_add(self.dropped);
         self.dropped = 0;
     }
 
     /// Forgets timed draws and what a step holds, as when a scene is replaced.
     pub fn clear(&mut self) {
+        self.previous_time = 0.0;
         self.held.clear();
         self.held_step = 0;
         self.persistent.clear();
@@ -117,7 +118,6 @@ impl Collector {
                 if newer {
                     self.held.clear();
                     self.held_step = command.step;
-                    self.held_at = self.now;
                 }
                 if command.step == self.held_step {
                     if self.held.len() < MAX_HELD {
@@ -132,12 +132,17 @@ impl Collector {
     }
 
     /// Ends what has ended and draws what lasts. `step` is the number of the fixed step begun last.
-    fn finish(&mut self, step: u32, list: &mut DebugDrawList) {
+    fn finish(&mut self, step: u32, advanced: u32, list: &mut DebugDrawList) {
         // A later step ran and drew nothing here, and the clock moved on: what it held is over. A
         // clock standing still is a paused simulation, whose last shapes stay to be looked at.
-        if step != self.held_step && self.now > self.held_at {
+        if self.now > self.previous_time
+            && advanced != 0
+            && step.wrapping_sub(advanced) < step.wrapping_sub(self.held_step)
+        {
             self.held.clear();
+            self.held_step = 0;
         }
+        self.previous_time = self.now;
         for command in &self.held {
             draw(command, list);
         }
@@ -196,7 +201,7 @@ mod tests {
             for &command in commands {
                 self.collector.take(command, &mut list, self.step);
             }
-            self.collector.finish(self.step, &mut list);
+            self.collector.finish(self.step, self.step, &mut list);
             list.lines.iter().map(|line| line.from.x).collect()
         }
     }
@@ -375,7 +380,7 @@ mod tests {
         let mut list = DebugDrawList::default();
         frames.collector.now = 3.0;
         frames.collector.take(label, &mut list, frames.step);
-        frames.collector.finish(0, &mut list);
+        frames.collector.finish(0, 0, &mut list);
         assert_eq!(list.labels.len(), 1);
         assert_eq!(list.labels[0].text.as_str(), "hit");
         assert_eq!(list.stats.persistent, 1);

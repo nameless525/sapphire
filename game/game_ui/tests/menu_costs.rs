@@ -163,3 +163,77 @@ fn costs() {
         );
     }
 }
+
+#[test]
+fn every_settled_modal_screen_has_an_allocation_free_frame() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    for entry in support::menus().screens.iter().filter(|screen| screen.modal) {
+        let screen = MenuScreen::named(&entry.name);
+        let (mut menus, mut list) = menus(Some(screen));
+        assert!(menus.is_open(screen), "{}", entry.name);
+        let ((), counts) = alloc::count_in_scope(|| {
+            for frame in 200..300 {
+                menus.update(at(frame));
+                list.reset();
+                menus.draw(SIZE, &mut list);
+            }
+        });
+        assert_eq!(counts.allocations, 0, "{}: {counts:?}", entry.name);
+    }
+}
+
+#[test]
+fn boot_and_a_covered_fight_allocate_nothing_once_warm() {
+    use game_ui::boot::BootScreen;
+    use game_ui::hud::{FightHud, HudOptions};
+    use game_ui::wipe::{WipeAsk, ZoneWipe};
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let layer = |name| {
+        let mut layer = assets().assets;
+        layer.documents = vec![support::document_in(name, &[support::content().join("ui")])];
+        layer
+    };
+    let mut boot = BootScreen::new(layer("boot"), "ja").unwrap();
+    let mut list = UiDrawList::default();
+    let mut draw_boot = || {
+        list.reset();
+        boot.show("boot-step-loading", 0.5);
+        boot.draw(SIZE, 1. / 60., &mut list);
+    };
+    for _ in 0..120 {
+        draw_boot();
+    }
+    let ((), counts) = alloc::count_in_scope(|| {
+        for _ in 0..100 {
+            draw_boot();
+        }
+    });
+    assert_eq!(counts.allocations, 0, "boot: {counts:?}");
+
+    let (mut menus, mut list) = menus(None);
+    let mut hud = FightHud::new(HudOptions::default());
+    let mut wipe = ZoneWipe::new(layer("zone_wipe"), Atlas::paint()).unwrap();
+    let mut draw = |frame| {
+        list.reset();
+        menus.update(at(frame));
+        wipe.follow(Some(WipeAsk::Cover), 1. / 60.);
+        wipe.follow_warm_up(Default::default());
+        hud.draw(SIZE, &mut list);
+        menus.draw_with_wipe(SIZE, &mut list, &mut wipe);
+    };
+    for frame in 200..320 {
+        draw(frame);
+    }
+    let ((), counts) = alloc::count_in_scope(|| {
+        for frame in 320..420 {
+            draw(frame);
+        }
+    });
+    assert!(wipe.covered());
+    assert!(wipe.tree().is_visible(wipe.tree().find("loading-text").unwrap()));
+    assert_eq!(counts.allocations, 0, "covered fight: {counts:?}");
+}

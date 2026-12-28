@@ -19,7 +19,9 @@ cargo xtask playtest --platform android          # the connected phone, or the e
 cargo xtask playtest --platform ios --identity <name> --profile <file> --device <name>   # an iPhone
 ```
 
-That's the game built for release with its `playtest` feature, installed and started as `cargo xtask run` would. A store build is built without the feature, so it keeps nothing and its pause has no mark. Each time the app starts it begins a session: every run's recording, a row of frame times and heat each second, the settings as they change, the build and the device, and trips to the background. It writes them at least every 10 s, so a crash or a kill loses at most that.
+That's the game built for release with its `playtest` feature, installed and started as `cargo xtask run` would. A store build is built without the feature, so it keeps nothing and its pause has no mark. Each time the app starts it begins a session: every run's recording, a row of frame times and heat each second, the settings as they change, the build and the device, and trips to the background. It requests a write every 10 seconds and after player actions. A crash or kill loses changes since the last completed write. Slow or failing storage can extend that interval.
+
+The report lists crash capture at launch. Check for `minidump` on desktop or `signal record` on Android when testing native diagnostics. On macOS the complete monitor socket path must fit in 103 UTF-8 bytes, including the directory, separator and `sapphire-crash-<run>.sock`. The monitor uses a private directory under `/tmp` when an isolated worker’s temporary path is too long. If startup still fails, the log names the error and `panics only` indicates that native crashes have no dump.
 
 Tell the player three things, and nothing about how to fight:
 
@@ -47,15 +49,15 @@ The report gives, for each run, split by the ward's encounters (the market, the 
 | Damage dealt, in how many hits landed | The hits' cues the player's side's attacks made on anyone else, each with its attack's damage (M4 F3) |
 | Dodges, perfect dodges and counters | Starts of moves with a perfect-dodge window, `perfect_dodge` cues, and moves a counter window started |
 | Presses a second, and idle seconds | The run file's own input: buttons going down, and stretches of a second or more with nothing held and the stick at rest |
-| Frame times and heat | `frames.csv`'s rows in the part: the mean and worst frame, frames late past one and a half intervals, the OS's hottest thermal state, the least headroom, and Low Power Mode |
+| Frame times and heat | `frames.csv`'s rows in the part: the mean and worst frame, frames late past one and a half intervals, the OS's hottest thermal state, peak forecast thermal usage (1.0 is severe on Android), and Low Power Mode |
 | Each mark: its run, tick and the encounter it fell in | `session.ron`, with the command that draws that tick |
 
 A run on one machine that doesn't reach the device's checksum says so on its line: its counts are then this machine's run, not the player's. A session from a device of another architecture (an x86-64 emulator, read here on arm64) isn't held to its checksums, since those are that architecture's.
 
-**A mark's moment.** Each mark comes with a command like this one:
+**A mark's moment.** A mark within a readable replay comes with a POSIX shell command like the one below. Other marks say why they cannot be viewed.
 
 ```bash
-cargo xtask playtest --platform desktop -- --replay <session>/runs/2/ward-run-2.sreplay --at-tick 4182 --capture mark-1.png
+cargo xtask playtest --platform desktop -- --replay '<session>/runs/2/ward-run-2.sreplay' --at-tick 4182 --capture mark-1.png
 ```
 
 It plays the run's file through the game, with no window, to that tick, and writes the frame. Without `--at-tick` and `--capture`, `--replay` plays the run in a window from its start, past the title.
@@ -126,7 +128,7 @@ The session keeps the settings at the start and after each change, as `settings-
 
 | Question | The report | If it's wrong |
 |---|---|---|
-| Did it stutter where they fought? Did the phone get hot? | Each encounter's worst frame, frames late, the hottest thermal state and the least headroom; Low Power Mode | The tier's numbers in [tiers.ron](../crates/sapphire_render/tiers.ron); a late frame inside an encounter is a fight's cost, outside one the ward's streaming. Mark the moment and capture it to see what was on screen |
+| Did it stutter where they fought? Did the phone get hot? | Each encounter's worst frame, frames late, the hottest thermal state and peak forecast thermal usage (1.0 is severe on Android); Low Power Mode | The tier's numbers in [tiers.ron](../crates/sapphire_render/tiers.ron); a late frame inside an encounter is a fight's cost, outside one the ward's streaming. Mark the moment and capture it to see what was on screen |
 
 ## What to keep
 

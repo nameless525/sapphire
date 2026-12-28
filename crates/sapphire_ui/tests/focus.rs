@@ -458,12 +458,21 @@ fn a_wheel_moves_the_list_under_the_mouse() {
     show.frame(2.0);
     assert_eq!(show.tree.scroll_offset(other), Some(48.0));
     assert_eq!(offset(&show), 0.0);
+    // A stick scrolls around focus without moving the cursor. The wheel still targets it.
+    show.tree.input(&UiInput { scroll_focus: true, ..input }, at(2.));
+    show.frame(3.);
+    assert_eq!(offset(&show), 48.);
+    assert_eq!(show.tree.scroll_offset(other), Some(48.));
+    show.tree.input(&input, at(3.));
+    show.frame(4.);
+    assert_eq!(offset(&show), 48.);
+    assert_eq!(show.tree.scroll_offset(other), Some(96.));
     // Away from anything that scrolls, it moves what holds focus.
-    show.pointers(2.0, &[mouse(UiPointerPhase::Move, Vec2::new(900.0, 500.0), 2.0)]);
-    show.tree.input(&input, at(2.0));
-    show.frame(3.0);
-    assert_eq!(offset(&show), 48.0);
-    assert_eq!(show.tree.scroll_offset(other), Some(48.0));
+    show.pointers(4.0, &[mouse(UiPointerPhase::Move, Vec2::new(900.0, 500.0), 4.0)]);
+    show.tree.input(&input, at(4.0));
+    show.frame(5.0);
+    assert_eq!(offset(&show), 96.0);
+    assert_eq!(show.tree.scroll_offset(other), Some(96.0));
 }
 
 #[test]
@@ -527,4 +536,89 @@ fn a_node_no_direction_reaches_is_found() {
     ],"#;
     let show = Show::new(data);
     assert_eq!(show.tree.unreachable(), ["b"]);
+}
+
+#[test]
+fn a_clipped_confirm_reveals_before_it_activates() {
+    let mut show = Show::new(LIST);
+    let scroll = UiInput { scroll: Vec2::new(0.0, 160.0), ..UiInput::default() };
+    show.tree.input(&scroll, at(1.0));
+    show.frame(2.0);
+    assert!(!show.tree.focus_in_view());
+    let confirm = UiInput { confirm: true, ..UiInput::default() };
+    show.tree.input(&confirm, at(2.0));
+    assert!(!show.tree.drain_events().any(|event| matches!(event, UiEvent::Activated(_))));
+    show.frame(3.0);
+    assert!(show.tree.focus_in_view());
+    show.tree.input(&confirm, at(3.0));
+    assert!(show.tree.drain_events().any(|event| matches!(event, UiEvent::Activated(_))));
+
+    let mut last = Show::new(
+        &LIST
+            .replace("row5\", parent: \"list\", focus: ()", "row5\", parent: \"list\", focus: (first: true)"),
+    );
+    last.frame(1.0);
+    assert_eq!(last.focused(), "row5");
+    assert!(last.tree.focus_in_view());
+}
+
+#[test]
+fn transparent_controls_are_skipped_and_a_close_ends_input_immediately() {
+    let mut show = Show::new(
+        r#"nodes: [
+        (name: "root"),
+        (name: "clear", parent: "root", opacity: 0),
+        (name: "skip", parent: "clear", focus: (first: true), layout: (width: Points(120), height: Points(60))),
+        (name: "go", parent: "root", focus: (fires: "done"), layout: (width: Points(120), height: Points(60))),
+    ],
+    states: [(name: "open", input: true), (name: "closed")],
+    transitions: [(from: "open", on: "done", to: "closed")],"#,
+    );
+    assert_eq!(show.focused(), "go");
+    assert_eq!(show.step(UiStep::Up), "go");
+    let point = show.center("go");
+    let pointers = [finger(UiPointerPhase::Down, point, 0.1), finger(UiPointerPhase::Up, point, 0.2)];
+    show.tree
+        .input(&UiInput { pointers: &pointers, confirm: true, back: true, ..Default::default() }, at(0.2));
+    let events: Vec<_> = show.tree.drain_events().collect();
+    assert_eq!(show.activated(&events), ["go"]);
+    assert!(!events.contains(&UiEvent::Back));
+}
+
+#[test]
+fn a_press_can_drag_an_ancestor_but_not_a_list_behind_it() {
+    let top = r#"(name: "button", parent: "root", focus: (),
+        layout: (anchored: (left: Points(0), top: Points(0), bottom: Auto, right: Auto),
+                 width: Points(200), height: Points(100))),"#;
+    let mut show = Show::new(&LIST.replace("],", &format!("{top}],")));
+    let point = show.center("button");
+    show.pointers(
+        0.5,
+        &[
+            finger(UiPointerPhase::Down, point, 0.1),
+            finger(UiPointerPhase::Move, point - Vec2::new(0., 30.), 0.2),
+        ],
+    );
+    show.frame(1.);
+    assert_eq!(offset(&show), 0.);
+}
+
+#[test]
+fn a_scaled_list_follows_the_finger_and_a_burst_does_not_launch_it() {
+    let mut show = Show::new(&format!(
+        r#"{LIST}
+        timelines: [(name: "zoom", tracks: [(node: "list", property: Scale, keys: [(at: 0,value: 2)])])],
+        states: [(name: "open", play: "zoom", input: true)],"#
+    ));
+    let start = show.center("row1");
+    let end = start - Vec2::new(0., 16.);
+    show.pointers(
+        1.,
+        &[finger(UiPointerPhase::Down, start, 1.), finger(UiPointerPhase::Move, end, 1.000001)],
+    );
+    show.frame(1.000001);
+    assert_eq!(show.center("row1"), end);
+    show.pointers(1.001, &[finger(UiPointerPhase::Up, end, 1.001)]);
+    show.frame(3.);
+    assert!((8.0..180.0).contains(&offset(&show)), "{}", offset(&show));
 }

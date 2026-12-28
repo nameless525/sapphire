@@ -24,50 +24,25 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-/// The strings in a RON document that name a `.ron` file. Comments are skipped, since one may hold anything.
-fn named_documents(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.lines().flat_map(|line| {
-        let code = line.split("//").next().unwrap_or_default();
-        code.split('"').skip(1).step_by(2).filter(|string| string.ends_with(".ron")).map(str::to_owned)
-    })
-}
+use sapphire_serialize::AssetId;
+use serde::Deserialize;
 
-/// The ID an enemy document names in its first `field:` line, such as its `moves` or its `script`.
-fn id_field(text: &str, field: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let code = line.split("//").next().unwrap_or_default().trim_start();
-        let rest = code.strip_prefix(field)?.strip_prefix(':')?;
-        Some(rest.split('"').nth(1)?.to_owned())
-    })
-}
-
-/// The strings in a RON document's first `field: [...]` list, such as a scenario's `shelf`, which may run over
-/// several lines. Comments are skipped.
-fn list_field(text: &str, field: &str) -> Vec<String> {
-    let mut code = text.lines().map(|line| line.split("//").next().unwrap_or_default());
-    let Some(first) = code.by_ref().find_map(|line| line.trim_start().strip_prefix(field)?.strip_prefix(':'))
-    else {
-        return Vec::new();
-    };
-    let mut strings = Vec::new();
-    for line in std::iter::once(first).chain(code) {
-        let list = line.split(']').next().unwrap_or_default();
-        strings.extend(list.split('"').skip(1).step_by(2).map(str::to_owned));
-        if line.contains(']') {
-            break;
-        }
+/// Only the ID is needed from a sidecar, regardless of its importer.
+fn id_in_sidecar(text: &str) -> Option<AssetId> {
+    #[derive(Deserialize)]
+    struct Sidecar {
+        data: Identity,
     }
-    strings
-}
-
-/// The ID in a sidecar's text.
-fn id_in_sidecar(text: &str) -> Option<String> {
-    text.lines().find_map(|line| Some(line.trim_start().strip_prefix("id:")?.split('"').nth(1)?.to_owned()))
+    #[derive(Deserialize)]
+    struct Identity {
+        id: AssetId,
+    }
+    sapphire_serialize::ron::from_str::<Sidecar>(text).ok().map(|meta| meta.data.id)
 }
 
 /// What a kind of enemy can need, under `content/combat/`: each document with a sidecar whose name ends with one
 /// of `kinds` (`.luau`, `.moves.ron`, `.enemy.ron`), by the ID in it, as paths from `root`, sorted.
-fn sidecars_by_id(root: &Path, directory: &Path, kinds: &[&str], found: &mut Vec<(String, String)>) {
+fn sidecars_by_id(root: &Path, directory: &Path, kinds: &[&str], found: &mut Vec<(AssetId, String)>) {
     let Ok(entries) = fs::read_dir(directory) else { return };
     let mut paths: Vec<PathBuf> = entries.map(|entry| entry.expect("a directory entry").path()).collect();
     paths.sort();
@@ -106,8 +81,13 @@ fn main() {
     let mut code = String::from("pub(super) const SCENARIO_DOCUMENTS: &[(&str, &str)] = &[\n");
     for path in &scenarios {
         let text = fs::read_to_string(path).expect("a scenario document");
-        named.extend(named_documents(&text));
-        shelved.extend(list_field(&text, "shelf"));
+        let scenario: sapphire_scenario::ScenarioDocument =
+            sapphire_serialize::from_ron(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        for (field, relative) in scenario.references() {
+            assert!(root.join(relative).is_file(), "{}: {field} names missing {relative}", path.display());
+            named.insert(relative.to_owned());
+        }
+        shelved.extend(scenario.shelf);
         let file = path.file_name().and_then(|name| name.to_str()).expect("a UTF-8 name");
         let stem = file.strip_suffix(".scenario.ron").expect("filtered");
         writeln!(code, "    ({stem:?}, include_str!({:?})),", path.display().to_string()).expect("a string");
@@ -161,8 +141,12 @@ fn main() {
         assert!(kinds.insert(file.to_owned()), "two kinds of enemy are {file}: a kind's name is its file's");
         let text = fs::read_to_string(root.join(kind)).expect("a kind of enemy");
         named.insert(kind.clone());
-        for (field, what) in [("moves", ".moves.ron"), ("script", ".luau")] {
-            let Some(id) = id_field(&text, field) else { continue };
+        let enemy =
+            sapphire_moves::EnemyDocument::parse(&text).unwrap_or_else(|error| panic!("{kind}: {error}"));
+        for (field, what, id) in
+            [("moves", ".moves.ron", Some(enemy.moves)), ("script", ".luau", enemy.script)]
+        {
+            let Some(id) = id else { continue };
             let (_, relative) = found
                 .iter()
                 .find(|(found, relative)| *found == id && relative.ends_with(what))
@@ -268,7 +252,7 @@ fn baked_zones(root: &Path, manifest: &Path, shelved: &BTreeSet<String>) -> Stri
             fresh,
             "scenarios shelve two zones called {stem}: a shelved zone is found by its file's name"
         );
-        stems.insert((stem.to_owned(), id));
+        stems.insert((stem.to_owned(), id.to_string()));
     }
     let mut code = String::from("pub const BAKED_ZONES: &[BakedZone] = &[\n");
     for (stem, id) in &stems {

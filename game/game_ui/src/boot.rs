@@ -86,9 +86,12 @@ impl BootScreen {
 
     /// Writes the screen into `list`, for a target of `size` pixels, `dt` real seconds after the last draw.
     pub fn draw(&mut self, size: (u32, u32), dt: f32, list: &mut UiDrawList) {
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
         self.now += f64::from(dt.max(0.0));
         self.layer.set_now(Timestamp::from_nanos((self.now * 1e9) as u64));
-        self.layer.set_scale((size.1 as f32 / POINTS_HIGH).max(f32::MIN_POSITIVE));
+        self.layer.set_scale(size.1 as f32 / POINTS_HIGH);
         self.layer.draw(size, list);
     }
 
@@ -133,6 +136,8 @@ mod tests {
         assert_eq!((model.step.as_str(), model.progress, model.percent), ("boot-step-loading", 1.0, 100));
         screen.show("boot-step-shaders", 0.257);
         let mut list = UiDrawList::default();
+        screen.draw((320, 0), 1. / 60., &mut list);
+        assert!(list.quads.is_empty());
         screen.draw((320, 180), 1.0 / 60.0, &mut list);
         assert!(!list.quads.is_empty(), "it covers the screen from its first frame");
         let model = screen.layer.model_mut::<BootModel>(0).expect("its model");

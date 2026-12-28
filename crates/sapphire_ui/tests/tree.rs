@@ -414,12 +414,18 @@ fn nodes_draw_parent_first_then_each_subtree_as_the_document_lists_it() {
     let data = r#"nodes: [
         (name: "root"),
         (name: "a", parent: "root", layout: (width: Points(9), height: Points(9)), look: (fill: Color((1, 0, 0, 255)))),
-        (name: "b", parent: "root", layout: (width: Points(9), height: Points(9)), look: (fill: Color((2, 0, 0, 255)))),
-        (name: "a-child", parent: "a", layout: (width: Points(3), height: Points(3)), look: (fill: Color((3, 0, 0, 255)))),
+        (name: "b", parent: "root", focus: (first:true,right:"a-child"), layout: (width: Points(9), height: Points(9)), look: (fill: Color((2, 0, 0, 255)))),
+        (name: "a-child", parent: "a", focus: (), layout: (width: Points(3), height: Points(3)), look: (fill: Color((3, 0, 0, 255)))),
     ],"#;
-    let (_, list) = run_once(data, &Model::default(), "en", [100.0, 100.0]);
+    let (mut tree, list) = run_once(data, &Model::default(), "en", [100.0, 100.0]);
     let order: Vec<u8> = list.quads.iter().map(|quad| quad.color[0]).collect();
     assert_eq!(order, [1, 3, 2]);
+    assert_eq!(tree.focus_name(), Some("b"));
+    tree.input(
+        &sapphire_ui::UiInput { step: Some(sapphire_ui::UiStep::Right), ..Default::default() },
+        at(1.),
+    );
+    assert_eq!(tree.focus_name(), Some("a-child"));
 }
 
 #[test]
@@ -542,4 +548,31 @@ fn it_says_which_text_leaves_what_holds_it() {
     assert_eq!(run(100, ""), [row, label], "too tall for its list, and too wide for its box");
     assert_eq!(run(100, "mask: true, scroll: Vertical,"), [label], "a scroller lets it run on");
     assert_eq!(run(400, "mask: true, scroll: Vertical,"), [row, label], "but not across");
+}
+
+#[test]
+fn translating_an_exact_fit_line_does_not_change_its_wrap() {
+    let (mut fonts, atlas, loc) = (fonts(), Atlas::paint(), localizer("ja"));
+    let mut previous = None;
+    for left in [0., 100.25, 800.5, 32768.75] {
+        let data = format!(
+            r#"styles:[(name:"label",role:"body",size:32)],
+            nodes:[(name:"root"),(name:"line",parent:"root",
+            layout:(width:Points(133.33333),anchored:(left:Points({left}),right:Auto,top:Points(0),bottom:Auto)),
+            text:(key:"only-attributes.label",style:"label",color:(255,255,255,255),wrap:true))],"#
+        );
+        let mut tree = UiTree::new(&document(&data)).unwrap();
+        // Four full-width glyphs at 50 pixels each in a 200-pixel column.
+        tree.set_text_scale(50. / 48.);
+        let mut list = UiDrawList::default();
+        let metrics = UiMetrics { scale: 1.5, ..metrics([34000., 300.]) };
+        frame(&mut tree, &mut fonts, &loc, &Model::default(), metrics, &atlas, &mut list);
+        let ys: Vec<_> = glyphs(&list).map(|q| q.origin[1]).collect();
+        assert_eq!(ys.len(), 4);
+        let line = (tree.rect(tree.find("line").unwrap()).height(), ys);
+        assert!(line.0 < 70.);
+        if let Some(before) = previous.replace(line.clone()) {
+            assert_eq!(before, line);
+        }
+    }
 }

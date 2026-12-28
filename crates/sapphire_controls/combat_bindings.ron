@@ -110,7 +110,8 @@
                     (action: "jump", source: Virtual("jump"), trigger: DownFromPress),
 
                     // The camera, on the real clock. The stick's curve gives fine aim near the
-                    // middle: 2.5 rad/s at full tilt. 0.008 rad per point of mouse, 0.006 of finger.
+                    // middle: 2.5 rad/s at full tilt. 0.008 rad per mouse point (per device unit
+                    // while captured), 0.006 per finger point.
                     (
                         action: "look",
                         source: PadStick(Right),

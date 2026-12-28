@@ -35,6 +35,8 @@ pub enum HeaderError {
     UnsupportedFormat(u32),
     #[error("the data holds type {found:#018x}, not `{expected}`")]
     WrongType { expected: &'static str, found: u64 },
+    #[error("the reserved header word must be zero, found {0:#010x}")]
+    Reserved(u32),
     #[error("the payload is {actual} bytes, but the header says {expected}")]
     WrongLength { expected: u64, actual: usize },
 }
@@ -73,6 +75,10 @@ pub(crate) fn read<T: TypePath>(magic: [u8; 4], bytes: &[u8]) -> Result<(u32, &[
     let type_hash = u64::from_le_bytes(le_bytes(header, 8));
     if type_hash != stable_hash(expected) {
         return Err(HeaderError::WrongType { expected, found: type_hash });
+    }
+    let reserved = u32::from_le_bytes(le_bytes(header, 20));
+    if reserved != 0 {
+        return Err(HeaderError::Reserved(reserved));
     }
     let payload_len = u64::from_le_bytes(le_bytes(header, 24));
     if payload_len != payload.len() as u64 {
@@ -122,6 +128,11 @@ mod tests {
             read::<Other>(MAGIC, &bytes),
             Err(HeaderError::WrongType { expected: "sapphire::test::Other", .. })
         ));
+        for offset in 20..24 {
+            bytes[offset] = 1;
+            assert!(matches!(read::<Thing>(MAGIC, &bytes), Err(HeaderError::Reserved(_))));
+            bytes[offset] = 0;
+        }
         bytes[4] = 2;
         assert_eq!(read::<Thing>(MAGIC, &bytes), Err(HeaderError::UnsupportedFormat(2)));
     }

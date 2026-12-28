@@ -20,7 +20,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::table::{Part, Pattern, Run, Span, StringTable};
+use crate::table::{Part, Pattern, Run, Span, StringTable, StringsError};
 
 /// What opens a pseudo-localized message.
 pub const FRAME_OPEN: &str = "[!! ";
@@ -100,7 +100,7 @@ pub fn pseudolocalize(text: &str) -> String {
 /// Whether `text` is a whole pseudo-localized message: not hard-coded, not an unknown key and not
 /// clipped by whatever made it.
 pub fn is_framed(text: &str) -> bool {
-    text.starts_with(FRAME_OPEN) && text.ends_with(FRAME_CLOSE)
+    text.strip_prefix(FRAME_OPEN).is_some_and(|rest| rest.ends_with(FRAME_CLOSE))
 }
 
 /// Every character this mode adds to English: what a subset needs to show it.
@@ -113,28 +113,41 @@ impl StringTable {
     /// This table as pseudo-localized display text. Its keys, numbers, selector arguments and variant
     /// keys stay. A selector that reads a term must read its original semantic table, as
     /// `sapphire_loc` does: the same term can also be shown as transformed display text.
-    /// A message gets a frame, a term doesn't.
+    /// A complete message gets a frame, a term doesn't. An unfinished run stays empty.
+    /// If the result cannot fit the offsets, keep the original for preview.
     pub fn pseudolocalized(&self) -> StringTable {
+        self.preview().unwrap_or_else(|_| self.clone())
+    }
+
+    /// Validate the entire input and report invalid or oversized transformations.
+    pub fn try_pseudolocalized(&self) -> Result<StringTable, StringsError> {
+        self.validate()?;
+        self.preview()
+    }
+
+    fn preview(&self) -> Result<StringTable, StringsError> {
         let mut table = self.clone();
         let added = |pool: &mut String, text: String| {
-            let span = Span { start: pool.len() as u32, len: text.len() as u32 };
+            let start = u32::try_from(pool.len()).map_err(|_| StringsError::TooLarge)?;
+            let len = u32::try_from(text.len()).map_err(|_| StringsError::TooLarge)?;
+            start.checked_add(len).ok_or(StringsError::TooLarge)?;
             pool.push_str(&text);
-            span
+            Ok::<_, StringsError>(Span { start, len })
         };
         for index in 0..table.parts.len() {
             if let Part::Text(span) = table.parts[index] {
                 let text = pseudolocalize(self.str(span));
-                table.parts[index] = Part::Text(added(&mut table.pool, text));
+                table.parts[index] = Part::Text(added(&mut table.pool, text)?);
             }
         }
         for index in 0..table.variants.len() {
             if let Pattern::Plain(span) = table.variants[index].pattern {
                 let text = pseudolocalize(self.str(span));
-                table.variants[index].pattern = Pattern::Plain(added(&mut table.pool, text));
+                table.variants[index].pattern = Pattern::Plain(added(&mut table.pool, text)?);
             }
         }
-        let open = added(&mut table.pool, FRAME_OPEN.to_owned());
-        let close = added(&mut table.pool, FRAME_CLOSE.to_owned());
+        let open = added(&mut table.pool, FRAME_OPEN.to_owned())?;
+        let close = added(&mut table.pool, FRAME_CLOSE.to_owned())?;
         for index in 0..table.entries.len() {
             let entry = table.entries[index];
             let is_term = self.str(entry.key).starts_with('-');
@@ -142,20 +155,27 @@ impl StringTable {
                 Pattern::Plain(span) => {
                     let text = pseudolocalize(self.str(span));
                     let text = if is_term { text } else { [FRAME_OPEN, text.as_str(), FRAME_CLOSE].concat() };
-                    Pattern::Plain(added(&mut table.pool, text))
+                    Pattern::Plain(added(&mut table.pool, text)?)
+                }
+                // Check against the unmodified source. Another message's appended frame must
+                // never make an incomplete run appear complete.
+                Pattern::Parts(run) if self.parts.get(run.range()).is_none() => {
+                    Pattern::Parts(Run::default())
                 }
                 Pattern::Parts(run) if is_term => Pattern::Parts(run),
                 // A message's parts must lie together, so the frame takes a copy of them.
                 Pattern::Parts(run) => {
-                    let start = table.parts.len() as u32;
+                    let start = u32::try_from(table.parts.len()).map_err(|_| StringsError::TooLarge)?;
+                    let len = run.len.checked_add(2).ok_or(StringsError::TooLarge)?;
+                    start.checked_add(len).ok_or(StringsError::TooLarge)?;
                     table.parts.push(Part::Text(open));
-                    table.parts.extend_from_within(run.start as usize..(run.start + run.len) as usize);
+                    table.parts.extend_from_within(run.range());
                     table.parts.push(Part::Text(close));
-                    Pattern::Parts(Run { start, len: run.len + 2 })
+                    Pattern::Parts(Run { start, len })
                 }
             };
         }
-        table
+        Ok(table)
     }
 }
 
@@ -180,8 +200,31 @@ mod tests {
     #[test]
     fn the_frame_tells_a_message_from_anything_else() {
         assert!(is_framed("[!! Šåvé !!]"));
-        for text in ["Save", "[!! Šåvé", "Šåvé !!]", "[Save]", ""] {
+        assert!(is_framed("[!!  !!]"));
+        for text in ["[!! !!]", "Save", "[!! Šåvé", "Šåvé !!]", "[Save]", ""] {
             assert!(!is_framed(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_preview_frames_only_complete_runs() {
+        let mut table = StringTable {
+            locale: "en".into(),
+            pool: "ab".into(),
+            parts: vec![Part::Text(Span { start: 0, len: 1 })],
+            ..Default::default()
+        };
+        for index in 0..2 {
+            table.entries.push(Entry {
+                key: Span { start: index, len: 1 },
+                pattern: Pattern::Parts(Run { start: 0, len: 1 + index }),
+            });
+        }
+        assert!(table.try_pseudolocalized().is_err());
+        let preview = table.pseudolocalized();
+        for (entry, expected) in preview.entries.iter().zip([3, 0]) {
+            let Pattern::Parts(run) = entry.pattern else { panic!("expected a run") };
+            assert_eq!(preview.parts_of(run).len(), expected);
         }
     }
 

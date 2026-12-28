@@ -375,12 +375,6 @@ impl CueShow {
         Self::with_table(sapphire_cues::default_table(), VfxLibrary::default_effects(), budget, presets)
     }
 
-    /// The cooked effects library the shipped table names (M6 N1), which a fight loads before its cues play:
-    /// none, and they play `sapphire_vfx`'s compiled-in library.
-    pub(crate) fn effect_library() -> Option<sapphire_assets::AssetId> {
-        sapphire_cues::default_table().effect_library()
-    }
-
     /// The shipped table, firing `effects` within `budget`. An error names a row they don't have.
     pub(crate) fn with_effects(
         effects: VfxLibrary,
@@ -472,6 +466,11 @@ impl CueShow {
         // Each effect of a valid library is valid alone, its events naming its own emitters, so the one error left is
         // an empty library: nothing to play.
         VfxLibrary::new(effects).ok()
+    }
+
+    /// The active effects library for uploading its painted sheets to a new renderer.
+    pub fn effect_library(&self) -> &VfxLibrary {
+        self.world.library()
     }
 
     /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).

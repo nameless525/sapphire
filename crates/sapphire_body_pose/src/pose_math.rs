@@ -236,6 +236,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pinned_aim_can_reverse_a_normalized_direction() {
+        let direction = Vec3::new(1.0, 5.0, 7.0).normalize();
+        let turn = PoseMath::Pinned.rotation_arc(direction, -direction);
+        let end = PoseMath::Pinned.rotate(turn, direction);
+        assert!(end.abs_diff_eq(-direction, 2e-6));
+    }
+
+    #[test]
     fn pinned_vector_spring_matches_the_shared_deterministic_scalar_kernel() {
         let mut velocity = Vec2::new(0.3, -0.6);
         let mut scalar_velocity = velocity;

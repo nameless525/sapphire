@@ -206,7 +206,7 @@ fn the_language_switches_live_and_the_voice_stays_apart() {
     assert_eq!(loc.font_chain("display").unwrap(), ["Dela Gothic One", "Oxanium", "M PLUS 1"]);
 
     let generation = loc.generation();
-    loc.set_voice_locale("ja");
+    loc.set_voice_locale("ja").unwrap();
     assert_eq!(loc.settings(), &LocaleSettings { text: "ja".to_owned(), voice: "ja".to_owned() });
     assert_eq!(loc.generation(), generation, "voice moved alone");
     assert_eq!(loc.text("title"), "メインメニュー");
@@ -260,7 +260,12 @@ fn settings_survive_a_settings_file() {
     let settings = LocaleSettings { text: "ja".to_owned(), voice: "en".to_owned() };
     let written = ron::to_string(&settings).unwrap();
     assert_eq!(ron::from_str::<LocaleSettings>(&written).unwrap(), settings);
-    assert!(ron::from_str::<LocaleSettings>(r#"(text: "ja", voice: "en", subtitles: "ja")"#).is_err());
+    #[derive(serde::Deserialize)]
+    struct Settings {
+        locale: LocaleSettings,
+    }
+    let newer = r#"(locale:(text: "ja", voice: "en", subtitles: "ja"))"#;
+    assert_eq!(ron::from_str::<Settings>(newer).unwrap().locale, settings);
     assert_eq!(LocaleSettings::default(), LocaleSettings { text: "en".to_owned(), voice: "en".to_owned() });
 }
 
@@ -462,4 +467,58 @@ fn pseudo_selects_by_original_terms_while_showing_the_same_terms_as_pseudo_text(
     loc.set_pseudo(true);
     let correct = pseudolocalize("It is yours");
     assert!(format(&loc, "nested", &[]).contains(&correct));
+}
+
+#[test]
+fn tags_match_across_case_and_invalid_voice_settings_are_atomic() {
+    let mut loc = localizer("EN");
+    assert_eq!(loc.text_locale(), "en");
+    loc.set_text_locale("eN").unwrap();
+    let mut replacement = StringTable::read(EN).unwrap();
+    replacement.locale = "En".into();
+    loc.install(replacement).unwrap();
+    assert_eq!(loc.locales().collect::<Vec<_>>(), ["en", "ja"]);
+    let mut ja = StringTable::read(JA).unwrap();
+    ja.fallback = vec!["EN".into()];
+    loc.install(ja).unwrap();
+    let mut settings = LocaleSettings { text: "JA".into(), voice: String::new() };
+    assert!(loc.apply(&settings).is_err());
+    assert!(loc.set_voice_locale("not a language").is_err());
+    assert_eq!(loc.settings(), &LocaleSettings::default());
+    settings.voice = "fr-CA".into();
+    loc.apply(&settings).unwrap();
+    assert_eq!(loc.voice_locale(), "fr-CA");
+    assert_eq!(loc.text_locale(), "ja");
+    assert_eq!(loc.text("only-english"), "This has no Japanese yet");
+}
+
+#[test]
+fn adjacent_integers_do_not_alias_an_exact_variant() {
+    use sapphire_strings::VariantKey;
+    let mut table = StringTable::read(EN).unwrap();
+    let key = 1_i64 << 53;
+    for variant in &mut table.variants {
+        if variant.key == VariantKey::Number(0.) {
+            variant.key = VariantKey::Number(key as f64);
+        }
+    }
+    let mut loc = localizer("en");
+    loc.install(table).unwrap();
+    let lives = |n| format(&loc, "lives", &[("lives", Value::Integer(n))]);
+    assert_eq!(lives(key), "No lives left");
+    assert_eq!(lives(key + 1), "9,007,199,254,740,993 lives");
+}
+
+#[test]
+fn a_missing_selector_term_is_counted_once_and_keeps_the_default() {
+    let mut table = StringTable::read(EN).unwrap();
+    let key = table.entry("-sword.gender").unwrap().key;
+    table.entries.retain(|entry| entry.key != key);
+    let mut loc = localizer("en");
+    loc.install(table).unwrap();
+    assert_eq!(format(&loc, "sword-taken", &[]), "They are yours");
+    assert_eq!(loc.stats().unknown_keys, 1);
+    loc.install(StringTable::read(EN).unwrap()).unwrap();
+    assert_eq!(format(&loc, "sword-taken", &[]), "It is yours");
+    assert_eq!(loc.stats().unknown_keys, 1);
 }

@@ -122,8 +122,9 @@ impl UiMetrics {
     /// The part of the frame nothing covers. Insets wider than the frame leave an empty rectangle
     /// at the middle of what is left, never an inverted one.
     pub fn safe(&self) -> Rect {
-        let min = Vec2::new(self.insets.left.max(0.0), self.insets.top.max(0.0));
-        let max = self.size - Vec2::new(self.insets.right.max(0.0), self.insets.bottom.max(0.0));
+        let size = self.size.max(Vec2::ZERO);
+        let min = Vec2::new(self.insets.left.max(0.0), self.insets.top.max(0.0)).min(size);
+        let max = size - Vec2::new(self.insets.right.max(0.0), self.insets.bottom.max(0.0)).min(size);
         let middle = (min + max) * 0.5;
         Rect { min: min.min(middle), max: max.max(middle) }
     }
@@ -174,6 +175,15 @@ mod tests {
         let wide = Insets { left: 600.0, top: 0.0, right: 600.0, bottom: 0.0 };
         let safe = UiMetrics::new(Vec2::new(874.0, 402.0), wide).safe();
         assert!(safe.width() == 0.0 && safe.height() == 402.0, "{safe:?}");
+        let size = Vec2::new(320., 180.);
+        for insets in [
+            Insets { left: 500., top: 400., ..Default::default() },
+            Insets { right: 500., bottom: 400., ..Default::default() },
+        ] {
+            let safe = UiMetrics::new(size, insets).safe();
+            assert_eq!(safe.min, safe.max);
+            assert!(Rect::new(Vec2::ZERO, size).contains_rect(safe));
+        }
     }
 
     #[test]

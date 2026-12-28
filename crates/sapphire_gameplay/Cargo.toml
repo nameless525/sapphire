@@ -47,6 +47,13 @@ thiserror.workspace = true
 # The state checksum.
 xxhash-rust.workspace = true
 
+[build-dependencies]
+# Compile in only the files named by the same versioned documents as the simulation.
+sapphire_moves.workspace = true
+sapphire_scenario.workspace = true
+sapphire_serialize.workspace = true
+serde.workspace = true
+
 [dev-dependencies]
 # A profile read from a document.
 ron.workspace = true

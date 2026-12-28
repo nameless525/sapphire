@@ -24,7 +24,7 @@
 //!   lasting (M6 K2d).
 //! - **Pictures (M6 W18):** [`pictures_dir`] is where a player's pictures go, a folder named for the app in
 //!   the OS's pictures place on desktop and the app's own files on phones, and [`save_picture`] writes one
-//!   there, named for its time.
+//!   there, named for its time. [`publish_picture`] adds a phone picture to its gallery.
 //! - **Patches' side of the disk** (M4 P4): [`ContentFs::with_files_over`] reads a patch's packs and
 //!   files in place of what the app shipped, [`free_space`] says how much room a disk has left,
 //!   [`clone_file`] copies a file by sharing its blocks where the disk can (M6 K2b), and
@@ -207,7 +207,7 @@ pub use io::{ContentReader, IoFile, IoPriority, IoThread, IoTicket, ReadCallback
 pub use log::{PlatformLogSink, sdl_log};
 pub use memory::{ProcessMemory, process_memory};
 pub use pacing::{PacingSource, PacingStats};
-pub use pictures::{pictures_dir, save_picture};
+pub use pictures::{pictures_dir, publish_picture, save_picture};
 pub use platform::{Platform, PlatformError};
 pub use raw_window_handle;
 pub use system::{DeviceClass, Os, SystemInfo};

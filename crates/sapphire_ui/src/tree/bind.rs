@@ -11,8 +11,10 @@ use super::UiTreeError;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Read<'a> {
     Integer(i64),
+    Unsigned(u64),
     Float(f64),
     Bool(bool),
+    Character(char),
     Text(&'a str),
     /// The model's type has this path, and its value isn't there right now.
     Absent,
@@ -28,6 +30,7 @@ impl Read<'_> {
     pub(super) fn as_share(self) -> f32 {
         let share = match self {
             Self::Integer(value) => value as f32,
+            Self::Unsigned(value) => value as f32,
             Self::Float(value) => value as f32,
             _ => 0.0,
         };
@@ -38,6 +41,7 @@ impl Read<'_> {
     pub(super) fn as_text_scale(self) -> f32 {
         match self {
             Self::Integer(value) => super::text_scale_within(value as f32),
+            Self::Unsigned(value) => super::text_scale_within(value as f32),
             Self::Float(value) => super::text_scale_within(value as f32),
             _ => 1.0,
         }
@@ -55,7 +59,11 @@ pub(super) fn read<'m>(path: &ParsedPath, model: &'m dyn PartialReflect) -> Read
         };
     }
     numbers!(Float as f64: f32, f64);
-    numbers!(Integer as i64: i32, u32, i64, u64, usize, isize, u8, i8, u16, i16);
+    numbers!(Integer as i64: i32, u32, i64, isize, u8, i8, u16, i16);
+    numbers!(Unsigned as u64: u64, usize);
+    if let Some(&ch) = value.try_downcast_ref::<char>() {
+        return Read::Character(ch);
+    }
     if let Some(&flag) = value.try_downcast_ref::<bool>() {
         return Read::Bool(flag);
     }
@@ -85,6 +93,7 @@ pub(super) struct BoundArg {
 #[derive(Clone, Copy, PartialEq)]
 enum Held {
     Integer(i64),
+    Unsigned(u64),
     /// By its bits, so a NaN doesn't read as a change every frame.
     Float(u64),
     Text,
@@ -112,6 +121,8 @@ impl BoundArg {
         };
         match read(&self.path, model) {
             Read::Integer(value) => number(&mut self.held, Held::Integer(value)),
+            Read::Unsigned(value) => number(&mut self.held, Held::Unsigned(value)),
+            Read::Character(ch) => text(&mut self.held, &mut self.text, ch.encode_utf8(&mut [0; 4])),
             Read::Float(value) => number(&mut self.held, Held::Float(value.to_bits())),
             Read::Bool(value) => text(&mut self.held, &mut self.text, if value { "true" } else { "false" }),
             Read::Text(value) => text(&mut self.held, &mut self.text, value),
@@ -134,6 +145,7 @@ impl BoundArg {
     pub(super) fn value(&self) -> Value<'_> {
         match self.held {
             Held::Integer(value) => Value::Integer(value),
+            Held::Unsigned(value) => Value::Unsigned(value),
             Held::Float(bits) => Value::Float(f64::from_bits(bits)),
             Held::Text => Value::Text(&self.text),
         }
@@ -162,9 +174,13 @@ pub(super) struct BoundText {
     pub(super) style: u16,
     pub(super) color: UiColor,
     pub(super) wrap: bool,
+    /// Final content width in local points, before translating the rectangle.
+    pub(super) wrap_width: f32,
     pub(super) args: Vec<BoundArg>,
     /// What it last resolved to.
     pub(super) resolved: String,
+    /// Actual line bounds at the final wrap width of the last draw, in points.
+    pub(super) shaped: [f32; 2],
     /// Its language or a value moved since then.
     pub(super) stale: bool,
     /// Its role's family list in `UiFonts`, or none if no chain answers.
@@ -211,8 +227,10 @@ impl BoundText {
             style,
             color: text.color,
             wrap: text.wrap,
+            wrap_width: 0.,
             args,
             resolved: String::new(),
+            shaped: [0.; 2],
             stale: true,
             family: None,
         })
@@ -227,7 +245,9 @@ impl BoundText {
         if let Some(from) = &mut self.key_from
             && !from.failed
         {
-            let value = match read(&from.path, model) {
+            let mut bytes = [0; 4];
+            let value: &str = match read(&from.path, model) {
+                Read::Character(ch) => ch.encode_utf8(&mut bytes),
                 Read::Text(value) => value,
                 _ => "",
             };

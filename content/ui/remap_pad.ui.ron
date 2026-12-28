@@ -101,7 +101,7 @@
             (
                 name: "list",
                 parent: "panel",
-                layout: (direction: Column, gap: 8, shrink: 1, min_height: Points(112), padding: (left: 4, right: 4, top: 4, bottom: 4)),
+                layout: (direction: Column, gap: 8, shrink: 1, min_height: Points(72), padding: (left: 4, right: 4, top: 4, bottom: 4)),
                 mask: true,
                 scroll: Vertical,
             ),

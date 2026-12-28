@@ -13,6 +13,7 @@
 
 mod bench;
 mod bench_scale;
+mod check_wgsl;
 mod cli;
 mod content;
 mod counts;
@@ -49,6 +50,13 @@ Usage: cargo xtask [--locked] <command> [options]
 Commands:
   check-layers
       Check crate layering against xtask/layers.toml (spec §4.1, rules R1 and R8).
+  check-wgsl
+      Hold every program the renderer builds, in each variant, to M7's rules W-01 to W-06, and print each
+      break by program, file and line: one exit from a fragment entry point, no new `override`, no new
+      storage texture on the phone tiers, workgroups and values between the stages within every device's
+      limits, `f16` only in a program built in half. Runs those tests of sapphire_render, as CI's Test job does.
+  check-wgsl-const
+      Check that no program built in half leaves an `fma` for naga to fold, which rounds an `f16` one twice.
   test-parallel
       Build test-fast and run native test binaries in parallel across packages, serially within
       each package. Runs executables directly. Use test-fast for target runners or test filters.
@@ -394,6 +402,14 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
         "check-layers" => {
             args.finish(false)?;
             layers::run()
+        }
+        "check-wgsl" => {
+            args.finish(false)?;
+            check_wgsl::run(check_wgsl::RULES)
+        }
+        "check-wgsl-const" => {
+            args.finish(false)?;
+            check_wgsl::run(check_wgsl::CONST)
         }
         "test-parallel" => {
             args.finish(false)?;

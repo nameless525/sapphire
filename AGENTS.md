@@ -175,6 +175,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | The renderer sees only resolved plain values in `FramePacket` (R4) | `check-layers`: the renderer has no edge to gameplay, world or time of day |
 | The pipeline never links render, world, physics or a mixer | `check-layers` `[cooker]`; the cooker's own `clippy.toml` bans `std` transcendentals |
 | Tool-only crates (gltf, image, meshopt...) and dev-only ones (egui, notify) stay out of shipped trees | `check-layers` |
+| Shaders: one exit where pixels differ, no new `override`, no new storage texture on phones, every device's workgroup, varying and bind group limits, `f16` only in half builds, no folded half `fma` | `sapphire_render`'s `shaders::rules` tests; `cargo xtask check-wgsl` and `check-wgsl-const` run them alone; `rules_m6.txt` beside them lists what M6 left and only shrinks |
 | No heap allocation inside the fixed step (R6, gate 4) | `cargo xtask replay` with a counting allocator |
 | Replays reach their per-architecture checksums | CI's Replays job on Linux, Windows (x86-64, one file) and macOS (aarch64) |
 | Golden images within FLIP gates on Metal, lavapipe and WARP | CI's Golden images jobs; `cargo xtask golden` |

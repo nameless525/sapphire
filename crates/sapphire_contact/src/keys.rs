@@ -166,6 +166,10 @@ impl ContactId {
     pub const fn number(self) -> u16 {
         self.0
     }
+
+    pub(crate) const fn index(self) -> usize {
+        self.0 as usize
+    }
 }
 
 /// What a solver keys a contact's history by inside its group: a pinned point, a warm start. A key can come back

@@ -459,6 +459,48 @@ fn a_part_behind_tiles_whose_corners_do_not_match_is_lifted_out() {
     }
 }
 
+/// A sheet of two sides, as thick as two corners may be apart and still be one: a ball laid on it stays there and one just
+/// under it falls, whichever side comes first.
+#[test]
+fn a_sheet_holds_a_part_by_the_side_it_is_on() {
+    let ball = [Part { size: [0.05, 0.0, 0.0], shape: SHAPE_SPHERE, ..LIMB }];
+    for thick in [0.000_05, 0.000_099, 0.000_1, 0.000_101, 0.000_2] {
+        // Off the origin by a little and by metres, where the thickness rounds one way or the other.
+        for i in 0..40 {
+            let at = |step: f32, by: f32| ((i as f32 * step).fract() - 0.5) * by;
+            let [x, y, z] = [at(0.618, 10.0), at(0.414, 10.0), at(0.732, 10.0)];
+            let corners =
+                [[x - 1.0, y, z - 1.0], [x - 1.0, y, z + 1.0], [x + 1.0, y, z + 1.0], [x + 1.0, y, z - 1.0]];
+            let mut ground = Vec::new();
+            for [a, b, c] in
+                [[0, 1, 2], [0, 2, 3]].map(|triangle| triangle.map(|corner: usize| corners[corner]))
+            {
+                let under = |[x, y, z]: V| [x, y - thick, z];
+                ground.push(piece(SHAPE_TRIANGLE, [a, b, c].as_flattened()));
+                ground.push(piece(SHAPE_TRIANGLE, [under(a), under(c), under(b)].as_flattened()));
+            }
+            for order in ["as they are", "the other way round"] {
+                for (from, stays) in [(0.06, true), (-0.06, false)] {
+                    let world = world();
+                    let mut states = lying(0.0);
+                    let position = [x + at(0.271, 1.0), y + from, z + at(0.577, 1.0)];
+                    states[0] = PartState { position, rotation: UPRIGHT, ..PartState::default() };
+                    assert_eq!(world.figure(&figure(&ball, &[]), &states[..1]), Status::OK);
+                    assert_eq!(world.ground(&ground), Status::OK);
+                    assert_eq!(world.start(&figure(&ball, &[]), &states[..1]), Status::OK);
+                    for _ in 0..120 {
+                        assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK);
+                    }
+                    let up = states[0].position[1] - y;
+                    let right = if stays { (0.04..0.06).contains(&up) } else { up < -0.5 };
+                    assert!(right, "{thick} m thick, sides {order}, from {from} m at {i}: it ends at {up} m");
+                }
+                ground.reverse();
+            }
+        }
+    }
+}
+
 /// Four corners in the ground are put right as one would be: together they don't send the part up out of it.
 #[test]
 fn a_part_put_right_does_not_hop() {

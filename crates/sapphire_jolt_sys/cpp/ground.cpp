@@ -331,9 +331,10 @@ void Ground::sCollide(const Shape *convex, const Shape *shape, Vec3Arg scale1, V
         return;
     // A limb beside a thin wall is behind the wall's other side, and one by a ridge behind the far slope. The triangle
     // nearest its middle says whether it's in the ground. Of those that are as near, that's the one it's further from the
-    // plane of, and of a sheet's two sides the one it's in front of.
-    // Where a wall's foot goes down through a floor, a limb pushed under the floor beside it is nearest to the foot, in
-    // front of it, and falls on: 45 mm under or more, within 2 cm of the wall.
+    // plane of, and of a sheet's two sides the one it's in front of, though the sheet be as thick as a tie allows.
+    // Where a wall's foot goes down through a floor, a limb pushed under the floor beside it falls on once its middle is
+    // further under the floor than it is from the wall: the foot is nearest then, and it's in front of that. One that's in
+    // the wall as well is pushed out of it first, and falls from a little deeper.
     float away[SJ_MAX_PIECES], distance = FLT_MAX;
     for (uint i = 0; i < ground.mCount; ++i)
     {
@@ -350,7 +351,7 @@ void Ground::sCollide(const Shape *convex, const Shape *shape, Vec3Arg scale1, V
         if (away[i] > distance + cSameCorner)
             continue;
         over_seams.mPiece = &ground.mPieces[i];
-        float in_front = over_seams.InFront(), from = std::abs(in_front) + (in_front > 0.0f ? cSameCorner : 0.0f);
+        float in_front = over_seams.InFront(), from = std::abs(in_front) + (in_front > 0.0f ? 2.0f * cSameCorner : 0.0f);
         if (from > from_plane)
         {
             from_plane = from;

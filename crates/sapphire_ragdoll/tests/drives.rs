@@ -51,6 +51,26 @@ fn target(rest: &[Transform], (ticks, at): (f32, Vec3), locals: &mut [Transform]
     )
 }
 
+/// A target that isn't a place leaves the last one standing, and the next good one is followed again.
+#[test]
+fn a_target_that_is_no_place_is_passed_over() {
+    let (pose, mut ragdoll) = humanoid();
+    let rest = pose.rest().to_vec();
+    let still = Mat4::IDENTITY;
+    ragdoll.start_powered((&rest, &rest, 1.0 / 60.0), &still, &still, RagdollReactions::shipped().drives());
+    let ground = no_ground();
+    let far = Mat4::from_translation(Vec3::X * 20_000.0);
+    for bad in [Mat4::from_translation(Vec3::splat(f32::NAN)), far] {
+        ragdoll.drive_toward(&rest, &bad);
+        let work = ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+        assert_eq!(work.steps, 2);
+        ragdoll.drive_toward(&rest, &still);
+        ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+        let (off, turned) = ragdoll.off_target();
+        assert!(off < 0.01 && turned < 0.05, "{off} m and {turned} rad off after {bad}");
+    }
+}
+
 /// Nothing to stand on: the drives alone hold the body up against gravity.
 fn no_ground() -> RagdollGround {
     let mut ground = RagdollGround::new();

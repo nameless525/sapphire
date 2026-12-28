@@ -14,7 +14,8 @@ pub const MAX_PIECES: usize = 128;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Part {
-    /// As [`BodyDesc::size`](crate::BodyDesc::size), each from 0.1 mm to 100 m, but a capsule's half height may be 0.
+    /// As [`BodyDesc::size`](crate::BodyDesc::size), each from 0.1 mm to 100 m, but a capsule's half height may be
+    /// less, to 0.
     pub size: [f32; 3],
     /// [`SHAPE_BOX`](crate::SHAPE_BOX), [`SHAPE_SPHERE`](crate::SHAPE_SPHERE) or
     /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE).

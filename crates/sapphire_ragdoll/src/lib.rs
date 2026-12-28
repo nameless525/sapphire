@@ -63,6 +63,11 @@ const _: () = assert!(MAX_RAGDOLL_BODIES <= MAX_PARTS && MAX_GROUND_SHAPES <= MA
 /// How far a limb may stay inside the ground or another limb, in metres: what keeps a resting one from flickering.
 const OVERLAP: f32 = 0.005;
 
+/// How far from where it started a body may be held, in metres: the solver's own limit.
+const FARTHEST: f32 = 10_000.0;
+/// The solver's limit for ground: how far off it may be and how large, in metres.
+const LARGEST: f32 = 100_000.0;
+
 /// The most steps of a frame, however long.
 pub const MAX_STEPS: u32 = 6;
 
@@ -232,9 +237,14 @@ impl Ragdoll {
 
     /// The pose a powered ragdoll's drives pull toward from its next frame: `target`, the locals of a pose
     /// of the character it was made for, placed at `world_from_model`. The joints no body drives take the
-    /// target's turns as they are, so a hand or a toe plays what the target does. Allocates nothing.
+    /// target's turns as they are, so a hand or a toe plays what the target does. A body whose target isn't a place it
+    /// can be held at (not finite, or kilometres off) keeps the one it had. Allocates nothing.
     pub fn drive_toward(&mut self, target: &[Transform], world_from_model: &Mat4) {
-        self.rig.aim(target, world_from_model, |index, place| self.targets[index] = place);
+        self.rig.aim(target, world_from_model, |index, place| {
+            if place.0.abs().max_element() <= FARTHEST && (place.1.length_squared() - 1.0).abs() <= 5e-4 {
+                self.targets[index] = place;
+            }
+        });
     }
 
     /// A blow on a powered ragdoll: every torso body but the root (the spine, the chest, the head) moves at
@@ -306,7 +316,7 @@ impl Ragdoll {
         }
         work.stepped = true;
         work.shapes_dropped = ground.dropped();
-        self.stand_on(ground);
+        work.shapes_dropped += self.stand_on(ground);
         let seconds = min(seconds, MAX_FRAME_SECONDS);
         let settling = if self.powered.is_none() { self.rest.settling() } else { 0.0 };
         // Just under, so that a sixtieth's rounding doesn't add one.
@@ -360,17 +370,25 @@ impl Ragdoll {
         work
     }
 
-    /// Hands `ground` to the figure, if it isn't what it stands on.
-    fn stand_on(&mut self, ground: &RagdollGround) {
+    /// Hands `ground` to the figure, if it isn't what it stands on, and returns how many of its shapes are too large or
+    /// too far off for the solver, which are left out.
+    fn stand_on(&mut self, ground: &RagdollGround) -> u32 {
         if self.ground_holds && self.ground == ground.shapes() {
-            return;
+            return 0;
         }
         self.ground.clear();
         self.ground.extend_from_slice(ground.shapes());
         let origin = self.rig.origin();
         // A sliver of a triangle can lose its area on the way.
         let near = self.ground.iter().map(|shape| shape.relative_to(origin)).filter(RagdollShape::is_valid);
-        self.ground_holds = self.figure.set_ground(near.map(piece)).is_ok();
+        let mut left_out = 0;
+        let fit = near.filter(|shape| {
+            let fits = largest(shape) <= LARGEST;
+            left_out += u32::from(!fits);
+            fits
+        });
+        self.ground_holds = self.figure.set_ground(fit.map(piece)).is_ok();
+        left_out
     }
 
     /// Pulls every body but the root toward where its target is `along` the frame, by its group's drive, and returns
@@ -621,6 +639,18 @@ impl Limbs {
 }
 
 /// `shape` as a piece of a figure's ground.
+/// The largest number that says where a shape is or how big.
+fn largest(shape: &RagdollShape) -> f32 {
+    let of = |v: Vec3| v.abs().max_element();
+    match *shape {
+        RagdollShape::Plane { offset, .. } => offset.abs(),
+        RagdollShape::Sphere { center, radius } => max(of(center), radius),
+        RagdollShape::Capsule { a, b, radius } => max(max(of(a), of(b)), radius),
+        RagdollShape::Box { center, half_extents, .. } => max(of(center), of(half_extents)),
+        RagdollShape::Triangle { a, b, c } => max(max(of(a), of(b)), of(c)),
+    }
+}
+
 fn piece(shape: RagdollShape) -> GroundPiece {
     match shape {
         RagdollShape::Plane { normal, offset } => GroundPiece::Plane { normal, offset },

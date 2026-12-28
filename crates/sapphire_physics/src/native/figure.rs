@@ -162,8 +162,9 @@ impl NativeFigure {
                 // Every part with every other and the ground.
                 max_body_pairs: (count * (count + 1) / 2).max(4),
                 // A limb meets the ground on one to three sides and other limbs on one or two: past this some are
-                // left out, and the step says so.
-                max_contact_constraints: (8 * count).max(16),
+                // left out, and the step says so. Jolt hands the room out 4 KiB at a time, once for what a step begins with
+                // and again for what a swept part runs into, so a small figure needs more than it could fill.
+                max_contact_constraints: (8 * count).max(64),
                 gravity: [0.0; 3],
             };
             let mut world = 0;

@@ -126,7 +126,7 @@ pub enum GroundPiece {
 /// One step of a [`Figure`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FigureStep {
-    /// Above 0, and at most 0.1.
+    /// From 1e-7 to 0.1.
     pub seconds: f32,
     pub gravity: Vec3,
     /// How many times the solver goes over the velocities, 2 to 32, and then over what's still apart, at most 32.

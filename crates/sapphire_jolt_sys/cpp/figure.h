@@ -18,7 +18,7 @@ extern "C" {
 // One rigid body, its centre of mass at its shape's middle.
 typedef struct SjPart
 {
-    float size[3];    // as SjBodyDesc::size, each from 0.1 mm to 100 m, but a capsule's half height may be 0
+    float size[3];    // as SjBodyDesc::size, each from 0.1 mm to 100 m, but a capsule's half height may be less, to 0
     uint32_t shape;   // SJ_BOX...
     float mass;       // kg, above 0
     float inertia[3]; // kg m² about the part's own axes, each above 0 and together over 1e-6
@@ -79,7 +79,7 @@ typedef struct SjPiece
 
 typedef struct SjFigureStep
 {
-    float seconds;            // above 0 and at most 0.1
+    float seconds;            // 1e-7 to 0.1
     float gravity[3];         // m/s²
     uint32_t velocity_passes; // 2 to 32
     uint32_t position_passes; // 0 to 32
@@ -98,7 +98,7 @@ typedef struct SjFigureReport
 } SjFigureReport;
 
 // Puts a figure in a world that has none and no bodies, with room for two and one of those: the parts and the ground.
-// Two parts never meet if a joint holds them together, or if they overlap as they stand in `rest`.
+// The figure stands as in `rest` until it's started. Two parts never meet if a joint holds them together, or if they overlap as they stand in `rest`.
 SjStatus sj_figure_create(uint64_t world, const SjFigure *figure, const SjPartState *rest) noexcept;
 // Starts it afresh from `states`, and nothing it did before changes what it does next. `figure` has the parts and joints
 // it was made with, though perhaps of other sizes.

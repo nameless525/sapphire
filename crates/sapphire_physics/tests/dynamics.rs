@@ -74,6 +74,78 @@ fn parts_meet_but_not_what_they_overlap_as_they_are_made() {
     }
 }
 
+/// One ball, thrown so fast that only its sweep meets the ground, has room for that contact.
+#[test]
+fn a_figure_of_one_part_has_room_for_what_it_runs_into() {
+    let mut chain = Chain::new(1.0);
+    chain.joints.clear();
+    chain.parts.truncate(1);
+    chain.parts[0].shape = Shape::Sphere { radius: 0.05 };
+    let mut states =
+        [PartState { position: Vec3::Y, velocity: Vec3::new(1.0, -60.0, 0.0), ..PartState::default() }];
+    let desc = sapphire_physics::dynamics::FigureDesc { max_speed: 100.0, ..chain.desc() };
+    let mut figure = Figure::new(&desc, &states).unwrap();
+    figure.set_ground([FLOOR].into_iter()).unwrap();
+    figure.start(&desc, &states).unwrap();
+    let mut met = 0;
+    for _ in 0..30 {
+        let work = figure.step(&step(None), &mut states).unwrap();
+        assert!(!work.overflowed, "{work:?}");
+        met += work.contacts;
+    }
+    assert!(met > 0 && states[0].position.y > 0.04, "{states:?}");
+}
+
+#[test]
+fn a_figure_not_started_yet_stands_as_it_was_made() {
+    let chain = Chain::new(1.0);
+    let mut states = chain.states.clone();
+    let mut figure = Figure::new(&chain.desc(), &states).unwrap();
+    figure.step(&step(None), &mut states).unwrap();
+    for (state, made) in states.iter().zip(&chain.states) {
+        assert!(state.position.distance(made.position) < 0.05, "{state:?}, made at {made:?}");
+    }
+}
+
+/// What a part rested on before has no say in how the next ground, in the same place in the list, holds it.
+#[test]
+fn new_ground_starts_with_no_friction_from_the_old() {
+    let mut chain = Chain::new(1.0);
+    chain.joints.clear();
+    chain.parts.truncate(1);
+    chain.parts[0].shape = Shape::Box { half_extents: Vec3::splat(0.1) };
+    let resting = PartState { position: Vec3::Y * 0.1, ..PartState::default() };
+    let mut figure = Figure::new(&chain.desc(), &[resting]).unwrap();
+    let mut slid = |shoves: u32| {
+        figure.set_ground([FLOOR].into_iter()).unwrap();
+        figure.start(&chain.desc(), &[resting]).unwrap();
+        for _ in 0..shoves {
+            // Shoved each step, so that the floor's friction pushes back.
+            figure.step(&step(None), &mut [PartState { velocity: Vec3::X, ..resting }]).unwrap();
+        }
+        figure.start(&chain.desc(), &[resting]).unwrap();
+        let mut states = [resting];
+        for _ in 0..shoves {
+            states[0].velocity = Vec3::X;
+            figure.step(&step(None), &mut states).unwrap();
+        }
+        let ground = GroundPiece::Box {
+            center: Vec3::NEG_Y,
+            rotation: Quat::IDENTITY,
+            half_extents: Vec3::new(50.0, 1.0, 50.0),
+        };
+        figure.set_ground([ground].into_iter()).unwrap();
+        states[0].velocity = Vec3::ZERO;
+        states[0].spin = Vec3::ZERO;
+        figure
+            .step(&FigureStep { velocity_passes: 2, position_passes: 0, ..step(None) }, &mut states)
+            .unwrap();
+        states[0].velocity.x
+    };
+    let (never, shoved) = (slid(0), slid(5));
+    assert!((never - shoved).abs() < 1e-4, "{never} m/s, and after shoves {shoved} m/s");
+}
+
 #[test]
 fn a_figure_that_makes_no_sense_is_refused() {
     let chain = Chain::new(1.0);

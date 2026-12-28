@@ -498,6 +498,22 @@ fn a_fall_far_from_the_origin_plays_as_it_does_beside_it() {
     assert!(apart < 1e-3, "{apart} m apart");
 }
 
+/// A shape too large for the solver is left out and counted, and the rest of the ground still holds.
+#[test]
+fn a_shape_too_large_is_left_out_alone() {
+    let mut dropped = humanoid();
+    start_at(&mut dropped, Vec3::Y, Vec3::ZERO, Vec3::X, 60.0);
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Sphere { center: Vec3::NEG_Y * 3e5, radius: 2e5 });
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+    let ragdoll = &mut dropped.ragdoll;
+    assert_eq!(ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH).shapes_dropped, 1);
+    for _ in 0..120 {
+        ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+    }
+    assert!(middle_height(ragdoll) > 0.0, "{}", middle_height(ragdoll));
+}
+
 /// A limb never rests in another: of the capsules (all but the feet, the hands and the trunk's boxes), those that
 /// aren't jointed and start apart end so, within 2 cm.
 #[test]

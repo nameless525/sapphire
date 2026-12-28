@@ -288,6 +288,7 @@ fn a_bad_figure_is_refused_and_changes_nothing() {
     assert_eq!(world.ground(&vec![floor(); MAX_PIECES + 1]), Status::INVALID_VALUE);
     let steps = [
         FigureStep { seconds: 0.0, ..STEP },
+        FigureStep { seconds: 1e-8, ..STEP },
         FigureStep { seconds: 0.11, ..STEP },
         FigureStep { gravity: [f32::INFINITY, 0.0, 0.0], ..STEP },
         FigureStep { velocity_passes: 1, ..STEP },

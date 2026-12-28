@@ -57,6 +57,7 @@ bool IsTurn(const float (&q)[4]) { return Within(q, 1.1f) && NearUnit(Vec4(q[0],
 constexpr float cMaxSpeed = 500.0f;
 constexpr float cMaxSpin = 0.25f * JPH_PI * 60.0f;
 constexpr float cMaxAway = 1.0e4f;
+constexpr float cShortest = 1.0e-4f; // m: a capsule with less between its ends is a sphere
 
 bool IsValid(const SjPart &part)
 {
@@ -71,8 +72,8 @@ bool IsValid(const SjPart &part)
     for (uint i = 0; i < 3; ++i)
     {
         bool has = i == 0 || part.shape == SJ_BOX || (i == 1 && part.shape == SJ_CAPSULE);
-        bool may_be_none = i == 0 && part.shape == SJ_CAPSULE && part.size[0] == 0.0f;
-        if (!(has ? (part.size[i] >= 1.0e-4f && part.size[i] <= 100.0f) || may_be_none : part.size[i] == 0.0f))
+        bool may_be_none = i == 0 && part.shape == SJ_CAPSULE && part.size[0] >= 0.0f && part.size[0] < cShortest;
+        if (!(has ? (part.size[i] >= cShortest && part.size[i] <= 100.0f) || may_be_none : part.size[i] == 0.0f))
             return false;
     }
     return true;
@@ -115,7 +116,7 @@ bool IsValid(const SjPartState &state)
 
 bool IsValid(const SjFigureStep &step)
 {
-    return step.seconds > 0.0f && step.seconds <= 0.1f && Within(step.gravity, 1000.0f) && step.velocity_passes >= 2
+    return step.seconds >= 1.0e-7f && step.seconds <= 0.1f && Within(step.gravity, 1000.0f) && step.velocity_passes >= 2
         && step.velocity_passes <= 32 && step.position_passes <= 32 && step.hold <= 1
         && (step.hold == 0 || (Within(step.place.position, cMaxAway) && IsTurn(step.place.rotation)));
 }
@@ -289,10 +290,11 @@ private:
     TwoBodyConstraint *mMade = nullptr;
 };
 
-// A saved state with no contacts and no step before it, which is how a world begins.
+// A saved state with no contacts and, with `Global`, no step before it, which is how a world begins.
 class Nothing final : public StateRecorder
 {
 public:
+    explicit Nothing(EStateRecorderState has) : mHas(has) { }
     void WriteBytes(const void *, size_t) override { }
     void ReadBytes(void *data, size_t size) override
     {
@@ -300,8 +302,7 @@ public:
         if (!mBegan)
         {
             JPH_ASSERT(size == sizeof(EStateRecorderState));
-            const EStateRecorderState parts = EStateRecorderState::Global | EStateRecorderState::Contacts;
-            std::memcpy(data, &parts, sizeof(parts));
+            std::memcpy(data, &mHas, sizeof(mHas));
         }
         mBegan = true;
     }
@@ -309,6 +310,7 @@ public:
     bool IsFailed() const override { return false; }
 
 private:
+    EStateRecorderState mHas;
     bool mBegan = false;
 };
 
@@ -347,10 +349,8 @@ public:
         for (uint i = 0; i < figure.joint_count; ++i)
             mApart.Set(figure.joints[i].parent, figure.joints[i].child);
         KeepApart(rest);
-        // Jolt's lists take their room as they're first used. Use them all here, and build a tree of all the bodies
-        // rather than leave them in the order they came.
-        bodies.InvalidateContactCache(mGroundBody->GetID());
-        mSystem.OptimizeBroadPhase();
+        // Jolt's lists take their room as they're first used. This uses them all.
+        Start(figure, rest);
     }
 
     ~Figure() override
@@ -376,7 +376,7 @@ public:
             bodies.SetPositionAndRotation(id, RVec3(Load(states[i].position)), Turn(states[i].rotation), EActivation::DontActivate);
             bodies.ActivateBody(id);
         }
-        Nothing nothing;
+        Nothing nothing(EStateRecorderState::Global | EStateRecorderState::Contacts);
         mSystem.RestoreState(nothing);
         // A tree built from where the parts now are, in room Jolt already has.
         mSystem.OptimizeBroadPhase();
@@ -385,7 +385,10 @@ public:
     void SetGround(const SjPiece *pieces, uint count)
     {
         mGround.Set(pieces, count);
-        mSystem.GetBodyInterfaceNoLock().InvalidateContactCache(mGroundBody->GetID());
+        // Jolt knows a contact by its piece's number, and would begin the next step with the friction of whatever had
+        // that number before.
+        Nothing nothing(EStateRecorderState::Contacts);
+        mSystem.RestoreState(nothing);
     }
 
     void Step(WorldView &world, const SjFigureStep &step, SjPartState *states, SjFigureReport &out)
@@ -480,7 +483,7 @@ private:
             body.SetShapeInternal(&mStandIn, false); // lets go of the shape about to go
             const Shape *shape = from.shape == SJ_BOX ? part.shape.Make<BoxShape>(Load(from.size), Rounding(Load(from.size)))
                 : from.shape == SJ_SPHERE             ? part.shape.Make<SphereShape>(from.size[0])
-                : from.size[0] == 0.0f                ? part.shape.Make<SphereShape>(from.size[1])
+                : from.size[0] < cShortest            ? part.shape.Make<SphereShape>(from.size[1])
                                                       : part.shape.Make<CapsuleShape>(from.size[0], from.size[1]);
             body.SetShapeInternal(shape, false);
             body.SetFriction(figure.friction);

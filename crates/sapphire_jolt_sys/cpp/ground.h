@@ -102,6 +102,8 @@ private:
         Placed solid; // empty for a triangle
     };
 
+    class OverSeams;
+
     void FindActiveEdges();
 
     static void sCollide(const Shape *convex, const Shape *ground, JPH::Vec3Arg scale1, JPH::Vec3Arg scale2, JPH::Mat44Arg transform1, JPH::Mat44Arg transform2, const JPH::SubShapeIDCreator &creator1, const JPH::SubShapeIDCreator &creator2, const JPH::CollideShapeSettings &settings, JPH::CollideShapeCollector &collector, const JPH::ShapeFilter &filter);

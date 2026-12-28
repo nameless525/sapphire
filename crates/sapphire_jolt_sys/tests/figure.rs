@@ -2,6 +2,7 @@
 
 mod common;
 
+use common::UPRIGHT;
 use common::figure::{
     LINKS, STEP, fall, figure, floor, joints, lying, made, parts, piece, sheet, slab, world,
 };
@@ -120,6 +121,56 @@ fn a_part_deep_in_an_edge_is_pushed_out() {
         assert_eq!(world.move_figure(&FigureStep { gravity: [0.0; 3], ..STEP }, &mut states).0, Status::OK);
     }
     assert!(depth(&states[0]) < 0.011, "{}", depth(&states[0]));
+}
+
+/// A foot's lowest corner.
+fn low_corner(foot: &Part, state: &PartState) -> f32 {
+    let corner =
+        |i: usize| std::array::from_fn(|a| if i >> a & 1 == 0 { foot.size[a] } else { -foot.size[a] });
+    (0..8).map(|i| point(state, corner(i))[1]).fold(f32::INFINITY, f32::min)
+}
+
+const FOOT: Part = Part { size: [0.04, 0.035, 0.13], shape: SHAPE_BOX, mass: 1.0, inertia: [0.01; 3] };
+
+/// A foot toe down in the ground at `[x, y, z]`, its middle just over it, and driven down at 0.5 m/s for ten steps: how
+/// far its lowest corner is over the ground after each.
+fn driven_down(ground: &[Piece], [x, y, z]: V) -> [f32; 10] {
+    let toe_down = std::f32::consts::FRAC_1_SQRT_2;
+    let (position, rotation) = ([x, y + 0.001, z], [toe_down, 0.0, 0.0, toe_down]);
+    let mut states = lying(0.0);
+    states[0] = PartState { position, rotation, ..PartState::default() };
+    let (world, alone) = (world(), [FOOT]);
+    assert_eq!(world.figure(&figure(&alone, &[]), &states[..1]), Status::OK);
+    assert_eq!(world.ground(ground), Status::OK);
+    assert_eq!(world.start(&figure(&alone, &[]), &states[..1]), Status::OK);
+    let step = FigureStep { gravity: [0.0; 3], ..STEP };
+    std::array::from_fn(|_| {
+        (states[0].linear, states[0].angular) = ([0.0, -0.5, 0.0], [0.0; 3]);
+        assert_eq!(world.move_figure(&step, &mut states).0, Status::OK);
+        low_corner(&FOOT, &states[0]) - y
+    })
+}
+
+/// The shortest way out of each of two triangles is sideways, over the seam they share and into the other. A part across
+/// it goes up all the same, wherever the ground is. Jolt's own hits cancel, and the foot goes on down.
+#[test]
+fn a_part_deep_in_a_seam_is_pushed_up() {
+    for at in [[0.6, 0.0, 0.6], [30.6, 4.0, 0.6]] {
+        let corner = |i: f32, j: f32| [at[0] - 0.6 + i, at[1], j];
+        let [a, b, c, d] = [corner(-5.0, -5.0), corner(-5.0, 5.0), corner(5.0, 5.0), corner(5.0, -5.0)];
+        let ground = [[a, b, c], [a, c, d]].map(|corners| piece(SHAPE_TRIANGLE, corners.as_flattened()));
+        let under = driven_down(&ground, at);
+        assert!(under[9] > -0.008, "still under it: {under:?}");
+    }
+}
+
+/// Four corners in the ground are put right as one would be: together they don't send the part up out of it.
+#[test]
+fn a_part_put_right_does_not_hop() {
+    for ground in [floor(), slab(100.0)] {
+        let under = driven_down(&[ground], [0.0; 3]);
+        assert!(under.iter().all(|&at| at < 0.0) && under[9] > -0.008, "{under:?}");
+    }
 }
 
 /// Links thrown at a small table, over its edges and all: none is sent through it, or left in it.
@@ -302,6 +353,35 @@ fn a_bad_figure_is_refused_and_changes_nothing() {
     states[0].angular[0] = f32::NAN;
     assert_eq!(world.move_figure(&STEP, &mut states).0, Status::INVALID_VALUE);
     assert!(world.state() == before, "a refusal changed the world");
+}
+
+/// What a step returns, the next takes: a spin held to the most there is may come back a rounding over it, and a held
+/// part goes as fast as it's put somewhere.
+#[test]
+fn what_a_step_returns_can_be_given_back() {
+    let parts = parts();
+    let fastest = Figure { max_speed: 500.0, max_spin: 15.0 * std::f32::consts::PI, ..figure(&parts, &[]) };
+    let world = world();
+    let mut states = lying(50.0);
+    assert_eq!(world.figure(&fastest, &states), Status::OK);
+    for step in 0..200_u32 {
+        for (link, state) in states.iter_mut().enumerate() {
+            let mut spin = [0.0; 3];
+            spin[link % 3] = 100.0 + 0.37 * step as f32;
+            (state.angular, state.linear) = (spin, spin.map(|v| 10.0 * v));
+        }
+        for _ in 0..2 {
+            assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK, "step {step}: {states:?}");
+        }
+        states = lying(50.0);
+        assert_eq!(world.start(&fastest, &states), Status::OK);
+    }
+    let held =
+        FigureStep { hold: 1, place: Place { position: [0.0, 5000.0, 0.0], rotation: UPRIGHT }, ..STEP };
+    assert_eq!(world.move_figure(&held, &mut states).0, Status::OK);
+    assert!(states[0].linear[1] > 1e5, "{:?}", states[0]);
+    assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK, "let go");
+    assert!(states[0].linear[1] <= 500.1, "{:?}", states[0]);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 #include "ground.h"
 
 #include <Jolt/Core/StreamOut.h>
+#include <Jolt/Geometry/ClosestPoint.h>
 #include <Jolt/Geometry/RayAABox.h>
 #include <Jolt/Physics/Collision/ActiveEdges.h>
 #include <Jolt/Physics/Collision/CastConvexVsTriangles.h>
@@ -143,10 +144,81 @@ void Ground::FindActiveEdges()
     }
 }
 
+// Jolt meets a surface a triangle at a time, and a limb deep in it across the seam of two gets the shortest way out of
+// each: sideways, over the seam, into the other. The two cancel, and nothing lifts it. Such a hit is made one straight
+// up from the triangle, as deep as the limb is under it. One over an edge that isn't a seam is left as it is.
+class Ground::OverSeams final : public CollideShapeCollector
+{
+public:
+    OverSeams(CollideShapeCollector &to, const ConvexShape *convex, Vec3Arg scale, Mat44Arg transform, Mat44Arg ground) :
+        CollideShapeCollector(to), mTo(to), mConvex(convex), mScale(scale), mTransform(transform), mGround(ground), mToGround(ground.InversedRotationTranslation()) { }
+
+    const Piece *mPiece = nullptr; // the triangle that's met
+
+    void AddHit(const CollideShapeResult &hit) override
+    {
+        CollideShapeResult up;
+        mTo.AddHit(IsOverSeam(hit) && Lift(hit, up) ? up : hit);
+        if (mTo.ShouldEarlyOut())
+            ForceEarlyOut();
+    }
+
+private:
+    static constexpr float cSideways = 0.7f;
+    static constexpr float cAtEdge = 1.0e-3f; // metres
+
+    bool IsOverSeam(const CollideShapeResult &hit) const
+    {
+        if (mPiece->active_edges == 0b111 || -hit.mPenetrationAxis.Normalized().Dot(mGround.Multiply3x3(mPiece->normal)) >= cSideways)
+            return false;
+        for (uint e = 0; e < 3; ++e)
+        {
+            Vec3 from = mPiece->corners[e], along = mPiece->corners[(e + 1) % 3] - from, at = mToGround * hit.mContactPointOn2 - from;
+            float share = Clamp(at.Dot(along) / along.LengthSq(), 0.0f, 1.0f);
+            if ((mPiece->active_edges & (1u << e)) != 0 && (at - share * along).LengthSq() <= cAtEdge * cAtEdge)
+                return false;
+        }
+        return true;
+    }
+
+    // False if the limb's lowest point is past an edge that isn't a seam, where there's nothing over it.
+    bool Lift(const CollideShapeResult &hit, CollideShapeResult &up) const
+    {
+        ConvexShape::SupportBuffer buffer;
+        const ConvexShape::Support *support = mConvex->GetSupportFunction(ConvexShape::ESupportMode::IncludeConvexRadius, buffer, mScale);
+        Vec3 normal = mGround.Multiply3x3(mPiece->normal);
+        Vec3 down = mTransform.Multiply3x3Transposed(-normal);
+        Vec3 lowest = mTransform * support->GetSupport(down);
+        Vec3 under = mToGround * lowest;
+        float depth = mPiece->normal.Dot(mPiece->corners[0] - under);
+        Vec3 over = under + depth * mPiece->normal;
+        float share[3];
+        ClosestPoint::GetBaryCentricCoordinates(mPiece->corners[0] - over, mPiece->corners[1] - over, mPiece->corners[2] - over, share[0], share[1], share[2]);
+        for (uint e = 0; e < 3; ++e)
+            if ((mPiece->active_edges & (1u << e)) != 0 && share[(e + 2) % 3] < 0.0f)
+                return false;
+        up = CollideShapeResult(lowest, lowest + depth * normal, -normal, depth, hit.mSubShapeID1, hit.mSubShapeID2, hit.mBodyID2);
+        if (!hit.mShape2Face.empty())
+        {
+            mConvex->GetSupportingFace(SubShapeID(), -down, mScale, mTransform, up.mShape1Face);
+            up.mShape2Face = hit.mShape2Face;
+        }
+        return true;
+    }
+
+    CollideShapeCollector &mTo;
+    const ConvexShape *mConvex;
+    Vec3 mScale;
+    Mat44 mTransform; // the limb's
+    Mat44 mGround;
+    Mat44 mToGround;
+};
+
 void Ground::sCollide(const Shape *convex, const Shape *shape, Vec3Arg scale1, Vec3Arg scale2, Mat44Arg transform1, Mat44Arg transform2, const SubShapeIDCreator &creator1, const SubShapeIDCreator &creator2, const CollideShapeSettings &settings, CollideShapeCollector &collector, const ShapeFilter &filter)
 {
     const Ground &ground = *static_cast<const Ground *>(shape);
-    CollideConvexVsTriangles triangles(static_cast<const ConvexShape *>(convex), scale1, scale2, transform1, transform2, creator1.GetID(), settings, collector);
+    OverSeams over_seams(collector, static_cast<const ConvexShape *>(convex), scale1, transform1, transform2);
+    CollideConvexVsTriangles triangles(static_cast<const ConvexShape *>(convex), scale1, scale2, transform1, transform2, creator1.GetID(), settings, over_seams);
     AABox bounds = convex->GetWorldSpaceBounds(transform2.InversedRotationTranslation() * transform1, scale1);
     bounds.ExpandBy(Vec3::sReplicate(settings.mMaxSeparationDistance));
     for (uint i = 0; i < ground.mCount && !collector.ShouldEarlyOut(); ++i)
@@ -159,7 +231,10 @@ void Ground::sCollide(const Shape *convex, const Shape *shape, Vec3Arg scale1, V
             CollisionDispatch::sCollideShapeVsShape(convex, solid, scale1, Vec3::sOne(), transform1,
                 transform2 * Mat44::sRotationTranslation(piece.rotation, piece.position), creator1, creator, settings, collector, filter);
         else
+        {
+            over_seams.mPiece = &piece;
             triangles.Collide(piece.corners[0], piece.corners[1], piece.corners[2], piece.active_edges, creator.GetID());
+        }
     }
 }
 

@@ -59,8 +59,8 @@ typedef struct SjPartState
 {
     float position[3]; // metres, each at most 10,000 either way
     float rotation[4]; // x, y, z, w: a unit quaternion, its squared length within 1e-3 of 1
-    float linear[3];   // m/s
-    float angular[3];  // rad/s
+    float linear[3];   // m/s, taken as the figure's max_speed if it's more
+    float angular[3];  // rad/s, and its max_spin
 } SjPartState;
 
 enum { SJ_PLANE = 3, SJ_TRIANGLE = 4 };

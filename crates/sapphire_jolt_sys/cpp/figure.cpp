@@ -22,6 +22,7 @@
 
 #include <cmath>
 #include <new>
+#include <optional>
 
 using namespace JPH;
 
@@ -57,6 +58,13 @@ bool IsTurn(const float (&q)[4]) { return Within(q, 1.1f) && NearUnit(Vec4(q[0],
 constexpr float cMaxSpeed = 500.0f;
 constexpr float cMaxSpin = 0.25f * JPH_PI * 60.0f;
 constexpr float cMaxAway = 1.0e4f;
+constexpr float cFastest = 1.0e12f; // more than a step can return, a held part's speed included
+// How much of a joint's gap, or of its turn past a limit, a position pass puts right. By Jolt's 0.2 an arm caught under
+// a chest stays past its limits for most of a second.
+constexpr float cJointCorrection = 0.5f;
+// The same of each point of a contact. It has up to four, and Jolt works them all out from where the bodies were before
+// the first: with a larger share they'd put right more than is wrong together, and the limb would hop.
+constexpr float cContactCorrection = 0.25f;
 constexpr float cShortest = 1.0e-4f; // m: a capsule with less between its ends is a sphere
 
 bool IsValid(const SjPart &part)
@@ -110,8 +118,8 @@ bool IsValid(const SjFigure &figure)
 
 bool IsValid(const SjPartState &state)
 {
-    return Within(state.position, cMaxAway) && IsTurn(state.rotation) && Within(state.linear, cMaxSpeed)
-        && Within(state.angular, cMaxSpin);
+    return Within(state.position, cMaxAway) && IsTurn(state.rotation) && Within(state.linear, cFastest)
+        && Within(state.angular, cFastest);
 }
 
 bool IsValid(const SjFigureStep &step)
@@ -220,6 +228,33 @@ struct Part
     Placed shape;
 };
 
+// One of Jolt's joints, put right by cJointCorrection a pass. Jolt has one share for a world's joints and contacts alike.
+class FirmJoint final : public TwoBodyConstraint
+{
+public:
+    JPH_OVERRIDE_NEW_DELETE
+
+    // Of the settings, which could be any joint's, only the passes and the priority are read.
+    FirmJoint(Body &parent, Body &child, TwoBodyConstraint &joint) :
+        TwoBodyConstraint(parent, child, HingeConstraintSettings()), mJoint(joint) { SetEmbedded(); }
+
+    EConstraintSubType GetSubType() const override { return mJoint.GetSubType(); }
+    void NotifyShapeChanged(const BodyID &body, Vec3Arg by) override { mJoint.NotifyShapeChanged(body, by); }
+    void ResetWarmStart() override { mJoint.ResetWarmStart(); }
+    void SetupVelocityConstraint(float seconds) override { mJoint.SetupVelocityConstraint(seconds); }
+    void WarmStartVelocityConstraint(float ratio) override { mJoint.WarmStartVelocityConstraint(ratio); }
+    bool SolveVelocityConstraint(float seconds) override { return mJoint.SolveVelocityConstraint(seconds); }
+    bool SolvePositionConstraint(float seconds, float) override { return mJoint.SolvePositionConstraint(seconds, cJointCorrection); }
+    void SaveState(StateRecorder &out) const override { mJoint.SaveState(out); }
+    void RestoreState(StateRecorder &in) override { mJoint.RestoreState(in); }
+    Ref<ConstraintSettings> GetConstraintSettings() const override { return mJoint.GetConstraintSettings(); }
+    Mat44 GetConstraintToBody1Matrix() const override { return mJoint.GetConstraintToBody1Matrix(); }
+    Mat44 GetConstraintToBody2Matrix() const override { return mJoint.GetConstraintToBody2Matrix(); }
+
+private:
+    TwoBodyConstraint &mJoint;
+};
+
 // Room for a joint, made in place.
 class Joint
 {
@@ -233,11 +268,12 @@ public:
 
     void Clear()
     {
+        mFirm.reset();
         if (mMade != nullptr)
             mMade->~TwoBodyConstraint();
         mMade = nullptr;
     }
-    TwoBodyConstraint *Get() const { return mMade; }
+    TwoBodyConstraint *Get() { return mFirm ? &*mFirm : nullptr; }
 
     void Make(const SjJoint &from, Body &parent, Body &child)
     {
@@ -280,6 +316,7 @@ public:
             mMade = ::new (static_cast<void *>(mStorage)) HingeConstraint(parent, child, settings);
         }
         mMade->SetEmbedded();
+        mFirm.emplace(parent, child, *mMade);
     }
 
 private:
@@ -288,6 +325,7 @@ private:
     alignas(16) uint8 mStorage[max(sizeof(SwingTwistConstraint), sizeof(HingeConstraint))];
     static_assert(alignof(SwingTwistConstraint) <= 16 && alignof(HingeConstraint) <= 16);
     TwoBodyConstraint *mMade = nullptr;
+    std::optional<FirmJoint> mFirm; // what the world holds
 };
 
 // A saved state with no contacts and, with `Global`, no step before it, which is how a world begins.
@@ -397,6 +435,7 @@ public:
         settings.mNumVelocitySteps = step.velocity_passes;
         settings.mNumPositionSteps = step.position_passes;
         settings.mPenetrationSlop = mOverlap;
+        settings.mBaumgarte = cContactCorrection;
         mSystem.SetPhysicsSettings(settings);
         mSystem.SetGravity(Load(step.gravity));
 
@@ -615,7 +654,7 @@ SjStatus sj_figure_step(uint64_t world, const SjFigureStep *step, SjPartState *s
         return SJ_INVALID_VALUE;
     return WithFigure(world, [&](WorldView &view, Figure &in) -> SjStatus {
         for (uint i = step->hold; i < in.PartCount(); ++i) // a held part's isn't read
-            if (!Within(states[i].linear, cMaxSpeed) || !Within(states[i].angular, cMaxSpin))
+            if (!Within(states[i].linear, cFastest) || !Within(states[i].angular, cFastest))
                 return SJ_INVALID_VALUE;
         in.Step(view, *step, states, *out);
         return out->overflow == 0 ? SJ_OK : SJ_STEP_OVERFLOW;

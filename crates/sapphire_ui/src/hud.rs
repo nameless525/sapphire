@@ -984,7 +984,7 @@ pub struct HudValues {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DamageKind {
     Normal,
-    /// Bigger and amber.
+    /// Bigger, in the element's colour.
     Heavy,
 }
 

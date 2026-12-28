@@ -98,8 +98,9 @@ struct UnderwaterUniforms {
     color: vec4<f32>,
     // xyz: the camera's unit forward; w: its near plane's distance in meters.
     forward: vec4<f32>,
-    // x: the surface's height; y: the waterline band's half width on the near plane, meters; z: 0; w: 1 while the
-    // near plane may reach under the surface, 0 out of the water.
+    // x: the surface's height; y: the waterline band's half width on the near plane, meters; z: 1 where the water's
+    // look lights it from above (`under_water_light`), else 0; w: 1 while the near plane may reach under the
+    // surface, 0 out of the water.
     surface: vec4<f32>,
 }
 
@@ -250,7 +251,7 @@ struct CharacterShadow {
 }
 
 // The other characters' shadows a character receives (M5 L12, `characters::GpuReceived`), which
-// the shadow planner chooses: `received_visibility` in anime_character.wgsl reads them.
+// the shadow planner chooses: `received_visibility` in character_surface.wgsl reads them.
 struct CharacterReceived {
     // Per slot: the caster's map, its index in `shadows.characters`, or its capsule, its index in
     // `shadows.capsules` with RECEIVED_CAPSULE set.
@@ -1275,7 +1276,7 @@ fn quad_any(passes: bool) -> bool {
 //   own shadow;
 // - `cascade_visibility()`: character surfaces, which take the cascades, and the few other
 //   characters' shadows the shadow planner chose for them (M5 L12, `received_visibility` in
-//   anime_character.wgsl, through `character_map_lookup` and `capsule_lookup`), never their own,
+//   character_surface.wgsl, through `character_map_lookup` and `capsule_lookup`), never their own,
 //   so a character never shadows itself;
 // - `cascade_visibility_once()`: outline hulls' lines (M6 P2), which take the cascades alone in
 //   one 2 × 2 compare read, with no tent, no character's map and no capsule.

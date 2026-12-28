@@ -20,8 +20,8 @@
 //!   the same facade: only development tools turn it on, and until then a call is one atomic load.
 //!
 //! Deliberately not here: anything that touches the OS beyond `std` (that is
-//! `sapphire_platform`), clocks (`sapphire_time`) and threads (`sapphire_jobs`). Frame arenas,
-//! memory tags and typed handles (spec §5.3) arrive in M1 with their first consumers.
+//! `sapphire_platform`), clocks (`sapphire_time`), threads (`sapphire_jobs`) and typed handles
+//! (`sapphire_assets`). Frame arenas and memory tags (spec §5.3) aren't built.
 
 pub mod alloc;
 pub mod cvar;

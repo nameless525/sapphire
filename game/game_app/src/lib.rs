@@ -21,9 +21,9 @@
 //! # Arguments
 //!
 //! - `--help` or `-h`: prints these in short and exits, as `--version` does.
-//! - `--version`: prints `Sapphire 0.1.0`, with the build number after it in a packaged build
-//!   (`Sapphire 0.1.0 (1234)`), and exits before any platform, window or GPU work (0.1.0). The title shows the
-//!   same build as `v0.1.0 (1234)` in its corner ([`build_version`]).
+//! - `--version`: prints `Sapphire <version>`, the workspace's version, with the build number after it in a
+//!   packaged build (`Sapphire <version> (1234)`), and exits before any platform, window or GPU work. The title
+//!   shows the same build as `v<version> (1234)` in its corner ([`build_version`]).
 //!
 //! For runs nobody's playing:
 //! - `--new-game` or `--continue`: past the title at once, as its row would. `--open-fight` is `--new-game`.

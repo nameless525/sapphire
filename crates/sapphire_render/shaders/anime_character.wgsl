@@ -1006,7 +1006,6 @@ fn layer_footprint(normal: vec3<f32>, view_dir: vec3<f32>, key_direction: vec3<f
     return LayerFootprint(n_dot_h, abs(dx.x) + abs(dy.x), MaterialUv(coords, dx.yz, dy.yz));
 }
 
-// A shaded surface pixel, for the surface and the eyes-through-hair entry points.
 // A wet albedo (M6 W9): darker and richer in color by how far it soaks, as the environment's
 // `wet_albedo` (environment.wgsl).
 fn character_wet(albedo: vec3<f32>, soak: f32) -> vec3<f32> {
@@ -1030,6 +1029,7 @@ fn wet_skin(material: u32, region: u32, uv: vec2<f32>) -> f32 {
     return f32((u32(materials[material].control_regions[region].w) >> tile) & 1u);
 }
 
+// A shaded surface pixel, for the surface and the eyes-through-hair entry points.
 struct ShadedCharacter {
     color: vec3<f32>,
     // The base color's alpha: transparent surfaces' coverage.

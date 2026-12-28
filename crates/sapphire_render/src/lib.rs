@@ -812,8 +812,8 @@
 //!
 //! - **Surface variants** are a coverage (opaque, alpha-tested, transparent) and a shading: the
 //!   anime character shader for a part (body, face, hair, eye), the environment shader, the
-//!   foliage shader (M1 W6), or the fog card shader (always transparent). Nineteen in all, each a
-//!   pipeline per position format, built when a draw first needs it; the opaque and alpha-tested
+//!   foliage shader (M1 W6), or the fog card shader (always transparent). With the layered and
+//!   the two-sided ones they're 49, each a pipeline per position format, built when a draw first needs it; the opaque and alpha-tested
 //!   face and eye variants have a through-hair pipeline too (M1 C5).
 //! - **Draws sort by pipeline:** the draw list groups them by position format and variant, so the
 //!   families never interleave whatever order instances and submeshes come in. In each coverage

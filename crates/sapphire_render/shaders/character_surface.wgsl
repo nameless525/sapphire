@@ -203,8 +203,6 @@ fn ramp_row(swizzles: vec4<u32>, u: f32, row: f32) -> vec3<f32> {
     return material_swizzle(sampled, swizzles, CHARACTER_RAMP).rgb;
 }
 
-// The tint the shadow side's albedo is multiplied by, from the material's diffuse mode, for a
-// point whose split input is `x` with a transition `width` wide.
 // The light on the shadow side of `character` lit by a key light of `key` (M1 C8; the
 // `CharacterShade` docs): the key light's, blended by the character's shade share toward its
 // luminance in the character's shade hue (scaled to a luminance of 1 when uploaded).
@@ -213,6 +211,8 @@ fn shade_light(character: u32, key: vec3<f32>) -> vec3<f32> {
     return mix(key, dot(key, LUMINANCE) * shade.rgb, shade.w);
 }
 
+// The tint the shadow side's albedo is multiplied by, from the material's diffuse mode, for a
+// point whose split input is `x` with a transition `width` wide.
 fn shade_tint(surface: CharacterSurface, material: u32, x: f32, width: f32) -> vec3<f32> {
     let modes = materials[material].modes;
     if (modes.x & CHARACTER_FLAG_RAMP) != 0u {

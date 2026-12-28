@@ -1169,7 +1169,7 @@ fn make_page(device: &wgpu::Device, built: &Built, side: u32, labels: bool) -> P
     PageOnGpu { texture, bind_group }
 }
 
-/// `mask`, in points of `viewport`, as whole pixels of a target of `size` that hold it all: `x, y,
+/// `mask`, in points of `viewport`, as whole pixels of a target of `size`, each edge at the nearest: `x, y,
 /// width, height`, inside the target as a scissor must be.
 fn scissor_of(mask: [f32; 4], viewport: [f32; 2], size: (u32, u32)) -> [u32; 4] {
     let (scale_x, scale_y) = (size.0 as f32 / viewport[0], size.1 as f32 / viewport[1]);

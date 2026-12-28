@@ -3,7 +3,7 @@
 `main`: the flash lanes (`flash_lanes.py`) and WARP's GPU suites (`gpu-tests-warp.yml`, which ci.yml calls).
 
 **Against `main`, not the pull request's base.** A line of stacked pull requests lands by its top, whose base is the
-pull request below it, and the lower heads' runs are cancelled (git.md, `cancel-below.sh`). So the top's own diff is
+pull request below it, and the lower heads' runs are cancelled. So the top's own diff is
 often only counts tables and goldens while the line under it changed the renderer: read against its base, it would
 take no gate on the run that lands the line. The job diffs the head against its merge base with `main`
 (`git diff --name-only origin/main...<head>`, a blob-less clone, so the 300 files GitHub's `paths` filter and the

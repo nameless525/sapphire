@@ -48,8 +48,9 @@
 //!    weight times the weather's share of the key light ([`ProbeKeys::share`], M6 Z3: the keys were
 //!    baked under the clear day's sun, so a storm's lid dims their bounce as it dims the key), one
 //!    thread per texel, about 10,000 for the courtyard. Amortized (`RelightSchedule`): every brick the frame
-//!    a grid arrives, or the keys' weights or the authored sky jump (5% from one frame to the
-//!    next, when the projection also runs at once for the sky's); after a smaller change (the
+//!    a grid arrives, or the keys' weights jump (5% from one frame to the next) or the authored sky
+//!    does (5% from the one last projected, when the projection also runs at once, as it does for
+//!    what is left once a slower fade stops); after a smaller change (the
 //!    projection of a face, the keys drifting with the hour) a quarter of the bricks a frame in
 //!    turn, until every quarter has relit since the last change; nothing while nothing changes, and
 //!    the next change then starts again at the first quarter, as the sky cube's faces start again at
@@ -481,9 +482,9 @@ const COMPOSE_REGION: u64 = std::mem::offset_of!(AmbientBlock, compose) as u64;
 /// The slices the relight spreads its bricks over after a small change: each brick relights
 /// within this many frames of the last change.
 const RELIGHT_SLICES: u32 = 4;
-/// The change from one frame to the next past which the relight treats the light as jumping and
-/// relights every brick at once: the summed change of the keys' weights, and the authored ambient
-/// sky's largest change in a channel, relative to its larger value.
+/// The change past which the relight treats the light as jumping and relights every brick at once:
+/// the summed change of the keys' weights from one frame to the next, and the authored ambient sky's
+/// largest change in a channel from the sky last projected, relative to its larger value.
 const KEY_JUMP: f32 = 0.05;
 pub(crate) const SKY_JUMP: f32 = 0.05;
 /// Bricks along a row and a column of the atlas.

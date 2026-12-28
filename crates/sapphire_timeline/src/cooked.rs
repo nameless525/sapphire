@@ -111,7 +111,7 @@ pub struct CookedCharacter {
 #[rkyv(derive(Debug))]
 pub struct CookedCurve {
     pub expression: u64,
-    /// At least one, by strictly later times, each a weight of 0 to 1.
+    /// At least two, by strictly later times, each a weight of 0 to 1.
     pub keys: Vec<ScalarKey>,
 }
 

@@ -2784,10 +2784,6 @@ impl Renderer {
         self.meshes.records()[handle.index()].placement
     }
 
-    /// Moves what's been freed along, after a packet's deltas: what nothing in this frame draws is
-    /// retired, and what no unfinished frame can read goes back to the free lists. Then the mesh pool
-    /// takes its part of a compaction asked for ([`Self::compact_meshes`]), before anything this frame
-    /// reads a mesh's record. Only a frame with something retired pays for asking the queue.
     /// Works out which instances each view draws this frame (M5 D3, the `view_cull` module): the
     /// main view of `camera`, drawn at `size` onto `output` with temporal AA's `jitter`, and each
     /// inset the frame shows; then which views drew each instance, its shadows' included, for
@@ -2857,6 +2853,10 @@ impl Renderer {
         Some(self.view_cull.drawn_by(slot))
     }
 
+    /// Moves what's been freed along, after a packet's deltas: what nothing in this frame draws is
+    /// retired, and what no unfinished frame can read goes back to the free lists. Then the mesh pool
+    /// takes its part of a compaction asked for ([`Self::compact_meshes`]), before anything this frame
+    /// reads a mesh's record. Only a frame with something retired pays for asking the queue.
     fn settle_freed(&mut self) {
         let finished = self.fence.finished();
         self.mip_streaming.release_finished(finished);

@@ -1054,8 +1054,6 @@ impl DeformSource {
     }
 }
 
-/// A skinned or morphed mesh's region of the deformable buffer (see the module docs), with its
-/// offsets relative to the region's start.
 /// `mesh`'s LODs as draws ([`MeshRecord::lods`]): each LOD's submeshes in LOD0's order, one for each
 /// of LOD0's, their indices at `first_index` of the pool's and their material slots resolved through
 /// `materials`. A submesh a coarser LOD simplified away (the cook drops a part with no triangles left)
@@ -1108,6 +1106,8 @@ fn aligned_lods(
     levels
 }
 
+/// A skinned or morphed mesh's region of the deformable buffer (see the module docs), with its
+/// offsets relative to the region's start.
 fn deformable_region(mesh: &ArchivedMesh) -> (Vec<u8>, DeformSource) {
     let streams = &mesh.streams;
     let mut bytes = Vec::new();

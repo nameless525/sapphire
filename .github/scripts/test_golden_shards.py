@@ -139,7 +139,7 @@ class ShippedDealTest(unittest.TestCase):
             self.assertIn(job.shards, tested, f"{job.family}'s {job.shards} shards: add the count to SHARD_COUNTS")
 
     def test_the_busiest_shard_fits_its_job_on_the_slowest_runner(self):
-        """Runners draw up to 1.7 times the table (`goldens.md`): a table that has outgrown its shards fails here, not as a
+        """Runners draw up to 1.7 times the table: a table that has outgrown its shards fails here, not as a
         job cancelled at its limit with scenes undrawn. It's reckoned with room for `HEADROOM_SCENES` (four) new goldens
         dealt in untimed, each at the family's costliest scene, so a PR adding up to four scenes untimed doesn't fail Lint
         for a job it never ran; when this fails, add shards to the job (and to `SHARD_COUNTS`)."""

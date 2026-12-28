@@ -4,8 +4,8 @@
 //!
 //! # The main view (Desktop-High and Desktop-Low)
 //!
-//! Three fullscreen passes after temporal AA's resolve and the effects drawn over it, in HDR, before the bloom
-//! chain and the fused pass, which read the composite's output as their input and are otherwise unchanged:
+//! Three fullscreen passes after temporal AA's resolve, in HDR, before the effects drawn over it, the bloom chain
+//! and the fused pass, which take the composite's output as their input and are otherwise unchanged:
 //!
 //! 1. **Prepare** (½ size): each texel takes the four input pixels under it, each with its signed blur from
 //!    the scene prepass's depth: the least of its 3 × 3 neighbours', so a pixel of a sharp subject's

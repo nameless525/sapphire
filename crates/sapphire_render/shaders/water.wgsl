@@ -1020,7 +1020,8 @@ fn water_twinkle(ground: vec2<f32>, size: f32, time: f32) -> f32 {
     return wave * wave;
 }
 
-// GGX's distribution for the sun's highlight.
+// GGX's distribution for the sun's highlight, its 1 / pi kept. The highlight takes a flat 0.25 for the visibility on
+// purpose: the material's glint sets how bright it is.
 fn water_ggx(n_dot_h: f32, roughness: f32) -> f32 {
     let alpha = max(roughness * roughness, 2e-3);
     let alpha2 = alpha * alpha;

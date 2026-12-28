@@ -703,7 +703,8 @@ impl FightShow {
         if self.arena.is_none() {
             return Ok(());
         }
-        self.falls.hold(ragdoll_cap(tier) as usize);
+        let ground = self.arena.as_ref().map(|arena| arena.ground());
+        self.falls.hold(ragdoll_cap(tier) as usize, ground.as_ref());
         if self.assets.kinds.is_empty() || self.stocks.len() != self.assets.kinds.len() {
             return Err(AppInitError::msg("the warrior stands before any other kind of enemy can"));
         }
@@ -2742,7 +2743,8 @@ impl SceneShow for FightShow {
         if let Some(cues) = &mut self.cues {
             cues.set_budget(vfx::budget(tier));
         }
-        self.falls.hold(ragdoll_cap(tier) as usize);
+        let ground = self.arena.as_ref().map(|arena| arena.ground());
+        self.falls.hold(ragdoll_cap(tier) as usize, ground.as_ref());
         // The zones a trip brings stream as the new tier's do, its proxies where it draws them (M6 Z3; they kept the
         // old tier's way).
         self.set_zone_streaming(streaming);

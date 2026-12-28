@@ -63,13 +63,6 @@ pub(crate) struct Mold {
     pub(crate) pose: CharacterPose,
 }
 
-impl Mold {
-    /// `count` ragdolls, gathering their ground from `ground`.
-    fn make(&self, count: usize, ground: &Arc<PhysicsWorld>) -> Result<Vec<RagdollDriver>, String> {
-        (0..count).map(|_| RagdollDriver::new(&self.profile, &self.pose, Arc::clone(ground))).collect()
-    }
-}
-
 /// One of the pool's ragdolls, and whose it is while it falls.
 struct Fall {
     /// The kind of enemy it is made for, by its place in the fight's kinds.
@@ -80,11 +73,20 @@ struct Fall {
     powered: Option<u64>,
 }
 
-impl Fall {
-    /// `driver` as a fall of the kind at `kind` that no one holds.
-    fn free(kind: usize, driver: RagdollDriver) -> Self {
-        Self { kind, fighter: None, driver, powered: None }
+/// Makes falls of the kind at `kind` from `mold`, gathering their ground from `ground`, until `pool` has `count` of them
+/// or one can't be made.
+fn fill(
+    pool: &mut Vec<Fall>,
+    kind: usize,
+    mold: &Mold,
+    count: usize,
+    ground: &Arc<PhysicsWorld>,
+) -> Result<(), String> {
+    for _ in pool.iter().filter(|fall| fall.kind == kind).count()..count {
+        let driver = RagdollDriver::new(&mold.profile, &mold.pose, Arc::clone(ground))?;
+        pool.push(Fall { kind, fighter: None, driver, powered: None });
     }
+    Ok(())
 }
 
 /// What powered reactions did over a frame (M6 A12), for the counters.
@@ -111,7 +113,8 @@ pub(crate) struct Falls {
     pool: Vec<Fall>,
     /// How many it keeps for each kind: the tier's cap.
     per_kind: usize,
-    /// What each kind's are made from, by its place in the fight's kinds, for a tier that holds more.
+    /// What each kind's are made from, by its place in the fight's kinds, for a tier that holds more or for those that
+    /// couldn't be made.
     molds: Vec<(usize, Mold)>,
     /// `--defeat-burst`'s ticks, and how many of them this run's have gone.
     bursts: Vec<u64>,
@@ -135,27 +138,23 @@ impl Falls {
         self.pool.iter().any(|fall| fall.kind == kind)
     }
 
-    /// Keeps `per_kind` falls for each kind from now on, making what a kind lacks. A kind with more keeps them. Allocates,
-    /// so not on a fight's frame.
-    ///
-    /// The new ones gather their ground from where the kind's others do, so a kind that has none gets none.
-    pub(crate) fn hold(&mut self, per_kind: usize) {
+    /// Keeps `per_kind` falls for each kind from now on, making what a kind lacks to gather from `ground`, what the
+    /// arena stands on. A kind with more keeps them, and one that can't make them all has those it could. Allocates, so
+    /// not on a fight's frame.
+    pub(crate) fn hold(&mut self, per_kind: usize, ground: Option<&Arc<PhysicsWorld>>) {
         self.per_kind = per_kind;
+        let Some(ground) = ground else { return };
         for (kind, mold) in &self.molds {
-            let had = || self.pool.iter().filter(|fall| fall.kind == *kind);
-            let Some(first) = had().next() else { continue };
-            match mold.make(per_kind.saturating_sub(had().count()), first.driver.world()) {
-                Ok(drivers) => self.pool.extend(drivers.into_iter().map(|driver| Fall::free(*kind, driver))),
-                Err(error) => {
-                    tracing::warn!(target: LOG_TARGET, %error, "a kind of enemy has fewer falls than its tier holds");
-                }
+            if let Err(error) = fill(&mut self.pool, *kind, mold, per_kind, ground) {
+                tracing::warn!(target: LOG_TARGET, %error, "a kind of enemy has fewer falls than its tier holds");
             }
         }
     }
 
     /// Makes the kind at `kind`'s falls from a mold, as many as [`Self::hold`] last said, gathering their ground from the
     /// world beside it. They take the place of any it had (a new version of its skeleton), giving back what those held.
-    /// Without a mold, or where it makes none, the kind has no falls.
+    /// Without a mold the kind has no falls. If not all can be made it has those that could, and an error says why: the
+    /// next [`Self::hold`] tries for the rest.
     pub(crate) fn stock(
         &mut self,
         kind: usize,
@@ -177,10 +176,9 @@ impl Falls {
             self.stocked += 1;
         }
         let Some((mold, ground)) = mold else { return Ok(()) };
-        let drivers = mold.make(self.per_kind, &ground)?;
-        self.pool.extend(drivers.into_iter().map(|driver| Fall::free(kind, driver)));
+        let made = fill(&mut self.pool, kind, &mold, self.per_kind, &ground);
         self.molds.push((kind, mold));
-        Ok(())
+        made
     }
 
     /// How many times a kind's falls were stocked.

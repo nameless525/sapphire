@@ -52,7 +52,7 @@ pub(super) fn stock(scene: &mut Staged) {
     let arena = scene.show.arena.as_ref().expect("built");
     let ground = arena.ground();
     let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").player.pose().clone();
-    scene.show.falls.hold(ragdoll_cap(scene.scene.motion_tier()) as usize);
+    scene.show.falls.hold(ragdoll_cap(scene.scene.motion_tier()) as usize, None);
     scene.show.falls.stock(0, Some((test_mold(pose), ground)), None).expect("a valid ragdoll");
 }
 
@@ -109,6 +109,53 @@ fn a_tiers_change_makes_the_falls_it_lacks_and_keeps_the_rest() {
         let kept = had.max(has as usize);
         assert_eq!(burst(&mut scene, &mut sim, &cast), (kept, has, enemies - has), "{from:?} to {to:?}");
     }
+}
+
+/// With too few worlds left for all of a kind's falls (they're a process's to share), it has those that could be made,
+/// after a change of tier and after a new version of the kind, and the next change makes the rest. In a process of its own,
+/// as it takes every world from the tests beside it.
+#[test]
+fn a_kind_keeps_the_falls_there_is_room_for() {
+    const ALONE: &str = "FALLS_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("this test's path"))
+            .args(["--exact", "fight::falls_tests::a_kind_keeps_the_falls_there_is_room_for", "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .expect("it runs");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{said}{output:?}");
+        return;
+    }
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, _, _) = crowd_on(TierId::MobileLow, &table, "crowd-15");
+    let arena = scene.show.arena.as_ref().expect("built");
+    let ground = arena.ground();
+    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").player.pose().clone();
+    let mold = || Some((test_mold(pose.clone()), Arc::clone(&ground)));
+
+    // Every world there is, then two given back.
+    let mut others = Vec::new();
+    loop {
+        let mut one = falls::Falls::default();
+        one.hold(1, None);
+        if one.stock(0, mold(), None).is_err() {
+            break;
+        }
+        others.push(one);
+    }
+    let falls = &mut scene.show.falls;
+    others.truncate(others.len() - 2);
+    falls.hold(4, Some(&ground));
+    assert_eq!(falls.worlds().count(), 3, "one, and the two there was room for");
+    assert!(falls.stock(0, mold(), None).is_err());
+    assert_eq!(falls.worlds().count(), 3, "a new version's");
+    falls.arrive(&mut RagdollSlots::new(4), &ground);
+    others.clear();
+    falls.hold(4, Some(&ground));
+    assert_eq!(falls.worlds().count(), 4, "the rest");
 }
 
 /// A cap raised with nothing told of it, so with fewer falls than slots: a fall and a powered reaction with none free are

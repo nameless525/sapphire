@@ -319,7 +319,7 @@ No package, gate, estimate or date changes because of this run. The [raw reports
 <a id="jolt-branches"></a>
 ### What the engine's own branches found
 
-**28 December 2026, on an Apple M5.** [ADR 0005](../../adr/0005-jolt-physics-core.md) is the record of how Jolt is built, called and corrected. Its figures and engine-spec §§5.13 and 5.14 are the current ones. No package closes with this: D1 to D4 keep their gates and estimates, and no phone, Windows or Linux machine has run it.
+**28 December 2026, on an Apple M5.** [ADR 0005](../../adr/0005-jolt-physics-core.md) is the record of how Jolt is built, called and corrected. Its figures and engine-spec §§5.13 and 5.14 are the current ones. No package closes with this: D1 to D4 keep their gates and estimates, and no phone has run it. On x86-64 only CI's Linux and Windows runners have, for results and not for time.
 
 - **Collision (`D3a`).** The [marks](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#native-marks) for moves hold on rounds set aside before anyone ran them. The worst of six scenes is terrain with holes, at 1.33 times M6's own rate over 1 mm and 1.43 over 1 cm, against a limit of 1.5.
 - **Its cost.** The [query run](#jolt-query) promised 7 to 13% under `parry3d`. That was before the answers were put right where a game rule rests on them. The finished step costs about 10% more than M6's at the median and 4 to 5% more at p95, taking the fastest of 30 runs of each step. On a mesh 12 km wide it's 22% more at the median and 5% less at p95. Rays cost four times as much. Read it again on a quiet machine before D3 closes.
@@ -331,7 +331,7 @@ No package, gate, estimate or date changes because of this run. The [raw reports
   - Its memory. A ragdoll holds about 280 kB against 40, so a fight makes its tier's cap for each kind of enemy and lends them out.
   - D4's caps of 16, 8, 4 and 2 (today's are 4, 2, 2 and 1), rows [C047](m7-m6-carryover.md#c047) and [C048](m7-m6-carryover.md#c048) of what M6 left, and a person's look at the falls.
 - **What D3 still owes.** `D3b` is untouched: layers, rigid bodies in the simulation, layout 12, the floor data and the player's body. This recording isn't the [re-baseline of the rest of D3](m7-plan.md#replay-compatibility) either. That waits for layout 12 and agreement between hosts, and the held change of [C044](m7-m6-carryover.md#c044) goes in with it.
-- **Both owe** the runs on x86-64 and on devices.
+- **Both owe** the timed runs on x86-64, and the runs on devices.
 
 <a id="jolt-build"></a>
 ### Jolt flag order

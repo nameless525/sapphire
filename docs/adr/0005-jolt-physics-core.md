@@ -114,10 +114,10 @@ Five of Jolt's answers aren't used as they are. A test in `sapphire_jolt_sys` ho
 - A fixed step's collision takes about a tenth longer than it did, and about a fifth on a mesh 12 km wide. Rays take four times as long and overlaps twice, and a world two to three times as long to build (spec §5.14 has the figures).
 - **A shallow overlap can be missed on wide triangles.** Of 100,000 places each, a box on triangles 40 m wide and more missed up to 14 at 0.2 mm in, 3 at 5 mm and none at 1 cm, and a capsule up to 4 at 0.2 mm and none at 1 mm. On triangles and boxes smaller than that it was 2 at most, at 0.5 mm or less. `parry3d`'s build missed thousands at 0.2 mm in on ground kilometres wide.
 - A mesh's and a height field's data is held twice: by Jolt for its queries, and by Rust for rays, the probe and the tools.
-- A ragdoll's fall is one result per architecture, where the older solver's was one for all. Nothing in the simulation sees it.
+- A ragdoll's fall is one result per architecture. The one pinned drop is the same on arm64 and x86-64, as the older solver's was, but nothing promises that for every fall. Nothing in the simulation sees it.
 - A ragdoll holds about 280 kB, where the older solver's held about 40, so a fight keeps a few a kind and lends them out. A process may hold 256.
 - A frame of a ragdoll is at most six steps. In a frame of 1/15 s they are longer, and a hard landing may show a limb a few centimetres in the ground for that frame, and a joint rest up to about 10° past a limit.
 - The older solver stays in `sapphire_anim` as the reference for tests. When it goes is the owner's decision.
 - Steps of one world run on the calling thread. More threads are a later decision.
-- The digest of a falling pile is pinned for arm64 and for x86-64, where Linux and Windows agree. Both are the same value, so this pile falls alike on both, to the bit. The settled fall of `sapphire_ragdoll`'s `tests/drops.rs` is pinned for arm64 only: x86-64's is unset until CI's Linux and Windows runners have both printed it, and that test fails there until then.
+- The digest of a falling pile is pinned for arm64 and for x86-64, where Linux and Windows agree. Both are the same value, so this pile falls alike on both, to the bit. The one ragdoll drop that `sapphire_ragdoll`'s `tests/drops.rs` pins comes to rest in the same pose on both, to the bit.
 - A build that links the crate ships Jolt's licence: `platform/notices/notices.toml` names third-party source that one of our own crates builds.

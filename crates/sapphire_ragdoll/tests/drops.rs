@@ -391,11 +391,15 @@ fn a_frozen_clock_holds_the_pose_to_the_bit() {
     assert!(dropped.ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
 }
 
-/// The settled drop on the step at Desktop-High's quality and 60 frames a second, hashed over the bits of the pose it
-/// writes: [`SETTLED_AARCH64`]'s or [`SETTLED_X86_64`]'s. The solver's steps differ by architecture, so its value does,
-/// and nothing else does: CI's Linux and Windows runners must agree.
+/// The settled drop on the step at Desktop-High's quality and 60 frames a second, hashed (FNV-1a 64) over the bits of
+/// the pose it writes. A change to the solver, the humanoid's profile or the drop moves it, and says so.
+///
+/// Linux and Windows must agree. arm64 and x86-64 do too, but nothing promises it: if a change to the solver parts
+/// them, give each its own value.
 #[test]
-fn a_settled_drop_is_the_same_bytes_on_one_architecture() {
+fn a_settled_drop_is_the_same_bytes_everywhere() {
+    const SETTLED: u64 = 0x7466_65fa_d08b_63f1;
+
     let mut dropped = humanoid();
     let slept = settle(&mut dropped, Bed::Step, 60.0, RagdollQuality::DESKTOP_HIGH, 3.0);
     assert!(slept.is_some());
@@ -407,25 +411,8 @@ fn a_settled_drop_is_the_same_bytes_on_one_architecture() {
             .fold(hash, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
     });
     let arch = std::env::consts::ARCH;
-    let expected = if cfg!(target_arch = "aarch64") { SETTLED_AARCH64 } else { SETTLED_X86_64 };
-    match expected {
-        Some(expected) => assert_eq!(
-            hash, expected,
-            "the settled drop on {arch} moved: {hash:#018x}, pinned {expected:#018x}, slept at {slept:?} s"
-        ),
-        None => panic!(
-            "no settled drop is pinned for {arch}: it's {hash:#018x}. Set SETTLED_X86_64 to this once Linux and \
-             Windows print the same value (tests/drops.rs)"
-        ),
-    }
+    assert_eq!(hash, SETTLED, "the settled drop on {arch} moved: {hash:#018x}, slept at {slept:?} s");
 }
-
-/// The step drop's settled pose, FNV-1a 64 over its bits, on arm64. A change to the solver, the humanoid's profile or
-/// the drop moves it, and says so.
-const SETTLED_AARCH64: Option<u64> = Some(0x7466_65fa_d08b_63f1);
-
-/// x86-64: unset until CI's Linux and Windows runners have both printed it.
-const SETTLED_X86_64: Option<u64> = None;
 
 /// Every frame's pose as `dropped` falls on `bed` until it sleeps, as bits.
 fn fall_bits(dropped: &mut Dropped, bed: Bed, frames: f32) -> Vec<[u32; 10]> {

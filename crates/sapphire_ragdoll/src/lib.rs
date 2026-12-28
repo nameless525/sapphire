@@ -35,7 +35,8 @@
 //! # The same bits
 //!
 //! The same calls give the same bits on one architecture, in the same ragdoll after any other fall or in a new one.
-//! Two architectures may differ, which presentation may.
+//! The one drop that is pinned comes to rest the same on arm64 and x86-64 too. Not every fall has to, since only
+//! presentation sees it.
 
 use std::time::Duration;
 

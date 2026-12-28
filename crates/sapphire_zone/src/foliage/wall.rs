@@ -141,7 +141,7 @@ pub fn paint(face: &impl Face, brush: &WallBrush) -> Result<Vec<WallVine>, WallE
         let Some(hit) = face.cast(start, along, 2.0 * WALL_REACH) else { continue };
         let [nx, ny, nz] = hit.normal;
         let normal = (nx * nx + ny * ny + nz * nz).sqrt();
-        if normal.is_nan() || normal <= 0.0 || !hit.position.iter().all(|value| value.is_finite()) {
+        if !normal.is_finite() || normal <= 0.0 || check_position(hit.position).is_err() {
             continue;
         }
         // Steep enough, neither a floor nor a ceiling (an overhang has no out to turn a vine to), and the side

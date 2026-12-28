@@ -43,6 +43,8 @@ fn across_the_face() -> WallBrush {
 #[test]
 fn a_stroke_on_a_steep_face_hangs_vines_and_flat_ground_none() {
     let vines = wall::paint(&cliff(10.0), &across_the_face()).expect("paints");
+    let outside = |_, _, _| Some(FacePoint { position: [20_000.0, 0.0, 0.0], normal: [-1.0, 0.0, 0.0] });
+    assert!(wall::paint(&outside, &across_the_face()).unwrap().is_empty());
     assert_eq!(vines.len(), 9, "one a metre, both ends included");
     for vine in &vines {
         assert!(

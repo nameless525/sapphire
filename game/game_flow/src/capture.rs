@@ -178,12 +178,13 @@ pub fn capture_timed(
     if let Some(command) = capture.choose {
         // A booted game's play waits on its title for what its fades draw through (M4 C7), as a player's does.
         while stage.show.play_waits() {
-            stage.skip_frame(1.0);
+            stage.skip_capture_frame(1.0);
         }
         stage.show.choose_unattended(command)?;
     }
 
     let (width, height) = capture.size;
+    let readback = Readback::try_new(&stage.gpu, width, height).map_err(AppInitError::msg)?;
     let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let small = stage.target(
@@ -235,7 +236,7 @@ pub fn capture_timed(
         };
         let into = if whole { &view } else { &small };
         crate::photo::follow_photo(&mut stage, 1.0, None);
-        stage.render(into, 1.0, |_, _| {})?;
+        stage.render_capture_frame(into, 1.0, None)?;
         stage.show.check_restart()?;
         stage.show.say_first_uses(&stage.renderer);
         after(&mut stage, Some(timer.elapsed()));
@@ -264,8 +265,14 @@ pub fn capture_timed(
         }
     }
     crate::photo::follow_photo(&mut stage, 1.0, None);
-    let readback = Readback::new(&stage.gpu, width, height);
-    stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
+    if capture.photo && !(stage.show.shows_photo_mode() && stage.show.controls.is_paused()) {
+        let state = stage.show.game().map(|game| game.flow().state());
+        return Err(AppInitError::msg(format!(
+            "photo mode unavailable at frame {} (state {state:?}). It needs an open fight {PHOTO_LEAD} frames before capture",
+            capture.ticks
+        )));
+    }
+    stage.render_capture_frame(&view, 1.0, Some(&readback))?;
     let drawn_in = timer.elapsed();
     stage.check_gpu()?;
     stage.show.check_restart()?;

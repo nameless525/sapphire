@@ -176,6 +176,25 @@ impl<'f> FrameGraph<'f> {
         self.shape.textures[texture.index()].size
     }
 
+    /// The underlying texture's descriptor for a 2D copy, including imported targets.
+    /// Arrays, volumes and invalid texture IDs have no single 2D image to copy.
+    pub fn texture_2d_desc(&self, texture: TextureId) -> Option<TransientDesc> {
+        let Some(import) = self.imports.get(texture.index())? else {
+            return self.shape.textures[texture.index()].transient;
+        };
+        let texture = import.view.texture();
+        if texture.dimension() != wgpu::TextureDimension::D2 || texture.size().depth_or_array_layers != 1 {
+            return None;
+        }
+        Some(TransientDesc {
+            width: texture.width(),
+            height: texture.height(),
+            format: texture.format(),
+            sample_count: texture.sample_count(),
+            usage: texture.usage(),
+        })
+    }
+
     /// How many passes it has, culled or not.
     pub fn passes(&self) -> usize {
         self.records.len()

@@ -1689,6 +1689,15 @@ fn water_surface(in: WaterVaryings, pixel: WaterPixel, skip_under_sheet: bool) -
     return color;
 }
 
+// A bend behind the eye has no projected pixel. Keep the original sample there.
+fn water_bent_pixel(clip: vec4<f32>, size: vec2<f32>, pixel: vec2<f32>) -> vec2<f32> {
+    if clip.w <= 0.0 {
+        return pixel;
+    }
+    let moved = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * size;
+    return clamp(moved, vec2<f32>(0.5), size - 0.5);
+}
+
 // The bed seen through the surface, bent (M6 W4): of what the frame drew behind the water, the share the surface
 // lets through is read from the refraction copy at the pixel the slope's lean moves it to, so many metres of it as
 // the water is deep, at most `WATER_REFRACTION_REACH`; the rest of the frame behind is left as it is, as the blend
@@ -1704,9 +1713,7 @@ fn water_refracted(
 ) -> vec4<f32> {
     let lean = n.xz * (WATER_REFRACTION_BEND * min(depth, WATER_REFRACTION_REACH));
     let clip = view.clip_from_world * vec4<f32>(position + vec3<f32>(lean.x, 0.0, lean.y), 1.0);
-    let size = view.viewport.xy;
-    let moved = (clip.xy / max(clip.w, 1e-6) * vec2<f32>(0.5, -0.5) + 0.5) * size;
-    var at = clamp(moved, vec2<f32>(0.5), size - 0.5);
+    var at = water_bent_pixel(clip, view.viewport.xy, pixel.xy);
     // Reverse-Z: a greater depth is nearer.
     let behind = textureLoad(water_scene_depth, vec2<i32>(at), 0);
     if behind > pixel.z {

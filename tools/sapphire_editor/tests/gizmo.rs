@@ -672,3 +672,76 @@ fn going_to_a_field_selects_its_entry() {
     let region: Vec<String> = zone.editor.selection().iter().map(|object| object.path.to_string()).collect();
     assert_eq!(region, [r#"weather_plan?.regions["drizzle"]"#], "the entry, by its key");
 }
+
+/// During a translation by one pond width the left corners land where the right ones were.
+#[test]
+fn a_water_shape_moves_and_rebases_as_one_property() {
+    let square = ZONE.replace(
+        "(10.0, 14.0), (14.0, 14.0), (14.0, 18.0)",
+        "(-8.0, -8.0), (8.0, -8.0), /* bank */ (8.0, 8.0), (-8.0, 8.0)",
+    );
+    let moved = square.replace(
+        "(-8.0, -8.0), (8.0, -8.0), /* bank */ (8.0, 8.0), (-8.0, 8.0)",
+        "(8.0, -8.0), (24.0, -8.0), /* bank */ (24.0, 8.0), (8.0, 8.0)",
+    );
+    for (steps, conflict) in [(1, false), (2, false), (16, false), (2, true)] {
+        let mut zone = Zone::of("pond_translation", &square);
+        zone.select(r#"water["pond"]"#);
+        zone.run("Snap(grid:1.0, yaw:1.0)");
+        let from = Vec3::new(-8.0, 0.0, -8.0);
+        let through: Vec<_> =
+            (1..=steps).map(|n| from + Vec3::X * (16.0 * n as f32 / steps as f32)).collect();
+        zone.drag_through("Move(X)", from, &through);
+        assert_eq!(zone.text(), moved);
+        zone.run("Undo");
+        assert_eq!(zone.text(), square);
+        zone.run("Redo");
+        assert_eq!(zone.text(), moved);
+        let disk = if conflict {
+            square.replace("(-8.0, -8.0)", "(-9.0, -8.0)")
+        } else {
+            format!("// disk\n{square}")
+        };
+        fs::write(&zone.zone, &disk).expect("external edit");
+        zone.editor.poll(100.0);
+        assert!(zone.editor.current().expect("zone").conflict().is_some());
+        let result = zone.editor.run(Command::MineOnTop);
+        if conflict {
+            assert_eq!(zone.text(), disk, "every coordinate refused");
+        } else {
+            result.expect("the shape still matches");
+            assert_eq!(zone.text(), format!("// disk\n{moved}"));
+            assert!(zone.value().water[0].shape.water_column(0.0, -4.0).is_none());
+        }
+    }
+}
+
+#[test]
+fn making_a_probe_explicit_does_not_require_an_extra_slot() {
+    let probes: String = (0..sapphire_zone::reflections::MAX_PROBES - 2)
+        .map(|i| {
+            format!(
+                r#"(name:"p{i}",position:(0.0,1.0,0.0),parallax:(min:(-3.0,0.0,-3.0),max:(3.0,2.0,3.0))),"#
+            )
+        })
+        .collect();
+    let full = ZONE.replace("water: [", &format!("reflections: [/* authored */ {probes}], water: ["));
+    for text in [ZONE, full.as_str()] {
+        let mut zone = Zone::of("make_probe", text);
+        let count = zone.value().reflection_probes().len();
+        zone.run(r#"PlaceWaterProbe(body:"pond", at:(12.0,3.0,15.0))"#);
+        let placed = zone.text();
+        assert_eq!(zone.value().reflection_probes().len(), count);
+        assert_eq!(zone.value().water[0].probe.as_deref(), Some("pond probe"));
+        assert_eq!(zone.value().reflections.last().expect("placed").position, [12.0, 3.0, 15.0]);
+        assert_eq!(placed.contains("/* authored */"), text.contains("/* authored */"));
+        zone.run("Undo");
+        assert_eq!(zone.text(), text);
+        zone.run("Redo");
+        assert_eq!(zone.text(), placed);
+        fs::write(&zone.zone, format!("// disk\n{text}")).expect("external comment");
+        zone.editor.poll(100.0);
+        zone.run("MineOnTop");
+        assert_eq!(zone.text(), format!("// disk\n{placed}"));
+    }
+}

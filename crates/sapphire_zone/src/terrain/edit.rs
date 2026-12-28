@@ -16,8 +16,8 @@
 //!   flatten refuses a height outside it.
 //! - **Paint** raises a layer's share at the sample by `w` of what it lacks. A sample holds two layers, a base and
 //!   an overlay with the overlay's weight (the blend), so a layer that is neither takes the place of the weaker of
-//!   the two (the overlay at a blend of half or less); a sample a layer covers whole is that layer alone, base and
-//!   overlay both, at a blend of 0.
+//!   the two once its share rounds to at least one byte step. A layer covering the sample whole is both base
+//!   and overlay, at a blend of 0.
 //! - **Tint** moves each of the tint's three colour bytes `w` of the way to its colour; the spare fourth byte stays.
 //! - **Cover** paints grass's cover layer at a density. Where the sample's cover is that layer already, or bare
 //!   (density 0), or `w` is at least half, the layer is set and the density moves `w` of the way to the brush's;
@@ -45,7 +45,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::tile::{HEADER_LEN, SAMPLE_BYTES, TileError, channel_offsets, check_write};
+use super::tile::{MAX_SIDE, MIN_SIDE, SAMPLE_BYTES, TileError, channel_offsets, check_body_write};
 use super::{Control, HeightRange, MAX_LAYERS, SPACING, TileFile, tile_side};
 use crate::document::ZoneError;
 use crate::grid::{CellCoord, Grid, MAX_COORDINATE};
@@ -109,6 +109,7 @@ impl Edit {
 
     /// Whether its numbers are ones an edit of a terrain over `heights` may have, naming the field if not.
     pub fn check(self, heights: HeightRange) -> Result<(), ZoneError> {
+        heights.check()?;
         match self {
             Self::Raise(metres) | Self::Lower(metres)
                 if !(metres.is_finite() && (0.0..=MAX_STEP).contains(&metres)) =>
@@ -223,6 +224,7 @@ fn cells_holding([[x0, x1], [z0, z1]]: [[i64; 2]; 2], side: u32) -> Vec<CellCoor
 /// nearest step), every sample `layer` alone, untinted (white), no grass, no hole and in the navmesh. Refused, by
 /// its field, for a grid a terrain can't have, a height outside the range or a layer past [`MAX_LAYERS`].
 pub fn new_tile(grid: Grid, heights: HeightRange, height: f32, layer: u8) -> Result<Vec<u8>, ZoneError> {
+    heights.check()?;
     let side = tile_side(grid).map_err(|problem| ZoneError::invalid("grid.cell_size", problem))?;
     if !(height.is_finite() && (heights.min..=heights.max).contains(&height)) {
         let problem =
@@ -534,10 +536,12 @@ fn paint(control: Control, layer: u8, weight: f32) -> Control {
         Control { blend: byte(1.0 - raised), ..control }
     } else if control.blend <= 127 {
         // The overlay weighs less: the layer takes its place, with the base keeping the rest.
-        Control { overlay: layer, blend: byte(raised), ..control }
+        let blend = byte(raised);
+        if blend == 0 { control } else { Control { overlay: layer, blend, ..control } }
     } else {
         // The base weighs less: the layer takes its place under the overlay.
-        Control { base: layer, blend: byte(1.0 - raised), ..control }
+        let blend = byte(1.0 - raised);
+        if blend == 255 { control } else { Control { base: layer, blend, ..control } }
     }
 }
 
@@ -638,20 +642,60 @@ fn writes(old: &TileFile, new: &TileFile) -> Vec<Write> {
 }
 
 /// Lays `writes` on `tile` in order, each a tile file's offset and bytes as [`stroke`] returns them, and each held to
-/// the file's write rule ([`check_write`]): what a running game takes of a stroke pushed to it (M6 W14b), which holds
+/// the file's write rule ([`super::tile::check_write`]): what a running game takes of a stroke pushed to it (M6 W14b), which holds
 /// a tile's channels and no file. Refused, with `tile` as it was, for a write outside the file's body (the header is
 /// never written) or one the format can't hold, naming the sample. Later writes land over earlier ones, so a frame's
 /// dabs may be sent one after another.
 pub fn apply_writes(tile: &mut TileFile, writes: &[Write]) -> Result<(), TileError> {
-    let mut bytes = tile.to_bytes();
-    for write in writes {
-        let (at, len) = (write.at, write.bytes.len());
-        let end = at.checked_add(len).filter(|&end| at >= HEADER_LEN && end <= bytes.len());
-        let Some(end) = end else { return Err(TileError::Outside { at, len, file: bytes.len() }) };
-        check_write(&bytes, at, &write.bytes)?;
-        bytes[at..end].copy_from_slice(&write.bytes);
+    let side = tile.side;
+    if !(MIN_SIDE..=MAX_SIDE).contains(&side) {
+        return Err(TileError::Header(format!("invalid tile side {side}")));
     }
-    *tile = TileFile::read(&bytes)?;
+    let samples = side as usize * side as usize;
+    if [tile.control.len(), tile.tint.len(), tile.heights.len(), tile.cover.len()]
+        .iter()
+        .any(|&n| n != samples)
+    {
+        return Err(TileError::Header("channel lengths don't match the tile side".to_owned()));
+    }
+    let [control, tint, heights, cover] = channel_offsets(side);
+    // All write constraints are per byte (unused control bits, edge bits, tint
+    // alpha). Every overlap of valid writes is valid too. Check all of them
+    // against the original channels before changing the first byte.
+    for write in writes {
+        check_body_write(side, write.at, &write.bytes, |place| {
+            if place < tint {
+                let offset = place - control;
+                tile.control[offset / 4].to_le_bytes()[offset % 4]
+            } else {
+                let offset = place - tint;
+                tile.tint[offset / 4][offset % 4]
+            }
+        })?;
+    }
+    for write in writes {
+        for (at, &value) in (write.at..).zip(&write.bytes) {
+            if at < tint {
+                let offset = at - control;
+                let word = &mut tile.control[offset / 4];
+                let mut bytes = word.to_le_bytes();
+                bytes[offset % 4] = value;
+                *word = u32::from_le_bytes(bytes);
+            } else if at < heights {
+                let offset = at - tint;
+                tile.tint[offset / 4][offset % 4] = value;
+            } else if at < cover {
+                let offset = at - heights;
+                let word = &mut tile.heights[offset / 2];
+                let mut bytes = word.to_le_bytes();
+                bytes[offset % 2] = value;
+                *word = u16::from_le_bytes(bytes);
+            } else {
+                let offset = at - cover;
+                tile.cover[offset / 2][offset % 2] = value;
+            }
+        }
+    }
     Ok(())
 }
 

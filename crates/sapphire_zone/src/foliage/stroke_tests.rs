@@ -231,6 +231,11 @@ fn a_slot_of_a_kind_gone_is_claimed_again() {
         edit::apply(&mut bytes, &writes.expect("a free slot"));
     }
     let full = StrokeTile::read(&bytes).expect("reads");
+    for radius in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let invalid = edit::Stroke { radius, ..dab };
+        assert_eq!(edit::paint(&full, grid, "fern", &invalid).unwrap_err(), invalid.check().unwrap_err());
+        assert!(edit::paint_for(&full, grid, "fern", &invalid, &[]).is_err());
+    }
     let why = edit::paint(&full, grid, "fern", &dab).expect_err("every slot taken");
     assert!(why.contains("8 other kinds"), "{why}");
     let kinds = [edit::kind_key("fern"), edit::kind_key("old 1")];

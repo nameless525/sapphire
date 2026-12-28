@@ -105,6 +105,8 @@ pub struct FieldCellStats {
 /// A kind's plants of one chunk, in a list of its own.
 #[derive(Debug, Default)]
 struct Part {
+    /// A new grass placement still due its first flush.
+    pending_grass: bool,
     chunks: Vec<CellChunk>,
     plants: Vec<ScatterInstance>,
 }
@@ -113,6 +115,8 @@ struct Part {
 /// ring's grass chunks in its square, by chunk.
 #[derive(Debug, Default)]
 struct HeldCell {
+    /// The renderer currently holds a version of this cell.
+    delivered: bool,
     set: Option<Part>,
     far: Option<Part>,
     grass: BTreeMap<[i32; 2], Part>,
@@ -139,8 +143,8 @@ pub struct FieldCells {
     pending: Vec<[i32; 2]>,
     /// Cells to take out of the field at the next flush.
     removed: Vec<[i32; 2]>,
-    /// Grass chunks placed since the last flush.
-    grass_sent: u32,
+    /// Plant order for the next grass chunk, reused across placements.
+    grass_order: Vec<usize>,
     /// A cell's chunks and plants as sent, kept to allocate nothing once they've grown.
     sending: Part,
     /// Counts each change to the kinds or the cells' sets held (not their grass), so a reader of [`Self::chunks`]
@@ -159,7 +163,8 @@ impl FieldCells {
             |kind: &&ArchivedCookedFoliageKind| matches!(kind.model.to_native(), FoliageModel::Tree(_));
         self.resident_kinds = kinds.iter().filter(tree).count() as u32;
         self.removed.clear();
-        for coord in self.cells.keys() {
+        for (coord, cell) in &mut self.cells {
+            cell.delivered = false;
             if !self.pending.contains(coord) {
                 self.pending.push(*coord);
             }
@@ -170,8 +175,11 @@ impl FieldCells {
     /// what it held of a set: they go to the field at the next flush, with its grass.
     pub fn place(&mut self, coord: [i32; 2], set: &ArchivedScatterSet, offset: [f32; 3]) {
         let moved = |point: [f32; 3]| [point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]];
-        let mut part =
-            Part { chunks: Vec::with_capacity(set.chunks.len()), plants: Vec::with_capacity(set.len()) };
+        let mut part = Part {
+            pending_grass: false,
+            chunks: Vec::with_capacity(set.chunks.len()),
+            plants: Vec::with_capacity(set.len()),
+        };
         for run in set.runs.iter() {
             let kind = run.kind.to_native();
             let first = run.first_chunk.to_native() as usize;
@@ -199,7 +207,7 @@ impl FieldCells {
 
     /// Holds the zone's far trees from `set` (M6 W16c, the [module docs](self#far-trees-m6-w16c)), in the zone's space
     /// moved by `offset` into the world's, on its grid of `cell_size` metres, replacing any it held: each cell's
-    /// plants of a kind one chunk, in the set's order. Every cell whose far trees change is sent at the next flush.
+    /// plants of a kind one chunk, in the set's order. Only cells without a set send changed far trees.
     pub fn place_far(&mut self, set: &ArchivedScatterSet, cell_size: f32, offset: [f32; 3]) {
         let moved = |point: [f32; 3]| [point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]];
         let mut far: BTreeMap<[i32; 2], Part> = BTreeMap::new();
@@ -228,8 +236,11 @@ impl FieldCells {
         }
         self.clear_far();
         for (coord, part) in far {
-            self.cells.entry(coord).or_default().far = Some(part);
-            self.changed(coord);
+            let cell = self.cells.entry(coord).or_default();
+            cell.far = Some(part);
+            if cell.set.is_none() {
+                self.changed(coord);
+            }
         }
     }
 
@@ -239,8 +250,11 @@ impl FieldCells {
         let held: Vec<[i32; 2]> =
             (self.cells.iter()).filter(|(_, cell)| cell.far.is_some()).map(|(coord, _)| *coord).collect();
         for coord in held {
-            self.cells.get_mut(&coord).expect("held").far = None;
-            self.changed(coord);
+            let cell = self.cells.get_mut(&coord).expect("held");
+            cell.far = None;
+            if cell.set.is_none() {
+                self.changed(coord);
+            }
         }
     }
 
@@ -265,7 +279,7 @@ impl FieldCells {
             self.remove_grass(coord, chunk);
             return;
         }
-        let mut part = Part::default();
+        let mut part = Part { pending_grass: true, ..Part::default() };
         // The quarters part at the middle of the plants' own box, so they hold wherever the zone lies.
         let range = |axis: usize| {
             plants
@@ -280,10 +294,15 @@ impl FieldCells {
         let quarter = |plant: &ScatterInstance| {
             u32::from(plant.position[0] > middle[0]) + 2 * u32::from(plant.position[2] > middle[1])
         };
-        let mut sorted: Vec<&(u32, ScatterInstance)> = plants.iter().collect();
-        sorted.sort_by_key(|(kind, plant)| (*kind, quarter(plant)));
+        self.grass_order.clear();
+        self.grass_order.extend(0..plants.len());
+        self.grass_order.sort_unstable_by_key(|&index| {
+            let (kind, plant) = &plants[index];
+            (*kind, quarter(plant), index)
+        });
         let mut block = None;
-        for (kind, plant) in sorted {
+        for &index in &self.grass_order {
+            let (kind, plant) = &plants[index];
             let same = block.replace((*kind, quarter(plant))) == Some((*kind, quarter(plant)));
             let start = part.plants.len();
             part.plants.push(*plant);
@@ -305,7 +324,6 @@ impl FieldCells {
             }
         }
         self.cells.entry(coord).or_default().grass.insert(chunk, part);
-        self.grass_sent += 1;
         self.changed(coord);
     }
 
@@ -322,8 +340,8 @@ impl FieldCells {
     /// flush.
     pub fn clear(&mut self) {
         self.generation += 1;
-        for coord in std::mem::take(&mut self.cells).into_keys() {
-            if !self.removed.contains(&coord) {
+        for (coord, cell) in std::mem::take(&mut self.cells) {
+            if cell.delivered && !self.removed.contains(&coord) {
                 self.removed.push(coord);
             }
         }
@@ -332,7 +350,10 @@ impl FieldCells {
 
     /// Marks cell `coord` to be sent at the next flush.
     fn changed(&mut self, coord: [i32; 2]) {
-        self.removed.retain(|&removed| removed != coord);
+        if let Some(index) = self.removed.iter().position(|&removed| removed == coord) {
+            self.removed.remove(index);
+            self.cells.get_mut(&coord).expect("a replacement cell").delivered = true;
+        }
         if !self.pending.contains(&coord) {
             self.pending.push(coord);
         }
@@ -344,16 +365,23 @@ impl FieldCells {
     pub fn flush(&mut self, mut send: impl FnMut(FieldChange<'_>)) {
         let mut placed = 0;
         let mut removed = self.removed.len() as u32;
+        let mut grass_sent = 0;
         for coord in self.removed.drain(..) {
             send(FieldChange::Remove { coord });
         }
         for coord in self.pending.drain(..) {
-            let Some(cell) = self.cells.get(&coord) else { continue };
+            let Some(cell) = self.cells.get_mut(&coord) else { continue };
             if cell.is_empty() {
+                if cell.delivered {
+                    removed += 1;
+                    send(FieldChange::Remove { coord });
+                }
                 self.cells.remove(&coord);
-                removed += 1;
-                send(FieldChange::Remove { coord });
                 continue;
+            }
+            cell.delivered = true;
+            for part in cell.grass.values_mut() {
+                grass_sent += u32::from(std::mem::take(&mut part.pending_grass));
             }
             let sending = &mut self.sending;
             sending.chunks.clear();
@@ -381,7 +409,7 @@ impl FieldCells {
             bytes: (plants * size_of::<ScatterInstance>()) as u64,
             placed,
             removed,
-            grass_sent: std::mem::take(&mut self.grass_sent),
+            grass_sent,
             grass_chunks: grass().count() as u32,
             grass_plants: grass().map(|part| part.plants.len() as u32).sum(),
             resident_kinds: self.resident_kinds,

@@ -86,8 +86,8 @@
 //! is the name's hash ([`Name`]), which no other entry's addition or order can change, so a replay and
 //! a save can name it. A placement, an instance, a light, an atmosphere volume, a wind volume or a placed effect has
 //! an `id` instead (M6 T8a, version 2): unique across those lists, made on insert, what an editor selects it by however the
-//! lists shift. The cook never reads it, since nothing about them that the simulation can see survives cook:
-//! the [`ids`] module.
+//! lists shift. Changing an ID leaves the simulation digest alone. A flickering light's ID seeds its
+//! presentation phase, so renaming it changes the cooked pack (see [`ids`]).
 //!
 //! **Rotation:** a placement or an instance turns by `turn`, degrees about +Y, or by `rotation`, degrees about
 //! each of the zone's axes ([`orientation`]), never both.
@@ -122,7 +122,7 @@ use crate::cooked::{
     ZoneCell, ZonePresentation, ZoneSimulation,
 };
 use crate::effects::{self, EffectPlacement};
-use crate::floaters::{CookedFloater, Floats};
+use crate::floaters::{CookedFloater, Floats, MAX_FLOATERS};
 use crate::fog_volumes::{self, ZoneFogVolume};
 use crate::grid::{Bounds, Grid, MAX_COORDINATE, Place};
 use crate::ids;
@@ -366,6 +366,7 @@ pub struct Instance {
     /// Degrees about the zone's X, Y and Z, in place of `turn`: see [`orientation`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<[f32; 3]>,
+    /// An even number of axes may be negative. Instances share their mesh's triangle winding.
     #[serde(default = "unit_scale")]
     pub scale: [f32; 3],
     /// Stays for as long as the zone does, in no cell.
@@ -798,6 +799,30 @@ impl ZoneDocument {
         }
         ids::check(self)?;
         check_dressing(&self.placements, &self.instances, &self.lights, self.colliders.is_some())?;
+        if self.shelter {
+            crate::shelter::check_grid(self.grid)
+                .map_err(|problem| ZoneError::invalid("grid.cell_size", problem))?;
+        }
+        if let Some((index, _)) = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, instance)| instance.floats.is_some())
+            .nth(MAX_FLOATERS)
+        {
+            return Err(ZoneError::invalid(
+                format!("instances[{index}].floats"),
+                format!("a zone holds at most {MAX_FLOATERS} floaters"),
+            ));
+        }
+        if let Some((index, _)) =
+            self.lights.iter().enumerate().filter(|(_, light)| light.beam.is_some()).nth(MAX_BEAMS)
+        {
+            return Err(ZoneError::invalid(
+                format!("lights[{index}].beam"),
+                format!("a zone holds at most {MAX_BEAMS} beams"),
+            ));
+        }
         layers::check_paths(&self.layers)?;
         let invalid = |field: String| move |problem: String| ZoneError::invalid(field, problem);
         if let Some(day) = &self.day {
@@ -929,7 +954,7 @@ impl ZoneDocument {
                     return Err(ZoneError::invalid(field, problem));
                 }
                 placed.check().map_err(|(_, problem)| {
-                    ZoneError::invalid(field, format!("the probe the cook would place for it: {problem}"))
+                    ZoneError::invalid(field, format!("the probe the cook would place for it: {problem}. Name an explicit reflection probe"))
                 })?;
             }
             if body.shape.kind() == WaterKind::Ocean {
@@ -1125,7 +1150,7 @@ impl ZoneDocument {
             exits,
             water,
             terrain: None,
-            anchors: anchors::cook(&self.anchors),
+            anchors: anchors::cook(&self.anchors)?,
         })
     }
 
@@ -1155,6 +1180,17 @@ impl ZoneDocument {
                 return Err(ZoneError::invalid("water", problem));
             }
         }
+        for name in geometry.rivers.keys() {
+            if !self.water.iter().any(|body| body.name == *name && body.shape.kind() == WaterKind::River) {
+                return Err(ZoneError::invalid(
+                    "water",
+                    format!("the cook supplied river data for `{name}`, which isn't a river"),
+                ));
+            }
+        }
+        if geometry.proxies.contains_key(&Place::Backdrop) {
+            return Err(ZoneError::invalid("proxies", "the backdrop cannot have a cell proxy"));
+        }
         if geometry.foliage.as_ref().map(|foliage| foliage.foliage) != self.foliage {
             let problem = "the cook's scatter sets aren't of the document's foliage";
             return Err(ZoneError::invalid("foliage", problem));
@@ -1183,6 +1219,8 @@ impl ZoneDocument {
         }
         for (exit, pack) in self.exits.iter().zip(geometry.exit_packs) {
             let id = Name::new(&exit.name).as_u64();
+            check_name(&pack)
+                .map_err(|problem| ZoneError::invalid(format!("exit `{}`.pack", exit.name), problem))?;
             let cooked = simulation.exits.iter_mut().find(|cooked| cooked.id == id);
             cooked.expect("cooked from these exits").pack = pack;
         }
@@ -1236,7 +1274,7 @@ impl ZoneDocument {
             .copied()
             .collect();
         let weather_plan = match (&self.weather_plan, geometry.weather) {
-            (Some(plan), Some(text)) => Some(weather::cook(plan, text)),
+            (Some(plan), Some(text)) => Some(weather::cook(plan, text)?),
             (None, None) => None,
             (plan, _) => {
                 let problem = match plan {
@@ -1273,7 +1311,7 @@ impl ZoneDocument {
                     ..surface
                 })
                 .collect(),
-            rooms: rooms::cook(&self.rooms),
+            rooms: rooms::cook(&self.rooms)?,
             weather_plan,
             foliage: geometry.foliage,
             far_trees: geometry.far_trees,
@@ -1329,7 +1367,7 @@ impl ZoneDocument {
                 let bounds = geometry.instances[index];
                 // A floater's place holds it wherever the waves and the current take it (M6 H5).
                 grow(
-                    instance.floats.map_or(bounds, |floats| floats.reach(bounds)),
+                    instance.floats.map_or(bounds, |floats| floats.reach(bounds, instance.at)),
                     format!("instances[{index}]"),
                 )?;
                 if let Some(floats) = instance.floats {
@@ -1345,13 +1383,7 @@ impl ZoneDocument {
             let first_light = presentation.lights.len() as u32;
             for &index in lights.get(&place).map_or(&[][..], Vec::as_slice) {
                 let light = &self.lights[index];
-                let reach =
-                    |axis: usize| [light.position[axis] - light.range, light.position[axis] + light.range];
-                let sphere = Bounds {
-                    min: [reach(0)[0], reach(1)[0], reach(2)[0]],
-                    max: [reach(0)[1], reach(1)[1], reach(2)[1]],
-                };
-                grow(sphere, format!("lights[{index}]"))?;
+                grow(light.bounds(), format!("lights[{index}]"))?;
                 if let Some(beam) = &light.beam {
                     presentation.beams.push(beam.cooked(presentation.lights.len() as u32));
                 }
@@ -1370,15 +1402,6 @@ impl ZoneDocument {
             for (field, site) in sites.get(&place).map_or(&[][..], Vec::as_slice) {
                 grow(Bounds { min: site.position, max: site.position }, field.clone())?;
                 presentation.effects.push(site.cooked(cell));
-            }
-            if presentation.beams.len() > MAX_BEAMS {
-                return Err(ZoneError::invalid(
-                    "lights",
-                    format!(
-                        "{} beams are more than the {MAX_BEAMS} a zone may hold",
-                        presentation.beams.len()
-                    ),
-                ));
             }
             let bounds = bounds.expect("a place has a mesh, an instance, a light or an effect");
             let contents = PlaceContents {
@@ -1546,6 +1569,10 @@ pub fn orientation(turn: f32, rotation: Option<[f32; 3]>) -> Quat {
 }
 
 impl Light {
+    fn bounds(&self) -> Bounds {
+        Bounds { min: self.position.map(|v| v - self.range), max: self.position.map(|v| v + self.range) }
+    }
+
     /// The half angle, in degrees, of a beam of it (M6 V10): its spot's outer angle, or
     /// [`POINT_DEGREES`](crate::beams::POINT_DEGREES) straight down from a point light.
     pub fn beam_degrees(&self) -> f32 {
@@ -1682,6 +1709,12 @@ pub(crate) fn check_dressing(
         check_finite(instance.turn).map_err(invalid(field("turn")))?;
         check_rotation(instance.turn, instance.rotation).map_err(invalid(field("rotation")))?;
         check_scale(instance.scale).map_err(invalid(field("scale")))?;
+        if instance.scale.iter().filter(|&&axis| axis < 0.0).count() % 2 == 1 {
+            return Err(ZoneError::invalid(
+                field("scale"),
+                "a mirrored instance reverses its triangle winding: use a mirrored placement or mesh",
+            ));
+        }
         check_claims(&instance.colliders, &field("colliders"), colliders)?;
         if instance.far && !instance.backdrop {
             return Err(ZoneError::invalid(
@@ -1707,6 +1740,9 @@ pub(crate) fn check_dressing(
         check_color(light.color).map_err(invalid(field("color")))?;
         check_positive(light.intensity).map_err(invalid(field("intensity")))?;
         check_positive(light.range).map_err(invalid(field("range")))?;
+        if !light.bounds().is_valid() {
+            return Err(ZoneError::invalid(field("range"), format!("reaches past {MAX_COORDINATE} m")));
+        }
         if let LightShape::Spot { direction, inner_degrees, outer_degrees, .. } = light.shape {
             check_spot(direction, inner_degrees.to_radians(), outer_degrees.to_radians())
                 .map_err(invalid(field("shape")))?;
@@ -1873,6 +1909,24 @@ mod tests {
         let split = mirrored.shape_transform() * Mat4::from_scale(Vec3::from(mirrored.mirror()));
         assert!(split.abs_diff_eq(whole, 1e-5), "{split:?} against {whole:?}");
         assert!(document.has_split());
+    }
+
+    #[test]
+    fn only_placements_can_reverse_the_mesh_winding() {
+        let mut document = full();
+        document.placements[0].scale[0] = -1.0;
+        for negatives in 0..=3 {
+            document.instances[0].scale = std::array::from_fn(|i| if i < negatives { -1.0 } else { 1.0 });
+            let layer = crate::ZoneLayer { instances: document.instances.clone(), ..Default::default() };
+            for result in [document.check(), layer.check()] {
+                if negatives % 2 == 1 {
+                    let reason = result.expect_err("mirrored instance").to_string();
+                    assert!(reason.contains("instances[0].scale") && reason.contains("mirrored"), "{reason}");
+                } else {
+                    result.expect("winding preserved");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2059,8 +2113,47 @@ mod tests {
             position: [i as f32, 2.4, -35.4],
             ..lamp.clone()
         }));
-        let message = many.cook(ZoneGeometry::default()).expect_err("too many").to_string();
-        assert!(message.contains("`lights`") && message.contains("beams"), "{message}");
+        let message = many.check().expect_err("too many").to_string();
+        assert!(
+            message.contains(&format!("lights[{MAX_BEAMS}].beam")) && message.contains("beams"),
+            "{message}"
+        );
+        wide.lights[1].shape = LightShape::Spot {
+            direction: [0.0, -1.0, 0.0],
+            inner_degrees: 0.0,
+            outer_degrees: 0.0,
+            shadow: false,
+        };
+        assert!(wide.check().unwrap_err().to_string().contains("above 0"));
+        wide.lights[1].beam = None;
+        wide.check().unwrap();
+    }
+
+    #[test]
+    fn source_checks_light_reach_explicit_shelter_and_floater_capacity() {
+        let mut zone = parse("").unwrap();
+        zone.grid.cell_size = 10.25;
+        zone.check().unwrap();
+        zone.shelter = true;
+        assert!(zone.check().unwrap_err().to_string().contains("shelter texels"));
+        zone.grid.cell_size = 64.0;
+        let mut lamp = full().lights[0].clone();
+        lamp.position = [MAX_COORDINATE - 1.0, 0.0, 0.0];
+        lamp.backdrop = true;
+        lamp.range = 1.0;
+        zone.lights.push(lamp);
+        zone.check().unwrap();
+        zone.lights[0].range = 2.0;
+        assert!(zone.check().unwrap_err().to_string().contains("lights[0].range"));
+        zone.lights.clear();
+        let mut instance = full().instances[0].clone();
+        instance.colliders.clear();
+        instance.floats = Some(Floats { size: 1.0, tether: 0.0 });
+        zone.instances =
+            (0..=MAX_FLOATERS).map(|n| Instance { id: format!("boat-{n}"), ..instance.clone() }).collect();
+        assert!(zone.check().unwrap_err().to_string().contains(&format!("instances[{MAX_FLOATERS}].floats")));
+        zone.instances.pop();
+        zone.check().unwrap();
     }
 
     #[test]
@@ -2112,6 +2205,16 @@ mod tests {
         document.colliders = None;
         let message = document.cook(geometry).expect_err("short a pack").to_string();
         assert!(message.contains("1 packs for 2 exits"), "{message}");
+        let geometry =
+            ZoneGeometry { exit_packs: vec!["zone_a".to_owned(), String::new()], ..ZoneGeometry::default() };
+        assert!(document.cook(geometry).unwrap_err().to_string().contains("to_docks"));
+    }
+
+    #[test]
+    fn a_collision_names_both_entries() {
+        let names = ["east".to_owned(), "west".to_owned()];
+        let error = check_distinct("rooms", &names, |name| (7, name)).unwrap_err().to_string();
+        assert!(error.contains("east") && error.contains("west"), "{error}");
     }
 
     #[test]
@@ -2126,7 +2229,10 @@ mod tests {
         assert!(matches!(cell, Place::Cell(_)));
 
         document.instances[0].backdrop = true;
-        let zone = document.cook(geometry).expect("the backdrop may be any size");
+        let zone = document.cook(geometry.clone()).expect("the backdrop may be any size");
+        let mut geometry = geometry;
+        geometry.proxies.insert(Place::Backdrop, PREFAB.parse().unwrap());
+        assert!(document.cook(geometry).unwrap_err().to_string().contains("proxies"));
         assert!(zone.presentation.cells.is_empty());
         let backdrop = zone.presentation.backdrop.expect("holds it");
         assert_eq!((backdrop.first_instance, backdrop.instance_count), (0, 1));

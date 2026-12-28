@@ -234,6 +234,7 @@
 //!
 //! [`sky_radiance`]: sapphire_look::sky::sky_radiance
 
+use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::ops::Range;
 
@@ -247,7 +248,7 @@ use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
 use crate::buffer;
-use crate::characters::{CharacterTable, GpuCharacter};
+use crate::characters::{BodyKey, CharacterTable, GpuCharacter, body_key};
 use crate::environment::ProbeLookup;
 use crate::gpu_types::FrameUniforms;
 use crate::graph::{FrameGraph, TextureId};
@@ -812,6 +813,7 @@ pub(crate) struct Ambient {
     schedule: RelightSchedule,
     /// Scratch for the capsules' choice: distance² to the camera, and the body.
     candidates: Vec<(f32, CharacterBody)>,
+    capsule_keys: HashSet<BodyKey>,
     frames: u64,
     stats: AmbientStats,
     /// What [`Self::split_for_record`] last found, for [`Self::frame_lost`]: the schedule, the
@@ -1551,9 +1553,10 @@ fn select_capsules(
     eye: Vec3,
     cap: usize,
     candidates: &mut Vec<(f32, CharacterBody)>,
+    keys: &mut HashSet<BodyKey>,
 ) {
     if bodies.size_hint().1.is_some_and(|n| n <= 64) {
-        select_capsules_full(bodies, eye, candidates);
+        sort_capsules(bodies, eye, candidates, keys);
         return;
     }
     candidates.clear();
@@ -1575,16 +1578,37 @@ fn select_capsules(
         // exact-order fallback is inevitable unless later nearer bodies replace
         // it. Taking it early is always correct and avoids an extra whole scan.
         if candidates.len() == cap + 1 && candidates[0].0.total_cmp(&candidates[cap].0).is_eq() {
-            select_capsules_full(bodies, eye, candidates);
+            sort_capsules(bodies, eye, candidates, keys);
             return;
         }
     }
     if candidates.windows(2).any(|pair| pair[0].0.total_cmp(&pair[1].0).is_eq()) {
-        select_capsules_full(bodies, eye, candidates);
+        sort_capsules(bodies, eye, candidates, keys);
     }
 }
 
 #[inline]
+fn sort_capsules(
+    bodies: impl Iterator<Item = CharacterBody>,
+    eye: Vec3,
+    candidates: &mut Vec<(f32, CharacterBody)>,
+    keys: &mut HashSet<BodyKey>,
+) {
+    candidates.clear();
+    keys.clear();
+    // Only use the set for membership. Keep the first spelling of each body (including
+    // signed zeros) in input order so the unstable sort sees exactly the same entries.
+    for body in bodies {
+        if body.casts() && keys.insert(body_key(&body)) {
+            let center = 0.5 * (body.base + body.top);
+            candidates.push((center.distance_squared(eye), body));
+        }
+    }
+    candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+}
+
+// Independent baseline with the original linear equality scan.
+#[cfg(test)]
 fn select_capsules_full(
     bodies: impl Iterator<Item = CharacterBody>,
     eye: Vec3,
@@ -1709,6 +1733,7 @@ impl Ambient {
             schedule: RelightSchedule::default(),
             before: (RelightSchedule::default(), 0, 0),
             candidates: Vec::new(),
+            capsule_keys: HashSet::new(),
             frames: 0,
             stats,
             read,
@@ -2311,7 +2336,13 @@ impl Ambient {
             && let Some(view) = packet.main_view()
         {
             let eye = view.camera.position;
-            select_capsules(characters.bodies.iter().copied(), eye, cap, &mut self.candidates);
+            select_capsules(
+                characters.bodies.iter().copied(),
+                eye,
+                cap,
+                &mut self.candidates,
+                &mut self.capsule_keys,
+            );
             for (gpu, (_, body)) in self.block.ambient.capsules[..cap].iter_mut().zip(&self.candidates) {
                 *gpu = GpuAmbientCapsule {
                     base: body.base.extend(body.radius).to_array(),
@@ -3591,6 +3622,7 @@ mod tests {
                 })
                 .collect()
         };
+        let mut keys = HashSet::new();
         for seed in 0..32u64 {
             let mut random = seed + 1;
             for count in [0, 1, 8, 16, 17, 18, 32, 63, 64, 65, 129, 256, 512] {
@@ -3624,7 +3656,7 @@ mod tests {
                         let mut expected = Vec::new();
                         let mut actual = Vec::new();
                         select_capsules_full(bodies.iter().copied(), eye, &mut expected);
-                        select_capsules(bodies.iter().copied(), eye, cap, &mut actual);
+                        select_capsules(bodies.iter().copied(), eye, cap, &mut actual, &mut keys);
                         assert_eq!(
                             prefix(&actual, cap),
                             prefix(&expected, cap),
@@ -3638,7 +3670,7 @@ mod tests {
                             index += 1;
                             body
                         });
-                        select_capsules(unknown_length, eye, cap, &mut actual);
+                        select_capsules(unknown_length, eye, cap, &mut actual, &mut keys);
                         assert_eq!(prefix(&actual, cap), prefix(&expected, cap));
                     }
                 }
@@ -3654,7 +3686,8 @@ mod tests {
             })
             .collect();
         let mut candidates = Vec::new();
-        select_capsules(bodies.iter().copied(), Vec3::ZERO, UNBINNED_CAPSULES, &mut candidates);
+        let mut keys = HashSet::new();
+        select_capsules(bodies.iter().copied(), Vec3::ZERO, UNBINNED_CAPSULES, &mut candidates, &mut keys);
         assert_eq!(candidates.len(), UNBINNED_CAPSULES + 1);
 
         // A tie just beyond the selected sixteen must still trigger the fallback:
@@ -3662,7 +3695,7 @@ mod tests {
         bodies[16].base.x = bodies[15].base.x;
         bodies[16].top.x = bodies[15].top.x;
         bodies[16].radius = 0.75;
-        select_capsules(bodies.iter().copied(), Vec3::ZERO, UNBINNED_CAPSULES, &mut candidates);
+        select_capsules(bodies.iter().copied(), Vec3::ZERO, UNBINNED_CAPSULES, &mut candidates, &mut keys);
         assert_eq!(candidates.len(), bodies.len());
         let mut expected = Vec::new();
         select_capsules_full(bodies.iter().copied(), Vec3::ZERO, &mut expected);

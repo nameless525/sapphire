@@ -112,10 +112,13 @@ fn every_shipped_zones_simulation_digest_holds() {
 #[test]
 fn the_list_is_every_shipped_zone() {
     let zones = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/zones");
-    let mut stems: Vec<String> = std::fs::read_dir(&zones)
-        .expect("the shipped zones")
-        .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
-        .collect();
+    let mut stems = Vec::new();
+    for entry in std::fs::read_dir(&zones).expect("the shipped zones") {
+        let entry = entry.expect("an entry");
+        if entry.file_type().expect("entry type").is_dir() {
+            stems.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
     stems.sort_unstable();
     let listed: Vec<&str> = SHIPPED.iter().map(|(stem, _)| *stem).collect();
     assert_eq!(stems, listed);

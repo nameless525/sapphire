@@ -119,9 +119,10 @@ pub fn water_reach(at: [f32; 2]) -> f32 {
 /// nearest leg at the point's place along it, which rises over the fall's upper reach (M6 H3b).
 #[must_use]
 pub fn nearest_water(at: [f32; 2]) -> (f32, f32) {
+    static BODIES: OnceLock<Vec<WaterBody>> = OnceLock::new();
     let mut nearest = (f32::MAX, WATER_HEIGHT);
-    for body in water() {
-        let outside = body_edge(at, &body);
+    for body in BODIES.get_or_init(water) {
+        let outside = body_edge(at, body);
         if outside.0 < nearest.0 {
             nearest = outside;
         }
@@ -1006,6 +1007,27 @@ pub fn unit(seed: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[global_allocator]
+    static GLOBAL: sapphire_core::alloc::CountingAllocator<std::alloc::System> =
+        sapphire_core::alloc::CountingAllocator::new(std::alloc::System);
+
+    #[test]
+    fn sampling_the_same_bodies_keeps_their_order_without_rebuilding_them() {
+        assert!(sapphire_core::alloc::is_installed());
+        let bodies = water();
+        for at in [[0.0, 0.0], [320.0, 320.0], [-480.0, 512.0]] {
+            let expected = bodies
+                .iter()
+                .map(|body| body_edge(at, body))
+                .reduce(|a, b| if b.0 < a.0 { b } else { a })
+                .unwrap();
+            assert_eq!(nearest_water(at), expected);
+            let (sample, counts) = sapphire_core::alloc::count_in_scope(|| nearest_water(at));
+            assert_eq!(sample, expected);
+            assert_eq!(counts.allocations, 0);
+        }
+    }
 
     /// Every height the zone's land reaches is inside [`HEIGHTS`] with room to spare, so no tile clamps; the
     /// clearing is 0 m exactly, a whole step.

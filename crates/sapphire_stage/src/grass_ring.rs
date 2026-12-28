@@ -39,8 +39,8 @@ use sapphire_time::Stopwatch;
 use sapphire_world::field::ring::{GrassRing, RingStats};
 use sapphire_world::field::{FieldCellStats, FieldCells};
 use sapphire_zone::foliage::{
-    CHUNK_SIZE, Cover, FoliageDocument, Placed, Region, ScatterInstance, Surroundings, TileCover,
-    chunk_region, grass_reach, place_grass_chunk, terrain_point,
+    CHUNK_SIZE, Cover, FoliageDocument, Ground, GroundPoint, Placed, Region, ScatterInstance, Surroundings,
+    TileCover, chunk_region, grass_reach, place_grass_chunk, terrain_point,
 };
 use sapphire_zone::terrain::{ArchivedTerrainTile, TerrainTile};
 use sapphire_zone::{Foliage, Zone};
@@ -176,6 +176,20 @@ impl GrassBed {
     }
 }
 
+struct GrassGround<F> {
+    spacing: f32,
+    height_at: F,
+}
+
+impl<F: Fn(f32, f32) -> Option<f32>> Ground for GrassGround<F> {
+    fn at(&self, x: f32, z: f32) -> Option<GroundPoint> {
+        terrain_point(self.spacing, &self.height_at, x, z)
+    }
+    fn height(&self, x: f32, z: f32) -> Option<f32> {
+        (self.height_at)(x, z)
+    }
+}
+
 /// Chunk `chunk`'s clumps of `foliage`'s grass, `share` of them, among `near` into `out`, on the cook's ground
 /// (`spacing` metres between its field's samples, `cooked` its height at a point, `cover` its tiles' cover) where
 /// `pushed` holds no cell, and on the pushed cells' heights and cover where it does (M6 W14c), by the same arithmetic.
@@ -189,7 +203,7 @@ fn place_on(
     out: &mut Vec<Placed>,
 ) {
     let height_at = |x: f32, z: f32| pushed.height_at(x, z).unwrap_or_else(|| cooked(x, z));
-    let ground = |x: f32, z: f32| terrain_point(spacing, height_at, x, z);
+    let ground = GrassGround { spacing, height_at };
     let cover = |x: f32, z: f32| pushed.cover_at(x, z).or_else(|| cover.at(x, z));
     place_grass_chunk(foliage, &ground, &cover, around, chunk, share, near, out);
 }
@@ -219,6 +233,21 @@ impl Batch {
     fn new(chunks: Vec<[i32; 2]>) -> Self {
         let slots = Mutex::new(vec![Slot::Running; chunks.len()]);
         Self { chunks, slots, finished: Condvar::new() }
+    }
+
+    /// A panicking job must still release a waiting take. Discard any partial placement.
+    fn place(&self, slot: usize, place: impl FnOnce(&mut Vec<Placed>)) {
+        let stopwatch = Stopwatch::start();
+        let mut out = Vec::new();
+        let failed = std::panic::catch_unwind(AssertUnwindSafe(|| place(&mut out))).is_err();
+        if failed {
+            out.clear();
+        }
+        let micros = u32::try_from(stopwatch.elapsed().as_micros()).unwrap_or(u32::MAX);
+        self.finish(slot, (out, micros));
+        if failed {
+            tracing::warn!(target: LOG_TARGET, chunk = ?self.chunks[slot], "grass placement job panicked, leaving the chunk empty");
+        }
     }
 
     /// Hands chunk `slot` its `done`, from the pool.
@@ -273,6 +302,14 @@ impl InFlight {
             left
         });
         running
+    }
+
+    /// Dropped in the ring's BTreeMap order. Cancel a job before returning
+    /// to its coordinate could claim its plants as the replacement's.
+    fn drop_chunks(&self, dropped: &[[i32; 2]]) {
+        if !dropped.is_empty() {
+            self.forget(|chunk| dropped.binary_search(&chunk).is_ok());
+        }
     }
 
     /// Forgets each chunk `which` picks that isn't yet handed over (M6 W14c: the ground under it changed): a take
@@ -497,6 +534,7 @@ impl ZoneGrass {
                     .all(|cell| bed.planned.binary_search(&cell).is_err() || cells.holds_set(cell))
         };
         self.ring.follow(eye, radius, budget, ready, &mut self.start, &mut self.dropped);
+        self.batches.drop_chunks(&self.dropped);
         for &chunk in &self.dropped {
             cells.remove_grass(bed.cell_of(chunk), chunk);
         }
@@ -508,17 +546,7 @@ impl ZoneGrass {
             let near = if bed.reach > 0.0 { near(&bed, cells, chunk, offset) } else { Vec::new() };
             let (bed, batch, pushed) = (Arc::clone(&bed), Arc::clone(&batch), Arc::clone(&self.pushed));
             sapphire_jobs::spawn_async(move || {
-                let stopwatch = Stopwatch::start();
-                let mut out = Vec::new();
-                // A panic places nothing rather than leave the next frame waiting.
-                let placed = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    bed.place(chunk, density as f32 / 100.0, &pushed, &near, &mut out);
-                }));
-                if placed.is_err() {
-                    out.clear();
-                }
-                let micros = u32::try_from(stopwatch.elapsed().as_micros()).unwrap_or(u32::MAX);
-                batch.finish(slot, (out, micros));
+                batch.place(slot, |out| bed.place(chunk, density as f32 / 100.0, &pushed, &near, out));
             });
         }
         self.batches.push(batch);
@@ -560,6 +588,9 @@ impl ZoneGrass {
             }
         };
         self.making = None;
+        if made.is_none() {
+            tracing::warn!(target: LOG_TARGET, zone = %zone.id(), "grass bed job ended without a result, leaving the zone without grass");
+        }
         self.bed = Some(made.flatten().map(Arc::new));
         true
     }
@@ -621,6 +652,43 @@ mod tests {
     }
 
     #[test]
+    fn failed_grass_jobs_release_waiters_with_empty_results() {
+        use sapphire_assets::{AssetBudgets, MemoryPackSource};
+        use sapphire_synthetic_zone::SyntheticZone;
+
+        let work = batch(1..2);
+        let mut pending = InFlight::default();
+        pending.push(Arc::clone(&work));
+        sapphire_jobs::spawn_async(move || work.place(0, |_| panic!("placement failed")));
+        let mut empty = false;
+        assert_eq!(
+            pending.take(true, |chunk, (plants, _)| {
+                assert_eq!(chunk, [1, 0]);
+                empty = plants.is_empty();
+            }),
+            0
+        );
+        assert!(empty && pending.is_empty());
+
+        let source = MemoryPackSource::new();
+        source.insert("plain", SyntheticZone::SMALL.pack(vec![]).unwrap());
+        let mut server = AssetServer::new(source, AssetBudgets::UNLIMITED);
+        server.mount_now("plain").unwrap();
+        let zone = server.load::<Zone>(SyntheticZone::id()).unwrap();
+        for failed in [false, true] {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            let mut grass = ZoneGrass { making: Some(receiver), waits: true, ..ZoneGrass::default() };
+            sapphire_jobs::spawn_async(move || {
+                if !failed {
+                    let _ = sender.send(None);
+                }
+            });
+            assert!(grass.make_bed(&server, (&zone, None, &[])));
+            assert!(grass.settled());
+        }
+    }
+
+    #[test]
     fn a_take_hands_over_whats_done_and_leaves_the_rest_for_later() {
         let mut in_flight = InFlight::default();
         let first = batch(0..3);
@@ -646,6 +714,20 @@ mod tests {
         first.finish(0, (Vec::new(), 1));
         assert_eq!(took(&mut in_flight, false), (vec![1, 104, 507], 0));
         assert!(in_flight.is_empty());
+    }
+
+    #[test]
+    fn returning_to_a_dropped_coordinate_takes_only_the_new_job() {
+        let mut in_flight = InFlight::default();
+        let old = batch(0..1);
+        let new = batch(0..1);
+        in_flight.push(Arc::clone(&old));
+        in_flight.drop_chunks(&old.chunks);
+        in_flight.push(Arc::clone(&new));
+        old.finish(0, (Vec::new(), 1));
+        assert_eq!(took(&mut in_flight, false), (vec![], 1));
+        new.finish(0, (Vec::new(), 2));
+        assert_eq!(took(&mut in_flight, false), (vec![2], 0));
     }
 
     /// M6 W14c: a chunk placed on ground a push has since changed is forgotten, done or still running: a take never

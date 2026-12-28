@@ -984,6 +984,15 @@ impl AssetServer {
         self.in_use[AssetBudgets::pool(kind).index()]
     }
 
+    /// Whether any texture level above a tail still occupies the pool, including a load
+    /// that could not yet be cancelled. Walks the slots only to confirm a tails-only shortage.
+    #[must_use]
+    pub fn holds_texture_levels(&self) -> bool {
+        self.slots
+            .values()
+            .any(|slot| slot.handle.kind() == AssetKind::TextureLevel && slot.resident_size() > 0)
+    }
+
     /// [`Self::in_use`] by a walk of every slot: what the running sum must equal.
     fn in_use_walked(&self, kind: AssetKind) -> u64 {
         let pool = AssetBudgets::pool(kind);
@@ -1469,6 +1478,16 @@ impl AssetServer {
     pub fn finish<T: Asset>(
         &mut self,
         handle: &Handle<T>,
+        upload: impl FnMut(Upload<'_>) -> Result<(), UploadError>,
+    ) -> Result<(), LoadError> {
+        self.finish_with_budget(handle, &|| Duration::MAX, upload)
+    }
+
+    /// As [`Self::finish`], checking a shared loading budget before each wait in a batch.
+    pub fn finish_with_budget<T: Asset>(
+        &mut self,
+        handle: &Handle<T>,
+        remaining: &impl Fn() -> Duration,
         mut upload: impl FnMut(Upload<'_>) -> Result<(), UploadError>,
     ) -> Result<(), LoadError> {
         loop {
@@ -1479,7 +1498,8 @@ impl AssetServer {
                 LoadState::Failed(error) => return Err(error),
                 LoadState::Loading => {}
             }
-            if report.assets == 0 && !self.wait(Duration::from_millis(100)) && self.reads_in_flight == 0 {
+            let timeout = remaining().min(Duration::from_millis(100));
+            if timeout.is_zero() || (report.assets == 0 && !self.wait(timeout) && self.reads_in_flight == 0) {
                 return Err(LoadError::Stalled { id: handle.id() });
             }
         }

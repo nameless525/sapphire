@@ -170,9 +170,8 @@ impl FixedBodyRenderer {
         }
         self.last_generation = Some(span.after.generation);
         let root = self.root().expect("the sampled body is ready");
-        let active = driver.springs_run(view, &RenderTransform(root), figure, key);
         let retained = self.impact_release.map_or(0.0, |(retained, _)| retained);
-        let key = self.sample.pose_key().map(|key| (key, retained));
+        let pose_key = self.sample.pose_key().map(|key| (key, retained));
         // The eyes go over the published body on its owner's clock (M6 A22), as the face does.
         let body_now = body_ticks(span);
         let share = if driver.owner.is_some_and(|(_, defeated)| defeated) {
@@ -182,18 +181,21 @@ impl FixedBodyRenderer {
         };
         driver.player.set_eyes_share(share);
         let eyes = driver.player.published_eyes(body_now);
-        let pose_moved = key != self.last_pose || eyes != self.last_eyes;
+        let face_moved = driver.take_face_moved();
+        let pose_moved = pose_key != self.last_pose || eyes != self.last_eyes;
         if pose_moved {
             assert!(self.sample.publish_to(driver.player.pose_mut()), "fixed body rig binding changed");
             driver.player.turn_published_eyes(body_now);
-            let pose = driver.player.pose_mut();
-            *figure = driver.joints.moving(pose);
+            *figure = driver.render_figure();
             rig.head = figure.head;
+        } else if face_moved {
+            figure.binds = driver.face_binds();
         }
-        self.last_pose = key;
+        self.last_pose = pose_key;
         self.last_eyes = eyes;
         let ticks = self.impact_release.map_or_else(|| body_now, |(_, ticks)| ticks);
         // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
+        let active = driver.springs_run(view, &RenderTransform(root), figure, key);
         let wind = if active { driver.springs_air(view, &root, figure) } else { Vec3::ZERO };
         let frame =
             SpringFrame { world_from_model: Affine3A::from_mat4(root), ticks, pose_moved, active, wind };
@@ -208,7 +210,7 @@ impl FixedBodyRenderer {
             pose.write_palette(&mut render.palette);
         }
         // The face goes over what's drawn, never into the pose the simulation solved (M5 C5).
-        if driver.take_face_moved() || pose_moved || springs.wrote_pose {
+        if face_moved || pose_moved || springs.wrote_pose {
             driver.write_morphs(&mut render.morph_weights);
         }
         driver.posed = true;

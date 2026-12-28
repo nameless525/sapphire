@@ -110,7 +110,7 @@ struct Ledger {
 impl Draw for Ledger {
     /// Draws the stage as it stands, then reads the ledger: a pipeline this frame built fails the walk, named.
     fn draw(&mut self, stage: &mut Stage<GameShow>, _: &Stopwatch, what: &str) -> Result<(), AppInitError> {
-        stage.render(&self.target, 1.0, |_, _| {})?;
+        stage.render_capture_frame(&self.target, 1.0, None)?;
         stage.check_gpu()?;
         self.frames += 1;
         let stats = stage.renderer.stats();

@@ -92,7 +92,7 @@ fn the_waters_beds_lie_on_the_terrain() {
     use crate::zone::water::{self as drawn, WaterGround};
     let bodies = simulation::water();
     let field = land::terrain_field();
-    let sizes = drawn::sizes(&bodies, Cook::Desktop);
+    let sizes = drawn::sizes(&bodies, Cook::Desktop).unwrap();
     let deep = |ground: WaterGround<'_>, index: usize, sizes| {
         let mesh = drawn::cook(&bodies[index], ground, sizes).expect("cooks");
         let texels = &mesh.info.texels;
@@ -136,7 +136,7 @@ fn every_body_keeps_its_texel_in_the_info_budget() {
     let field = land::terrain_field();
     let ground = WaterGround { colliders: None, terrain: Some(&field) };
     for cook in [Cook::Desktop, Cook::Mobile] {
-        let sizes = drawn::sizes(&bodies, cook);
+        let sizes = drawn::sizes(&bodies, cook).unwrap();
         let mut total = 0;
         for (index, body) in bodies.iter().enumerate().take(3) {
             let sizes = sizes[index].expect("a lake or a river has its sizes");
@@ -157,7 +157,7 @@ fn every_body_keeps_its_texel_in_the_info_budget() {
             );
             total += bytes;
         }
-        let room = drawn::sea_room(&bodies, cook);
+        let room = drawn::sea_room(&bodies, cook).unwrap();
         let coast = drawn::cook_sea(&bodies[3], ground, cook, room).info;
         let bytes = coast.texels.len() as u64 * drawn::TEXEL_BYTES;
         eprintln!("the sea on {cook:?}: {bytes} bytes at {} m, in {room}", coast.texel);
@@ -1899,4 +1899,19 @@ fn the_scale_cues_stand_clear_of_the_walks_and_the_lamps() {
             assert!(mesh.is_ok(), "{}: {:?}", source.path, mesh.err());
         }
     }
+}
+
+#[test]
+fn impostors_name_distinct_ages_of_their_tree() {
+    let mut nature = document();
+    let scale = *nature.presets.get(Preset::Ci);
+    for age in ["matuer", "old"] {
+        nature.trees[0].impostors[0] = age.into();
+        let error = check(&nature, scale).unwrap_err();
+        assert!(error.contains("broadleaf") && error.contains(age), "{error}");
+    }
+    nature.trees[0].impostors.remove(0);
+    check(&nature, scale).unwrap();
+    nature.trees[0].impostors.clear();
+    check(&nature, scale).unwrap();
 }

@@ -126,6 +126,8 @@ const GROUND: QueryFilter = QueryFilter::new(Group::World.mask()).excluding_coll
 #[derive(Component, Clone, Debug)]
 pub struct Floater {
     translation: Vec3,
+    /// Anchor in the water twin's space, before the zone is shifted for drawing.
+    water_anchor: Vec2,
     rotation: Quat,
     scale: Vec3,
     floats: Floats,
@@ -213,6 +215,7 @@ impl Floater {
         let phase = std::f32::consts::TAU * (translation.x * 0.37 + translation.z * 0.61).rem_euclid(1.0);
         Self {
             translation,
+            water_anchor: Vec2::new(translation.x, translation.z),
             rotation,
             scale,
             floats,
@@ -225,6 +228,14 @@ impl Floater {
         }
     }
 
+    /// A zone instance samples and collides in zone coordinates. Only its drawn anchor
+    /// and the cap's distance to the camera use the scene's origin.
+    pub(crate) fn in_zone(rest: Mat4, floats: Floats, offset: Vec3) -> Self {
+        let mut floater = Self::new(rest, floats);
+        floater.translation += offset;
+        floater
+    }
+
     /// Where it rests, in the world.
     #[must_use]
     pub fn anchor(&self) -> Vec3 {
@@ -233,7 +244,7 @@ impl Floater {
 
     /// Where it rests on the water's plane, X and Z.
     fn anchor_xz(&self) -> Vec2 {
-        Vec2::new(self.translation.x, self.translation.z)
+        self.water_anchor
     }
 
     /// Its heading about the vertical: its local +Z's turn, as a hull's bow.
@@ -823,16 +834,7 @@ impl Collisions {
         }
     }
 
-    /// One collision step at `seconds` on the shaders' clock: each mover where its current carries it (its drift,
-    /// unwalked), its push shrunk by the step's share of [`RETURN_SECONDS`]; [`PASSES`] passes pushing apart the
-    /// pairs that meet, out of the bodies in the water and back within the tethers; then each moves on from where it
-    /// was toward there, no further than [`MOST_SPEED`] allows (with ground in its reach, in pieces no longer than its
-    /// size, each tested), unless the water's edge or the stage's ground stops it.
-    fn step(&mut self, twin: &WaterTwin, seconds: f32, stats: &mut FloaterStats) {
-        for mover in &mut self.movers {
-            mover.base = mover.anchor + drift(mover.flow, mover.tether, seconds, mover.phase);
-            mover.target = mover.base + mover.push * SETTLE;
-        }
+    fn find_pairs(&mut self) {
         // The pairs whose footprints' boxes meet, by a sweep west to east (ties by entity, so the eye's ranking never
         // counts), one free at least.
         self.sweep.clear();
@@ -858,7 +860,25 @@ impl Collisions {
                 }
             }
         }
+    }
+
+    /// One collision step at `seconds` on the shaders' clock: each mover where its current carries it (its drift,
+    /// unwalked), its push shrunk by the step's share of [`RETURN_SECONDS`]; [`PASSES`] passes pushing apart the
+    /// pairs that meet, out of the bodies in the water and back within the tethers; then each moves on from where it
+    /// was toward there, no further than [`MOST_SPEED`] allows (with ground in its reach, in pieces no longer than its
+    /// size, each tested), unless the water's edge or the stage's ground stops it.
+    fn step(&mut self, twin: &WaterTwin, seconds: f32, stats: &mut FloaterStats) {
+        for mover in &mut self.movers {
+            mover.base = mover.anchor + drift(mover.flow, mover.tether, seconds, mover.phase);
+            mover.target = mover.base + mover.push * SETTLE;
+        }
+        let mut refresh = true;
         for pass in 0..PASSES {
+            // A body can push a target into a neighbor outside the previous sweep.
+            if refresh {
+                self.find_pairs();
+                refresh = false;
+            }
             let first_pass = u32::from(pass == 0);
             for &(i, j) in &self.pairs {
                 let (a, b) = (&self.movers[i], &self.movers[j]);
@@ -893,6 +913,7 @@ impl Collisions {
                         (mover.base - body).try_normalize().unwrap_or(Vec2::X)
                     };
                     mover.target = body + way * reach;
+                    refresh = true;
                 }
             }
             for mover in &mut self.movers {
@@ -1220,7 +1241,7 @@ mod tests {
             let at = Vec3::new(0.0, 1.0, -1.0);
             let tethered = floater(at, 1.0, 3.0);
             let reach = Floats { size: 1.0, tether: 3.0 }
-                .reach(sapphire_zone::Bounds { min: [0.0; 3], max: [0.0; 3] });
+                .reach(sapphire_zone::Bounds { min: [0.0; 3], max: [0.0; 3] }, [0.0; 3]);
             let (mut last, mut lipped) = (None::<Vec3>, false);
             for step in 0..200 {
                 let pose = tethered.ride(&twin, step as f32 * 0.05);
@@ -1476,6 +1497,35 @@ mod tests {
             assert!(run.west >= -100.8 - 1e-3, "never drawn into the rock: {run:?}");
             assert!(run.jump <= fastest * 1.25, "no jump: {run:?} against {fastest} a frame");
         }
+    }
+
+    #[test]
+    fn a_shifted_zone_moves_the_draw_but_keeps_the_water_sample() {
+        let water = twin(1.0);
+        let anchor = Vec3::new(3.0, 0.0, -7.0);
+        let offset = Vec3::new(-100.0, -5.0, 80.0);
+        let local = floater(anchor, 1.0, 2.0);
+        let moved = Floater::in_zone(Mat4::from_translation(anchor), local.floats, offset);
+        let (mut world, entities) = spawned(&[local, moved]);
+        let mut riders = Floaters::default();
+        riders.collisions.on = false;
+        for ticks in [0.0, 10.5, 103.0] {
+            riders.pose(&mut world, &water, Vec3::ZERO, ticks);
+            let [a, b] = [0, 1].map(|at| world.get::<RenderTransform>(entities[at]).unwrap().0);
+            assert!((Mat4::from_translation(offset) * a).abs_diff_eq(b, 1e-5));
+        }
+    }
+
+    #[test]
+    fn a_swimmer_cannot_push_a_free_floater_through_its_neighbor_in_one_step() {
+        let water = twin(0.0);
+        let (mut world, pair) = spawned(&[floater(Vec3::ZERO, 1.0, 2.0), floater(Vec3::X * 1.02, 1.0, 2.0)]);
+        let mut riders = Floaters::default();
+        riders.pose(&mut world, &water, Vec3::ZERO, ticks_at(0, 60));
+        riders.collisions.follow(7, Some(Vec3::new(-0.5, -0.5, 0.0)));
+        riders.pose(&mut world, &water, Vec3::ZERO, ticks_at(1, 60));
+        let [a, b] = [0, 1].map(|at| drawn_place(&world, pair[at]));
+        assert!(a.x > 0.0 && b.x > 1.02 && a.distance(b) >= 1.0);
     }
 
     /// A body wading beside a tethered floater on the lake pushes it out of its footprint, while the body is drawn

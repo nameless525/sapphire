@@ -154,6 +154,13 @@ struct Made {
 /// What a drag of a rule's number is in the history.
 const EDIT_RULE: &str = "edit a foliage rule";
 
+/// Placement names share one namespace across ordinary rules, grass and wall strokes.
+fn name_taken(document: &FoliageDocument, name: &str) -> bool {
+    document.rules.iter().any(|rule| rule.name == name)
+        || document.grass.iter().any(|grass| grass.name == name)
+        || document.walls.iter().any(|wall| wall.name == name)
+}
+
 impl Editor {
     /// The viewport's 3D preview of the cell the foliage pane shows (M6 G2c), if the current document is a
     /// foliage document the cook has placed: made again when the cook, the cell picked or the document moves.
@@ -347,16 +354,16 @@ impl Editor {
     }
 
     pub(super) fn foliage_stroke(&mut self, kind: &str, painted: &Stroke) {
+        if !self.take_typed() {
+            return;
+        }
         let id = match self.stroked_foliage() {
             Ok(id) => id,
             Err(why) => return self.refuse(why),
         };
-        if !self.take_typed() {
-            return;
-        }
         // A command is a stroke of its own: each terrain tile it writes goes to a game whole.
         self.live_whole.clear();
-        let (result, nothing) = match self.stroke_foliage(id, kind, painted) {
+        let (result, nothing) = match self.stroke_foliage(self.current_zone(), id, kind, painted) {
             Ok(nothing) => (Ok(()), nothing),
             Err(why) => (Err(why), None),
         };
@@ -373,6 +380,7 @@ impl Editor {
     /// nothing, for a stroke of grass that did.
     pub(super) fn stroke_foliage(
         &mut self,
+        zone: Option<AssetId>,
         id: AssetId,
         kind: &str,
         painted: &Stroke,
@@ -380,7 +388,7 @@ impl Editor {
         let document = self.documents.get::<FoliageDocument>(id).and_then(Document::value);
         let document = document.ok_or("the foliage document doesn't read now")?.clone();
         if let StrokedInto::Cover(layers) = stroked_into(&document, kind)? {
-            let terrain = self.terrain_under(id, kind)?;
+            let terrain = self.terrain_under(zone, id, kind)?;
             let (stroked, nothing) = stroke_grass(&mut self.documents, &document, terrain, &layers, painted)?;
             self.live_terrain(terrain, stroked);
             return Ok(nothing.map(|why| format!("the stroke of `{kind}` painted nothing: {why}")));
@@ -392,19 +400,56 @@ impl Editor {
         stroke(&mut self.documents, id, grid, kind, painted).map(|()| None)
     }
 
-    /// The terrain the grass `kind` of foliage document `id` grows on, opened with the zone naming both if they
-    /// aren't open: the zone is the open one naming the document, else the one the cook found.
-    fn terrain_under(&mut self, id: AssetId, kind: &str) -> Result<AssetId, String> {
-        let zone = match self.zone_naming(id) {
-            Some(zone) => zone,
-            None => {
-                let cooked = self.foliage_cooked(id);
-                let zone = cooked.map_err(|why| format!("{why}: open the zone that names it first"))?.zone;
-                self.open_named(zone, Kind::Zone)?
+    /// A standalone foliage document may belong to several zones. Check the sources, including unsaved
+    /// changes, before picking one to open. A cook may still point at an old owner.
+    fn grass_zone(&mut self, foliage: AssetId) -> Result<AssetId, String> {
+        let mut owner = None;
+        for (path, id) in self.documents.sidecars().assets() {
+            if self.documents.sidecars().kind(&path) != Some(Kind::Zone) {
+                continue;
             }
+            let source;
+            let zone = if let Some(open) = self.documents.get::<ZoneDocument>(id) {
+                open.value()
+            } else {
+                source =
+                    std::fs::read_to_string(path).ok().and_then(|text| ZoneDocument::from_ron(&text).ok());
+                source.as_ref()
+            };
+            let Some(zone) = zone.filter(|zone| zone.foliage == Some(foliage)) else { continue };
+            if let Some((_, terrain)) = owner
+                && terrain != zone.terrain
+            {
+                return Err(
+                    "several zones use this foliage on different ground: stroke from the intended zone"
+                        .to_owned(),
+                );
+            }
+            owner = Some((id, zone.terrain));
+        }
+        let (zone, _) = owner.ok_or("open the zone that names this foliage first")?;
+        self.open_named(zone, Kind::Zone)
+    }
+
+    /// Resolve both references from the initiating zone. The first open zone naming this foliage may
+    /// have an entirely different terrain and undo history.
+    pub(super) fn terrain_under(
+        &mut self,
+        zone: Option<AssetId>,
+        id: AssetId,
+        kind: &str,
+    ) -> Result<AssetId, String> {
+        let zone = match zone {
+            Some(zone) => zone,
+            None => self.grass_zone(id)?,
         };
-        let document = self.documents.get::<ZoneDocument>(zone);
-        let terrain = document.and_then(Document::value).and_then(|zone| zone.terrain).ok_or_else(|| {
+        let document = self
+            .documents
+            .get::<ZoneDocument>(zone)
+            .and_then(Document::value)
+            .filter(|zone| zone.foliage == Some(id))
+            .ok_or("the zone no longer names this foliage")?;
+        let terrain = document.terrain.ok_or_else(|| {
             format!(
                 "`{kind}` is grass, which grows on terrain alone, and the zone names none: give the zone a \
                  `terrain`, or place `{kind}` by a rule"
@@ -420,13 +465,6 @@ impl Editor {
             .and_then(|_| self.open_terrain_of(self.zone_naming(id)?));
         let tiles = terrain.map(|terrain| self.owned_tiles(terrain)).unwrap_or_default();
         tiles.into_iter().filter(|tile| self.documents.is_dirty(*tile)).collect()
-    }
-
-    /// The open terrain a stroke of foliage document `id`'s kind `kind` paints: none for a kind its rules place.
-    pub(super) fn grown_on(&self, id: AssetId, kind: &str) -> Option<AssetId> {
-        let document = self.documents.get::<FoliageDocument>(id).and_then(Document::last_good)?;
-        matches!(stroked_into(document, kind), Ok(StrokedInto::Cover(_)))
-            .then(|| self.open_terrain_of(self.zone_naming(id)?))?
     }
 
     /// A wall stroke (M6 G10): `brush` cast against the zone's colliders and terrain, its vines written as stroke
@@ -463,10 +501,7 @@ impl Editor {
             let Some(read) = foliage.value() else {
                 return Err(Refused::Document("the foliage document doesn't read now".to_owned()));
             };
-            let taken = (read.walls.iter().map(|wall| &wall.name))
-                .chain(read.rules.iter().map(|rule| &rule.name))
-                .chain(read.grass.iter().map(|grass| &grass.name));
-            if taken.into_iter().any(|taken| taken == name) {
+            if name_taken(read, name) {
                 return Err(Refused::Document(format!(
                     "a wall stroke, rule or grass is called {name:?} already"
                 )));
@@ -502,7 +537,7 @@ impl Editor {
     fn foliage_faces(&mut self, id: AssetId) -> Result<Ground, String> {
         let zone = self.foliage_cooked(id)?.zone;
         let Some((_, Ok(cook))) = &self.foliage.cook else { unreachable!("opened by the find") };
-        let bytes = cook.read(zone)?.ok_or_else(|| format!("the cook has no zone {zone}"))?;
+        let bytes = cook.read_zone(zone)?.ok_or_else(|| format!("the cook has no zone {zone}"))?;
         let read = Zone::read(&bytes).map_err(|error| format!("zone {zone}: {error}"))?;
         let terrain = read.simulation.terrain.as_ref().map(|field| Arc::new(field.to_field()));
         let ground = match read.simulation.colliders.as_ref().copied() {
@@ -532,14 +567,7 @@ impl Editor {
             let Some(read) = foliage.value() else {
                 return Err(Refused::Document("the foliage document doesn't read now".to_owned()));
             };
-            if read
-                .rules
-                .iter()
-                .map(|rule| &rule.name)
-                .chain(read.grass.iter().map(|grass| &grass.name))
-                .chain(read.walls.iter().map(|wall| &wall.name))
-                .any(|taken| taken == name)
-            {
+            if name_taken(read, name) {
                 return Err(Refused::Document(format!(
                     "a rule, grass or wall stroke is called {name:?} already"
                 )));
@@ -676,13 +704,9 @@ impl Editor {
         if let Some(kind) = document.kinds.first()
             && ui.button("Add a rule").clicked()
         {
-            let taken = |name: &str| {
-                document.rules.iter().any(|rule| rule.name == name)
-                    || document.grass.iter().any(|grass| grass.name == name)
-            };
             let name = (document.rules.len() + 1..)
                 .map(|n| format!("rule {n}"))
-                .find(|name| !taken(name))
+                .find(|name| !name_taken(&document, name))
                 .expect("a free name");
             asked.push(Command::AddFoliageRule { name, kind: kind.name.clone() });
         }

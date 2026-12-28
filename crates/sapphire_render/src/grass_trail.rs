@@ -34,7 +34,8 @@
 //!   [`MAX_TRAIL_BODIES`]: its footprint, swept from last frame's place to this one's (so a dash's lane is whole at
 //!   any frame rate), flattens the plants under it and bends those about it away from it and along its way. Its
 //!   speed is read from last frame's place, so the stage adds nothing for it: a body in the
-//!   air (rising or falling past [`AIRBORNE_SPEED`]) writes nothing, a dash (past [`DASH_SPEED`] across the
+//!   air (rising or falling past [`AIRBORNE_SPEED`] or away from the terrain under its feet) writes
+//!   nothing, a dash (past [`DASH_SPEED`] across the
 //!   ground) cuts a lane, and a body that was falling past [`LANDING_SPEED`] and isn't any more has just landed,
 //!   and cuts a patch [`LANDING_SPREAD`] times its radius.
 //! - **Blasts:** each of the frame's wind volumes that blows outward ([`WindVolume::burst`]'s, `radial` above 0)
@@ -84,6 +85,8 @@
 //! [`GrassTrailStats`] in `RenderStats::grass_trail`: the bodies and blasts written this frame, the refills
 //! drawn, the texels the camera's move brought in, and the buffer's bytes (the memory ledger's `grass trail`).
 
+use std::collections::HashSet;
+
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
@@ -93,8 +96,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::CharacterBody;
 use crate::bounds::Sphere;
+use crate::characters::{BodyKey, body_key};
 use crate::mesh_pool::MeshRecord;
 use crate::snow_press::{PressInputs, SnowPress, SnowPressStats};
+use crate::terrain::TerrainFrame;
 
 /// The foliage shader's constant: 0 off, 1 the buffer, 2 the nearest bodies alone ([`TrailRead`]).
 pub(crate) const TRAIL_CONSTANT: &str = "FOLIAGE_TRAIL";
@@ -455,21 +460,28 @@ pub struct GrassTrailStats {
 /// square, so the square stands about it, snapped to whole texels.
 pub fn origin(eye: Vec3, settings: &GrassTrailSettings) -> [i32; 2] {
     let size = settings.texel_metres();
-    let half = (settings.texels / 2) as i32;
-    [(eye.x / size).floor() as i32 - half, (eye.z / size).floor() as i32 - half]
+    // Keep both the far edge and trail_cell's texel - origin representable in shader i32.
+    let n = settings.texels as i32;
+    [eye.x, eye.z].map(|at| {
+        let cell = (at / size).floor() as i32;
+        cell.saturating_sub(n / 2).clamp(i32::MIN + n, i32::MAX - n)
+    })
 }
 
 /// The cell texel `texel` of a square of `texels` a side holds with its first cell at `origin`: the one cell
 /// congruent to it, modulo the side, within the square (`grass_trail.wgsl`'s `trail_cell`).
 pub fn cell_of(texel: [u32; 2], origin: [i32; 2], texels: u32) -> [i32; 2] {
-    let n = texels as i32;
-    std::array::from_fn(|axis| origin[axis] + (texel[axis] as i32 - origin[axis]).rem_euclid(n))
+    let n = i64::from(texels);
+    std::array::from_fn(|axis| {
+        let first = i64::from(origin[axis]);
+        (first + (i64::from(texel[axis]) - first).rem_euclid(n)) as i32
+    })
 }
 
 /// The texel holding `cell`, if the square with its first cell at `origin` holds it (`trail_texel`).
 pub fn texel_of(cell: [i32; 2], origin: [i32; 2], texels: u32) -> Option<[u32; 2]> {
     let n = texels as i32;
-    let inside = (0..2).all(|axis| (origin[axis]..origin[axis] + n).contains(&cell[axis]));
+    let inside = (0..2).all(|axis| cell[axis] >= origin[axis] && cell[axis].abs_diff(origin[axis]) < texels);
     inside.then(|| std::array::from_fn(|axis| cell[axis].rem_euclid(n) as u32))
 }
 
@@ -483,7 +495,7 @@ pub fn brought_in(texel: [u32; 2], then: [i32; 2], now: [i32; 2], texels: u32) -
 /// not then, every texel for a move of a side or more.
 pub fn texels_brought_in(then: [i32; 2], now: [i32; 2], texels: u32) -> u32 {
     let n = i64::from(texels);
-    let kept: [i64; 2] = std::array::from_fn(|axis| (n - i64::from(now[axis] - then[axis]).abs()).max(0));
+    let kept: [i64; 2] = std::array::from_fn(|axis| (n - i64::from(now[axis].abs_diff(then[axis]))).max(0));
     (n * n - kept[0] * kept[1]) as u32
 }
 
@@ -537,6 +549,94 @@ impl Default for TrailUniforms {
 struct Seen {
     base: Vec3,
     velocity: Vec3,
+}
+
+/// One node in a balanced k-d tree over the last frame's positions. Keep the
+/// original indices for ties, and partition the scratch array in place.
+#[derive(Clone, Copy, Debug)]
+struct Prior {
+    index: usize,
+    axis: usize,
+}
+
+/// Small groups fit in a single linear scan. Split crowds along the widest axis
+/// (often all the feet are at the same height).
+const LEAF: usize = 16;
+
+fn index_prior(nodes: &mut [Prior], seen: &[Seen]) {
+    if nodes.len() <= LEAF {
+        return;
+    }
+    let mut low = Vec3::splat(f32::INFINITY);
+    let mut high = Vec3::splat(f32::NEG_INFINITY);
+    for node in nodes.iter() {
+        let base = seen[node.index].base;
+        low = low.min(base);
+        high = high.max(base);
+    }
+    let span = high - low;
+    let axis = if span.x >= span.y && span.x >= span.z {
+        0
+    } else if span.y >= span.z {
+        1
+    } else {
+        2
+    };
+    let (left, middle, right) = nodes.select_nth_unstable_by(nodes.len() / 2, |a, b| {
+        seen[a.index].base[axis].total_cmp(&seen[b.index].base[axis])
+    });
+    middle.axis = axis;
+    index_prior(left, seen);
+    index_prior(right, seen);
+}
+
+/// The nearest previous position within SAME_BODY, ties in last frame's order.
+struct Nearest {
+    base: Vec3,
+    best: (f32, usize),
+    #[cfg(test)]
+    visits: usize,
+}
+
+impl Nearest {
+    fn new(base: Vec3) -> Self {
+        Self {
+            base,
+            best: (f32::INFINITY, usize::MAX),
+            #[cfg(test)]
+            visits: 0,
+        }
+    }
+
+    fn consider(&mut self, node: Prior, seen: &[Seen]) {
+        #[cfg(test)]
+        {
+            self.visits += 1;
+        }
+        let squared = self.base.distance_squared(seen[node.index].base);
+        if (squared, node.index) < self.best && squared.sqrt() <= SAME_BODY {
+            self.best = (squared, node.index);
+        }
+    }
+
+    fn search(&mut self, nodes: &[Prior], seen: &[Seen]) {
+        if nodes.len() <= LEAF {
+            for &node in nodes {
+                self.consider(node, seen);
+            }
+            return;
+        }
+        let (left, rest) = nodes.split_at(nodes.len() / 2);
+        let (middle, right) = rest.split_first().expect("non-leaf");
+        self.consider(*middle, seen);
+        let delta = self.base[middle.axis] - seen[middle.index].base[middle.axis];
+        let (near, far) = if delta < 0.0 { (left, right) } else { (right, left) };
+        self.search(near, seen);
+        // Include equality: the other side can have an earlier body just as close.
+        if delta.abs() <= SAME_BODY && delta * delta <= self.best.0 {
+            self.search(far, seen);
+        }
+    }
 }
 
 /// What a frame leaves the next: its time, its square's first cell, its bodies, the ground its buffer holds bent (M6
@@ -594,6 +694,8 @@ pub struct TrailFrames {
     pending: bool,
     /// Scratch: the frame's bodies, each once, nearest the eye first.
     distinct: Vec<CharacterBody>,
+    keys: HashSet<BodyKey>,
+    prior: Vec<Prior>,
 }
 
 /// What one frame writes ([`TrailFrames::frame`]).
@@ -619,6 +721,19 @@ impl TrailFrames {
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
         wind: &WindField,
     ) -> TrailFrame {
+        self.frame_on(settings, time, eye, bodies, wind, None)
+    }
+
+    /// As [`Self::frame`], checking the capsule's contact with the terrain where available.
+    pub fn frame_on<'b>(
+        &mut self,
+        settings: &GrassTrailSettings,
+        time: f64,
+        eye: Vec3,
+        bodies: impl IntoIterator<Item = &'b CharacterBody>,
+        wind: &WindField,
+        terrain: Option<&TerrainFrame>,
+    ) -> TrailFrame {
         if std::mem::take(&mut self.pending) {
             std::mem::swap(&mut self.ran, &mut self.made);
         }
@@ -634,10 +749,12 @@ impl TrailFrames {
         uniforms.grid = [settings.texel_metres(), if moving { step as f32 } else { 0.0 }, 0.0, 0.0];
         if let Some(then) = last_time.filter(|_| !first) {
             let bend = f64::from(REST_BEND - 1);
+            // The shader subtracts signed units. A full recovery never needs more than
+            // the maximum displacement of each channel, even after a long suspension.
             uniforms.relax = [
-                relax_units(then, time, bend, BEND_SECONDS),
-                relax_units(then, time, 255.0, FLATTEN_SECONDS),
-                relax_units(then, time, 255.0, CUT_SECONDS),
+                relax_units(then, time, bend, BEND_SECONDS).min(u32::from(REST_BEND)),
+                relax_units(then, time, 255.0, FLATTEN_SECONDS).min(255),
+                relax_units(then, time, 255.0, CUT_SECONDS).min(255),
                 0,
             ];
         }
@@ -647,8 +764,9 @@ impl TrailFrames {
         // Each body once, nearest the eye first, ties by place, so the order is the bodies' alone.
         let distinct = &mut self.distinct;
         distinct.clear();
+        self.keys.clear();
         for body in bodies.into_iter().filter(|body| body.is_valid() && body.radius > 0.0) {
-            if !distinct.contains(body) {
+            if self.keys.insert(body_key(body)) {
                 distinct.push(*body);
             }
         }
@@ -667,21 +785,38 @@ impl TrailFrames {
             })
         });
         let (ran, made) = (&self.ran, &mut self.made);
+        self.prior.clear();
+        if moving {
+            // Matching depends only on the base. Consecutive bodies at one point
+            // always choose the first, even when their radii or roles differ.
+            for (index, last) in ran.seen.iter().enumerate() {
+                if index == 0 || last.base != ran.seen[index - 1].base {
+                    self.prior.push(Prior { index, axis: 0 });
+                }
+            }
+            index_prior(&mut self.prior, &ran.seen);
+        }
         made.seen.clear();
         let mut written = 0;
         for body in distinct.iter() {
-            let last =
-                ran.seen.iter().filter(|last| last.base.distance(body.base) <= SAME_BODY).min_by(|a, b| {
-                    a.base.distance_squared(body.base).total_cmp(&b.base.distance_squared(body.base))
-                });
-            let velocity = match last {
-                Some(last) if moving => (body.base - last.base) / step as f32,
-                _ => Vec3::ZERO,
-            };
+            let mut nearest = Nearest::new(body.base);
+            nearest.search(&self.prior, &ran.seen);
+            let last = ran.seen.get(nearest.best.1);
+            let velocity = last.map_or(Vec3::ZERO, |last| (body.base - last.base) / step as f32);
             let falling = last.is_some_and(|last| last.velocity.y < -LANDING_SPEED);
             made.seen.push(Seen { base: body.base, velocity });
             if written == cap || velocity.y.abs() > AIRBORNE_SPEED {
                 continue;
+            }
+            // Stage places the lower sphere's centre one radius above the feet. Allow
+            // a step's clearance for animation and sampled slopes. Keep airborne bodies
+            // in motion history above so the first contact after a fall still lands.
+            if let Some(terrain) = terrain {
+                let foot = body.base.y - body.radius;
+                let ground = terrain.ground_at(body.base.x, body.base.z);
+                if ground.is_none_or(|height| (foot - height).abs() > 0.25) {
+                    continue;
+                }
             }
             let across = Vec2::new(velocity.x, velocity.z);
             let speed = across.length();
@@ -987,8 +1122,9 @@ impl GrassTrail {
         inputs: &PressInputs,
         eye: Option<Vec3>,
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
+        terrain: Option<&TerrainFrame>,
     ) {
-        self.press.prepare(device, queue, inputs, eye, bodies);
+        self.press.prepare(device, queue, inputs, eye, bodies, terrain);
         self.stats.press = self.press.stats();
     }
 
@@ -1022,6 +1158,7 @@ impl GrassTrail {
         eye: Option<Vec3>,
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
         wind: &WindField,
+        terrain: Option<&TerrainFrame>,
     ) {
         profiling::scope!("GrassTrail::prepare");
         let buffer = read == TrailRead::Buffer && self.pipeline.is_some();
@@ -1050,7 +1187,7 @@ impl GrassTrail {
             self.frames.reset();
             self.fit(device, queue);
         }
-        let frame = self.frames.frame(&self.settings, time, eye, bodies, wind);
+        let frame = self.frames.frame_on(&self.settings, time, eye, bodies, wind, terrain);
         self.frames.area(&mut self.area);
         self.frames.stirred(&mut self.stirred_made);
         self.stirred.join(&self.stirred_ran, &self.stirred_made);
@@ -1356,6 +1493,25 @@ mod tests {
     }
 
     #[test]
+    fn extreme_eye_moves_refill_and_long_clock_jumps_relax_every_channel() {
+        let n = DESKTOP.texels;
+        let a = origin(Vec3::splat(-f32::MAX), &DESKTOP);
+        let b = origin(Vec3::splat(f32::MAX), &DESKTOP);
+        assert_eq!(texels_brought_in(a, b, n), n * n);
+        assert_eq!(texels_brought_in(b, a, n), n * n);
+        assert_eq!(texels_brought_in(a, [a[0] + 1, a[1]], n), n);
+        for first in [a, b] {
+            for texel in [[0, 0], [n - 1, n - 1]] {
+                assert_eq!(texel_of(cell_of(texel, first, n), first, n), Some(texel));
+            }
+        }
+        let mut frames = TrailFrames::default();
+        frames.frame(&DESKTOP, 0.0, Vec3::ZERO, &[], &WindField::CALM);
+        let jump = frames.frame(&DESKTOP, 40_000_000.0, Vec3::ZERO, &[], &WindField::CALM);
+        assert_eq!(jump.uniforms.relax, [128, 255, 255, 0]);
+    }
+
+    #[test]
     fn the_origin_snaps_to_whole_texels_and_a_plant_off_the_square_reads_rest() {
         // 12.5 cm texels: an eye moving within a texel leaves the origin where it was, so the trail never swims.
         let at = origin(Vec3::new(10.01, 3.0, -4.99), &DESKTOP);
@@ -1415,6 +1571,51 @@ mod tests {
     fn body(x: f32, y: f32, z: f32) -> CharacterBody {
         let base = Vec3::new(x, y, z);
         CharacterBody::capsule(base, base + Vec3::Y * 1.4, 0.3)
+    }
+
+    #[test]
+    fn previous_positions_match_the_linear_scan_without_scanning_the_crowd() {
+        let visits = |count: usize| {
+            let seen: Vec<_> = (0..count)
+                .map(|i| Seen {
+                    base: Vec3::new((i % 32) as f32, (i % 3) as f32, (i / 32) as f32),
+                    velocity: Vec3::X * i as f32,
+                })
+                .collect();
+            let mut prior: Vec<_> = (0..count).map(|index| Prior { index, axis: 0 }).collect();
+            index_prior(&mut prior, &seen);
+            let mut visits = 0;
+            // Include exact ties across partitions and points outside the search radius.
+            for (index, last) in seen.iter().enumerate() {
+                let dy = if index % 17 == 0 { 5.0 } else { 0.0 };
+                let base = last.base + Vec3::new(0.5, dy, 0.5);
+                let expected = seen
+                    .iter()
+                    .filter(|last| last.base.distance(base) <= SAME_BODY)
+                    .min_by(|a, b| a.base.distance_squared(base).total_cmp(&b.base.distance_squared(base)));
+                let mut nearest = Nearest::new(base);
+                nearest.search(&prior, &seen);
+                assert_eq!(seen.get(nearest.best.1), expected);
+                visits += nearest.visits;
+            }
+            visits
+        };
+        let small = visits(512);
+        let large = visits(1024);
+        assert!(large < small * 3 && large < 1024 * 128, "{small} to {large}");
+    }
+
+    #[test]
+    fn duplicate_parts_and_tied_previous_positions_preserve_the_first_motion() {
+        let mut trail = TrailFrames::default();
+        let mut previous = vec![body(-0.5, 0.0, 0.0), body(0.5, 0.0, 0.0)];
+        previous.extend((0..100).map(|i| body(i as f32 + 5.0, 0.0, 0.0)));
+        trail.frame(&DESKTOP, 1.0, Vec3::ZERO, &previous, &WindField::CALM);
+        let bodies = [body(-0.0, 0.0, 0.0), body(0.0, 0.0, 0.0)];
+        let frame = trail.frame(&DESKTOP, 1.125, Vec3::ZERO, &bodies, &WindField::CALM);
+        assert_eq!(frame.uniforms.counts[1], 1);
+        assert_eq!(frame.uniforms.bodies[0].base[0].to_bits(), (-0.0f32).to_bits());
+        assert_eq!(frame.uniforms.bodies[0].motion[0], 4.0);
     }
 
     #[test]

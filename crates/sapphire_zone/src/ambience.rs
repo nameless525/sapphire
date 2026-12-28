@@ -346,6 +346,12 @@ pub(crate) fn validate(presentation: &ArchivedZonePresentation) -> Result<(), Zo
         return Err(ZoneError::invalid("ambience", problem));
     }
     for (index, kind) in ambience.kinds.iter().enumerate() {
+        if ambience.kinds[..index].iter().any(|earlier| earlier.id == kind.id) {
+            return Err(ZoneError::invalid(
+                format!("ambience.kinds[{index}]"),
+                "an earlier kind has this ID",
+            ));
+        }
         kind.ambience
             .to_native()
             .check()

@@ -9,6 +9,21 @@ use sapphire_platform::{
     WindowEvent,
 };
 
+/// An active drag follows the pointer. At release use the event's own position, even if the
+/// pointer moved on in the same pass. A focus loss or cancellation has no final sample.
+pub(crate) fn drag_position(input: &egui::InputState) -> Option<Pos2> {
+    if input.pointer.primary_down() {
+        if input.events.iter().any(|event| matches!(event, egui::Event::PointerGone)) {
+            return None;
+        }
+        return input.pointer.interact_pos();
+    }
+    input.events.iter().find_map(|event| match event {
+        egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, .. } => Some(*pos),
+        _ => None,
+    })
+}
+
 /// Events waiting for the next pass.
 #[derive(Debug)]
 pub struct WindowInput {
@@ -20,9 +35,8 @@ pub struct WindowInput {
     size_in_points: Vec2,
     /// The pen's pressure while it touches.
     pen: Option<f32>,
-    /// The pressure of the pen's last touch down, until a pass takes it: a tap whose down and up come before a
-    /// pass still presses at its own pressure.
-    tapped: Option<f32>,
+    /// Last contact pressure for the release pass, even on a tap within one pass.
+    lifted: Option<f32>,
     /// Whether Cmd is egui's `command`.
     command_is_gui: bool,
     /// Whether anything has come since the last pass.
@@ -39,7 +53,7 @@ impl Default for WindowInput {
             points_per_unit: 1.0,
             size_in_points: Vec2::ZERO,
             pen: None,
-            tapped: None,
+            lifted: None,
             command_is_gui: matches!(Os::CURRENT, Os::MacOs | Os::Ios),
             woken: true,
             released: false,
@@ -115,7 +129,7 @@ impl WindowInput {
             | Event::Lifecycle { event: LifecycleEvent::WillEnterBackground, .. } => {
                 self.modifiers = egui::Modifiers::NONE;
                 self.released = true;
-                (self.pen, self.tapped) = (None, None);
+                (self.pen, self.lifted) = (None, None);
                 self.events.push(egui::Event::PointerGone);
                 self.events.push(egui::Event::WindowFocused(false));
             }
@@ -143,15 +157,16 @@ impl WindowInput {
             }
             TouchPhase::Up => false,
             TouchPhase::Canceled => {
-                (self.pen, self.tapped) = (None, None);
+                (self.pen, self.lifted) = (None, None);
                 self.released = true;
                 self.events.push(egui::Event::PointerGone);
                 return;
             }
         };
-        self.pen = pressed.then_some(touch.pressure);
         if pressed {
-            self.tapped = Some(touch.pressure);
+            self.pen = Some(touch.pressure);
+        } else {
+            self.lifted = self.pen.take();
         }
         self.events.push(egui::Event::PointerMoved(pos));
         let modifiers = self.modifiers;
@@ -164,10 +179,10 @@ impl WindowInput {
     }
 
     /// The pen's pressure for a pass, `0.0..=1.0` as the platform gives it: while it touches, or the pressure of a
-    /// touch down since the last pass (a tap); `None` with no pen down.
+    /// final stroke sample in the release pass. Later passes have no pen pressure.
     pub fn take_pen_pressure(&mut self) -> Option<f32> {
-        let tapped = self.tapped.take();
-        self.pen.or(tapped)
+        let lifted = self.lifted.take();
+        self.pen.or(lifted)
     }
 
     fn key(&mut self, key: &KeyEvent) {
@@ -369,7 +384,8 @@ mod tests {
         input.push(&touch(pen, TouchPhase::Moved, 0.7));
         assert_eq!(input.take_pen_pressure(), Some(0.7));
         input.push(&touch(pen, TouchPhase::Up, 0.0));
-        assert_eq!(input.take_pen_pressure(), None, "none once it's up");
+        assert_eq!(input.take_pen_pressure(), Some(0.7), "the release uses the last contact pressure");
+        assert_eq!(input.take_pen_pressure(), None, "none after the release pass");
         let events = input.take();
         let at = Pos2::new(200.0, 300.0);
         assert!(

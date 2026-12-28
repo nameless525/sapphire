@@ -2312,6 +2312,15 @@ impl Renderer {
     /// once on the next frame, however many cells change before it; the cascades are drawn again on
     /// their turns only if plants of a kind that casts changed (grass casts none).
     pub fn place_field_cell(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<(), FieldError> {
+        self.place_field_chunks(cell, chunks.iter().copied())
+    }
+
+    /// [`Self::place_field_cell`] for chunks built on demand from a cell's plant ranges.
+    pub fn place_field_chunks<'a>(
+        &mut self,
+        cell: [i32; 2],
+        chunks: impl Iterator<Item = FieldChunk<'a>>,
+    ) -> Result<(), FieldError> {
         if self.field.place(cell, chunks)? {
             self.shadows.forget_maps();
         }
@@ -7560,6 +7569,7 @@ impl Renderer {
             time: packet.time_seconds,
             eye: view.map(|view| view.camera.position),
             characters: &packet.characters,
+            terrain: self.terrain.as_ref().map(|terrain| &terrain.frame),
             wind: &packet.wind,
             // Deep snow's press (M6 V8a), drawn in the trail's pass where a load declared it.
             press: PressInputs {

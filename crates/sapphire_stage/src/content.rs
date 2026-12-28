@@ -86,6 +86,8 @@ use std::io;
 #[cfg(feature = "dev")]
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(feature = "dev")]
+use std::sync::mpsc;
 
 use sapphire_anim::{ArchivedClip, ArchivedSkeleton, Clip, GraphProgram, HeroineClearance, Skeleton};
 #[cfg(feature = "dev")]
@@ -222,9 +224,8 @@ pub const CHARACTER: AssetId = AssetId::from_text("8659a15c-d588-4cb6-b757-deb86
 /// The sandbox's sky: the sky material `samples/sky.material.ron`, by its sidecar's ID.
 pub const SKY: AssetId = AssetId::from_text("22d0ccf1-d03c-4387-a00f-42891c86866f");
 
-/// How long [`Content::load_screens_alone`], [`Content::zone_pipelines`] and [`Content::find_zone`] wait for what
-/// they read, all told.
-const SCREENS_ALONE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Shared wait budget for each batch of screen assets, sheets, layout cells or CPU-only zone data.
+const BATCH_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// The longest a counting walk's update waits for one read or decode in flight ([`Content::set_stream_pace`]).
 const LANDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -298,6 +299,29 @@ struct GpuMesh {
     canopy: Option<[[f32; 3]; 2]>,
 }
 
+/// Keep the original slot numbers, including embedded materials. A variant follows its base
+/// through in-place reloads and substitutes only the slots it overrides or hides.
+enum MeshMaterials {
+    Base(Vec<Option<AssetId>>),
+    Variant { base: MeshHandle, edits: HashMap<usize, Option<AssetId>> },
+}
+
+impl MeshMaterials {
+    fn visible(mesh: MeshHandle, all: &HashMap<MeshHandle, Self>) -> impl Iterator<Item = AssetId> + '_ {
+        let (base, edits) = match all.get(&mesh) {
+            Some(Self::Variant { base, edits }) => (all.get(base), Some(edits)),
+            base => (base, None),
+        };
+        let slots = match base {
+            Some(Self::Base(slots)) => slots.as_slice(),
+            _ => &[],
+        };
+        slots.iter().enumerate().filter_map(move |(index, material)| {
+            *edits.and_then(|edits| edits.get(&index)).unwrap_or(material)
+        })
+    }
+}
+
 /// What the renderer holds of loaded assets, by asset ID.
 struct GpuAssets {
     /// Textures, each from its tail's top up to the levels above it raised so far (M5 M4).
@@ -323,7 +347,7 @@ struct GpuAssets {
     replaced_looks: Vec<(MeshHandle, MeshHandle)>,
     /// The material assets each mesh on the renderer binds in its slots: what holding a mesh's textures
     /// whole holds ([`Content::keep_textures_whole`], M5 M5).
-    mesh_materials: HashMap<MeshHandle, Vec<AssetId>>,
+    mesh_materials: HashMap<MeshHandle, MeshMaterials>,
     /// The character's ID, whose mesh [`Self::character_mesh`] copies.
     character: AssetId,
     /// A copy of the character's mesh as last uploaded, while one is wanted.
@@ -518,6 +542,11 @@ impl GpuAssets {
             }
             kept
         });
+        for (id, copy) in &mut self.kept_meshes {
+            if !self.meshes.contains_key(id) {
+                *copy = None;
+            }
+        }
         self.variants.retain(|&id, held| {
             let kept = resident(id);
             if !kept {
@@ -757,7 +786,7 @@ impl GpuAssets {
             // here, for a read issued before it was asked for or a second copy of one mesh, counts as the frame's.
             let mut made = upload.take_mesh_copy();
             let mut copy_of = || made.take().map_or_else(|| mesh.to_mesh(), Ok);
-            let copy = (id == self.character && self.keep_character).then(&mut copy_of).transpose()?;
+            let mut copy = (id == self.character && self.keep_character).then(&mut copy_of).transpose()?;
             let kept_copy = self.kept_meshes.iter().any(|(kept, _)| *kept == id).then(copy_of).transpose()?;
             let materials = &self.materials;
             let resolve = |material| materials.get(&material).map(|held| held.object);
@@ -779,7 +808,7 @@ impl GpuAssets {
             } else {
                 let prepared = renderer.upload_mesh_with_slots(mesh, resolve)?;
                 let copies = match copy
-                    .as_ref()
+                    .as_mut()
                     .filter(|_| derived)
                     .map(|character| self.copies.prepare_character(character, resolve, renderer))
                     .transpose()
@@ -824,11 +853,11 @@ impl GpuAssets {
                 renderer.free_mesh(previous.object.handle);
                 self.mesh_materials.remove(&previous.object.handle);
             }
-            let materials = mesh.materials.iter().filter_map(|slot| match &slot.material {
+            let materials = mesh.materials.iter().map(|slot| match &slot.material {
                 ArchivedSlotMaterial::Asset(material) => Some(*material),
                 ArchivedSlotMaterial::Embedded(_) => None,
             });
-            self.mesh_materials.insert(handle, materials.collect());
+            self.mesh_materials.insert(handle, MeshMaterials::Base(materials.collect()));
             self.meshes_replaced |= old.is_some();
             if let Some(copies) = copies {
                 copies.commit(&mut self.copies, renderer);
@@ -886,8 +915,13 @@ impl GpuAssets {
             }
             slots.extend(variant.hidden.iter().map(|slot| (slot.to_native(), VariantSlot::Hidden)));
             let handle = renderer.upload_mesh_variant(base.object.handle, &slots)?;
-            let materials = variant.materials.iter().map(|entry| entry.material).collect();
-            self.mesh_materials.insert(handle, materials);
+            let edits = variant
+                .materials
+                .iter()
+                .map(|entry| (entry.slot.to_native() as usize, Some(entry.material)))
+                .chain(variant.hidden.iter().map(|slot| (slot.to_native() as usize, None)))
+                .collect();
+            self.mesh_materials.insert(handle, MeshMaterials::Variant { base: base.object.handle, edits });
             self.variant_parts.insert(handle, parts.into_boxed_slice());
             if let Some(previous) = self.variants.insert(id, Held { slot, generation, object: handle }) {
                 renderer.free_mesh(previous.object);
@@ -1079,8 +1113,8 @@ impl GpuAssets {
         // A look's parts are held whole with it (M6 W19b), as what it draws.
         let parts = |mesh| self.variant_parts.get(mesh).into_iter().flatten().map(|part| &part.mesh);
         for mesh in meshes.iter().flat_map(|mesh| std::iter::once(mesh).chain(parts(mesh))) {
-            for material in self.mesh_materials.get(mesh).into_iter().flatten() {
-                for &(texture, _) in self.material_textures.get(material).into_iter().flatten() {
+            for material in MeshMaterials::visible(*mesh, &self.mesh_materials) {
+                for &(texture, _) in self.material_textures.get(&material).into_iter().flatten() {
                     self.levels.hold_whole_now(texture);
                 }
             }
@@ -1105,10 +1139,10 @@ impl GpuAssets {
             && let Some(held) = self.textures.remove(&id)
         {
             self.texture_bytes -= held.object.bytes();
+            self.levels.tail_unloaded(id);
         }
-        // A tail takes what's held of its levels with it, and a level the texture under it.
-        if matches!(kind, AssetKind::Texture | AssetKind::TextureLevel) {
-            self.levels.unloaded(id, slot);
+        if kind == AssetKind::TextureLevel {
+            self.levels.level_unloaded(slot);
         }
         if self.materials.get(&id).is_some_and(|held| held.slot == slot)
             && let Some(held) = self.materials.remove(&id)
@@ -1123,6 +1157,9 @@ impl GpuAssets {
         {
             self.stale_meshes.push(held.object.handle);
             self.mesh_materials.remove(&held.object.handle);
+            if let Some((_, copy)) = self.kept_meshes.iter_mut().find(|(kept, _)| *kept == id) {
+                *copy = None;
+            }
         }
         if self.variants.get(&id).is_some_and(|held| held.slot == slot)
             && let Some(held) = self.variants.remove(&id)
@@ -1234,7 +1271,7 @@ type SourceStamp = (AssetId, u32, bool);
 
 /// A graph owner's last exposed source view. The fixed snapshot follows exactly the bounded
 /// prefix ClipTable exposes, retaining duplicate order and first-match lookup semantics.
-struct SourceRevision {
+pub(crate) struct SourceRevision {
     graph: Option<SourceStamp>,
     clips: Box<[Option<SourceStamp>; MAX_HELD_CLIPS]>,
     len: usize,
@@ -1242,8 +1279,20 @@ struct SourceRevision {
 }
 
 impl SourceRevision {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { graph: None, clips: Box::new([None; MAX_HELD_CLIPS]), len: 0, revision: 0 }
+    }
+
+    fn held(
+        &mut self,
+        server: &AssetServer,
+        clock: &Cell<u64>,
+        graph: &Handle<GraphProgram>,
+        clips: &[(AssetId, Handle<Clip>)],
+    ) -> u64 {
+        let graph = (graph.id(), server.generation(graph), server.get(graph).is_some());
+        let clips = clips.iter().map(|(id, clip)| (*id, server.generation(clip), server.get(clip).is_some()));
+        self.observe(graph, clips, clock)
     }
 
     fn observe(
@@ -1282,6 +1331,7 @@ struct HeldGraph {
     graph: Handle<GraphProgram>,
     clips: Vec<(AssetId, Handle<Clip>)>,
     source_revision: RefCell<SourceRevision>,
+    acknowledged: u64,
     /// What it binds against, for anyone but a playable kind, which has a rig and a mesh besides
     /// ([`GraphKey::playable`]).
     #[cfg_attr(not(feature = "dev"), allow(dead_code))]
@@ -1290,14 +1340,21 @@ struct HeldGraph {
     /// lands ([`newest_saved`]).
     #[cfg(feature = "dev")]
     live: Option<GraphProgram>,
-    /// The cooked graph's generation, as [`Content::take_graph_changed`] last saw it.
+    /// The last cooked generation reconciled with the owner's source files.
     #[cfg(feature = "dev")]
     cooked: u32,
+    /// Only the most recent generation can deliver a result.
+    #[cfg(feature = "dev")]
+    pending: Option<PendingGraph>,
 }
 
 impl HeldGraph {
     /// Takes handles on the clips it names now, [keeping](keeping_held) those of its own that are `in_use`.
     fn hold_clips(&mut self, server: &mut AssetServer, in_use: &[AssetId]) -> Result<(), LoadError> {
+        #[cfg(feature = "dev")]
+        if self.pending.is_some() {
+            return Ok(());
+        }
         let Some(ids) = self.clip_ids(server) else { return Ok(()) };
         let clips = ids.into_iter().map(|id| Ok((id, server.load_with(id, LoadPriority::Critical)?)));
         self.clips = keeping_held(clips.collect::<Result<_, LoadError>>()?, &self.clips, in_use);
@@ -1315,6 +1372,12 @@ impl HeldGraph {
 
     /// The program a character binds: the one live tuning took, or the cooked one.
     fn program(&self, server: &AssetServer) -> Result<GraphProgram, String> {
+        // A simultaneous skeleton change or another owner's edit may try to bind this owner
+        // before its save has been checked. Leave the current driver playing until then.
+        #[cfg(feature = "dev")]
+        if self.pending.is_some() {
+            return Err("its saved graph is still loading".into());
+        }
         #[cfg(feature = "dev")]
         if let Some(live) = &self.live {
             return Ok(live.clone());
@@ -1331,10 +1394,7 @@ impl HeldGraph {
     }
 
     fn version(&self, server: &AssetServer, clock: &Cell<u64>) -> u64 {
-        let graph = (self.graph.id(), server.generation(&self.graph), server.get(&self.graph).is_some());
-        let clips =
-            self.clips.iter().map(|(id, clip)| (*id, server.generation(clip), server.get(clip).is_some()));
-        self.source_revision.borrow_mut().observe(graph, clips, clock)
+        self.source_revision.borrow_mut().held(server, clock, &self.graph, &self.clips)
     }
 }
 
@@ -1367,13 +1427,10 @@ impl LaidWeather {
 }
 
 /// A zone's look asked for a part before it's lit ([`Content::ask_for_zone_look`]): its handles, which keep it
-/// loading. Never read: [`Content::begin_zone`] asks for the same and takes on what has come.
+/// loading. [`Content::begin_zone`] asks for the same and takes on what has come.
 struct AskedLook {
-    #[expect(dead_code, reason = "held so that what it was asked for keeps loading")]
     probes: Option<Handle<ProbeGrid>>,
-    #[expect(dead_code, reason = "held so that what it was asked for keeps loading")]
     sky: Option<Handle<Material>>,
-    #[expect(dead_code, reason = "held so that what it was asked for keeps loading")]
     reflections: Option<Handle<ReflectionProbes>>,
 }
 
@@ -1505,6 +1562,9 @@ pub struct Content {
     whole_meshes: Vec<MeshHandle>,
     /// The streamer's pool a run set, over the tier's ([`Self::set_texture_pool`]).
     texture_pool: Option<u64>,
+    /// The tier's budget, even while overridden, and the smaller one a ready renderer needs.
+    tier_pool: u64,
+    preparing_pool: Option<u64>,
     /// Bytes of levels a frame may write raising streamed textures: the tier's `texture_raise_kib`.
     texture_raise: u64,
     /// The pipelines of zones coming next and those a load left for after its screen, warming up off the
@@ -1527,7 +1587,6 @@ pub struct Content {
     /// The graphs loaded, by whose they are: the character's once asked for (`--graph`, `--arena`), and
     /// whatever a game named. And the versions the scene last knew of ([`Self::take_graph_changed`]).
     graphs: Vec<(GraphKey, HeldGraph)>,
-    graph_version: u64,
     /// Shared issuer for every held owner, including replacements under the same GraphKey.
     source_revision_clock: Cell<u64>,
     /// The sky material the scene draws: [`SKY`] unless the scene wants another.
@@ -1685,7 +1744,56 @@ struct KeptFit {
     versions: (u32, u32, u32),
 }
 
-/// What the newest of `owner`'s `files` says its graph is, if there's one and it reads and compiles as the
+#[cfg(feature = "dev")]
+struct PendingGraph {
+    generation: u32,
+    result: mpsc::Receiver<Option<GraphProgram>>,
+}
+
+#[cfg(feature = "dev")]
+impl HeldGraph {
+    /// Replacing a receiver invalidates an older worker even if it finishes last. A cook
+    /// without a local document needs no worker and binds on its usual frame.
+    fn refresh(&mut self, owner: GraphKey, files: &[(GraphKey, PathBuf)], server: &AssetServer) -> bool {
+        let generation = server.generation(&self.graph);
+        if generation == self.cooked {
+            return false;
+        }
+        if self.pending.as_ref().is_none_or(|job| job.generation != generation) {
+            let paths: Vec<_> =
+                files.iter().filter(|(key, _)| *key == owner).map(|(_, path)| path.clone()).collect();
+            self.pending = if paths.is_empty() {
+                None
+            } else {
+                let (send, result) = mpsc::sync_channel(1);
+                sapphire_jobs::spawn_async(move || {
+                    let _ = send.send(newest_saved(&paths));
+                });
+                Some(PendingGraph { generation, result })
+            };
+        }
+        let saved = match &self.pending {
+            None => None,
+            Some(job) => match job.result.try_recv() {
+                Ok(saved) => saved,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    tracing::warn!(target: LOG_TARGET, ?owner, "graph source job failed, using the cook");
+                    None
+                }
+            },
+        };
+        self.pending = None;
+        self.cooked = generation;
+        self.live = saved.filter(|program| program.clips.iter().all(|clip| server.contains(clip.id)));
+        if self.live.is_some() {
+            tracing::info!(target: LOG_TARGET, ?owner, "a cook landed: the graph is what its file says");
+        }
+        true
+    }
+}
+
+/// What the newest of the owner's `files` says its graph is, if there's one and it reads and compiles as the
 /// cook compiles it ([`Target::COOKED`](sapphire_anim::Target::COOKED)): what binds, once a
 /// cook has landed. A cook reads a document when it starts, so one that started before the newest save
 /// brings what the file said then, and taking it for the newer because it arrived later would undo the save
@@ -1694,16 +1802,10 @@ struct KeptFit {
 /// clip no pack holds, which live tuning refuses too and can't bind, the cook is all there is. Moves do the
 /// same (`LiveTuning::newest_of`).
 #[cfg(feature = "dev")]
-fn newest_saved(
-    files: &[(GraphKey, PathBuf)],
-    owner: GraphKey,
-    server: &AssetServer,
-) -> Option<GraphProgram> {
-    let named = files.iter().filter(|(of, _)| *of == owner).map(|(_, path)| path);
-    let mut graph = sapphire_anim::AnimGraph::from_document(&newest_text(named)?).ok()?;
+fn newest_saved(files: &[PathBuf]) -> Option<GraphProgram> {
+    let mut graph = sapphire_anim::AnimGraph::from_document(&newest_text(files.iter())?).ok()?;
     graph.resolve(sapphire_assets::graph::clip_id);
-    let program = graph.compile_for(sapphire_anim::Target::COOKED).ok()?;
-    program.clips.iter().all(|clip| server.contains(clip.id)).then_some(program)
+    graph.compile_for(sapphire_anim::Target::COOKED).ok()
 }
 
 /// What [`Content::take_cook`] did with a new cook.
@@ -2098,12 +2200,12 @@ impl Content {
     }
 
     /// Loads within quality tier `tier`'s budgets ([`Self::tier_budgets`]) from here on: what's over a budget
-    /// now is trimmed at the next [`Self::update`]. The stage calls it when it takes a tier's renderer.
+    /// now is trimmed from the next [`Self::update`] onward. The stage calls it when it takes a tier's renderer.
     pub fn set_tier(&mut self, tier: &QualityTier) {
-        let mut budgets = Self::tier_budgets(tier);
-        if let Some(pool) = self.texture_pool {
-            budgets = budgets.with_resident(AssetKind::Texture, pool);
-        }
+        let budgets = Self::tier_budgets(tier);
+        self.tier_pool = budgets.resident(AssetKind::Texture);
+        self.preparing_pool = None;
+        let budgets = budgets.with_resident(AssetKind::Texture, self.installable_pool());
         if *self.server.budgets() != budgets {
             tracing::info!(target: LOG_TARGET, tier = tier.id.name(), ?budgets, "asset budgets for the tier");
             self.server.set_budgets(budgets);
@@ -2206,6 +2308,8 @@ impl Content {
             zone_probes: None,
             whole_meshes: Vec::new(),
             texture_pool: None,
+            tier_pool: server.budgets().resident(AssetKind::Texture),
+            preparing_pool: None,
             texture_raise: sapphire_render::DEFAULT_MIP_BUDGET,
             zone_sky: None,
             zone_reflections: None,
@@ -2244,7 +2348,6 @@ impl Content {
             clip: None,
             clip_version: 0,
             graphs: Vec::new(),
-            graph_version: 0,
             source_revision_clock: Cell::new(0),
             sky_id,
             sky: None,
@@ -2289,6 +2392,7 @@ impl Content {
         self.zone_field.update(&mut self.server, mesh, texture, levels, renderer);
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);
+        self.commit_texture_pool();
         self.follow_field_atlases(renderer);
         self.gpu.follow_give_back(renderer);
     }
@@ -2324,22 +2428,58 @@ impl Content {
         if self.gpu.levels.streaming() != streaming {
             tracing::info!(target: LOG_TARGET, ?streaming, "texture streaming");
             self.gpu.levels.set_streaming(streaming);
+            if !on {
+                self.commit_texture_pool();
+            }
         }
     }
 
     /// The pool the streamer holds textures within: the tier's zone texture pool, or with `Some(bytes)` that
-    /// many bytes from now on, which the asset server's texture budget follows too. `None` goes back to the
-    /// tier's.
+    /// many bytes. The streamer plans against a reduction immediately and commits
+    /// the server budget once the levels fit. `None` goes back to the tier's.
     pub fn set_texture_pool(&mut self, bytes: Option<u64>) {
         self.texture_pool = bytes;
-        if let Some(bytes) = bytes {
-            self.server.set_budgets(self.server.budgets().with_resident(AssetKind::Texture, bytes));
-        }
+        self.commit_texture_pool();
         self.set_texture_streaming(self.gpu.levels.streaming().is_some());
     }
 
     fn texture_pool(&self) -> u64 {
-        self.texture_pool.unwrap_or_else(|| self.server.budgets().resident(AssetKind::Texture))
+        self.texture_pool.or(self.preparing_pool).unwrap_or(self.tier_pool)
+    }
+
+    fn installable_pool(&self) -> u64 {
+        let active = self.server.budgets().resident(AssetKind::Texture);
+        let target = self.texture_pool.unwrap_or(self.tier_pool);
+        if target < active
+            && self.gpu.levels.streaming().is_some()
+            && !self.gpu.levels.fits(&self.server, target)
+        {
+            active
+        } else {
+            target
+        }
+    }
+
+    fn commit_texture_pool(&mut self) {
+        let budgets = self.server.budgets();
+        let pool = self.installable_pool();
+        if pool != budgets.resident(AssetKind::Texture) {
+            self.server.set_budgets(budgets.with_resident(AssetKind::Texture, pool));
+        }
+    }
+
+    /// A ready tier waits while its texture pool drains. The renderer and server
+    /// keep the old tier until the switch. Cancelling the build restores its plan.
+    pub(crate) fn prepare_tier_pool(&mut self, tier: Option<&QualityTier>) -> bool {
+        let streaming = self.gpu.levels.streaming().is_some();
+        let target = tier
+            .map(|tier| u64::from(tier.texture_pool_mib) << 20)
+            .filter(|&pool| streaming && self.texture_pool.is_none() && pool < self.tier_pool);
+        if self.preparing_pool != target {
+            self.preparing_pool = target;
+            self.set_texture_streaming(streaming);
+        }
+        target.is_none_or(|pool| self.gpu.levels.fits(&self.server, pool))
     }
 
     /// Holds the textures of `meshes` (the renderer's) whole from the next update on, whatever the views read
@@ -2354,7 +2494,12 @@ impl Content {
     /// What the streamer did at the last update and holds (rule R9).
     #[must_use]
     pub fn texture_streaming_stats(&self) -> TextureStreamingStats {
-        self.gpu.levels.stats()
+        let mut stats = self.gpu.levels.stats();
+        if let Some(plan) = self.gpu.levels.streaming() {
+            stats.pool = self.server.budgets().resident(AssetKind::Texture);
+            stats.pending_pool = (plan.pool < stats.pool).then_some(plan.pool);
+        }
+        stats
     }
 
     /// Where a raise writes its levels into staging: by an IO worker across frames (the default), or on the frame's
@@ -2426,6 +2571,7 @@ impl Content {
         let streaming = self.gpu.levels.streaming().is_some();
         loop {
             self.gpu.follow_levels(&mut self.server, renderer, true);
+            self.commit_texture_pool();
             if self.gpu.levels.settled(&self.gpu.textures) {
                 if streaming {
                     let stats = self.gpu.levels.stats();
@@ -2580,8 +2726,11 @@ impl Content {
     /// Makes the stage's meshes from the character, on `renderer`: a new version of it replaces them, and
     /// the scene hears of that ([`Self::take_new_studio`]).
     pub fn studio_meshes(&mut self, renderer: &mut Renderer) -> Result<StudioMeshes, AppInitError> {
-        let character =
-            self.character_mesh().ok_or_else(|| AppInitError::msg("the character isn't loaded"))?;
+        let character = self
+            .gpu
+            .character_mesh
+            .as_mut()
+            .ok_or_else(|| AppInitError::msg("the character isn't loaded"))?;
         let meshes = studio::upload_studio(renderer, character)?;
         self.gpu.copies.studio = Some(meshes);
         Ok(meshes)
@@ -2590,8 +2739,11 @@ impl Content {
     /// Makes the rim rig's meshes from the character, on `renderer`: a new version of it replaces its
     /// figure. The row stays where it stands, for the camera framing it.
     pub fn rim_rig_meshes(&mut self, renderer: &mut Renderer) -> Result<RimRigMeshes, AppInitError> {
-        let character =
-            self.character_mesh().ok_or_else(|| AppInitError::msg("the character isn't loaded"))?;
+        let character = self
+            .gpu
+            .character_mesh
+            .as_mut()
+            .ok_or_else(|| AppInitError::msg("the character isn't loaded"))?;
         let meshes = rims::upload_rig(renderer, character)?;
         self.gpu.copies.rim_figure = Some(meshes.figure);
         Ok(meshes)
@@ -3090,7 +3242,7 @@ impl Content {
         let id = self.zone_id(stem)?;
         let zone = self.server.load_with(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
         let stopwatch = Stopwatch::start();
-        let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
         self.server
             .finish_without_uploads(&zone, &remaining)
             .map_err(|error| AppInitError::msg(format!("zone {stem} didn't load: {error}")))?;
@@ -3128,7 +3280,7 @@ impl Content {
         let id = self.zone_id(stem)?;
         let zone = self.server.load_with::<Zone>(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
         let stopwatch = Stopwatch::start();
-        let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
         let read = self.server.finish_cpu(&zone, &remaining);
         let read = read.map_err(|error| AppInitError::msg(format!("zone {stem} didn't load: {error}")))?;
         let pack = sapphire_zone::pack_name(stem);
@@ -3242,6 +3394,11 @@ impl Content {
     /// thread for them). What's asked is held loading until `begin_zone` takes it on, and let go if another zone
     /// is asked for. Nothing else changes: `begin_zone` asks for the same, and waits for what hasn't come.
     pub fn ask_for_zone_look(&mut self, zone: &Handle<Zone>) -> Result<(), AppInitError> {
+        self.asked_look = Some(self.ask_look(zone)?);
+        Ok(())
+    }
+
+    fn ask_look(&mut self, zone: &Handle<Zone>) -> Result<AskedLook, AppInitError> {
         let Some(read) = self.server.get(zone) else {
             return Err(AppInitError::msg(format!("zone {} isn't found yet", zone.id())));
         };
@@ -3251,23 +3408,21 @@ impl Content {
         let reflections = presentation.reflections.as_ref().copied().filter(|_| self.reflection_probes);
         let server = &mut self.server;
         let critical = LoadPriority::Critical;
-        let asked = AskedLook {
+        Ok(AskedLook {
             probes: probes.map(|id| server.load_with(id, critical)).transpose().map_err(AppInitError::msg)?,
             sky: sky.map(|id| server.load_with(id, critical)).transpose().map_err(AppInitError::msg)?,
             reflections: reflections
                 .map(|id| server.load_with(id, critical))
                 .transpose()
                 .map_err(AppInitError::msg)?,
-        };
-        self.asked_look = Some(asked);
-        Ok(())
+        })
     }
 
     /// [`Self::open_zone`]'s first half, which a boot stands on a frame of its own (M4 H4): the pack mounted and
     /// what its meshes draw through built, and the zone and its probe grid loaded and on `renderer`. What
     /// [`Self::ask_for_zone_look`] asked for it first is taken on as it is, waited for only if it hasn't come. A whole
-    /// layout's world on the stage ([`Self::mount_zone_layout`]) is let go of first, so a later layout's leaving
-    /// never takes the zone's terrain, water or field with it (M6 W14c's review).
+    /// layout's world ([`Self::mount_zone_layout`]) is replaced only on success. Leaving that layout later never
+    /// takes the new zone's terrain, water or field with it (M6 W14c's review).
     pub fn begin_zone(
         &mut self,
         id: AssetId,
@@ -3275,7 +3430,6 @@ impl Content {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Handle<Zone>, AppInitError> {
-        self.leave_zone_layout();
         if !self.server.is_mounted(pack) {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
@@ -3289,9 +3443,6 @@ impl Content {
             return Err(AppInitError::msg(format!("zone {id} isn't resident")));
         };
         let presentation = &read.presentation;
-        let probes = presentation.probes.as_ref().copied().filter(|_| self.probe_grids);
-        let sky = presentation.sky.as_ref().copied();
-        let reflections = presentation.reflections.as_ref().copied().filter(|_| self.reflection_probes);
         let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
         // Each water body's drawn surface, and how it draws (M6 W3b); its sea (M6 H1b), which the next update puts
         // on the renderer; and its water's shape, for the twin (M6 H1a).
@@ -3299,50 +3450,38 @@ impl Content {
         let sea = self.sea_to_draw(read);
         let twin = twin_water(read);
         let draws = self.zone_draws(pack, read, self.zone_air(presentation));
-        self.watch_water(&zone);
-        self.zone_twin = twin;
-        self.zone_drawn = Some(self.mount_zone_pack(pack, draws, renderer)?);
-        // A zone with no grid leaves the renderer the one it had, as a load screen always has.
-        if probes.is_some() {
-            self.gpu.wanted_grid = probes;
-        }
+        let drawn = self.mount_zone_pack(pack, draws, renderer)?;
+        let AskedLook { probes, sky, reflections } = self.ask_look(&zone)?;
+        let water = ComingWater::ask(&mut self.server, (&water, sea), twin, LoadPriority::Critical)
+            .map_err(AppInitError::msg)?;
         let failed = |what: &'static str| {
             move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
         };
         let assets = &mut self.gpu;
-        self.zone_probes = probes
-            .map(|grid| {
-                let grid = self.server.load_with(grid, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                self.server
-                    .finish(&grid, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("probe grid"))?;
-                Ok::<_, AppInitError>(grid)
-            })
-            .transpose()?;
-        self.zone_sky = sky
-            .map(|sky| {
-                let sky = self.server.load_with(sky, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                self.server
-                    .finish(&sky, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("sky material"))?;
-                Ok::<_, AppInitError>(sky)
-            })
-            .transpose()?;
-        self.zone_reflections = reflections
-            .map(|probes| {
-                let probes =
-                    self.server.load_with(probes, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                self.server
-                    .finish(&probes, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("reflection probes"))?;
-                Ok::<_, AppInitError>(probes)
-            })
-            .transpose()?;
-        self.take_zone_water(id, &water, sea, renderer, gpu)?;
-        self.take_zone_terrain(&zone, renderer, gpu)?;
-        self.take_zone_foliage(id, foliage, renderer, gpu)?;
+        if let Some(grid) = &probes {
+            self.server
+                .finish(grid, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("probe grid"))?;
+        }
+        if let Some(sky) = &sky {
+            self.server
+                .finish(sky, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("sky material"))?;
+        }
+        if let Some(probes) = &reflections {
+            self.server
+                .finish(probes, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("reflection probes"))?;
+        }
+        self.take_zone_ground(&zone, water, foliage, renderer, gpu)?;
+        self.layout_zone = false;
+        self.layout_sets.clear();
+        self.zone_drawn = Some(drawn);
+        self.select_zone_grid(probes);
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
-        self.gpu.wanted_reflections = reflections;
+        self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
+        self.zone_sky = sky;
+        self.zone_reflections = reflections;
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
@@ -3351,12 +3490,13 @@ impl Content {
         Ok(zone)
     }
 
-    /// Zone `zone`'s terrain (M6 W13a), with every tile in and on `renderer` before the zone draws, as its grid is,
-    /// in place of the stage's: a zone's load and a layout of its pack's ([`Self::mount_zone_layout`], M6 W14c) both
-    /// stand it. None for a zone without terrain, or under [`ZoneGround::Meshes`].
-    fn take_zone_terrain(
+    /// Hold the current world while the replacement's water, terrain and foliage load. Both a zone's load
+    /// and a whole layout use this path. Only the last step, after all required uploads, replaces the field.
+    fn take_zone_ground(
         &mut self,
         zone: &Handle<Zone>,
+        water: ComingWater,
+        foliage: Option<AssetId>,
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
@@ -3369,9 +3509,23 @@ impl Content {
             .transpose()
             .map_err(|error| AppInitError::msg(format!("zone {id}: {error}")))?
             .flatten();
+        let foliage = foliage
+            .map(|id| self.server.load_with::<Foliage>(id, LoadPriority::Critical))
+            .transpose()
+            .map_err(AppInitError::msg)?;
+        let assets = &mut self.gpu;
+        for material in &water.materials {
+            self.server
+                .finish(material, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("water material"))?;
+        }
+        for mesh in &water.meshes {
+            self.server
+                .finish(mesh, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("water surface"))?;
+        }
         if let Some(terrain) = &terrain {
             let (layers, tiles) = terrain.handles();
-            let assets = &mut self.gpu;
             self.server
                 .finish(layers, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(failed("terrain's layers"))?;
@@ -3381,6 +3535,9 @@ impl Content {
                     .map_err(failed("terrain"))?;
             }
         }
+        self.take_zone_foliage(id, foliage, renderer, gpu)?;
+        self.install_water(water);
+        self.watch_water(zone);
         self.zone_terrain = terrain;
         if let Some(terrain) = &mut self.zone_terrain {
             // Read before any cell is placed: no cell needs placing again for them.
@@ -3404,31 +3561,32 @@ impl Content {
     fn take_zone_foliage(
         &mut self,
         id: AssetId,
-        foliage: Option<AssetId>,
+        foliage: Option<Handle<Foliage>>,
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
         let failed = |what: &'static str| {
             move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
         };
-        let foliage = foliage
-            .map(|foliage| {
-                let assets = &mut self.gpu;
-                let foliage: Handle<Foliage> =
-                    self.server.load_with(foliage, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                self.server
-                    .finish(&foliage, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("foliage"))?;
-                Ok::<_, AppInitError>(foliage)
-            })
-            .transpose()?;
-        self.zone_field.take(foliage, Vec::new(), None, None);
-        self.zone_field.zone_on_stage = true;
+        if let Some(foliage) = &foliage {
+            let assets = &mut self.gpu;
+            self.server
+                .finish(foliage, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("foliage"))?;
+        }
         // Its kinds' meshes, which the foliage names but doesn't depend on, on the renderer before it draws.
-        let meshes = self
-            .zone_field
-            .ask_meshes(&mut self.server, LoadPriority::Critical)
-            .map_err(AppInitError::msg)?;
+        let kind_meshes = foliage
+            .as_ref()
+            .and_then(|foliage| {
+                crate::zone_field::ask_kind_meshes(&mut self.server, foliage, LoadPriority::Critical)
+            })
+            .transpose()
+            .map_err(AppInitError::msg)?
+            .unwrap_or_default();
+        let atlases = foliage.as_ref().and_then(|foliage| {
+            crate::zone_field::ask_atlases(&mut self.server, foliage, LoadPriority::Critical)
+        });
+        let meshes = kind_meshes.as_slice();
         let assets = &mut self.gpu;
         for mesh in meshes {
             self.server
@@ -3439,14 +3597,14 @@ impl Content {
         // Its trees' impostor atlases (M6 W16), on the renderer before the field draws. One that won't load is
         // warned of and leaves its kind drawing its coarsest level, as at the field's update: never the zone's
         // failure.
-        let atlases = self.zone_field.ask_atlases(&mut self.server, LoadPriority::Critical);
-        let assets = &mut self.gpu;
-        for atlas in atlases {
+        for atlas in atlases.iter().flatten() {
             if let Err(error) = self.server.finish(atlas, |upload| assets.upload(upload, renderer, gpu)) {
                 let error = error.to_string();
                 tracing::warn!(target: LOG_TARGET, error, "an impostor atlas didn't load: its kind draws its coarsest level");
             }
         }
+        self.zone_field.take(foliage, kind_meshes, atlases, None);
+        self.zone_field.zone_on_stage = true;
         Ok(())
     }
 
@@ -3489,10 +3647,9 @@ impl Content {
         });
         self.zone_field.take(foliage, meshes, atlases, far);
         self.zone_field.zone_on_stage = true;
-        self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
+        self.select_zone_grid(grid);
         self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         self.gpu.covered_show = true;
-        self.zone_probes = grid;
         self.zone_sky = sky;
         if let Some(left) = std::mem::replace(&mut self.zone_reflections, reflections) {
             let id = left.id();
@@ -3507,6 +3664,7 @@ impl Content {
         self.gpu.give_back = GiveBack::Arrived;
     }
 
+    /// Publish a direct load's or a trip's water only once all required assets have arrived.
     fn install_water(&mut self, water: ComingWater) {
         let ComingWater { meshes, materials, looks, twin, sea } = water;
         self.zone_water = meshes;
@@ -3846,55 +4004,6 @@ impl Content {
         self.server.cooked_bytes(id)
     }
 
-    /// Zone `id`'s water on `renderer` at once (M6 W3b, H1b), `water` its bodies and `sea` its sea as
-    /// [`drawn_water`] and [`Self::sea_to_draw`] read them: the materials first, so each body draws with its own
-    /// from its first frame, then each body's surface, in place of what the stage had. A zone's load and a layout of
-    /// its pack's ([`Self::mount_zone_layout`]) both stand it.
-    fn take_zone_water(
-        &mut self,
-        id: AssetId,
-        water: &[DrawnWater],
-        sea: Option<(ZoneSea, SeaDraw)>,
-        renderer: &mut Renderer,
-        gpu: &GpuContext,
-    ) -> Result<(), AppInitError> {
-        let failed = |what: &'static str| {
-            move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
-        };
-        self.gpu.water_looks = water_looks(water);
-        self.gpu.zone_sea = sea;
-        self.zone_water_materials = water
-            .iter()
-            .filter_map(|body| body.look.material)
-            .chain(sea.and_then(|(sea, _)| sea.material))
-            .map(|material| {
-                let material =
-                    self.server.load_with(material, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                self.server
-                    .finish(&material, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("water material"))?;
-                Ok::<_, AppInitError>(material)
-            })
-            .collect::<Result<_, _>>()?;
-        // And its sea's coast (M6 H2), in before the sea draws.
-        self.zone_water = water
-            .iter()
-            .map(|body| body.mesh)
-            .chain(sea.and_then(|(sea, _)| sea.coast))
-            .map(|mesh| {
-                let mesh = self.server.load_with(mesh, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                self.server
-                    .finish(&mesh, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("water surface"))?;
-                Ok::<_, AppInitError>(mesh)
-            })
-            .collect::<Result<_, _>>()?;
-        self.gpu.water_changed = true;
-        Ok(())
-    }
-
     /// Lets go of what a layout put on the stage ([`Self::mount_zone_layout`], M6 H7, W14c): its water's bodies, their
     /// materials, looks and twin, and its sea, its terrain, which the next update takes off the renderer, and its
     /// foliage, which the field lets go of at the next update. Nothing if what's on stage isn't a layout's: a zone's
@@ -3907,6 +4016,7 @@ impl Content {
     }
 
     fn clear_zone_ground(&mut self) {
+        self.layout_sets.clear();
         self.zone_water = Vec::new();
         self.zone_water_materials = Vec::new();
         self.zone_twin = Vec::new();
@@ -3935,7 +4045,6 @@ impl Content {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
         let Some(id) = self.server.assets_of_kind(pack, AssetKind::Zone).first().copied() else {
-            self.layout_sets = Vec::new();
             self.mount_zone_pack(pack, PipelineInventory::default(), renderer)?;
             return Ok(None);
         };
@@ -3960,12 +4069,7 @@ impl Content {
                     .map(|cell| (cell.coord.map(|value| value.to_native()), cell.scatter));
                 (Some(foliage.foliage), cells.collect())
             });
-        // What's on stage is the layout's from its first change on, so the next layout lets go of whatever a mount
-        // that fails partway (a water material, a surface or a tile that doesn't load) left: its twin, looks and sea,
-        // its terrain and its foliage.
-        self.layout_zone = true;
-        self.watch_water(&zone);
-        self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
+        let twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
         let (water, ocean, ice) = water_pipelines(&bodies, sea);
         let draws = PipelineInventory {
             water,
@@ -3979,25 +4083,30 @@ impl Content {
             ..PipelineInventory::default()
         };
         self.mount_zone_pack(pack, draws, renderer)?;
-        self.take_zone_water(id, &bodies, sea, renderer, gpu)?;
-        self.take_zone_terrain(&zone, renderer, gpu)?;
-        self.take_zone_foliage(id, foliage, renderer, gpu)?;
-        // A still view's grass is placed whole at once, as a capture's settles.
-        self.zone_field.grass_chunks = u32::MAX;
-        // Every cell's plants, which the field takes with its kinds; each set held until the next layout's are, so a
-        // set the last layout held is taken as loaded.
-        let mut sets = Vec::with_capacity(cells.len());
-        for (coord, scatter) in cells {
-            let set: Handle<ScatterSet> =
-                self.server.load_with(scatter, LoadPriority::Critical).map_err(AppInitError::msg)?;
+        let water = ComingWater::ask(&mut self.server, (&bodies, sea), twin, LoadPriority::Critical)
+            .map_err(AppInitError::msg)?;
+        // Every cell's plants, held until the next layout's are, so a set in both needn't load again.
+        let stopwatch = Stopwatch::start();
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
+        let sets = cells
+            .iter()
+            .map(|(_, id)| self.server.load_with::<ScatterSet>(*id, LoadPriority::Critical))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppInitError::msg)?;
+        for set in &sets {
             let assets = &mut self.gpu;
             self.server
-                .finish(&set, |upload| assets.upload(upload, renderer, gpu))
+                .finish_with_budget(set, &remaining, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(|error| AppInitError::msg(format!("zone {id}'s plants didn't load: {error}")))?;
-            if let Some(placed) = self.server.get(&set) {
+        }
+        self.take_zone_ground(&zone, water, foliage, renderer, gpu)?;
+        self.layout_zone = true;
+        // A still view's grass is placed whole at once, as a capture's settles.
+        self.zone_field.grass_chunks = u32::MAX;
+        for ((coord, _), set) in cells.into_iter().zip(&sets) {
+            if let Some(placed) = self.server.get(set) {
                 self.zone_field.cells.place(coord, placed, [0.0; 3]);
             }
-            sets.push(set);
         }
         self.layout_sets = sets;
         Ok(Some(zone))
@@ -4371,14 +4480,18 @@ impl Content {
         self.gpu.meshes.get(&id).map(|held| held.object.handle)
     }
 
-    /// Keeps a copy of the mesh `id` from its next upload on, for what's derived from it, as
-    /// [`Self::keep_character_mesh`] does for the character's. Call before loading it.
+    /// Keeps a copy of the mesh `id` while uploaded, for what's derived from it. Ask before loading
+    /// to make the copy on the decode job. A mesh already uploaded is copied here instead.
     pub fn keep_mesh_copy(&mut self, id: AssetId) {
         if id == self.gpu.character && self.gpu.keep_character {
             return;
         }
         if !self.gpu.kept_meshes.iter().any(|(kept, _)| *kept == id) {
-            self.gpu.kept_meshes.push((id, None));
+            let resident = self
+                .mesh_on_renderer(id)
+                .and_then(|_| self.server.cooked_bytes(id))
+                .and_then(|bytes| Mesh::from_cooked(bytes).ok());
+            self.gpu.kept_meshes.push((id, resident));
         }
         // Its decodes make it, off the frame's thread, from the next read on.
         self.server.keep_mesh_copy(id);
@@ -4416,36 +4529,35 @@ impl Content {
             })?;
             Some(mesh)
         };
-        // Asking again tries a rig that failed before, as the character does.
-        let rig = self.server.load_with(look.rig, LoadPriority::Critical).map_err(AppInitError::msg)?;
-        let assets = &mut self.gpu;
-        let loaded = self.server.finish(&rig, |upload| assets.upload(upload, renderer, gpu));
+        // Even a CPU-only wait drains pending uploads for unrelated resources. Route each through
+        // the same uploader and validate the candidate before changing the active look.
+        let rig = self
+            .hold::<CharacterRig>(look.rig, renderer, gpu)
+            .map_err(|error| AppInitError::msg(format!("the character rig didn't load: {error}")))?;
         let kept = if mesh.is_some() { self.mesh_copy(look.mesh) } else { self.character_mesh() };
-        let skeleton = kept.and_then(|mesh| mesh.skin.as_ref()?.skeleton);
-        // Its skeleton's ragdoll profile, CPU data, where the cook made one (M6 A13): a kind with none plays
-        // its authored defeat.
-        let ragdoll_id = skeleton.map(CookedRagdoll::id);
-        let (skeleton, skeleton_loaded) = match skeleton {
-            Some(id) => {
-                let skeleton =
-                    self.server.load_with(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                let loaded = self.server.finish(&skeleton, |upload| assets.upload(upload, renderer, gpu));
-                (Some(skeleton), loaded)
-            }
-            None => (None, Ok(())),
-        };
-        let (ragdoll, ragdoll_loaded) = match ragdoll_id.filter(|&id| self.server.contains(id)) {
-            Some(id) => {
-                let ragdoll = self.server.load_with(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let loaded = self.server.finish(&ragdoll, |_| Ok(()));
-                (Some(ragdoll), loaded)
-            }
-            None => (None, Ok(())),
-        };
-        for unloaded in self.server.take_unloaded() {
-            self.gpu.unload(unloaded);
+        let skeleton_id = kept.and_then(|mesh| mesh.skin.as_ref()?.skeleton);
+        let skeleton = skeleton_id
+            .map(|id| self.hold::<Skeleton>(id, renderer, gpu))
+            .transpose()
+            .map_err(|error| AppInitError::msg(format!("the character's skeleton didn't load: {error}")))?;
+        if let Some(skeleton) = &skeleton {
+            let read = self
+                .server
+                .get(skeleton)
+                .ok_or_else(|| AppInitError::msg("the character's skeleton isn't resident"))?;
+            look.weapon_joint(read).map_err(AppInitError::msg)?;
+        } else if look.held.is_some() {
+            return Err(AppInitError::msg("the character needs a skeleton to hold a weapon"));
         }
+        // A kind with no cooked ragdoll profile plays its authored defeat.
+        let ragdoll = skeleton_id
+            .map(CookedRagdoll::id)
+            .filter(|&id| self.server.contains(id))
+            .map(|id| self.hold::<CookedRagdoll>(id, renderer, gpu))
+            .transpose()
+            .map_err(|error| {
+                AppInitError::msg(format!("the character's ragdoll profile didn't load: {error}"))
+            })?;
         let skeleton_version = skeleton.as_ref().map_or(0, |skeleton| self.server.generation(skeleton));
         let mesh_version = mesh
             .as_ref()
@@ -4454,17 +4566,12 @@ impl Content {
         // Its own motion, CPU data, checked against its rig (M5 C4).
         let motion = match look.motion {
             Some(id) => {
-                let handle =
-                    self.server.load_with::<Motion>(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                self.server.finish(&handle, |upload| assets.upload(upload, renderer, gpu)).map_err(
-                    |error| {
-                        AppInitError::msg(format!(
-                            "the playable kind {}'s motion didn't load: {error}",
-                            look.kind
-                        ))
-                    },
-                )?;
+                let handle = self.hold::<Motion>(id, renderer, gpu).map_err(|error| {
+                    AppInitError::msg(format!(
+                        "the playable kind {}'s motion didn't load: {error}",
+                        look.kind
+                    ))
+                })?;
                 let read = self.read_motion(look.kind, &handle, &rig).map_err(AppInitError::msg)?;
                 Some(HeldMotion { version: self.server.generation(&handle), handle, motion: read })
             }
@@ -4488,16 +4595,6 @@ impl Content {
                 *loaded = held;
             }
             None => self.playables.push(held),
-        }
-        loaded.map_err(|error| AppInitError::msg(format!("the character rig didn't load: {error}")))?;
-        skeleton_loaded
-            .map_err(|error| AppInitError::msg(format!("the character's skeleton didn't load: {error}")))?;
-        ragdoll_loaded.map_err(|error| {
-            AppInitError::msg(format!("the character's ragdoll profile didn't load: {error}"))
-        })?;
-        // Its weapon's socket is on one of its own joints, which only its cooked skeleton says (M5 C8).
-        if let Some(skeleton) = self.skeleton_of(look.kind) {
-            look.weapon_joint(skeleton).map_err(AppInitError::msg)?;
         }
         Ok(())
     }
@@ -4730,6 +4827,10 @@ impl Content {
     /// Windows won't delete. A mount still on its way is cancelled, so it never ends on a file the delete took, and
     /// one that failed is forgotten, so the next asks again. Whether it was mounted. The base's can't be: every line
     /// falls back to it.
+    ///
+    /// Unmounting leaves the selection unchanged. After deleting the selected pack, call
+    /// [`Self::set_voice_language`] with the installed fallback before reading lines again. Keep the
+    /// player's preference separately so the pack can be selected again once installed.
     pub fn unmount_voice_language(&mut self, locale: &str) -> Result<bool, AppInitError> {
         if locale == BASE_VOICE_LANGUAGE {
             return Err(AppInitError::msg(format!("the base voice language {locale} stays mounted")));
@@ -5037,7 +5138,7 @@ impl Content {
         let handle =
             self.server.load_with::<Effects>(id, LoadPriority::Critical).map_err(|error| failed(&error))?;
         let stopwatch = Stopwatch::start();
-        let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
         self.server.finish_without_uploads(&handle, &remaining).map_err(|error| failed(&error))?;
         let effects = self.server.get(&handle).ok_or_else(|| failed(&"not loaded"))?;
         EffectLibrary::from_ron(effects.library()).map_err(|error| failed(&error))
@@ -5062,16 +5163,13 @@ impl Content {
         let failed = |id: AssetId, error: &dyn std::fmt::Display| {
             AppInitError::msg(format!("the effect sheet {id}: {error}"))
         };
-        let mut handles = Vec::with_capacity(ids.len());
-        for &id in &ids {
-            let handle = self
-                .server
-                .load_with::<EffectSheet>(id, LoadPriority::Critical)
-                .map_err(|error| failed(id, &error))?;
-            let stopwatch = Stopwatch::start();
-            let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
-            self.server.finish_without_uploads(&handle, &remaining).map_err(|error| failed(id, &error))?;
-            handles.push(handle);
+        let stopwatch = Stopwatch::start();
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
+        let handles = ask_batch::<EffectSheet>(&mut self.server, &ids).map_err(AppInitError::msg)?;
+        for handle in &handles {
+            self.server
+                .finish_without_uploads(handle, &remaining)
+                .map_err(|error| failed(handle.id(), &error))?;
         }
         let sheets = ids
             .iter()
@@ -5129,6 +5227,20 @@ impl Content {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<ScreenAssets, AppInitError> {
+        self.read_screens(screens, Some((renderer, gpu)))
+    }
+
+    /// As [`Self::load_screens`], before there's a renderer: a boot screen's (M4 H2). Decode without
+    /// uploading so unrelated work, including the character's meshes, waits for the renderer.
+    pub fn load_screens_alone(&mut self, screens: &[AssetId]) -> Result<ScreenAssets, AppInitError> {
+        self.read_screens(screens, None)
+    }
+
+    fn read_screens(
+        &mut self,
+        screens: &[AssetId],
+        renderer: Option<(&mut Renderer, &GpuContext)>,
+    ) -> Result<ScreenAssets, AppInitError> {
         let failed = |error: &dyn std::fmt::Display| AppInitError::msg(format!("a screen: {error}"));
         for pack in [FONTS_PACK, UI_PACK, LOC_PACK] {
             if !self.server.is_mounted(pack) {
@@ -5137,104 +5249,33 @@ impl Content {
                     .map_err(|error| failed(&format!("the pack `{pack}`: {error}")))?;
             }
         }
-        let assets = &mut self.gpu;
         let server = &mut self.server;
-        let mut documents = Vec::with_capacity(screens.len());
-        for &screen in screens {
-            let document = server
-                .load_with::<UiDocument>(screen, LoadPriority::Critical)
-                .map_err(|error| failed(&error))?;
-            server
-                .finish(&document, |upload| assets.upload(upload, renderer, gpu))
-                .map_err(|error| failed(&error))?;
-            let document = server
-                .get(&document)
-                .ok_or_else(|| failed(&"its document isn't loaded"))?
-                .to_owned_document()
-                .map_err(|error| failed(&error))?;
-            documents.push(document);
-        }
-        let mut tables = Vec::with_capacity(LOCALES.len());
-        for id in LOCALES {
-            let table = server
-                .load_with::<StringTable>(id, LoadPriority::Critical)
-                .map_err(|error| failed(&error))?;
-            server
-                .finish(&table, |upload| assets.upload(upload, renderer, gpu))
-                .map_err(|error| failed(&error))?;
-            let bytes = server.get(&table).ok_or_else(|| failed(&"a table isn't loaded"))?;
-            tables.push(StringTable::read(bytes).map_err(|error| failed(&error))?);
-        }
+        let stopwatch = Stopwatch::start();
+        let docs = ask_batch::<UiDocument>(server, screens).map_err(|error| failed(&error))?;
+        let locales = ask_batch::<StringTable>(server, &LOCALES).map_err(|error| failed(&error))?;
         let chains = server
             .load_with::<FontChains>(FONT_CHAINS, LoadPriority::Critical)
             .map_err(|error| failed(&error))?;
-        server
-            .finish(&chains, |upload| assets.upload(upload, renderer, gpu))
-            .map_err(|error| failed(&error))?;
-        let mut ids: Vec<AssetId> =
-            server.get(&chains).ok_or_else(|| failed(&"the chains aren't loaded"))?.font_ids().collect();
-        ids.sort_unstable();
-        ids.dedup();
-        let mut fonts = Vec::with_capacity(ids.len());
-        for id in ids {
-            let font =
-                server.load_with::<Font>(id, LoadPriority::Critical).map_err(|error| failed(&error))?;
-            server
-                .finish(&font, |upload| assets.upload(upload, renderer, gpu))
-                .map_err(|error| failed(&error))?;
-            let font = server.get(&font).ok_or_else(|| failed(&"a font isn't loaded"))?;
-            fonts.push(font.to_owned_font());
-        }
-        Ok(ScreenAssets { documents, tables, fonts })
-    }
+        let mut batch = ScreenBatch {
+            server,
+            stopwatch,
+            renderer: renderer.map(|(renderer, gpu)| (&mut self.gpu, renderer, gpu)),
+        };
 
-    /// As [`Self::load_screens`], before there's a renderer: a boot screen's (M4 H2). Each asset is read and
-    /// decoded but not uploaded (`AssetServer::finish_cpu`), so nothing else loading meanwhile, the character's
-    /// meshes say, is handed to an uploader that can't take it; the boot's later [`Self::load_screens`] finishes
-    /// them. Call it before anything else reads the screens' packs, whose fonts keep no bytes once uploaded.
-    pub fn load_screens_alone(&mut self, screens: &[AssetId]) -> Result<ScreenAssets, AppInitError> {
-        let failed = |error: &dyn std::fmt::Display| AppInitError::msg(format!("a screen: {error}"));
-        for pack in [FONTS_PACK, UI_PACK, LOC_PACK] {
-            if !self.server.is_mounted(pack) {
-                self.server
-                    .mount_now(pack)
-                    .map_err(|error| failed(&format!("the pack `{pack}`: {error}")))?;
-            }
+        let mut documents = Vec::with_capacity(docs.len());
+        for doc in docs {
+            documents.push(batch.read(&doc)?.view().to_owned_document().map_err(|error| failed(&error))?);
         }
-        let stopwatch = Stopwatch::start();
-        let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
-        let server = &mut self.server;
-        let mut documents = Vec::with_capacity(screens.len());
-        for &screen in screens {
-            let document = server.load_with::<UiDocument>(screen, LoadPriority::Critical);
-            let document = server.finish_cpu(&document.map_err(|error| failed(&error))?, &remaining);
-            documents.push(
-                document
-                    .map_err(|error| failed(&error))?
-                    .view()
-                    .to_owned_document()
-                    .map_err(|error| failed(&error))?,
-            );
+        let mut tables = Vec::with_capacity(locales.len());
+        for table in locales {
+            tables.push(StringTable::read(batch.read(&table)?.view()).map_err(|error| failed(&error))?);
         }
-        let mut tables = Vec::with_capacity(LOCALES.len());
-        for id in LOCALES {
-            let table = server.load_with::<StringTable>(id, LoadPriority::Critical);
-            let table = server.finish_cpu(&table.map_err(|error| failed(&error))?, &remaining);
-            tables.push(
-                StringTable::read(table.map_err(|error| failed(&error))?.view())
-                    .map_err(|error| failed(&error))?,
-            );
-        }
-        let chains = server.load_with::<FontChains>(FONT_CHAINS, LoadPriority::Critical);
-        let chains = server.finish_cpu(&chains.map_err(|error| failed(&error))?, &remaining);
-        let mut ids: Vec<AssetId> = chains.map_err(|error| failed(&error))?.view().font_ids().collect();
+        let mut ids: Vec<AssetId> = batch.read(&chains)?.view().font_ids().collect();
         ids.sort_unstable();
         ids.dedup();
         let mut fonts = Vec::with_capacity(ids.len());
-        for id in ids {
-            let font = server.load_with::<Font>(id, LoadPriority::Critical);
-            let font = server.finish_cpu(&font.map_err(|error| failed(&error))?, &remaining);
-            fonts.push(font.map_err(|error| failed(&error))?.view().to_owned_font());
+        for font in ask_batch::<Font>(batch.server, &ids).map_err(|error| failed(&error))? {
+            fonts.push(batch.read(&font)?.view().to_owned_font());
         }
         Ok(ScreenAssets { documents, tables, fonts })
     }
@@ -5300,11 +5341,11 @@ impl Content {
     ) -> Result<(), AppInitError> {
         let mut held = self.load_held_graph(id, renderer, gpu)?;
         held.skeleton = skeleton;
+        held.acknowledged = held.version(&self.server, &self.source_revision_clock);
         match self.graphs.iter_mut().find(|(owner, _)| *owner == key) {
             Some((_, graph)) => *graph = held,
             None => self.graphs.push((key, held)),
         }
-        self.graph_version = self.graph_versions();
         Ok(())
     }
 
@@ -5325,9 +5366,12 @@ impl Content {
         let mut held = HeldGraph {
             #[cfg(feature = "dev")]
             cooked: self.server.generation(&graph),
+            #[cfg(feature = "dev")]
+            pending: None,
             graph,
             clips: Vec::new(),
             source_revision: RefCell::new(SourceRevision::new()),
+            acknowledged: 0,
             skeleton: None,
             #[cfg(feature = "dev")]
             live: None,
@@ -5405,8 +5449,8 @@ impl Content {
         let held = keeping_held(held, &current, in_use);
         if let Some((_, current)) = self.graphs.iter_mut().find(|(key, _)| *key == owner) {
             current.clips = held;
+            current.acknowledged = current.version(&self.server, &self.source_revision_clock);
         }
-        self.graph_version = self.graph_versions();
         Ok(())
     }
 
@@ -5414,7 +5458,12 @@ impl Content {
     /// weighed against ([`newest_saved`]).
     #[cfg(feature = "dev")]
     pub fn read_graphs_from(&mut self, files: Vec<(GraphKey, PathBuf)>) {
-        self.graph_files = files;
+        if self.graph_files != files {
+            for (_, held) in &mut self.graphs {
+                held.pending = None;
+            }
+            self.graph_files = files;
+        }
     }
 
     /// Binds `owner` to `graph` from now on, until a cook lands, or to the cook's with none, and returns
@@ -5422,6 +5471,10 @@ impl Content {
     #[cfg(feature = "dev")]
     pub fn set_live_graph(&mut self, owner: GraphKey, graph: Option<GraphProgram>) -> Option<GraphProgram> {
         let (_, owned) = self.graphs.iter_mut().find(|(key, _)| *key == owner)?;
+        // An explicit edit supersedes a source read already in flight.
+        if let Some(job) = owned.pending.take() {
+            owned.cooked = job.generation;
+        }
         std::mem::replace(&mut owned.live, graph)
     }
 
@@ -5435,7 +5488,7 @@ impl Content {
         let clips = self.graph_clips_of(owner);
         let (skeleton, rig, morph_targets) = match owner.kind() {
             Some(kind) => {
-                let morph_targets = self.character_mesh()?.morph_targets.len();
+                let morph_targets = self.mesh_of(kind)?.morph_targets.len();
                 (self.held_playable(kind)?.skeleton.as_ref()?, Some(self.rig_of(kind)?), morph_targets)
             }
             None => (self.held_graph(owner)?.skeleton.as_ref()?, None, 0),
@@ -5463,6 +5516,9 @@ impl Content {
         for index in 0..self.graphs.len() {
             let (owner, held) = &self.graphs[index];
             let owner = *owner;
+            if held.pending.is_some() {
+                continue;
+            }
             let Some(error) = held.live.as_ref().and_then(|graph| self.never_fits(owner, graph)) else {
                 continue;
             };
@@ -5485,6 +5541,17 @@ impl Content {
     pub fn graph_clips_of(&self, key: GraphKey) -> ClipTable<'_> {
         self.held_graph(key)
             .map_or_else(ClipTable::empty, |held| held.table(&self.server, &self.source_revision_clock))
+    }
+
+    /// Ambient casts own their graph and clips independently of the playable graph list.
+    pub(crate) fn cast_clips(
+        &self,
+        revision: &mut SourceRevision,
+        graph: &Handle<GraphProgram>,
+        clips: &[(AssetId, Handle<Clip>)],
+    ) -> ClipTable<'_> {
+        let version = revision.held(&self.server, &self.source_revision_clock, graph, clips);
+        ClipTable::new(version, clips.iter().map(|(id, clip)| (*id, self.read(clip))))
     }
 
     /// Whether `key`'s graph holds the clip `id`, landed or not.
@@ -5537,23 +5604,24 @@ impl Content {
 
     /// Whether a graph or a clip one names has a new version since the last call or since
     /// [`Self::load_graph`], which a character's graph has to be bound again for. Always false without a
-    /// graph. A cook that has landed reads its graph's file, if it has one (`newest_saved`), and otherwise
-    /// it allocates nothing.
+    /// graph. In development a local save is compiled off-thread before announcing its
+    /// owner's new cook. Other owners keep progressing independently.
     pub fn take_graph_changed(&mut self) -> bool {
-        let version = self.graph_versions();
-        #[cfg(feature = "dev")]
-        {
-            for (owner, held) in &mut self.graphs {
-                let cooked = self.server.generation(&held.graph);
-                if std::mem::replace(&mut held.cooked, cooked) != cooked {
-                    held.live = newest_saved(&self.graph_files, *owner, &self.server);
-                    if held.live.is_some() {
-                        tracing::info!(target: LOG_TARGET, ?owner, "a cook landed: the graph is what its file says");
-                    }
+        let mut changed = false;
+        for (owner, held) in &mut self.graphs {
+            #[cfg(not(feature = "dev"))]
+            let _ = owner;
+            #[cfg(feature = "dev")]
+            {
+                changed |= held.refresh(*owner, &self.graph_files, &self.server);
+                if held.pending.is_some() {
+                    continue;
                 }
             }
+            let version = held.version(&self.server, &self.source_revision_clock);
+            changed |= std::mem::replace(&mut held.acknowledged, version) != version;
         }
-        std::mem::replace(&mut self.graph_version, version) != version
+        changed
     }
 
     /// The rig of the playable kind `kind`, which [`Self::load_playable`] loaded.
@@ -5606,6 +5674,15 @@ impl Content {
         }
         loaded.map_err(|error| AppInitError::msg(format!("the sky material didn't load: {error}")))?;
         Ok(self.gpu.materials.get(&self.sky_id).expect("a ready material was uploaded here").object)
+    }
+
+    /// Both load screens and trips release the previous zone's grid. The independently
+    /// requested arcade grid remains available under a zone that supplies none.
+    fn select_zone_grid(&mut self, grid: Option<Handle<ProbeGrid>>) {
+        #[cfg(feature = "samples")]
+        let grid = grid.or_else(|| self.probes.as_ref().map(|(_, grid)| grid.clone()));
+        self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
+        self.zone_probes = grid;
     }
 
     /// The zone on stage's probe grid: what a tier's renderer takes in place of the one the renderer it replaces
@@ -5687,19 +5764,23 @@ impl Content {
         packs.sort();
         packs.dedup();
         let mut taken = CookTaken::default();
-        let mut again = Vec::new();
-        for pack in packs {
-            match self.remount(&pack) {
-                Ok(report) => taken.remounted.push((pack, report)),
-                Err(MountError::Duplicate { .. }) => again.push(pack),
-                Err(error) => taken.refused.push((pack, error)),
+        // A move can depend on another move. Retry conflicts while at least one old pack
+        // was replaced in the last pass. Cycles and genuine duplicates stop on a stalled pass.
+        while !packs.is_empty() {
+            let before = taken.remounted.len();
+            let mut conflicts = Vec::new();
+            for pack in packs {
+                match self.remount(&pack) {
+                    Ok(report) => taken.remounted.push((pack, report)),
+                    Err(error @ MountError::Duplicate { .. }) => conflicts.push((pack, error)),
+                    Err(error) => taken.refused.push((pack, error)),
+                }
             }
-        }
-        for pack in again {
-            match self.remount(&pack) {
-                Ok(report) => taken.remounted.push((pack, report)),
-                Err(error) => taken.refused.push((pack, error)),
+            if taken.remounted.len() == before {
+                taken.refused.extend(conflicts);
+                break;
             }
+            packs = conflicts.into_iter().map(|(pack, _)| pack).collect();
         }
         taken
     }
@@ -5990,6 +6071,30 @@ mod voice_mount_tests {
     }
 }
 
+/// Queue independent reads before waiting, preserving caller order and the server's admission policy.
+fn ask_batch<T: Asset>(server: &mut AssetServer, ids: &[AssetId]) -> Result<Vec<Handle<T>>, LoadError> {
+    ids.iter().map(|&id| server.load_with(id, LoadPriority::Critical)).collect()
+}
+
+struct ScreenBatch<'a> {
+    server: &'a mut AssetServer,
+    stopwatch: Stopwatch,
+    renderer: Option<(&'a mut GpuAssets, &'a mut Renderer, &'a GpuContext)>,
+}
+
+impl ScreenBatch<'_> {
+    fn read<T: Asset>(&mut self, handle: &Handle<T>) -> Result<CpuResident<T>, AppInitError> {
+        let remaining = || BATCH_WAIT.saturating_sub(self.stopwatch.elapsed());
+        let failed = |error: LoadError| AppInitError::msg(format!("a screen: {error}"));
+        if let Some((assets, renderer, gpu)) = &mut self.renderer {
+            self.server
+                .finish_with_budget(handle, &remaining, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed)?;
+        }
+        self.server.finish_cpu(handle, &remaining).map_err(failed)
+    }
+}
+
 /// [`AssetServer::finish`] for a handle not ready yet. One ready already (a voice residency's, M6 U13b) is taken as
 /// it is: no update runs, so nothing is collected or evicted between a residency and its read, nothing is waited
 /// on, and no upload budget is spent.
@@ -6069,6 +6174,10 @@ pub(crate) mod new_renderer_tests {
 
     /// As [`content_over`], with `more` beside the character in its pack.
     fn content_sharing(source: MemoryPackSource, more: Vec<PackAsset>) -> Content {
+        content_on(Arc::new(source), more)
+    }
+
+    fn content_on(source: Arc<MemoryPackSource>, more: Vec<PackAsset>) -> Content {
         let vertex = |position: [f32; 3]| Vertex {
             position,
             normal: [0.0, 0.0, 1.0],
@@ -6104,6 +6213,122 @@ pub(crate) mod new_renderer_tests {
             #[cfg(feature = "dev")]
             live_packs,
         )
+    }
+
+    #[test]
+    fn a_sheet_batch_submits_every_read_before_waiting_and_obeys_one_budget() {
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct Delayed {
+            source: MemoryPackSource,
+            pending: Mutex<Option<Vec<ReadDone>>>,
+        }
+
+        impl PackSource for Delayed {
+            fn open(&self, name: &str) -> io::Result<(PackFile, u64)> {
+                self.source.open(name)
+            }
+
+            fn read(&self, file: PackFile, offset: u64, len: usize, priority: LoadPriority, done: ReadDone) {
+                if let Some(pending) = self.pending.lock().unwrap().as_mut() {
+                    pending.push(done);
+                } else {
+                    self.source.read(file, offset, len, priority, done);
+                }
+            }
+        }
+
+        let source = Arc::new(Delayed::default());
+        let ids = [3, 1, 2].map(|n| AssetId::from_bytes([n; 16]));
+        let sheets = ids.map(|id| {
+            PackAsset::encode(id, AssetKind::EffectSheet, Codec::Lz4, &[0; 32], vec![], 3).unwrap()
+        });
+        source.source.insert("sheets", write_pack(Vec::from(sheets)).unwrap());
+        let mut server = AssetServer::new(source.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now("sheets").unwrap();
+        *source.pending.lock().unwrap() = Some(Vec::new());
+        let handles = ask_batch::<EffectSheet>(&mut server, &ids).unwrap();
+        let pending = source.pending.lock().unwrap().take().unwrap();
+        assert_eq!(pending.len(), ids.len());
+        let expired = || std::time::Duration::ZERO;
+        for (handle, id) in handles.iter().zip(ids) {
+            assert_eq!(handle.id(), id);
+            assert_eq!(server.finish_without_uploads(handle, &expired), Err(LoadError::Stalled { id }));
+            assert_eq!(
+                server.finish_with_budget(handle, &expired, |_| Ok(())),
+                Err(LoadError::Stalled { id })
+            );
+        }
+        for done in pending {
+            done(Err(io::Error::other("test ended")));
+        }
+    }
+
+    #[cfg(feature = "tools")]
+    #[test]
+    fn taking_a_cook_follows_moves_until_only_true_conflicts_remain() {
+        use sapphire_assets::manifest::ReleasedPack;
+        let source = Arc::new(MemoryPackSource::new());
+        let mut content = content_on(source.clone(), Vec::new());
+        let write = |name: &str, ids: &[u8]| {
+            let assets = ids
+                .iter()
+                .map(|&n| {
+                    PackAsset::encode(
+                        AssetId::from_bytes([n; 16]),
+                        AssetKind::Mesh,
+                        Codec::Lz4,
+                        &[n; 32],
+                        Vec::new(),
+                        3,
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let bytes = write_pack(assets).unwrap();
+            let pack = ReleasedPack {
+                name: name.to_owned(),
+                size: bytes.len() as u64,
+                header_hash: pack::PackHeader::read(&bytes).unwrap().hash(),
+                group: None,
+            };
+            source.insert(name, bytes);
+            pack
+        };
+        for (name, ids) in [("a", &[1][..]), ("b", &[2, 5]), ("c", &[3, 6]), ("d", &[4])] {
+            write(name, ids);
+            content.mount_pack(name).unwrap();
+        }
+        let release = Manifest {
+            packs: vec![write("a", &[1, 5]), write("b", &[2, 6]), write("c", &[3]), write("d", &[4, 3])],
+            version: 2,
+            expires: 0,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            files: Vec::new(),
+            successor_keys: Vec::new(),
+        };
+        let taken = content.take_cook(&release);
+        assert_eq!(
+            taken.remounted.iter().map(|(pack, _)| pack.as_str()).collect::<Vec<_>>(),
+            ["c", "b", "a"]
+        );
+        assert_eq!(taken.refused.len(), 1);
+        assert_eq!(taken.refused[0].0, "d");
+        assert!(matches!(taken.refused[0].1, MountError::Duplicate { .. }));
+    }
+
+    #[test]
+    fn a_variants_visible_materials_follow_its_bases_slots() {
+        let (base, costume) = (MeshHandle::from_raw(0), MeshHandle::from_raw(1));
+        let id = |n| AssetId::from_bytes([n; 16]);
+        let slots = |first| MeshMaterials::Base(vec![None, Some(id(first)), Some(id(2)), Some(id(3))]);
+        let edits = HashMap::from([(2, Some(id(4))), (3, None)]);
+        let mut meshes = HashMap::from([(base, slots(1)), (costume, MeshMaterials::Variant { base, edits })]);
+        assert_eq!(MeshMaterials::visible(costume, &meshes).collect::<Vec<_>>(), [id(1), id(4)]);
+        meshes.insert(base, slots(5));
+        assert_eq!(MeshMaterials::visible(costume, &meshes).collect::<Vec<_>>(), [id(5), id(4)]);
     }
 
     /// The hair transmission `content` would upload `hair` with.
@@ -6985,6 +7210,87 @@ mod tests {
         assert_eq!(stage.content.character_mesh(), Some(&before), "the same copy");
     }
 
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn loading_a_second_graph_keeps_the_first_graphs_edit_pending() {
+        let mut stage = Stage::new();
+        stage.play_graph();
+        let Stage { source, content, renderer, gpu, .. } = &mut stage;
+        let before = content.graph_versions();
+        source.insert(PACK, pack_with_decay(0.0, 0, 9));
+        content.remount(PACK).unwrap();
+        for _ in 0..1000 {
+            content.update(renderer, gpu);
+            if content.graph_versions() != before {
+                break;
+            }
+            content.server.wait(std::time::Duration::from_millis(1));
+        }
+        assert_ne!(content.graph_versions(), before);
+        content.load_graph_of(GraphKey::new("second"), None, GRAPH, renderer, gpu).unwrap();
+        assert!(content.take_graph_changed());
+        assert!(!content.take_graph_changed());
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn live_eye_binding_uses_the_owners_morph_targets() {
+        use sapphire_assets::rig::{
+            Expression, ExpressionOverride, ExpressionPreset, LookAt, LookAtKind, LookAtRange,
+            MorphTargetWeight,
+        };
+
+        let up = Expression {
+            name: ExpressionPreset::LookUp.name().to_owned(),
+            preset: Some(ExpressionPreset::LookUp),
+            binary: false,
+            override_blink: ExpressionOverride::None,
+            override_look_at: ExpressionOverride::None,
+            override_mouth: ExpressionOverride::None,
+            morph_targets: vec![MorphTargetWeight { target: 0, weight: 1.0 }],
+            material_colors: Vec::new(),
+            texture_transforms: Vec::new(),
+        };
+        let range = LookAtRange { input_max_degrees: 30.0, output_scale: 1.0 };
+        let rig = CharacterRig {
+            joint_count: HumanBone::REQUIRED.len() as u32,
+            morph_target_count: 1,
+            expressions: vec![up],
+            look_at: Some(LookAt {
+                kind: LookAtKind::Expression,
+                offset_from_head: [0.0; 3],
+                horizontal_inner: range,
+                horizontal_outer: range,
+                vertical_down: range,
+                vertical_up: range,
+            }),
+            ..CharacterRig::default()
+        };
+        let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        let mut mesh = pack_assets_with_morphs(0.0, 0, swing_graph(5), SWING, 0, 1).remove(0);
+        mesh.id = SPRUNG_MESH;
+        assets.push(mesh);
+        assets.push(packed(SPRUNG_RIG, AssetKind::Rig, &rig.to_cooked().unwrap()));
+        let mut stage = Stage::over_pack(write_pack(assets).unwrap());
+        let Stage { content, renderer, gpu, .. } = &mut stage;
+        let look = PlayableLook { mesh: SPRUNG_MESH, rig: SPRUNG_RIG, ..look_of(OTHER_KIND) };
+        content.load_playable(&look, renderer, gpu).unwrap();
+        let program = cooked(&format!(
+            r#"(type: "sapphire::assets::AnimGraph", version: 2, data: (
+            clips: [(name: "swing", source: "{SWING}")],
+            machines: [(name: "motion", start: "idle", states: [(name: "idle", plays: Clip(clip: "swing", looping: true))])],
+            layers: [(name: "motion", plays: Machine((machine: "motion")))],
+            eyes: Some((reach: (10.0, 7.0), hold: (60, 80), speed: 200.0, blink_chance: 0.0))
+        ))"#
+        ));
+        for kind in [KIND, OTHER_KIND] {
+            content.load_graph(kind, renderer, gpu).unwrap();
+            let direct = lookdev::graph_binding_of(content, kind, &program).is_ok();
+            assert_eq!(direct, kind == OTHER_KIND);
+            assert_eq!(content.never_fits(GraphKey::playable(kind), &program).is_none(), direct);
+        }
+    }
+
     /// Two kinds held at once, as a party of two kinds holds them (M5 C8), each answer only to their own kind:
     /// each its look, graph and versions, and the character draws as one until it's told the other, which is
     /// a new character for the scene once, and plays by the other's graph from then on.
@@ -7685,6 +7991,28 @@ mod tests {
         write_pack(assets).expect("a pack")
     }
 
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn an_already_uploaded_mesh_can_be_kept_until_it_unloads() {
+        let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        assets.push(packed(PART, AssetKind::Mesh, &triangle(0.0).to_cooked().unwrap()));
+        let mut stage = Stage::over_pack(write_pack(assets).unwrap());
+        let Stage { content, renderer, gpu, .. } = &mut stage;
+        let handle = content.hold::<Mesh>(PART, renderer, gpu).unwrap();
+        assert!(content.mesh_copy(PART).is_none());
+        content.keep_mesh_copy(PART);
+        assert!(content.mesh_copy(PART).is_some());
+        drop(handle);
+        content.server.update();
+        assert!(content.server.unload(PART));
+        for unloaded in content.server.take_unloaded() {
+            content.gpu.unload(unloaded);
+        }
+        assert!(content.mesh_copy(PART).is_none());
+        let _again = content.hold::<Mesh>(PART, renderer, gpu).unwrap();
+        assert!(content.mesh_copy(PART).is_some());
+    }
+
     /// A kind's other look, worn after the load, is the only one resident beside its own mesh, and builds no
     /// pipeline when the packs declared its keys, which a load prewarms; undeclared, the switch builds. So with a
     /// look that attaches a part (M6 W19b), whose mesh's keys a pack declares as it does any mesh's; a look whose
@@ -7727,6 +8055,18 @@ mod tests {
             let unknown = stage.content.wear(KIND, Some(MESH), &mut stage.renderer, &stage.gpu);
             assert!(unknown.is_err(), "a look the kind doesn't list");
             assert_eq!(stage.content.worn(KIND), Some(LOOK), "and it wears what it wore");
+
+            let mut invalid = look();
+            invalid.held = Some(crate::playable::HeldWeapon {
+                mesh: PART,
+                joint: "absent".into(),
+                socket: Mat4::IDENTITY,
+            });
+            let error = stage.content.load_playable(&invalid, &mut stage.renderer, &stage.gpu).unwrap_err();
+            assert!(error.to_string().contains("absent"), "{error}");
+            assert_eq!(stage.content.playable(KIND), Some(&looked));
+            assert_eq!(stage.content.worn(KIND), Some(LOOK));
+            assert_eq!(stage.content.playable_mesh_on_renderer(KIND), Some(worn));
 
             // A look with a part: its part's static pipelines are its own, declared as a mesh's.
             let before = stage.renderer.stats().pipelines.first_use_builds;
@@ -8620,7 +8960,9 @@ mod tests {
             let versions = stage.content.graph_versions();
             stage.source.insert(PACK, pack_with_decay(0.0, 0, decay));
             stage.content.remount(PACK).expect("the new pack");
-            stage.frames_until(|stage| stage.content.graph_versions() != versions);
+            stage.frames_until(|stage| {
+                stage.content.graph_versions() != versions && stage.content.character_graph().is_ok()
+            });
         };
 
         // Saved as a cook of an earlier save ran: 4, where it read 7.
@@ -8673,7 +9015,9 @@ mod tests {
         let versions = stage.content.graph_versions();
         stage.source.insert(PACK, pack_with_decay(0.0, 0, 7));
         stage.content.remount(PACK).expect("the new pack");
-        stage.frames_until(|stage| stage.content.graph_versions() != versions);
+        stage.frames_until(|stage| {
+            stage.content.graph_versions() != versions && stage.content.character_graph().is_ok()
+        });
         std::fs::remove_dir_all(&folder).expect("cleaned up");
         assert_eq!(decay_of(stage.content.character_graph().expect("a graph")), 7, "the cook's");
         assert!(stage.scene.graph_player().expect("playing").has_replacement(), "and it's what comes next");
@@ -9096,11 +9440,13 @@ mod tests {
                         clips: held,
                         skeleton: None,
                         source_revision: RefCell::new(SourceRevision::new()),
+                        acknowledged: 0,
                         live: None,
                         cooked: 0,
+                        pending: None,
                     },
                 ));
-                content.graph_version = content.graph_versions();
+                content.graphs[0].1.acknowledged = content.graph_versions();
                 Self { content, source }
             }
 
@@ -9135,6 +9481,58 @@ mod tests {
                 }
                 panic!("clip replacements never became resident");
             }
+        }
+
+        #[test]
+        fn graph_source_waits_never_block_the_frame_or_supersede_a_newer_read() {
+            let mut cpu = Cpu::new(false);
+            let file =
+                std::env::temp_dir().join(format!("sapphire_stage_async_graph_{}.ron", std::process::id()));
+            std::fs::write(&file, swing_document(8)).unwrap();
+            let content = &mut cpu.content;
+            let owner = GraphKey::playable(KIND);
+            content.read_graphs_from(vec![(owner, file.clone())]);
+            let held = &mut content.graphs[0].1;
+            let generation = content.server.generation(&held.graph);
+            // A read is in progress and no worker has sent its result.
+            let (late, result) = mpsc::sync_channel(1);
+            held.cooked = generation.wrapping_sub(2);
+            held.pending = Some(PendingGraph { generation, result });
+            assert!(!content.take_graph_changed());
+            assert!(content.character_graph().is_err());
+            assert!(!content.take_graph_changed());
+
+            // A newer cook supersedes that job. Only this generation reads the corrected document.
+            content.graphs[0].1.pending.as_mut().unwrap().generation = generation.wrapping_sub(1);
+            for _ in 0..1000 {
+                if content.take_graph_changed() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::fs::remove_file(file).unwrap();
+            assert!(late.send(Some(swing_graph(2))).is_err());
+            assert_eq!(decay_of(content.character_graph().unwrap()), 8);
+            assert!(!content.take_graph_changed());
+        }
+
+        #[test]
+        fn a_casts_clip_revision_advances_once_per_change() {
+            let mut cpu = Cpu::new(true);
+            let mut revision = SourceRevision::new();
+            let mut frame = |cpu: &Cpu| {
+                let graph = &cpu.content.graphs[0].1;
+                cpu.content.cast_clips(&mut revision, &graph.graph, &graph.clips).version()
+            };
+            let pending = frame(&cpu);
+            cpu.finish_clips();
+            let ready = frame(&cpu);
+            assert_ne!(pending, ready);
+            assert_eq!(ready, frame(&cpu));
+            cpu.remount(0.75);
+            let edited = frame(&cpu);
+            assert_ne!(ready, edited);
+            assert_eq!(edited, frame(&cpu));
         }
 
         #[test]
@@ -9336,6 +9734,40 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn holding_only_a_costume_raises_its_inherited_texture() {
+        let mut stage = Stage::split_texture(&[10, 20, 30, 40], 2);
+        let costume = Variant { base: MESH, materials: Vec::new(), hidden: Vec::new(), attached: Vec::new() };
+        let asset = packed_with(LOOK, AssetKind::Variant, &costume.to_cooked().unwrap(), vec![MESH]);
+        stage.source.insert("costume", write_pack(vec![asset]).unwrap());
+        stage.content.mount_pack("costume").unwrap();
+        let _look = stage.content.hold::<Variant>(LOOK, &mut stage.renderer, &stage.gpu).unwrap();
+        let mesh = stage.content.gpu.variants[&LOOK].object;
+        stage.content.set_texture_streaming(true);
+        assert_eq!(stage.split_top(), (2, 2));
+        stage.content.keep_textures_whole([mesh]);
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn an_obsolete_tail_unload_preserves_the_new_slots_plan() {
+        let mut stage = Stage::split_texture(&[10, 20, 30, 40], 2);
+        stage.content.set_texture_streaming(true);
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
+        let before = stage.content.texture_levels().collect::<Vec<_>>();
+        assert!(!before.is_empty());
+        let gpu = &mut stage.content.gpu;
+        let stale = gpu.meshes[&MESH].slot;
+        let current = gpu.textures[&SPLIT].slot;
+        gpu.unload(Unloaded { id: SPLIT, kind: AssetKind::Texture, slot: stale });
+        assert_eq!(stage.content.texture_levels().collect::<Vec<_>>(), before);
+        stage.content.gpu.unload(Unloaded { id: SPLIT, kind: AssetKind::Texture, slot: current });
+        assert!(stage.content.texture_top(SPLIT).is_none());
+    }
+
     /// M5 M4: a material is ready, and draws, once its texture's tail is, and the stage raises the texture to
     /// whole as its levels load, which it asked for. Hot reload writes a changed tail and a changed level
     /// in place, and a chain that grows makes a new texture, which rises in turn. A texture asked to a top
@@ -9392,6 +9824,12 @@ mod tests {
         assert_eq!(stage.split_on_gpu(), split_levels(&shades), "whole, as cooked");
         assert_eq!(stage.content.texture_bytes(), tail_bytes + 4 * (8 * 8 + 4 * 4));
 
+        if streaming {
+            stage.frame();
+            let stats = stage.content.texture_streaming_stats();
+            assert_eq!(stats.walked, 1);
+        }
+
         // A changed level: written over in place.
         let shades = [11, 20, 30, 40];
         stage.recook_as(split_texture_pack(&shades, 2));
@@ -9428,6 +9866,11 @@ mod tests {
             );
         }
         assert!(stage.content.server.is_resident(TextureLevel::id(SPLIT, 2)));
+        if streaming {
+            stage.frame();
+            let stats = stage.content.texture_streaming_stats();
+            assert_eq!(stats.walked, 1);
+        }
         stage.content.want_texture_top(SPLIT, whole_ask);
         stage.frames_until(|stage| stage.split_top() == (0, 3));
         assert_eq!(stage.split_on_gpu(), split_levels(&shades));
@@ -9502,12 +9945,16 @@ mod tests {
     /// A pack whose character is a quad of three strips, each drawn through a material without an outline
     /// that binds its own texture as its base colour, cooked as a tail and [`STREAMED_ABOVE`] levels.
     fn streamed_pack() -> Vec<u8> {
+        streamed_strips(3)
+    }
+
+    fn streamed_strips(count: u8) -> Vec<u8> {
         use sapphire_assets::material::Outline;
         use sapphire_assets::mesh::SlotMaterial;
         let mut assets = Vec::new();
         let (mut vertices, mut indices, mut submeshes, mut slots) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for strip in 0..3u8 {
+        for strip in 0..count {
             let texture = streamed(strip);
             let (tail, levels) = streamed_cooked(strip);
             assets.push(packed(texture, AssetKind::Texture, &tail));
@@ -9522,16 +9969,16 @@ mod tests {
                 ..AnimeCharacterMaterial::default()
             };
             let material = Material::from_document(&document, &swizzles).expect("a valid material");
-            let material_id = AssetId::from_bytes([0x78 + strip; 16]);
+            let material_id = AssetId::from_bytes([0xc0 + strip; 16]);
             let bytes = material.to_cooked().expect("cooked");
             assets.push(packed_with(material_id, AssetKind::Material, &bytes, vec![texture]));
-            // A strip a third of a 2 m square, its texture once across it.
-            let x = -1.0 + 2.0 * f32::from(strip) / 3.0;
+            // A strip of a 2 m square, its texture once across it.
+            let x = -1.0 + 2.0 * f32::from(strip) / f32::from(count);
             let first = vertices.len() as u32;
             for (dx, y, u, v) in [
                 (0.0, 0.0, 0.0, 1.0),
-                (2.0 / 3.0, 0.0, 1.0, 1.0),
-                (2.0 / 3.0, 2.0, 1.0, 0.0),
+                (2.0 / f32::from(count), 0.0, 1.0, 1.0),
+                (2.0 / f32::from(count), 2.0, 1.0, 0.0),
                 (0.0, 2.0, 0.0, 0.0),
             ] {
                 vertices.push(Vertex {
@@ -9554,7 +10001,7 @@ mod tests {
             slots.push(slot);
         }
         let mesh = Mesh::from_vertices(&vertices, indices, submeshes, slots, PositionFormat::Unorm16);
-        let materials = (0..3).map(|strip| AssetId::from_bytes([0x78 + strip; 16])).collect();
+        let materials = (0..count).map(|strip| AssetId::from_bytes([0xc0 + strip; 16])).collect();
         assets.push(packed_with(MESH, AssetKind::Mesh, &mesh.to_cooked().expect("cooked"), materials));
         write_pack(assets).expect("a pack")
     }
@@ -9579,6 +10026,72 @@ mod tests {
             let on_gpu: u64 = states.iter().map(|state| streamed_bytes(state.resident)).sum();
             assert!(stats.resident >= on_gpu, "{stats:?}");
             stats
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn smaller_texture_pools_wait_for_bounded_lowers() {
+        use sapphire_render::quality::{TierId, TierTable};
+        let mut tier = TierTable::shipped().get(TierId::MobileLow).clone();
+        tier.texture_pool_mib = 1;
+        for count in [31, 32, 33, 40] {
+            let mut stage = Stage::over_pack_with(streamed_strips(count), |content, _, _, mesh, bounds| {
+                content.keep_textures_whole([mesh]);
+                Scene::with_character(mesh, bounds, false)
+            });
+            let content = &mut stage.content;
+            content.set_texture_streaming(true);
+            let original = content.server.budgets().resident(AssetKind::Texture);
+            for preparing in [false, true] {
+                content.update(&mut stage.renderer, &stage.gpu);
+                content.finish_texture_levels(&mut stage.renderer, &stage.gpu);
+                assert_eq!(content.texture_bytes(), u64::from(count) * streamed_bytes(0));
+                let target = if preparing {
+                    assert!(!content.prepare_tier_pool(Some(&tier)));
+                    1 << 20
+                } else {
+                    content.set_texture_pool(Some(1 << 19));
+                    1 << 19
+                };
+                content.open_textures_as_arrival();
+                for step in 0..4 {
+                    let before = content.texture_levels().filter(|(_, state)| state.resident == 0).count();
+                    content.update(&mut stage.renderer, &stage.gpu);
+                    let stats = content.texture_streaming_stats();
+                    let after = content.texture_levels().filter(|(_, state)| state.resident == 0).count();
+                    assert!(before.saturating_sub(after) <= crate::texture_levels::MAX_LOWERS);
+                    let server = &content.server;
+                    assert_eq!(stats.pool, server.budgets().resident(AssetKind::Texture));
+                    assert!(stats.resident <= stats.pool && content.texture_bytes() <= stats.pool);
+                    assert!(server.in_use(AssetKind::Texture) <= stats.pool);
+                    assert_eq!(stats.tails_over_pool, 0);
+                    if step == 0 && (count == 40 || !preparing && count == 33) {
+                        assert_eq!(stats.pool, original);
+                        assert_eq!(stats.pending_pool, Some(target));
+                        assert!(stats.lowers_waiting > 0);
+                        assert_eq!(stats.started, 0);
+                    }
+                    if preparing && content.prepare_tier_pool(Some(&tier)) {
+                        content.set_tier(&tier);
+                    }
+                    if content.texture_streaming_stats().pending_pool.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(content.texture_streaming_stats().pool, target);
+                content.end_texture_arrival();
+                if !preparing {
+                    content.set_texture_pool(None);
+                    assert_eq!(content.texture_streaming_stats().pool, original);
+                }
+            }
+            content.set_texture_streaming(false);
+            content.set_texture_pool(Some(1 << 23));
+            content.set_tier(&tier);
+            assert_eq!(content.server.budgets().resident(AssetKind::Texture), 1 << 23);
+            content.set_texture_pool(None);
+            assert_eq!(content.server.budgets().resident(AssetKind::Texture), 1 << 20);
         }
     }
 
@@ -9674,7 +10187,13 @@ mod tests {
         // Off, as captures run: every texture whole, the stand-in's policy.
         stage.content.set_texture_streaming(false);
         stage.frames_until(|stage| stage.content.texture_levels().all(|(_, state)| state.resident == 0));
-        assert!(!stage.content.texture_streaming_stats().streaming);
+        let stats = stage.content.texture_streaming_stats();
+        assert!(!stats.streaming);
+        assert_eq!((stats.wanted, stats.pool, stats.lowers_waiting), (0, 0, 0));
+        assert_eq!(stats.resident, 3 * streamed_bytes(0));
+        stage.content.set_texture_streaming(true);
+        stage.frame();
+        assert!(stage.content.texture_streaming_stats().wanted > 0);
     }
 
     /// m5-plan M5: a frame's work is bounded by counts, not by a clock. With a raise budget smaller than any
@@ -10121,7 +10640,8 @@ impl ComingWater {
             .filter_map(|body| body.look.material)
             .chain(sea.and_then(|(sea, _)| sea.material))
             .map(|material| server.load_with(material, priority))
-            .collect::<Result<_, _>>();
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())?;
         // And the sea's coast (M6 H2), uploaded as it comes.
         let meshes = (water.iter().map(|body| body.mesh))
             .chain(sea.and_then(|(sea, _)| sea.coast))
@@ -10129,7 +10649,7 @@ impl ComingWater {
             .collect::<Result<_, _>>();
         Ok(Self {
             meshes: meshes.map_err(|error| error.to_string())?,
-            materials: materials.map_err(|error| error.to_string())?,
+            materials,
             looks: water_looks(water),
             twin,
             sea,

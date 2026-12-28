@@ -30,6 +30,7 @@ use sapphire_time::Stopwatch;
 
 mod foliage_cook;
 mod refusing_cook;
+mod water_cook;
 
 const PLAYER: &str = include_str!("../../../content/combat/player/player.moves.ron");
 const SLICE: &str = include_str!("../../../crates/sapphire_moves/test_content/slice.moves.ron");
@@ -3371,6 +3372,44 @@ fn on_the_grove(dir: &TestDir, cooked: bool) -> (Harness<'static, Editor>, folia
     (harness, grove)
 }
 
+#[test]
+fn the_brush_button_starts_with_something_the_zone_has() {
+    use sapphire_editor::brush::Paints;
+    for terrain in [true, false] {
+        let dir = TestDir::new("brush_toggle");
+        let grove = foliage_cook::Grove::on_terrain(&dir.0);
+        let zone = grove.foliage.with_file_name("grove.zone.ron");
+        let mut harness = harness(&zone);
+        let editor = harness.state_mut();
+        editor.documents_mut().set_roots(vec![grove.root.clone()]);
+        editor.documents_mut().rescan().expect("a look");
+        if !terrain {
+            editor
+                .run(Command::SetProperty { path: "terrain".to_owned(), value: "None".to_owned() })
+                .expect("foliage only");
+        }
+        editor.run(Command::OpenPane(Pane::Zone)).expect("zone pane");
+        harness.run_steps(3);
+        press(&mut harness, "Brush");
+        let brush = harness.state().brush().expect("the brush is up");
+        assert_eq!(matches!(brush.paints, Paints::Terrain(_)), terrain);
+    }
+}
+
+#[test]
+fn the_next_rule_name_skips_wall_strokes() {
+    let dir = TestDir::new("rule_wall");
+    let text = foliage_cook::with_rule_wall();
+    let grove = foliage_cook::Grove::with(&dir.0, &text);
+    let mut harness = harness(&grove.foliage);
+    harness.state_mut().run(Command::OpenPane(Pane::Foliage)).expect("foliage pane");
+    harness.run_steps(3);
+    press(&mut harness, "Add a rule");
+    assert!(text_of(&harness).contains(r#"name: "rule 4""#), "{:?}", harness.state().notice());
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), text);
+}
+
 /// A rule's density typed on the foliage pane is one step of undo (M6 G7).
 #[test]
 fn a_foliage_rules_density_typed_is_one_step_of_undo() {
@@ -3953,4 +3992,151 @@ fn escape_mid_turn_takes_the_key_lights_dial_back() {
     assert_eq!(text_of(&harness), LOOKDEV_RIGS, "the rest of the turn writes nothing");
     assert_eq!(harness.state().current().expect("the rigs").document().history(), (0, 0));
     assert!(!harness.state().current().expect("the rigs").in_gesture());
+}
+
+fn water_pane(editor: Editor) -> Harness<'static, Editor> {
+    let mut harness = Harness::builder()
+        .with_size((2400.0, 1700.0))
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui), editor);
+    harness.state_mut().run(Command::OpenPane(Pane::Water)).expect("pane");
+    harness.run_steps(4);
+    harness
+}
+
+#[test]
+fn displaying_water_leaves_the_river_and_wave_directions_alone() {
+    let dir = TestDir::new("water_display");
+    let shore = water_cook::Shore::new(&dir.0);
+    let wide = water_cook::ZONE.replace("width: 4.0", "width: 120.0").replace("width: 5.0", "width: 1024.0");
+    let material =
+        water_cook::MATERIAL.replace("(1.0, 0.0)", "(1.0, -0.0002)").replace("(0.0, 1.0)", "(1.0, -0.0001)");
+    fs::write(&shore.zone, &wide).expect("river");
+    fs::write(&shore.material, &material).expect("material");
+    let mut harness = water_pane(water_cook::editor(&shore));
+    harness.get_by_label("brook (river)").click();
+    harness.run_steps(4);
+    assert_eq!(text_of(&harness), wide);
+    let editor = harness.state_mut();
+    editor
+        .run(Command::SetProperty {
+            path: r#"water["brook"].shape.points[0].width"#.into(),
+            value: "130.0".into(),
+        })
+        .expect("widen");
+    editor.run(Command::Undo).expect("undo");
+    harness.run_steps(3);
+    assert_eq!(text_of(&harness), wide);
+    assert!(harness.state().history_labels().1.is_some());
+    harness.get_by_label("pond (lake)").click();
+    harness.run_steps(4);
+    harness.get_by_label("Shape its waves: pond.material.ron").click();
+    harness.run_steps(4);
+    assert_eq!(text_of(&harness), material);
+    assert!(!harness.state().is_dirty());
+    harness.get_by_label("Place it here").click();
+    harness.run_steps(4);
+    assert!(text_of(&harness).contains("pond probe"));
+    harness.state_mut().run(Command::Undo).expect("undo");
+    assert_eq!(text_of(&harness), wide);
+    assert!(!harness.state().is_dirty());
+}
+
+#[test]
+fn typing_a_heading_does_not_feed_back_rounded_components() {
+    use sapphire_assets::{AssetId, material::WaterMaterial};
+    let dir = TestDir::new("water_heading");
+    let shore = water_cook::Shore::new(&dir.0);
+    let material = water_cook::MATERIAL.replace("(1.0, 0.0)", "(0.0003, 0.0)");
+    fs::write(&shore.material, &material).expect("material");
+    let mut editor = water_cook::editor(&shore);
+    editor.run(Command::Open(shore.material)).expect("material");
+    let mut harness = water_pane(editor);
+    let field = By::new().role(Role::SpinButton);
+    harness
+        .get_all(field.clone())
+        .find(|node| node.accesskit_node().numeric_value() == Some(0.0) && node.rect().center().x < 650.0)
+        .expect("heading")
+        .click();
+    harness.run_steps(3);
+    for key in ["1", "2", "3", ".", "4"] {
+        harness.get_all(field.clone()).find(|node| node.is_focused()).expect("heading").type_text(key);
+        harness.run_steps(2);
+    }
+    harness.key_press(Key::Enter);
+    harness.run_steps(3);
+    let id = AssetId::from_text(water_cook::MATERIAL_ID);
+    let wave = harness
+        .state()
+        .documents()
+        .get::<WaterMaterial>(id)
+        .expect("material")
+        .value()
+        .expect("reads")
+        .waves
+        .gerstner[0]
+        .direction;
+    assert!((sapphire_editor::water::heading(wave) - 123.4).abs() < 0.05);
+    assert!((wave[0].hypot(wave[1]) - 0.0003).abs() < 1e-9);
+    assert!(harness.state().water_problems().is_empty());
+    harness.state_mut().run(Command::Undo).expect("undo");
+    assert_eq!(text_of(&harness), material);
+}
+
+#[test]
+fn the_water_pane_can_start_from_a_dry_zone() {
+    use sapphire_editor::commands::Picked;
+    use sapphire_zone::{WaterShape, ZoneDocument};
+    let dir = TestDir::new("dry_zone");
+    let shore = water_cook::Shore::new(&dir.0);
+    fs::write(&shore.zone, water_cook::DRY).expect("zone");
+    let mut harness = water_pane(water_cook::editor(&shore));
+    let click = |harness: &mut Harness<'static, Editor>, label: &str| {
+        harness.get_by_label(label).click();
+        harness.run_steps(4);
+    };
+    let read =
+        |harness: &Harness<'static, Editor>| ZoneDocument::from_ron(&text_of(harness)).expect("valid zone");
+    click(&mut harness, "Add lake");
+    assert!(matches!(read(&harness).water[0].shape, WaterShape::Lake { .. }));
+    click(&mut harness, "water1 (lake)");
+    harness.get_all_by_value("Choose water material").next().expect("material picker").click();
+    harness.run_steps(4);
+    click(
+        &mut harness,
+        &shore.material.strip_prefix(&shore.root).expect("relative path").display().to_string(),
+    );
+    assert_eq!(
+        read(&harness).water[0].material,
+        Some(sapphire_assets::AssetId::from_text(water_cook::MATERIAL_ID))
+    );
+    click(&mut harness, "Make river");
+    let river = text_of(&harness);
+    click(&mut harness, "Extend river");
+    let WaterShape::River { points } = &read(&harness).water[0].shape else { panic!("river") };
+    assert_eq!(points.len(), 3);
+    assert_eq!((points[2].at, points[2].width, points[2].speed), ([24.0, 0.0, 0.0], 4.0, 1.0));
+    harness.state_mut().run(Command::Undo).expect("undo");
+    assert_eq!(text_of(&harness), river);
+    harness
+        .state_mut()
+        .run(Command::SelectObjects(vec![Picked {
+            document: shore.zone,
+            path: r#"instances["boat"]"#.to_owned(),
+        }]))
+        .expect("select boat");
+    harness.run_steps(4);
+    for on in [true, false, true] {
+        click(&mut harness, "Float selected instance");
+        assert_eq!(
+            read(&harness).instances[0].floats,
+            on.then_some(sapphire_zone::Floats { size: 1.0, tether: 0.0 })
+        );
+    }
+    harness.state_mut().run(Command::Open(shore.material)).expect("material");
+    harness.run_steps(4);
+    for label in ["Add to the gerstner waves", "Add to the detail normals"] {
+        click(&mut harness, label);
+        assert!(harness.state().water_problems().is_empty());
+    }
 }

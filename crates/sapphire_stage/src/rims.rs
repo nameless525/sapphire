@@ -208,7 +208,10 @@ pub(crate) fn panels(bounds: [[f32; 3]; 2], camera: &OrbitCamera) -> [(Panel, Ma
 
 /// Uploads the figure, the `character` without its pedestal, and the backdrop's two panels, each
 /// with its embedded material.
-pub(crate) fn upload_rig(renderer: &mut Renderer, character: &Mesh) -> Result<RimRigMeshes, AppInitError> {
+pub(crate) fn upload_rig(
+    renderer: &mut Renderer,
+    character: &mut Mesh,
+) -> Result<RimRigMeshes, AppInitError> {
     Ok(RimRigMeshes {
         figure: studio::upload_figure(renderer, character)?,
         dark: studio::upload(renderer, &panel_mesh(Panel::Dark))?,

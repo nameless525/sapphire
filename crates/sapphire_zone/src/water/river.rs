@@ -229,7 +229,19 @@ impl WaterSite {
 }
 
 impl ArchivedCookedRiver {
-    /// Checks everything a reader leans on against its river's `points` count: a stretch for each pair of them,
+    /// Compare with the original points, as the cook and the simulation do. A rounded
+    /// slope can lie on the other side of the threshold.
+    pub(crate) fn validate_points(&self, points: &[super::ArchivedRiverPoint]) -> Result<(), String> {
+        self.validate(points.len())?;
+        for (index, (stretch, pair)) in self.stretches.iter().zip(points.windows(2)).enumerate() {
+            if stretch.fall != stretch_falls(pair[0].to_native().at, pair[1].to_native().at) {
+                return Err(format!("stretch {index}: its fall flag disagrees with the river"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the reading's structure against its river's `points` count: a stretch for each pair of them,
     /// each finite, a unit way, a current's speeds and running on along the river from 0; its falls exactly the
     /// runs of its stretches flagged steep, in order, with their places finite and within the zone's reach; at
     /// most [`MAX_SITES`] sites, each within the zone's reach with a strength over 0 and at most 1.

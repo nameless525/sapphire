@@ -98,7 +98,7 @@ pub fn stroke(
     if let Edit::Paint(layer) = edit {
         check_layer(documents, &document, layer, "edit")?;
     }
-    let reached = reached(documents, &document, |side| brush.cells(side))?;
+    let reached = reached(documents, terrain, &document, |side| brush.cells(side))?;
     let writes =
         edit::stroke(&reached.tiles, document.heights, edit, brush).map_err(|error| error.to_string())?;
     reached.write(documents, edit.label(), writes)
@@ -116,7 +116,7 @@ pub fn stroke_cover(
 ) -> Result<Stroked, String> {
     stroke.check()?;
     let document = read(documents, terrain)?;
-    let reached = reached(documents, &document, |side| edit::cells_under(stroke, side))?;
+    let reached = reached(documents, terrain, &document, |side| edit::cells_under(stroke, side))?;
     let writes = edit::stroke_cover(&reached.tiles, stroke, cover).map_err(|error| error.to_string())?;
     reached.write(documents, label, writes)
 }
@@ -131,18 +131,43 @@ struct Reached {
 /// Opens the tiles of terrain `document` at the cells `cells` gives for their side, those it names.
 fn reached(
     documents: &mut DocumentSet,
+    terrain: AssetId,
     document: &TerrainDocument,
     cells: impl FnOnce(u32) -> Vec<CellCoord>,
 ) -> Result<Reached, String> {
     let named: BTreeMap<CellCoord, AssetId> = document.tiles_by_cell().into_iter().collect();
-    let first = *named.values().next().ok_or("the terrain names no tiles yet: write them first")?;
-    open_tile(documents, first)?;
-    let side = tile_of(documents, first)?.side;
+    if named.is_empty() {
+        return Err("the terrain names no tiles yet: write them first".to_owned());
+    }
+    // Standalone documents have no grid. Prefer an open tile, falling back to a readable
+    // file without opening an unrelated tile as a document.
+    let side = if let Ok(grid) = grid_of(documents, terrain) {
+        document.check_grid(grid).map_err(|error| error.to_string())?
+    } else {
+        named
+            .values()
+            .find_map(|&id| TileFile::read(documents.binary(id)?.bytes()).ok())
+            .or_else(|| {
+                named.values().find_map(|&id| {
+                    let path = documents.sidecars().source_of(id)?;
+                    TileFile::read(&std::fs::read(path).ok()?).ok()
+                })
+            })
+            .ok_or("the terrain has no readable tile to determine its size")?
+            .side
+    };
     let mut reached = Reached { side, tiles: BTreeMap::new(), ids: BTreeMap::new() };
     for cell in cells(side) {
         let Some(&id) = named.get(&cell) else { continue };
         open_tile(documents, id)?;
-        reached.tiles.insert(cell, tile_of(documents, id)?);
+        let tile = tile_of(documents, id)?;
+        if tile.side != side {
+            return Err(format!(
+                "cell ({}, {})'s tile has {} samples a side, expected {side}",
+                cell.x, cell.z, tile.side
+            ));
+        }
+        reached.tiles.insert(cell, tile);
         reached.ids.insert(cell, id);
     }
     Ok(reached)

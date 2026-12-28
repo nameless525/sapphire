@@ -14,6 +14,7 @@ use std::time::Duration;
 use crate::LOG_TARGET;
 use crate::content::{self, Content, LaidWeather, UploadWatcher};
 use crate::material_overrides::MaterialOverrides;
+use crate::readback::Readback;
 use crate::scene::Scene;
 use crate::show::SceneShow;
 use sapphire_assets::AssetId;
@@ -49,7 +50,7 @@ pub struct FrameLaps {
     pub physics: Duration,
     /// The arena following the steps, and their cues fired: effects spawned and moved.
     pub cues: Duration,
-    /// The before-loading hook, `Content::update` and `Scene::follow_content`.
+    /// Loading, following content, graph setup and the hooks through `FrameHooks::after_steps`.
     pub content: Duration,
     /// `Scene::animate`.
     pub(crate) animation: Duration,
@@ -656,6 +657,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         let change = &mut self.tier_change;
         if change.build.as_ref().map(|(id, _)| *id) != wanted {
             change.build = None;
+            self.content.prepare_tier_pool(None);
         }
         if change.failed != wanted {
             change.failed = None;
@@ -742,8 +744,10 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         if !self.tier_change_ready() || self.renderer.is_warming() {
             return None;
         }
-        let (id, build) = self.tier_change.build.take().expect("ready");
+        let id = self.tier_change.build.as_ref().expect("ready").0;
         if self.quality.wanted_tier() != Some(id) {
+            self.tier_change.build = None;
+            self.content.prepare_tier_pool(None);
             return None;
         }
         let errors = self.gpu.errors().saturating_sub(self.tier_change.errors_at_build);
@@ -751,8 +755,14 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
             // What it built may be what the device refused: the live renderer is the one it has.
             tracing::warn!(target: LOG_TARGET, tier = id.name(), errors, "the device reported errors as a tier's renderer built; the tier stays");
             self.tier_change.failed = Some(id);
+            self.tier_change.build = None;
+            self.content.prepare_tier_pool(None);
             return None;
         }
+        if !self.content.prepare_tier_pool(Some(self.quality.table().get(id))) {
+            return None;
+        }
+        let (_, build) = self.tier_change.build.take().expect("ready");
         let previous = self.quality.change_tier(self.ladder_clock.now)?;
         let grid = self.content.zone_probe_grid();
         match self.renderer.take_tier(build, grid) {
@@ -770,6 +780,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
             }
             Err(refused) => {
                 self.quality.restore(previous);
+                self.content.prepare_tier_pool(None);
                 if matches!(refused, TierRefused::Stale | TierRefused::Warming) {
                     // Built before the live renderer's latest pipelines: the next frame builds it again.
                     tracing::debug!(target: LOG_TARGET, tier = id.name(), "a tier's renderer was stale");
@@ -836,7 +847,8 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
 
     /// Renders the scene as it stands into `view` and submits it. `after` adds passes that
     /// run after the renderer's, given the target (a readback, say). `alpha` interpolates
-    /// between the last two fixed steps, as in the windowed app.
+    /// between the last two fixed steps, as in the windowed app. Call [`Scene::end_frame`] after
+    /// the window's frame, or use [`Self::render_capture_frame`] for a standalone capture.
     pub fn render<'f>(
         &'f mut self,
         view: &'f wgpu::TextureView,
@@ -844,6 +856,30 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         after: impl FnOnce(&mut FrameGraph<'f>, TextureId),
     ) -> Result<(), AppInitError> {
         self.render_frame(view, false, alpha, after).map(|_| ())
+    }
+
+    /// Render one complete offscreen frame, optionally copying its pixels for readback. This also
+    /// ends the scene frame on a failed copy or submission. Window subframes use [`Self::render`].
+    pub fn render_capture_frame(
+        &mut self,
+        view: &wgpu::TextureView,
+        alpha: f32,
+        readback: Option<&Readback>,
+    ) -> Result<(), AppInitError> {
+        let mut copy = Ok(());
+        let rendered = self.render(view, alpha, |graph, target| {
+            if let Some(readback) = readback {
+                copy = readback.try_record(graph, target).map_err(AppInitError::msg);
+            }
+        });
+        self.scene.end_frame();
+        rendered.and(copy)
+    }
+
+    /// Prepare one complete offscreen frame without drawing, including scene cleanup.
+    pub fn skip_capture_frame(&mut self, alpha: f32) {
+        self.skip_frame(alpha);
+        self.scene.end_frame();
     }
 
     /// Tells the content which meshes' textures are held whole this frame (the character's and those the
@@ -925,7 +961,6 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         self.follow_whole_textures();
         self.content.update(&mut self.renderer, &self.gpu);
         self.scene.follow_content(&mut self.content, &mut *self.show);
-        self.laps.content += laps.lap();
         // Reload/live link can change debug CVars, so inspect them after applying it.
         let discard_output = discard_output
             && self.history_only_capture
@@ -955,7 +990,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         // measures its own way, and fixed steps are run outside this).
         let mut stopwatch = (H::TOOLS && self.hooks.overlay_visible()).then(Stopwatch::start);
         self.hooks.after_steps(&*self.show, &self.scene);
-        laps.lap();
+        self.laps.content += laps.lap();
         let mut scope = AllocScope::begin();
         self.scene.animate(&self.content, alpha, &mut *self.show);
         self.laps.animation += laps.lap();

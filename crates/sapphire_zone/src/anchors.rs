@@ -22,7 +22,7 @@ use sapphire_core::Name;
 use serde::{Deserialize, Serialize};
 
 use crate::cooked::{ArchivedZoneSimulation, check_ids};
-use crate::document::{ZoneError, check_finite, check_names, check_position};
+use crate::document::{ZoneError, check_distinct, check_finite, check_names, check_position};
 
 /// The most anchors a zone may hold: a grapple's press weighs every one within its reach, by distance alone
 /// before any cast.
@@ -128,7 +128,7 @@ fn check_facing([yaw, within]: [f32; 2]) -> Result<(), String> {
 }
 
 /// A checked document's anchors, cooked, by ascending ID.
-pub(crate) fn cook(anchors: &[GrappleAnchor]) -> Vec<CookedAnchor> {
+pub(crate) fn cook(anchors: &[GrappleAnchor]) -> Result<Vec<CookedAnchor>, ZoneError> {
     let mut cooked: Vec<CookedAnchor> = anchors
         .iter()
         .map(|anchor| CookedAnchor {
@@ -140,7 +140,8 @@ pub(crate) fn cook(anchors: &[GrappleAnchor]) -> Vec<CookedAnchor> {
         })
         .collect();
     cooked.sort_unstable_by_key(|anchor| anchor.id);
-    cooked
+    check_distinct("anchors", &cooked, |entry| (entry.id, &entry.name))?;
+    Ok(cooked)
 }
 
 /// Whether a cooked zone's anchors are ones a cook would write, whatever wrote them.

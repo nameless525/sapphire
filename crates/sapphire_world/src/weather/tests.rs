@@ -8,6 +8,10 @@ use sapphire_zone::{
 };
 
 use super::*;
+use crate::tod;
+#[path = "reference.rs"]
+mod reference;
+use reference::{Reference, shares_of};
 
 const NAMES: [&str; 12] = [
     "clear",
@@ -578,78 +582,6 @@ const DAY_SECONDS: f64 = 24.0 * 900.0;
 /// Frames of 50 ms.
 const FRAME: f64 = 0.05;
 
-fn shares_of(weather: Weather) -> [f64; 5] {
-    [weather.wetness, weather.puddles, weather.snow, weather.sand, weather.ice].map(f64::from)
-}
-
-/// The CPU reference: the shares' differential equations written out again from the module docs, each
-/// share's rate `(target - share) / τ`, integrated by fourth-order Runge-Kutta in steps of 5 ms. It shares
-/// no code with the integrator: not its couplings, its drying or its closed form.
-struct Reference {
-    shares: [f64; 5],
-}
-
-impl Reference {
-    fn rates(state: Option<&WeatherState>, shares: [f64; 5]) -> [f64; 5] {
-        use sapphire_tod::weather::{ShareKey, TemperatureKey};
-        let key = state.and_then(|state| state.accumulation).unwrap_or_default();
-        let pair = |share: Option<ShareKey>| {
-            share.map_or((0.0, 0.0), |share| (f64::from(share.target), f64::from(share.rise)))
-        };
-        let (mut wet, mut puddles, mut snow, sand, mut ice) =
-            (pair(key.wetness), pair(key.puddles), pair(key.snow), pair(key.sand), pair(key.ice));
-        let temperature = state.and_then(|state| state.temperature).unwrap_or(TemperatureKey::Mild);
-        let freezing = temperature == TemperatureKey::Freezing;
-        if matches!(temperature, TemperatureKey::Warm | TemperatureKey::Mild) {
-            if snow.0 > wet.0 {
-                wet = snow;
-            }
-            snow = (0.0, 0.0);
-        }
-        if freezing {
-            for water in [wet, puddles] {
-                if water.0 > ice.0 {
-                    ice = water;
-                }
-            }
-            (wet, puddles) = ((0.0, 0.0), (0.0, 0.0));
-        }
-        if shares[2] > 0.5 {
-            puddles = (0.0, 0.0);
-        }
-        let sand_drying = if wet.0 > 0.0 { wet.1.min(1_800.0) } else { 1_800.0 };
-        let targets = [wet, puddles, snow, sand, ice];
-        let drying = [180.0, 900.0, 1_200.0, sand_drying, 900.0];
-        std::array::from_fn(|share| {
-            let ((target, rise), now) = (targets[share], shares[share]);
-            if target > now {
-                (target - now) / rise
-            } else if target < now && !(freezing && (share == 2 || share == 4)) {
-                (target - now) / drying[share]
-            } else {
-                0.0
-            }
-        })
-    }
-
-    fn advance(&mut self, state: Option<&WeatherState>, seconds: f64) {
-        let steps = (seconds / 0.005).round().max(1.0) as u32;
-        let h = seconds / f64::from(steps);
-        let add = |a: [f64; 5], b: [f64; 5], scale: f64| -> [f64; 5] {
-            std::array::from_fn(|i| a[i] + b[i] * scale)
-        };
-        for _ in 0..steps {
-            let s = self.shares;
-            let k1 = Self::rates(state, s);
-            let k2 = Self::rates(state, add(s, k1, h / 2.0));
-            let k3 = Self::rates(state, add(s, k2, h / 2.0));
-            let k4 = Self::rates(state, add(s, k3, h));
-            self.shares =
-                std::array::from_fn(|i| s[i] + h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]));
-        }
-    }
-}
-
 /// The scripted day played frame by frame from midnight to noon: the shares stay within 1e-4 of the CPU
 /// reference at every frame, through every coupling; and at each check a zone arriving (`set_plan`) and a
 /// load (a system made new) re-warm to the shares the played day reached, within 1e-4.
@@ -810,6 +742,32 @@ fn a_restore_after_a_new_plan_keeps_the_arrival() {
         assert_eq!(system.blend(), fresh.blend(), "{previewed} frames: the new zone's weather");
         assert_eq!(system.shares(), fresh.shares(), "{previewed} frames: re-warmed as it arrives");
     }
+}
+
+#[test]
+fn a_trip_under_a_preview_arrives_at_the_gameplay_camera_even_at_the_same_hour() {
+    let document = default_weather();
+    let (rain, snow) = (index(&document, "rain"), index(&document, "snow"));
+    let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(rain)));
+    let at = clock(0.0, DAY_SECONDS);
+    system.resolve(at, Vec3::ZERO, None);
+    let hold = system.hold();
+    let region = WeatherRegion {
+        shape: VolumeShape::Sphere { center: Vec3::ZERO, radius: 5.0 },
+        priority: 0,
+        state: snow,
+    };
+    let plan = WeatherPlan::new(WeatherSchedule::always(rain), vec![region]);
+    system.set_plan(Arc::clone(&document), Some(plan.clone()));
+    system.resolve(at, Vec3::ZERO, None);
+    assert_eq!(system.stats().state, Some(snow));
+    system.restore(&hold);
+    let gameplay = Vec3::X * 10.0;
+    system.resolve(at, gameplay, None);
+    let mut fresh = WeatherSystem::new(document, Some(plan));
+    fresh.resolve(at, gameplay, None);
+    assert_eq!(system.blend(), fresh.blend());
+    assert_eq!(system.shares(), fresh.shares());
 }
 
 /// Every rate is in world seconds: a world clock running twice as fast reaches the same shares in half
@@ -1022,6 +980,22 @@ fn lightning_may_strike_by_any_state_that_could_show() {
     system.set_override(None).expect("none");
     system.set_tool(Some(WeatherBlend::settled(storm))).expect("a state");
     assert!(system.may_strike(), "the tool's");
+}
+
+#[test]
+fn a_released_storm_stays_declared_until_the_transition_ends() {
+    let document = default_weather();
+    let (clear, storm) = (index(&document, "clear"), index(&document, "storm"));
+    let mut system = WeatherSystem::new(document, Some(WeatherPlan::always(clear)));
+    system.set_override(Some(WeatherOverride { state: storm, seconds: None })).unwrap();
+    system.resolve(clock(0.0, DAY_SECONDS), Vec3::ZERO, None);
+    system.set_override(None).unwrap();
+    for t in [0.0, FRAME] {
+        system.resolve(clock(t, DAY_SECONDS), Vec3::ZERO, None);
+        assert!(system.may_strike() && system.may_precipitate() && system.may_storm());
+    }
+    system.resolve(clock(120.0, DAY_SECONDS), Vec3::ZERO, None);
+    assert!(!system.may_strike() && !system.may_precipitate() && !system.may_storm());
 }
 
 /// The air may turn cold by any state that could show (M6 Y7), as lightning may strike: the plan's, the override's,
@@ -1595,4 +1569,63 @@ fn a_scrub_on_adjacent_slots_keeps_the_immediately_outgoing_state() {
             WeatherBlend { from: Some(from), to, weight: 0.0 }
         );
     }
+}
+
+#[test]
+fn regional_bounds_follow_the_contribution_to_the_lightning_rate() {
+    let document = default_weather();
+    let [clear, storm] = ["clear", "storm"].map(|name| index(&document, name));
+    let system = |base, state| {
+        let region = WeatherRegion {
+            shape: VolumeShape::Sphere { center: Vec3::ZERO, radius: 1.0 },
+            priority: 0,
+            state,
+        };
+        let plan = WeatherPlan::new(WeatherSchedule::always(base), vec![region]);
+        WeatherSystem::new(Arc::clone(&document), Some(plan))
+    };
+    let at = |seconds| clock(seconds, 86_400.0);
+    let outside = Vec3::splat(10.0);
+    let mut schedule = system(storm, clear);
+    let rate = schedule.resolve(at(0.0), outside, None).lightning;
+    assert!(rate > 0.0);
+    assert_eq!(schedule.resolve(at(1.0), Vec3::ZERO, None).lightning, rate);
+    assert!(schedule.stats().region.is_some());
+    assert!(schedule.lightning_region(0.5).is_none(), "still the schedule's strike");
+    let mut regional = system(clear, storm);
+    regional.resolve(at(0.0), Vec3::ZERO, None);
+    regional.resolve(at(1.0), outside, None);
+    assert!(regional.lightning_region(0.5).is_some(), "still the region's strike");
+    let halfway = 1.0 + 0.5 * f64::from(document.seconds(storm, clear));
+    regional.resolve(at(halfway), outside, Some(("storm", 0.5)));
+    // One half regional under a half-weight shot. Of three quarters total
+    // one quarter comes from the region, i.e. one strike in three.
+    assert!(regional.lightning_region(0.33).is_some());
+    assert!(regional.lightning_region(0.34).is_none());
+    regional.resolve(at(halfway), Vec3::ZERO, None);
+    assert!(regional.lightning_region(0.99).is_some(), "also after reversal");
+}
+
+#[test]
+fn replacing_or_cancelling_a_queue_quickens_the_pair_only_once() {
+    let doc = default_weather();
+    let [clear, rain, snow, grey] = ["clear", "rain", "snow", "overcast"].map(|name| index(&doc, name));
+    let mut system = WeatherSystem::new(Arc::clone(&doc), Some(WeatherPlan::always(clear)));
+    let at = |seconds| clock(seconds, 86400.0);
+    system.resolve(at(0.0), Vec3::ZERO, None);
+    system.set_override(Some(WeatherOverride { state: rain, seconds: Some(10.0) })).expect("rain");
+    system.resolve(at(0.0), Vec3::ZERO, None);
+    system.resolve(at(6.0), Vec3::ZERO, None);
+    let weight = system.blend().expect("blending").weight;
+    for state in [snow, grey, rain, snow, grey, snow] {
+        system.set_override(Some(WeatherOverride { state, seconds: None })).expect("known");
+        system.resolve(at(6.0), Vec3::ZERO, None);
+        assert_eq!(system.world.expect("pair").seconds, 2.5);
+        assert_eq!(system.blend().expect("blending").weight, weight);
+    }
+    system.set_override(Some(WeatherOverride { state: clear, seconds: Some(10.0) })).expect("reverse");
+    system.resolve(at(6.0), Vec3::ZERO, None);
+    let reversed = system.world.expect("pair");
+    assert_eq!((reversed.to.state, reversed.seconds), (Some(clear), 10.0));
+    assert!(!reversed.accelerated);
 }

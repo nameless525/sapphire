@@ -291,12 +291,12 @@ fn walk(
         stage.show.drive_view(Duration::from_millis(16));
         stage.lose_frames = !draw;
         if !draw {
-            stage.render(&view, 1.0, |_, _| {})?;
+            stage.render_capture_frame(&view, 1.0, None)?;
             stage.lose_frames = false;
             stage.check_gpu()?;
             return Ok(None);
         }
-        stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
+        stage.render_capture_frame(&view, 1.0, Some(&readback))?;
         stage.check_gpu()?;
         let rgba = readback.read(&stage.gpu).map_err(AppInitError::msg)?;
         Ok(Some(Image { width: WIDTH, height: HEIGHT, rgba }))

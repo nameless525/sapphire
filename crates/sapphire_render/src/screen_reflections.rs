@@ -774,7 +774,7 @@ fn build(
                 constants: &[(override_constant::STEPS, f64::from(resolution.steps()))],
                 ..Default::default()
             },
-            cache: None,
+            cache: builds.cache(),
         },
     )
 }
@@ -789,6 +789,87 @@ mod tests {
         assert_eq!(ScreenReflections::Half.size_for((1920, 1080)), Some((960, 540)));
         assert_eq!(ScreenReflections::Quarter.size_for((1921, 1083)), Some((481, 271)));
         assert_eq!(ScreenReflections::Quarter.size_for((1, 1)), Some((1, 1)));
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_reach_fade_follows_travel_and_both_image_edges() {
+        let text = shaders::ShaderFile::ScreenReflections.compiled_in();
+        let fade = &text[text.find("fn edge_fade(").unwrap()..text.find("fn step_jitter(").unwrap()];
+        let reach = text.lines().find(|line| line.starts_with("const REFLECTION_REACH_FADE:")).unwrap();
+        let source = format!("{reach}\n{}", fade.replace("reflections.march.w", &EDGE_FADE.to_string()));
+        // The same point nine tenths of the way along a segment, projected
+        // from 10 m to an endpoint at 8, 10 or 12 m depth.
+        let sample = |end: f32, edge| [0.9 * end / (1.0 + 0.9 * end), 0.1, 1.0 / end, edge];
+        let inputs = [
+            sample(8.0, 0.5),
+            sample(10.0, 0.5),
+            sample(12.0, 0.5),
+            sample(12.0, EDGE_FADE * 0.5),
+            sample(12.0, 0.0),
+        ];
+        let expression = "vec4f(reflection_confidence(vec2f(0.5), vec2f(input.w), input.x, input.y, input.z),
+                                reflection_confidence(vec2f(input.w), vec2f(0.5), input.x, input.y, input.z),
+                                0.0, 0.0)";
+        let results = shaders::evaluate_on_gpu(&source, None, expression, &inputs);
+        for (rgba, expected) in results.iter().zip([0.5, 0.5, 0.5, 0.25, 0.0]) {
+            for value in &rgba[..2] {
+                assert!((value - expected).abs() < 1e-5, "{rgba:?}, expected {expected}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_sea_starts_on_the_visible_scene_ray_and_lakes_keep_their_rest_texel() {
+        let text = shaders::ShaderFile::ScreenReflections.compiled_in();
+        let between = |a: &str, b: &str| &text[text.find(a).unwrap()..text.find(b).unwrap()];
+        let start = between("fn water_start(", "fn reflection_start(")
+            .replace("textureLoad(reflection_water_depth, id, 0)", "reflections.water.z")
+            .replace("rest_normal(vec2<i32>(id), depth)", "up");
+        let source = [
+            between("struct ScreenReflectionUniforms", "// Group 2,"),
+            between("struct ReflectionStart", "fn rest_point("),
+            r#"
+struct Camera {
+    clip_from_world: mat4x4f, world_from_clip: mat4x4f, position: vec3f
+}
+const x = vec4f(1,0,0,0);
+const y = vec4f(0,1,0,0);
+const z = vec4f(0,0,1,0);
+const w = vec4f(0,0,0,1);
+var<private> view: Camera = Camera(mat4x4f(x,y,-w,0.1*z),mat4x4f(x,y,10.*w,-z),vec3f(0));
+var<private> reflections: ScreenReflectionUniforms;
+const REFLECTION_START_FACING: f32 = 0.95;
+fn probe(p: vec4f) -> vec4f {
+    reflections.sizes = vec4f(12,12,p.z,p.z);
+    reflections.water = vec4f(-p.x,1,p.y,100);
+    let scene = vec2f(13.5,17.5) / p.z;
+    let at = water_start(vec2u(6,8), scene);
+    return vec4f(at.uv, at.depth, max(0.2, at.depth));
+}
+"#,
+            &start,
+        ]
+        .join("\n");
+        let values = shaders::evaluate_on_gpu(
+            &source,
+            None,
+            "probe(input)",
+            &[
+                [0.02, 0.0, 24.0, 0.0],
+                [0.125, 0.0, 24.0, 0.0],
+                [0.125, 0.0, 23.0, 0.0],
+                [1.0, 0.3, 24.0, 0.0],
+            ],
+        );
+        assert_eq!(values[0][3], 0.2, "the sea before the near plane leaves the scene depth");
+        for (sample, side) in values[1..3].iter().zip([24.0, 23.0]) {
+            assert!((sample[1] - 17.5 / side).abs() < 1e-5);
+            assert!((sample[3] - 0.1 * (35.0 / side - 1.0) / 0.125).abs() < 1e-5);
+        }
+        assert_eq!(values[3][3], 0.3, "the lake hides the distant sea");
+        assert!((values[3][1] - 8.5 / 12.0).abs() < 1e-5);
     }
 
     #[test]

@@ -396,3 +396,72 @@ fn the_phones_cells_draw_four_materials_where_the_desktops_draw_sixteen() {
         assert!(desktop.zone.placements != phone.zone.placements, "{preset}: the binds are the phones' own");
     }
 }
+
+#[test]
+fn district_probe_counts_are_bounded_before_generation() {
+    let mut district: BenchDistrict = read_document(&dir().join("district.ron")).unwrap();
+    let scale = *district.presets.get(Preset::Ci);
+    let plan = Plan::new(&district, scale.cells);
+    assert_eq!(reflection_probes(&plan, &district.reflections).len(), 24);
+    for spacing in [0.0, -1.0, f32::NAN, f32::INFINITY, 1e-10] {
+        district.reflections.avenue_spacing = spacing;
+        assert!(check(&district, scale).unwrap_err().contains("avenue_spacing"));
+    }
+    district.reflections.avenue_spacing = 16.0;
+    district.reflections.plaza = u32::MAX;
+    assert!(check(&district, scale).unwrap_err().contains("plaza"));
+}
+
+#[test]
+fn sparse_lanterns_can_leave_the_plaza_bare() {
+    let mut district: BenchDistrict = read_document(&dir().join("district.ron")).unwrap();
+    let scale = *district.presets.get(Preset::Ci);
+    let width = Plan::new(&district, scale.cells).plaza().size(0);
+    for spacing in [width * 0.5, width, width + 1.0, 64.0] {
+        district.lanterns.spacing = spacing;
+        check(&district, scale).unwrap();
+        let plan = Plan::new(&district, scale.cells);
+        if spacing >= width {
+            assert!(plan.lights.iter().all(|&at| !plan.plaza().contains(at)));
+        }
+    }
+}
+
+#[test]
+fn generated_probe_grids_must_pass_the_baker_for_both_cooks() {
+    let Generated { district, plan, zone, .. } = generated(Preset::Ci);
+    let mut grid = district.probe_grid;
+    grid.spacing.mobile = 0.0;
+    assert!(probe_grid(&grid, &plan, &zone).unwrap_err().contains("`probe_grid` for mobile"));
+    grid = district.probe_grid;
+    grid.floor = grid.top + 1.0;
+    assert!(probe_grid(&grid, &plan, &zone).unwrap_err().contains("`probe_grid` for desktop"));
+}
+
+#[test]
+fn a_district_refuses_an_oversized_crowd_before_making_posts() {
+    let mut district: BenchDistrict = read_document(&dir().join("district.ron")).unwrap();
+    let scale = district.presets.ci;
+    let plan = Plan::new(&district, scale.cells);
+    assert!(crowd(&district, scale, &plan).unwrap().is_some());
+    district.crowd.as_mut().unwrap().posts_per_side = sapphire_zone::ambient::MAX_POSTS as u32 + 1;
+    assert!(crowd(&district, scale, &plan).unwrap_err().contains("posts"));
+    assert!(crowd(&district, DistrictScale { crowd: false, ..scale }, &plan).unwrap().is_none());
+    let config = district.crowd.as_mut().unwrap();
+    config.posts_per_side = 1;
+    config.walkers_per_side = sapphire_zone::ambient::MAX_WALKERS;
+    assert!(crowd(&district, scale, &plan).unwrap_err().contains("people"));
+}
+
+#[test]
+fn the_tour_cannot_count_unused_variants_toward_texture_coverage() {
+    let mut district: BenchDistrict = read_document(&dir().join("district.ron")).unwrap();
+    district.buildings.variants = 60;
+    district.buildings.gap = [5.0, 6.0];
+    let plan = Plan::new(&district, district.presets.ci.cells);
+    let slots = plan.props.iter().map(|prop| (prop.prefab.clone(), 4)).collect();
+    let assign = |sets| Assignment::new(&plan, &district.buildings, 4, sets, &slots);
+    let Err(error) = assign(300) else { panic!("the tour misses some building variants") };
+    assert!(error.contains("texture sets missing") && error.contains("120"), "{error}");
+    assert!(assign(4).is_ok());
+}

@@ -131,19 +131,6 @@ pub struct UnderSample {
     pub frozen: bool,
 }
 
-impl TwinBody {
-    /// What the body holds over `ground` (X and Z), as the swim asks it: its rest surface, its current and, over a
-    /// river's fall, its sheet and foot (M6 W2b).
-    fn column(&self, ground: Vec2) -> Option<WaterColumn> {
-        self.shape.water_column(ground.x, ground.y)
-    }
-
-    /// Whether `ground` (X and Z) lies over the body's rest surface, as the swim asks it.
-    fn holds(&self, ground: Vec2) -> bool {
-        self.column(ground).is_some()
-    }
-}
-
 /// The stage's ground as the twin's floor (after M6 Z3's review): the zone's statics the stage stands on
 /// (`Scene::stand_on` and `Scene::ik_on`, presentation's copy), asked with the simulation's rays
 /// (`PhysicsWorld::floor_below` and `ground_over`), or none, which finds no floor under any surface and no ground over
@@ -186,10 +173,13 @@ struct TwinState {
     evaluations: AtomicU32,
 }
 
+type BodyBounds = ([f32; 2], [f32; 2]);
+
 /// The surface's waves on the CPU, for the zone on stage's water bodies. Cloning shares its state.
 #[derive(Clone, Debug)]
 pub struct WaterTwin {
     bodies: Arc<[TwinBody]>,
+    bounds: Arc<[BodyBounds]>,
     state: Arc<TwinState>,
 }
 
@@ -211,13 +201,34 @@ impl WaterTwin {
             coast: AtomicBool::new(true),
             evaluations: AtomicU32::new(0),
         };
-        Self { bodies: seas_last(bodies.into()), state: Arc::new(state) }
+        Self::over(bodies.into(), Arc::new(state))
     }
 
     /// The same bodies over again with this twin's state, for a zone's water that changed.
     #[must_use]
     pub fn with_bodies(&self, bodies: impl Into<Arc<[TwinBody]>>) -> Self {
-        Self { bodies: seas_last(bodies.into()), state: Arc::clone(&self.state) }
+        Self::over(bodies.into(), Arc::clone(&self.state))
+    }
+
+    fn over(bodies: Arc<[TwinBody]>, state: Arc<TwinState>) -> Self {
+        let bodies = seas_last(bodies);
+        let bounds = bodies.iter().map(|body| body.shape.bounds()).collect();
+        Self { bodies, bounds, state }
+    }
+
+    /// Reject distant samples without visiting a lake's outline or a river's points.
+    fn columns(&self, ground: Vec2, limit: usize) -> impl Iterator<Item = (&TwinBody, WaterColumn)> {
+        self.bodies.iter().zip(self.bounds.iter()).take(limit).filter_map(move |(body, &(min, max))| {
+            let (x, z) = (ground.x, ground.y);
+            if !(min[0] <= x && x <= max[0] && min[1] <= z && z <= max[1]) {
+                return None;
+            }
+            Some((body, body.shape.water_column(x, z)?))
+        })
+    }
+
+    fn first_column(&self, ground: Vec2) -> Option<(&TwinBody, WaterColumn)> {
+        self.columns(ground, self.bodies.len()).next()
     }
 
     /// Whether `other` samples the same bodies (a copy of this twin, or one made [`Self::with_bodies`] the same).
@@ -299,7 +310,7 @@ impl WaterTwin {
     #[must_use]
     pub fn height(&self, x: f32, z: f32, seconds: f32) -> f32 {
         let ground = Vec2::new(x, z);
-        let Some(body) = self.bodies.iter().find(|body| body.holds(ground)) else { return 0.0 };
+        let Some((body, _)) = self.first_column(ground) else { return 0.0 };
         self.state.evaluations.fetch_add(1, Ordering::Relaxed);
         self.rise(body, ground, seconds)
     }
@@ -334,8 +345,7 @@ impl WaterTwin {
         // frame's waves: a zone holds at most `MAX_BODIES`.
         let mut over: [Option<(f32, f32, &TwinBody)>; MAX_BODIES] = [None; MAX_BODIES];
         let mut count = 0;
-        for body in self.bodies.iter().take(MAX_BODIES) {
-            let Some(WaterColumn { surface_y, sheet, .. }) = body.column(ground) else { continue };
+        for (body, WaterColumn { surface_y, sheet, .. }) in self.columns(ground, MAX_BODIES) {
             // Nothing reaches through ice from over it.
             let reach = if body.frozen { 0.0 } else { UNDER_REACH };
             // Over the most its surface rises and the reach (the sheet's top is the column's highest water): no
@@ -379,7 +389,7 @@ impl WaterTwin {
     #[must_use]
     pub fn surface(&self, x: f32, z: f32, seconds: f32) -> Option<TwinSurface> {
         let ground = Vec2::new(x, z);
-        let body = self.bodies.iter().find(|body| body.holds(ground))?;
+        let (body, _) = self.first_column(ground)?;
         self.state.evaluations.fetch_add(1, Ordering::Relaxed);
         let waves = self.waves(body);
         let (height, slope) = match self.coast_of(body) {
@@ -397,11 +407,9 @@ impl WaterTwin {
     /// it sums no wave.
     #[must_use]
     pub fn column(&self, x: f32, z: f32) -> Option<(f32, Vec2)> {
-        self.bodies.iter().find_map(|body| {
-            let WaterColumn { surface_y, flow, sheet } = body.column(Vec2::new(x, z))?;
-            let (rest, flow) = sheet.map_or((surface_y, flow), |fall| (fall.foot_y, fall.foot_flow));
-            Some((rest, if body.frozen { Vec2::ZERO } else { Vec2::from(flow) }))
-        })
+        let (body, WaterColumn { surface_y, flow, sheet }) = self.first_column(Vec2::new(x, z))?;
+        let (rest, flow) = sheet.map_or((surface_y, flow), |fall| (fall.foot_y, fall.foot_flow));
+        Some((rest, if body.frozen { Vec2::ZERO } else { Vec2::from(flow) }))
     }
 
     /// Whether a body holds the column at `x`, `z` and its surface is open water, not ice (after M6 Z3's review): where
@@ -409,7 +417,7 @@ impl WaterTwin {
     #[must_use]
     pub fn open_water(&self, x: f32, z: f32) -> bool {
         let ground = Vec2::new(x, z);
-        self.bodies.iter().find(|body| body.holds(ground)).is_some_and(|body| !body.frozen)
+        self.first_column(ground).is_some_and(|(body, _)| !body.frozen)
     }
 
     /// The most any body's surface rises or falls from rest this frame, metres: a sea's coast's breakers and swash
@@ -500,6 +508,10 @@ mod tests {
             frozen: false,
         };
         let twin = WaterTwin::new(vec![body.clone()]);
+        for x in -100..=100 {
+            let x = x as f32;
+            assert_eq!(twin.column(x, 2.0).is_some(), body.shape.column(x, 2.0).is_some());
+        }
         let copy = twin.clone();
         assert_eq!(copy.height(1.0, 2.0, 3.0), 0.0, "calm until told");
         assert_eq!(copy.max_amplitude(), 0.0);

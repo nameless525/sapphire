@@ -54,11 +54,10 @@
 //! The tour ([`TOUR`]) walks the street centrelines (+X is east, +Z south): north up the avenue from the
 //! start through the plaza, east along a street to the district's end and back its whole length west (the
 //! long view), south down a lane, past crossing lanes that walls close, east along the plaza's southern edge
-//! and north into its middle. Nothing is placed within [`CORRIDOR`] of it. Lots are given
-//! building variants nearest the tour first, so every variant stands beside it, and texture sets are given
-//! out to the variants' slots and then to cells' palette entries, those whose nearest use is nearest the tour
-//! first, so every set is drawn by something within [`SEEN`] of the tour: generation fails rather than make a
-//! set it can't see.
+//! and north into its middle. Nothing is placed within [`CORRIDOR`] of it. The lots nearest the tour
+//! choose building variants first. There may be fewer such lots than variants of a particular footprint.
+//! Texture sets go to the variants' slots and then to cells' palette entries in order of their nearest use.
+//! Generation checks that every set has at least one user within [`SEEN`] of the tour.
 //!
 //! # The probes
 //!
@@ -120,7 +119,7 @@ use crate::material::MaterialSettings;
 use crate::meta::{ImportSettings, MeshSettings};
 use crate::optimize::LodSettings;
 use crate::probes::{
-    BakeBounds, BakeMesh, BakeTimeline, PerCook, ProbeGridDocument, ProbeGridSettings, ShOrder,
+    self, BakeBounds, BakeMesh, BakeTimeline, PerCook, ProbeGridDocument, ProbeGridSettings, ShOrder,
 };
 use crate::procedural::{self, ProceduralSettings, ProceduralTexture, SurfaceMap};
 use crate::samples::noise;
@@ -549,7 +548,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
         navigation: None,
         encounters: vec![encounter],
         exits: Vec::new(),
-        ambient: crowd(&district, scale, &plan),
+        ambient: crowd(&district, scale, &plan).map_err(|why| invalid(format!("{preset}: {why}")))?,
         water: Vec::new(),
         rooms: Vec::new(),
         weather_plan: None,
@@ -568,9 +567,11 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
     }
     .with_place_ids();
     zone.check().map_err(|error| invalid(format!("{preset}: the zone it makes: {error}")))?;
+    let grid =
+        probe_grid(&district.probe_grid, &plan, &zone).map_err(|why| invalid(format!("{preset}: {why}")))?;
     sources.push(Source::asset(
         PROBES,
-        document_bytes(&probe_grid(&district.probe_grid, &plan, &zone)),
+        document_bytes(&grid),
         ImportSettings::ProbeGrid(ProbeGridSettings::default()),
     ));
     let settings = ZoneSettings {
@@ -585,7 +586,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
 /// The zone's probe grid (see [the probes](self#the-probes)): its box the district's square from `floor` to
 /// `top`, seeing every cell's merged mesh, in the zone's space, and every building where the zone stands it,
 /// under the district's day.
-fn probe_grid(grid: &DistrictGrid, plan: &Plan, zone: &ZoneDocument) -> ProbeGridDocument {
+fn probe_grid(grid: &DistrictGrid, plan: &Plan, zone: &ZoneDocument) -> Result<ProbeGridDocument, String> {
     let zone_id = asset_id(PART, ZONE);
     let places: BTreeSet<Place> =
         zone.placements.iter().map(|placement| zone.place_of(placement.at, placement.backdrop)).collect();
@@ -599,7 +600,7 @@ fn probe_grid(grid: &DistrictGrid, plan: &Plan, zone: &ZoneDocument) -> ProbeGri
         translation: instance.at,
         yaw: instance.turn,
     });
-    ProbeGridDocument {
+    let document = ProbeGridDocument {
         bounds: BakeBounds {
             min: [-plan.half, grid.floor, -plan.half],
             max: [plan.half, grid.top, plan.half],
@@ -613,7 +614,16 @@ fn probe_grid(grid: &DistrictGrid, plan: &Plan, zone: &ZoneDocument) -> ProbeGri
         bounce_strength: grid.bounce_strength,
         timeline: BakeTimeline::Document(DAY.to_owned()),
         meshes: cells.chain(buildings).collect(),
+    };
+    for cook in Cook::ALL {
+        probes::bake::validate(&probes::settings(&document, cook))
+            .map_err(|error| format!("`probe_grid` for {cook}: {error}"))?;
     }
+    Ok(document)
+}
+
+fn stretches_per_cell(cell_size: f32, spacing: f32) -> u32 {
+    (cell_size / spacing + 0.5).floor().max(1.0) as u32
 }
 
 /// The zone's reflection probes (see [the probes](self#the-probes)): the north–south avenue's from the
@@ -622,7 +632,7 @@ fn reflection_probes(plan: &Plan, settings: &DistrictReflections) -> Vec<Reflect
     let middle = plan.cells / 2;
     // An avenue's middle line, and how far its fronts stand either side of it.
     let (avenue, across) = (plan.line(middle), plan.half_width(middle));
-    let stretches = (plan.cell_size / settings.avenue_spacing + 0.5).floor().max(1.0) as u32;
+    let stretches = stretches_per_cell(plan.cell_size, settings.avenue_spacing);
     let stretch = plan.cell_size / stretches as f32;
     let (height, top) = (settings.height, settings.top);
     let mut probes = Vec::new();
@@ -663,8 +673,28 @@ fn reflection_probes(plan: &Plan, settings: &DistrictReflections) -> Vec<Reflect
 
 /// The district's ambient characters at `scale`, if its preset has a crowd (see the [module
 /// docs](self#the-crowd)): integer hashes and the four operations, as the rest of the plan.
-fn crowd(district: &BenchDistrict, scale: DistrictScale, plan: &Plan) -> Option<ZoneAmbient> {
-    let crowd = district.crowd.as_ref().filter(|_| scale.crowd)?;
+fn crowd(district: &BenchDistrict, scale: DistrictScale, plan: &Plan) -> Result<Option<ZoneAmbient>, String> {
+    use sapphire_zone::ambient::{MAX_GESTURES, MAX_PEOPLE, MAX_POSTS, MAX_WALKERS, MAX_WALKS};
+
+    let Some(crowd) = district.crowd.as_ref().filter(|_| scale.crowd) else {
+        return Ok(None);
+    };
+    // Reject impossible populations before duplicating a gesture list at every post.
+    let sides = plan.fronts.len();
+    let posts = sides.checked_mul(crowd.posts_per_side as usize);
+    let walks = if crowd.walkers_per_side > 0 { sides } else { 0 };
+    if posts.is_none_or(|n| n > MAX_POSTS) || walks > MAX_WALKS {
+        return Err(format!("`crowd` allows at most {MAX_POSTS} posts and {MAX_WALKS} walks"));
+    }
+    let people = sides
+        .checked_mul(usize::from(crowd.walkers_per_side))
+        .and_then(|walkers| posts?.checked_add(walkers));
+    if crowd.walkers_per_side > MAX_WALKERS || people.is_none_or(|n| n > MAX_PEOPLE) {
+        return Err(format!("`crowd` allows {MAX_WALKERS} walkers per side and {MAX_PEOPLE} people overall"));
+    }
+    if crowd.posts_per_side > 0 && crowd.gestures.len() > MAX_GESTURES {
+        return Err(format!("`crowd.gestures` allows at most {MAX_GESTURES} gestures"));
+    }
     let ground = |at: [f32; 2]| [at[0], 0.0, at[1]];
     let (mut posts, mut walks) = (Vec::new(), Vec::new());
     for (index, front) in plan.fronts.iter().enumerate() {
@@ -696,7 +726,7 @@ fn crowd(district: &BenchDistrict, scale: DistrictScale, plan: &Plan) -> Option<
             });
         }
     }
-    Some(ZoneAmbient { seed: crowd.seed, graph: crowd.graph, cast: crowd.cast.clone(), posts, walks })
+    Ok(Some(ZoneAmbient { seed: crowd.seed, graph: crowd.graph, cast: crowd.cast.clone(), posts, walks }))
 }
 
 /// What a document can be wrong about that serde can't see.
@@ -707,6 +737,21 @@ fn check(district: &BenchDistrict, scale: DistrictScale) -> Result<(), String> {
     }
     if district.cell_size != simulation::CELL_SIZE {
         return Err(format!("`cell_size` is the simulation half's, {} m", simulation::CELL_SIZE));
+    }
+    // Each avenue skips the two plaza cells. Bound both loops before generation,
+    // including a spacing so small the stretch count saturates.
+    let DistrictReflections { avenue_spacing, plaza, .. } = district.reflections;
+    if !avenue_spacing.is_finite() || avenue_spacing <= 0.0 {
+        return Err("`reflections.avenue_spacing` must be finite and positive".to_owned());
+    }
+    let stretches = stretches_per_cell(district.cell_size, avenue_spacing);
+    let avenues = 2 * u64::from(scale.cells - 2) * u64::from(stretches);
+    let probes = avenues.saturating_add(u64::from(plaza) * u64::from(plaza));
+    let limit = sapphire_zone::reflections::MAX_PROBES;
+    if probes > limit as u64 {
+        return Err(format!(
+            "`reflections.avenue_spacing` and `reflections.plaza` must give at most {limit} probes"
+        ));
     }
     let Streets { avenue, street, lane, edge } = district.streets;
     if ![avenue, street, lane, edge].iter().all(|width| width.is_finite() && (2.0..=16.0).contains(width)) {
@@ -1271,6 +1316,9 @@ impl Plan {
         let mouth = district.streets.avenue * 0.5 + 1.0;
         let spacing = district.lanterns.spacing;
         let posts = (side / spacing).floor() as u32;
+        if posts == 0 {
+            return;
+        }
         let first = (side - (posts - 1) as f32 * spacing) * 0.5;
         // Each rim's start, direction, inward normal and the turn that faces inward.
         let rims = [
@@ -1479,22 +1527,29 @@ impl Assignment {
         let slots = variants as usize * BUILDING_SLOTS.len();
         let mut palettes: BTreeMap<[u32; 2], Vec<usize>> =
             plan.cells().into_iter().map(|cell| (cell, vec![0; palette])).collect();
-        for (k, ((cell, entry), _)) in entries.iter().enumerate() {
-            palettes.get_mut(cell).expect("every cell")[*entry] = slots + k;
-        }
-        let seen = slots + entries.iter().filter(|(_, away)| *away <= SEEN).count();
-        if seen < sets as usize {
-            return Err(format!(
-                "the tour passes {seen} slots and palette entries, fewer than the {sets} texture sets, so it \
-                 wouldn't see them all: more building variants, a larger palette, or fewer sets"
-            ));
-        }
         let users = slots + entries.len();
-        Ok(Self {
-            variants: assigned,
-            palettes,
-            sets: (0..users).map(|user| (user % sets as usize) as u32).collect(),
-        })
+        let bound: Vec<u32> = (0..users).map(|user| (user % sets as usize) as u32).collect();
+        // A distant or unused variant contributes no coverage. Count its set only
+        // if a nearby lot or palette entry actually uses the same binding.
+        let mut missing: BTreeSet<u32> = (0..sets).collect();
+        for (&variant, away) in assigned.iter().zip(distances) {
+            if away <= SEEN {
+                let start = variant as usize * BUILDING_SLOTS.len();
+                for set in &bound[start..start + BUILDING_SLOTS.len()] {
+                    missing.remove(set);
+                }
+            }
+        }
+        for (k, ((cell, entry), away)) in entries.into_iter().enumerate() {
+            palettes.get_mut(&cell).expect("every cell")[entry] = slots + k;
+            if away <= SEEN {
+                missing.remove(&bound[slots + k]);
+            }
+        }
+        if !missing.is_empty() {
+            return Err(format!("texture sets missing within {SEEN} m of the tour: {missing:?}"));
+        }
+        Ok(Self { variants: assigned, palettes, sets: bound })
     }
 }
 

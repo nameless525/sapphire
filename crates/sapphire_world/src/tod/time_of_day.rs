@@ -241,7 +241,9 @@ impl TimeOfDay {
 
     /// The playing track and the seconds into its shot, as of the last fixed step.
     pub fn cutscene(&self) -> Option<(&TodCutscene, f32)> {
-        self.cutscene.as_ref().map(|playback| (&*playback.track, playback.seconds as f32))
+        let playback = self.cutscene.as_ref()?;
+        (playback.seconds <= f64::from(playback.track.duration()))
+            .then_some((&*playback.track, playback.seconds as f32))
     }
 
     /// The playing track's weather state, by name, and the track's weight, `alpha` of the way through the
@@ -250,7 +252,8 @@ impl TimeOfDay {
     pub fn cutscene_weather(&self, alpha: f32) -> Option<(&str, f32)> {
         let playback = self.cutscene.as_ref()?;
         let state = playback.track.weather()?;
-        Some((state, playback.track.weight(self.cutscene_seconds(playback, alpha))))
+        let seconds = self.cutscene_seconds(playback, alpha);
+        (seconds <= playback.track.duration()).then(|| (state, playback.track.weight(seconds)))
     }
 
     /// Sets the weather's states (M6 W8a): the document whose states' looks [`Self::set_weather_blend`]
@@ -305,9 +308,11 @@ impl TimeOfDay {
         self.clock.tick(world);
         self.world_step = f64::from(world.last_delta().as_secs_f32());
         if let Some(playback) = &mut self.cutscene {
-            playback.seconds += self.world_step;
+            // Frames can still sample the part of the finishing step inside the shot.
             if playback.seconds > f64::from(playback.track.duration()) {
                 self.cutscene = None;
+            } else {
+                playback.seconds += self.world_step;
             }
         }
     }

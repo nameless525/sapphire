@@ -689,7 +689,7 @@ impl FoliageDocument {
                 ZoneError::invalid(format!("kinds[{index}].trunk.{field}"), problem)
             })?;
         }
-        self.check_impostors()?;
+        check_impostors(self.kinds.iter().map(|kind| (kind.impostor, kind.model)))?;
         for (index, kind) in self.kinds.iter().enumerate() {
             let Some(shed) = &kind.shed else { continue };
             if !matches!(kind.model, FoliageModel::Tree(_)) {
@@ -784,25 +784,16 @@ impl FoliageDocument {
                 let problem = format!("`{}` is a rule's name too, and names are identities", wall.name);
                 return Err(ZoneError::invalid(field("name"), problem));
             }
-            match self.kind_index(&wall.kind).map(|kind| &self.kinds[kind].model) {
-                None => {
-                    let problem = format!("`{}` isn't one of the document's kinds", wall.kind);
-                    return Err(ZoneError::invalid(field("kind"), problem));
-                }
-                Some(FoliageModel::Tree(_)) => {
-                    let problem = format!("`{}` is a tree: a wall hangs ground cover, a vine", wall.kind);
-                    return Err(ZoneError::invalid(field("kind"), problem));
-                }
-                Some(FoliageModel::Cover(_)) => {}
-            }
+            let Some(kind) = self.kind_index(&wall.kind) else {
+                let problem = format!("`{}` isn't one of the document's kinds", wall.kind);
+                return Err(ZoneError::invalid(field("kind"), problem));
+            };
             let placed = (self.rules.iter().map(|rule| ("rule", &rule.name, &rule.kind)))
                 .chain(self.grass.iter().map(|grass| ("grass", &grass.name, &grass.kind)))
                 .find(|(_, _, kind)| **kind == wall.kind);
-            if let Some((what, name, _)) = placed {
-                let problem =
-                    format!("`{}` is placed by {what} `{name}`: a wall's kind is its own", wall.kind);
-                return Err(ZoneError::invalid(field("kind"), problem));
-            }
+            let placed = placed.map(|(what, name, _)| format!("{what} `{name}`"));
+            check_vine(&wall.kind, self.kinds[kind].model, placed.as_deref())
+                .map_err(|problem| ZoneError::invalid(field("kind"), problem))?;
             wall.check_vines().map_err(|(name, problem)| ZoneError::invalid(field(&name), problem))?;
         }
         Ok(())
@@ -1044,25 +1035,39 @@ impl FoliageDocument {
     pub fn impostor_kinds(&self) -> impl Iterator<Item = &str> {
         self.kinds.iter().filter(|kind| kind.impostor).map(|kind| kind.name.as_str())
     }
+}
 
-    /// Refuses an impostor on a kind that isn't a tree, and more than [`MAX_IMPOSTOR_KINDS`] (spec §3.4).
-    fn check_impostors(&self) -> Result<(), ZoneError> {
-        if let Some(index) =
-            self.kinds.iter().position(|kind| kind.impostor && !matches!(kind.model, FoliageModel::Tree(_)))
-        {
+fn check_vine(name: &str, model: FoliageModel, placed_by: Option<&str>) -> Result<(), String> {
+    if matches!(model, FoliageModel::Tree(_)) {
+        return Err(format!("`{name}` is a tree: a wall hangs ground cover, a vine"));
+    }
+    if let Some(placed) = placed_by {
+        return Err(format!("`{name}` is placed by {placed}: a wall's kind is its own"));
+    }
+    Ok(())
+}
+
+/// Refuses an impostor on a kind that isn't a tree, and more than [`MAX_IMPOSTOR_KINDS`] (spec §3.4).
+fn check_impostors(kinds: impl Iterator<Item = (bool, FoliageModel)>) -> Result<(), ZoneError> {
+    let mut count = 0;
+    for (index, (impostor, model)) in kinds.enumerate() {
+        if !impostor {
+            continue;
+        }
+        if !matches!(model, FoliageModel::Tree(_)) {
             let problem = "only a tree is drawn as an impostor: ground cover never reaches the far field";
             return Err(ZoneError::invalid(format!("kinds[{index}].impostor"), problem));
         }
-        let count = self.impostor_kinds().count();
-        if count > MAX_IMPOSTOR_KINDS {
-            let problem = format!(
-                "{count} kinds ask for an impostor, more than the {MAX_IMPOSTOR_KINDS} a zone holds (spec §3.4): \
-                 keep it to the kinds seen most at a distance, and the rest draw their coarsest level"
-            );
-            return Err(ZoneError::invalid("kinds", problem));
-        }
-        Ok(())
+        count += 1;
     }
+    if count > MAX_IMPOSTOR_KINDS {
+        let problem = format!(
+            "{count} kinds ask for an impostor, more than the {MAX_IMPOSTOR_KINDS} a zone holds (spec §3.4): \
+                 keep it to the kinds seen most at a distance, and the rest draw their coarsest level"
+        );
+        return Err(ZoneError::invalid("kinds", problem));
+    }
+    Ok(())
 }
 
 /// Where `name` stands among each of a model's material slots' palettes (`materials`, each slot's palettes' names,
@@ -1263,6 +1268,7 @@ impl ArchivedFoliage {
                 format!("{} kinds is more than the {MAX_KINDS} a document may hold", self.kinds.len());
             return Err(ZoneError::invalid("kinds", problem));
         }
+        check_impostors(self.kinds.iter().map(|kind| (kind.impostor.is_some(), kind.model.to_native())))?;
         let mut seen = BTreeSet::new();
         for kind in self.kinds.iter() {
             let invalid =
@@ -1273,6 +1279,10 @@ impl ArchivedFoliage {
             }
             if !seen.insert(kind.id.to_native()) {
                 return Err(invalid("another kind has its ID".to_owned()));
+            }
+            if kind.vine {
+                check_vine(kind.name.as_str(), kind.model.to_native(), kind.grass.then_some("grass"))
+                    .map_err(invalid)?;
             }
             if let Some(shed) = kind.shed.as_ref() {
                 if !matches!(kind.model.to_native(), FoliageModel::Tree(_)) {
@@ -1539,7 +1549,22 @@ impl ArchivedScatterSet {
             if run.first_chunk.to_native() != next_chunk {
                 return Err(invalid(format!("kind {kind}'s chunks don't follow the run before")));
             }
-            next_chunk = next_chunk.saturating_add(run.chunk_count.to_native());
+            let first = next_chunk as usize;
+            next_chunk = next_chunk
+                .checked_add(run.chunk_count.to_native())
+                .ok_or_else(|| invalid(format!("kind {kind}'s chunk range overflows")))?;
+            let chunks = self
+                .chunks
+                .get(first..next_chunk as usize)
+                .ok_or_else(|| invalid(format!("kind {kind}'s run goes past the chunks")))?;
+            let mut previous = None;
+            for chunk in chunks {
+                let coord = chunk.coord.each_ref().map(|value| value.to_native());
+                if previous.is_some_and(|last| last >= coord) {
+                    return Err(invalid(format!("kind {kind}'s chunks are out of order")));
+                }
+                previous = Some(coord);
+            }
             previous_kind = Some(kind);
         }
         if next_chunk as usize != self.chunks.len() {
@@ -1550,7 +1575,11 @@ impl ArchivedScatterSet {
         for (index, chunk) in self.chunks.iter().enumerate() {
             let [x, z] = chunk.coord.each_ref().map(|value| value.to_native());
             let (first, length) = (chunk.first.to_native(), chunk.count.to_native());
-            if first != next || length == 0 || x.abs() > reach || z.abs() > reach {
+            if first != next
+                || length == 0
+                || !(-reach..=reach).contains(&x)
+                || !(-reach..=reach).contains(&z)
+            {
                 return Err(invalid(format!(
                     "chunk {index} doesn't follow the one before, or is empty or far"
                 )));
@@ -1563,6 +1592,8 @@ impl ArchivedScatterSet {
                 chunk.roots_min.each_ref().map(|v| v.to_native()),
                 chunk.roots_max.each_ref().map(|v| v.to_native()),
             );
+            check_position(min).map_err(invalid)?;
+            check_position(max).map_err(invalid)?;
             let mut previous_id = None;
             for at in first..end {
                 let instance = &self.instances[at as usize];

@@ -710,6 +710,7 @@ impl Editor {
                 | Kind::Effects
                 | Kind::Ramp
                 | Kind::Material
+                | Kind::WaterMaterial
                 | Kind::Weather
                 | Kind::Foliage
         ) && self.content.is_none()
@@ -2173,6 +2174,7 @@ impl Editor {
             self.say_noticed(noticed);
         }
         self.screen.poll_models(&self.documents);
+        self.weather.poll_library();
         // The look at the roots is walked on a thread of its own and landed by a later pass (M6 T12g).
         self.order_roots_look(now);
         self.persist_layout();
@@ -2679,6 +2681,25 @@ mod tests {
         pump(&mut editor, Vec::new());
         assert_eq!(editor.view, manual);
         fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn opening_a_water_material_discovers_the_cook() {
+        let root = std::env::temp_dir().join(format!("sapphire_water_cook_{}", std::process::id()));
+        let path = root.join("content/pond.material.ron");
+        fs::create_dir_all(path.parent().expect("folder")).expect("content");
+        fs::write(&path, include_str!("../../../content/water/pond.material.ron")).expect("material");
+        let desktop = root.join("target/content/desktop");
+        let editor = root.join("target/content/editor");
+        let open = |content| {
+            Editor::new(Options { file: Some(path.clone()), content, ..Options::default() }).content.clone()
+        };
+        fs::create_dir_all(&desktop).expect("desktop");
+        assert_eq!(open(None), Some(desktop.clone()));
+        fs::create_dir_all(&editor).expect("editor");
+        assert_eq!(open(None), Some(editor));
+        assert_eq!(open(Some(desktop.clone())), Some(desktop));
+        fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]

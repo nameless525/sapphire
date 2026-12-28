@@ -9,7 +9,8 @@
 //! none, and reads with IDs from its entries' places, `placement-3`, which can't be eight hexadecimal digits: so a
 //! migrated document's IDs never meet those made later.
 //!
-//! The cook reads no ID: a zone's packs and digests are the same whatever its entries are called. Its spawners,
+//! These IDs leave the simulation digest unchanged. A flickering light's ID seeds its phase, so changing
+//! that ID changes the presentation in the cooked zone. A zone's spawners,
 //! triggers, checkpoints, splines, exits, reflection probes, water bodies, rooms and weather regions have names
 //! instead, unique in their lists, which an editor's paths already call them by.
 
@@ -257,9 +258,9 @@ mod tests {
         assert!(message.contains("`placements[0]`"), "says where the other is: {message}");
     }
 
-    /// The cook reads no ID: renamed, a zone cooks to the same zone.
+    /// Only a flickering light's phase takes its ID into the cooked zone.
     #[test]
-    fn the_cook_ignores_ids() {
+    fn the_cook_ignores_ids_except_for_flicker_phase() {
         let named = read(2, &entries(["3fa91c07", "gate_crate", "8c5d4e21", "e0a4f6b9"])).expect("reads");
         let placed = read(1, &entries(["", "", "", ""])).expect("reads");
         assert_ne!(named, placed);
@@ -268,6 +269,17 @@ mod tests {
             ..ZoneGeometry::default()
         };
         assert_eq!(named.cook(geometry()).expect("cooks"), placed.cook(geometry()).expect("cooks"));
+        let flickering = |mut zone: ZoneDocument| {
+            zone.lights[0].flicker = Some(crate::LightFlicker { amplitude: 0.35, rate: 7.0 });
+            zone.cook(geometry()).unwrap()
+        };
+        let mut first = flickering(named);
+        let second = flickering(placed);
+        let phase = &mut first.presentation.lights[0].flicker.as_mut().unwrap().seed;
+        let other = second.presentation.lights[0].flicker.as_ref().unwrap().seed;
+        assert_ne!(*phase, other);
+        *phase = other;
+        assert_eq!(first, second);
     }
 
     /// A turn cooks as it did before `rotation` was, through the very call; a rotation of `(0, t, 0)` is that

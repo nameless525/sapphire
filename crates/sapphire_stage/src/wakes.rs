@@ -348,6 +348,16 @@ impl Wakes {
         self.waders.clear();
     }
 
+    /// A new run clears even the rings still playing. Keep the tier, switches and pool storage.
+    pub fn start_over(&mut self) {
+        self.forget();
+        self.live.clear();
+        self.order.clear();
+        self.swim_events_dropped = 0;
+        self.counting = WakeStats::default();
+        self.stats = WakeStats::default();
+    }
+
     /// The least time between a wader's legs' rings and between its wake's, seconds: what keeps one wader's live
     /// rings within its share of the tier's cap ([`WADER_SHARE`]), half for its legs and half for its wake, each
     /// living [`RING_EVENT_LIFE`] (a step a quarter of a second on the desktops' 32, a second on Mobile-Low's 8).

@@ -8,8 +8,8 @@
 //! delta, with nothing cooked, loaded or built. What it lays out is plain (a mesh and a transform each),
 //! so nothing here knows documents. It lies at the world's origin, in the zone's own space.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{AssetId, Handle};
@@ -57,8 +57,8 @@ pub(super) struct ZoneLayout {
 impl Scene {
     /// Lays out `things` from zone pack `pack`, mounting it and building what its meshes draw through if
     /// that's not done: what's there already of the same mesh, at the same place in the list, moves rather
-    /// than spawning again, so a drag allocates and loads nothing. Laying out another pack takes the last
-    /// down first.
+    /// than spawning again, so a drag allocates and loads nothing. Another pack replaces it only
+    /// once mounted.
     pub fn lay_out_zone(
         &mut self,
         content: &mut Content,
@@ -101,23 +101,21 @@ impl Scene {
         gpu: &GpuContext,
     ) -> Result<Layout, AppInitError> {
         profiling::scope!("Scene::lay_out_zone");
-        if self.layout.as_ref().is_some_and(|layout| layout.pack != pack || layout.whole != whole) {
-            self.close_layout();
-        }
-        if self.layout.is_none() {
-            // The last layout's world goes first, whatever this one mounts or fails to.
-            content.leave_zone_layout();
-            // A world laid out anew is a cut (M6 W14c): nothing drawn of the last carries over, neither temporal AA's
-            // history nor a kept shadow cascade, so a layout again draws what a stage laid out once does.
-            if whole {
-                self.cut_view();
-            }
+        if self.layout.as_ref().is_none_or(|layout| layout.pack != pack || layout.whole != whole) {
             let zone = if whole {
                 content.mount_zone_layout(pack, renderer, gpu)?
             } else {
                 content.mount_zone_pack(pack, sapphire_render::PipelineInventory::default(), renderer)?;
                 None
             };
+            self.close_layout();
+            if zone.is_none() {
+                content.leave_zone_layout();
+            }
+            // A world laid out anew is a cut (M6 W14c): neither temporal AA nor a kept shadow cascade carries over.
+            if whole {
+                self.cut_view();
+            }
             self.layout = Some(ZoneLayout {
                 pack: pack.to_owned(),
                 whole,
@@ -129,6 +127,7 @@ impl Scene {
         let layout = self.layout.as_mut().expect("laid out above");
         let world = self.ecs.world_mut();
         let mut report = Layout::default();
+        let mut prune = things.len() < layout.placed.len();
         for gone in layout.placed.drain(things.len().min(layout.placed.len())..) {
             if let (Some(entity), _) = gone {
                 world.despawn(entity);
@@ -171,10 +170,16 @@ impl Scene {
                 Some(slot) => {
                     if let (Some(old), _) = std::mem::replace(slot, (entity, *thing)) {
                         world.despawn(old);
+                        prune = true;
                     }
                 }
                 None => layout.placed.push((entity, *thing)),
             }
+        }
+        if prune {
+            // Only a removal or mesh change needs this pass. A drag still allocates nothing.
+            let used: BTreeSet<_> = things.iter().map(|thing| thing.mesh).collect();
+            layout.held.retain(|mesh, _| used.contains(mesh));
         }
         Ok(report)
     }

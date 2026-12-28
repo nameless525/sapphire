@@ -9,13 +9,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, run_with};
 use sapphire_render::UiPageState;
 use sapphire_render::quality::QualitySettings;
 use sapphire_rhi::wgpu;
 use sapphire_stage::scene::Scene;
-use sapphire_stage::{FrameLaps, Readback, SceneShow, Stage, StageDesc, headless_gpu};
+use sapphire_stage::{FrameHooks, FrameLaps, Readback, SceneShow, Stage, StageDesc, headless_gpu};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const WIDTH: u32 = 320;
@@ -58,12 +59,28 @@ impl SceneShow for Counting {
     }
 }
 
+struct TimedHook(bool);
+
+const HOOK_DELAY: Duration = Duration::from_millis(10);
+
+impl FrameHooks for TimedHook {
+    const TOOLS: bool = true;
+
+    fn overlay_visible(&self) -> bool {
+        self.0
+    }
+
+    fn after_steps(&mut self, _: &(), _: &Scene) {
+        std::thread::sleep(HOOK_DELAY);
+    }
+}
+
 /// Draws the stage's next frame into a new texture and reads it back.
-fn frame<S: SceneShow>(stage: &mut Stage<S>) -> Result<Vec<u8>, AppInitError> {
+fn frame<S: SceneShow, H: FrameHooks<S>>(stage: &mut Stage<S, H>) -> Result<Vec<u8>, AppInitError> {
     let target = stage.target(WIDTH, HEIGHT, wgpu::TextureUsages::COPY_SRC);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let readback = Readback::new(&stage.gpu, WIDTH, HEIGHT);
-    stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
+    stage.render_capture_frame(&view, 1.0, Some(&readback))?;
     stage.check_gpu()?;
     readback.read(&stage.gpu).map_err(AppInitError::msg)
 }
@@ -96,6 +113,25 @@ impl App for OutsideCaller {
             stage.step();
         }
         assert_ne!(first, frame(&mut stage)?, "stepping moves the picture");
+
+        // The removal is visible for extraction and expires across complete capture frames,
+        // including a skipped one. Neither path relies on the window loop's cleanup.
+        let entity = stage.scene.world_mut().spawn(sapphire_stage::RenderTransform::default()).id();
+        stage.scene.world_mut().despawn(entity);
+        let removed =
+            |scene: &Scene| scene.world().removed::<sapphire_stage::RenderTransform>().any(|id| id == entity);
+        assert!(removed(&stage.scene));
+        stage.skip_capture_frame(1.0);
+        frame(&mut stage)?;
+        assert!(!removed(&stage.scene));
+
+        let mut timed = stage.with_hooks(TimedHook(false));
+        for visible in [false, true] {
+            timed.hooks.0 = visible;
+            timed.laps = FrameLaps::default();
+            frame(&mut timed)?;
+            assert!(timed.laps.content >= HOOK_DELAY);
+        }
 
         // The same again with a show on it: it's called at each of a frame's points, and draws the same.
         let gpu = headless_gpu()?;

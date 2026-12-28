@@ -67,7 +67,7 @@ pub struct CookedFoliage {
 
 /// The zone `zone`'s bytes, which a cook holds.
 fn zone_bytes(cook: &Cook, zone: AssetId) -> Result<AlignedVec, String> {
-    cook.read(zone)?.ok_or_else(|| format!("the cook has no zone {zone}"))
+    cook.read_zone(zone)?.ok_or_else(|| format!("the cook has no zone {zone}"))
 }
 
 /// The cooked zone `zone` in `bytes`.
@@ -79,7 +79,7 @@ impl CookedFoliage {
     /// The cooked zone naming the foliage document `foliage`, if the cook has one: the first by ID.
     pub fn find(cook: &Cook, foliage: AssetId) -> Result<Option<Self>, String> {
         for zone in cook.of_kind(AssetKind::Zone) {
-            let Some(bytes) = cook.read(zone)? else { continue };
+            let Some(bytes) = cook.read_zone(zone)? else { continue };
             let read = Zone::read(&bytes).map_err(|error| format!("zone {zone}: {error}"))?;
             let Some(named) = read.presentation.foliage.as_ref().filter(|named| named.foliage == foliage)
             else {

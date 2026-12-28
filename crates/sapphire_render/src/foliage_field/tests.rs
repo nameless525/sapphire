@@ -349,6 +349,21 @@ fn the_grass_levels_draw_each_plant_at_its_own_level_and_thin_the_rings_edge() {
 }
 
 #[test]
+fn distant_grass_uses_a_mesh_draw_when_reserving_room_for_impostors() {
+    let mut lists = lists(&[false, true], vec![kind(1), tree(4)]);
+    lists.kinds[0].ring_grass = true;
+    let grass = chunk_plants(0.0, -45.0, 1);
+    let trees = chunk_plants(0.0, -200.0, 2);
+    lists.place([0, 0], &[chunk(0, &grass), chunk(1, &trees)]).unwrap();
+    let on = FieldSettings { grass_ring: 60, grass_levels: true, max_draws: 2, ..FieldSettings::default() };
+    cull(&mut lists, &frame(&camera(), on));
+    assert_eq!((lists.stats.impostors, lists.stats.plants_by_level), (2, [0, 0, 1, 0]));
+    cull(&mut lists, &frame(&camera(), FieldSettings { max_draws: 1, ..on }));
+    assert_eq!((lists.stats.impostors, lists.stats.plants_by_level), (2, [0; 4]));
+    assert_eq!((lists.stats.impostor_draws, lists.stats.draws_over_cap), (1, 1));
+}
+
+#[test]
 fn the_grass_levels_leave_out_a_kind_with_impostors_and_a_fade_held_from_before_them() {
     // M6 G11c's review: either listed a plant past the levels' table. One plant straight ahead, the camera `d` off.
     let at = |d: f32| {
@@ -546,6 +561,7 @@ fn draws_past_the_cap_are_left_out_coarsest_first() {
     cull(&mut lists, &frame(&camera(), settings));
     let levels: Vec<u8> = lists.draws[lists.main.clone()].iter().map(|draw| draw.level).collect();
     assert_eq!(levels, [0, 0]);
+    assert_eq!(lists.stats.plants_by_level, [6, 0, 0, 0]);
     assert_eq!((lists.stats.draws, lists.stats.draws_over_cap), (2, 1));
 }
 
@@ -721,21 +737,23 @@ fn a_change_of_level_leaves_stale_only_the_kept_maps_it_reaches() {
     assert_eq!(std::mem::take(&mut lists.cast_changed), 0b1110, "unknown fits: reached");
 
     // The same casting plants placed again, with grass: the maps hold them as they held the old chunks, so
-    // casting the level they hold is no change (the cell is new to the main view, which chooses its level
-    // afresh), and a level they don't hold is.
+    // casting the level they hold is no change, and a level they don't hold is.
     cull(&mut lists, &sided_frame(&walked(10.0), settings, &fits, 0b1111));
     std::mem::take(&mut lists.cast_changed);
     assert!(!lists.place([0, 0], &[chunk(0, &left), chunk(1, &grass), chunk(1, &grass)]).unwrap());
     assert_eq!(kept(&lists, [0, 0]), KeptChunk { maps: 0b0011, levels: [1, 1, 0, 0] }, "carried over");
     cull(&mut lists, &sided_frame(&walked(10.0), settings, &fits, 0b0001));
     assert_eq!(std::mem::take(&mut lists.cast_changed), 0, "placed again at the level its maps hold");
-    // Within the return band the main view holds level 1; placed again, it chooses level 0 afresh.
+    // Within the return band the same tree holds level 1 across a grass change.
     let band = walked(5.0);
     cull(&mut lists, &sided_frame(&band, settings, &fits, 0b0001));
     assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(1), "held in the band");
     assert!(!lists.place([0, 0], &[chunk(0, &left), chunk(1, &grass)]).unwrap());
     cull(&mut lists, &sided_frame(&band, settings, &fits, 0b0001));
-    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(0), "chosen afresh");
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(1), "the tree is unchanged");
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0);
+    cull(&mut lists, &sided_frame(&walked(0.0), settings, &fits, 0b0001));
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(0), "past the return band");
     assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0010, "cascade 1 holds it at level 1");
 }
 
@@ -930,8 +948,10 @@ fn a_spot_tile_knows_its_field_casters_by_their_cells_placings_levels_and_textur
     let (first, windy) = lists.spot_casters(&fit);
     assert!(first != 0 && !windy);
     assert_eq!(lists.spot_casters(&fit).0, first, "nothing changed");
-    // The same plants placed again are another placing: the tile is drawn again.
+    // The same casting chunk keeps its identity, until the tree itself changes.
     lists.place([0, 0], &[chunk(0, &under), chunk(1, &under)]).unwrap();
+    assert_eq!(lists.spot_casters(&fit).0, first);
+    lists.place([0, 0], &[chunk(0, &chunk_plants(-1.0, 0.0, 3)), chunk(1, &under)]).unwrap();
     let placed = lists.spot_casters(&fit).0;
     assert_ne!(placed, first);
     // A chunk casting at another level, and a texture its kind reads turning, each change it.
@@ -1315,6 +1335,7 @@ fn the_cap_cuts_where_the_levels_before_it_and_the_impostors_fit() {
     assert_eq!(main, [(None, 0), (None, 0), (None, 0), (Some(2), 3), (Some(3), 3)]);
     let stats = lists.stats;
     assert_eq!((stats.draws_over_cap, stats.impostors, stats.cap_impostors), (1, 2, 2));
+    assert_eq!(stats.plants_by_level, [2, 0, 0, 0], "one cover plant and one two-draw tree");
 }
 
 /// A frame over the cap with a kind that draws impostors and a crossfade (the desktops, M6 G2f) ends its fades and
@@ -2565,4 +2586,29 @@ fn a_balanced_refits_halves_share_the_chunks_a_whole_draw_lists() {
     assert_eq!(lists.turn, turn, "nor one it doesn't list, placed and taken");
     lists.remove([0, 0]);
     assert_eq!(lists.turn, turn + 1, "the kept chunks' cell taken out");
+}
+
+#[test]
+fn grass_arriving_before_a_tree_does_not_interrupt_its_fade_or_shadow() {
+    let settings = FieldSettings::default();
+    let z = -(settings.level_distances[0] as f32 - 2.0);
+    let tree = chunk_plants(0.0, z, 3);
+    let fit = SpotFit { position: Vec3::new(1.0, 5.0, z), ..spot_fit() };
+    let view = |eye: f32, time: f64| CullFrame { time, ..frame(&walked(eye), settings) };
+    let mut field = lists(&[true, false], vec![kind(4), kind(1)]);
+    field.cast_reach = vec![Some((1.0, false)), None];
+    field.kinds[1].ring_grass = true;
+    field.place([0, 0], &[chunk(0, &tree)]).unwrap();
+    cull(&mut field, &view(0.0, 10.0));
+    cull(&mut field, &view(4.0, 10.1));
+    assert_eq!(field.stats.chunks_fading, 1);
+    let before = field.spot_casters(&fit).0;
+    assert_ne!(before, 0);
+    // Even identical instance bytes don't let a different kind take the tree's history.
+    field.place([0, 0], &[chunk(1, &tree), chunk(0, &tree)]).unwrap();
+    cull(&mut field, &view(4.0, 10.1 + CROSSFADE_SECONDS * 0.5));
+    assert_eq!(field.stats.chunks_fading, 1);
+    let fade = field.cells[&[0, 0]].chunks[1].fade.expect("tree still fading");
+    assert_eq!(fade.since, 10.1);
+    assert_eq!(field.spot_casters(&fit).0, before);
 }

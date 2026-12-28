@@ -93,6 +93,8 @@ pub struct OverlayFrame<'a> {
     /// The world's screen effects and their presets, if the app runs them (M1 P3): the effects
     /// panel's.
     pub screen_effects: Option<(&'a EffectStack, &'a EffectLibrary)>,
+    /// The world's effects append to the primary simulation's frame but report their own cost.
+    pub world_vfx: sapphire_render::VfxStats,
     /// The fight, while the combat panel shows ([`DebugOverlay::shows_combat`]) and the app has
     /// combat at all (M2 T1).
     pub combat: Option<&'a CombatSnapshot>,
@@ -375,9 +377,9 @@ impl DebugOverlay {
         self.gpu_timing = executor.set_gpu_timing(gpu, app_timing || (self.visible && GPU_TIMING.get()));
     }
 
-    /// Builds this frame's UI, if shown. Its draw is added by [`Self::record`]. Call it every
-    /// frame, shown or hidden: hidden, it only takes the window's metrics, which the toggle
-    /// gesture measures with.
+    /// Call every frame to keep window metrics current for the toggle gesture. Builds UI for
+    /// visible panels, and for debug labels with a camera even when the panels are hidden.
+    /// Pass an empty label slice with hidden panels to skip egui and its allocations.
     pub fn update(&mut self, frame: &OverlayFrame<'_>) -> OverlayOutput {
         // Hidden too, so the two-finger hold measures drift in the window as it is now: before
         // its first shown frame the router knew no size, and a pinch passed for a hold (DT-002).
@@ -473,7 +475,8 @@ impl DebugOverlay {
     }
 
     /// Adds the overlay's pass to `graph`, drawing the last [`Self::update`] over `target`. Add
-    /// it after the renderer's passes; it draws nothing while hidden.
+    /// it after the renderer's passes. Visible debug labels still draw with the panels hidden.
+    /// Without any UI primitives the overlay adds no pass.
     pub fn record<'f>(&'f mut self, graph: &mut FrameGraph<'f>, target: TextureId) {
         if self.drawing {
             self.renderer.record(graph, target);

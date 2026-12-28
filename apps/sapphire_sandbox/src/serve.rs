@@ -288,8 +288,6 @@ impl Serving {
         let steps = steps_a_frame(rate);
         for _ in 0..steps {
             stage.fixed_step();
-            // Each step clears its cues, so its hits read here.
-            stage.show.show_damage(&stage.scene);
         }
         let dt = steps as f32 / TICK_HZ as f32;
         if let Some(audio) = &mut self.audio {

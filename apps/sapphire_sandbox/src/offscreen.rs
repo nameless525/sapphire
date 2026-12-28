@@ -100,7 +100,10 @@ impl App for OffscreenApp {
                 // A sequence's frames are as far apart as the tier's own (M6 W25).
                 let frames = match every {
                     Some(every) => {
-                        every.frames(frames.count, stage.quality.frame_rate()).map_err(AppInitError::msg)?
+                        let rate = options.initial_frame_rate(stage.quality.tier());
+                        every
+                            .frames(frames.count, std::num::NonZeroU32::new(rate))
+                            .map_err(AppInitError::msg)?
                     }
                     None => *frames,
                 };
@@ -788,6 +791,11 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             let hud = game_ui::hud::HudOptions { mode, ..hud };
             let mut hud = game_ui::hud::FightHud::new(hud);
             hud.stand_for(options.display);
+            if mode == game_ui::hud::HudMode::Live
+                && let Some(target) = &options.offscreen
+            {
+                hud.prepare_layout((target.width, target.height));
+            }
             *shown_hud = Some(hud);
         }
         if let Some(shown) = &options.ui_screen {
@@ -882,6 +890,7 @@ impl FrameHooks<ShownFight> for StageTools {
             input: None,
             scene,
             assets: content.stats(),
+            zone_field: content.zone_field_stats(),
             texture_bytes: content.texture_bytes(),
             streaming: content.texture_streaming_stats(),
             audio: None,

@@ -97,6 +97,8 @@ pub struct Captured {
     pub pixels: Vec<u8>,
     /// The GPU that drew it, for a golden to compare against its own backend's.
     pub adapter: wgpu::AdapterInfo,
+    /// Cumulative pipeline builds on first use through the captured frame.
+    pub first_use: u32,
     /// What its boot took, if it booted.
     pub boot: Option<BootReport>,
 }
@@ -214,7 +216,7 @@ pub fn capture_timed(
             stage.show.handle_event(&forward_key(now, true));
             held = true;
         }
-        if capture.photo && frame_at + PHOTO_LEAD == capture.ticks {
+        if capture.photo && capture.ticks.checked_sub(PHOTO_LEAD) == Some(frame_at) {
             stage.show.open_photo_mode();
         }
         // What a window's `read_input` does after the menus and the press: the HUD follows the fight.
@@ -294,7 +296,8 @@ pub fn capture_timed(
     stage.show.finish().map_err(AppInitError::msg)?;
     after(&mut stage, None);
     tracing::info!(target: LOG_TARGET, ticks = capture.ticks, run_tick = ?drawn, "a game drawn with no window");
-    Ok(Captured { pixels, adapter: stage.gpu.caps().adapter.clone(), boot })
+    let first_use = stage.renderer.stats().pipelines.first_use_builds;
+    Ok(Captured { pixels, adapter: stage.gpu.caps().adapter.clone(), first_use, boot })
 }
 
 /// The standing run's tick, if one stands.

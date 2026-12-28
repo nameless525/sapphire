@@ -388,14 +388,19 @@ impl FightHud {
         self.hud.spawn_damage_at(self.now, damage, position, kind);
     }
 
-    /// Whatever else the frame needs, then this frame's HUD into `list`.
-    pub fn draw(&mut self, target: (u32, u32), list: &mut UiDrawList) {
-        let stopwatch = Stopwatch::start();
+    /// Lay out a capture before its first step so even a hit before the first draw has a screen position.
+    pub fn prepare_layout(&mut self, target: (u32, u32)) {
         let metrics = self.window_metrics.unwrap_or_else(|| {
             let insets = self.options.insets.unwrap_or_default();
             UiMetrics::of_pixels(target, self.offscreen.scale * self.options.scale, insets)
         });
         self.relayout(metrics);
+    }
+
+    /// Whatever else the frame needs, then this frame's HUD into `list`.
+    pub fn draw(&mut self, target: (u32, u32), list: &mut UiDrawList) {
+        let stopwatch = Stopwatch::start();
+        self.prepare_layout(target);
         match self.options.mode {
             HudMode::Fixed => {
                 // The same state, at the same moment: every frame costs what a frame costs, and
@@ -683,7 +688,14 @@ pub fn show_damage(hud: &mut FightHud, scene: &Scene, sim: &Simulation) {
     if !hud.reads_hits_of(sim.tick()) {
         return;
     }
-    let camera = scene.camera().camera_data(scene.view_aspect());
+    // A capture can step a whole fight before the scene sees the first frame's aspect.
+    let aspect = match hud.metrics {
+        Some(metrics) if hud.window_metrics.is_none() && metrics.size.y > 0.0 => {
+            metrics.size.x / metrics.size.y
+        }
+        _ => scene.view_aspect(),
+    };
+    let camera = scene.camera().camera_data(aspect);
     let view_projection = camera.proj * camera.view;
     for cue in sim.cues() {
         let Some(hit) = landed(&cue) else { continue };
@@ -714,6 +726,8 @@ impl SceneShow for ShownFight {
     fn step(&mut self, scene: &mut Scene, laps: &mut FrameLaps) {
         let followed = self.fight.step_alone(scene, laps);
         self.hear(followed);
+        // Each step clears the last one's cues, even when the frame draws only after several steps.
+        self.show_damage(scene);
     }
 
     fn tier_changed(

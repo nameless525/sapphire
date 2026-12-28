@@ -662,6 +662,8 @@ pub(crate) struct PostShape {
     ready: PostVariants,
     slots: Vec<Slot>,
     bends: bool,
+    insets: bool,
+    focus: bool,
 }
 
 /// Post's pipelines, layouts and persistent resources, and the per-pass bind group caches.
@@ -694,6 +696,9 @@ pub(crate) struct PostProcess {
     bloom_levels: u32,
     /// What of depth of field the tier has (M5 L8).
     depth_of_field: DepthOfFieldSettings,
+    /// Inventory declarations survive tiers without soft backdrops or main-view depth of field.
+    declared_insets: bool,
+    declared_focus: bool,
     /// The last prepared frame draws depth of field on the main view.
     focus: bool,
     /// The tier has bends (M5 L6, [`RenderSettings::distortion`](crate::RenderSettings::distortion)): without,
@@ -1362,6 +1367,8 @@ impl PostProcess {
             focus: false,
             distortion,
             bends: false,
+            declared_insets: false,
+            declared_focus: false,
             distorting: false,
             upscaler,
             upscaler_fallback,
@@ -1412,9 +1419,14 @@ impl PostProcess {
         self.shed_shafts = shed;
     }
 
-    /// Builds the inset resolve's pipeline unless it is built (M3 U6): an inventory's, while nothing draws,
-    /// or a first use, in the frame that first shows an inset. Says how many it built.
+    /// The levels a frame draws.
+    fn drawn_levels(&self) -> u32 {
+        self.bloom_levels - self.shed_levels
+    }
+
+    /// Declares an inventory's insets and builds any missing pipelines the tier supports (M3 U6).
     pub(crate) fn build_inset(&mut self, on: BuildOn) -> u32 {
+        self.declared_insets = true;
         let slots = self.inset_slots();
         self.pipelines.build_all(&self.builder, &self.module, slots, on)
     }
@@ -1449,10 +1461,9 @@ impl PostProcess {
         self.pipelines.build_all(&self.builder, &self.module, slots, on)
     }
 
-    /// Builds the main view's depth of field pipelines the tier has unless they are built (M5 L8): an
-    /// inventory's, while nothing draws, or a first use, in the frame that first draws focus. Says how many it
-    /// built; none on a tier without it.
+    /// Declares main-view depth of field and builds any missing pipelines the tier supports (M5 L8).
     pub(crate) fn build_focus(&mut self, on: BuildOn) -> u32 {
+        self.declared_focus = true;
         let slots = self.focus_slots();
         self.pipelines.build_all(&self.builder, &self.module, slots, on)
     }
@@ -1461,7 +1472,13 @@ impl PostProcess {
     /// one's place (M4 T3, [`Self::build_held`]).
     pub(crate) fn held(&self) -> PostShape {
         let built = Slot::all().chain(Slot::others()).filter(|&slot| self.pipelines.built(slot));
-        PostShape { ready: self.ready, slots: built.collect(), bends: self.bends }
+        PostShape {
+            ready: self.ready,
+            slots: built.collect(),
+            bends: self.bends,
+            insets: self.declared_insets,
+            focus: self.declared_focus,
+        }
     }
 
     /// Builds what another post pass's [`Self::held`] says it has, where `on` says.
@@ -1476,8 +1493,16 @@ impl PostProcess {
             }))
             .collect();
         let carried = held.slots.iter().copied().filter(|slot| drawable.contains(slot));
-        let slots: Vec<Slot> = self.ready_slots(self.ready, self.bends).into_iter().chain(carried).collect();
-        self.pipelines.build_all(&self.builder, &self.module, slots, on);
+        // Each batch skips slots already built, including those covered by a previous batch.
+        let ready = self.ready_slots(self.ready, self.bends);
+        self.pipelines.build_all(&self.builder, &self.module, ready, on);
+        self.pipelines.build_all(&self.builder, &self.module, carried, on);
+        if held.insets {
+            self.build_inset(on);
+        }
+        if held.focus {
+            self.build_focus(on);
+        }
     }
 
     /// A warm-up's step (`warm_up`): what [`Self::prewarm`] of `variants`, with `inset` [`Self::build_inset`],

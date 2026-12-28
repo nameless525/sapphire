@@ -116,10 +116,11 @@ const SPANS: [(&str, &str); 3] =
 
 /// The memory line's fields the report shows, in MiB, and the names it gives them: the memory ledger's rows
 /// (`sapphire_render::LEDGER_ROWS`), those since M6 X2 last, and the heap.
-const MEMORY: [(&str, &str); 25] = [
+const MEMORY: [(&str, &str); 26] = [
     ("process_mib", "Process"),
     ("textures_mib", "Textures"),
     ("resident_textures_mib", "Textures resident in the asset server"),
+    ("resident_meshes_mib", "Meshes resident in the asset server"),
     ("mesh_pool_mib", "Mesh pool"),
     ("resident_mib", "Asset server, all"),
     ("heap_mib", "Heap"),
@@ -2791,6 +2792,29 @@ mod tests {
         assert!(line.ends_with("| 8.021 / 15.20 / 79.97 @ 312.0 [14] |"), "{line}");
         let calls = text.lines().find(|line| line.starts_with("| Draw calls |")).unwrap();
         assert!(calls.contains("**7,135**") && calls.contains("p95 ×2.85"), "{calls}");
+    }
+
+    #[test]
+    fn resident_meshes_stay_separate_from_the_pool_and_the_asset_total() {
+        let log = include_str!("fixtures/tour.desktop-low.r1.log");
+        let with_meshes = log
+            .lines()
+            .map(|line| {
+                let values = if line.contains("phase=\"cpu\"") { "4/55@1/6" } else { "1/22@1/3" };
+                line.replace("mesh_pool_mib=", &format!("resident_meshes_mib={values} mesh_pool_mib="))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut out = String::new();
+        memory_table(&mut out, &manifest().tiers[0], &rounds(&[&with_meshes]), Some(&rounds(&[log])), "base");
+        assert!(
+            out.contains(
+                "| Meshes resident in the asset server | 1.0 / 22.0 / 3.0 | 4.0 / 55.0 / 6.0 | missing |"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("| Mesh pool | 91.9 / 91.9 / 91.9 |"), "{out}");
+        assert!(out.contains("| Asset server, all | 2687.2 / 2687.2 / 2687.2 |"), "{out}");
     }
 
     #[test]

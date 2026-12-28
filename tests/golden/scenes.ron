@@ -2529,8 +2529,8 @@
             ),
             // The stateless path (M6 N8b): the shipped motes drifting about the camera, each a closed form of its
             // instance's seed and age that the GPU evaluates as it draws, captured at one tick at 60 frames a second
-            // (a frame each tick) and at 30 (a frame each second tick): the two byte-identical (exit test 14, held by
-            // the testkit's `the_stateless_pair_is_the_same_bytes`), since nothing of a particle is kept between
+            // (a frame each tick) and at 30 (a frame each second tick): the live captures byte-identical (exit test 14,
+            // `golden --exact`), since nothing of a particle is kept between
             // frames. Tick 420 (7 s) is past a slot's 6 s period, so every slot has been born again and its next
             // cycle's hash is drawn. Plain post and sky, MSAA, and no shadows, fog or occlusion, so nothing else in
             // the frame keeps a history either.
@@ -6681,7 +6681,7 @@
             // A zone's ambient life (M6 V9): the proving ground's own fireflies (`night_fireflies.ambience.ron`, from
             // 23:00 to 3:00, which no older scene's hour plays) about the eye at the start at midnight, a world
             // stateless effect wrapping about the camera, drawn at one tick at 60 frames a second and at 30: the two
-            // byte-identical, as the stateless pair are (held by the testkit's `the_ambient_pair_is_the_same_bytes`),
+            // live captures byte-identical, as the stateless pair are (held by `golden --exact`),
             // so MSAA, plain post and sky, and no shadows, fog or occlusion, which keep histories. Tick 420 (7 s) is
             // past a firefly's slot period, so every slot has been born again.
             (
@@ -6763,7 +6763,7 @@
             // The blizzard about a moving camera (M6 Y5): the district's street on the tour at dusk, drawn a frame
             // each tick and a frame each second tick to the same tick, so the eye came by two paths of frames to
             // the same place at the same world time. Every flake is a closed form of its slot, the world's clock and
-            // the eye, so the two are the same bytes (the testkit's `the_moving_blizzard_pair_is_the_same_bytes`).
+            // the eye, so the two live captures are the same bytes (`golden --exact`).
             // The far sheets' phases are summed on the CPU, a closed form only in steady weather, as this is, and
             // fogged away here: their unit test holds them. MSAA and no shadows, occlusion or post's layers, so
             // nothing else in the frame keeps a history; the district's probes off, as `zone-district-rain-walk`.
@@ -7216,7 +7216,7 @@
             // The classified shadow receiver (M6 S3): `shadows-courtyard`'s frame with each cascade lookup classified
             // against its cascade's bounds before the tent (`--shadow-classify on`, a development build's), so the
             // golden jobs compile and run the bounds' passes and the classified lookup, which no tier ships yet. Its
-            // pixels are the tent's: the golden is `shadows-courtyard`'s, byte for byte.
+            // live pixels must match the tent's on Metal. S3 records differences off Metal.
             (
                 name: "shadows-courtyard-classified",
                 ticks: 90,

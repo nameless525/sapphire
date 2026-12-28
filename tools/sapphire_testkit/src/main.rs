@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use sapphire_testkit::counts;
-use sapphire_testkit::flashes::{FlashAnalyser, Verdict};
+use sapphire_testkit::flashes::{FlashAnalyser, Verdict, sort_frames};
 use sapphire_testkit::golden::{self, Image, Thresholds};
 use sapphire_testkit::look::{Lines, Region, Spread};
 use sapphire_testkit::scale::{self, manifest::ScaleBench};
@@ -20,7 +20,7 @@ const USAGE: &str = "\
 Usage:
   sapphire_testkit golden --sandbox <exe> [--dev-sandbox <exe>] --content <dir>
                           [--mobile-content <dir> [--mobile-cook-seconds <seconds>]]
-                          --goldens <dir> --out <dir> [--update]
+                          --goldens <dir> --out <dir> [--update | --exact]
                           [--scene <name> | --shard <index>/<count>] [--scene-timeout <seconds>]
       Render the golden scenes with the sandbox and compare them with the goldens. A scene
       that says `dev: true` plays in --dev-sandbox, the sandbox built with `--features dev`;
@@ -34,8 +34,9 @@ Usage:
       takes every scene that draws the mobile cook, so one runner cooks it.
       --scene-timeout stops a scene's sandbox after that long and fails the scene
       (default 900). Each scene's output is in <out>/<scene>.log, and every scene's time
-      in <out>/timings.json.
-  sapphire_testkit golden-needs --goldens <dir> [--scene <name> | --shard <index>/<count>]
+      in <out>/timings.json. --exact also requires PNG equality (except approved look
+      changes), captures both sides of live pairs and writes <out>/exact.txt.
+  sapphire_testkit golden-needs --goldens <dir> [--exact] [--scene <name> | --shard <index>/<count>]
       Print what the scenes the same selection picks need past the shipping sandbox and the
       desktop cook, a line each: `dev-sandbox`, `mobile-content`. `cargo xtask golden` asks
       before building or cooking either.
@@ -127,7 +128,8 @@ Usage:
       maximum, and whether the golden gates pass.
   sapphire_testkit flashes <dir> [--rate <frames a second>] [--frames <length>] [--trace]
       Run WCAG 2.3.1's general and red flash tests over the .png frames in <dir>, in the
-      order of their names, captured at --rate (default 60). Refuses fewer frames than a
+      order of their names (numeric for a single <stem>-<number> series), captured at
+      --rate (default 60). Include only the numbered PNGs. Refuses fewer frames than a
       second's, or than --frames, the sequence's length (a fight's ticks with
       --capture-frames <ticks> --capture-step 1), as too short to judge. One line of the most
       transitions a second over a quarter of a 10-degree field and the largest share of a
@@ -176,6 +178,10 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
     let shots = args.remove(0) == "store-shots";
     let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|i| args.remove(i)).is_some();
     let mode = if flag("--update") { Mode::Update } else { Mode::Compare };
+    let exact = !shots && flag("--exact");
+    if exact && mode == Mode::Update {
+        return Err("--exact and --update can't be combined".to_owned());
+    }
     let mut value = |name: &str| -> Result<Option<String>, String> {
         let Some(i) = args.iter().position(|arg| arg == name) else { return Ok(None) };
         args.remove(i);
@@ -225,7 +231,12 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
     if let Some(unexpected) = args.first() {
         return Err(format!("unexpected argument `{unexpected}`"));
     }
-    scenes::run(&paths, mode, selection(scene.as_deref(), shard)?, timeout)
+    let selection = selection(scene.as_deref(), shard)?;
+    if exact {
+        scenes::exact::run(&paths, selection, timeout)
+    } else {
+        scenes::run(&paths, mode, selection, timeout)
+    }
 }
 
 /// The scenes `--scene` or `--shard` pick, or all.
@@ -240,6 +251,7 @@ fn selection(scene: Option<&str>, shard: Option<scenes::Shard>) -> Result<Select
 
 /// `golden-needs`: what the selection's scenes need that a run doesn't always build or cook.
 fn golden_needs(mut args: Vec<String>) -> Result<(), String> {
+    let exact = args.iter().position(|arg| arg == "--exact").map(|i| args.remove(i)).is_some();
     let mut value = |name: &str| -> Result<Option<String>, String> {
         let Some(i) = args.iter().position(|arg| arg == name) else { return Ok(None) };
         args.remove(i);
@@ -251,7 +263,8 @@ fn golden_needs(mut args: Vec<String>) -> Result<(), String> {
     if let Some(unexpected) = args.first() {
         return Err(format!("unexpected argument `{unexpected}`"));
     }
-    let needs = scenes::needs(&goldens, selection(scene.as_deref(), shard)?)?;
+    let requirements = if exact { scenes::exact::needs } else { scenes::needs };
+    let needs = requirements(&goldens, selection(scene.as_deref(), shard)?)?;
     print_needs(needs.dev_sandbox, needs.mobile_content);
     Ok(())
 }
@@ -645,7 +658,7 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         .map(|entry| entry.map(|entry| entry.path()).map_err(|error| format!("{dir}: {error}")))
         .collect::<Result<Vec<_>, _>>()?;
     frames.retain(|path| path.extension().is_some_and(|extension| extension == "png"));
-    frames.sort();
+    sort_frames(&mut frames);
     let Some(first) = frames.first() else { return Err(format!("{dir} has no .png frames")) };
     let first = read(&first.to_string_lossy())?;
     let mut analyser =

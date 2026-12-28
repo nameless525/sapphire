@@ -5177,6 +5177,7 @@ name = "sapphire_testkit"
 version = "0.2.0"
 dependencies = [
  "bevy_reflect",
+ "blake3",
  "nv-flip",
  "png",
  "sapphire_core",

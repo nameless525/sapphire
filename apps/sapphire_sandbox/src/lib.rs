@@ -241,7 +241,7 @@
 //!   along it), lit by the ambient probe grid the cooker baked for both (M1 W5) in place of the
 //!   ambient hemisphere, seen through a longer lens turned to the arcade. Implies
 //!   `--environment`.
-//! - `--look-dev wide|hero|sky|street|face|body|full|down`: the look-dev town (M1 X1, `lookdev.rs`): pixiv's
+//! - `--look-dev wide|hero|sky|street|face|enemy|body|full|down`: the look-dev town (M1 X1, `lookdev.rs`): pixiv's
 //!   VRM sample in place of the mannequin, held standing in a Jinzhou-style town square of the
 //!   assembly's parametric buildings in the environment family, with its fog cards and lamps,
 //!   every landed feature on, seen from an authored shot: `wide` across the square, `hero` a
@@ -258,6 +258,12 @@
 //!   its own day and light rigs (M6 T15a): an edited day, as the editor's look pane shows it. The stage stands by
 //!   its one path, `sapphire_stage::lookdev::stand_with`, which the pane stands too, and the other flags apply where
 //!   it leaves them (`offscreen::Flags`).
+//! - `--model <mesh>[:<clip>[@<tick>]][+<preset>]` requires `--look-dev`. Use the `enemy` shot to inspect
+//!   a skinned mesh at scale 1. Supply asset IDs for the mesh and optional clip. Without a clip it stands
+//!   in its rest pose. A VRM can add an expression preset, for example `+aa`.
+//! - `--shafts-look <strength>,<length>[,<r>,<g>,<b>]` overrides the scene's light shafts. Strength and
+//!   length must be positive. Length is at most one frame height. The optional linear tint uses
+//!   nonnegative components and defaults to white. The tier must support shafts.
 //! - `--ui-game <stem>`: one of the game's screens (M3 U7, `content/ui/<stem>.ui.ron`: `title`, `pause`,
 //!   `settings`, `character`, `dialogue` or `hud`, `boot`, the boot screen, M4 H2, and `boot-update`, it
 //!   downloading an update, M4 P4) on its sample model over
@@ -300,9 +306,14 @@
 //!   `display-text-japanese` show it, at one and three pixels to the point.
 //! - `--game title|new-game|continue` (with `--capture`): the game's own show, as `game_app` stands it, on the
 //!   flow the content names (M3 G1, `game_flow::capture`): its title, or past it as that row would, with no
-//!   save kept. `--capture-ticks` frames, a tick each, and `--size`; the scene's flags don't reach it.
+//!   save kept. `--capture-ticks` frames, a tick each, and `--size`. The tier owns antialiasing, so
+//!   `--aa` and `--msaa` are refused.
 //!   `--game-photo` opens photo mode over the paused fight before the last frame (M6 W18), as the pause's row
-//!   does: the `game-photo-mode-*` goldens.
+//!   does. The fight must be open 20 frames before capture, as in the `game-photo-mode-*` goldens.
+//! - `--progress <file.ron>` starts `--game` with a Progress document in a scratch save directory.
+//!   Required for `--game continue`. For example, `--game continue --progress saved.ron --capture gate.png`.
+//! - `--game-forward` holds forward once the run stands until a timeline plays. `--game-language en|ja`
+//!   sets the player's language for the capture. Both require `--game` with `--capture` and work without `dev`.
 //! - `--ui-version <label>` (with `--ui-game` or `--game`): the title's version label, in place of this build's
 //!   (`v0.1.0`), so a golden of the title stays still when the version moves (0.1.0). Empty shows none.
 //! - `--clip <name>` (with `--look-dev` or `--arena`): plays that clip on the character instead of holding it,
@@ -473,6 +484,9 @@
 //!   `dev` builds. The scale views (`levels`, `textures`, `culling`, `runs`, M5 X1) and the water
 //!   views (`water-depth`, `water-shore`, `water-flow`, M6 H7: each body's bed depth, shore distance
 //!   and current, with arrows, from its info texture) take the same flag.
+//! - `--debug-cull-from <x>,<y>,<z>,<yaw>,<pitch>` culls from a second pose, in meters and degrees.
+//!   Requires `--debug-view levels|textures|culling|runs` and `--capture`, `--bench` or `--offscreen`.
+//!   Like model previews and shaft overrides, this works without `dev`.
 //! - `--color-vision off|protanopia|deuteranopia|tritanopia`: show the finished frame, the HUD
 //!   included, as a dichromat sees it (`r.color_vision`, M4 A5, Machado et al. 2009), for checking
 //!   that a fight's cues stay apart by shape. With any debug view, in every build.

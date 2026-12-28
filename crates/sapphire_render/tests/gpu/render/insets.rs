@@ -555,6 +555,35 @@ fn an_inset_takes_no_storm_decks_shadow() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn a_declared_inset_keeps_its_soft_backdrop_ready_across_tier_changes() {
+    use sapphire_render::quality::{TierId, TierTable};
+    use sapphire_render::{FramePacket, PipelineInventory};
+
+    let table = TierTable::shipped();
+    let low = table.get(TierId::MobileLow).render_settings();
+    let high = table.get(TierId::MobileHigh).render_settings();
+    let mut harness = crate::vfx::Harness::sized(low, SIZE);
+    harness.renderer.prewarm(&PipelineInventory { insets: true, ui: true, ..Default::default() });
+    let camera = framing_camera(38.0, SIZE, 0.4);
+    for (tier, softness) in [(high, [0.02, 0.0]), (low, [0.02, 0.0]), (high, [0.0, 0.02])] {
+        harness.change_tier(tier);
+        harness.renderer.count_hitches_from_now();
+        let before = harness.renderer.stats().pipelines;
+        for soft_backdrop in softness {
+            let mut packet = FramePacket::default();
+            packet.views.push(ViewData::new(camera));
+            let inset = InsetView { soft_backdrop, ..InsetView::new(1, camera, SIZE, packet.ambient) };
+            packet.push_inset(inset, []);
+            harness.renderer.prepare(&harness.gpu, &packet);
+            let stats = harness.renderer.stats();
+            assert_eq!(stats.pipelines.frame_thread_builds, before.frame_thread_builds);
+            assert_eq!(stats.pipelines.first_use_builds, before.first_use_builds);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn only_an_admitted_blurred_inset_builds_its_pipeline() {
     let gpu = gpu();
     let settings = RenderSettings {

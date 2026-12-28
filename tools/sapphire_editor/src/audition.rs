@@ -222,12 +222,16 @@ pub struct Audition<O: Output> {
     /// Why the mix playing isn't the cook's, if it isn't.
     mix_problem: Option<String>,
     cues: BTreeMap<AssetId, Cue>,
+    /// Removed from the cook, but voices already playing still need their sounds.
+    retiring: HashSet<AssetId>,
     sounds: HashMap<AssetId, HeldSound>,
     /// The sounds whose bytes changed in this reading of the cook.
     recooked: HashSet<AssetId>,
     music: Option<Music>,
     /// The score as last given the mixer.
     score: Option<(AssetId, Score)>,
+    /// Why a recooked score could not replace the one playing.
+    score_problem: Option<String>,
     /// What the last read of the score playing did, and whether it restarted for a stem's sound recooked.
     score_added: Option<ScoreAdded>,
     stem_recooked: bool,
@@ -315,10 +319,12 @@ impl<O: Output> Audition<O> {
             mix: None,
             mix_problem: None,
             cues: BTreeMap::new(),
+            retiring: HashSet::new(),
             sounds: HashMap::new(),
             recooked: HashSet::new(),
             music: None,
             score: None,
+            score_problem: None,
             score_added: None,
             stem_recooked: false,
             scores: Vec::new(),
@@ -504,16 +510,49 @@ impl<O: Output> Audition<O> {
     fn read_again(&mut self, cx: &AudioSlotContext<'_>) {
         self.recooked.clear();
         self.read_mix(cx);
+        // Only absence in a successfully mounted cook means a cue is gone. A decode error still
+        // reports a refusal and leaves the last good cue available for the next reload.
+        if let Some(cook) = &self.cook {
+            let current: HashSet<_> = cook.of_kind(AssetKind::Cue).into_iter().collect();
+            self.cues.retain(|id, _| {
+                if current.contains(id) {
+                    return true;
+                }
+                self.reloaded.remove(id);
+                self.retiring.insert(*id);
+                false
+            });
+            self.retire_finished();
+        }
         let ids: Vec<AssetId> = self.cues.keys().copied().collect();
         for id in ids {
             if let Err(problem) = self.read_cue(id) {
                 self.problem = Some(problem);
             }
         }
-        if let Some(music) = self.music.clone()
-            && let Err(problem) = self.read_score(music.id)
-        {
-            self.problem = Some(problem);
+        if let Some(music) = self.music.clone() {
+            self.score_problem = self
+                .score_for(music.id, &music.phase)
+                .and_then(|score| self.install_score(music.id, score))
+                .err();
+        }
+    }
+
+    fn retire_finished(&mut self) {
+        if self.retiring.is_empty() {
+            return;
+        }
+        let Some(Ok(mixer)) = &mut self.mixer else { return };
+        let before = self.retiring.len();
+        self.retiring.retain(|id| {
+            if mixer.cue_voices(*id).0 > 0 {
+                return true;
+            }
+            mixer.remove_cue(*id);
+            false
+        });
+        if before != self.retiring.len() {
+            self.sounds.retain(|id, _| mixer.streams_sound(*id).is_some());
         }
     }
 
@@ -546,6 +585,7 @@ impl<O: Output> Audition<O> {
         match mixer.set_mix(&mix) {
             Ok(()) => {
                 self.mix = Some((id, mix));
+                self.refresh_snapshots();
                 self.mix_problem = None;
                 // The mix ends what played, and the music starts again at its next request.
                 (self.score_added, self.stem_recooked) = (None, false);
@@ -554,6 +594,22 @@ impl<O: Output> Audition<O> {
                 self.mix_problem = Some(format!("the mix doesn't build: {error}; the last plays on"))
             }
         }
+    }
+
+    /// Keep the desk's toggles that still exist. A clock-driven snapshot follows the new mix's floor.
+    fn refresh_snapshots(&mut self) {
+        let Some((_, mix)) = &self.mix else { return };
+        self.snapshots.retain(|name, _| mix.snapshots.iter().any(|snapshot| snapshot.name == *name));
+        self.asked_snapshots = self.snapshots.values().copied().collect();
+        self.world_time_scale = mix
+            .snapshots
+            .iter()
+            .filter(|snapshot| self.snapshots.contains_key(&snapshot.name))
+            .filter_map(|snapshot| match snapshot.driver {
+                SnapshotDriver::WorldTimeScale { floor } => Some(floor),
+                _ => None,
+            })
+            .fold(1.0, f32::min);
     }
 
     /// One use over every cue the audition holds, `reading` in place of its old version, and the score (`score` in
@@ -610,6 +666,7 @@ impl<O: Output> Audition<O> {
         if let Some(reloaded) = reloaded {
             self.reloaded.insert(id, reloaded);
         }
+        self.retiring.remove(&id);
         self.cues.insert(id, cue);
         Ok(())
     }
@@ -656,16 +713,26 @@ impl<O: Output> Audition<O> {
         }
         if let Some(mouth) = mouth {
             mixer.add_mouth(id, mouth);
+        } else {
+            mixer.clear_mouth(id);
         }
         self.sounds.insert(id, held);
         Ok(())
     }
 
-    /// Reads score `id` and its stems from the cook, and gives the mixer what changed: a score playing is swapped in
-    /// place or restarted, as [`AudioSystem::add_score`] says.
-    fn read_score(&mut self, id: AssetId) -> Result<(), String> {
+    /// Validate the phase against this cook before replacing the playing score or its request.
+    fn score_for(&self, id: AssetId, phase: &str) -> Result<Score, String> {
         let bytes = self.read_asset(id, "the score")?;
         let score: Score = Score::from_cooked(&bytes).map_err(|error| format!("the score {id}: {error}"))?;
+        if score.phase(phase).is_none() {
+            let names: Vec<_> = score.phases.iter().map(|phase| phase.name.as_str()).collect();
+            return Err(format!("the score {id} has no phase `{phase}`: choose from {}", names.join(", ")));
+        }
+        Ok(score)
+    }
+
+    /// Reads the stems and gives the mixer what changed, swapping or restarting a playing score.
+    fn install_score(&mut self, id: AssetId, score: Score) -> Result<(), String> {
         let uses = self.sound_uses(None, Some(&score));
         for stem in score.sounds() {
             self.read_sound(stem, uses.of_sound(stem), false)?;
@@ -734,6 +801,7 @@ impl<O: Output> Audition<O> {
             Some(random) => mixer.update(&frame, random),
             None => mixer.update(&frame, &mut self.random),
         }
+        self.retire_finished();
     }
 
     /// The cue picked, read, for a command: or why there's none.
@@ -775,6 +843,7 @@ impl<O: Output> Audition<O> {
             }
             Command::AuditionStop => {
                 self.music = None;
+                self.score_problem = None;
                 (self.score_added, self.stem_recooked) = (None, false);
                 self.parameters.clear();
                 self.reloaded.clear();
@@ -784,6 +853,7 @@ impl<O: Output> Audition<O> {
                     // A storm's tier's caps go with what it started.
                     mixer.set_voice_caps(VoiceCaps::MAX);
                 }
+                self.retire_finished();
             }
             Command::AuditionFire => {
                 let id = self.picked_cue(cx)?;
@@ -822,11 +892,14 @@ impl<O: Output> Audition<O> {
                 };
                 let id =
                     sidecar_id(&absolute).ok_or_else(|| format!("{} has no sidecar", score.display()))?;
+                let score = self.score_for(id, phase)?;
                 self.read_mix(cx);
-                let same = self.music.as_ref().is_some_and(|music| music.id == id);
+                let same = self.music.as_ref().is_some_and(|music| music.id == id)
+                    && self.score.as_ref().is_some_and(|(_, playing)| *playing == score);
                 if !same {
-                    self.read_score(id)?;
+                    self.install_score(id, score)?;
                 }
+                self.score_problem = None;
                 self.music = Some(Music { id, phase: phase.clone() });
                 (self.score_added, self.stem_recooked) = (None, false);
                 self.update(0.0, &[], None);
@@ -844,20 +917,7 @@ impl<O: Output> Audition<O> {
                 } else {
                     self.snapshots.remove(name);
                 }
-                self.asked_snapshots = self.snapshots.values().copied().collect();
-                // Asked by name it does nothing: it's in as the world's clock slows, so the desk slows it.
-                let floors =
-                    self.mix().into_iter().flat_map(|mix| &mix.snapshots).filter_map(
-                        |snapshot| match snapshot.driver {
-                            SnapshotDriver::WorldTimeScale { floor }
-                                if self.snapshots.contains_key(&snapshot.name) =>
-                            {
-                                Some(floor)
-                            }
-                            _ => None,
-                        },
-                    );
-                self.world_time_scale = floors.fold(1.0, f32::min);
+                self.refresh_snapshots();
                 self.update(0.0, &[], None);
             }
             Command::AuditionStorm { count, tier } => {
@@ -892,6 +952,9 @@ impl<O: Output> Audition<O> {
             ui.colored_label(warn, format!("No audition: the output didn't open ({error})"));
         }
         if let Some(problem) = &self.problem {
+            ui.colored_label(warn, problem);
+        }
+        if let Some(problem) = &self.score_problem {
             ui.colored_label(warn, problem);
         }
         if let Some(problem) = &self.mix_problem {
@@ -1219,6 +1282,81 @@ mod tests {
 
     const A: AssetId = AssetId::from_text("0a0a0a0a-0000-4000-8000-0000000000a1");
     const B: AssetId = AssetId::from_text("0a0a0a0a-0000-4000-8000-0000000000a2");
+
+    #[test]
+    fn external_cooks_retire_missing_cues_and_clear_absent_mouth_curves() {
+        use sapphire_assets::pack::{Codec, PackAsset, write_pack};
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("editor_cue_reload_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("cook");
+        let list = crate::audio::AudioList::default();
+        let documents = sapphire_document::DocumentSet::new(vec![]);
+        let mut asked = Vec::new();
+        let mut audition = Audition::offline();
+        audition.open().expect("mixer");
+        for generation in 0..3 {
+            let mut assets = Vec::new();
+            let mut sound =
+                Sound::from_vorbis(include_bytes!("../../../content/vo/en/guide_greet.ogg").to_vec())
+                    .expect("take");
+            if generation == 0 {
+                sound = sound.with_mouth().expect("curve");
+            }
+            for id in [A, B] {
+                if generation != 0 && id == A {
+                    continue;
+                }
+                let take = id.sub_asset("take");
+                let cue = Cue { play: CueNode::Sound(take), ..Cue::default() };
+                assets.push(
+                    PackAsset::encode(
+                        take,
+                        AssetKind::Sound,
+                        Codec::None,
+                        &sound.to_cooked().expect("sound"),
+                        Vec::new(),
+                        1,
+                    )
+                    .expect("asset"),
+                );
+                assets.push(
+                    PackAsset::encode(
+                        id,
+                        AssetKind::Cue,
+                        Codec::None,
+                        &cue.to_cooked().expect("cue"),
+                        cue.sounds(),
+                        1,
+                    )
+                    .expect("asset"),
+                );
+            }
+            let staged = dir.join("new");
+            fs::write(&staged, write_pack(assets).expect("pack")).expect("write");
+            fs::rename(staged, dir.join("audio.spack")).expect("publish");
+            let cx = AudioSlotContext::new(&list, None, &documents, Some(&dir), generation, &mut asked);
+            audition.follow(&cx, None);
+            if generation == 0 {
+                audition.read_cue(A).expect("removed later");
+                audition.read_cue(B).expect("stays");
+                audition.update(0.0, &[CueRequest::new(A, CueTarget::On(EMITTER))], None);
+            } else {
+                assert!(audition.problem.is_none(), "{:?}", audition.problem);
+                assert!(audition.cue(A).is_none() && audition.cue(B).is_some());
+                if generation == 1 {
+                    assert!(audition.sound(A.sub_asset("take")).is_some(), "still playing");
+                    audition.run(&Command::AuditionStop, &cx).expect("stop");
+                }
+                assert!(audition.sound(A.sub_asset("take")).is_none());
+            }
+            let take = B.sub_asset("take");
+            assert_eq!(audition.mixer().expect("mixer").mouth(take).is_some(), generation == 0);
+            assert_eq!(audition.sound(take).expect("take").mouth.is_some(), generation == 0);
+        }
+        drop(audition);
+        fs::remove_dir_all(dir).expect("cleanup");
+    }
 
     /// A cue's parameters: its switch's, its blend's and its curves', once each, the curves' and blends' ranges
     /// together, and each flagged by whether the game sets it.

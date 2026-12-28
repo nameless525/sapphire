@@ -21,7 +21,7 @@ use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -233,9 +233,14 @@ impl Game {
         self.address
     }
 
+    /// The child’s actual exit status, or `None` while running. Leaves its log handling to the caller.
+    pub fn try_status(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
     /// Whether it has stopped by itself, and if it has, how and the end of its log. It's gone after that.
     pub fn poll(&mut self) -> Option<GameDied> {
-        let status = match self.child.try_wait() {
+        let status = match self.try_status() {
             Ok(None) => return None,
             Ok(Some(status)) => status.to_string(),
             Err(error) => format!("lost: {error}"),

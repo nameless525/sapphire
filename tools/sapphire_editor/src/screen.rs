@@ -73,6 +73,10 @@ impl StandIn {
         }
     }
 
+    pub(crate) fn same_kind(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
     fn to_reflect(&self) -> Box<dyn PartialReflect> {
         match self {
             // A screen formats an integer and a float differently, so a whole number is an integer.
@@ -94,7 +98,10 @@ pub fn stand_ins(model: &UiModel) -> Vec<(String, StandIn)> {
 /// game's model as it stands, such as `game_ui::menus::ScreenModel::sample`.
 pub fn read_from(values: &mut [(String, StandIn)], sample: &dyn PartialReflect) {
     for (path, value) in values {
-        if let Some(read) = stand_in_at(sample, path) {
+        // The synthetic model has one row for each list. Seed it from the first sample row.
+        if let Some(read) = stand_in_at(sample, &path.replace("[*]", "[0]"))
+            && value.same_kind(&read)
+        {
             *value = read;
         }
     }
@@ -256,6 +263,28 @@ mod tests {
         assert!(
             values.iter().any(|(path, value)| path == "player" && *value == StandIn::Text(String::new()))
         );
+    }
+
+    #[test]
+    fn a_list_sample_reads_the_first_row_only_when_the_type_matches() {
+        #[derive(bevy_reflect::Reflect)]
+        struct Row {
+            label: String,
+        }
+        #[derive(bevy_reflect::Reflect)]
+        struct Sample {
+            items: Vec<Row>,
+        }
+        let mut values = [
+            ("items[*].label".to_owned(), StandIn::Text(String::new())),
+            ("items[*].label".to_owned(), StandIn::Number(0.0)),
+        ];
+        read_from(&mut values, &Sample { items: Vec::new() });
+        assert_eq!(values[0].1, StandIn::Text(String::new()));
+        let items = ["first", "second"].into_iter().map(|label| Row { label: label.into() }).collect();
+        read_from(&mut values, &Sample { items });
+        assert_eq!(values[0].1, StandIn::Text("first".into()));
+        assert_eq!(values[1].1, StandIn::Number(0.0));
     }
 
     /// A sample model's numbers, flags and texts become the stand-ins at their paths, and the model they build

@@ -185,8 +185,9 @@ impl Sources {
 ///
 /// A watched folder that goes is a change too, though no event of its parent's says so: the watcher takes an
 /// event naming a folder it watches for news of that folder, and reports it gone as an error. So on an error,
-/// each folder no longer there is a change, and is no longer watched here; made again, it is a new folder.
-fn changes(root: &Path, folders: &mut Vec<(WatchId, PathBuf)>, events: WatchEvents<'_>) -> Changes {
+/// each folder no longer there is a change. Keep its ID: the watcher reuses it on recovery, including for
+/// changes to children already present when the folder came back.
+fn changes(root: &Path, folders: &[(WatchId, PathBuf)], events: WatchEvents<'_>) -> Changes {
     let mut changes = Changes { sources: Vec::new(), errors: events.errors.to_vec() };
     for changed in events.changed.iter().filter(|changed| !is_hidden(&changed.name)) {
         let Some((_, folder)) = folders.iter().find(|(watched, _)| *watched == changed.watch) else {
@@ -197,9 +198,14 @@ fn changes(root: &Path, folders: &mut Vec<(WatchId, PathBuf)>, events: WatchEven
             changes.sources.push(path);
         }
     }
-    if !changes.errors.is_empty() {
-        let gone = folders.extract_if(.., |(_, folder)| !root.join(&*folder).is_dir());
-        changes.sources.extend(gone.map(|(_, folder)| folder));
+    if !events.reattached.is_empty() || !changes.errors.is_empty() {
+        for (id, folder) in folders {
+            if (events.reattached.contains(id) || (!changes.errors.is_empty() && !root.join(folder).is_dir()))
+                && !changes.sources.contains(folder)
+            {
+                changes.sources.push(folder.clone());
+            }
+        }
     }
     changes
 }
@@ -313,7 +319,11 @@ mod tests {
             |sources| {
                 let errors = script[polls.get()];
                 polls.set(polls.get() + 1);
-                changes(&sources.root, &mut sources.folders, WatchEvents { changed: &[], errors })
+                changes(
+                    &sources.root,
+                    &sources.folders,
+                    WatchEvents { changed: &[], reattached: &[], errors },
+                )
             },
             |changes, folders| cooks.push((changes.sources.clone(), changes.errors.clone(), folders)),
             || if polls.get() < script.len() { ControlFlow::Continue(()) } else { ControlFlow::Break(()) },
@@ -323,6 +333,27 @@ mod tests {
             [(Vec::new(), dropped.to_vec(), 2)],
             "one cook, for the error, both folders still watched"
         );
+    }
+
+    #[test]
+    fn the_root_and_empty_subfolders_cook_on_recovery_and_on_the_next_save() {
+        for folder in ["", "characters"] {
+            let root = TempDir::new("restore");
+            let path = root.0.join(folder);
+            fs::create_dir_all(&path).unwrap();
+            let sources = Sources::new(&root.0).unwrap();
+            let watch = sources.folders.last().unwrap().0;
+            let poll = |changed: &[sapphire_watch::Changed], reattached: &[WatchId], errors: &[String]| {
+                changes(&sources.root, &sources.folders, WatchEvents { changed, reattached, errors })
+            };
+            fs::remove_dir_all(&path).unwrap();
+            assert_eq!(poll(&[], &[], &["gone".into()]).sources, [PathBuf::from(folder)]);
+            assert!(!poll(&[], &[], &[]).cooks());
+            fs::create_dir_all(&path).unwrap();
+            assert_eq!(poll(&[], &[watch], &[]).sources, [PathBuf::from(folder)]);
+            let saved = sapphire_watch::Changed { watch, name: "hero.glb".into() };
+            assert_eq!(poll(&[saved], &[], &[]).sources, [Path::new(folder).join("hero.glb")]);
+        }
     }
 
     /// A link is never followed, as a cook never follows one: a link to a folder above leaves the walk finite,
@@ -420,10 +451,16 @@ mod tests {
             fs::write(folder.join("hero.glb"), [bytes]).unwrap();
         });
 
-        // Removed with what's in it: the folder itself is the change, and it is watched no more.
+        // Removal itself is a change. A restored folder and the next save need no edits elsewhere.
         wait_for(&mut sources, Path::new("characters/new"), || {
             let _ = fs::remove_dir_all(&folder);
         });
-        assert_eq!(sources.folders.len(), 2);
+        wait_for(&mut sources, Path::new("characters/new"), || {
+            let _ = fs::create_dir(&folder);
+        });
+        wait_for(&mut sources, Path::new("characters/new/again.glb"), || {
+            fs::write(folder.join("again.glb"), b"saved").unwrap();
+        });
+        assert_eq!(sources.folders.len(), 3);
     }
 }

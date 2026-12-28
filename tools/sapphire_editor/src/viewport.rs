@@ -209,6 +209,13 @@ enum Stood {
     Screen,
 }
 
+/// Inputs that can change whether a preview stands on the current cook.
+#[derive(PartialEq)]
+enum Preview {
+    Stage(Stood),
+    Look(LookView, AssetId, Arc<TownLook>, Option<EffectAt>),
+}
+
 /// The look-dev stage the look pane shows (M6 T15a), and what it was last handed. Nothing plays on it.
 struct LookState {
     stage: Stage,
@@ -513,15 +520,19 @@ impl ShotMarks {
     /// The marks of `key` as `camera` sees them, in a frame of `aspect`, its focus on a role aiming at `role_head`.
     #[must_use]
     pub fn of(key: CameraKey, camera: &ViewCamera, aspect: f32, role_head: Option<Vec3>) -> Self {
+        Self::from_eye(key, camera.eye(), aspect, role_head)
+    }
+
+    fn from_eye(key: CameraKey, pilot: Vec3, aspect: f32, role_head: Option<Vec3>) -> Self {
         let (eye, look_at) = (Vec3::from(key.eye), Vec3::from(key.look_at));
         let forward = (look_at - eye).normalize_or(Vec3::NEG_Z);
-        let mut arrows = vec![Gizmo::at(look_at, camera)];
+        let mut arrows = vec![Gizmo::arrows_from(look_at, pilot)];
         let (mut distance, mut head) = (None, None);
         match key.focus.as_ref().map(|focus| &focus.on) {
-            Some(FocusOn::Point(point)) => arrows.push(Gizmo::at(Vec3::from(*point), camera)),
+            Some(FocusOn::Point(point)) => arrows.push(Gizmo::arrows_from(Vec3::from(*point), pilot)),
             Some(FocusOn::Distance(far)) => {
                 let ball = eye + forward * *far;
-                distance = Some((ball, Gizmo::length_at(ball, camera) * 0.08));
+                distance = Some((ball, Gizmo::length_from(ball, pilot) * 0.08));
             }
             Some(FocusOn::Role(_)) => head = role_head,
             None => {}
@@ -977,8 +988,8 @@ pub struct ViewportPane {
     wanted: Option<(u32, u32)>,
     /// Where that pass put them.
     rect: Option<egui::Rect>,
-    /// Whether the pane drew in the pass going on (M6 T10).
-    drawn_this_pass: bool,
+    /// The layer the pane drew on this pass, if any (M6 T10).
+    drawn_this_pass: Option<egui::LayerId>,
     /// What egui knows the frame by, once there is one.
     texture: Option<egui::TextureId>,
     /// Why there's nothing to show, or what's wrong with what is.
@@ -1069,6 +1080,14 @@ impl GraphSource {
 const RELOAD_FAILED: &str = "The preview kept the previous version of ";
 
 impl ViewportPane {
+    /// The pilot needs the frame's motion before sizing its key's marks.
+    fn take_motion(&mut self) -> Option<(Vec2, f32)> {
+        let dragged = std::mem::take(&mut self.dragged);
+        let scrolled = std::mem::take(&mut self.scrolled);
+        (dragged != egui::Vec2::ZERO || scrolled != 0.0)
+            .then_some((Vec2::new(dragged.x, dragged.y), scrolled))
+    }
+
     /// An accepted cook can fail later, when the server decodes or uploads
     /// a replacement. Keep one diagnostic and discard the completed batch.
     fn take_reloads(&mut self, changes: Vec<AssetChange>) {
@@ -1101,7 +1120,9 @@ impl ViewportPane {
     ) {
         ui.horizontal(|ui| {
             if self.playing {
-                self.stop |= ui.button("Stop playing").clicked();
+                if ui.button("Stop playing").clicked() {
+                    self.stop_playing();
+                }
                 // Anything with the keyboard would take the fight's keys.
                 ui.ctx().memory_mut(egui::Memory::stop_text_input);
             } else {
@@ -1119,7 +1140,7 @@ impl ViewportPane {
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Viewport"));
         self.rect = Some(rect);
-        self.drawn_this_pass = true;
+        self.drawn_this_pass = Some(response.layer_id);
         self.wanted = (size.0 > 0 && size.1 > 0).then_some(size);
         let taken = self.texture.is_some() && pointer(&response, self.camera.as_ref(), rect);
         if response.dragged() && !taken {
@@ -1180,8 +1201,10 @@ impl ViewportPane {
         self.playing
     }
 
-    /// Ends the run at the next frame.
+    /// Cancels an unstarted run and ends any active one at the next frame.
     pub fn stop_playing(&mut self) {
+        self.asked_to_play = false;
+        self.play = None;
         self.stop = true;
     }
 
@@ -1193,14 +1216,20 @@ impl ViewportPane {
 
     /// Starts a pass: the pane hasn't drawn in it yet (M6 T10).
     pub fn begin_pass(&mut self) {
-        self.drawn_this_pass = false;
+        self.drawn_this_pass = None;
     }
 
     /// Whether the pane drew in this pass, so its rect and camera are what's on the screen, rather than a pane
     /// behind a tab or closed (M6 T10).
     #[must_use]
     pub fn drawn_this_pass(&self) -> bool {
-        self.drawn_this_pass
+        self.drawn_this_pass.is_some()
+    }
+
+    /// A covered viewport cannot receive a prefab that was dropped on a floating window.
+    pub(crate) fn drop_target(&self, ctx: &egui::Context, at: egui::Pos2) -> Option<egui::Rect> {
+        let layer = self.drawn_this_pass?;
+        self.rect.filter(|rect| rect.contains(at) && ctx.layer_id_at(at).is_none_or(|top| top == layer))
     }
 
     /// Why there's nothing to show, or what's wrong with what is.
@@ -1210,7 +1239,8 @@ impl ViewportPane {
     }
 
     /// What the last frame of a zone drew of what's on over it, and what didn't fit (M6 T11): none before a zone's
-    /// frame.
+    /// frame. A look preview may leave this last zone reading in place. Closing the viewport or
+    /// losing the device discards it.
     #[must_use]
     pub const fn overlay_drawn(&self) -> Option<OverlayDrawn> {
         self.overlay_drawn
@@ -1256,7 +1286,8 @@ impl ViewportPane {
 
     /// What the renderer drew of the effect the look-dev stage shows, on its last frame (M6 T14): the sprites,
     /// meshes and decals, the simulation's particles and drops, and the pixels the sprites and trails shade, as the
-    /// bench counts them (M6 B5's [`VfxRenderStats::pixels`]).
+    /// bench counts them (M6 B5's [`VfxRenderStats::pixels`]). Zone frames may leave this last
+    /// look preview reading in place. Closing the viewport or losing the device discards it.
     #[must_use]
     pub const fn effect_counts(&self) -> Option<VfxRenderStats> {
         self.effect_counts
@@ -1294,6 +1325,12 @@ impl ViewportPane {
         self.status = None;
         self.camera = None;
         self.pilot = None;
+        self.overlay_drawn = None;
+        self.effect_counts = None;
+        self.adaptation = None;
+        self.eye = None;
+        self.look_status = None;
+        self.graph_source = GraphSource::NoStage;
         self.note = Some("The GPU went away: the viewport comes back with the next one".to_owned());
     }
 }
@@ -1305,8 +1342,8 @@ pub struct ViewportFrame<'a> {
     pub open: bool,
     /// The cook's folder, if the editor's found one.
     pub content: Option<&'a Path>,
-    /// How many of the editor's own cooks have landed in it: a new count is packs to read again
-    /// ([`crate::Editor::cooks_landed`]).
+    /// The cook generation for previews. A change means the packs should be read again, even if
+    /// another process published them.
     pub cooked: u64,
     /// The document of moves it has open, by file name, as it last compiled.
     pub moves: Option<(&'a str, &'a MoveSet)>,
@@ -1355,7 +1392,7 @@ pub struct StageView {
     /// How many have been drawn.
     frames: u64,
     /// What it was stood from couldn't be, and no one's asked it to try again.
-    failed: bool,
+    failed: Option<Preview>,
     run: Option<Run>,
     /// The stage stood is a zone's, with no fight.
     zoned: bool,
@@ -1384,7 +1421,7 @@ pub struct StageView {
     screen: Option<ScreenState>,
     /// The stage's character stands in an inset, for a screen that has one.
     showcase: bool,
-    /// The editor's cooks the stage has taken: it reads the packs again when more have landed.
+    /// The cook generation the stage has taken. It reads the packs again when this changes.
     cooked: u64,
     /// How many stages it has stood.
     stands: u64,
@@ -1585,15 +1622,14 @@ impl StageView {
         if self.run.is_none() && self.cooked != cooked {
             if self.stage.is_none() {
                 // A stand that failed may have failed on what this cook made again: it tries again unasked.
-                self.failed = false;
+                self.failed = None;
             } else if matches!(stood, Stood::Fight | Stood::ZoneFight(_)) {
                 // A fight's simulation holds the old cook's bodies, which a remount would put new meshes under:
                 // it stands again on the new cook, whose manifest `Content::new` reads.
                 self.stage = None;
                 self.sequenced = None;
             } else if !self.take_cook(content, pane) {
-                // Another cook holds the folder: the next frame looks again.
-                pane.settling = true;
+                // Keep the current stage and leave this generation pending.
                 return;
             }
             self.cooked = cooked;
@@ -1720,6 +1756,15 @@ impl StageView {
         run.alpha = steps.alpha;
     }
 
+    /// Keep a failed request quiet until Retry, a different preview, or a new cook. Hide the old
+    /// frame while standing so a failure shows the clickable Retry prompt, not stale content.
+    fn should_stand(&self, request: &Preview, pane: &mut ViewportPane) -> bool {
+        pane.texture = None;
+        pane.camera = None;
+        pane.settling = false;
+        std::mem::take(&mut pane.try_again) || self.failed.as_ref() != Some(request)
+    }
+
     /// Makes the stage, a zone's if `zoned`, if that's not failed since a person last asked. Says whether there is
     /// one.
     fn stood(
@@ -1729,7 +1774,8 @@ impl StageView {
         what: Stood,
         pane: &mut ViewportPane,
     ) -> bool {
-        if self.failed && !std::mem::take(&mut pane.try_again) {
+        let request = Preview::Stage(what);
+        if !self.should_stand(&request, pane) {
             return false;
         }
         let Some(content) = content else {
@@ -1765,7 +1811,7 @@ impl StageView {
                 };
                 self.piloted = false;
                 self.showcase = false;
-                self.failed = false;
+                self.failed = None;
                 self.settling = SETTLING_FRAMES;
                 pane.note = None;
                 true
@@ -1773,7 +1819,7 @@ impl StageView {
             Err(error) => {
                 tracing::warn!(%error, "the viewport has no stage");
                 pane.note = Some(format!("{error}. Click to try again"));
-                self.failed = true;
+                self.failed = Some(request);
                 false
             }
         }
@@ -1787,15 +1833,21 @@ impl StageView {
     /// another cook holds the folder.
     fn take_cook(&mut self, content: Option<&Path>, pane: &mut ViewportPane) -> bool {
         let (Some(stage), Some(content)) = (&mut self.stage, content) else { return true };
-        let lock = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(content.with_added_extension("lock"));
-        if let Ok(lock) = &lock
-            && matches!(lock.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
-        {
-            return false;
+        let lock = match read_lock(content) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                pane.settling = true;
+                return false;
+            }
+            Err(error) => {
+                pane.note = Some(format!("Cannot lock the new cook: {error}"));
+                // Retry on the next UI pass without spinning on a persistent filesystem error.
+                pane.settling = false;
+                return false;
+            }
+        };
+        if pane.note.as_deref().is_some_and(|note| note.starts_with("Cannot lock the new cook:")) {
+            pane.note = None;
         }
         let release = std::fs::read(content.join(manifest::FILE_NAME))
             .map_err(|error| error.to_string())
@@ -1904,6 +1956,10 @@ impl StageView {
         let Stage { scene, content, renderer, gpu, show, .. } = stage;
         let layout = scene.lay_out_whole_zone(content, &pack, &laid, renderer, gpu);
         self.layout_failed = layout.is_err();
+        if self.layout_failed {
+            self.tiles_laid.clear();
+            self.stroked = false;
+        }
         match layout {
             Ok(layout) if layout.missing.is_empty() => pane.note = None,
             Ok(layout) if zone.document.has_split() => {
@@ -1938,7 +1994,9 @@ impl StageView {
     fn lay_out_after_stroke(&mut self, zone: AssetId, tiles: &[OpenTile<'_>], stroking: bool) {
         let Some(stage) = &mut self.stage else { return };
         let Some((id, revision, laid)) = &mut self.zone else { return };
-        if *id != zone || stroking {
+        // A failed layout has no tiles to tear down. Leave its revision in place until follow_zone
+        // sees a new layout or the stage reloads its cook.
+        if *id != zone || stroking || self.layout_failed {
             return;
         }
         // Each frame lays what's changed, so a tile changed now was laid on this layout, or opened since; a tile laid
@@ -2062,18 +2120,22 @@ impl StageView {
         };
         let aspect = size.0 as f32 / size.1 as f32;
         // From the key the pilot starts at, this timeline's: its eye, its look-at and its field of view.
-        let view = match self.pilot {
+        let mut view = match self.pilot {
             Some((piloted, view)) if piloted == id => view,
-            _ => self.pilot.insert((id, OutsideView::of_key(&held))).1,
+            _ => OutsideView::of_key(&held),
         };
+        if let Some((drag, scroll)) = pane.take_motion() {
+            view.moved(drag, scroll);
+        }
+        self.pilot = Some((id, view));
         let roll = held.roll_degrees;
         let show = &mut stage.show;
-        let marks = key.zip(pane.camera).map(|((_, key), camera)| {
+        let marks = key.map(|(_, key)| {
             let role = key.focus.as_ref().and_then(|focus| match &focus.on {
                 FocusOn::Role(role) => show.fight.show.role_head(role),
                 _ => None,
             });
-            ShotMarks::of(key, &camera, aspect, role)
+            ShotMarks::from_eye(key, view.eye(), aspect, role)
         });
         if marks.is_some() {
             sapphire_core::debug_draw::set_enabled(true);
@@ -2133,29 +2195,24 @@ impl StageView {
     /// Takes what a person did to the view.
     fn look(&mut self, pane: &mut ViewportPane, (width, height): (u32, u32)) {
         let Some(stage) = &mut self.stage else { return };
-        let (dragged, scrolled) = (std::mem::take(&mut pane.dragged), std::mem::take(&mut pane.scrolled));
-        // Over a timeline, its camera is the view, unless it's the pilot's (M6 T16b).
-        let piloting = self.sequenced.is_some() && self.pilot.is_some();
-        if (self.sequenced.is_some() && !piloting) || self.screened {
+        let motion = pane.take_motion();
+        let back = std::mem::take(&mut pane.back_to_game);
+        // A timeline's pilot already consumed its motion before sizing the shot marks.
+        if self.sequenced.is_some() || self.screened {
             return;
         }
-        if std::mem::take(&mut pane.back_to_game) && !self.zoned && !piloting {
+        if back && !self.zoned {
             stage.show.outside = None;
             self.settling = SETTLING_FRAMES;
         }
-        if dragged == egui::Vec2::ZERO && scrolled == 0.0 {
-            return;
-        }
+        let Some((dragged, scrolled)) = motion else { return };
         let aspect = width as f32 / height as f32;
         let outside = match stage.show.outside {
             Some(view) => view,
             None => OutsideView::of(&stage.scene.camera().camera_data(aspect)),
         };
         let outside = stage.show.outside.insert(outside);
-        outside.moved(Vec2::new(dragged.x, dragged.y), scrolled);
-        if let Some((_, view)) = self.pilot.as_mut().filter(|_| piloting) {
-            *view = *outside;
-        }
+        outside.moved(dragged, scrolled);
         self.settling = SETTLING_FRAMES;
     }
 
@@ -2239,7 +2296,7 @@ impl StageView {
         };
         if self.cooked != cooked || self.look.as_ref().is_some_and(moved) {
             self.look = None;
-            self.failed &= self.cooked == cooked;
+            self.failed = None;
             self.cooked = cooked;
         }
         let stood = self.look.is_none();
@@ -2494,7 +2551,8 @@ impl StageView {
         effect: Option<EffectAt>,
         pane: &mut ViewportPane,
     ) -> bool {
-        if self.failed && !std::mem::take(&mut pane.try_again) {
+        let request = Preview::Look(*view, character, Arc::clone(look), effect.clone());
+        if !self.should_stand(&request, pane) {
             return false;
         }
         let Some(content) = content else {
@@ -2525,7 +2583,7 @@ impl StageView {
                     eye: EyeMark::default(),
                 });
                 self.stands += 1;
-                self.failed = false;
+                self.failed = None;
                 self.settling = SETTLING_FRAMES;
                 pane.note = None;
                 true
@@ -2533,7 +2591,7 @@ impl StageView {
             Err(error) => {
                 tracing::warn!(%error, "the viewport has no look-dev stage");
                 pane.note = Some(format!("{error}. Click to try again"));
-                self.failed = true;
+                self.failed = Some(request);
                 false
             }
         }
@@ -2553,9 +2611,25 @@ impl StageView {
         pane.camera = None;
         pane.fixed = None;
         pane.look_status = None;
+        pane.overlay_drawn = None;
         pane.effect_counts = None;
         pane.adaptation = None;
         pane.eye = None;
+    }
+}
+
+/// Only a held shared lock permits reading the manifest and its packs as one cook.
+fn read_lock(content: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(content.with_added_extension("lock"))?;
+    match lock.try_lock_shared() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
 }
 
@@ -2596,6 +2670,81 @@ mod tests {
     use sapphire_stage::orbit::OrbitCamera;
 
     use super::*;
+
+    #[test]
+    fn losing_the_gpu_discards_preview_readings() {
+        let mut pane = ViewportPane {
+            overlay_drawn: Some(OverlayDrawn { marks: 4, ..OverlayDrawn::default() }),
+            effect_counts: Some(VfxRenderStats::default()),
+            ..ViewportPane::default()
+        };
+        pane.forget_gpu();
+        assert!(pane.overlay_drawn().is_none() && pane.effect_counts().is_none());
+    }
+
+    #[test]
+    fn a_remount_requires_a_read_lock_even_when_the_lock_file_is_unavailable() {
+        let root = std::env::temp_dir().join(format!("viewport_cook_lock_{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let content = root.join("preview.v2");
+        let path = content.with_added_extension("lock");
+        std::fs::create_dir(&path).unwrap();
+        assert!(read_lock(&content).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        let writer = std::fs::File::create(&path).unwrap();
+        writer.lock().unwrap();
+        assert!(read_lock(&content).unwrap().is_none());
+        drop(writer);
+        assert!(read_lock(&content).unwrap().is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_look_suppresses_only_its_own_preview_until_retry() {
+        let look = Arc::new(TownLook::default());
+        let character = AssetId::from_bytes([4; 16]);
+        let request = |hour| {
+            Preview::Look(LookView { hour, ..LookView::default() }, character, Arc::clone(&look), None)
+        };
+        let mut pane = ViewportPane { texture: Some(egui::TextureId::User(1)), ..ViewportPane::default() };
+        let mut stage = StageView { failed: Some(request(13.0)), ..StageView::default() };
+        assert!(!stage.should_stand(&request(13.0), &mut pane));
+        assert!(pane.texture.is_none());
+        assert!(stage.should_stand(&request(18.0), &mut pane));
+        assert!(stage.should_stand(&Preview::Stage(Stood::Zone), &mut pane));
+        pane.try_again = true;
+        assert!(stage.should_stand(&request(13.0), &mut pane));
+        assert!(!stage.should_stand(&request(13.0), &mut pane));
+        stage.failed = Some(Preview::Stage(Stood::Zone));
+        assert!(!stage.should_stand(&Preview::Stage(Stood::Zone), &mut pane));
+        assert!(stage.should_stand(&request(13.0), &mut pane));
+    }
+
+    #[test]
+    fn only_an_uncovered_viewport_receives_a_drop() {
+        for covered in [false, true] {
+            let mut pane = ViewportPane::default();
+            let ctx = egui::Context::default();
+            let at = egui::pos2(300.0, 250.0);
+            for frame in 0..3 {
+                let input = crate::capture::raw_input(600, 500, f64::from(frame));
+                let mut output = ctx.run_ui(input, |ui| {
+                    pane.begin_pass();
+                    pane.ui(ui, |_, _, _| false);
+                    if covered {
+                        egui::Window::new("Floating")
+                            .fixed_pos(egui::pos2(200.0, 150.0))
+                            .show(ui.ctx(), |ui| ui.set_min_size(egui::vec2(200.0, 200.0)));
+                    }
+                });
+                output.textures_delta.clear();
+            }
+            assert!(pane.rect().expect("shown").contains(at));
+            assert_eq!(pane.drop_target(&ctx, at).is_none(), covered);
+            pane.begin_pass();
+            assert!(pane.drop_target(&ctx, at).is_none());
+        }
+    }
 
     #[test]
     fn a_late_reload_failure_reaches_the_pane_once() {
@@ -2691,6 +2840,30 @@ mod tests {
                 assert!(ndc.distance(expected) < 3e-3, "roll {roll}: {corner} is at {ndc}, not {expected}");
             }
         }
+    }
+
+    #[test]
+    fn a_dolly_sizes_the_marks_from_the_pilots_new_eye() {
+        let key = CameraKey {
+            at: 0.0,
+            eye: [0.0, 0.0, 10.0],
+            look_at: [0.0; 3],
+            roll_degrees: 0.0,
+            fov_degrees: 35.0,
+            ease: sapphire_timeline::Ease::Cut,
+            focus: None,
+        };
+        let mut pane = ViewportPane { scrolled: 350.0, ..ViewportPane::default() };
+        let mut view = OutsideView::of_key(&key);
+        let before = ShotMarks::from_eye(key.clone(), view.eye(), 1.6, None);
+        let (drag, scroll) = pane.take_motion().expect("dolly");
+        view.moved(drag, scroll);
+        let after = ShotMarks::from_eye(key.clone(), view.eye(), 1.6, None);
+        assert!(pane.take_motion().is_none(), "movement taken once");
+        let camera = OrbitCamera::shot(view.focus, view.yaw, view.pitch, view.distance, view.fov_y);
+        let next = ShotMarks::of(key, &ViewCamera::of(&camera.camera_data(1.6)), 1.6, None);
+        assert!(after.arrows[0].length < before.arrows[0].length * 0.51);
+        assert_eq!(after, next);
     }
 
     /// A key from a pilot's view nobody moved (M6 T16b) is the key it started from, to the bit, for a vista's look-at

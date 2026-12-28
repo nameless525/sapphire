@@ -8,6 +8,9 @@ impl Editor {
         match self.link.device() {
             Some(status) => {
                 ui.label(format!("{}, cook `{}`", status.platform, status.cook));
+                if status.stock_inputs_locked {
+                    ui.label("Stock arena locks the shared pack, active moves and fighter graphs.");
+                }
                 let name = self.current().map(|file| file.file_name()).unwrap_or_default();
                 let taken = status.documents.iter().find(|document| {
                     !name.is_empty()
@@ -22,7 +25,7 @@ impl Editor {
                     None if !name.is_empty() => {
                         ui.colored_label(
                             Color32::from_rgb(235, 190, 110),
-                            format!("no fight there plays {name}"),
+                            format!("Device does not list {name}"),
                         );
                     }
                     None => {}
@@ -45,10 +48,22 @@ impl Editor {
                     format!("Took it in {milliseconds} ms: {owner}"),
                 );
             }
+            Some(Pushed::ReloadFailed(outcome)) => {
+                ui.colored_label(Color32::from_rgb(255, 130, 115), crate::link::pack_report(outcome));
+            }
             Some(Pushed::Refused(refusals)) => {
                 ui.colored_label(
                     Color32::from_rgb(255, 130, 115),
-                    format!("Refused, {} problems: it keeps what it had. See the timeline.", refusals.len()),
+                    if refusals.iter().any(|issue| issue.in_move.is_some()) {
+                        format!("Refused, {} problems. See the move timeline.", refusals.len())
+                    } else {
+                        format!(
+                            "Refused. {}",
+                            refusals
+                                .first()
+                                .map_or("The device kept the previous file.", |issue| issue.message.as_str())
+                        )
+                    },
                 );
             }
             Some(Pushed::Failed(why)) => {
@@ -59,6 +74,7 @@ impl Editor {
         if let Some(earlier) = self.link.earlier_push() {
             let came_to = match &earlier.pushed {
                 Pushed::Took { .. } => "taken".to_owned(),
+                Pushed::ReloadFailed(outcome) => crate::link::pack_report(outcome),
                 Pushed::Refused(refusals) => format!("refused, {} problems", refusals.len()),
                 Pushed::Failed(why) => format!("not pushed: {why}"),
             };

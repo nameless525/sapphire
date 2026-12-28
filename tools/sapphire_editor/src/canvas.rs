@@ -432,7 +432,7 @@ pub struct Canvas {
     revision: Option<u64>,
     /// The egui pass the canvas was last shown in: a gesture held across a pass it missed lets go.
     pass: Option<u64>,
-    /// Whether the selection changed outside a frame, by [`Self::delete_selected_wires`], to say on the next.
+    /// A selection change still to report, either outside the frame or during interaction.
     changed: bool,
     /// Where the pane was last frame, which turns the view's points into the screen's.
     rect: Rect,
@@ -503,14 +503,9 @@ impl Canvas {
         graph: &G,
         wires: impl IntoIterator<Item = WireKey>,
     ) {
+        self.changed |= !self.selection.is_empty();
         self.selection.clear();
-        self.wires.clear();
-        for key in wires {
-            if let Some(at) = wire_place(graph, key) {
-                self.wires.push(graph.wire(at));
-            }
-        }
-        self.changed = true;
+        self.reselect_wires(graph, wires);
     }
 
     /// Selects `wires`, by their keys at `graph`'s revision, in place of the wires selected, keeping the nodes
@@ -552,8 +547,9 @@ impl Canvas {
 
     /// Selects `nodes` alone: what a pane does when a problem's row names a node.
     pub fn select(&mut self, nodes: impl IntoIterator<Item = NodeKey>) {
-        self.selection.clear();
-        self.selection.extend(nodes);
+        let selection = nodes.into_iter().collect();
+        self.changed |= !self.wires.is_empty() || self.selection != selection;
+        self.selection = selection;
         self.wires.clear();
     }
 
@@ -643,7 +639,6 @@ impl Canvas {
             self.gesture = None;
         }
         self.pass = Some(pass);
-        output.selection_changed |= std::mem::take(&mut self.changed);
         // A node an edit or an undo took away leaves the selection.
         let before = self.selection.len();
         self.selection.retain(|key| self.places.contains_key(key));
@@ -654,6 +649,7 @@ impl Canvas {
         let over = output.response.contains_pointer();
         self.navigate(ui, over);
         self.interact(ui, over, graph, &mut output);
+        output.selection_changed |= std::mem::take(&mut self.changed);
         output.drawn = paint::paint(&painter, self, graph, ui.visuals());
         output
     }
@@ -930,15 +926,14 @@ impl Canvas {
         match gesture {
             Gesture::Pan => {}
             Gesture::Press { on: Hit::Node(key), shift, .. } => {
-                let (before, wires) = (self.selection.clone(), self.wires.len());
                 if shift {
+                    self.changed = true;
                     if !self.selection.remove(&key) {
                         self.selection.insert(key);
                     }
                 } else {
                     self.select([key]);
                 }
-                output.selection_changed |= self.selection != before || self.wires.len() != wires;
                 // Like a wire's click, a double-click is reported only of a node it leaves selected.
                 if double && self.selection.contains(&key) {
                     output.double_clicked = Some(key);
@@ -1265,6 +1260,31 @@ mod tests {
         fn can_connect(&self, _: PortRef, _: PortRef, _: Option<WireKey>) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn replacing_a_wire_with_a_node_notifies_once() {
+        let mut canvas = Canvas::new();
+        let ctx = egui::Context::default();
+        let draw = |canvas: &mut Canvas| {
+            let mut changed = false;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                changed |= canvas.show(ui, &Parallel).selection_changed;
+            });
+            output.textures_delta.clear();
+            changed
+        };
+        draw(&mut canvas);
+        canvas.select_wires(&Parallel, [WireKey(0)]);
+        assert!(draw(&mut canvas));
+        canvas.select_wires(&Parallel, [WireKey(0)]);
+        assert!(!draw(&mut canvas));
+        canvas.select([NodeKey(1)]);
+        assert!(draw(&mut canvas));
+        assert!(!draw(&mut canvas));
+        canvas.select([NodeKey(1)]);
+        assert!(!draw(&mut canvas));
+        assert_eq!(canvas.selected_wires().count(), 0);
     }
 
     /// A drag from an input pulls the wire selected into it, the last selected of several, and with none into it

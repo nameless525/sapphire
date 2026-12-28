@@ -587,6 +587,39 @@ fn a_screen_on_show_takes_a_pushed_and_a_saved_document() {
     app.quit();
 }
 
+/// Pin one field in an unambiguous fragment. The status counts even a push of unchanged text.
+fn edited(text: &str, fragment: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(fragment).count(), 1, "expected a unique fixture fragment: {fragment}");
+    assert_eq!(fragment.matches(old).count(), 1, "expected one {old} in {fragment}");
+    assert_ne!(old, new);
+    text.replace(fragment, &fragment.replace(old, new))
+}
+
+fn cue_strength(new: &str) -> String {
+    edited(CUES, "strength: 1.8)),\n                screen: Some((preset: \"hurt_medium\"", "1.8", new)
+}
+
+fn shorter_trail() -> String {
+    edited(
+        EFFECTS,
+        "name: \"sword_trail\",\n                trail: Some((\n                    lifetime: 0.2,",
+        "0.2",
+        "0.18",
+    )
+}
+
+fn longer_reach() -> String {
+    edited(TARGETING, "distance: 1.0,\n            range: 12.0,", "12.0", "13.0")
+}
+
+#[test]
+fn positive_fixtures_edit_the_intended_fields() {
+    assert!(cue_strength("1.6").contains("strength: 1.6"));
+    assert!(shorter_trail().contains("lifetime: 0.18,"));
+    let tuning = sapphire_gameplay::targeting::TargetingTuning::from_ron(&longer_reach()).unwrap();
+    assert_eq!(tuning.soft_lock.range, 13.0);
+}
+
 /// How often the status says this document has been taken.
 fn edits(status: &DeviceStatus, document: &str) -> Option<u32> {
     status.documents.iter().find(|taken| taken.source.ends_with(document)).map(|taken| taken.edits)
@@ -615,13 +648,13 @@ fn the_cue_table_and_its_shakes_reach_what_fires_a_fights_cues() {
     let mut app = App::start(&temp, &args);
     let mut client = app.connect();
 
-    let reply = client.push_document(CUES_FILE, CUES.replacen("strength: 1.8", "strength: 1.6", 1));
+    let reply = client.push_document(CUES_FILE, cue_strength("1.6"));
     assert!(reply.expect("a good table").contains("cue table"));
     let naming = CUES.replacen("preset: \"hit_light\"", "preset: \"no_such_shake\"", 1);
     let refused = client.push_document(CUES_FILE, naming).expect_err("no such shake");
     assert!(refused.to_string().contains("no_such_shake"), "{refused}");
 
-    fs::write(&saved, CUES.replacen("strength: 1.8", "strength: 1.5", 1)).expect("saved");
+    fs::write(&saved, cue_strength("1.5")).expect("saved");
     app.until(&mut client, "the saved table taken", |status| {
         (edits(status, CUES_FILE) == Some(2)).then_some(())
     });
@@ -639,7 +672,7 @@ fn the_cue_table_and_its_shakes_reach_what_fires_a_fights_cues() {
     assert_eq!(edits(&status, camera), Some(1));
     assert_eq!(edits(&status, CUES_FILE), Some(2), "a refusal is no edit, and no route takes one twice");
 
-    let reply = client.push_document(EFFECTS_FILE, EFFECTS.replacen("lifetime: 0.2,", "lifetime: 0.18,", 1));
+    let reply = client.push_document(EFFECTS_FILE, shorter_trail());
     assert!(reply.expect("good effects").contains("effects"));
     let gone = EFFECTS.replacen("name: \"cut_spark\"", "name: \"no_such_spark\"", 1);
     let refused = client.push_document(EFFECTS_FILE, gone).expect_err("the table fires it");
@@ -687,11 +720,11 @@ fn the_documents_that_were_code_take_the_route_the_others_do() {
     let mut client = app.connect();
 
     let good = [
-        (EFFECTS_FILE, EFFECTS.to_owned(), "effects"),
-        (TARGETING_FILE, TARGETING.replacen("range: 12.0", "range: 13.0", 1), "targeting"),
-        (BODY_FILE, BODY.replacen("rate: 4.5", "rate: 5.0", 1), "next fight's bodies"),
-        (MOTION_FILE, MOTION.replacen("root_inertia: 0.25", "root_inertia: 0.3", 1), "motion"),
-        (HUD_FILE, HUD.replacen("margin: 16.0", "margin: 18.0", 1), "HUD"),
+        (EFFECTS_FILE, shorter_trail(), "effects"),
+        (TARGETING_FILE, longer_reach(), "targeting"),
+        (BODY_FILE, edited(BODY, "rate: 4.5,", "4.5", "5.0"), "next fight's bodies"),
+        (MOTION_FILE, edited(MOTION, "root_inertia: 0.25,", "0.25", "0.3"), "motion"),
+        (HUD_FILE, edited(HUD, "margin: 16.0,", "16.0", "18.0"), "HUD"),
     ];
     for (file, text, reply_says) in good {
         let reply = client.push_document(file, text).unwrap_or_else(|error| panic!("{file}: {error}"));
@@ -724,7 +757,7 @@ fn the_documents_that_were_code_take_the_route_the_others_do() {
     assert_eq!(edits(&status, BINDINGS_FILE), Some(0), "none taken");
 
     // Saved, by the file it watches: the other way in.
-    fs::write(&saved, HUD.replacen("margin: 16.0", "margin: 20.0", 1)).expect("saved");
+    fs::write(&saved, edited(HUD, "margin: 16.0,", "16.0", "20.0")).expect("saved");
     app.until(&mut client, "the saved design taken", |status| {
         (edits(status, HUD_FILE) == Some(2)).then_some(())
     });

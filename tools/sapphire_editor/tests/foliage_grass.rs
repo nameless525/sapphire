@@ -258,6 +258,9 @@ fn a_cells_grass_is_placed_once_for_every_frame_that_shows_it() {
     assert_eq!(editor.cooks_landed(), 1, "{:?}", editor.notice());
     draw(&mut editor, 1400);
     assert_eq!(editor.foliage_grass_placed(), 3, "another cook");
+    editor.poll(10.0);
+    draw(&mut editor, 1400);
+    assert_eq!(editor.foliage_grass_placed(), 3, "polling sees the same cook");
 }
 
 /// A stroke of grass that paints nothing says why, and isn't refused: off the terrain, between its samples, where

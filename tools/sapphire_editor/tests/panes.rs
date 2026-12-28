@@ -2,7 +2,7 @@
 //! document gets, a device's cvars, and more than one document open at once.
 
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -123,6 +123,68 @@ fn next_look(harness: &mut Harness<'static, Editor>) {
 
 fn text_of(harness: &Harness<'static, Editor>) -> String {
     harness.state().current().expect("a file").text().to_owned()
+}
+
+#[test]
+fn undo_button_takes_back_a_new_blank_and_its_sidecar() {
+    let dir = TestDir::new("undo_new");
+    let mut h = harness(&dir.write("yard.zone.ron", YARD));
+    let path = dir.0.join("empty.colliders.ron");
+    h.state_mut()
+        .run(Command::New { kind: sapphire_document::Kind::Colliders, path: path.clone() })
+        .expect("new");
+    h.run_steps(3);
+    h.get_by_label("Undo").click();
+    h.run_steps(3);
+    assert!(!path.exists() && !sapphire_document::identity::sidecar_path(&path).exists());
+}
+
+#[test]
+fn the_browser_reopens_a_closed_pane_and_scrolls_to_the_last_user() {
+    let dir = TestDir::new("browser_navigation");
+    let path = dir.write("empty.colliders.ron", YARD_COLLIDERS);
+    for at in 0..46 {
+        dir.write(&format!("place{at:02}.zone.ron"), YARD);
+    }
+    let mut h = harness(&path);
+    h.state_mut().run(Command::ClosePane(Pane::Zone)).expect("closed");
+    h.state_mut().record_to(dir.0.join("browser.commands.ron"));
+    h.run_steps(3);
+    h.get_by_label("place00.zone.ron").click();
+    h.run_steps(3);
+    assert!(h.state().shell().is_open(Pane::Zone));
+    assert_eq!(h.state().current().expect("zone").file_name(), "place00.zone.ron");
+    assert_eq!(
+        h.state()
+            .recorded()
+            .expect("click")
+            .commands
+            .iter()
+            .filter(|command| matches!(command, Command::Open(_)))
+            .count(),
+        2
+    );
+    h.state_mut().run(Command::ClosePane(Pane::Zone)).expect("closed again");
+    h.state_mut()
+        .run(Command::WhereUsed("1ff3290e-5fa9-4f61-b891-2ca6d76b285f".parse().expect("id")))
+        .expect("users");
+    h.run_steps(4);
+    assert!(h.query_by_label("place45.zone.ron (names it)").is_none());
+    let first = h.get_by_label("place00.zone.ron (names it)").rect().center();
+    h.hover_at(first);
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(10);
+    h.get_by_label("place45.zone.ron (names it)").click();
+    h.run_steps(3);
+    assert_eq!(h.state().current().expect("last zone").file_name(), "place45.zone.ron");
+    assert!(h.state().shell().is_open(Pane::Zone));
 }
 
 #[test]
@@ -287,6 +349,46 @@ fn the_browser_opens_each_document_as_its_kind() {
     harness.run_steps(2);
     assert!(!has_row(&harness, "player.moves.ron"));
     assert!(has_row(&harness, "hit_heavy.cue.ron !"));
+}
+
+#[test]
+fn undo_in_find_edits_the_filter_and_leaves_the_document_alone() {
+    let dir = TestDir::new("filter_history");
+    let mut h = harness(&dir.write("yard.zone.ron", YARD));
+    h.state_mut()
+        .run(Command::SetProperty { path: "grid.cell_size".into(), value: "32.0".into() })
+        .expect("edit");
+    let edited = text_of(&h);
+    assert_ne!(edited, YARD);
+    h.run_steps(2);
+    beside(&h, "Find", Role::TextInput).click();
+    h.run_steps(1);
+    beside(&h, "Find", Role::TextInput).type_text("unmatched");
+    h.run_steps(2);
+    assert!(!has_row(&h, "yard.zone.ron *"));
+    undo(&mut h);
+    assert!(has_row(&h, "yard.zone.ron *"));
+    assert_eq!(text_of(&h), edited);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    h.run_steps(2);
+    assert!(!has_row(&h, "yard.zone.ron *"));
+    assert_eq!(text_of(&h), edited);
+}
+
+#[test]
+fn clicking_an_unindexed_document_clears_the_previous_where_used_target() {
+    let dir = TestDir::new("pick_without_id");
+    let path = dir.write("yard.zone.ron", YARD);
+    dir.write("empty.colliders.ron", YARD_COLLIDERS);
+    let mut h = harness(&path);
+    h.run_steps(2);
+    row(&h, "yard.zone.ron").click();
+    h.run_steps(2);
+    assert!(has_row(&h, "Where used"));
+    row(&h, "empty.colliders.ron").click();
+    h.run_steps(2);
+    assert_eq!(name_of(&h), "empty.colliders.ron");
+    assert!(!has_row(&h, "Where used"));
 }
 
 /// The timeline's edits are its document's, whichever the top bar was on: it comes back, so what's saved or undone
@@ -798,20 +900,10 @@ struct CvarDevice {
 
 impl CvarDevice {
     fn start() -> Self {
-        let free = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let address = free.local_addr().expect("its address");
-        drop(free);
-        let started = Stopwatch::start();
-        let link = loop {
-            let packs = Arc::new(LivePacks::new(MemoryPackSource::new()));
-            match LiveLink::start(LinkMode::Listen(address), packs) {
-                Ok(link) => break link,
-                Err(error) => {
-                    assert!(started.elapsed() < Duration::from_secs(10), "no listener: {error}");
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-        };
+        let packs = Arc::new(LivePacks::new(MemoryPackSource::new()));
+        let address = SocketAddr::from(([127, 0, 0, 1], 0));
+        let link = LiveLink::start(LinkMode::Listen(address), packs).expect("a listener");
+        let address = link.address();
         let mut cvars = CvarRegistry::new();
         cvars.register(&BRIGHT).expect("registered");
         cvars.register(&FOG).expect("registered");
@@ -1047,12 +1139,26 @@ fn the_cooks_refusals_are_marked_where_they_stand_until_moved_back() {
         .collect();
     assert_eq!(rows, refusing_cook::REFUSED);
 
+    // Properties names its list entries by key, even though the cook numbered them.
+    for (field, name) in [("spawners[1]", "lost"), ("checkpoints[0]", "gate")] {
+        harness
+            .state_mut()
+            .run(Command::SelectField(sapphire_editor::commands::Picked {
+                document: path.clone(),
+                path: field.to_owned(),
+            }))
+            .expect("select refused field");
+        harness.run_steps(4);
+        assert!(harness.query_by_label(&format!("{name} (refused)")).is_some(), "{field}");
+    }
+
     toggle(&mut harness);
     assert!(harness.state_mut().zone_overlay().expect("a zone").refused.is_empty(), "off: nothing marked");
     assert!(harness.query(By::new().label_contains("Refused: ")).is_none());
     toggle(&mut harness);
 
     drag(&mut harness, false);
+    assert!(harness.query_by_label("gate (refused)").is_none());
     assert!(harness.query(By::new().label_contains("Refused: 0")).is_some(), "the next cook clears them");
     assert!(harness.state_mut().zone_overlay().expect("a zone").refused.is_empty());
     assert_eq!(fs::read_to_string(&path).expect("saved"), refusing_cook::ZONE);
@@ -1202,6 +1308,49 @@ fn three_placements_selected_take_one_edit_and_one_undo() {
     assert_eq!(open_text(&mut harness, &colliders).as_deref(), Some(YARD_COLLIDERS), "and their colliders");
 }
 
+#[test]
+fn clicking_another_placement_commits_shared_typing_before_selecting_it() {
+    let dir = TestDir::new("shared_click");
+    let path = dir.write("y/yard.zone.ron", YARD);
+    let colliders = dir.write("y/yard.colliders.ron", YARD_COLLIDERS);
+    dir.write("y/yard.colliders.ron.meta", YARD_COLLIDERS_META);
+    let mut h = harness(&path);
+    h.state_mut().record_to(dir.0.join("click.ron"));
+    h.run_steps(2);
+    h.get(By::new().label_contains("(-6.00, 0.00, -6.00)")).click();
+    h.run_steps(2);
+    h.get(By::new().label_contains("(6.35, 0.00, -6.00)")).click_modifiers(Modifiers::COMMAND);
+    h.run_steps(2);
+    h.get_by_label("Properties").click();
+    h.run_steps(3);
+    for value in ["bad", "9.0"] {
+        beside(&h, "at[1]", Role::TextInput).click();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(1);
+        beside(&h, "at[1]", Role::TextInput).type_text(value);
+        h.run_steps(2);
+        h.get(By::new().label_contains("(0.00, 0.00, 3.00)")).click();
+        h.run_steps(3);
+        if value == "bad" {
+            assert_eq!(h.state().selected_placements(), [0, 1]);
+            assert_eq!(text_of(&h), YARD);
+        }
+    }
+    assert_eq!(h.state().selected_placements(), [2]);
+    let raised = text_of(&h);
+    assert!(raised.contains("(-6.0, 9.0, -6.0)") && raised.contains("(6.35, 9.0, -6.0)"));
+    assert!(raised.contains("(0.0, 0.0, 3.0)"));
+    // Start with the same roots. The fixture's collider ID also exists in the repository content.
+    let mut replay = Editor::new(Options { file: Some(path.clone()), ..Options::default() });
+    replay.run_script(h.state().recorded().expect("the clicks")).expect("a replay");
+    assert_eq!(replay.current().expect("yard").text(), raised);
+    assert_eq!(replay.selected_placements(), [2]);
+    undo(&mut h);
+    assert_eq!(text_of(&h), YARD);
+    assert_eq!(open_text(&mut h, &colliders).as_deref(), Some(YARD_COLLIDERS));
+}
+
 const EVERY_KIND: &str = include_str!("zones/every_kind.zone.ron");
 
 /// What a document's undo and redo hold, in bytes and steps, by its path.
@@ -1322,6 +1471,35 @@ fn the_sequencer_plays_and_scrubs_its_playhead() {
     harness.run_steps(1);
     assert_eq!(harness.state().playhead(), Some(120), "the middle of four seconds");
     assert_eq!(text_of(&harness), SQUARE_LOOK, "scrubbing edits nothing");
+}
+
+#[test]
+fn timeline_playback_pauses_when_the_current_document_changes() {
+    let dir = TestDir::new("pause_timeline");
+    let first = dir.write("s/first.timeline.ron", SQUARE_LOOK);
+    let second = dir.write("s/second.timeline.ron", SQUARE_LOOK);
+    let cue = dir.write("s/other.cue.ron", CUE);
+    let mut harness = harness(&first);
+    harness.run_steps(2);
+    harness.state_mut().run(Command::PlayTimeline).expect("play first");
+    harness.run_steps(2);
+    assert!(harness.state().playhead().expect("first") > 0);
+    harness.state_mut().run(Command::Open(second.clone())).expect("switch");
+    harness.run_steps(3);
+    assert_eq!(harness.state().playhead(), Some(0));
+    harness.state_mut().run(Command::PlayTimeline).expect("play second");
+    harness.run_steps(2);
+    let paused = harness.state().playhead().expect("second");
+    assert!(paused > 0);
+    harness.state_mut().run(Command::Open(cue)).expect("leave the timeline");
+    harness.state_mut().run(Command::Open(second)).expect("back before the next pass");
+    harness.run_steps(3);
+    assert_eq!(harness.state().playhead(), Some(paused));
+    harness.state_mut().run(Command::Open(first)).expect("first");
+    harness.state_mut().run(Command::PlayTimeline).expect("play");
+    harness.state_mut().run(Command::Close).expect("close first");
+    harness.run_steps(3);
+    assert_eq!(harness.state().playhead(), Some(paused));
 }
 
 /// The square's look in the sequencer, and where on its tracks a time of a lane is: the lanes are the camera's,
@@ -1493,6 +1671,14 @@ fn a_face_curve_is_started_and_a_face_clip_placed() {
         1,
     );
     assert_eq!(text_of(&harness), sad, "a curve of two keys, at full weight");
+    let selected = harness.state().selected_key().expect("the new curve's first key");
+    assert_eq!(selected.index, 0);
+    assert_eq!(selected.lane, sapphire_editor::sequence::Lane::Curve("hero".into(), "sad".into()));
+    harness.get_by_label("Remove key").click();
+    harness.run_steps(2);
+    assert!(!text_of(&harness).contains("sad"), "the two-key curve goes");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), sad);
     undo(&mut harness);
     assert_eq!(text_of(&harness), FACE_LANE, "one undo");
 
@@ -1930,6 +2116,31 @@ fn a_ramps_stop_dragged_along_its_row_is_one_step_of_undo() {
     assert_eq!(stops[1].color, "#c8c0c0".parse().expect("a color"), "only its place moved");
     undo(&mut harness);
     assert_eq!(text_of(&harness), CHARACTER_RAMP, "one step");
+
+    // Escape and explicit Cancel both let go, even while the pointer keeps moving.
+    for escape in [true, false] {
+        let from = harness.get_by_label(&handle).rect().center();
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.drag_at(from);
+        harness.run_steps(1);
+        harness.hover_at(from - egui::vec2(25.0, 0.0));
+        harness.run_steps(2);
+        assert_ne!(text_of(&harness), CHARACTER_RAMP);
+        if escape {
+            harness.key_press(Key::Escape);
+        } else {
+            harness.state_mut().run(Command::Cancel).expect("cancel");
+        }
+        harness.run_steps(2);
+        assert_eq!(text_of(&harness), CHARACTER_RAMP);
+        harness.hover_at(from - egui::vec2(50.0, 0.0));
+        harness.run_steps(2);
+        harness.drop_at(from - egui::vec2(50.0, 0.0));
+        harness.run_steps(2);
+        assert_eq!(text_of(&harness), CHARACTER_RAMP);
+        assert!(harness.state().current().expect("ramp").undo_label().is_none());
+    }
 }
 
 /// The picked stop's colour typed as hex is one step of undo, and changes that stop alone (M6 T15b).

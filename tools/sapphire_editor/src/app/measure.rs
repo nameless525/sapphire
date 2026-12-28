@@ -115,13 +115,6 @@ impl Editor {
         self.waiting.ran = true;
     }
 
-    /// Times a pick or a box end to end: `pick` is the command's own work.
-    pub(super) fn timed_pick(&mut self, pick: impl FnOnce(&mut Self)) {
-        let watch = Stopwatch::start();
-        pick(self);
-        self.timings.pick.take(&watch);
-    }
-
     /// One pass, `watch` since it started, with the work done when it did: what it ended for an open, a drag frame or
     /// a save is taken, and its work counted at rest or as a drag frame's.
     pub(super) fn passed(&mut self, watch: &Stopwatch, before: Work) {

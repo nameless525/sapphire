@@ -42,12 +42,13 @@ struct Scratch {
     out: PathBuf,
     packs: PathBuf,
     cache: PathBuf,
+    target: Cook,
 }
 
 impl Scratch {
     fn cook(&self) -> (CookReport, PackReport) {
         let options =
-            CookOptions { cook: Cook::Desktop, cache: Some(&self.cache), locked: true, editor: false };
+            CookOptions { cook: self.target, cache: Some(&self.cache), locked: true, editor: false };
         let report = cook_dir(&self.source, &self.out, &options).expect("cooks");
         let packed = pack::pack_cooked(&report, &self.packs, Some(&self.cache)).expect("packs");
         (report, packed)
@@ -63,6 +64,7 @@ fn a_saved_character_recooks_alone_and_rewrites_only_its_pack() {
         out: root.join("loose"),
         packs: root.join("packs"),
         cache: root.join("cache"),
+        target: Cook::Desktop,
     };
     let characters = scratch.source.join("characters");
     fs::create_dir_all(&characters).expect("a scratch tree");
@@ -129,5 +131,47 @@ fn a_saved_character_recooks_alone_and_rewrites_only_its_pack() {
     for pack in packed.packs.iter().filter(|pack| pack.name != home.name) {
         assert_eq!(pack.status, PackStatus::UpToDate, "{} is as it was", pack.name);
     }
+    // A, A, B above. Alternating A and B again restores both from the warm cache.
+    let original = fs::read(crate_file(CHARACTER)).unwrap();
+    for export in [&original, &bytes] {
+        fs::write(&glb, export).unwrap();
+        let (report, _) = scratch.cook();
+        let mesh = report.assets.iter().find(|asset| asset.output.ends_with("test_character.smesh")).unwrap();
+        assert_eq!(mesh.status, CookStatus::Cached);
+    }
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ten_distinct_character_edits_really_cook_ten_new_meshes_per_target() {
+    for target in Cook::ALL {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fresh_edits_{}", target.name()));
+        let _ = fs::remove_dir_all(&root);
+        let scratch = Scratch {
+            source: root.join("content"),
+            out: root.join("loose"),
+            packs: root.join("packs"),
+            cache: root.join("cache"),
+            target,
+        };
+        fs::create_dir_all(&scratch.source).unwrap();
+        copy_with_sidecar(&crate_file(CHARACTER), &scratch.source);
+        let glb = scratch.source.join("test_character.glb");
+        let mut export = fs::read(&glb).unwrap();
+        let key = br#""shade_color":[0.85,"#;
+        let at = export.windows(key.len()).position(|part| part == key).unwrap() + key.len() - 3;
+        let mut seen = Vec::new();
+        // Warm A, then ten distinct shades whose GLB chunk lengths stay unchanged.
+        for shade in std::iter::once(85).chain(65..75) {
+            export[at..at + 2].copy_from_slice(format!("{shade}").as_bytes());
+            fs::write(&glb, &export).unwrap();
+            let (report, _) = scratch.cook();
+            let mesh =
+                report.assets.iter().find(|asset| asset.output.ends_with("test_character.smesh")).unwrap();
+            assert_eq!(mesh.status, CookStatus::Cooked, "{target:?} {shade}");
+            assert!(!seen.contains(&mesh.output_hash), "{target:?} {shade}");
+            seen.push(mesh.output_hash);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
 }

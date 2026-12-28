@@ -18,7 +18,7 @@
 
 use sapphire_livelink::Responder;
 use sapphire_livelink::protocol::ReplyBody;
-use sapphire_render::{Renderer, ShaderError, ShaderOutcome, ShaderRequest, ShaderSources};
+use sapphire_render::{Renderer, ShaderError, ShaderFile, ShaderOutcome, ShaderRequest, ShaderSources};
 use sapphire_time::Stopwatch;
 
 use crate::LOG_TARGET;
@@ -60,6 +60,9 @@ pub(crate) struct Answered {
 pub(crate) struct ShaderEdits {
     /// Oldest first.
     waiting: Vec<Waiting>,
+    /// The latest edit of each file still due from disk. A new push can supersede one file while
+    /// others still need another try after an unsuccessful multi-file build.
+    saves: Vec<(ShaderFile, String)>,
     /// The newest sources asked for while a request waits: a new renderer builds them.
     newest: Option<ShaderSources>,
     /// The edited sources swapped in last, if they aren't the compiled-in ones: a new renderer
@@ -68,14 +71,42 @@ pub(crate) struct ShaderEdits {
 }
 
 impl ShaderEdits {
-    /// The sources a new edit replaces files of: the newest asked for, so it keeps what the edits
-    /// before it changed while they build.
+    pub fn saved(&mut self, file: ShaderFile, text: &str) {
+        self.saves.retain(|(saved, _)| *saved != file);
+        self.saves.push((file, text.to_owned()));
+    }
+
+    pub fn has_saves(&self) -> bool {
+        !self.saves.is_empty()
+    }
+
+    /// Retain unresolved saves over the renderer's newest request, even when the last build failed.
+    fn with_saves(&self, mut base: ShaderSources) -> ShaderSources {
+        for (file, text) in &self.saves {
+            base.set(*file, text.clone());
+        }
+        base
+    }
+
     pub fn base(&self, renderer: &Renderer) -> ShaderSources {
-        renderer.requested_shader_sources().clone()
+        self.with_saves(renderer.requested_shader_sources().clone())
+    }
+
+    /// A push was validated and is about to replace files in the request from `base`.
+    fn pushed(&mut self, sources: &ShaderSources) {
+        self.saves.retain(|(file, text)| sources.get(*file) == text);
+    }
+
+    /// An older answer may cover only some of the edits now pending.
+    fn installed(&mut self, sources: &ShaderSources) {
+        self.saves.retain(|(file, text)| sources.get(*file) != text);
     }
 
     /// Asks `renderer` to build `sources`, for `origin`.
     pub fn request(&mut self, renderer: &mut Renderer, sources: ShaderSources, origin: Origin) {
+        if matches!(origin, Origin::LiveLink { .. }) {
+            self.pushed(&sources);
+        }
         let stopwatch = Stopwatch::start();
         self.newest = Some(sources.clone());
         let request = renderer.request_shader_sources(sources);
@@ -101,6 +132,7 @@ impl ShaderEdits {
         }
         if outcomes.iter().any(|outcome| outcome.result.is_ok()) {
             let current = renderer.shader_sources();
+            self.installed(current);
             self.applied = (!current.is_compiled_in()).then(|| current.clone());
         }
         if self.waiting.is_empty() {
@@ -167,6 +199,28 @@ fn shader_report(error: &ShaderError) -> &str {
         ShaderError::Invalid { report, .. } => report,
         ShaderError::Pipeline { .. } => "",
     }
+}
+
+#[test]
+fn a_newer_push_supersedes_only_the_same_files_pending_save() {
+    let mut edits = ShaderEdits::default();
+    edits.saved(ShaderFile::Post, "disk post");
+    edits.saved(ShaderFile::Frame, "disk frame");
+    let old = edits.with_saves(ShaderSources::compiled_in());
+    let mut pushed = old.clone();
+    pushed.set(ShaderFile::Post, "pushed post");
+    edits.pushed(&pushed);
+    edits.saved(ShaderFile::Sky, "new sky");
+    let merged = edits.with_saves(pushed.clone());
+    assert_eq!(merged.get(ShaderFile::Post), "pushed post");
+    assert_eq!(merged.get(ShaderFile::Sky), "new sky");
+    assert_eq!(merged.get(ShaderFile::Frame), "disk frame");
+    edits.installed(&old);
+    assert!(edits.has_saves(), "an old answer cannot retire the sky");
+    edits.installed(&merged);
+    assert!(!edits.has_saves());
+    edits.saved(ShaderFile::Post, "later disk post");
+    assert_eq!(edits.with_saves(merged).get(ShaderFile::Post), "later disk post");
 }
 
 /// Shader edits from live link and hot reload together, through a renderer and a live link of
@@ -237,6 +291,9 @@ mod gpu_tests {
         let link =
             LiveLink::start(LinkMode::Listen(SocketAddr::from(([127, 0, 0, 1], 0))), packs).expect("a link");
 
+        // A pending disk request for the same file must not outlive a newer push.
+        let mut disk = read_from_disk(ShaderFile::Sky, &commented(ShaderFile::Sky, "earlier save"));
+        reload.request_shaders(disk.clone(), &mut renderer, &mut edits);
         // The tool pushes an edited sky.
         let pushed = commented(ShaderFile::Sky, "pushed over live link");
         let address = link.address();
@@ -254,11 +311,11 @@ mod gpu_tests {
         sources.set(ShaderFile::Sky, files[0].text.clone());
         edits.request(&mut renderer, sources, Origin::LiveLink { files: files[0].name.clone(), reply });
 
-        // While it builds, hot reload reads an edited post.wgsl from disk, and every other file
-        // as it was: the sky as compiled in, which the push replaced. Its request supersedes the
-        // push's build (the push's is still compiling, in practice), and its answer covers both.
+        // While it builds, hot reload reads an edited post.wgsl and the earlier sky.
+        // This request supersedes the push and covers both answers.
         let saved = commented(ShaderFile::Post, "saved on disk");
-        reload.request_shaders(read_from_disk(ShaderFile::Post, &saved), &mut renderer, &mut edits);
+        disk.set(ShaderFile::Post, saved.clone());
+        reload.request_shaders(disk.clone(), &mut renderer, &mut edits);
         let mut packets = FramePacketRing::new();
         for _ in 0..60_000 {
             if tool.is_finished() {
@@ -275,7 +332,8 @@ mod gpu_tests {
 
         // Swapped in, the push stays through a later save of another file.
         let saved_again = commented(ShaderFile::Post, "saved on disk again");
-        reload.request_shaders(read_from_disk(ShaderFile::Post, &saved_again), &mut renderer, &mut edits);
+        disk.set(ShaderFile::Post, saved_again.clone());
+        reload.request_shaders(disk.clone(), &mut renderer, &mut edits);
         let reloaded =
             (0..60_000).any(|_| frame(&gpu, &mut renderer, &mut packets, &mut edits, &mut reload) > 0);
         assert!(reloaded, "hot reload's edit is answered");
@@ -285,7 +343,7 @@ mod gpu_tests {
 
         // A reading in which no file changed (a save of the same text) asks for nothing.
         let builds = renderer.stats().shader_builds.started;
-        reload.request_shaders(read_from_disk(ShaderFile::Post, &saved_again), &mut renderer, &mut edits);
+        reload.request_shaders(disk, &mut renderer, &mut edits);
         assert_eq!(frame(&gpu, &mut renderer, &mut packets, &mut edits, &mut reload), 0);
         assert_eq!(renderer.stats().shader_builds.started, builds);
     }

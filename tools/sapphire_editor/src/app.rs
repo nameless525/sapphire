@@ -287,6 +287,8 @@ pub struct Editor {
     cooker: Option<Cooker>,
     /// Why a save couldn't ask for a cook, if one couldn't.
     no_cooker: Option<String>,
+    /// The previous window exhausted its wait with saves left to cook.
+    cook_interrupted: bool,
     /// The open document the last cook refused, found once when it ended.
     refused: Option<AssetId>,
     /// The dev sandbox a game plays in, if one was named.
@@ -295,6 +297,10 @@ pub struct Editor {
     launcher: Option<Box<dyn Launcher>>,
     /// The game playing, a child process on the link (M6 T19).
     game: Option<Game>,
+    /// Play waiting for the saved sources to cook before the child mounts its first packs.
+    waiting_game: Option<crate::game::GameTarget>,
+    /// A stopped scenario still writing its recording. Joined on completion or editor shutdown.
+    saving_game: Option<std::thread::JoinHandle<Result<String, String>>>,
     /// The last game that stopped by itself, and the end of its log, until another plays.
     game_died: Option<GameDied>,
     /// Where the link pointed before a game took it, to go back to when it's gone.
@@ -302,7 +308,11 @@ pub struct Editor {
     /// What a save or a cook had for a game still starting, sent once it says where it listens.
     game_held: Vec<in_game::Held>,
     /// The files pushed to a game since a script last waited for it, whose answers that wait reads.
-    game_pushes: Vec<String>,
+    game_pushes: Vec<(String, crate::link::PushKind)>,
+    /// Zone owning the live tile state. Reopening a different zone under the same stem mustn't redirect it.
+    live_zone: Option<AssetId>,
+    /// A local edit that could not be addressed to one open zone.
+    live_zone_problem: Option<String>,
     /// The frame's brush runs for a game playing the zone their terrain is of (M6 W14b), by the terrain document,
     /// merged a tile at a time and pushed once the frame ends ([`Self::push_live_terrain`]).
     live_terrain: Option<(AssetId, sapphire_livelink::protocol::TerrainEdit)>,
@@ -368,6 +378,9 @@ pub struct Editor {
     by_hand: Vec<AssetId>,
     /// What's being typed in the inspector, which is on the screen and not yet in the text.
     typed: Option<Typed>,
+    /// A document text field can still have focus after Undo consumes its draft. Redo is then the
+    /// document's too. Search fields and other ordinary text edits keep their own history.
+    document_field: Option<egui::Id>,
     /// The number that has the keyboard, and its document, whose typing is one gesture: unlike a name it lands
     /// in the text key by key, since only its widget holds what's typed, and a save has to find it there.
     typing_number: Option<(egui::Id, AssetId)>,
@@ -421,7 +434,7 @@ pub(crate) enum TypedAt {
     /// A property of any document.
     Property { document: AssetId, path: PropertyPath, label: String },
     /// A field every selected object has, by its path under each.
-    Shared { path: PropertyPath, label: String },
+    Shared { objects: Vec<ObjectId>, path: PropertyPath, label: String },
 }
 
 impl TypedAt {
@@ -497,14 +510,19 @@ impl Editor {
             pipeline: options.pipeline,
             cooker: None,
             no_cooker: None,
+            cook_interrupted: false,
             refused: None,
             game_binary: options.game,
             launcher: None,
             game: None,
+            waiting_game: None,
+            saving_game: None,
             game_died: None,
             link_before_game: None,
             game_held: Vec::new(),
             game_pushes: Vec::new(),
+            live_zone: None,
+            live_zone_problem: None,
             live_terrain: None,
             live_whole: BTreeSet::new(),
             live_sent: std::collections::BTreeMap::new(),
@@ -546,6 +564,7 @@ impl Editor {
             closing: None,
             by_hand: Vec::new(),
             typed: None,
+            document_field: None,
             typing_number: None,
             viewport: ViewportPane::default(),
             palette: None,
@@ -580,7 +599,13 @@ impl Editor {
         if let Err(error) = editor.documents.rescan() {
             tracing::warn!(%error, "couldn't look at what's under the roots");
         }
+        editor.check_interrupted_cook();
         editor
+    }
+
+    fn check_interrupted_cook(&mut self) {
+        self.cook_interrupted =
+            self.content.as_deref().is_some_and(|dir| crate::cook::interrupted_marker(dir).exists());
     }
 
     /// Keeps the layout in a file from now on, starting from what's there. One that doesn't read is left there
@@ -716,6 +741,11 @@ impl Editor {
         ) && self.content.is_none()
         {
             self.content = find_cook(path);
+            self.check_interrupted_cook();
+        }
+        // Establish the initial pack stamp before previews cache their first frame.
+        if self.content.is_some() && self.cook.tried.is_none() {
+            self.load_cook();
         }
         match kind {
             Kind::Zone => {
@@ -923,7 +953,12 @@ impl Editor {
     /// Makes `id` the current document.
     fn go_to(&mut self, id: AssetId) {
         if self.current != Some(id) {
+            // Playback belongs to the timeline we leave, even if no pass draws between commands.
+            self.pause_timeline();
+            // Include a plan added while the previous zone was current.
+            self.follow_weather_zone();
             self.current = Some(id);
+            self.follow_weather_zone();
             // A press on the moves' panes is forgotten once another document is gone to, by the palette as by a click.
             if self.moves != Some(id) && self.pressed_pane.is_some_and(Pane::shows_the_moves) {
                 self.pressed_pane = None;
@@ -942,6 +977,7 @@ impl Editor {
         self.moves = Some(id);
         if self.content.is_none() {
             self.content = find_cook(path);
+            self.check_interrupted_cook();
         }
         self.reset_timeline();
         self.load_cook();
@@ -968,6 +1004,7 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
+        self.documents.end_gesture();
         let Some(id) = self.current else { return };
         // What closing closes, and each of those documents' tiles (M6 G7), asked about if any has edits; so are a
         // foliage document's terrain's, which its grass is stroked into and which stay open (M6 G8).
@@ -978,6 +1015,7 @@ impl Editor {
             .chain(&tiles)
             .chain(&self.strokes_beside(id))
             .any(|document| self.documents.is_dirty(*document))
+            || !matches!(self.close_rollback(id), Ok(None))
         {
             self.closing = Some(id);
         } else {
@@ -1067,8 +1105,12 @@ impl Editor {
     /// So the title and Save agree: a stroke into tiles the document already names is a step of the tiles alone.
     #[must_use]
     pub fn unsaved(&self) -> bool {
-        let saves = self.current.map(|id| self.saves_with(id)).unwrap_or_default();
-        self.typed.is_some() || saves.iter().any(|document| self.documents.is_dirty(*document))
+        self.typed.is_some()
+            || self.current.is_some_and(|id| {
+                self.documents.is_dirty(id)
+                    || (self.documents.ids().any(|other| self.documents.is_dirty(other))
+                        && self.saves_with(id).len() > 1)
+            })
     }
 
     /// What the close the top bar asks about says besides that there are edits unsaved: each document that stays
@@ -1077,6 +1119,16 @@ impl Editor {
     #[must_use]
     pub fn closing_note(&self) -> Option<String> {
         let closing = self.closing?;
+        match self.close_rollback(closing) {
+            Ok(Some((_, redo, label))) => {
+                let action = if redo { "redo" } else { "undo" };
+                return Some(format!(
+                    "Close without saving will {action} `{label}` in all its files. Save and close saves them together."
+                ));
+            }
+            Err(why) => return Some(why),
+            Ok(None) => {}
+        }
         let stays = self.stays_with(closing);
         let names: Vec<String> = (stays.iter())
             .filter_map(|document| self.documents.path(*document)?.file_name())
@@ -1105,6 +1157,95 @@ impl Editor {
         })
     }
 
+    /// A bound edit crossing the close boundary must go back whole. Only offer an automatic rollback
+    /// when it is the next step in every participant and lies between each one and its save point.
+    fn close_rollback(&self, id: AssetId) -> Result<Option<(AssetId, bool, &str)>, String> {
+        let mut closes = self.closes_with(id);
+        // A script can join a zone move and a stroke. Include exactly the tiles close_one would close,
+        // so that a tile without a provable save point also keeps the whole edit open for Save or Undo.
+        let elsewhere: BTreeSet<_> = self
+            .documents
+            .ids()
+            .filter(|owner| !closes.contains(owner))
+            .flat_map(|owner| self.owned_tiles(owner))
+            .collect();
+        let tiles: Vec<_> = closes
+            .iter()
+            .flat_map(|owner| self.owned_tiles(*owner))
+            .filter(|tile| !elsewhere.contains(tile))
+            .collect();
+        closes.extend(tiles);
+        let mut rollback = None;
+        for step in self.documents.set_steps().iter().rev().filter(|step| step.bound) {
+            if !step.parts.iter().any(|(member, _)| closes.contains(member)) {
+                continue;
+            }
+            let pending = |&(member, part): &(AssetId, sapphire_document::StepId)| {
+                self.documents.any(member)?.crosses_save(part)
+            };
+            if !step.parts.iter().any(|&(member, part)| {
+                self.documents.file(member).is_some_and(|file| {
+                    file.is_dirty()
+                        && (file.holds(part, false) || file.holds(part, true))
+                        && pending(&(member, part)) != Some(false)
+                })
+            }) {
+                continue;
+            }
+            let label = step.label.as_str();
+            if !step.parts.iter().all(|part| pending(part) == Some(true)) {
+                return Err(format!("Cannot discard part of `{label}`. Save the group before closing."));
+            }
+            if step.parts.iter().all(|(member, _)| closes.contains(member)) {
+                continue;
+            }
+            let (first, part) = step.parts[0];
+            let redo = self.documents.file(first).is_some_and(|file| file.holds(part, true));
+            for &(member, part) in &step.parts {
+                let Some(file) = self.documents.file(member) else {
+                    return Err(format!("A file of `{label}` is missing. Keep editing."));
+                };
+                let (next, edit) = if redo {
+                    (file.redo_id(), file.redo_label())
+                } else {
+                    (file.undo_id(), file.undo_label())
+                };
+                if next != Some(part) {
+                    let path = self.documents.path(member).expect("an open file").display();
+                    let edit = edit.unwrap_or("another edit");
+                    return Err(format!(
+                        "Cannot discard `{label}`: resolve `{edit}` in {path} first or save the group."
+                    ));
+                }
+            }
+            if rollback.is_some() {
+                return Err("Several linked edits would split. Undo them first or save the group.".to_owned());
+            }
+            rollback = Some((first, redo, label));
+        }
+        Ok(rollback)
+    }
+
+    fn discard_and_close(&mut self, id: AssetId) {
+        if !self.take_typed() {
+            self.refuse("fix or drop the typed value before closing");
+            return;
+        }
+        self.documents.end_gesture();
+        match self.close_rollback(id) {
+            Err(why) => return self.refuse(why),
+            Ok(Some((first, redo, _))) => {
+                let result = if redo { self.documents.redo(first) } else { self.documents.undo(first) };
+                if let Err(error) = result {
+                    return self.refuse(error.to_string());
+                }
+                self.after_history();
+            }
+            Ok(None) => {}
+        }
+        self.close(id);
+    }
+
     fn close(&mut self, id: AssetId) {
         let layers: Vec<AssetId> =
             self.closes_with(id).into_iter().filter(|document| *document != id).collect();
@@ -1126,7 +1267,9 @@ impl Editor {
             }
         }
         self.selection.retain(|object| object.document != id);
+        self.forget_effects(id);
         self.screen.forget(id);
+        self.materials.forget(id);
         self.forget_made(id);
         if self.moves == Some(id) {
             self.moves = None;
@@ -1136,12 +1279,14 @@ impl Editor {
         }
         self.by_hand.retain(|document| *document != id);
         if self.current == Some(id) {
+            self.pause_timeline();
             // The document opened last of those still open that the author opened, rather than a layer or the
             // colliders opened for them (M6 T8b).
             let by_hand = self.by_hand.last().copied();
             self.current = self.moves.or(by_hand).or_else(|| self.documents.ids().next());
             self.link.clear_push();
         }
+        self.follow_weather_zone();
     }
 
     /// Says what a look at the files found, of anything that isn't shown already.
@@ -1286,7 +1431,7 @@ impl Editor {
         ViewportFrame {
             open: self.shell.is_open(Pane::Viewport),
             content: self.content.as_deref(),
-            cooked: self.cooks_landed(),
+            cooked: self.preview_generation(),
             moves: moves
                 .and_then(|name| name.to_str())
                 .zip(self.preview.as_ref().map(|preview| &preview.set)),
@@ -1302,19 +1447,26 @@ impl Editor {
         }
     }
 
-    /// Asks the viewport for a run from the documents as they stand now, whatever's being typed included, played by
-    /// `script` if there's one and otherwise by the keys. What can't be played says why in the pane.
+    /// Queues a run from the documents as they stand now, including what's being typed. A successful command
+    /// has prepared a snapshot. Starting it requires a viewport draw, which a headless script may never do.
     pub fn play_in_viewport(&mut self, script: Option<String>) {
+        match self.play_request(script) {
+            Ok(request) => self.viewport.ask(request),
+            Err(why) => {
+                self.viewport.refuse(why.clone());
+                self.refuse(why);
+            }
+        }
+    }
+
+    fn play_request(&mut self, script: Option<String>) -> Result<PlayRequest, String> {
         if !self.take_typed() {
-            self.viewport.refuse("What's being typed doesn't fit, so it can't be played".to_owned());
-            return;
+            return Err("What's being typed doesn't fit, so it can't be played".to_owned());
         }
-        let taken = crate::play::fight_documents(self.content.as_deref())
-            .and_then(|fight| Snapshot::take(&self.documents, self.cook.cook.as_ref(), fight));
-        match taken {
-            Ok(snapshot) => self.viewport.ask(PlayRequest { snapshot, script }),
-            Err(why) => self.viewport.refuse(format!("Can't play {why}")),
-        }
+        let snapshot = crate::play::fight_documents(self.content.as_deref())
+            .and_then(|fight| Snapshot::take(&self.documents, self.cook.cook.as_ref(), fight))
+            .map_err(|why| format!("Can't play {why}"))?;
+        Ok(PlayRequest { snapshot, script })
     }
 
     /// What the browser's thumbnails take from a pass that's just run (M6 T10): drawn only while the viewport
@@ -1654,7 +1806,7 @@ impl Editor {
                 self.say(Notice { text: format!("saved {name}"), trouble: false });
                 // A game playing has had it from the save if it takes it as text; any other kind reaches it as its
                 // cook's packs, and its text would only be refused.
-                if self.game.is_none() {
+                if self.game_target().is_none() {
                     self.link.push(name, text);
                 }
             }
@@ -1683,72 +1835,126 @@ impl Editor {
         // is an edit of the zone the author sees, and leaving it unsaved is a cook that misses it. What a step of
         // several documents did to the others goes too, or one file says what the other doesn't: a placement
         // saved without the colliders it moved is a zone the cook refuses.
+        self.documents.end_gesture();
         let saves = self.saves_with(id);
         self.save_these(saves)
     }
 
     /// Writes each of `saves` in order, then pushes and cooks what was written: a save's own work, and a brush
-    /// stroke's end's (M6 T13b). One changed on disk or not reading refuses them all before any write; a write that
-    /// fails midway keeps what was written before it.
+    /// stroke's end's (M6 T13b). A disk change, identity problem or invalid binary refuses the group before
+    /// any write. Text with syntax errors can still be saved. A mid-write failure keeps earlier writes.
     pub(super) fn save_these(&mut self, saves: Vec<AssetId>) -> Result<(), String> {
-        // Each is asked first, so one changed on disk or not reading writes nothing of the rest.
-        for &document in &saves {
-            self.documents.can_save(document).map_err(|error| save_trouble(&error))?;
-        }
-        let mut written = Vec::with_capacity(saves.len());
-        let mut failed = Ok(());
-        for document in saves {
-            match self.documents.save(document) {
-                Ok(()) => written.push(document),
-                Err(error) => {
-                    failed = Err(save_trouble(&error));
-                    break;
+        self.save_groups(vec![saves], false)
+    }
+
+    /// The edges that make documents save together. Walk each layer list, tile list and set step once, joining
+    /// through clean owners too. Starting at a tile or collider must reach the same group as starting at its zone.
+    fn save_links(&self) -> SaveLinks {
+        let mut links = SaveLinks::new();
+        let mut link = |a, b| {
+            if a != b {
+                links.entry(a).or_default().push(b);
+                links.entry(b).or_default().push(a);
+            }
+        };
+        for id in self.documents.ids() {
+            if self.documents.get::<sapphire_zone::ZoneDocument>(id).is_some() {
+                for member in self.family_of(id) {
+                    link(id, member);
+                }
+            }
+            if self.documents.any(id).is_some() {
+                for tile in self.owned_tiles(id) {
+                    link(id, tile);
                 }
             }
         }
-        // What was written is pushed and cooked, though a write failed after it.
-        self.push_to_game(&written);
-        if !written.is_empty() {
-            self.ask_cook(&written);
+        for step in self.documents.set_steps() {
+            // History caps apply between set edits. Once no member retains its part,
+            // later changes to these documents are independent again.
+            if !step.parts.iter().any(|&(member, part)| {
+                self.documents
+                    .file(member)
+                    .is_some_and(|file| file.holds(part, false) || file.holds(part, true))
+            }) {
+                continue;
+            }
+            let mut open =
+                step.parts.iter().map(|(id, _)| *id).filter(|id| self.documents.file(*id).is_some());
+            if let Some(first) = open.next() {
+                for other in open {
+                    link(first, other);
+                }
+            }
         }
-        failed
+        links
     }
 
-    /// What a save of `id` writes, `id` first (M6 T8b): each dirty document of its zone's family, then each
-    /// dirty one their steps joined, then each dirty open tile any of those or of the family names (M6 G7), since a
-    /// stroke into tiles a foliage document names already is a step of the tiles alone, and a stroke of its grass one
-    /// of the tiles of the terrain beside it (M6 G8). Save and Save and close both go by it, all or none.
+    /// What Save writes, the current document first, then any dirty members of its group.
     fn saves_with(&self, id: AssetId) -> Vec<AssetId> {
-        let family = self.family_of(id);
-        let mut saves = vec![id];
-        let joined: Vec<AssetId> = family.iter().flat_map(|member| self.documents.joined(*member)).collect();
-        let dirty = |document: &AssetId| self.documents.is_dirty(*document);
-        zone::push_new(&mut saves, family.iter().copied().chain(joined).filter(dirty));
-        let naming = saves.iter().chain(family.iter().filter(|member| !saves.contains(member)));
-        let tiles: Vec<AssetId> = naming.flat_map(|document| self.owned_tiles(*document)).collect();
-        zone::push_new(&mut saves, tiles.into_iter().filter(dirty));
-        saves
+        let mut group = save_group(&mut self.save_links(), id);
+        group.retain(|member| *member == id || self.documents.is_dirty(*member));
+        group
     }
 
-    /// Writes every document with edits, with what's being typed in its own. What goes wrong is in a notice's
-    /// words, and what can be saved is.
+    /// Save All and Save and quit use Save's groups, continuing past a refusal with unrelated groups.
     fn save_all(&mut self) -> Result<(), String> {
         if !self.take_typed() {
             return Err("not saved: what's being typed can't go in".to_owned());
         }
-        let dirty: Vec<AssetId> = self.documents.ids().filter(|id| self.documents.is_dirty(*id)).collect();
-        let mut failed = self.documents.save_all();
-        self.ask_cook(&dirty);
-        let saved: Vec<AssetId> =
-            dirty.into_iter().filter(|id| !failed.iter().any(|(refused, _)| refused == id)).collect();
-        self.push_to_game(&saved);
-        match failed.pop() {
-            None => Ok(()),
-            Some((_, error)) if failed.is_empty() => Err(save_trouble(&error)),
-            Some((_, error)) => {
-                Err(format!("{} documents weren't saved: {}", failed.len() + 1, save_trouble(&error)))
+        self.documents.end_gesture();
+        let mut links = self.save_links();
+        let mut dirty: BTreeSet<_> = self.documents.dirty().into_iter().collect();
+        let mut groups = Vec::new();
+        while let Some(&first) = dirty.first() {
+            let mut group = save_group(&mut links, first);
+            group.retain(|id| dirty.remove(id));
+            groups.push(group);
+        }
+        self.save_groups(groups, true)
+    }
+
+    fn save_groups(&mut self, groups: Vec<Vec<AssetId>>, report: bool) -> Result<(), String> {
+        let total: usize = groups.iter().map(Vec::len).sum();
+        let mut written = Vec::new();
+        let mut failures = Vec::new();
+        for group in groups {
+            let mut blocked = BTreeSet::new();
+            for &id in &group {
+                if let Err(error) = self.documents.can_save(id) {
+                    failures.push(save_trouble(&error));
+                    blocked.insert(id);
+                }
+            }
+            for id in group {
+                if blocked.is_empty() {
+                    match self.documents.save(id) {
+                        Ok(()) => written.push(id),
+                        Err(error) => {
+                            failures.push(save_trouble(&error));
+                            blocked.insert(id);
+                        }
+                    }
+                } else if !blocked.contains(&id)
+                    && let Some(path) = self.documents.path(id)
+                {
+                    failures.push(format!("{} skipped with its group", path.display()));
+                }
             }
         }
+        // Even an unexpected failure midway leaves earlier writes on disk.
+        if !written.is_empty() {
+            self.push_to_game(&written);
+            self.ask_cook(&written);
+        }
+        let counts = format!("{} saved, {} failed", written.len(), total - written.len());
+        if !failures.is_empty() {
+            return Err(format!("{counts}: {}", failures.join("; ")));
+        }
+        if report {
+            self.say(Notice { text: counts, trouble: false });
+        }
+        Ok(())
     }
 
     /// Puts what's being typed into the text, as one step of undo. False if the text won't have it: it
@@ -1778,8 +1984,14 @@ impl Editor {
                 let result = self.spell(*id, &label, path, &typed.text);
                 (result, Command::SetProperty { path: path.to_string(), value: typed.text.clone() })
             }
-            TypedAt::Shared { path, .. } => {
-                let result = self.set_shared(path, &typed.text);
+            TypedAt::Shared { objects, path, .. } => {
+                // SetShared replays on the selection. If a target vanished, neither edit a subset nor record
+                // a command for different objects.
+                let result = if self.selection == *objects {
+                    self.set_shared(path, &typed.text)
+                } else {
+                    Err(EditError("the objects being edited are no longer all selected".to_owned()))
+                };
                 (result, Command::SetShared { path: path.to_string(), value: typed.text.clone() })
             }
         };
@@ -1836,6 +2048,7 @@ impl Editor {
         }
         self.drag = None;
         self.drag_label = None;
+        self.materials.release();
         if self.documents.in_gesture()
             || self.documents.ids().any(|id| self.documents.file(id).is_some_and(|file| file.in_gesture()))
         {
@@ -1947,7 +2160,7 @@ impl Editor {
         }
     }
 
-    /// After a step of several documents went in this one alone, since the rest of it was gone: says what it left.
+    /// A step of several documents went in this one alone. Say which files stayed as they were.
     fn after_apart(&mut self, label: &str, left: &[PathBuf]) {
         self.after_history();
         let names: Vec<String> = left
@@ -1959,7 +2172,7 @@ impl Editor {
             .collect();
         self.say(Notice {
             text: format!(
-                "`{label}` went here alone: what it did to {} is gone from its history",
+                "`{label}` applied here alone because part of its history was unavailable. No changes to {}.",
                 names.join(", ")
             ),
             trouble: true,
@@ -2151,10 +2364,13 @@ impl Editor {
     /// link has reported.
     pub fn poll(&mut self, now: f64) {
         self.link.poll();
-        self.heal_live_terrain();
         self.poll_game();
+        self.heal_live_terrain();
         self.poll_cook(now);
         self.land_finished_roots(now);
+        if let Err(why) = self.start_waiting_game() {
+            self.refuse(why);
+        }
         if now - self.last_poll < POLL_SECONDS {
             return;
         }
@@ -2188,11 +2404,22 @@ impl Editor {
         {
             recording.write();
         }
-        if self.cook_changed() {
-            self.load_cook();
-        }
+        self.poll_publication();
         self.refresh();
         self.check_selection();
+    }
+
+    fn poll_publication(&mut self) {
+        let changed = self.cook_changed();
+        if changed {
+            self.load_cook();
+        }
+        if changed || self.thumbnails.index_changed() {
+            self.thumbnails.forget_cook();
+            if let Some(id) = self.where_used().map(|shown| shown.id) {
+                self.show_where_used(id);
+            }
+        }
     }
 
     /// Whether there's a cook to read that the last look didn't see: a newer one, or a first one, or
@@ -2203,6 +2430,7 @@ impl Editor {
         }
         if self.content.is_none() {
             self.content = self.moves.and_then(|id| self.documents.path(id)).and_then(find_cook);
+            self.check_interrupted_cook();
         }
         let current = self.content.as_deref().map(cooked::pack_stamp);
         current.is_some() && current != self.cook.tried
@@ -2282,14 +2510,25 @@ impl Editor {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input();
-        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
-            self.act(Command::Redo);
-        }
-        if pressed(Modifiers::COMMAND, Key::Z) {
-            self.act(Command::Undo);
+        let editing_document = ctx.memory(|memory| {
+            self.document_field.is_some_and(|id| memory.has_focus(id))
+                || self.typing_number.is_some_and(|(id, _)| memory.has_focus(id))
+        });
+        if editing_document || !ctx.text_edit_focused() {
+            if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
+                self.act(Command::Redo);
+            }
+            if pressed(Modifiers::COMMAND, Key::Z) {
+                self.act(Command::Undo);
+            }
         }
         if pressed(Modifiers::COMMAND, Key::S) {
             self.act(Command::SaveAndPush);
+        }
+        // A colour picker can hold keyboard focus during a drag.
+        if self.materials.holds() && pressed(Modifiers::NONE, Key::Escape) {
+            self.act(Command::Cancel);
+            return;
         }
         if typing {
             return;
@@ -2418,10 +2657,27 @@ impl PaneUi for Editor {
     }
 }
 
+type SaveLinks = std::collections::BTreeMap<AssetId, Vec<AssetId>>;
+
+/// Visits a connected group once, removing its edges. A thousand tiles linked through one owner stay linear
+/// in the number of links, apart from the map and set lookups.
+fn save_group(links: &mut SaveLinks, first: AssetId) -> Vec<AssetId> {
+    let mut group = vec![first];
+    let mut seen = BTreeSet::from([first]);
+    let mut at = 0;
+    while let Some(id) = group.get(at) {
+        if let Some(others) = links.remove(id) {
+            group.extend(others.into_iter().filter(|other| seen.insert(*other)));
+        }
+        at += 1;
+    }
+    group
+}
+
 /// A save's trouble, in a notice's words.
 fn save_trouble(error: &SetError) -> String {
     match error {
-        SetError::ChangedOnDisk { .. } => error.to_string(),
+        SetError::ChangedOnDisk { path } => format!("{} changed on disk and was skipped", path.display()),
         error => format!("not saved: {error}"),
     }
 }

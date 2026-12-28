@@ -630,6 +630,37 @@ fn a_save_one_document_of_would_refuse_writes_none() {
     assert_eq!(files.disk()[3], COLLIDERS, "nor its colliders");
 }
 
+#[test]
+fn save_all_keeps_a_move_together_and_saves_unrelated_edits() {
+    for source in [true, false] {
+        let files = Files::new("all_groups");
+        let mut editor = files.editor();
+        files.run(
+            &mut editor,
+            r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+        );
+        let other = files.dir.write("z/other.colliders.ron", COLLIDERS);
+        files.run(
+            &mut editor,
+            r#"Open("z/other.colliders.ron"), SetProperty(path: "colliders[0].position[1]", value: "7.0")"#,
+        );
+        let changed = if source { &files.zone } else { &files.dressing };
+        fs::write(changed, format!("// external\n{}", fs::read_to_string(changed).expect("a file")))
+            .expect("a change");
+        let before = files.disk();
+        let why = editor.run(Command::SaveAll).expect_err("the conflict");
+        assert!(why.contains("1 saved, 2 failed") && why.contains(&changed.display().to_string()), "{why}");
+        assert!(!why.contains("nothing was saved"));
+        assert_eq!(files.disk(), before);
+        assert_ne!(fs::read_to_string(other).expect("unrelated"), COLLIDERS);
+        files.run(&mut editor, "Quit");
+        let why = editor.run(Command::SaveAndQuit).expect_err("still in conflict");
+        assert!(why.contains("0 saved, 2 failed"), "{why}");
+        assert!(!editor.may_quit());
+        assert_eq!(files.disk(), before);
+    }
+}
+
 /// An edit that lets a claimed collider go asks every layer open, since another may still claim it; one that
 /// lets none go doesn't (M6 T8b).
 #[test]
@@ -914,4 +945,35 @@ fn a_recorded_duplicate_keeps_supplied_and_generated_ids_across_layers() {
     let mut replay = files.editor();
     replay.run_script(&Script::read(&path).expect("recorded")).expect("replayed");
     assert_eq!(selected(&replay), copies);
+}
+
+#[test]
+fn closing_one_layer_rolls_back_the_move_whole_or_keeps_both_open() {
+    for later in [false, true] {
+        let files = Files::new("close_layer");
+        let mut editor = files.editor();
+        files.run(
+            &mut editor,
+            r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+        );
+        if later {
+            files.run(&mut editor, r#"SetProperty(path: "lights[0].intensity", value: "9.0")"#);
+        }
+        files.run(&mut editor, r#"Open("z/dressing.zonelayer.ron"), Close"#);
+        assert!(editor.closing_note().expect("a question").contains("move to a layer"));
+        if later {
+            let why = editor.run(Command::CloseWithoutSaving).expect_err("a later edit");
+            assert!(why.contains("intensity"), "{why}");
+            assert_eq!(editor.documents().dirty().len(), 2);
+            files.run(&mut editor, "SaveAndClose");
+            assert!(files.zone().placements.is_empty());
+            let layer = files.layer(&files.dressing);
+            assert_eq!(layer.placements.len(), 2);
+            assert_eq!(layer.placements[1].colliders, ["post"]);
+        } else {
+            files.run(&mut editor, r#"CloseWithoutSaving, Open("z/square.zone.ron"), Save"#);
+            assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS]);
+            assert!(editor.documents().dirty().is_empty());
+        }
+    }
 }

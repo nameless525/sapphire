@@ -198,7 +198,10 @@ pub(super) trait FrameTimer: std::fmt::Debug + Send + Sync {
     /// The latest timings read back, if any frame has come back yet.
     fn latest(&self) -> Option<&GpuTimings>;
 
-    /// Every frame's timings read back at the latest [`Self::begin`], oldest first.
+    /// Collect completed readbacks without beginning another frame.
+    fn collect(&mut self);
+
+    /// Every frame's timings read back at the latest [`Self::begin`] or [`Self::collect`], oldest first.
     fn read(&self) -> &[GpuTimings];
 
     /// Reads back finished frames, then picks a readback for frame `frame` of `passes` running
@@ -315,6 +318,10 @@ fn copy_timings(from: &GpuTimings, into: &mut GpuTimings) {
 }
 
 impl FrameTimer for PassTimer {
+    fn collect(&mut self) {
+        PassTimer::collect(self);
+    }
+
     fn latest(&self) -> Option<&GpuTimings> {
         (self.latest.frame > 0).then_some(&self.latest)
     }

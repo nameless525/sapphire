@@ -1,6 +1,6 @@
 //! Play-in-editor (M3 E4, exit test 6): what a run starts from.
 //!
-//! A [`Snapshot`] is copies: the text of every open document as it stands when someone presses Play, and what
+//! A [`Snapshot`] is copies: the text of every open text document as it stands when someone presses Play, and what
 //! the moves among them compile to. The runtime gets those, and nothing that reaches back: no path to a
 //! [`DocumentSet`] or an editor exists in what [`crate::viewport`] stands, so game code can't mutate a
 //! document, and an edit made during a run waits for the next one.
@@ -34,18 +34,29 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Copies of every document in `documents`, with its moves compiled over what `cook` made of them, as a device
+    /// Copies of every text document in `documents`, with its moves compiled over what `cook` made of them, as a device
     /// takes them, over `fight`'s own. A document of moves that doesn't compile refuses the run, and says which and
     /// why: a run of anything but what's on the screen would look like it was.
     pub fn take(documents: &DocumentSet, cook: Option<&Cook>, fight: FightDocuments) -> Result<Self, String> {
         let moves = fight.live();
         let mut snapshot = Self { documents: Vec::new(), fight, moves, not_played: Vec::new() };
         for id in documents.ids() {
-            let (Some(document), Some(path)) = (documents.any(id), documents.path(id)) else { continue };
-            let text = document.text();
+            let Some(path) = documents.path(id) else { continue };
             let name = file_name(path);
+            let Some(document) = documents.any(id) else {
+                // Play takes the cooked terrain and foliage, never a copy of an unsaved tile.
+                if documents.is_dirty(id) {
+                    snapshot.not_played.push(name);
+                }
+                continue;
+            };
+            let text = document.text();
             if Kind::of(path) == Some(Kind::Moves) {
-                let running = cook.and_then(|cook| cook.move_set_of(path).ok().flatten());
+                let running = cook
+                    .map(|cook| cook.move_set_of(path))
+                    .transpose()
+                    .map_err(|why| format!("{name}: {why}"))?
+                    .flatten();
                 let live =
                     compile_document(text, running.as_ref()).map_err(|error| format!("{name}: {error}"))?;
                 snapshot.moves.remember(&name, live.set);

@@ -423,9 +423,12 @@ fn waiting_on_a_submission_two_frames_back_reads_its_timings() {
     assert!(again.expect("an index already done").wait_finished());
     let newest = gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("a wait for the newest");
     assert!(newest.is_queue_empty(), "{newest:?}");
-    // One frame more begins with every frame before it done, and reads the ones still unread.
-    executor.execute(&gpu, blue_to().0).expect("a valid graph");
+    // A phase's last readings need no new submission and cannot leak into the next phase.
+    executor.collect_gpu_timings();
     read(&executor);
+    assert_eq!(executor.frames(), FRAMES);
+    executor.collect_gpu_timings();
+    assert!(executor.gpu_timings_read().is_empty());
     if timing {
         assert_eq!(read_back, (1..=FRAMES).collect::<Vec<_>>(), "every frame's timings, in order, once each");
         eprintln!("the most frames one begin read: {most}");

@@ -104,6 +104,10 @@ pub enum Command {
     MineOnTop,
     /// The file changed on disk under edits: keeps these, to replace it at the next save.
     KeepMine,
+    /// Takes a conflicted tile's bytes from disk, as one undo step.
+    TakeTile(AssetId),
+    /// Keeps a conflicted tile's local bytes until the next explicit save.
+    KeepTile(AssetId),
     /// Takes back the unsaved text an editor that stopped kept in the journal of the document that was at this
     /// path: the document, dirty, or in conflict with a file that moved on since.
     Recover(PathBuf),
@@ -567,6 +571,8 @@ impl Command {
             Self::TakeFile => "TakeFile",
             Self::MineOnTop => "MineOnTop",
             Self::KeepMine => "KeepMine",
+            Self::TakeTile(_) => "TakeTile",
+            Self::KeepTile(_) => "KeepTile",
             Self::Recover(_) => "Recover",
             Self::DropRecovered(_) => "DropRecovered",
             Self::RecoverOffer(_) => "RecoverOffer",
@@ -761,6 +767,8 @@ const COMMANDS: &[Registered] = registry! {
     "SaveAndQuit", "SaveAndQuit", None, "Saves everything, then quits";
     "QuitWithoutSaving", "QuitWithoutSaving", None, "Quits, losing the edits";
     "CancelQuit", "CancelQuit", None, "Stays, after a quit asked";
+    "TakeTile", r#"TakeTile("bd4875b9-430b-47f7-83b3-72e646d71883")"#, None, "Takes the tile's bytes from disk";
+    "KeepTile", r#"KeepTile("bd4875b9-430b-47f7-83b3-72e646d71883")"#, None, "Keeps local tile bytes for the next save";
     "TakeFile", "TakeFile", None, "Takes the text of a file that changed on disk";
     "MineOnTop", "MineOnTop", None, "Takes the file's text and puts the edits that fit back on top";
     "KeepMine", "KeepMine", None, "Keeps the edits, to replace the file at the next save";

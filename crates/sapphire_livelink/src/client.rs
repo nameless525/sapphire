@@ -220,6 +220,9 @@ impl Client {
         }
         match self.request(RequestBody::PackEnd, Self::PACK_TIMEOUT)? {
             ReplyBody::PackApplied(outcome) => Ok(outcome),
+            ReplyBody::PackConflict { id, first, second } => {
+                Err(LinkError::PackConflict { id, first, second })
+            }
             other => Err(unexpected("pack applied", &other)),
         }
     }

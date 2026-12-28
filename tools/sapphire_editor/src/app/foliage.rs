@@ -167,7 +167,7 @@ impl Editor {
     /// Why there's none, if there's none for a foliage document.
     pub fn foliage_preview(&mut self) -> Option<Result<&FoliagePreview, &str>> {
         let id = self.current_foliage()?;
-        let key = PreviewKey { foliage: id, landed: self.cooks_landed(), cell: self.foliage.cell };
+        let key = PreviewKey { foliage: id, landed: self.preview_generation(), cell: self.foliage.cell };
         if self.foliage.preview.as_ref().is_none_or(|(made, _)| *made != key) {
             let made = self.foliage_cooked(id).and_then(|cooked| {
                 let cell = match key.cell {
@@ -590,7 +590,7 @@ impl Editor {
 
     /// What the cook made of the foliage document `id`, opening the cook again once a landing.
     fn foliage_cooked(&mut self, id: AssetId) -> Result<CookedFoliage, String> {
-        let landed = self.cooks_landed();
+        let landed = self.preview_generation();
         if self.foliage.cook.as_ref().is_none_or(|(at, _)| *at != landed) {
             let cook = match &self.content {
                 Some(dir) => Cook::open(dir),
@@ -609,7 +609,8 @@ impl Editor {
     /// The plan of the cell shown, made again only when the cook, the cell, the document or the size moves.
     fn foliage_shown(&mut self, id: AssetId, size: u32) {
         let revision = self.documents.file(id).map_or(0, |file| file.revision());
-        let key = Key { foliage: id, landed: self.cooks_landed(), cell: self.foliage.cell, revision, size };
+        let key =
+            Key { foliage: id, landed: self.preview_generation(), cell: self.foliage.cell, revision, size };
         if self.foliage.shown.as_ref().is_some_and(|shown| shown.key == key) {
             return;
         }

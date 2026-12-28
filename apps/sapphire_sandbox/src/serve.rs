@@ -85,8 +85,10 @@ fn watch_until_ended(mut input: impl Read + Send + 'static) -> Option<Arc<Atomic
     let ended = Arc::new(AtomicBool::new(false));
     let set = Arc::clone(&ended);
     let spawned = std::thread::Builder::new().name("stdin watch".to_owned()).spawn(move || {
-        let mut buffer = [0_u8; 256];
-        while matches!(input.read(&mut buffer), Ok(read) if read > 0) {}
+        // copy retries Interrupted reads. An unrecoverable error also ends the watch.
+        if let Err(error) = std::io::copy(&mut input, &mut std::io::sink()) {
+            tracing::warn!(target: LOG_TARGET, %error, "standard input failed");
+        }
         set.store(true, Ordering::Release);
     });
     match spawned {
@@ -226,6 +228,9 @@ impl Serving {
         }
         self.remaining = self.remaining.map(|remaining| remaining - 1);
         self.lengths.record(stopwatch.elapsed());
+        if self.remaining == Some(0) {
+            return self.finish();
+        }
         // A frame after the last was due, or now if this one ran late.
         let frame = frame_length(self.stage.quality.frame_rate().map_or(TICK_HZ, NonZero::get));
         self.due = (self.due + frame).max(self.clock.elapsed());
@@ -310,9 +315,14 @@ impl Serving {
         match stage.hooks.dev.take_capture().and_then(|request| request.start(&stage.gpu, self.size, FORMAT))
         {
             Some(capture) => {
-                stage.render(capture.view(), 1.0, |graph, target| capture.record(graph, target))?;
-                // No picture past a GPU error: the error's the answer, and it ends the run.
-                stage.check_gpu()?;
+                // No picture past a graph or GPU error: the error's the answer, and it ends the run.
+                if let Err(error) = stage
+                    .render(capture.view(), 1.0, |graph, target| capture.record(graph, target))
+                    .and_then(|()| stage.check_gpu())
+                {
+                    capture.refuse(&error);
+                    return Err(error);
+                }
                 capture.finish(&stage.gpu, stage.hooks.dev.frames());
             }
             None => {
@@ -334,6 +344,29 @@ impl Serving {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interruption_is_not_the_end_of_the_parent_pipe() {
+        struct Input(std::sync::mpsc::Receiver<std::io::Result<u8>>, std::sync::mpsc::Sender<()>);
+        impl Read for Input {
+            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+                self.1.send(()).unwrap();
+                let Ok(byte) = self.0.recv() else { return Ok(0) };
+                bytes[0] = byte?;
+                Ok(1)
+            }
+        }
+        let (send, input) = std::sync::mpsc::channel();
+        let (signal, reading) = std::sync::mpsc::channel();
+        let ended = watch_until_ended(Input(input, signal)).unwrap();
+        send.send(Err(std::io::ErrorKind::Interrupted.into())).unwrap();
+        send.send(Ok(42)).unwrap();
+        for _ in 0..3 {
+            reading.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        assert!(!ended.load(Ordering::Acquire));
+        drop(send);
+    }
 
     /// The end of a parent's pipe is seen: what ends the run with `--quit-on-stdin-eof`.
     #[test]

@@ -189,6 +189,13 @@ impl CpuStages {
         self.game_side() + self.render
     }
 
+    /// Average cost per fixed step. A frame with no step contributes no sample. Frame totals still
+    /// use the full simulation duration, averaged along with the other CPU stages.
+    pub(crate) fn step_average(&self, previous: Option<Duration>, weight: f32) -> Option<Duration> {
+        let Some(cost) = self.simulation.checked_div(self.fixed_steps) else { return previous };
+        Some(previous.map_or(cost, |old| old.mul_f32(1.0 - weight) + cost.mul_f32(weight)))
+    }
+
     /// An exponential moving average toward `next`, so the panel reads steadily: `weight` of
     /// the new frame (fixed steps are taken as they are).
     pub fn smoothed(&self, next: &Self, weight: f32) -> Self {
@@ -267,6 +274,24 @@ mod tests {
         assert_eq!(BudgetTier::CURRENT == mobile, FormFactor::CURRENT == FormFactor::Mobile);
         assert_eq!(desktop.clustering_ao(), Some(Duration::from_micros(1500)), "spec §3.3");
         assert_eq!(mobile.clustering_ao(), None, "§3.3 has no Mobile-Low figure");
+    }
+
+    #[test]
+    fn simulation_budget_tracks_cost_per_step_across_changes_in_cadence() {
+        let budget = BudgetTier::DesktopLow.stage(CpuStage::Simulation, 1);
+        assert_eq!(CpuStages::default().step_average(None, 0.1), None);
+        for micros in [900, 1100] {
+            let cost = Duration::from_micros(micros);
+            let mut average = None;
+            for fixed_steps in [2, 1, 2, 0, 1, 0] {
+                let stages =
+                    CpuStages { fixed_steps, simulation: cost * fixed_steps, ..CpuStages::default() };
+                average = stages.step_average(average, 0.1);
+                let used = average.expect("sample");
+                assert_eq!(budget_use(used, budget) > 1.0, micros > 1000);
+                assert_eq!(stages.total(), cost * fixed_steps);
+            }
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use sapphire_assets::{AssetChange, AssetStats};
+use sapphire_assets::{AssetChange, AssetStats, MountError};
 use sapphire_core::cvar::{CvarKind, CvarRegistry};
 
 use crate::LOG_TARGET;
@@ -181,7 +181,9 @@ impl Responder {
             body => body,
         };
         match &body {
-            ReplyBody::Error(_) => self.shared.refused.fetch_add(1, Ordering::Relaxed),
+            ReplyBody::Error(_) | ReplyBody::PackConflict { .. } => {
+                self.shared.refused.fetch_add(1, Ordering::Relaxed)
+            }
             // Reads, which change nothing.
             ReplyBody::Status(_)
             | ReplyBody::Cvars(_)
@@ -201,6 +203,17 @@ impl Responder {
             tracing::warn!(target: LOG_TARGET, id = reply.reply.id, "live link reply dropped: its queue is full");
         }
         drop(work);
+    }
+
+    /// A pack refused by the asset server. Preserve the current owner's name so the tool
+    /// can retry a move after it pushes that pack.
+    pub fn refuse_pack(self, error: MountError, message: String) {
+        match error {
+            MountError::Duplicate { id, first, second } => {
+                self.reply(ReplyBody::PackConflict { id, first, second })
+            }
+            _ => self.refuse(message),
+        }
     }
 
     /// Replies with an error: the request changed nothing.

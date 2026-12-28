@@ -192,23 +192,20 @@ struct GpuTimes {
 }
 
 impl GpuTimes {
+    // On a complete frame an absent pass didn't run. A pass that ran untimed, or a missing
+    // pass on a frame with a dropped pair, leaves the total unknown.
+    fn sum(timings: &GpuTimings, mut names: impl Iterator<Item = &'static str> + Clone) -> Option<Duration> {
+        if !timings.every_timed_pass {
+            return names.try_fold(Duration::ZERO, |total, name| Some(total + timings.get(name)?.exclusive));
+        }
+        if names.clone().any(|name| timings.untimed.contains(&name)) {
+            return None;
+        }
+        names.filter_map(|name| timings.get(name)).map(|pass| pass.exclusive).reduce(|a, b| a + b)
+    }
+
     fn of(timings: &GpuTimings, bloom_levels: u32, bloom_chain: bool) -> Self {
-        let every = |names: &[&str]| -> Option<Duration> {
-            names.iter().try_fold(Duration::ZERO, |total, name| Some(total + timings.get(name)?.exclusive))
-        };
-        // On a frame whose every timed pass decoded, a pass that's absent and took no timestamps
-        // didn't run: a shadow cascade not redrawn this frame costs nothing. One that ran untimed
-        // leaves the total unknown, and so does a frame that dropped a pair.
-        let sum = |names: &[&str]| -> Option<Duration> {
-            if !timings.every_timed_pass {
-                return every(names);
-            }
-            if names.iter().any(|name| timings.untimed.contains(name)) {
-                return None;
-            }
-            let ran = names.iter().filter_map(|name| timings.get(name));
-            ran.map(|pass| pass.exclusive).reduce(|total, exclusive| total + exclusive)
-        };
+        let sum = |names: &[&'static str]| Self::sum(timings, names.iter().copied());
         // A family over the resolved frame (M6 Y5c): the one pass of `after_resolve::passes_drawing` it drew in, its
         // own or the one it shared, whose whole time it takes. On a frame whose every timed pass didn't decode, the
         // pass of them that did, if any (a frame runs one of them).
@@ -227,7 +224,7 @@ impl GpuTimes {
             prepasses: sum(&PREPASSES),
             character_prepass: sum(&[CHARACTER_PREPASS]),
             shadows: sum(&shadows::PASSES),
-            depth_only: sum(&PREPASSES.iter().chain(&shadows::PASSES).copied().collect::<Vec<_>>()),
+            depth_only: Self::sum(timings, PREPASSES.iter().chain(&shadows::PASSES).copied()),
             skinning: sum(&["skinning"]),
             sky_cube: sum(&["sky cube"]),
             // Either can sit a frame out: the clusters when the lights weren't binned again.
@@ -890,8 +887,6 @@ struct Run<'a> {
     first_graph_frame: u64,
     /// Where the phase's frames start in [`Self::trace`].
     first_traced: usize,
-    /// The newest graph frame whose timings came back.
-    last_timed: u64,
     /// The asset server's counters after the last frame, for what the next one admitted.
     assets: sapphire_assets::AssetStats,
     /// The loads the frame's thread had done in play after the last frame (exit test 2), for what the next did.
@@ -962,7 +957,6 @@ pub(crate) fn run(
         trace: Vec::with_capacity(per_phase * 2 * Phase::ALL.len()),
         first_graph_frame: 1,
         first_traced: 0,
-        last_timed: 0,
         assets,
         loads,
         walk_hour: None,
@@ -1076,6 +1070,9 @@ impl Run<'_> {
                         last.counted.frame_thread_loads += loads - std::mem::replace(&mut self.loads, loads);
                     }
                 }
+                self.waits.drain(self.stage.gpu.device()).map_err(AppInitError::msg)?;
+                self.stage.graph.collect_gpu_timings();
+                self.read_gpu_times();
                 return Ok(played);
             }
             if over {
@@ -1308,21 +1305,15 @@ impl Run<'_> {
         })
     }
 
-    /// Puts the newest GPU times that have come back on the frame they belong to; overlapping, every frame's that
-    /// came back, since one frame's begin can read two (M6 B7).
+    /// Match readings by submission, including late completions and the phase's final drain.
     fn read_gpu_times(&mut self) {
-        let read = match self.stage.graph.gpu_timings() {
-            _ if self.waits.overlaps() => self.stage.graph.gpu_timings_read(),
-            Some(timings) => std::slice::from_ref(timings),
-            None => &[],
-        };
-        for timings in read {
-            if timings.frame <= self.last_timed || timings.frame < self.first_graph_frame {
-                continue;
-            }
-            self.last_timed = timings.frame;
-            let at = self.first_traced + (timings.frame - self.first_graph_frame) as usize;
-            if let Some(frame) = self.trace.get_mut(at) {
+        let stride = self.draw_every.map_or(1, NonZeroU32::get) as usize;
+        for timings in self.stage.graph.gpu_timings_read() {
+            let Some(offset) = timings.frame.checked_sub(self.first_graph_frame) else { continue };
+            let at = self.first_traced + offset as usize * stride;
+            if let Some(frame) = self.trace.get_mut(at)
+                && !frame.gpu.timed
+            {
                 frame.gpu = GpuTimes::of(timings, frame.bloom_levels, frame.bloom_chain);
             }
         }
@@ -1873,6 +1864,10 @@ mod tests {
         };
         let counted: Vec<&str> = counts::COUNT_ROWS.iter().map(|row| row.name).collect();
         let timed: Vec<&str> = ROWS.iter().map(|row| row.name).collect();
+        let value = ["sandbox", "--bench", "1", "--replay", "--measure-moves"].map(str::to_owned);
+        let (options, unknown) = Options::parse(&value).expect("a replay filename may resemble a dev flag");
+        assert!(options.combat.is_some() && unknown.is_empty());
+
         let mut arms = 0;
         for (file, source) in [
             ("bench/scale.ron", include_str!("../../../bench/scale.ron")),
@@ -1906,96 +1901,17 @@ mod tests {
                         args.extend(variant.iter().cloned());
                         let args: Vec<String> =
                             args.iter().map(|arg| arg.replace("{replays}", "replays")).collect();
-                        // The bench builds with `dev`; a plain build refuses the flags only `dev` reads.
-                        let dev_only = |arg: &String| {
-                            arg.starts_with("--measure-")
-                                || arg.starts_with("--hull-shadow")
-                                || arg.starts_with("--character-cleanups")
-                                || arg.starts_with("--resolve-outputs")
-                                || arg.starts_with("--character-prepass")
-                                || arg.starts_with("--effects-view-test")
-                                || arg.starts_with("--hold-under-menus")
-                                || arg.starts_with("--half-precision")
-                                || arg.starts_with("--effect-sheets")
-                                || arg.starts_with("--draw-list")
-                                || arg.starts_with("--effect-terms")
-                                || arg.starts_with("--fog-volumes")
-                                || arg == "--late-fog-volumes"
-                                || arg == "--fog-volume-skip"
-                                || arg.starts_with("--temporal-upscaler")
-                                || arg == "metal-fx"
-                                || arg == "--ripples"
-                                || arg == "--cloud-shadows"
-                                || arg == "--shadow-classify"
-                                || arg == "--field-vertex"
-                                || arg.starts_with("--tree-proxies")
-                                || arg == "--grass"
-                                || arg.starts_with("--darkness")
-                                || arg == "--beams"
-                                || arg == "--far-sheets"
-                                || arg == "--precipitation-sheets"
-                                || arg == "--after-resolve-passes"
-                                || arg.starts_with("--field-spot-casters")
-                                || arg.starts_with("--tree-impostors")
-                                || arg == "--cap-impostors"
-                                || arg == "--far-trees"
-                                || arg == "--impostor-sink"
-                                || arg == "--impostor-prepass"
-                                || arg.starts_with("--field-crossfade")
-                                || arg == "--vines"
-                                || arg == "--grass-edge"
-                                || arg == "--far-land"
-                                || arg == "--foliage-palette"
-                                || arg == "--foliage-weather"
-                                || arg == "--max-encoders"
-                                || arg == "--raise-staging"
-                                || arg == "--texture-lowers"
-                                || arg == "--spring-schedule"
-                                || arg == "--spring-search"
-                                || arg.starts_with("--probe-cell-classes")
-                                || arg.starts_with("--probe-show")
-                                || arg == "--reflection-reshow"
-                                || arg.starts_with("--far-proxies")
-                                || arg == "--water"
-                                || arg == "--ocean"
-                                || arg == "--shore-waves"
-                                || arg == "--ice"
-                                || arg == "--water-refraction"
-                                || arg == "--water-look"
-                                || arg == "--water-bank"
-                                || arg == "--water-sheet"
-                                || arg == "--ssr"
-                                || arg == "--planar-reflection"
-                                || arg == "--foliage-field"
-                                || arg == "--terrain"
-                                || arg == "--terrain-broad"
-                                || arg == "--terrain-broad-slope"
-                                || arg == "--terrain-object-lights"
-                                || arg == "--terrain-wet"
-                                || arg.starts_with("--stateless")
-                                || arg == "--walk-camps"
-                                || arg.starts_with("--effects-heavy")
-                                || arg.starts_with("--vfx-ribbons")
-                                || arg.starts_with("--strip-bands")
-                                || arg.starts_with("--vfx-lights")
-                                || arg.starts_with("--vfx-bends")
-                                || arg == "--river-flow"
-                                || arg.starts_with("--ambience")
-                                || arg == "--cutin-filter"
-                                || arg.starts_with("--vfx-mesh-particles")
-                                || arg == "--rain-on-water"
-                                || arg == "--rain-meets-water"
-                                || arg == "--floaters"
-                                || arg == "--floater-collisions"
-                                || arg == "--wakes"
-                                || arg == "--wading"
-                                || arg.starts_with("--shelter-read")
+                        // Only the parser knows which arguments are values. In a plain build
+                        // skip solely its explicit refusal of a development option.
+                        let (options, unknown) = match Options::parse(&args) {
+                            Ok(parsed) => parsed,
+                            Err(error)
+                                if cfg!(not(feature = "dev")) && error.ends_with("(`--features dev`)") =>
+                            {
+                                continue;
+                            }
+                            Err(error) => panic!("{file} {name} on {tier}: {error}"),
                         };
-                        if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
-                            continue;
-                        }
-                        let (options, unknown) = Options::parse(&args)
-                            .unwrap_or_else(|error| panic!("{file} {name} on {tier}: {error}"));
                         assert!(unknown.is_empty(), "{file} {name} on {tier}: {unknown:?} unknown");
                         options.refuse_unknown(&unknown).unwrap();
                         arms += 1;
@@ -2389,7 +2305,10 @@ mod tests {
             passes: vec![pass(shadows::PASSES[0], 0), pass(MAIN_PASS, 10)],
             start: Some(Duration::from_secs(5)),
         };
-        let read = GpuTimes::of(&timings, 0, false);
+        let (read, cost) = sapphire_core::alloc::count_in_scope(|| GpuTimes::of(&timings, 0, false));
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(cost.allocations, 0);
+        }
         assert_eq!(read.span, Some(Duration::from_micros(20)), "Metal's frames have a span");
         assert_eq!(
             (read.start, read.end),

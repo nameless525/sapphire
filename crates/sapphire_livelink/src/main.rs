@@ -1,6 +1,7 @@
 //! The desktop half of live link (see the crate docs): pushes to a development build and reads its
 //! state. `cargo xtask link <command>` builds and runs it, passing `--content target/content`.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -8,8 +9,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use sapphire_livelink::packs::PackMoves;
 use sapphire_livelink::protocol::{DeviceStatus, MoveAttempt, PackOutcome, SourceFile, TickWindow};
-use sapphire_livelink::{Client, DEFAULT_PORT};
+use sapphire_livelink::{Client, DEFAULT_PORT, LinkError};
 use sapphire_time::Stopwatch;
 use sapphire_watch::{DEBOUNCE, FileWatcher, WatchId, sources};
 
@@ -31,8 +33,8 @@ Commands:
       documents (.ron: the device applies them by the type their envelope names), Luau scripts
       (.luau: the fight running a script of that file's name binds it between steps) and WGSL
       sources (.wgsl). With no files, push every pack of the device's cook in --content. Exits
-      with an error if anything was refused, or an asset of a pack didn't reload. A document of
-      moves, a graph or the camera's tuning goes to a running fight: its next attempt plays it.
+      with an error if anything was refused, or an asset of a pack didn't reload. Check status
+      for the documents a fight takes. A stock arena keeps its active moves and graphs fixed.
   capture <png>
       Write the next frame the device draws, with everything pushed before it, to <png>.
   watch [<document>...]
@@ -149,22 +151,22 @@ impl Target {
     }
 
     /// Connects again after the connection closed, until it works.
-    fn reconnect(&mut self) -> Client {
+    fn reconnect(&mut self) -> (Client, DeviceStatus) {
         eprintln!("the connection closed; waiting for the device");
         loop {
-            match self.connect() {
-                Ok(client) => {
-                    eprintln!("connected again");
-                    return client;
-                }
-                Err(_) => std::thread::sleep(Duration::from_secs(1)),
+            if let Ok(mut client) = self.connect()
+                && let Ok(status) = client.status()
+            {
+                eprintln!("connected again");
+                return (client, status);
             }
+            std::thread::sleep(Duration::from_secs(1));
         }
     }
 }
 
 /// Something to push.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
     Pack(PathBuf),
     Document(PathBuf),
@@ -206,16 +208,37 @@ impl Item {
     }
 
     /// Pushes it, and says what the device did.
-    fn push(&self, client: &mut Client) -> anyhow::Result<()> {
+    fn push(
+        &self,
+        client: &mut Client,
+        moves: &mut PackMoves<Item>,
+        queue: &mut VecDeque<Item>,
+    ) -> anyhow::Result<()> {
         match self {
             Self::Pack(path) => {
+                moves.forget(self);
                 let name = path
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .context("a pack's name is its file's stem")?;
                 let bytes = std::fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
                 let stopwatch = Stopwatch::start();
-                let outcome = client.push_pack(name, &bytes)?;
+                let outcome = match client.push_pack(name, &bytes) {
+                    Err(error) => {
+                        if let LinkError::PackConflict { first, .. } = &error
+                            && moves.defer(first.clone(), self.clone())
+                        {
+                            eprintln!("{error}. Waiting for pack {first:?} to change.");
+                            return Ok(());
+                        }
+                        return Err(error.into());
+                    }
+                    Ok(outcome) => outcome,
+                };
+                if outcome.mounted {
+                    let (owner, _) = sapphire_assets::pack::pack_of_part(name);
+                    queue.extend(moves.remounted(owner));
+                }
                 print_pack(name, &outcome, &stopwatch);
                 // The push went through, but scripts read the exit code (review DV-7). `watch`
                 // logs this and goes on, on a connection still open.
@@ -317,17 +340,20 @@ fn push(target: &mut Target, content: Option<&Path>, files: &[String]) -> anyhow
         files.iter().map(PathBuf::from).collect()
     };
     let mut failed = 0;
-    for item in Item::from_files(files)? {
+    let mut moves = PackMoves::default();
+    let mut items = VecDeque::from(Item::from_files(files)?);
+    while let Some(item) = items.pop_front() {
         // A push that failed on the connection closed it: the next one connects again.
         if client.is_closed() {
             eprintln!("connecting again");
             client = target.connect()?;
         }
-        if let Err(error) = item.push(&mut client) {
+        if let Err(error) = item.push(&mut client, &mut moves, &mut items) {
             eprintln!("error: {error:#}");
             failed += 1;
         }
     }
+    failed += moves.drain().count();
     if failed > 0 {
         bail!("{failed} of the pushes failed; the device kept what it had for what failed");
     }
@@ -362,6 +388,109 @@ fn each_once(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     once
 }
 
+fn accepted_shader(name: &Path, accepted: &[String]) -> bool {
+    name.extension().is_some_and(|ext| ext == "wgsl")
+        && name.to_str().is_some_and(|name| accepted.iter().any(|file| file == name))
+}
+
+/// Push every accepted local shader together, so a device that restarted gets them all.
+/// Device names are filters on local entries, never paths to read.
+fn shader_batch(dir: &Path, accepted: &[String]) -> anyhow::Result<Item> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if accepted_shader(Path::new(&entry.file_name()), accepted) {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    Ok(Item::Shaders(files))
+}
+
+/// The current session chooses which changes become pushes. Keep the watcher itself alive
+/// across reconnects: it reuses directory IDs and keeps saves queued while we wait for a peer.
+struct Subscriptions {
+    packs: Option<(WatchId, PathBuf)>,
+    documents: Vec<(WatchId, OsString, PathBuf)>,
+    shader_files: Vec<String>,
+}
+
+impl Subscriptions {
+    fn install(
+        watcher: &mut FileWatcher,
+        content: Option<&Path>,
+        extra: &[PathBuf],
+        status: &DeviceStatus,
+    ) -> anyhow::Result<Self> {
+        let packs = match content {
+            Some(content) => {
+                let dir = content.join(&status.cook);
+                std::fs::create_dir_all(&dir)?;
+                eprintln!(
+                    "watching {} (cook it with `cargo xtask content --cook {}`)",
+                    dir.display(),
+                    status.cook
+                );
+                Some((watcher.watch(&dir)?, dir))
+            }
+            None => {
+                eprintln!("not watching packs: no --content");
+                None
+            }
+        };
+        let mut documents: Vec<(WatchId, OsString, PathBuf)> = Vec::new();
+        let engine =
+            [sources::default_day(), sources::default_light_rigs(), sources::default_screen_effects()];
+        let fight = status.documents.iter().map(|document| sources::repository_file(&document.source));
+        for path in each_once(engine.into_iter().chain(extra.iter().cloned()).chain(fight)) {
+            let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let name = path.file_name().context("a document is a file")?.to_owned();
+            documents.push((watcher.watch(dir)?, name, path.clone()));
+            eprintln!("watching {}", path.display());
+        }
+        Ok(Self { packs, documents, shader_files: status.shader_files.clone() })
+    }
+
+    /// Discard pending saves for inputs the new app doesn't take. Pick up new inputs saved
+    /// during the disconnect before their directories were watched.
+    fn reconcile(&self, previous: &Self, items: &mut VecDeque<Item>, since: u64) -> anyhow::Result<()> {
+        let changed = |path: &Path| {
+            path.metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|mtime| mtime.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|mtime| mtime.as_secs() >= since)
+        };
+        let mut shaders = false;
+        items.retain(|item| match item {
+            Item::Pack(path) => {
+                self.packs.as_ref().is_some_and(|(_, dir)| path.parent() == Some(dir.as_path()))
+            }
+            Item::Document(path) | Item::Script(path) => {
+                self.documents.iter().any(|(_, _, active)| active == path)
+            }
+            Item::Shaders(_) => {
+                shaders = true;
+                false
+            }
+        });
+        if shaders && !self.shader_files.is_empty() {
+            items.push_back(shader_batch(&sources::shader_dir(), &self.shader_files)?);
+        }
+        for doc in &self.documents {
+            if !previous.documents.contains(doc) && changed(&doc.2) {
+                items.push_back(Item::watched(&doc.2));
+            }
+        }
+        if self.packs != previous.packs
+            && let Some((_, dir)) = &self.packs
+        {
+            items.extend(packs_in(dir)?.into_iter().filter(|path| changed(path)).map(Item::Pack));
+        }
+        Ok(())
+    }
+}
+
 /// `watch`: pushes what changes, `extra` documents among it, reconnecting when the device goes
 /// away.
 fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> anyhow::Result<()> {
@@ -376,36 +505,38 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
     let status = client.status()?;
     print_status(&status);
     let mut watcher = FileWatcher::new(DEBOUNCE)?;
-    let packs = match content {
-        Some(content) => {
-            let dir = content.join(&status.cook);
-            std::fs::create_dir_all(&dir)?;
-            eprintln!(
-                "watching {} (cook it with `cargo xtask content --cook {}`)",
-                dir.display(),
-                status.cook
-            );
-            Some((watcher.watch(&dir)?, dir))
-        }
-        None => {
-            eprintln!("not watching packs: no --content");
-            None
-        }
-    };
     let shader_dir = sources::shader_dir();
     let shaders = watcher.watch(&shader_dir)?;
     eprintln!("watching {}", shader_dir.display());
-    let mut documents: Vec<(WatchId, OsString, PathBuf)> = Vec::new();
-    let engine = [sources::default_day(), sources::default_light_rigs(), sources::default_screen_effects()];
-    let fight = status.documents.iter().map(|document| sources::repository_file(&document.source));
-    for path in each_once(engine.into_iter().chain(fight).chain(extra)) {
-        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let name = path.file_name().context("a document is a file")?.to_owned();
-        documents.push((watcher.watch(dir)?, name, path.clone()));
-        eprintln!("watching {}", path.display());
-    }
+    let mut active = Subscriptions::install(&mut watcher, content, &extra, &status)?;
+    let mut heartbeat = Stopwatch::start();
+    let mut moves = PackMoves::default();
+    let mut items = VecDeque::new();
+    let mut since = sapphire_time::calendar_seconds();
+    let mut retry = None;
     loop {
-        let mut items = Vec::new();
+        // Notice a restart even when the next edit belongs only to the replacement app.
+        if !client.is_closed() && heartbeat.elapsed() >= Duration::from_secs(1) {
+            if client.status().is_ok() {
+                since = sapphire_time::calendar_seconds();
+            }
+            heartbeat = Stopwatch::start();
+        }
+        if client.is_closed() {
+            let (connected, status) = target.reconnect();
+            client = connected;
+            print_status(&status);
+            let next = Subscriptions::install(&mut watcher, content, &extra, &status)?;
+            items.extend(moves.drain());
+            next.reconcile(&active, &mut items, since)?;
+            if items.front() != retry.as_ref() {
+                retry = None;
+            }
+            active = next;
+            since = sapphire_time::calendar_seconds();
+            heartbeat = Stopwatch::start();
+        }
+        let pending = items.len();
         let events = watcher.poll();
         for error in events.errors {
             eprintln!("watching: {error}");
@@ -414,45 +545,46 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
         for changed in events.changed {
             let name = Path::new(&changed.name);
             let extension = name.extension().and_then(|extension| extension.to_str());
-            if let Some((watch, dir)) = &packs
+            if let Some((watch, dir)) = &active.packs
                 && *watch == changed.watch
                 && extension == Some(sapphire_assets::pack::PACK_EXTENSION)
             {
                 let path = dir.join(name);
                 // A pack removed, or the temporary name it was written under, is no push.
                 if path.is_file() {
-                    items.push(Item::Pack(path));
+                    let item = Item::Pack(path);
+                    if !items.iter().take(pending).any(|queued| queued == &item) {
+                        items.push_back(item);
+                    }
                 }
             }
-            if changed.watch == shaders && extension == Some("wgsl") {
+            if changed.watch == shaders && accepted_shader(name, &active.shader_files) {
                 shaders_changed = true;
             }
-            for (watch, file, path) in &documents {
+            for (watch, file, path) in &active.documents {
                 if *watch == changed.watch && *file == changed.name {
-                    items.push(Item::watched(path));
+                    let item = Item::watched(path);
+                    if !items.iter().take(pending).any(|queued| queued == &item) {
+                        items.push_back(item);
+                    }
                 }
             }
         }
         if shaders_changed {
-            // Every file, so a device that restarted since gets them all.
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&shader_dir)?
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|path| path.extension().is_some_and(|extension| extension == "wgsl"))
-                .collect();
-            files.sort();
-            items.push(Item::Shaders(files));
+            items.retain(|item| !matches!(item, Item::Shaders(_)));
+            items.push_back(shader_batch(&shader_dir, &active.shader_files)?);
         }
-        for item in items {
-            if let Err(error) = item.push(&mut client) {
+        while let Some(item) = items.pop_front() {
+            let retried = retry.take().as_ref() == Some(&item);
+            if let Err(error) = item.push(&mut client, &mut moves, &mut items) {
                 eprintln!("error: {error:#}");
-                // A push that failed on the connection (the device gone, stalled or slow to
-                // answer, a broken stream) closed it: connect again and push it once more. One
-                // that timed out may have applied meanwhile, and pushing it again is harmless.
                 if client.is_closed() {
-                    client = target.reconnect();
-                    if let Err(error) = item.push(&mut client) {
-                        eprintln!("error: {error:#}");
+                    // The next pass checks the whole queue against the new session before retrying.
+                    if !retried {
+                        retry = Some(item.clone());
+                        items.push_front(item);
                     }
+                    break;
                 }
             }
         }
@@ -463,6 +595,9 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
 fn print_status(status: &DeviceStatus) {
     eprintln!("{} on {}, reading the {} cook", status.app, status.platform, status.cook);
     eprintln!("frame {}, {:.2} ms", status.frame, f64::from(status.frame_time_us) / 1000.0);
+    if status.stock_inputs_locked {
+        eprintln!("stock arena locks the shared pack, active moves and fighter graphs");
+    }
     let assets = &status.assets;
     eprintln!(
         "assets: {} ({} ready, {} loading, {} failed), {} reloading; {} reloads, {} failed",
@@ -616,7 +751,7 @@ mod tests {
         let address = link.address();
         let tool = std::thread::spawn(move || {
             let mut client = Client::connect(address).unwrap();
-            Item::Document(path).push(&mut client)
+            Item::Document(path).push(&mut client, &mut PackMoves::default(), &mut VecDeque::new())
         });
         while !tool.is_finished() {
             match link.poll() {
@@ -673,6 +808,64 @@ mod tests {
         result.unwrap();
     }
 
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn a_reconnected_watch_follows_the_new_session_and_keeps_queued_extras() {
+        use sapphire_livelink::protocol::LiveDocument;
+        let dir = std::env::temp_dir().join(format!("sapphire_livelink_restart_{}", std::process::id()));
+        let extra = dir.join("extra.ron");
+        let mut watcher = FileWatcher::new(DEBOUNCE).unwrap();
+        let mut install = |cook: &str, source: &str| {
+            let status = DeviceStatus {
+                cook: cook.into(),
+                documents: vec![LiveDocument { source: source.into(), ..LiveDocument::default() }],
+                ..DeviceStatus::default()
+            };
+            Subscriptions::install(&mut watcher, Some(&dir), std::slice::from_ref(&extra), &status).unwrap()
+        };
+        let camera = "crates/sapphire_camera/default_camera.ron";
+        let cues = "crates/sapphire_cues/default_cues.ron";
+        let old = install("desktop", camera);
+        let new = install("mobile", cues);
+        let same = install("mobile", cues);
+        assert_eq!(same.documents, new.documents);
+        assert_eq!(same.packs, new.packs);
+        let mobile = dir.join("mobile/shared.spack");
+        std::fs::write(&mobile, []).unwrap();
+        let mut pending = VecDeque::from([
+            Item::Document(sources::repository_file(camera)),
+            Item::Pack(dir.join("desktop/shared.spack")),
+            Item::Document(extra.clone()),
+        ]);
+        new.reconcile(&old, &mut pending, 0).unwrap();
+        same.reconcile(&new, &mut pending, 0).unwrap();
+        assert_eq!(
+            pending,
+            [Item::Document(extra), Item::Document(sources::repository_file(cues)), Item::Pack(mobile)]
+        );
+        drop(watcher);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shader_watch_uses_the_devices_files_but_explicit_push_keeps_unknown_names() {
+        let dir = std::env::temp_dir().join(format!("sapphire_livelink_wgsl_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let accepted = vec![String::from("post.wgsl"), String::from("lit.wgsl")];
+        for name in ["post.wgsl", "post-old.wgsl", ".backup.wgsl", "lit.wgsl"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        assert!(!accepted_shader(Path::new(".backup.wgsl"), &accepted));
+        assert!(!accepted_shader(Path::new("post-old.wgsl"), &accepted));
+        assert!(accepted_shader(Path::new("post.wgsl"), &accepted));
+        let Item::Shaders(files) = shader_batch(&dir, &accepted).unwrap() else { unreachable!() };
+        assert_eq!(files, [dir.join("lit.wgsl"), dir.join("post.wgsl")]);
+        let backup = vec![dir.join("post-old.wgsl")];
+        let explicit = Item::from_files(backup.clone()).unwrap();
+        assert!(matches!(&explicit[..], [Item::Shaders(files)] if files == &backup));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A document named on the command line is often one the device already listed, under another
     /// spelling of its path. Watched twice it's pushed twice per save, and the device counts two edits.
     #[test]
@@ -700,7 +893,7 @@ mod tests {
         let path = file.clone();
         let (result, closed) = with_device(failed_reload(), move |address| {
             let mut client = Client::connect(address).unwrap();
-            let result = Item::Pack(path).push(&mut client);
+            let result = Item::Pack(path).push(&mut client, &mut PackMoves::default(), &mut VecDeque::new());
             (result, client.is_closed())
         });
         let _ = std::fs::remove_file(&file);

@@ -39,9 +39,10 @@
 
 use std::path::{Path, PathBuf};
 
-use sapphire_assets::AssetChange;
+use sapphire_assets::{AssetChange, MountError};
 use sapphire_debug::HotReloadStatus;
 use sapphire_hot_reload::{Changes, DEBOUNCE, DocumentId, HotReload, sources};
+use sapphire_livelink::packs::PackMoves;
 use sapphire_render::{Renderer, ShaderFile, ShaderSources};
 use sapphire_time::Stopwatch;
 
@@ -67,7 +68,9 @@ fn remember_errors(known: &mut Vec<String>, incoming: impl IntoIterator<Item = S
 /// look-dev day's with `--look-dev` (in the repository this build was compiled from, as `sources`
 /// finds the engine's own).
 pub(crate) fn day_source(options: &crate::options::Options) -> PathBuf {
-    if options.in_town() {
+    if let Some(path) = &options.town_look.day {
+        path.clone()
+    } else if options.in_town() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/lookdev").join(Day::LookDev.file_name())
     } else {
         sources::default_day()
@@ -78,7 +81,9 @@ pub(crate) fn day_source(options: &crate::options::Options) -> PathBuf {
 /// look-dev stage's own with `--look-dev` (M1 C8; in the repository this build was compiled from,
 /// as `sources` finds the engine's own).
 pub(crate) fn light_rigs_source(options: &crate::options::Options) -> PathBuf {
-    if options.in_town() {
+    if let Some(path) = &options.town_look.light_rigs {
+        path.clone()
+    } else if options.in_town() {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../content/lookdev")
             .join(Day::LookDev.light_rigs_file_name())
@@ -87,9 +92,36 @@ pub(crate) fn light_rigs_source(options: &crate::options::Options) -> PathBuf {
     }
 }
 
+/// A push shadows one physical file. Report every shadowed file, but still remount a pack
+/// once if a different part of it changed on disk in the same poll.
+fn disk_packs(
+    mut packs: Vec<String>,
+    mut stems: Vec<String>,
+    mut shadowed: impl FnMut(&str) -> Option<String>,
+    errors: &mut Vec<String>,
+) -> Vec<String> {
+    stems.retain(|stem| match shadowed(stem) {
+        None => true,
+        Some(warning) => {
+            errors.push(warning);
+            false
+        }
+    });
+    packs.retain(|pack| stems.iter().any(|stem| sapphire_assets::pack::pack_of_part(stem).0 == pack));
+    packs
+}
+
+/// Match the directory watcher and preserve the leaf name, including through atomic saves.
+fn watched_path(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name() else { return path.to_owned() };
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    dir.canonicalize().map_or_else(|_| path.to_owned(), |dir| dir.join(name))
+}
+
 /// Hot reload's state in the app.
 pub(crate) struct Reload {
     hot: Option<HotReload>,
+    moves: PackMoves<String>,
     /// What is watched, or why nothing is.
     watching: String,
     /// The watched documents, with their files' names.
@@ -97,9 +129,6 @@ pub(crate) struct Reload {
     /// The shader files as hot reload last read them: compiled in until one changes on disk, as
     /// `HotReload` starts.
     shaders_read: ShaderSources,
-    /// The shader files whose text changed on disk since one of hot reload's requests was last
-    /// swapped in: every request takes all of them from the disk.
-    shaders_changed: Vec<ShaderFile>,
     /// Edits of the shaders swapped in.
     shader_rebuilds: u32,
     reloaded_documents: u32,
@@ -121,10 +150,10 @@ impl Reload {
     ) -> Self {
         let mut reload = Self {
             hot: None,
+            moves: PackMoves::default(),
             watching: String::new(),
             documents: Vec::new(),
             shaders_read: ShaderSources::compiled_in(),
-            shaders_changed: Vec::new(),
             shader_rebuilds: 0,
             reloaded_documents: 0,
             errors: Vec::new(),
@@ -159,12 +188,18 @@ impl Reload {
             (Document::ScreenEffects, sources::default_screen_effects(), "the screen effects"),
         ];
         let tuned = tuned.into_iter().map(|(document, path)| (document, path, document.name()));
+        let mut registered = Vec::new();
         for (document, path, what) in engine.into_iter().chain(tuned) {
+            let key = (document, watched_path(&path));
+            if registered.contains(&key) {
+                continue;
+            }
             match hot.watch_document(&path) {
                 Ok(id) => {
                     // Its file's name, which says which day a timeline or the presets are for.
                     let origin =
                         path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                    registered.push(key);
                     reload.documents.push((id, document, origin));
                     watched.push(what);
                 }
@@ -182,11 +217,6 @@ impl Reload {
     /// of those that failed, retained with the other recent reload failures.
     pub fn shaders_answered(&mut self, answered: &mut Answered) {
         self.shader_rebuilds += answered.reloaded;
-        // Swapped in, so they are in use. Requests are made after answers are taken, and an answer
-        // covers the requests before it, so none newer can be waiting here with other files.
-        if answered.reloaded > 0 {
-            self.shaders_changed.clear();
-        }
         remember_errors(&mut self.errors, answered.reload_errors.drain(..));
     }
 
@@ -209,32 +239,44 @@ impl Reload {
     ) -> bool {
         let DocumentFrame { content, renderer, gpu, scene, fight, tuning, host } = frame;
         let Some(hot) = &mut self.hot else { return false };
-        let Changes { packs, shaders: new_shaders, documents, mut errors } = hot.poll();
+        let Changes { packs, pack_stems, shaders: new_shaders, documents, mut errors } = hot.poll();
         if packs.is_empty() && new_shaders.is_none() && documents.is_empty() && errors.is_empty() {
             self.complete_round(changes, errors);
             return false;
         }
         profiling::scope!("hot reload");
         let mut changed = false;
-        for pack in &packs {
-            // Live link's push is what the app reads: a remount would find nothing changed.
-            if let Some(warning) = cook_not_in_use(&content.live_packs(), pack) {
-                errors.push(warning);
-                continue;
-            }
+        let live = content.live_packs();
+        let packs = disk_packs(packs, pack_stems, |stem| cook_not_in_use(&live, stem), &mut errors);
+        let mut queue = std::collections::VecDeque::from(packs);
+        let mut conflicts = Vec::new();
+        while let Some(pack) = queue.pop_front() {
+            self.moves.forget(&pack);
+            conflicts.retain(|(name, _)| name != &pack);
             // A pack the app never mounted is no concern of its.
-            if !content.is_mounted(pack) {
+            if !content.is_mounted(&pack) {
                 continue;
             }
             let stopwatch = Stopwatch::start();
-            match content.remount(pack) {
+            match content.remount(&pack) {
                 Ok(report) => {
+                    queue.extend(self.moves.remounted(&pack));
                     changed |= report.changed != 0 || report.removed != 0;
                     tracing::info!(target: LOG_TARGET, pack, ?report, elapsed = ?stopwatch.elapsed(), "pack changed");
                 }
-                Err(error) => errors.push(format!("pack {pack:?}: {}", error_chain(&error))),
+                Err(error) => {
+                    let message = format!("pack {pack:?}: {}", error_chain(&error));
+                    if let MountError::Duplicate { first, .. } = error
+                        && self.moves.defer(first, pack.clone())
+                    {
+                        conflicts.push((pack, message));
+                    } else {
+                        errors.push(message);
+                    }
+                }
             }
         }
+        errors.extend(conflicts.into_iter().map(|(_, error)| error));
         // Built off the frame thread: `shaders` answers once they show, or with their errors.
         if let Some(sources) = new_shaders {
             self.request_shaders(sources, renderer, shaders);
@@ -299,19 +341,16 @@ impl Reload {
         shaders: &mut ShaderEdits,
     ) {
         for file in ShaderFile::ALL {
-            if read.get(file) != self.shaders_read.get(file) && !self.shaders_changed.contains(&file) {
-                self.shaders_changed.push(file);
+            if read.get(file) != self.shaders_read.get(file) {
+                shaders.saved(file, read.get(file));
             }
         }
         self.shaders_read = read;
         // A file saved with the text it had changes nothing, but tries a failed edit again.
-        if self.shaders_changed.is_empty() {
+        if !shaders.has_saves() {
             return;
         }
-        let mut sources = shaders.base(renderer);
-        for &file in &self.shaders_changed {
-            sources.set(file, self.shaders_read.get(file).to_owned());
-        }
+        let sources = shaders.base(renderer);
         shaders.request(renderer, sources, Origin::HotReload);
     }
 
@@ -332,6 +371,48 @@ mod tests {
 
     fn reload() -> Reload {
         Reload::start(false, Path::new("."), Path::new("day.ron"), Path::new("rigs.ron"), Vec::new())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn a_builtin_and_an_explicit_watch_share_one_registration() {
+        let camera = sources::default_camera();
+        let also = camera
+            .parent()
+            .expect("camera folder")
+            .join("..")
+            .join("sapphire_camera")
+            .join("default_camera.ron");
+        let copy = sources::default_day().with_file_name("default_camera.ron");
+        let reload = Reload::start(
+            true,
+            Path::new("."),
+            &sources::default_day(),
+            &sources::default_light_rigs(),
+            vec![(Document::Camera, camera), (Document::Camera, also), (Document::Camera, copy)],
+        );
+        assert_eq!(reload.documents.iter().filter(|(_, doc, _)| *doc == Document::Camera).count(), 2);
+    }
+
+    #[test]
+    fn only_the_pushed_parts_disk_edit_is_shadowed() {
+        for pushed in ["zone", "zone.1"] {
+            for changed in [vec!["zone"], vec!["zone.1"], vec!["zone", "zone.1"]] {
+                let mut errors = Vec::new();
+                let reload = disk_packs(
+                    vec!["zone".to_owned()],
+                    changed.iter().map(|stem| (*stem).to_owned()).collect(),
+                    |stem| (stem == pushed).then(|| stem.to_owned()),
+                    &mut errors,
+                );
+                assert_eq!(errors.len(), usize::from(changed.contains(&pushed)));
+                if changed.iter().any(|stem| *stem != pushed) {
+                    assert_eq!(reload, ["zone"]);
+                } else {
+                    assert!(reload.is_empty());
+                }
+            }
+        }
     }
 
     #[test]

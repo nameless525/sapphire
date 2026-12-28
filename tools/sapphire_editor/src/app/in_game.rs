@@ -15,6 +15,7 @@ use std::time::Duration;
 use super::*;
 use crate::cook::Cooked;
 use crate::game::{GameTarget, Sandbox, takes_live};
+use crate::link::PushKind;
 
 /// How long a script waits for a game it started to answer: a cold start builds its scene's pipelines, slowly on a
 /// CPU rasterizer.
@@ -25,8 +26,8 @@ pub const GAME_ANSWER: Duration = Duration::from_secs(120);
 /// What a save or a cook had for a game that hadn't said where it listens yet: sent once it has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Held {
-    /// A document, by its ID: its text as it is when it goes.
-    Document(AssetId),
+    /// A save or an explicit preview, independent of further edits and the lifetime of the document.
+    Document { origin: String, text: String },
     /// A pack file a cook wrote.
     Pack(PathBuf),
 }
@@ -49,19 +50,61 @@ impl Editor {
         self.game_died.as_ref()
     }
 
+    /// Includes a Play waiting for the cook. It already owns the link and takes saves.
+    pub(super) fn game_target(&self) -> Option<&GameTarget> {
+        self.waiting_game.as_ref().or_else(|| self.game.as_ref().map(Game::target))
+    }
+
     /// Starts a game on `target`, in place of any playing, on the editor's cook.
     pub(super) fn play_in_game(&mut self, target: &GameTarget) {
+        if !self.in_frame && !self.finish_game_save() {
+            return;
+        }
         if let Some(died) = self.game_died.take() {
             died.forget();
         }
-        self.game_held.clear();
-        self.game_pushes.clear();
-        self.live_sent.clear();
-        self.live_whole.clear();
-        self.live_healed.clear();
-        // A frame's runs were for the game this replaces: never for the device the link goes back to.
-        self.live_terrain = None;
-        let replaced = self.game.take().map(Game::stop).is_some();
+        self.discard_game_pushes();
+        if let Some(game) = self.game.take() {
+            game.stop();
+        }
+        self.waiting_game = None;
+        // Serialize recordings so a slow previous run cannot overwrite a newer one.
+        let saving =
+            self.saving_game.is_some() && matches!(target, GameTarget::Scenario { keep: Some(_), .. });
+        if saving || self.cooker.as_ref().is_some_and(Cooker::is_busy) {
+            self.reserve_game_link();
+            self.waiting_game = Some(target.clone());
+            let pending = if saving { "recording" } else { "cook" };
+            self.say(Notice { text: format!("waiting for the {pending} to play {target}"), trouble: false });
+        } else if let Err(why) = self.start_game(target) {
+            self.refuse(why);
+        }
+    }
+
+    /// A window polls for this. A script drains the queue first, including saves made during an earlier cook.
+    pub(super) fn start_waiting_game(&mut self) -> Result<(), String> {
+        if self.cooker.as_ref().is_some_and(Cooker::is_busy)
+            || (self.saving_game.is_some()
+                && matches!(&self.waiting_game, Some(GameTarget::Scenario { keep: Some(_), .. })))
+        {
+            return Ok(());
+        }
+        let Some(target) = self.waiting_game.take() else { return Ok(()) };
+        if let Some(refusal) = self.cook_refusal() {
+            let why = format!("can't play {target}: cook refused: {}", refusal.message);
+            self.link_back();
+            return Err(why);
+        }
+        self.start_game(&target)
+    }
+
+    /// Hold pushes until the game says where it listens. Keep the original address across a second Play.
+    fn reserve_game_link(&mut self) {
+        self.link_before_game.get_or_insert(self.link.address());
+        self.link.set_address(None);
+    }
+
+    fn start_game(&mut self, target: &GameTarget) -> Result<(), String> {
         let started = match &self.launcher {
             Some(launcher) => Game::start(launcher.as_ref(), target.clone()),
             None => match self.game_binary.clone().or_else(Sandbox::beside_editor) {
@@ -71,60 +114,100 @@ impl Editor {
         };
         match started {
             Ok(game) => {
-                // Until it says where it listens, the link talks to nobody.
-                if self.link_before_game.is_none() {
-                    self.link_before_game = Some(self.link.address());
-                }
-                self.link.set_address(None);
+                self.reserve_game_link();
                 self.game = Some(game);
                 self.game_died = None;
                 self.say(Notice { text: format!("playing {target} in the game"), trouble: false });
+                Ok(())
             }
             Err(why) => {
-                // The one it replaced is gone, and its port with it.
-                if replaced {
+                if self.link_before_game.is_some() {
                     self.link_back();
                 }
-                self.refuse(why);
+                Err(why)
             }
         }
     }
 
     /// Stops the game playing.
     pub(super) fn stop_game(&mut self) {
+        if self.waiting_game.take().is_some() {
+            self.link_back();
+            self.say(Notice { text: "cancelled Play".to_owned(), trouble: false });
+            return;
+        }
         let Some(game) = self.game.take() else {
             self.refuse("no game is playing");
             return;
         };
-        self.live_sent.clear();
-        self.live_whole.clear();
-        self.live_healed.clear();
-        self.live_terrain = None;
         // A scenario's recording kept goes where it's asked to, once the game has quit and written it (M6 T21).
         let keep = match game.target() {
             GameTarget::Scenario { keep: Some(keep), .. } => Some(keep.clone()),
             _ => None,
         };
-        let kept =
-            keep.map(|keep| game_kept(game, &keep)).unwrap_or_else(|| Ok("stopped the game".to_owned()));
         self.link_back();
+        let Some(keep) = keep else {
+            game.stop();
+            self.say(Notice { text: "stopped the game".to_owned(), trouble: false });
+            return;
+        };
+        if !self.in_frame {
+            self.report_game_save(game_kept(game, &keep));
+            return;
+        }
+        match std::thread::Builder::new()
+            .name("save game recording".to_owned())
+            .spawn(move || game_kept(game, &keep))
+        {
+            Ok(task) => {
+                self.saving_game = Some(task);
+                self.say(Notice { text: "saving the game recording".to_owned(), trouble: false });
+            }
+            Err(error) => self.refuse(format!("cannot save the game recording: {error}")),
+        }
+    }
+
+    fn report_game_save(&mut self, kept: Result<String, String>) {
         match kept {
             Ok(text) => self.say(Notice { text, trouble: false }),
             Err(why) => self.refuse(why),
         }
     }
 
+    /// Join only on shutdown, in a headless session, or after the task has finished.
+    pub(super) fn finish_game_save(&mut self) -> bool {
+        let Some(task) = self.saving_game.take() else { return true };
+        let result = task.join().unwrap_or_else(|_| Err("saving the game recording failed".to_owned()));
+        let saved = result.is_ok();
+        self.report_game_save(result);
+        saved
+    }
+
+    /// Includes the last frame's terrain retries when a child exits on its own.
+    fn discard_game_pushes(&mut self) {
+        self.game_held.clear();
+        self.game_pushes.clear();
+        self.live_zone = None;
+        self.live_zone_problem = None;
+        self.live_sent.clear();
+        self.live_whole.clear();
+        self.live_healed.clear();
+        self.live_terrain = None;
+    }
+
     /// Puts the link back where it was before a game took it.
     fn link_back(&mut self) {
+        self.discard_game_pushes();
         let address = self.link_before_game.take().flatten();
         self.address_text = address.map(|address| address.to_string()).unwrap_or_default();
         self.link.set_address(address);
-        self.game_held.clear();
-        self.game_pushes.clear();
     }
 
     /// Looks at the game playing, every pass: whether it has said where it listens, and whether it has stopped.
     pub(super) fn poll_game(&mut self) {
+        if self.saving_game.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+            self.finish_game_save();
+        }
         let Some(game) = &mut self.game else { return };
         if let Some(died) = game.poll() {
             self.game = None;
@@ -143,7 +226,7 @@ impl Editor {
             self.link.set_address(Some(address));
             for held in std::mem::take(&mut self.game_held) {
                 match held {
-                    Held::Document(id) => self.push_to_game(&[id]),
+                    Held::Document { origin, text } => self.push_document(origin, text),
                     Held::Pack(file) => self.push_pack_file(file),
                 }
             }
@@ -152,7 +235,7 @@ impl Editor {
 
     /// Whether a game playing has document `id` from its save.
     pub(super) fn game_takes(&self, id: AssetId) -> bool {
-        self.game.is_some() && self.documents.path(id).and_then(Kind::of).is_some_and(takes_live)
+        self.game_target().is_some() && self.documents.path(id).and_then(Kind::of).is_some_and(takes_live)
     }
 
     /// Documents `saved` were written: each a game playing takes as text goes to it, by its file's name.
@@ -161,21 +244,26 @@ impl Editor {
             if !self.game_takes(*id) {
                 continue;
             }
-            if self.link.address().is_none() {
-                let held = Held::Document(*id);
-                if !self.game_held.contains(&held) {
-                    self.game_held.push(held);
-                }
-                continue;
-            }
             let (Some(path), Some(document)) = (self.documents.path(*id), self.documents.any(*id)) else {
                 continue;
             };
             let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            let text = document.text().to_owned();
-            self.pushed_to_game(&name);
-            self.link.push(name, text);
+            self.push_document(name, document.text().to_owned());
         }
+    }
+
+    /// The latest request for a file supersedes any waiting for the game to listen.
+    pub(super) fn push_document(&mut self, origin: String, text: String) {
+        if self.game_target().is_some() {
+            if self.link.address().is_none() {
+                self.game_held
+                    .retain(|held| !matches!(held, Held::Document { origin: name, .. } if name == &origin));
+                self.game_held.push(Held::Document { origin, text });
+                return;
+            }
+            self.pushed_to_game(&origin, PushKind::Document);
+        }
+        self.link.push(origin, text);
     }
 
     /// A stroke's runs into the tiles of terrain `terrain` (M6 W14b), for a game playing the zone that names it
@@ -185,22 +273,41 @@ impl Editor {
     /// made good at the next stroke there; a push it refused or missed is made good at once
     /// ([`Self::heal_live_terrain`]). A game playing anything else takes the terrain from the save's cook, as one
     /// still starting does.
-    pub(super) fn live_terrain(&mut self, terrain: AssetId, mut stroked: crate::terrain::Stroked) {
+    pub(super) fn live_terrain(&mut self, terrain: AssetId, stroked: crate::terrain::Stroked) {
+        self.send_terrain(terrain, stroked, false);
+    }
+
+    fn send_terrain(&mut self, terrain: AssetId, mut stroked: crate::terrain::Stroked, whole_tiles: bool) {
         use sapphire_livelink::protocol::{TerrainEdit, TileWrite, TileWrites};
 
         let Some(GameTarget::Zone(playing)) = self.game.as_ref().map(Game::target) else { return };
-        let Some(zone) = crate::terrain::zone_naming(&self.documents, terrain) else { return };
-        let stem = self.documents.path(zone).and_then(|path| Kind::Zone.stem(path));
-        if stem != Some(playing.as_str()) || stroked.tiles.is_empty() {
+        if stroked.tiles.is_empty() {
             return;
         }
-        let first: Vec<_> = (stroked.tiles.iter())
-            .map(|(cell, _)| *cell)
-            .filter(|&cell| self.live_whole.insert((terrain, cell)))
-            .collect();
-        for (cell, whole) in crate::terrain::whole_tiles(&self.documents, terrain, first).tiles {
-            if let Some((_, writes)) = stroked.tiles.iter_mut().find(|(at, _)| *at == cell) {
-                *writes = whole;
+        let (zone, another) = {
+            let mut matching = crate::terrain::zones_naming(&self.documents, terrain).filter(|&id| {
+                self.documents.path(id).and_then(|path| Kind::Zone.stem(path)) == Some(playing.as_str())
+            });
+            let Some(zone) = matching.next() else { return };
+            (zone, matching.next())
+        };
+        if another.is_some() || self.live_zone.is_some_and(|sent| sent != zone) {
+            self.live_zone_problem =
+                Some(format!("terrain changed locally but not sent: ambiguous zone {playing}"));
+            return;
+        }
+        self.live_zone_problem = None;
+        self.live_zone = Some(zone);
+        // Retries and undo already carry entire tiles. They do not begin another stroke.
+        if !whole_tiles {
+            let first: Vec<_> = (stroked.tiles.iter())
+                .map(|(cell, _)| *cell)
+                .filter(|&cell| self.live_whole.insert((terrain, cell)))
+                .collect();
+            for (cell, whole) in crate::terrain::whole_tiles(&self.documents, terrain, first).tiles {
+                if let Some((_, writes)) = stroked.tiles.iter_mut().find(|(at, _)| *at == cell) {
+                    *writes = whole;
+                }
             }
         }
         // Its digest now, while the document holds what the runs make (an undo before the frame's end is then seen).
@@ -233,7 +340,8 @@ impl Editor {
     /// cook, and the stroke's save cooks again.
     pub(super) fn push_live_terrain(&mut self) {
         let Some((terrain, edit)) = self.live_terrain.take() else { return };
-        if self.link.address().is_none() {
+        let address = self.game.as_mut().and_then(Game::address);
+        if address.is_none() || address != self.link.address() {
             // The game never had these: the rest of the stroke sends each whole once it listens.
             for tile in &edit.tiles {
                 let cell = sapphire_zone::grid::CellCoord { x: tile.cell[0], z: tile.cell[1] };
@@ -244,7 +352,7 @@ impl Editor {
         }
         let Some(name) = self.documents.path(terrain).and_then(Path::file_name) else { return };
         let name = name.to_string_lossy().into_owned();
-        self.pushed_to_game(&name);
+        self.pushed_to_game(&name, PushKind::Terrain(edit.zone, edit.side));
         self.link.push_terrain(name, edit);
     }
 
@@ -279,7 +387,7 @@ impl Editor {
                 "a terrain push didn't land: its tiles go whole again"
             );
             let whole = crate::terrain::whole_tiles(&self.documents, terrain, lost);
-            self.live_terrain(terrain, whole);
+            self.send_terrain(terrain, whole, true);
         }
         if !self.in_frame {
             self.push_live_terrain();
@@ -314,7 +422,7 @@ impl Editor {
         }
         for (terrain, cells) in moved {
             let whole = crate::terrain::whole_tiles(&self.documents, terrain, cells);
-            self.live_terrain(terrain, whole);
+            self.send_terrain(terrain, whole, true);
         }
     }
 
@@ -339,7 +447,7 @@ impl Editor {
             return;
         }
         let Some(name) = file.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else { return };
-        self.pushed_to_game(&name);
+        self.pushed_to_game(&name, PushKind::Pack);
         self.link.push_pack(name, file);
     }
 
@@ -347,25 +455,29 @@ impl Editor {
     /// the game has answered at all and has answered everything pushed. `Err` if the game stopped by itself, or
     /// didn't answer in time, with the end of its log.
     pub(super) fn settle_game(&mut self) -> Result<(), String> {
-        if self.game.is_none() {
+        if self.game_target().is_none() {
             return Ok(());
         }
         self.finish_cooks();
+        self.start_waiting_game()?;
         let started = Stopwatch::start();
         loop {
             self.link.poll();
-            self.heal_live_terrain();
             self.poll_game();
+            self.heal_live_terrain();
+            let answered = self.link.device().is_some();
+            if !self.link.is_waiting() && self.game_held.is_empty() {
+                self.refused_by_game()?;
+                if answered && self.game.is_some() {
+                    return Ok(());
+                }
+            }
             let Some(game) = &self.game else {
                 let died = self.game_died.as_ref().map_or_else(String::new, |died| {
                     format!("the game stopped by itself ({}):\n{}", died.status, died.log.join("\n"))
                 });
                 return Err(died);
             };
-            let answered = self.link.device().is_some();
-            if answered && !self.link.is_waiting() && self.game_held.is_empty() {
-                return self.refused_by_game();
-            }
             let patience = if answered { GAME_ANSWER } else { GAME_STARTUP };
             if started.elapsed() >= patience {
                 let what = if answered { "answer what was pushed" } else { "answer" };
@@ -381,25 +493,31 @@ impl Editor {
     }
 
     /// Notes that `origin` went to the game, once each, for a script's wait to read its answer.
-    fn pushed_to_game(&mut self, origin: &str) {
-        if !self.game_pushes.iter().any(|pushed| pushed == origin) {
-            self.game_pushes.push(origin.to_owned());
+    fn pushed_to_game(&mut self, origin: &str, kind: PushKind) {
+        if !self.game_pushes.iter().any(|(file, what)| file == origin && *what == kind) {
+            self.game_pushes.push((origin.to_owned(), kind));
         }
     }
 
     /// What the game made of what this command pushed it: `Err` naming each push it refused or that failed.
     fn refused_by_game(&mut self) -> Result<(), String> {
         let pushed = std::mem::take(&mut self.game_pushes);
+        let terrain_problem = self.live_zone_problem.take();
         let refused: Vec<String> = pushed
             .iter()
-            .filter_map(|origin| match self.link.answer(origin)? {
-                Pushed::Took { .. } => None,
-                Pushed::Refused(refusals) => {
+            .filter_map(|key @ (origin, _)| match self.link.answer_for(key) {
+                None => Some(format!("{origin}: no answer from the game")),
+                Some(Pushed::Took { .. }) => None,
+                Some(Pushed::ReloadFailed(outcome)) => {
+                    Some(format!("{origin}: {}", crate::link::pack_report(outcome)))
+                }
+                Some(Pushed::Refused(refusals)) => {
                     let why: Vec<&str> = refusals.iter().map(|refusal| refusal.message.as_str()).collect();
                     Some(format!("the game refused {origin}: {}", why.join("; ")))
                 }
-                Pushed::Failed(why) => Some(format!("{origin} didn't reach the game: {why}")),
+                Some(Pushed::Failed(why)) => Some(format!("{origin} didn't reach the game: {why}")),
             })
+            .chain(terrain_problem)
             .collect();
         if refused.is_empty() { Ok(()) } else { Err(refused.join("\n")) }
     }
@@ -409,9 +527,10 @@ impl Editor {
     pub(super) fn game_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Game").small().strong());
-            match &self.game {
-                Some(game) => {
-                    ui.label(format!("playing {}", game.target()));
+            match self.game_target() {
+                Some(target) => {
+                    let status = if self.waiting_game.is_some() { "waiting to play" } else { "playing" };
+                    ui.label(format!("{status} {target}"));
                     if ui.button("Stop").clicked() {
                         self.asked.push(Command::StopGame);
                     }
@@ -443,11 +562,18 @@ impl Editor {
             );
         }
         if self.game.is_some() {
+            if let Some(problem) = &self.live_zone_problem {
+                ui.colored_label(Color32::from_rgb(255, 130, 115), problem);
+            }
             for (file, pushed) in self.link.answers() {
                 let (color, said) = match pushed {
                     Pushed::Took { owner, milliseconds } => (
                         Color32::from_rgb(120, 214, 130),
                         format!("{file}: took it in {milliseconds} ms: {owner}"),
+                    ),
+                    Pushed::ReloadFailed(outcome) => (
+                        Color32::from_rgb(255, 130, 115),
+                        format!("{file}: {}", crate::link::pack_report(outcome)),
                     ),
                     Pushed::Refused(refusals) => (
                         Color32::from_rgb(255, 130, 115),
@@ -496,4 +622,34 @@ fn digest(bytes: &[u8]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restoring_the_device_discards_a_childs_pending_tile_retry() {
+        let device = "127.0.0.1:9".parse().expect("device");
+        let mut editor = Editor::new(Options { link: Some(device), ..Options::default() });
+        editor.reserve_game_link();
+        editor.link.set_address(Some("127.0.0.1:10".parse().expect("child")));
+        let zone = AssetId::from_bytes([1; 16]);
+        let terrain = AssetId::from_bytes([2; 16]);
+        let cell = sapphire_zone::grid::CellCoord { x: 0, z: 0 };
+        editor.live_zone = Some(zone);
+        editor.live_whole.insert((terrain, cell));
+        editor.live_sent.insert((terrain, cell), 42);
+        editor.live_healed.insert((terrain, cell));
+        let tile = sapphire_livelink::protocol::TileWrites { cell: [0, 0], writes: Vec::new() };
+        let edit = sapphire_livelink::protocol::TerrainEdit { zone, side: 65, tiles: vec![tile] };
+        editor.live_terrain = Some((terrain, edit));
+
+        editor.link_back();
+        assert_eq!(editor.link.address(), Some(device));
+        assert!(editor.live_terrain.is_none() && editor.live_zone.is_none());
+        assert!(editor.live_whole.is_empty() && editor.live_sent.is_empty() && editor.live_healed.is_empty());
+        editor.push_live_terrain();
+        assert!(!editor.link.is_waiting());
+    }
 }

@@ -155,8 +155,22 @@ impl Editor {
         &self.selection
     }
 
+    /// A click can both finish a shared edit and pick something else. Commit (and record) the edit first.
+    pub(super) fn can_select(&mut self) -> bool {
+        if matches!(self.typed.as_ref().map(|typed| &typed.at), Some(TypedAt::Shared { .. }))
+            && !self.take_typed()
+        {
+            self.refuse("fix or drop the shared value before changing the selection");
+            return false;
+        }
+        true
+    }
+
     /// Selects `picked` in place of what was: each a document open here, by its path, and a path that reads in it.
     pub(super) fn select_objects(&mut self, picked: &[Picked]) {
+        if !self.can_select() {
+            return;
+        }
         let mut selection = Vec::with_capacity(picked.len());
         for picked in picked {
             let Some(document) = self.open_at(&picked.document) else {
@@ -330,12 +344,17 @@ impl Editor {
             ui.label(RichText::new("They share no field.").color(Color32::from_gray(150)));
             return;
         }
+        let selection = egui::Id::unique(("shared value", &self.selection));
         egui::Grid::new("shared fields").num_columns(2).show(ui, |ui| {
             for field in fields {
                 let name = field.path.to_string();
                 ui.label(&name);
-                let id = egui::Id::unique(("shared value", &name));
-                let at = TypedAt::Shared { path: field.path.clone(), label: name };
+                let id = selection.with(&name);
+                let at = |editor: &Editor| TypedAt::Shared {
+                    objects: editor.selection.clone(),
+                    path: field.path,
+                    label: name,
+                };
                 let literal = field.literal.unwrap_or_default();
                 self.text_field(ui, id, at, &literal);
                 ui.end_row();

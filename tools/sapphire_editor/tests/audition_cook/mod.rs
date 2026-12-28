@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +30,6 @@ use sapphire_livelink::protocol::{
 };
 use sapphire_livelink::{LinkMode, LiveLink, LivePacks, Push};
 use sapphire_math::Vec3;
-use sapphire_time::Stopwatch;
 
 pub const CUE_ID: &str = "0a0d1710-0000-4000-8000-000000000001";
 pub const SCORE_ID: &str = "0a0d1710-0000-4000-8000-000000000002";
@@ -413,20 +412,10 @@ impl Device {
     /// A device playing one voice of the cue on its effects bus, at `sfx` dB RMS, 3 dB under its peak.
     #[must_use]
     pub fn start(cue: AssetId, sfx: f32) -> Self {
-        let free = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let address = free.local_addr().expect("its address");
-        drop(free);
-        let started = Stopwatch::start();
-        let link = loop {
-            let packs = Arc::new(LivePacks::new(MemoryPackSource::new()));
-            match LiveLink::start(LinkMode::Listen(address), packs) {
-                Ok(link) => break link,
-                Err(error) => {
-                    assert!(started.elapsed() < Duration::from_secs(10), "no listener: {error}");
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-        };
+        let packs = Arc::new(LivePacks::new(MemoryPackSource::new()));
+        let address = SocketAddr::from(([127, 0, 0, 1], 0));
+        let link = LiveLink::start(LinkMode::Listen(address), packs).expect("a listener");
+        let address = link.address();
         let report = AudioReport {
             playing: true,
             device: "running".to_owned(),

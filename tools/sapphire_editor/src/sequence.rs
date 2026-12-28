@@ -33,6 +33,7 @@
 
 use bevy_reflect::PartialReflect;
 use sapphire_assets::rig::ExpressionPreset;
+use sapphire_sequencer::sample_look;
 use sapphire_timeline::document::MAX_COORDINATE;
 use sapphire_timeline::{
     CameraKey, CueKey, DEFAULT_FACE_BLEND, Ease, FaceClipSpan, FaceCurve, FaceKey, FocusKey, FocusOn,
@@ -321,6 +322,8 @@ pub enum Write {
 pub struct Planned {
     pub writes: Vec<Write>,
     pub after: TimelineDocument,
+    /// The key to select in the result. Inserting a face curve selects its first key.
+    pub selected: Option<KeyRef>,
 }
 
 /// A time as the file spells it: the shortest that reads back as the same `f32`, with its point.
@@ -329,9 +332,9 @@ fn spelled(seconds: f32) -> String {
 }
 
 /// The edit, if the value it leaves checks: what the sequencer writes cooks.
-fn checked(writes: Vec<Write>, after: TimelineDocument) -> Result<Planned, String> {
+fn checked(writes: Vec<Write>, after: TimelineDocument, selected: Option<KeyRef>) -> Result<Planned, String> {
     after.check().map_err(|error| format!("refused, as the timeline would read: {error}"))?;
-    Ok(Planned { writes, after })
+    Ok(Planned { writes, after, selected })
 }
 
 /// That the timeline reads clean, so its lanes are in the order a key edit counts on.
@@ -416,7 +419,7 @@ pub fn moved(document: &TimelineDocument, key: &KeyRef, frame: u32) -> Result<Pl
             Write::Literal { path: format!("{path}.to"), literal: spelled(to) },
         ],
     };
-    checked(writes, value)
+    checked(writes, value, Some(key.clone()))
 }
 
 /// Sets the time of `lane`'s key `index` in `document`'s value, as its writes do in the text.
@@ -483,7 +486,11 @@ pub fn removed(document: &TimelineDocument, key: &KeyRef) -> Result<Planned, Str
         let track = role_at(document, role);
         let curve = Lane::curve(document, track, expression).expect("its lane's list was found");
         value.characters[track].curves.remove(curve);
-        return checked(vec![Write::Remove { path: format!("characters[{track}].curves[{curve}]") }], value);
+        return checked(
+            vec![Write::Remove { path: format!("characters[{track}].curves[{curve}]") }],
+            value,
+            None,
+        );
     }
     let write = if key.lane == Lane::Focus {
         value.camera.as_mut().expect("its lane's list was found").keys[key.index].focus = None;
@@ -492,7 +499,7 @@ pub fn removed(document: &TimelineDocument, key: &KeyRef) -> Result<Planned, Str
         remove_key(&mut value, &key.lane, key.index);
         Write::Remove { path }
     };
-    checked(vec![write], value)
+    checked(vec![write], value, None)
 }
 
 fn remove_key(document: &mut TimelineDocument, lane: &Lane, index: usize) {
@@ -627,7 +634,7 @@ pub fn added(
         Lane::Looks(role) => {
             let track = &mut value.characters[role_at(document, role)];
             let key =
-                LookKey { at, look_at: held_look(&track.looks, at), ease: arriving(&track.looks, place) };
+                LookKey { at, look_at: sample_look(&track.looks, at), ease: arriving(&track.looks, place) };
             track.looks.insert(place, key);
             Box::new(key)
         }
@@ -692,7 +699,11 @@ pub fn added(
             }
         }
     };
-    checked(vec![Write::Insert { list, at: place, value: entry }], value)
+    checked(
+        vec![Write::Insert { list, at: place, value: entry }],
+        value,
+        Some(KeyRef { lane: lane.clone(), index: place }),
+    )
 }
 
 /// That `expression` is a VRM 1.0 preset's name, or why not.
@@ -743,6 +754,7 @@ fn add_to_curve(
             value: Box::new(curve),
         }],
         value,
+        Some(KeyRef { lane: Lane::Curve(role.to_owned(), expression.to_owned()), index: 0 }),
     )
 }
 
@@ -795,7 +807,11 @@ fn add_focus_at_key(document: &TimelineDocument, list: &str, index: usize) -> Re
     }
     let focus = default_focus(key);
     key.focus = Some(focus.clone());
-    checked(vec![Write::Set { path: format!("{list}[{index}].focus"), value: Box::new(Some(focus)) }], value)
+    checked(
+        vec![Write::Set { path: format!("{list}[{index}].focus"), value: Box::new(Some(focus)) }],
+        value,
+        Some(KeyRef { lane: Lane::Focus, index }),
+    )
 }
 
 /// How a key added at `place` of `keys` arrives: by the ease of the key after it, which the stretch it splits had,
@@ -966,7 +982,11 @@ pub fn from_view(document: &TimelineDocument, frame: u32, view: &View) -> Result
         key.fov_degrees = kept_fov(key.fov_degrees, view.fov_degrees);
         let key = key.clone();
         let at = *at;
-        return checked(vec![Write::Insert { list, at, value: Box::new(key) }], planned.after);
+        return checked(
+            vec![Write::Insert { list, at, value: Box::new(key) }],
+            planned.after,
+            planned.selected,
+        );
     };
     let mut after = document.clone();
     let key = &mut after.camera.as_mut().expect("its lane's list was found").keys[index];
@@ -979,7 +999,7 @@ pub fn from_view(document: &TimelineDocument, frame: u32, view: &View) -> Result
         key.fov_degrees = fov;
         writes.push(Write::Literal { path: format!("{path}.fov_degrees"), literal: spelled(fov) });
     }
-    checked(writes, after)
+    checked(writes, after, Some(KeyRef { lane: Lane::Camera, index }))
 }
 
 /// How near a view's field of view is to a key's to be the key's own, in degrees: the pilot never changes it, and a
@@ -1073,17 +1093,6 @@ impl Target {
             .map(|axis| (format!("{path}[{axis}]"), spelled(value[axis])))
             .collect()
     }
-}
-
-/// Where a look track looks at `at`: nothing before its first key, or from a key that hands the look back; between
-/// two that look somewhere, by the second's ease; up to one that hands back, where the one before looks.
-fn held_look(keys: &[LookKey], at: f32) -> Option<[f32; 3]> {
-    let index = keys.partition_point(|key| key.at <= at).checked_sub(1)?;
-    let from = keys[index].look_at?;
-    let Some(next) = keys.get(index + 1) else { return Some(from) };
-    let Some(to) = next.look_at else { return Some(from) };
-    let share = ((at - keys[index].at) / (next.at - keys[index].at)).clamp(0.0, 1.0);
-    Some(lerp3(from, to, next.ease.eased(share)))
 }
 
 #[cfg(test)]
@@ -1205,6 +1214,33 @@ mod tests {
         assert_eq!(shown(&planned.after, 12), shown(&document, 12));
     }
 
+    #[test]
+    fn an_inserted_look_stays_local_until_playback() {
+        let document = cutscene();
+        let keys = &document.characters[0].looks;
+        assert_eq!(sample_look(keys, 0.25), None);
+        assert_eq!(sample_look(keys, 0.5), Some([0.0, 1.5, 2.0]));
+        // A quarter of the way from 0 to 2, smoothstep gives a share of 5/32.
+        let local = [0.3125, 1.5, 2.0];
+        assert_eq!(sample_look(keys, 0.75), Some(local));
+        assert_eq!(sample_look(keys, 4.5_f32.next_down()), Some([2.0, 1.5, 2.0]));
+        assert_eq!(sample_look(keys, 4.5), None);
+        assert_eq!(sample_look(keys, 5.0), None);
+
+        let planned = added(&document, &Lane::Looks("hero".to_owned()), 45, None).expect("a look");
+        assert_eq!(
+            planned.after.characters[0].looks[1],
+            LookKey { at: 0.75, look_at: Some(local), ease: Ease::Smooth }
+        );
+        let origin = Origin { position: Vec3::new(10.0, 2.0, 5.0), yaw: std::f32::consts::FRAC_PI_2 };
+        for shot in [&document, &planned.after] {
+            let mut player = TimelinePlayer::new(Arc::new(shot.cook().expect("it cooks")), origin);
+            player.advance(0.75, None);
+            let target = player.character(Name::new("hero")).expect("hero").look.expect("target");
+            assert!(target.abs_diff_eq(Vec3::new(12.0, 3.5, 4.6875), 1e-5), "{target:?}");
+        }
+    }
+
     /// The test cutscene with its first two camera keys focused by `first` and `second`.
     fn aimed(first: &str, second: &str) -> TimelineDocument {
         let text = CUTSCENE
@@ -1253,11 +1289,9 @@ mod tests {
         assert_eq!(nearer(100), FocusOn::Role("hero".to_owned()));
     }
 
-    /// A key is at its frame's time, the nearest f32 to `frame / 60`. The pane plays a timeline a frame of 1/60 s at
-    /// a time, an f32 sum that can fall short of it: at frame 45 it's 0.74999994 s, so a cue dragged there fires
-    /// a frame later in the pane, and at its own time, as one step there plays it, on the frame.
+    /// A cue at a whole frame fires there whether the clock reaches it by steps or one jump.
     #[test]
-    fn a_key_is_at_its_frames_time_and_the_panes_summed_frames_can_reach_it_a_frame_late() {
+    fn a_cue_dragged_to_a_frame_fires_on_that_frame() {
         let key = KeyRef { lane: Lane::Cues, index: 0 };
         let planned = moved(&cutscene(), &key, 45).expect("a frame of its own");
         assert_eq!(planned.after.cues[0].at, 0.75);
@@ -1269,11 +1303,7 @@ mod tests {
                 summed.fired().len() > 0
             })
             .expect("it fires");
-        assert_eq!(fired_at, 46, "the pane's frames sum to {} at 45", {
-            let mut playhead = 0.0_f32;
-            (0..45).for_each(|_| playhead += 1.0 / RATE);
-            playhead
-        });
+        assert_eq!(fired_at, 45);
         let mut stepped = TimelinePlayer::new(timeline, Origin::default());
         stepped.advance(seconds_of(45), None);
         assert_eq!(stepped.fired().len(), 1, "at its own time");

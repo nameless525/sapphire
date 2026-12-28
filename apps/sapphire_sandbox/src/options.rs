@@ -299,6 +299,23 @@ pub(crate) fn compute_threads_requested(args: &[String]) -> Result<Option<NonZer
     Ok(threads)
 }
 
+/// Read early mode flags in exactly the positions the parser treats as flags. These
+/// arguments exclude the executable. A malformed value is diagnosed by normal startup.
+#[derive(Default)]
+pub(crate) struct Startup {
+    pub help: bool,
+    pub version: bool,
+    pub offscreen: bool,
+}
+
+impl Startup {
+    pub fn read(args: &[String]) -> Self {
+        let mut startup = Self::default();
+        let _ = Options::parse_args(args, Some(&mut startup));
+        startup
+    }
+}
+
 pub(crate) fn is_offscreen_flag(arg: &str) -> bool {
     let name = arg.split_once('=').map_or(arg, |(name, _)| name);
     name == CAPTURE_FLAG || name == BENCH_FLAG || name == OFFSCREEN_FLAG || name == CONTACT_SHEET_FLAG
@@ -1631,6 +1648,61 @@ pub(crate) enum OffscreenMode {
     Serve,
 }
 
+/// A contact sheet owns these arguments. Keep presence until the mode is known, including
+/// an explicit default cell count or a clip supplied independently with `--clip`.
+#[derive(Default)]
+struct SheetArgs {
+    output: Option<(lookdev::ClipName, PathBuf)>,
+    cells: Option<u32>,
+    ticks: Vec<u32>,
+    views: Vec<i32>,
+}
+
+impl SheetArgs {
+    fn resolve(
+        self,
+        options: &mut Options,
+        other_mode: bool,
+        recording: bool,
+    ) -> Result<Option<OffscreenMode>, String> {
+        let Some((clip, path)) = self.output else {
+            if self.cells.is_some() || !self.ticks.is_empty() || !self.views.is_empty() {
+                return Err(format!(
+                    "--sheet-cells, --sheet-ticks and --sheet-views need {CONTACT_SHEET_FLAG}"
+                ));
+            }
+            return Ok(None);
+        };
+        if recording {
+            return Err(format!("{CONTACT_SHEET_FLAG} plays a clip and cannot --record a fight"));
+        }
+        if other_mode {
+            return Err(format!(
+                "{CONTACT_SHEET_FLAG} is a mode of its own: drop {CAPTURE_FLAG}, {BENCH_FLAG} and {OFFSCREEN_FLAG}"
+            ));
+        }
+        if options.look_dev.is_some() || options.view.is_some() {
+            return Err(format!("{CONTACT_SHEET_FLAG} has its own cameras: drop --look-dev and --view"));
+        }
+        if options.clip.as_ref().is_some_and(|other| other != &clip) {
+            return Err(format!("{CONTACT_SHEET_FLAG} and --clip name different clips"));
+        }
+        let range = crate::contact_sheet::ZOOM_RANGE;
+        if let Some(zoom) = options.zoom.filter(|zoom| !range.contains(zoom)) {
+            let (least, most) = range.into_inner();
+            return Err(format!("{CONTACT_SHEET_FLAG}: --zoom expects {least} to {most}, got {zoom}"));
+        }
+        options.clip = Some(clip);
+        crate::contact_sheet::pin_defaults(options);
+        Ok(Some(OffscreenMode::ContactSheet {
+            path,
+            cells: self.cells.unwrap_or(crate::contact_sheet::DEFAULT_CELLS),
+            ticks: self.ticks,
+            yaws: self.views,
+        }))
+    }
+}
+
 impl OffscreenMode {
     /// Whether live link listens at its default address when `--live-link` doesn't say (`LiveLinkChoice`, `dev`
     /// builds): only `--offscreen`, which serves a person's tools; a capture, a bench and a contact sheet draw or
@@ -1661,6 +1733,52 @@ pub(crate) enum UpscalerFlag {
 }
 
 impl Options {
+    /// Window, offscreen serve and capture all start from the same scene switches. Apply
+    /// the tier's world and motion budgets after setting the switches, before spawning any
+    /// optional lights or samples. GPU replacement keeps this scene and its live edits.
+    pub fn configure_scene(&self, scene: &mut Scene, tier: TierId) -> Result<(), String> {
+        scene.set_spring_floor(self.spring_floor != Some(false));
+        scene.set_spring_wind(self.spring_wind != Some(false));
+        scene.set_spring_turns(self.spring_turns.unwrap_or(0));
+        scene.set_anim_levels_on(self.anim_levels != Some(false));
+        scene.set_anim_jobs(self.anim_jobs != Some(false));
+        scene.set_ambient_on(self.ambient != Some(false));
+        scene.set_world_effects(self.world_effects != Some(false));
+        scene.set_shedding(self.shedding != Some(false));
+        scene.set_caustics(self.caustics != Some(false));
+        scene.set_precipitation(self.precipitation != Some(false));
+        scene.set_stateless_motes(self.stateless_motes);
+        scene.set_walk_camps(self.walk_camps);
+        scene.set_storm_sky(self.storm_sky != Some(false));
+        scene.set_wet_characters(self.wet_characters != Some(false));
+        scene.set_river_flow(!self.river_still);
+        scene.set_sky_optics(self.sky_optics != Some(false));
+        scene.set_beams(self.beams != Some(false));
+        scene.set_ambient_life(self.ambience);
+        scene.set_cold_characters(self.cold_characters != Some(false));
+        scene.set_footprints(self.footprints != Some(false));
+        scene.set_floaters(!self.floaters_still);
+        scene.set_floater_collisions(!self.floater_collisions_off);
+        scene.set_wakes(!self.wakes_off);
+        scene.set_wading(!self.wading_off);
+        scene.set_froxels(self.froxels);
+        scene.set_froxel_sun_share(self.froxel_sun_share);
+        scene.set_froxel_lookups(self.froxel_lookups.unwrap_or(true));
+        crate::offscreen::set_motion_tier(scene, tier, self);
+        #[cfg(feature = "dev")]
+        scene.set_town_sources(self.town_look.day.as_deref(), self.town_look.light_rigs.as_deref());
+        if let Some(rig) = &self.character_rig {
+            scene.set_character_rig(rig)?;
+        }
+        if self.lights {
+            scene.spawn_demo_lights();
+        }
+        if self.street_lamp {
+            scene.spawn_street_lamp();
+        }
+        Ok(())
+    }
+
     /// Sets `scene` up as the options ask: the hour and the day's length, the plants' framing at
     /// that hour and the wind, the cloud cover, the sky's and post's layers, sharpening, the
     /// screen effects, the camera's starting view and the turntable's speed. Fails if a screen
@@ -2249,6 +2367,10 @@ impl Options {
     /// so the caller can warn about them; SDL and the OS may pass their own. A scripted run
     /// refuses them instead: see [`Options::refuse_unknown`].
     pub fn parse(args: &[String]) -> Result<(Self, Vec<String>), String> {
+        Self::parse_args(args.get(1..).unwrap_or_default(), None)
+    }
+
+    fn parse_args(args: &[String], mut startup: Option<&mut Startup>) -> Result<(Self, Vec<String>), String> {
         let mut options = Self::default();
         let mut unknown = Vec::new();
         let (mut capture, mut bench, mut capture_ticks, mut size) = (None, None, None, None);
@@ -2270,10 +2392,14 @@ impl Options {
         let mut ui_plain = false;
         let (mut arena_flag, mut arena_shot) = (false, None);
         let mut face_mouth_flag = false;
-        let (mut sheet, mut sheet_cells) = (None, None);
-        let (mut sheet_ticks, mut sheet_views): (Vec<u32>, Vec<i32>) = (Vec::new(), Vec::new());
-        let mut args = args.iter().skip(1);
+        let mut sheet = SheetArgs::default();
+        let mut args = args.iter();
         while let Some(arg) = args.next() {
+            if let Some(early) = &mut startup {
+                early.help |= is_help_flag(arg);
+                early.version |= game_ui::version::is_version_flag(arg);
+                early.offscreen |= is_offscreen_flag(arg);
+            }
             // `--name=value` or `--name value`.
             let (name, mut inline) = match arg.split_once('=') {
                 Some((name, value)) if name.starts_with("--") => (name, Some(value.to_owned())),
@@ -2649,6 +2775,9 @@ impl Options {
                 }
                 "--ui-walk" => {
                     ui_walk = value("--ui-walk")?.split(',').map(str::to_owned).collect();
+                    if ui_walk.iter().any(|step| step.trim().is_empty()) {
+                        return Err("--ui-walk needs a nonempty step between commas".into());
+                    }
                 }
                 "--ui-locale" => ui_locale = Some(value("--ui-locale")?),
                 "--ui-version" => options.ui_version = Some(value("--ui-version")?),
@@ -3147,6 +3276,10 @@ impl Options {
                 "--no-reflection-probes" => options.no_reflection_probes = true,
                 "--no-probe-grid" => options.no_probe_grid = true,
                 "--no-fog-volumes" => options.no_fog_volumes = true,
+                #[cfg(not(feature = "dev"))]
+                "--water" | "--ocean" | "--shore-waves" => {
+                    return Err(format!("{name} needs a development build (`--features dev`)"));
+                }
                 #[cfg(feature = "dev")]
                 "--water" => {
                     options.no_water = match value("--water")?.as_str() {
@@ -3176,6 +3309,9 @@ impl Options {
                 "--zone" => {
                     let raw = value("--zone")?;
                     let (stem, at) = raw.split_once(':').unwrap_or((&raw, "player_start"));
+                    if stem.trim().is_empty() || at.trim().is_empty() {
+                        return Err(format!("--zone expects <name>[:<spawn>], got {raw:?}"));
+                    }
                     options.zone = Some((stem.to_owned(), at.to_owned()));
                 }
                 "--mount" => options.mount.push(value("--mount")?),
@@ -3200,6 +3336,9 @@ impl Options {
                         raw.split_once(':').map_or(Ok((raw.as_str(), None)), |(spline, speed)| {
                             number(speed, "--zone-walk").map(|speed: f32| (spline, Some(speed)))
                         })?;
+                    if spline.trim().is_empty() {
+                        return Err(format!("--zone-walk expects <spline>[:<speed>], got {raw:?}"));
+                    }
                     let speed = speed.unwrap_or_else(|| sapphire_gameplay::arena::profile().run_speed);
                     options.zone_walk = Some((spline.to_owned(), speed));
                 }
@@ -4574,18 +4713,18 @@ impl Options {
                 }
                 OFFSCREEN_FLAG => serve = true,
                 CONTACT_SHEET_FLAG => {
-                    options.clip = Some(lookdev::ClipName::parse(&value(CONTACT_SHEET_FLAG)?));
-                    sheet = Some(PathBuf::from(value(CONTACT_SHEET_FLAG)?));
+                    let clip = lookdev::ClipName::parse(&value(CONTACT_SHEET_FLAG)?);
+                    sheet.output = Some((clip, PathBuf::from(value(CONTACT_SHEET_FLAG)?)));
                 }
                 "--sheet-cells" => {
                     let cells: u32 = number(&value("--sheet-cells")?, "--sheet-cells")?;
                     if !(1..=64).contains(&cells) {
                         return Err(format!("--sheet-cells expects 1 to 64, got {cells}"));
                     }
-                    sheet_cells = Some(cells);
+                    sheet.cells = Some(cells);
                 }
-                "--sheet-ticks" => sheet_ticks = number_list(&value("--sheet-ticks")?, "--sheet-ticks")?,
-                "--sheet-views" => sheet_views = number_list(&value("--sheet-views")?, "--sheet-views")?,
+                "--sheet-ticks" => sheet.ticks = number_list(&value("--sheet-ticks")?, "--sheet-ticks")?,
+                "--sheet-views" => sheet.views = number_list(&value("--sheet-views")?, "--sheet-views")?,
                 "--capture-ticks" => {
                     capture_ticks = Some(number(&value("--capture-ticks")?, "--capture-ticks")?)
                 }
@@ -4680,6 +4819,9 @@ impl Options {
                 return Err(format!("{name} takes no value, got {value:?}"));
             }
         }
+        if startup.is_some() {
+            return Ok((options, unknown));
+        }
         options.hud = match (hud_mode, hud_insets, hud_scale, hud_paused, hud_energy) {
             (None, None, None, false, None) => None,
             (None, ..) => {
@@ -4708,6 +4850,17 @@ impl Options {
             return Err("--ui-locale, --ui-scale, --ui-pseudo, --ui-plain, --ui-time, --ui-walk, --ui-turn, --ui-spin, \
                         --ui-dialogue, --ui-text, --ui-subtitle and --ui-under need --ui-game"
                 .to_owned());
+        }
+        if matches!(ui_game.as_deref(), Some(crate::screen::BOOT | crate::screen::BOOT_UPDATE)) {
+            for (given, flag) in [
+                (ui_dialogue.is_some(), "--ui-dialogue"),
+                (ui_subtitle.is_some(), "--ui-subtitle"),
+                (!ui_under.is_empty(), "--ui-under"),
+            ] {
+                if given {
+                    return Err(format!("{flag} is unavailable on a boot screen"));
+                }
+            }
         }
         options.ui_screen = ui_game.map(|screen| {
             let shown = ScreenOptions::of(&screen);
@@ -4751,28 +4904,8 @@ impl Options {
         if options.faces.is_some() && options.rim_rig.is_some() {
             return Err("--faces and --rim-rig are exclusive: each frames the camera on its rig".to_owned());
         }
-        if (sheet_cells.is_some() || !sheet_ticks.is_empty() || !sheet_views.is_empty()) && sheet.is_none() {
-            return Err(format!("--sheet-cells, --sheet-ticks and --sheet-views need {CONTACT_SHEET_FLAG}"));
-        }
-        if sheet.is_some() {
-            if record.is_some() {
-                return Err(format!("{CONTACT_SHEET_FLAG} plays a clip and cannot --record a fight"));
-            }
-            if capture.is_some() || bench.is_some() || serve {
-                return Err(format!(
-                    "{CONTACT_SHEET_FLAG} is a mode of its own: drop {CAPTURE_FLAG}, {BENCH_FLAG} and {OFFSCREEN_FLAG}"
-                ));
-            }
-            if options.look_dev.is_some() || options.view.is_some() {
-                return Err(format!("{CONTACT_SHEET_FLAG} has its own cameras: drop --look-dev and --view"));
-            }
-            let range = crate::contact_sheet::ZOOM_RANGE;
-            if let Some(zoom) = options.zoom.filter(|zoom| !range.contains(zoom)) {
-                let (least, most) = range.into_inner();
-                return Err(format!("{CONTACT_SHEET_FLAG}: --zoom expects {least} to {most}, got {zoom}"));
-            }
-            crate::contact_sheet::pin_defaults(&mut options);
-        }
+        let sheet =
+            sheet.resolve(&mut options, capture.is_some() || bench.is_some() || serve, record.is_some())?;
         if options.look_dev.is_some()
             && (options.stage.is_some()
                 || options.environment
@@ -4989,12 +5122,7 @@ impl Options {
         }
         let mode = match (capture, bench) {
             _ if serve => Some(OffscreenMode::Serve),
-            _ if sheet.is_some() => sheet.map(|path| OffscreenMode::ContactSheet {
-                path,
-                cells: sheet_cells.unwrap_or(crate::contact_sheet::DEFAULT_CELLS),
-                ticks: std::mem::take(&mut sheet_ticks),
-                yaws: std::mem::take(&mut sheet_views),
-            }),
+            _ if sheet.is_some() => sheet,
             (Some(path), _) => {
                 let ticks = capture_ticks.unwrap_or(90);
                 // A capture of a replay's end can't be checked until the replay is read.
@@ -5425,9 +5553,8 @@ impl Options {
         Ok(())
     }
 
-    /// A file path with no directory of its own goes under `dir`, a phone's cache, where the app may
-    /// read and write and `run-as` and `devicectl` can reach: `--record`'s, `--replay`'s (with the
-    /// checksums beside it) and `--capture`'s.
+    /// Resolve relative input and output filenames under a phone's cache, where the app may
+    /// read and write and `run-as` and `devicectl` can reach. Pack names and asset IDs stay as given.
     pub fn files_under(&mut self, dir: &Path) {
         let under = |path: &mut PathBuf| {
             if path.is_relative() {
@@ -5438,7 +5565,27 @@ impl Options {
         {
             under(path);
         }
-        if let Some(Offscreen { mode: OffscreenMode::Capture { path, .. }, .. }) = &mut self.offscreen {
+        if let Some(Offscreen {
+            mode: OffscreenMode::Capture { path, .. } | OffscreenMode::ContactSheet { path, .. },
+            ..
+        }) = &mut self.offscreen
+        {
+            under(path);
+        }
+        for path in [
+            self.town_look.day.as_mut(),
+            self.town_look.light_rigs.as_mut(),
+            self.effect.as_mut().and_then(|effect| effect.library.as_mut()),
+            self.progress.as_mut(),
+            self.weather_plan.as_mut(),
+            self.cutin_library.as_mut(),
+            self.bench_trace.as_mut(),
+            self.live_link_address.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(&mut self.watch_documents)
+        {
             under(path);
         }
     }
@@ -6213,6 +6360,11 @@ mod tests {
         refused(&["--contact-sheet", "Hit_A", "a.png", "--look-dev", "hero"], "--look-dev");
         refused(&["--contact-sheet", "Hit_A", "a.png", "--sheet-cells", "0"], "--sheet-cells");
         refused(&["--sheet-cells", "4"], "--contact-sheet");
+        refused(&["--clip", "other", "--contact-sheet", "Hit_A", "a.png"], "--clip");
+        refused(&["--contact-sheet", "Hit_A", "a.png", "--clip", "other"], "--clip");
+        let sheet =
+            parse(&["--sheet-cells", "4", "--contact-sheet=idle", "a.png", "--sheet-cells=3"]).unwrap().0;
+        assert!(matches!(sheet.offscreen.unwrap().mode, OffscreenMode::ContactSheet { cells: 3, .. }));
 
         let (options, unknown) = parse(&["--contact-sheet", "Hit_A", "a.png", "--zoon", "2"]).unwrap();
         assert!(options.refuse_unknown(&unknown).is_err(), "a script's typo draws no other picture");
@@ -6250,6 +6402,12 @@ mod tests {
     fn day_and_light_rigs_files_are_the_towns() {
         assert!(parse(&["--day", "a_day.ron"]).is_err(), "no --look-dev");
         let (options, _) = parse(&["--look-dev", "hero", "--day", "no/such_day.ron"]).expect("flags");
+        #[cfg(feature = "dev")]
+        {
+            assert_eq!(crate::reload::day_source(&options), Path::new("no/such_day.ron"));
+            let (options, _) = parse(&["--look-dev", "hero", "--light-rigs", "x/mine.ron"]).unwrap();
+            assert_eq!(crate::reload::light_rigs_source(&options), Path::new("x/mine.ron"));
+        }
         let error = options.town_look.read().expect_err("no such file");
         assert!(error.contains("--day no/such_day.ron"), "{error}");
     }
@@ -6887,6 +7045,51 @@ mod tests {
         let captured =
             ["--capture", "x.png", "--draw-every", "7", "--zone", "nature", "--zone-walk", "all:32"];
         assert!(parse(&[&captured[..], &trip[..]].concat()).is_err(), "not a bench");
+    }
+
+    #[test]
+    fn startup_observes_only_flag_positions() {
+        for label in ["--help", "--version", "--capture", "--offscreen"] {
+            let flags = Startup::read(&["--ui-version".into(), label.into()]);
+            assert!(!flags.help && !flags.version && !flags.offscreen, "{label}");
+            let flags = Startup::read(&["--ui-version=x".into(), label.into()]);
+            assert_eq!(flags.version, label == "--version");
+            assert_eq!(flags.help, label == "--help");
+            assert_eq!(flags.offscreen, is_offscreen_flag(label));
+        }
+    }
+
+    #[test]
+    fn required_names_cannot_be_empty() {
+        for args in [
+            &["--capture", "a.png", "--zone", ""][..],
+            &["--capture", "a.png", "--zone", "ward:"],
+            &["--bench", "1", "--zone", "ward", "--zone-walk", ":2"],
+            &["--ui-game", "hud", "--ui-walk", "left,"],
+        ] {
+            assert!(parse(args).unwrap_err().contains(args[args.len() - 2]));
+        }
+    }
+
+    #[test]
+    fn boot_previews_refuse_unavailable_models_and_underlays() {
+        for screen in [crate::screen::BOOT, crate::screen::BOOT_UPDATE] {
+            parse(&["--ui-game", screen]).unwrap();
+            for (flag, value) in
+                [("--ui-dialogue", "1"), ("--ui-subtitle", "large:solid"), ("--ui-under", "hud")]
+            {
+                assert!(parse(&["--ui-game", screen, flag, value]).unwrap_err().contains(flag));
+            }
+        }
+    }
+
+    #[cfg(not(feature = "dev"))]
+    #[test]
+    fn water_probes_name_the_required_feature() {
+        for flag in ["--water", "--ocean", "--shore-waves"] {
+            let error = parse(&[flag, "off"]).unwrap_err();
+            assert!(error.contains(flag) && error.contains("--features dev"));
+        }
     }
 
     #[test]
@@ -7610,6 +7813,26 @@ mod tests {
         assert_eq!(recorded("touch.sreplay"), PathBuf::from("/cache/touch.sreplay"));
         assert_eq!(recorded("/data/touch.sreplay"), PathBuf::from("/data/touch.sreplay"));
 
+        let sheet = under(&["--contact-sheet", "Hit_A", "sheet.png"]);
+        assert!(matches!(sheet.offscreen, Some(Offscreen {
+            mode: OffscreenMode::ContactSheet { path, .. }, ..
+        }) if path == Path::new("/cache/sheet.png")));
+        let bench = under(&["--bench", "1", "--bench-trace", "trace.log", "--replay", "x"]);
+        assert_eq!(bench.bench_trace.as_deref(), Some(Path::new("/cache/trace.log")));
+        let look = under(&["--look-dev", "hero", "--day", "looks/day.ron"]);
+        assert_eq!(look.town_look.day.as_deref(), Some(Path::new("/cache/looks/day.ron")));
+        let mut mobile = Options {
+            progress: Some("run.save".into()),
+            watch_documents: vec!["more.ron".into(), "/data/other.ron".into()],
+            ..Options::default()
+        };
+        mobile.files_under(Path::new("/cache"));
+        assert_eq!(mobile.progress.as_deref(), Some(Path::new("/cache/run.save")));
+        assert_eq!(
+            mobile.watch_documents,
+            [PathBuf::from("/cache/more.ron"), PathBuf::from("/data/other.ron")]
+        );
+
         let played = under(&["--capture", "end.png", "--arena", "--replay", "zone-trip.sreplay"]);
         assert!(
             matches!(&played.combat, Some(CombatOption::Replay { path, .. }) if path.as_path() == Path::new("/cache/zone-trip.sreplay"))
@@ -7993,6 +8216,20 @@ mod tests {
         assert_eq!(Options::default().color_vision, None);
         let error = parse(&["--color-vision", "achromatopsia"]).unwrap_err();
         assert!(error.contains("off, protanopia, deuteranopia, tritanopia"), "{error}");
+    }
+
+    #[test]
+    fn fresh_scenes_apply_the_world_and_motion_tier_with_or_without_overrides() {
+        let (overrides, _) = parse(&["--arena", "--anim-levels", "off", "--caustics", "off"]).unwrap();
+        for options in [Options::default(), overrides] {
+            for tier in TierId::ALL {
+                let mut scene =
+                    Scene::with_character(sapphire_render::MeshHandle::from_raw(0), [[0.0; 3]; 2], false);
+                options.configure_scene(&mut scene, tier).unwrap();
+                assert_eq!(scene.motion_tier(), tier);
+                assert_eq!(scene.world_effects_mut().budget(), sapphire_world::effects::world_budget(tier));
+            }
+        }
     }
 
     #[test]

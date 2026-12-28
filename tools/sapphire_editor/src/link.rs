@@ -9,7 +9,7 @@
 //! old device says lands on a new one.
 //!
 //! Nothing piles up behind a slow device or a missing one, where each push can take the connection's whole
-//! deadline: the thread holds one push of each file at most, the newest save, and a new address sends back
+//! deadline: the thread holds one push of each kind per file, and a new address sends back
 //! what was waiting for the old one. So the newest text waits for what's already out and no more, and what
 //! never went says so in [`Link::earlier_push`].
 //!
@@ -105,6 +105,8 @@ fn refusal_of_line(line: &str) -> Refusal {
 pub enum Pushed {
     /// The device took it: what it replaced, in its words, and how long it took to say so.
     Took { owner: String, milliseconds: u32 },
+    /// The device took the pack but kept old versions of some assets.
+    ReloadFailed(Box<PackOutcome>),
     /// The device kept what it had, and said why.
     Refused(Vec<Refusal>),
     /// It never got that far, or the answer didn't come back.
@@ -140,6 +142,32 @@ enum Payload {
     Terrain(TerrainEdit),
 }
 
+/// A document and its tile edits have the same file name but independent delivery and replies.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum PushKind {
+    Document,
+    Pack,
+    Terrain(sapphire_assets::AssetId, u32),
+}
+
+impl Payload {
+    fn kind(&self) -> PushKind {
+        match self {
+            Self::Document(_) => PushKind::Document,
+            Self::Pack(_) => PushKind::Pack,
+            Self::Terrain(edit) => PushKind::Terrain(edit.zone, edit.side),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Latest {
+    id: u64,
+    pending: bool,
+    /// Stable position in the device pane's answers, once the first reply arrives.
+    row: Option<usize>,
+}
+
 /// A push the thread hasn't begun.
 #[derive(Debug)]
 struct WaitingPush {
@@ -154,7 +182,7 @@ struct WaitingPush {
 struct Waiting {
     /// The address to move to, with the count of addresses so far, which the reports made after this repeat.
     address: Option<(u64, Option<SocketAddr>)>,
-    /// To the newest address, oldest first, one of each file.
+    /// To the newest address, oldest first, one of each kind per file.
     pushes: Vec<WaitingPush>,
     /// Cvars to set, oldest first, one of each name: a value dragged sends the newest and no more.
     cvars: Vec<(u64, String, String)>,
@@ -166,6 +194,8 @@ struct Waiting {
     graph: Option<String>,
     /// The device's audio is worth asking for (M6 U12b).
     audio: bool,
+    /// Wake a sleeping worker once for a changed watch, without spinning while it stays enabled.
+    watches_changed: bool,
     /// Overrides to send, oldest first: one of each graph and parameter, and a clear in place of what waited
     /// of its graph.
     overrides: Vec<GraphOverride>,
@@ -176,6 +206,7 @@ struct Waiting {
 impl Waiting {
     fn has_work(&self) -> bool {
         self.closed
+            || self.watches_changed
             || self.address.is_some()
             || !self.pushes.is_empty()
             || !self.cvars.is_empty()
@@ -226,7 +257,7 @@ impl Mailbox {
         let mut replaced = waiting
             .pushes
             .iter()
-            .position(|other| other.origin == push.origin)
+            .position(|other| other.origin == push.origin && other.payload.kind() == push.payload.kind())
             .map(|index| waiting.pushes.remove(index));
         if let Some(earlier) = &mut replaced
             && let (Payload::Terrain(earlier), Payload::Terrain(later)) =
@@ -286,13 +317,21 @@ impl Mailbox {
     }
 
     fn watch_graph(&self, graph: Option<String>) {
-        self.lock().graph = graph;
-        self.wake.notify_one();
+        let mut waiting = self.lock();
+        if waiting.graph != graph {
+            waiting.graph = graph;
+            waiting.watches_changed = true;
+            self.wake.notify_one();
+        }
     }
 
     fn watch_audio(&self, watched: bool) {
-        self.lock().audio = watched;
-        self.wake.notify_one();
+        let mut waiting = self.lock();
+        if waiting.audio != watched {
+            waiting.audio = watched;
+            waiting.watches_changed = true;
+            self.wake.notify_one();
+        }
     }
 
     fn close(&self) {
@@ -307,6 +346,7 @@ impl Mailbox {
             .wake
             .wait_timeout_while(waiting, wait, |waiting| !waiting.has_work())
             .unwrap_or_else(PoisonError::into_inner);
+        waiting.watches_changed = false;
         if waiting.closed {
             Next::Stop
         } else if let Some((target, address)) = waiting.address.take() {
@@ -432,6 +472,8 @@ pub struct Link {
     /// What the newest push of each file came to on this device, whatever the text in front of the person: what a
     /// game the editor plays has taken (M6 T19).
     answers: Vec<(String, Pushed)>,
+    /// Only the newest request of each kind can supply its answer, even if an older one is in flight.
+    latest: HashMap<(String, PushKind), Latest>,
     /// Pushes from this one on went to the device there is now.
     device_from: u64,
     /// What the terrain pushes to the device there is now came to, until [`Self::take_terrain_answers`] (M6 W14c).
@@ -444,6 +486,8 @@ pub struct Link {
     cvar_refusal: Option<(String, String)>,
     next_cvar: u64,
     cvar_versions: HashMap<String, u64>,
+    /// Last confirmed values hidden by edits still waiting for the device.
+    cvar_baselines: HashMap<String, String>,
     /// The graph followed, by file name, and the device's last word on it.
     graph: Option<String>,
     trace: Option<GraphTrace>,
@@ -484,6 +528,7 @@ impl Link {
             last_push: None,
             earlier_push: None,
             answers: Vec::new(),
+            latest: HashMap::new(),
             device_from: 0,
             terrain_answers: Vec::new(),
             attempts: Vec::new(),
@@ -491,6 +536,7 @@ impl Link {
             cvar_refusal: None,
             next_cvar: 1,
             cvar_versions: HashMap::new(),
+            cvar_baselines: HashMap::new(),
             graph: None,
             trace: None,
             trace_trouble: None,
@@ -515,10 +561,14 @@ impl Link {
         self.address = address;
         self.target += 1;
         self.device = None;
+        if self.worker.is_some() {
+            self.trouble = None;
+        }
         self.attempts.clear();
         self.cvars = None;
         self.cvar_refusal = None;
         self.cvar_versions.clear();
+        self.cvar_baselines.clear();
         self.next_cvar = 1;
         self.trace = None;
         self.trace_trouble = None;
@@ -527,6 +577,7 @@ impl Link {
         self.audio_trouble = None;
         self.clear_push();
         self.answers.clear();
+        self.latest.clear();
         self.terrain_answers.clear();
         self.device_from = self.next_push;
         if !self.thread_runs() {
@@ -560,6 +611,9 @@ impl Link {
     fn send(&mut self, origin: String, payload: Payload) {
         let id = self.next_push;
         self.next_push += 1;
+        let latest = self.latest.entry((origin.clone(), payload.kind())).or_default();
+        latest.id = id;
+        latest.pending = true;
         if !self.thread_runs() {
             return;
         }
@@ -578,16 +632,21 @@ impl Link {
     pub fn set_cvar(&mut self, name: &str, value: String) {
         let version = self.next_cvar;
         self.next_cvar += 1;
-        if let Some(cvar) = self.cvars.iter_mut().flatten().find(|cvar| cvar.name == name) {
-            cvar.value.clone_from(&value);
-        }
         self.cvar_refusal = None;
         if self.thread_runs() {
-            self.cvar_versions.insert(name.to_owned(), version);
+            self.show_pending_cvar(name, &value, version);
             self.mailbox.put_cvar(version, name.to_owned(), value);
         } else {
             self.cvar_versions.remove(name);
         }
+    }
+
+    fn show_pending_cvar(&mut self, name: &str, value: &str, version: u64) {
+        if let Some(cvar) = self.cvars.iter_mut().flatten().find(|cvar| cvar.name == name) {
+            self.cvar_baselines.entry(name.to_owned()).or_insert_with(|| cvar.value.clone());
+            value.clone_into(&mut cvar.value);
+        }
+        self.cvar_versions.insert(name.to_owned(), version);
     }
 
     /// Says whether a panel is showing cvars: the device is asked for them only then.
@@ -687,7 +746,15 @@ impl Link {
         let runs = self.worker.as_ref().is_some_and(|worker| !worker.is_finished());
         if !runs {
             self.waiting = 0;
-            self.last_push = Some(Pushed::Failed("live link's thread has stopped".to_owned()));
+            let why = "live link's thread has stopped";
+            self.trouble.get_or_insert_with(|| why.to_owned());
+            self.last_push = Some(Pushed::Failed(why.to_owned()));
+            self.cvar_versions.clear();
+            for cvar in self.cvars.iter_mut().flatten() {
+                if let Some(value) = self.cvar_baselines.remove(&cvar.name) {
+                    cvar.value = value;
+                }
+            }
         }
         runs
     }
@@ -696,7 +763,10 @@ impl Link {
     pub fn poll(&mut self) {
         loop {
             match self.reports.pop() {
-                Some(Report::Connected { target }) if target == self.target => self.attempts.clear(),
+                Some(Report::Connected { target }) if target == self.target => {
+                    self.device = None;
+                    self.attempts.clear();
+                }
                 Some(Report::Connection { target, status }) if target == self.target => match status {
                     Ok(status) => {
                         self.remember_attempts(&status);
@@ -708,18 +778,30 @@ impl Link {
                         self.trouble = Some(why);
                     }
                 },
-                Some(Report::CvarSet { target, version, name, value })
-                    if target == self.target && self.cvar_versions.get(&name) == Some(&version) =>
-                {
-                    self.cvar_versions.remove(&name);
-                    match value {
-                        Ok(value) => {
-                            if let Some(cvar) = self.cvars.iter_mut().flatten().find(|cvar| cvar.name == name)
-                            {
-                                cvar.value = value;
-                            }
+                Some(Report::CvarSet { target, version, name, value }) if target == self.target => {
+                    let Some(&pending) = self.cvar_versions.get(&name) else { continue };
+                    if version != pending {
+                        // An earlier accepted edit is the value to restore if the latest one fails.
+                        if version < pending
+                            && let Ok(confirmed) = value
+                        {
+                            self.cvar_baselines.insert(name, confirmed);
                         }
-                        Err(why) => self.cvar_refusal = Some((name, why)),
+                        continue;
+                    }
+                    self.cvar_versions.remove(&name);
+                    let previous = self.cvar_baselines.remove(&name);
+                    let display = match value {
+                        Ok(value) => Some(value),
+                        Err(why) => {
+                            self.cvar_refusal = Some((name.clone(), why));
+                            previous
+                        }
+                    };
+                    if let Some(value) = display
+                        && let Some(cvar) = self.cvars.iter_mut().flatten().find(|cvar| cvar.name == name)
+                    {
+                        cvar.value = value;
                     }
                 }
                 Some(Report::Cvars { target, version, list })
@@ -729,6 +811,7 @@ impl Link {
                         Ok(list) => {
                             self.cvars = Some(list);
                             self.cvar_versions.clear();
+                            self.cvar_baselines.clear();
                         }
                         Err(_) => self.cvars = None,
                     }
@@ -777,10 +860,13 @@ impl Link {
                         let took = matches!(pushed, Pushed::Took { .. });
                         self.terrain_answers.push(TerrainAnswer { origin: origin.clone(), cells, took });
                     }
-                    if id >= self.device_from {
-                        match self.answers.iter_mut().find(|(file, _)| *file == origin) {
-                            Some((_, answer)) => answer.clone_from(&pushed),
-                            None => self.answers.push((origin.clone(), pushed.clone())),
+                    if let Some(latest) = self.latest.values_mut().find(|entry| entry.id == id) {
+                        latest.pending = false;
+                        if let Some(row) = latest.row {
+                            self.answers[row].1.clone_from(&pushed);
+                        } else {
+                            latest.row = Some(self.answers.len());
+                            self.answers.push((origin.clone(), pushed.clone()));
                         }
                     }
                     if id >= self.current_from {
@@ -833,7 +919,7 @@ impl Link {
 
     #[must_use]
     pub fn is_waiting(&self) -> bool {
-        self.waiting > 0
+        self.waiting > 0 && self.worker.as_ref().is_some_and(|worker| !worker.is_finished())
     }
 
     /// What became of the last push of the text and to the device there are now.
@@ -853,7 +939,20 @@ impl Link {
     /// has been answered.
     #[must_use]
     pub fn answer(&self, origin: &str) -> Option<&Pushed> {
-        self.answers.iter().find(|(file, _)| file == origin).map(|(_, pushed)| pushed)
+        let (_, latest) =
+            self.latest.iter().filter(|((file, _), _)| file == origin).max_by_key(|(_, entry)| entry.id)?;
+        self.reply(latest)
+    }
+
+    pub(crate) fn answer_for(&self, key: &(String, PushKind)) -> Option<&Pushed> {
+        self.reply(self.latest.get(key)?)
+    }
+
+    fn reply(&self, latest: &Latest) -> Option<&Pushed> {
+        if latest.pending {
+            return None;
+        }
+        Some(&self.answers[latest.row?].1)
     }
 
     /// What each terrain push to this device came to since the last call, in the order they were answered (M6 W14c):
@@ -862,7 +961,7 @@ impl Link {
         std::mem::take(&mut self.terrain_answers)
     }
 
-    /// What the newest push of each file came to on this device, in the order they were first answered.
+    /// The last answer per file and payload kind on this device, in the order they were first answered.
     #[must_use]
     pub fn answers(&self) -> &[(String, Pushed)] {
         &self.answers
@@ -901,16 +1000,15 @@ fn work(mut address: Option<SocketAddr>, mailbox: &Mailbox, reports: &Reports) {
     let mut since_trace = Stopwatch::start();
     let mut since_audio = Stopwatch::start();
     loop {
+        let watching = {
+            let waiting = mailbox.lock();
+            waiting.graph.is_some() || waiting.audio
+        };
+        let next = mailbox.next(if watching { TRACE_EVERY.min(AUDIO_EVERY) } else { STATUS_EVERY });
         let (watched, audio) = {
             let waiting = mailbox.lock();
             (waiting.graph.clone(), waiting.audio)
         };
-        let next = mailbox.next(if watched.is_some() || audio {
-            TRACE_EVERY.min(AUDIO_EVERY)
-        } else {
-            STATUS_EVERY
-        });
-        let quiet = matches!(&next, Next::Quiet);
         match next {
             Next::Move { target: next_target, address: next } => {
                 target = next_target;
@@ -965,11 +1063,8 @@ fn work(mut address: Option<SocketAddr>, mailbox: &Mailbox, reports: &Reports) {
             let report = device_audio(address, target, &mut client, reports);
             reports.send(Report::Audio { target, report });
         }
-        if client.is_none() {
-            if !quiet || since_try.elapsed() < RECONNECT_EVERY {
-                continue;
-            }
-        } else if since_try.elapsed() < STATUS_EVERY {
+        let interval = if client.is_none() { RECONNECT_EVERY } else { STATUS_EVERY };
+        if since_try.elapsed() < interval {
             continue;
         }
         since_try = Stopwatch::start();
@@ -996,6 +1091,14 @@ fn connected<'c>(
     client.as_mut().ok_or_else(|| "no connection".to_owned())
 }
 
+/// A transport failure invalidates the status even when more commands keep arriving.
+fn disconnected(client: &mut Option<Client>, target: u64, reports: &Reports, error: &LinkError) -> String {
+    *client = None;
+    let why = error_chain(error);
+    reports.send(Report::Connection { target, status: Err(why.clone()) });
+    why
+}
+
 fn set_cvar(
     address: Option<SocketAddr>,
     target: u64,
@@ -1009,10 +1112,7 @@ fn set_cvar(
     match connection.set_cvar(name, value) {
         Ok((_, value)) => Ok(value),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1027,10 +1127,7 @@ fn list_cvars(
     match connection.cvars() {
         Ok(list) => Ok(list),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1045,10 +1142,7 @@ fn device_audio(
     match connection.audio() {
         Ok(report) => Ok(Box::new(report)),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1064,10 +1158,7 @@ fn graph_trace(
     match connection.graph_trace(graph) {
         Ok(trace) => Ok(Box::new(trace)),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1084,10 +1175,7 @@ fn override_graph(
     match connection.override_graph(&change.graph, set) {
         Ok(characters) => Ok(characters),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1110,7 +1198,11 @@ fn push(
     let took = match payload {
         Payload::Document(text) => connection.push_document(origin, text),
         Payload::Pack(path) => match std::fs::read(&path) {
-            Ok(bytes) => connection.push_pack(origin, &bytes).map(|outcome| pack_took(&outcome)),
+            Ok(bytes) => match connection.push_pack(origin, &bytes) {
+                Ok(outcome) if !outcome.failed.is_empty() => return Pushed::ReloadFailed(Box::new(outcome)),
+                Ok(outcome) => Ok(pack_report(&outcome)),
+                Err(error) => Err(error),
+            },
             Err(error) => return Pushed::Failed(format!("{}: {error}", path.display())),
         },
         // A frame merged past a frame's size goes as several, in order (M6 W14b): none is lost to `MAX_FRAME`.
@@ -1135,27 +1227,27 @@ fn push(
     match took {
         Ok(owner) => Pushed::Took { owner, milliseconds: stopwatch.elapsed().as_millis() as u32 },
         Err(LinkError::Refused(why)) => Pushed::Refused(refusals_of(&why)),
-        Err(error) => {
-            *client = None;
-            Pushed::Failed(error_chain(&error))
-        }
+        Err(error @ LinkError::PackConflict { .. }) => Pushed::Refused(refusals_of(&error.to_string())),
+        Err(error) => Pushed::Failed(disconnected(client, target, reports, &error)),
     }
 }
 
 /// What a device did with a pushed pack, in the words a document's answer has.
-fn pack_took(outcome: &PackOutcome) -> String {
+pub(crate) fn pack_report(outcome: &PackOutcome) -> String {
     let what = if outcome.mounted { "remounted" } else { "served to what mounts it later" };
-    let failed = match outcome.failed.len() {
-        0 => String::new(),
-        failed => format!(", {failed} failed and keep what they were"),
-    };
-    format!(
-        "the pack, {what}: {} of {} bytes sent, {} assets changed, {} reloaded{failed}",
+    let mut report = format!(
+        "the pack, {what}: {} of {} bytes sent, {} assets changed, {} reloaded",
         outcome.received,
         outcome.len,
         outcome.changed,
         outcome.reloaded.len()
-    )
+    );
+    for failure in &outcome.failed {
+        use std::fmt::Write as _;
+        let _ =
+            write!(report, "\n{} ({:?}) kept its old version: {}", failure.id, failure.kind, failure.error);
+    }
+    report
 }
 
 #[cfg(test)]
@@ -1169,6 +1261,25 @@ mod tests {
     use sapphire_moves::{Issue, MoveSetError};
 
     use super::*;
+
+    #[test]
+    fn a_changed_watch_wakes_the_worker_once() {
+        let mailbox = Mailbox::default();
+        for audio in [false, true] {
+            let enable = || {
+                if audio {
+                    mailbox.watch_audio(true);
+                } else {
+                    mailbox.watch_graph(Some("hero".to_owned()));
+                }
+            };
+            enable();
+            assert!(mailbox.lock().has_work());
+            assert!(matches!(mailbox.next(Duration::ZERO), Next::Quiet));
+            enable();
+            assert!(!mailbox.lock().has_work());
+        }
+    }
 
     #[test]
     fn cvars_waiting_for_an_old_device_are_discarded_on_switch() {
@@ -1189,6 +1300,35 @@ mod tests {
         mailbox.put_address(1, Some("127.0.0.1:9".parse().expect("an address")));
         assert!(matches!(mailbox.next(Duration::ZERO), Next::Move { target: 1, .. }));
         assert!(matches!(mailbox.next(Duration::ZERO), Next::Quiet), "the override was the old device's");
+    }
+
+    #[test]
+    fn a_refused_cvar_restores_the_last_confirmation_without_waiting_for_a_list() {
+        let mut link = Link::new(None);
+        link.cvars = Some(vec![CvarStatus {
+            name: "quality".to_owned(),
+            help: String::new(),
+            kind: sapphire_livelink::protocol::CvarStatusKind::Int,
+            value: "2".to_owned(),
+            default: "2".to_owned(),
+            range: None,
+        }]);
+        let reply =
+            |version, value| Report::CvarSet { target: 0, version, name: "quality".to_owned(), value };
+        let quality = |link: &Link| link.cvars().unwrap()[0].value.parse::<u32>().unwrap();
+        link.show_pending_cvar("quality", "4", 1);
+        assert_eq!(quality(&link), 4);
+        link.reports.send(reply(1, Err("too high".to_owned())));
+        link.poll();
+        assert_eq!(quality(&link), 2);
+        link.show_pending_cvar("quality", "3", 2);
+        link.show_pending_cvar("quality", "4", 3);
+        link.reports.send(reply(2, Ok("3".to_owned())));
+        link.poll();
+        assert_eq!(quality(&link), 4);
+        link.reports.send(reply(3, Err("too high".to_owned())));
+        link.poll();
+        assert_eq!(quality(&link), 3);
     }
 
     #[test]
@@ -1336,6 +1476,53 @@ mod tests {
     }
 
     #[test]
+    fn losing_a_push_connection_invalidates_status_and_recovers_under_traffic() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("its address");
+        let (resume, wait) = mpsc::channel();
+        thread::spawn(move || {
+            for drop_push in [true, false] {
+                if !drop_push {
+                    wait.recv().expect("ready to reconnect");
+                }
+                let (mut stream, _) = listener.accept().expect("a connection");
+                stream.write_all(&Preamble::CURRENT.to_bytes()).expect("a preamble");
+                Preamble::read(&mut stream).expect("its preamble").check().expect("the same version");
+                while let Ok(request) = read_frame::<Request>(&mut stream) {
+                    let body = match request.body {
+                        RequestBody::Document { .. } if drop_push => break,
+                        RequestBody::Document { .. } => ReplyBody::Error("refused".to_owned()),
+                        _ => ReplyBody::Status(DeviceStatus::default()),
+                    };
+                    if write_frame(&mut stream, &Reply { id: request.id, body }).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let mut link = Link::new(Some(address));
+        let start = Stopwatch::start();
+        while link.device().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+            link.poll();
+        }
+        link.push("a".into(), "drop".into());
+        settle(&mut link);
+        assert!(matches!(link.answer("a"), Some(Pushed::Failed(_))));
+        assert!(link.device().is_none() && link.trouble().is_some());
+        resume.send(()).expect("resume");
+        let start = Stopwatch::start();
+        while link.device().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            link.push("a".into(), "retry".into());
+            settle(&mut link);
+        }
+        assert!(matches!(link.answer("a"), Some(Pushed::Refused(_))));
+        assert!(link.trouble().is_none(), "an application refusal keeps the device");
+    }
+
+    #[test]
     fn queued_commands_do_not_starve_a_due_status_request() {
         let (address, seen, answer) = device();
         let mut link = Link::new(Some(address));
@@ -1376,6 +1563,17 @@ mod tests {
                         let _ = seen_out.send(text);
                         let _ = answers.recv_timeout(Duration::from_secs(5));
                         ReplyBody::DocumentApplied { owner: "moves".to_owned() }
+                    }
+                    RequestBody::Terrain(edit) => {
+                        let bytes: Vec<_> = edit
+                            .tiles
+                            .iter()
+                            .flat_map(|tile| &tile.writes)
+                            .flat_map(|write| &write.bytes)
+                            .copied()
+                            .collect();
+                        let _ = seen_out.send(format!("{bytes:?}"));
+                        ReplyBody::TerrainApplied(Default::default())
                     }
                     _ => ReplyBody::Status(DeviceStatus::default()),
                 };
@@ -1433,11 +1631,44 @@ mod tests {
         assert!(link.is_waiting());
         answer.send(()).expect("the device");
         assert_eq!(document_at(&seen), "save 29");
+        link.poll();
+        assert_eq!(link.answer("a.moves.ron"), None, "the first reply cannot answer the last save");
         answer.send(()).expect("the device");
         settle(&mut link);
         assert!(matches!(link.last_push(), Some(Pushed::Took { owner, .. }) if owner == "moves"));
         assert_eq!(link.earlier_push(), None, "these were all of the text there still is");
         assert!(seen.try_recv().is_err(), "nothing else went");
+    }
+
+    #[test]
+    fn a_terrain_document_cannot_displace_its_waiting_strokes() {
+        use sapphire_livelink::protocol::{TileWrite, TileWrites};
+
+        let (address, seen, answer) = device();
+        let mut link = Link::new(Some(address));
+        link.push("a.moves.ron".to_owned(), "gate".to_owned());
+        assert_eq!(document_at(&seen), "gate");
+        let origin = "hills.terrain.ron".to_owned();
+        let zone = sapphire_assets::AssetId::from_bytes([5; 16]);
+        for byte in [1, 2] {
+            let write = TileWrite { at: u32::from(byte), bytes: vec![byte] };
+            let tile = TileWrites { cell: [0, 0], writes: vec![write] };
+            link.push_terrain(origin.clone(), TerrainEdit { zone, side: 65, tiles: vec![tile] });
+        }
+        link.push(origin.clone(), "source".to_owned());
+        answer.send(()).expect("release");
+        assert_eq!(document_at(&seen), "[1, 2]");
+        assert_eq!(document_at(&seen), "source");
+        link.poll();
+        assert!(matches!(
+            link.answer_for(&(origin.clone(), PushKind::Terrain(zone, 65))),
+            Some(Pushed::Took { .. })
+        ));
+        assert_eq!(link.answer(&origin), None, "document still waiting");
+        answer.send(()).expect("document answer");
+        settle(&mut link);
+        assert!(matches!(link.answer_for(&(origin.clone(), PushKind::Document)), Some(Pushed::Took { .. })));
+        assert_eq!(link.take_terrain_answers(), [TerrainAnswer { origin, cells: vec![[0, 0]], took: true }]);
     }
 
     #[test]
@@ -1488,7 +1719,9 @@ mod tests {
         link.push("a.moves.ron".to_owned(), "out".to_owned());
         assert_eq!(document_at(&seen_old), "out");
         link.push("b.moves.ron".to_owned(), "waits".to_owned());
+        link.trouble = Some("old connection error".to_owned());
         link.set_address(Some(new));
+        assert!(link.trouble().is_none(), "the new connection is pending");
         let earlier = link.earlier_push().expect("the one that never went");
         assert_eq!(
             (earlier.origin.as_str(), &earlier.pushed),

@@ -210,20 +210,23 @@ fn a_district_at_rest_makes_nothing_and_a_drag_frame_makes_what_it_moves() {
     assert!(rest.most.rows_shown > 0 && rest.most.rows_shown < 100, "only the rows that show: {rest:?}");
 
     // Five picks, and a box over the middle, each with passes after it.
-    let mut picks = Vec::new();
     for at in [0, 3000, 4000, 6000, 6942] {
         let (x, z) = placed(at);
-        picks.extend([pick(x, z), idle(2)]);
+        let before = editor.work_done();
+        editor.run(pick(x, z)).expect("a pick");
+        assert_eq!(editor.work_done().since(before).key_steps, 0, "no scan of the old selection");
+        run(&mut editor, vec![idle(2)]);
     }
-    run(&mut editor, picks);
     assert_eq!(editor.selected_placement(), Some(6942), "the last pick holds the last placement");
     let half = 20.0;
     let mut view = [0.0; 16];
     (view[0], view[9], view[14], view[15]) = (1.0 / half, 1.0 / half, 0.5, 1.0);
-    run(
-        &mut editor,
-        vec![Command::SelectInBox { view, from: [-1.0, -1.0], to: [1.0, 1.0], adding: false }, idle(3)],
-    );
+    let before = editor.work_done();
+    editor
+        .run(Command::SelectInBox { view, from: [-1.0, -1.0], to: [1.0, 1.0], adding: false })
+        .expect("a box");
+    assert_eq!(editor.work_done().since(before).key_steps, 0, "a box needs no scan either");
+    run(&mut editor, vec![idle(3)]);
     assert_eq!(editor.timings().pick.taken(), 6, "each pick and the box timed");
     assert!(editor.selected_placements().len() > 100, "the box holds the middle's placements");
     let selected = editor.timings().at_rest;

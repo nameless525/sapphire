@@ -343,6 +343,13 @@ fn a_list_grows_and_shrinks_in_its_own_layout() {
 fn a_list_left_out_keeps_its_defaults_entries() {
     let marks = path("marks");
     let mut document = sample("(count: 1)");
+    assert!(document.entry_path(&path("list"), 0).is_err());
+    assert_eq!(document.entry_path(&marks, 1), Ok(path("marks[1]")));
+    assert!(document.entry_path(&marks, 2).is_err());
+    assert_eq!(document.reorder("swap", &marks, 0, 1), Ok(Outcome::Changed));
+    assert_eq!(document.text(), "(count: 1, marks: [2, 1])");
+    assert!(document.undo());
+    assert_eq!(document.text(), "(count: 1)");
     assert_eq!(document.insert("add", &marks, 2, &7_u32), Ok(Outcome::Changed));
     assert_eq!(document.text(), "(count: 1, marks: [1, 2, 7])");
     assert!(document.undo());
@@ -1560,4 +1567,61 @@ fn a_literal_with_a_comment_survives_replay_and_a_later_write() {
         assert!(result.refused.is_empty(), "{result:?}");
         assert_eq!(document.text(), expected);
     }
+}
+
+#[test]
+fn two_fields_land_together_in_an_empty_struct() {
+    for interior in ["", " ", "/* retained */"] {
+        let original = format!("(nested: ({interior}))");
+        let mut document = sample(&original);
+        let value = Inner { depth: 3, label: Some("changed".to_owned()) };
+        assert_eq!(document.set("both", &path("nested"), &value), Ok(Outcome::Changed));
+        assert!(document.text().contains("depth: 3, label: "), "{}", document.text());
+        assert_eq!(document.text().matches("retained").count(), usize::from(interior.contains("retained")));
+        assert!(document.undo());
+        assert_eq!(document.text(), original);
+    }
+}
+
+#[test]
+fn a_reorder_moves_comments_before_and_after_a_comma() {
+    let original = "(marks: [\n    1 /* first */, // one\n    2 /* second */, // two\n    3 // three\n])";
+    let after = "(marks: [\n    2 /* second */, // two\n    3, // three\n    1 /* first */ // one\n])";
+    let mut document = sample(original);
+    assert_eq!(document.reorder("move", &path("marks"), 0, 2), Ok(Outcome::Changed));
+    assert_eq!(document.text(), after);
+    assert_eq!(document.last_step().expect("move").records[0].comments_lost, 0);
+    assert!(document.undo());
+    assert_eq!(document.text(), original);
+    assert!(document.redo());
+    assert_eq!(document.text(), after);
+}
+
+#[test]
+fn a_rebase_reads_the_undo_base_once_and_rewrite_reuses_its_checked_value() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    let schema = Schema {
+        parse: |text| {
+            READS.fetch_add(1, Ordering::Relaxed);
+            (sample_schema().parse)(text)
+        },
+        ..sample_schema()
+    };
+    let mut doc = Document::open("(count: 0)".to_owned(), schema, Arc::new(registry_of::<Sample>()));
+    let base = "(count: 0,)";
+    READS.store(0, Ordering::Relaxed);
+    doc.rewrite("layout", base.to_owned()).expect("same value");
+    assert_eq!(READS.load(Ordering::Relaxed), 1);
+    doc.mark_saved();
+    for count in 1..=100 {
+        doc.set_text("count", &path("count"), &count.to_string()).expect("step");
+    }
+    READS.store(0, Ordering::Relaxed);
+    let refused = doc.rebase_on_disk("(".to_owned());
+    assert_eq!(refused.refused.len(), 100);
+    assert_eq!(READS.load(Ordering::Relaxed), 2);
+    assert_eq!(doc.last_good().expect("saved base").count, 0);
+    assert!(doc.undo());
+    assert_eq!(doc.text(), base);
 }

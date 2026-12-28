@@ -520,6 +520,9 @@ mod tests {
         let hero = member(Preset::Ci, "hero");
         let files = figure::figure_files(&hero.copy(0)).unwrap();
         assert_eq!(files[0].path, "hero_00/hero.vrm");
+        let model = ::gltf::Gltf::from_slice(&files[0].bytes).unwrap();
+        let two_sided: Vec<_> = model.materials().filter(|m| m.double_sided()).map(|m| m.name()).collect();
+        assert_eq!(two_sided, [Some("skirt")]);
         let rig = crate::import::vrm::import_rig(&files[0].bytes, Some(VrmVersion::V1)).unwrap();
         assert_eq!(rig.joint_count, 200);
         assert_eq!(rig.material_slot_count, 6);

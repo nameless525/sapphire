@@ -378,3 +378,32 @@ fn an_upgraded_rim_does_not_accept_a_threshold_its_reader_ignores() {
         assert_eq!(document.value(), (schema.parse)(document.text()).ok().as_ref());
     }
 }
+
+#[test]
+fn a_discarded_preview_mark_cannot_roll_back_its_replacement() {
+    let path = |axis: usize| -> PropertyPath {
+        format!("placements[\"turned\"].at[{axis}]").parse().expect("a path")
+    };
+    let mut doc = open(ZONE);
+    doc.begin_gesture("drag");
+    let start = doc.mark();
+    doc.set_literal("drag", &path(2), "4.0").expect("ancestor");
+    let ancestor = doc.mark();
+    let original = (doc.text().to_owned(), doc.gesture_step());
+    doc.set_literal("drag", &path(0), "2.0").expect("first preview");
+    doc.set_literal("drag", &path(1), "1.0").expect("first preview");
+    let discarded = doc.mark();
+    assert_eq!(discarded.bytes(), 0);
+    doc.roll_back(ancestor.clone());
+    for (axis, value) in [(0, "5.0"), (1, "3.0"), (0, "7.0")] {
+        doc.set_literal("drag", &path(axis), value).expect("new preview");
+        let current = (doc.text().to_owned(), doc.revision(), doc.gesture_step(), doc.logged());
+        doc.roll_back(discarded.clone());
+        assert_eq!((doc.text().to_owned(), doc.revision(), doc.gesture_step(), doc.logged()), current);
+    }
+    doc.roll_back(ancestor);
+    assert_eq!((doc.text().to_owned(), doc.gesture_step()), original);
+    doc.roll_back(start);
+    assert_eq!(doc.text(), ZONE);
+    assert_eq!(doc.gesture_step(), None);
+}

@@ -22,6 +22,17 @@ pub mod image;
 pub mod vrm;
 pub mod vrma;
 
+/// A skeleton reserves u16::MAX for a missing parent, while a bind palette can use every index.
+fn joint_index(count: usize) -> Option<u16> {
+    (count < sapphire_assets::skeleton::MAX_JOINTS).then_some(count as u16)
+}
+
+#[test]
+fn the_last_joint_index_leaves_room_for_the_root_sentinel() {
+    assert_eq!(joint_index(65_534), Some(65_534));
+    assert_eq!(joint_index(65_535), None);
+}
+
 /// The material slot of faces without a material: glTF's default material, or an FBX mesh with
 /// none.
 pub(crate) const DEFAULT_SLOT: &str = "#default";

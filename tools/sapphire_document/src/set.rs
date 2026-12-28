@@ -28,7 +28,7 @@
 //! An edit of several documents at once is a [`SetStep`] over each one's own step: [`steps`] says how.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
@@ -153,6 +153,10 @@ pub trait AnyDocument: FileDocument {
     fn remove_entry(&mut self, label: &str, path: &PropertyPath) -> Result<Outcome, Refused>;
     /// [`Document::unsaved`].
     fn unsaved(&self) -> Option<Vec<HistoryStep>>;
+    #[doc(hidden)]
+    fn unsaved_ids(&self) -> Vec<StepId> {
+        Vec::new()
+    }
     /// Whether undoing or redoing to the saved text crosses this step. Unknown if history can't say.
     fn crosses_save(&self, id: StepId) -> Option<bool>;
     /// [`Document::unsaved_mark`].
@@ -161,6 +165,10 @@ pub trait AnyDocument: FileDocument {
     fn gesture_step(&self) -> Option<HistoryStep>;
     #[doc(hidden)]
     fn rebase_on_disk(&mut self, disk: String) -> Rebased;
+    #[doc(hidden)]
+    fn preview_rebase(&self, _disk: &str) -> Rebased {
+        Rebased { beneath: self.is_dirty(), ..Rebased::default() }
+    }
 }
 
 impl<T> FileDocument for Document<T>
@@ -368,6 +376,10 @@ where
         Self::unsaved(self)
     }
 
+    fn unsaved_ids(&self) -> Vec<StepId> {
+        Self::unsaved_ids(self)
+    }
+
     fn crosses_save(&self, id: StepId) -> Option<bool> {
         Self::crosses_save(self, id)
     }
@@ -382,6 +394,10 @@ where
 
     fn rebase_on_disk(&mut self, disk: String) -> Rebased {
         Self::rebase_on_disk(self, disk)
+    }
+
+    fn preview_rebase(&self, disk: &str) -> Rebased {
+        Self::preview_rebase(self, disk)
     }
 }
 
@@ -542,6 +558,8 @@ pub enum SetError {
     /// A journal's entry is of a document open here with edits of its own, which taking it would lose.
     #[error("{} is open with edits of its own: save or undo them first", path.display())]
     OpenWithEdits { path: PathBuf },
+    #[error("Recover the matching layer move in {} before saving, or close without saving to discard the recovered part", path.display())]
+    IncompleteMove { path: PathBuf },
 }
 
 /// What a look at the files found.
@@ -634,6 +652,14 @@ pub struct DocumentStats {
     pub set_steps: usize,
 }
 
+/// Whether headless cleanup may discard this file's unsaved bytes.
+enum Recovery {
+    None,
+    Pending,
+    /// Taking the disk copy settles the recovery, but Undo can reverse that choice.
+    Taken(StepId),
+}
+
 struct OpenFile {
     path: PathBuf,
     importer: Option<&'static str>,
@@ -645,8 +671,10 @@ struct OpenFile {
     /// or gone: the document's `disk` is no bytes the file held, so whatever the file holds is a conflict until it
     /// holds the document's own bytes or a person settles it ([`settle`]). An empty file is one too.
     base_unknown: bool,
-    /// Undo or cancellation can restore a recovery after passing through clean bytes.
-    recovered: bool,
+    recovery: Recovery,
+    /// Layer moves that differ from the file's last save. Keep their identities outside
+    /// undo history, since branching after Undo can drop the very step that crossed a save.
+    pending_moves: BTreeSet<AssetId>,
     /// Whether [`Noticed::Gone`] has been said, so it's said once.
     gone: bool,
     /// The same of [`Noticed::Duplicated`].
@@ -654,6 +682,26 @@ struct OpenFile {
     /// The file's length and modified time when a look at the files last read it whole, taken before the read:
     /// [`DocumentSet::refresh_moved`] reads it again only once they move. `None` until a look reads it.
     stamp: Option<Stamp>,
+}
+
+impl OpenFile {
+    /// Applying, undoing or redoing the same move reverses this file's save state.
+    /// A binary stroke can share the gesture, but only text entries carry move IDs.
+    fn cross_layer_move(&mut self, key: AssetId) {
+        if self.document.as_text().is_some() && !self.pending_moves.remove(&key) {
+            self.pending_moves.insert(key);
+        }
+    }
+
+    fn pending_recovery(&self) -> bool {
+        match self.recovery {
+            Recovery::None => false,
+            Recovery::Pending => true,
+            // A new edit after Undo discards the redo step. If history no longer
+            // proves the disk choice is in effect, keep the dirty document.
+            Recovery::Taken(step) => !self.document.holds(step, false),
+        }
+    }
 }
 
 /// What a file's metadata says of it, which moves when it's written: its length, and its modified time where the
@@ -857,7 +905,9 @@ impl DocumentSet {
         let bytes = fs::read(path).map_err(|source| SetError::Io { path: path.to_owned(), source })?;
         let text = String::from_utf8(bytes).map_err(|_| SetError::NotText { path: path.to_owned() })?;
         let id = self.identify(path, schema.importer)?;
-        if self.open_already(id, path)? {
+        if self.open_already(id, path, |open| {
+            open.importer == schema.importer && open.document.as_any().is::<Document<T>>()
+        })? {
             return Ok(id);
         }
         self.insert(id, path, schema, registry, text);
@@ -871,7 +921,12 @@ impl DocumentSet {
         let document = BinaryDocument::open(kind, bytes)
             .map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
         let id = self.identify(path, kind.importer)?;
-        if self.open_already(id, path)? {
+        if self.open_already(id, path, |open| {
+            open.document.as_any().downcast_ref::<BinaryDocument>().is_some_and(|held| {
+                let held = held.kind();
+                held.name == kind.name && held.suffix == kind.suffix && held.importer == kind.importer
+            })
+        })? {
             return Ok(id);
         }
         self.insert_file(id, path, kind.importer, Box::new(document));
@@ -880,9 +935,20 @@ impl DocumentSet {
 
     /// Whether the document with this ID is open already: at `path`, or at a place it has moved from without a look
     /// since. Open somewhere else, it's a copy.
-    fn open_already(&mut self, id: AssetId, path: &Path) -> Result<bool, SetError> {
+    fn open_already(
+        &mut self,
+        id: AssetId,
+        path: &Path,
+        accepts: impl FnOnce(&OpenFile) -> bool,
+    ) -> Result<bool, SetError> {
         let Some(open) = self.files.get_mut(&id) else { return Ok(false) };
-        if same_file(&open.path, path) || !open.path.exists() {
+        if identity::same_place(&open.path, path) || !open.path.exists() {
+            if !accepts(open) {
+                return Err(SetError::DoesNotRead {
+                    path: path.to_owned(),
+                    why: "already open as a different kind of document".to_owned(),
+                });
+            }
             open.path = path.to_owned();
             return Ok(true);
         }
@@ -1013,7 +1079,8 @@ impl DocumentSet {
             document,
             conflict: None,
             base_unknown: false,
-            recovered: false,
+            recovery: Recovery::None,
+            pending_moves: BTreeSet::new(),
             gone: false,
             duplicated: false,
             stamp: None,
@@ -1103,6 +1170,7 @@ impl DocumentSet {
     /// on disk is settled, so a change under edits is the conflict a save would have recorded, for the author to
     /// settle, and one under no edits is taken. A document with no edits saves as it is.
     pub fn can_save(&mut self, id: AssetId) -> Result<(), SetError> {
+        self.check_layer_moves(id)?;
         if self.gesture.is_some() {
             self.end_gesture();
         }
@@ -1218,6 +1286,7 @@ impl DocumentSet {
     /// what's replaced. A sidecar that's gone comes back with the ID it held, since the next cook would
     /// otherwise make a new one. A binary document whose bytes its layout no longer passes isn't written at all.
     pub fn save(&mut self, id: AssetId) -> Result<(), SetError> {
+        self.check_layer_moves(id)?;
         // A save ends a gesture, the set's too: what follows is a step of its own.
         if self.gesture.is_some() {
             self.end_gesture();
@@ -1261,8 +1330,13 @@ impl DocumentSet {
             file.document.mark_saved();
             file.base_unknown = false;
             file.gone = false;
+        } else if !file.pending_moves.is_empty() {
+            // A clean layer can hold both halves of a pass through it. Undo must cross
+            // the same save point here as at either end, even though no bytes changed.
+            file.document.mark_saved();
         }
-        file.recovered = false;
+        file.pending_moves.clear();
+        file.recovery = Recovery::None;
         Ok(())
     }
 
@@ -1283,7 +1357,8 @@ impl DocumentSet {
     /// Saves each document with unsaved bytes, in ID order, and says what failed. One failing stops no other.
     pub fn save_all(&mut self) -> Vec<(AssetId, SetError)> {
         let mut failed = Vec::new();
-        for id in self.dirty() {
+        let saves: Vec<_> = self.ids().filter(|id| self.is_dirty(*id) || self.bridges_moves(*id)).collect();
+        for id in saves {
             if let Err(error) = self.save(id) {
                 failed.push((id, error));
             }
@@ -1292,8 +1367,11 @@ impl DocumentSet {
     }
 
     /// Settles a conflict by taking the file's bytes, as an edit undo can take back. Bytes the document can't take
-    /// (not text, or for a binary document not one of its kind) wait: `false`.
+    /// (not text, or for a binary document not one of its kind) and one side of a layer move wait: `false`.
     pub fn take_disk(&mut self, id: AssetId) -> bool {
+        if !self.layer_moves(id).is_empty() {
+            return false;
+        }
         let Some(file) = self.files.get_mut(&id) else { return false };
         let Some(on_disk) = file.conflict.take() else { return false };
         let label = if file.document.as_text().is_some() {
@@ -1301,10 +1379,13 @@ impl DocumentSet {
         } else {
             "took the file's bytes from disk"
         };
+        let pending = file.pending_recovery();
         match file.document.take_disk(label, on_disk) {
             Ok(()) => {
                 file.base_unknown = false;
-                file.recovered = false;
+                if pending {
+                    file.recovery = file.document.undo_id().map_or(Recovery::None, Recovery::Taken);
+                }
                 true
             }
             Err(on_disk) => {
@@ -1323,11 +1404,24 @@ impl DocumentSet {
         true
     }
 
+    /// Try a rebase before it could replace the only copy of recovered edits or split a layer move.
+    /// Ordinary edits retain the partial replay of [`Self::rebase`].
+    #[must_use]
+    pub fn preview_protected_rebase(&self, id: AssetId) -> Option<Rebased> {
+        let file = self.files.get(&id)?;
+        if !file.pending_recovery() && self.layer_moves(id).is_empty() {
+            return None;
+        }
+        let disk = std::str::from_utf8(file.conflict.as_deref()?).ok()?;
+        Some(file.document.as_text()?.preview_rebase(disk))
+    }
+
     /// Settles a conflict by taking the file's text and laying the unsaved edits on top of it again, by path.
     /// `None` if there's no conflict, or the bytes aren't text, or it's a binary document: a stroke's bytes mean
     /// what they do only beside those it was painted against, so none is laid by range on a file that moved on, and
     /// its conflict is settled by taking the file or keeping its own bytes.
     pub fn rebase(&mut self, id: AssetId) -> Option<Rebased> {
+        let moves = self.layer_moves(id);
         let file = self.files.get_mut(&id)?;
         file.document.as_text()?;
         let on_disk = file.conflict.take()?;
@@ -1335,7 +1429,11 @@ impl DocumentSet {
         match String::from_utf8(on_disk) {
             Ok(on_disk) => {
                 file.base_unknown = false;
-                Some(document.rebase_on_disk(on_disk))
+                let rebased = document.rebase_on_disk(on_disk);
+                if rebased.refused.is_empty() {
+                    self.rebind_layer_moves(id, &moves, |at| rebased.steps.get(at).copied().flatten());
+                }
+                Some(rebased)
             }
             Err(error) => {
                 file.conflict = Some(error.into_bytes());
@@ -1373,7 +1471,7 @@ impl DocumentSet {
         };
         let id = entry.id;
         if let Some(open) = self.files.get(&id)
-            && open.document.is_dirty()
+            && (open.document.is_dirty() || self.bridges_moves(id))
         {
             return Err(SetError::OpenWithEdits { path: open.path.clone() });
         }
@@ -1395,7 +1493,10 @@ impl DocumentSet {
         let known = base.is_some();
         let document =
             Document::recovered(entry.text.clone(), schema, registry, base.unwrap_or_default(), steps);
+        self.restore_layer_moves(entry, &document.unsaved_ids()).map_err(refuse)?;
         self.insert_file(id, &path, schema.importer, Box::new(document));
+        let file = self.files.get_mut(&id).expect("just inserted");
+        file.pending_moves.extend(entry.moves.iter().map(|movement| movement.key));
         Ok(self.settle_recovered(id, noticed, known))
     }
 
@@ -1457,12 +1558,18 @@ impl DocumentSet {
             // Unreadable just now: the next look, or a save, says what it holds.
             Err(_) => {}
         }
-        file.recovered = file.document.is_dirty();
+        // A clean intermediate is itself a recovery. Script cleanup must still keep it if a
+        // later command changes its bytes before the other participants arrive.
+        file.recovery = if file.document.is_dirty() || !file.pending_moves.is_empty() {
+            Recovery::Pending
+        } else {
+            Recovery::None
+        };
         noticed
     }
 
     pub(crate) fn pending_recovery(&self, id: AssetId) -> bool {
-        self.files.get(&id).is_some_and(|file| file.recovered)
+        self.files.get(&id).is_some_and(OpenFile::pending_recovery)
     }
 
     /// Where the file with this ID is now: where it was, if its sidecar there still says so, or where a look
@@ -1482,13 +1589,13 @@ impl DocumentSet {
         was.to_owned()
     }
 
-    /// The journal's entry for a document with unsaved bytes, as it stands: `None` if it hasn't any. A binary
+    /// The journal's entry for a document with unsaved bytes or steps linking pending layer moves. A binary
     /// document's names its bytes by their hash, and the journal writes them beside it.
     #[must_use]
     pub fn journal_entry(&self, id: AssetId) -> Option<JournalEntry> {
         let file = self.files.get(&id)?;
         let document = &file.document;
-        if !document.is_dirty() {
+        if !document.is_dirty() && !self.bridges_moves(id) {
             return None;
         }
         let path = file.path.clone();
@@ -1502,6 +1609,12 @@ impl DocumentSet {
         if file.base_unknown {
             entry.disk = String::new();
         }
+        entry.moves = self.layer_moves(id);
+        if entry.moves.iter().any(|movement| !movement.saved.is_empty()) {
+            entry.version = journal::PARTIAL_MOVE_VERSION;
+        } else if !entry.moves.is_empty() {
+            entry.version = journal::LAYER_MOVE_VERSION;
+        }
         Some(entry)
     }
 
@@ -1512,10 +1625,16 @@ impl DocumentSet {
     /// both names, with the IO error returned and existing files preserved.
     pub fn move_to(&mut self, id: AssetId, to: &Path) -> Result<(), SetError> {
         let file = self.files.get_mut(&id).ok_or(SetError::NotOpen(id))?;
-        file.document.end_gesture();
-        let from = file.path.clone();
-        move_pair(&from, to, disk::move_whole)?;
+        // Moving the names does not end this document's part of a set gesture.
+        identity::check_sidecar(&identity::sidecar_path(&file.path), id)?;
+        move_pair(&file.path, to, disk::move_whole)?;
         file.path = to.to_owned();
+        // The move is complete. Discard the obsolete index even if a root can't be
+        // scanned, and include the new name even when it is outside those roots.
+        if self.look().is_err() {
+            self.install(Sidecars::default());
+        }
+        self.note(identity::sidecar_path(to), id);
         Ok(())
     }
 
@@ -1630,7 +1749,8 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
         file.conflict = None;
     } else if on_disk == file.document.bytes() {
         file.document.mark_saved();
-        file.recovered = false;
+        file.pending_moves.clear();
+        file.recovery = Recovery::None;
         file.conflict = None;
         file.base_unknown = false;
     } else if file.document.is_dirty() {
@@ -1656,14 +1776,6 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
 /// The file's bytes, if they're still what a journal's entry's edits began on.
 fn began_on(path: &Path, entry: &JournalEntry) -> Option<Vec<u8>> {
     fs::read(path).ok().filter(|on_disk| journal::hash_of(on_disk) == entry.disk)
-}
-
-fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || match (fs::canonicalize(a), fs::canonicalize(b)) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        }
 }
 
 #[cfg(test)]

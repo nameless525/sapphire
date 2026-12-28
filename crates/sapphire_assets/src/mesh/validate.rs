@@ -65,7 +65,7 @@ pub enum MeshError {
         "the canopy proxy's triangles aren't whole, run past the indices, name a missing material or leave the coarsest LOD's prefix"
     )]
     Proxy,
-    #[error("the skin has {0} joints or binds; u16 indices address at most 65 536")]
+    #[error("the skin has too many joints or binds ({0}), at most 65536 indices or 65535 skeleton joints")]
     TooManyJoints(usize),
     #[error("skin bind {bind} follows missing joint {joint}")]
     MissingJoint { bind: usize, joint: u16 },
@@ -92,7 +92,7 @@ pub enum MeshError {
 }
 
 /// Joint and bind indices are u16.
-const MAX_JOINTS: usize = 1 << 16;
+const INDEX_CAPACITY: usize = 1 << 16;
 
 impl ArchivedMesh {
     /// Checks every invariant in [`MeshError`]. [`Mesh::read`](super::Mesh::read) calls it.
@@ -271,8 +271,13 @@ impl ArchivedVertexStreams {
 impl ArchivedSkin {
     fn validate(&self, vertex_count: usize) -> Result<(), MeshError> {
         let (joints, binds) = (self.joint_count.to_native() as usize, self.binds.len());
-        if joints > MAX_JOINTS || binds > MAX_JOINTS {
-            return Err(MeshError::TooManyJoints(joints.max(binds)));
+        // Only an external skeleton reserves the missing-parent value. Code-defined skins
+        // and the separate bind palette can still use the full u16 index space.
+        if joints > INDEX_CAPACITY || self.skeleton.is_some() && joints > crate::skeleton::MAX_JOINTS {
+            return Err(MeshError::TooManyJoints(joints));
+        }
+        if binds > INDEX_CAPACITY {
+            return Err(MeshError::TooManyJoints(binds));
         }
         for (bind, entry) in self.binds.iter().enumerate() {
             let joint = entry.joint.to_native();

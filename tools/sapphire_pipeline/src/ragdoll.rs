@@ -11,8 +11,8 @@
 //! `<name>.ragdoll.ron` ([`document_path`]), if there is one: a [`RagdollOverride`].
 //!
 //! - **With no document,** a map the generator can't make a ragdoll of (a VRM whose rig names no humanoid
-//!   bone, a toe straight below its foot, one joint named for two bones) cooks none: a profile with no
-//!   bodies, which the stage reads as none, and a cook warning naming the source and why ([`Cooked::warning`]).
+//!   bone, or one joint named for two bones) cooks none: a profile with no bodies, which the stage reads
+//!   as none, and a cook warning naming the source and why ([`Cooked::warning`]).
 //!   The fault is the source's, and its kinds play their authored defeats, as before M6 A13.
 //! - **With one,** that is a refusal, since the fault is the document's to fix; so is a document that doesn't
 //!   read, names a bone with no body or joint, gives a box a radius, a joint limits of the other kind, or leaves
@@ -41,7 +41,7 @@ use crate::sources::Sources;
 pub const IMPORTER: Stage = Stage { name: "ragdoll override", version: 1 };
 /// The generator and the `.sragdoll` writer. Bump it whenever they write other bytes for the same skeleton,
 /// map and document.
-pub const COOKER: Stage = Stage { name: "sragdoll", version: 1 };
+pub const COOKER: Stage = Stage { name: "sragdoll", version: 3 };
 
 /// A skeleton's ragdoll profile, beside it.
 pub const RECIPE: Recipe = Recipe {
@@ -213,29 +213,42 @@ mod tests {
         aligned
     }
 
-    /// With no document, a map the generator can't make a ragdoll of cooks none, with a warning: a rig naming
-    /// no humanoid bone, a toe straight below its foot, one joint named for two bones. With a document the
-    /// same map is the document's refusal.
+    fn document() -> (&'static Path, &'static str) {
+        (
+            Path::new("warrior.ragdoll.ron"),
+            "(type: \"sapphire::assets::RagdollOverride\", version: 1, data: ())",
+        )
+    }
+
+    #[test]
+    fn a_vertical_toe_still_cooks_a_ragdoll() {
+        for z in [0.0, 0.1] {
+            let (skeleton, bones) = humanoid([0.0, -0.05, z]);
+            let skeleton = aligned(&skeleton);
+            for overrides in [None, Some(document())] {
+                let made = cook(&skeleton, &bones, overrides).expect("it cooks");
+                assert!(made.warning.is_none());
+                assert_eq!(CookedRagdoll::read(&aligned(&made.bytes)).expect("it reads").bodies.len(), 14);
+            }
+        }
+    }
+
+    /// With no document, a map the generator refuses cooks none, with a warning.
+    /// With a document the same map is the document's refusal.
     #[test]
     fn a_map_with_no_ragdoll_cooks_none_and_says_why() {
         let (skeleton, bones) = humanoid([0.0, -0.05, 0.1]);
         let skeleton = aligned(&skeleton);
-        let made = cook(&skeleton, &bones, None).expect("it cooks");
-        assert!(made.warning.is_none());
-        assert_eq!(CookedRagdoll::read(&aligned(&made.bytes)).expect("it reads").bodies.len(), 14);
-
-        let (below, _) = humanoid([0.0, -0.05, 0.0]);
+        let mut repeated = bones.clone();
+        repeated.iter_mut().find(|(bone, _)| *bone == HumanBone::RightToes).expect("toes").0 =
+            HumanBone::LeftToes;
         let mut twice = bones.clone();
         let foot = bones.iter().find(|(bone, _)| *bone == HumanBone::LeftFoot).expect("a foot").1;
         twice.iter_mut().find(|(bone, _)| *bone == HumanBone::LeftToes).expect("toes").1 = foot;
-        let document = (
-            Path::new("warrior.ragdoll.ron"),
-            "(type: \"sapphire::assets::RagdollOverride\", version: 1, data: ())",
-        );
-        for (case, skeleton, bones) in [
-            ("no humanoid bone", skeleton.clone(), Vec::new()),
-            ("a toe below its foot", aligned(&below), bones.clone()),
-            ("a joint named for two bones", skeleton.clone(), twice),
+        for (case, bones) in [
+            ("no humanoid bone", Vec::new()),
+            ("a repeated bone", repeated),
+            ("a joint named for two bones", twice),
         ] {
             let none = cook(&skeleton, &bones, None).unwrap_or_else(|error| panic!("{case}: {error}"));
             let warning = none.warning.unwrap_or_else(|| panic!("{case}: no warning"));
@@ -244,7 +257,7 @@ mod tests {
             let read = CookedRagdoll::read(&none).expect("the cook's none reads");
             assert!(read.bodies.is_empty(), "{case}");
             assert!(
-                matches!(cook(&skeleton, &bones, Some(document)), Err(RagdollCookError::Profile(_))),
+                matches!(cook(&skeleton, &bones, Some(document())), Err(RagdollCookError::Profile(_))),
                 "{case}: with a document it is refused"
             );
         }

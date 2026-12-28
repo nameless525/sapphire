@@ -957,9 +957,8 @@ pub fn play_frames(stage: &mut Stage<ViewShow>, frames: u32, size: (u32, u32)) {
     play_frames_to(stage, frames, None, size);
 }
 
-/// [`play_frames`], its last frame as long as lands the timeline's playhead on `seconds` when that's given (M6
-/// T16b): the frame's exact time, where the frames' sum of 1/60 can fall short of a cut key's (the court gate's
-/// frame 150 sums to 2.4999983 s, before its 2.5 s cut).
+/// [`play_frames`], adjusting the last step when the pilot switches so the playhead lands on
+/// `seconds` (M6 T16b). Repeated steps of 1/60 can round differently from a key's frame divided by 60.
 pub fn play_frames_to(stage: &mut Stage<ViewShow>, frames: u32, seconds: Option<f32>, size: (u32, u32)) {
     let step = 1.0 / crate::app::RATE;
     let Stage { show, scene, content, renderer, gpu, .. } = stage;

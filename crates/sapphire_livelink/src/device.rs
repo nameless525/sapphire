@@ -106,8 +106,8 @@ pub enum Push {
     Terrain { edit: TerrainEdit, reply: Responder },
 }
 
-/// Answers one request, on the connection it came from. Replying never blocks: the
-/// connection's own thread writes it. A responder dropped without a reply answers nothing; the
+/// Answers one request, on the connection it came from. Only [`Responder::refuse_before_shutdown`]
+/// waits for the connection's writer. A responder dropped without a reply answers nothing; the
 /// tool waits until its timeout.
 pub struct Responder {
     id: u32,
@@ -132,11 +132,14 @@ struct Slot(Arc<Slots>);
 
 impl Slot {
     /// Waits for a place among `limit`, or `None` once the link is closing.
-    fn acquire(slots: Arc<Slots>, limit: usize, closing: &AtomicBool) -> Option<Self> {
+    fn acquire(slots: Arc<Slots>, limit: usize, closing: impl Fn() -> bool) -> Option<Self> {
         let mut count = slots.count.lock().unwrap_or_else(PoisonError::into_inner);
-        while *count >= limit {
-            if closing.load(Ordering::Relaxed) {
+        loop {
+            if closing() {
                 return None;
+            }
+            if *count < limit {
+                break;
             }
             count = slots
                 .available
@@ -160,6 +163,8 @@ impl Drop for Slot {
 struct PendingReply {
     reply: Reply,
     _queued: Option<Slot>,
+    /// At shutdown the last sender drops after its writer flushes or abandons the reply.
+    _shutdown: Option<Sender<()>>,
 }
 
 impl fmt::Debug for Responder {
@@ -173,6 +178,23 @@ impl Responder {
     /// large for a frame is answered with an error saying so, when the connection's thread
     /// writes it.
     pub fn reply(self, body: ReplyBody) {
+        self.queue(body, None);
+    }
+
+    /// Queue every refusal first, then give the writers one shared deadline before the
+    /// link closes its sockets. A stalled client cannot delay the others or prevent exit.
+    pub fn refuse_before_shutdown(requests: Vec<Self>, message: &str, wait: Duration) {
+        let (pending, drained) = mpsc::channel();
+        for request in requests {
+            request.queue(ReplyBody::Error(message.to_owned()), Some(pending.clone()));
+        }
+        // No values travel on this channel. Each queued reply holds one sender until
+        // write_replies finishes with it, including the flush of the buffered writer.
+        drop(pending);
+        let _ = drained.recv_timeout(wait);
+    }
+
+    fn queue(self, body: ReplyBody, shutdown: Option<Sender<()>>) {
         let body = match body {
             ReplyBody::Error(message) if message.len() > MAX_ERROR => {
                 let kept = &message[..message.floor_char_boundary(MAX_ERROR)];
@@ -198,7 +220,7 @@ impl Responder {
         // whether or not the tool ever reads the reply.
         let Self { id, replies, work, queued, .. } = self;
         if let Err(TrySendError::Full(reply)) =
-            replies.try_send(PendingReply { reply: Reply { id, body }, _queued: queued })
+            replies.try_send(PendingReply { reply: Reply { id, body }, _queued: queued, _shutdown: shutdown })
         {
             tracing::warn!(target: LOG_TARGET, id = reply.reply.id, "live link reply dropped: its queue is full");
         }
@@ -602,15 +624,17 @@ fn serve(stream: TcpStream, context: &Context, handshake: Option<Duration>) -> R
 
     let (replies, outgoing) = mpsc::sync_channel(REPLY_QUEUE);
     let writer = stream.try_clone()?;
+    let failed = Arc::new(AtomicBool::new(false));
+    let writer_failed = failed.clone();
     thread::Builder::new()
         .name("sapphire-live-link-writer".into())
-        .spawn(move || write_replies(writer, &outgoing))?;
+        .spawn(move || write_replies(writer, &outgoing, &writer_failed))?;
     let _connected = Connected::new(&shared.connections);
     tracing::info!(target: LOG_TARGET, peer = ?stream.peer_addr().ok(), "live link connected");
-    let mut session = Session { context, replies, queued: Arc::default(), push: None };
+    let mut session = Session { context, replies, queued: Arc::default(), failed, push: None };
     let mut reader = BufReader::new(&stream);
     loop {
-        if shared.closing.load(Ordering::Relaxed) {
+        if session.closed() {
             return Ok(());
         }
         match read_frame::<Request>(&mut reader) {
@@ -624,7 +648,7 @@ fn serve(stream: TcpStream, context: &Context, handshake: Option<Duration>) -> R
 /// Writes replies as they come, until every responder of the connection is gone or it closes.
 /// A reply too large for a frame is answered with an error instead: it is refused before any of
 /// it is written, so the connection goes on in step.
-fn write_replies(stream: TcpStream, replies: &Receiver<PendingReply>) {
+fn write_replies(stream: TcpStream, replies: &Receiver<PendingReply>, failed: &AtomicBool) {
     let mut writer = BufWriter::new(&stream);
     while let Ok(pending) = replies.recv() {
         let reply = &pending.reply;
@@ -639,6 +663,10 @@ fn write_replies(stream: TcpStream, replies: &Receiver<PendingReply>) {
         }
         .and_then(|()| Ok(writer.flush()?));
         if let Err(error) = written {
+            // Wake the blocked reader. Also cancel any wait for app capacity and
+            // discard requests the reader already buffered.
+            failed.store(true, Ordering::Release);
+            let _ = stream.shutdown(Shutdown::Both);
             tracing::debug!(target: LOG_TARGET, error = error_chain(&error), "live link reply not sent");
             return;
         }
@@ -651,18 +679,23 @@ struct Session<'a> {
     replies: SyncSender<PendingReply>,
     /// This connection's replies not yet written ([`REPLY_QUEUE`]).
     queued: Arc<Slots>,
+    failed: Arc<AtomicBool>,
     /// The pack being pushed, or why its push failed.
     push: Option<Result<PackPlan, String>>,
 }
 
 impl Session<'_> {
+    fn closed(&self) -> bool {
+        self.failed.load(Ordering::Acquire) || self.context.shared.closing.load(Ordering::Relaxed)
+    }
+
     /// A responder for request `id`, once its reply has a place in this connection's queue and
     /// the app has room for its work, in that order: a reader waiting on its own tool holds
     /// nothing another connection needs. `None` once the link is closing.
     fn responder(&self, id: u32) -> Option<Responder> {
         let shared = &self.context.shared;
-        let queued = Slot::acquire(self.queued.clone(), REPLY_QUEUE, &shared.closing)?;
-        let work = Slot::acquire(shared.pending.clone(), IN_FLIGHT_REQUESTS, &shared.closing)?;
+        let queued = Slot::acquire(self.queued.clone(), REPLY_QUEUE, || self.closed())?;
+        let work = Slot::acquire(shared.pending.clone(), IN_FLIGHT_REQUESTS, || self.closed())?;
         Some(Responder {
             id,
             replies: self.replies.clone(),
@@ -675,11 +708,31 @@ impl Session<'_> {
     /// For the app's thread, waiting while it has [`PUSH_QUEUE`] pushes to apply.
     fn forward(&self, push: Push) {
         // The app dropped the link, and with it the receiver: it is closing.
-        let _ = self.context.pushes.send(push);
+        if !self.closed() {
+            let _ = self.context.pushes.send(push);
+        }
     }
 
     fn handle(&mut self, request: Request) {
         let Request { id, body } = request;
+        // Chunks only fill this connection's reserved ranges. PackEnd reports errors
+        // and takes the app and reply slots when there's a pack to apply.
+        if let RequestBody::PackChunk { offset, bytes } = body {
+            if self.closed() {
+                return;
+            }
+            self.context.shared.received.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            match &mut self.push {
+                Some(Ok(plan)) => {
+                    if let Err(error) = plan.receive(offset, bytes) {
+                        self.push = Some(Err(format!("pack {:?}: {error}", plan.name())));
+                    }
+                }
+                Some(Err(_)) => {}
+                None => self.push = Some(Err("a pack chunk came with no pack being pushed".to_owned())),
+            }
+            return;
+        }
         let Some(reply) = self.responder(id) else { return };
         if let Some(error) = overlong(&body) {
             tracing::debug!(target: LOG_TARGET, id, request = body.name(), error, "live link request refused");
@@ -714,18 +767,7 @@ impl Session<'_> {
                     }
                 }
             }
-            RequestBody::PackChunk { offset, bytes } => {
-                self.context.shared.received.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                match &mut self.push {
-                    Some(Ok(plan)) => {
-                        if let Err(error) = plan.receive(offset, bytes) {
-                            self.push = Some(Err(format!("pack {:?}: {error}", plan.name())));
-                        }
-                    }
-                    Some(Err(_)) => {}
-                    None => self.push = Some(Err("a pack chunk came with no pack being pushed".to_owned())),
-                }
-            }
+            RequestBody::PackChunk { .. } => unreachable!("chunks have no reply"),
             RequestBody::PackEnd => match self.push.take() {
                 Some(Ok(plan)) => {
                     let name = plan.name().to_owned();
@@ -881,6 +923,81 @@ mod tests {
     }
 
     #[test]
+    fn pack_chunks_advance_while_the_app_is_full() {
+        use sapphire_assets::pack::{Codec, PackAsset, PackHeader, write_pack};
+        use sapphire_assets::{AssetId, AssetKind};
+
+        let (pushes, pending) = mpsc::sync_channel(PUSH_QUEUE);
+        let packs = Arc::new(LivePacks::new(sapphire_assets::MemoryPackSource::new()));
+        let context = Context { shared: Arc::default(), pushes, packs };
+        let id = AssetId::from_bytes([1; 16]);
+        let asset = PackAsset::encode(id, AssetKind::Rig, Codec::Lz4, &[7; 64], Vec::new(), 3).unwrap();
+        let data = write_pack(vec![asset]).unwrap();
+        let head = data[..PackHeader::read(&data).unwrap().data_offset as usize].to_vec();
+        let plan = context.packs.plan("zone", data.len() as u64, head).unwrap();
+        let [range] = plan.needed() else { panic!("one block") };
+        let offset = range.offset;
+        let bytes = data[offset as usize..range.end() as usize].to_vec();
+        let held: Vec<_> = (0..IN_FLIGHT_REQUESTS)
+            .map(|_| Slot::acquire(context.shared.pending.clone(), IN_FLIGHT_REQUESTS, || false).unwrap())
+            .collect();
+        let (done, received) = mpsc::channel();
+        let (replies, _outgoing) = mpsc::sync_channel(REPLY_QUEUE);
+        thread::scope(|scope| {
+            let mut session = Session {
+                context: &context,
+                replies,
+                queued: Arc::default(),
+                failed: Arc::default(),
+                push: Some(Ok(plan)),
+            };
+            scope.spawn(move || {
+                session.handle(Request { id: 1, body: RequestBody::PackChunk { offset, bytes } });
+                done.send(()).unwrap();
+                session.handle(Request { id: 2, body: RequestBody::PackEnd });
+            });
+            let advanced = received.recv_timeout(Duration::from_secs(2));
+            let waiting = pending.try_recv().is_err();
+            drop(held);
+            assert!(waiting);
+            advanced.unwrap();
+        });
+        assert!(matches!(pending.try_recv(), Ok(Push::Pack { .. })));
+    }
+
+    #[test]
+    fn a_failed_reply_closes_only_its_own_connection() {
+        use std::io::Read as _;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (writer, _) = listener.accept().unwrap();
+        let mut reader = writer.try_clone().unwrap();
+        reader.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        writer.shutdown(Shutdown::Write).unwrap();
+        let failed = AtomicBool::new(false);
+        let (replies, outgoing) = mpsc::sync_channel(1);
+        replies
+            .send(PendingReply {
+                reply: Reply { id: 1, body: ReplyBody::Error("closed".into()) },
+                _queued: None,
+                _shutdown: None,
+            })
+            .unwrap();
+        drop(replies);
+        write_replies(writer, &outgoing, &failed);
+        assert!(failed.load(Ordering::Acquire));
+        match reader.read(&mut [0]) {
+            Ok(read) => assert_eq!(read, 0),
+            Err(error) => {
+                assert!(!matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock))
+            }
+        }
+        let slots = Arc::new(Slots::default());
+        assert!(Slot::acquire(slots.clone(), 1, || failed.load(Ordering::Acquire)).is_none());
+        assert!(Slot::acquire(slots, 1, || false).is_some());
+    }
+
+    #[test]
     fn a_requests_work_goes_when_its_reply_is_queued_and_its_place_when_written() {
         let (work, queue) = (Arc::<Slots>::default(), Arc::<Slots>::default());
         let closing = AtomicBool::new(false);
@@ -889,8 +1006,8 @@ mod tests {
             id: 1,
             replies,
             shared: Arc::default(),
-            work: Slot::acquire(work.clone(), IN_FLIGHT_REQUESTS, &closing),
-            queued: Slot::acquire(queue.clone(), REPLY_QUEUE, &closing),
+            work: Slot::acquire(work.clone(), IN_FLIGHT_REQUESTS, || closing.load(Ordering::Relaxed)),
+            queued: Slot::acquire(queue.clone(), REPLY_QUEUE, || closing.load(Ordering::Relaxed)),
         };
         let (replies, outgoing) = mpsc::sync_channel(REPLY_QUEUE);
         let pending = responder(replies);
@@ -899,11 +1016,12 @@ mod tests {
         assert_eq!((count(&work), count(&queue)), (0, 1), "the app's done; the socket isn't");
         drop(outgoing.recv().unwrap());
         assert_eq!(count(&queue), 0, "written");
-        let held: Vec<_> =
-            (0..REPLY_QUEUE).map(|_| Slot::acquire(queue.clone(), REPLY_QUEUE, &closing).unwrap()).collect();
+        let held: Vec<_> = (0..REPLY_QUEUE)
+            .map(|_| Slot::acquire(queue.clone(), REPLY_QUEUE, || closing.load(Ordering::Relaxed)).unwrap())
+            .collect();
         closing.store(true, Ordering::Relaxed);
         assert!(
-            Slot::acquire(queue.clone(), REPLY_QUEUE, &closing).is_none(),
+            Slot::acquire(queue.clone(), REPLY_QUEUE, || closing.load(Ordering::Relaxed)).is_none(),
             "a full queue waits, until closing"
         );
         drop(held);
@@ -963,6 +1081,46 @@ mod tests {
         reply.reply(ReplyBody::Cvars(Vec::new()));
         other.join().unwrap();
         drop(silent);
+    }
+
+    #[test]
+    fn fatal_capture_errors_reach_the_tool_before_the_link_is_dropped() {
+        let packs = Arc::new(LivePacks::new(sapphire_assets::MemoryPackSource::new()));
+        let link = LiveLink::start(LinkMode::Listen(SocketAddr::from(([127, 0, 0, 1], 0))), packs).unwrap();
+        let mut tool = TcpStream::connect(link.address()).unwrap();
+        tool.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        tool.write_all(&Preamble::CURRENT.to_bytes()).unwrap();
+        Preamble::read(&mut tool).unwrap().check().unwrap();
+        for id in 1..=2 {
+            write_frame(&mut tool, &Request { id, body: RequestBody::Capture }).unwrap();
+        }
+        let mut replies = Vec::new();
+        let timer = sapphire_time::Stopwatch::start();
+        while replies.len() < 2 {
+            if let Some(Push::Capture { reply }) = link.poll() {
+                replies.push(reply);
+            }
+            assert!(timer.elapsed() < Duration::from_secs(5), "no capture");
+            thread::sleep(Duration::from_millis(1));
+        }
+        Responder::refuse_before_shutdown(replies, "failed capture", Duration::from_secs(1));
+        drop(link);
+        for id in 1..=2 {
+            let reply: Reply = read_frame(&mut tool).unwrap();
+            assert_eq!(reply.id, id);
+            assert!(matches!(reply.body, ReplyBody::Error(message) if message == "failed capture"));
+        }
+    }
+
+    #[test]
+    fn shutdown_is_bounded_even_when_the_writer_cannot_drain() {
+        // A permanently stopped writer holds the pending reply as a non-reading client would.
+        let (replies, stalled) = mpsc::sync_channel(1);
+        let request = Responder { id: 1, replies, shared: Arc::default(), work: None, queued: None };
+        let timer = sapphire_time::Stopwatch::start();
+        Responder::refuse_before_shutdown(vec![request], "failed capture", Duration::from_millis(20));
+        assert!(timer.elapsed() < Duration::from_secs(2));
+        assert!(matches!(stalled.try_recv().unwrap().reply.body, ReplyBody::Error(_)));
     }
 
     #[test]

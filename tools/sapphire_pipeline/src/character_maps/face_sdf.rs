@@ -81,7 +81,7 @@ use crate::texture::{SdfChannels, SdfPrecision, SdfSettings, TextureClass};
 
 /// This importer, as cache keys know it: reading the document and its masks, and generating
 /// the threshold map. Bump the version whenever the map changes for the same inputs.
-pub const IMPORTER: Stage = Stage { name: "face sdf", version: with_image_importer(1) };
+pub const IMPORTER: Stage = Stage { name: "face sdf", version: with_image_importer(2) };
 
 /// A `.facesdf.ron` document: a face's threshold masks, per channel, in increasing angle
 /// order.
@@ -154,7 +154,7 @@ impl FaceSdfMap {
     }
 
     /// Checks the mask lists: at least two per channel, at angles that increase within
-    /// `[0°, 180°]`.
+    /// `[0°, 180°]` and stay distinct when encoded.
     pub fn validate(&self) -> Result<(), FaceSdfError> {
         if self.horizontal.len() < 2 {
             return Err(FaceSdfError::TooFewMasks {
@@ -171,7 +171,7 @@ impl FaceSdfMap {
                     return Err(FaceSdfError::AngleRange { channel, mask: mask.clone() });
                 }
                 if let Some(previous) = index.checked_sub(1).map(|i| &masks[i])
-                    && mask.angle <= previous.angle
+                    && encode_angle(mask.angle) <= encode_angle(previous.angle)
                 {
                     return Err(FaceSdfError::AngleOrder {
                         channel,
@@ -249,7 +249,7 @@ pub enum FaceSdfError {
     #[error("{channel} mask {} is at {}°; angles go from 0° (head-forward) to 180°", mask.path, mask.angle)]
     AngleRange { channel: SdfChannel, mask: ThresholdMask },
     #[error(
-        "{channel} mask {} at {}° doesn't come after {} at {}°: list masks by increasing angle",
+        "{channel} mask {} at {}° doesn't come after {} at {}°: list masks by increasing angle with distinct encoded thresholds",
         mask.path, mask.angle, previous.path, previous.angle
     )]
     AngleOrder { channel: SdfChannel, previous: ThresholdMask, mask: ThresholdMask },
@@ -859,6 +859,12 @@ mod tests {
         let error = map(vec![mask(0.0), mask(30.0), mask(30.0)], Vec::new()).validate().unwrap_err();
         assert!(matches!(error, FaceSdfError::AngleOrder { .. }), "{error:?}");
         assert!(error.to_string().contains("h_30.png at 30° doesn't come after h_30.png"), "{error}");
+        let angle = 90.0_f32.next_up();
+        let next = angle.next_up();
+        assert_eq!(encode_angle(angle), encode_angle(next));
+        let error = map(vec![mask(angle), mask(next)], Vec::new()).validate().unwrap_err().to_string();
+        assert!(error.contains(&mask(angle).path) && error.contains(&mask(next).path), "{error}");
+        assert!(map(vec![mask(angle), mask(angle + 1.0)], Vec::new()).validate().is_ok());
         for bad in [-1.0, 181.0, f32::NAN] {
             let error = map(vec![mask(0.0), mask(bad)], Vec::new()).validate().unwrap_err();
             assert!(matches!(error, FaceSdfError::AngleRange { .. }), "{bad}: {error:?}");

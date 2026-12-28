@@ -1,5 +1,6 @@
 //! [`FileWatcher`]: directories watched for changed files, debounced.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -9,13 +10,13 @@ use crate::LOG_TARGET;
 pub(crate) use backend::Script;
 
 /// A watched directory, from [`FileWatcher::watch`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WatchId(usize);
 
 /// A file that changed in a watched directory: created, written, removed, or renamed from or to
-/// its name, or any file in a directory watched again, which may have. Whoever reads it finds out
-/// which.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// its name. A directory watched again or rescanned after lost events reports all its
+/// previous and current names. Whoever reads the file finds out which.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Changed {
     pub watch: WatchId,
     pub name: OsString,
@@ -92,6 +93,8 @@ pub struct FileWatcher {
 #[derive(Debug, Default)]
 struct DirState {
     identity: DirIdentity,
+    /// Before a rescan, the old names are the only record of files now gone.
+    files: BTreeSet<OsString>,
     /// A removal or rename can invalidate a watch even if the filesystem reuses its timestamps and inode.
     replaced: bool,
     /// An event named it since the last look.
@@ -119,6 +122,10 @@ impl DirIdentity {
             },
         }
     }
+}
+
+fn file_names(dir: &Path) -> std::io::Result<BTreeSet<OsString>> {
+    std::fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.file_name())).collect()
 }
 
 impl DirState {
@@ -178,9 +185,33 @@ impl FileWatcher {
             std::fs::metadata(&dir).map_err(|source| WatchError::Io { path: dir.clone(), source })?;
         self.backend.watch(&dir).map_err(|message| WatchError::Backend { path: dir.clone(), message })?;
         tracing::debug!(target: LOG_TARGET, dir = %dir.display(), "watching");
-        self.states.push(DirState { identity: DirIdentity::of(&metadata), ..DirState::default() });
+        let files = file_names(&dir).map_err(|source| {
+            self.backend.unwatch(&dir);
+            WatchError::Io { path: dir.clone(), source }
+        })?;
+        let state = DirState { identity: DirIdentity::of(&metadata), files, ..DirState::default() };
+        if let Some(index) = self.dirs.iter().position(|dir| dir.as_os_str().is_empty()) {
+            self.dirs[index] = dir;
+            self.states[index] = state;
+            return Ok(WatchId(index));
+        }
+        self.states.push(state);
         self.dirs.push(dir);
         Ok(WatchId(self.dirs.len() - 1))
+    }
+
+    /// Stop watching directories no longer used. Discarded IDs are invalid and may be
+    /// reused. IDs retained by another subscriber stay unchanged.
+    pub fn retain(&mut self, mut keep: impl FnMut(WatchId) -> bool) {
+        for (index, dir) in self.dirs.iter_mut().enumerate() {
+            if !dir.as_os_str().is_empty() && !keep(WatchId(index)) {
+                self.backend.unwatch(dir);
+                // Canonical paths are never empty. Stale backend events still name
+                // their old path, so they cannot target a different replacement.
+                *dir = PathBuf::new();
+                self.states[index] = DirState::default();
+            }
+        }
     }
 
     /// The directory `watch` is, canonical.
@@ -196,6 +227,7 @@ impl FileWatcher {
         let (dirs, states) = (&self.dirs, &mut self.states);
         let (changed, errors) = (&mut self.changed, &mut self.errors);
         let mut named = false;
+        let mut seen = BTreeSet::new();
         self.backend.drain(
             |(path, replaced)| {
                 if let Some(index) = dirs.iter().position(|dir| *dir == path) {
@@ -203,25 +235,37 @@ impl FileWatcher {
                     states[index].replaced |= replaced;
                     named = true;
                 } else if let Some(path) = locate(dirs, &path)
-                    && !changed.contains(&path)
+                    && seen.insert(path.clone())
                 {
+                    let index = path.watch.0;
+                    if matches!(dirs[index].join(&path.name).try_exists(), Ok(false)) {
+                        states[index].files.remove(&path.name);
+                    } else {
+                        states[index].files.insert(path.name.clone());
+                    }
                     changed.push(path);
                 }
             },
             |error| errors.push(error),
         );
         let now = self.backend.now();
-        if named || now >= self.next_check {
-            self.next_check = now + CHECK_DIRS_EVERY;
-            self.check_dirs();
+        // A backend error can mean events were lost, including an overflow with
+        // no path. Recover all subscriptions before the next ordinary poll.
+        let rescan = !errors.is_empty();
+        if named || rescan || now >= self.next_check {
+            self.next_check = now.saturating_add(CHECK_DIRS_EVERY);
+            self.check_dirs(rescan, &mut seen);
         }
         WatchEvents { changed: &self.changed, reattached: &self.reattached, errors: &self.errors }
     }
 
     /// Looks at each watched directory: reports those gone, and watches again those back or made
     /// again, reporting every file in them.
-    fn check_dirs(&mut self) {
+    fn check_dirs(&mut self, rescan: bool, seen: &mut BTreeSet<Changed>) {
         for (index, (dir, state)) in self.dirs.iter().zip(&mut self.states).enumerate() {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
             let named = std::mem::take(&mut state.named);
             let Some(metadata) = std::fs::metadata(dir).ok().filter(std::fs::Metadata::is_dir) else {
                 let problem = format!("the watched directory {} is gone", dir.display());
@@ -230,29 +274,37 @@ impl FileWatcher {
             };
             let identity = DirIdentity::of(&metadata);
             let uncertain = named && identity.created.is_none() && !cfg!(unix);
-            if !state.replaced && !uncertain && identity == state.identity && state.problem.is_none() {
-                continue;
-            }
-            self.backend.unwatch(dir);
-            if let Err(message) = self.backend.watch(dir) {
-                let problem = format!("can't watch {} again: {message}", dir.display());
-                state.report(problem, &mut self.errors);
-                continue;
-            }
-            tracing::info!(target: LOG_TARGET, dir = %dir.display(), "watching again");
-            *state = DirState { identity, ..DirState::default() };
             let watch = WatchId(index);
-            self.reattached.push(watch);
-            match std::fs::read_dir(dir) {
-                Ok(entries) => {
-                    for entry in entries.flatten() {
-                        let file = Changed { watch, name: entry.file_name() };
-                        if !self.changed.contains(&file) {
+            if state.replaced || uncertain || identity != state.identity || state.problem.is_some() {
+                self.backend.unwatch(dir);
+                if let Err(message) = self.backend.watch(dir) {
+                    let problem = format!("can't watch {} again: {message}", dir.display());
+                    state.report(problem, &mut self.errors);
+                    continue;
+                }
+                tracing::info!(target: LOG_TARGET, dir = %dir.display(), "watching again");
+                state.identity = identity;
+                state.replaced = false;
+                self.reattached.push(watch);
+            } else if !rescan {
+                continue;
+            }
+            // Even same-size writes can keep the timestamp. Reconcile the union
+            // of the previous and current names so deletions are reported too.
+            match file_names(dir) {
+                Ok(files) => {
+                    for name in state.files.union(&files) {
+                        let file = Changed { watch, name: name.clone() };
+                        if seen.insert(file.clone()) {
                             self.changed.push(file);
                         }
                     }
+                    state.files = files;
+                    state.problem = None;
                 }
-                Err(error) => self.errors.push(format!("can't read {}: {error}", dir.display())),
+                Err(error) => {
+                    state.report(format!("can't read {}: {error}", dir.display()), &mut self.errors)
+                }
             }
         }
     }
@@ -269,8 +321,11 @@ fn locate(dirs: &[PathBuf], path: &Path) -> Option<Changed> {
 
 #[cfg(feature = "notify")]
 mod backend {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
-    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
     use std::time::Duration;
 
     use notify::event::{AccessKind, AccessMode};
@@ -278,6 +333,11 @@ mod backend {
     use sapphire_time::Stopwatch;
 
     use super::WatchError;
+
+    // Never stall a platform callback. If edits outrun the bounded queues,
+    // recover by scanning rather than storing every event until the next frame.
+    const MAX_PENDING: usize = 8192;
+    const MAX_REPORTS: usize = 8;
 
     /// What the debounce thread sends: paths that came due together, or errors.
     pub(super) enum Report {
@@ -298,7 +358,12 @@ mod backend {
         /// `notify`'s recommended watcher for the platform (FSEvents, inotify,
         /// ReadDirectoryChangesW), whose events a thread of its own debounces into reports, and
         /// the clock [`super::FileWatcher`] looks at its directories by.
-        Notify { watcher: RecommendedWatcher, reports: Receiver<Report>, clock: Stopwatch },
+        Notify {
+            watcher: RecommendedWatcher,
+            reports: Receiver<Report>,
+            clock: Stopwatch,
+            overflow: Arc<AtomicBool>,
+        },
         /// A test's events, at a test's times.
         #[cfg(test)]
         Scripted(Script),
@@ -307,11 +372,14 @@ mod backend {
     impl Backend {
         pub(super) fn new(debounce: Duration, max_wait: Duration) -> Result<Self, WatchError> {
             let backend_error = |message: String| WatchError::Backend { path: PathBuf::new(), message };
-            let (events, received) = mpsc::channel();
-            let (sender, reports) = mpsc::channel();
+            let (events, received) = mpsc::sync_channel(MAX_PENDING);
+            let (sender, reports) = mpsc::sync_channel(MAX_REPORTS);
+            let overflow = Arc::new(AtomicBool::new(false));
+            let dropped = overflow.clone();
             let watcher = notify::recommended_watcher(move |event| {
-                // A closed channel means the debounce thread is gone, and the watcher with it.
-                let _ = events.send(event);
+                if let Err(TrySendError::Full(_)) = events.try_send(event) {
+                    dropped.store(true, Ordering::Release);
+                }
             })
             .map_err(|error| backend_error(error.to_string()))?;
             let debounce = Debounce::new(debounce, max_wait);
@@ -319,7 +387,7 @@ mod backend {
                 .name("sapphire-hot-reload".into())
                 .spawn(move || debounce_events(&received, debounce, &sender))
                 .map_err(|error| backend_error(error.to_string()))?;
-            Ok(Self::Notify { watcher, reports, clock: Stopwatch::start() })
+            Ok(Self::Notify { watcher, reports, clock: Stopwatch::start(), overflow })
         }
 
         /// The time since the backend began.
@@ -364,8 +432,11 @@ mod backend {
             mut error: impl FnMut(String),
         ) {
             match self {
-                Self::Notify { reports, .. } => {
-                    while let Ok(report) = reports.try_recv() {
+                Self::Notify { reports, overflow, .. } => {
+                    if overflow.swap(false, Ordering::AcqRel) {
+                        error("watch queue full, dropped file events: rescanning".to_owned());
+                    }
+                    for report in reports.try_iter().take(MAX_REPORTS) {
                         report.deliver(&mut changed, &mut error);
                     }
                 }
@@ -389,7 +460,7 @@ mod backend {
     fn debounce_events(
         events: &Receiver<notify::Result<Event>>,
         mut debounce: Debounce,
-        reports: &Sender<Report>,
+        reports: &SyncSender<Report>,
     ) {
         // The thread's own clock: only the debounce's waits are measured with it (rule R2).
         let clock = Stopwatch::start();
@@ -399,7 +470,9 @@ mod backend {
                     Ok(event) => Some(event),
                     Err(_) => return,
                 },
-                Some(due) => match events.recv_timeout(due.saturating_sub(clock.elapsed())) {
+                Some(due) => match events
+                    .recv_timeout(due.saturating_sub(clock.elapsed()).min(Duration::from_secs(60)))
+                {
                     Ok(event) => Some(event),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -419,7 +492,7 @@ mod backend {
     /// asks the backend to watch is kept for the test to read.
     #[cfg(test)]
     #[derive(Clone)]
-    pub(crate) struct Script(std::sync::Arc<std::sync::Mutex<Scripted>>);
+    pub(crate) struct Script(Arc<std::sync::Mutex<Scripted>>);
 
     #[cfg(test)]
     struct Scripted {
@@ -435,7 +508,7 @@ mod backend {
     impl Script {
         pub(super) fn new(debounce: Duration, max_wait: Duration) -> Self {
             let debounce = Debounce::new(debounce, max_wait);
-            Self(std::sync::Arc::new(std::sync::Mutex::new(Scripted {
+            Self(Arc::new(std::sync::Mutex::new(Scripted {
                 now: Duration::ZERO,
                 debounce,
                 reports: Vec::new(),
@@ -482,21 +555,21 @@ mod backend {
     pub(super) struct Debounce {
         debounce: Duration,
         max_wait: Duration,
-        /// In the order first seen.
-        pending: Vec<Pending>,
+        pending: BTreeMap<PathBuf, Pending>,
+        /// One deadline per path. Its sequence number preserves the order first seen.
+        deadlines: BTreeMap<(Duration, u64), PathBuf>,
+        sequence: u64,
     }
 
-    /// A changed path, and when it changed first and last since it was last reported.
     struct Pending {
-        path: PathBuf,
         replaced: bool,
-        first: Duration,
-        last: Duration,
+        latest: Duration,
+        due: (Duration, u64),
     }
 
     impl Debounce {
         pub(super) fn new(debounce: Duration, max_wait: Duration) -> Self {
-            Self { debounce, max_wait, pending: Vec::new() }
+            Self { debounce, max_wait, pending: BTreeMap::new(), deadlines: BTreeMap::new(), sequence: 0 }
         }
 
         /// Takes an event that came at `now`: each path a change names waits again for the
@@ -512,7 +585,7 @@ mod backend {
             if event.need_rescan() {
                 let paths: Vec<String> = event.paths.iter().map(|path| path.display().to_string()).collect();
                 return Some(vec![format!(
-                    "the platform dropped file events{}{}: changes made meanwhile may not be reloaded",
+                    "the platform dropped file events{}{}: rescanning",
                     if paths.is_empty() { "" } else { " in " },
                     paths.join(", ")
                 )]);
@@ -527,12 +600,28 @@ mod backend {
                 // FSEvents also announces directories created just before the watch began.
                 && RecommendedWatcher::kind() != notify::WatcherKind::Fsevent);
             for path in event.paths.into_iter().filter(|_| write) {
-                match self.pending.iter_mut().find(|pending| pending.path == path) {
-                    Some(pending) => {
-                        pending.last = now;
-                        pending.replaced |= replaced;
+                let quiet = now.saturating_add(self.debounce);
+                if let Some(pending) = self.pending.get_mut(&path) {
+                    pending.replaced |= replaced;
+                    let due = quiet.min(pending.latest);
+                    if due != pending.due.0 {
+                        self.deadlines.remove(&pending.due);
+                        pending.due.0 = due;
+                        self.deadlines.insert(pending.due, path);
                     }
-                    None => self.pending.push(Pending { path, replaced, first: now, last: now }),
+                } else {
+                    if self.pending.len() >= MAX_PENDING {
+                        self.pending.clear();
+                        self.deadlines.clear();
+                        return Some(vec![
+                            "too many pending files, dropped file events: rescanning".to_owned(),
+                        ]);
+                    }
+                    let latest = now.saturating_add(self.max_wait);
+                    let due = (quiet.min(latest), self.sequence);
+                    self.sequence += 1;
+                    self.deadlines.insert(due, path.clone());
+                    self.pending.insert(path, Pending { replaced, latest, due });
                 }
             }
             None
@@ -540,18 +629,22 @@ mod backend {
 
         /// When the next path is due, if any is waiting.
         pub(super) fn next_due(&self) -> Option<Duration> {
-            self.pending.iter().map(|pending| self.due(pending)).min()
+            self.deadlines.first_key_value().map(|(&(due, _), _)| due)
         }
 
         /// The paths due at `now`, in the order first seen, if any are.
         pub(super) fn take_due(&mut self, now: Duration) -> Option<Vec<(PathBuf, bool)>> {
-            let (debounce, max_wait) = (self.debounce, self.max_wait);
-            let due: Vec<_> = self
-                .pending
-                .extract_if(.., |pending| Self::due_at(pending, debounce, max_wait) <= now)
-                .map(|pending| (pending.path, pending.replaced))
-                .collect();
-            (!due.is_empty()).then_some(due)
+            let mut due = Vec::new();
+            while self.next_due().is_some_and(|deadline| deadline <= now) {
+                let ((_, sequence), path) = self.deadlines.pop_first().expect("due deadline");
+                let pending = self.pending.remove(&path).expect("pending deadline");
+                due.push((sequence, path, pending.replaced));
+            }
+            if due.is_empty() {
+                return None;
+            }
+            due.sort_unstable_by_key(|(sequence, _, _)| *sequence);
+            Some(due.into_iter().map(|(_, path, replaced)| (path, replaced)).collect())
         }
 
         /// A wake of the debounce thread at `now`, with the event that woke it, if one did:
@@ -564,14 +657,6 @@ mod backend {
             let errors = event.and_then(|event| self.add(event, now)).map(Report::Errors);
             let due = self.take_due(now).map(Report::Changed);
             errors.into_iter().chain(due)
-        }
-
-        fn due(&self, pending: &Pending) -> Duration {
-            Self::due_at(pending, self.debounce, self.max_wait)
-        }
-
-        fn due_at(pending: &Pending, debounce: Duration, max_wait: Duration) -> Duration {
-            (pending.last + debounce).min(pending.first + max_wait)
         }
     }
 
@@ -598,6 +683,44 @@ mod backend {
 
         fn paths(names: &[&str]) -> Option<Vec<(PathBuf, bool)>> {
             Some(names.iter().map(|name| (PathBuf::from(name), false)).collect())
+        }
+
+        #[test]
+        fn maximum_debounce_survives_a_late_event() {
+            let mut debounce = Debounce::new(Duration::MAX, Duration::MAX);
+            debounce.add(write("/w/late"), ms(1));
+            assert_eq!(debounce.next_due(), Some(Duration::MAX));
+            assert_eq!(debounce.take_due(ms(2)), None);
+            assert_eq!(debounce.take_due(Duration::MAX), paths(&["/w/late"]));
+        }
+
+        #[test]
+        fn a_large_burst_keeps_one_deadline_per_name_and_first_seen_order() {
+            let mut debounce = Debounce::new(DEBOUNCE, MAX_WAIT);
+            let names: Vec<_> = (0..4096).map(|i| format!("/w/{i}")).collect();
+            for name in &names {
+                debounce.add(write(name), ms(1));
+            }
+            for name in names.iter().rev().step_by(2) {
+                debounce.add(write(name), ms(5));
+            }
+            assert_eq!(debounce.deadlines.len(), names.len());
+            let due = debounce.take_due(ms(105)).unwrap();
+            assert!(due.iter().map(|(path, _)| path).eq(names.iter().map(Path::new)));
+            assert_eq!(debounce.next_due(), None);
+        }
+
+        #[test]
+        fn a_full_pending_set_requests_a_rescan_and_starts_fresh() {
+            let mut debounce = Debounce::new(DEBOUNCE, MAX_WAIT);
+            for i in 0..MAX_PENDING {
+                assert!(debounce.add(write(&format!("/w/{i}")), ms(1)).is_none());
+            }
+            let error = debounce.add(write("/w/overflow"), ms(2)).unwrap();
+            assert!(error[0].contains("rescanning"));
+            assert_eq!(debounce.next_due(), None);
+            debounce.add(write("/w/new"), ms(3));
+            assert_eq!(debounce.take_due(ms(103)), paths(&["/w/new"]));
         }
 
         #[test]

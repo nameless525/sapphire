@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use bevy_reflect::enums::VariantType;
+use bevy_reflect::enums::{StructVariantInfo, VariantInfo, VariantType};
 use bevy_reflect::list::List;
 use bevy_reflect::{PartialReflect, ReflectFromReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry};
 use sapphire_reflect::{SerdeName, Transparent, Untagged};
@@ -137,7 +137,7 @@ pub fn shape(value: &dyn PartialReflect) -> Shape<'_> {
                         let name = field.name()?;
                         Some(FieldOf {
                             name: Cow::Borrowed(name),
-                            written: Cow::Borrowed(name),
+                            written: Cow::Borrowed(written_name(value, name)),
                             value: through(field.value()),
                         })
                     })
@@ -152,21 +152,32 @@ pub fn shape(value: &dyn PartialReflect) -> Shape<'_> {
     }
 }
 
-/// What the text calls a struct's field.
+/// Reflected field metadata for the active struct variant.
+fn struct_variant(value: &dyn PartialReflect) -> Option<&'static StructVariantInfo> {
+    let TypeInfo::Enum(info) = value.get_represented_type_info()? else { return None };
+    let ReflectRef::Enum(variant) = value.reflect_ref() else { return None };
+    let VariantInfo::Struct(fields) = info.variant(variant.variant_name())? else { return None };
+    Some(fields)
+}
+
+/// What the text calls a struct or struct variant's field.
 pub fn written_name<'n>(value: &dyn PartialReflect, name: &'n str) -> &'n str {
-    if let Some(TypeInfo::Struct(info)) = value.get_represented_type_info()
-        && let Some(renamed) = info.field(name).and_then(|field| field.get_attribute::<SerdeName>())
-    {
-        return renamed.0;
-    }
-    name
+    let field = match value.get_represented_type_info() {
+        Some(TypeInfo::Struct(info)) => info.field(name),
+        _ => struct_variant(value).and_then(|info| info.field(name)),
+    };
+    field.and_then(|field| field.get_attribute::<SerdeName>()).map_or(name, |renamed| renamed.0)
 }
 
 /// What a path calls an entry, if it can: a struct's `id` that's a string, or else its `name` (a zone's
 /// placements have IDs, M6 T8a, and an atmosphere volume has both, its ID being what stays put when it's renamed).
 #[must_use]
 pub fn name_of(entry: &dyn PartialReflect) -> Option<&str> {
-    let ReflectRef::Struct(fields) = through(entry).reflect_ref() else { return None };
+    let entry = through(entry);
+    if let Some(place) = entry.try_downcast_ref::<crate::graph_layout::NodePlace>() {
+        return Some(&place.node);
+    }
+    let ReflectRef::Struct(fields) = entry.reflect_ref() else { return None };
     let text = |field: &str| fields.field(field)?.try_downcast_ref::<String>().map(String::as_str);
     text("id").or_else(|| text("name"))
 }
@@ -524,8 +535,12 @@ fn is_newtype_variant(value: &dyn PartialReflect) -> bool {
 
 /// The Rust name of the field of `value` its text calls `written`, or `written` if none is renamed so.
 fn rust_name<'v>(value: &'v dyn PartialReflect, written: &'v str) -> &'v str {
-    if let Some(TypeInfo::Struct(info)) = value.get_represented_type_info() {
-        for field in info.iter() {
+    let fields = match value.get_represented_type_info() {
+        Some(TypeInfo::Struct(info)) => Some(info.iter()),
+        _ => struct_variant(value).map(StructVariantInfo::iter),
+    };
+    if let Some(fields) = fields {
+        for field in fields {
             if field.get_attribute::<SerdeName>().is_some_and(|renamed| renamed.0 == written) {
                 return field.name();
             }
@@ -576,7 +591,7 @@ pub fn inside_some<'n>(node: &'n Node, source: &str) -> &'n Node {
     }
 }
 
-fn is_named(text: &str, name: &str) -> bool {
+pub(crate) fn is_named(text: &str, name: &str) -> bool {
     leading_name(text) == Some(name)
 }
 
@@ -615,13 +630,7 @@ pub fn place<'n>(
         let next = child(value, step).ok_or_else(|| no_such_path(path, taken))?;
         let found = match step {
             Step::Some => Some(inside_some(node, source)),
-            Step::Field(name) => {
-                let written = match value.reflect_ref() {
-                    ReflectRef::Struct(_) => written_name(value, name),
-                    _ => name.as_str(),
-                };
-                field_text(node, value, written)
-            }
+            Step::Field(name) => field_text(node, value, written_name(value, name)),
             Step::Index(at) => node.items().get(*at),
             Step::Key(key) => {
                 let ReflectRef::List(list) = value.reflect_ref() else {
@@ -852,13 +861,33 @@ fn leaf_agrees(value: &dyn PartialReflect, text: &str) -> bool {
         return ron::from_str::<f64>(text)
             .is_ok_and(|read| read.to_bits() == value.to_bits() || (read.is_nan() && value.is_nan()));
     }
-    read_as!(u8, u16, u32, u64, usize, i8, i16, i32, i64, bool, String);
+    read_as!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, bool, char, String);
     true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_struct_variant_uses_its_serialized_field_name_and_checks_its_character() {
+        #[derive(bevy_reflect::Reflect)]
+        enum Mark {
+            Letter {
+                #[reflect(@SerdeName("as_written"))]
+                symbol: char,
+            },
+        }
+        let value = Mark::Letter { symbol: 'a' };
+        let source = "Letter(as_written: 'a')";
+        let tree = crate::text::scan(source).expect("a variant");
+        agreement(&value, &tree, source).expect("the field and letter agree");
+        let rust: PropertyPath = "symbol".parse().expect("a field");
+        assert_eq!(named(&value, &"as_written".parse().expect("written")), Ok(rust.clone()));
+        let (field, taken) = place(&value, &tree, source, &rust).expect("a field");
+        assert_eq!((field.text(source), taken), ("'a'", 1));
+        assert!(agreement(&value, &tree, "Letter(as_written: 'b')").is_err());
+    }
 
     #[test]
     fn primitive_agreement_preserves_the_debug_float_oracle() {

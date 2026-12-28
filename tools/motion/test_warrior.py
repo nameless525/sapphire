@@ -1,5 +1,6 @@
 """The offline solver requires NumPy. Run these checks with tools/motion/requirements.txt installed."""
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +29,47 @@ class WarriorTests(unittest.TestCase):
         warrior.check_approach("swipe", 60)
         with self.assertRaisesRegex(ValueError, "swipe-cuff-approach.*tick 61"):
             warrior.samples("swipe", lambda: (61, None))
+
+    def test_rebuilt_guard_matches_the_archive_and_reproduces_the_swipe(self):
+        import guard_clearance
+        import guard_geometry
+        import warrior
+        rebuilt = guard_geometry.rebuild()
+        guard_geometry.check(rebuilt)
+        with patch.object(guard_clearance, "_geometry", return_value=rebuilt):
+            made = warrior.ron("swipe", *warrior.CLIPS["swipe"])
+            self.assertEqual(made, (warrior.FOLDER / "swipe.keypose.ron").read_text())
+        rebuilt["table"][0, 0, 0] += .01
+        with self.assertRaisesRegex(AssertionError, "stale table"):
+            guard_geometry.check(rebuilt)
+
+    def test_invalid_arm_and_approach_samples_fail_before_solving(self):
+        import guard_clearance
+        import warrior
+        for file, clip, tick in [("fall-carry-arm.json", "knockdown", 78),
+                                 ("swipe-return-arm.json", "swipe", 60)]:
+            path = Path(__file__).with_name(file)
+            track = json.loads(path.read_text())
+            track[tick if isinstance(track, list) else str(tick)][0] = [0, 0, 0, 0]
+            with patch.object(guard_clearance.json, "loads", return_value=track):
+                with self.assertRaisesRegex(ValueError, f"{file} invalid sample at tick {tick}"):
+                    warrior.samples(clip, lambda: (tick, None))
+        broken = {**guard_clearance._swipe_track(), "42": [1, [], [], [], []]}
+        with patch.object(guard_clearance, "_swipe_track", return_value=broken):
+            with self.assertRaisesRegex(ValueError, "swipe-cuff-approach.*invalid sample at tick 42"):
+                warrior.samples("swipe", lambda: (60, None))
+
+    def test_a_late_stale_track_does_not_publish_earlier_clips(self):
+        import guard_geometry
+        import warrior
+        with tempfile.TemporaryDirectory() as folder, patch.object(warrior, "FOLDER", Path(folder)):
+            clips = {"guard": (None, "first"), "death": (None, "last")}
+            with patch.object(warrior, "CLIPS", clips), patch("sys.argv", ["warrior.py", "--write"]), \
+                    patch.object(guard_geometry, "check"), patch.object(guard_geometry, "rebuild"), \
+                    patch.object(warrior, "ron", side_effect=["changed", ValueError("stale")]):
+                with self.assertRaisesRegex(ValueError, "stale"):
+                    warrior.main()
+            self.assertEqual(list(warrior.FOLDER.iterdir()), [])
 
     def test_move_timing_and_sword_path_ignore_layout(self):
         import warrior

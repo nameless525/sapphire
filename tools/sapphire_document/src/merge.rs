@@ -40,7 +40,7 @@ use bevy_reflect::{
 
 use crate::binary::BinaryKind;
 use crate::document::{self, Document, Refused};
-use crate::kinds::{Kind, Schema, registry_of};
+use crate::kinds::{Kind, Schema};
 use crate::layout;
 use crate::path::{PropertyPath, Step};
 use crate::text::{self, Node};
@@ -202,7 +202,7 @@ pub(crate) fn by_path<T>(kind: Kind, schema: Schema<T>, base: &str, ours: &str, 
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
-    let registry = Arc::new(registry_of::<T>());
+    let registry = kind.registry();
     let open = |text: &str| Document::open(text.to_owned(), schema, Arc::clone(&registry));
     let lines = |why: String| by_lines(base, ours, theirs, why, Some(kind));
     // Versions first: an older version may not read as the newer's text says, and that's the reason to give.
@@ -237,7 +237,9 @@ where
             return lines(format!("their edit of `{}` doesn't go back on the base ({why})", edit.touches()));
         }
     }
-    if remade.value() != theirs_document.value() {
+    if remade.value() != theirs_document.value()
+        || !same_float_bits(root_of(&remade), root_of(theirs_document))
+    {
         return lines("their edits by path don't remake their side".to_owned());
     }
 
@@ -268,9 +270,12 @@ where
     // What they changed beside their values (comments, layout), carried by lines onto ours.
     if remade.text() != theirs {
         let carried = lines::merge(remade.text(), merged.text(), theirs);
-        let reads_alike = carried.conflicts.is_empty() && open(&carried.text).value() == merged.value();
-        if reads_alike {
-            merged = open(&carried.text);
+        let candidate = carried.conflicts.is_empty().then(|| open(&carried.text));
+        if let Some(candidate) = candidate
+            && candidate.value() == merged.value()
+            && same_float_bits(root_of(&candidate), root_of(&merged))
+        {
+            merged = candidate;
         } else {
             notes.push(
                 "their edits of comments and layout beside the values they changed weren't carried: they meet \
@@ -579,6 +584,28 @@ fn edits(
     Ok(found)
 }
 
+/// PartialEq identifies +0 and -0 even inside a struct or a list. After an equality
+/// check, verify the bits of the floats the walker can reach as well.
+fn same_float_bits(a: &dyn PartialReflect, b: &dyn PartialReflect) -> bool {
+    let (a, b) = (walk::through(a), walk::through(b));
+    if let (Some(a), Some(b)) = (a.try_downcast_ref::<f32>(), b.try_downcast_ref::<f32>()) {
+        return a.to_bits() == b.to_bits();
+    }
+    if let (Some(a), Some(b)) = (a.try_downcast_ref::<f64>(), b.try_downcast_ref::<f64>()) {
+        return a.to_bits() == b.to_bits();
+    }
+    match (walk::shape(a), walk::shape(b)) {
+        (Shape::Fields(a), Shape::Fields(b)) => {
+            a.len() == b.len() && a.into_iter().zip(b).all(|(a, b)| same_float_bits(a.value, b.value))
+        }
+        (Shape::Items(a), Shape::Items(b)) => {
+            a.len() == b.len() && a.into_iter().zip(b).all(|(a, b)| same_float_bits(a, b))
+        }
+        (Shape::Leaf, Shape::Leaf) => true,
+        _ => false,
+    }
+}
+
 struct Differ<'s, 'a> {
     side: &'s Spelled<'a>,
     registry: &'s TypeRegistry,
@@ -594,7 +621,7 @@ impl Differ<'_, '_> {
         found: &mut Vec<Edit>,
     ) -> Result<(), ValueTextError> {
         let (base, side) = (walk::through(base), walk::through(side));
-        if base.reflect_partial_eq(side) == Some(true) {
+        if base.reflect_partial_eq(side) == Some(true) && same_float_bits(base, side) {
             return Ok(());
         }
         match (walk::variant(base), walk::variant(side)) {

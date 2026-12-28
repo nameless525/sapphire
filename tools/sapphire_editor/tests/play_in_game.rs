@@ -82,7 +82,7 @@ fn stand_in_game() {
                 std::thread::sleep(Duration::from_millis(5));
             }
             fs::write(env::var_os("SAPPHIRE_TEST_RECORDING").unwrap(), b"finished").unwrap();
-    }
+        }
 
         None if how == "early" => {}
         None if how == "hang" => std::thread::sleep(PATIENCE),

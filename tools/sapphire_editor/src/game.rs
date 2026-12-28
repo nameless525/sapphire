@@ -20,6 +20,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,6 +58,8 @@ pub enum GameTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         keep: Option<PathBuf>,
     },
+    /// A headless script's finite scenario. Wait for the sandbox to finish and flush its own recording.
+    Record { name: String, script: String, ticks: NonZeroU32, keep: PathBuf },
     /// The arena's fight, the playable character against an enemy, with its cues, by a script of the game's:
     /// `--arena --fight --script <script> --cues`. Both fighters' graphs take edits there, which a recorded
     /// scenario's fight, on its bound stock content, refuses.
@@ -68,6 +71,7 @@ impl fmt::Display for GameTarget {
         match self {
             Self::Zone(stem) => write!(f, "zone {stem}"),
             Self::Scenario { name, script, .. } => write!(f, "scenario {name} by {script}"),
+            Self::Record { name, script, ticks, .. } => write!(f, "{name} by {script} for {ticks} ticks"),
             Self::Arena { script } => write!(f, "the arena's fight by {script}"),
         }
     }
@@ -132,9 +136,13 @@ impl Launcher for Sandbox {
             GameTarget::Zone(stem) => {
                 command.args(["--zone", stem]);
             }
-            GameTarget::Scenario { name, script, .. } => {
+            GameTarget::Scenario { name, script, .. } | GameTarget::Record { name, script, .. } => {
                 command.arg("--record").arg(folder.join(RECORDING_FILE));
                 command.args(["--scenario", name, "--script", script, "--cues"]);
+                if let GameTarget::Record { ticks, .. } = target {
+                    // The offscreen desktop tier steps once per frame. Check the actual tick count on exit.
+                    command.args(["--tier", "desktop-low", "--frames"]).arg(ticks.to_string());
+                }
             }
             GameTarget::Arena { script } => {
                 command.args(["--arena", "--fight", "--script", script, "--cues"]);
@@ -266,20 +274,43 @@ impl Game {
     /// quit in time, or wrote none.
     pub fn stop_keeping(mut self, to: &Path) -> Result<(), String> {
         self.close_input();
+        self.wait_and_keep(to, QUIT_WAIT)
+    }
+
+    /// Keep stdin open for a finite run. The child exits after writing its last tick.
+    pub fn wait_and_keep(mut self, to: &Path, limit: Duration) -> Result<(), String> {
         let waited = sapphire_time::Stopwatch::start();
-        let quit = loop {
+        loop {
             match self.child.try_wait() {
-                Ok(Some(_)) => break true,
-                Ok(None) if waited.elapsed() < QUIT_WAIT => std::thread::sleep(Duration::from_millis(20)),
-                _ => break false,
+                Ok(Some(status)) if status.success() => break,
+                Ok(None) if waited.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+                result => {
+                    let why = match result {
+                        Ok(Some(status)) => status.to_string(),
+                        Ok(None) => format!("timed out after {} s", limit.as_secs()),
+                        Err(error) => error.to_string(),
+                    };
+                    let tail = log_tail(&self.log_path(), LOG_LINES).join("\n");
+                    return Err(format!("waiting for {}: {why}\n{tail}", self.target));
+                }
             }
-        };
-        if !quit {
-            return Err(format!("the game didn't quit within {} s, so it was killed", QUIT_WAIT.as_secs()));
         }
         let recording = self.folder.join(RECORDING_FILE);
         if !recording.is_file() {
             return Err("the game wrote no recording".to_owned());
+        }
+        if let GameTarget::Record { name, ticks, .. } = &self.target {
+            let bytes = fs::read(&recording).map_err(|error| error.to_string())?;
+            let replay =
+                sapphire_gameplay::replay::Replay::decode(&bytes).map_err(|error| error.to_string())?;
+            if replay.scenario() != name.as_str() || replay.ticks() != ticks.get() {
+                return Err(format!(
+                    "expected {}, got {} for {} ticks",
+                    self.target,
+                    replay.scenario(),
+                    replay.ticks()
+                ));
+            }
         }
         if let Some(folder) = to.parent().filter(|folder| !folder.as_os_str().is_empty()) {
             fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
@@ -365,6 +396,15 @@ mod tests {
             assert!(fight.iter().any(|arg| arg == wanted), "{wanted} in {fight:?}");
         }
         assert!(!fight.iter().any(|arg| arg == "--show"), "never a window");
+        assert!(!fight.iter().any(|arg| arg == "--frames"));
+        let finite = args(GameTarget::Record {
+            name: "editor-zone".to_owned(),
+            script: "into-the-yard".to_owned(),
+            keep: folder.join(RECORDING_FILE),
+            ticks: NonZeroU32::new(2400).unwrap(),
+        });
+        assert!(finite.windows(2).any(|pair| pair == ["--frames", "2400"]));
+        assert!(finite.windows(2).any(|pair| pair == ["--tier", "desktop-low"]));
         let zone = args(GameTarget::Zone("lantern_ward".to_owned()));
         assert!(zone.windows(2).any(|pair| pair == ["--zone", "lantern_ward"]), "{zone:?}");
         assert!(!zone.iter().any(|arg| arg == "--cues" || arg == "--record"), "no fight: {zone:?}");

@@ -34,7 +34,7 @@ use ::gltf::animation::util::ReadOutputs;
 use ::gltf::animation::{Channel, Interpolation, Property};
 use ::gltf::{Accessor, Document, Gltf};
 use glam::{Quat, Vec3};
-use sapphire_assets::clip::MAX_TICKS;
+use sapphire_assets::clip::{MAX_RATE, MAX_TICKS};
 use sapphire_assets::skeleton::{Joint, Skeleton};
 use sapphire_math::det;
 
@@ -92,6 +92,8 @@ impl fmt::Display for ChannelRef {
 /// Why an animation can't be sampled.
 #[derive(Debug, thiserror::Error)]
 pub enum ClipImportError {
+    #[error("a clip's sample rate must be 1 to {MAX_RATE} Hz, got {0}")]
+    Rate(u16),
     #[error("not a valid glTF 2.0 file")]
     Parse(#[source] ::gltf::Error),
     #[error(transparent)]
@@ -143,6 +145,8 @@ pub enum ClipImportError {
     Bvh(Box<import::bvh::BvhError>),
     #[error("animation {animation:?} has a time range from {begin} to {end} s, which no clip can hold")]
     TimeRange { animation: String, begin: f64, end: f64 },
+    #[error("animation {animation:?}: joint {joint:?} uses unsupported spherical FBX rotation")]
+    SphericalRotation { animation: String, joint: String },
     #[error("animation {animation:?}: joint {joint:?} isn't finite at tick {tick}")]
     NonFiniteSample { animation: String, joint: String, tick: usize },
     #[error(
@@ -358,6 +362,10 @@ enum Driven {
     },
 }
 
+pub(crate) fn check_rate(rate: u16) -> Result<(), ClipImportError> {
+    if (1..=MAX_RATE).contains(&rate) { Ok(()) } else { Err(ClipImportError::Rate(rate)) }
+}
+
 /// Samples animation `index` of a document with its `scene`, under `settings`. The result is ready
 /// for [`clip::cook`], its root motion lifted.
 pub(crate) fn sample(
@@ -379,6 +387,7 @@ fn sample_within(
     settings: &ClipSettings,
     budget: ClipBudget,
 ) -> Result<SampledClip, ClipImportError> {
+    check_rate(settings.rate)?;
     let name = names_of(document).swap_remove(index);
     let animation = document.animations().nth(index).expect("names and animations are one list");
     if animation.channels().next().is_none() {
@@ -399,7 +408,7 @@ fn sample_within(
             Property::Rotation => scene.joint_of_node.get(&node.index()).copied().map(Driven::Rotation),
             Property::Scale => scene.joint_of_node.get(&node.index()).copied().map(Driven::Scale),
             Property::MorphTargetWeights => {
-                let targets = node.mesh().map_or(0, |mesh| morph_targets(&mesh));
+                let targets = node.mesh().map_or(Ok(0), |mesh| super::morph_target_count(&mesh))?;
                 if targets == 0 {
                     return Err(ClipImportError::NoMorphTargets { at });
                 }
@@ -555,11 +564,6 @@ fn property_name(property: &Property) -> &'static str {
     }
 }
 
-/// How many morph targets a mesh's primitives have: its first's, as glTF has them all agree.
-fn morph_targets(mesh: &::gltf::Mesh<'_>) -> usize {
-    mesh.primitives().next().map_or(0, |primitive| primitive.morph_targets().len())
-}
-
 /// `channel`'s keys, every value checked. Its accessors and its counts are checked before a reader
 /// sees them.
 fn read_keys(
@@ -577,7 +581,8 @@ fn read_keys(
         Property::Translation | Property::Scale => (&accessors::ANIMATION_VEC3, 3),
         Property::Rotation => (&accessors::ANIMATION_ROTATION, 4),
         Property::MorphTargetWeights => {
-            let targets = channel.target().node().mesh().map_or(0, |mesh| morph_targets(&mesh));
+            let targets =
+                channel.target().node().mesh().map_or(Ok(0), |mesh| super::morph_target_count(&mesh))?;
             (&accessors::ANIMATION_WEIGHT, targets)
         }
     };

@@ -305,6 +305,20 @@ mod tests {
     }
 
     #[test]
+    fn a_one_cell_rise_cuts_to_the_nearer_row_on_each_side_of_midspan() {
+        let mut slope = square([4, 8], [0, 8], 32_000, Seam::HighX);
+        slope.corners[0][1] += 1;
+        slope.corners[3][1] += 1;
+        let (mesh, report) = sides(vec![slope], vec![square([8, 12], [3, 5], 32_000, Seam::LowX)]);
+        assert_eq!(report.cuts, 2);
+        // The long edge runs from z = 8 down to 0. Its cuts rise by 3/8 and 5/8 of a cell.
+        let corner = |at: usize| mesh.vertices[mesh.corners[at] as usize];
+        assert_eq!(corner(3), [8, 32_000, 5]);
+        assert_eq!(corner(4), [8, 32_001, 3]);
+        assert_eq!(mesh.neighbours[3], 1);
+    }
+
+    #[test]
     fn edges_that_end_alike_join_with_no_new_corner() {
         let (mesh, report) =
             sides(vec![square([4, 8], [0, 8], 0, Seam::HighX)], vec![square([8, 12], [0, 8], 0, Seam::LowX)]);

@@ -57,6 +57,10 @@ impl Editor {
 
     /// Starts a game on `target`, in place of any playing, on the editor's cook.
     pub(super) fn play_in_game(&mut self, target: &GameTarget) {
+        if matches!(target, GameTarget::Record { .. }) && self.in_frame {
+            self.refuse("a fixed-length recording needs a headless script");
+            return;
+        }
         if !self.in_frame && !self.finish_game_save() {
             return;
         }
@@ -112,15 +116,23 @@ impl Editor {
                 None => Err("no dev sandbox to play in: --game names one".to_owned()),
             },
         };
-        match started {
-            Ok(game) => {
+        match (started, target) {
+            (Ok(game), GameTarget::Record { keep, .. }) => {
+                if self.link_before_game.is_some() {
+                    self.link_back();
+                }
+                game.wait_and_keep(keep, GAME_STARTUP + GAME_ANSWER)?;
+                self.say(Notice { text: format!("recorded {target} at {}", keep.display()), trouble: false });
+                Ok(())
+            }
+            (Ok(game), _) => {
                 self.reserve_game_link();
                 self.game = Some(game);
                 self.game_died = None;
                 self.say(Notice { text: format!("playing {target} in the game"), trouble: false });
                 Ok(())
             }
-            Err(why) => {
+            (Err(why), _) => {
                 if self.link_before_game.is_some() {
                     self.link_back();
                 }
@@ -460,6 +472,10 @@ impl Editor {
         }
         self.finish_cooks();
         self.start_waiting_game()?;
+        if self.game.is_none() {
+            // A finite recording already finished and released the link.
+            return Ok(());
+        }
         let started = Stopwatch::start();
         loop {
             self.link.poll();

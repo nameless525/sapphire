@@ -80,6 +80,8 @@ fn an_fbx_samples_to_what_its_gltf_twin_does() {
     }
 
     assert_eq!(names_of(&clips.scene).len(), gltf_clips.len());
+    let zero = ClipSettings { rate: 0, ..ClipSettings::default() };
+    assert!(matches!(clips.sample(0, &zero), Err(ClipImportError::Rate(0))));
     // The turn between a joint's two sets of axes, which is all a rotation may differ by.
     let mut axes: Vec<Option<Quat>> = vec![None; clips.joints().len()];
     for (index, name) in names_of(&clips.scene).iter().enumerate() {
@@ -627,5 +629,51 @@ fn a_channel_with_an_in_between_drives_each_shape_by_its_share() {
             half[tick],
             full[tick]
         );
+    }
+}
+
+#[test]
+fn reversed_take_bounds_and_spherical_rotation_are_diagnosed() {
+    let (tracks, links) =
+        curves(200, 100, "Lcl Rotation", &[(0.0, 0.0), (1.0, 90.0)], &[(0.0, 0.0)], &[(0.0, 0.0)]);
+    let sample = |order: u8, range| {
+        let props = format!(
+            r#"            P: "RotationActive", "bool", "", "",1
+            P: "RotationOrder", "enum", "", "",{order}
+            P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,0
+"#
+        );
+        let bytes = one_node(
+            &(model(100, "Arm", &props) + &tracks),
+            &format!("\tC: \"OO\",100,0\n{links}"),
+            Some(range),
+        );
+        FbxClips::import(&bytes, false).unwrap().sample(0, &ClipSettings::default())
+    };
+    assert_eq!(sample(0, (0.5, 0.5)).unwrap().ticks, 60);
+    assert_eq!(sample(0, (0.25, 0.5)).unwrap().ticks, 15);
+    assert!(matches!(sample(0, (0.5, 0.25)), Err(ClipImportError::TimeRange { .. })));
+    assert!(
+        matches!(sample(6, (0.0, 1.0)), Err(ClipImportError::SphericalRotation { joint, .. }) if joint.contains("Arm"))
+    );
+}
+
+#[test]
+fn a_collapsed_fbx_transform_is_diagnosed_before_shape_deltas() {
+    let raw = String::from_utf8(morphing_mesh(&[(0.0, 0.0), (1.0, 50.0)])).unwrap();
+    let flat = raw.replace(
+        "\t\tVersion: 232",
+        r#"        Version: 232
+        Properties70: {
+            P: "Lcl Scaling", "Lcl Scaling", "", "A",0,1,1
+        }"#,
+    );
+    for source in
+        [flat.clone(), flat.replace("Indexes: *1", "Normals: *3 { a:0.1,0,0 }\n        Indexes: *1")]
+    {
+        assert!(matches!(
+            crate::import::fbx::import_slice(source.as_bytes()),
+            Err(FbxImportError::DegenerateTransform { .. })
+        ));
     }
 }

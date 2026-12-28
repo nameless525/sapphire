@@ -168,6 +168,69 @@ fn figure(side: u32, slots: usize, joints: usize) -> Vec<u8> {
 }
 
 #[test]
+fn malformed_materials_do_not_hide_independent_budget_findings() {
+    use crate::content_check::{Options, content_check};
+
+    let tree = Tree::new("bad_material");
+    tree.source(
+        "a.glb",
+        &figure(4, 1, 70),
+        ImportSettings::Gltf(MeshSettings::default()),
+        role(Role::Ambient),
+    );
+    let texture = tree.texture("map.png", 4, MaxSize::NONE, None);
+    let source = "panel.material.ron";
+    tree.material(source, texture);
+    let path = tree.root().join(source);
+    let good = fs::read(&path).unwrap();
+    fs::write(&path, "(").unwrap();
+    let report = tree.check();
+    assert_eq!(report.of(source, Rule::MaterialDocument).count(), 1);
+    assert_eq!(report.of("a.glb", Rule::Joints).count(), 2);
+    let out = TempDir::new("material_check_out");
+    let options =
+        Options { source: tree.root(), out: out.path(), cook: Cook::Desktop, cache: None, locked: true };
+    let checked = content_check(&options, &[]).unwrap();
+    assert!(checked.problems.iter().any(|problem| problem.document.ends_with(source)));
+    assert!(
+        checked
+            .problems
+            .iter()
+            .any(|problem| problem.document.ends_with("a.glb") && problem.message.contains("joints"))
+    );
+    fs::write(&path, good).unwrap();
+    let repaired = tree.check();
+    assert_eq!(repaired.of(source, Rule::MaterialDocument).count(), 0);
+    assert_eq!(repaired.of("a.glb", Rule::Joints).count(), 2);
+}
+
+#[test]
+fn scratch_mesh_facts_replace_only_the_matching_target_import() {
+    let tree = Tree::new("reuse_cooked_role");
+    let id = tree.source(
+        "a.glb",
+        &figure(4, 1, 70),
+        ImportSettings::Gltf(MeshSettings::default()),
+        role(Role::Ambient),
+    );
+    let expected = tree.check();
+    assert_eq!(expected.of("a.glb", Rule::Joints).count(), 2);
+    let out = TempDir::new("role_check_out");
+    for cook in Cook::ALL {
+        let options = CookOptions { cook, cache: None, locked: true, editor: false };
+        let cooked = cook_dir(tree.root(), &out.path().join(cook.name()), &options).unwrap();
+        let (report, work) = after_cook(tree.root(), cook, &cooked).unwrap();
+        assert_eq!(report, expected);
+        assert_eq!(work.meshes.anew, 1);
+        let mesh = cooked.assets.iter().find(|asset| asset.id == id).unwrap();
+        fs::write(&mesh.output, b"changed").unwrap();
+        let (report, work) = after_cook(tree.root(), cook, &cooked).unwrap();
+        assert_eq!(report, expected);
+        assert_eq!(work.meshes.anew, 2);
+    }
+}
+
+#[test]
 fn a_figure_over_its_role_s_row_fails_each_row_by_name_on_each_cook() {
     let tree = Tree::new("rows");
     // 2 × 46² = 4,232 triangles, over the ambient row's 4,000 on desktop; 71 joints (the chain's 70 and
@@ -1448,8 +1511,16 @@ fn fixing_unused_terrain_invalidates_the_cached_check() {
         let report = cook_dir(tree.root(), &out, &options).unwrap();
         let audit = audit::write(tree.root(), &out, cook, cache, &report).unwrap();
         let idx = index::write(tree.root(), &out, cook, cache, &report, &audit.audit).unwrap();
-        let summary = index::AssetIndex::read(&idx.path).unwrap().check;
-        (summary.errors, summary.passes, idx.checked.is_some())
+        let index = index::AssetIndex::read(&idx.path).unwrap();
+        let errors = index
+            .source_findings
+            .get(&doc.path)
+            .into_iter()
+            .flatten()
+            .filter(|finding| finding.severity == "error" && finding.waived.is_none())
+            .count();
+        assert_eq!(errors, index.check.errors as usize, "{:?}", index.source_findings);
+        (index.check.errors, index.check.passes, idx.checked.is_some())
     };
     fs::write(tree.root().join(&doc.path), damaged).unwrap();
     assert!(build(true).0 > 0);

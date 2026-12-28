@@ -801,6 +801,7 @@ fn a_none_warns_on_every_cook_cached_or_not() {
             warning.starts_with("cooks no ragdoll profile, so its kinds play their authored defeats: "),
             "{status:?}: {warning}"
         );
+        assert!(warning.contains("maps leftFoot and leftToes to joint "), "{status:?}: {warning}");
         let bytes = aligned(&fs::read(&profile.output).unwrap());
         assert!(CookedRagdoll::read(&bytes).unwrap().bodies.is_empty(), "{status:?}: the cook's none");
         let others: Vec<_> = report.assets.iter().filter(|asset| asset.warning.is_some()).collect();

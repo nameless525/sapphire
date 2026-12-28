@@ -65,13 +65,13 @@ pub const FILE_NAME: &str = "index.json";
 
 /// The index's format, which [`AssetIndex::version`] holds: bump it whenever a field changes, a field of the
 /// audit's records it embeds included ([`MaterialAudit`], [`ChainAudit`], [`SlotAudit`], [`CookedLevel`]).
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The indexer, as cache keys know it. Bump its version whenever the index changes for the same cook. What
 /// it holds of the audit's, the check's and packing's is keyed by theirs ([`audit::AUDITOR`];
 /// [`check::CHECKER`] and the check's [`check::ROWS`]; [`pack::PACKER`] for each entry's pack, and packing's
 /// reach for what an entry uses and what uses it).
-pub const INDEXER: Stage = Stage { name: "asset index", version: 2 };
+pub const INDEXER: Stage = Stage { name: "asset index", version: 3 };
 
 /// The stages whose output an index holds, as its key has them.
 const STAGES: [Stage; 5] = [INDEXER, audit::AUDITOR, check::CHECKER, pack::PACKER, pack::REACH];
@@ -91,6 +91,8 @@ pub struct AssetIndex {
     /// Assets and their cooked bytes by the pack they go in (cooked, not as the pack compresses them).
     pub packs: BTreeMap<String, Totals>,
     pub check: CheckSummary,
+    /// Findings for sources with no primary asset, by path relative to the source root.
+    pub source_findings: BTreeMap<String, Vec<CheckFinding>>,
     /// Every asset the cook made.
     pub assets: BTreeMap<AssetId, IndexedAsset>,
 }
@@ -474,6 +476,21 @@ pub fn index(
         }
     }
 
+    // Assign each finding once. Terrain documents, for example, need no asset of their own.
+    let mut source_findings: BTreeMap<String, Vec<CheckFinding>> = BTreeMap::new();
+    for finding in &checked.findings {
+        source_findings.entry(finding.source.clone()).or_default().push(CheckFinding {
+            rule: finding.rule.name().to_owned(),
+            severity: match finding.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            }
+            .to_owned(),
+            cook: finding.cook.map(CookName::from),
+            message: finding.message.clone(),
+            waived: finding.waived.clone(),
+        });
+    }
     let mut entries = BTreeMap::new();
     for asset in &report.assets {
         let kind = pack::kind(&asset.output);
@@ -499,7 +516,10 @@ pub fn index(
             }
             _ => None,
         };
-        let check = (!part).then(|| check_entry(&checked, &source, own[&asset.id])).flatten();
+        let check = own.get(&asset.id).and_then(|asset| {
+            let findings = source_findings.remove(&source).unwrap_or_default();
+            check_entry(&checked, &source, asset, findings)
+        });
         let uses = uses_of(asset.id);
         let entry = IndexedAsset {
             kind: kind.map_or("unknown", AssetKind::name).to_owned(),
@@ -545,6 +565,7 @@ pub fn index(
         kinds,
         packs,
         check: summary,
+        source_findings,
         assets: entries,
     };
     Ok((index, work))
@@ -614,6 +635,7 @@ fn check_entry(
     checked: &check::Report,
     source: &str,
     asset: &crate::meta::SourceAsset,
+    findings: Vec<CheckFinding>,
 ) -> Option<CheckEntry> {
     // A variant (M6 C9) is judged at its base's role, which its own sidecar doesn't name.
     let judged = checked.meshes.iter().find(|judged| judged.source == source);
@@ -634,22 +656,6 @@ fn check_entry(
                 slots: measured.limits.slots,
                 map: measured.limits.map,
             },
-        })
-        .collect();
-    let findings: Vec<CheckFinding> = checked
-        .findings
-        .iter()
-        .filter(|finding| finding.source == source)
-        .map(|finding| CheckFinding {
-            rule: finding.rule.name().to_owned(),
-            severity: match finding.severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-            }
-            .to_owned(),
-            cook: finding.cook.map(CookName::from),
-            message: finding.message.clone(),
-            waived: finding.waived.clone(),
         })
         .collect();
     (role.is_some() || !findings.is_empty()).then_some(CheckEntry { role, cooks, findings })

@@ -121,7 +121,7 @@ impl Mark {
 /// What a [`Mark`] holds, by the kind of document it's of.
 #[derive(Clone, Debug)]
 pub(crate) enum Marked {
-    /// Where a text stood in the gesture under way (M6 T12d): the gesture's serial and how many changes it had
+    /// Where a text stood in the gesture under way (M6 T12d): the prefix identifier and how many changes it had
     /// logged, so taking it back undoes the changes logged since, to the text and the records, never a copy of
     /// either. `None` with no gesture under way, which takes nothing back.
     Text(Option<(u64, usize)>),
@@ -202,9 +202,17 @@ struct Gesture {
     /// Every change of the text since the outermost [`Document::together`] under way began, oldest first, with what
     /// it did to the records (M6 T12d): what a [`Mark`] is taken back along. Let go when that returns, so a drag of
     /// a thousand frames holds one frame's.
-    logged: Vec<(Change, Option<Absorbed>)>,
+    logged: Vec<(u64, Change, Option<Absorbed>)>,
     /// How many [`Document::hold_log`]s are under way: the log is let go when the last of them is.
     held: usize,
+}
+
+impl Gesture {
+    /// The empty prefix belongs to this log. A nonempty prefix ends at a unique text revision,
+    /// even if a rollback and a new edit reused the same position in the log.
+    fn prefix_id(&self, len: usize) -> u64 {
+        if len == 0 { self.serial } else { self.logged[len - 1].0 }
+    }
 }
 
 /// The next [`Gesture::serial`].
@@ -221,6 +229,9 @@ pub struct RefusedRecord {
 /// What came of taking a file that changed on disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rebased {
+    /// The new undo step for each original step, in order. A spelling already on disk can
+    /// replay successfully without making a step.
+    pub steps: Vec<Option<StepId>>,
     /// Unsaved records that landed on the new text.
     pub kept: usize,
     /// Those that didn't.
@@ -438,6 +449,7 @@ where
         let parsed = self.ready()?;
         let value = walk::get(parsed.value.as_partial_reflect(), list)?;
         match value.reflect_ref() {
+            ReflectRef::List(items) if at >= items.len() => Err(wrong_type(list, "no such entry")),
             ReflectRef::List(items) => Ok(list.join(walk::step_to_entry(items, at))),
             _ => Err(wrong_type(list, "it isn't a list")),
         }
@@ -928,21 +940,27 @@ where
         }
         let moved = items.remove(from);
         items.insert(to, moved);
-        let (node, taken) =
-            walk::place(parsed.value.as_partial_reflect(), body(&parsed.tree), &self.text, list)?;
-        if taken != list.steps().len() {
-            return Err(wrong_type(list, "the file doesn't write it"));
-        }
+        let old_root = parsed.value.as_partial_reflect();
+        let (node, taken) = walk::place(old_root, body(&parsed.tree), &self.text, list)?;
         let mut patch = RonPatch::new(&self.text, &self.registry);
-        patch.reorder_item(node, from, to);
+        if taken == list.steps().len() {
+            patch.reorder_item(node, from, to);
+        } else {
+            let written = list.prefix(taken);
+            patch.diff(
+                node,
+                walk::get(old_root, &written)?,
+                walk::get(expected.as_partial_reflect(), &written)?,
+            )?;
+        }
         let splices = patch.into_splices();
-        let (parsed, next, _) = self.check_splices(&splices, &expected, list)?;
+        let (parsed, next, comments_lost) = self.check_splices(&splices, &expected, list)?;
         let record = ChangeRecord {
             path: list.clone(),
             op: Op::Reorder { from, to },
             old: None,
             new: None,
-            comments_lost: 0,
+            comments_lost,
             rewrote_whole: false,
             guard,
             guard_absorbed: false,
@@ -995,22 +1013,21 @@ where
         if spans::timed(Part::Compare, || parsed.value != *expected) {
             return Err(Refused::Disagrees { path: path.to_string() });
         }
-        let lost = splices
-            .iter()
-            .map(|splice| {
-                let mut kept = text::comments(&splice.text);
-                text::comments(&self.text[splice.range.clone()])
-                    .into_iter()
-                    .filter(|comment| match kept.iter().position(|candidate| candidate == comment) {
-                        Some(at) => {
-                            kept.remove(at);
-                            false
-                        }
-                        None => true,
-                    })
-                    .count()
-            })
-            .sum();
+        // A reorder may move a comment from one splice to another. Count exact matches
+        // across the edit, accounting for repeated comments individually.
+        let mut kept = std::collections::BTreeMap::<_, usize>::new();
+        for comment in splices.iter().flat_map(|splice| text::comments(&splice.text)) {
+            *kept.entry(comment).or_default() += 1;
+        }
+        let mut lost = 0;
+        for splice in splices {
+            for comment in text::comments(&self.text[splice.range.clone()]) {
+                match kept.get_mut(comment) {
+                    Some(count) if *count > 0 => *count -= 1,
+                    _ => lost += 1,
+                }
+            }
+        }
         Ok((parsed, next, lost))
     }
 
@@ -1034,7 +1051,7 @@ where
         match &mut self.gesture {
             Some(gesture) => {
                 let absorbed = absorb(&mut gesture.records, record);
-                gesture.logged.push((change, Some(absorbed)));
+                gesture.logged.push((self.revision, change, Some(absorbed)));
             }
             None => self.push_step(HistoryStep { label: label.to_owned(), change, records: vec![record] }),
         }
@@ -1184,21 +1201,24 @@ where
     /// Where the text stands in the gesture under way, now: no copy of the text or the records (M6 T12d).
     #[must_use]
     pub fn mark(&self) -> Mark {
-        Mark(Marked::Text(self.gesture.as_ref().map(|gesture| (gesture.serial, gesture.logged.len()))))
+        Mark(Marked::Text(self.gesture.as_ref().map(|gesture| {
+            let len = gesture.logged.len();
+            (gesture.prefix_id(len), len)
+        })))
     }
 
     /// Takes the text and the gesture's records back to `mark`, inside the gesture it was made in, as
     /// [`Self::together`] does when its edit fails: the changes the gesture logged since, undone newest first, so
     /// both are the mark's byte for byte. A gesture that has ended since keeps what it did, as does one whose log was
-    /// let go since (when the outermost [`Self::together`] under way returned): nothing is taken back.
+    /// released or whose marked prefix was discarded by an earlier rollback.
     pub fn roll_back(&mut self, mark: Mark) {
-        let Marked::Text(Some((serial, logged))) = mark.0 else { return };
-        let Some(gesture) = self.gesture.as_mut().filter(|gesture| gesture.serial == serial) else { return };
-        if gesture.logged.len() <= logged {
+        let Marked::Text(Some((prefix, logged))) = mark.0 else { return };
+        let Some(gesture) = &mut self.gesture else { return };
+        if gesture.logged.len() <= logged || gesture.prefix_id(logged) != prefix {
             return;
         }
         let mut text = std::mem::take(&mut self.text);
-        for (change, absorbed) in gesture.logged.drain(logged..).rev() {
+        for (_, change, absorbed) in gesture.logged.drain(logged..).rev() {
             text = change.undo(&text).expect("a gesture's changes are undone in the order they were made");
             if let Some(absorbed) = absorbed {
                 absorbed.take_back(&mut gesture.records);
@@ -1255,6 +1275,11 @@ where
         let mut steps: Vec<HistoryStep> = self.undo[saved..].iter().map(|held| held.step.clone()).collect();
         steps.extend(self.gesture_step());
         Some(steps)
+    }
+
+    pub(crate) fn unsaved_ids(&self) -> Vec<StepId> {
+        let Some(saved) = self.saved_at.filter(|saved| *saved <= self.undo.len()) else { return Vec::new() };
+        self.undo[saved..].iter().map(|held| held.id).collect()
     }
 
     /// Where [`Self::unsaved`] stands short of a gesture under way: `None` where it can't say.
@@ -1322,15 +1347,20 @@ where
 
     /// Replaces the text, read again: a change a gesture under way logs ([`Gesture::logged`]).
     fn set_raw_text(&mut self, text: String) {
-        if let Some(gesture) = &mut self.gesture {
-            gesture.logged.push((Change::between(&self.text, &text), None));
-        }
+        let change = self.gesture.as_ref().map(|_| Change::between(&self.text, &text));
         self.replace_text(text);
+        if let (Some(gesture), Some(change)) = (&mut self.gesture, change) {
+            gesture.logged.push((self.revision, change, None));
+        }
     }
 
     /// [`Self::set_raw_text`], logging nothing: what a roll back along the log does.
     fn replace_text(&mut self, text: String) {
         let next = read(&text, self.schema);
+        self.install_text(text, next);
+    }
+
+    fn install_text(&mut self, text: String, next: Result<Parsed<T>, ReadFailure>) {
         if let Ok(parsed) = std::mem::replace(&mut self.parsed, next) {
             self.last_good = Some(parsed.value);
         }
@@ -1368,7 +1398,7 @@ where
         }
         self.end_gesture();
         self.push_step(external_step(label, &self.text, &text));
-        self.set_raw_text(text);
+        self.install_text(text, Ok(read));
         Ok(Outcome::Changed)
     }
 
@@ -1395,17 +1425,38 @@ where
             }
             _ => Vec::new(),
         };
-        for step in unsaved.iter().rev() {
-            self.set_raw_text(step.change.undo(&self.text).expect("undo runs in the order it was done"));
+        if !unsaved.is_empty() {
+            // Intermediate undo texts are never observed. Read the base once so it
+            // remains the last good value if the incoming file fails to parse.
+            let mut base = std::mem::take(&mut self.text);
+            for step in unsaved.iter().rev() {
+                base = step.change.undo(&base).expect("undo runs in the order it was done");
+            }
+            self.replace_text(base);
         }
         self.push_step(external_step("the file changed on disk", &self.text, &disk));
         self.set_raw_text(disk.clone());
         self.disk = disk.into_bytes();
         self.saved_at = Some(self.undo.len());
-        let mut rebased = Rebased { beneath: was_dirty && unsaved.is_empty(), ..Rebased::default() };
+        let beneath = was_dirty && unsaved.is_empty();
+        self.replay_steps(unsaved, beneath)
+    }
+
+    /// Try the records on a fresh copy of the incoming text, leaving undo and the original text intact.
+    pub(crate) fn preview_rebase(&self, disk: &str) -> Rebased {
+        let steps = self.unsaved().unwrap_or_default();
+        if steps.is_empty() || steps.iter().any(|step| step.records.is_empty()) {
+            return Rebased { beneath: self.is_dirty(), ..Rebased::default() };
+        }
+        Self::open(disk.to_owned(), self.schema, Arc::clone(&self.registry)).replay_steps(steps, false)
+    }
+
+    fn replay_steps(&mut self, unsaved: Vec<HistoryStep>, beneath: bool) -> Rebased {
+        let mut rebased = Rebased { beneath, ..Rebased::default() };
         for step in unsaved {
             let HistoryStep { label, records, .. } = step;
             // A step goes back as one step.
+            let before = self.undo_id();
             self.begin_gesture(&label);
             let mut checked = std::collections::HashSet::new();
             for record in records {
@@ -1432,6 +1483,7 @@ where
                 }
             }
             self.end_gesture();
+            rebased.steps.push(self.undo_id().filter(|id| Some(*id) != before));
         }
         rebased
     }

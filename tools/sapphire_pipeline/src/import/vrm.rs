@@ -104,7 +104,8 @@ use crate::skeleton::JointCap;
 /// anime eyes' layers (M1 C6). 2: MToon's rim maps onto the depth-offset rim's Fresnel gate and
 /// light gate (M1 C5).
 /// 7: colors decode and MToon's rim and outline compute through `sapphire_math::det` (M4 C3).
-pub const IMPORTER: Stage = Stage { name: "vrm", version: (7 << 16) | gltf_import::IMPORTER.version };
+/// 8: retain the individual nodes addressed by VRM 1.0 expressions.
+pub const IMPORTER: Stage = Stage { name: "vrm", version: (8 << 16) | gltf_import::IMPORTER.version };
 
 /// An iris's parallax depth (M1 C6): this share of its height, in meters.
 const IRIS_PARALLAX: f32 = 0.1;
@@ -541,7 +542,20 @@ fn read(bytes: &[u8], expected: Option<VrmVersion>) -> Result<Read, VrmImportErr
             (VrmData::from_v0(&document, &vrm)?, Some(vrm))
         }
     };
-    let scene = gltf_import::import_scene(&document, &buffers, &data.nodes())?;
+    let driven = data
+        .expressions
+        .iter()
+        .flat_map(|expression| &expression.morph_targets)
+        .filter_map(|bind| bind.node.map(|_| bind.mesh))
+        .collect();
+    let scene = gltf_import::import_scene_within(
+        &document,
+        &buffers,
+        &data.nodes(),
+        gltf_import::SOURCE_BUDGET,
+        super::Levels::All,
+        driven,
+    )?;
     Ok(Read { document, buffers, version, data, v0, scene })
 }
 

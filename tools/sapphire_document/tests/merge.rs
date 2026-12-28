@@ -352,6 +352,36 @@ where
     None
 }
 
+/// The corpus assigns types independently of the catalog. Check each registration against
+/// a real source, including the sidecar importer and the journal recovery path.
+fn check_registration<T: Reflect>(kind: Kind, schema: Schema<T>, text: &str) {
+    use sapphire_document::{DocumentSet, JournalEntry, identity};
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("sapphire_kind_{kind:?}_{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("directory");
+    let path = dir.join("source.ron");
+    fs::write(&path, text).expect("source");
+    kind.read(text).expect("read");
+    assert!(kind.value(text).expect("value").try_downcast_ref::<T>().is_some());
+    let mut opened = DocumentSet::new(vec![dir.clone()]);
+    let id = kind.open(&mut opened, &path).expect("open");
+    assert_eq!(kind.open(&mut opened, &path).expect("reopen"), id);
+    assert!(opened.get::<T>(id).is_some());
+    assert_eq!(
+        fs::read_to_string(identity::sidecar_path(&path)).expect("meta"),
+        identity::sidecar_text(id, schema.importer)
+    );
+    let mut restored = DocumentSet::new(vec![dir.clone()]);
+    let entry = JournalEntry::new(id, path, text.as_bytes(), text.to_owned(), None);
+    kind.recover(&mut restored, &entry).expect("recover");
+    assert!(restored.get::<T>(id).is_some());
+    assert!(std::ptr::eq(
+        opened.any(id).expect("open").registry(),
+        restored.any(id).expect("restored").registry()
+    ));
+    fs::remove_dir_all(dir).expect("cleanup");
+}
+
 /// The corpus's three cases on documents of one kind, each on the first document that has what it needs.
 fn corpus<T>(kind: Kind, schema: Schema<T>) -> Ran
 where
@@ -361,8 +391,11 @@ where
     let open = |text: &str| Document::open(text.to_owned(), schema, Arc::clone(&registry));
     let reads = |text: &str| (schema.parse)(text).unwrap_or_else(|error| panic!("{kind:?}: {error}\n{text}"));
     let mut ran = Ran::default();
-    for relative in documents_of(kind) {
+    for (index, relative) in documents_of(kind).into_iter().enumerate() {
         let base = support::read(&relative);
+        if index == 0 {
+            check_registration(kind, schema, &base);
+        }
         let name = Path::new(&relative);
         let document = open(&base);
         assert_eq!(document.failure(), None, "{relative}");
@@ -813,7 +846,11 @@ const WALL: &str = "content/samples/environment/wall.material.ron";
 
 /// The merge driver run on three sides (base, ours, theirs) of the document at `name`, in a folder of its own: its exit code, the bytes
 /// it wrote and what it said.
-fn drive(label: &str, name: &str, sides: [&[u8]; 3]) -> (Option<i32>, Vec<u8>, String) {
+fn drive(
+    label: &str,
+    name: impl AsRef<std::ffi::OsStr>,
+    sides: [&[u8]; 3],
+) -> (Option<i32>, Vec<u8>, String) {
     let dir = std::env::temp_dir().join(format!("sapphire_document_drive_{label}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a folder");
@@ -827,7 +864,8 @@ fn drive(label: &str, name: &str, sides: [&[u8]; 3]) -> (Option<i32>, Vec<u8>, S
         .args(&paths)
         .arg("-o")
         .arg(&out)
-        .args(["--name", name])
+        .arg("--name")
+        .arg(name)
         .output()
         .expect("the driver runs");
     let merged = std::fs::read(&out).expect("it wrote the merge");
@@ -899,4 +937,46 @@ fn the_fallback_after_a_panic_is_held_to_the_bases_kind() {
         whole.why.as_deref().is_some_and(|why| why.contains("doesn't read as a Zone document")),
         "{merged:?}"
     );
+}
+
+#[test]
+fn tiles_are_whole_files_for_every_cooked_suffix_spelling() {
+    for name in ["a.tile", "a.TILE", "a.FoliageTile"] {
+        let (code, merged, said) = drive("tiles", name, [b"base\n", b"ours\n", b"theirs\n"]);
+        assert_eq!(code, Some(1), "{said}");
+        assert_eq!(merged, b"ours\n", "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_unicode_tile_name_still_takes_a_side_whole() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"x\xff.Tile");
+    let (code, merged, said) = drive("native", name, [b"base\n", b"ours\n", b"theirs\n"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert_eq!(merged, b"ours\n");
+}
+
+#[test]
+fn a_multiline_name_stays_on_one_marker_line_and_still_resolves() {
+    let base = YARD.replace(r#"id: "gate""#, r#"id: "gate\nwest""#);
+    let ours = base.replace("turn: 30.0,", "turn: 40.0,");
+    let theirs = base.replace("turn: 30.0,", "turn: 50.0,");
+    let merged = merge(Path::new(ZONE), &base, &ours, &theirs);
+    let mark = sapphire_document::merge::unresolved(&merged.text).expect("marker");
+    let named =
+        path("placements").join(Step::Key("gate\nwest".to_owned())).join(Step::Field("turn".to_owned()));
+    assert_eq!(mark.at, Some(named));
+    assert!(merged.text.lines().any(|line| line == r#"<<<<<<< ours: placements["gate\nwest"].turn"#));
+}
+
+#[test]
+fn a_signed_zero_edit_merges_with_another_axis_on_the_same_line() {
+    let ours = YARD.replace("(-6.0, 0.0, -6.0)", "(-5.0, 0.0, -6.0)");
+    let theirs = YARD.replace("(-6.0, 0.0, -6.0)", "(-6.0, -0.0, -6.0)");
+    let merged = merge(Path::new(ZONE), YARD, &ours, &theirs);
+    assert!(merged.is_clean(), "{merged:?}");
+    let post = &read_zone(&merged.text).placements[0];
+    assert_eq!(post.at.map(f32::to_bits), [-5.0, -0.0, -6.0].map(f32::to_bits));
 }

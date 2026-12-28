@@ -48,8 +48,8 @@ pub struct Client {
 }
 
 impl Client {
-    /// How long a pushed pack may take to be swapped in: its changed assets read, decoded and
-    /// uploaded, within the device's per-frame upload budget.
+    /// Planning verifies reusable blocks on disk. Applying a pack reads, decodes and
+    /// uploads its changed assets within the device's per-frame budget. Each gets this long.
     pub const PACK_TIMEOUT: Duration = Duration::from_secs(60);
 
     /// Connects to a device listening at `address`.
@@ -200,7 +200,7 @@ impl Client {
         })?;
         let begin =
             RequestBody::PackBegin { name: name.to_owned(), len: bytes.len() as u64, head: head.to_vec() };
-        let ranges = match self.request(begin, TIMEOUT)? {
+        let ranges = match self.request(begin, Self::PACK_TIMEOUT)? {
             ReplyBody::PackNeed { ranges } => ranges,
             other => return Err(unexpected("pack need", &other)),
         };

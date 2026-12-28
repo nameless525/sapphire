@@ -65,6 +65,43 @@ fn scripted(root: &TempDir, max_wait: Duration) -> (FileWatcher, WatchId, Script
     (watcher, watch, script, dir)
 }
 
+#[test]
+fn retiring_a_directory_stops_checks_and_keeps_other_watch_ids() {
+    let root = TempDir::new("retire");
+    let (mut watcher, old, script, dir) = scripted(&root, MAX_WAIT);
+    let old_dir = watcher.dir(old).to_owned();
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let keep = watcher.watch(&other).unwrap();
+    script.take_calls();
+    watcher.retain(|id| id == keep);
+    assert_eq!(script.take_calls(), [(old_dir, false)]);
+    std::fs::remove_dir(&dir).unwrap();
+    script.send(write(&other.join("kept")));
+    script.set_time(ms(2000));
+    let events = watcher.poll();
+    assert!(events.errors.is_empty());
+    assert_eq!(events.changed, [Changed { watch: keep, name: "kept".into() }]);
+    assert_eq!(watcher.watch(&other).unwrap(), keep);
+}
+
+#[test]
+fn a_pathless_overflow_recovers_edits_and_deletions_once() {
+    let root = TempDir::new("overflow");
+    let (mut watcher, script) = FileWatcher::scripted(TEST_DEBOUNCE, MAX_WAIT);
+    std::fs::write(root.join("edited"), "old").unwrap();
+    std::fs::write(root.join("deleted"), "old").unwrap();
+    watcher.watch(&root.0).unwrap();
+    std::fs::write(root.join("edited"), "new").unwrap();
+    std::fs::remove_file(root.join("deleted")).unwrap();
+    script.send(Ok(Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)));
+    let events = poll(&mut watcher, &script).unwrap();
+    assert!(events.errors[0].contains("dropped file events"));
+    assert_eq!(events.changed, ["deleted", "edited"]);
+    script.set_time(ms(2000));
+    assert_eq!(poll(&mut watcher, &script), None);
+}
+
 /// A poll that reported something: when, on the script's time, and the names and errors.
 #[derive(Debug, PartialEq)]
 struct Poll {

@@ -149,6 +149,7 @@ impl HotReload {
     /// to remount.
     pub fn watch_packs(&mut self, content_root: &Path) -> Result<(), WatchError> {
         self.watched.packs = Some(self.watcher.watch(content_root)?);
+        self.release_unused();
         Ok(())
     }
 
@@ -157,7 +158,17 @@ impl HotReload {
     pub fn watch_shaders(&mut self, dir: &Path) -> Result<(), WatchError> {
         let watch = self.watcher.watch(dir)?;
         self.watched.shaders = Some((watch, self.watcher.dir(watch).to_owned()));
+        self.release_unused();
         Ok(())
+    }
+
+    fn release_unused(&mut self) {
+        let watched = &self.watched;
+        self.watcher.retain(|id| {
+            watched.packs == Some(id)
+                || watched.shaders.as_ref().is_some_and(|(watch, _)| *watch == id)
+                || watched.documents.iter().any(|(watch, _, _)| *watch == id)
+        });
     }
 
     /// Watches the document at `path`, reporting its text when it changes: a document compiled
@@ -175,7 +186,7 @@ impl HotReload {
         let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let watch = self.watcher.watch(dir)?;
         let documents = &mut self.watched.documents;
-        documents.push((watch, name.to_owned(), path.to_owned()));
+        documents.push((watch, name.to_owned(), self.watcher.dir(watch).join(name)));
         Ok(DocumentId(documents.len() - 1))
     }
 

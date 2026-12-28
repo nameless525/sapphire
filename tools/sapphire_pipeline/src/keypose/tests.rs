@@ -411,6 +411,45 @@ fn a_keys_morph_weights_start_from_the_meshs_and_go_where_keys_take_them() {
     assert!(sampled.weights.is_empty());
 }
 
+#[test]
+fn morph_only_keys_leave_all_other_tracks_bit_identical() {
+    let (skeleton, rig) = figure();
+    let map = HumanMap::from_rig(&rig);
+    let targets = [
+        MorphTarget { name: "blink".into(), default_weight: 0.125 },
+        MorphTarget { name: "smile".into(), default_weight: 0.25 },
+    ];
+    let mut keyed = document(
+        r#"keys: [
+            (tick: 0),
+            (tick: 2, ease: Linear, morph_only: true, morphs: {"blink": 1}),
+            (tick: 3, ease: Linear, morph_only: true, morphs: {"blink": 0}),
+            (tick: 6, root: (0, 0, 1), root_turn: 70, hips: (0, -0.1, 0),
+                pose: {Spine: (z: 30)}, morphs: {"smile": 1}),
+        ]"#,
+    );
+    let mut sampled = super::sample(&keyed, "test", &skeleton, &map, &targets).unwrap();
+    let (slot, blink) = sampled.weights.remove(0);
+    assert_eq!(slot, 0);
+    assert_eq!(blink, [0.125, 0.5625, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    keyed.keys.retain(|key| !key.morph_only);
+    assert_eq!(sampled, super::sample(&keyed, "test", &skeleton, &map, &targets).unwrap());
+    assert!(!sapphire_serialize::to_ron(&keyed).unwrap().contains("morph_only"));
+}
+
+#[test]
+fn a_morph_only_key_needs_a_prior_pose_and_morphs_alone() {
+    for keys in [
+        r#"(tick: 0, morph_only: true, morphs: {"blink": 1})"#,
+        "(tick: 0), (tick: 1, morph_only: true)",
+        r#"(tick: 0), (tick: 1, morph_only: true, root_turn: 1, morphs: {"blink": 1})"#,
+        r#"(tick: 0), (tick: 1, morph_only: true, pose: {Spine: (z: 1)}, morphs: {"blink": 1})"#,
+    ] {
+        let keyed = document(&format!("keys: [{keys}]"));
+        assert!(matches!(validate(&keyed), Err(KeyPoseError::MorphOnly { .. })), "{keys}");
+    }
+}
+
 /// A document's root turn and weights go through scalars and `det`, for a move's tables to read, with
 /// no `Quat` arithmetic. So they equal a formula of scalars bit for bit, which any `Quat` operator on
 /// their way would miss on one architecture or the other. `moves::tests` pins the rest of a document.
@@ -796,10 +835,11 @@ fn prepared_timeline_matches_public_easing_bits() {
                 root_turn: None,
                 hips: None,
                 pose: BTreeMap::new(),
+                morph_only: false,
                 morphs: BTreeMap::new(),
             };
             let keys = [key(0, KeyEase::Linear), key(end, ease), key(end + 2, KeyEase::Overshoot(0.1))];
-            for (tick, moment) in timeline(&keys, end + 4).into_iter().enumerate() {
+            for (tick, moment) in timeline(&keys, end + 4, None).into_iter().enumerate() {
                 let expected = if tick < usize::from(end) {
                     ease.weight(tick as f32 / f32::from(end))
                 } else if tick < usize::from(end + 2) {

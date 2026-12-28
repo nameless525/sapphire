@@ -56,6 +56,8 @@ fn a_hierarchy_reads_as_joints_and_its_frames_as_tracks_at_the_clips_rate() {
     assert_eq!(capture.joints[1].parent, Some(0));
     assert_eq!(capture.joints[1].rest.translation, [0.0, -0.9, 0.0], "centimeters, by the default scale");
 
+    let zero = ClipSettings { rate: 0, ..ClipSettings::default() };
+    assert!(matches!(capture.sample(&zero), Err(ClipImportError::Rate(0))));
     let sampled = capture.sample(&ClipSettings::default()).unwrap();
     // Two frame times of 1/30 s, a hair short, at 60 a second.
     assert_eq!((sampled.rate, sampled.ticks), (60, 4));
@@ -460,3 +462,14 @@ const OWN_CLIP: &str = "32c04e256df7bea260e453775a94df6b1291e70324aec48866229c03
 // The retargets' pins moved with A4's foot lock (their leg tracks).
 const CHARACTER_CLIP: &str = "f5a25cc490cebc56988b55a7a3b2d28319787c361be9896c1dda7a85f10404ba";
 const WARRIOR_CLIP: &str = "cd168494677b2aa5697fab023cef6cb74ffe6b85e70966691811d2b837ecdf35";
+
+#[test]
+fn a_position_channel_cannot_hide_an_overflowing_hierarchy_offset() {
+    let text = TINY
+        .replace("OFFSET 0 -90 0", "OFFSET 2e38 -90 0")
+        .replace("CHANNELS 3 Zrotation", "CHANNELS 3 Xposition");
+    let settings = BvhSettings { scale: 2.0, ..BvhSettings::default() };
+    assert!(matches!(import(&text, &settings), Err(BvhError::NonFiniteRest { joint }) if joint == "Leg"));
+    let good = import(&text.replace("2e38", "1"), &settings).unwrap();
+    assert_eq!(good.local(1, 0).translation.x, 20.0);
+}

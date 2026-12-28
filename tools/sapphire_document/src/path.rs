@@ -107,16 +107,8 @@ impl fmt::Display for PropertyPath {
                 Step::Field(name) if at == 0 => f.write_str(name)?,
                 Step::Field(name) => write!(f, ".{name}")?,
                 Step::Index(index) => write!(f, "[{index}]")?,
-                Step::Key(name) => {
-                    f.write_str("[\"")?;
-                    for c in name.chars() {
-                        if matches!(c, '\\' | '"') {
-                            f.write_str("\\")?;
-                        }
-                        write!(f, "{c}")?;
-                    }
-                    f.write_str("\"]")?;
-                }
+                // Debug string syntax escapes controls so the path also fits a merge marker.
+                Step::Key(name) => write!(f, "[{name:?}]")?,
                 Step::Some => f.write_str("?")?,
             }
         }
@@ -182,7 +174,19 @@ fn key_at(text: &str, start: usize) -> Option<(String, usize)> {
     let mut chars = text[start..].char_indices();
     while let Some((offset, c)) = chars.next() {
         match c {
-            '\\' => key.push(chars.next()?.1),
+            '\\' => key.push(match chars.next()?.1 {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                '0' => '\0',
+                'u' if chars.clone().next()?.1 == '{' => {
+                    chars.next()?;
+                    let (first, _) = chars.clone().next()?;
+                    let (last, _) = chars.find(|(_, c)| *c == '}')?;
+                    char::from_u32(u32::from_str_radix(&text[start + first..start + last], 16).ok()?)?
+                }
+                escaped => escaped,
+            }),
             '"' => {
                 let end = start + offset + 1;
                 return (text.as_bytes().get(end) == Some(&b']')).then_some((key, end + 1));
@@ -204,6 +208,7 @@ mod tests {
             "moves",
             r#"moves["light_1"].hitboxes[0].attack?.damage"#,
             r#"effects["a \"quoted\" \\ name"].emitters[2].color[0][1].x"#,
+            r#"moves["tab\tline\nreturn\rnul\0control\u{1}"].turn"#,
             "fighter?.movement?.run_speed",
         ] {
             let path: PropertyPath = text.parse().expect(text);

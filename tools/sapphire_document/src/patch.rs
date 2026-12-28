@@ -120,6 +120,7 @@ impl<'a> RonPatch<'a> {
             }
             _ => return self.replace(node, new),
         }
+        let mut first_fields = Vec::new();
         for (at, (old, field)) in before.iter().zip(after).enumerate() {
             if write::canonical(old.value, self.registry)? == write::canonical(field.value, self.registry)? {
                 continue;
@@ -129,8 +130,14 @@ impl<'a> RonPatch<'a> {
                 Some(text) => {
                     self.diff_changed(text, walk::through(old.value), walk::through(field.value))?
                 }
-                None => self.insert_field(node, &after[..at], field)?,
+                None => self.insert_field(node, &after[..at], field, &mut first_fields)?,
             }
+        }
+        // All the fields added to `()` share one insertion point. Replace its interior once.
+        if !first_fields.is_empty() {
+            let inside = layout::inside(self.source, node)
+                .ok_or_else(|| ValueTextError("no brackets to add fields to".to_owned()))?;
+            self.splices.push(layout::into_empty(self.source, inside, &first_fields.join(", ")));
         }
         Ok(())
     }
@@ -157,6 +164,7 @@ impl<'a> RonPatch<'a> {
         node: &Node,
         declared_before: &[FieldOf<'_>],
         field: &FieldOf<'_>,
+        first_fields: &mut Vec<String>,
     ) -> Result<(), ValueTextError> {
         let written = node.fields();
         let anchor = declared_before
@@ -167,8 +175,6 @@ impl<'a> RonPatch<'a> {
         let style = self.style_at(reference);
         let value = write::styled(field.value, self.registry, style)?;
         let entry = format!("{}: {value}", field.written);
-        let inside = layout::inside(self.source, node)
-            .ok_or_else(|| ValueTextError(format!("`{}` has no brackets to add to", field.written)))?;
         match (anchor, written.first()) {
             (Some(anchor), _) => {
                 let splices = layout::insert_after(self.source, anchor.start, anchor.value.span.end, &entry);
@@ -180,9 +186,12 @@ impl<'a> RonPatch<'a> {
                 }
             }
             (None, Some(first)) => {
+                let inside = layout::inside(self.source, node).ok_or_else(|| {
+                    ValueTextError(format!("`{}` has no brackets to add to", field.written))
+                })?;
                 self.splices.push(layout::insert_first(self.source, &inside, first.start, &entry));
             }
-            (None, None) => self.splices.push(layout::into_empty(self.source, inside, &entry)),
+            (None, None) => first_fields.push(entry),
         }
         Ok(())
     }

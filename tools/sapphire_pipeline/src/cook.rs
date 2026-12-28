@@ -337,6 +337,7 @@ pub struct Recipe {
 /// 8: a hanging vertex of foliage carries its depth below its hang point (M6 G11).
 /// 9: distinguish a merged mesh by the generated material IDs it binds.
 /// 10: check dropped joint names before cutting a shared skin.
+/// 11: keep only the base level when simplification lacks a finite scale or finite attributes.
 /// 12: measure collapsed authored triangles as segments and match both signs of zero in rig poses.
 pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 12 };
 
@@ -1874,7 +1875,7 @@ fn cook_held(
     let localization = check_localization(&assets)?;
     let rivers = river_lines(&plan, &zones, &assets)?;
     check_dialogues(&assets)?;
-    check_timelines(source_root, &assets, &screens)?;
+    check_timelines(source_root, &assets, &screens, files)?;
     // Standalone unlocked previews may have their own manifests. A game loads just one.
     let game_fonts = options.locked || assets.iter().any(|asset| asset.id == UI_FONT_CHAINS);
     check_screens(&screens, &assets, game_fonts.then_some(UI_FONT_CHAINS))?;
@@ -2088,7 +2089,12 @@ fn check_dialogues(assets: &[CookedAsset]) -> Result<(), CookError> {
 
 /// Checks every key the tree's timelines' subtitles show against every locale's table (M6 T16a), from the files as
 /// they now are, as [`check_dialogues`] does.
-fn check_timelines(source_root: &Path, assets: &[CookedAsset], screens: &Screens) -> Result<(), CookError> {
+fn check_timelines(
+    source_root: &Path,
+    assets: &[CookedAsset],
+    screens: &Screens,
+    files: &Sources,
+) -> Result<(), CookError> {
     let of = |extension: &'static str| {
         assets.iter().filter(move |asset| asset.output.extension().is_some_and(|e| e == extension))
     };
@@ -2109,7 +2115,7 @@ fn check_timelines(source_root: &Path, assets: &[CookedAsset], screens: &Screens
     }
     timeline::check_keys(&timelines, screens.tables())
         .map_err(|(path, missing)| CookError::TimelineKey { path, source: Box::new(missing) })?;
-    if let Some(id) = ui::game_hud(source_root)? {
+    if let Some(id) = ui::game_hud(source_root, files)? {
         let screen = assets.iter().find(|asset| asset.id == id).map(|asset| asset.source.as_path());
         screens.check_subtitles(screen, &timelines)?;
     }

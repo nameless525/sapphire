@@ -50,13 +50,19 @@ const TRANSPARENT: f32 = 1e-6;
 /// Level 0 followed by `count - 1` smaller levels, each `(w >> i).max(1)` by
 /// `(h >> i).max(1)`. `count` is clamped to the full chain.
 pub fn chain(level0: Level, filter: MipFilter, count: u32) -> Vec<Level> {
+    chain_from(level0, filter, 0, count)
+}
+
+/// The suffix from `first` of a chain of `count` levels. No earlier sizes are resampled.
+pub(super) fn chain_from(level0: Level, filter: MipFilter, first: u32, count: u32) -> Vec<Level> {
     let count = count.clamp(1, full_mip_count(level0.width, level0.height));
-    let mut levels = Vec::with_capacity(count as usize);
+    assert!(first < count);
+    let mut levels = Vec::with_capacity((count - first) as usize);
     // Every level samples level 0, and a color level samples it widened (`widen`): widen it once
     // for the chain rather than once a level (112 MiB a level at 2048²). The footprints and their
     // order of summation don't change, so the levels are bit for bit `downsample`'s.
     let wide = (filter == MipFilter::Color && count > 1).then(|| widen(&level0));
-    for i in 1..count {
+    for i in first.max(1)..count {
         let width = (level0.width >> i).max(1);
         let height = (level0.height >> i).max(1);
         levels.push(match &wide {
@@ -67,7 +73,9 @@ pub fn chain(level0: Level, filter: MipFilter, count: u32) -> Vec<Level> {
             None => downsample(&level0, width, height, filter),
         });
     }
-    levels.insert(0, level0);
+    if first == 0 {
+        levels.insert(0, level0);
+    }
     levels
 }
 
@@ -375,6 +383,10 @@ mod tests {
             for count in [1, 2, u32::MAX] {
                 let levels = chain(level0.clone(), MipFilter::Color, count);
                 assert_eq!(levels[0], level0);
+                for first in 0..levels.len() {
+                    let kept = chain_from(level0.clone(), MipFilter::Color, first as u32, count);
+                    assert_eq!(kept, levels[first..]);
+                }
                 for found in &levels[1..] {
                     let alone = downsample(&level0, found.width, found.height, MipFilter::Color);
                     let bits = |level: &Level| -> Vec<[u32; 4]> {

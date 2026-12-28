@@ -354,3 +354,14 @@ fn rejects_meshes_the_gpu_cannot_use() {
     positions[2] = FloatPosition::new([1.0, 2.5, 0.5]);
     assert!(matches!(read_error(&outside), MeshError::OutsideBounds { vertex: 2 }));
 }
+
+#[test]
+fn only_an_external_skeleton_reserves_the_missing_parent_index() {
+    let mut mesh = quad(PositionFormat::Float32);
+    mesh.skin.as_mut().unwrap().joint_count = 65_536;
+    Mesh::read(&mesh.to_cooked().unwrap()).unwrap();
+    mesh.skin.as_mut().unwrap().skeleton = Some(crate::AssetId::from_bytes([1; 16]));
+    assert!(matches!(Mesh::read(&mesh.to_cooked().unwrap()), Err(MeshError::TooManyJoints(65_536))));
+    mesh.skin.as_mut().unwrap().joint_count = 65_535;
+    Mesh::read(&mesh.to_cooked().unwrap()).unwrap();
+}

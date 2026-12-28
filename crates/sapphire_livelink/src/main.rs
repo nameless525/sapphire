@@ -123,6 +123,15 @@ enum Target {
     Listen(SocketAddr, Option<TcpListener>),
 }
 
+/// A restart can interrupt the handshake or the initial status. Incompatible builds
+/// need the version diagnostic instead of an endless wait for the same peer.
+fn disconnected(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<LinkError>(),
+        Some(LinkError::Closed | LinkError::Io(_) | LinkError::TimedOut(_) | LinkError::Stalled(_))
+    )
+}
+
 impl Target {
     fn connect(&mut self) -> anyhow::Result<Client> {
         match self {
@@ -141,9 +150,13 @@ impl Target {
                 // A device that dialed and went (an app restarted) left a connection in the backlog
                 // that handshakes from its buffer and then reads as closed: take the next.
                 loop {
-                    let mut client = Client::accept(listener)?;
-                    if client.status().is_ok() {
-                        return Ok(client);
+                    let accepted = Client::accept(listener).and_then(|mut client| {
+                        client.status()?;
+                        Ok(client)
+                    }).map_err(anyhow::Error::from);
+                    match accepted {
+                        Err(error) if disconnected(&error) => std::thread::sleep(POLL),
+                        result => return result,
                     }
                 }
             }
@@ -151,16 +164,21 @@ impl Target {
     }
 
     /// Connects again after the connection closed, until it works.
-    fn reconnect(&mut self) -> (Client, DeviceStatus) {
+    fn reconnect(&mut self) -> anyhow::Result<(Client, DeviceStatus)> {
         eprintln!("the connection closed; waiting for the device");
         loop {
-            if let Ok(mut client) = self.connect()
-                && let Ok(status) = client.status()
-            {
-                eprintln!("connected again");
-                return (client, status);
+            let connected = self.connect().and_then(|mut client| {
+                let status = client.status()?;
+                Ok((client, status))
+            });
+            match connected {
+                Ok(pair) => {
+                    eprintln!("connected again");
+                    return Ok(pair);
+                }
+                Err(error) if disconnected(&error) => std::thread::sleep(Duration::from_secs(1)),
+                Err(error) => return Err(error),
             }
-            std::thread::sleep(Duration::from_secs(1));
         }
     }
 }
@@ -407,6 +425,25 @@ fn shader_batch(dir: &Path, accepted: &[String]) -> anyhow::Result<Item> {
     Ok(Item::Shaders(files))
 }
 
+/// A save may move the directory away while we enumerate it. Keep document and
+/// pack pushes moving and try the whole batch again after a delay.
+fn queue_shaders(dir: &Path, accepted: &[String], items: &mut VecDeque<Item>) -> Option<Stopwatch> {
+    items.retain(|item| !matches!(item, Item::Shaders(_)));
+    if accepted.is_empty() {
+        return None;
+    }
+    match shader_batch(dir, accepted) {
+        Ok(batch) => {
+            items.push_back(batch);
+            None
+        }
+        Err(error) => {
+            eprintln!("scanning {}: {error:#}. Retrying shaders.", dir.display());
+            Some(Stopwatch::start())
+        }
+    }
+}
+
 /// The current session chooses which changes become pushes. Keep the watcher itself alive
 /// across reconnects: it reuses directory IDs and keeps saves queued while we wait for a peer.
 struct Subscriptions {
@@ -453,7 +490,7 @@ impl Subscriptions {
 
     /// Discard pending saves for inputs the new app doesn't take. Pick up new inputs saved
     /// during the disconnect before their directories were watched.
-    fn reconcile(&self, previous: &Self, items: &mut VecDeque<Item>, since: u64) -> anyhow::Result<()> {
+    fn reconcile(&self, previous: &Self, items: &mut VecDeque<Item>, since: u64) -> anyhow::Result<bool> {
         let changed = |path: &Path| {
             path.metadata()
                 .and_then(|meta| meta.modified())
@@ -474,9 +511,6 @@ impl Subscriptions {
                 false
             }
         });
-        if shaders && !self.shader_files.is_empty() {
-            items.push_back(shader_batch(&sources::shader_dir(), &self.shader_files)?);
-        }
         for doc in &self.documents {
             if !previous.documents.contains(doc) && changed(&doc.2) {
                 items.push_back(Item::watched(&doc.2));
@@ -487,7 +521,7 @@ impl Subscriptions {
         {
             items.extend(packs_in(dir)?.into_iter().filter(|path| changed(path)).map(Item::Pack));
         }
-        Ok(())
+        Ok(shaders)
     }
 }
 
@@ -514,7 +548,10 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
     let mut items = VecDeque::new();
     let mut since = sapphire_time::calendar_seconds();
     let mut retry = None;
+    let mut shader_retry: Option<Stopwatch> = None;
     loop {
+        let mut shaders_changed =
+            shader_retry.as_ref().is_some_and(|timer| timer.elapsed() >= Duration::from_secs(1));
         // Notice a restart even when the next edit belongs only to the replacement app.
         if !client.is_closed() && heartbeat.elapsed() >= Duration::from_secs(1) {
             if client.status().is_ok() {
@@ -523,15 +560,20 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             heartbeat = Stopwatch::start();
         }
         if client.is_closed() {
-            let (connected, status) = target.reconnect();
+            let (connected, status) = target.reconnect()?;
             client = connected;
             print_status(&status);
             let next = Subscriptions::install(&mut watcher, content, &extra, &status)?;
             items.extend(moves.drain());
-            next.reconcile(&active, &mut items, since)?;
+            shaders_changed |= next.reconcile(&active, &mut items, since)?;
             if items.front() != retry.as_ref() {
                 retry = None;
             }
+            watcher.retain(|id| {
+                id == shaders
+                    || next.packs.as_ref().is_some_and(|(watch, _)| *watch == id)
+                    || next.documents.iter().any(|(watch, _, _)| *watch == id)
+            });
             active = next;
             since = sapphire_time::calendar_seconds();
             heartbeat = Stopwatch::start();
@@ -541,7 +583,6 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
         for error in events.errors {
             eprintln!("watching: {error}");
         }
-        let mut shaders_changed = false;
         for changed in events.changed {
             let name = Path::new(&changed.name);
             let extension = name.extension().and_then(|extension| extension.to_str());
@@ -571,13 +612,15 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             }
         }
         if shaders_changed {
-            items.retain(|item| !matches!(item, Item::Shaders(_)));
-            items.push_back(shader_batch(&shader_dir, &active.shader_files)?);
+            shader_retry = queue_shaders(&shader_dir, &active.shader_files, &mut items);
         }
         while let Some(item) = items.pop_front() {
             let retried = retry.take().as_ref() == Some(&item);
             if let Err(error) = item.push(&mut client, &mut moves, &mut items) {
                 eprintln!("error: {error:#}");
+                if matches!(item, Item::Shaders(_)) && error.is::<std::io::Error>() {
+                    shader_retry = Some(Stopwatch::start());
+                }
                 if client.is_closed() {
                     // The next pass checks the whole queue against the new session before retrying.
                     if !retried {
@@ -693,6 +736,30 @@ mod tests {
     use sapphire_livelink::{LinkMode, LiveLink, LivePacks, Push};
 
     use super::*;
+
+    #[test]
+    fn watch_retries_a_dropped_handshake_but_reports_both_versions() {
+        use sapphire_livelink::protocol::Preamble;
+        use std::io::Write as _;
+        use std::net::TcpStream;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut target = Target::Listen(address, Some(listener));
+        let ours = Preamble::CURRENT.version;
+        let peer = ours + 1;
+        let device = std::thread::spawn(move || {
+            drop(TcpStream::connect(address).unwrap());
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(&Preamble { version: peer }.to_bytes()).unwrap();
+            let _ = Preamble::read(&mut stream);
+        });
+        let error = target.reconnect().unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<LinkError>(), Some(LinkError::Version { peer: p, ours: o }) if (*p, *o) == (peer, ours))
+        );
+        device.join().unwrap();
+    }
 
     /// A pack of one asset in a file of its own under the system's temporary directory.
     fn pack_file(name: &str) -> PathBuf {
@@ -844,6 +911,24 @@ mod tests {
             [Item::Document(extra), Item::Document(sources::repository_file(cues)), Item::Pack(mobile)]
         );
         drop(watcher);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_shader_scan_keeps_documents_and_retries_the_whole_batch() {
+        let dir = std::env::temp_dir().join(format!("sapphire_livelink_retry_{}", std::process::id()));
+        let accepted = vec![String::from("a.wgsl"), String::from("b.wgsl")];
+        let doc = Item::Document(dir.join("move.ron"));
+        let mut items = VecDeque::from([Item::Shaders(vec![dir.join("a.wgsl")]), doc.clone()]);
+        assert!(queue_shaders(&dir, &accepted, &mut items).is_some());
+        assert_eq!(items.front(), Some(&doc));
+        assert_eq!(items.len(), 1);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in &accepted {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        assert!(queue_shaders(&dir, &accepted, &mut items).is_none());
+        assert_eq!(items, [doc, Item::Shaders(vec![dir.join("a.wgsl"), dir.join("b.wgsl")])]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

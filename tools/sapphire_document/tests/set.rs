@@ -111,7 +111,9 @@ fn a_document_stays_itself_through_a_rename_and_a_move() {
 
     // By the set: the edits stay, and still aren't saved.
     let renamed = dir.0.join("b.moves.ron");
+    set.rescan().expect("index the original name");
     set.move_to(id, &renamed).expect("moves");
+    assert_eq!(set.find(id).as_deref(), Some(renamed.as_path()));
     assert_eq!(set.path(id), Some(renamed.as_path()));
     assert!(!path.exists() && !sidecar_path(&path).exists());
     assert!(set.is_dirty(id));
@@ -654,13 +656,17 @@ struct Fuzzed {
 impl Model {
     /// A look at the file, by the rule.
     fn settle(&mut self, text: &str, on_disk: Vec<u8>, is_save: bool, tally: &mut Fuzzed) {
+        // Keep Mine can accept non-text bytes as the baseline. Their return
+        // resolves an intervening conflict even though they cannot be parsed.
+        if on_disk == self.baseline {
+            self.conflict = None;
+            return;
+        }
         let is_text = std::str::from_utf8(&on_disk).is_ok();
         if !is_save && !is_text {
             return;
         }
-        if on_disk == self.baseline {
-            self.conflict = None;
-        } else if on_disk == text.as_bytes() {
+        if on_disk == text.as_bytes() {
             tally.clean_saved_elsewhere += 1;
             self.baseline = on_disk;
             self.conflict = None;
@@ -671,6 +677,50 @@ impl Model {
             tally.taken += 1;
             self.baseline = on_disk;
             self.conflict = None;
+        }
+    }
+}
+
+#[test]
+fn returning_to_the_accepted_bytes_clears_only_an_obsolete_conflict() {
+    let original = read(PLAYER);
+    let valid = format!("{original}\n// acknowledged\n");
+    let interim = format!("{original}\n// interim change\n");
+    let binary: &[u8] = &[0xff, 0xfe, 0x00];
+    for (baseline, returned) in
+        [(valid.as_bytes(), valid.as_bytes()), (binary, binary), (binary, &[0xff, 0xfe, 0x01])]
+    {
+        let dir = TestDir::new("accepted");
+        let path = dir.write("a.moves.ron", &original);
+        let mut set = dir.set();
+        let id = open_moves(&mut set, &path).expect("open");
+        edit(&mut set, id);
+        let local = set.any(id).expect("open").text().to_owned();
+        fs::write(&path, baseline).expect("outside change");
+        assert!(matches!(set.save(id), Err(SetError::ChangedOnDisk { .. })));
+        assert!(set.keep_mine(id));
+        assert_eq!(set.get::<MoveSetDocument>(id).expect("moves").disk(), baseline);
+        let mut model = Model { id, path: path.clone(), baseline: baseline.to_vec(), conflict: None };
+        let mut tally = Fuzzed::default();
+        for bytes in [interim.as_bytes(), returned] {
+            fs::write(&path, bytes).expect("outside change");
+            set.refresh();
+            model.settle(&local, bytes.to_vec(), false, &mut tally);
+            assert_eq!(set.conflict(id), model.conflict.as_deref());
+            assert_eq!(set.any(id).expect("open").text(), local);
+            assert!(set.is_dirty(id));
+        }
+        if baseline == returned {
+            assert_eq!(set.conflict(id), None);
+            set.save(id).expect("save over the acknowledged file");
+            assert_eq!(fs::read(&path).expect("disk"), local.as_bytes());
+            assert!(!set.is_dirty(id));
+        } else {
+            assert_eq!(set.conflict(id), Some(interim.as_bytes()));
+            assert!(matches!(set.save(id), Err(SetError::ChangedOnDisk { .. })));
+            assert_eq!(set.conflict(id), Some(returned));
+            assert_eq!(fs::read(&path).expect("disk"), returned);
+            assert!(set.is_dirty(id));
         }
     }
 }
@@ -1038,4 +1088,17 @@ fn even_an_orphan_or_duplicate_reserves_its_id() {
         assert!(matches!(refused, SetError::Identity(IdentityError::Duplicate { .. })));
         assert!(!zone.exists() && !sidecar_path(&zone).exists());
     }
+}
+
+#[test]
+fn reopening_with_another_type_preserves_the_original_edits() {
+    let dir = TestDir::new("different_kind");
+    let file = dir.write("a.moves.ron", &read(PLAYER));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &file).expect("open");
+    edit(&mut set, id);
+    let edited = set.any(id).expect("open").text().to_owned();
+    assert!(matches!(Kind::Cue.open(&mut set, &file), Err(SetError::DoesNotRead { .. })));
+    assert_eq!(open_moves(&mut set, &file).expect("same kind"), id);
+    assert_eq!(set.get::<MoveSetDocument>(id).expect("moves").text(), edited);
 }

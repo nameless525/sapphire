@@ -763,3 +763,118 @@ fn a_shared_layer_checks_and_carries_every_parent() {
         assert!(set.dirty().is_empty());
     }
 }
+
+#[test]
+fn moving_an_open_file_keeps_its_set_gesture_intact() {
+    let dir = TestDir::new("moving");
+    let mut set = dir.set();
+    let a = open(&mut set, &dir.write("a.cue.ron", &read(CUE)));
+    let b = open(&mut set, &dir.write("b.cue.ron", &read(CUE)));
+    set.begin_gesture("drag");
+    let volume = path("volume_db[0]");
+    for id in [a, b] {
+        set.edit(id).expect("open").set_ron("drag", &volume, "-1.0").expect("edit");
+    }
+    let destination = dir.0.join("moved.cue.ron");
+    set.move_to(a, &destination).expect("move");
+    set.edit(a).expect("open").set_ron("drag", &volume, "-2.0").expect("edit again");
+    assert!(set.cancel_gesture());
+    assert_eq!(set.find(a), Some(destination));
+    assert_eq!((text(&set, a), text(&set, b)), (read(CUE), read(CUE)));
+}
+
+#[test]
+fn a_shared_collider_follows_identified_entries_once_through_a_reorder_and_decimal_drag() {
+    use sapphire_document::{Document, zone};
+    let dir = TestDir::new("shared_drag");
+    let (mut set, id, colliders) = zone_and_colliders(&dir);
+    let zone = set.edit(id).expect("open");
+    zone.set_ron("share", &path("placements[1].colliders[0]"), "\"post_a\"").expect("claim");
+    zone.set_ron("raise", &path("placements[1].at[1]"), "10.0").expect("raise");
+    let held = zone::hold(&mut set, id).expect("held");
+    let geometry = open(&mut set, &colliders);
+    let original = text(&set, geometry);
+    edit_with_colliders(&mut set, id, "swap", |zone| {
+        zone.as_any_mut().downcast_mut::<Document<ZoneDocument>>().expect("zone").reorder(
+            "swap",
+            &path("placements"),
+            0,
+            1,
+        )
+    })
+    .expect("swap");
+    assert_eq!(text(&set, geometry), original);
+    let raised = |set: &mut DocumentSet, upper| {
+        zone::edit_with_colliders_from(set, id, "move", Some(&held), |zone| {
+            zone.set_spelled("move", &path("placements[0].at[1]"), upper)?;
+            zone.set_spelled("move", &path("placements[1].at[1]"), "0.1")
+        })
+    };
+    assert!(matches!(raised(&mut set, "10.2"), Err(ZoneEditError::MovedApart(_))));
+    assert_eq!(text(&set, geometry), original);
+    raised(&mut set, "10.1").expect("same decimal offset");
+    assert_eq!(collider_at(&set, &colliders, "post_a"), [-6.0, 2.1, -6.0]);
+    assert_eq!(set.undo(id), Ok(Took::Step));
+    assert_eq!(text(&set, geometry), original);
+}
+
+#[test]
+fn a_missing_collider_does_not_bind_unrelated_edits() {
+    let dir = TestDir::new("missing_collider");
+    let (mut set, zone, _) = zone_and_colliders(&dir);
+    let cue = open(&mut set, &dir.write("b.cue.ron", &read(CUE)));
+    set.edit(zone)
+        .expect("zone")
+        .set_ron("missing", &path("placements[0].colliders[0]"), "\"gone\"")
+        .expect("claim");
+    set.begin_gesture("outer");
+    set.edit(cue).expect("cue").set_ron("volume", &path("volume_db[0]"), "-0.5").expect("edit");
+    edit_with_colliders(&mut set, zone, "move", |zone| {
+        zone.set_spelled("move", &path("placements[0].at[1]"), "1.0")
+    })
+    .expect("move");
+    set.end_gesture();
+    assert!(!set.set_step(zone, false).expect("joined").bound);
+}
+
+#[test]
+fn a_partial_undo_reports_even_the_open_member_it_did_not_undo() {
+    let dir = TestDir::new("three_way");
+    let mut set = dir.set();
+    let [a, b, c] =
+        ["a", "b", "c"].map(|name| open(&mut set, &dir.write(&format!("{name}.cue.ron"), &read(CUE))));
+    set.begin_gesture("group");
+    for id in [a, b, c] {
+        set.edit(id).expect("open").set_ron("volume", &path("volume_db[0]"), "-0.5").expect("edit");
+    }
+    set.end_gesture();
+    let retained = text(&set, b);
+    set.close(c);
+    let Took::Apart { mut left, .. } = set.undo(a).expect("undo") else { panic!("a partial undo") };
+    left.sort();
+    assert_eq!(left, [dir.0.join("b.cue.ron"), dir.0.join("c.cue.ron")]);
+    assert_eq!(text(&set, b), retained);
+    assert_eq!(text(&set, a), read(CUE));
+}
+
+#[test]
+fn evicting_the_last_part_of_a_set_step_separates_future_saves() {
+    let dir = TestDir::new("evict");
+    let mut set = dir.set();
+    let a = open(&mut set, &dir.write("a.moves.ron", &read(PLAYER)));
+    let b = open(&mut set, &dir.write("b.moves.ron", &read(PLAYER)));
+    let startup = path("moves[0].startup");
+    set.begin_gesture("group");
+    for id in [a, b] {
+        set.edit(id).expect("open").set_ron("group", &startup, "9").expect("edit");
+    }
+    set.end_gesture();
+    for id in [a, b] {
+        assert_eq!(set.joined(a), [b]);
+        let document = set.get_mut::<sapphire_moves::MoveSetDocument>(id).expect("moves");
+        document.set_history_limit(0);
+        document.set_text("individual", &startup, "8").expect("edit");
+    }
+    assert!(set.joined(a).is_empty());
+    assert!(set.joined(b).is_empty());
+}

@@ -1014,7 +1014,7 @@ impl Editor {
             .iter()
             .chain(&tiles)
             .chain(&self.strokes_beside(id))
-            .any(|document| self.documents.is_dirty(*document))
+            .any(|document| self.documents.is_dirty(*document) || self.documents.bridges_moves(*document))
             || !matches!(self.close_rollback(id), Ok(None))
         {
             self.closing = Some(id);
@@ -1177,7 +1177,9 @@ impl Editor {
         closes.extend(tiles);
         let mut rollback = None;
         for step in self.documents.set_steps().iter().rev().filter(|step| step.bound) {
-            if !step.parts.iter().any(|(member, _)| closes.contains(member)) {
+            if step.discards_incomplete_move(&closes)
+                || !step.parts.iter().any(|(member, _)| closes.contains(member))
+            {
                 continue;
             }
             let pending = |&(member, part): &(AssetId, sapphire_document::StepId)| {
@@ -1186,7 +1188,7 @@ impl Editor {
             if !step.parts.iter().any(|&(member, part)| {
                 self.documents.file(member).is_some_and(|file| {
                     file.is_dirty()
-                        && (file.holds(part, false) || file.holds(part, true))
+                        && self.documents.active_part(step, member, part)
                         && pending(&(member, part)) != Some(false)
                 })
             }) {
@@ -1380,7 +1382,8 @@ impl Editor {
     /// Whether there's anything here the files don't have: edits in any document, or a value still being typed.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        self.typed.is_some() || self.documents.ids().any(|id| self.documents.is_dirty(id))
+        self.typed.is_some()
+            || self.documents.ids().any(|id| self.documents.is_dirty(id) || self.documents.bridges_moves(id))
     }
 
     /// A tier the look-dev stage couldn't build, `asked`, and the one that draws on, `active`: every picker still on
@@ -1858,9 +1861,16 @@ impl Editor {
             }
         };
         for id in self.documents.ids() {
-            if self.documents.get::<sapphire_zone::ZoneDocument>(id).is_some() {
+            if let Some(zone) = self.documents.get::<sapphire_zone::ZoneDocument>(id) {
                 for member in self.family_of(id) {
                     link(id, member);
+                }
+                // Recovery restores each document's history independently. The zone's reference
+                // still joins a moved placement to its collider even without a shared undo step.
+                if let Some(collider) = zone.last_good().and_then(|zone| zone.colliders)
+                    && self.documents.get::<sapphire_colliders::ColliderDocument>(collider).is_some()
+                {
+                    link(id, collider);
                 }
             }
             if self.documents.any(id).is_some() {
@@ -1870,13 +1880,9 @@ impl Editor {
             }
         }
         for step in self.documents.set_steps() {
-            // History caps apply between set edits. Once no member retains its part,
-            // later changes to these documents are independent again.
-            if !step.parts.iter().any(|&(member, part)| {
-                self.documents
-                    .file(member)
-                    .is_some_and(|file| file.holds(part, false) || file.holds(part, true))
-            }) {
+            // History caps apply between set edits. A recovered layer move can still bind the
+            // documents when its history doesn't say enough for undo.
+            if !step.parts.iter().any(|&(member, part)| self.documents.active_part(step, member, part)) {
                 continue;
             }
             let mut open =
@@ -1893,7 +1899,9 @@ impl Editor {
     /// What Save writes, the current document first, then any dirty members of its group.
     fn saves_with(&self, id: AssetId) -> Vec<AssetId> {
         let mut group = save_group(&mut self.save_links(), id);
-        group.retain(|member| *member == id || self.documents.is_dirty(*member));
+        group.retain(|member| {
+            *member == id || self.documents.is_dirty(*member) || self.documents.bridges_moves(*member)
+        });
         group
     }
 
@@ -1904,7 +1912,11 @@ impl Editor {
         }
         self.documents.end_gesture();
         let mut links = self.save_links();
-        let mut dirty: BTreeSet<_> = self.documents.dirty().into_iter().collect();
+        let mut dirty: BTreeSet<_> = self
+            .documents
+            .ids()
+            .filter(|id| self.documents.is_dirty(*id) || self.documents.bridges_moves(*id))
+            .collect();
         let mut groups = Vec::new();
         while let Some(&first) = dirty.first() {
             let mut group = save_group(&mut links, first);

@@ -246,7 +246,7 @@ impl Sidecars {
     /// to this look.
     pub fn note(&mut self, sidecar: PathBuf, id: AssetId) -> bool {
         let claims = self.claims.entry(id).or_default();
-        let new = !claims.contains(&sidecar);
+        let new = !claims.iter().any(|claim| same_place(claim, &sidecar));
         if new {
             claims.push(sidecar);
         }
@@ -256,7 +256,7 @@ impl Sidecars {
     /// Whether this look already holds `sidecar` claiming `id`, so [`Self::note`] would add nothing.
     #[must_use]
     pub fn holds_claim(&self, sidecar: &Path, id: AssetId) -> bool {
-        self.claims.get(&id).is_some_and(|claims| claims.iter().any(|claim| claim == sidecar))
+        self.claims.get(&id).is_some_and(|claims| claims.iter().any(|claim| same_place(claim, sidecar)))
     }
 
     /// The files whose names (and for a material, envelopes) say they're documents, in path order, as of this
@@ -358,7 +358,7 @@ fn existing(sidecar: &Path, sidecars: &Sidecars) -> Result<AssetId, IdentityErro
     Ok(id)
 }
 
-fn same_place(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
     a == b
         || match (fs::canonicalize(a), fs::canonicalize(b)) {
             (Ok(a), Ok(b)) => a == b,

@@ -308,14 +308,24 @@ fn reshaped(source: &[u8], raise: f32) -> io::Result<(Value, Vec<u8>)> {
     let normals: Vec<Mat3> = moves.iter().map(|moved| moved.matrix3.inverse().transpose()).collect();
 
     // Every skinned primitive's vertices, once each.
-    let meshes: Vec<u64> = json["nodes"]
-        .as_array()
-        .ok_or_else(|| bad("no nodes"))?
-        .iter()
-        .filter(|node| node["skin"].is_u64())
-        .filter_map(|node| node["mesh"].as_u64())
-        .collect();
-    for mesh in meshes {
+    // This reshape is defined for the warrior's one skin. A mesh used rigidly too
+    // would need a separate copy of its original vertices.
+    let mut meshes = BTreeMap::new();
+    for node in json["nodes"].as_array().ok_or_else(|| bad("no nodes"))? {
+        let Some(mesh) = node["mesh"].as_u64() else { continue };
+        let skin = node["skin"].as_u64();
+        if skin.is_some_and(|index| index != 0) {
+            return Err(bad("the warrior needs one skin"));
+        }
+        if meshes.insert(mesh, skin).is_some_and(|previous| previous != skin) {
+            return Err(bad(format!("mesh {mesh} is both rigid and skinned")));
+        }
+    }
+    let mut reshaped = BTreeMap::new();
+    for (mesh, skin) in meshes {
+        if skin.is_none() {
+            continue;
+        }
         let primitives = json["meshes"][mesh as usize]["primitives"].as_array().cloned().unwrap_or_default();
         for primitive in primitives {
             let attribute = |name: &str| {
@@ -323,12 +333,29 @@ fn reshaped(source: &[u8], raise: f32) -> io::Result<(Value, Vec<u8>)> {
                     .as_u64()
                     .ok_or_else(|| bad(format!("a primitive with no {name}")))
             };
-            let position = attribute("POSITION")?;
-            let (positions, normal_elements) =
-                (Elements::of(&json, position)?, Elements::of(&json, attribute("NORMAL")?)?);
-            let (joint_elements, weights) =
-                (Elements::of(&json, attribute("JOINTS_0")?)?, Elements::of(&json, attribute("WEIGHTS_0")?)?);
-            let uv_elements = Elements::of(&json, attribute("TEXCOORD_0")?)?;
+            let attributes = [
+                attribute("POSITION")?,
+                attribute("NORMAL")?,
+                attribute("JOINTS_0")?,
+                attribute("WEIGHTS_0")?,
+                attribute("TEXCOORD_0")?,
+            ];
+            let [position, normal, joints, weights, uv] = attributes;
+            if position == normal {
+                return Err(bad("positions and normals share an accessor"));
+            }
+            // Both writable accessors must be shared together, with the same weights and UVs.
+            if let Some(previous) = reshaped.get(&position).or_else(|| reshaped.get(&normal)) {
+                if *previous != attributes {
+                    return Err(bad("incompatible reuse of a position or normal accessor"));
+                }
+                continue;
+            }
+            reshaped.insert(position, attributes);
+            reshaped.insert(normal, attributes);
+            let (positions, normal_elements) = (Elements::of(&json, position)?, Elements::of(&json, normal)?);
+            let (joint_elements, weights) = (Elements::of(&json, joints)?, Elements::of(&json, weights)?);
+            let uv_elements = Elements::of(&json, uv)?;
             let uvs: Vec<Vec2> = (0..positions.count)
                 .map(|vertex| Vec2::from(uv_elements.floats::<2>(&bin, vertex)))
                 .collect();
@@ -394,6 +421,24 @@ mod tests {
     /// The figure the derived model makes, in the model's units.
     fn height(mesh: &crate::mesh::ImportedMesh) -> f32 {
         mesh.vertices.iter().map(|vertex| vertex.position[1]).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn repeated_mesh_instances_and_shared_accessors_reshape_once() {
+        let original = source();
+        let expected = split(&warrior_glb(&original).unwrap()).unwrap().1;
+        let (mut doc, bin) = split(&original).unwrap();
+        let mesh = doc["nodes"].as_array().unwrap().iter().find(|n| n["skin"] == 0).unwrap()["mesh"].clone();
+        let duplicate = doc["meshes"][mesh.as_u64().unwrap() as usize].clone();
+        let second = doc["meshes"].as_array().unwrap().len();
+        doc["meshes"].as_array_mut().unwrap().push(duplicate);
+        let nodes = doc["nodes"].as_array_mut().unwrap();
+        nodes.push(json!({"mesh": mesh, "skin": 0}));
+        nodes.push(json!({"mesh": second, "skin": 0}));
+        let run = |doc: &Value| warrior_glb(&join(doc, &bin).unwrap());
+        assert_eq!(split(&run(&doc).unwrap()).unwrap().1, expected);
+        doc["meshes"][second]["primitives"][0]["attributes"]["WEIGHTS_0"] = json!(999);
+        assert!(run(&doc).unwrap_err().to_string().contains("incompatible reuse"));
     }
 
     #[test]

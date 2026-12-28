@@ -11,6 +11,7 @@
 //! has no [`Kind`], so nothing opens one alone, and a journal's entry of one is taken back as this
 //! ([`is_layout`]). Its sidecar says only which document it is, as any document no cook reads.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
@@ -74,7 +75,30 @@ impl GraphLayout {
     /// Where `node` sits, if the layout places it.
     #[must_use]
     pub fn place(&self, node: &str) -> Option<[f32; 2]> {
-        self.nodes.iter().find(|place| place.node == node).map(|place| place.at)
+        let mut places = self.nodes.iter().filter(|place| place.node == node);
+        let at = places.next()?.at;
+        (places.next().is_none() && at.into_iter().all(f32::is_finite)).then_some(at)
+    }
+
+    fn issues(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        let mut named = BTreeSet::new();
+        for (index, place) in self.nodes.iter().enumerate() {
+            if !named.insert(&place.node) {
+                issues.push(format!("`nodes[{index}].node`: {:?} has more than one position", place.node));
+            }
+            if !place.at.into_iter().all(f32::is_finite) {
+                issues.push(format!("`nodes[{index}].at`: the position must be finite"));
+            }
+        }
+        for (index, comment) in self.comments.iter().enumerate() {
+            for (field, pair) in [("at", comment.at), ("size", comment.size)] {
+                if !pair.into_iter().all(f32::is_finite) {
+                    issues.push(format!("`comments[{index}].{field}`: both coordinates must be finite"));
+                }
+            }
+        }
+        issues
     }
 
     /// The nodes it places that `graph` doesn't have, in its order.
@@ -89,13 +113,12 @@ impl GraphLayout {
     }
 }
 
-/// A layout as the editor opens it: read as a layout, with no rules beyond reading and no importer, since no cook
-/// reads one.
+/// Duplicate nodes and nonfinite coordinates are reported for repair. No cook reads a layout.
 #[must_use]
 pub fn schema() -> Schema<GraphLayout> {
     Schema {
         parse: |text| GraphLayout::from_document(text).map_err(|error| error.to_string()),
-        check: |_| Vec::new(),
+        check: GraphLayout::issues,
         in_place: None,
         importer: None,
     }
@@ -149,6 +172,24 @@ mod tests {
                 text: "starts and stops".to_owned(),
             }],
         }
+    }
+
+    #[test]
+    fn ambiguous_and_nonfinite_positions_are_diagnosed_until_repaired() {
+        use crate::{Step, walk};
+        let mut layout = layout();
+        let node = layout.nodes[0].node.clone();
+        layout.nodes[1].node.clone_from(&node);
+        layout.nodes[1].at[0] = f32::INFINITY;
+        layout.comments[0].size[0] = f32::NAN;
+        assert_eq!((schema().check)(&layout).len(), 3);
+        assert_eq!(layout.place(&node), None);
+        assert_eq!(walk::step_to_entry(&layout.nodes, 0), Step::Index(0));
+        layout.nodes.pop();
+        layout.comments.clear();
+        assert!((schema().check)(&layout).is_empty());
+        assert_eq!(layout.place(&node), Some(layout.nodes[0].at));
+        assert_eq!(walk::step_to_entry(&layout.nodes, 0), Step::Key(node));
     }
 
     #[test]

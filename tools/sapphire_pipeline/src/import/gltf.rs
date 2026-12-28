@@ -129,7 +129,7 @@ use glam::{Mat3, Mat4, Vec3};
 use sapphire_assets::character_maps::{MATERIAL_IDS, MaterialId};
 use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial, CharacterRegion};
 use sapphire_assets::mesh::{Lod, SkinBind, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags};
-use sapphire_assets::skeleton::{Joint, JointTransform};
+use sapphire_assets::skeleton::{Joint, JointTransform, MAX_JOINTS};
 use sapphire_math::det;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -147,7 +147,8 @@ pub use self::accessors::AccessorFault;
 pub mod clips;
 
 /// This importer, as cache keys know it. Bump the version whenever import output changes
-/// for the same file. 15: retain each authored level's vertex range.
+/// for the same file. 16: retain finite influences alongside nonfinite weights.
+/// 15: retain each authored level's vertex range.
 /// 14: refuse ambiguous joint names across authored levels.
 /// 13: measure authored levels on the surface at rest.
 /// 12: a static part's rigid bind inverts its joint's rest transform through
@@ -161,7 +162,7 @@ pub mod clips;
 /// material extras (M1 C5). 6: generated materials carry outlines v2's settings,
 /// and VRM's MToon maps its outline widths onto the width's curve and its outline lighting mix
 /// (M1 C4).
-pub const IMPORTER: Stage = Stage { name: "gltf", version: 15 };
+pub const IMPORTER: Stage = Stage { name: "gltf", version: 16 };
 
 /// Morph deltas whose position moves less than this (meters, on every axis) and whose normal
 /// changes less than [`MORPH_NORMAL_EPSILON`] are dropped as noise: a micrometer is far below
@@ -169,9 +170,6 @@ pub const IMPORTER: Stage = Stage { name: "gltf", version: 15 };
 pub const MORPH_POSITION_EPSILON: f32 = 1e-6;
 /// See [`MORPH_POSITION_EPSILON`]: 1e-4 is under a hundredth of a degree.
 pub const MORPH_NORMAL_EPSILON: f32 = 1e-4;
-
-/// Joints and palette entries are addressed by u16.
-const MAX_JOINTS: usize = 1 << 16;
 
 /// The key of the glTF scene's extras that Sapphire's Blender add-on (`tools/blender/sapphire`, M6 C3) writes
 /// its version under, on every export since 0.3.1: the add-on's mark.
@@ -254,6 +252,18 @@ pub enum GltfImportError {
     UnsupportedMode { at: PrimitiveRef, mode: Mode },
     #[error("{at}: has no POSITION attribute")]
     MissingPositions { at: PrimitiveRef },
+    #[error("mesh {mesh}: malformed targetNames in mesh extras")]
+    TargetNames {
+        mesh: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("mesh {mesh}: its primitives disagree on the morph target count")]
+    TargetCount { mesh: String },
+    #[error("{at}: node {node}'s transform has no finite inverse for normals")]
+    DegenerateTransform { at: PrimitiveRef, node: usize },
+    #[error("{at}: vertex {vertex}'s NORMAL is not finite")]
+    NonFiniteNormal { at: PrimitiveRef, vertex: usize },
     #[error("{at}: the {semantic} accessor has no readable data")]
     UnreadableAccessor { at: PrimitiveRef, semantic: String },
     #[error("{at}: {semantic} has {found} elements but POSITION has {expected}")]
@@ -295,7 +305,7 @@ pub enum GltfImportError {
     InverseBindAccessor { skin: usize, fault: AccessorFault },
     #[error("skin {skin}: {found} inverse bind matrices for {expected} joints")]
     InverseBindMatrices { skin: usize, found: usize, expected: usize },
-    #[error("the skeleton has more than {MAX_JOINTS} joints or palette entries")]
+    #[error("the skeleton has more than {MAX_JOINTS} joints or 65536 palette entries")]
     TooManyJoints,
     #[error("{at}: vertex {vertex} names joint {joint}, but its skin has {joints}")]
     JointOutOfRange { at: PrimitiveRef, vertex: usize, joint: u16, joints: usize },
@@ -514,7 +524,7 @@ pub(crate) fn import_scene(
     buffers: &[Vec<u8>],
     extra_joints: &[usize],
 ) -> Result<SceneImport, GltfImportError> {
-    import_scene_within(document, buffers, extra_joints, SOURCE_BUDGET, Levels::All)
+    import_scene_within(document, buffers, extra_joints, SOURCE_BUDGET, Levels::All, Default::default())
 }
 
 /// One authored level of glTF or GLB bytes (M6 C14, [`crate::authored_levels`]): the mesh of the scene's nodes
@@ -527,7 +537,8 @@ pub fn import_level(
 ) -> Result<ImportedMesh, GltfImportError> {
     let Gltf { document, blob } = parse(bytes).map_err(GltfImportError::Parse)?;
     let buffers = load_buffers(&document, beside, blob)?;
-    import_scene_within(&document, &buffers, &[], SOURCE_BUDGET, Levels::Only(level)).map(|scene| scene.mesh)
+    import_scene_within(&document, &buffers, &[], SOURCE_BUDGET, Levels::Only(level), Default::default())
+        .map(|scene| scene.mesh)
 }
 
 /// The authored levels of the default scene's nodes with a mesh (M6 C14), as [`import_level`] reads them,
@@ -579,12 +590,13 @@ fn selected_meshes(document: &Document, nodes: &[SceneNode], select: Levels) -> 
 }
 
 /// [`import_scene`], within `budget`, reading the meshes `select` picks.
-fn import_scene_within(
+pub(super) fn import_scene_within(
     document: &Document,
     buffers: &[Vec<u8>],
     extra_joints: &[usize],
     budget: MeshBudget,
     select: Levels,
+    mut animated_morph_meshes: std::collections::HashSet<usize>,
 ) -> Result<SceneImport, GltfImportError> {
     // Blender always writes `scene`; fall back to the first scene for files that don't.
     let scene =
@@ -601,10 +613,9 @@ fn import_scene_within(
     let meshes = selected_meshes(document, &nodes, select);
     let skeleton = Skeleton::build(document, &nodes, &meshes, buffers, extra_joints)?;
     let mut selected_nodes = vec![false; document.nodes().len()];
-    for visit in &nodes {
-        selected_nodes[visit.node] = true;
+    for (visit, &selected) in nodes.iter().zip(&meshes) {
+        selected_nodes[visit.node] = selected;
     }
-    let mut animated_morph_meshes = std::collections::HashSet::new();
     for animation in document.animations() {
         for channel in animation.channels() {
             let target = channel.target();
@@ -617,6 +628,12 @@ fn import_scene_within(
             }
         }
     }
+    let mut reserved_targets = std::collections::HashSet::new();
+    for mesh in document.nodes().filter(|node| selected_nodes[node.index()]).filter_map(|node| node.mesh()) {
+        let count = morph_target_count(&mesh)?;
+        let names = morph_target_names(&mesh)?;
+        reserved_targets.extend((0..count).map(|k| morph_target_name(&mesh, &names, k)));
+    }
     let mut builder = Builder {
         buffers,
         mesh: ImportedMesh { lods: vec![Lod::default()], ..ImportedMesh::default() },
@@ -624,15 +641,7 @@ fn import_scene_within(
         slot_names: slot_names(document),
         skeleton,
         targets: HashMap::new(),
-        reserved_targets: (nodes.iter().zip(&meshes))
-            .filter(|(_, selected)| **selected)
-            .filter_map(|(visit, _)| document.nodes().nth(visit.node)?.mesh())
-            .flat_map(|mesh| {
-                let names = morph_target_names(&mesh);
-                let count = mesh.primitives().map(|p| p.morph_targets().len()).max().unwrap_or(0);
-                (0..count).map(move |k| morph_target_name(&mesh, &names, k))
-            })
-            .collect(),
+        reserved_targets,
         instances: HashMap::new(),
         animated_morph_meshes,
         targets_of_node: HashMap::new(),
@@ -836,7 +845,7 @@ impl Skeleton {
             if !included[visit] {
                 continue;
             }
-            let index = u16::try_from(skeleton.joints.len()).map_err(|_| GltfImportError::TooManyJoints)?;
+            let index = super::joint_index(skeleton.joints.len()).ok_or(GltfImportError::TooManyJoints)?;
             let node = gltf_node(scene_node.node);
             let parent = scene_node.parent.map(|parent| skeleton.joint_of[&nodes[parent].node]);
             let (translation, rotation, scale) = node.transform().decomposed();
@@ -1068,13 +1077,26 @@ struct MeshExtras {
     target_names: Vec<String>,
 }
 
+/// Geometry and animation use the same weight vector for every primitive of a mesh.
+pub(crate) fn morph_target_count(mesh: &Mesh<'_>) -> Result<usize, GltfImportError> {
+    let mut counts = mesh.primitives().map(|primitive| primitive.morph_targets().len());
+    let count = counts.next().unwrap_or(0);
+    if counts.any(|other| other != count) {
+        return Err(GltfImportError::TargetCount { mesh: describe(mesh.name(), Some(mesh.index())) });
+    }
+    Ok(count)
+}
+
 /// The names `mesh`'s extras give its morph targets, by index.
-pub(crate) fn morph_target_names(mesh: &Mesh<'_>) -> Vec<String> {
-    mesh.extras()
-        .as_ref()
-        .and_then(|raw| serde_json::from_str::<MeshExtras>(raw.get()).ok())
-        .unwrap_or_default()
-        .target_names
+pub(crate) fn morph_target_names(mesh: &Mesh<'_>) -> Result<Vec<String>, GltfImportError> {
+    let Some(raw) = mesh.extras().as_ref() else { return Ok(Vec::new()) };
+    // Extras can hold any JSON. Only an object can provide targetNames.
+    if !raw.get().trim_start().starts_with('{') {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<MeshExtras>(raw.get()).map(|extras| extras.target_names).map_err(|source| {
+        GltfImportError::TargetNames { mesh: describe(mesh.name(), Some(mesh.index())), source }
+    })
 }
 
 /// The name morph target `k` of `mesh` is imported (and merged) under: its name from the
@@ -1148,7 +1170,14 @@ impl Builder<'_> {
         let skin = node.skin().filter(|_| self.skeleton.is_some());
         // Skinned vertices stay in bind space (glTF ignores the skinned node's transform).
         let transform = if skin.is_some() { Mat4::IDENTITY } else { nodes[visit].world };
-        let normal_matrix = Mat3::from_mat4(transform).inverse().transpose();
+        let linear = Mat3::from_mat4(transform);
+        if linear.determinant() == 0.0 {
+            return Err(GltfImportError::DegenerateTransform { at, node: node.index() });
+        }
+        let normal_matrix = linear.inverse().transpose();
+        if !normal_matrix.is_finite() {
+            return Err(GltfImportError::DegenerateTransform { at, node: node.index() });
+        }
 
         let Some(position_accessor) = primitive.get(&Semantic::Positions) else {
             return Err(GltfImportError::MissingPositions { at });
@@ -1170,10 +1199,21 @@ impl Builder<'_> {
             attributes.read("NORMAL", primitive.get(&Semantic::Normals), &accessors::FLOAT_VEC3, |_| {
                 reader.read_normals().map(|iter| iter.map(Vec3::from).collect::<Vec<_>>())
             })?;
+        let normals = if let Some(source) = &source_normals {
+            let mut normals = Vec::with_capacity(source.len());
+            for (vertex, &normal) in source.iter().enumerate() {
+                let transformed = normal_matrix * normal;
+                if !normal.is_finite() || !transformed.is_finite() {
+                    return Err(GltfImportError::NonFiniteNormal { at, vertex });
+                }
+                normals.push(transformed.normalize_or(Vec3::Y));
+            }
+            Some(normals)
+        } else {
+            None
+        };
         let data = PrimitiveData {
-            normals: source_normals
-                .as_ref()
-                .map(|normals| normals.iter().copied().map(transform_normal).collect()),
+            normals,
             source_normals,
             uvs: attributes.read(
                 "TEXCOORD_0",
@@ -1345,7 +1385,7 @@ impl Builder<'_> {
         if targets.is_empty() {
             return Ok(());
         }
-        let names = morph_target_names(mesh);
+        let names = morph_target_names(mesh)?;
         let defaults = node.weights().or(mesh.weights()).unwrap_or_default();
         let linear = Mat3::from_mat4(transform);
         let normal_matrix = linear.inverse().transpose();
@@ -1505,7 +1545,7 @@ impl Builder<'_> {
         self.mesh.lods[0].vertex_count =
             u32::try_from(self.mesh.vertices.len()).map_err(|_| GltfImportError::TooLarge)?;
         if let Some(skeleton) = self.skeleton {
-            if skeleton.binds.len() > MAX_JOINTS {
+            if skeleton.binds.len() > usize::from(u16::MAX) + 1 {
                 return Err(GltfImportError::TooManyJoints);
             }
             self.mesh.skin = Some(ImportedSkin {

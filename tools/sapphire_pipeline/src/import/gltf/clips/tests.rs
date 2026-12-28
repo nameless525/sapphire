@@ -618,6 +618,11 @@ fn budgets_hold_before_data_is_read() {
     let bytes = writer.to_glb();
     let (document, buffers, scene) = import_scene(&bytes, None).unwrap();
     let settings = ClipSettings::default();
+    let zero = ClipSettings { rate: 0, ..ClipSettings::default() };
+    assert!(matches!(
+        sample(&document, &buffers, scene.clip_scene(), 0, &zero),
+        Err(ClipImportError::Rate(0))
+    ));
     let within = |budget| {
         sample_within(&document, &buffers, scene.clip_scene(), 0, &settings, budget).map(|clip| clip.ticks)
     };

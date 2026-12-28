@@ -6752,6 +6752,8 @@ mod foliage {
     fn a_ramps_wearer_follows_an_externally_published_index() {
         use sapphire_assets::AssetId;
         use sapphire_document::identity::{sidecar_path, sidecar_text};
+        use sapphire_editor::browse::INDEX_VERSION;
+        use serde_json::json;
 
         let dir = TestDir::new("external_ramp");
         let grove = Grove::new(&dir.0);
@@ -6770,11 +6772,21 @@ mod foliage {
         assert!(editor.viewport_frame().look.is_none());
         for mesh in [2, 3] {
             let asset = id(mesh);
+            let index = json!({
+                "version": INDEX_VERSION,
+                "assets": {
+                    (ramp.to_string()): {
+                        "kind": "texture", "source": "character.ramp.ron", "output": "r.ktx2",
+                        "pack": "grove", "used_by": [asset]
+                    },
+                    (asset.to_string()): {
+                        "kind": "mesh", "source": "hero.mesh", "output": "m.mesh",
+                        "pack": "grove", "uses": [ramp]
+                    }
+                }
+            });
             // Change the length too, even on a filesystem with coarse modification times.
-            dir.write("loose/cook/index.json", &format!(r#"{{"version":1,"assets":{{
-                "{ramp}":{{"kind":"texture","source":"character.ramp.ron","output":"r.ktx2","pack":"grove","used_by":["{asset}"]}},
-                "{asset}":{{"kind":"mesh","source":"hero.mesh","output":"m.mesh","pack":"grove","uses":["{ramp}"]}}
-            }}}}{}"#, " ".repeat(usize::from(mesh))));
+            dir.write("loose/cook/index.json", &format!("{index}{}", " ".repeat(usize::from(mesh))));
             editor.poll(5.0 * f64::from(mesh));
             assert_eq!(editor.viewport_frame().look.expect("wearer").character, id(mesh + 10));
         }
@@ -8300,6 +8312,8 @@ mod water {
 
     #[test]
     fn a_water_probe_keeps_the_exact_body_name_in_both_paths() {
+        use sapphire_document::walk;
+
         let dir = TestDir::new("water_name");
         let shore = Shore::new(&dir.0);
         let text = ZONE.replace("brook", r"po\nd");
@@ -8312,7 +8326,12 @@ mod water {
         assert_eq!(zone.water[0].probe, None);
         assert_eq!(zone.water[1].probe.as_deref(), Some("po\nd probe"));
         assert_eq!(zone.reflections[1].name, "po\nd probe");
-        assert_eq!(editor.selection()[0].path.to_string(), "reflections[\"po\nd probe\"]");
+        // Property paths escape a newline for display and restore it when resolving the key.
+        let printed = editor.selection()[0].path.to_string();
+        assert_eq!(printed, r#"reflections["po\nd probe"]"#);
+        let path = printed.parse().expect("the printed selection parses");
+        let selected = walk::get(&zone, &path).expect("the selected probe");
+        assert_eq!(walk::name_of(selected), Some("po\nd probe"));
         assert!(refused(&mut editor, place).contains("already"));
         assert_eq!(text_of(&editor), edited);
         run(&mut editor, &dir, "Undo");

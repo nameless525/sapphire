@@ -40,11 +40,15 @@ def qrot(q, v):
     t = (2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0]))
     return (v[0] + w * t[0] + y * t[2] - z * t[1], v[1] + w * t[1] + z * t[0] - x * t[2],
             v[2] + w * t[2] + x * t[1] - y * t[0])
+def qdot(a, b):
+    # Keep the authored left-to-right additions. Python 3.12's compensated sum
+    # changes which way a toe turn rounds at half a tenth of a degree.
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
 def qnorm(q):
-    l = math.sqrt(sum(c * c for c in q))
+    l = math.sqrt(qdot(q, q))
     return tuple(c / l for c in q)
 def slerp(a, b, w):
-    d = sum(x * y for x, y in zip(a, b))
+    d = qdot(a, b)
     if d < 0:
         b, d = tuple(-c for c in b), -d
     if d > 0.9995:
@@ -659,7 +663,7 @@ class Move:
         return rows
 
     # ---- the document
-    def ron(self):
+    def ron(self, *, samples=None, correctives=None):
         out = [line.rstrip() for line in self.comment.strip('\n').split('\n')]
         out = ['// ' + line if line else '//' for line in out]
         out += ['(', '    type: "sapphire::pipeline::KeyPoseClip",', '    version: 1,', '    data: (',
@@ -671,6 +675,10 @@ class Move:
                 out.append('')
             for line in key['say'].strip().splitlines():
                 out.append('            // ' + line.strip())
+            # Extra samples may split linear channels but must preserve their end values.
+            for sample in (samples or {}).get(key['tick'], ()):
+                out.extend(sample)
+                out.append('')
             head = [f"tick: {key['tick']}"]
             if n and key['ease'] != 'Smooth':
                 head.append('ease: ' + ease_text(key['ease']))
@@ -707,9 +715,11 @@ class Move:
                 for bone, values in fingers.items():
                     parts = [f"{axis}: {fmt(v)}" for axis, v in zip('xyz', values) if v != 0.0]
                     lines.append(f"                {bone}: ({', '.join(parts)}),")
-            morphs = key.get('morphs', {})
+            morphs = {name: fmt(value, 6) for name, value in key.get('morphs', {}).items()}
+            for name, value in (correctives or {}).get(key['tick'], {}).items():
+                morphs[name] = f"{value:.9f}"
             if morphs:
-                weights = ', '.join(f"{json.dumps(name)}: {fmt(value, 6)}" for name, value in morphs.items())
+                weights = ', '.join(f"{json.dumps(name)}: {value}" for name, value in morphs.items())
                 lines.append(f"            }}, morphs: {{{weights}}}),")
             else:
                 lines.append('            }),')

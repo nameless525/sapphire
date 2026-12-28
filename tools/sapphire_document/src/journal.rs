@@ -34,8 +34,11 @@
 //! entry ([`JournalEntry::read`]) lays its last change on it, so an offer is the entry as the last frame left it; a
 //! change that has its hash but doesn't lay, which only a writer's fault leaves, is passed over for the one before
 //! it, and named.
+//!
+//! Entries linking moves across layers use version 5, or 6 after a partial save. Their text and gesture frames
+//! follow the same rules, but an older reader must not take just one side of the move.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -49,9 +52,13 @@ use crate::document::UnsavedMark;
 use crate::record::HistoryStep;
 use crate::set::DocumentSet;
 
-/// The newest version an entry says: a text's written whole while a gesture is under way, which changes may follow
+/// A text written whole while a gesture is under way, which changes may follow
 /// in its file ([`JournalChange`], M6 T12f).
 pub const JOURNAL_VERSION: u32 = 4;
+/// A text in an unsaved layer move, with or without a gesture.
+pub const LAYER_MOVE_VERSION: u32 = 5;
+/// A linked move where at least one participant has reached disk already.
+pub const PARTIAL_MOVE_VERSION: u32 = 6;
 /// What a binary document's entry ([`Unsaved::Bytes`]) says.
 pub const BINARY_JOURNAL_VERSION: u32 = 3;
 /// What a text's entry says with no gesture under way: 2 holds its text's hash ([`JournalEntry::text_hash`]), and
@@ -59,7 +66,8 @@ pub const BINARY_JOURNAL_VERSION: u32 = 3;
 pub const TEXT_JOURNAL_VERSION: u32 = 2;
 /// The versions an entry may say: 1, the first, had no hash of its text, 2 no binary documents and 3 no changes
 /// after it; all still read, a text's at 3 too.
-const READS_VERSIONS: [u32; 4] = [1, 2, BINARY_JOURNAL_VERSION, JOURNAL_VERSION];
+const READS_VERSIONS: [u32; 6] =
+    [1, 2, BINARY_JOURNAL_VERSION, JOURNAL_VERSION, LAYER_MOVE_VERSION, PARTIAL_MOVE_VERSION];
 /// How many changes a version 4 entry takes before it's written whole again, so a gesture held for minutes
 /// leaves a file a reader goes through quickly: on the district walk's zone (3.9 MB), at most one whole write each
 /// 256 frames, about four seconds of a drag at 60 frames a second.
@@ -84,7 +92,8 @@ const SESSION_NAMES: u32 = 1024;
 #[serde(deny_unknown_fields)]
 pub struct JournalEntry {
     /// [`TEXT_JOURNAL_VERSION`] for a text's, [`JOURNAL_VERSION`] for a text's written while a gesture is under
-    /// way, [`BINARY_JOURNAL_VERSION`] for a binary document's.
+    /// way, [`BINARY_JOURNAL_VERSION`] for a binary document's, [`LAYER_MOVE_VERSION`] for linked moves,
+    /// [`PARTIAL_MOVE_VERSION`] for a partially saved move.
     pub version: u32,
     /// The document's ID, from its sidecar.
     pub id: AssetId,
@@ -100,6 +109,26 @@ pub struct JournalEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_hash: Option<String>,
     pub unsaved: Unsaved,
+    /// A layer move can have a different undo position in each file. Older entries have no links.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) moves: Vec<LayerMove>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LayerMove {
+    pub key: AssetId,
+    pub members: Vec<AssetId>,
+    /// Still needed for joint undo, but these members no longer need an offer to finish saving.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved: Vec<AssetId>,
+    pub at: Option<usize>,
+}
+
+impl LayerMove {
+    pub(crate) fn pending(&self) -> impl Iterator<Item = AssetId> + '_ {
+        self.members.iter().copied().filter(|id| !self.saved.contains(id))
+    }
 }
 
 /// What a journal knows of the edits between the file's bytes and an entry's text.
@@ -131,7 +160,16 @@ impl JournalEntry {
             None => Unsaved::Over(String::from_utf8_lossy(disk).into_owned()),
         };
         let text_hash = Some(hash_of(text.as_bytes()));
-        Self { version: TEXT_JOURNAL_VERSION, id, path, disk: hash_of(disk), text, text_hash, unsaved }
+        Self {
+            version: TEXT_JOURNAL_VERSION,
+            id,
+            path,
+            disk: hash_of(disk),
+            text,
+            text_hash,
+            unsaved,
+            moves: Vec::new(),
+        }
     }
 
     /// The entry for a binary document's `bytes`, over `disk`, the bytes its file held when its edits began: the
@@ -141,7 +179,16 @@ impl JournalEntry {
         let text = String::new();
         let text_hash = Some(hash_of(text.as_bytes()));
         let unsaved = Unsaved::Bytes(hash_of(bytes));
-        Self { version: BINARY_JOURNAL_VERSION, id, path, disk: hash_of(disk), text, text_hash, unsaved }
+        Self {
+            version: BINARY_JOURNAL_VERSION,
+            id,
+            path,
+            disk: hash_of(disk),
+            text,
+            text_hash,
+            unsaved,
+            moves: Vec::new(),
+        }
     }
 
     /// The name of the file beside it that holds a binary document's bytes, by their hash: `None` for a text's.
@@ -179,9 +226,11 @@ impl JournalEntry {
         });
         let (whole, changes) = file.split_at(start);
         let entry = Self::parse_whole(str::from_utf8(whole).map_err(|error| error.to_string())?)?;
-        if !changes.is_empty() && entry.version != JOURNAL_VERSION {
+        if !changes.is_empty()
+            && (entry.version < JOURNAL_VERSION || !matches!(entry.unsaved, Unsaved::Steps(_)))
+        {
             return Err(format!(
-                "a version {} entry with changes after it, which only {JOURNAL_VERSION} has",
+                "a version {} entry with changes after it, which require version {JOURNAL_VERSION} or later and steps",
                 entry.version
             ));
         }
@@ -233,6 +282,7 @@ impl JournalEntry {
             text,
             text_hash,
             unsaved: Unsaved::Steps(steps),
+            moves: self.moves.clone(),
         })
     }
 
@@ -245,7 +295,9 @@ impl JournalEntry {
             version: u32,
         }
         let refuse = |version| {
-            format!("an entry of version {version}, where this editor reads versions 1 to {JOURNAL_VERSION}")
+            format!(
+                "an entry of version {version}, where this editor reads versions 1 to {PARTIAL_MOVE_VERSION}"
+            )
         };
         if let Ok(Version { version }) = ron::from_str(text)
             && !READS_VERSIONS.contains(&version)
@@ -258,17 +310,23 @@ impl JournalEntry {
             (1, Some(_)) => {
                 return Err("a version 1 entry with a hash of its text, which only 2 has".to_owned());
             }
-            (2..=JOURNAL_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
-            (2..=JOURNAL_VERSION, Some(_)) => {
+            (2..=PARTIAL_MOVE_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
+            (2..=PARTIAL_MOVE_VERSION, Some(_)) => {
                 return Err("its text doesn't have the hash it holds".to_owned());
             }
-            (version @ 2..=JOURNAL_VERSION, None) => {
+            (version @ 2..=PARTIAL_MOVE_VERSION, None) => {
                 return Err(format!("a version {version} entry with no hash of its text"));
             }
             (version, _) => return Err(refuse(version)),
         }
         if entry.version == JOURNAL_VERSION && !matches!(entry.unsaved, Unsaved::Steps(_)) {
             return Err(format!("a version {JOURNAL_VERSION} entry is a gesture's, with steps"));
+        }
+        if (entry.version >= LAYER_MOVE_VERSION) == entry.moves.is_empty() {
+            return Err(format!("layer moves require a version {LAYER_MOVE_VERSION} or later entry"));
+        }
+        if (entry.version == PARTIAL_MOVE_VERSION) != entry.moves.iter().any(|part| !part.saved.is_empty()) {
+            return Err(format!("a partially saved move requires a version {PARTIAL_MOVE_VERSION} entry"));
         }
         if let Unsaved::Bytes(hash) = &entry.unsaved {
             if entry.version != BINARY_JOURNAL_VERSION {
@@ -480,6 +538,7 @@ impl JournalStats {
 struct Written {
     path: PathBuf,
     revision: u64,
+    moves: Vec<LayerMove>,
     /// A binary document's bytes, beside its entry.
     bytes: Option<PathBuf>,
     /// A text's entry written whole while a gesture was under way, which takes changes.
@@ -724,7 +783,7 @@ impl Journal {
         let mut written = std::mem::take(&mut self.written);
         for id in documents.ids() {
             let (Some(path), Some(document)) = (documents.path(id), documents.file(id)) else { continue };
-            if !document.is_dirty() {
+            if !document.is_dirty() && !documents.bridges_moves(id) {
                 // Hold the last recovery while a gesture passes through the saved value,
                 // in case the gesture is cancelled and the next write fails.
                 if document.in_gesture()
@@ -743,11 +802,15 @@ impl Journal {
             if let Some(mut stamp) = written.remove(&id) {
                 // A gesture that ended after changes were appended is written whole, though its end changed no text.
                 let ended = !in_gesture && stamp.appending.is_some_and(|appending| appending.changes > 0);
-                if stamp.path == path && stamp.revision == revision && !ended {
+                // A layer move can gain a participant during a gesture, or lose one already saved,
+                // without this document's bytes changing. Appended frames carry no move metadata.
+                let same_moves = (stamp.moves.is_empty() && !documents.moving_layers())
+                    || stamp.moves == documents.layer_moves(id);
+                if stamp.path == path && stamp.revision == revision && !ended && same_moves {
                     kept.insert(id, stamp);
                     continue;
                 }
-                let text = document.as_text().filter(|_| stamp.path == path && in_gesture);
+                let text = document.as_text().filter(|_| stamp.path == path && in_gesture && same_moves);
                 if let (Some(text), Some(appending)) = (text, &mut stamp.appending)
                     && appending.takes(text.unsaved_mark())
                 {
@@ -782,7 +845,7 @@ impl Journal {
                 .as_text()
                 .filter(|_| in_gesture && matches!(entry.unsaved, Unsaved::Steps(_)))
                 .and_then(|text| text.unsaved_mark());
-            if mark.is_some() {
+            if mark.is_some() && entry.moves.is_empty() {
                 entry.version = JOURNAL_VERSION;
             }
             match self.write_entry(&entry, document.bytes()) {
@@ -794,7 +857,10 @@ impl Journal {
                         self.unused_bytes.remove(current);
                     }
                     let appending = mark.map(|mark| Appending { mark, changes: 0, appended: 0, whole });
-                    kept.insert(id, Written { path: path.to_owned(), revision, bytes, appending });
+                    kept.insert(
+                        id,
+                        Written { path: path.to_owned(), revision, moves: entry.moves, bytes, appending },
+                    );
                 }
                 Err(error) => {
                     // What it last wrote of this one stays, which is older but still the document's.
@@ -819,13 +885,37 @@ impl Journal {
             }
         }
         self.written = kept;
-        for (id, key) in std::mem::take(&mut self.transfers) {
-            if failed.iter().any(|(failed_id, _)| *failed_id == id) {
-                self.transfers.insert(id, key);
-            } else if let Err(error) = self.forget_offer(&key) {
-                self.failed += 1;
-                failed.push((id, error));
-                self.transfers.insert(id, key);
+        if !self.transfers.is_empty() {
+            // A kill between two source writes can leave one part already saved. Its offer
+            // still proves which move it belonged to until the other parts are taken too.
+            let outstanding: BTreeSet<_> = self
+                .offers
+                .iter()
+                .filter(|offer| {
+                    self.transfers.get(&offer.entry.id) != Some(&offer.key)
+                        || failed.iter().any(|(id, _)| *id == offer.entry.id)
+                })
+                .flat_map(|offer| &offer.entry.moves)
+                .chain(self.written.values().flat_map(|stamp| &stamp.moves))
+                .flat_map(|movement| movement.pending().map(move |member| (movement.key, member)))
+                .collect();
+            for (id, key) in std::mem::take(&mut self.transfers) {
+                let still_needed = self.by_key(&key).is_some_and(|taken| {
+                    taken.entry.moves.iter().any(|movement| {
+                        outstanding.contains(&(movement.key, id))
+                            && !self
+                                .written
+                                .get(&id)
+                                .is_some_and(|stamp| stamp.moves.iter().any(|part| part.key == movement.key))
+                    })
+                });
+                if still_needed || failed.iter().any(|(failed_id, _)| *failed_id == id) {
+                    self.transfers.insert(id, key);
+                } else if let Err(error) = self.forget_offer(&key) {
+                    self.failed += 1;
+                    failed.push((id, error));
+                    self.transfers.insert(id, key);
+                }
             }
         }
         self.unused_bytes.retain(|file, id| {
@@ -887,11 +977,27 @@ impl Journal {
     /// A headless run leaves unsaved recoveries for the next editor, even on success. Only changes
     /// belonging entirely to the script are transient. Dropping the journal releases all locks.
     pub fn close_script(self, documents: &DocumentSet) -> io::Result<()> {
-        if !self.written.keys().any(|id| documents.pending_recovery(*id)) {
+        // Moving a recovered object can create a new entry in a previously clean layer.
+        // Keep every connected part, even across a sequence of moves.
+        let mut keep = BTreeSet::new();
+        let mut pending: Vec<_> =
+            self.written.keys().copied().filter(|id| documents.pending_recovery(*id)).collect();
+        while let Some(id) = pending.pop() {
+            if keep.insert(id) {
+                for movement in &self.written[&id].moves {
+                    pending.extend(movement.pending().filter(|member| {
+                        self.written
+                            .get(member)
+                            .is_some_and(|stamp| stamp.moves.iter().any(|part| part.key == movement.key))
+                    }));
+                }
+            }
+        }
+        if keep.is_empty() {
             return self.close();
         }
         for (id, stamp) in &self.written {
-            if !documents.pending_recovery(*id) {
+            if !keep.contains(id) {
                 remove_if_present(&self.entry_file(*id))?;
                 if let Some(file) = &stamp.bytes {
                     remove_if_present(file)?;

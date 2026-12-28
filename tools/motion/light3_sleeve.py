@@ -1,5 +1,5 @@
-"""The three sleeve corrective curves written with the authored Light3 pose."""
-import re
+"""The three sleeve corrective curves for the chop in Light3 and the ultimate."""
+import json
 
 from pose import BONE_ORDER, slerp, to_euler, turn
 
@@ -10,7 +10,6 @@ TRACKS = (
 )
 TRACK_KEYS = {11, 13, 16, 17, 19}
 SAMPLED_KEYS = {12, 14, 15, 18}
-KEY = re.compile(r"(?m)^ {12}\(tick: (\d+),.*?^ {12}\}\),", re.DOTALL)
 
 
 def ramp(tick, start, end):
@@ -19,18 +18,15 @@ def ramp(tick, start, end):
 
 
 def weights(tick):
-    fields = []
-    for name, start, peak, release, end in TRACKS:
-        value = ramp(tick, start, peak) * (1.0 - ramp(tick, release, end))
-        fields.append(f'"{name}": {value:.9f}')
-    return ", ".join(fields)
+    return {name: ramp(tick, start, peak) * (1.0 - ramp(tick, release, end))
+            for name, start, peak, release, end in TRACKS}
 
 
 def numbers(values):
     return ", ".join(f"{value:.9f}" for value in values)
 
 
-def sampled_key(move, tick):
+def sampled_key(move, tick, shift):
     pose, root, root_turn = move.sample(tick)
     rows = [
         f"            (tick: {tick}, ease: Linear, root: ({numbers(root)}), "
@@ -48,29 +44,34 @@ def sampled_key(move, tick):
         if start != end:
             x, y, z = to_euler(slerp(turn(*start), turn(*end), fraction))
             rows.append(f"                {name}: (x: {x:.9f}, y: {y:.9f}, z: {z:.9f}),")
-    rows.append(f"            }}, morphs: {{{weights(tick)}}}),")
-    return "\n".join(rows) + "\n\n"
+    # The player's morph defaults are zero. Split any other changing weight with the same
+    # linear interpolation as the original segment, leaving held targets alone.
+    morphs = weights(tick - shift)
+    for name, end in following.get("morphs", {}).items():
+        start = next((key["morphs"][name] for key in reversed(before) if name in key.get("morphs", {})), 0)
+        if start != end and name not in morphs:
+            morphs[name] = start + (end - start) * fraction
+    fields = ", ".join(f"{json.dumps(name)}: {value:.9f}" for name, value in morphs.items())
+    rows.append(f"            }}, morphs: {{{fields}}}),")
+    return rows
 
 
-def add_sleeve_keys(move, document):
-    """Add sleeve weights and sample the intervening linear pose keys."""
-    ticks = {key["tick"] for key in move.keys}
+def sleeve_document(move, shift=0, *, morph_only=False):
+    """Give both chops the same corrective keys while keeping the authored sparse poses intact."""
+    ticks = {key["tick"] - shift for key in move.keys}
     if not TRACK_KEYS <= ticks or SAMPLED_KEYS & ticks:
-        raise ValueError("Light3's sleeve key times must be reviewed with the new authored pose")
-    for tick in SAMPLED_KEYS:
+        raise ValueError(f"{move.name}'s sleeve key times must be reviewed with the new authored pose")
+    samples = {}
+    for at in sorted(SAMPLED_KEYS):
+        tick = at + shift
         following = next(key for key in move.keys if key["tick"] > tick)
         if following["ease"] != "Linear":
-            raise ValueError("Light3's added sleeve keys require an existing linear pose segment")
-    previous = 0
-
-    def amend(match):
-        nonlocal previous
-        tick = int(match[1])
-        added = "".join(sampled_key(move, at) for at in sorted(SAMPLED_KEYS) if previous < at < tick)
-        previous = tick
-        key = match[0]
-        if tick in TRACK_KEYS:
-            key = key[:-2] + f", morphs: {{{weights(tick)}}}),"
-        return added + key
-
-    return KEY.sub(amend, document)
+            raise ValueError(f"{move.name}'s added sleeve keys require an existing linear pose segment")
+        if morph_only:
+            # Splitting a cooked bone track would also round the blade path a second time.
+            fields = ", ".join(f"{json.dumps(name)}: {value:.9f}" for name, value in weights(at).items())
+            rows = [f"            (tick: {tick}, ease: Linear, morph_only: true, morphs: {{{fields}}}),"]
+        else:
+            rows = sampled_key(move, tick, shift)
+        samples.setdefault(following["tick"], []).append(rows)
+    return move.ron(samples=samples, correctives={at + shift: weights(at) for at in TRACK_KEYS})

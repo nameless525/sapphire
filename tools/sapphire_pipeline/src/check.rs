@@ -33,6 +33,7 @@
 //! | Rule | Severity | What it finds |
 //! |---|---|---|
 //! | `triangles`, `joints`, `slots`, `map-size` | error | A role mesh over its row on a cook. |
+//! | `material-document` | error | A material that cannot be read. Its maps cannot be measured. |
 //! | `uncapped-map` | error | A map an anime character material names that stores over 1024 a side on mobile: a map over 1K with no mobile cap. The mobile cook alone: on desktop, only a role mesh's maps are held, by `map-size`. |
 //! | `device-size` | error | Any texture, procedural texture or generated map (a ramp's width among them) a cook can't store within what every GPU of its tier loads ([`texture::stored_limit`]: 8192 on desktop, 4096 on mobile), since it has no mips to drop to it; or one whose sidecar's `max_size` asks a cook for more than that, which the cook holds to the limit whatever it says (M6 Z3). A waiver passes `check`, never the cook. |
 //! | `non-ascii-path` | error | A source whose path under the root isn't ASCII: file systems store such names in different forms (macOS decomposes them), so a tree checked out elsewhere can name another file. |
@@ -381,6 +382,7 @@ pub enum Rule {
     UncheckedMap,
     InputOutsideTree,
     OrphanedSidecar,
+    MaterialDocument,
 }
 
 impl Rule {
@@ -419,6 +421,7 @@ impl Rule {
             Self::UncheckedMap => "unchecked-map",
             Self::InputOutsideTree => "input-outside-tree",
             Self::OrphanedSidecar => "orphaned-sidecar",
+            Self::MaterialDocument => "material-document",
         }
     }
 
@@ -455,7 +458,8 @@ impl Rule {
             | Self::ZoneDocument
             | Self::CueGroup
             | Self::Variant
-            | Self::TerrainDocument => Severity::Error,
+            | Self::TerrainDocument
+            | Self::MaterialDocument => Severity::Error,
         }
     }
 }
@@ -623,10 +627,15 @@ pub fn check(root: &Path) -> Result<Report, CheckError> {
     let resolved = cook::resolve_tree(root, &files)
         .map_err(|source| CheckError::Cook { path: root.to_owned(), source: Box::new(source) })?;
     let (mut report, _) = check_resolved(root, &resolved.assets, &files, None)?;
-    // A cook reports missing sources separately. Their sidecars have no asset to index or waive a rule on.
-    if !resolved.orphaned.is_empty() {
+    note_orphans(root, &resolved.orphaned, &mut report);
+    Ok(report)
+}
+
+// A cook reports missing sources separately. Their sidecars have no asset to index or waive a rule on.
+fn note_orphans(root: &Path, orphaned: &[PathBuf], report: &mut Report) {
+    if !orphaned.is_empty() {
         let rule = Rule::OrphanedSidecar;
-        report.findings.extend(resolved.orphaned.iter().map(|path| Finding {
+        report.findings.extend(orphaned.iter().map(|path| Finding {
             source: audit::relative(path, root),
             rule,
             severity: rule.severity(),
@@ -638,7 +647,38 @@ pub fn check(root: &Path) -> Result<Report, CheckError> {
         // Stable so a source's findings keep their rule and cook order.
         report.findings.sort_by(|a, b| a.source.cmp(&b.source));
     }
-    Ok(report)
+}
+
+/// A successful scratch cook already made this target's role meshes. Reuse only outputs
+/// that still match that cook. A missing or changed output falls back to the source.
+pub(crate) fn after_cook(
+    root: &Path,
+    cook: Cook,
+    cooked: &cook::CookReport,
+) -> Result<(Report, Work), CheckError> {
+    let wanted: HashSet<_> = cooked
+        .resolved
+        .iter()
+        .filter(|asset| {
+            asset.meta.cook
+                && asset.meta.importer.mesh().is_some()
+                && (asset.meta.budget.as_ref().and_then(|budget| budget.role).is_some()
+                    || (cook == Cook::Desktop && matches!(asset.meta.importer, ImportSettings::Vrm(_))))
+        })
+        .map(|asset| asset.meta.id)
+        .collect();
+    let mut facts = HashMap::new();
+    for asset in cooked.assets.iter().filter(|asset| wanted.contains(&asset.id)) {
+        if let Ok(bytes) = cook::read_cooked(asset)
+            && blake3::hash(&bytes) == asset.output_hash
+            && let Ok(mesh) = Mesh::from_cooked(&bytes)
+        {
+            facts.insert((asset.id, cook as u8), MeshFacts::of(&mesh));
+        }
+    }
+    let (mut report, work) = check_with_facts(root, &cooked.resolved, &cooked.sources, None, facts)?;
+    note_orphans(root, &cooked.orphaned_sidecars, &mut report);
+    Ok((report, work))
 }
 
 /// [`check()`], of the tree under `root` as `resolved` already says it resolves, read through `files`: what a cook's
@@ -650,6 +690,16 @@ pub fn check_resolved(
     files: &Sources,
     kept: Option<Kept<'_>>,
 ) -> Result<(Report, Work), CheckError> {
+    check_with_facts(root, resolved, files, kept, HashMap::new())
+}
+
+fn check_with_facts(
+    root: &Path,
+    resolved: &[SourceAsset],
+    files: &Sources,
+    kept: Option<Kept<'_>>,
+    facts: HashMap<(AssetId, u8), MeshFacts>,
+) -> Result<(Report, Work), CheckError> {
     let assets: Vec<&SourceAsset> = resolved.iter().filter(|asset| asset.meta.cook).collect();
     let by_id: HashMap<AssetId, &SourceAsset> = assets.iter().map(|asset| (asset.meta.id, *asset)).collect();
     let mut check = Checker {
@@ -657,8 +707,9 @@ pub fn check_resolved(
         by_id: &by_id,
         files,
         kept,
+        materials: HashMap::new(),
         maps: HashMap::new(),
-        facts: HashMap::new(),
+        facts,
         findings: Vec::new(),
         work: Work::default(),
     };
@@ -706,6 +757,9 @@ pub fn check_resolved(
             check.lod_names(asset, settings.lods.is_authored());
         }
         if role.is_none() && vrm.is_none() {
+            continue;
+        }
+        if check.invalid_merge(settings) {
             continue;
         }
         let desktop = check.cook(asset, Cook::Desktop)?;
@@ -819,6 +873,11 @@ impl MeshFacts {
     }
 }
 
+struct MaterialFacts {
+    maps: Vec<AssetId>,
+    foliage: bool,
+}
+
 /// A generated map's size and class, as the cache keeps it.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct Generated {
@@ -889,6 +948,8 @@ struct Checker<'a> {
     /// The cook's reads, or the check's own.
     files: &'a Sources,
     kept: Option<Kept<'a>>,
+    /// Every material read once. None means its diagnostic has already been recorded.
+    materials: HashMap<AssetId, Option<MaterialFacts>>,
     maps: HashMap<AssetId, Option<MapShape>>,
     /// Each mesh's facts on a cook once measured, by its ID and the cook: a variants' shared attachment (M6 C9)
     /// is measured once a run, kept or not.
@@ -1061,14 +1122,26 @@ impl<'a> Checker<'a> {
         let mut maps: Vec<AssetId> = Vec::new();
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Material(_)))
         {
-            let document = read_material(asset, self.files)?;
+            let document = match material::read(&read(asset, self.files)?) {
+                Ok(document) => document,
+                Err(error) => {
+                    self.find(asset, Rule::MaterialDocument, None, error.to_string());
+                    self.materials.insert(asset.meta.id, None);
+                    continue;
+                }
+            };
+            let facts = MaterialFacts {
+                maps: document.textures().into_iter().flatten().collect(),
+                foliage: matches!(document, AnyMaterialDocument::Foliage(_)),
+            };
             if let AnyMaterialDocument::AnimeCharacter(_) = document {
-                for id in document.textures().into_iter().flatten() {
+                for &id in &facts.maps {
                     if !maps.contains(&id) {
                         maps.push(id);
                     }
                 }
             }
+            self.materials.insert(asset.meta.id, Some(facts));
         }
         let mut count = 0;
         for id in maps {
@@ -1180,6 +1253,16 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    /// Only a merge reads material documents while measuring the mesh itself.
+    fn invalid_merge(&self, settings: &crate::meta::MeshSettings) -> bool {
+        settings
+            .merge
+            .iter()
+            .flat_map(|group| &group.slots)
+            .filter_map(|slot| settings.materials.get(slot))
+            .any(|id| matches!(self.materials.get(id), Some(None)))
+    }
+
     /// What the check reads of `asset`'s mesh as `cook` would cook it in this tree, kept beside a cook under
     /// its cook key and its merge groups' inputs on `cook`: the one input of `cook`'s mesh that another cook's
     /// key may not hold, since a group may merge on one cook alone.
@@ -1230,21 +1313,19 @@ impl<'a> Checker<'a> {
         &mut self,
         asset: &SourceAsset,
         materials: impl IntoIterator<Item = &'m AssetId>,
-    ) -> Result<Vec<AssetId>, CheckError> {
+    ) -> Vec<AssetId> {
         let mut maps: Vec<AssetId> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
         for id in materials {
-            let Some(material) = self.by_id.get(id) else {
+            if !self.by_id.contains_key(id) {
                 let entry = format!("material {id}");
                 if !skipped.contains(&entry) {
                     skipped.push(entry);
                 }
                 continue;
-            };
-            if !matches!(material.meta.importer, ImportSettings::Material(_)) {
-                continue;
             }
-            for map in read_material(material, self.files)?.textures().into_iter().flatten() {
+            let Some(Some(material)) = self.materials.get(id) else { continue };
+            for &map in &material.maps {
                 if !self.by_id.contains_key(&map) {
                     let entry = format!("map {map}");
                     if !skipped.contains(&entry) {
@@ -1263,7 +1344,7 @@ impl<'a> Checker<'a> {
             );
             self.find(asset, Rule::UncheckedMap, None, message);
         }
-        Ok(maps)
+        maps
     }
 
     /// `triangles`, `joints`, `slots` and `map-size`: the mesh against its role's row on each cook.
@@ -1274,7 +1355,7 @@ impl<'a> Checker<'a> {
         bindings: &BTreeMap<String, AssetId>,
         meshes: [&MeshFacts; 2],
     ) -> Result<Judged, CheckError> {
-        let maps = self.maps_of(asset, bindings.values())?;
+        let maps = self.maps_of(asset, bindings.values());
         self.judge_counts(asset, role, &maps, meshes.map(|mesh| Counts::of(mesh, &[])))
     }
 
@@ -1422,6 +1503,9 @@ impl<'a> Checker<'a> {
                     self.find(asset, Rule::Variant, Some(cook), message);
                     return Ok(None);
                 };
+                if self.invalid_merge(source.meta.importer.mesh().expect("a mesh source")) {
+                    return Ok(None);
+                }
                 let attached = Counts::of(&self.cook(source, cook)?, &[]);
                 worn.triangles += attached.triangles;
                 worn.slots += attached.slots;
@@ -1429,7 +1513,7 @@ impl<'a> Checker<'a> {
             }
             counts.push(worn);
         }
-        let maps = self.maps_of(asset, &drawn)?;
+        let maps = self.maps_of(asset, &drawn);
         let counts: [Counts; 2] = counts.try_into().expect("a count a cook");
         let first = self.findings.len();
         let judged = self.judge_counts(asset, role, &maps, counts)?;
@@ -1711,14 +1795,15 @@ impl<'a> Checker<'a> {
                     && let Some(settings) = self.by_id[&id].meta.importer.mesh()
                     && settings.foliage.is_some()
                 {
-                    for material in settings.materials.values().filter_map(|id| self.by_id.get(id)) {
-                        if matches!(material.meta.importer, ImportSettings::Material(_))
-                            && matches!(read_material(material, self.files)?, AnyMaterialDocument::Foliage(_))
-                        {
-                            foliage = true;
-                            break;
-                        }
+                    // Without a readable material the field cannot be judged yet.
+                    if settings.materials.values().any(|id| matches!(self.materials.get(id), Some(None))) {
+                        continue;
                     }
+                    foliage = settings
+                        .materials
+                        .values()
+                        .filter_map(|id| self.materials.get(id)?.as_ref())
+                        .any(|material| material.foliage);
                 }
                 if !foliage {
                     let message = format!(
@@ -1977,12 +2062,6 @@ fn cap_field(importer: &ImportSettings, cook: Cook, side: u32) -> String {
 /// A source's bytes.
 fn read(asset: &SourceAsset, files: &Sources) -> Result<Vec<u8>, CheckError> {
     files.bytes(&asset.path).map_err(|source| CheckError::Read { path: asset.path.clone(), source })
-}
-
-fn read_material(asset: &SourceAsset, files: &Sources) -> Result<AnyMaterialDocument, CheckError> {
-    let path = &asset.path;
-    let bytes = read(asset, files)?;
-    material::read(&bytes).map_err(|error| CheckError::Invalid { path: path.clone(), why: error.to_string() })
 }
 
 /// Marks each finding its source's sidecar waives on the finding's cook with the waiver's reason, and adds

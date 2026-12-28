@@ -53,6 +53,7 @@ use crate::mesh::ImportedMesh;
 /// name does (a test keeps it in step with `Cargo.lock`). Bump the version whenever sampling changes
 /// output for the same file.
 ///
+/// 8: handle flat cubic time derivatives and collapsed tangents, reject unsupported takes.
 /// 7: sample each target from the blend channel that set its default weight.
 /// 6: honour a single shape's authored full weight.
 /// 5: a channel with in-between shapes drives each of its targets by its shape's share (M6 C13). A file
@@ -60,7 +61,7 @@ use crate::mesh::ImportedMesh;
 /// 4: curves and transforms evaluated in Rust from the raw keys, and rests with them (M6 A2).
 /// 3: clamp the last sample to LocalStop and retain unnamed morph channels.
 /// 2: root motion lifts in scalars, which can move a lifted track's last bit (M2 N1).
-pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 7 };
+pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 8 };
 
 /// The transform properties whose curves move a node.
 const TRANSFORM_PROPS: [&str; 3] = ["Lcl Translation", "Lcl Rotation", "Lcl Scaling"];
@@ -186,6 +187,24 @@ impl FbxClips {
         settings: &ClipSettings,
         budget: ClipBudget,
     ) -> Result<SampledClip, ClipImportError> {
+        self.evaluate(index, settings, budget, |animation, node| {
+            Err(ClipImportError::SphericalRotation {
+                animation: animation.to_owned(),
+                joint: name_of(&node.element),
+            })
+        })
+    }
+
+    /// Evaluate the raw curves, reporting any spherical rotation orders to the caller. ufbx
+    /// treats them as identity, which is useful for parity checks but loses motion in a clip.
+    pub(super) fn evaluate(
+        &self,
+        index: usize,
+        settings: &ClipSettings,
+        budget: ClipBudget,
+        spherical: impl Fn(&str, &ufbx::Node) -> Result<(), ClipImportError>,
+    ) -> Result<SampledClip, ClipImportError> {
+        crate::import::gltf::clips::check_rate(settings.rate)?;
         let name = names_of(&self.scene).swap_remove(index);
         let stack = &self.scene.anim_stacks[index];
         let (begin, end) = time_range(stack);
@@ -250,9 +269,12 @@ impl FbxClips {
             let mut translations = Vec::with_capacity(count);
             let mut scales = Vec::with_capacity(count);
             for tick in 0..count {
-                let transform = evaluation
+                let (transform, order) = evaluation
                     .transform(node, time_of(tick))
                     .map_err(|error| connected(&name, &node.element, error))?;
+                if node.use_rotation_space && order == ufbx::RotationOrder::Spheric {
+                    spherical(&name, node)?;
+                }
                 let transform = joint_transform(&transform);
                 let finite = transform
                     .translation
@@ -314,7 +336,7 @@ fn connected(animation: &str, element: &ufbx::Element, Connected { property }: C
 
 /// When a stack starts and ends: its own range, or with none its keys'.
 fn time_range(stack: &ufbx::AnimStack) -> (f64, f64) {
-    if stack.time_end > stack.time_begin {
+    if stack.time_end != stack.time_begin || !stack.time_begin.is_finite() {
         return (stack.time_begin, stack.time_end);
     }
     let mut range: Option<(f64, f64)> = None;

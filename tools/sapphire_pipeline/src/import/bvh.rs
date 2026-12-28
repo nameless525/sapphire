@@ -147,6 +147,8 @@ pub enum BvhError {
     Humanoid(#[source] HumanMapError),
     #[error("joint {joint:?} isn't finite on frame {frame}")]
     NonFinite { joint: String, frame: usize },
+    #[error("joint {joint:?} isn't finite in the calibrated rest pose")]
+    NonFiniteRest { joint: String },
     #[error(
         "the capture is {seconds} s long, {ticks} ticks at {rate} a second; a clip holds at most {MAX_TICKS}"
     )]
@@ -660,6 +662,14 @@ impl Capture {
     /// The skeleton's joints, resting as `calibration` says: see the [module docs](self).
     fn rest(&self, calibration: &Calibration, clips: &ClipSettings) -> Result<Vec<Joint>, BvhError> {
         let count = self.parsed.nodes.len();
+        let check_rest = |locals: &[Local]| {
+            if let Some(index) =
+                locals.iter().position(|local| !local.translation.is_finite() || !local.rotation.is_finite())
+            {
+                return Err(BvhError::NonFiniteRest { joint: self.parsed.nodes[index].name.clone() });
+            }
+            Ok(())
+        };
         let mut locals: Vec<Local> = match calibration.frame {
             Some(frame) => {
                 let index = usize::try_from(frame).unwrap_or(usize::MAX);
@@ -670,6 +680,7 @@ impl Capture {
             }
             None => {
                 let mut locals: Vec<Local> = (0..count).map(|joint| self.hierarchy(joint)).collect();
+                check_rest(&locals)?;
                 let lowest = |model: Vec<Local>| {
                     model.iter().map(|joint| joint.translation.y).fold(f32::INFINITY, f32::min)
                 };
@@ -682,6 +693,7 @@ impl Capture {
         if calibration.pose == CalibrationPose::APose {
             self.raise_arms(&mut locals, clips)?;
         }
+        check_rest(&locals)?;
         Ok(self
             .parsed
             .nodes
@@ -746,6 +758,7 @@ impl Capture {
 
     /// The capture as a clip at `settings`' rate, its root motion lifted as they say.
     pub fn sample(&self, settings: &ClipSettings) -> Result<SampledClip, ClipImportError> {
+        crate::import::gltf::clips::check_rate(settings.rate)?;
         let frames = self.frames();
         let seconds = (frames - 1) as f64 * self.parsed.frame_time;
         let rate = f64::from(settings.rate);

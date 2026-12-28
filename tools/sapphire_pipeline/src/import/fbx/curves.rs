@@ -46,6 +46,7 @@ pub(crate) fn rest(node: &Node) -> ufbx::Transform {
     Evaluation::rest()
         .transform(node, 0.0)
         .expect("the rest reads a connected property as the value it holds")
+        .0
 }
 
 /// `node`'s rest in model space, as ufbx's `node_to_world`, in Rust: the rests of the node and its
@@ -250,8 +251,13 @@ impl<'s> Evaluation<'s> {
         }
     }
 
-    /// `node`'s local transform at `time`, as `ufbx::evaluate_transform` gives it.
-    pub fn transform(&self, node: &Node, time: f64) -> Result<ufbx::Transform, Connected> {
+    /// The local transform and the sampled rotation order. Clips reject spherical rotation,
+    /// which the raw evaluator follows ufbx in treating as identity.
+    pub fn transform(
+        &self,
+        node: &Node,
+        time: f64,
+    ) -> Result<(ufbx::Transform, ufbx::RotationOrder), Connected> {
         let mut translation_scale = None;
         let mut scale_factor = [1.0; 3];
         let mut use_scale_factor = false;
@@ -278,7 +284,7 @@ impl<'s> Evaluation<'s> {
         if use_scale_factor {
             transform.scale = mul3(transform.scale, scale_factor);
         }
-        Ok(transform.into_transform())
+        Ok((transform.into_transform(), order))
     }
 
     /// A blend channel's weight at `time`, as `ufbx::evaluate_blend_weight` gives it.
@@ -537,33 +543,50 @@ pub(crate) fn evaluate_curve(
 
 /// The `t` of a cubic Bézier from (0, 0) through x `p1` and `p2` to (1, 1) whose x is `x0`.
 fn cubic_bezier_t(p1: f64, p2: f64, x0: f64) -> f64 {
+    if !p1.is_finite() || !p2.is_finite() || !x0.is_finite() {
+        return f64::NAN;
+    }
     let (p1_3, p2_3) = (p1 * 3.0, p2 * 3.0);
     let a = p1_3 - p2_3 + 1.0;
     let b = p2_3 - p1_3 - p1_3;
     let c = p1_3;
     let (a_3, b_2) = (3.0 * a, 2.0 * b);
-    let mut t = x0;
-    let mut x1 = 0.0;
-    let mut step = |t: &mut f64| {
-        let t2 = *t * *t;
-        let t3 = t2 * *t;
-        x1 = a * t3 + b * t2 + c * *t - x0;
-        *t -= x1 / (a_3 * t2 + b_2 * *t + c);
-        x1
+    let residual = |t: f64| {
+        let t2 = t * t;
+        a * (t2 * t) + b * t2 + c * t - x0
     };
-    step(&mut t);
-    step(&mut t);
-    let mut residual = step(&mut t);
-    // Four units in the last place from 1.0.
-    const EPSILON: f64 = 8.881_784_197_001_252e-16;
-    if residual.abs() <= EPSILON {
-        return t;
-    }
-    for _ in 0..4 {
-        step(&mut t);
-        residual = step(&mut t);
-        if residual.abs() <= EPSILON {
+    let mut t = x0;
+    for step in 0..11 {
+        let x = residual(t);
+        if x == 0.0 {
             return t;
+        }
+        let slope = a_3 * (t * t) + b_2 * t + c;
+        if slope == 0.0 {
+            break;
+        }
+        let next = t - x / slope;
+        if !(0.0..=1.0).contains(&next) {
+            break;
+        }
+        t = next;
+        // Match the usual FBX iteration and tolerance away from stationary points.
+        if step >= 2 && step % 2 == 0 && x.abs() <= 4.0 * f64::EPSILON {
+            return t;
+        }
+    }
+    // The time handles can give a flat derivative. The endpoints still bracket a solution.
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..52 {
+        t = (low + high) * 0.5;
+        let x = residual(t);
+        if x == 0.0 {
+            break;
+        }
+        if x < 0.0 {
+            low = t;
+        } else {
+            high = t;
         }
     }
     t
@@ -582,6 +605,10 @@ fn extrapolate_curve(curve: &AnimCurve, real_time: f64, ktime_second: f64) -> f6
         ExtrapolationMode::Constant => return key.value,
         ExtrapolationMode::Slope => {
             let tangent = if pre { key.right } else { key.left };
+            // A collapsed handle defines no slope. Hold the endpoint instead.
+            if tangent.dx == 0.0 {
+                return key.value;
+            }
             return key.value + f64::from(tangent.dy) * ((real_time - key.time) / f64::from(tangent.dx));
         }
         _ if extrapolation.repeat_count == 0 => return key.value,

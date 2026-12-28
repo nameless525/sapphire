@@ -28,11 +28,18 @@ pub(crate) fn to_vrm(
         rig.find(name).ok_or_else(|| FigureError::Spec(format!("{}: no joint {name:?}", what())))
     };
     let mut humanoid = Map::new();
+    let mut roles = vec![None; rig.names.len()];
     for (bone, name) in &character.humanoid {
         if HumanBone::from_name(bone).is_none() {
             return Err(FigureError::Spec(format!("{bone:?} isn't one of VRM 1.0's humanoid bones")));
         }
-        humanoid.insert(bone.clone(), json!({ "node": joint(name, &|| format!("humanoid bone {bone:?}"))? }));
+        let node = joint(name, &|| format!("humanoid bone {bone:?}"))?;
+        if let Some(first) = roles[node].replace(bone) {
+            return Err(FigureError::Spec(format!(
+                "joint {name:?} is assigned to both humanoid bones {first:?} and {bone:?}"
+            )));
+        }
+        humanoid.insert(bone.clone(), json!({ "node": node }));
     }
     for bone in HumanBone::REQUIRED {
         if !humanoid.contains_key(bone.name()) {

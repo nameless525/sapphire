@@ -3,7 +3,7 @@
 //! (its probe grid too, M6 T21b) and the scenario `editor-zone`, byte for byte as they're committed, writes nothing
 //! else but the recording it keeps, and undo takes the zone and its grid back to their blanks' bytes and then to no
 //! file at all. Its cook is a stand-in
-//! that cooks nothing and its game a stand-in that answers the live link and writes a recording as it quits, so
+//! that cooks nothing and its game a stand-in that writes the committed recording after a delay, so
 //! it needs no pipeline, sandbox or GPU; the run on the real ones is docs/m6-exit-run.md's "Exit test 9".
 //!
 //! `New`'s own refusals (a path something's at, a name that isn't the kind's, an ID that's taken, a kind there
@@ -27,19 +27,21 @@ use sapphire_document::Kind;
 use sapphire_editor::cli::cook_verdict;
 use sapphire_editor::commands::{Command, Script};
 use sapphire_editor::cook::{CookRefusal, Cooked, Runner, Running};
-use sapphire_editor::game::{GameTarget, Launcher};
+use sapphire_editor::game::{Game, GameTarget, Launcher};
 use sapphire_editor::{Editor, Options};
-use sapphire_gameplay::replay::{ARCHITECTURE, ChecksumFile, Player, Replay, SCENARIOS, checksums_file_name};
+use sapphire_gameplay::replay::{
+    ARCHITECTURE, ChecksumFile, Player, Recorder, Replay, SCENARIOS, checksums_file_name,
+};
 use sapphire_livelink::protocol::{DeviceStatus, PackOutcome, ReplyBody};
 use sapphire_livelink::{LinkMode, LiveLink, LivePacks, Push};
 use sapphire_zone::{ProbeGridDocument, ZoneDocument};
 
-/// Says the stand-in game is wanted: `<link address file> <folder>`.
+/// The folder for the stand-in game and its optional live link address file.
 const STAND_IN: &str = "SAPPHIRE_EDITOR_ZONE_STAND_IN_GAME";
 /// Writes what the run made into the repository.
 const UPDATE: &str = "SAPPHIRE_UPDATE_EDITOR_ZONE";
 /// What the stand-in game records.
-const RECORDING: &[u8] = b"a stand-in's recording";
+const RECORDING: &[u8] = include_bytes!("../../../tests/replays/editor-zone.sreplay");
 /// The script, from the repository's root.
 const SCRIPT: &str = "tools/sapphire_editor/walks/zone_from_nothing.commands.ron";
 /// What the script makes, from the repository's root: its folder, and the scenario.
@@ -138,18 +140,20 @@ impl Running for Refuses {
     }
 }
 
-/// The stand-in game: does nothing as a test of its own. Run as the game, it listens on a live link, says where
-/// in the file the editor gave it, takes whatever's pushed, and when its standard input ends writes its recording
-/// into its folder, as the sandbox's `--record` and `--quit-on-stdin-eof` do, and exits.
+/// Finite runs exit after writing. Interactive runs take live pushes and keep a partial run at EOF.
 #[test]
 fn stand_in_game() {
-    let Ok(how) = env::var(STAND_IN) else { return };
-    let (address_file, folder) = how.split_once(' ').expect("a link file and a folder");
-    let folder = PathBuf::from(folder);
+    let Some(folder) = env::var_os(STAND_IN).map(PathBuf::from) else { return };
+    let Some(address_file) = env::var_os("SAPPHIRE_EDITOR_ZONE_LINK") else {
+        // A finite recording runs to completion on its own, even after a slow startup.
+        std::thread::sleep(Duration::from_millis(50));
+        fs::write(folder.join("play.sreplay"), RECORDING).unwrap();
+        return;
+    };
     std::thread::spawn(move || {
         let mut buffer = [0_u8; 64];
         while matches!(std::io::stdin().read(&mut buffer), Ok(read) if read > 0) {}
-        fs::write(folder.join("play.sreplay"), RECORDING).expect("the recording");
+        fs::write(folder.join("play.sreplay"), b"partial").expect("the recording");
         std::process::exit(0);
     });
     let packs = Arc::new(LivePacks::new(MemoryPackSource::new()));
@@ -174,13 +178,31 @@ fn stand_in_game() {
 struct StandIn;
 
 impl Launcher for StandIn {
-    fn command(&self, _: &GameTarget, link: &Path, folder: &Path) -> Result<Process, String> {
+    fn command(&self, target: &GameTarget, link: &Path, folder: &Path) -> Result<Process, String> {
         let mut command = Process::new(env::current_exe().map_err(|error| error.to_string())?);
-        command
-            .args(["stand_in_game", "--exact", "--nocapture", "--test-threads=1"])
-            .env(STAND_IN, format!("{} {}", link.display(), folder.display()));
+        command.args(["stand_in_game", "--exact", "--nocapture", "--test-threads=1"]).env(STAND_IN, folder);
+        if !matches!(target, GameTarget::Record { .. }) {
+            command.env("SAPPHIRE_EDITOR_ZONE_LINK", link);
+        }
         Ok(command)
     }
+}
+
+#[test]
+fn a_child_that_needs_manual_stop_times_out_without_overwriting_a_partial_recording() {
+    let scratch = Scratch::new("timeout");
+    let path = scratch.0.join("kept.sreplay");
+    let target = GameTarget::Scenario {
+        name: "duel".to_owned(),
+        script: "attempts".to_owned(),
+        keep: Some(path.clone()),
+    };
+    let manual = Script::new(vec![Command::PlayInGame(target.clone()), Command::StopGame]);
+    editor().run_script(&manual).unwrap();
+    let stalled = Game::start(&StandIn, target).unwrap();
+    let error = stalled.wait_and_keep(&path, Duration::ZERO).unwrap_err();
+    assert!(error.contains("timed out") && error.contains("duel"), "{error}");
+    assert_eq!(fs::read(path).unwrap(), b"partial");
 }
 
 /// An editor on nothing, under no roots, its cook and its game the stand-ins, its link pointed at a port nothing
@@ -441,6 +463,41 @@ fn undo_creation_checks_both_versions_and_newly_created_dependencies() {
 }
 
 #[test]
+fn undo_creation_finds_escaped_ids_in_pending_and_saved_references() {
+    let scratch = Scratch::new("escaped");
+    let mut editor = editor();
+    let zone = scratch.0.join("content/walk.zone.ron");
+    let colliders = scratch.0.join("content/walk.colliders.ron");
+    let sidecar = sapphire_document::identity::sidecar_path(&colliders);
+    let id = "bd4875b9-430b-47f7-83b3-72e646d71883".parse().expect("an ID");
+    editor.run(Command::NewAs { kind: Kind::Colliders, path: colliders.clone(), id }).expect("made");
+    let blank =
+        r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(grid:(cell_size:16.0),colliders:None))"#;
+    fs::write(&zone, blank).expect("zone");
+    editor.run(Command::Open(zone.clone())).expect("open");
+    let value = r#"Some("\u{62}d4875b9-430b-47f7-83b3-72e646d71883")"#;
+    editor.run(Command::SetProperty { path: "colliders".into(), value: value.into() }).expect("link");
+    assert!(editor.current().expect("zone").text().contains(value));
+    editor.run(Command::Open(colliders.clone())).expect("colliders");
+    editor.run(Command::WhereUsed(id)).expect("list");
+    assert!(editor.where_used().expect("uses").users.iter().any(|user| user.path == zone && user.names));
+    editor.run(Command::Undo).expect_err("the pending zone names them");
+    assert!(colliders.exists() && sidecar.exists());
+
+    editor.run(Command::Open(zone.clone())).expect("zone");
+    editor.run(Command::Undo).expect("unlink");
+    editor.run(Command::Open(colliders.clone())).expect("colliders");
+    let external = blank.replace("None", &value.replace(r"\u{62}", r"\x62"));
+    assert_eq!(ZoneDocument::from_ron(&external).expect("reads").colliders, Some(id));
+    fs::write(&zone, external).expect("saved reference");
+    editor.run(Command::Undo).expect_err("the disk still names them");
+    assert!(colliders.exists() && sidecar.exists());
+    fs::write(zone, blank).expect("remove reference");
+    editor.run(Command::Undo).expect("unreferenced");
+    assert!(!colliders.exists() && !sidecar.exists());
+}
+
+#[test]
 fn undo_creation_keeps_both_files_if_the_sidecar_changed() {
     let scratch = Scratch::new("metadata");
     let mut editor = editor();
@@ -604,10 +661,61 @@ fn a_session_records_new_with_its_id() {
     );
 }
 
-/// The recording the script's real run kept (docs/m6-exit-run.md, "Exit test 9": the editor cook, the dev
-/// sandbox, the script with neither stand-in) played again headless reaches the committed `editor-zone` replay's
-/// checksums at every tick it has, and has some: the game played the zone the script made. Ignored, since only
-/// that run writes `target/editor_zone/play.sreplay`.
+fn check_child(replay: Replay) -> Result<(), String> {
+    let expected = Replay::decode(RECORDING).unwrap();
+    if replay.scenario() != "editor-zone" || replay.ticks() != expected.ticks() {
+        return Err(format!(
+            "expected editor-zone for {} ticks, got {} for {}",
+            expected.ticks(),
+            replay.scenario(),
+            replay.ticks()
+        ));
+    }
+    if replay.actions().ne(expected.actions()) {
+        return Err("the child's inputs differ from into-the-yard".to_owned());
+    }
+    let mut player = Player::new(replay, &SCENARIOS).map_err(|error| error.to_string())?;
+    let mut entered = false;
+    while player.step() {
+        entered |= player.simulation().zone().is_some_and(|zone| zone.stats().encounters_started > 0);
+    }
+    if !entered {
+        return Err("the child never reached the yard encounter".to_owned());
+    }
+    let played = player.finish();
+    let file = repository().join("tests/replays").join(checksums_file_name(ARCHITECTURE));
+    let committed =
+        ChecksumFile::parse(&fs::read_to_string(&file).expect("the committed checksums")).expect("reads");
+    let recorded = committed.get("editor-zone").expect("the committed editor-zone replay's checksums");
+    if played.trail.ticks() != recorded.ticks() {
+        return Err("the child did not complete the entire checksum trail".to_owned());
+    }
+    if let Some(difference) = recorded.first_difference(&played.trail) {
+        return Err(format!("the child's replay diverged: {difference:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_the_complete_script_reaching_the_encounter_and_all_checksums_passes() {
+    let original = Replay::decode(RECORDING).unwrap();
+    let changed = |name, ticks, alter| {
+        let mut clip = Recorder::new(name, original.config(), original.tables_hash()).unwrap();
+        for (tick, action) in original.actions().take(ticks).enumerate() {
+            let action = if alter && tick == 2399 { original.actions().next().unwrap() } else { action };
+            clip.push(&action).unwrap();
+        }
+        clip.finish()
+    };
+    for ticks in [0, 1, 56, 122, 2399] {
+        assert!(check_child(changed("editor-zone", ticks, false)).is_err());
+    }
+    assert!(check_child(changed("duel", 2400, false)).is_err());
+    assert!(check_child(changed("editor-zone", 2400, true)).is_err());
+    check_child(original).unwrap();
+}
+
+/// The recording the real sandbox kept in Exit test 9 must reach the encounter and every checksum.
 #[test]
 #[ignore = "reads the recording the script's real run keeps: docs/m6-exit-run.md, Exit test 9"]
 fn the_kept_recording_reaches_the_committed_checksums() {
@@ -615,19 +723,7 @@ fn the_kept_recording_reaches_the_committed_checksums() {
     let bytes =
         fs::read(&kept).unwrap_or_else(|error| panic!("{}: {error}; run the script first", kept.display()));
     let replay = Replay::decode(&bytes).expect("a replay");
-    let mut player = Player::new(replay, &SCENARIOS).expect("it plays here");
-    player.run_to_end();
-    let played = player.finish();
-    let file = repository().join("tests/replays").join(checksums_file_name(ARCHITECTURE));
-    let committed =
-        ChecksumFile::parse(&fs::read_to_string(&file).expect("the committed checksums")).expect("reads");
-    let recorded = committed.get("editor-zone").expect("the committed editor-zone replay's checksums");
-    assert!(played.trail.ticks() > 0, "the game played no tick");
-    assert!(
-        played.trail.ticks() <= recorded.ticks(),
-        "{} ticks, longer than the committed run",
-        played.trail.ticks()
-    );
-    assert_eq!(recorded.first_difference(&played.trail), None, "over its {} ticks", played.trail.ticks());
-    eprintln!("the kept recording reaches the committed checksums over its {} ticks", played.trail.ticks());
+    let ticks = replay.ticks();
+    check_child(replay).unwrap();
+    eprintln!("the kept recording reaches the committed checksums over its {ticks} ticks");
 }

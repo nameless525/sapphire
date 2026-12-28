@@ -271,9 +271,11 @@
                 RightUpperArm: (x: -92.9, y: 45, z: -79.7),
                 RightLowerArm: (x: -18.9, y: 46.2, z: 1.5),
                 RightHand: (x: -111.7, y: -29.1, z: -22.4),
-            }),
+            }, morphs: {"__sleeve_p8_left": 0.000000000, "__sleeve_p8_right_onset": 0.000000000, "__sleeve_p8_right_crest": 0.000000000}),
 
             // The rear ball pushes off. The sternum starts forward while the blade trails behind the raised hands.
+            (tick: 58, ease: Linear, morph_only: true, morphs: {"__sleeve_p8_left": 0.000000000, "__sleeve_p8_right_onset": 1.000000000, "__sleeve_p8_right_crest": 0.000000000}),
+
             (tick: 59, ease: Linear, root: (0, 0, 0.13), hips: (-0.041, -0.068, -0.068), pose: {
                 Hips: (x: -3, y: -27, z: 1),
                 Spine: (x: -8, y: -5, z: 4),
@@ -299,9 +301,13 @@
 
                 LeftThumbProximal: (x: 5, y: -61, z: 6),
                 LeftThumbDistal: (y: -30),
-            }),
+            }, morphs: {"__sleeve_p8_left": 0.000000000, "__sleeve_p8_right_onset": 0.000000000, "__sleeve_p8_right_crest": 1.000000000}),
 
             // The pelvis and lead knee drive forward. The hilt accelerates before the blade falls.
+            (tick: 60, ease: Linear, morph_only: true, morphs: {"__sleeve_p8_left": 0.259259259, "__sleeve_p8_right_onset": 0.000000000, "__sleeve_p8_right_crest": 1.000000000}),
+
+            (tick: 61, ease: Linear, morph_only: true, morphs: {"__sleeve_p8_left": 0.740740741, "__sleeve_p8_right_onset": 0.000000000, "__sleeve_p8_right_crest": 0.500000000}),
+
             (tick: 62, ease: Linear, root: (0, 0, 0.62), hips: (0.008, 0.012, 0), pose: {
                 Hips: (x: 6, y: -5, z: -2),
                 Spine: (x: 4, y: 5, z: -3),
@@ -328,7 +334,7 @@
 
                 LeftThumbProximal: (x: 5, y: -61, z: 6),
                 LeftThumbDistal: (y: -30),
-            }),
+            }, morphs: {"__sleeve_p8_left": 1.000000000, "__sleeve_p8_right_onset": 0.000000000, "__sleeve_p8_right_crest": 0.000000000}),
 
             // The hilt leads the tip through the center while the lead heel reaches for the ground.
             (tick: 63, ease: Linear, root: (0, 0, 0.85), hips: (0.034, -0.055, 0.026), pose: {
@@ -356,9 +362,11 @@
 
                 LeftThumbProximal: (x: 3.3, y: -49.3, z: -0.7),
                 LeftThumbDistal: (y: -30),
-            }),
+            }, morphs: {"__sleeve_p8_left": 0.740740741, "__sleeve_p8_right_onset": 0.000000000, "__sleeve_p8_right_crest": 0.000000000}),
 
             // The front shoe takes the chop. The rear ball finds the floor before the heel settles.
+            (tick: 64, ease: Linear, morph_only: true, morphs: {"__sleeve_p8_left": 0.259259259, "__sleeve_p8_right_onset": 0.000000000, "__sleeve_p8_right_crest": 0.000000000}),
+
             (tick: 65, ease: Linear, root: (0, 0, 1.3), hips: (0.086, -0.221, 0.068), pose: {
                 Hips: (x: 7, y: 9, z: -4),
                 Spine: (x: 8, y: 4, z: -5),
@@ -385,7 +393,7 @@
 
                 LeftThumbProximal: (y: -26, z: -14),
                 LeftThumbDistal: (y: -30),
-            }),
+            }, morphs: {"__sleeve_p8_left": 0.000000000, "__sleeve_p8_right_onset": 0.000000000, "__sleeve_p8_right_crest": 0.000000000}),
 
             // The front sole rolls flat and the knee yields. The rib cage keeps traveling after the hips brake.
             (tick: 67, ease: Out, root: (0, 0, 1.352), hips: (0.113, -0.278, 0.088), pose: {

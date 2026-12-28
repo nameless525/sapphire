@@ -30,6 +30,7 @@ use sapphire_assets::AssetId;
 use super::DocumentSet;
 use crate::binary::BinaryDocument;
 use crate::document::{Mark, StepId};
+use crate::journal::{JournalEntry, LayerMove, Unsaved};
 use crate::set::AnyDocument;
 
 thread_local! {
@@ -53,6 +54,36 @@ pub struct SetStep {
     pub parts: Vec<(AssetId, StepId)>,
     /// Whether its parts can't go apart: then a part gone refuses it, where another falls apart.
     pub bound: bool,
+    /// An identity shared by all journal entries of a layer move, even across repeated recovery.
+    movement: Option<AssetId>,
+    /// Parts that haven't been recovered yet. Their reserved step IDs can't match any open file.
+    waiting: Vec<AssetId>,
+}
+
+impl SetStep {
+    /// A recovery over an unknown base has no undo position. Its journal still establishes the
+    /// joint save, even if it cannot establish a joint undo.
+    fn active(
+        &self,
+        files: &std::collections::BTreeMap<AssetId, super::OpenFile>,
+        id: AssetId,
+        part: StepId,
+    ) -> bool {
+        files.get(&id).is_some_and(|file| {
+            file.document.holds(part, false)
+                || file.document.holds(part, true)
+                || self.movement.is_some_and(|key| file.pending_moves.contains(&key))
+        })
+    }
+
+    /// An incomplete move has no rollback until its other parts arrive. Closing all of the
+    /// recovered parts explicitly discards them. Closing an unrelated copy touches none of them.
+    #[must_use]
+    pub fn discards_incomplete_move(&self, closes: &[AssetId]) -> bool {
+        let mut present = self.parts.iter().map(|(id, _)| id).filter(|id| !self.waiting.contains(id));
+        !self.waiting.is_empty()
+            && (present.clone().all(|id| closes.contains(id)) || present.all(|id| !closes.contains(id)))
+    }
 }
 
 /// What an undo or a redo of the set's did.
@@ -62,8 +93,8 @@ pub enum Took {
     Nothing,
     /// A step of the document's own, or a set step whole.
     Step,
-    /// A set step this document's part of went alone, since the rest of it (the documents in `left`) was gone
-    /// from where it would be found: what the editor says it left out.
+    /// This document's part went alone. `left` names every untouched document, including any
+    /// that still held their part of the step.
     Apart { label: String, left: Vec<PathBuf> },
 }
 
@@ -83,6 +114,7 @@ pub(super) struct SetGesture {
     joined: Vec<(AssetId, Option<StepId>)>,
     /// Whether what it makes is a bound set step.
     bound: bool,
+    movement: Option<AssetId>,
 }
 
 /// Why a set step wasn't undone or redone. Nothing changed.
@@ -109,7 +141,8 @@ impl DocumentSet {
     pub fn begin_gesture(&mut self, label: &str) {
         self.end_gesture();
         self.gestures += 1;
-        self.gesture = Some(SetGesture { label: label.to_owned(), joined: Vec::new(), bound: false });
+        self.gesture =
+            Some(SetGesture { label: label.to_owned(), joined: Vec::new(), bound: false, movement: None });
     }
 
     /// Whether the set has a gesture under way.
@@ -161,6 +194,185 @@ impl DocumentSet {
         }
     }
 
+    pub(crate) fn bind_layer_move(&mut self) -> Result<(), crate::identity::IdentityError> {
+        if let Some(gesture) = &mut self.gesture {
+            if gesture.movement.is_none() {
+                gesture.movement = Some(crate::identity::new_id()?);
+            }
+            gesture.bound = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn moving_layers(&self) -> bool {
+        self.gesture.as_ref().is_some_and(|gesture| gesture.movement.is_some())
+    }
+
+    /// The file's part in each unsaved move. Keep the other parts' IDs even when only this file
+    /// has been recovered. An open, unedited copy of a layer is not the missing insertion.
+    pub(crate) fn layer_moves(&self, id: AssetId) -> Vec<LayerMove> {
+        let Some(file) = self.any(id) else { return Vec::new() };
+        let ids = std::cell::LazyCell::new(|| file.unsaved_ids());
+        let mut moves = Vec::new();
+        for step in &self.steps {
+            let Some(key) = step.movement else { continue };
+            let Some(&(_, part)) = step.parts.iter().find(|(member, _)| *member == id) else { continue };
+            if !self.files[&id].pending_moves.contains(&key) {
+                continue;
+            }
+            let members: Vec<_> = step
+                .parts
+                .iter()
+                .map(|(member, _)| *member)
+                .filter(|member| self.binary(*member).is_none())
+                .collect();
+            if members.len() > 1 {
+                let saved = members
+                    .iter()
+                    .copied()
+                    .filter(|member| {
+                        !step.waiting.contains(member)
+                            && !self.files.get(member).is_some_and(|file| file.pending_moves.contains(&key))
+                    })
+                    .collect();
+                moves.push(LayerMove { key, members, saved, at: ids.iter().position(|held| *held == part) });
+            }
+        }
+        if let Some(gesture) = &self.gesture
+            && let Some(key) = gesture.movement
+        {
+            let mut members: Vec<_> = gesture
+                .joined
+                .iter()
+                .map(|(member, _)| *member)
+                .filter(|member| {
+                    self.any(*member).is_some_and(|doc| {
+                        doc.in_gesture() && doc.undo_id().is_none() && doc.undo_label().is_some()
+                    })
+                })
+                .collect();
+            if members.len() > 1 && members.contains(&id) {
+                members.sort_unstable();
+                moves.push(LayerMove {
+                    key,
+                    members,
+                    saved: Vec::new(),
+                    at: file.unsaved_mark().map(|_| ids.len()),
+                });
+            }
+        }
+        moves
+    }
+
+    /// Reserve missing parts so a partial recovery can't undo or save one side. Only the matching
+    /// operation in another offer can fill them, even across two sessions editing the same files.
+    pub(super) fn restore_layer_moves(&mut self, entry: &JournalEntry, ids: &[StepId]) -> Result<(), String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut positions = std::collections::BTreeSet::new();
+        for movement in &entry.moves {
+            if movement.members.len() < 2
+                || !movement.pending().any(|member| member == entry.id)
+                || !movement.members.windows(2).all(|pair| pair[0] < pair[1])
+                || !movement.saved.windows(2).all(|pair| pair[0] < pair[1])
+                || !movement.saved.iter().all(|id| movement.members.contains(id))
+                || !seen.insert(movement.key)
+                || movement.at.is_some_and(|at| {
+                    !positions.insert(at)
+                        || !matches!(&entry.unsaved, Unsaved::Steps(steps) if at < steps.len())
+                })
+                || self.steps.iter().any(|step| {
+                    step.movement == Some(movement.key)
+                        && step.parts.iter().map(|(member, _)| *member).ne(movement.members.iter().copied())
+                })
+            {
+                return Err("inconsistent layer move in the journal".to_owned());
+            }
+        }
+        for movement in &entry.moves {
+            let step = match self.steps.iter_mut().find(|step| step.movement == Some(movement.key)) {
+                Some(step) => step,
+                None => {
+                    let label = match (&entry.unsaved, movement.at) {
+                        (Unsaved::Steps(steps), Some(at)) => steps.get(at).map(|step| step.label.clone()),
+                        _ => None,
+                    };
+                    self.steps.push(SetStep {
+                        label: label.unwrap_or_else(|| "move to a layer".to_owned()),
+                        parts: movement.members.iter().map(|id| (*id, StepId::next())).collect(),
+                        bound: true,
+                        movement: Some(movement.key),
+                        waiting: movement.members.clone(),
+                    });
+                    self.steps.last_mut().expect("just added")
+                }
+            };
+            // Keep a reserved step for a saved member. Its absence rules out undoing the
+            // other side, but does not block saving the remaining edits.
+            step.waiting.retain(|id| *id != entry.id && !movement.saved.contains(id));
+        }
+        self.rebind_layer_moves(entry.id, &entry.moves, |at| ids.get(at).copied());
+        Ok(())
+    }
+
+    pub(super) fn rebind_layer_moves(
+        &mut self,
+        id: AssetId,
+        moves: &[LayerMove],
+        step_at: impl Fn(usize) -> Option<StepId>,
+    ) {
+        for movement in moves {
+            if let Some(held) = movement.at.and_then(&step_at)
+                && let Some(step) = self.steps.iter_mut().find(|step| step.movement == Some(movement.key))
+                && let Some((_, part)) = step.parts.iter_mut().find(|(member, _)| *member == id)
+            {
+                *part = held;
+            }
+        }
+    }
+
+    /// Follow pending moves through a clean intermediate. It still holds both undo steps.
+    /// A saved step ends the chain, as does a move that was undone before it was saved.
+    fn move_group(&self, id: AssetId) -> (bool, Option<AssetId>) {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![id];
+        let mut dirty = false;
+        while let Some(member) = pending.pop() {
+            if !seen.insert(member) {
+                continue;
+            }
+            dirty |= self.is_dirty(member);
+            for movement in self.layer_moves(member) {
+                if let Some(step) = self.steps.iter().find(|step| step.movement == Some(movement.key))
+                    && let Some(missing) = step.waiting.first()
+                {
+                    return (true, Some(*missing));
+                }
+                pending.extend(movement.pending());
+            }
+        }
+        (dirty, None)
+    }
+
+    /// An object can pass through a layer and leave its text unchanged. Keep that layer's
+    /// steps while a connected file is dirty or still waiting for recovery.
+    #[must_use]
+    pub fn bridges_moves(&self, id: AssetId) -> bool {
+        self.files.get(&id).is_some_and(|file| {
+            (!file.pending_moves.is_empty() || (self.moving_layers() && file.document.in_gesture()))
+                && !file.document.is_dirty()
+                && self.move_group(id).0
+        })
+    }
+
+    pub(super) fn check_layer_moves(&self, id: AssetId) -> Result<(), super::SetError> {
+        if self.steps.iter().any(|step| !step.waiting.is_empty())
+            && let Some(missing) = self.move_group(id).1
+        {
+            return Err(super::SetError::IncompleteMove { path: self.path_of(missing) });
+        }
+        Ok(())
+    }
+
     /// Ends the set's gesture, and every document's own: each document it changed has one step, and several are
     /// one [`SetStep`].
     pub fn end_gesture(&mut self) {
@@ -171,7 +383,7 @@ impl DocumentSet {
         for file in self.files.values_mut() {
             file.document.end_gesture();
         }
-        let Some(SetGesture { label, joined, bound }) = gesture else { return };
+        let Some(SetGesture { label, joined, bound, movement }) = gesture else { return };
         let mut parts: Vec<(AssetId, StepId)> = joined
             .into_iter()
             .filter_map(|(id, before)| {
@@ -182,20 +394,19 @@ impl DocumentSet {
         if parts.len() > 1 {
             parts.sort_unstable();
             self.prune_steps();
-            self.steps.push(SetStep { label, parts, bound });
+            if let Some(key) = movement {
+                for (id, _) in &parts {
+                    self.files.get_mut(id).expect("joined").cross_layer_move(key);
+                }
+            }
+            self.steps.push(SetStep { label, parts, bound, movement, waiting: Vec::new() });
         }
     }
 
     /// Lets go of the set steps no document open holds a part of any more.
     pub(super) fn prune_steps(&mut self) {
         let files = &self.files;
-        self.steps.retain(|step| {
-            step.parts.iter().any(|(id, part)| {
-                files
-                    .get(id)
-                    .is_some_and(|file| file.document.holds(*part, false) || file.document.holds(*part, true))
-            })
-        });
+        self.steps.retain(|step| step.parts.iter().any(|&(id, part)| step.active(files, id, part)));
     }
 
     /// Takes back the set's gesture, and every document's own, to where each began.
@@ -234,6 +445,7 @@ impl DocumentSet {
             return result;
         };
         let bound = gesture.bound;
+        let movement = gesture.movement;
         let marked: Vec<AssetId> = gesture.joined.iter().map(|(id, _)| *id).collect();
         let marks: Vec<(AssetId, Mark)> = crate::spans::timed(crate::spans::Part::Marks, || {
             marked
@@ -265,6 +477,7 @@ impl DocumentSet {
             if let Some(gesture) = &mut self.gesture {
                 gesture.joined = kept;
                 gesture.bound = bound;
+                gesture.movement = movement;
             }
         }
         // Each document's hold let go: with the outermost edit's, its log goes too, its marks done with (M6 T12d).
@@ -316,7 +529,12 @@ impl DocumentSet {
             }
             self.steps.retain(|kept| *kept != step);
             self.own(id, redo);
-            let left = missing.iter().map(|other| self.path_of(*other)).collect();
+            let left = step
+                .parts
+                .iter()
+                .filter(|(other, _)| *other != id)
+                .map(|(other, _)| self.path_of(*other))
+                .collect();
             return Ok(Took::Apart { label: step.label, left });
         }
         for (other, part) in &step.parts {
@@ -329,6 +547,9 @@ impl DocumentSet {
         }
         for (other, _) in &step.parts {
             self.own(*other, redo);
+            if let Some(key) = step.movement {
+                self.files.get_mut(other).expect("held").cross_layer_move(key);
+            }
         }
         Ok(Took::Step)
     }
@@ -362,6 +583,9 @@ impl DocumentSet {
             .steps
             .iter()
             .filter(|step| step.parts.iter().any(|(part_of, _)| *part_of == id))
+            // A last part can be evicted by an edit through an individual document
+            // between calls to prune_steps. A group with neither history nor a recovery joins nothing.
+            .filter(|step| step.parts.iter().any(|&(member, part)| step.active(&self.files, member, part)))
             .flat_map(|step| step.parts.iter().map(|(other, _)| *other))
             .filter(|other| *other != id && self.files.contains_key(other))
             .collect();
@@ -370,9 +594,15 @@ impl DocumentSet {
         joined
     }
 
-    /// The set steps a document open holds a part of, oldest first.
+    /// Set steps, oldest first, including any whose last part was evicted since pruning.
     #[must_use]
     pub fn set_steps(&self) -> &[SetStep] {
         &self.steps
+    }
+
+    /// Whether history or a pending recovery still requires this part to stay with its group.
+    #[must_use]
+    pub fn active_part(&self, step: &SetStep, id: AssetId, part: StepId) -> bool {
+        step.active(&self.files, id, part)
     }
 }

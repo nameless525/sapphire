@@ -50,6 +50,8 @@ pub(super) struct ExpressionData {
 /// Morph target `target` of glTF mesh `mesh`, checked against the mesh.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct MorphBind {
+    /// VRM 1.0 targets one node. A 0.x binding names the whole mesh.
+    pub node: Option<usize>,
     pub mesh: usize,
     pub target: usize,
     pub weight: f32,
@@ -78,15 +80,42 @@ pub(super) struct JointParams {
 
 impl JointParams {
     /// The parameters with every value in its range.
-    pub fn clamped(self) -> Self {
+    pub fn clamped(self, what: impl FnOnce() -> String) -> Result<Self, VrmImportError> {
+        for (name, value) in [
+            ("hitRadius", self.hit_radius),
+            ("stiffness", self.stiffness),
+            ("gravityPower", self.gravity_power),
+            ("dragForce", self.drag_force),
+            ("gravityDir", self.gravity_dir[0]),
+            ("gravityDir", self.gravity_dir[1]),
+            ("gravityDir", self.gravity_dir[2]),
+        ] {
+            if !value.is_finite() {
+                return Err(VrmImportError::reference(
+                    what(),
+                    format!("{name} is outside the finite f32 range"),
+                ));
+            }
+        }
+        // The squared length of any finite f32 vector fits in f64. Keep ordinary directions
+        // bit-for-bit and widen only when the f32 sum overflows.
         let length = self.gravity_dir.iter().map(|c| c * c).sum::<f32>().sqrt();
-        Self {
+        let gravity_dir = if !length.is_finite() {
+            let v = self.gravity_dir.map(f64::from);
+            let length = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+            v.map(|c| (c / length) as f32)
+        } else if length > 1e-6 {
+            self.gravity_dir.map(|c| c / length)
+        } else {
+            [0.0, -1.0, 0.0]
+        };
+        Ok(Self {
             hit_radius: self.hit_radius.max(0.0),
             stiffness: self.stiffness.max(0.0),
             gravity_power: self.gravity_power.max(0.0),
-            gravity_dir: if length > 1e-6 { self.gravity_dir.map(|c| c / length) } else { [0.0, -1.0, 0.0] },
+            gravity_dir,
             drag_force: self.drag_force.clamp(0.0, 1.0),
-        }
+        })
     }
 }
 
@@ -157,14 +186,14 @@ pub(super) fn morph_bind(
             format!("names mesh {mesh}, but the document has {count}"),
         ));
     };
-    let targets = gltf_mesh.primitives().map(|primitive| primitive.morph_targets().len()).max().unwrap_or(0);
+    let targets = crate::import::gltf::morph_target_count(&gltf_mesh)?;
     if target >= targets {
         return Err(VrmImportError::reference(
             what(),
             format!("names morph target {target} of mesh {mesh}, which has {targets}"),
         ));
     }
-    Ok(MorphBind { mesh, target, weight: weight.clamp(0.0, 1.0) })
+    Ok(MorphBind { node: None, mesh, target, weight: weight.clamp(0.0, 1.0) })
 }
 
 /// `values` as `N` floats, or `default` when absent or of another length.
@@ -357,7 +386,7 @@ impl VrmData {
                     };
                     Ok((
                         node(document, || what(&format!("joint {k}")), joint.node.value())?,
-                        params.clamped(),
+                        params.clamped(|| what(&format!("joint {k}")))?,
                     ))
                 })
                 .collect::<Result<Vec<_>, VrmImportError>>()?;
@@ -496,7 +525,9 @@ fn expression_v1(
                 format!("binds a morph target of node {bind_node}, which has no mesh"),
             )
         })?;
-        data.morph_targets.push(morph_bind(document, &what, mesh.index(), bind.index, bind.weight as f32)?);
+        let mut target = morph_bind(document, &what, mesh.index(), bind.index, bind.weight as f32)?;
+        target.node = Some(bind_node);
+        data.morph_targets.push(target);
     }
     for bind in expression.material_color_binds.iter().flatten() {
         let index = material(document, what, bind.material.value())?;

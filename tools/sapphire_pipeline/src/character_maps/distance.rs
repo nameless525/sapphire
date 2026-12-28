@@ -82,21 +82,21 @@ fn transform(
 /// Gustavson and Strand, "Anti-aliasing Euclidean distance transform" (Pattern Recognition
 /// Letters, 2011): the edge is where coverage crosses one half, and a gray pixel's value says
 /// how far across it the edge lies. 0 for pixels the shape covers at least half of, and
-/// `f64::INFINITY` everywhere if it covers no pixel at all.
+/// `f64::INFINITY` everywhere if no pixel reaches half coverage.
 ///
 /// The edge's distance from a pixel `p` is the least, over the pixels `q` the shape touches
 /// near `p`'s nearest one, of the distance from `p`'s center to `q`'s plus the signed distance
 /// from `q`'s center to the edge across it ([`edge_offset`]), whose direction is the way from
 /// `q` to `p` (the local gradient where `q` is `p`). Gustavson and Strand propagate their
-/// nearest pixel by that measure itself, approximately; this takes the exact nearest pixel by
-/// center distance ([`nearest_features`]) and searches its neighbors, which holds the same pixel
-/// wherever the edge isn't folded within a pixel. Lines across gray pixels normal to the local
-/// gradient measured worse on a face map's edges (M6 C6: 0.069 texels against 0.020), the
-/// gradient's direction being a few degrees off. Every step is a fixed sequence of `f64`
+/// nearest pixel by that measure itself, approximately. Here we take the nearest pixel at least
+/// half covered ([`nearest_features`]) and search its neighbors for subpixel coverage. This
+/// keeps an isolated dark speck from diverting the search from the edge. Lines across gray
+/// pixels normal to the local gradient measured worse on a face map's edges (M6 C6: 0.069 texels
+/// against 0.020), the gradient being a few degrees off. Every step is a fixed sequence of `f64`
 /// operations on the inputs, so the result is the same on every run and machine.
 pub(super) fn anti_aliased_distances(width: usize, height: usize, coverage: &[f32]) -> Vec<f64> {
     let cover = |i: usize| f64::from(coverage[i]);
-    let nearest = nearest_features(width, height, |i| cover(i) > 0.0);
+    let nearest = nearest_features(width, height, |i| cover(i) >= 0.5);
     (0..width * height)
         .map(|p| {
             if cover(p) >= 0.5 {
@@ -337,6 +337,17 @@ mod tests {
         let (error, binary_error) = (error / count, binary_error / count);
         assert!(error < 0.05 && binary_error > 0.15, "{error} against binary's {binary_error}");
         assert!(anti_aliased_distances(3, 3, &[0.0; 9]).iter().all(|d| *d == f64::INFINITY));
+    }
+
+    #[test]
+    fn an_isolated_speck_does_not_replace_the_real_edge() {
+        let mut step = [0.0; 24];
+        step[16..].fill(1.0);
+        step[15] = 0.25;
+        let clean = anti_aliased_distances(24, 1, &step);
+        assert_eq!(clean[15], 0.25);
+        step[3] = 1.0 / 255.0;
+        assert_eq!(anti_aliased_distances(24, 1, &step), clean);
     }
 
     #[test]

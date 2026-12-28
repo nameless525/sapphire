@@ -7,7 +7,8 @@ import math
 from pathlib import Path
 
 from guard_clearance import (
-    check_approach, check_coverage, penalty as guard_clearance_penalty, floor_penalty, defeat_approach, swipe_approach,
+    arm_track, check_approach, defeat_approach, floor_penalty, penalty as guard_clearance_penalty,
+    rest_frames, swipe_approach,
 )
 import struct
 import uuid
@@ -47,17 +48,7 @@ def read_rig():
         raise ValueError('warrior.glb changed. Recheck guard-cuff-sdf.npz and arm tracks per tools/motion/README.md.')
     json_size = struct.unpack_from('<I', data, 12)[0]
     nodes = json.loads(data[20:20 + json_size])['nodes']
-    parents = {child: i for i, node in enumerate(nodes) for child in node.get('children', [])}
-
-    def place(i):
-        node = nodes[i]
-        pos, rot = tuple(node.get('translation', (0, 0, 0))), tuple(node.get('rotation', QI))
-        if i not in parents:
-            return pos, rot
-        parent, parent_rot = place(parents[i])
-        return add(parent, qrot(parent_rot, pos)), qnorm(qmul(parent_rot, rot))
-
-    rest = {node['name']: place(i) for i, node in enumerate(nodes)}
+    rest = rest_frames(nodes)
     joints = {bone: rest[name][0] for bone, (name, _) in BONES.items()}
     slots = {side: rest['handslot.' + side[0].lower()] for side in ('Left', 'Right')}
     return joints, slots
@@ -1697,12 +1688,9 @@ def samples(name, make, shared_carry=True):
     if name == 'knockdown':
         # Hold the incoming carry across the toe catch, open through the
         # launch and lower the weapon to the shared down-to-rise pose.
-        fall_arm = json.loads(Path(__file__).with_name('fall-carry-arm.json').read_text())
-        if len(fall_arm) != ticks + 1:
-            raise ValueError(f'fall-carry-arm.json is stale, expected ticks 0..{ticks}')
+        fall_arm = arm_track('fall-carry-arm.json', 0, ticks)
     if name == 'swipe':
-        release = json.loads(Path(__file__).with_name('swipe-return-arm.json').read_text())
-        check_coverage('swipe-return-arm.json', release, 37, ticks)
+        release = arm_track('swipe-return-arm.json', 37, ticks)
     for tick in range(ticks + 1):
         pose = build(tick)
         previous = poses[-1] if poses else None
@@ -1903,6 +1891,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true', help='write clips and their sidecars')
     args = parser.parse_args()
+    # A regenerated field must match the rig and the rigid sword before any solve or write.
+    import guard_geometry
+    guard_geometry.check(guard_geometry.rebuild())
+    pending = []
     for name, (make, description) in CLIPS.items():
         path = FOLDER / f'{name}.keypose.ron'
         files = ((path, ron(name, make, description)), (path.with_suffix('.ron.meta'), meta(name)))
@@ -1911,7 +1903,10 @@ def main():
                 continue
             if not args.write:
                 parser.exit(1, f'{file.name} differs; run warrior.py --write\n')
-            file.write_text(contents)
+            pending.append((file, contents))
+    # Geometry and every pose track have passed before the first replacement.
+    for file, contents in pending:
+        file.write_text(contents)
 
 
 if __name__ == '__main__':

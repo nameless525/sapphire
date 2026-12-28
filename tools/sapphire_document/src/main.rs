@@ -14,6 +14,7 @@
 //! A clone turns it on with one `git config` line (docs/getting-started.md, "Merging documents"), naming the
 //! driver `.gitattributes` gives the document kinds.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,7 +23,7 @@ const USAGE: &str =
     "usage: sapphire_document merge <base> <ours> <theirs> [-o <out>] [--name <path in the tree>]";
 
 fn main() -> ExitCode {
-    match run(std::env::args().skip(1).collect()) {
+    match run(std::env::args_os().skip(1).collect()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(message) => {
@@ -33,17 +34,17 @@ fn main() -> ExitCode {
 }
 
 /// Runs the command: whether it merged cleanly.
-fn run(args: Vec<String>) -> Result<bool, String> {
+fn run(args: Vec<OsString>) -> Result<bool, String> {
     let mut args = args.into_iter();
-    if args.next().as_deref() != Some("merge") {
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("merge")) {
         return Err(USAGE.to_owned());
     }
     let (mut files, mut out, mut name) = (Vec::new(), None, None);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "-o" => out = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
-            "--name" => name = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
-            _ if arg.starts_with('-') && arg.len() > 1 => {
+        match arg.to_str() {
+            Some("-o") => out = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            Some("--name") => name = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            _ if arg.as_encoded_bytes().starts_with(b"-") && arg.len() > 1 => {
                 return Err(format!("unknown argument {arg:?}\n{USAGE}"));
             }
             _ => files.push(PathBuf::from(arg)),

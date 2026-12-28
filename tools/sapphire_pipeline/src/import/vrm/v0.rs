@@ -202,26 +202,40 @@ impl VrmData {
                         )
                     })?;
                 let index = material(document, what, found.index().unwrap_or_default())?;
-                let target: Vec<f32> = value.target_value.iter().flatten().map(|&v| v as f32).collect();
-                let color = |color: MaterialColor| -> Option<(usize, MaterialColor, [f32; 4])> {
-                    let [r, g, b, a] = <[f32; 4]>::try_from(target.get(..4)?).ok()?;
-                    Some((index, color, [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a]))
+                let property = value.property_name.as_deref().unwrap_or_default();
+                let color = match property {
+                    "_Color" => Some(MaterialColor::Base),
+                    "_ShadeColor" => Some(MaterialColor::Shade),
+                    "_EmissionColor" => Some(MaterialColor::Emission),
+                    "_RimColor" => Some(MaterialColor::Rim),
+                    "_OutlineColor" => Some(MaterialColor::Outline),
+                    "_MainTex_ST" => None,
+                    _ => continue,
                 };
-                match value.property_name.as_deref() {
-                    Some("_Color") => expression.material_colors.extend(color(MaterialColor::Base)),
-                    Some("_ShadeColor") => expression.material_colors.extend(color(MaterialColor::Shade)),
-                    Some("_EmissionColor") => {
-                        expression.material_colors.extend(color(MaterialColor::Emission))
-                    }
-                    Some("_RimColor") => expression.material_colors.extend(color(MaterialColor::Rim)),
-                    Some("_OutlineColor") => expression.material_colors.extend(color(MaterialColor::Outline)),
-                    Some("_MainTex_ST") => {
-                        if let [sx, sy, ox, oy] = target[..] {
-                            // Unity's V runs up from the bottom; glTF's down from the top.
-                            expression.texture_transforms.push((index, [sx, sy], [ox, 1.0 - sy - oy]));
-                        }
-                    }
-                    _ => {}
+                let Some(&[x, y, z, w]) = value.target_value.as_deref() else {
+                    return Err(VrmImportError::reference(
+                        what(),
+                        format!("{property} needs four components"),
+                    ));
+                };
+                let components = [x, y, z, w].map(|v| v as f32);
+                if !components.iter().all(|v| v.is_finite()) {
+                    return Err(VrmImportError::reference(
+                        what(),
+                        format!("{property} has a component outside the finite f32 range"),
+                    ));
+                }
+                if let Some(color) = color {
+                    let [r, g, b, a] = components;
+                    expression.material_colors.push((
+                        index,
+                        color,
+                        [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a],
+                    ));
+                } else {
+                    let [sx, sy, ox, oy] = components;
+                    // Unity's V runs up from the bottom; glTF's down from the top.
+                    expression.texture_transforms.push((index, [sx, sy], [ox, 1.0 - sy - oy]));
                 }
             }
             if preset.is_some() { presets.push(expression) } else { custom.push(expression) }
@@ -283,7 +297,7 @@ impl VrmData {
                 gravity_dir: from_unity(vector(group.gravity_dir.as_ref(), [0.0, -1.0, 0.0])),
                 drag_force: f(group.drag_force, 0.4),
             }
-            .clamped();
+            .clamped(|| what("parameters"))?;
             let collider_groups = group
                 .collider_groups
                 .iter()

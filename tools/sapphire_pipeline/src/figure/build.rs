@@ -49,6 +49,7 @@ impl Rig {
 pub(crate) struct Primitive {
     /// The material's slot name.
     pub material: String,
+    pub double_sided: bool,
     pub geometry: Geometry,
 }
 
@@ -185,7 +186,11 @@ fn rig(figure: &Figure) -> Result<Rig, FigureError> {
         let frame = match target {
             Some(target) => {
                 let direction = target - at[index];
-                if direction.length() < 1e-4 {
+                let length = direction.length();
+                if !length.is_finite() {
+                    return Err(joint_error(&joint.name, "has a nonfinite aim direction".to_owned()));
+                }
+                if length < 1e-4 {
                     return Err(joint_error(&joint.name, "aims at where it stands".to_owned()));
                 }
                 aimed(direction)
@@ -771,7 +776,7 @@ pub(crate) fn build(figure: &Figure) -> Result<Built, FigureError> {
         .zip(geometries)
         .map(|(group, (mut geometry, influence_set))| {
             geometry.influences.push(influence_set);
-            Primitive { material: group.name.clone(), geometry }
+            Primitive { material: group.name.clone(), double_sided: group.double_sided, geometry }
         })
         .collect();
     Ok(Built { name: figure.name.clone(), rig, primitives, morphs: morph_names })
@@ -787,7 +792,13 @@ impl Built {
         let materials: Vec<usize> = self
             .primitives
             .iter()
-            .map(|primitive| writer.add_material(json!({ "name": primitive.material })))
+            .map(|primitive| {
+                let mut material = json!({ "name": primitive.material });
+                if primitive.double_sided {
+                    material["doubleSided"] = true.into();
+                }
+                writer.add_material(material)
+            })
             .collect();
         let with_morphs = |primitive: &Primitive| !primitive.geometry.targets.is_empty();
         let body: Vec<(&Geometry, Option<usize>)> = self
@@ -797,7 +808,7 @@ impl Built {
             .filter(|(primitive, _)| !with_morphs(primitive))
             .map(|(primitive, &material)| (&primitive.geometry, Some(material)))
             .collect();
-        let mesh = writer.add_mesh(&self.name, &body);
+        let body_mesh = (!body.is_empty()).then(|| writer.add_mesh(&self.name, &body));
         let face_mesh =
             self.primitives.iter().zip(&materials).find(|(primitive, _)| with_morphs(primitive)).map(
                 |(primitive, &material)| {
@@ -845,12 +856,13 @@ impl Built {
             })
             .collect();
         let skin = writer.add_skin(&joints, Some(&binds));
-        let body = writer.add_node(json!({ "name": self.name, "mesh": mesh, "skin": skin }));
+        let body =
+            body_mesh.map(|mesh| writer.add_node(json!({ "name": self.name, "mesh": mesh, "skin": skin })));
         let face =
             face_mesh.map(|mesh| writer.add_node(json!({ "name": "face", "mesh": mesh, "skin": skin })));
         let mut roots: Vec<usize> =
             (0..rig.names.len()).filter(|&index| rig.parents[index].is_none()).collect();
-        roots.push(body);
+        roots.extend(body);
         roots.extend(face);
         let root = writer.add_node(json!({ "name": "rig", "children": roots }));
         writer.add_root(root);

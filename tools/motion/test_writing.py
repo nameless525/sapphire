@@ -8,6 +8,7 @@ import contextlib
 import io
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import types
@@ -264,7 +265,50 @@ class TheMovementSection(Folder):
         self.assertEqual(text[start:end], 'movement: (run_speed: 7.5),')
 
 
+def key_rows(text):
+    return {int(tick): row for tick, row in re.findall(
+        r'^ {12}\(tick: (\d+),(.*?\}\),)$', text, re.MULTILINE | re.DOTALL)}
+
+
 class TheTool(Folder):
+    def test_the_ultimate_chop_carries_every_pose_finger_and_sleeve_weight(self):
+        self.run_tool('--write')
+        folder = pathlib.Path(self.folder)
+        finisher = key_rows(self.read(folder / 'light_3.keypose.ron'))
+        ultimate = key_rows(self.read(folder / 'ultimate.keypose.ron'))
+        chop, ceremony = moves.light_3(), moves.ultimate()
+        for tick in range(11, 20):
+            a, b = finisher[tick], ultimate[tick + 46]
+            self.assertEqual(a.split("morphs: ")[1], b.split("morphs: ")[1])
+            self.assertEqual(b.count('"__sleeve_p8_'), 3)
+            if tick in (12, 14, 15, 18):
+                self.assertIn('morph_only: true', b)
+                self.assertNotIn('pose:', b)
+            else:
+                self.assertEqual(a, b)
+            first, root, angle = chop.sample(tick)
+            second, shifted_root, shifted_angle = ceremony.sample(tick + 46)
+            self.assertEqual((first.turns, first.hips, root, angle),
+                             (second.turns, second.hips, shifted_root, shifted_angle))
+
+        def outside(keys):
+            return {t: row for t, row in keys.items() if t < 57 or t > 65}
+        self.assertEqual(outside(ultimate), outside(key_rows(moves.ultimate().ron())))
+
+    def test_sleeve_keys_keep_and_interpolate_other_morphs(self):
+        move = moves.ultimate()
+        keys = {key['tick']: key for key in move.keys}
+        keys[57]['morphs'] = {'smile': 0.2}
+        keys[59]['morphs'] = {'smile': 0.8}
+        rows = key_rows(moves.sleeve_document(move, moves.CHOP_SHIFT))
+        for tick, value in [(57, '0.2'), (58, '0.500000000'), (59, '0.8')]:
+            self.assertIn(f'"smile": {value}', rows[tick])
+            self.assertEqual(rows[tick].count('morphs:'), 1)
+        self.assertNotIn('smile', rows[60])
+        keys[59]['ease'] = 'Smooth'
+        with self.assertRaisesRegex(ValueError, 'linear'):
+            moves.sleeve_document(move, moves.CHOP_SHIFT)
+
     def test_repeated_pose_writes_publish_nothing(self):
         self.run_tool('--write')
         paths = [os.path.join(self.folder, name) for name in os.listdir(self.folder)]

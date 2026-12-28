@@ -392,37 +392,53 @@ fn shading_shift_textures_become_ilm_shadow_bias() {
     assert_eq!(range(3.0), [0.5, 1.0], "offsets past ±1 clamp");
 }
 
-/// The review's AP-003 for VRM: the face instanced a second time, resting with its eyes shut,
-/// gets a `blink` target of its own, and the expressions binding the face's mesh drive both.
-#[test]
-fn vrm_expressions_drive_every_instance_of_a_mesh() {
-    let mut sample = samples::vrm1();
+fn duplicate_face(sample: &mut SampleVrm, blink: f32) -> usize {
     let nodes = sample.document["nodes"].as_array_mut().unwrap();
     let face_mesh = nodes[node::FACE]["mesh"].clone();
     nodes.push(json!({
-        "name": "FaceAgain", "mesh": face_mesh, "translation": [0.5, 1.45, 0.0], "weights": [1.0, 0.0]
+        "name": "FaceAgain", "mesh": face_mesh, "translation": [0.5, 1.45, 0.0], "weights": [blink, 0.0]
     }));
     let again = nodes.len() - 1;
     nodes[node::ROOT]["children"].as_array_mut().unwrap().push(again.into());
-    let import = import(&sample.to_glb(), Some(VrmVersion::V1)).unwrap();
+    again
+}
 
-    let targets: Vec<(&str, f32)> = import
-        .mesh
-        .morph_targets
-        .iter()
-        .map(|target| (target.name.as_str(), target.default_weight))
-        .collect();
-    assert_eq!(targets, [("blink", 0.0), ("smile", 0.0), ("blink@FaceAgain", 1.0)], "smile rests alike");
-    let blink = import.rig.expression("blink").unwrap();
+#[test]
+fn vrm_one_expressions_drive_only_the_named_node() {
+    for default in [0.0, 1.0] {
+        let mut sample = samples::vrm1();
+        let again = duplicate_face(&mut sample, default);
+        sample.document["extensions"]["VRMC_vrm"]["expressions"]["preset"]["blink"]["morphTargetBinds"] =
+            json!([{"node": again, "index": 0, "weight": 1.0}]);
+        let import = import(&sample.to_glb(), Some(VrmVersion::V1)).unwrap();
+        let second = target(&import, "blink@FaceAgain");
+        assert_eq!(import.mesh.morph_targets[second as usize].default_weight, default);
+        assert_ne!(second, target(&import, "blink"));
+        assert_eq!(
+            import.rig.expression("blink").unwrap().morph_targets,
+            [MorphTargetWeight { target: second, weight: 1.0 }]
+        );
+        assert_eq!(
+            import.rig.expression("happy").unwrap().morph_targets,
+            [MorphTargetWeight { target: target(&import, "smile"), weight: 1.0 }]
+        );
+    }
+}
+
+#[test]
+fn legacy_expressions_drive_every_instance_of_a_mesh() {
+    let mut sample = samples::vrm0();
+    duplicate_face(&mut sample, 1.0);
+    let import = import(&sample.to_glb(), Some(VrmVersion::V0)).unwrap();
+    let blink = import.rig.expression("blinkLeft").unwrap();
     assert_eq!(
         blink.morph_targets,
         [
-            MorphTargetWeight { target: target(&import, "blink"), weight: 1.0 },
-            MorphTargetWeight { target: target(&import, "blink@FaceAgain"), weight: 1.0 },
+            MorphTargetWeight { target: target(&import, "blink"), weight: 0.5 },
+            MorphTargetWeight { target: target(&import, "blink@FaceAgain"), weight: 0.5 },
         ]
     );
-    let happy = import.rig.expression("happy").unwrap();
-    assert_eq!(happy.morph_targets, [MorphTargetWeight { target: target(&import, "smile"), weight: 1.0 }]);
+    assert_eq!(import.mesh.morph_targets.len(), 3, "smile rests alike");
 }
 
 #[test]
@@ -1481,4 +1497,34 @@ fn a_sidecars_expressions_bind_slots_by_name() {
         ..blush
     };
     assert!(refused(pale).contains("\"paleColor\""));
+}
+
+#[test]
+fn a_large_gravity_direction_normalizes_or_names_the_parameter() {
+    for magnitude in [1.0_f64, 1e30, 1e45] {
+        let mut sample = samples::vrm1();
+        sample.document["extensions"]["VRMC_springBone"]["springs"][0]["joints"][0]["gravityDir"] =
+            json!([magnitude, 0.0, 0.0]);
+        let result = import(&sample.to_glb(), None);
+        if magnitude > f64::from(f32::MAX) {
+            assert!(result.unwrap_err().to_string().contains("gravityDir"));
+        } else {
+            let rig = result.unwrap().rig;
+            assert_eq!(rig.springs[0].joints[0].gravity_dir, [1.0, 0.0, 0.0]);
+            CharacterRig::read(&rig.to_cooked().unwrap()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn legacy_expression_properties_need_four_values() {
+    for property in ["_Color", "_MainTex_ST"] {
+        let error = error_after(samples::vrm0(), |d| {
+            let binding =
+                &mut d["extensions"]["VRM"]["blendShapeMaster"]["blendShapeGroups"][2]["materialValues"][0];
+            binding["propertyName"] = json!(property);
+            binding["targetValue"] = json!([1, 2, 3]);
+        });
+        assert!(error.to_string().contains(property), "{error}");
+    }
 }

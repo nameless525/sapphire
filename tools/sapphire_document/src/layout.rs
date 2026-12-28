@@ -79,7 +79,7 @@ fn end_of_line_after(source: &str, at: usize) -> Option<usize> {
 /// The bytes between a compound value's brackets, past the name it may start with. `None` for an atom.
 #[must_use]
 pub fn inside(source: &str, node: &Node) -> Option<Range<usize>> {
-    let open = source[node.span.clone()].find(['(', '[', '{'])? + node.span.start;
+    let open = node.open(source)?;
     Some(open + 1..node.span.end - 1)
 }
 
@@ -214,7 +214,8 @@ fn line_slots(source: &str, items: &[Node]) -> Option<Vec<Slot>> {
             Some(Slot {
                 range: start..line_end,
                 lead: source[start..item.span.start].to_owned(),
-                value: source[item.span.clone()].to_owned(),
+                // Trivia before a comma moves with the entry, even into a slot with no comma.
+                value: source[item.span.start..comma.map_or(item.span.end, |end| end - 1)].to_owned(),
                 beside: source[after..line_end].to_owned(),
                 has_comma: comma.is_some(),
             })
@@ -266,6 +267,17 @@ mod tests {
 
     fn spliced(source: &str, splices: &[Splice]) -> String {
         apply(source, splices).expect("no overlap")
+    }
+
+    #[test]
+    fn only_compound_values_have_brackets_and_comments_do_not_open_them() {
+        let atom = r#""a ( bracket""#;
+        assert_eq!(inside(atom, &scan(atom).expect("string")), None);
+        let text = "#![enable(/* ] /* [ */ */ implicit_some // ]\n)] Named /* ( */ ()";
+        let named = scan(text).expect("a named value");
+        assert_eq!(named.text(text), "Named /* ( */ ()");
+        let at = text.len() - 1;
+        assert_eq!(inside(text, &named), Some(at..at));
     }
 
     #[test]

@@ -128,7 +128,8 @@ pub use shapes::{
 /// Version 7 validates composed ground dimensions, occlusion and prop clearances and scales small crate floors.
 /// Version 8 fits roof ridges to their slopes and follows only the arc of a gate with trim.
 /// Version 9 cuts an oval `#ground` into cells as small as a round one's.
-pub const IMPORTER: Stage = Stage { name: "assembly", version: (9 << 16) | gltf::IMPORTER.version };
+/// Version 10 turns a hanging lantern's tassel to face out.
+pub const IMPORTER: Stage = Stage { name: "assembly", version: (10 << 16) | gltf::IMPORTER.version };
 
 /// The end of an assembly document's file name, lowercase.
 pub const SOURCE_SUFFIX: &str = ".assembly.ron";

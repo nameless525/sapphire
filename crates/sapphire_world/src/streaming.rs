@@ -5,7 +5,9 @@
 //! ([`CellHost`]), and takes apart what the focus has left, within [`StreamBudget`]'s N entities or M µs.
 //! The [backdrop](sapphire_zone::Place::Backdrop) stays for as long as the zone does. A place's placed effects (M6
 //! N9) come and go with its meshes and lights, each one of the budget's entities. A cell's shelter tile (M6 W6) is
-//! asked for with its meshes and let go of with them, and never holds a place back: [`Streamer::shelter_tile`].
+//! asked for with its meshes and let go of with them, and never holds a place back: [`Streamer::shelter_tile`]. A cell
+//! that holds nothing has a tile too where a roof of the next one reaches it: that tile is a place of its own, its
+//! cell's square for its bounds, and places nothing.
 //!
 //! # Three radii
 //!
@@ -246,8 +248,9 @@ pub struct InCell {
 /// What the streamer did and where it stands (R9), read against [`StreamBudget`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StreamStats {
-    /// Cells, the backdrop if there is one, and each scatter set's own place (M6 G2b): the counts of places
-    /// below, and [`Self::unready`], count sets' places beside cells'.
+    /// Cells, the backdrop if there is one, each scatter set's own place (M6 G2b), and each shelter tile's whose cell
+    /// holds nothing else: the counts of places below, and [`Self::unready`], count sets' places beside cells'. A
+    /// tile's is active once the tile is asked for, and never unready.
     pub places: u32,
     /// Places with all their entities.
     pub active: u32,
@@ -327,7 +330,8 @@ enum Want {
 /// A cell, or the backdrop.
 struct StreamPlace<P> {
     /// The contents' index: a cell's, or [`BACKDROP`]; a scatter place's is its set's among the zone's foliage
-    /// cells, which a cell's can equal, so its warnings name `scatter` too.
+    /// cells, which a cell's can equal, so its warnings name `scatter` too, and a shelter place's its tile's among
+    /// the zone's.
     index: u32,
     /// Its bounds' least and greatest corners, in XZ.
     least: [f32; 2],
@@ -432,6 +436,17 @@ impl<P> StreamPlace<P> {
         }
     }
 
+    /// The place of the shelter tile `shelter` (M6 W6), number `index` of its zone's, whose cell at `coord` holds
+    /// nothing else: it loads the tile as a cell does its own, and places nothing.
+    fn shelter(index: u32, coord: [i32; 2], shelter: AssetId, cell_size: f32) -> Self {
+        Self {
+            items: 0,
+            scatter: None,
+            shelter: Some(shelter),
+            ..Self::scatter(index, coord, shelter, cell_size)
+        }
+    }
+
     /// The place of a cell's scatter set `scatter` (M6 G2b), number `index` of its zone's, its bounds the cell's
     /// square on a grid of `cell_size`.
     fn scatter(index: u32, coord: [i32; 2], scatter: AssetId, cell_size: f32) -> Self {
@@ -457,7 +472,7 @@ impl<P> StreamPlace<P> {
         }
     }
 
-    /// Its contents in the zone.
+    /// Its contents in the zone: a cell's or the backdrop's, not a scatter or a shelter place's.
     fn contents<'a>(&self, zone: &'a ArchivedZonePresentation) -> &'a ArchivedPlaceContents {
         if self.index == BACKDROP {
             zone.backdrop.as_ref().expect("a backdrop place is only made from a zone's backdrop")
@@ -544,7 +559,7 @@ impl<P> Streamer<P> {
     }
 
     /// The shelter tile of the cell at `coord` (in the zone's grid), if it has one and it's in (M6 W6): asked for
-    /// with the cell's meshes and let go of with them.
+    /// with the cell's meshes and let go of with them, or by the cell's square if it holds nothing else.
     #[must_use]
     pub fn shelter_tile<'a>(
         &self,
@@ -925,6 +940,7 @@ impl<P> Streamer<P> {
             .enumerate()
             .map(|(index, cell)| StreamPlace::new(index as u32, &cell.contents, zone, proxies, far));
         self.places = backdrop.into_iter().chain(cells).collect();
+        let cell_size = zone.cell_size.to_native();
         // Each cell's shelter tile (M6 W6), by its cell.
         self.shelter_places.clear();
         if let Some(shelter) = zone.shelter.as_ref() {
@@ -940,8 +956,17 @@ impl<P> Streamer<P> {
                 }
             }
             self.shelter_places.sort_unstable();
+            // The rest are of cells the zone doesn't list, each a place of its own. Older cooks name none.
+            let own = self.shelter_places.len();
+            for (index, cell) in shelter.cells.iter().enumerate() {
+                let coord = cell.coord.each_ref().map(|value| value.to_native());
+                if self.shelter_places[..own].binary_search_by(|(at, _)| at.cmp(&coord)).is_err() {
+                    self.shelter_places.push((coord, self.places.len() as u32));
+                    self.places.push(StreamPlace::shelter(index as u32, coord, cell.tile, cell_size));
+                }
+            }
+            self.shelter_places.sort_unstable();
         }
-        let cell_size = zone.cell_size.to_native();
         let sets = zone.foliage.as_ref().into_iter().flat_map(|foliage| foliage.cells.iter()).enumerate();
         let scatter = sets.map(|(index, cell)| {
             let coord = cell.coord.each_ref().map(|value| value.to_native());
@@ -1065,6 +1090,10 @@ impl<P> Streamer<P> {
                     count += 1;
                     scatter_placed += 1;
                 }
+                continue;
+            }
+            // Nothing to place, and a shelter place has no contents to look in.
+            if place.placed.len() == place.items as usize {
                 continue;
             }
             let contents = place.contents(zone);
@@ -1201,7 +1230,7 @@ fn ask_shelter<P>(place: &mut StreamPlace<P>, server: &mut AssetServer, priority
     match server.load_with(id, priority) {
         Ok(handle) => place.shelter_handle = Some(handle),
         Err(error) => {
-            tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a cell's shelter isn't in any pack");
+            tracing::warn!(target: LOG_TARGET, place = place.index, tile = %id, %error, "a cell's shelter isn't in any pack");
         }
     }
 }

@@ -121,9 +121,10 @@
 //   own authored shadow tone. Desktop and mobile alike: the prepass is on every tier.
 //   Its soft edge (M1 C8; `soft_hair_cover`): with the material's softness, the face looks at
 //   HAIR_SHADOW_TAPS reaches spread evenly over that width (meters at the face's depth) around
-//   the distance instead, and its light split blends from the open face's to the fully shadowed
-//   face's by the share of hair they find, so the edge fades over that width along the light's
-//   screen direction rather than snapping to the split. Its sides, along the light, stay hard.
+//   the distance instead, and its light split and shadow tone blend from the open face's to the
+//   fully shadowed face's by the share of hair they find, so the edge fades over that width along
+//   the light's screen direction rather than snapping to the split. Its sides, along the light,
+//   stay hard.
 //   Without a softness the one look is exactly as before.
 // - Masks (`character_maps::face_mask`, `face_expression`): always-lit eyes and brows; a face
 //   highlight that brightens the lit tone away from the shadow's edge; a nose line in the
@@ -775,13 +776,14 @@ fn local_light_split(
     return bias_locks(light_step(surface.split.x, width, x), surface.shadow_bias);
 }
 
-// Every listed local light, each split and toned like the key light, with its rim through the
-// shared depth step (`rim`), their sum held under `ceiling` (the rig's) in luminance (see the top
-// of this file). A spot that casts a shadow (M5 L16) takes its tile's visibility into its split as
-// occlusion, by the surface's geometric normal `geometric` (any length): faces and eyes too, per
-// pixel.
+// Every listed local light, each split like the key light and toned to `shade` where it doesn't
+// reach, with its rim through the shared depth step (`rim`), their sum held under `ceiling` (the
+// rig's) in luminance (see the top of this file). A spot that casts a shadow (M5 L16) takes its
+// tile's visibility into its split as occlusion, by the surface's geometric normal `geometric`
+// (any length): faces and eyes too, per pixel.
 fn local_lighting(
     surface: CharacterSurface,
+    shade: vec3<f32>,
     ceiling: f32,
     list: u32,
     position: vec3<f32>,
@@ -823,7 +825,7 @@ fn local_lighting(
     }
     let luminance = dot(lit + shaded, LUMINANCE);
     let held = min(1.0, ceiling / max(luminance, 1e-6));
-    return (surface.albedo * lit + surface.shade * shaded + rims) * held;
+    return (surface.albedo * lit + shade * shaded + rims) * held;
 }
 
 // --- The layers (M1 C7; see the top of this file).
@@ -1281,6 +1283,9 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     // under the full shadow, which the split blends toward by that share.
     var soft_hair = 0.0;
     var hair_hidden = 0.0;
+    // The share of the split's shadow side that is the bangs' alone, which takes the tone of
+    // `hair_hidden` rather than the open face's.
+    var hidden_tone = 0.0;
     if PERMUTATION_FACE {
         // The face map shadows a face; an environment shadow reaches it whole, and the bangs'
         // from the character prepass, as occlusion of the split, never shadow-map texels on it.
@@ -1323,6 +1328,7 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         if soft_hair > 0.0 {
             let hidden = bias_locks(light_step(surface.split.x, width, hair_hidden), surface.shadow_bias);
             lit = mix(lit, hidden, soft_hair);
+            hidden_tone = saturate(soft_hair * (1.0 - hidden) / max(1.0 - lit, 1e-4));
         }
         // Always-lit eyes and brows hold against the face map and the bangs' shadow, but go into
         // an environment shadow with the rest of the face.
@@ -1462,7 +1468,19 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         }
     }
 
-    surface.shade = surface.albedo * shade_tint(surface, material, x, width);
+    var tint = shade_tint(surface, material, x, width);
+    // The tone on the local lights' shadow sides: their own splits know nothing of the bangs, so
+    // under a soft shadow it's the hidden face's by the whole share of hair found.
+    var local_tint = tint;
+    if PERMUTATION_FACE {
+        if soft_hair > 0.0 {
+            let hidden = shade_tint(surface, material, hair_hidden, width);
+            tint = mix(tint, hidden, hidden_tone);
+            local_tint = mix(local_tint, hidden, soft_hair);
+        }
+    }
+    surface.shade = surface.albedo * tint;
+    var local_shade = surface.albedo * local_tint;
     if bound {
         // The shadow side toward the shade bind's color (M6 A21): MToon's is absolute, over the
         // base color map as the lit side's is, so the albedo × its ratio to the base color's
@@ -1471,6 +1489,7 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         if shade.a > 0.0 {
             let ratio = select(shade.rgb, shade.rgb / base_factor, base_factor > vec3<f32>(MTOON_BLACK));
             surface.shade = mix(surface.shade, surface.albedo * ratio, shade.a);
+            local_shade = mix(local_shade, surface.albedo * ratio, shade.a);
         }
     }
     // The light's sum in half (M6 P7's prototype): the colour assembled from here on, the layers' light, the rim's
@@ -1491,7 +1510,9 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         let list = light_list(in.clip_position, in.instance);
         let geometric = in.world_normal;
         color += vec3<h16>(
-            local_lighting(surface, rig.key_radiance.w, list, in.world_position, geometric, derivatives, rim),
+            local_lighting(
+                surface, local_shade, rig.key_radiance.w, list, in.world_position, geometric, derivatives, rim,
+            ),
         );
     }
     if PERMUTATION_HAIR {

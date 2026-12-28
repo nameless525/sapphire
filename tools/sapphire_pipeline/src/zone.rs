@@ -171,11 +171,12 @@
 //! # Shelter
 //!
 //! A document whose weather plan may show a state that lets rain or snow fall, or that asks for shelter (M6 W6),
-//! makes a `.sshelter` for each cell its `.szone` lists, a sub-asset of the zone (`town.shelter.2.-1.sshelter`):
-//! the heights of the highest faces it draws at the cook's texel, its merged meshes' and its instances'
-//! ([`shelter`]). The plan reads the weather's states before anything cooks ([`ZonePlan::plan_shelter`]); the
-//! `.szone` names the tiles outside its digest. A zone without such weather cooks none, and keeps its bytes but
-//! for the cooked version.
+//! makes a `.sshelter` for each cell its `.szone` lists and each a mesh of theirs reaches, a sub-asset of the zone
+//! (`town.shelter.2.-1.sshelter`): the heights of the highest faces it draws at the cook's texel, its merged meshes'
+//! and its instances' ([`shelter`]). The plan reads the weather's states before anything cooks
+//! ([`ZonePlan::plan_shelter`]), and once the meshes have cooked their bounds say which cells they reach
+//! ([`ZonePlan::settle_shelter`]); the `.szone` names the tiles outside its digest. A zone without such weather cooks
+//! none, and keeps its bytes but for the cooked version.
 //!
 //! # Water
 //!
@@ -801,9 +802,11 @@ pub struct ZonePlan {
     terrain_field: Mutex<Option<Arc<CookedTerrainField>>>,
     /// The terrain document the zone names, if it names one (M6 W12a).
     terrain: Option<terrain::TerrainPlan>,
-    /// The cells that have a shelter tile (M6 W6), by ascending `[x, z]`: none unless its weather may let rain or
+    /// The cells that may have a shelter tile (M6 W6), by ascending `[x, z]`: none unless its weather may let rain or
     /// snow fall ([`Self::plan_shelter`]).
     shelter: Vec<CellCoord>,
+    /// Those that have one, by ascending `[x, z]`, once its meshes have cooked ([`Self::settle_shelter`]).
+    shelter_tiles: OnceLock<Vec<CellCoord>>,
     /// What its shelter tiles measure, read by the first that cooks.
     shelter_occluders: shelter::SharedOccluders,
     /// The hash of where its instances stand, which every shelter tile's key holds, made by the first that's keyed.
@@ -1090,6 +1093,7 @@ impl ZonePlan {
             terrain_field: Mutex::new(None),
             terrain: None,
             shelter: Vec::new(),
+            shelter_tiles: OnceLock::new(),
             shelter_occluders: shelter::SharedOccluders::default(),
             shelter_instances: OnceLock::new(),
             origins,
@@ -1187,10 +1191,10 @@ impl ZonePlan {
         terrain::tile_id(self.id, cell)
     }
 
-    /// Plans a shelter tile for each cell its `.szone` lists if a state its weather plan names lets anything fall
-    /// or lays a cover (frost, snow, sand or ice: M6 Z3, as the stage declares the cover by), or its document asks
-    /// for them (`shelter`) (M6 W6, [`shelter`]), reading the plan's states from beside the zone at `zone`. The
-    /// bench district, which names no weather, plans none.
+    /// Plans a shelter tile for each cell its `.szone` lists and each a mesh of theirs may reach, if a state its
+    /// weather plan names lets anything fall or lays a cover (frost, snow, sand or ice: M6 Z3, as the stage declares
+    /// the cover by), or its document asks for them (`shelter`) (M6 W6, [`shelter`]), reading the plan's states from
+    /// beside the zone at `zone`. The bench district, which names no weather, plans none.
     pub fn plan_shelter(&mut self, zone: &Path, files: &Sources) -> Result<(), ZoneCookError> {
         let falls = match self.document.weather_plan.as_ref() {
             Some(weather) => {
@@ -1210,25 +1214,70 @@ impl ZonePlan {
             return Ok(());
         }
         shelter::check_grid(self.document.grid)?;
-        // Every cell the `.szone` lists: those with a merged mesh, an instance, a light or an effect.
-        let document = &self.document;
-        let points = (document.instances.iter().map(|instance| (instance.at, instance.backdrop)))
-            .chain(document.lights.iter().map(|light| (light.position, light.backdrop)))
-            .chain(document.effects.iter().map(|placed| (placed.position, placed.backdrop)))
-            .map(|(at, backdrop)| document.place_of(at, backdrop));
-        let cells: BTreeSet<CellCoord> = (self.places.keys().copied().chain(points))
-            .filter_map(|place| match place {
-                Place::Cell(cell) => Some(cell),
-                Place::Backdrop => None,
-            })
-            .collect();
+        let mut cells = self.sheltered_cells();
+        cells.extend(self.cell_meshes().flat_map(|(cell, _, _)| shelter::about(cell)));
         self.shelter = cells.into_iter().collect();
         Ok(())
     }
 
-    /// The cells that have a shelter tile, by ascending `[x, z]` ([`Self::plan_shelter`]).
+    /// The cells its `.szone` lists for what its document places in them: those with a merged mesh, an instance, a
+    /// light or an effect.
+    fn sheltered_cells(&self) -> BTreeSet<CellCoord> {
+        let document = &self.document;
+        let points = (document.lights.iter().map(|light| (light.position, light.backdrop)))
+            .chain(document.effects.iter().map(|placed| (placed.position, placed.backdrop)))
+            .filter_map(|(at, backdrop)| cell_in(document.place_of(at, backdrop)));
+        self.cell_meshes().map(|(cell, _, _)| cell).chain(points).collect()
+    }
+
+    /// Each mesh its cells place, not the backdrop's: the cell it stands in, its ID, and the instance it's placed as,
+    /// if it isn't a merged mesh, whose vertices are in the zone's space already.
+    fn cell_meshes(
+        &self,
+    ) -> impl Iterator<Item = (CellCoord, AssetId, Option<&sapphire_zone::Instance>)> + '_ {
+        let merged =
+            self.places().filter_map(move |place| Some((cell_in(place)?, self.part_id(place), None)));
+        let instances = self.document.instances.iter().filter_map(move |instance| {
+            let cell = cell_in(self.document.place_of(instance.at, instance.backdrop))?;
+            Some((cell, instance.mesh, Some(instance)))
+        });
+        merged.chain(instances)
+    }
+
+    /// The cells that may have a shelter tile, by ascending `[x, z]` ([`Self::plan_shelter`]): a part is planned for
+    /// each, and [`Self::settle_shelter`] says which cook.
     pub fn shelter_cells(&self) -> &[CellCoord] {
         &self.shelter
+    }
+
+    /// The cells that have a shelter tile on `cook`, by ascending `[x, z]`: those its `.szone` lists, and those a mesh
+    /// of theirs reaches by the box `bounds` gives of it cooked ([`shelter::reached`]). Worked out by the first to
+    /// ask, once its meshes have cooked.
+    pub fn settle_shelter<E>(
+        &self,
+        cook: Cook,
+        bounds: impl Fn(AssetId) -> Result<Bounds, E>,
+    ) -> Result<&[CellCoord], E> {
+        if let Some(cells) = self.shelter_tiles.get() {
+            return Ok(cells);
+        }
+        let mut cells = BTreeSet::new();
+        if !self.shelter.is_empty() {
+            cells = self.sheltered_cells();
+            for (cell, mesh, instance) in self.cell_meshes() {
+                let mut around = bounds(mesh)?;
+                if let Some(instance) = instance {
+                    around = placed_bounds(around, instance.at, instance.orientation(), instance.scale);
+                }
+                cells.extend(shelter::reached(self.document.grid, cell, around, shelter::texel(cook)));
+            }
+        }
+        Ok(self.shelter_tiles.get_or_init(|| cells.into_iter().collect()))
+    }
+
+    /// The cells [`Self::settle_shelter`] settled on.
+    fn shelter_tiles(&self) -> &[CellCoord] {
+        self.shelter_tiles.get().expect("a tile and the `.szone` are keyed by the settled cells first")
     }
 
     /// The ID of a cell's shelter tile.
@@ -1251,7 +1300,8 @@ impl ZonePlan {
         read: impl FnOnce() -> Result<BakeScene, E>,
     ) -> Result<Arc<shelter::Occluders>, E> {
         (self.shelter_occluders).of(|| {
-            read().map(|scene| shelter::Occluders::from_scene(&scene, self.document.grid, &self.shelter))
+            let grid = self.document.grid;
+            read().map(|scene| shelter::Occluders::from_scene(&scene, grid, self.shelter_tiles()))
         })
     }
 
@@ -1269,7 +1319,7 @@ impl ZonePlan {
     fn cooked_shelter(&self, cook: Cook) -> Option<sapphire_zone::CookedZoneShelter> {
         (!self.shelter.is_empty()).then(|| sapphire_zone::CookedZoneShelter {
             texel: shelter::texel(cook),
-            cells: (self.shelter.iter())
+            cells: (self.shelter_tiles().iter())
                 .map(|&cell| sapphire_zone::CookedShelterCell {
                     coord: [cell.x, cell.z],
                     tile: self.shelter_id(cell),
@@ -2836,6 +2886,14 @@ pub fn check_sky_material(bytes: &[u8]) -> Result<(), ZoneCookError> {
         return Err(ZoneCookError::invalid("sky", format!("it's a `{found}`, not a `{SKY_MATERIAL}`")));
     }
     Ok(())
+}
+
+/// The cell `place` is, unless it's the backdrop.
+fn cell_in(place: Place) -> Option<CellCoord> {
+    match place {
+        Place::Cell(cell) => Some(cell),
+        Place::Backdrop => None,
+    }
 }
 
 /// `bounds` under `at · orientation · scale`: the box around its corners, as an instance stands.

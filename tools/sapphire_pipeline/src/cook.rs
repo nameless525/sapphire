@@ -1758,7 +1758,7 @@ fn cook_held(
     // system) is replaced rather than removed as stale.
     // A recipe writes a kind's format, as a pack refuses anything else, so this leaves none out.
     let extensions = AssetKind::ALL.map(AssetKind::extension);
-    let removed = prune(out_root, &|path| outputs.contains_key(path), &extensions)?;
+    let mut removed = prune(out_root, &|path| outputs.contains_key(path), &extensions)?;
 
     drop(merge_sources);
     let mut by_id = HashMap::with_capacity(plan.len());
@@ -1855,6 +1855,17 @@ fn cook_held(
     let mut in_turn = |indices: Vec<Vec<usize>>| {
         for index in indices.into_iter().flatten() {
             let assets = tree.assets(&cooked, &remembered);
+            // A shelter tile is planned for each cell a mesh might reach, and only those one does cook.
+            if let Planned { asset, part: Part::Shelter(cell), output, .. } = &plan[index]
+                && !guarded(&asset.path, || shelter_tiles(&asset.path, &assets))?.contains(cell)
+            {
+                match fs::remove_file(output) {
+                    Ok(()) => removed.push(output.clone()),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(source) => return Err(CookError::Write { path: output.clone(), source }),
+                }
+                continue;
+            }
             let keyed = tree.key(index, &assets)?;
             cooked[index] = Some(tree.finish(index, keyed, &assets)?);
             reached(CookStage::Cooked(plan[index].id));
@@ -1870,10 +1881,17 @@ fn cook_held(
     if verify.is_some() {
         timings.ended(Phase::Verify, &mut watch);
     }
-    let assets: Vec<CookedAsset> =
-        cooked.into_iter().map(|asset| asset.expect("every planned asset was cooked")).collect();
+    // What cooked, in the plan's order: all of it but the shelter tiles no mesh reached.
+    let made: Vec<usize> = (0..plan.len()).filter(|&index| cooked[index].is_some()).collect();
+    let assets: Vec<CookedAsset> = (cooked.into_iter().zip(&plan))
+        .filter_map(|(asset, planned)| {
+            let left_out = matches!(planned.part, Part::Shelter(_));
+            assert!(asset.is_some() || left_out, "every planned asset was cooked");
+            asset
+        })
+        .collect();
     let localization = check_localization(&assets)?;
-    let rivers = river_lines(&plan, &zones, &assets)?;
+    let rivers = river_lines(made.iter().map(|&index| &plan[index]), &zones, &assets)?;
     check_dialogues(&assets)?;
     check_timelines(source_root, &assets, &screens, files)?;
     // Standalone unlocked previews may have their own manifests. A game loads just one.
@@ -1885,14 +1903,13 @@ fn cook_held(
             .record_outputs(&key_reads.outputs, assets.iter().map(|asset| (asset.key, asset.output_hash)))?;
     }
     timings.ended(Phase::Checks, &mut watch);
-    timings.assets = plan
+    timings.assets = made
         .iter()
-        .enumerate()
-        .map(|(index, planned)| {
+        .map(|&index| {
             let (key, cook) = clocks.read(index);
             AssetTime {
-                importer: planned.recipe.importer.name,
-                cooker: planned.recipe.cooker.name,
+                importer: plan[index].recipe.importer.name,
+                cooker: plan[index].recipe.cooker.name,
                 key,
                 cook,
             }
@@ -1979,13 +1996,13 @@ fn seeded_sample(mut items: Vec<usize>, count: usize, seed: u64) -> Vec<usize> {
 }
 
 /// Each river's line for `cook --report`, from the cooked `.szone` of each zone with a river.
-fn river_lines(
-    plan: &[Planned],
+fn river_lines<'a>(
+    planned: impl Iterator<Item = &'a Planned>,
     zones: &HashMap<PathBuf, ZonePlan>,
     assets: &[CookedAsset],
 ) -> Result<Vec<zone::river::RiverLine>, CookError> {
     let mut lines = Vec::new();
-    for (planned, asset) in plan.iter().zip(assets) {
+    for (planned, asset) in planned.zip(assets) {
         if !planned.is_own_zone() || !zones[&planned.asset.path].has_rivers() {
             continue;
         }
@@ -2574,7 +2591,8 @@ fn sub_assets(
             let mut plan = ZonePlan::new(meta.id, whole, prefabs, sources, files)
                 .and_then(|plan| plan.with_proxies(settings, prefabs, files))
                 .map_err(zone_error(path))?;
-            // Its shelter, if its weather may let rain or snow fall (M6 W6): the plan reads the weather's states.
+            // Its shelter, if its weather may let rain or snow fall (M6 W6): the plan reads the weather's states. Each
+            // cell that may have a tile is a part, and `shelter_tiles` leaves out those no mesh reaches.
             plan.plan_shelter(path, files).map_err(zone_error(path))?;
             let cells = plan.places().map(|place| PlannedPart {
                 id: plan.part_id(place),
@@ -4614,6 +4632,14 @@ fn proxies_fit(path: &Path, assets: &Assets<'_>) -> Result<(), CookError> {
     }
 }
 
+/// The cells of the zone at `path` that have a shelter tile (M6 W6), by ascending `[x, z]`, from its cooked meshes'
+/// bounds ([`ZonePlan::settle_shelter`]).
+fn shelter_tiles<'a>(path: &Path, assets: &Assets<'a>) -> Result<&'a [CellCoord], CookError> {
+    assets.zones[path]
+        .settle_shelter(assets.cook, |mesh| probes::mesh_bounds(mesh, |id| assets.probe_input(id)))
+        .map_err(|source| CookError::Shelter { path: path.to_owned(), source: Box::new(source) })
+}
+
 /// Maps a zone's cook error to one that names the source.
 fn zone_error(path: &Path) -> impl Fn(ZoneCookError) -> CookError + '_ {
     |source| match source {
@@ -6333,7 +6359,7 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         dependencies.push(tiles_written("terrain", zone::terrain::TERRAIN_COOKER, terrain.cells()));
     }
     if !plan.shelter_cells().is_empty() {
-        let cells = plan.shelter_cells().iter().copied();
+        let cells = shelter_tiles(path, assets)?.iter().copied();
         dependencies.push(tiles_written("shelter", zone::shelter::SHELTER_COOKER, cells));
     }
     // It names its parts by IDs made from its own, so a copy of its document has a `.szone` of its own.

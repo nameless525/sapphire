@@ -27,6 +27,9 @@ pub(crate) const MAX_CELL_HEIGHT: f32 = 0.2;
 pub(crate) const NOISE_SIZE: u32 = 128;
 /// Noise tiles a metre of the deck's plane: one tile is 2.4 km of deck, its body's coarsest shapes 600 m.
 pub(crate) const TILES_PER_METRE: f32 = 1.0 / 2_400.0;
+/// The tiles after which the deck's drift wraps: the fewest that hold a whole number of its detail's repeats too, which
+/// `sky.wgsl` reads `DECK_DETAIL` (3.7) times finer, so neither its body nor its detail jumps there.
+pub(crate) const DRIFT_WRAP: f64 = 10.0;
 /// The longest the frame's clock may step and still drift the deck, in seconds.
 pub(crate) const MAX_DRIFT_STEP: f64 = 1.0;
 /// The deck's base is held within these, in metres, as the weather document holds it.
@@ -137,7 +140,7 @@ pub(crate) struct StormBinding {
 /// The deck's drift (see the [module docs](self)).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct DeckDrift {
-    /// So far, in tiles (0 to 1), and the clock it was last moved at.
+    /// So far, in tiles (0 to [`DRIFT_WRAP`]), and the clock it was last moved at.
     drift: [f64; 2],
     clock: Option<f64>,
 }
@@ -201,7 +204,7 @@ impl StormBinding {
 
 impl DeckDrift {
     /// The deck's drift at `seconds` on the frame's clock, moving at `velocity` (metres a second over the
-    /// ground) since the last frame while `on`: in tiles, 0 to 1, the noise read that far upwind.
+    /// ground) since the last frame while `on`: in tiles, 0 to [`DRIFT_WRAP`], the noise read that far upwind.
     pub(crate) fn advance(&mut self, seconds: f64, velocity: Vec2, on: bool) -> [f32; 2] {
         let last = self.clock.replace(seconds);
         if let Some(step) = last.map(|last| seconds - last)
@@ -212,7 +215,7 @@ impl DeckDrift {
         {
             let metres = f64::from(TILES_PER_METRE) * step;
             for (drift, speed) in self.drift.iter_mut().zip(velocity.to_array()) {
-                *drift = (*drift - f64::from(speed) * metres).rem_euclid(1.0);
+                *drift = (*drift - f64::from(speed) * metres).rem_euclid(DRIFT_WRAP);
             }
         }
         self.drift.map(|drift| drift as f32)
@@ -345,15 +348,49 @@ mod tests {
         let wind = Vec2::new(12.0, 0.0);
         assert_eq!(binding.advance(10.0, wind, true), [0.0, 0.0], "the first frame has no step");
         let moved = binding.advance(10.5, wind, true);
-        assert!((f64::from(moved[0]) - (1.0 - 6.0 / 2_400.0)).abs() < 1e-6, "{moved:?}");
+        assert!((f64::from(moved[0]) - (DRIFT_WRAP - 6.0 / 2_400.0)).abs() < 1e-6, "{moved:?}");
         assert_eq!(binding.advance(20.0, wind, true), moved, "a leap moves nothing");
         assert_eq!(binding.advance(20.5, wind, false), moved, "no deck, no drift");
         let mut last = moved[0];
         for step in 1..=400 {
             let now = binding.advance(20.5 + f64::from(step), wind, true)[0];
-            assert!((0.0..1.0).contains(&now));
+            assert!((0.0..DRIFT_WRAP as f32).contains(&now));
             let change = (last - now).rem_euclid(1.0);
             assert!((change - 12.0 / 2_400.0).abs() < 1e-5, "{change}");
+            last = now;
+        }
+    }
+
+    /// The deck reads its noise twice, its detail `DECK_DETAIL` times finer (`sky.wgsl`'s `storm_deck`): both move on
+    /// by a step's metres every step the wind drifts the deck and the camera walks, where the drift wraps too.
+    #[test]
+    fn neither_the_decks_body_nor_its_detail_jumps_where_its_drift_wraps() {
+        let sky = crate::shaders::ShaderFile::Sky.compiled_in();
+        let line =
+            sky.lines().find(|line| line.starts_with("const DECK_DETAIL:")).expect("the detail's scale");
+        let detail = line.split_once('=').expect("a value").1.trim().trim_end_matches(';');
+        let detail: f32 = detail.parse().expect("a number");
+        let wind = Vec2::new(12.0, -7.0);
+        let mut binding = DeckDrift::default();
+        let mut at = |step: u16| {
+            let camera = glam::Vec3::new(f32::from(step) - 50.0, 0.0, 50.0 - f32::from(step));
+            crate::sky::anchored(binding.advance(f64::from(step), wind, true), camera)
+        };
+        let mut last = at(0);
+        // Over twenty tiles of wind and a walk through the world's origin.
+        for step in 1..=5_000 {
+            let now = at(step);
+            for (last, now) in last.into_iter().zip(now) {
+                for scale in [1.0, detail] {
+                    let moved = (now - last) * scale;
+                    // The noise repeats every tile.
+                    let moved = (moved - moved.round()).abs();
+                    assert!(
+                        moved < 0.03,
+                        "step {step}: {last} to {now} moves the read at {scale} by {moved}"
+                    );
+                }
+            }
             last = now;
         }
     }

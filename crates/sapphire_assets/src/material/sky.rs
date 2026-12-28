@@ -37,7 +37,7 @@ pub struct SkyMaterial {
     /// to its bottom just under the horizon along the sine of the elevation, the band as tall as
     /// keeps its texels square at the horizon: a map a seventh as tall as it is wide reaches
     /// about 60°, where its texels are twice as tall as wide. Only `scroll[0]` applies, a drift
-    /// around the horizon in repeats per second.
+    /// around the horizon in repeats per second: above 0, from +X toward -Z.
     pub clouds: CloudLayer,
     /// A high layer (cirrus) on a plane over the camera, drifting in both directions at its own speeds (`scroll`):
     /// linear RGBA in the painted scheme ([`CloudShading::Painted`]), tiling. `scale` is how many
@@ -121,7 +121,8 @@ pub struct CloudLayer {
     pub map: Option<AssetId>,
     /// How many times the map repeats.
     pub scale: f32,
-    /// Drift per second, in repeats, along the wind.
+    /// Drift per second, in repeats. The cirrus moves the way it points across the ground, `[x, z]`: a wind's
+    /// own direction carries it downwind. The card clouds' is around the horizon (see [`SkyMaterial::clouds`]).
     pub scroll: [f32; 2],
     /// Width of the dissolve edge, in B's units: how soft clouds' edges are as coverage moves
     /// them. The renderer keeps them at least a pixel wide.

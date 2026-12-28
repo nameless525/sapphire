@@ -303,6 +303,29 @@ fn columns_and_lanterns_build_in_their_parts() {
 }
 
 #[test]
+fn a_hanging_lanterns_tassel_faces_out() {
+    for kind in ["Round", "Drum"] {
+        let (triangles, _) =
+            build(&read(&format!("Lantern((kind: {kind}, size: (0.42, 0.5), mount: Hang(0.3)))")));
+        // The lantern's foot: its cord, height and two caps down.
+        let foot = -(0.3 + 0.5 + 2.0 * 0.05);
+        let tassel: Vec<_> = triangles
+            .iter()
+            .map(|t| t.positions)
+            .filter(|p| p.iter().any(|corner| corner.y < foot - 1e-3))
+            .collect();
+        assert!(!tassel.is_empty(), "{kind}: a tassel under the lantern");
+        for [a, b, c] in tassel {
+            let (out, face) = ((a + b + c) / 3.0, (b - a).cross(c - a));
+            assert!(
+                Vec2::new(face.x, face.z).dot(Vec2::new(out.x, out.z)) > 0.0,
+                "{kind}: the tassel's face at {out} turns in to its axis: {face}"
+            );
+        }
+    }
+}
+
+#[test]
 fn bad_parameters_fail_naming_why() {
     for (text, expected) in [
         ("Roof((size: (5.0, 7.0), kind: Hip))", "ridge runs along its width"),

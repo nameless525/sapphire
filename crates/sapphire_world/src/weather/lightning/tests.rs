@@ -4,6 +4,7 @@
 use sapphire_tod::TodGroup;
 
 use super::*;
+use crate::tod::VolumeShape;
 
 const SEED: u64 = 0x5EED;
 const HOUR: f64 = 3_600.0;
@@ -232,6 +233,51 @@ fn a_regions_strikes_fall_inside_it() {
     lightning.strike(Strike { at: 60.5, bearing: 0.0, distance: 1_200.0 });
     lightning.update(view(61.0, 0.0), Some(&nowhere));
     assert_eq!(lightning.bolts().map(|bolt| bolt.strike.distance).collect::<Vec<_>>(), [1_200.0], "forced");
+}
+
+/// A region is held to over the ground, at the camera's own height: one whose floor is less than [`FOOT_BELOW`] under
+/// the camera, as a box about a field is, strikes as a deep one of the same outline does.
+#[test]
+fn a_region_with_a_shallow_floor_strikes_as_a_deep_one_does() {
+    let struck = |half_height: f32| {
+        let half_extents = Vec3::new(200.0, half_height, 200.0);
+        let region = VolumeShape::Box { center: Vec3::ZERO, half_extents, yaw: 0.0 };
+        let inside = |place: Vec3| region.distance(place) <= 0.0;
+        assert!(inside(view(0.0, 0.0).camera), "the camera stands in it");
+        let mut lightning = Lightning::default();
+        let mut bolts = Vec::new();
+        for frame in 0..=3_600 {
+            lightning.update(view(f64::from(frame) / 60.0, MAX_RATE), Some(&inside));
+            bolts.extend(lightning.bolts());
+        }
+        (bolts, lightning.stats().outside)
+    };
+    let (deep, outside) = struck(100.0);
+    assert!(!deep.is_empty() && outside > 0, "{} fell, {outside} outside", deep.len());
+    assert_eq!(struck(10.0), (deep, outside));
+}
+
+/// A camera that has just risen out of a region's top still sees its strikes while its weather fades: their feet are
+/// in it, the same ones that fell for a camera inside.
+#[test]
+fn a_camera_just_over_a_region_sees_its_fading_storm_strike() {
+    let struck = |camera_y: f32| {
+        let half_extents = Vec3::new(200.0, 10.0, 200.0);
+        let region = VolumeShape::Box { center: Vec3::ZERO, half_extents, yaw: 0.0 };
+        let mut lightning = Lightning::default();
+        let mut fell = Vec::new();
+        for frame in 0..=3_600 {
+            let view = view(f64::from(frame) / 60.0, MAX_RATE);
+            let view = LightningView { camera: view.camera.with_y(camera_y), ..view };
+            lightning.update(view, Some(&|place| region.distance(place) <= 0.0));
+            fell.extend(lightning.bolts().map(|bolt| bolt.strike));
+        }
+        fell
+    };
+    let within = struck(2.0);
+    assert!(!within.is_empty());
+    assert_eq!(struck(15.0), within, "5 m over its top");
+    assert_eq!(struck(35.0), [], "its feet over the top too");
 }
 
 /// The flash's look keys the sky, the clouds, the ambient and the characters' key, nothing else: no direction to

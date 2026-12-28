@@ -112,7 +112,8 @@ pub use self::character::{
     ThroughHair,
 };
 pub use self::common::{
-    AlphaMode, DistanceStylization, SHADER_TIME_PERIOD, SWIZZLE_BITS, shader_time, swizzle_code, whole_cycles,
+    AlphaMode, DistanceStylization, SHADER_TIME_PERIOD, SWIZZLE_BITS, shader_hours, shader_time,
+    swizzle_code, whole_cycles,
 };
 use self::common::{GpuBlock, bound_bits, pack_swizzles};
 pub use self::environment::{EnvironmentMaterial, EnvironmentParams, Terminator, TerminatorBand};

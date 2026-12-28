@@ -975,14 +975,19 @@ fn water_ripple_octave(p: vec2<f32>, salt: u32, cells: f32) -> vec2<f32> {
 fn water_ripple(uv: vec2<f32>, size: f32, rate: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
     let scale = 1.0 / max(size, 1e-3);
     let repeats = round(rate * WATER_TIME_PERIOD);
-    let drift = fract(repeats * (frame.time.x / WATER_TIME_PERIOD));
-    let at = uv * scale + drift;
+    let drift = repeats * (frame.time.x / WATER_TIME_PERIOD);
     var slope: vec2<f32>;
     if material_has_texture(water_body.params.modes, WATER_NORMAL_MAP) {
+        let at = uv * scale + fract(drift);
         let sampled = material_sample(water_normal_map, material_sampler, MaterialUv(at, dx * scale, dy * scale));
         let n = material_swizzle(sampled, water_body.params.swizzles, WATER_NORMAL_MAP).xy * 2.0 - 1.0;
         slope = n;
     } else {
+        // The noise never repeats as a map does, so its drift runs on past a repeat: held to one, every ripple would
+        // change at once each time it started over. The hours the clock has wrapped carry it on over each wrap. A layer
+        // drifting back starts a repeat on, where a map's does.
+        let run = repeats * frame.time.z + drift;
+        let at = uv * scale + run + select(vec2<f32>(0.0), vec2<f32>(1.0), repeats < vec2<f32>(0.0));
         let wide = max(length(dx), length(dy)) * scale;
         let turned = WATER_LOOK && layer == 1u;
         let p = select(at, WATER_RIPPLE_TURN * at, turned);

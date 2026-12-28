@@ -4061,6 +4061,69 @@ fn a_zone_asking_for_shelter_cooks_a_tile_for_each_cell_it_lists_keyed_by_its_in
     assert!(statuses(&report).iter().all(|status| *status == CookStatus::Cooked), "{:?}", statuses(&report));
 }
 
+/// A roof stops the rain wherever it reaches, so a merged mesh and an instance that reach a texel of a cell holding
+/// nothing cook that cell a tile, which the `.szone` names though it lists no such cell. One that only touches the
+/// edge cooks none and leaves no file of an earlier cook's, and nor does the backdrop.
+#[test]
+fn a_mesh_that_reaches_into_an_empty_cell_cooks_that_cell_a_shelter_tile() {
+    let tree = tree("zone-shelter-reach");
+    add_lamp(&tree);
+    // A block 2 m wide with its top 1 m up, about `x` in cell (0, 0), and a lamp's box 2 m wide with its top 1.5 m up,
+    // 0.9 m over the edge between cells (-3, 1) and (-3, 2).
+    let zone = |x: f32| {
+        format!(
+            r##"placements: [
+                (prefab: "{BLOCK}", at: ({x:?}, 0.0, 5.0)),
+                (prefab: "{BLOCK}", at: (100.0, 0.0, 100.0), backdrop: true),
+            ],
+            instances: [(mesh: "{LAMP}", at: (-40.0, 0.0, 31.9), scale: (2.0, 1.0, 2.0))],
+            shelter: true,"##
+        )
+    };
+    let cache = tree.dir.path().join("cache");
+    for (cook, texel) in [(Cook::Desktop, 0.5_f32), (Cook::Mobile, 1.0)] {
+        let out = tree.dir.path().join(format!("out-{}", cook.name()));
+        let options = CookOptions { cook, cache: Some(&cache), locked: true, editor: false };
+        let cooked = |x: f32| {
+            write_zone(&tree, &zone(x));
+            let verify = Some(VerifyHits { count: usize::MAX, seed: 1 });
+            let report = cook_dir_checked(&tree.content(), &out, &options, 1, &|_| {}, verify).unwrap();
+            assert_eq!(report.timings.assets.len(), report.assets.len(), "a time for each asset cooked");
+            report
+        };
+
+        let report = cooked(15.75);
+        let (listed, tiled, tiles) = listed_and_sheltered(&report);
+        assert_eq!(listed, [[-3, 1], [0, 0]], "{cook:?}");
+        assert_eq!(tiled, [[-3, 1], [-3, 2], [0, 0], [1, 0]], "{cook:?}: and the cells their boxes reach");
+        assert_eq!(tiles, [(-3, 1), (-3, 2), (0, 0), (1, 0)].map(|(x, z)| shelter_id(x, z)));
+        // The texel nearest the edge under each box, and one across the cell.
+        for ((x, z), under, open, top) in
+            [((1, 0), [0.0, 5.0], [8.0, 5.0], 1.0), ((-3, 2), [8.0, 0.0], [8.0, 8.0], 1.5)]
+        {
+            let bytes = read_aligned(&by_id(&report, shelter_id(x, z)).output);
+            let tile = ShelterTile::read(&bytes).unwrap();
+            let height = |[x, z]: [f32; 2]| {
+                sapphire_zone::shelter::decode_height(tile.at((x / texel) as u32, (z / texel) as u32))
+            };
+            let found = height(under).expect("the box stands over it");
+            assert!((found - top).abs() < 0.07, "{cook:?} ({x}, {z}): {found} m, not {top}");
+            assert_eq!(height(open), None, "{cook:?} ({x}, {z}): past the box");
+        }
+
+        // Its side on the edge itself: over no texel of cell (1, 0).
+        let file = out.join("town.shelter.1.0.sshelter");
+        assert!(file.is_file());
+        let report = cooked(15.0);
+        assert_eq!(listed_and_sheltered(&report).1, [[-3, 1], [-3, 2], [0, 0]], "{cook:?}");
+        assert!(!report.assets.iter().any(|asset| asset.id == shelter_id(1, 0)), "{cook:?}");
+        assert!(!file.exists() && report.removed == [file.clone()], "{cook:?}: {:?}", report.removed);
+        let report = cooked(15.0);
+        assert_eq!(report.count(CookStatus::UpToDate), report.assets.len(), "{cook:?}");
+        assert!(report.removed.is_empty(), "{cook:?}: {:?}", report.removed);
+    }
+}
+
 /// [`sheltered`] with a second lamp and a third beside the first: a mesh placed three times.
 fn sheltered_by_three_lamps() -> String {
     let lamp = |x: f32| format!(r##"(mesh: "{LAMP}", at: ({x:?}, 0.0, 8.0))"##);

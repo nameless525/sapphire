@@ -8,9 +8,10 @@
 //! with far sheets, below), its kind by the draw's own uniform, so a transition from rain to snow is two draws
 //! through the one pipeline. A drop is four vertices and a hash: its slot's cycle picks where it starts in a box
 //! about the camera (N8a's `procedural_particles.wgsl`: the hash and the wrap), it falls and drifts in the
-//! frame's wind (Y1's `wind.wgsl`, sampled once a drop where it falls: the global wind, its turbulence and the
-//! volumes the tier's GPU takes, `WindSettings::volumes`) for one fall through the box, and is born elsewhere,
-//! so the wind bends the rain in closed form without any drop leaping as a gust swells. The box wraps the
+//! wind (Y1's `wind.wgsl`, sampled once a drop where it falls: the global wind's gust and its turbulence as they
+//! blew when the drop was born, and the frame's volumes the tier's GPU takes, `WindSettings::volumes`) for one
+//! fall through the box, and is born elsewhere, so the wind bends the rain in closed form without any drop
+//! leaping as a gust swells. The box wraps the
 //! world's drops through it: moving the camera moves none of them, and a drop is a function of the frame's time
 //! and its eye alone, nothing kept between frames. Rain draws as streaks along its fall; snow as soft flakes
 //! that flutter; hail as small bright pellets that fall fast and hop once off what they land on (one
@@ -99,8 +100,8 @@
 //!
 //! # The shelter
 //!
-//! A zone that may rain or snow cooks a shelter tile for each cell (`sapphire_zone::shelter`): the height of
-//! the highest static occluder over each texel, 0.5 m texels on the desktop cook and 1 m on the mobile one.
+//! A zone that may rain or snow cooks a shelter tile for each cell a mesh reaches (`sapphire_zone::shelter`): the
+//! height of the highest static occluder over each texel, 0.5 m texels on the desktop cook and 1 m on the mobile one.
 //! The stage lays the resident cells' tiles into one map about the camera, a [`ShelterMap`], and the renderer
 //! keeps it in one `R16Uint` texture, re-uploaded only when the stage hands it a new map. A drop below the
 //! occluder's height, one step back up its slant, collapses; rain lands as a splash on the occluder's top for
@@ -710,7 +711,7 @@ pub(crate) struct GpuLayer {
     shelter: [f32; 4],
     storm: [f32; 4],
     /// The phases ([`SheetPhase::at`]): the far sheets' fall and their first carry's weight, and the drops'
-    /// cycles.
+    /// cycles; then the seconds one of those takes, by which a drop knows when it was born.
     phases: [f32; 4],
     /// The far sheets' two carries ([`SheetPhase::at`]).
     carries: [f32; 4],
@@ -1515,6 +1516,7 @@ fn pack(
         let fall = (gpu.motion[0], 2.0 * gpu.shape[1]);
         let phase = &mut phases[kind_place(layer.kind)];
         (gpu.phases, gpu.carries) = phase.at(frame.time, fall, carry);
+        gpu.phases[3] = fall.1 / fall.0;
         if layer.kind == PrecipitationKind::Snow {
             // The speed above drives the integrated cycle. Keep the flake's path along it fixed:
             // changing the period used to evaluate wind and flutter moves a flake even at a pause.
@@ -2153,6 +2155,103 @@ mod tests {
         // A minute's drizzle to rain, 0.8 to 1.0 of the kind's speed.
         run(1_800.0, &|time| 0.8 + 0.2 * ((time - 1_800.0) / 60.0) as f32);
         run(SHADER_CLOCK - 1.0, &|_| 1.0);
+    }
+
+    /// A gust bends a fall and never shoves a drop already falling: in the wind of a blizzard, over
+    /// `vs_precipitation`'s own path, every kind's drops drift steadily from birth to rebirth, never faster than
+    /// the air blows, across the wind clock's wrap and at another speed than the layer first drew at.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_gust_never_shoves_a_drop_already_falling() {
+        use sapphire_look::{Wind, WindField};
+
+        use crate::wind::WindBuffer;
+
+        let source = shaders::ShaderFile::Precipitation.compiled_in();
+        let slice = |from: &str, to: &str| {
+            let start = source.find(from).unwrap_or_else(|| panic!("{from}"));
+            let end = source[start..].find(to).unwrap_or_else(|| panic!("{to}"));
+            &source[start..start + end]
+        };
+        let draws = ["PHASE", "X", "Y", "Z"]
+            .map(|draw| {
+                let head = format!("const PRECIPITATION_DRAW_{draw}:");
+                source.lines().find(|line| line.starts_with(&head)).unwrap_or_else(|| panic!("{head}"))
+            })
+            .join("\n");
+        // The path alone, in place of the whole entry: a box about the origin, the wind copied out of the
+        // evaluator's one uniform. A drop's place across, its age on its path and its cycle.
+        let program = format!(
+            "{}\n{}\n{draws}\n{}\n}}\n\
+             struct PathTest {{ layer: PrecipitationLayer, wind: WindUniforms }}\n\
+             @group(0) @binding(0) var<uniform> path: PathTest;\n\
+             var<private> wind: WindUniforms;\n\
+             fn path_of(index: u32) -> vec4<f32> {{\n\
+             wind = path.wind;\n\
+             let layer = path.layer;\n\
+             let fall = layer.motion.x;\n\
+             let half = layer.shape.xyx;\n\
+             let center = vec3<f32>(0.0);\n\
+             {}\n\
+             return vec4<f32>(position.xz, age, cycle);\n}}\n",
+            shaders::ShaderFile::Wind.compiled_in(),
+            shaders::ShaderFile::ProceduralParticles.compiled_in(),
+            slice("struct PrecipitationLayer {", "\n}"),
+            slice("    // Its slot's cycle:", "    if kind == PRECIPITATION_SNOW {"),
+        );
+        let slots: Vec<_> = (0..256).map(|slot| [slot as f32, 0.0, 0.0, 0.0]).collect();
+        let bytes = size_of::<GpuLayer>() + size_of::<WindBuffer>();
+        let gpu = shaders::GpuEvaluator::new(&program, Some(bytes), "path_of(u32(input.x))", slots.len());
+        let global = Wind { direction: glam::Vec3::X, strength: 3.0, gustiness: 0.9 };
+        let mut field = WindField::new(global);
+        field.turbulence = 0.6;
+        // Turbulence's four waves' shares add to 1.
+        let fastest = global.strength * (1.0 + global.gustiness + field.turbulence);
+        for (kind, speed) in KINDS.into_iter().zip([1.3, 1.6, 1.2, 1.4]) {
+            let mut phases = [SheetPhase::default(); KIND_COUNT];
+            let mut drops = |time: f64, speed: f32| {
+                let layers = [Some(Layer { speed, ..layer(kind, 1.0) }), None, None];
+                let frame = FrameLayers {
+                    layers: &layers,
+                    time,
+                    air: [0.0; 2],
+                    settings: PrecipitationSettings::default(),
+                    place: [0.0; 4],
+                    water: None,
+                    eye: [0.0; 3],
+                };
+                let (packed, ..) = pack(&mut phases, &frame)[0].expect("it falls");
+                let now = field.resolve(time);
+                let mut uniform = bytemuck::bytes_of(&packed).to_vec();
+                uniform.extend_from_slice(bytemuck::bytes_of(&WindBuffer::new(&now, &now)));
+                gpu.evaluate(Some(&uniform), &slots)
+            };
+            drops(0.0, 1.0);
+            let frames: Vec<_> =
+                (0..64).map(|frame| drops(1_016.0 + f64::from(frame) * 0.25, speed)).collect();
+            // How fast a slot's drop goes from one frame to the next, along its path: none where it is born again.
+            let drift = |from: &[f32; 4], to: &[f32; 4]| {
+                let moved = glam::Vec2::new(to[0] - from[0], to[1] - from[1]);
+                (from[3] == to[3]).then(|| moved / (to[2] - from[2]))
+            };
+            let (mut drifts, mut most, mut change) = (0, 0.0_f32, 0.0_f32);
+            for three in frames.windows(3) {
+                for ((a, b), c) in three[0].iter().zip(&three[1]).zip(&three[2]) {
+                    if let (Some(before), Some(after)) = (drift(a, b), drift(b, c)) {
+                        drifts += 1;
+                        most = most.max(after.length());
+                        change = change.max(before.distance(after));
+                    }
+                }
+            }
+            assert!(drifts > 1_000, "{kind:?}: {drifts} drifts");
+            let air = KindLook::of(kind).drift * fastest;
+            assert!(
+                most < 1.01 * air,
+                "{kind:?}: a drop drifts at {most} m/s where the air carries it at {air}"
+            );
+            assert!(change < 0.5, "{kind:?}: a drop's drift changes by {change} m/s in a quarter second");
+        }
     }
 
     /// Z3 2a (pillar 15): a tier's difference is a pipeline constant, never the uniform: a layer packs the same

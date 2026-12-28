@@ -17,7 +17,9 @@
 //! slot a transition is crossing falls by the rate of the frame that reaches it.
 //!
 //! A region's state strikes inside its region: a place outside it is drawn halfway in toward the camera, twice at
-//! most, and a strike still outside falls nowhere (counted, [`LightningStats::outside`]).
+//! most, and a strike still outside falls nowhere (counted, [`LightningStats::outside`]). It's looked for at the
+//! camera's own height, as how far down its foot is drawn ([`FOOT_BELOW`]) says nothing of the region's floor, and at
+//! its foot, for a camera that has just risen out of the region.
 //!
 //! # What a strike does
 //!
@@ -418,7 +420,8 @@ impl Lightning {
     }
 
     /// One frame: the strikes the clock passed since the last frame, the flash at `view`'s time, and the thunders now
-    /// due. `inside` says whether a place lies in the region whose state strikes, if one does. Allocates nothing.
+    /// due. `inside` says whether a place lies in the region whose state strikes, if one does: a strike's is asked
+    /// at the camera's height and at its foot. Allocates nothing.
     pub fn update(&mut self, view: LightningView, inside: Option<&dyn Fn(Vec3) -> bool>) {
         self.update_by(view, |_, place| inside.is_none_or(|test| test(place)));
     }
@@ -528,7 +531,10 @@ impl Lightning {
         let Some(inside) = inside else { return Some(strike) };
         let mut drawn = strike;
         for _ in 0..3 {
-            if inside(drawn.place(view.camera, view.looking)) {
+            // At the camera's height, where the region was chosen: the foot may be under a shallow one's floor. Or at
+            // the foot: the camera may have risen out of the region, whose weather strikes on as it fades.
+            let foot = drawn.place(view.camera, view.looking);
+            if inside(foot.with_y(view.camera.y)) || inside(foot) {
                 return Some(drawn);
             }
             drawn.distance *= 0.5;

@@ -29,7 +29,8 @@ pub(crate) struct FrameUniforms {
     /// character family packs its breaths, drift and sparkle so ([`material::whole_cycles`], review
     /// RS-003), and fog cards round their drift in the shader; star twinkle needn't. Motion that
     /// isn't periodic (cloud drift) is reduced on the CPU in `f64` instead. y: how much of the sun's light gathers
-    /// into caustics under water, 0 to 1 (M6 H4, `water::sun_gathers`); zw: 0.
+    /// into caustics under water, 0 to 1 (M6 H4, `water::sun_gathers`); z: the hours x has wrapped
+    /// ([`material::shader_hours`]), for the water's own ripples, which never repeat; w: 0.
     pub time: [f32; 4],
     /// Light and list counts (see `LightUniforms`).
     pub lights: [u32; 4],
@@ -97,7 +98,12 @@ impl FrameUniforms {
             sky_horizon: frame.sky.horizon.extend(1.0).to_array(),
             sky_ground: frame.sky.ground.extend(1.0).to_array(),
             // NaN clamps to 0, so a bad packet draws day rather than spreading NaN.
-            time: [material::shader_time(frame.time_seconds), crate::water::sun_gathers(frame), 0.0, 0.0],
+            time: [
+                material::shader_time(frame.time_seconds),
+                crate::water::sun_gathers(frame),
+                material::shader_hours(frame.time_seconds),
+                0.0,
+            ],
             lights: lights.lights,
             clusters: lights.clusters,
             day_night: frame.day_night,

@@ -40,8 +40,8 @@ use crate::{look_tiers::passthrough, srgb_to_linear};
 use glam::{Mat4, Vec2, Vec3};
 use sapphire_assets::material::{
     AlphaMode, AnimeCharacterMaterial, CharacterRegion, DepthBands, DetailNormal, EnvironmentMaterial, Foam,
-    GerstnerWave, LightSplit, Material, MaterialDocument, Outline, Rim, Sparkles, WaterMaterial, Waves,
-    band_color, depth_alpha,
+    GerstnerWave, LightSplit, Material, MaterialDocument, Outline, Rim, Ripples, Sparkles, WaterMaterial,
+    Waves, band_color, depth_alpha,
 };
 use sapphire_assets::mesh::{
     MaterialSlot, Mesh, PositionFormat, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
@@ -806,6 +806,93 @@ fn sparkles_hold_their_light_under_quarter_pixel_turns() {
     let (low, high) =
         lights.iter().fold((f64::MAX, 0.0f64), |(low, high), &light| (low.min(light), high.max(light)));
     assert!(high / low - 1.0 < 0.01, "the light holds within 1%: {lights:?}");
+}
+
+/// The renderer's own ripples drift on past a whole repeat of their size: over the step their two layers finish one
+/// in, both 10 s in, a still lake and a running one change no more than over any other step as long. They show, and
+/// move: ten steps change more than one.
+#[test]
+#[ignore = "needs a GPU"]
+fn ripples_drift_on_past_a_whole_repeat() {
+    // The lake's UV is 0 to 1 across it, so a repeat is a quarter of it and a tenth of a repeat passes a second.
+    let document = WaterMaterial {
+        ripples: [
+            Ripples { size: 0.25, scroll: [0.025, 0.025] },
+            Ripples { size: 0.25, scroll: [-0.025, 0.025] },
+        ],
+        ripple_strength: 1.0,
+        reflection: 1.0,
+        ..still()
+    };
+    for speed in [0.0, 0.2] {
+        let mut harness = Harness::new(settings(), Light { ambient: 0.0, ..AMBIENT });
+        harness.camera = CameraData::look_at(Vec3::new(0.0, 1.5, 4.0), Vec3::ZERO, Vec3::Y, FOV, 1.0, 0.05);
+        // A sky bright overhead and black at the horizon, so a ripple's lean shows in what it reflects.
+        harness.fill = |packet| packet.sky.zenith = Vec3::splat(4.0);
+        let material = harness.material(&document);
+        harness.lake(&Lake::new(OPEN, 4).running(speed), Some(material));
+        let mut at = |time: f64| {
+            harness.time = time;
+            harness.settle(1).pixels
+        };
+        let mut change = |from: f64, to: f64| {
+            let (from, to) = (at(from), at(to));
+            let moved = from.iter().zip(&to).map(|(a, b)| u64::from(a[0].abs_diff(b[0]))).sum::<u64>();
+            moved as f64 / from.len() as f64
+        };
+        let step = 1.0 / 60.0;
+        let usual = change(8.0 - 0.5 * step, 8.0 + 0.5 * step);
+        let far = change(8.0 - 5.0 * step, 8.0 + 5.0 * step);
+        assert!(usual > 0.0 && far > 2.0 * usual, "{speed} m/s: a step changes {usual}, ten {far}");
+        let past = change(10.0 - 0.5 * step, 10.0 + 0.5 * step);
+        assert!(
+            past < 1.5 * usual,
+            "{speed} m/s: the step past a repeat changes {past}, a usual one {usual}"
+        );
+    }
+}
+
+/// The renderer's own ripples drift on over the hour the shaders' clock wraps at: over the step across it, the first
+/// and a later one, a still lake and a running one change no more than over any other step as long.
+#[test]
+#[ignore = "needs a GPU"]
+fn ripples_drift_on_over_the_clocks_hour() {
+    // The lake's UV is 0 to 1 across it, so a repeat is a quarter of it and a tenth of a repeat passes a second.
+    let document = WaterMaterial {
+        ripples: [
+            Ripples { size: 0.25, scroll: [0.025, 0.025] },
+            Ripples { size: 0.25, scroll: [-0.025, 0.025] },
+        ],
+        ripple_strength: 1.0,
+        reflection: 1.0,
+        ..still()
+    };
+    for speed in [0.0, 0.2] {
+        let mut harness = Harness::new(settings(), Light { ambient: 0.0, ..AMBIENT });
+        harness.camera = CameraData::look_at(Vec3::new(0.0, 1.5, 4.0), Vec3::ZERO, Vec3::Y, FOV, 1.0, 0.05);
+        // A sky bright overhead and black at the horizon, so a ripple's lean shows in what it reflects.
+        harness.fill = |packet| packet.sky.zenith = Vec3::splat(4.0);
+        let material = harness.material(&document);
+        harness.lake(&Lake::new(OPEN, 4).running(speed), Some(material));
+        // What the step about `time` changes, codes a pixel.
+        let mut change = |time: f64| {
+            let [from, to] = [-0.5, 0.5].map(|half| {
+                harness.time = time + half / 60.0;
+                harness.settle(1).pixels
+            });
+            let moved = from.iter().zip(&to).map(|(a, b)| u64::from(a[0].abs_diff(b[0]))).sum::<u64>();
+            moved as f64 / from.len() as f64
+        };
+        let usual = change(1_808.0);
+        assert!(usual > 0.0, "{speed} m/s: the ripples move");
+        for hours in [1.0, 5.0] {
+            let over = change(hours * 3_600.0);
+            assert!(
+                over < 2.0 * usual,
+                "{speed} m/s: the step over hour {hours} changes {over}, a usual one {usual}"
+            );
+        }
+    }
 }
 
 /// From above, the surface draws and the underside doesn't; from below, the underside alone; a camera at the

@@ -2,7 +2,8 @@
 //!
 //! The numbers a step gives depend on this list. Two builds of one architecture with it give the same bytes.
 //! [`check`] reads the finished command line, since `CXXFLAGS` from the environment comes after ours and the
-//! last word wins.
+//! last word wins. It can't see what a compiler takes from anywhere else: MSVC's `CL` variable, or a
+//! configuration file of Clang's.
 
 /// Preprocessor definitions. `src/lib.rs` holds what the built library says it was built with to its own
 /// constants, so a change here fails until it's made there too.
@@ -113,12 +114,16 @@ pub fn flags(compiler: Compiler, arch: &str, vendor: &str) -> Vec<&'static str> 
     flags
 }
 
-/// Refuses a command line that would compute something else than [`flags`] says: fused operations on, another
-/// instruction set, or a flag that takes one of ours back.
-pub fn check(compiler: Compiler, args: &[String]) -> Result<(), String> {
+/// Refuses a command line that would compute something else than [`flags`] says. That's fused operations on, another
+/// instruction set, maths that isn't IEEE 754's, a definition Jolt or the compiler gives a meaning, a flag that
+/// takes one of ours back, or one whose meaning can't be read here, such as a file of flags. `args` is all the
+/// compiler is given but its own path.
+pub fn check(compiler: Compiler, arch: &str, args: &[String]) -> Result<(), String> {
     let mut contracts = compiler != Compiler::Msvc;
     let mut includes_no_contract = false;
-    for arg in args {
+    let mut defined = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         // Each compiler takes `/` and `-` for MSVC's flags, and clang-cl hides GNU's behind `/clang:`.
         let flag = arg.strip_prefix("/clang:").or_else(|| arg.strip_prefix("-clang:")).unwrap_or(arg);
         let flag = if compiler.is_msvc() {
@@ -126,17 +131,47 @@ pub fn check(compiler: Compiler, args: &[String]) -> Result<(), String> {
         } else {
             flag.to_owned()
         };
-        match flag.as_str() {
-            "-ffp-contract=off" | "-ffp-model=strict" => contracts = false,
-            "-ffp-model=precise" | "-fp:precise" if compiler != Compiler::Msvc => contracts = true,
-            _ if flag.starts_with("-FI") && flag.ends_with("no_contract.h") => includes_no_contract = true,
-            _ if refused(&flag) => {
-                return Err(format!(
-                    "the compiler is given {arg}, which changes what Jolt computes or how it's built. Take it out \
-                     of CXXFLAGS, or out of build/flags.rs"
-                ));
+        let mut shown = arg.clone();
+        let fits = match flag.as_str() {
+            "-ffp-contract=off" => {
+                contracts = false;
+                true
             }
-            _ => {}
+            "-ffp-model=precise" | "-fp:precise" => {
+                contracts = compiler != Compiler::Msvc;
+                true
+            }
+            // The path after it isn't a flag, though it may start with MSVC's `/`.
+            "-I" | "-external:I" | "-imsvc" if compiler.is_msvc() => {
+                args.next();
+                true
+            }
+            // An architecture's name can stand for a newer CPU, as `x86_64h` does.
+            "-arch" | "-target" => {
+                let target = args.next().map_or("", String::as_str);
+                shown = format!("{arg} {target}");
+                is_arch(target, arch)
+            }
+            _ if compiler.is_msvc() && flag.starts_with("-FI") => {
+                includes_no_contract |= flag.ends_with("no_contract.h");
+                flag.ends_with("no_contract.h")
+            }
+            _ if flag.starts_with("--target=") => is_arch(&flag["--target=".len()..], arch),
+            _ if flag.starts_with("-D") => defines(&flag[2..], arch, &mut defined),
+            // Hands the preprocessor what's between the commas.
+            _ if flag.starts_with("-Wp,") => flag[4..].split(',').all(|part| {
+                !refused(compiler, part)
+                    && part
+                        .strip_prefix("-D")
+                        .is_none_or(|definition| defines(definition, arch, &mut defined))
+            }),
+            _ => !refused(compiler, &flag),
+        };
+        if !fits {
+            return Err(format!(
+                "the compiler is given {shown}, which can change what Jolt computes or how it's built. Take it out \
+                 of CXX and CXXFLAGS, or out of build/flags.rs"
+            ));
         }
     }
     if contracts {
@@ -150,43 +185,109 @@ pub fn check(compiler: Compiler, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn refused(flag: &str) -> bool {
-    const EXACT: [&str; 11] = [
+/// Whether a target, or the architecture it starts with, is `arch` as Rust names it and no more.
+fn is_arch(target: &str, arch: &str) -> bool {
+    let name = target.split('-').next().unwrap_or_default();
+    name == arch || (arch == "aarch64" && name == "arm64")
+}
+
+/// Whether a definition may be there: one of ours, once, or one that neither Jolt nor the compiler reads. An empty
+/// one is in the next argument, out of sight here.
+fn defines(definition: &str, arch: &str, defined: &mut Vec<String>) -> bool {
+    let (name, value) =
+        definition.split_once('=').map_or((definition, None), |(name, value)| (name, Some(value)));
+    if name.starts_with("JPH_") {
+        let ours = DEFINITIONS.contains(&(name, value))
+            || (arch == "x86_64" && value.is_none() && X86_64_DEFINITIONS.contains(&name));
+        let again = defined.iter().any(|earlier| earlier == name);
+        defined.push(name.to_owned());
+        return ours && !again;
+    }
+    // `__AVX2__` and its like are how Jolt finds the instructions it may use. `__STDC_` ones ask the C library's
+    // headers for names.
+    !name.is_empty() && (!name.starts_with("__") || name.starts_with("__STDC_"))
+}
+
+/// The `-m` flags a build has: ours for x86-64, and what cc adds for the word's size, Apple's oldest system and
+/// frame pointers. Any other can change the instructions, and there are too many to name.
+const MACHINE: [&str; 4] = ["-m64", "-msse4.2", "-mpopcnt", "-mno-omit-leaf-frame-pointer"];
+const MACHINE_STARTS: [&str; 3] =
+    ["-mmacosx-version-min=", "-miphoneos-version-min=", "-mios-simulator-version-min="];
+
+fn refused(compiler: Compiler, flag: &str) -> bool {
+    const EXACT: [&str; 18] = [
+        // Maths by looser rules than IEEE 754's.
         "-ffast-math",
         "-Ofast",
+        "--optimize=fast",
         "-funsafe-math-optimizations",
         "-fassociative-math",
         "-freciprocal-math",
         "-ffinite-math-only",
-        "-fexceptions",
+        "-fno-honor-nans",
+        "-fno-honor-infinities",
+        "-fno-signed-zeros",
+        "-fapprox-func",
+        "-fno-protect-parens",
+        "-fsingle-precision-constant",
+        "-frounding-math",
         "-frtti",
+        // Definitions taken away, all at once.
+        "-undef",
+        // More flags in the next argument, and a header ahead of ours.
+        "-Xpreprocessor",
+        "--include",
+    ];
+    const STARTS: [&str; 25] = [
+        // `check` takes the two that are ours.
+        "-ffp-contract",
+        "-ffp-model",
+        "-ffp-eval-method",
+        "-ffp-exception-behavior",
+        "-fexcess-precision",
+        "-fdenormal-fp-math",
+        "-fcx-",
+        "-fcomplex-arithmetic",
+        // OpenCL's, which Clang takes for C++ too.
+        "-cl-",
+        "-fveclib",
         "-flto",
-        "-GL",
-        "-GR",
+        "-U",
+        "--define-macro",
+        "--undefine-macro",
+        "-include",
+        "--include=",
+        "-imacros",
+        "--imacros",
+        "-Xclang",
+        "-Xarch_",
+        "-fplugin",
+        "-fpass-plugin",
+        "--config",
+        "-specs",
+        "--specs",
     ];
-    const STARTS: [&str; 11] = [
-        "-ffp-contract=",
-        "-ffp-model=",
-        "-fp:fast",
-        "-fp:contract",
-        "-flto=",
-        "-march=",
-        "-mcpu=",
-        "-mfma",
-        "-mavx",
-        "-arch:",
-        "-EH",
-    ];
-    if EXACT.contains(&flag) || STARTS.iter().any(|start| flag.starts_with(start)) {
-        return true;
-    }
-    // A definition of Jolt's that isn't in our list, or is another value of one that is.
-    let Some(definition) = flag.strip_prefix("-D") else {
-        return false;
-    };
-    let (name, value) =
-        definition.split_once('=').map_or((definition, None), |(name, value)| (name, Some(value)));
-    name.starts_with("JPH_")
-        && !DEFINITIONS.contains(&(name, value))
-        && !(value.is_none() && X86_64_DEFINITIONS.contains(&name))
+    const MSVC_EXACT: [&str; 4] = ["-GL", "-GR", "-Qfast_transcendentals", "-u"];
+    // `-d2` hands the code generator flags Microsoft doesn't document.
+    const MSVC_STARTS: [&str; 5] = ["-fp:", "-arch:", "-favor:", "-EH", "-d2"];
+
+    let machine = (flag.starts_with("-m") || flag.starts_with("--machine"))
+        && !MACHINE.contains(&flag)
+        && !MACHINE_STARTS.iter().any(|start| flag.starts_with(start));
+    // `-fexceptions`, `-fcxx-exceptions` and theirs.
+    let exceptions = flag.starts_with("-f") && !flag.starts_with("-fno-") && flag.ends_with("-exceptions")
+        || flag == "-fexceptions";
+    let msvc = compiler.is_msvc()
+        && flag != "-fp:except-"
+        && (MSVC_EXACT.contains(&flag) || MSVC_STARTS.iter().any(|start| flag.starts_with(start)));
+    // GCC reads `--fast-math` as `-ffast-math`, and so on for each.
+    let long = flag.strip_prefix("--").is_some_and(|rest| refused(compiler, &format!("-f{rest}")));
+    // A response file holds flags of its own.
+    machine
+        || exceptions
+        || msvc
+        || long
+        || flag.starts_with('@')
+        || EXACT.contains(&flag)
+        || STARTS.iter().any(|start| flag.starts_with(start))
 }

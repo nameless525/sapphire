@@ -83,10 +83,13 @@ fn build() -> Result<(), String> {
         build.flag("-g1");
     }
 
-    // The whole command line, with what the environment (`CXXFLAGS`) puts after ours.
+    // The whole command line, with what the environment puts before ours (`CXX`) and after (`CXXFLAGS`).
     let tool = build.get_compiler();
-    let args: Vec<String> = tool.args().iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
-    flags::check(compiler, &args)?;
+    let command = tool.to_command();
+    // The compiler is an argument itself behind a wrapper such as sccache.
+    let args = command.get_args().filter(|&arg| arg != tool.path());
+    let args: Vec<String> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+    flags::check(compiler, &arch, &args)?;
 
     build.try_compile(LIBRARY).map_err(|error| error.to_string())?;
 

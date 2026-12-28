@@ -643,6 +643,49 @@ fn limbs_rest_beside_each_other() {
     }
 }
 
+/// The ground comes up through a character as it lies or falls (a terrain changed under it), or it dies standing some way
+/// in: no body's middle ends under. A triangle's front is all that holds a body, and it holds one a little behind too.
+#[test]
+fn ground_that_comes_up_through_it_lifts_it_out() {
+    let grid = |height: f32| {
+        let mut ground = RagdollGround::new();
+        for (i, j) in (0..64).map(|square| ((square % 8 - 4) as f32, (square / 8 - 4) as f32)) {
+            let at = |x: f32, z: f32| Vec3::new(i + x, height, j + z);
+            let [a, b, c, d] = [at(0.0, 0.0), at(0.0, 1.0), at(1.0, 1.0), at(1.0, 0.0)];
+            ground.push(RagdollShape::Triangle { a, b, c });
+            ground.push(RagdollShape::Triangle { a, b: c, c: d });
+        }
+        assert_eq!(ground.dropped(), 0);
+        ground
+    };
+    let (flat, quality) = (grid(0.0), RagdollQuality::DESKTOP_HIGH);
+    let mut dropped = humanoid();
+    let rest = dropped.pose.rest().to_vec();
+    let ragdoll = &mut dropped.ragdoll;
+    let mut random = Pcg32::new(0x6c, 9);
+    for (sunk, raised) in [(0.0, 0.06), (0.0, 0.1), (0.1, 0.0)] {
+        let after = grid(raised);
+        for fall in 0..30 {
+            let mut range = |most: f32| most * (2.0 * random.unit_f32() - 1.0);
+            let place = Vec3::new(range(0.5), -sunk, range(0.5));
+            let turn = quat_from_axis_angle(Vec3::Y, range(3.0));
+            ragdoll.start(&rest, &rest, 0.0, &Mat4::from_rotation_translation(turn, place));
+            ragdoll
+                .throw(Vec3::new(range(2.0), 0.0, range(2.0)), Vec3::new(range(3.0), range(3.0), range(3.0)));
+            for frame in 0..300 {
+                // One asleep steps no more, whatever its ground does.
+                assert!(frame != 45 || !ragdoll.is_asleep(), "fall {fall} sleeps too soon to tell");
+                ragdoll.update(1.0 / 60.0, if frame < 45 { &flat } else { &after }, quality);
+            }
+            let low = ragdoll.bodies().map(|(middle, _)| middle.y).fold(f32::INFINITY, f32::min) - raised;
+            assert!(
+                low > 0.0,
+                "started {sunk} m in, raised {raised} m, fall {fall}: a middle ends at {low} m"
+            );
+        }
+    }
+}
+
 /// The solver takes the inertia of a body too light to tell from a point for a big sphere's, and the body would hardly
 /// turn. Such a ragdoll isn't made, or started: its pose stays the one it was given.
 #[test]

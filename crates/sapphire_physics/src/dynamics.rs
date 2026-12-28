@@ -115,7 +115,8 @@ pub enum GroundPiece {
         rotation: Quat,
         half_extents: Vec3,
     },
-    /// Counter-clockwise from its front. A part whose middle is behind it doesn't touch it.
+    /// Counter-clockwise from its front. A part whose middle is behind it is lifted out in front, if it's over the
+    /// triangle and no more than 5 cm further behind than the part is thick from its middle. A deeper one isn't touched.
     Triangle {
         a: Vec3,
         b: Vec3,

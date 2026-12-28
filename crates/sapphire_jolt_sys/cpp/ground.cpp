@@ -9,6 +9,7 @@
 #include <Jolt/Physics/Collision/CollisionDispatch.h>
 #include <Jolt/Physics/Collision/PhysicsMaterial.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Collision/TransformedShape.h>
 
 #include <cfloat>
 #include <cmath>
@@ -152,9 +153,39 @@ class Ground::OverSeams final : public CollideShapeCollector
 {
 public:
     OverSeams(CollideShapeCollector &to, const ConvexShape *convex, Vec3Arg scale, Mat44Arg transform, Mat44Arg ground) :
-        CollideShapeCollector(to), mTo(to), mConvex(convex), mScale(scale), mTransform(transform), mGround(ground), mToGround(ground.InversedRotationTranslation()) { }
+        CollideShapeCollector(to), mTo(to), mConvex(convex), mScale(scale), mTransform(transform), mGround(ground), mToGround(ground.InversedRotationTranslation()), mMiddle(mToGround * transform.GetTranslation()) { }
 
     const Piece *mPiece = nullptr; // the triangle that's met
+
+    // How far behind the triangle the limb's middle is, if the triangle may still hold it, or else FLT_MAX. Jolt lets go
+    // of a limb whose middle is behind, and it would fall on through the ground. One that's deeper is let by, so that a
+    // wall of one side can be passed from behind and a body on a closed mesh isn't pulled out of its bottom.
+    float Behind() const
+    {
+        float behind = mPiece->normal.Dot(mPiece->corners[0] - mMiddle);
+        if (!(behind > 0.0f && behind <= mConvex->GetInnerRadius() + cBehind))
+            return FLT_MAX;
+        for (uint e = 0; e < 3; ++e)
+        {
+            Vec3 from = mPiece->corners[e], along = (mPiece->corners[(e + 1) % 3] - from).Normalized();
+            float past = along.Cross(mPiece->normal).Dot(mMiddle - from);
+            // Under a valley neither side is over the middle: there it may be as far past the seam as it's deep.
+            if (past > (IsSeam(e) ? behind : 0.0f))
+                return FLT_MAX;
+        }
+        return behind;
+    }
+
+    // Lifts the limb out of a triangle its middle is behind.
+    void LiftOut(const SubShapeID &part, const SubShapeID &piece, bool with_faces)
+    {
+        CollideShapeResult hit(Vec3::sZero(), Vec3::sZero(), Vec3::sZero(), 0.0f, part, piece, TransformedShape::sGetBodyID(mTo.GetContext()));
+        if (with_faces)
+            for (Vec3Arg corner : mPiece->corners)
+                hit.mShape2Face.push_back(mGround * corner);
+        Lift(hit);
+        Pass(hit);
+    }
 
     void AddHit(const CollideShapeResult &hit) override
     {
@@ -191,6 +222,7 @@ private:
     static constexpr float cAtEdge = 1.0e-3f; // metres
     static constexpr float cDeep = 0.9f;
     static constexpr float cShort = 0.25f;
+    static constexpr float cBehind = 0.05f; // metres: a closed mesh has to be thicker
 
     void Pass(const CollideShapeResult &hit) { mTo.AddHit(hit); }
 
@@ -253,6 +285,7 @@ private:
     Mat44 mTransform; // the limb's
     Mat44 mGround;
     Mat44 mToGround;
+    Vec3 mMiddle; // the limb's, in the ground's space
 };
 
 void Ground::sCollide(const Shape *convex, const Shape *shape, Vec3Arg scale1, Vec3Arg scale2, Mat44Arg transform1, Mat44Arg transform2, const SubShapeIDCreator &creator1, const SubShapeIDCreator &creator2, const CollideShapeSettings &settings, CollideShapeCollector &collector, const ShapeFilter &filter)
@@ -264,20 +297,36 @@ void Ground::sCollide(const Shape *convex, const Shape *shape, Vec3Arg scale1, V
     CollideConvexVsTriangles triangles(static_cast<const ConvexShape *>(convex), scale1, scale2, transform1, transform2, creator1.GetID(), every_edge, over_seams);
     AABox bounds = convex->GetWorldSpaceBounds(transform2.InversedRotationTranslation() * transform1, scale1);
     bounds.ExpandBy(Vec3::sReplicate(settings.mMaxSeparationDistance));
+    // Of the triangles the limb's middle is behind the nearest lifts it: a thin wall's two sides would hold it between them.
+    float behind = FLT_MAX;
+    uint nearest = 0;
     for (uint i = 0; i < ground.mCount && !collector.ShouldEarlyOut(); ++i)
     {
         const Piece &piece = ground.mPieces[i];
+        const Shape *solid = piece.solid.Get();
+        if (solid == nullptr)
+        {
+            // It may be wholly behind.
+            over_seams.mPiece = &piece;
+            if (float by = over_seams.Behind(); by < behind)
+            {
+                behind = by;
+                nearest = i;
+            }
+        }
         if (!bounds.Overlaps(piece.bounds))
             continue;
         SubShapeIDCreator creator = creator2.PushID(i, cBits);
-        if (const Shape *solid = piece.solid.Get())
+        if (solid != nullptr)
             CollisionDispatch::sCollideShapeVsShape(convex, solid, scale1, Vec3::sOne(), transform1,
                 transform2 * Mat44::sRotationTranslation(piece.rotation, piece.position), creator1, creator, settings, collector, filter);
         else
-        {
-            over_seams.mPiece = &piece;
             triangles.Collide(piece.corners[0], piece.corners[1], piece.corners[2], piece.active_edges, creator.GetID());
-        }
+    }
+    if (behind < FLT_MAX && !collector.ShouldEarlyOut())
+    {
+        over_seams.mPiece = &ground.mPieces[nearest];
+        over_seams.LiftOut(creator1.GetID(), creator2.PushID(nearest, cBits).GetID(), settings.mCollectFacesMode == ECollectFacesMode::CollectFaces);
     }
 }
 

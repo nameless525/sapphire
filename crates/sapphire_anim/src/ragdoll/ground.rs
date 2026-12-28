@@ -43,7 +43,8 @@ pub enum RagdollShape {
     /// it, it isn't touched at all. So ground meshes face out and are open surfaces or thicker than that
     /// (a closed mesh thinner would push a body resting on its top through its bottom), a single-sided
     /// wall can be passed from behind, and a limb swung under a terrain's rim beside a hole isn't pushed
-    /// up through it.
+    /// up through it. `sapphire_ragdoll` holds a whole body so, by its middle: one no deeper behind than half
+    /// its least thickness and 5 cm, and no travel counted.
     Triangle {
         a: Vec3,
         b: Vec3,

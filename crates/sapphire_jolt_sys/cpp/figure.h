@@ -70,7 +70,8 @@ enum { SJ_PLANE = 3, SJ_TRIANGLE = 4 };
 //   sphere:   middle, radius
 //   capsule:  both ends of its segment, radius
 //   plane:    unit normal, offset: solid where normal · p < offset
-//   triangle: its corners, counter-clockwise seen from its solid side's outside. It holds nothing from behind.
+//   triangle: its corners, counter-clockwise seen from its solid side's outside. A part whose middle is behind it is lifted out
+//             in front, if it's over the triangle and no more than its inner radius and 5 cm behind; deeper, it's let by.
 typedef struct SjPiece
 {
     uint32_t shape; // SJ_BOX...

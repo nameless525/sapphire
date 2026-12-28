@@ -94,11 +94,12 @@ An earlier version of this design missed the limit over 1 mm on the first seven 
 
 **Drives are the engine's own rule**, not Jolt's motors: each body is turned toward its target in the world's space, and nothing pushes back on its parent. In the benchmark before this, motors by frequency never came back to the pose, and by stiffness only did with two steps.
 
-Four of Jolt's answers aren't used as they are. A test in `sapphire_jolt_sys` holds each but the last, which `sapphire_ragdoll`'s `joints_keep_to_their_limits` does:
+Five of Jolt's answers aren't used as they are. A test in `sapphire_jolt_sys` holds each but the last, which `sapphire_ragdoll`'s `joints_keep_to_their_limits` does:
 
 - Its contact points can miss how deep a limb is across an edge: 3 mm where the limb is 28 mm in. Then its one deepest point is used instead.
 - Its way out of a box with sharp edges is now and then the wrong one. A figure's boxes and its ground's have edges rounded by up to 1 cm.
 - Where two triangles meet, its shortest way out of each may lead over the seam into the other. A limb driven down across a seam went through the ground, and one on top of a wall was thrown off its face. So such a way counts by its length: a limb deep in both goes up. One already over half its width deep in the top of a wall, beside its face, may still be thrown off.
+- It lets go of a limb whose middle is behind a triangle, and ground that came up 6 cm under a fall dropped the body through it. So the nearest triangle its middle is behind, by no more than its inner radius and 5 cm, lifts it out in front. A deeper one is let by: a wall of one side can be passed from behind, and a closed mesh has to be over 5 cm thick.
 - It puts a fifth of what's wrong right in each pass over positions, for contacts and joints alike, and an arm caught under a chest stayed past its limits for most of a second. A figure's joints take a half. Its contacts take a quarter, since Jolt works out a contact's four points from one place, and with more the limb hops.
 
 **Limbs of one character meet each other**, but not a body they're jointed to, nor one they overlap in the character's rest pose. Ragdolls don't meet each other.

@@ -298,6 +298,83 @@ fn a_part_landing_on_a_low_ridge_is_stopped() {
     assert!(deepest < 0.018, "{deepest} m into the ridge");
 }
 
+/// A part with its middle behind a triangle, though no more than 5 cm further than it's thick, is lifted out in front: on a
+/// sheet, and under a valley's seam, where its middle is behind neither side's own face.
+#[test]
+fn a_part_a_little_behind_a_triangle_is_lifted_out() {
+    let rise = 4.0 * 20.0_f32.to_radians().tan();
+    let valley = [
+        [[0.0, 0.0, -2.0], [-4.0, rise, 0.0], [0.0, 0.0, 2.0]],
+        [[0.0, 0.0, -2.0], [0.0, 0.0, 2.0], [4.0, rise, 0.0]],
+    ]
+    .map(|corners| piece(SHAPE_TRIANGLE, corners.as_flattened()));
+    for (name, ground) in [("sheet", sheet(8)), ("valley", valley.to_vec())] {
+        for (x, behind) in [0.0, 0.3].into_iter().flat_map(|x| [0.001, 0.04, 0.08].map(|behind| (x, behind)))
+        {
+            let x = if name == "valley" { 0.0 } else { x };
+            let ball = [Part { size: [0.05, 0.0, 0.0], shape: SHAPE_SPHERE, ..LIMB }];
+            for alone in [[LIMB], ball] {
+                let mut states = lying(0.0);
+                states[0] =
+                    PartState { position: [x, -behind, 0.1], rotation: UPRIGHT, ..PartState::default() };
+                let world = world();
+                assert_eq!(world.figure(&figure(&alone, &[]), &states[..1]), Status::OK);
+                assert_eq!(world.ground(&ground), Status::OK);
+                assert_eq!(world.start(&figure(&alone, &[]), &states[..1]), Status::OK);
+                for _ in 0..120 {
+                    assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK);
+                }
+                let up = states[0].position[1];
+                assert!(up > 0.043, "{name}, {behind} m behind at {x}: its middle is at {up} m");
+            }
+        }
+    }
+}
+
+/// A wall of one side is passed from behind and holds from in front, and a part on a closed block 8 cm thick isn't pulled
+/// out of its bottom.
+#[test]
+fn a_part_far_behind_a_triangle_is_let_by() {
+    let still = FigureStep { gravity: [0.0; 3], ..STEP };
+    let wall = [[0.0, -2.0, -2.0], [0.0, -2.0, 2.0], [0.0, 4.0, 0.0]]; // faces -X
+    for (from, held) in [(0.5, false), (-0.5, true)] {
+        let (world, alone) = (world(), [LIMB]);
+        let mut states = lying(0.0);
+        states[0] = PartState {
+            position: [from, 0.0, 0.0],
+            rotation: UPRIGHT,
+            linear: [-6.0 * from, 0.0, 0.0],
+            ..PartState::default()
+        };
+        assert_eq!(world.figure(&figure(&alone, &[]), &states[..1]), Status::OK);
+        assert_eq!(world.ground(&[piece(SHAPE_TRIANGLE, wall.as_flattened())]), Status::OK);
+        assert_eq!(world.start(&figure(&alone, &[]), &states[..1]), Status::OK);
+        for _ in 0..60 {
+            assert_eq!(world.move_figure(&still, &mut states).0, Status::OK);
+        }
+        let x = states[0].position[0];
+        assert!(x < -0.19, "held {held}: it went from {from} to {x}");
+    }
+
+    let (top, bottom) = (sheet(2), sheet(2));
+    let turned = bottom.into_iter().map(|mut piece| {
+        let [a, b, c] = [0, 3, 6].map(|at| [piece.values[at], -0.08, piece.values[at + 2]]);
+        piece.values[..9].copy_from_slice([a, c, b].as_flattened());
+        piece
+    });
+    let block: Vec<Piece> = top.into_iter().chain(turned).collect();
+    let (world, alone) = (world(), [LIMB]);
+    let mut states = lying(0.0);
+    states[0] = PartState { position: [0.1, 0.3, 0.1], rotation: UPRIGHT, ..PartState::default() };
+    assert_eq!(world.figure(&figure(&alone, &[]), &states[..1]), Status::OK);
+    assert_eq!(world.ground(&block), Status::OK);
+    assert_eq!(world.start(&figure(&alone, &[]), &states[..1]), Status::OK);
+    for _ in 0..240 {
+        assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK);
+    }
+    assert!((states[0].position[1] - 0.05).abs() < 0.007, "{:?}", states[0]);
+}
+
 /// Four corners in the ground are put right as one would be: together they don't send the part up out of it.
 #[test]
 fn a_part_put_right_does_not_hop() {

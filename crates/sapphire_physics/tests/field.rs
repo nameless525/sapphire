@@ -390,11 +390,14 @@ fn a_capsule_moves_over_a_field_as_over_its_mesh() {
 }
 
 /// The same walks with nothing put back, for ten seconds: a difference that leans one way adds up, a micrometre a tick to
-/// over half a millimetre, and would move most of the walkers. It doesn't bound every walker. Where two slopes meet, a hair
-/// decides whether a move stops short, so now and then two walks part by centimetres, as the field's do from its own.
+/// over half a millimetre, and would move most of the walkers. Where two slopes meet, a hair decides whether a move stops
+/// short, so now and then two walks part by centimetres. That's bounded by a move's length: one that falls through the
+/// ground, or is held by a wall that isn't there, is further off than that in a few ticks.
 #[test]
 fn a_walk_over_a_field_stays_with_its_meshs() {
     const WALKERS: u32 = 8;
+    /// Along the ground and down, 0.1 m each.
+    const MOVE: f32 = 0.142;
     let (mut from_mesh, mut from_nudged) = (Vec::new(), Vec::new());
     for walk in 1..=12u32 {
         // The last is the field again, its walkers set down 0.01 mm to one side: what a walk makes of a hair by itself.
@@ -436,6 +439,7 @@ fn a_walk_over_a_field_stays_with_its_meshs() {
         eprintln!("from a field's {what}: half its walkers within {half:e} m, 9 in 10 {most:e}, all {all:e}");
         assert!(half <= TOUCHING, "{what}: half the walkers are up to {half} m away");
         assert!(most <= 2e-3, "{what}: 9 in 10 of the walkers are up to {most} m away");
+        assert!(all <= MOVE, "{what}: a walker is {all} m away");
     }
 }
 

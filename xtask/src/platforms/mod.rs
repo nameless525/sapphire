@@ -35,6 +35,7 @@ mod packages_workflow;
 mod pe;
 mod privacy;
 mod privacy_manifest;
+pub mod shipped;
 mod steam;
 mod steampipe;
 mod symbols;

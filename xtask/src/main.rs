@@ -6,7 +6,8 @@
 //! per-backend references; live link's desktop tool (`link`) and the replay runner (`replay`) run
 //! as processes too. `package` builds the game for a store: the shipping profile, one version and build
 //! number, one identity and the project's icon, staged for each store's own package; `symbolicate` reads its
-//! crashes back with the symbols kept beside it, `symbols` writes their whole Breakpad store, and
+//! crashes back with the symbols kept beside it, `check-shipped` refuses a built artifact that holds what no
+//! store build may (M7 ED13), `symbols` writes their whole Breakpad store, and
 //! `store-shots` draws the stores' screenshots by the goldens' road. `patch` serves a release from this
 //! machine and runs Exit test 2's lane (M4 P4), `bench-scale` runs the benches at scale (M5 Z1), and
 //! `phone-session` takes every reading M6 owes a phone on one device (M6 X3).
@@ -182,6 +183,12 @@ Commands:
       content's release is signed as `release` signs it (SAPPHIRE_RELEASE_KEY), laid out for its
       host in release/, and the app carries the signed manifest; without them the app keeps the
       cook's unsigned one, and package.json says so.
+  check-shipped <artifact>... [--must-leak <rule>[,<rule>...]]
+      Read built artifacts (an executable, an .app or a package's folder, an APK or AAB, symbols),
+      archives inside them included, and fail if one holds what no store build may: today the
+      engine's own crash capture (crates, monitor, --crash, debug.sapphire.crash, the tombstone
+      importer, exit history). `package` checks what it makes this way. --must-leak is the
+      check's control: it passes only if every rule named refuses the artifacts.
   steampipe [--packages <dir>] [--all]
       Write Steam's depots as SteamPipe scripts in <dir>/steam/ (default target/package/) from the
       windows, linux and macos packages there, built from one commit: an app build, a depot build
@@ -499,6 +506,18 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
             let packaged = platforms::package(target, &out, dev, release.as_ref())?;
             eprintln!("packaged into {}", packaged.display());
             Ok(())
+        }
+        "check-shipped" => {
+            let must_leak = args.value::<String>("--must-leak")?;
+            let artifacts = args.files()?;
+            let artifacts: Vec<_> = artifacts.iter().map(PathBuf::as_path).collect();
+            match must_leak {
+                None => platforms::shipped::check(&artifacts),
+                Some(rules) => {
+                    let rules: Vec<_> = rules.split(',').map(|rule| rule.trim().to_owned()).collect();
+                    platforms::shipped::check_refused(&artifacts, &rules)
+                }
+            }
         }
         "steampipe" => {
             let packages =

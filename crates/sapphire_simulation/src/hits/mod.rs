@@ -394,7 +394,7 @@ impl HitQuery {
         let mut stopped_in = self.stopped.volley_of(volume.attacker, volume.instance, stop);
         let mut travelled = 0.0;
         let capped = volume.walk_timed(legacy, |sub| {
-            self.cast(world, volume, (&filter, omit), sub, travelled, &mut stopped_in);
+            self.cast(world, volume, (&filter, omit, legacy), sub, travelled, &mut stopped_in);
             travelled += sub.motion;
         });
         self.stats.sweeps_capped += u64::from(capped);
@@ -405,7 +405,7 @@ impl HitQuery {
         &mut self,
         world: &PhysicsWorld,
         volume: &VolumeSweep<'_>,
-        (filter, omit): (&QueryFilter, Option<ActorId>),
+        (filter, omit, legacy): (&QueryFilter, Option<ActorId>, bool),
         sub: &SubStep,
         travelled: f32,
         stopped_in: &mut Option<u32>,
@@ -424,13 +424,15 @@ impl HitQuery {
         // Halfway between the two rotations: the rule's limit on turning bounds the error each way.
         let rotation = det::quat_nlerp(sub.start.rotation, sub.end.rotation, 0.5);
         let pose = Pose::new(sub.start.position, rotation);
+        let touch =
+            |share: f32| Touch { at: time_along(sub, share, legacy), travel: travelled + sub.motion * share };
 
         if volume.blocked_by != GroupMask::NONE {
             let walls = QueryFilter { groups: volume.blocked_by, ..*filter }
                 .excluding(crate::controller::actor_body(volume.attacker));
             if let Some(wall) = world.cast_shape(&volume.shape, pose, direction, distance, &walls) {
                 distance = wall.distance;
-                let volley = volume.volley_at(time_along(sub, if still { 0.0 } else { distance / length }));
+                let volley = volume.volley_at(touch(if still { 0.0 } else { distance / length }).at);
                 *stopped_in = Some(volley);
                 self.stats.volumes_stopped += 1;
                 let stop = (volume.group, volume.path.name());
@@ -453,7 +455,7 @@ impl HitQuery {
             if let Some(dodger) = dodger_of(body) {
                 self.stats.dodge_touches += 1;
                 let share = if still { 0.0 } else { (hit.distance / length).min(1.0) };
-                self.note_swing(volume, sub, dodger, share, travelled);
+                self.note_swing(volume, dodger, touch(share));
                 continue;
             }
             let Some(hurtbox) = HurtboxId::from_body(body) else {
@@ -470,7 +472,7 @@ impl HitQuery {
                 hit.normal = (sub.start.position - center).try_normalize().unwrap_or(direction);
             }
             let share = if still { 0.0 } else { (hit.distance / length).min(1.0) };
-            self.note_contact(volume, sub, hurtbox, &hit, share, travelled);
+            self.note_contact(volume, hurtbox, &hit, touch(share));
         }
     }
 
@@ -478,13 +480,10 @@ impl HitQuery {
     fn note_contact(
         &mut self,
         volume: &VolumeSweep<'_>,
-        sub: &SubStep,
         hurtbox: HurtboxId,
         hit: &ShapeHit,
-        share: f32,
-        travelled: f32,
+        Touch { at, travel }: Touch,
     ) {
-        let at = time_along(sub, share);
         let volley = volume.volley_at(at);
         let target = hurtbox.actor();
         let contact = HitEvent {
@@ -498,7 +497,7 @@ impl HitQuery {
             point: hit.point,
             normal: hit.normal,
             at,
-            travel: travelled + sub.motion * share,
+            travel,
         };
         self.record_contact(contact);
     }
@@ -566,18 +565,10 @@ impl HitQuery {
 
     /// Keeps a touch of a perfect-dodge volume if the swing could have landed, and only its dodger's
     /// nearest.
-    fn note_swing(
-        &mut self,
-        volume: &VolumeSweep<'_>,
-        sub: &SubStep,
-        dodger: ActorId,
-        share: f32,
-        travelled: f32,
-    ) {
+    fn note_swing(&mut self, volume: &VolumeSweep<'_>, dodger: ActorId, Touch { at, travel }: Touch) {
         if !volume.dodgeable {
             return;
         }
-        let at = time_along(sub, share);
         let volley = volume.volley_at(at);
         let last = self.records.volley_of(volume.attacker, volume.instance, (volume.group, dodger));
         if last.is_some_and(|last| last >= volley) {
@@ -591,7 +582,7 @@ impl HitQuery {
             volley,
             volume: volume.volume,
             at,
-            travel: travelled + sub.motion * share,
+            travel,
         };
         match self.swings.iter().position(|known| known.dodger == dodger) {
             // Sweeps come in a fixed order, so among equals the first stays, whatever a sort would do.
@@ -663,6 +654,26 @@ impl HitQuery {
         self.stopped.forget(|entry| entry.attacker == actor);
     }
 
+    /// Forgets what an actor's own swings have hit, as a teleport cuts them off. Allocates nothing.
+    pub(crate) fn forget_swings(&mut self, attacker: ActorId) {
+        self.cut_overhead_delivery(attacker);
+        self.records.forget(|entry| entry.attacker == attacker);
+        self.stopped.forget(|entry| entry.attacker == attacker);
+    }
+
+    /// The swings on record as having hit `target`, or been dodged by it: each attacker and instance.
+    pub(crate) fn swings_on(&self, target: ActorId) -> impl Iterator<Item = (ActorId, u32)> + '_ {
+        let on = self.records.entries.iter().filter(move |entry| entry.key.1 == target);
+        on.map(|entry| (entry.attacker, entry.instance))
+    }
+
+    /// Forgets what one swing did to `target`. Allocates nothing.
+    pub(crate) fn forget_swing_on(&mut self, target: ActorId, (attacker, instance): (ActorId, u32)) {
+        self.records.forget(|entry| {
+            entry.key.1 == target && entry.attacker == attacker && entry.instance == instance
+        });
+    }
+
     /// How many targets are on record now.
     #[must_use]
     pub fn record_count(&self) -> usize {
@@ -725,11 +736,23 @@ fn write_swing(hasher: &mut StateHasher, swing: &DodgedSwing) {
     hasher.f32(swing.travel);
 }
 
-/// The time a share of the way through a sub-step, to the sub-tick.
-fn time_along(sub: &SubStep, share: f32) -> SimDuration {
+/// Where along its step's sweep a volume touched something.
+#[derive(Clone, Copy)]
+struct Touch {
+    /// Time into the move, to the sub-tick.
+    at: SimDuration,
+    /// How far the volume had moved this step, in metres.
+    travel: f32,
+}
+
+/// The time a share of the way through a sub-step, to the sub-tick. A re-arm ends a sub-step, so only a
+/// touch at its very end has that time: one short of it is still in the volley before. Replay files from
+/// before exact timing have that one rounded to the end too.
+fn time_along(sub: &SubStep, share: f32, legacy: bool) -> SimDuration {
     let (from, to) = (sub.from.as_subticks(), sub.to.as_subticks());
     let span = to - from;
-    SimDuration::from_subticks(from + ((span as f32 * share).round() as u64).min(span))
+    let last = if share < 1.0 && !legacy { span.saturating_sub(1) } else { span };
+    SimDuration::from_subticks(from + ((span as f32 * share).round() as u64).min(last))
 }
 
 /// The stated order, total so sorting needs no stability: nearest, then the volume (attacker, instance,

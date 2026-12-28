@@ -32,10 +32,15 @@
 //!    the turn will end must hold it; the climber is carried round it over the ticks after.
 //! 5. **A diagonal past a side end:** with nothing held after a move both up and sideways, the upward part is
 //!    tried alone, so brushing a tagged face's side end on the way up still climbs.
-//! 6. **Otherwise it stays where it was:** past the tagged face's end, or, when the upward part alone found no
-//!    face, at its top: the hands have reached the lip ([`Lip::Reached`]), and from there the stick takes it no
-//!    higher. A top-out is a move, which [`crate::traversal`] starts from there; a refused one
-//!    ([`Lip::Refused`]) is tried again once the climber has moved along the top.
+//! 6. **Otherwise it stays where it was:** past the tagged face's end or before a part set back too far for the
+//!    capsule to follow its hands, or, when the upward part alone found no face, at its top: the hands have
+//!    reached the lip ([`Lip::Reached`]), and from there the stick takes it no higher. A top-out is a move, which
+//!    [`crate::traversal`] starts from there; a refused one ([`Lip::Refused`]) is tried again once the climber
+//!    has moved along the top.
+//! 7. **On up from a refused lip:** a stick nearer straight up than a diagonal ([`MOSTLY_UP`]) tries its upward
+//!    part again, as from below, so beside a taller part of the wall it climbs on. One that slants further goes
+//!    along the top first, since that may lead to where a top-out finds room, and tries its upward part only where
+//!    it takes the climber nowhere.
 //!
 //! # A corner takes ticks (M6 A16c)
 //!
@@ -72,12 +77,12 @@
 //! hold, the ray ahead and the hold where the turn ends; one already in it (a sweep met it) 2, the sweep and the
 //! corner's ray; the tick finding an outside corner 6, the sweep, the hold that misses, the corner's ray, the hold
 //! where the turn ends and the two sweeps round that find room there. Each tick of a turn casts 1, its sweep, and
-//! its last 2 or 3, the sweep, the hold and a settle. A diagonal past a side end casts up to 3 more for its upward
-//! part. A tick that tries all of them, a corner ray that misses, an outside corner whose room is taken and the
-//! upward part, is at most 10. On a square corner the heroine casts 6 + 24 = 30 over an outside one's 23 ticks
-//! and the tick before, and 4 + 16 = 20 over an inside one's 15. Only static scenery in [`Group::Climbable`] is
-//! held: a face in [`Group::World`] alone is never climbed, and the move's sweep meets whatever the capsule
-//! meets.
+//! its last 2 or 3, the sweep, the hold and a settle. A diagonal past a side end, or a push up at a refused lip,
+//! casts up to 4 more for its upward part. A tick that tries all of them, a corner ray that misses, an outside
+//! corner whose room is taken and the upward part, is at most 11. On a square corner the heroine casts 6 + 24 = 30
+//! over an outside one's 23 ticks and the tick before, and 4 + 16 = 20 over an inside one's 15. Only static scenery
+//! in [`Group::Climbable`] is held: a face in [`Group::World`] alone is never climbed, and the move's sweep meets
+//! whatever the capsule meets.
 //!
 //! # Letting go
 //!
@@ -122,6 +127,10 @@ const MOST_CORNER_TICKS: f32 = 600.0;
 /// would meet it: the arc's radius at a square corner, at most, so a square one is a quarter circle of at most
 /// about 0.39 m. An open corner's fillet may be wider (0.35 m at a 60° turn).
 const CORNER_ROUND: f32 = 0.25;
+/// At a refused lip a stick means on up, not along, when its part up the face is over this many times its part
+/// along it: within 22.5° of straight up, halfway to a diagonal. No stick held by hand, and none held up with the
+/// camera a little to one side, is exactly straight.
+const MOSTLY_UP: f32 = 2.414;
 /// The chords a turn's arc is measured by: within 0.1% of a square corner's.
 const CORNER_CHORDS: u32 = 16;
 
@@ -253,9 +262,9 @@ enum Went {
     Held { at: Vec3, normal: Vec3 },
     /// It found a corner's face and starts to turn onto it, from where its sweep left it.
     Turning(ClimbTurn),
-    /// Something stopped the capsule short of the hold.
+    /// Something stopped the capsule short of the hold, and it had none where it was: a grab across something.
     Blocked,
-    /// It found nothing to hold.
+    /// It found nothing to hold, or nothing the capsule can follow its hands onto.
     Missed,
 }
 
@@ -404,7 +413,12 @@ impl Climb<'_> {
             }
         }
         if let Some(held) = self.hold(center, normal) {
-            let Some(at) = self.settle(center, held.normal, held.distance)? else { return Ok(Went::Blocked) };
+            let Some(at) = self.settle(center, held.normal, held.distance)? else {
+                // A face set back too far to follow the hands onto is none, if it had a hold to stay on.
+                let stays = !self.legacy
+                    && self.hold(start, normal).is_some_and(|held| held.distance <= follows(self.profile));
+                return Ok(if stays { Went::Missed } else { Went::Blocked });
+            };
             if let Some(way) = sideways
                 && let Some(turn) = self.ahead(at, held.normal, way)
             {
@@ -418,6 +432,18 @@ impl Climb<'_> {
             return Ok(Went::Turning(turn));
         }
         Ok(Went::Missed)
+    }
+
+    /// On up `normal`'s face by `rise` from `start`, at a lip that refused a top-out, wherever the capsule was left, if
+    /// the face goes on there. If it doesn't, the capsule is back at `start`.
+    fn on_up(&mut self, start: Pose, normal: Vec3, rise: Vec3) -> Result<Option<Went>, WorldError> {
+        self.world.set_body_pose(self.body, start)?;
+        let higher = self.go(start.position, normal, rise, None)?;
+        if matches!(higher, Went::Held { at, .. } if at.y > start.position.y + MIN_MOTION) {
+            return Ok(Some(higher));
+        }
+        self.world.set_body_pose(self.body, start)?;
+        Ok(None)
     }
 
     /// A tick of `turn`'s carry from `start`, `delta` on: a sweep to the turn's next point, and at its end the
@@ -526,6 +552,12 @@ impl ClimbTurn {
 /// How far a capsule's centre holds off a face: its radius and the hold's gap.
 fn want(profile: &ResolvedProfile) -> f32 {
     profile.authored().radius + hold_gap(profile)
+}
+
+/// How far a held face may be from a capsule's centre for it to follow its hands there: the hold's gap is two
+/// skins and a sweep stops one short, so a skin further back than it holds. Further, what it hung on stops it.
+fn follows(profile: &ResolvedProfile) -> f32 {
+    want(profile) + profile.authored().skin + SETTLE
 }
 
 /// The yaw from level direction `from` to level direction `to`, the short way round.
@@ -646,21 +678,54 @@ fn on_face(
     // On losing the hold at a lip we return to the previous pose. Keep the last rise
     // inside the range checked by ControllerProfile::can_top_out, even under haste.
     let p = climb.profile.authored();
-    let mut motion = way * (p.climb_speed * dt);
-    if motion.y > p.climb_rise_limit() {
-        motion *= p.climb_rise_limit() / motion.y;
-    }
+    let capped = |way: Vec3| {
+        let motion = way * (p.climb_speed * dt);
+        if motion.y > p.climb_rise_limit() { motion * (p.climb_rise_limit() / motion.y) } else { motion }
+    };
+    let motion = capped(way);
     let moving = motion.length_squared() >= MIN_MOTION * MIN_MOTION;
     // The way it goes along the face, if it goes along it: what a corner turns from.
     let along = motion.dot(side);
     let sideways = (moving && along.abs() > MIN_MOTION).then(|| side * along.signum());
     let rising = motion.dot(up);
-    let mut went = climb.go(start, hold.normal, motion, sideways)?;
+    // Asked for higher at a top that refused a top-out, where the face may go on up beside it.
+    let higher = (hold.lip == Lip::Refused && reading.way.y > 0.0 && !climb.legacy)
+        .then(|| up * capped(reading.way).dot(up));
+    let mostly_up = reading.way.dot(up) > MOSTLY_UP * reading.way.dot(side).abs();
+    let climbed = match higher {
+        Some(rise) if mostly_up => climb.on_up(pose, hold.normal, rise)?,
+        _ => None,
+    };
+    let mut went = match climbed {
+        Some(higher) => {
+            hold.lip = Lip::Below;
+            higher
+        }
+        None => climb.go(start, hold.normal, motion, sideways)?,
+    };
     if matches!(went, Went::Missed) && sideways.is_some() && rising > MIN_MOTION {
         // Up and sideways past a side end: the upward part alone may still hold, and only if that misses too
         // is it the top.
         climb.world.set_body_pose(climb.body, Pose::new(start, pose.rotation))?;
         went = climb.go(start, hold.normal, up * rising, None)?;
+    }
+    if let Some(rise) = higher
+        && !mostly_up
+    {
+        // Along the top may lead to where a top-out finds room. Where it leads nowhere, up is tried after all.
+        let stayed = match &went {
+            Went::Held { at, .. } => (at.distance(start) <= SETTLE).then_some(*at),
+            Went::Missed => moving.then_some(start),
+            _ => None,
+        };
+        if let Some(stayed) = stayed {
+            if let Some(higher) = climb.on_up(pose, hold.normal, rise)? {
+                hold.lip = Lip::Below;
+                went = higher;
+            } else {
+                climb.world.set_body_pose(climb.body, Pose::new(stayed, pose.rotation))?;
+            }
+        }
     }
     let cornered = matches!(went, Went::Turning(_));
     let center = match went {

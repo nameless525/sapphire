@@ -44,6 +44,11 @@
 //! steep to stand on, the speed going across would otherwise go up: a jump into a 60° face rose 2.35 m,
 //! over a bank of 2 m that a jump's 1.11 m can't reach, and the numbers alone once had to be held so a
 //! curb couldn't throw anyone over the arena's walls. A rise or a fall can still be stopped.
+//! A stick that would hold a fall up on an edge is dropped for the tick, so it slides off: with the rise
+//! taken away and the push left in, it would hang there for as long as the stick was held.
+//!
+//! A gap narrower than the capsule, closed on every side, holds a fall up with no ground in reach. That
+//! counts as a level slide, like another character's top: the stick has it, and a press jumps out.
 //!
 //! # Climbing (M6 A16a)
 //!
@@ -417,7 +422,7 @@ pub enum Lip {
     /// asks for a top-out.
     Reached,
     /// At the top, and the top-out was refused there (no room, or no top a mantle takes): it hangs until it
-    /// climbs down from the lip.
+    /// climbs down from the lip or along it, or on up where the face goes on.
     Refused,
 }
 

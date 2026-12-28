@@ -22,10 +22,11 @@ use sapphire_physics::{ColliderId, Group, HeightField, PhysicsWorld, Pose, Stati
 use xxhash_rust::xxh3::Xxh3;
 
 /// arm64: an Apple M5, in both the test and release profiles. CI's macOS runners must agree.
-const CHECKSUM_AARCH64: u64 = 0xdea2_9485_3ead_a2e1;
+const CHECKSUM_AARCH64: u64 = 0x3ab9_9ccb_45f3_adab;
 
-/// x86-64: Linux and Windows both reach this one value, read from both in CI.
-const CHECKSUM_X86_64: Option<u64> = Some(0x29ef_22bb_e704_f520);
+/// x86-64: Linux and Windows must both reach one value. It's empty since a box's casts changed, until CI's next run
+/// prints it on both.
+const CHECKSUM_X86_64: Option<u64> = None;
 
 const EXPECTED: Option<u64> = if cfg!(target_arch = "aarch64") {
     Some(CHECKSUM_AARCH64)
@@ -67,7 +68,7 @@ fn the_scripted_run_matches_this_architectures_checksum() {
     }
     // Pin x86-64 clearance when the Linux and Windows jobs agree on the value.
     #[cfg(target_arch = "aarch64")]
-    assert_eq!(current, 0x3e7b_2f4a_eb46_8868, "clearance sweep");
+    assert_eq!(current, 0x8415_4cb1_ca2a_5fac, "clearance sweep");
     match EXPECTED {
         Some(expected) => assert_eq!(
             computed, expected,

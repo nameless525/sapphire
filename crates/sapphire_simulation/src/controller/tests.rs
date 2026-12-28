@@ -1144,6 +1144,23 @@ fn standing_preparation_tables_hash_pins_setup_actor_ids_across_the_run() {
 }
 
 #[test]
+fn a_teleport_keeps_the_actors_jump_preparation() {
+    let (mut sim, actors) = sim_with(vec![floor(1)], &[Vec3::ZERO]);
+    let actor = actors[0];
+    sim.prepare_standing_jump(actor);
+    for _ in 0..3 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    sim.teleport(actor, crate::Place { position: Vec3::X, yaw: 0.0 }).unwrap();
+    for _ in 0..3 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    sim.step(&tick_of(actor, Stick::CENTER, Buttons::JUMP));
+    let state = sim.actor(actor).unwrap().controller.state;
+    assert!(state.preparing_jump() && !state.events.jumped, "{state:?}");
+}
+
+#[test]
 fn standing_preparation_releases_once_after_five_owner_ticks() {
     let (mut sim, actors) = sim_with(vec![floor(1)], &[Vec3::ZERO]);
     let actor = actors[0];

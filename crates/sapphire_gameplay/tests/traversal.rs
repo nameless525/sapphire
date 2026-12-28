@@ -321,6 +321,43 @@ fn check_the_landing_axis_and_the_whole_descent_even_when_the_depth_ray_found_gr
     );
 }
 
+/// The ground past a wall may slope either way: the capsule comes down onto it, touching beside its axis.
+#[test]
+fn a_vault_lands_on_sloping_ground() {
+    let profile = ControllerProfile::default();
+    let back = FACE_Z + 0.4;
+    for degrees in [0.0_f32, 10.0, 20.0, -10.0, -20.0, -30.0] {
+        let turn = det::quat_from_axis_angle(Vec3::X, degrees.to_radians());
+        let half = Vec3::new(5.0, 1.0, 5.0);
+        let slope = StaticCollider {
+            id: ColliderId(2),
+            shape: StaticShape::Convex(Shape::Box { half_extents: half }),
+            pose: Pose::new(Vec3::new(0.0, 0.0, back) + turn * Vec3::new(0.0, -half.y, half.z), turn),
+            memberships: Group::World.mask(),
+        };
+        let level = block(0, Vec3::splat(-5.0), Vec3::new(5.0, 0.0, back));
+        let (found, _) = probe_before(vec![level, wall(1.0, 0.4), slope], 0.0, RUNNING, &profile);
+        assert_eq!(found.map(|ledge| ledge.kind), Ok(LedgeKind::Vault), "falling {degrees} degrees");
+    }
+}
+
+/// A kerb the capsule comes down beside is a step to stand by; one higher than a step is in the way.
+#[test]
+fn a_vault_lands_beside_a_kerb() {
+    let profile = ControllerProfile::default();
+    for (kerb, found) in [
+        (0.05, Ok(LedgeKind::Vault)),
+        (profile.step_height - 0.02, Ok(LedgeKind::Vault)),
+        (0.5, Err(Refused::NoRoom)),
+    ] {
+        for from in [1.2, 1.25, 1.3] {
+            let step = block(2, Vec3::new(-5.0, 0.0, FACE_Z + from), Vec3::new(5.0, kerb, 5.0));
+            let (ledge, _) = probe_before(vec![floor(), wall(1.0, 0.4), step], 0.0, RUNNING, &profile);
+            assert_eq!(ledge.map(|ledge| ledge.kind), found, "{kerb} m high, {from} m past the face");
+        }
+    }
+}
+
 /// A profile whose step is higher than its lowest mantle: a ledge within the step, the slack included, is
 /// stepped and never mantled, and one just past it is mantled (A14's rule, held on the slack's side).
 #[test]
@@ -439,6 +476,31 @@ fn a_run_vaults_a_low_wall_and_a_walk_mantles_it() {
     }
 }
 
+/// A vault that comes down on the edge of a kerb with the stick still held: she slides off it or is on top,
+/// and goes on over the kerb, wherever its edge is.
+#[test]
+fn a_vault_onto_a_kerbs_edge_goes_on_with_the_stick_held() {
+    let forward = Stick::new(0, 127);
+    for kerb in [0.1, 0.2, 0.28] {
+        for from in 115..140 {
+            let edge = FACE_Z + from as f32 / 100.0;
+            let step = block(2, Vec3::new(-5.0, 0.0, edge), Vec3::new(5.0, kerb, 30.0));
+            let statics = vec![floor(), wall(1.0, 0.4), step];
+            let (mut sim, actor) = heroine(statics, Vec3::new(0.0, 0.0, FACE_Z - 3.0), 0.0);
+            let mut pressed = false;
+            for _ in 0..180 {
+                let near = feet(&sim, actor).z > FACE_Z - 0.75;
+                let buttons = if near && !pressed { Buttons::JUMP } else { Buttons::NONE };
+                pressed |= near;
+                sim.step(&act(actor, buttons, forward));
+            }
+            let at = feet(&sim, actor);
+            assert_eq!(sim.stats().vaults_started, 1, "{kerb} m high, {from} cm past the face");
+            assert!(at.z > edge + 1.0, "{kerb} m high, {from} cm past the face: stopped at {at}");
+        }
+    }
+}
+
 /// At any approach within 45° of square, a mantle's hands hold its ledge's edge (M6 A18): the points presentation
 /// reaches for are along the face, either side of where the probe met it, a little onto the top and over it, for
 /// as long as the clip holds them. The face's own normal places them, not the heading she pressed along.
@@ -507,4 +569,24 @@ fn a_mantles_hands_never_take_a_side_met_past_its_corner() {
         }
         assert!(held >= 10, "at {degrees}°: held for {held} steps");
     }
+}
+
+/// A hit's reaction out of a mantle falls from its first tick: the mantle cut where it was last read did nothing
+/// of that step, so it doesn't hold the height of what replaced it.
+#[test]
+fn a_reaction_out_of_a_mantle_falls_from_its_first_tick() {
+    let (mut sim, actor) = before(2.0, 0.0);
+    sim.step(&act(actor, Buttons::JUMP, Stick::CENTER));
+    for _ in 0..12 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    let mantling = sim.actor(actor).unwrap();
+    assert!(mantling.moves.flight && mantling.position.y > 0.3, "on its way up: {}", mantling.position);
+
+    assert!(sim.force_move(actor, Name::new("flinch")));
+    sim.step(&TickActions::NEUTRAL);
+    let hit = sim.actor(actor).unwrap();
+    assert_eq!(hit.moves.current.map(|current| current.name), Some(Name::new("flinch")));
+    assert!(!hit.moves.flight);
+    assert!(hit.position.y < mantling.position.y, "{} from {}", hit.position, mantling.position);
 }

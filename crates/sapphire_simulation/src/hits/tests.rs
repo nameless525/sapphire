@@ -243,3 +243,80 @@ fn a_full_ledger_leaves_a_dodged_swing_unspent() {
     assert_eq!(hits.stats().swings_unspent, 1);
     assert_eq!(hits.records.volley_of(actor(1), 1, (Name::new("swing"), actor(2))), Some(1));
 }
+
+/// One moved to another place in the reach of a swing that has landed on it isn't hit by it again. What
+/// a swing that's over did to it goes, as what its own swings did does.
+#[test]
+fn a_teleport_doesnt_open_one_to_a_swing_that_has_landed() {
+    let mut sim = Simulation::new(SimConfig::default());
+    let moves = Some(sim.add_move_set(crate::fixtures::slice().compile().unwrap()));
+    let attacker = sim.spawn(crate::ActorSpawn { moves, ..crate::ActorSpawn::default() }).unwrap();
+    let position = Vec3::new(0.0, 0.0, 1.2);
+    let target = sim.spawn(crate::ActorSpawn { moves, position, ..crate::ActorSpawn::default() }).unwrap();
+    sim.step(&crate::TickActions::NEUTRAL);
+    assert!(sim.force_move(attacker, Name::new("light_1")));
+    while sim.hits().events().is_empty() {
+        sim.step(&crate::TickActions::NEUTRAL);
+        assert!(sim.tick() < 60, "it never landed");
+    }
+    let events = sim.hits().stats().events;
+    let place = crate::Place { position, yaw: 0.0 };
+    sim.teleport(target, place).unwrap();
+    for _ in 0..40 {
+        sim.step(&crate::TickActions::NEUTRAL);
+    }
+    assert_eq!(sim.hits().stats().events, events);
+
+    assert!(sim.actor(attacker).unwrap().moves.current.is_none(), "the swing's over");
+    assert_eq!(sim.hits().record_count(), 1);
+    sim.teleport(target, place).unwrap();
+    assert_eq!(sim.hits().record_count(), 0, "and has nothing left to land");
+}
+
+/// A touch just short of a re-arm belongs to the volley it came in, however near it rounds, so the target is
+/// there to be hit again as the group re-arms. A replay file from before exact timing keeps its old answer, the
+/// one hit in the volley after.
+#[test]
+fn a_touch_just_before_a_rearm_comes_before_it() {
+    let mut world = PhysicsWorld::new(Vec::new(), 4).unwrap();
+    // Reached 3.999 m into a sweep of 4: a quarter of a sub-tick from its end.
+    let local = PathSample { translation: [4.299, 1.0, 0.0], ..PathSample::IDENTITY };
+    let target = HurtboxId::new(actor(2), 1).unwrap();
+    target
+        .set(&mut world, Some(Shape::Sphere { radius: 0.2 }), ActorTransform::default(), local, Faction::NONE)
+        .unwrap();
+    let samples = [0.0, 4.0, 4.0].map(|x| PathSample { translation: [x, 1.0, 0.0], ..PathSample::IDENTITY });
+    let path = BakedPath::new(Name::new("blade"), samples.to_vec());
+    let root = ActorTransform::default();
+    for (legacy, expected) in [(false, vec![(0, 999), (1, 1000)]), (true, vec![(1, 1000)])] {
+        let mut hits = HitQuery::new();
+        let mut volleys = Vec::new();
+        for tick in 1..=2 {
+            let (from, to) = (SimDuration::from_ticks(tick - 1), SimDuration::from_ticks(tick));
+            let volume = VolumeSweep {
+                attacker: actor(1),
+                faction: Faction::NONE,
+                instance: 1,
+                volume: 0,
+                group: Name::new("swing"),
+                rearm: &[1],
+                shape: Shape::Sphere { radius: 0.1 },
+                path: &path,
+                blocked_by: GroupMask::NONE,
+                dodgeable: true,
+                owner: OwnerStep {
+                    delta: SimDuration::from_ticks(1),
+                    reading: to,
+                    root_before: root,
+                    root_after: root,
+                },
+                from,
+                to,
+            };
+            hits.sweep_excluding(&world, &volume, None, legacy);
+            hits.finish_step();
+            volleys.extend(hits.events().iter().map(|event| (event.volley, event.at.as_subticks())));
+        }
+        assert_eq!(volleys, expected, "legacy: {legacy}");
+    }
+}

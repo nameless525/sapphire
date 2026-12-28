@@ -30,10 +30,10 @@
 //! adding bodies within the capacity the world was built with allocate nothing, ever: no warmup,
 //! no pools to grow. `tests/allocations.rs` holds this under the counting allocator.
 //!
-//! This is why the crate measures with GJK's distance alone rather than through
-//! `parry3d::query::cast_shapes`: when two shapes overlap at the start of a cast, that function and
+//! This is why the crate measures with GJK's distance, or a box's few parting directions, rather than
+//! through `parry3d::query::cast_shapes`: when two shapes overlap at the start of a cast, that function and
 //! `query::contact` run EPA, which allocates afresh on every call. Its ray cast can also report a
-//! false miss, which would tunnel. Sweeps and overlaps here measure between the shapes' cores
+//! false miss, which would tunnel. Sweeps and overlaps of round shapes measure between their cores
 //! instead. A tree's traversal keeps its stack inline to a depth of 32, so building a world refuses
 //! a tree deeper than that.
 //!

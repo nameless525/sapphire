@@ -8,7 +8,7 @@
 
 use sapphire_gameplay::{
     ActorTransform, ControllerDrive, ControllerEvents, ControllerInput, ControllerProfile, ControllerState,
-    GroundMode, MovementMode, ResolvedProfile, step_controller,
+    GroundMode, MovementMode, ResolvedProfile, TraversalMode, step_controller,
 };
 use sapphire_math::{Quat, Vec2, Vec3, det};
 use sapphire_physics::{
@@ -861,6 +861,378 @@ fn a_shallow_approach_rests_without_a_corrective_lift() {
     near(lifted, 0.0, 1e-4, "no lift");
     near(rig.feet().x, 4.0, 1e-4, "full horizontal travel");
     near(rig.feet().y, 0.0, 2e-4, "on the floor");
+}
+
+/// Coming down on a block's edge with the axis short of it, the stick held toward the block. What it
+/// meets never lifts it, and near the axis the stick's 18 m/s² pushes harder than gravity's 22 slides
+/// off, but the push can't hold it there: it comes down beside the block, or is on top by then.
+#[test]
+fn a_fall_onto_an_edge_comes_off_with_the_stick_held_toward_it() {
+    for height in [0.25, 0.4, 0.6] {
+        let block = solid(2, Vec3::new(0.0, 0.0, -20.0), Vec3::new(20.0, height, 20.0));
+        for degrees in [0.0_f32, 45.0] {
+            let stick = det::vec2_from_angle(degrees.to_radians());
+            let mut longest = 0;
+            for away in 60..120 {
+                let start = Vec3::new(-0.01 * away as f32, 1.1, 0.0);
+                let mut rig = Rig::new(vec![floor(1), block.clone()], start);
+                let mut last = start.y;
+                let mut ticks = 0;
+                while rig.mode() != GroundMode::Grounded {
+                    rig.stick(stick);
+                    let what = format!("{height} m, {degrees}°, from {start}: at {}", rig.feet());
+                    assert!(rig.feet().y - last < 1e-3, "lifted: {what}");
+                    last = rig.feet().y;
+                    ticks += 1;
+                    assert!(ticks < 90, "never came down: {what}");
+                }
+                longest = longest.max(ticks);
+            }
+            println!("onto the edge of a {height} m block at {degrees}°: down within {longest} ticks");
+        }
+    }
+}
+
+/// The tick a jump turns over in ends no lower than it began, as one held up on an edge does. The stick
+/// has that tick like any other, in the open and along a wall.
+#[test]
+fn the_stick_has_the_tick_a_jump_turns_over_in() {
+    let wall = solid(2, Vec3::new(1.0, 0.0, -20.0), Vec3::new(3.0, 9.0, 20.0));
+    for (x, stick) in [(0.0, RIGHT), (0.69, Vec2::Y), (0.69, det::vec2_from_angle(0.8))] {
+        for rising in 0..=40 {
+            let mut rig = Rig::new(vec![floor(1), wall.clone()], Vec3::new(x, 3.0, 0.0));
+            rig.stick(Vec2::ZERO);
+            rig.state.velocity = Vec3::Y * (0.01 * rising as f32);
+            rig.stick(stick);
+            let along = Vec3::new(if x > 0.0 { 0.0 } else { stick.x }, 0.0, stick.y);
+            let gained = along * ControllerProfile::default().air_acceleration * DT;
+            let velocity = rig.state.velocity;
+            let off = Vec3::new(velocity.x, 0.0, velocity.z) - gained;
+            assert!(off.length() < 1e-3, "rising at {rising} cm/s, stick {stick}: {velocity}");
+        }
+    }
+}
+
+/// Level ground at y = 0 with a square hole through it, and a floor a metre down.
+fn square_hole(gap: f32) -> Vec<StaticCollider> {
+    let (g, far) = (gap / 2.0, 20.0);
+    vec![
+        solid(1, Vec3::new(-far, -2.0, -far), Vec3::new(far, -1.0, far)),
+        solid(2, Vec3::new(g, -1.0, -far), Vec3::new(far, 0.0, far)),
+        solid(3, Vec3::new(-far, -1.0, -far), Vec3::new(-g, 0.0, far)),
+        solid(4, Vec3::new(-g, -1.0, g), Vec3::new(g, 0.0, far)),
+        solid(5, Vec3::new(-g, -1.0, -far), Vec3::new(g, 0.0, -g)),
+    ]
+}
+
+/// A hole as wide as the capsule and its skin: the rim it settles on is all but upright, and whichever
+/// way the stick is held, a press soon jumps, there or on the floor below.
+#[test]
+fn a_hole_that_just_fits_the_capsule_can_be_jumped_out_of() {
+    for off in [0.0, 0.1, 0.2, 0.4] {
+        for eighth in 0..8 {
+            let stick = det::vec2_from_angle(std::f32::consts::FRAC_PI_4 * eighth as f32);
+            let mut rig = Rig::new(square_hole(0.62), Vec3::new(0.31 * off, 0.5, 0.155 * off));
+            rig.sticks(Vec2::ZERO, 60);
+            rig.sticks(stick, 180);
+            let rests = rig.feet();
+            let jumped = (0..3).any(|_| {
+                rig.jump(stick);
+                rig.state.events.jumped
+            });
+            assert!(jumped, "{off} off centre, stick {stick}: at {rests}");
+        }
+    }
+}
+
+/// Dropped into a square hole its capsule doesn't fit through, with no floor in reach: it rests on the
+/// rim, and whichever way the stick has been held for a second and a half, a press jumps out.
+#[test]
+fn a_hole_narrower_than_the_capsule_can_be_jumped_out_of() {
+    for gap in [0.4, 0.5, 0.58, 0.6] {
+        let (g, statics) = (gap / 2.0, square_hole(gap));
+        for off in [0.0, 0.2] {
+            for eighth in 0..=8 {
+                let turn = std::f32::consts::FRAC_PI_4 * eighth as f32;
+                let stick = if eighth == 8 { Vec2::ZERO } else { det::vec2_from_angle(turn) };
+                let mut rig = Rig::new(statics.clone(), Vec3::new(g * off, 0.5, 0.0));
+                rig.sticks(Vec2::ZERO, 60);
+                rig.sticks(stick, 90);
+                let rests = rig.feet();
+                let what = format!("a hole of {gap} m, {off} off centre, stick {stick}: rests at {rests}");
+                assert!(rests.y < -0.05 && rests.y > -0.35, "on the rim: {what}");
+                assert_eq!(rig.mode(), GroundMode::Sliding, "{what}");
+                rig.jump(stick);
+                assert!(rig.state.events.jumped, "{what}");
+                rig.sticks(stick, 10);
+                assert!(rig.feet().y > 0.3, "out of it: {what}, then {}", rig.feet());
+            }
+        }
+    }
+}
+
+/// A face `lean` degrees off upright, `away` from the middle of a pit at the origin's height, on its side at
+/// `yaw` degrees.
+fn pit_face(id: u32, yaw: f32, lean: f32, away: f32) -> StaticCollider {
+    let turn = det::quat_from_rotation_y(yaw.to_radians());
+    let rotation = turn * det::quat_from_axis_angle(Vec3::Z, -lean.to_radians());
+    let half_extents = Vec3::new(2.0, 20.0, 8.0);
+    StaticCollider {
+        id: ColliderId(id),
+        shape: StaticShape::Convex(Shape::Box { half_extents }),
+        pose: Pose::new(turn * Vec3::X * away + rotation * Vec3::X * half_extents.x, rotation),
+        memberships: Group::World.mask(),
+    }
+}
+
+/// The stick held each of eight ways, then let go.
+fn eight_ways_and_none() -> impl Iterator<Item = Vec2> {
+    (0..8).map(|eighth| det::vec2_from_angle(std::f32::consts::FRAC_PI_4 * eighth as f32)).chain([Vec2::ZERO])
+}
+
+/// A pit of four faces, each 30° off upright and one of them turned a little: what it slides along leaves
+/// it speed that takes it nowhere. At rest there it's wedged all the same, and a press jumps.
+#[test]
+fn a_pit_of_steep_faces_can_be_jumped_in() {
+    let pit = [0.0, 100.0, 180.0, 270.0];
+    let pit: Vec<_> = (1..).zip(pit).map(|(id, yaw)| pit_face(id, yaw, 30.0, 0.3)).collect();
+    for stick in eight_ways_and_none() {
+        let mut rig = Rig::new(pit.clone(), Vec3::new(0.0, 2.5, 0.0));
+        rig.sticks(stick, 240);
+        assert_eq!(rig.mode(), GroundMode::Sliding, "stick {stick}: at {}", rig.feet());
+        rig.jump(stick);
+        assert!(rig.state.events.jumped, "stick {stick}: {} at {}", rig.state.velocity, rig.feet());
+    }
+}
+
+/// A pit with one face less steep than the rest, the one under its middle.
+fn uneven_pit() -> Vec<StaticCollider> {
+    let pit = [(0.0, 37.0), (100.0, 25.0), (180.0, 25.0), (270.0, 25.0)];
+    (1..).zip(pit).map(|(id, (yaw, lean))| pit_face(id, yaw, lean, 0.1)).collect()
+}
+
+/// Sliding down the face under an uneven pit's middle, it rests in the crease of two others, a little short of
+/// where all three would hold it, with speed that takes it nowhere. Once the stick is let go that's rest too,
+/// and a press jumps.
+#[test]
+fn a_slide_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
+    for stick in eight_ways_and_none() {
+        let mut rig = Rig::new(uneven_pit(), Vec3::new(0.0, 2.5, 0.0));
+        rig.sticks(stick, 240);
+        rig.sticks(Vec2::ZERO, 60);
+        assert_eq!(rig.mode(), GroundMode::Sliding, "stick {stick}: at {}", rig.feet());
+        rig.jump(Vec2::ZERO);
+        assert!(rig.state.events.jumped, "stick {stick}: {} at {}", rig.state.velocity, rig.feet());
+    }
+}
+
+/// A character come down in a pit whose faces leave no way down where it stops in the air, though a fall from a
+/// hair above would find one, if it stopped so with the stick held that way and let go: it neither falls nor
+/// counts as wedged.
+fn hung_in_a_pit(stick: Vec2) -> Option<Rig> {
+    let pit = [0.0, 115.0, 180.0, 270.0];
+    let pit = (1..).zip(pit).map(|(id, yaw)| pit_face(id, yaw, 39.0, 0.1)).collect();
+    let profile = ControllerProfile { gravity: 5.0, jump_speed: 3.0, ..ControllerProfile::default() };
+    let mut rig = Rig::with_profile(pit, Vec3::new(0.0, 1.5, 0.0), profile);
+    rig.sticks(stick, 120);
+    rig.sticks(Vec2::ZERO, 240);
+    let rest = rig.feet();
+    rig.sticks(Vec2::ZERO, 60);
+    (rig.mode() == GroundMode::Airborne && rig.feet() == rest).then_some(rig)
+}
+
+/// Once the stick is let go a press jumps from there too, but for one gliding, whose press is the glide's.
+#[test]
+fn a_fall_that_gets_nowhere_can_jump_once_the_stick_is_let_go() {
+    let hung: Vec<Vec2> = eight_ways_and_none().filter(|stick| hung_in_a_pit(*stick).is_some()).collect();
+    assert!(!hung.is_empty(), "none stops in the air");
+    for stick in hung {
+        for (traversal, jumps) in [(TraversalMode::default(), true), (TraversalMode::Gliding, false)] {
+            let mut rig = hung_in_a_pit(stick).unwrap();
+            rig.state.traversal = traversal;
+            rig.jump(Vec2::ZERO);
+            assert_eq!(
+                rig.state.events.jumped, jumps,
+                "stick {stick}, {traversal:?}: {}",
+                rig.state.velocity
+            );
+        }
+    }
+}
+
+/// While a move has the stick, or moves the body itself, a slide that gets nowhere isn't at rest: it may be the
+/// move that holds it there. A press jumps once the move is over.
+#[test]
+fn a_move_holding_a_slide_still_isnt_rest() {
+    let still = ControllerDrive::default();
+    let reaction = ControllerDrive { locomotion: false, ..still };
+    let table = ControllerDrive { root_motion: Vec3::X * 1e-5, ..still };
+    for (drive, jumps) in [(reaction, false), (table, false), (still, true)] {
+        let mut rig = Rig::new(uneven_pit(), Vec3::new(0.0, 2.5, 0.0));
+        rig.sticks(Vec2::X, 240);
+        rig.sticks(Vec2::ZERO, 60);
+        rig.input(ControllerInput { jump: true, drive, ..ControllerInput::default() });
+        assert_eq!(rig.state.events.jumped, jumps, "{drive:?}: {}", rig.state.velocity);
+    }
+}
+
+/// Falling into a pit, no press jumps on a tick that still brings it down, even the one that gets it to where
+/// nothing leaves it a way down. A press that doesn't jump changes nothing.
+#[test]
+fn a_fall_that_isnt_over_isnt_rest() {
+    let even = [(0.0, 39.0), (90.0, 39.0), (180.0, 39.0), (270.0, 39.0)];
+    let even: Vec<_> = (1..).zip(even).map(|(id, (yaw, lean))| pit_face(id, yaw, lean, 0.1)).collect();
+    for pit in [uneven_pit(), even] {
+        let fall = |ticks| {
+            let mut rig = Rig::new(pit.clone(), Vec3::new(0.0, 2.5, 0.0));
+            rig.sticks(Vec2::ZERO, ticks);
+            rig
+        };
+        let mut jumped = false;
+        for ticks in 0..60 {
+            let (mut waits, mut presses) = (fall(ticks), fall(ticks));
+            let before = waits.feet();
+            waits.stick(Vec2::ZERO);
+            presses.jump(Vec2::ZERO);
+            if presses.state.events.jumped {
+                let moved = waits.feet().distance(before);
+                assert!(moved < 1e-3, "after {ticks}: {moved} m on {before}");
+                jumped = true;
+            } else {
+                assert_eq!((presses.feet(), presses.state), (waits.feet(), waits.state), "after {ticks}");
+            }
+        }
+        assert!(jumped, "it never comes to rest");
+    }
+}
+
+/// The stick can hold a slide still in a crease it would slide down. A press doesn't jump then, nor just after
+/// it's let go, when the slide has yet to get going, or jumping with the stick held or tapped would climb the
+/// crease.
+#[test]
+fn neither_a_held_nor_a_tapped_stick_climbs_a_crease() {
+    let crease = vec![pit_face(1, 0.0, 15.0, 0.1), pit_face(2, 190.0, 15.0, 0.1)];
+    let into = det::vec2_from_angle(150.0_f32.to_radians());
+    // The press comes a tick after the stick is let go, on the tick it is, or with it held.
+    for (held, gone, pressed) in [(3, 1, Vec2::ZERO), (5, 0, Vec2::ZERO), (12, 0, into)] {
+        let mut rig = Rig::new(crease.clone(), Vec3::new(0.0, 1.5, 0.0));
+        rig.sticks(Vec2::ZERO, 90);
+        let start = rig.feet();
+        for press in 0..80 {
+            rig.sticks(into, held);
+            rig.sticks(Vec2::ZERO, gone);
+            rig.jump(pressed);
+            assert!(
+                rig.feet().y < start.y + 0.1,
+                "held {held}, press {press}: {:?} at {}, {start} before",
+                rig.mode(),
+                rig.feet()
+            );
+        }
+    }
+}
+
+/// Nor does pressing jump again and again climb a corner of two faces too steep to stand on. With the stick held into
+/// it from any of three sides, and let go for up to four ticks before a press, a character gets no higher than one jump
+/// off the floor.
+#[test]
+fn pressing_jump_again_and_again_doesnt_climb_a_steep_corner() {
+    for lean in [5.0, 15.0, 30.0] {
+        let corner =
+            [vec![floor(1)], vec![pit_face(2, 60.0, lean, 0.2), pit_face(3, -60.0, lean, 0.2)]].concat();
+        for degrees in [0.0_f32, 20.0, 45.0] {
+            let into = det::vec2_from_angle(degrees.to_radians());
+            for (every, gone) in [(1, 0), (7, 0), (23, 0), (4, 1), (8, 2), (9, 4)] {
+                let mut rig = Rig::new(corner.clone(), Vec3::Y);
+                for tick in 0..400 {
+                    let left = every - 1 - tick % every;
+                    let stick = if left < gone { Vec2::ZERO } else { into };
+                    rig.input(ControllerInput { stick, jump: left == 0, ..ControllerInput::default() });
+                    assert!(
+                        rig.feet().y < 1.5,
+                        "{lean} degrees, stick at {degrees}, every {every}, gone {gone}: {:?} at {}",
+                        rig.mode(),
+                        rig.feet()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Whatever a pit of steep faces is like, and however the stick was held in it, once the stick is let go a press
+/// soon jumps, or the character is still on its way down.
+#[test]
+fn no_pit_of_steep_faces_holds_a_character_for_good() {
+    for faces in [3u16, 4, 5] {
+        for lean in [15.0, 30.0, 39.0] {
+            for (skew, uneven) in [(0.0, 0.0), (3.0, 12.0), (10.0, -12.0), (25.0, 12.0)] {
+                let face = |at: u16| {
+                    let turned = 360.0 / f32::from(faces) * f32::from(at) + if at == 1 { skew } else { 0.0 };
+                    let lean: f32 = lean + if at == 0 { uneven } else { 0.0 };
+                    pit_face(u32::from(at) + 1, turned, lean.min(39.5), 0.1)
+                };
+                let pit: Vec<_> = (0..faces).map(face).collect();
+                for stick in eight_ways_and_none() {
+                    let mut rig = Rig::new(pit.clone(), Vec3::new(0.0, 2.5, 0.0));
+                    rig.sticks(stick, 240);
+                    rig.sticks(Vec2::ZERO, 60);
+                    let from = rig.feet();
+                    let out = (0..30).any(|_| {
+                        rig.jump(Vec2::ZERO);
+                        rig.state.events.jumped
+                    });
+                    let what = format!("{faces} faces, {lean} degrees, {skew}, {uneven}, stick {stick}");
+                    assert!(out || rig.feet().y < from.y - 0.02, "{what}: {} at {from}", rig.state.velocity);
+                }
+            }
+        }
+    }
+}
+
+/// A slide at its top speed gains nothing from a tick, and a jump's top can fall so that a tick moves it
+/// nowhere. Neither is at rest, so a press doesn't jump.
+#[test]
+fn a_steady_slide_and_a_jumps_top_arent_rest() {
+    let profile = ControllerProfile { max_slide_speed: 2.0, ..ControllerProfile::default() };
+    let mut rig = Rig::with_profile(vec![pit_face(1, 0.0, 30.0, 0.1)], Vec3::new(0.0, 1.5, 0.0), profile);
+    rig.sticks(Vec2::ZERO, 60);
+    let speed = rig.state.velocity;
+    rig.stick(Vec2::ZERO);
+    assert_eq!((rig.mode(), rig.state.velocity), (GroundMode::Sliding, speed));
+    rig.jump(Vec2::ZERO);
+    assert!(!rig.state.events.jumped, "{speed} at {}", rig.feet());
+
+    let mut rig = Rig::new(vec![], Vec3::new(0.0, 1.5, 0.0));
+    rig.state.mode = GroundMode::Airborne;
+    rig.state.velocity = Vec3::Y * (ControllerProfile::default().gravity * TICK.as_secs_f32() * 0.5);
+    rig.jump(Vec2::ZERO);
+    assert!(!rig.state.events.jumped, "{} at {}", rig.state.velocity, rig.feet());
+}
+
+/// A spawn starts in the air, and its first tick finds the floor it's on: a press on that tick lands first.
+#[test]
+fn a_press_on_a_spawns_first_tick_lands() {
+    let mut rig = Rig::new(vec![floor(1)], Vec3::ZERO);
+    assert_eq!(rig.state.mode, GroundMode::Airborne);
+    rig.jump(Vec2::ZERO);
+    assert!(rig.state.events.landed && !rig.state.events.jumped, "{:?}", rig.state.events);
+    rig.jump(Vec2::ZERO);
+    assert!(rig.state.events.jumped);
+}
+
+/// Two faces 5° off upright and not quite parallel, whose crease falls away one way. Held up the other way in
+/// the air, a character gets nowhere, so what speed it has along the crease is never spent: it comes down the
+/// crease all the same.
+#[test]
+fn speed_that_gets_nowhere_doesnt_hold_a_fall_up_in_a_crease() {
+    let crease = vec![pit_face(1, 0.0, 5.0, 0.1), pit_face(2, 183.0, 5.0, 0.1)];
+    let mut rig = Rig::new(crease, Vec3::new(0.0, 2.5, 0.0));
+    let up = det::vec2_from_angle(3.0 * std::f32::consts::FRAC_PI_4);
+    rig.sticks(up, 240);
+    let held = rig.feet();
+    rig.sticks(up, 120);
+    assert!(rig.feet().y < held.y - 0.03, "{:?} at {}, {held} before", rig.mode(), rig.feet());
 }
 
 /// A slow walker's round foot would roll off slowly: it still goes at the stance radius, and comes
@@ -1938,7 +2310,7 @@ fn a_swim_start_and_a_plunge_integrate_across_substeps_and_honour_facing() {
             )
             .unwrap();
         }
-        assert_eq!(rig.state.traversal, sapphire_gameplay::TraversalMode::Swimming);
+        assert_eq!(rig.state.traversal, TraversalMode::Swimming);
         rig
     };
     let whole = run(1, None, -10.0, RIGHT);

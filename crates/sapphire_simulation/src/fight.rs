@@ -40,8 +40,6 @@ pub enum ScenarioError {
     Timeline(#[from] TimelineError),
     #[error(transparent)]
     Cinematic(#[from] crate::CinematicError),
-    #[error("the zone has no spawner named `{0}`")]
-    MissingSpawner(&'static str),
     #[error("the arena couldn't bind its runtime profiles: {0}")]
     RuntimeProfiles(String),
     #[error(transparent)]

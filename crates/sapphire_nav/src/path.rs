@@ -183,7 +183,9 @@ impl Path {
     /// - It has reached the last polygon of a truncated route, or of a route to an old goal.
     ///
     /// A route that found no way doesn't ask again until the target moves, or every tick would search
-    /// the whole of an island for nothing.
+    /// the whole of an island for nothing. [`Navigation::follow`] also asks again once the target is
+    /// somewhere there is a way to, which takes the graph to say, and once the character is within reach of
+    /// the end of such a route, short of its last polygon.
     #[must_use]
     pub fn wants_search(&self, to: Vec3, to_polygon: Option<u32>) -> bool {
         self.needs_search(to, to_polygon, false)
@@ -208,6 +210,25 @@ impl Path {
         }
         end == RouteEnd::OutOfNodes
             || self.at == last && (self.truncated || end == RouteEnd::Reached && changed)
+    }
+
+    /// Whether its route is no more use to a character at `here`, with its target at `goal`:
+    ///
+    /// - Its last search found no way, and there is one now: the target has stepped off a ledge, say, which
+    ///   needn't take it a metre.
+    /// - It has come to the end of a truncated route, or of a route to an old goal, without quite reaching the
+    ///   last polygon. The end can be just over the edge, and that near counts as there.
+    fn outdated(&self, graph: &NavGraph, here: Location, goal: Location) -> bool {
+        let Searched::Ended(end) = self.searched else {
+            return false;
+        };
+        if end == RouteEnd::Unreachable && graph.joined(here.polygon, goal.polygon) {
+            return true;
+        }
+        let changed = Some(&goal.polygon) != self.corridor().last();
+        (self.truncated || end == RouteEnd::Reached && changed)
+            && walk_toward(here.position, self.goal).is_none()
+            && (self.goal.y - here.position.y).abs() <= Reach::CHARACTER.vertical
     }
 
     /// Feeds what it holds to `write`, every field that decides what it does next, in a fixed order, for a
@@ -477,9 +498,9 @@ impl Navigation {
             path.clear();
         }
 
-        if path.needs_search(target, goal.map(|goal| goal.polygon), self.legacy_routing)
-            && let Some(goal) = goal
-        {
+        let wants = path.needs_search(target, goal.map(|goal| goal.polygon), self.legacy_routing)
+            || !self.legacy_routing && goal.is_some_and(|goal| path.outdated(&self.graph, here, goal));
+        if wants && let Some(goal) = goal {
             if self.search_for(path, here, goal, target) {
                 moved_on = false;
             } else if !self.legacy_routing {
@@ -721,6 +742,35 @@ mod tests {
         nav.use_legacy_lines();
         nav.follow(&mut path, at(1.5), at(90.5));
         assert_eq!(nav.take_stats().searches, 2);
+    }
+
+    /// An older recording's walkers stood where a target had stepped onto their island, or round the corner from its
+    /// old place just over an edge, and stand there still.
+    #[test]
+    fn old_playback_stands_where_a_route_is_searched_again_now() {
+        let mut ring = crate::graph::tests::square_mesh(3, 3, &[(1, 1)], 1.0);
+        ring.neighbours[2..=8].fill(NO_NEIGHBOUR);
+        let ring = ring.to_cooked().expect("it writes");
+        let bend = crate::graph::tests::squares(4, 2, &[(1, 1), (3, 0)]);
+        let cases = [
+            (ring, floor(0.5, 0.5), floor(1.2, 0.5), floor(0.5, 0.5), floor(2.1, 0.5)),
+            (bend, floor(0.5, 1.75), floor(2.05, 0.5), floor(1.95, 0.5), floor(2.02, 1.4)),
+        ];
+        for (index, (bytes, from, old, here, new)) in cases.into_iter().enumerate() {
+            for legacy in [false, true] {
+                let mut nav = navigation(&bytes);
+                let mut path = Path::new();
+                let mut way = |position, target| {
+                    nav.begin_tick();
+                    if legacy {
+                        nav.use_legacy_lines();
+                    }
+                    nav.way(&mut path, position, target)
+                };
+                way(from, old);
+                assert_eq!(way(here, new) == Way::Arrived, legacy, "case {index}, legacy: {legacy}");
+            }
+        }
     }
 
     /// Pushed past the corner it was going for, with no polygon crossed, it doesn't go back for it.
@@ -969,6 +1019,50 @@ mod tests {
             assert!(matches!(nav.way(&mut path, old, new), Way::Along(_)));
         }
         assert_eq!(nav.take_stats().searches, 2);
+    }
+
+    /// Its old destination is a step past the edge of the next square, so it's within reach of that before it's on
+    /// that square, and its target has gone round the corner meanwhile.
+    #[test]
+    fn an_old_destination_just_over_an_edge_isnt_arrival() {
+        let mut nav = navigation(&crate::graph::tests::squares(4, 2, &[(1, 1), (3, 0)]));
+        let mut path = Path::new();
+        let (old, new) = (floor(2.05, 0.5), floor(2.02, 1.4));
+        assert!(matches!(nav.way(&mut path, floor(0.5, 1.75), old), Way::Along(_)));
+        let here = floor(1.95, 0.5);
+        assert_eq!(nav.line(here, new), Some(false));
+        for _ in 0..60 {
+            nav.begin_tick();
+            let way = nav.way(&mut path, here, new);
+            assert!(matches!(way, Way::Along(direction) if direction.z > 0.0), "round the corner: {way:?}");
+        }
+        assert_eq!(nav.take_stats().searches, 2);
+    }
+
+    /// A ring of eight squares, one of them cut off from the rest. A target there, then a step off it onto the
+    /// ring, under a metre away and with the cut-off square between: there's a way now, so it's taken.
+    #[test]
+    fn a_target_that_steps_onto_ground_it_can_reach_is_gone_after() {
+        let mut mesh = crate::graph::tests::square_mesh(3, 3, &[(1, 1)], 1.0);
+        // Four edges a square, -X first and round by +Z: from the first square's +X to the third's -X, which takes
+        // in all of the second's.
+        mesh.neighbours[2..=8].fill(NO_NEIGHBOUR);
+        let mut nav = navigation(&mesh.to_cooked().expect("it writes"));
+        let mut path = Path::new();
+        let (here, cut_off, reached) = (floor(0.5, 0.5), floor(1.2, 0.5), floor(2.1, 0.5));
+        for _ in 0..10 {
+            nav.begin_tick();
+            assert_eq!(nav.way(&mut path, here, cut_off), Way::Arrived);
+        }
+        assert_eq!(path.route_end(), Some(RouteEnd::Unreachable));
+        assert_eq!(nav.take_stats().searches, 1);
+        for _ in 0..10 {
+            nav.begin_tick();
+            let way = nav.way(&mut path, here, reached);
+            assert!(matches!(way, Way::Along(direction) if direction.z > 0.0), "round the ring: {way:?}");
+        }
+        assert_eq!(path.route_end(), Some(RouteEnd::Reached));
+        assert_eq!(nav.take_stats().searches, 1);
     }
 
     #[test]

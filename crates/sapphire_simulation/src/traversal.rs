@@ -21,8 +21,8 @@
 //!    apex if higher.
 //! 4. **The far side:** a vault needs walkable ground both just beyond the depth limit and under the landing
 //!    axis. Without it the probe tries the mantle at its own standing point.
-//! 5. **Room to cross:** the capsule cast at the height it rose to, and for a vault down to the landing too.
-//!    A blocked arc refuses the press outright.
+//! 5. **Room to cross:** the capsule cast at the height it rose to, and for a vault down to the landing too: to a
+//!    step's height over it, or to where a steeper slope holds the capsule. A blocked arc refuses the press outright.
 //!
 //! A mantle takes four casts, a vault seven and a mantle after checking both far points eight. A tick with
 //! no press costs none: [`crate::SimStats::ledge_casts`] counts them. Only
@@ -55,8 +55,9 @@
 //!   for higher, [`probe`] runs from where it hangs, as from the ground, and a ledge it finds forces the mantle
 //!   for its height (the heroine's lip is about 1.6 m over her feet: `mantle_high`). The move takes the stick,
 //!   which lets go of the face. A refused top-out marks the lip [`crate::Lip::Refused`], and it hangs there
-//!   until it climbs down or moves along the top. One waits while a corner's turn carries the climber
-//!   ([`crate::ClimbTurn`], M6 A16c): a top-out starts square to a face. A16a reuses the set's mantles rather than adding a
+//!   until it climbs down, moves along the top, or climbs on up a face that goes on there. One waits while a
+//!   corner's turn carries the climber ([`crate::ClimbTurn`], M6 A16c): a top-out starts square to a face. A16a
+//!   reuses the set's mantles rather than adding a
 //!   `climb_top` move: a hang's top is a mantle from the feet's height, which their warp already bends to,
 //!   and a new move would change every set's format for no new motion. A16b may key one for the look, with
 //!   the format's bump and every replay's re-stamp that brings. A set whose numbers can't top out from a hang
@@ -557,7 +558,10 @@ pub fn probe_traced(
             // Keep the measured world-space height. Converting it to an offset and back
             // can move the warp target even on a level floor.
             let target = landing.point;
-            probe.room(rise + across, Vec3::Y * (target.y - feet.y) - rise)?;
+            // On a slope or by a kerb the capsule meets the ground beside its axis, above the point under it. Up to a
+            // step's height that's ground to stand on, and what it meets higher is in the way.
+            let beside = (p.radius * (1.0 / landing.normal.y - 1.0)).max(p.step_height);
+            probe.room(rise + across, Vec3::Y * (target.y + beside - feet.y) - rise)?;
             return Ok(Ledge { kind: LedgeKind::Vault, height, target });
         }
     }

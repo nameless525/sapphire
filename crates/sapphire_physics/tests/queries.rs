@@ -164,6 +164,96 @@ fn a_ray_at_a_rotated_ramps_shared_edge_never_slips_through_to_the_floor() {
     }
 }
 
+/// A ray through a shared edge also runs along the edge of the boxes around the triangles, which are flat here.
+/// Each box can round to just past the ray, and with both left out nothing was met.
+#[test]
+fn a_ray_onto_a_flat_meshs_shared_edges_never_slips_between_its_boxes() {
+    const SIDE: u32 = 8;
+    let corners = 0..=SIDE;
+    let vertices =
+        corners.clone().flat_map(|z| corners.clone().map(move |x| Vec3::new(x as f32, 0.0, z as f32)));
+    let indices = (0..SIDE).flat_map(|z| {
+        (0..SIDE).flat_map(move |x| {
+            let a = z * (SIDE + 1) + x;
+            let c = a + SIDE + 1;
+            [[a, c, c + 1], [a, c + 1, a + 1]]
+        })
+    });
+    let ground = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::Mesh { vertices: vertices.collect(), indices: indices.collect() },
+        pose: Pose::IDENTITY,
+        memberships: Group::World.mask(),
+    };
+    let world = world(vec![ground]);
+    for i in 0..4_000u32 {
+        // Along the edges at x = 1 to 7, from both sides and all heights.
+        let on = Vec3::new((1 + i % 7) as f32, 0.0, 1.0 + (i * 37 % 600) as f32 * 0.01);
+        let lean = Vec3::new((i * 53 % 200) as f32 * 0.01 - 1.0, -1.0, (i * 91 % 200) as f32 * 0.01 - 1.0);
+        let way = lean.normalize();
+        let length = 0.5 + (i * 17 % 90) as f32 * 0.1;
+        let hit = world.cast_ray(on - way * length, way, 20.0, &ALL);
+        let hit = hit.unwrap_or_else(|| panic!("the ray along {way} to {on} fell through"));
+        assert!((hit.distance - length).abs() < 1e-4, "{on}: {hit:?}, not {length}");
+    }
+}
+
+/// Rays straight along an axis, on the outer edges and corners of a flat mesh and just off them, from both sides.
+/// Such a ray runs in the faces of the tree's boxes, where the time to reach a face is neither early nor late.
+#[test]
+fn a_ray_along_an_axis_meets_a_flat_meshs_rim_and_nothing_past_it() {
+    let square = |side: f32| {
+        let at = |x: f32, y: f32| [Vec3::new(x, y, 0.0), Vec3::new(0.0, x, y), Vec3::new(y, 0.0, x)];
+        let corners = [at(-side, -side), at(side, -side), at(side, side), at(-side, side), at(0.0, 0.0)];
+        [0, 1, 2].map(|axis| corners.map(|corner| corner[axis]).to_vec())
+    };
+    for (vertices, way) in square(2.0).into_iter().zip([Vec3::Z, Vec3::X, Vec3::Y]) {
+        let mesh = StaticCollider {
+            id: ColliderId(1),
+            shape: StaticShape::Mesh {
+                vertices: vertices.clone(),
+                indices: vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
+            },
+            pose: Pose::IDENTITY,
+            memberships: Group::World.mask(),
+        };
+        let world = world(vec![mesh]);
+        for i in 0..4 {
+            for on in [vertices[i], (vertices[i] + vertices[(i + 1) % 4]) * 0.5] {
+                // Negated, so the other two parts of the direction are zeros of either sign.
+                for way in [way, -way] {
+                    let hit = world.cast_ray(on - way * 3.0, way, 3.0, &ALL);
+                    assert_eq!(hit.map(|hit| hit.distance), Some(3.0), "along {way} to {on}");
+                    assert_eq!(world.cast_ray(on * 1.001 - way * 3.0, way, 9.0, &ALL), None, "past {on}");
+                }
+            }
+        }
+    }
+}
+
+/// A ray in a slope's own plane meets it edge on, so not at all. Rounding left it facing the slope a hair, and
+/// the distance that gave was anywhere: here 2 m, well short of the triangle.
+#[test]
+fn a_ray_running_in_a_slopes_plane_doesnt_hit_it() {
+    let (run, rise) = (1.281_616_9, 1.880_425_2);
+    let slope = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::Mesh {
+            vertices: vec![Vec3::ZERO, Vec3::Z, Vec3::new(run, rise, 0.0)],
+            indices: vec![[0, 1, 2]],
+        },
+        pose: Pose::IDENTITY,
+        memberships: Group::World.mask(),
+    };
+    let world = world(vec![slope]);
+    let up = Vec3::new(run, rise, 0.0).normalize();
+    let from = Vec3::new(-1.934_437_8, -2.838_262_6, 0.526_801_8);
+    assert_eq!(world.cast_ray(from, up, 50.0, &ALL), None);
+    // Turned off the plane by a thousandth, it meets the slope where it lies.
+    let hit = world.cast_ray(from + Vec3::Y * 0.004, up - Vec3::Y * 0.001, 50.0, &ALL).expect("the slope");
+    assert!((3.4..5.8).contains(&hit.distance), "{hit:?}");
+}
+
 #[test]
 fn a_ray_reports_the_nearest_of_statics_and_bodies() {
     let mut world = world(vec![collider(1, UNIT_BOX, Vec3::new(10.0, 0.0, 0.0))]);
@@ -1277,6 +1367,34 @@ fn a_body_overlapping_from_both_sides_still_goes_on() {
 }
 
 #[test]
+fn a_push_out_of_a_character_stops_at_a_wall() {
+    // Two characters on nearly the same spot beside walls 0.2 thick: a push clear of the other is longer
+    // than a wall is thick, and would leave the one pushed in it or beyond it.
+    let options = MoveOptions::default();
+    let across_x = Shape::Box { half_extents: Vec3::new(0.1, 5.0, 5.0) };
+    let across_z = Shape::Box { half_extents: Vec3::new(5.0, 5.0, 0.1) };
+    let wall = collider(1, across_x, Vec3::new(0.62, 0.0, 0.0));
+    let corner = collider(2, across_z, Vec3::new(0.0, 0.0, 0.62));
+    for (what, walls, other) in [
+        ("a wall", vec![wall.clone()], Vec3::new(-0.05, 0.0, 0.0)),
+        ("a wall, aslant", vec![wall.clone()], Vec3::new(-0.05, 0.0, 0.03)),
+        ("a corner", vec![wall, corner], Vec3::new(-0.04, 0.0, -0.04)),
+    ] {
+        let mut world = world(walls);
+        world.add_body(character(1, Vec3::ZERO)).expect("fits");
+        world.add_body(character(2, other)).expect("fits");
+        for tick in 0..4 {
+            let outcome =
+                world.move_and_collide(BodyId(1), Vec3::new(1e-3, 0.0, 1e-3), &options).expect("moves");
+            let at = outcome.position;
+            // The walls' near faces are at 0.52, less the radius: 0.02 of play, with the skin in it.
+            assert!(at.x < 0.021, "{what}, move {tick}: {outcome:?}");
+            assert!(what != "a corner" || at.z < 0.021, "{what}, move {tick}: {outcome:?}");
+        }
+    }
+}
+
+#[test]
 fn bodies_block_by_their_groups() {
     let mut world = world(vec![]);
     world.add_body(character(1, Vec3::ZERO)).expect("fits");
@@ -1717,20 +1835,22 @@ fn invalid_moves_leave_the_stored_pose_unchanged() {
 
 #[test]
 fn touching_query_shapes_report_zero_even_when_tangent_or_separating() {
-    let ball = Shape::Sphere { radius: 1.0 };
-    let at = Vec3::new(2.0, 0.0, 0.0);
-    let mut body_world = world(Vec::new());
-    body_world.add_body(in_the_world(1, ball, at)).expect("fits");
-    for world in [world(vec![collider(1, ball, at)]), body_world] {
-        for direction in [Vec3::X, Vec3::NEG_X, Vec3::Y] {
-            let first =
-                world.cast_shape(&ball, Pose::IDENTITY, direction, 0.0, &ALL).expect("starts touching");
-            assert_eq!(first.distance, 0.0);
-            assert!(!first.started_overlapping);
-            let mut hits = [ShapeHit::NONE; 2];
-            let found = world.cast_shape_all(&ball, Pose::IDENTITY, direction, 0.0, &ALL, &mut hits);
-            assert_eq!(found.written, 1);
-            assert_eq!(hits[0], first);
+    for shape in [Shape::Sphere { radius: 1.0 }, Shape::Box { half_extents: Vec3::ONE }] {
+        let at = Vec3::new(2.0, 0.0, 0.0);
+        let mut body_world = world(Vec::new());
+        body_world.add_body(in_the_world(1, shape, at)).expect("fits");
+        for world in [world(vec![collider(1, shape, at)]), body_world] {
+            for direction in [Vec3::X, Vec3::NEG_X, Vec3::Y] {
+                let first =
+                    world.cast_shape(&shape, Pose::IDENTITY, direction, 0.0, &ALL).expect("starts touching");
+                assert_eq!(first.distance, 0.0);
+                assert!(!first.started_overlapping);
+                assert_eq!((first.normal, first.point.x), (Vec3::NEG_X, 1.0));
+                let mut hits = [ShapeHit::NONE; 2];
+                let found = world.cast_shape_all(&shape, Pose::IDENTITY, direction, 0.0, &ALL, &mut hits);
+                assert_eq!(found.written, 1);
+                assert_eq!(hits[0], first);
+            }
         }
     }
 }

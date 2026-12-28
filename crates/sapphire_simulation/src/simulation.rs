@@ -910,9 +910,9 @@ impl Simulation {
     /// return, the one way anything but its own movement or a zone's entry moves one. What it was doing
     /// stops: its move, its presses, its slide, what its swings remember having hit, its controller's state
     /// and motion. Its capsule moves with it, its hurtboxes follow on its next step, and it takes nothing
-    /// from the heap. Its health and clock go on, and it keeps its aim and its brain. See
-    /// [`crate::checkpoint`]. What happens next comes from its next step, and presentation sees it counted
-    /// in [`ActorView::teleports`](crate::ActorView::teleports).
+    /// from the heap. Its health and clock go on, and it keeps its aim, its brain and whether it prepares its
+    /// jumps ([`Self::prepare_standing_jump`]). See [`crate::checkpoint`]. What happens next comes from its
+    /// next step, and presentation sees it counted in [`ActorView::teleports`](crate::ActorView::teleports).
     ///
     /// Moving it is a change of state as any other, so a replay has to make the same call at the same tick:
     /// nothing records this one by itself. [`Self::return_to_checkpoint`] and [`Self::enter_zone`] are the

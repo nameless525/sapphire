@@ -19,9 +19,10 @@
 //! - **Out** ([`stays`]): when the water under it is shallower than that, or it's no longer in water at all
 //!   (only a move carries it out of a pool's walls; under a frozen body's ice is still in it, M6 V6b), or a move
 //!   owns its height (a flight move: the mantle out), or it's defeated (`move_characters` asks no water for the
-//!   defeated). It's back in [`TraversalMode::None`] in the air, and the ground's probe stands it on whatever it
-//!   reached. Any other move (a hit's reaction) swims on: the move's table carries it across, and the water holds it
-//!   to its line with no gravity.
+//!   defeated). At the line, a bank gentle enough to walk that its round foot or its side rests on stands it up too,
+//!   though the water under its axis is still deeper. It's back in [`TraversalMode::None`] in the air, and the
+//!   ground's probe stands it on whatever it reached. Any other move (a hit's reaction) swims on: the move's table
+//!   carries it across, and the water holds it to its line with no gravity.
 //!
 //! # How it swims
 //!
@@ -29,15 +30,17 @@
 //!   and the stick swims it along at the profile's `swim_speed`, reached at its `acceleration`, the facing turning
 //!   toward the stick at its `turn_rate` as on foot. It rises or sinks to the line at [`SURFACING_SPEED`], at most,
 //!   landing on it exactly.
-//! - **Under:** a dive ([`crate::traversal`]'s press) swims down toward the floor, [`FLOOR_CLEARANCE`] over it and
-//!   never more than [`DEEPEST`] under the surface, at [`DIVE_SPEED`]; the stick swims it along as at the surface.
-//!   Another press surfaces it, as does its stamina's end: a dive spends [`ControllerState::stamina_spent`] as a
-//!   climb or a glide does, and a swim at the surface spends none, nor gets it back (only the ground does).
+//! - **Under:** a dive ([`crate::traversal`]'s press) swims down toward the floor, [`FLOOR_CLEARANCE`] over it,
+//!   never more than [`DEEPEST`] under the surface nor over the line, at [`DIVE_SPEED`]; the stick swims it along
+//!   as at the surface. Another press surfaces it, as does its stamina's end: a dive spends
+//!   [`ControllerState::stamina_spent`] as a climb or a glide does, and a swim at the surface spends none, nor
+//!   gets it back (only the ground does).
 //! - **A plunge:** water takes a fall faster than the line's speed off at [`PLUNGE_BRAKE`], from the surface for
 //!   a fall faster than [`PLUNGE_SPEED`], so a high fall sinks a little way under the line and comes back up.
 //! - It moves as anyone in the air does, one slide along what it meets, so a pool's walls and floor stop it, and
-//!   casts nothing of its own: the water's sample is the caller's, a body's column by its rays from the surface,
-//!   one down and, where that floor doesn't stand over the feet, one up (M6 W2b).
+//!   the rest of its rise after it, so a push into a bank never holds it under. It casts nothing of its own: the
+//!   water's sample is the caller's, a body's column by its rays from the surface, one down and, where that floor
+//!   doesn't stand over the feet, one up (M6 W2b).
 //!
 //! Nobody jumps in water: a press of jump at the surface is a climb out over the edge in front, by A15's ledge
 //! probe from where it floats ([`crate::traversal`]), and does nothing else.
@@ -98,7 +101,7 @@ impl Floor for SceneryFloor<'_> {
 
 /// Minimum depth under the swim line, in metres. On a bank the rounded foot can already stand with
 /// deeper water under its axis. At the line the controller also checks for walkable support before
-/// entering or continuing a surface swim.
+/// entering or continuing a swim or a dive.
 pub const FLOOR_ROOM: f32 = 0.1;
 
 /// How far under the surface a swimmer's feet hold, and how deep water must be to swim: the profile's `swim_depth`
@@ -179,7 +182,9 @@ pub(super) fn motion(
     let travel = across * dt + (before - across) * (0.5 * accelerating);
     let (target, speed) = if state.traversal == TraversalMode::Diving {
         let floor = water.depth.map_or(f32::NEG_INFINITY, |depth| water.surface_y - depth);
-        ((floor + FLOOR_CLEARANCE).max(water.surface_y - DEEPEST), DIVE_SPEED)
+        // Over a bed nearer to its line than the clearance, it stays at the line rather than rise out of the water.
+        let deep = (floor + FLOOR_CLEARANCE).max(water.surface_y - DEEPEST);
+        (deep.min(water.surface_y - swim_line(profile)), DIVE_SPEED)
     } else {
         (water.surface_y - swim_line(profile), SURFACING_SPEED)
     };

@@ -389,6 +389,28 @@ fn a_dive_goes_to_the_floor_and_a_press_brings_her_up() {
     assert_eq!(sim.stats().moves_started, 0);
 }
 
+/// Up the ramp the bed comes nearer than the dive's clearance to her line: a dive there, begun over it or swum up it,
+/// goes no higher than her line, and ends where the water gets too shallow to swim.
+#[test]
+fn a_dive_over_a_shallow_bed_lifts_nobody_out_of_the_water() {
+    // The ramp's bed is 0.2 m under her line.
+    let shallow = RAMP.0 + (LINE - 0.2 - BED) * (RAMP.1 - RAMP.0) / (SHALLOWS - BED);
+    for from in [shallow, 4.0] {
+        let (mut sim, actor) = swimming_at(from);
+        step(&mut sim, actor, Buttons::DODGE, Stick::CENTER);
+        assert_eq!(mode(&sim, actor), TraversalMode::Diving);
+        for tick in 0..600 {
+            assert!(feet(&sim, actor).y <= LINE + 1e-4, "from {from}, tick {tick}: {}", feet(&sim, actor));
+            let stick = if from < shallow || tick > 60 { Stick::new(127, 0) } else { Stick::CENTER };
+            step(&mut sim, actor, Buttons::NONE, stick);
+            if mode(&sim, actor) != TraversalMode::Diving {
+                break;
+            }
+        }
+        assert_eq!(mode(&sim, actor), TraversalMode::None, "from {from}: {}", feet(&sim, actor));
+    }
+}
+
 /// A glide over the pool ends in it: once her sinking feet are her line under the surface she swims, and the glide
 /// is over.
 #[test]
@@ -465,6 +487,93 @@ fn surface_swimmers_stand_where_their_round_foot_meets_a_walkable_bank() {
                     assert!((at.y - LINE).abs() < 0.001, "{what}");
                 }
                 assert_eq!(sim.stats().swims_started, u64::from(water), "{what}");
+            }
+        }
+    }
+}
+
+/// So does a dive swum up a walkable bank, whose round foot meets it at her line while the water under her axis is
+/// still deep enough to swim.
+#[test]
+fn a_dive_up_a_walkable_bank_stands_her_on_it() {
+    for run in [6.0, 3.0, 2.25, 2.1] {
+        for tilt in [64, 127] {
+            let pool = pool_with_ramp(0.0, run);
+            let at = Vec3::new(run * 0.4, 0.5, 0.0);
+            let (mut sim, actors) = swimmers_in_pool(pool, true, heroine_moves(&[]), at, FRAC_PI_2, 1);
+            let actor = actors[0];
+            idle(&mut sim, 90);
+            step(&mut sim, actor, Buttons::DODGE, Stick::CENTER);
+            assert_eq!(mode(&sim, actor), TraversalMode::Diving);
+            for _ in 0..90 {
+                step(&mut sim, actor, Buttons::NONE, Stick::new(tilt, 0));
+            }
+            for _ in 0..240 {
+                step(&mut sim, actor, Buttons::NONE, Stick::new(127, 0));
+            }
+            let what = format!("run {run}, tilt {tilt}: {}", feet(&sim, actor));
+            assert_eq!(mode(&sim, actor), TraversalMode::None, "{what}");
+            assert!(feet(&sim, actor).x > run, "{what}");
+            assert_eq!(sim.actor(actor).unwrap().controller.state.mode, GroundMode::Grounded, "{what}");
+        }
+    }
+}
+
+/// However far the stick leans, a swim or a dive toward a bank gentle enough to stand on gets her out of the water:
+/// the bank takes the push, never the water's lift to her line.
+#[test]
+fn any_push_ashore_leaves_the_water_on_a_walkable_bank() {
+    // The bank's run for its 2.25 m rise: 29, 37, 40, 43, 45, 47, 48 and 49 degrees.
+    for run in [4.0, 3.0, 2.7, 2.4, 2.25, 2.1, 2.0, 1.95] {
+        for tilt in [20, 30, 45, 57, 64, 80, 100, 127] {
+            for dive in [false, true] {
+                let pool = pool_with_ramp(0.0, run);
+                let at = Vec3::new(run * 0.4, 0.5, 0.0);
+                let (mut sim, actors) = swimmers_in_pool(pool, true, heroine_moves(&[]), at, FRAC_PI_2, 1);
+                let actor = actors[0];
+                idle(&mut sim, 90);
+                if dive {
+                    step(&mut sim, actor, Buttons::DODGE, Stick::CENTER);
+                }
+                for _ in 0..900 {
+                    step(&mut sim, actor, Buttons::NONE, Stick::new(tilt, 0));
+                }
+                let what = format!("run {run}, tilt {tilt}, dive {dive}: {}", feet(&sim, actor));
+                assert_eq!(mode(&sim, actor), TraversalMode::None, "{what}");
+                assert!(feet(&sim, actor).x > run, "{what}");
+            }
+        }
+    }
+}
+
+/// So does one at a bank's foot, where the bed bends: her side meets the bank before her axis is over it, and under
+/// her axis the bed is still too deep to stand on.
+#[test]
+fn a_swim_leaves_the_water_where_the_bed_bends_up_to_a_bank() {
+    for deeper in [0.11, 0.13, 0.15] {
+        for degrees in [45.0f32, 47.0, 49.0] {
+            for (tilt, dive) in [(45, false), (127, false), (45, true), (127, true)] {
+                let bench = LINE - deeper;
+                let run = |rise: f32| rise / sapphire_math::det::tan(degrees.to_radians());
+                let mut pool = pool_with_ramp(run(BED - bench), run(SHALLOWS - bench));
+                pool.push(block(4, Vec3::new(-1.5, BED - 1.0, -60.0), Vec3::new(0.0, bench, 60.0)));
+                let at = Vec3::new(-2.5, 0.5, 0.0);
+                let (mut sim, actors) = swimmers_in_pool(pool, true, heroine_moves(&[]), at, FRAC_PI_2, 1);
+                let actor = actors[0];
+                idle(&mut sim, 90);
+                while feet(&sim, actor).x < -0.8 {
+                    step(&mut sim, actor, Buttons::NONE, Stick::new(127, 0));
+                }
+                if dive {
+                    step(&mut sim, actor, Buttons::DODGE, Stick::CENTER);
+                }
+                for _ in 0..600 {
+                    step(&mut sim, actor, Buttons::NONE, Stick::new(tilt, 0));
+                }
+                let what =
+                    format!("{deeper} m, {degrees} degrees, tilt {tilt}, {dive}: {}", feet(&sim, actor));
+                assert_eq!(mode(&sim, actor), TraversalMode::None, "{what}");
+                assert!(feet(&sim, actor).x > run(SHALLOWS - bench), "{what}");
             }
         }
     }

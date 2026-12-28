@@ -32,8 +32,18 @@ const STEP_MARGIN: f32 = 0.02;
 /// else, in metres. It lets a stair's next edge bear a little of it, and refuses an edge the capsule
 /// only rises to the corner of, with nothing under its axis yet.
 const STEP_PERCH: f32 = 0.04;
-/// A slide slower than this can jump: it's wedged, and would otherwise never get out, in m/s.
+/// A slide slower than this can jump, unless only the stick holds it up: it's wedged, and would otherwise never
+/// get out, in m/s.
 const WEDGED_SPEED: f32 = 0.1;
+/// A tick that gets along slower than this, whatever speed it has, gets nowhere, in m/s.
+const STILL_SPEED: f32 = 0.006;
+/// A slide that gains less than this share of what gravity would give it isn't speeding up.
+const STILL_SHARE: f32 = 0.01;
+/// How far ahead a press on a slide looks for whether only the stick holds it up, in ticks.
+const LET_GO_TICKS: u8 = 8;
+/// A slide no faster than this after those ticks, in m/s, may creep for good, as in a crease that's all but level,
+/// so a press still jumps off it. It's a little over [`WEDGED_SPEED`], which such a creep reaches.
+const CREEP_SPEED: f32 = 0.12;
 /// Upward speed under this is what's left of a landing's rounding, not a rise, in m/s.
 const RISING: f32 = 0.01;
 /// Dividing by a surface's upward part stops meaning anything below this.
@@ -168,7 +178,11 @@ pub(super) fn step_counting(
 
     let request = input.jump || waited;
     let jump = release_jump(state, request, just_landed, drive, want, delta);
-    if jump && drive.gravity && can_jump(state, profile) {
+    if jump
+        && drive.gravity
+        && (can_jump(state, profile) || tick.rests(state, &drive, want, dt)?)
+        && !tick.held_up(state, dt)?
+    {
         state.velocity.y = profile.authored().jump_speed;
         state.mode = GroundMode::Airborne;
         state.coyote = SimDuration::ZERO;
@@ -185,10 +199,10 @@ pub(super) fn step_counting(
         // A move's table is all the motion, from its first tick, so what it moves by is exact.
         state.velocity = Vec3::new(0.0, state.velocity.y, 0.0);
     }
-    let before = state.velocity;
+    let mut before = state.velocity;
     match state.mode {
         GroundMode::Grounded => ground_velocity(state, profile, want, drive.locomotion, dt),
-        GroundMode::Sliding => slide_velocity(state, profile, want, drive.gravity, dt),
+        GroundMode::Sliding => slide_velocity(state, profile, want, drive.gravity, dt, tick.legacy),
         GroundMode::Airborne if gliding => glide::steer(state, &mut transform.yaw, profile, want, dt),
         GroundMode::Airborne => air_velocity(state, profile, want, drive.gravity, dt),
     }
@@ -210,8 +224,24 @@ pub(super) fn step_counting(
     };
 
     let starting_normal = state.ground_normal;
-    tick.slide(state, motion, drive.mode == MovementMode::Free)?;
+    let mut aimed = state.velocity;
+    let mut met = tick.slide(state, motion, drive.mode == MovementMode::Free)?;
     tick.settle(state, &drive, start, fall_speed)?;
+    if drive.locomotion && drive.gravity && !tick.legacy {
+        // The stick can push into an edge at least as hard as gravity slides off it, and what it meets
+        // never lifts someone in the air, so the push would hold it there for good. It falls without it.
+        for _ in 0..MAX_SLIDES {
+            if state.mode != GroundMode::Airborne {
+                break;
+            }
+            let Some(freed) = met.unheld(before, aimed, tick.center - start, dt) else { break };
+            (before, aimed) = freed;
+            state.velocity = aimed;
+            tick.place(start)?;
+            met = tick.slide(state, (before + aimed) * (0.5 * dt) + root, false)?;
+            tick.settle(state, &drive, start, fall_speed)?;
+        }
+    }
     if state.events.ledge_held {
         state.ground_normal = starting_normal;
     }
@@ -273,12 +303,18 @@ fn in_water(
     if let Some(water) = water
         && water.surface == WaterSurface::Liquid
         && swim::stays(&water, feet, profile)
-        && (state.traversal == TraversalMode::Swimming || state.mode == GroundMode::Grounded)
+        && (swim::in_water(state.traversal) || state.mode == GroundMode::Grounded)
         && water.surface_y - feet <= line + SETTLE
         && water.depth.is_some_and(|depth| depth <= line + bank)
     {
         let tick = Tick { world, body, profile, legacy, center: pose.position, rotation: pose.rotation };
-        if let Footing::Ground { normal, .. } = tick.footing(0.0, 0.0)? {
+        let support = match tick.footing(0.0, 0.0)? {
+            Footing::Ground { normal, .. } => Some(normal),
+            // Where the bed bends up to a bank, the line holds her over the bed under her axis, her side on the bank.
+            Footing::Nothing if !legacy => tick.touching()?,
+            _ => None,
+        };
+        if let Some(normal) = support {
             swim::leave(state);
             state.mode = GroundMode::Grounded;
             state.velocity.y = 0.0;
@@ -304,9 +340,9 @@ fn in_water(
     Ok(water.filter(|water| swim::enters(water, feet, rising, profile)).inspect(|_| swim::enter(state)))
 }
 
-/// A tick in water (M6 A19): the swim's velocity, one slide along what it meets, and the facing toward the stick.
-/// With a move on the stick (a hit's reaction) the move's table carries her across and the stick is dropped, while
-/// the water still holds her to her line: no gravity pulls a swimmer.
+/// A tick in water (M6 A19): the swim's velocity, one slide along what it meets, a second up where that took its
+/// rise, and the facing toward the stick. With a move on the stick (a hit's reaction) the move's table carries her
+/// across and the stick is dropped, while the water still holds her to her line: no gravity pulls a swimmer.
 #[allow(clippy::too_many_arguments, reason = "step_controller's, and the water")]
 fn swim_tick(
     world: &mut PhysicsWorld,
@@ -337,6 +373,12 @@ fn swim_tick(
     }
     let mut tick = Tick { world, body, profile, legacy, center: pose.position, rotation: pose.rotation };
     tick.slide(state, motion, false)?;
+    // A push into a slope is turned up it, no faster than the tick rises: near the line, that leaves the whole
+    // tick pressed into the bank. The water lifts her past it all the same.
+    let short = motion.y - (tick.center.y - pose.position.y);
+    if motion.y > 0.0 && short > SETTLE && !legacy {
+        tick.slide(state, Vec3::Y * short, false)?;
+    }
     let facing = if legacy { None } else { drive.face };
     turn(transform, profile, facing, Vec3::new(stick.x, 0.0, stick.y), dt);
     let rotation = det::quat_from_rotation_y(transform.yaw);
@@ -421,7 +463,8 @@ fn release_jump(
 
 /// Whether a press jumps from where it is: from the ground, off a ledge just left, out of a wedge, and from
 /// the one slide gentle enough to walk, on another character's top ([`slide_velocity`]), where a stick has it
-/// walking and a press can't wait for it to stop.
+/// walking and a press can't wait for it to stop. Where none of these holds, [`Tick::rests`] can still find it
+/// at rest, and what looks like a wedge is none where only the stick holds it ([`Tick::held_up`]).
 fn can_jump(state: &ControllerState, profile: &ResolvedProfile) -> bool {
     match state.mode {
         GroundMode::Grounded => true,
@@ -477,6 +520,7 @@ fn slide_velocity(
     want: Vec3,
     gravity: bool,
     dt: f32,
+    legacy: bool,
 ) {
     let p = profile.authored();
     let normal = state.ground_normal;
@@ -484,7 +528,8 @@ fn slide_velocity(
     if gravity {
         velocity.y -= p.gravity * dt;
     }
-    if want != Vec3::ZERO && profile.walkable(normal) {
+    let walks = want != Vec3::ZERO && profile.walkable(normal);
+    if walks {
         let planar = move_towards(flat(velocity), want, p.acceleration * dt);
         velocity = Vec3::new(planar.x, velocity.y, planar.z);
     } else if let Some(downhill) = horizontal(normal) {
@@ -494,6 +539,11 @@ fn slide_velocity(
         velocity += across * (next - now);
     }
     velocity -= normal * velocity.dot(normal).min(0.0);
+    // A run onto a face too steep to stand on goes into it, and turned along it would throw the runner up
+    // it, as it still does in recordings on the old timing.
+    if !walks && !legacy {
+        velocity = no_lift(velocity, state.velocity, RISING);
+    }
     state.velocity = velocity.clamp_length_max(p.max_slide_speed);
 }
 
@@ -534,17 +584,19 @@ impl Tick<'_> {
     /// Each move makes one sweep rather than leaving the sliding to `move_and_collide`, whose slide
     /// would carry a character up any slope it meets. A move with no motion still resolves any
     /// overlap (a spawn inside a wall), so only a character standing on the ground skips it.
+    ///
+    /// Returns the surfaces it met, after the ground it walked on.
     fn slide(
         &mut self,
         state: &mut ControllerState,
         mut motion: Vec3,
         may_step: bool,
-    ) -> Result<(), WorldError> {
+    ) -> Result<Planes, WorldError> {
         let walking = state.mode == GroundMode::Grounded;
-        if walking && motion.length_squared() < MIN_MOTION * MIN_MOTION {
-            return Ok(());
-        }
         let mut planes = Planes::default();
+        if walking && motion.length_squared() < MIN_MOTION * MIN_MOTION {
+            return Ok(planes);
+        }
         if walking {
             planes.push(state.ground_normal);
         }
@@ -586,7 +638,7 @@ impl Tick<'_> {
                 break;
             }
         }
-        Ok(())
+        Ok(planes)
     }
 
     /// Tries to take the step in front of a walker: room overhead, room over the step, then ground to
@@ -656,6 +708,13 @@ impl Tick<'_> {
         state.events.stepped_up = true;
         state.events.height_pop += up;
         Ok(true)
+    }
+
+    /// The walkable surface the round foot rests against, wherever on the foot that is.
+    fn touching(&self) -> Result<Option<Vec3>, WorldError> {
+        let reach = TOUCHING_SKINS * self.profile.authored().skin;
+        let hit = self.world.cast_body(self.body, Vec3::ZERO, Vec3::NEG_Y, reach)?;
+        Ok(hit.filter(|hit| is_static(hit.target) && self.profile.walkable(hit.normal)).map(|hit| hit.normal))
     }
 
     /// What's under the feet now, within `snap` of where they'd rest, plus what `travelled` metres
@@ -771,10 +830,118 @@ impl Tick<'_> {
             Footing::Steep { normal } => {
                 state.mode = GroundMode::Sliding;
                 state.ground_normal = normal;
+                if drive.gravity
+                    && !self.legacy
+                    && !self.profile.walkable(normal)
+                    && self.center.distance(start) < SETTLE
+                    && state.velocity.length() >= WEDGED_SPEED
+                    && self.wedged(state)?
+                {
+                    // Speed that moves it nowhere is no slide: kept, it would refuse a wedge's jump.
+                    state.velocity = Vec3::ZERO;
+                }
+            }
+            Footing::Nothing
+                if drive.gravity
+                    && !self.legacy
+                    && start.y - self.center.y < SETTLE
+                    && self.wedged(state)? =>
+            {
+                // Nothing here is ground, and nothing lets it fall: level, as on another character's
+                // top, so that the stick moves it where there's room and a press always jumps out.
+                state.mode = GroundMode::Sliding;
+                state.ground_normal = Vec3::Y;
+                state.velocity = Vec3::ZERO;
             }
             Footing::Nothing => state.mode = GroundMode::Airborne,
         }
         Ok(())
+    }
+
+    /// Whether what a fall from here meets holds it up on all sides, as the rim of a hole narrower than
+    /// the capsule does. Swept with the skin, which catches on a rim the bare capsule would pass.
+    fn wedged(&mut self, state: &ControllerState) -> Result<bool, WorldError> {
+        let center = self.center;
+        let mut falling = ControllerState { mode: GroundMode::Airborne, velocity: Vec3::NEG_Y, ..*state };
+        let met = self.slide(&mut falling, Vec3::NEG_Y * self.profile.authored().skin, false)?;
+        self.place(center)?;
+        Ok(met.way_down().is_none())
+    }
+
+    /// Whether a slide or a fall is at rest though its speed or its mode says otherwise: with the stick let go,
+    /// a tick from here takes it nowhere, and it would stay for good. In a pit, sliding down the face under its
+    /// middle can press it into the crease of two others, short of where all three would hold it, with speed a
+    /// tick adds nothing to. In the air, what it meets can leave no way down where a fall from a hair above
+    /// finds one ([`Self::wedged`]). Only a press asks, and nothing is moved. While a stick is held this is
+    /// never rest, since a stick can hold it still on faces it would slide down, and jumping from there would
+    /// climb them.
+    fn rests(
+        &mut self,
+        state: &ControllerState,
+        drive: &ControllerDrive,
+        want: Vec3,
+        dt: f32,
+    ) -> Result<bool, WorldError> {
+        let let_go = drive.locomotion && want == Vec3::ZERO && drive.root_motion == Vec3::ZERO;
+        let airborne = state.mode == GroundMode::Airborne && state.traversal != TraversalMode::Gliding;
+        if self.legacy || !let_go || !(airborne || state.mode == GroundMode::Sliding) {
+            return Ok(false);
+        }
+        let start = self.center;
+        let mut next = *state;
+        if airborne {
+            air_velocity(&mut next, self.profile, want, drive.gravity, dt);
+        } else {
+            slide_velocity(&mut next, self.profile, want, drive.gravity, dt, self.legacy);
+        }
+        let motion = (state.velocity + next.velocity) * (0.5 * dt);
+        let met = self.slide(&mut next, motion, false)?;
+        let moved = self.center.distance(start);
+        self.place(start)?;
+        let held = if airborne {
+            // On ground it's about to land, as a spawn's first tick does: that comes first.
+            met.way_down().is_none() && !matches!(self.footing(0.0, 0.0)?, Footing::Ground { .. })
+        } else {
+            next.velocity.distance(state.velocity) <= STILL_SHARE * self.profile.authored().gravity * dt
+        };
+        Ok(held && moved <= STILL_SPEED * dt)
+    }
+
+    /// Whether only the stick keeps a slide from going on down: with it let go for [`LET_GO_TICKS`], it would be
+    /// sliding faster than [`CREEP_SPEED`], and not down on the ground yet. A press doesn't jump then, or pressing
+    /// again and again would climb a corner of two faces too steep to stand on. Whoever is wedged stays so with the
+    /// stick let go, and a press jumps. Down a crease that rises gently the slide can take seconds first: the stick
+    /// pulled out of it is quicker. Only a press asks, and nothing is moved.
+    fn held_up(&mut self, state: &ControllerState, dt: f32) -> Result<bool, WorldError> {
+        let steep = state.mode == GroundMode::Sliding && !self.profile.walkable(state.ground_normal);
+        if self.legacy || !steep {
+            return Ok(false);
+        }
+        let (start, drive) = (self.center, ControllerDrive::default());
+        let mut next = *state;
+        let mut halfway = start;
+        for tick in 0..LET_GO_TICKS {
+            if tick == LET_GO_TICKS / 2 {
+                halfway = self.center;
+            }
+            let (from, before) = (self.center, next.velocity);
+            if next.mode == GroundMode::Sliding {
+                slide_velocity(&mut next, self.profile, Vec3::ZERO, drive.gravity, dt, self.legacy);
+            } else {
+                air_velocity(&mut next, self.profile, Vec3::ZERO, drive.gravity, dt);
+            }
+            let motion = (before + next.velocity) * (0.5 * dt);
+            self.slide(&mut next, motion, false)?;
+            self.settle(&mut next, &drive, from, 0.0)?;
+            if next.mode == GroundMode::Grounded {
+                break;
+            }
+        }
+        // Over the second half, so neither the speed it had nor rounding far from the origin reads as a slide.
+        let moved = self.center.distance(halfway);
+        self.place(start)?;
+        let creep = CREEP_SPEED * 0.5 * f32::from(LET_GO_TICKS) * dt;
+        Ok(next.mode != GroundMode::Grounded && moved > creep)
     }
 
     /// Moves the feet by `drop` onto the ground. Down has been cast, so it's clear. Up happens when a
@@ -812,12 +979,74 @@ struct Planes {
 impl Planes {
     /// How far into a plane counts as rounding, in metres.
     const INTO: f32 = -1e-7;
+    /// A way down less steep than this is level, and one this little into a surface isn't blocked by it, as
+    /// a sweep passes what it only grazes (about 0.06°).
+    const LEVEL: f32 = 1e-3;
+    /// A surface facing up less than this is a wall, but for rounding: nothing rests on it.
+    const UPRIGHT: f32 = 1e-5;
 
     fn push(&mut self, normal: Vec3) {
         if self.len < self.normals.len() {
             self.normals[self.len] = normal;
             self.len += 1;
         }
+    }
+
+    /// The steepest way down these surfaces leave open, and whether it's along just one of them rather
+    /// than straight down or down the crease of two. None if they hold up whatever rests on them.
+    fn way_down(&self) -> Option<(Vec3, bool)> {
+        let planes = &self.normals[..self.len];
+        let mut steepest: Option<(Vec3, bool)> = None;
+        let mut consider = |way: Vec3, along_one: bool| {
+            let way = way.normalize_or_zero();
+            let open = way.y < -Self::LEVEL && planes.iter().all(|plane| way.dot(*plane) > -Self::LEVEL);
+            if open && steepest.is_none_or(|(other, _)| way.y < other.y) {
+                steepest = Some((way, along_one));
+            }
+        };
+        consider(Vec3::NEG_Y, false);
+        for (at, plane) in planes.iter().enumerate() {
+            consider(*plane * plane.y - Vec3::Y, true);
+            for other in &planes[..at] {
+                let crease = plane.cross(*other);
+                consider(if crease.y > 0.0 { -crease } else { crease }, false);
+            }
+        }
+        steepest
+    }
+
+    /// `before` and `aimed`, a tick's velocities before it met these surfaces, without the push that
+    /// holds its fall up on them, if one does. The push is what the tick added between the two: the speed it
+    /// came with isn't one while it still gets it somewhere, since a few ticks spend it. `moved` is how far
+    /// the tick got, in `dt` seconds.
+    fn unheld(&self, before: Vec3, aimed: Vec3, moved: Vec3, dt: f32) -> Option<(Vec3, Vec3)> {
+        if aimed.y >= 0.0 || moved.y <= -SETTLE {
+            return None;
+        }
+        let (down, along_one) = self.way_down()?;
+        if self.normals[..self.len].iter().all(|normal| normal.y < Self::UPRIGHT) {
+            // Nothing here holds a fall up. At the top of a jump it has only yet to begin.
+            return None;
+        }
+        if along_one {
+            // Enough of a push to leave no more than rounding of the fall down the surface.
+            let into = horizontal(-down)?;
+            let push = aimed.dot(into) - before.dot(into).max(0.0);
+            let fall = before.y - aimed.y;
+            let held = push > 0.0 && RISING - push * down.dot(into) > -down.y * fall;
+            return (held && moved.dot(into) < SETTLE).then(|| {
+                let before = before - into * before.dot(into).max(0.0);
+                (before, aimed - into * (aimed.dot(into) - before.dot(into)).max(0.0))
+            });
+        }
+        // Between surfaces any push turns off one into another, so none of it is left once it's more than
+        // what the tick came with, or the tick got nowhere, which spends nothing.
+        let spends = moved.length() > STILL_SPEED * dt;
+        if spends && flat(aimed - before).length_squared() <= flat(before).length_squared() {
+            return None;
+        }
+        let kept = horizontal(down).map_or(Vec3::ZERO, |out| out * before.dot(out).max(0.0));
+        Some((kept.with_y(before.y), kept.with_y(aimed.y)))
     }
 
     /// What's left of `motion` after meeting a surface facing `normal`: along it, or in the crease
@@ -875,12 +1104,57 @@ fn move_towards_scalar(from: f32, to: f32, max_step: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use sapphire_physics::{ColliderId, Shape, StaticCollider, StaticShape};
+
+    use super::super::ControllerProfile;
     use super::*;
 
     #[test]
     fn a_slide_keeps_what_runs_along_the_surface() {
         let mut planes = Planes::default();
         assert_eq!(planes.clip(Vec3::new(3.0, 0.0, -4.0), Vec3::Z), Vec3::new(3.0, 0.0, 0.0));
+    }
+
+    /// A square hole a little narrower than the capsule, with nothing under it, holds a character in the air. A
+    /// press jumps from there, but not in a recording on the old timing, where it didn't.
+    #[test]
+    fn a_recording_on_the_old_timing_keeps_its_refused_jump() {
+        let edge = |(id, way): (u32, Vec3)| StaticCollider {
+            id: ColliderId(id),
+            shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(2.0, 0.5, 2.0) }),
+            pose: Pose::at(way * 2.25 - Vec3::Y * 0.5),
+            memberships: Group::World.mask(),
+        };
+        let hole = [(1, Vec3::X), (2, Vec3::NEG_X), (3, Vec3::Z), (4, Vec3::NEG_Z)].map(edge);
+        let profile = ResolvedProfile::new(&ControllerProfile::default()).unwrap();
+        let (body, feet) = (BodyId(1), Vec3::Y * 0.5);
+        for (legacy, jumps) in [(true, false), (false, true)] {
+            let mut world = PhysicsWorld::new(hole.to_vec(), 1).unwrap();
+            world.add_body(profile.body(body, feet, 0.0)).unwrap();
+            let mut transform = ActorTransform { position: feet, yaw: 0.0 };
+            let mut state = ControllerState::default();
+            let mut context = StepContext { legacy, ..StepContext::default() };
+            for jump in [false; 120].into_iter().chain([true]) {
+                let input = ControllerInput { jump, ..ControllerInput::default() };
+                let tick = SimDuration::from_ticks(1);
+                let stepped = step_counting(
+                    &mut world,
+                    body,
+                    &mut transform,
+                    &mut state,
+                    &profile,
+                    &input,
+                    tick,
+                    &mut context,
+                );
+                stepped.unwrap();
+            }
+            assert_eq!(
+                state.events.jumped, jumps,
+                "legacy {legacy}: {:?} at {}",
+                state.mode, transform.position
+            );
+        }
     }
 
     /// Into a corner of walls facing +x and +z: along the first would run back into the second, so
@@ -917,6 +1191,21 @@ mod tests {
         let (sin, cos) = det::sin_cos(30.0_f32.to_radians());
         let on_slope = along_ground(Vec3::X, 1.0, Vec3::new(-sin, cos, 0.0));
         assert!((on_slope - Vec3::new(cos, sin, 0.0)).length() < 1e-6, "{on_slope}");
+    }
+
+    /// A run at 6 m/s that has just reached a face of 60 degrees, straight into it.
+    #[test]
+    fn a_run_onto_a_steep_face_isnt_thrown_up_it() {
+        let profile = ResolvedProfile::new(&ControllerProfile::default()).unwrap();
+        let (sin, cos) = det::sin_cos(60.0_f32.to_radians());
+        let mut state = ControllerState {
+            mode: GroundMode::Sliding,
+            velocity: Vec3::X * 6.0,
+            ground_normal: Vec3::new(-sin, cos, 0.0),
+            ..ControllerState::default()
+        };
+        slide_velocity(&mut state, &profile, Vec3::X * 6.0, true, 1.0 / 60.0, false);
+        assert!(state.velocity.y <= RISING, "{}", state.velocity);
     }
 
     #[test]

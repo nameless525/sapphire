@@ -1186,7 +1186,12 @@ fn end_running(
     let Some(mv) = stage.library.get(running.at) else { return };
     let previous = (!running.fresh).then(|| runner.cursor.since(running.started_at));
     let stretch = ending(previous, at.since(running.started_at));
+    let flight = stage.output.flight;
     read_stretch(stage, mv, &mut running, stretch);
+    if stretch.end() <= previous.unwrap_or(SimDuration::ZERO) {
+        // Cut where it was last read, it did nothing of this step, which is all the next move's to drive.
+        stage.output.flight = flight;
+    }
     runner.running = Some(running);
 }
 

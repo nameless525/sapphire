@@ -127,13 +127,16 @@ mod ground;
 mod maths;
 mod profile;
 mod reactions;
+mod rig;
 
 pub use fall::{DeathFall, DeathFallError, RagdollThrow};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
+pub use maths::{held, spin};
 pub use profile::{
     BodyShape, JointLimit, MAX_RAGDOLL_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
 };
 pub use reactions::{RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
+pub use rig::{RagdollMotion, RagdollRest, RagdollRig, RagdollStart};
 pub use sapphire_assets::ragdoll::{
     ArchivedCookedRagdoll, CookedRagdoll, RAGDOLL_DOCUMENT_EXTENSION, RAGDOLL_EXTENSION, RagdollOverride,
 };
@@ -141,14 +144,11 @@ pub use sapphire_assets::ragdoll::{
 use std::f32::consts::FRAC_PI_2;
 
 use sapphire_body_pose::{CharacterPose, Transform};
-use sapphire_math::det::{
-    exp, max, min, quat_angle_between, quat_conjugate, quat_from_mat3, quat_mul, quat_nlerp, quat_normalize,
-    quat_rotate, wrap_angle,
-};
-use sapphire_math::{Mat3, Mat4, Quat, Vec3};
+use sapphire_math::det::{max, min, quat_angle_between, quat_conjugate, quat_nlerp, quat_rotate, wrap_angle};
+use sapphire_math::{Mat4, Quat, Vec3};
 
 use self::ground::on_segment;
-use self::maths::{Frame, angle_about, angle_between, rotate_about, spin, turned, unit};
+use self::maths::{angle_about, angle_between, rotate_about, turned, unit};
 
 /// Gravity, in metres a second squared, down the world's −Y.
 pub const GRAVITY: f32 = 9.81;
@@ -157,7 +157,8 @@ pub const GRAVITY: f32 = 9.81;
 pub const POWERED_ITERATIONS: u32 = 2;
 /// The longest frame a ragdoll steps: a longer one steps this long.
 pub const MAX_FRAME_SECONDS: f32 = 1.0 / 15.0;
-const MIN_FRAME_SECONDS: f32 = f32::EPSILON;
+/// The shortest: less counts as no time.
+pub const MIN_FRAME_SECONDS: f32 = f32::EPSILON;
 /// How far every body may go, in metres, and turn, in radians, over how long in the owner clock's seconds,
 /// for a ragdoll to sleep.
 pub const SLEEP_DRIFT: f32 = 0.01;
@@ -185,19 +186,19 @@ pub const MAX_RAGDOLL_ITERATIONS: u32 = 4;
 
 /// The fastest a body moves and turns: a pose's velocity is held to it at the start, and so is every
 /// sub-step's.
-const MAX_SPEED: f32 = 12.0;
-const MAX_SPIN: f32 = 30.0;
+pub const MAX_SPEED: f32 = 12.0;
+pub const MAX_SPIN: f32 = 30.0;
 /// Friction against the ground, static and moving, and the bounce of a landing faster than a sub-step's
 /// worth of gravity's pull.
 const STATIC_FRICTION: f32 = 0.7;
-const DYNAMIC_FRICTION: f32 = 0.5;
-const RESTITUTION: f32 = 0.05;
+pub const DYNAMIC_FRICTION: f32 = 0.5;
+pub const RESTITUTION: f32 = 0.05;
 /// How quickly a joint's two bodies come to turn alike, and a body to stop moving and turning, a second;
 /// and how quickly a body touching the ground stops turning, since nothing else stops a capsule rolling.
-const JOINT_DAMPING: f32 = 2.0;
-const LINEAR_DAMPING: f32 = 0.05;
-const ANGULAR_DAMPING: f32 = 0.5;
-const ROLLING_DAMPING: f32 = 6.0;
+pub const JOINT_DAMPING: f32 = 2.0;
+pub const LINEAR_DAMPING: f32 = 0.05;
+pub const ANGULAR_DAMPING: f32 = 0.5;
+pub const ROLLING_DAMPING: f32 = 6.0;
 /// The least of a body's moments of inertia, as a share of its greatest: a thin capsule turns about its
 /// length no faster than this lets it.
 const LEAST_INERTIA: f32 = 0.3;
@@ -207,8 +208,6 @@ const LEAST_INERTIA: f32 = 0.3;
 const REACH: f32 = 0.05;
 /// The most contacts a sub-step holds; past it, contacts are counted (`contacts_dropped`) and left out.
 const MAX_CONTACTS: usize = 192;
-/// No body index: a joint no body drives.
-const NONE: u16 = u16::MAX;
 
 /// How finely a ragdoll is stepped: a tier's (spec §5.13; the stage sets it through `set_motion_tier`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,11 +294,6 @@ struct Body {
     inverse_inertia: Vec3,
     /// Its shape in metres.
     shape: BodyShape,
-    /// Its frame's scale: the world's metres to the model's units.
-    scale: f32,
-    /// Where it lay as the ragdoll last began to keep still.
-    still_position: Vec3,
-    still_rotation: Quat,
 }
 
 impl Body {
@@ -345,14 +339,6 @@ impl Body {
     fn point_before(&self, point: Vec3) -> Vec3 {
         self.before_position + quat_rotate(self.before_rotation, point)
     }
-
-    /// Its probe points' reach from its middle: the furthest any point of it lies.
-    fn reach(&self) -> f32 {
-        match self.shape {
-            BodyShape::Capsule { half_height, radius } => half_height + radius,
-            BodyShape::Box { half_extents } => half_extents.length(),
-        }
-    }
 }
 
 /// A joint as the solver holds it: the profile's, with its anchors in metres.
@@ -390,24 +376,11 @@ struct Contact {
 /// only the room its pools had, so its first frame may grow them: make each character's with `new`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ragdoll {
-    /// The profile's bodies, for their joints and offsets, their shapes in their joints' frames at rest, and
-    /// its joints, with their anchors in the bodies' own.
-    profile: Vec<RagdollBody>,
-    profile_joints: Vec<RagdollJoint>,
+    rig: RagdollRig,
+    rest: RagdollRest,
+    /// These, their targets and their histories use world axes about the rig's origin.
     bodies: Vec<Body>,
     joints: Vec<Joint>,
-    /// Each skeleton joint's parent, or [`NONE`], and the body that drives it, or [`NONE`].
-    parents: Vec<u16>,
-    driven: Vec<u16>,
-    /// The pose it started from, which the joints no body drives keep.
-    locals: Vec<Transform>,
-    /// Scratch: each joint's frame in the model's space, as a pose is read or written.
-    model: Vec<Frame>,
-    before: Vec<Frame>,
-    /// Fixed for a fall. Bodies, targets and their histories use world axes about this point.
-    origin: Vec3,
-    /// The model's frame relative to `origin`.
-    place: Frame,
     contacts: Vec<Contact>,
     /// The frame's body and shape pairs, sized at [`Ragdoll::new`] for every body against every shape a
     /// ground holds ([`MAX_GROUND_SHAPES`]), so none is ever left out: 1,792 for the humanoid's 14
@@ -419,18 +392,6 @@ pub struct Ragdoll {
     /// [`MAX_GROUND_SHAPES`]) pairs are counted (`pairs_dropped`) and left out.
     pair_limit: usize,
     started: bool,
-    asleep: bool,
-    /// How long every body has kept within sleep's reach of where it lay, in the owner clock's seconds.
-    calm: f32,
-    /// How long it has lain on the ground since it started, was thrown or last left it, in the owner
-    /// clock's seconds: frames on which a contact pushed.
-    grounded: f32,
-    /// How long since a contact last pushed, in the owner clock's seconds.
-    aloft: f32,
-    /// Whether a contact pushed in its last frame: only then does it settle.
-    touching: bool,
-    /// Each body's drive group (M6 A12), read from the rest pose at [`Self::new`].
-    groups: Vec<BodyGroup>,
     /// While powered, the drives by group: see the module docs.
     powered: Option<[RagdollDrive; 3]>,
     /// Each body's target relative to the origin, as the last [`Self::drive_toward`] set it, and as the frame
@@ -449,13 +410,9 @@ impl Ragdoll {
     /// A ragdoll of `profile` for characters posed as `pose` is, not yet started. Allocates; nothing
     /// after it does.
     pub fn new(profile: &RagdollProfile, pose: &CharacterPose) -> Result<Self, RagdollError> {
-        let joints = pose.joint_count();
-        profile.check(joints)?;
-        let pair_limit = profile.bodies.len() * MAX_GROUND_SHAPES;
-        let mut driven = vec![NONE; joints];
-        for (index, body) in profile.bodies.iter().enumerate() {
-            driven[usize::from(body.joint)] = index as u16;
-        }
+        let rig = RagdollRig::new(profile, pose)?;
+        let bodies = profile.bodies.len();
+        let pair_limit = bodies * MAX_GROUND_SHAPES;
         let rest_body = Body {
             position: Vec3::ZERO,
             rotation: Quat::IDENTITY,
@@ -466,56 +423,11 @@ impl Ragdoll {
             inverse_mass: 0.0,
             inverse_inertia: Vec3::ZERO,
             shape: BodyShape::Box { half_extents: Vec3::ONE },
-            scale: 1.0,
-            still_position: Vec3::ZERO,
-            still_rotation: Quat::IDENTITY,
         };
-        // Each body's group, from where it lies at rest against the root.
-        let mut model = vec![Frame::IDENTITY; joints];
-        let parents: Vec<u16> =
-            (0..joints).map(|joint| pose.parent(joint).map_or(NONE, |parent| parent as u16)).collect();
-        walk(&parents, pose.rest(), &mut model);
-        let middle = |body: &RagdollBody| {
-            model[usize::from(body.joint)].compose(&Frame::rigid(body.offset, body.turn)).position
-        };
-        // A profile's shapes are in the model's units and a body's scale is its joint's, which a skeleton
-        // authored in centimetres scales: each shape goes into its joint's frame, where the scale undoes it.
-        // One within rounding of 1, as an exporter leaves, stays as it is, and so does the fall to the bit.
-        let in_joint = |body: &RagdollBody| {
-            let scale = model[usize::from(body.joint)].scale;
-            let undo = if scale.is_normal() && (scale - 1.0).abs() > 1e-5 { 1.0 / scale } else { 1.0 };
-            RagdollBody { shape: body.shape.scaled(undo), ..*body }
-        };
-        let root = &profile.bodies[0];
-        let (root_middle, half_width) = (
-            middle(root),
-            match root.shape {
-                BodyShape::Box { half_extents } => half_extents.x,
-                BodyShape::Capsule { radius, .. } => radius,
-            },
-        );
-        let groups = profile
-            .bodies
-            .iter()
-            .enumerate()
-            .map(|(index, body)| {
-                let at = middle(body) - root_middle;
-                if index == 0 {
-                    BodyGroup::Torso
-                } else if at.x.abs() > half_width {
-                    BodyGroup::Arms
-                } else if at.y < 0.0 {
-                    BodyGroup::Legs
-                } else {
-                    BodyGroup::Torso
-                }
-            })
-            .collect();
-        let bodies = profile.bodies.len();
         Ok(Self {
-            profile: profile.bodies.iter().map(in_joint).collect(),
-            profile_joints: profile.joints.clone(),
-            bodies: vec![rest_body; profile.bodies.len()],
+            rig,
+            rest: RagdollRest::new(bodies),
+            bodies: vec![rest_body; bodies],
             joints: profile
                 .joints
                 .iter()
@@ -531,23 +443,10 @@ impl Ragdoll {
                     limit: joint.limit,
                 })
                 .collect(),
-            parents,
-            driven,
-            locals: pose.rest().to_vec(),
-            model: vec![Frame::IDENTITY; joints],
-            before: vec![Frame::IDENTITY; joints],
-            origin: Vec3::ZERO,
-            place: Frame::IDENTITY,
             contacts: Vec::with_capacity(MAX_CONTACTS),
             pairs: Vec::with_capacity(pair_limit),
             pair_limit,
             started: false,
-            asleep: false,
-            calm: 0.0,
-            grounded: 0.0,
-            aloft: 0.0,
-            touching: false,
-            groups,
             powered: None,
             targets: vec![(Vec3::ZERO, Quat::IDENTITY); bodies],
             targets_from: vec![(Vec3::ZERO, Quat::IDENTITY); bodies],
@@ -574,55 +473,22 @@ impl Ragdoll {
         world_from_model: &Mat4,
         before_world_from_model: &Mat4,
     ) {
-        // A gravity step can be only a few micrometres. Compose both poses near zero
-        // before differencing them, keeping near-origin placements in their original frame.
-        // Eight-metre cells leave at most four metres on each axis at the start.
-        self.origin = (world_from_model.w_axis.truncate() / 8.0).round() * 8.0;
-        self.place_at(world_from_model);
-        let mut placed_before = frame_of(before_world_from_model);
-        placed_before.position -= self.origin;
-        self.locals.copy_from_slice(now);
-        walk(&self.parents, now, &mut self.model);
-        walk(&self.parents, before, &mut self.before);
-        for (index, (body, profile)) in self.bodies.iter_mut().zip(&self.profile).enumerate() {
-            let offset = Frame::rigid(profile.offset, profile.turn);
-            let joint = usize::from(profile.joint);
-            let frame = self.place.compose(&self.model[joint]).compose(&offset);
-            let was = placed_before.compose(&self.before[joint]).compose(&offset);
-            let scale = frame.scale;
-            let shape = profile.shape.scaled(scale);
-            let moving = seconds >= MIN_FRAME_SECONDS && seconds.is_finite();
-            *body = Body {
-                position: frame.position,
-                rotation: frame.rotation,
-                before_position: frame.position,
-                before_rotation: frame.rotation,
-                velocity: if moving {
-                    held((frame.position - was.position) / seconds, MAX_SPEED)
-                } else {
-                    Vec3::ZERO
-                },
-                spin: if moving {
-                    held(spin(was.rotation, frame.rotation, seconds), MAX_SPIN)
-                } else {
-                    Vec3::ZERO
-                },
-                inverse_mass: 1.0 / profile.mass,
-                inverse_inertia: inverse_inertia(shape, profile.mass),
-                shape,
-                scale,
-                still_position: frame.position,
-                still_rotation: frame.rotation,
+        self.rig.start((now, before, seconds), world_from_model, before_world_from_model, |index, start| {
+            self.bodies[index] = Body {
+                position: start.position,
+                rotation: start.rotation,
+                before_position: start.position,
+                before_rotation: start.rotation,
+                velocity: start.velocity,
+                spin: start.spin,
+                inverse_mass: start.inverse_mass,
+                inverse_inertia: start.inverse_inertia,
+                shape: start.shape,
             };
-            debug_assert!(
-                index < usize::from(u8::MAX),
-                "the profile's check holds the bodies to its maximum"
-            );
-        }
+        });
         // The joints' anchors in metres, by their bodies' scales.
-        for (joint, profile) in self.joints.iter_mut().zip(&self.profile_joints) {
-            joint.anchor_in_parent = profile.anchor_in_parent * self.bodies[joint.parent].scale;
-            joint.anchor_in_child = profile.anchor_in_child * self.bodies[joint.child].scale;
+        for (index, joint) in self.joints.iter_mut().enumerate() {
+            [joint.anchor_in_parent, joint.anchor_in_child] = self.rig.anchors(index);
         }
         self.started = true;
         self.powered = None;
@@ -649,38 +515,8 @@ impl Ragdoll {
             *from = *target;
         }
         self.target_motion.fill((Vec3::ZERO, Vec3::ZERO));
-        // What each joint's child carries about its anchor: every body below it, by its mass and where it
-        // lies, summed from the leaves up (joints come parent before child). Positions are taken from the
-        // root body's, so a fight a kilometre from the zone's origin sums the same metres as one beside it
-        // (in the world's, the parallel-axis terms cancel in `f32`).
-        let origin = self.bodies[0].position;
-        let mut mass = [0.0_f32; MAX_RAGDOLL_BODIES];
-        let mut moment = [Vec3::ZERO; MAX_RAGDOLL_BODIES];
-        let mut square = [0.0_f32; MAX_RAGDOLL_BODIES];
-        for (index, (body, profile)) in self.bodies.iter().zip(&self.profile).enumerate() {
-            let position = body.position - origin;
-            mass[index] = profile.mass;
-            moment[index] = position * profile.mass;
-            // A scalar drive represents all axes. Add the mean principal moment
-            // to the point-mass term so a body centred on its anchor still turns.
-            let moments = principal_moments(body.shape, profile.mass);
-            let centered = (moments.x + moments.y + moments.z) / 3.0;
-            square[index] = position.length_squared() * profile.mass + centered;
-        }
-        for joint in self.joints.iter().rev() {
-            let (parent, child) = (joint.parent, joint.child);
-            mass[parent] += mass[child];
-            moment[parent] += moment[child];
-            square[parent] += square[child];
-        }
-        for (inertia, joint) in self.drive_inertia.iter_mut().zip(&self.joints) {
-            let anchor = self.bodies[joint.parent].point(joint.anchor_in_parent) - origin;
-            let child = joint.child;
-            *inertia = max(
-                square[child] - 2.0 * anchor.dot(moment[child]) + mass[child] * anchor.length_squared(),
-                1e-4,
-            );
-        }
+        let bodies = &self.bodies;
+        self.rig.carried(|index| (bodies[index].position, bodies[index].rotation), &mut self.drive_inertia);
     }
 
     /// Whether it is powered: started by [`Self::start_powered`] and not let loose since.
@@ -693,16 +529,7 @@ impl Ragdoll {
     /// of the character it was made for, placed at `world_from_model`. The joints no body drives take the
     /// target's turns as they are, so a hand or a toe plays what the target does. Allocates nothing.
     pub fn drive_toward(&mut self, target: &[Transform], world_from_model: &Mat4) {
-        self.place_at(world_from_model);
-        self.locals.copy_from_slice(target);
-        walk(&self.parents, target, &mut self.before);
-        for (body, profile) in self.targets.iter_mut().zip(&self.profile) {
-            let frame = self
-                .place
-                .compose(&self.before[usize::from(profile.joint)])
-                .compose(&Frame::rigid(profile.offset, profile.turn));
-            *body = (frame.position, frame.rotation);
-        }
+        self.rig.aim(target, world_from_model, |index, place| self.targets[index] = place);
     }
 
     /// A blow on a powered ragdoll: every torso body but the root (the spine, the chest, the head) moves at
@@ -711,7 +538,7 @@ impl Ragdoll {
     pub fn strike(&mut self, velocity: Vec3, spin: Vec3) {
         let pivot = self.bodies[0].position;
         for (index, body) in self.bodies.iter_mut().enumerate().skip(1) {
-            if self.groups[index] != BodyGroup::Torso {
+            if self.rig.groups()[index] != BodyGroup::Torso {
                 continue;
             }
             body.velocity = held(body.velocity + velocity + spin.cross(body.position - pivot), MAX_SPEED);
@@ -726,9 +553,9 @@ impl Ragdoll {
             return;
         }
         let root = &mut self.bodies[0];
-        let mass = self.profile[0].mass;
+        let mass = self.rig.bodies()[0].mass;
         root.inverse_mass = 1.0 / mass;
-        root.inverse_inertia = inverse_inertia(root.shape, mass);
+        root.inverse_inertia = root.shape.inverse_inertia(mass);
         self.wake();
     }
 
@@ -751,20 +578,12 @@ impl Ragdoll {
     /// Each body's drive group, in the profile's order.
     #[must_use]
     pub fn groups(&self) -> &[BodyGroup] {
-        &self.groups
+        self.rig.groups()
     }
 
     /// Awake, and on the ground for no time yet: what a start and a throw leave it.
     fn wake(&mut self) {
-        self.asleep = false;
-        self.calm = 0.0;
-        self.grounded = 0.0;
-        self.aloft = 0.0;
-        self.touching = false;
-        for body in &mut self.bodies {
-            body.still_position = body.position;
-            body.still_rotation = body.rotation;
-        }
+        self.rest.wake(self.bodies.iter().map(|body| (body.position, body.rotation)));
     }
 
     /// Adds a blow's `velocity` and `spin` to the whole ragdoll as one rigid thing: each body moves at
@@ -790,7 +609,7 @@ impl Ragdoll {
     /// Nothing moves before a start, while it sleeps or when no time passes. Allocates nothing.
     pub fn update(&mut self, seconds: f32, ground: &RagdollGround, quality: RagdollQuality) -> RagdollWork {
         let mut work = RagdollWork { bodies: self.bodies.len() as u32, ..RagdollWork::default() };
-        if !self.started || self.asleep || seconds.is_nan() || seconds < MIN_FRAME_SECONDS {
+        if !self.started || self.rest.is_asleep() || seconds.is_nan() || seconds < MIN_FRAME_SECONDS {
             return work;
         }
         let mut quality = quality.held();
@@ -807,8 +626,7 @@ impl Ragdoll {
         work.shapes_dropped = ground.dropped();
         self.find_pairs(ground, seconds, &mut work);
         // How hard it settles this frame: nothing until it has lain on the ground a while, nor off it.
-        let ramp = min(max((self.grounded - SETTLE_AFTER) / SETTLE_RAMP, 0.0), 1.0);
-        let settling = if self.touching && self.powered.is_none() { SETTLE_DAMPING * ramp } else { 0.0 };
+        let settling = if self.powered.is_none() { self.rest.settling() } else { 0.0 };
         // The target's own motion over the frame, which the drives' damping leaves be.
         if self.powered.is_some() {
             for ((motion, from), to) in
@@ -876,52 +694,25 @@ impl Ragdoll {
             }
             // Only a free approach has velocities independent of recent
             // projection. Keep the established settling response once supported.
-            self.solve_velocities(step, settling, !self.touching && !pushing);
+            self.solve_velocities(step, settling, !self.rest.touching && !pushing);
             pushing |= self.contacts.iter().any(|contact| contact.pushed > 0.0);
         }
-        self.touching = pushing;
         if self.powered.is_some() {
+            self.rest.touching = pushing;
             // A powered ragdoll follows its target, frame by frame, and never settles or sleeps.
             self.targets_from.copy_from_slice(&self.targets);
             return work;
         }
-        if pushing {
-            self.grounded += seconds;
-            self.aloft = 0.0;
-        } else {
-            self.aloft += seconds;
-            if self.aloft >= AIRBORNE_RESET {
-                self.grounded = 0.0;
-            }
-        }
-        // Still: every body within reach of where it lay as the stillness began, or it begins again here.
-        let near = cos_half(SLEEP_TURN);
-        let still = self.bodies.iter().all(|body| {
-            let [a, b] = [body.rotation, body.still_rotation];
-            let alike = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-            (body.position - body.still_position).length_squared() < SLEEP_DRIFT * SLEEP_DRIFT
-                && (alike >= near || -alike >= near)
-        });
-        if still && pushing {
-            self.calm += seconds;
-        } else {
-            self.calm = 0.0;
-            for body in &mut self.bodies {
-                body.still_position = body.position;
-                body.still_rotation = body.rotation;
-            }
-        }
-        let settled = pushing
-            && (self.grounded >= SETTLE_LIMIT
-                || self.grounded >= SETTLE_AFTER + SETTLE_RAMP
-                    && self.bodies.iter().all(|body| {
-                        body.velocity.length_squared() < SETTLED_SPEED * SETTLED_SPEED
-                            && body.spin.length_squared() < SETTLED_SPIN * SETTLED_SPIN
-                    }));
-        if self.calm >= SLEEP_SECONDS || settled {
-            self.asleep = true;
-            work.slept = true;
-        }
+        work.slept = self.rest.frame(
+            seconds,
+            pushing,
+            self.bodies.iter().map(|body| RagdollMotion {
+                position: body.position,
+                rotation: body.rotation,
+                velocity: body.velocity,
+                spin: body.spin,
+            }),
+        );
         work
     }
 
@@ -954,9 +745,9 @@ impl Ragdoll {
     fn find_pairs(&mut self, ground: &RagdollGround, seconds: f32, work: &mut RagdollWork) {
         self.pairs.clear();
         for (index, body) in self.bodies.iter().enumerate() {
-            let (low, high) = swept_box(body, seconds);
+            let (low, high) = body.shape.swept_box(body.position, body.velocity, seconds);
             for shape in 0..ground.shapes().len() {
-                if ground.may_touch(shape, low + self.origin, high + self.origin) {
+                if ground.may_touch(shape, low + self.rig.origin(), high + self.rig.origin()) {
                     if self.pairs.len() < self.pair_limit {
                         self.pairs.push((index as u8, shape as u16));
                     } else {
@@ -974,7 +765,7 @@ impl Ragdoll {
         let from = self.contacts.len();
         for &(index, shape_index) in &self.pairs {
             let body = &self.bodies[usize::from(index)];
-            let shape = ground.shapes()[usize::from(shape_index)].relative_to(self.origin);
+            let shape = ground.shapes()[usize::from(shape_index)].relative_to(self.rig.origin());
             let mut probe = |point: Vec3, radius: f32| {
                 let at = body.point(point);
                 let came_from = body.point_before(point);
@@ -1109,7 +900,7 @@ impl Ragdoll {
     /// drive's angular frequency squared times what the body carries about its joint's anchor.
     fn solve_drive(&mut self, index: usize, drives: &[RagdollDrive; 3], step: f32, along: f32) {
         let joint = self.joints[index];
-        let drive = drives[self.groups[joint.child].index()];
+        let drive = drives[self.rig.groups()[joint.child].index()];
         let wanted = quat_nlerp(self.targets_from[joint.child].1, self.targets[joint.child].1, along);
         let lambda = self.lambdas[index];
         let child = &mut self.bodies[joint.child];
@@ -1134,7 +925,7 @@ impl Ragdoll {
     /// Pushes contact `index`'s probe out of its shape, with static friction against sliding.
     fn solve_contact(&mut self, index: usize, ground: &RagdollGround) {
         let contact = self.contacts[index];
-        let shape = ground.shapes()[usize::from(contact.shape)].relative_to(self.origin);
+        let shape = ground.shapes()[usize::from(contact.shape)].relative_to(self.rig.origin());
         let body = &mut self.bodies[usize::from(contact.body)];
         let at = body.point(contact.point);
         let side = body.before_position;
@@ -1231,8 +1022,8 @@ impl Ragdoll {
             // share, the exact decay of 2ζω over the sub-step, so a second damps the same however many
             // sub-steps cut it (an explicit 2ζωh damped a phone's 30 Hz frame twice as hard as 60 Hz's).
             for joint in &self.joints {
-                let drive = drives[self.groups[joint.child].index()];
-                let share = damping_share(drive, step);
+                let drive = drives[self.rig.groups()[joint.child].index()];
+                let share = drive.damping_share(step);
                 let (velocity, spin_of) = self.target_motion[joint.child];
                 let child = &mut self.bodies[joint.child];
                 child.velocity -= (child.velocity - velocity) * share;
@@ -1257,43 +1048,21 @@ impl Ragdoll {
     /// drives turns as the body does, the root's moves with it too, and every other joint keeps the pose it
     /// started from. Before a start it writes that pose. Allocates nothing.
     pub fn write_pose(&mut self, locals: &mut [Transform]) {
-        let undo = self.place.inverse();
-        for joint in 0..self.locals.len() {
-            let parent = match self.parents[joint] {
-                NONE => Frame::IDENTITY,
-                parent => self.model[usize::from(parent)],
-            };
-            let mut local = self.locals[joint];
-            let body = self.driven[joint];
-            if body != NONE && self.started {
-                let index = usize::from(body);
-                let (state, profile) = (&self.bodies[index], &self.profile[index]);
-                let offset = Frame::rigid(profile.offset, profile.turn).inverse();
-                let world = Frame { position: state.position, rotation: state.rotation, scale: state.scale };
-                let model = undo.compose(&world).compose(&offset);
-                let undo_parent = quat_conjugate(parent.rotation);
-                local.rotation = quat_normalize(quat_mul(undo_parent, model.rotation));
-                if index == 0 {
-                    local.translation =
-                        quat_rotate(undo_parent, model.position - parent.position) / parent.scale;
-                }
-            }
-            self.model[joint] = parent.then(&local);
-            locals[joint] = local;
-        }
+        let bodies = &self.bodies;
+        let body = |index: usize| (bodies[index].position, bodies[index].rotation);
+        self.rig.write_pose(self.started.then_some(body), locals);
     }
 
     /// Places the character it poses at `world_from_model` from now on, as it is drawn: [`Self::write_pose`]
     /// writes the bones against it, so the pose stays where the bodies lie however the character moves.
     pub fn place_at(&mut self, world_from_model: &Mat4) {
-        self.place = frame_of(world_from_model);
-        self.place.position -= self.origin;
+        self.rig.place_at(world_from_model);
     }
 
     /// Whether it has stopped: it steps nothing until it starts again.
     #[must_use]
     pub fn is_asleep(&self) -> bool {
-        self.asleep
+        self.rest.is_asleep()
     }
 
     /// Whether it has started since it was made.
@@ -1305,19 +1074,19 @@ impl Ragdoll {
     /// How many joints the skeleton it was made for has: the pose it reads and writes.
     #[must_use]
     pub fn joint_count(&self) -> usize {
-        self.parents.len()
+        self.rig.joint_count()
     }
 
     /// Its bodies' middles and turns, in the world's space, in the profile's order.
     pub fn bodies(&self) -> impl ExactSizeIterator<Item = (Vec3, Quat)> + '_ {
-        self.bodies.iter().map(|body| (self.origin + body.position, body.rotation))
+        self.bodies.iter().map(|body| (self.rig.origin() + body.position, body.rotation))
     }
 
     /// The box round its bodies, in the world's space: what a stage gathers ground under.
     #[must_use]
     pub fn bounds(&self) -> (Vec3, Vec3) {
-        let (low, high) = self.bounds_by(Body::reach);
-        (low + self.origin, high + self.origin)
+        let (low, high) = self.bounds_by(|body| body.shape.reach());
+        (low + self.rig.origin(), high + self.rig.origin())
     }
 
     /// The box every shape its next frame of `seconds` might meet lies in: each body's box from where
@@ -1329,18 +1098,18 @@ impl Ragdoll {
         let (low, high) = self.bodies.iter().fold(
             (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             |(low, high), body| {
-                let (a, b) = swept_box(body, seconds);
+                let (a, b) = body.shape.swept_box(body.position, body.velocity, seconds);
                 (low.min(a), high.max(b))
             },
         );
-        (low + self.origin, high + self.origin)
+        (low + self.rig.origin(), high + self.rig.origin())
     }
 
     /// How long it has gone without a contact pushing, in seconds of the owner's clock: in the air, or
     /// falling past everything.
     #[must_use]
     pub fn seconds_aloft(&self) -> f32 {
-        self.aloft
+        self.rest.seconds_aloft()
     }
 
     fn bounds_by(&self, reach: impl Fn(&Body) -> f32) -> (Vec3, Vec3) {
@@ -1357,45 +1126,14 @@ impl Ragdoll {
         )
     }
 
-    /// How far its probe points (a capsule's ends, a box's corners) lie outside `shape` at the least:
-    /// less than 0 where one is inside it, a triangle measured from its front however deep behind it a
-    /// point lies (the solver holds a point only within its radius, the contacts' reach and its travel
-    /// behind, so a closed mesh's far faces would read a body on its near side as deep in: check a closed
-    /// mesh as the solid it bounds). For tests and soaks.
+    /// How far its bodies lie outside `shape` at the least ([`RagdollShape::clearance`]). For tests and soaks.
     #[must_use]
     pub fn clearance(&self, shape: &RagdollShape) -> f32 {
-        let shape = shape.relative_to(self.origin);
-        let mut least = f32::INFINITY;
-        for body in &self.bodies {
-            let mut probe = |point: Vec3, radius: f32| {
-                let at = body.point(point);
-                least = min(least, shape.distance(at, at, at, f32::INFINITY).0 - radius);
-            };
-            match body.shape {
-                BodyShape::Capsule { half_height, radius } => {
-                    probe(Vec3::Y * half_height, radius);
-                    probe(Vec3::Y * -half_height, radius);
-                }
-                BodyShape::Box { half_extents: half } => {
-                    for corner in 0..8 {
-                        let sign = |bit: u32| if corner & bit == 0 { -1.0 } else { 1.0 };
-                        probe(Vec3::new(half.x * sign(1), half.y * sign(2), half.z * sign(4)), 0.0);
-                    }
-                }
-            }
-        }
-        least
+        let shape = shape.relative_to(self.rig.origin());
+        self.bodies.iter().fold(f32::INFINITY, |least, body| {
+            min(least, shape.clearance(body.shape, body.position, body.rotation))
+        })
     }
-}
-
-/// The box `body` may reach over a frame of `seconds` (at most [`MAX_FRAME_SECONDS`]): from where it is
-/// to where its speed and gravity would carry it, widened by its own size and the contacts' reach.
-fn swept_box(body: &Body, seconds: f32) -> (Vec3, Vec3) {
-    let seconds = min(seconds, MAX_FRAME_SECONDS);
-    let travel = body.velocity * seconds + Vec3::new(0.0, -0.5 * GRAVITY * seconds * seconds, 0.0);
-    let reach = Vec3::splat(body.reach() + REACH);
-    let carried = body.position + travel;
-    (body.position.min(carried) - reach, body.position.max(carried) + reach)
 }
 
 /// Two distinct bodies of `bodies` at once.
@@ -1445,76 +1183,6 @@ fn hold_angle(parent: &mut Body, child: &mut Body, axis: Vec3, from: Vec3, to: V
         rotate_about(from, axis, limit).cross(to)
     };
     turn_together(parent, child, turn);
-}
-
-/// `v`, no longer than `most`.
-fn held(v: Vec3, most: f32) -> Vec3 {
-    if !v.is_finite() {
-        return Vec3::ZERO;
-    }
-    let square = v.length_squared();
-    if square > most * most { v * (most / square.sqrt()) } else { v }
-}
-
-/// Principal moments about the centre of mass, in body space.
-fn principal_moments(shape: BodyShape, mass: f32) -> Vec3 {
-    match shape {
-        BodyShape::Capsule { half_height, radius } => {
-            // A cylinder as long as the capsule's segment and one radius more.
-            let length = 2.0 * half_height + radius;
-            let across = mass * (3.0 * radius * radius + length * length) / 12.0;
-            Vec3::new(across, 0.5 * mass * radius * radius, across)
-        }
-        BodyShape::Box { half_extents: h } => {
-            let square = h * h;
-            Vec3::new(square.y + square.z, square.x + square.z, square.x + square.y) * (mass / 3.0)
-        }
-    }
-}
-
-/// The inverse of a body's inertia about its axes, its least moment held to [`LEAST_INERTIA`] of its
-/// greatest.
-fn inverse_inertia(shape: BodyShape, mass: f32) -> Vec3 {
-    let moments = principal_moments(shape, mass);
-    let least = moments.max_element() * LEAST_INERTIA;
-    Vec3::new(1.0 / max(moments.x, least), 1.0 / max(moments.y, least), 1.0 / max(moments.z, least))
-}
-
-/// Each joint's frame in the model's space for `locals`, in scalars.
-fn walk(parents: &[u16], locals: &[Transform], model: &mut [Frame]) {
-    for joint in 0..parents.len() {
-        let parent = match parents[joint] {
-            NONE => Frame::IDENTITY,
-            parent => model[usize::from(parent)],
-        };
-        model[joint] = parent.then(&locals[joint]);
-    }
-}
-
-/// A world-from-model matrix as a frame: its place, its turn and its scale (read from its first column,
-/// as uniform).
-fn frame_of(matrix: &Mat4) -> Frame {
-    let (x, y, z) = (matrix.x_axis.truncate(), matrix.y_axis.truncate(), matrix.z_axis.truncate());
-    let scale = x.length();
-    let rotation = if scale > 1e-9 {
-        quat_from_mat3(&Mat3::from_cols(x / scale, y / y.length(), z / z.length()))
-    } else {
-        Quat::IDENTITY
-    };
-    Frame { position: matrix.w_axis.truncate(), rotation, scale: if scale > 1e-9 { scale } else { 1.0 } }
-}
-
-/// The cosine of half of `angle`, for comparing a turn's quaternion against it: `det`'s, so the same
-/// everywhere.
-fn cos_half(angle: f32) -> f32 {
-    sapphire_math::det::sin_cos(0.5 * angle).1
-}
-
-/// The share of a driven body's speed and spin, less its target's, that its drive's damping takes away over a
-/// sub-step of `step` seconds: the exact decay of 2ζω, so the speed a second keeps is e^(−2ζω) however many
-/// sub-steps cut it (M6 A12).
-pub(crate) fn damping_share(drive: RagdollDrive, step: f32) -> f32 {
-    1.0 - exp(-2.0 * drive.damping * std::f32::consts::TAU * drive.frequency * step)
 }
 
 #[cfg(test)]

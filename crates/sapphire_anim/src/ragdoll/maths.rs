@@ -67,11 +67,22 @@ pub(crate) fn turned(q: Quat, turn: Vec3) -> Quat {
 }
 
 /// The angular velocity that turns `from` into `to` over `seconds`, the short way round.
-pub(crate) fn spin(from: Quat, to: Quat, seconds: f32) -> Vec3 {
+#[must_use]
+pub fn spin(from: Quat, to: Quat, seconds: f32) -> Vec3 {
     let [x, y, z, w] = quat_mul(to, quat_conjugate(from)).to_array();
     let rate = 2.0 / seconds;
     let sign = if w < 0.0 { -rate } else { rate };
     Vec3::new(x * sign, y * sign, z * sign)
+}
+
+/// `v`, no longer than `most`, and nothing if it isn't finite.
+#[must_use]
+pub fn held(v: Vec3, most: f32) -> Vec3 {
+    if !v.is_finite() {
+        return Vec3::ZERO;
+    }
+    let square = v.length_squared();
+    if square > most * most { v * (most / square.sqrt()) } else { v }
 }
 
 /// `v` turned `angle` radians about the unit `axis` (Rodrigues).

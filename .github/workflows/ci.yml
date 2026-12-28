@@ -1617,7 +1617,7 @@ jobs:
   # judged by WCAG 2.3.1's general and red flash tests, with flashes reduced and at the default. The arena's
   # fights are the sandbox's `flashes`: the scripted fight (1,700 frames) with the ultimate (450) on one runner,
   # the stress fight (2,400) on another, and the boss fight on a third (M6 Z3: unrun since M4's exit run). The game
-  # that ships is `game_app`'s `flashes_in_the_ward`: the Lantern Ward's whole walk, 14,823 frames, its four fights,
+  # that ships is `game_app`'s `flashes_in_the_ward`: the Lantern Ward's whole walk, 14,917 frames, its four fights,
   # the gate's cutscene and every ultimate, in parts by frames (`SAPPHIRE_FLASH_PART=<from>..<to>`), each drawing
   # two seconds before its own. The nightly run's first lavapipe timings (run 43198623554) were 34 minutes for the
   # scripted fight at default and 56 reduced, about 1.2 and 2.0 s a frame. Split evenly by seconds, the ward's parts

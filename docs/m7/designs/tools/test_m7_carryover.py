@@ -25,7 +25,7 @@ class Register(unittest.TestCase):
     def test_every_item_m6_left_has_an_owner(self):
         packages = json.loads(carry.MANIFEST.read_text(encoding="utf-8"))["packages"]
         register = carry.rows()
-        self.assertGreaterEqual(len(register), carry.LEFT)
+        self.assertEqual(len(register), carry.ROWS)
         self.assertEqual(carry.audit(register, packages), [])
         self.assertEqual(carry.first_table(register), [])
 
@@ -35,16 +35,21 @@ class Register(unittest.TestCase):
         header = "| " + " | ".join(carry.COLUMNS) + " |"
         last = text.rindex(header)
         end = next(n for n, line in enumerate(lines) if "</a>C160 |" in line)
-        first = next(n for n, line in enumerate(lines) if line.startswith("| [C044](#c044) |"))
-        own = next(n for n, line in enumerate(lines) if "</a>C044 |" in line)
+        # Any open row will do, so that closing one or giving it another owner never breaks this test.
+        item = next(row for row in carry.rows() if carry.OWNER.match(row["M7 owner"]) and not carry.closed(row))
+        name = carry.ROW_ID.fullmatch(item["ID"])[2]
+        rule = next(n for n, line in enumerate(lines) if line.startswith("| Row | Why it comes first |")) + 1
+        listed = f"| [{name}](#{name.lower()}) | Why. | {{}} |\n"
+        own = next(n for n, line in enumerate(lines) if f"</a>{name} |" in line)
         broken = {
             "a renamed header": text[:last] + header.replace("Adds", "Size") + text[last + len(header):],
             "a lost table": text[:last],
             "a lost row": "".join(lines[:end] + lines[end + 1:]),
             "another owner in the first table": "".join(
-                lines[:first] + [lines[first].replace("[D3](m7-plan.md#pkg-d3)", "[AK5](m7-plan.md#pkg-ak5)")] + lines[first + 1:]),
+                lines[:rule + 1] + [listed.format("Nobody")] + lines[rule + 1:]),
             "a closed row in the first table": "".join(
-                lines[:own] + [lines[own].replace("</a>C044 | ", "</a>C044 | Closed in #900. ")] + lines[own + 1:]),
+                lines[:rule + 1] + [listed.format(item["M7 owner"])] + lines[rule + 1:own]
+                + [lines[own].replace(f"</a>{name} | ", f"</a>{name} | Closed in #900. ")] + lines[own + 1:]),
             "no first table": text.replace("| Why it comes first |", "| Why |"),
         }
         with tempfile.TemporaryDirectory() as folder:

@@ -29,11 +29,12 @@ OWNER = re.compile(r"\[([A-Z]+\d+)\]\(m7-plan\.md#pkg-([a-z]+\d+)\)")
 OWNERS = re.compile(rf"{OWNER.pattern}(?:, {OWNER.pattern})*")
 OTHER = re.compile(r"Maintainer · \S.*|Not in M7: \S.*")
 SOURCE = re.compile(r"\[[^\]]+\]\([^)]+\)")
-# 0.3.0 left this many rows. A later one takes the next ID, so the register never holds fewer.
-LEFT = 160
+# How many rows the register holds. Raise it with each row added, so that losing any row is refused.
+ROWS = 162
 FIRST = ["Row", "Why it comes first", "Who"]
 FIRST_ID = re.compile(r"\[(C\d{3})\]\(#(c\d{3})\)")
 ROW_ID = re.compile(r"(?:<a id=\"(c\d{3})\"></a>)?(C\d{3})")
+CLOSED = re.compile(r"(?:\*\*)?Closed in \[?#\d+")
 
 
 def rows(path=REGISTER):
@@ -42,14 +43,14 @@ def rows(path=REGISTER):
     for table in visible_tables(path):
         if table[0] == COLUMNS:
             found += [dict(zip(COLUMNS, cells)) for cells in table[1:]]
-        elif any(ROW_ID.fullmatch(cells[0]) for cells in table[1:]):
+        elif any(ROW_ID.fullmatch(cells[0]) for cells in table):
             raise SystemExit(f"{path.name}: a table with the register's rows needs the header {' | '.join(COLUMNS)}")
     return found
 
 
 def closed(row):
     """Say whether a change has already removed the row's need."""
-    return row["What is open"].startswith(("Closed in ", "**Closed in "))
+    return CLOSED.match(row["What is open"]) is not None
 
 
 def first_table(register, path=REGISTER):
@@ -84,6 +85,8 @@ def audit(register, packages):
         for column in ("What is open", "M7 owner"):
             if not row[column].strip(" -—"):
                 problems.append(f"{name}: {column} is blank")
+        if row["What is open"].lstrip("* ").lower().startswith("closed") and not closed(row):
+            problems.append(f"{name}: a closed row starts \"Closed in #<pull request>\"")
         if not SOURCE.search(row["Recorded in M6"]):
             problems.append(f"{name}: no link says where M6 recorded it")
         owner, adds = row["M7 owner"], row["Adds"]
@@ -125,8 +128,9 @@ def main(argv=None):
     packages = json.loads(MANIFEST.read_text(encoding="utf-8"))["packages"]
     register = rows()
     problems = audit(register, packages) + first_table(register)
-    if len(register) < LEFT:
-        problems.append(f"{REGISTER.name} has {len(register)} rows, and 0.3.0 left {LEFT}: close a row, never remove it")
+    if len(register) != ROWS:
+        problems.append(f"{REGISTER.name} has {len(register)} rows and ROWS here says {ROWS}: "
+                        "close a row, never remove it, and raise ROWS with one added")
     if problems:
         raise SystemExit("\n".join(problems))
     if args.owner:

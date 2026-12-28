@@ -1495,3 +1495,69 @@ fn a_screen_edits_as_a_document_and_reports_its_rules() {
     assert!(screen.undo());
     assert_eq!(screen.text(), text);
 }
+
+#[test]
+fn a_repeated_set_stays_after_an_overlapping_entry_replacement() {
+    let source = r#"(list: [(name: "post", at: 0)])"#;
+    for entry in ["list[0]", r#"list["post"]"#] {
+        for target in ["list[0]", r#"list["post"]"#] {
+            let mut document = sample(source);
+            document.begin_gesture("move");
+            let field = path(&format!("{target}.at"));
+            document.set_literal("first", &field, "1").expect("set");
+            document.set_literal("replace", &path(entry), r#"(name: "post", at: 2)"#).expect("entry");
+            document.set_literal("last", &field, "3").expect("set");
+            document.end_gesture();
+            let wanted = document.value().cloned();
+            let result = document.rebase_on_disk(format!("// note\n{source}"));
+            assert!(result.refused.is_empty(), "{result:?}");
+            assert_eq!(document.value(), wanted.as_ref());
+        }
+    }
+}
+
+#[test]
+fn an_insertion_does_not_establish_the_order_for_a_move() {
+    let source = r#"(list: [(name: "a"), (name: "b")])"#;
+    let mut document = sample(source);
+    document.begin_gesture("insert then move");
+    let list = path("list");
+    document.insert("add", &list, 2, &Entry { name: "c".to_owned(), at: 0 }).unwrap();
+    document.reorder("move", &list, 1, 0).unwrap();
+    document.end_gesture();
+    let disk = source.replace('[', r#"[(name: "d"), "#);
+    let result = document.rebase_on_disk(disk);
+    assert_eq!((result.kept, result.refused.len()), (1, 1));
+    assert_eq!(document.value().unwrap().list[0].name, "d");
+}
+
+#[test]
+fn a_spelling_only_edit_survives_a_comment_elsewhere() {
+    let mut document = sample(LAID_OUT);
+    document.begin_gesture("spell");
+    for literal in ["0.250", "0.2500"] {
+        document.set_literal("spell", &path("share"), literal).unwrap();
+    }
+    document.end_gesture();
+    let expected = format!("// note\n{}", document.text());
+    let result = document.rebase_on_disk(format!("// note\n{LAID_OUT}"));
+    assert_eq!((result.kept, result.refused.len()), (1, 0));
+    assert_eq!(document.text(), expected);
+}
+
+#[test]
+fn a_literal_with_a_comment_survives_replay_and_a_later_write() {
+    for again in [false, true] {
+        let mut document = sample(LAID_OUT);
+        document.begin_gesture("adjust");
+        document.set_literal("comment", &path("share"), "0.350 /* keep */").unwrap();
+        if again {
+            document.set_literal("move", &path("share"), "0.450").unwrap();
+        }
+        document.end_gesture();
+        let expected = format!("// note\n{}", document.text());
+        let result = document.rebase_on_disk(format!("// note\n{LAID_OUT}"));
+        assert!(result.refused.is_empty(), "{result:?}");
+        assert_eq!(document.text(), expected);
+    }
+}

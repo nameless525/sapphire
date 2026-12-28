@@ -224,7 +224,7 @@ where
     let edits_to = |side: &Document<T>| {
         let spelled =
             Spelled::of(root_of(side), side.text()).ok_or_else(|| ValueTextError("no scan".to_owned()))?;
-        edits(root_of(base_document), &spelled, &registry)
+        edits(root_of(base_document), &spelled, &registry, kind == Kind::Zone && versions[0] == Some(1))
     };
     let (mine, theirs_edits) = match (edits_to(ours_document), edits_to(theirs_document)) {
         (Ok(mine), Ok(theirs)) => (mine, theirs),
@@ -324,8 +324,7 @@ pub fn unresolved(text: &str) -> Option<Unresolved> {
 /// The version a document's envelope says it's written at, from its text alone, which needn't read.
 fn written_version(text: &str) -> Option<u32> {
     let tree = text::scan(text).ok()?;
-    tree.field("type")?;
-    tree.field("version")?.text(text).parse().ok()
+    tree.version(text)
 }
 
 /// A document's value, which every side has here: one that doesn't read merges by lines.
@@ -573,15 +572,17 @@ fn edits(
     base: &dyn PartialReflect,
     side: &Spelled<'_>,
     registry: &TypeRegistry,
+    positional_zone: bool,
 ) -> Result<Vec<Edit>, ValueTextError> {
     let mut found = Vec::new();
-    Differ { side, registry }.descend(base, side.root, &PropertyPath::root(), &mut found)?;
+    Differ { side, registry, positional_zone }.descend(base, side.root, &PropertyPath::root(), &mut found)?;
     Ok(found)
 }
 
 struct Differ<'s, 'a> {
     side: &'s Spelled<'a>,
     registry: &'s TypeRegistry,
+    positional_zone: bool,
 }
 
 impl Differ<'_, '_> {
@@ -608,6 +609,12 @@ impl Differ<'_, '_> {
         }
         if let (ReflectRef::List(before), ReflectRef::List(after)) = (base.reflect_ref(), side.reflect_ref())
         {
+            // A v1 zone assigns IDs after reading, so the same key can now name a different entry.
+            if self.positional_zone
+                && matches!(path.steps(), [Step::Field(name)] if sapphire_zone::IdList::of_field(name).is_some())
+            {
+                return self.set(base, side, path, found);
+            }
             return match (keys_of(before), keys_of(after)) {
                 (Some(before_keys), Some(after_keys)) => {
                     self.list((base, before, &before_keys), (side, after, &after_keys), path, found)

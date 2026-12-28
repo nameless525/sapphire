@@ -17,7 +17,7 @@ use sapphire_render::quality::QualitySettings;
 use sapphire_render::{CascadeCache, LocalAir};
 use sapphire_rhi::wgpu;
 use sapphire_stage::{Content, Readback, Stage, StageDesc, headless_gpu};
-use sapphire_time::TICK_HZ;
+use sapphire_time::{Stopwatch, TICK_HZ};
 
 use crate::LOG_TARGET;
 use crate::boot::{Boot, BootReport, BootUpdate};
@@ -118,11 +118,24 @@ pub fn capture(
 /// finished, with its run ended: what a playtest's session hears of a capture (M4 F1).
 pub fn capture_with(
     host: &Host,
-    mut show: GameShow,
+    show: GameShow,
     first: &CombatOption,
     capture: &GameCapture,
     update: Option<BootUpdate>,
     mut after: impl FnMut(&mut Stage<GameShow>),
+) -> Result<Captured, AppInitError> {
+    capture_timed(host, show, first, capture, update, |stage, _| after(stage))
+}
+
+/// [`capture_with`], giving the time spent on each frame through its draw. The final notification
+/// after the show ends has no duration, so collecting ended runs never counts as a frame.
+pub fn capture_timed(
+    host: &Host,
+    mut show: GameShow,
+    first: &CombatOption,
+    capture: &GameCapture,
+    update: Option<BootUpdate>,
+    mut after: impl FnMut(&mut Stage<GameShow>, Option<Duration>),
 ) -> Result<Captured, AppInitError> {
     show.stand_for(capture.display);
     let gpu = headless_gpu()?;
@@ -167,7 +180,7 @@ pub fn capture_with(
         while stage.show.play_waits() {
             stage.skip_frame(1.0);
         }
-        stage.show.choose(command);
+        stage.show.choose_unattended(command)?;
     }
 
     let (width, height) = capture.size;
@@ -190,6 +203,7 @@ pub fn capture_with(
         if reached(&stage) {
             break;
         }
+        let timer = Stopwatch::start();
         now += frame;
         let at = Timestamp::from_nanos(now.as_nanos() as u64);
         stage.show.update_menus(at);
@@ -222,9 +236,11 @@ pub fn capture_with(
         let into = if whole { &view } else { &small };
         crate::photo::follow_photo(&mut stage, 1.0, None);
         stage.render(into, 1.0, |_, _| {})?;
+        stage.show.check_restart()?;
         stage.show.say_first_uses(&stage.renderer);
-        after(&mut stage);
+        after(&mut stage, Some(timer.elapsed()));
     }
+    let timer = Stopwatch::start();
     match capture.at_tick {
         // The frame that tick drew is the one to read back.
         Some(tick) => {
@@ -250,7 +266,9 @@ pub fn capture_with(
     crate::photo::follow_photo(&mut stage, 1.0, None);
     let readback = Readback::new(&stage.gpu, width, height);
     stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
+    let drawn_in = timer.elapsed();
     stage.check_gpu()?;
+    stage.show.check_restart()?;
     stage.show.say_first_uses(&stage.renderer);
     let pixels = readback.read(&stage.gpu).map_err(AppInitError::msg)?;
     if let Some(boot) = &boot {
@@ -263,11 +281,11 @@ pub fn capture_with(
             "the title and the game's frames after the boot"
         );
     }
-    after(&mut stage);
+    after(&mut stage, Some(drawn_in));
     // The tick the picture shows, before the finish puts the run away.
     let drawn = run_tick(&stage);
     stage.show.finish().map_err(AppInitError::msg)?;
-    after(&mut stage);
+    after(&mut stage, None);
     tracing::info!(target: LOG_TARGET, ticks = capture.ticks, run_tick = ?drawn, "a game drawn with no window");
     Ok(Captured { pixels, adapter: stage.gpu.caps().adapter.clone(), boot })
 }

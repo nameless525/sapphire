@@ -471,6 +471,20 @@ mod tests {
         assert_eq!((voice.pack, voice.mounted(), voice.wanted), (VoicePack::BuiltIn, "en", false));
     }
 
+    #[test]
+    fn a_choice_before_audio_opens_tracks_the_pack_without_confirming_a_download() {
+        let mut voice = VoiceFollow::default();
+        voice.stood(BASE_VOICE_LANGUAGE, None);
+        voice.choose("ja", None, None);
+        assert_eq!(voice.mounted(), "ja");
+        assert!(voice.wanted);
+        assert_eq!(decide(voice.pack, false, Polled::Idle, voice.confirmed), Step::Add);
+        let (_dir, patches) = without_japanese("delayed", None, Vec::new());
+        voice.choose("ja", Some(&patches), None);
+        assert_eq!(voice.mounted(), BASE_VOICE_LANGUAGE);
+        assert_eq!(decide(voice.pack, true, Polled::Idle, voice.confirmed), Step::Rest);
+    }
+
     /// With no release, nothing's patched: every language is built in, and the chosen one's mounts.
     #[test]
     fn with_no_install_every_language_is_built_in() {

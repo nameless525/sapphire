@@ -135,27 +135,29 @@ impl ZoneCache {
         let (revisions, hidden) = &made_of;
         let document = revisions.first()?.0;
         let own = documents.get::<ZoneDocument>(document)?.last_good()?;
-        // Who holds each entry with an ID, by its list and ID: the zone, unless a layer does.
-        let mut held: HashMap<(&'static str, String), AssetId> = HashMap::new();
+        // Use positions in the combined lists. During repair a layer and its zone can share an ID.
+        let mut held = HashMap::new();
         let mut whole: Option<ZoneDocument> = None;
         for &(layer, _) in &revisions[1..] {
             let Some(value) = documents.get::<ZoneLayer>(layer).and_then(Document::last_good) else {
                 continue;
             };
-            for (list, _, id) in value.ids() {
-                held.insert((list.field(), id.to_owned()), layer);
-            }
             let whole = whole.get_or_insert_with(|| own.clone());
+            for (kind, count) in [
+                (ObjectKind::Placement, value.placements.len()),
+                (ObjectKind::Instance, value.instances.len()),
+                (ObjectKind::Light, value.lights.len()),
+            ] {
+                let start = kind.entries(whole);
+                held.extend((start..start + count).map(|index| ((kind, index), layer)));
+            }
             whole.placements.extend(value.placements.iter().cloned());
             whole.instances.extend(value.instances.iter().cloned());
             whole.lights.extend(value.lights.iter().cloned());
         }
         let all = ZoneObjects::of(whole.as_ref().unwrap_or(own));
         let owners: Vec<AssetId> = (all.objects.iter())
-            .map(|object| {
-                let held = held.get(&(object.kind.list(), object.key.clone()));
-                held.copied().unwrap_or(document)
-            })
+            .map(|object| held.get(&(object.kind, object.index)).copied().unwrap_or(document))
             .collect();
         let shown: Vec<usize> = (0..all.objects.len()).filter(|at| !hidden.contains(&owners[*at])).collect();
         let objects = ZoneObjects {
@@ -1633,6 +1635,7 @@ impl Editor {
             return;
         };
         if !self.take_typed() {
+            self.refuse("can't grab a handle while a typed value is refused");
             return;
         }
         self.follow_zone();
@@ -1653,7 +1656,9 @@ impl Editor {
         let label = format!("{} {}", handle.verb(), gripped.kind.singular());
         // In the document it's in: the zone's, or a layer's.
         let document = gripped.document;
-        self.begin_gesture_on(document, &label);
+        if !self.begin_gesture_on(document, &label) {
+            return;
+        }
         // The zone stays the current document, whichever of its documents the drag is in.
         self.go_to(zone);
         let held = sapphire_document::zone::hold(&mut self.documents, document).map(Arc::new);
@@ -1696,7 +1701,9 @@ impl Editor {
         }
         // An undo or a save while it's held ends its gesture, and the rest of it is one of its own.
         if !in_gesture {
-            self.begin_gesture_on(held.document, &held.label);
+            if !self.begin_gesture_on(held.document, &held.label) {
+                return;
+            }
             self.go_to(held.zone);
         }
         let Some(from) = self.documents.any(held.document).map(|document| document.revision()) else {
@@ -1778,9 +1785,7 @@ impl Editor {
         });
         match made {
             Ok((drawn, selection)) => {
-                if ids.is_empty() {
-                    self.drawn_ids = drawn;
-                }
+                self.drawn_ids = drawn;
                 self.selection = selection;
                 self.after_property_edit(Some(zone), Ok(()));
             }

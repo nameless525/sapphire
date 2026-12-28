@@ -41,6 +41,12 @@ pub struct Field {
 }
 
 impl Node {
+    /// The version in a RON envelope, with the same integer spellings as the document reader.
+    pub(crate) fn version(&self, source: &str) -> Option<u32> {
+        self.field("type")?;
+        ron::from_str(self.field("version")?.text(source)).ok()
+    }
+
     /// A struct's field, by name.
     #[must_use]
     pub fn field(&self, name: &str) -> Option<&Self> {

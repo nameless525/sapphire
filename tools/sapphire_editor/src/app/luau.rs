@@ -315,6 +315,9 @@ fn ends_a_step(command: &Command) -> bool {
             | Command::MineOnTop
             | Command::KeepMine
             | Command::Recover(_)
+            | Command::RecoverOffer(_)
+            | Command::DropRecovered(_)
+            | Command::DropRecoveredOffer(_)
             | Command::MigrateZone
             | Command::Grab { .. }
             | Command::DragTo { .. }

@@ -28,7 +28,7 @@ fn one_line() -> PrettyConfig {
     PrettyConfig::new().depth_limit(0).separator(" ")
 }
 
-/// The one way a value is written, whatever a file says: how a change record keeps it, and how two values
+/// The one way a value is written, whatever a file says: how a guard keeps it, and how two values
 /// are told apart. Unlike `==`, it tells 0.0 from -0.0 and calls `NaN` itself.
 pub fn canonical(value: &dyn PartialReflect, registry: &TypeRegistry) -> Result<String, ValueTextError> {
     let serializer = TypedReflectSerializer::new(value, registry);

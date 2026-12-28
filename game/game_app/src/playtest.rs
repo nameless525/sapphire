@@ -11,20 +11,17 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use game_combat::combat::{CombatOption, RunSoFar};
-use game_flow::boot::BootUpdate;
-use game_flow::capture::{Captured, GameCapture};
+use game_combat::combat::RunSoFar;
 use game_flow::show::GameShow;
 use game_ui::menus::PlayerSettings;
 use sapphire_core::thermal::ThermalReading;
-use sapphire_platform::{App, AppInitError, AppMetadata, Host, Platform, durable_append, durable_replace};
+use sapphire_platform::{AppMetadata, Platform, durable_append, durable_replace};
 use sapphire_playtest::{About, Build, Device, Disk, Replay, SESSIONS_DIR, Session, Trail};
 use sapphire_render::quality::Quality;
 use sapphire_stage::Stage;
 use sapphire_time::TICK_HZ;
 
 use crate::LOG_TARGET;
-use crate::app::GameApp;
 
 /// The frame's interval where the tier sets none.
 const UNPACED: Duration = Duration::from_micros(16_667);
@@ -56,34 +53,6 @@ pub(crate) fn asked(mut show: GameShow) -> GameShow {
     show.offer_marks();
     show.keep_ended_runs();
     show
-}
-
-/// A capture (`game_flow::capture`) with a session kept where it keeps a save: only under `save_dir`, which
-/// `--save-dir` gives it. Each frame stands for a tick of play, as the capture steps it, so the session's clock
-/// keeps to the run's ticks; `frames.csv` holds how long each took to draw. It has no heat to read.
-pub(crate) fn capture(
-    platform: &Platform,
-    host: &Host,
-    (show, first): (GameShow, &CombatOption),
-    capture: &GameCapture,
-    update: Option<BootUpdate>,
-    save_dir: Option<&Path>,
-) -> Result<Captured, AppInitError> {
-    let mut playtest = save_dir
-        .and_then(|dir| Playtest::begin(platform, &GameApp::METADATA, dir, &PlayerSettings::default()));
-    let mut last = platform.now();
-    let captured = game_flow::capture::capture_with(host, asked(show), first, capture, update, |stage| {
-        let now = platform.now();
-        let frame = now.saturating_duration_since(last);
-        last = now;
-        if let Some(playtest) = &mut playtest {
-            playtest.frame_standing_for(stage, CAPTURED_FRAME, frame, ThermalReading::default());
-        }
-    })?;
-    if let Some(playtest) = playtest {
-        playtest.end(None);
-    }
-    Ok(captured)
 }
 
 /// The interval the tier paces frames to: what a frame's time is held against.
@@ -134,6 +103,14 @@ impl Playtest {
     /// set, the frame, and a keep if one's due.
     pub(crate) fn frame(&mut self, stage: &mut Stage<GameShow>, frame: Duration, heat: ThermalReading) {
         self.frame_standing_for(stage, frame, frame, heat);
+    }
+
+    /// A capture advances one tick per drawn frame. The last call only hands over ended runs.
+    pub(crate) fn captured(&mut self, stage: &mut Stage<GameShow>, frame: Option<Duration>) {
+        match frame {
+            Some(frame) => self.frame_standing_for(stage, CAPTURED_FRAME, frame, ThermalReading::default()),
+            None => self.take_runs(&mut stage.show),
+        }
     }
 
     /// [`Self::frame`], for a frame that stands for `stands` of play however long it took: a capture's.

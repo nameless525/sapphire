@@ -219,6 +219,44 @@ fn every_kittest_has_a_command_script_twin() {
     }
 }
 
+#[test]
+fn help_succeeds_and_an_unknown_option_fails() {
+    for flag in ["--help", "-h", "--unknown"] {
+        let output = Process::new(env!("CARGO_BIN_EXE_sapphire_editor")).arg(flag).output().expect("runs");
+        if flag == "--unknown" {
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("unknown argument"));
+        } else {
+            assert!(output.status.success());
+            assert!(String::from_utf8_lossy(&output.stdout).contains(sapphire_editor::cli::USAGE));
+        }
+    }
+}
+
+#[test]
+fn a_capture_can_use_the_graphs_default_layout() {
+    let dir = TestDir::new("layout_warning");
+    let graph = dir.write("pair.animgraph.ron", include_str!("graphs/pair.animgraph.ron"));
+    let layout = sapphire_document::graph_layout::layout_path(&graph).expect("layout");
+    fs::create_dir(&layout).expect("unreadable optional layout");
+    let capture = |target: &str| {
+        Process::new(env!("CARGO_BIN_EXE_sapphire_editor"))
+            .arg(&graph)
+            .env("SAPPHIRE_LOG", "warn")
+            .args(["--capture", target, "--size", "800x500", "--content", "no cook"])
+            .current_dir(&dir.0)
+            .output()
+            .expect("runs")
+    };
+    let output = capture("graph.png");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(fs::read(dir.0.join("graph.png")).expect("capture").starts_with(b"\x89PNG"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("the layout doesn't open"));
+    fs::write(&graph, [0xff]).expect("unreadable graph");
+    assert!(!capture("bad.png").status.success());
+    assert!(!dir.0.join("bad.png").exists());
+}
+
 /// A file of no kind is refused at `Open`, saying why, and nothing is opened as another kind or written beside it:
 /// a fog card's material (a family with no kind yet), a material whose envelope doesn't read, a name no kind has.
 #[test]
@@ -296,7 +334,7 @@ mod ui {
             Process::new(env!("CARGO_BIN_EXE_sapphire_editor"))
                 .arg(&path)
                 .args(args)
-                .args(["--size", "800x500", "--link", "127.0.0.1:9", "--content"])
+                .args(["--link", "127.0.0.1:9", "--content"])
                 .arg(dir.0.join("no cook here"))
                 .current_dir(&dir.0)
                 .output()
@@ -306,9 +344,11 @@ mod ui {
             &format!("swipe{SCRIPT_SUFFIX}"),
             r#"(version: 1, commands: [SelectMove("swipe"), Tick(12)])"#,
         );
-        let output = editor(&["--run", &format!("swipe{SCRIPT_SUFFIX}"), "--capture", "ran.png"]);
+        let output =
+            editor(&["--run", &format!("swipe{SCRIPT_SUFFIX}"), "--capture", "ran.png", "--size", "800x500"]);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let output = editor(&["--capture", "captured.png", "--move", "swipe", "--tick", "12"]);
+        let output =
+            editor(&["--capture", "captured.png", "--move", "swipe", "--tick", "12", "--size", "800x500"]);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let ran = fs::read(dir.0.join("ran.png")).expect("a PNG");
         assert!(ran.len() > 1000);
@@ -1296,6 +1336,35 @@ mod panes {
         assert_eq!(editor.current().expect("a file").file_name(), "player.moves.ron");
         run(&mut editor, &dir, r#"SetProperty(path: "moves[0].startup", value: "8")"#);
         assert_same(&text_of(&editor), &PLAYER.replacen("startup: 7,", "startup: 8,", 1), "still editable");
+    }
+
+    #[test]
+    fn a_number_held_across_save_or_undo_restarts_one_step() {
+        for boundary in ["Save", "Undo"] {
+            let dir = TestDir::new("drag_boundary");
+            let path = dir.write("hit_heavy.cue.ron", CUE);
+            let mut editor = editor(&dir, Some(&path));
+            run(
+                &mut editor,
+                &dir,
+                r#"OpenPane(Properties), Begin("edit 0"),
+                SetProperty(path: "volume_db[0]", value: "-2.80")"#,
+            );
+            run(&mut editor, &dir, boundary);
+            let saved = text_of(&editor);
+            assert_same(&saved, &file(&path), boundary);
+            run(
+                &mut editor,
+                &dir,
+                r#"Begin("edit 0"),
+                SetProperty(path: "volume_db[0]", value: "-2.70"),
+                SetProperty(path: "volume_db[0]", value: "-2.60"),
+                SetProperty(path: "volume_db[0]", value: "-2.50"), End"#,
+            );
+            assert_ne!(text_of(&editor), saved);
+            run(&mut editor, &dir, "Undo");
+            assert_same(&text_of(&editor), &saved, "one step after the boundary");
+        }
     }
 
     #[test]
@@ -4371,10 +4440,16 @@ mod docking {
         drop(editor);
 
         let mut editor = self::editor(&dir, None);
-        editor.keep_layout_at(file);
+        editor.keep_layout_at(file.clone());
         assert!(!editor.shell().is_open(Pane::Device));
-        run(&mut editor, &dir, "OpenPane(Device)");
+        draw(&mut editor);
+        run(&mut editor, &dir, "OpenPane(Device), ClosePane(Browser), Quit");
         assert!(editor.shell().is_open(Pane::Device));
+        assert!(editor.may_quit());
+        drop(editor);
+        let mut next = self::editor(&dir, None);
+        next.keep_layout_at(file);
+        assert!(!next.shell().is_open(Pane::Browser));
     }
 
     #[test]
@@ -7579,6 +7654,27 @@ mod water {
         let why = refused(&mut editor, r#"WaterView("wireframe")"#);
         assert!(why.contains("no water view `wireframe`"), "{why}");
         assert_eq!(DEBUG_VIEW.get(), DebugView::Off);
+    }
+
+    #[test]
+    fn a_water_probe_keeps_the_exact_body_name_in_both_paths() {
+        let dir = TestDir::new("water_name");
+        let shore = Shore::new(&dir.0);
+        let text = ZONE.replace("brook", r"po\nd");
+        fs::write(&shore.zone, &text).expect("written");
+        let mut editor = water_cook::editor(&shore);
+        let place = r#"PlaceWaterProbe(body: "po\nd", at: (14.0, 3.0, 14.0))"#;
+        run(&mut editor, &dir, place);
+        let edited = text_of(&editor);
+        let zone = ZoneDocument::from_ron(&edited).expect("a zone");
+        assert_eq!(zone.water[0].probe, None);
+        assert_eq!(zone.water[1].probe.as_deref(), Some("po\nd probe"));
+        assert_eq!(zone.reflections[1].name, "po\nd probe");
+        assert_eq!(editor.selection()[0].path.to_string(), "reflections[\"po\nd probe\"]");
+        assert!(refused(&mut editor, place).contains("already"));
+        assert_eq!(text_of(&editor), edited);
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(text_of(&editor), text);
     }
 
     /// A body that names a probe, and one the zone hasn't, are refused one of their own, saying why.

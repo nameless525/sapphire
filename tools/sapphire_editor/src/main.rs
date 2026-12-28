@@ -5,6 +5,7 @@
 
 mod window;
 
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use sapphire_editor::cli::{self, Launch};
@@ -15,6 +16,9 @@ fn main() -> ExitCode {
     }
     let line: Vec<String> = std::env::args().collect();
     match cli::parse_command_line(&line) {
+        Ok(Launch::Help) => {
+            done(writeln!(std::io::stdout().lock(), "{}", cli::USAGE).map_err(|error| error.to_string()))
+        }
         Ok(Launch::Capture(options, capture)) => done(cli::run_capture(options, &capture)),
         Ok(Launch::Run(options, run)) => done(cli::run_script(options, &run)),
         Ok(Launch::Window { .. }) => sapphire_platform::run::<window::EditorApp>(),

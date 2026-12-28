@@ -68,8 +68,6 @@ impl fmt::Display for Slot {
 /// Why a slot's file can't be used.
 #[derive(Debug, thiserror::Error)]
 pub enum SlotFault {
-    #[error("the file couldn't be read: {0}")]
-    Unreadable(io::Error),
     #[error("{len} bytes can't hold a {HEADER_LEN}-byte header")]
     Truncated { len: usize },
     #[error("this isn't a save slot: its magic is {0:?}")]
@@ -112,15 +110,15 @@ impl SlotRead {
 }
 
 /// Reads and checks a slot's file.
-pub(crate) fn read(path: &Path) -> SlotRead {
-    match fs::read(path) {
+pub(crate) fn read(path: &Path) -> io::Result<SlotRead> {
+    Ok(match fs::read(path) {
         Ok(bytes) => match parse(bytes) {
             Ok(frame) => SlotRead::Whole(frame),
             Err(fault) => SlotRead::Damaged(fault),
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => SlotRead::Missing,
-        Err(error) => SlotRead::Damaged(SlotFault::Unreadable(error)),
-    }
+        Err(error) => return Err(error),
+    })
 }
 
 /// A slot's whole file.

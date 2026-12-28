@@ -293,6 +293,13 @@ impl Sidecars {
         self.orphaned.keys().cloned().collect()
     }
 
+    /// A sidecar that reserves this ID, even when several claim it or its source is missing.
+    pub(crate) fn reservation(&self, id: AssetId) -> Option<PathBuf> {
+        self.claims.get(&id).and_then(|claims| claims.first()).cloned().or_else(|| {
+            self.orphaned.iter().find_map(|(path, held)| (*held == Some(id)).then(|| path.clone()))
+        })
+    }
+
     /// Where the file with this ID is now, if exactly one sidecar says.
     #[must_use]
     pub fn source_of(&self, id: AssetId) -> Option<PathBuf> {
@@ -357,6 +364,20 @@ fn same_place(a: &Path, b: &Path) -> bool {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         }
+}
+
+/// Checks identity without creating a sidecar. Only a genuinely absent one can be restored.
+pub(crate) fn check_sidecar(sidecar: &Path, id: AssetId) -> Result<(), IdentityError> {
+    match fs::symlink_metadata(sidecar) {
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(IdentityError::Io { path: sidecar.to_owned(), source }),
+        Ok(_) => {}
+    }
+    let now = read_id(sidecar)?;
+    if now != id {
+        return Err(IdentityError::Changed { path: sidecar.to_owned(), was: id, now });
+    }
+    Ok(())
 }
 
 /// Restores a missing sidecar and checks its actual winner before publishing edited source bytes.

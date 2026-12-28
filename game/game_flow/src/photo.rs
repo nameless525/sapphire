@@ -239,8 +239,9 @@ struct Found {
 }
 
 /// What came of the last picture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Saved {
+    #[default]
     None,
     /// Drawn, and being written: another isn't taken until it's done.
     Saving,
@@ -260,6 +261,40 @@ impl Saved {
     }
 }
 
+/// The show owns the write across visits to photo mode. A replacement show inherits its result.
+#[derive(Debug, Default)]
+pub(crate) struct Pictures {
+    pub(crate) saved: Saved,
+    writing: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+}
+
+impl Pictures {
+    /// Called every frame, waiting only when the game may stop running.
+    pub(crate) fn poll(&mut self, wait: bool) {
+        let Some(job) = &self.writing else { return };
+        let result = if wait {
+            job.recv().ok()
+        } else {
+            match job.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            }
+        };
+        self.writing = None;
+        self.saved = match result.unwrap_or_else(|| Err("the picture job ended".to_owned())) {
+            Ok(path) => {
+                tracing::info!(target: LOG_TARGET, path = %path.display(), "a picture is saved");
+                Saved::Done
+            }
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "a picture isn't saved");
+                Saved::Failed
+            }
+        };
+    }
+}
+
 /// Photo mode while its screen is up: see the [module docs](self).
 #[derive(Debug)]
 pub struct PhotoMode {
@@ -272,8 +307,6 @@ pub struct PhotoMode {
     saved: Saved,
     /// How far the camera stood from what it aims at, last frame: where focus on the character falls.
     subject: f32,
-    /// The picture being encoded and written, off the frame.
-    writing: Option<mpsc::Receiver<Result<PathBuf, String>>>,
 }
 
 impl PhotoMode {
@@ -297,7 +330,6 @@ impl PhotoMode {
             found,
             saved: Saved::None,
             subject: DISTANCES[PhotoChoices::default().distance].1,
-            writing: None,
         }
     }
 
@@ -397,6 +429,7 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
     alpha: f32,
     pictures: Option<(&Path, (u32, u32))>,
 ) {
+    stage.show.pictures.poll(false);
     let wanted = stage.show.shows_photo_mode();
     stage.show.settle_after_photo();
     match (wanted, stage.show.photo.is_some()) {
@@ -442,51 +475,32 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
     stage.show.photo_asked.clear();
     if let Some(photo) = stage.show.photo.as_deref_mut() {
         photo.turn(turned);
-        let written = match photo.writing.as_ref().map(mpsc::Receiver::try_recv) {
-            Some(Ok(written)) => Some(written),
-            // A write job that ended without a word failed: the screen mustn't say Saving for good.
-            Some(Err(mpsc::TryRecvError::Disconnected)) => Some(Err("the job writing it ended".to_owned())),
-            Some(Err(mpsc::TryRecvError::Empty)) | None => None,
-        };
-        if let Some(written) = written {
-            photo.writing = None;
-            photo.saved = match written {
-                Ok(path) => {
-                    tracing::info!(target: LOG_TARGET, path = %path.display(), "a picture is saved");
-                    Saved::Done
-                }
-                Err(error) => {
-                    tracing::warn!(target: LOG_TARGET, %error, "a picture isn't saved");
-                    Saved::Failed
-                }
-            };
-        }
     }
-    // One picture writes at a time: another asked for while one saves is refused (each holds its pixels).
-    let writing = stage.show.photo.as_deref().is_some_and(|photo| photo.writing.is_some());
+    // One picture writes at a time, even across visits to the screen.
+    let writing = stage.show.pictures.writing.is_some();
     if picture && writing {
         tracing::info!(target: LOG_TARGET, "a picture is still saving: this one isn't taken");
     } else if picture && pictures.is_none() {
         tracing::warn!(target: LOG_TARGET, "a picture has nowhere to go: none is taken");
-        if let Some(photo) = stage.show.photo.as_deref_mut() {
-            photo.saved = Saved::Failed;
-        }
+        stage.show.pictures.saved = Saved::Failed;
     } else if picture && let Some((pictures, size)) = pictures {
         let scale = picture_scale(Os::CURRENT);
         // The picture is a frame of its own, so it settles as the window's frames do.
         stage.renderer.settle_eye();
         let taken = take_picture(stage, alpha, size, scale);
-        let Some(photo) = stage.show.photo.as_deref_mut() else { return };
         match taken {
             Ok(taken) => {
-                photo.writing = Some(write_off_frame(taken, pictures.to_owned()));
-                photo.saved = Saved::Saving;
+                stage.show.pictures.writing = Some(write_off_frame(taken, pictures.to_owned()));
+                stage.show.pictures.saved = Saved::Saving;
             }
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, %error, "a picture isn't drawn");
-                photo.saved = Saved::Failed;
+                stage.show.pictures.saved = Saved::Failed;
             }
         }
+    }
+    if let Some(photo) = stage.show.photo.as_deref_mut() {
+        photo.saved = stage.show.pictures.saved;
     }
     // A still preview: the fight's clock stands while the camera, the hour and the weather move, so eye adaptation
     // (M6 V4) and the lens flares' eased visibility (M6 V10b) would never step. Each frame settles them at once on
@@ -652,6 +666,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_picture_job_stays_busy_until_its_result_is_collected() {
+        for (result, expected) in
+            [(Ok(PathBuf::from("photo.png")), Saved::Done), (Err("full".into()), Saved::Failed)]
+        {
+            let (send, job) = mpsc::channel();
+            let mut pictures = Pictures { saved: Saved::Saving, writing: Some(job) };
+            pictures.poll(false);
+            assert!(pictures.writing.is_some());
+            send.send(result).unwrap();
+            pictures.poll(true);
+            assert!(pictures.writing.is_none());
+            pictures.poll(false);
+            assert_eq!(pictures.saved, expected);
+        }
+    }
+
+    #[test]
     fn each_choice_comes_round_and_shows_by_its_name() {
         let mut choices = PhotoChoices::default();
         let mut model = PhotoModel::default();
@@ -704,7 +735,6 @@ mod tests {
             },
             saved: Saved::None,
             subject: 1.0,
-            writing: None,
         };
         let (head, feet) = (Vec3::new(1.0, 1.6, -2.0), Vec3::new(1.0, 0.1, -2.0));
         let mut turned = mode;

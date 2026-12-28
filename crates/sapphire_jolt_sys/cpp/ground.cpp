@@ -178,8 +178,9 @@ public:
         {
             Vec3 from = mPiece->corners[e], along = (mPiece->corners[(e + 1) % 3] - from).Normalized();
             float past = along.Cross(mPiece->normal).Dot(mMiddle - from);
-            // Under a valley neither side is over the middle: there it may be as far past the seam as it's deep.
-            if (past > (IsSeam(e) ? behind : 0.0f))
+            // Under a valley neither side is over the middle: there it may be as far past the seam as it's deep. That's
+            // enough for sides up to 45° steep. A limb may fall through the bottom of a narrower notch.
+            if (past > (IsSeam(e) ? max(behind, cSameCorner) : cSameCorner))
                 return false;
         }
         return true;
@@ -329,28 +330,42 @@ void Ground::sCollide(const Shape *convex, const Shape *shape, Vec3Arg scale1, V
     if (!is_behind || collector.ShouldEarlyOut())
         return;
     // A limb beside a thin wall is behind the wall's other side, and one by a ridge behind the far slope. The triangle
-    // nearest its middle says whether it's in the ground. Of two that meet there, that's the one it's further from the
+    // nearest its middle says whether it's in the ground. Of those that are as near, that's the one it's further from the
     // plane of, and of a sheet's two sides the one it's in front of.
-    uint nearest = 0;
-    float distance = FLT_MAX, from_plane = 0.0f;
+    // Where a wall's foot goes down through a floor, a limb pushed under the floor beside it is nearest to the foot, in
+    // front of it, and falls on: 45 mm under or more, within 2 cm of the wall.
+    float away[SJ_MAX_PIECES], distance = FLT_MAX;
     for (uint i = 0; i < ground.mCount; ++i)
     {
         over_seams.mPiece = &ground.mPieces[i];
-        if (over_seams.mPiece->solid.Get() != nullptr)
+        away[i] = over_seams.mPiece->solid.Get() == nullptr ? over_seams.Distance() : FLT_MAX;
+        distance = min(distance, away[i]);
+    }
+    // And of those one the middle is over lifts it: tiles side by side may share no corner, and then they have no seam.
+    const Piece *lifts = nullptr;
+    float from_plane = 0.0f, lifts_from = 0.0f;
+    bool is_in = false;
+    for (uint i = 0; i < ground.mCount; ++i)
+    {
+        if (away[i] > distance + cSameCorner)
             continue;
-        float away = over_seams.Distance(), in_front = over_seams.InFront();
-        float from = std::abs(in_front) + (in_front > 0.0f ? cSameCorner : 0.0f);
-        if (away < distance - cSameCorner || (away <= distance + cSameCorner && from > from_plane))
+        over_seams.mPiece = &ground.mPieces[i];
+        float in_front = over_seams.InFront(), from = std::abs(in_front) + (in_front > 0.0f ? cSameCorner : 0.0f);
+        if (from > from_plane)
         {
-            nearest = i;
-            distance = away;
             from_plane = from;
+            is_in = in_front < 0.0f;
+        }
+        if (from > lifts_from && over_seams.IsBehind())
+        {
+            lifts_from = from;
+            lifts = over_seams.mPiece;
         }
     }
-    over_seams.mPiece = &ground.mPieces[nearest];
-    if (over_seams.IsBehind())
+    if (is_in && lifts != nullptr)
     {
-        over_seams.LiftOut(creator1.GetID(), creator2.PushID(nearest, cBits).GetID(), settings.mCollectFacesMode == ECollectFacesMode::CollectFaces);
+        over_seams.mPiece = lifts;
+        over_seams.LiftOut(creator1.GetID(), creator2.PushID(uint(lifts - ground.mPieces), cBits).GetID(), settings.mCollectFacesMode == ECollectFacesMode::CollectFaces);
     }
 }
 

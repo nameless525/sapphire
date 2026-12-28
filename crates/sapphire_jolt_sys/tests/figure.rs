@@ -425,6 +425,40 @@ fn a_part_beside_a_thin_wall_is_not_pulled_through_it() {
     }
 }
 
+/// Two flat tiles meet along a line, but at no corner of each other's. A part under the line comes up all the same,
+/// whichever tile's triangles come first.
+#[test]
+fn a_part_behind_tiles_whose_corners_do_not_match_is_lifted_out() {
+    let mut tiles = vec![[[-2.0, 0.0, -2.0], [-2.0, 0.0, 2.0], [0.0, 0.0, 2.0]]];
+    tiles.push([[-2.0, 0.0, -2.0], [0.0, 0.0, 2.0], [0.0, 0.0, -2.0]]);
+    for [from, to] in [[-2.0, -0.7], [-0.7, 0.4], [0.4, 2.0]] {
+        tiles.push([[0.0, 0.0, from], [0.0, 0.0, to], [2.0, 0.0, to]]);
+        tiles.push([[0.0, 0.0, from], [2.0, 0.0, to], [2.0, 0.0, from]]);
+    }
+    let mut ground: Vec<Piece> =
+        tiles.iter().map(|corners| piece(SHAPE_TRIANGLE, corners.as_flattened())).collect();
+    let ball = [Part { size: [0.05, 0.0, 0.0], shape: SHAPE_SPHERE, ..LIMB }];
+    for order in ["as they are", "the other way round"] {
+        for x in [-0.005, -0.003, -0.001, -0.000_05, 0.0, 0.000_05, 0.001, 0.003, 0.005] {
+            for (behind, z) in [0.01, 0.05, 0.08].into_iter().flat_map(|b| [0.0, 0.17, 0.4].map(|z| (b, z))) {
+                let world = world();
+                let mut states = lying(0.0);
+                states[0] =
+                    PartState { position: [x, -behind, z], rotation: UPRIGHT, ..PartState::default() };
+                assert_eq!(world.figure(&figure(&ball, &[]), &states[..1]), Status::OK);
+                assert_eq!(world.ground(&ground), Status::OK);
+                assert_eq!(world.start(&figure(&ball, &[]), &states[..1]), Status::OK);
+                for _ in 0..120 {
+                    assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK);
+                }
+                let up = states[0].position[1];
+                assert!(up > 0.043, "tiles {order}, {behind} m behind at {x}, {z}: its middle is at {up} m");
+            }
+        }
+        ground.reverse();
+    }
+}
+
 /// Four corners in the ground are put right as one would be: together they don't send the part up out of it.
 #[test]
 fn a_part_put_right_does_not_hop() {

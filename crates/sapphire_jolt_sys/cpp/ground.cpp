@@ -158,7 +158,9 @@ public:
 
     void AddHit(const CollideShapeResult &hit) override
     {
-        if (!IsOverSeam(hit))
+        // A limb about to land on a ridge too low to be an edge is nearest to that, and both triangles must see it come.
+        bool is_up = Along(hit) >= cActiveEdgeCos;
+        if (!IsOverSeam(hit) || (is_up && hit.mPenetrationDepth <= 0.0f))
             Pass(hit);
         else if (hit.mPenetrationDepth > 0.0f)
         {
@@ -168,14 +170,17 @@ public:
             float depth = Lift(up);
             if (is_deep && IsOver(up.mContactPointOn2))
                 Pass(up);
-            else if (is_deep || hit.mPenetrationDepth > cShort * depth)
+            else if (is_deep || is_up || hit.mPenetrationDepth > cShort * depth)
             {
                 // Only what's over the triangle counts: the surface may bend down beyond it.
                 CollideShapeResult turned = hit;
                 turned.mPenetrationAxis = up.mPenetrationAxis;
+                if (!is_up)
+                    turned.mShape1Face = up.mShape1Face; // the one that faces the triangle, not the seam
                 Pass(turned);
             }
-            // Or else a limb a little over a wall's top, say, and deep behind its face: the top holds it.
+            // Or else a limb a little over a wall's top, say, and deep behind its face: the top holds it. One over half
+            // its width into the top may still be thrown off the face.
         }
         if (mTo.ShouldEarlyOut())
             ForceEarlyOut();
@@ -189,11 +194,14 @@ private:
 
     void Pass(const CollideShapeResult &hit) { mTo.AddHit(hit); }
 
+    // The cosine of the angle from the triangle's normal to the way out.
+    float Along(const CollideShapeResult &hit) const { return -hit.mPenetrationAxis.Normalized().Dot(mGround.Multiply3x3(mPiece->normal)); }
+
     bool IsSeam(uint edge) const { return (mPiece->active_edges & (1u << edge)) == 0; }
 
     bool IsOverSeam(const CollideShapeResult &hit) const
     {
-        if (mPiece->active_edges == 0b111 || -hit.mPenetrationAxis.Normalized().Dot(mGround.Multiply3x3(mPiece->normal)) >= cAlong)
+        if (mPiece->active_edges == 0b111 || Along(hit) >= cAlong)
             return false;
         Vec3 met = mToGround * hit.mContactPointOn2;
         for (uint e = 0; e < 3; ++e)

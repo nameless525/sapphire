@@ -231,6 +231,73 @@ fn a_part_over_a_rim_is_not_thrown_off() {
     }
 }
 
+/// An upright box a little over the seam of two flat triangles and a little in the ground, turned by next to nothing: its
+/// side faces the seam, and it's still its bottom that's in the ground.
+#[test]
+fn a_part_on_a_seam_does_not_hop() {
+    let ground = [
+        [[0.0, 0.0, -2.0], [-4.0, 0.0, 0.0], [0.0, 0.0, 2.0_f32]],
+        [[0.0, 0.0, -2.0], [0.0, 0.0, 2.0], [4.0, 0.0, 0.0]],
+    ]
+    .map(|corners| piece(SHAPE_TRIANGLE, corners.as_flattened()));
+    let (world, alone) = (world(), [LIMB]);
+    let mut states = lying(0.0);
+    let still = FigureStep { gravity: [0.0; 3], ..STEP };
+    let upright = PartState { rotation: UPRIGHT, position: [0.0, 1.0, 0.0], ..PartState::default() };
+    assert_eq!(world.figure(&figure(&alone, &[]), &[upright]), Status::OK);
+    assert_eq!(world.ground(&ground), Status::OK);
+    for tilt in [0.0, 1.0e-7, 3.0e-7, 1.0e-6, 1.0e-5, 1.0e-3] {
+        for number in 0..400 {
+            let [over, deep] = [number % 20, number / 20].map(|i| 0.001 * (1 + i) as f32);
+            let lean = |by: i32| tilt * ((number * by) % 7 - 3) as f32 / 3.0;
+            let position = [LIMB.size[0] - over, LIMB.size[1] - deep, 0.01 * (number % 11) as f32];
+            let turned = PartState { rotation: [lean(1), lean(2), lean(3), 1.0], position, ..upright };
+            states[0] = turned;
+            assert_eq!(world.start(&figure(&alone, &[]), &states[..1]), Status::OK);
+            assert_eq!(world.move_figure(&still, &mut states).0, Status::OK);
+            let up = states[0].position[1] - LIMB.size[1];
+            assert!(
+                up < 0.002,
+                "tilted {tilt}, {over} m over and {deep} m in: it went to {up} m over the ground"
+            );
+        }
+    }
+}
+
+/// A capsule lands along a ridge of 4 degrees. The ridge is nearest to both triangles, and they both see it come.
+#[test]
+fn a_part_landing_on_a_low_ridge_is_stopped() {
+    let fall = 4.0 * 2.0_f32.to_radians().tan();
+    let ground = [
+        [[0.0, 0.0, -2.0], [-4.0, -fall, 0.0], [0.0, 0.0, 2.0]],
+        [[0.0, 0.0, -2.0], [0.0, 0.0, 2.0], [4.0, -fall, 0.0]],
+    ]
+    .map(|corners| piece(SHAPE_TRIANGLE, corners.as_flattened()));
+    let alone = [Part { size: [0.2, 0.05, 0.0], shape: SHAPE_CAPSULE, ..LIMB }];
+    let along = std::f32::consts::FRAC_1_SQRT_2;
+    let world = world();
+    let mut deepest = 0.0_f32;
+    for number in 0..40 {
+        let mut states = lying(0.0);
+        states[0] = PartState {
+            position: [0.0, 0.07 + 0.001 * number as f32, 0.0],
+            rotation: [along, 0.0, 0.0, along],
+            linear: [0.0, -4.0, 0.0],
+            ..PartState::default()
+        };
+        if number == 0 {
+            assert_eq!(world.figure(&figure(&alone, &[]), &states[..1]), Status::OK);
+            assert_eq!(world.ground(&ground), Status::OK);
+        }
+        assert_eq!(world.start(&figure(&alone, &[]), &states[..1]), Status::OK);
+        for _ in 0..12 {
+            assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK);
+            deepest = deepest.max(0.05 - states[0].position[1]);
+        }
+    }
+    assert!(deepest < 0.018, "{deepest} m into the ridge");
+}
+
 /// Four corners in the ground are put right as one would be: together they don't send the part up out of it.
 #[test]
 fn a_part_put_right_does_not_hop() {

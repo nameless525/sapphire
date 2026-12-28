@@ -102,7 +102,7 @@ cue_empty split_mesh split_payload split_transfer strict_group
 audio_plants camera_clearance graphics_visibility recovery_residency spring_history
 an4_selector cue_directory deform_envelope deform_rigid floor_boot floor_samples gameplay_selection
 recovery_native studio_remount
-cinema_coverage coop_rejoin floor physics_queue
+cinema_coverage coop_rejoin floor physics_queue carryover
 scene_join
 booking_regions dna_preview gpu_traffic grid_destination_native grid_planes transfer_source
 ward

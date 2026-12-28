@@ -138,14 +138,14 @@ The sixth [playback](m7-optimization.md#m6-playback) runner uses line 77 with th
 
 | Fault at line 77 | Owner and action |
 |---|---|
-| The [A5c test](tools/graph_v2/README.md) hashes a [printed state name](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/crates/sapphire_body_pose/src/graph/v2_tests.rs#L138). Dev passes. Release matches all seven fixed digests and none of the seven presentation digests. | M6, before the `v0.3.0` tag. Land [`state-label.patch`](tools/graph_v2/state-label.patch). `D0` requires all seven original pairs in both profiles. |
+| The [A5c test](tools/graph_v2/README.md) hashes a [printed state name](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/crates/sapphire_body_pose/src/graph/v2_tests.rs#L138). Dev passes. Release matches all seven fixed digests and none of the seven presentation digests. | Fixed in M6 by `4e9b7f709`: the test hashes the bound graph's own state name and passes in both profiles. `D0` still requires all seven original pairs in both profiles. |
 | Luau threads are reset with a [cloned hook](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/crates/sapphire_script/src/vm.rs#L510-L518). | `ED12`, `SC0` |
 | [`bind_conditions`](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/crates/sapphire_script/src/host.rs#L212) compiles at run time. | `ED12`, `SC0`. Move it to the cook before the compiler is stripped. |
 | `sapphire_math` has no `DVec3` or `WorldPos`. | `D1` adds them before its bridge. `D3` uses them. |
-| [`link_env()`](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/xtask/src/platforms/symbols.rs#L143-L146) replaces `CXXFLAGS_<triple>`, so shipping C++ on AArch64 macOS and Linux loses `-ffp-contract=off`. Link flags survive. | `ED12`. Add the flag there for every target not built with MSVC. |
-| The froxel composite [clamps to the sea before it compares character depth](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/crates/sapphire_render/shaders/froxels.wgsl#L349-L377), and its uniform can be written twice a frame. | `BI5` |
+| [`link_env()`](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/xtask/src/platforms/symbols.rs#L143-L146) replaces `CXXFLAGS_<triple>`, so shipping C++ on AArch64 macOS and Linux loses `-ffp-contract=off`. Link flags survive. | Fixed in M6 by `4dafcd345`: the build keeps the configured flags. `ED12` checks the flag on every target not built with MSVC. |
+| The froxel composite [clamps to the sea before it compares character depth](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/crates/sapphire_render/shaders/froxels.wgsl#L349-L377), and its uniform can be written twice a frame. | The clamp was fixed in M6 by `981ef1b41`. The second write happens only when the sea changes. |
 | Physics allocation tests [return early](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/crates/sapphire_physics/tests/allocations.rs#L25) where counts are not kept for each thread, as on Android. | `D3`. Run each test alone in its process. |
-| Reopening a release [does not check](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/crates/sapphire_patch/src/install.rs#L721) the minimum app build. | `NW5` |
+| Reopening a release [does not check](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/crates/sapphire_patch/src/install.rs#L721) the minimum app build. | Fixed in M6 by `364d58e3f`: reopening compares the build again. `NW5` keeps the check. |
 
 <a id="exit-status"></a>
 ### M6 exit tests
@@ -210,7 +210,7 @@ M6 also killed [W17a](https://github.com/nameless525/sapphire/blob/08a7245043f33
 
 ### Checklist before M7-A
 
-1. **A5c.** Land the patch before `v0.3.0` is cut. On the tag pass all seven fixed and presentation digest pairs in dev and release.
+1. **A5c.** `4e9b7f709` fixed the test before `v0.3.0`. On the tag pass all seven fixed and presentation digest pairs in dev and release.
 2. **W10 and N14.** [N14](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/docs/m6-plan.md#L850) is closed: M6 killed it unbuilt, so `VX0` and `VX3` use the stateless `N8b + N9` path. Qualify that path on the storm workload. [W10](https://github.com/nameless525/sapphire/blob/08a7245043f33f74bcdf5e78e7fb7412a2870211/docs/m6-plan.md#L614) is as built but untimed. Time `ssr`, `ssr-lake` and `ssr-coast`, on against `--ssr off`, on DH and DL. Read each through the factor of its lender: `ssr` borrows `tour-dusk`, and the other two borrow `nature-walk` (0.6 × 0.2819 = 0.169 ms on DH). Scale by the pixels of `counted-wet-tour`, `counted-lake` and `counted-beach`. Keep `BI1a`'s rest-depth fallback until `AN1` retires `G0 @25`.
 3. **Schema guards.** `L1` carries the hang byte and Mesh 19's embedded Material 20 fields into Mesh v20. `BI6` reads WeatherDocument v1–4 with white tint and zero shadow fade by default.
 4. **Tag and lock.** The maintainer cuts the tag. The M7 lead then builds `m6_0_3_0_contract.lock` and the verifier as a [handoff task](m7-plan.md#m6-handoff) and runs `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`.
@@ -233,38 +233,7 @@ M6 also killed [W17a](https://github.com/nameless525/sapphire/blob/08a7245043f33
 <a id="deferred-list"></a>
 ## Owners of M6's deferred work
 
-These owners are proposals until `D0` accepts them. `D0` refuses its receipt while a row has neither an owner nor "not in M7".
-
-| Item M6 leaves open | M7 owner |
-|---|---|
-| Physical phones: heat, touch and haptics | M7-A sign-off |
-| Memory warnings and `onTrimMemory` on a device | `PX7` |
-| Dynamic resolution, off by default on every tier | `PX2` |
-| Patchable content that changes simulation state | `NW5` |
-| A reverb of the engine's own | `UX5`, `PX2` |
-| The texture streamer, never on in `game_app` | `PX7` |
-| Streamed reflection keys | `BI5` |
-| Coverage kept in the mips of `Mask` hair, lashes and cloth | `AN6` |
-| ASTC block size by class and a smaller phone colour target | `ED3`, `PX7` |
-| Timing on discrete GPUs, and exclusive pass times on Vulkan and DX12 | `ED5` |
-| Android pre-rotation | `PX7` |
-| A nightly run on devices | `D0` |
-| The phones' active-enemies row (6, against 12 fielded) and a budget share for screen effects | `D0` |
-| A shared cook cache | `ED3` |
-| Content roots and the repository split | `CC4`, or not in M7: `D0` chooses |
-| The in-app licences page and C header notices | `UX5`, with the inventory from `G10` |
-| Saving a photo to the phone's library | `PX4` |
-| The boot screen's "no room" message, and finishing a killed launch's install before the first picture | `NW5` |
-| Three older patch paths | `NW5` |
-| wgpu 31 | not in M7: `D0` records 30.0.2 |
-| The dive outruns the swim rig | `HI3` |
-| The climb has no entry phase | `AK5` |
-| Image ramp rows have no interpolation | `VX4` |
-| DH look trades: render scale 0.85, far cascades at 1024, thinned casters and grass to 45 m | `BI3`, `O1`, `FM4` |
-| Commit pairs never run: W28f, W16f, W22d and foliage weather | `ED5` |
-| The script heap in replays, boards for each script, and a save across zones | `CC1`, `SC0` |
-| The windowed editor and Voice sessions, never held with a person | `ST0`, `UX6` |
-| Metal references taken on a MacBook | `ED14` |
+The [register of what M6 left](m7-m6-carryover.md) replaces the 28 proposals that stood here. It covers those and every other item open at 0.3.0, each with an owner. `D0` accepts that list.
 
 ## Recheck at the tag
 
@@ -272,10 +241,10 @@ Repeat this when the maintainer cuts `v0.3.0`.
 
 1. **Resolve the tag** to a commit and check that the tree is clean. Run the release review with `--candidate v0.3.0 --since-line77`.
 2. **Versions.** Compare every cooked version, cook stage, `PACK_VERSION`, LiveLink, checksum layout and replay format with the tables above and the [later repairs](m7-architecture.md#m6-repairs). Move an M7 writer only if the tag's version is equal to or above it.
-3. **Handoff documents.** Read `docs/m7-handoff.md`, the engine spec's M6 status, the 0.3.0 changelog and the workspace version. `docs/m7-handoff.md` does not exist at line 77.
+3. **Handoff documents.** Read `docs/m7-handoff.md`, the engine spec's M6 status, the 0.3.0 changelog and the workspace version. The first did not exist at line 77 and is written since.
 4. **Open faults.** Run A5c in both profiles and check each fault listed above in the source.
 5. **Evidence.** Time W10 and qualify `N8b + N9`. Rerun the exit tests whose inputs changed and every item marked owed in the [exit table](#exit-status), or record why an item cannot run. Record the phone results.
 6. **Playback.** Compare the 52 recordings, both trail files and the `nature-encounter` tables hash.
 7. **Images and counts.** Count the scenes, shards and walks again. Compare `bench/reference.ron` and recompute the exit 11 and 15 lines if a factor moved.
-8. **Deferred work.** Give every row above an accepted owner or "not in M7".
+8. **Deferred work.** Give every row of the [register](m7-m6-carryover.md) an accepted owner or "not in M7".
 9. **Lock.** Build the lock and verifier, pass the command in the checklist, then refresh the pins in the review tools.

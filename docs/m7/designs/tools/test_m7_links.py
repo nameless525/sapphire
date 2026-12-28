@@ -280,6 +280,20 @@ class LinkAuditTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(checker.source_files(self.root))
 
+    def test_the_kit_may_link_to_the_engine_it_sits_in(self):
+        root = self.root / "docs/m7"
+        root.mkdir(parents=True)
+        (self.root / "docs/plan.md").write_text("# Plan", encoding="utf-8")
+        for home, want in ((root, root), (self.root, self.root)):
+            self.assertEqual(checker.link_tree(home), want)
+        (self.root / "Cargo.toml").write_text("", encoding="utf-8")
+        self.assertEqual(checker.link_tree(root), self.root)
+        readme = root / "README.md"
+        self.assertTrue(checker.check_target(readme, "../plan.md#plan", checker.link_tree(root)))
+        for target in ("../../../out.md", "../plan.md#gone", "../missing.md"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                checker.check_target(readme, target, checker.link_tree(root))
+
     def test_registry_requires_whole_extension(self):
         paths = [self.root / "designs" / name for name in (
             "m7-plan.md", "m7-acceptance.md", "m7-architecture.md",

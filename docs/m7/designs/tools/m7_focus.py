@@ -33,7 +33,7 @@ else:
 # Numbers always select the D-number in the verified design path, never
 # an apparent prefix of a package, an interface, or a work-slice label.
 FAMILIES = (
-    ("D0 and M6 handoff", (7,), "handoff vm_alloc m6_evidence frozen_graphs reference registry release_review replay_math replays zone zone_current"),
+    ("D0 and M6 handoff", (7,), "carryover handoff vm_alloc m6_evidence frozen_graphs reference registry release_review replay_math replays zone zone_current"),
     ("Query snapshots", (1, 7, 8, 18), "query jolt_controls mirror native_receipts"),
     ("Pose and interrupt", (1, 2, 3, 16), "poses animation recovery_native recovery_residency"),
     ("AnimCore v2", (16,), "anim_core_v2"),

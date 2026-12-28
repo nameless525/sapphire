@@ -658,6 +658,12 @@ def line_count(source):
     return source.count(lf) + int(bool(source) and not source.endswith(lf))
 
 
+def link_tree(root):
+    """Links may reach the engine's own documents where the kit sits in its repository, at docs/m7."""
+    engine = root.parents[1] if root.parts[-2:] == ("docs", "m7") else root
+    return engine if (engine / "Cargo.toml").is_file() else root
+
+
 def _resolve_with_caches(path, root, root_resolved, dir_cache):
     target = path.resolve()
     if not target.is_relative_to(root_resolved):
@@ -1298,7 +1304,8 @@ def audit(no_hygiene=False):
     prose.cache_clear()
     anchors.cache_clear()
     file_status = {}
-    resolve = _make_resolver(ROOT, file_status=file_status)
+    tree = link_tree(ROOT)
+    resolve = _make_resolver(tree, file_status=file_status)
     sources = list(source_files(ROOT))
     ext_check_paths = (
         ROOT / "designs/m7-plan.md",
@@ -1471,7 +1478,7 @@ def audit(no_hygiene=False):
                     target = resolved_path_cache.get(rp_key)
                     if target is None:
                         try:
-                            target = resolve(os.path.join(parent_str, raw_path), ROOT)
+                            target = resolve(os.path.join(parent_str, raw_path), tree)
                             status = file_status.get(target)
                             if status is None:
                                 status = (target.is_file(), target.is_dir())
@@ -1502,7 +1509,7 @@ def audit(no_hygiene=False):
                 continue
             try:
                 res = check_target(
-                    source, dest, ROOT, resolve=resolve,
+                    source, dest, tree, resolve=resolve,
                     line_counts=line_counts, anchor_lookup=lookup_anchors,
                     file_status=file_status,
                 )

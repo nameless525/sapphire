@@ -116,7 +116,7 @@ The repository holds 52 replays and 742 golden scenes.
 
 ## The exit tests
 
-The last verdict on each, with the commit it was read at. [m6-exit-run.md](m6-exit-run.md) has the procedure, the figures and the addendum. Milliseconds are the Mac Studio's at p95, against the line carried to it by its factor. **Nothing was timed after a2f33b9ec (2026-12-23), so no figure here is of the code 0.3.0 ships:** the bug audit's #859 to #896 came later.
+The last verdict on each, with the commit it was read at. [m6-exit-run.md](m6-exit-run.md) has the procedure, the figures and the addendum. Milliseconds are the Mac Studio's at p95, against the line carried to it by its factor. **Nothing was timed after a2f33b9ec (2026-12-23), so no figure here is of the code 0.3.0 ships:** the bug audit's #859 to #896 came later. Four of the commits named, 60bb83213, 528f1b474, b15d1d324 and a2f33b9ec, were the timing machine's own and aren't in this repository: lines 77 and 78 landed as 08a724504 and 0d3897b42.
 
 | Test | Verdict | Read at |
 |---|---|---|
@@ -180,17 +180,17 @@ Each was made to close M6, and each can be turned back.
 2. **Run the inventory** against it, from `docs/m7`. It reads Git only, and gives no verdict:
 
    ```sh
-   python3 -ISB designs/tools/m7_release_review.py --engine <checkout> --since-line77 --since-line78
+   python3 -ISB designs/tools/m7_release_review.py --engine ../.. --since-line77 --since-line78
    ```
 
-   A rehearsal on 2026-12-28, before the tag, showed Mesh 19, Material 20, Zone 33, Foliage 8, WaterMesh 5, TerrainLayers 5 and live link 10, as the plan expects. It printed `None` for Rig, Skeleton, Clip and AnimGraph, because it looks for them in `sapphire_assets`: they moved to `sapphire_pose_formats` at the same versions (2, 1, 2 and 8). Point the tool there before you trust that part.
+   A rehearsal on 2026-12-28, before the tag, showed Mesh 19, Material 20, Zone 33, Foliage 8, WaterMesh 5, TerrainLayers 5 and live link 10, as the plan expects, with no reserved version taken. Live link's step from 9 to 10 is the only value that moved since line 77. Read the rows of A1, A8, A13, A15 and W12b in M6's plan again: they were edited since.
 3. **Clear the inherited gates.**
    - *The frozen graphs' test (A5c)* passes in dev and in release since 4e9b7f709. It was run again in both profiles for this page: `cargo test -p sapphire_body_pose --locked`, then with `--release`; the test is `every_frozen_graph_plays_what_version_1_played`. Run both again on the tag.
    - *W10* needs its Desktop-High timing (above). *W11's* mirror on Mobile-High is looked at on its own.
    - *N8b and N9* stand in for N14, which was killed unbuilt, and need qualifying on matching workloads.
    - *Exit tests 6, 11 and 15* are accepted as M6's debt, and the plan names who owns each.
 4. **Time the tag. This is M7's first measuring job,** since no timing was read on the code 0.3.0 ships. Run the exit tests' timed units on the Mac Studio by [m6-exit-run.md](m6-exit-run.md)'s procedure, exit tests 2, 3, 11 and 15 before the rest. Take W10's probes in the same sittings. Until then, don't compare a branch of M7 with a figure on this page.
-5. **Write down the kill lines nobody judged.** About 35 M6 packages have a kill line in milliseconds with no written verdict. The final run's raw report should hold their figures: read it before you time them again. The carryover names them.
+5. **Write down the kill lines nobody judged.** 37 M6 packages have a kill line in milliseconds with no written verdict. The final run's raw report should hold their figures: read it before you time them again. The carryover names them ([C101](m7/designs/m7-m6-carryover.md#c101)).
 6. **Build the verifier.** The M7 lead builds `m6_0_3_0_contract.lock` and `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`. **Neither exists yet, and no M6 package builds them.** Nothing of M7-A merges before it passes.
 7. **Answer every row of the carryover:** accept its owner in M7, name another, or write "not in M7".
 8. **Then D0,** [the physics decision and contracts](m7/designs/m7-plan.md#pkg-d0), and the packages after it.

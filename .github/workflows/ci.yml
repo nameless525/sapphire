@@ -108,14 +108,15 @@ jobs:
       # How it reads its host's log and stops it, and what it refuses: no game, cook or GPU, under a second.
       - name: Test the patch rehearsal
         run: python3 -B -m unittest discover -s tools/patch_rehearsal -p 'test_*.py' -v
-      # The M7 plan and its generated files agree, and every link between its documents resolves. The standard
-      # library alone, no Git history, about three seconds. The kit's full check needs compilers and a source
+      # The M7 plan and its generated files agree, every link between its documents resolves, and everything M6 left
+      # open has an owner in the plan. The standard library alone, no Git history, about three seconds. The kit's full check needs compilers and a source
       # cache (docs/m7/designs/m7-checks.md, "Full check"), so it runs by hand.
       - name: The M7 plan's quick checks
         working-directory: docs/m7
         run: |
           python3 -ISB designs/tools/m7.py
           python3 -ISB designs/tools/check_links.py
+          python3 -ISB designs/tools/m7_carryover.py
       - name: Check generated motion against committed clips
         env:
           OPENBLAS_NUM_THREADS: "1"

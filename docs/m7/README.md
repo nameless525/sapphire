@@ -10,7 +10,7 @@ Find a design question, see the result and its limits, then open the source. In 
 
 **M7 targets a deterministic desktop and mobile engine and a playable reference game, [Sapphire Valley](designs/m7-campaign.md).** It covers open worlds, a 3-workflow PBR and anime material architecture (`StandardPBR`, `StylizedPBR`, and `AnimeCharacter` on two shader cores at `+0` PSOs), character animation, Luau and authoring tools. The migration must preserve M6 combat, saves and replay behavior.
 
-This folder is the M7 kit: the plan, models, prototypes and tests. It lives in the [Sapphire engine](https://github.com/nameless525/sapphire)'s own repository at `docs/m7`, so from here the engine checkout is `../..`. **The [M6 handoff](designs/m7-plan.md#m6-handoff) is open.** Use the [line 77 schema review](designs/m7-line77.md) with the [line 78 rendering changes](designs/m7-line78.md) at `0d3897b4`. All [seven ARM64 replay builds](designs/m7-optimization.md#m6-playback) passed their own 52 recordings. Before implementing M7-A, verify `v0.3.0` with the verifier and lockfile that the M7 lead builds after the tag.
+This folder is the M7 kit: the plan, models, prototypes and tests. It lives in the [Sapphire engine](https://github.com/nameless525/sapphire)'s own repository at `docs/m7`, so from here the engine checkout is `../..`. **The [M6 handoff](designs/m7-plan.md#m6-handoff) is open.** M6 closed with release 0.3.0, and the [register of what it left](designs/m7-m6-carryover.md) gives every open item an owner. Use the [line 77 schema review](designs/m7-line77.md) with the [line 78 rendering changes](designs/m7-line78.md) at `0d3897b4`. All [seven ARM64 replay builds](designs/m7-optimization.md#m6-playback) passed their own 52 recordings. Before implementing M7-A, verify `v0.3.0` with the verifier and lockfile that the M7 lead builds after the tag.
 
 ## Carry the research into implementation
 
@@ -104,7 +104,7 @@ python3 -ISB designs/tools/m7.py
 python3 -ISB designs/tools/check_links.py
 ```
 
-Look for `Derived files match the contracts.` and `0 errors`. CI's Lint job runs both. Without `--engine`, the first command skips the M6 source check. Add `--engine ../..` to include it. That needs the repository's full history: a shallow clone lacks the pinned commits until you run `git fetch --unshallow`.
+Look for `Derived files match the contracts.` and `0 errors`. CI's Lint job runs both, and `m7_carryover.py`, which holds every item M6 left to an owner. Without `--engine`, the first command skips the M6 source check. Add `--engine ../..` to include it. That needs the repository's full history: a shallow clone lacks the pinned commits until you run `git fetch --unshallow`.
 
 For the [full check](designs/m7-checks.md#full-check), run `python3 -ISB designs/tools/m7_check.py` on POSIX with Git supporting `--no-lazy-fetch`, C++17, `rustc` on `PATH` or in `~/.cargo/bin` for the native kernel suites, and [cached Luau sources](designs/luau/README.md#run-and-type-check).
 
@@ -120,7 +120,7 @@ Run the [tag inventory](designs/m7-checks.md#release-review) from the kit root w
 
 | Decision | Current position |
 |---|---|
-| M6 compatibility | Review [line 78](designs/m7-line78.md) alongside [line 77](designs/m7-line77.md), the earlier [line 47 changes](designs/m7-line47.md) and [Z1–Z4 evidence](designs/m7-acceptance.md#m6-evidence), including its recorded exceptions. [A5c failed in release](designs/tools/graph_v2/README.md). Retest both dev and release on the tag. N14 is closed: M6 killed it unbuilt, so VX0 and VX3 use the stateless N8b + N9 path. W10 is as built, but its 0.6 ms Desktop-High kill line is untimed at line 77: time `ssr`, `ssr-lake` and `ssr-coast`, on against `--ssr off`, on DH and DL. |
+| M6 compatibility | Review [line 78](designs/m7-line78.md) alongside [line 77](designs/m7-line77.md), the earlier [line 47 changes](designs/m7-line47.md) and [Z1–Z4 evidence](designs/m7-acceptance.md#m6-evidence), including its recorded exceptions. [A5c failed in release](designs/tools/graph_v2/README.md) until `4e9b7f709`. Retest both dev and release on the tag. N14 is closed: M6 killed it unbuilt, so VX0 and VX3 use the stateless N8b + N9 path. W10 is as built, but its 0.6 ms Desktop-High kill line is untimed at line 77: time `ssr`, `ssr-lake` and `ssr-coast`, on against `--ssr off`, on DH and DL. |
 | Delivery | The [8/30/4 plan](designs/m7-delivery.md) reaches S engineering readiness on day 181.5. Reserve four H engineers for 25.5 working days from actual S sign-off. Check the [reader assignments and trial appointments](designs/m7-checks.md#trial-calendars) separately. |
 | Exits 61–62 | Test [local upbringing and community life](designs/m7-native-life.md) through [100-hour campaigns](designs/m7-campaign.md#qualification) and [ten life studies](designs/m7-life-trials.md). |
 | Exits 63–65 | Test [production animation](designs/m7-animation.md) and repeat the [continuous playable sequence](designs/m7-animation.md#ak20) at rehearsal and final sign-off. |

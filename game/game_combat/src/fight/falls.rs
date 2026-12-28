@@ -1,9 +1,11 @@
 //! Enemies falling as ragdolls when their defeat lands (M6 A11).
 //!
 //! - **A pool, not a ragdoll each.** A ragdoll is a physics world of its own and its ground, about 280 kB, so a fight keeps
-//!   [`PER_KIND`] (the highest tier's cap) for each kind of enemy it has loaded, made as the kinds load
-//!   ([`FightShow::load_kinds`]), whoever comes on: a district's cast of dozens costs four a kind. A
-//!   fighter whose defeat lands takes one of its kind's free ones until it comes to rest.
+//!   its tier's cap of them ([`sapphire_stage::ragdolls::ragdoll_cap`]) for each kind of enemy it has loaded, made
+//!   as the kinds load ([`FightShow::load_kinds`]), whoever comes on: a district's cast of dozens costs one to four a
+//!   kind. A change to a tier with a higher cap makes the rest then ([`Falls::hold`]), under the pause or the wipe it
+//!   comes at, and one to a lower keeps those there are. A fighter whose defeat lands takes one of its kind's free ones
+//!   until it comes to rest, and with none free is refused as past the cap.
 //! - **Asking.** On the frame's thread, before anyone is posed: a defeated enemy's fall is asked for once
 //!   ([`ArenaActors::take_fall`]), thrown by the blow that felled it ([`DeathFall::throw`], the shipped
 //!   numbers), and takes a slot of the stage's ([`sapphire_stage::ragdolls::RagdollSlots`]). Past the tier's
@@ -45,17 +47,28 @@
 
 use std::sync::Arc;
 
-use sapphire_anim::{AnimStats, DeathFall, RagdollReactions, RagdollThrow};
+use sapphire_anim::{AnimStats, CharacterPose, DeathFall, RagdollProfile, RagdollReactions, RagdollThrow};
 use sapphire_ecs::prelude::Entity;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_physics::PhysicsWorld;
 use sapphire_stage::ragdolls::{PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
 
+use crate::LOG_TARGET;
 use crate::arena::{ArenaActors, FighterKind};
 
-/// How many falls a fight keeps for each kind of enemy: the most a tier holds at once (a test holds it to
-/// [`sapphire_stage::ragdolls::ragdoll_cap`]).
-pub(crate) const PER_KIND: usize = 4;
+/// What a kind of enemy's ragdolls are made from.
+pub(crate) struct Mold {
+    pub(crate) profile: RagdollProfile,
+    /// A pose of the kind's skeleton.
+    pub(crate) pose: CharacterPose,
+}
+
+impl Mold {
+    /// `count` ragdolls, gathering their ground from `ground`.
+    fn make(&self, count: usize, ground: &Arc<PhysicsWorld>) -> Result<Vec<RagdollDriver>, String> {
+        (0..count).map(|_| RagdollDriver::new(&self.profile, &self.pose, Arc::clone(ground))).collect()
+    }
+}
 
 /// One of the pool's ragdolls, and whose it is while it falls.
 struct Fall {
@@ -65,6 +78,13 @@ struct Fall {
     driver: RagdollDriver,
     /// The frame a powered reaction it holds was asked for (M6 A12), which the oldest yields its slot by.
     powered: Option<u64>,
+}
+
+impl Fall {
+    /// `driver` as a fall of the kind at `kind` that no one holds.
+    fn free(kind: usize, driver: RagdollDriver) -> Self {
+        Self { kind, fighter: None, driver, powered: None }
+    }
 }
 
 /// What powered reactions did over a frame (M6 A12), for the counters.
@@ -89,6 +109,10 @@ impl PoweredCounts {
 #[derive(Default)]
 pub(crate) struct Falls {
     pool: Vec<Fall>,
+    /// How many it keeps for each kind: the tier's cap.
+    per_kind: usize,
+    /// What each kind's are made from, by its place in the fight's kinds, for a tier that holds more.
+    molds: Vec<(usize, Mold)>,
     /// `--defeat-burst`'s ticks, and how many of them this run's have gone.
     bursts: Vec<u64>,
     gone: usize,
@@ -111,14 +135,33 @@ impl Falls {
         self.pool.iter().any(|fall| fall.kind == kind)
     }
 
-    /// Takes `drivers` as the kind at `kind`'s falls, in place of any it had (a new version of its
-    /// skeleton), giving back what those held.
+    /// Keeps `per_kind` falls for each kind from now on, making what a kind lacks. A kind with more keeps them. Allocates,
+    /// so not on a fight's frame.
+    ///
+    /// The new ones gather their ground from where the kind's others do, so a kind that has none gets none.
+    pub(crate) fn hold(&mut self, per_kind: usize) {
+        self.per_kind = per_kind;
+        for (kind, mold) in &self.molds {
+            let had = || self.pool.iter().filter(|fall| fall.kind == *kind);
+            let Some(first) = had().next() else { continue };
+            match mold.make(per_kind.saturating_sub(had().count()), first.driver.world()) {
+                Ok(drivers) => self.pool.extend(drivers.into_iter().map(|driver| Fall::free(*kind, driver))),
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "a kind of enemy has fewer falls than its tier holds");
+                }
+            }
+        }
+    }
+
+    /// Makes the kind at `kind`'s falls from a mold, as many as [`Self::hold`] last said, gathering their ground from the
+    /// world beside it. They take the place of any it had (a new version of its skeleton), giving back what those held.
+    /// Without a mold, or where it makes none, the kind has no falls.
     pub(crate) fn stock(
         &mut self,
         kind: usize,
-        drivers: Vec<RagdollDriver>,
+        mold: Option<(Mold, Arc<PhysicsWorld>)>,
         slots: Option<&mut RagdollSlots>,
-    ) {
+    ) -> Result<(), String> {
         // Read now, so neither a defeat's frame nor a heavy hit's (M6 A12) allocates.
         let _ = (DeathFall::shipped(), RagdollReactions::shipped());
         let mut slots = slots;
@@ -128,16 +171,16 @@ impl Falls {
             }
         }
         self.pool.retain(|fall| fall.kind != kind);
-        self.pool.extend(drivers.into_iter().map(|driver| Fall {
-            kind,
-            fighter: None,
-            driver,
-            powered: None,
-        }));
+        self.molds.retain(|(of, _)| *of != kind);
         #[cfg(all(test, feature = "dev"))]
         {
             self.stocked += 1;
         }
+        let Some((mold, ground)) = mold else { return Ok(()) };
+        let drivers = mold.make(self.per_kind, &ground)?;
+        self.pool.extend(drivers.into_iter().map(|driver| Fall::free(kind, driver)));
+        self.molds.push((kind, mold));
+        Ok(())
     }
 
     /// How many times a kind's falls were stocked.
@@ -272,10 +315,7 @@ impl Falls {
             self.yield_oldest(kind, slots);
         }
         let Some(fall) = self.pool.iter_mut().find(|fall| fall.kind == kind && fall.fighter.is_none()) else {
-            // The pool holds the highest cap of each kind, so with none free the stage holds its cap at
-            // least: the slots refuse it, and count it.
-            let refused = slots.take();
-            debug_assert!(refused.is_none(), "a kind's falls hold a tier's cap");
+            slots.refuse();
             return false;
         };
         fall.driver.ask(throw);
@@ -369,9 +409,7 @@ impl Falls {
             return true;
         }
         let Some(fall) = self.pool.iter_mut().find(|fall| fall.kind == kind && fall.fighter.is_none()) else {
-            // None free: the slots hold their cap of this kind, so they refuse it and count it.
-            let refused = slots.take();
-            debug_assert!(refused.is_none(), "a kind's falls hold a tier's cap");
+            slots.refuse();
             self.counts.refused += 1;
             return false;
         };

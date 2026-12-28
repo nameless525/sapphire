@@ -130,11 +130,16 @@ impl RagdollSlots {
     /// A slot, or `None` with the request counted as refused when the cap is reached. Allocates nothing.
     pub fn take(&mut self) -> Option<RagdollSlot> {
         if self.held() >= self.cap {
-            self.refused += 1;
+            self.refuse();
             return None;
         }
         self.held.fetch_add(1, Ordering::Relaxed);
         Some(RagdollSlot(Arc::clone(&self.held)))
+    }
+
+    /// Counts a request as refused: past the cap, or with no ragdoll to give it.
+    pub fn refuse(&mut self) {
+        self.refused += 1;
     }
 
     /// Hands a slot back, as dropping it anywhere does.

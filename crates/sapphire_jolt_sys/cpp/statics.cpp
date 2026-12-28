@@ -559,6 +559,16 @@ private:
     Shape *mShape;
 };
 
+// The triangle of a target last asked for: finding one goes down through the parts of its mesh, and what's asked of one is
+// asked several times over.
+struct Found
+{
+    SubShapeID part;
+    uint32 triangle = SJ_NO_TRIANGLE;
+    DVec3 corners[3];
+    bool known = false, has_corners = false;
+};
+
 // Two shapes about to meet, in the target's space.
 struct Pair
 {
@@ -573,15 +583,6 @@ struct Pair
     float size;  // as SjShape::size
     Quat turned = Quat::sIdentity(); // the moving shape's, as in `start`
 
-    // The triangle of the target last asked for: finding one goes down through the parts of its mesh, and what's asked of one
-    // is asked several times over.
-    struct Found
-    {
-        SubShapeID part;
-        uint32 triangle = SJ_NO_TRIANGLE;
-        DVec3 corners[3];
-        bool known = false, has_corners = false;
-    };
     mutable Found found = {};
 
     bool IsConvex() const { return held == nullptr || !held->HasTriangles(); }
@@ -589,7 +590,7 @@ struct Pair
     const Found &Find(const SubShapeID &part) const;
 };
 
-const Pair::Found &Pair::Find(const SubShapeID &part) const
+const Found &Pair::Find(const SubShapeID &part) const
 {
     if (found.known && found.part == part)
         return found;
@@ -686,7 +687,7 @@ bool OverlapsWhole(const Pair &pair)
 // The corners of one of a target's triangles, from `origin`.
 bool Corners(const Pair &pair, const SubShapeID &part, DVec3Arg origin, DVec3 (&corners)[3])
 {
-    const Pair::Found &found = pair.Find(part);
+    const Found &found = pair.Find(part);
     for (uint i = 0; i < 3 && found.has_corners; ++i)
         corners[i] = found.corners[i] - origin;
     return found.has_corners;

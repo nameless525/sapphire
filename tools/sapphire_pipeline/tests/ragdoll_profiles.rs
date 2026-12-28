@@ -21,9 +21,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::{env, fs, process};
 
 use sapphire_anim::ragdoll::{BodyGroup, BodyShape, CookedRagdoll, RagdollProfile, RagdollReactions};
-use sapphire_anim::{
-    CharacterPose, HitTaken, Ragdoll, RagdollGround, RagdollQuality, RagdollShape, Transform,
-};
+use sapphire_anim::{CharacterPose, HitTaken, RagdollGround, RagdollShape, Transform};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::skeleton::Skeleton;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -32,6 +30,7 @@ use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_pipeline::cook::{self, Cook, CookOptions};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
 use sapphire_pipeline::refusal::Refusal;
+use sapphire_ragdoll::{Ragdoll, RagdollQuality};
 use sapphire_serialize::cooked::AlignedVec;
 
 #[global_allocator]
@@ -214,7 +213,8 @@ fn bosses() -> Vec<(String, String)> {
         .collect()
 }
 
-/// What a stage's driver of an enemy kind holds at most (A11's floor for the test rig's, 35 KiB, rounded up).
+/// What a stage's driver of an enemy kind holds of Rust's heap at most (A11's floor for the test rig's, 35 KiB, rounded
+/// up). The solver's own world is besides, and isn't counted here.
 const DRIVER_BYTES: u64 = 40 * 1024;
 
 /// What a body is dropped on: the look-dev bed's paving, its step 18 cm high and a wall behind (M6 A10's).

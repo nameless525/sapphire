@@ -37,6 +37,8 @@
 //! The same calls give the same bits on one architecture, in the same ragdoll after any other fall or in a new one.
 //! Two architectures may differ, which presentation may.
 
+use std::time::Duration;
+
 use sapphire_anim::ragdoll::{
     ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, JointLimit, LINEAR_DAMPING, MAX_FRAME_SECONDS,
     MAX_RAGDOLL_BODIES, MAX_SPEED, MAX_SPIN, MIN_FRAME_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollMotion,
@@ -46,7 +48,7 @@ pub use sapphire_anim::ragdoll::{
     BodyGroup, BodyShape, MAX_GROUND_SHAPES, RagdollDrive, RagdollError, RagdollGround, RagdollProfile,
     RagdollShape,
 };
-use sapphire_anim::{CharacterPose, Transform};
+use sapphire_anim::{AnimStats, CharacterPose, Transform};
 use sapphire_math::det::{max, min, quat_angle_between, quat_conjugate, quat_nlerp, quat_rotate};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::Shape;
@@ -90,14 +92,33 @@ pub struct RagdollWork {
     pub steps: u32,
     /// Its bodies.
     pub bodies: u32,
-    /// Pairs of surfaces that met, its own limbs' among them, all steps together.
+    /// Pairs of surfaces that met, its own limbs' among them, all steps together, and the most in one step.
     pub contacts: u32,
+    pub most_contacts: u32,
+    /// Its joints, once for every pass over the velocities.
+    pub joint_solves: u32,
     /// Steps in which more met than there was room for.
     pub overflowed: u32,
     /// Shapes its ground refused since it was gathered ([`RagdollGround::dropped`]).
     pub shapes_dropped: u32,
     /// Whether it fell asleep this frame.
     pub slept: bool,
+}
+
+impl RagdollWork {
+    /// Adds it, done in `time`, to a frame's counts. The ragdolls held and refused are the stage's to count.
+    pub fn count_in(&self, stats: &mut AnimStats, time: Duration) {
+        if self.stepped {
+            stats.ragdolls_stepped += 1;
+            stats.ragdoll_bodies += self.bodies;
+            stats.ragdoll_dropped += self.overflowed + self.shapes_dropped;
+        }
+        stats.ragdoll_substeps += self.steps;
+        stats.ragdoll_contacts += self.contacts;
+        stats.ragdoll_joint_solves += self.joint_solves;
+        stats.ragdoll_most_contacts = stats.ragdoll_most_contacts.max(self.most_contacts);
+        stats.ragdoll_time += time;
+    }
 }
 
 /// Why a ragdoll can't be made.
@@ -318,6 +339,8 @@ impl Ragdoll {
             };
             work.steps += 1;
             work.contacts += done.contacts;
+            work.most_contacts = work.most_contacts.max(done.contacts);
+            work.joint_solves += self.limbs.joints.len() as u32 * quality.velocity_passes;
             work.overflowed += u32::from(done.overflowed);
             self.touching = done.touching;
             pushing |= done.touching != 0;

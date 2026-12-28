@@ -1,7 +1,6 @@
 //! Enemies falling as ragdolls when their defeat lands (M6 A11).
 //!
-//! - **A pool, not a ragdoll each.** A ragdoll is its solver's room and its ground's, about 35 KiB
-//!   (`sapphire_anim`'s `a_humanoid_ragdoll_and_its_ground_cost_what_they_say`), so a fight keeps
+//! - **A pool, not a ragdoll each.** A ragdoll is a physics world of its own and its ground, about 280 kB, so a fight keeps
 //!   [`PER_KIND`] (the highest tier's cap) for each kind of enemy it has loaded, made as the kinds load
 //!   ([`FightShow::load_kinds`]), whoever comes on: a district's cast of dozens costs four a kind. A
 //!   fighter whose defeat lands takes one of its kind's free ones until it comes to rest.

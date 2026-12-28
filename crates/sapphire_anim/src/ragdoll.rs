@@ -1,6 +1,10 @@
 //! Ragdolls: rigid bodies on a character's bones, solved by XPBD beside the springs' cloth (spec §5.13,
 //! M6 A10). Presentation only: nothing here reaches a hit volume, the simulation or a checksum.
 //!
+//! The stage's ragdolls are `sapphire_ragdoll`'s, on the physics crate's solver (ADR 0005). That crate uses this one's
+//! profiles, ground, throws, reactions, [`RagdollRig`] and [`RagdollRest`]. The solver here, [`Ragdoll`], is what its
+//! tests and comparisons are held against.
+//!
 //! - **[`RagdollProfile`]** says what a ragdoll is made of: capsules and boxes on bones, with masses,
 //!   joined by cone-twist and hinge joints with limits. The cook builds one from a skinned source's
 //!   humanoid map with [`RagdollProfile::humanoid`], changes it by the source's override document

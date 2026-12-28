@@ -25,6 +25,7 @@ sapphire_look.workspace = true
 sapphire_math.workspace = true
 sapphire_moves.workspace = true
 sapphire_physics.workspace = true
+sapphire_ragdoll.workspace = true
 sapphire_platform.workspace = true
 sapphire_render.workspace = true
 sapphire_rhi.workspace = true

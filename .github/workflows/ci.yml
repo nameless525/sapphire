@@ -1035,9 +1035,11 @@ jobs:
     # The stack's run (2026-11-16, on a runner 1.3 to 1.5 times slower than main's) took 25.7 minutes for the
     # first suite and was cancelled 1 into the second, which took 1.9 on main's. Dealt by name into two, each
     # test at its own time there, the shards come to 12.9 and 13.6 minutes, about 15 at most with the rest of
-    # the second suite at that pace (main's run: 9.1 and 10.5). Half again as many tests, 23 at most, and
-    # about 3 to set up: 26, under two thirds of 40.
-    timeout-minutes: 40
+    # the second suite at that pace (main's run: 9.1 and 10.5). The suites have grown since: on 2026-12-27 a
+    # shard took 23 to 39 minutes where it finished, and from 2026-12-23 on 40 cut one off in four runs, two of
+    # them main's.
+    # 60 is half again the longest that finished.
+    timeout-minutes: 60
     env:
       SAPPHIRE_GPU_BACKEND: vulkan
       SAPPHIRE_GPU_DEBUG: none

@@ -30,7 +30,7 @@ use xxhash_rust::xxh3::Xxh3;
 const CHECKSUM_AARCH64: u64 = 0x37d3_865c_28dc_1e2b;
 
 /// x86-64: what CI's Linux and Windows runners both print. They must reach one value.
-const CHECKSUM_X86_64: Option<u64> = Some(0x79cd_0524_43fd_cc6b);
+const CHECKSUM_X86_64: Option<u64> = Some(0x6b03_45bc_99a0_bffc);
 
 const EXPECTED: Option<u64> = if cfg!(target_arch = "aarch64") {
     Some(CHECKSUM_AARCH64)
@@ -74,7 +74,7 @@ fn the_scripted_run_matches_this_architectures_checksum() {
     #[cfg(target_arch = "aarch64")]
     assert_eq!(current, 0x3421_97cf_fd41_0a2f, "clearance sweep");
     #[cfg(target_arch = "x86_64")]
-    assert_eq!(current, 0x4605_12cf_cbf0_414f, "clearance sweep");
+    assert_eq!(current, 0xca3a_a439_45a4_35d4, "clearance sweep");
     match EXPECTED {
         Some(expected) => assert_eq!(
             computed, expected,

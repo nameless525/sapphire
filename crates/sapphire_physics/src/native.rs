@@ -1,6 +1,8 @@
 //! The engine's side of `sapphire_jolt_sys`' static sets: owned handles and safe queries. All of this crate's
 //! `unsafe` is here.
 
+pub(crate) mod figure;
+
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};

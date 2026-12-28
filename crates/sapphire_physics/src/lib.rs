@@ -88,7 +88,8 @@
 //!   [`PhysicsWorld::move_and_collide`] and the queries.
 //! - Hit queries and hurtboxes: `sapphire_gameplay`'s `hits` module (M2 D4), built on bodies,
 //!   [`Group::Hurtbox`], [`QueryFilter::excluding_bodies`] and [`PhysicsWorld::cast_shape_all`].
-//! - Dynamic bodies, joints and ragdolls: `sapphire_jolt_sys`' worlds are for them, and nothing uses those yet.
+//! - Anything that falls, as far as the world goes: [`dynamics`] is apart from it, for presentation, and
+//!   `sapphire_ragdoll` builds on that.
 //! - The document and cooked format: `sapphire_colliders`, which the cooker links without this
 //!   crate. Terrain's are `sapphire_zone::terrain`'s, and its rule for a square's diagonal.
 
@@ -103,6 +104,7 @@ const _: () = {
 
 mod bounds;
 mod closest;
+pub mod dynamics;
 mod field;
 mod inspect;
 mod mesh_axis;

@@ -10,8 +10,13 @@ fn crate_file(path: &str) -> String {
 /// No engine type leaks Jolt: an upgrade or another library touches only this crate.
 #[test]
 fn no_public_item_names_the_library() {
-    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).expect("src") {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let files = [src.clone(), src.join("native")].map(|folder| fs::read_dir(folder).expect("a folder"));
+    for entry in files.into_iter().flatten() {
         let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            continue;
+        }
         let text = fs::read_to_string(&path).expect("a source file");
         for (number, line) in text.lines().enumerate() {
             let line = line.trim_start();

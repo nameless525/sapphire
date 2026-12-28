@@ -2,6 +2,8 @@
 //! binary installs `CountingAllocator` as, the hooks Jolt allocates through, and C++'s global `operator new`, which
 //! its standard library uses and the hooks don't see.
 
+#[path = "common/chain.rs"]
+mod chain;
 mod common;
 
 use std::alloc::System;
@@ -292,4 +294,33 @@ fn ground_over_a_point_allocates_nothing() {
     assert_eq!(counts, [0; 3], "allocated, by Rust, Jolt and C++");
     assert_eq!(under, 300, "every ray met ground from under it");
     assert_eq!(world.take_stats().ray_casts, 300);
+}
+
+/// A figure's starts, at other sizes too, its new grounds, and its steps, held and falling.
+#[test]
+fn a_figure_allocates_nothing_once_it_is_made() {
+    use sapphire_physics::dynamics::Figure;
+    let _alone = alone();
+    let chains = [1.0, 0.5, 1.3].map(chain::Chain::new);
+    let grounds = [vec![chain::FLOOR], chain::sheet(8), Vec::new()];
+    let mut states = chains[0].states.clone();
+    let mut figure = None;
+    let made = counted(|| figure = Some(Figure::new(&chains[0].desc(), &states).unwrap()));
+    assert!(made[1] > 0, "{made:?}");
+    let mut figure = figure.unwrap();
+    let counts = counted(|| {
+        for turn in 0..30 {
+            let chain = &chains[turn % 3];
+            states.copy_from_slice(&chain.states);
+            figure.start(&chain.desc(), &states).unwrap();
+            for step in 0..120 {
+                if step % 40 == 0 {
+                    figure.set_ground(grounds[(turn + step / 40) % 3].iter().copied()).unwrap();
+                }
+                let hold = (turn % 2 == 0 && step < 60).then_some((Vec3::Y, glam::Quat::IDENTITY));
+                figure.step(&chain::step(hold), &mut states).unwrap();
+            }
+        }
+    });
+    assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ over 30 starts and 90 new grounds");
 }

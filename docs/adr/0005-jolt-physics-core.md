@@ -98,7 +98,7 @@ Four of Jolt's answers aren't used as they are. A test in `sapphire_jolt_sys` ho
 
 - Its contact points can miss how deep a limb is across an edge: 3 mm where the limb is 28 mm in. Then its one deepest point is used instead.
 - Its way out of a box with sharp edges is now and then the wrong one. A figure's boxes and its ground's have edges rounded by up to 1 cm.
-- Where two triangles meet, its shortest way out of each may lead over the seam into the other. A limb driven down across a seam went through the ground, and one on top of a wall was thrown off its face. So such a way counts by its length: a limb deep in both goes up.
+- Where two triangles meet, its shortest way out of each may lead over the seam into the other. A limb driven down across a seam went through the ground, and one on top of a wall was thrown off its face. So such a way counts by its length: a limb deep in both goes up. One already over half its width deep in the top of a wall, beside its face, may still be thrown off.
 - It puts a fifth of what's wrong right in each pass over positions, for contacts and joints alike, and an arm caught under a chest stayed past its limits for most of a second. A figure's joints take a half. Its contacts take a quarter, since Jolt works out a contact's four points from one place, and with more the limb hops.
 
 **Limbs of one character meet each other**, but not a body they're jointed to, nor one they overlap in the character's rest pose. Ragdolls don't meet each other.

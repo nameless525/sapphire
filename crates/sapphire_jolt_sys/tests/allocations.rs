@@ -8,6 +8,7 @@ use std::alloc::System;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use common::solids::{GROUND, PROP, Solids, character, falling, flat, floor, place, sheet};
 use common::{GRAVITY, Held, Random, Statics, UPRIGHT, World, at, body, memory, pile};
 use sapphire_core::alloc::{self, CountingAllocator};
 use sapphire_jolt_sys::*;
@@ -112,6 +113,56 @@ fn a_step_and_a_cast_allocate_nothing() {
 
     casts();
     figures();
+    solids();
+}
+
+/// Solids that come, go and are pushed and driven, on every kind of static, some fast enough to be swept, and one wide
+/// enough to lie on more triangles than Jolt's own way over their seams has room for.
+fn solids() {
+    const COUNT: u32 = 60;
+    let (slab, field, mesh) = (floor(), flat(80, 0.25), sheet(80, 0.25));
+    let solids = Solids::new(
+        COUNT,
+        &[
+            (&slab, place([0.0, -5.0, 0.0]), GROUND),
+            (&field, place([-20.0, 0.0, -10.0]), GROUND),
+            (&mesh, place([10.0, 0.0, 0.0]), GROUND),
+        ],
+    );
+    let (mut random, mut room) = (Random(21), solids.room());
+    let mut there = [false; COUNT as usize];
+    let (moved, counts) = counted(|| {
+        let mut moved = 0;
+        for step in 0..3000_u32 {
+            let number = (random.unit() * f64::from(COUNT)) as u32;
+            let pose = at(random.between(-18.0, 18.0), random.between(0.5, 6.0), random.between(-8.0, 8.0));
+            let is_there = &mut there[number as usize];
+            if *is_there && step % 3 == 0 {
+                assert_eq!(solids.take(number), Status::OK);
+                *is_there = false;
+            } else if !*is_there {
+                let solid = match number % 5 {
+                    0 => character(pose),
+                    1 => falling(SHAPE_BOX, [2.5, 0.2, 2.5], pose),
+                    2 => falling(SHAPE_BOX, [0.3; 3], pose),
+                    3 => falling(SHAPE_SPHERE, [0.1, 0.0, 0.0], pose),
+                    _ => falling(SHAPE_CAPSULE, [0.4, 0.2, 0.0], pose),
+                };
+                assert_eq!(solids.put(number, &solid), Status::OK);
+                *is_there = true;
+            } else if number.is_multiple_of(5) {
+                assert_eq!(solids.drive(number, &pose, [2.0, 0.0, 0.0]), Status::OK);
+                assert_eq!(solids.set_groups(number, GROUND, PROP), Status::OK);
+            } else {
+                assert_eq!(solids.push(number, [90.0, -600.0, 30.0], pose.position), Status::OK);
+            }
+            solids.world.step();
+            moved += solids.moved_into(&mut room).len();
+        }
+        moved
+    });
+    assert!(moved > 3000, "{moved}");
+    assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in 3,000 steps of solids");
 }
 
 /// Every kind of shape against every kind of static, near and far, those that pass through many triangles included.

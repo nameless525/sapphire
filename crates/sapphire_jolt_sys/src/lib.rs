@@ -4,7 +4,7 @@
 //! 0005](https://github.com/nameless525/sapphire/blob/main/docs/adr/0005-jolt-physics-core.md)). This crate is
 //! the library only. `sapphire_physics` puts a safe API on top, and is the one crate that may depend on it, which
 //! `cargo xtask check-layers` enforces. The game's collision goes through the [static sets](#two-halves), and its
-//! ragdolls through the worlds, one each.
+//! ragdolls and rigid bodies through the worlds.
 //!
 //! # Two halves
 //!
@@ -12,8 +12,9 @@
 //!   ([`sj_set_create`]), and what a shape meets on its way through it ([`sj_set_meet`]) or a ray may meet
 //!   ([`sj_set_cast`]). [`sj_convex_meet`] asks the same of one shape that's in no set. Where a shape touches what it met
 //!   is asked for the hits that are kept ([`sj_set_point`]).
-//! - **Worlds**, `cpp/bridge.cpp`: bodies that fall and push ([`sj_world_step`]), and `cpp/figure.cpp`: a figure of
-//!   bodies held together by joints, which is what a ragdoll is ([`sj_figure_step`]).
+//! - **Worlds**, `cpp/bridge.cpp`: bodies that fall and push ([`sj_world_step`]). A world may hold a figure instead
+//!   (`cpp/figure.cpp`), bodies held together by joints, which is what a ragdoll is ([`sj_figure_step`]). Or it holds
+//!   solids (`cpp/solids.cpp`), numbered bodies with groups that come and go on static shapes ([`sj_solids_put`]).
 //!
 //! # What's in the library
 //!
@@ -48,11 +49,13 @@
 //!   places, [`sj_set_cast`]'s [`Visit`] and [`sj_set_meet`]'s [`Meet`], which can't unwind.
 
 mod figure;
+mod solids;
 
 use std::ffi::c_void;
 use std::fmt;
 
 pub use figure::*;
+pub use solids::*;
 
 /// What a call came to. A newtype and not an `enum`, since C may return any number.
 #[repr(transparent)]
@@ -99,7 +102,7 @@ statuses! {
     BAD_BODY = 10,
     /// 256 are alive.
     TOO_MANY_WORLDS = 11,
-    /// [`WorldConfig::max_bodies`] are in it. Or it has a figure, which shares its world with no other body.
+    /// [`WorldConfig::max_bodies`] are in it. Or it has a figure or solids, which share their world with no other body.
     WORLD_FULL = 12,
     /// A velocity for a static body.
     STATIC_BODY = 13,
@@ -112,10 +115,14 @@ statuses! {
     BAD_SHAPE = 17,
     /// No figure in this world.
     NO_FIGURE = 18,
+    /// No solids in this world.
+    NO_SOLIDS = 19,
+    /// A solid has this number.
+    TAKEN = 20,
 }
 
 /// The version of the functions and types here.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// How the library says it was built. Every flag is 0 or 1.
 #[repr(C)]

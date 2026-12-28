@@ -31,13 +31,15 @@ enum
     SJ_BAD_WORLD = 9,
     SJ_BAD_BODY = 10,          // no such body in this world
     SJ_TOO_MANY_WORLDS = 11,
-    SJ_WORLD_FULL = 12,        // max_bodies are in it, or a figure (figure.h), or bodies where a figure is to go
+    SJ_WORLD_FULL = 12,        // max_bodies are in it, or a figure or solids, or bodies where those are to go
     SJ_STATIC_BODY = 13,       // a velocity for a static body
     SJ_STEP_OVERFLOW = 14,     // the step ran, but dropped contacts that didn't fit: SjStepReport::overflow says which
     SJ_BUFFER_TOO_SMALL = 15,
     SJ_HELD = 16,              // sj_stop with a shape or a set not released
     SJ_BAD_SHAPE = 17,         // Jolt won't build a shape from these triangles
-    SJ_NO_FIGURE = 18          // no figure in this world (figure.h)
+    SJ_NO_FIGURE = 18,         // no figure in this world (figure.h)
+    SJ_NO_SOLIDS = 19,         // no solids in this world (solids.h)
+    SJ_TAKEN = 20              // a solid has this number
 };
 
 // How the library was built. Every flag is 0 or 1.
@@ -81,7 +83,7 @@ typedef struct SjBuildInfo
     uint32_t size_hit;
 } SjBuildInfo;
 
-#define SJ_ABI_VERSION 2u
+#define SJ_ABI_VERSION 3u
 
 enum
 {
@@ -120,7 +122,7 @@ typedef struct SjVelocity
 } SjVelocity;
 
 enum { SJ_BOX = 0, SJ_SPHERE = 1, SJ_CAPSULE = 2 };
-enum { SJ_STATIC = 0, SJ_DYNAMIC = 1 };
+enum { SJ_STATIC = 0, SJ_DYNAMIC = 1, SJ_KINEMATIC = 2 }; // the last for a solid alone (solids.h)
 
 typedef struct SjBodyDesc
 {

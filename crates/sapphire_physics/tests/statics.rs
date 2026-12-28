@@ -731,6 +731,37 @@ fn a_core_through_the_ground_leaves_by_the_side_it_came_from() {
     }
 }
 
+/// And clear of it, where the triangle's corners are kilometres off.
+#[test]
+fn a_core_through_a_triangle_12_km_across_is_pushed_clear() {
+    let mut rng = Rng(31);
+    for index in 0..2000 {
+        let (u, v) = (way(&mut rng), way(&mut rng));
+        let up = u.cross(v).normalize_or(Vec3::Y);
+        let along = up.any_orthonormal_vector();
+        let across = up.cross(along);
+        // Round the origin, and up to a metre off it.
+        let off = up * rng.range(-1.0, 1.0);
+        let corners = [(-4e3, -4e3), (8e3, -3e3), (-3e3, 8e3)].map(|(x, y)| off + along * x + across * y);
+        let [a, b, c] = corners.map(Vec3::as_dvec3);
+        let normal = (b - a).cross(c - a).normalize();
+        let level = normal.dot(a);
+        let shape = StaticShape::Mesh { vertices: corners.to_vec(), indices: vec![[0, 1, 2]] };
+        let world = world(vec![collider(1, shape, Pose::IDENTITY)]);
+        // Its core goes through: the centre is up to 0.1 m off the plane, and an end is further.
+        let pose = Pose::new((normal * level).as_vec3() + way(&mut rng) * 0.1, turn(&mut rng));
+        let end = (pose.rotation * Vec3::Y * 0.55).as_dvec3();
+        if end.dot(normal).abs() < 0.11 {
+            continue;
+        }
+        let found = world.penetration(&CAPSULE, pose, &ALL).expect("it's in it");
+        let out = pose.position.as_dvec3() + found.normal.as_dvec3() * f64::from(found.depth);
+        let clear = (out.dot(normal) - level).abs() - end.dot(normal).abs() - 0.35;
+        assert!(clear.abs() < 1e-5, "{index}: {clear} m clear, by {found:?}");
+        assert!((found.point.as_dvec3().dot(normal) - level).abs() < 1e-5, "{index}: {found:?}");
+    }
+}
+
 /// How far a shape's corners reach along `axis`.
 fn reach(corners: impl Iterator<Item = Vec3>, axis: Vec3) -> (f32, f32) {
     corners

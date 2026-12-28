@@ -826,12 +826,16 @@ void LeaveBySide(const Pair &pair, const SubShapeID &part, Overlap &overlap)
     if (!Corners(pair, part, pair.from, corners))
         return;
     auto [a, b, c] = corners;
-    Vec3 normal = Vec3((b - a).Cross(c - a)).NormalizedOr(Vec3::sAxisY());
-    if (a.Dot(DVec3(normal)) > 0.0)
-        normal = -normal;
-    float level = float(a.Dot(DVec3(normal))); // the triangle's plane, from the centre
-    float behind = level + std::abs(pair.start.Multiply3x3(Core(pair.moving)).Dot(normal));
-    overlap = { max(behind + Radius(pair.moving), 0.0f), -normal, pair.from + DVec3(normal * level) };
+    // In double precision to the end: a corner can be kilometres off, and a normal rounded before it's measured along would be
+    // off by most of a millimetre there.
+    DVec3 normal = (b - a).Cross(c - a);
+    double length = normal.Length();
+    normal = length > 0.0 ? normal / length : DVec3::sAxisY();
+    double level = a.Dot(normal); // the triangle's plane, from the centre
+    if (level > 0.0)
+        normal = -normal, level = -level;
+    double behind = level + std::abs(DVec3(pair.start.Multiply3x3(Core(pair.moving))).Dot(normal));
+    overlap = { float(max(behind + double(Radius(pair.moving)), 0.0)), Vec3(-normal), pair.from + level * normal };
 }
 
 // A round shape's core in a box: out through the face that's the least way for all of it. Jolt's own way out can be over an

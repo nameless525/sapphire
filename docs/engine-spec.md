@@ -1094,7 +1094,7 @@ The GPU's factor grows down the tiers, from about 0.3 on the desktops to 0.34 to
  L2  Services           sapphire_assets · sapphire_rhi · sapphire_ecs · sapphire_reflect · sapphire_serialize · sapphire_look
                         sapphire_strings · sapphire_loc · sapphire_moves · sapphire_colliders · sapphire_zone
                         sapphire_scenario · sapphire_navmesh · sapphire_timeline · sapphire_dialogue
-                        sapphire_bytecode · sapphire_pose_formats
+                        sapphire_bytecode · sapphire_pose_formats · sapphire_jolt_sys (Jolt's C++, for sapphire_physics alone)
  L1  Platform & system  sapphire_platform (SDL3) · sapphire_jobs · sapphire_time · sapphire_crash
  L0  Foundation         sapphire_core · sapphire_math   (pure Rust: no SDL, no GPU)
 
@@ -1290,7 +1290,8 @@ pub struct FramePacket {
 | `sapphire_moves` | L2 | Moves as data: the documents a person writes and their cooked form, with frame data, baked root motion and hit-volume tables. The cooker can link it. | `rkyv`, `serde` | M2 |
 | `sapphire_anim` | L3 | Skeletal runtime, anim graph, IK, spring bones (cloth later) | Our own, on `glam` | M2 |
 | `sapphire_colliders` | L2 | Collider documents, their cooked form and collision groups, as plain data. The cooker can link it. | `rkyv` | M2 |
-| `sapphire_physics` | L3 | Collision world, queries, character capsules, hit shapes | `parry3d` | M2 |
+| `sapphire_physics` | L3 | Collision world, queries, character capsules, hit shapes | `parry3d` (Jolt replaces it, [ADR 0005](adr/0005-jolt-physics-core.md)) | M2 |
+| `sapphire_jolt_sys` | L2 | Jolt Physics' C++ from `third_party/jolt`, built with one set of deterministic flags, behind a small C ABI. Private to `sapphire_physics`, and nothing depends on it yet ([ADR 0005](adr/0005-jolt-physics-core.md)) | Jolt 5.7.0, built by `cc` | M7 |
 | `sapphire_audio` | L3 | Audio backend and cue playback | `kira`, behind `AudioBackend` | M2 |
 | `sapphire_vfx` | L3 | Particles (CPU in M2, GPU later), trails, decals, screen effects | `sapphire_look` | M2–M3 |
 | `sapphire_ui` | L3 | Retained game UI and text (M3); touch controls and a quad HUD (M2) | `taffy`, `sapphire_text` (`parley`, M3) | M2–M3 |
@@ -3782,7 +3783,10 @@ At runtime, dynamic resolution adjusts the render scale from GPU timings and the
 
 **How**
 
-- **Decision ([m2-plan.md](m2-plan.md) §3, changed by D3's spike): `parry3d` 0.31 directly, with no Rapier,** completely behind engine types, so a change of library or a switch to Jolt touches only this crate. `rapier3d`'s `enhanced-determinism` changes `glam` for the whole process, and its controller allocates on every step, warmed (R6).
+- **Decision (the owner, 2026-12-27; [ADR 0005](adr/0005-jolt-physics-core.md)): Jolt Physics 5.7.0 becomes the core backend for collision and for ragdolls.** It replaces `parry3d` here, and the XPBD ragdoll solver in `sapphire_anim` after it. Both stay live until their replacements pass, so everything below still describes what runs.
+  - **As built, the library only (`sapphire_jolt_sys`, L2, `third_party/jolt`):** upstream's source, pinned and checksummed, with five patches applied at build time, and a small C ABI: start and stop, build info, worlds of fixed capacities, static and dynamic boxes, spheres and capsules, a step on one thread, poses and velocities, and the state as bytes. No queries yet: how those work on Jolt isn't decided. Nothing depends on the crate, and `xtask check-layers` lets only this crate do so.
+  - **What its tests hold:** the library says it was built as Rust expects, a pile of 240 bodies gives the same bytes twice and in another process (arm64's digest is pinned, x86-64's is unset until CI prints it), a step allocates nothing by Jolt's hooks, Rust's allocator or C++'s `new`, wrong input is refused, and no instruction of the arm64 library is a fused multiply-add.
+- **Decision ([m2-plan.md](m2-plan.md) §3, changed by D3's spike), until Jolt replaces it: `parry3d` 0.31 directly, with no Rapier,** completely behind engine types, so a change of library or a switch to Jolt touches only this crate. `rapier3d`'s `enhanced-determinism` changes `glam` for the whole process, and its controller allocates on every step, warmed (R6).
 - **Uses:**
   - Static world collision (boxes, spheres, capsules, triangle meshes).
   - Kinematic character capsules, and spheres and boxes that follow them, such as hurtboxes.
@@ -3794,7 +3798,7 @@ At runtime, dynamic resolution adjusts the render scale from GPU timings and the
   - Each tick, a hitbox is swept from its previous position to its current one, so a fast swing can't tunnel through a target between 60 Hz ticks.
   - It tests against the hurtbox set, with broadphase over a dedicated collision group.
   - Multi-hit attacks dedupe hits by hit-group ID.
-- **Ragdolls: Decision ([m6-plan.md](m6-plan.md) §3, "Ragdolls"; M6 A10 to A13 build it).** They aren't this crate's: enemy death falls and powered heavy-hit reactions run on an XPBD rigid-body solver of the engine's own in `sapphire_anim` (§5.13), presentation only and capped per tier, and playable characters keep authored reactions and defeats. This replaces "ragdolls come later; if console certification or large worlds ever demand it, swap in Jolt (via `joltc`)", and M5's "Ragdolls: None" ([m5-plan.md](m5-plan.md) §3). Why: the engine already runs XPBD cloth (3.7 µs an iteration for 128 links, §5.13); Rapier allocates every step, and its cross-platform determinism needed a feature that moved three goldens (`crates/sapphire_physics/src/lib.rs:7-21`); Jolt or Avian would be a second physics stack. In presentation a ragdoll moves no checksum, and scalar maths keeps its goldens identical on three architectures [estimate]. A crate instead (`rapier3d`, Jolt through `joltc`, `avian3d`) would each be the maintainer's yes ([m6-plan.md](m6-plan.md) §7). Rapier or Avian in the simulation, and physics-driven characters, stay out ([m6-plan.md](m6-plan.md) §3, "What not to do").
+- **Ragdolls: Decision ([m6-plan.md](m6-plan.md) §3, "Ragdolls"; M6 A10 to A13 build it), until Jolt replaces it (ADR 0005, above).** They aren't this crate's: enemy death falls and powered heavy-hit reactions run on an XPBD rigid-body solver of the engine's own in `sapphire_anim` (§5.13), presentation only and capped per tier, and playable characters keep authored reactions and defeats. This replaces "ragdolls come later; if console certification or large worlds ever demand it, swap in Jolt (via `joltc`)", and M5's "Ragdolls: None" ([m5-plan.md](m5-plan.md) §3). Why: the engine already runs XPBD cloth (3.7 µs an iteration for 128 links, §5.13); Rapier allocates every step, and its cross-platform determinism needed a feature that moved three goldens (`crates/sapphire_physics/src/lib.rs:7-21`); Jolt or Avian would be a second physics stack. In presentation a ragdoll moves no checksum, and scalar maths keeps its goldens identical on three architectures [estimate]. A crate instead (`rapier3d`, Jolt through `joltc`, `avian3d`) would each be the maintainer's yes ([m6-plan.md](m6-plan.md) §7). Rapier or Avian in the simulation, and physics-driven characters, stay out ([m6-plan.md](m6-plan.md) §3, "What not to do").
 - **As built (M2 D3, `sapphire_physics`, `sapphire_colliders`):** the spike's evidence is in [m2-plan.md](m2-plan.md)'s D3 row.
   - **The world:** `PhysicsWorld::new` or `from_cooked` builds statics once, into one tree sorted by ID. Bodies are a list sorted by `BodyId`, tested group first, so a hurtbox's group is its broadphase. Nothing allocates after that within `body_capacity`, from the first call.
   - **Moves:** `move_and_collide` pushes out of overlaps, sweeps, stops a skin short of what it hits, slides, and returns each surface's normal, point and fraction of the motion (`MoveOutcome`). What counts as ground or a step is G1's. Sweeps are continuous, so no speed tunnels.
@@ -7539,7 +7543,9 @@ Pin these in `[workspace.dependencies]`. Versions were checked against crates.io
 | `wgpu-profiler` | 0.28 | `sapphire_rhi` | Not used (M1 F5): the frame graph times its passes itself, see §5.20 |
 | `dlss_wgpu` | 6.0 | `sapphire_render` (Windows / Linux) | NVIDIA + Vulkan only |
 | `objc2-metal-fx`, `objc2-foundation` | 0.3 | `sapphire_rhi`, `sapphire_platform` (Apple) | |
-| `parry3d` | 0.31 | `sapphire_physics` | Never with `enhanced-determinism`, which changes glam for the whole process (M2 D3). Jolt via `joltc` as the escape hatch |
+| `parry3d` | 0.31 | `sapphire_physics` | Never with `enhanced-determinism`, which changes glam for the whole process (M2 D3). Live until Jolt replaces it ([ADR 0005](adr/0005-jolt-physics-core.md)) |
+| Jolt Physics (C++) | 5.7.0, commit `cf16769b` | `sapphire_jolt_sys`, for `sapphire_physics` alone | MIT. The core backend for collision and ragdolls by the owner's decision of 2026-12-27 ([ADR 0005](adr/0005-jolt-physics-core.md)). The library only so far: nothing links it. Vendored in `third_party/jolt` and built by `cc`, not through `joltc`. On x86-64 it needs SSE4.2 and POPCNT |
+| `cc`, `sha2` | 1.10, 0.11 | `sapphire_jolt_sys`' build script and tests | Compiling Jolt, and holding its source and patches to their checksums |
 | `kira` | 0.12 | `sapphire_audio` | MIT or Apache-2.0. Its `triple_buffer` is MPL-2.0, excepted in `deny.toml`. No default features: `sapphire_audio` connects it to `cpal` itself. Runs on the Simulator and emulator; a device is still owed (§5.15) |
 | `cpal` | 0.18 | `sapphire_audio` | Apache-2.0. `realtime` asks Android for low latency, and brings `audio_thread_priority` (MPL-2.0, excepted in `deny.toml`) |
 | `lewton` | 0.10 | `sapphire_assets` | MIT or Apache-2.0. Pure Rust Vorbis decoding, so `symphonia` (MPL-2.0) stays out |

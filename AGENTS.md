@@ -4,7 +4,7 @@ The entry point for anyone, agent or person, who lands in this repository. It's 
 
 ## What Sapphire is
 
-A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's about 1.2 million lines of Rust (over two fifths of them tests) in 66 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
+A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's about 1.2 million lines of Rust (over two fifths of them tests) in 67 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
 
 - **Where it stands:** version **0.3.0** ([CHANGELOG.md](CHANGELOG.md)): milestones M0 to M6 are built: bring-up, the data path and the look, a combat slice, world and tools, ship readiness (0.1.0), fidelity at scale (0.2.0), and performance and production (0.3.0, 2026-12-28). The game is one slice, the Lantern Ward, from the title to its boss, packaged for three stores. [docs/engine-spec.md §10](docs/engine-spec.md#10-milestones) has the milestones. M6 closed with exit tests 6, 11 and 15 not met in full ([docs/m6-exit-run.md](docs/m6-exit-run.md)), and what it left open moved to M7. The plan for M7 is [docs/m7/README.md](docs/m7/README.md), and [docs/m7-handoff.md](docs/m7-handoff.md) is what it inherits. Nobody has playtested the game, and one phone, a Galaxy S10e, has run it.
 - **Words:** say "anime-aesthetic" and "anime character shading", never "toon", in code, docs, comments and commit text. Proper names such as MToon are fine.
@@ -37,6 +37,7 @@ A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Wav
 | `bench/` | The benchmark's documents only (a district, prefabs, procedural texture specs, figure specs): `cargo xtask bench-content` generates and cooks them under `target/bench/`, never committed or shipped ([bench/README.md](bench/README.md)) |
 | `tests/` | `golden/` (scenes.ron and reference PNGs per backend), `replays/` (`.sreplay` files and per-architecture checksums), `saves/` (save fixtures) |
 | `platform/` | Per-platform packaging: `android/` (Gradle), `ios/`, `macos/`, `windows/`, the icon, `identity.toml`, `patch.toml`, `steam.toml` |
+| `third_party/` | Third-party source the engine builds: `jolt/`, upstream's bytes with our patches beside them. Never edit it in place ([its README](third_party/jolt/README.md)) |
 | `docs/` | Spec, plans, runbooks, handoffs, ADRs, store checklists ([index](docs/README.md)) |
 | `research_notes/`, `reports/` | Background reading behind the packages (web research, marked unverified where it is) |
 | `.github/` | CI workflows, composite actions, CI scripts (the privacy guard among them) |
@@ -77,6 +78,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_timeline` | Timelines (cutscenes, cinematics) as plain data |
 | L2 | `sapphire_dialogue` | Dialogue graphs as plain data |
 | L2 | `sapphire_bytecode` | Cooked Luau bytecode |
+| L2 | `sapphire_jolt_sys` | Jolt Physics' C++ and its raw bindings, for `sapphire_physics` alone; nothing uses it yet ([ADR 0005](docs/adr/0005-jolt-physics-core.md)) |
 | L2 | `sapphire_strings` | Cooked localized string tables |
 | L2 | `sapphire_loc` | Evaluates string tables: plurals and numbers through ICU4X, the live language switch |
 | L3 | `sapphire_render` | The renderer: anime character shading, environment, shadows, post, the frame graph, quality tiers |

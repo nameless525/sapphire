@@ -1397,12 +1397,16 @@ fn the_three_kinds_fight_does_what_its_script_says() {
             }
         }
     }
-    // Three pressed, a tick after the script's, the second five ticks on, held in the buffer until Aster could go:
-    // Aster comes in, then the third kind, then the heroine. Then the wave fells the heroine and Aster in
-    // turn, each fall bringing in the next one standing.
-    assert_eq!(&swaps[..3], &[(131, aster), (276, third), (501, heroine)][..], "{swaps:?}");
+    // Three pressed, each going a tick after the script's press: Aster comes in, then the third kind, then the
+    // heroine. Then the wave fells the heroine and Aster in turn, each fall bringing in the next one standing,
+    // and the third kind last. (The second went on tick 276 in the file recorded before Jolt, whose older timing
+    // of hits had Aster struck as it was pressed. On today's timing it goes at once, on the old collision too.)
+    assert_eq!(&swaps[..3], &[(131, aster), (271, third), (501, heroine)][..], "{swaps:?}");
     assert_eq!(swaps[3..].iter().map(|&(_, who)| who).collect::<Vec<_>>(), [aster, third], "{swaps:?}");
     assert_eq!(struck_by, [true; 3], "each lands a hit");
+    let sim = player.simulation();
+    let fallen = |&&member: &&ActorId| sim.actor(member).expect("there").fighter.is_defeated();
+    assert_eq!(members.iter().filter(fallen).count(), 3, "the wave fells each in turn");
 }
 
 /// The wave's kind of enemy fights only where `party-three-kinds` puts it (M5 C12): no zone's spawner names

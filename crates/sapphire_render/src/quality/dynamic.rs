@@ -424,6 +424,11 @@ impl DynamicResolution {
         self.signal == Some(ResolutionSignal::GpuTime) && self.judges_lengths() && !self.over()
     }
 
+    /// Whether it knows which late frames are the GPU's: on a phone that times its passes, once a frame had a length.
+    pub(super) fn blames_the_gpu(&self) -> bool {
+        self.gpu_timings && self.judges_lengths()
+    }
+
     /// Whether the GPU was over by the last decision: on a phone, only if it makes frames late.
     fn over(&self) -> bool {
         let late = self.length.is_some_and(|length| length > ON_PACE);

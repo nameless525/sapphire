@@ -1653,6 +1653,7 @@ impl Quality {
         let asked = self.ladder.tier_request();
         let step = if self.draws_world || !self.dynamic.is_enabled() {
             self.ladder.cap_rate(self.resolution_cap);
+            self.ladder.try_again(self.dynamic.blames_the_gpu());
             let mut pressure = self.dynamic.recovery_pressure(self.ladder.above().scale);
             // At a clock lowered to the pace a time can show there is room, not that there is none. One past the low
             // water is a scale's that was just lowered.
@@ -3025,6 +3026,40 @@ mod tests {
             let depth = if climbs { 0 } else { capped.depth };
             assert_eq!(quality.ladder.state().depth, depth, "capped at {cap:?}");
         }
+    }
+
+    /// A phone whose first view is too heavy for it takes rungs, the 30 fps cap among them, and wins back all of it in
+    /// the lighter one after, though its GPU's clock never shows the room: it fills nine tenths of each frame.
+    #[test]
+    fn a_phone_wins_back_what_a_heavy_view_took() {
+        let _kept = CVARS_IN_USE.read().unwrap_or_else(PoisonError::into_inner);
+        let phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Vulkan, 8);
+        let mut quality =
+            Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, QualitySettings::default());
+        assert_eq!(quality.active().id, TierId::MobileHigh);
+        quality.dynamic.set_enabled(true);
+        let (mut now, mut frame, mut deepest, mut late) = (0.0, 1u64, 0, 0);
+        let (mut gpu, mut length) = (0.0, 1.0 / 60.0);
+        while now < 300.0 {
+            quality.follow_heat(Duration::from_secs_f64(now), &ThermalReading::default());
+            quality.dynamic.set_ceiling(quality.ladder.state().scale);
+            let timing = FrameTiming {
+                frame,
+                gpu: Some((frame - 1, Duration::from_secs_f64(gpu))),
+                frame_time: Duration::from_secs_f64(length),
+            };
+            let factor = f64::from(quality.dynamic.update(&timing, 1_000_000.0));
+            let pace = 1.0 / f64::from(quality.frame_rate().expect("a rate").get());
+            let work = if now < 20.0 { 0.036 } else { 0.012 } * factor * factor;
+            gpu = work.max(0.9 * pace);
+            length = pace.max((work * 60.0).ceil() / 60.0);
+            late += u32::from(now > 20.0 && length > pace);
+            deepest = deepest.max(quality.ladder.state().depth);
+            now += length;
+            frame += 1;
+        }
+        assert_eq!((deepest, quality.ladder.state(), late), (5, LadderState::TOP, 0));
+        assert_eq!((quality.dynamic.factor(), quality.tier_request()), (1.0, None));
     }
 
     /// A load that lowers a phone's scale starts the hold of heat's rung again: the frame has no room yet.

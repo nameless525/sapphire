@@ -481,3 +481,293 @@ fn a_fixed_size_scaler_recovers_one_effective_rung_per_hold() {
     let moves = run(&mut low, 21.0, 42.0, |_| (Nominal, Pressure::Unknown));
     assert_eq!(depths(&moves), [3], "a renewed descent doubles the next hold");
 }
+
+/// Runs `ladder`, which tries its rungs again, from `from` to `to` seconds on a GPU that is over while fewer than
+/// `needs(seconds)` rungs are taken and paced else.
+fn run_needing(ladder: &mut Ladder, from: f64, to: f64, needs: impl Fn(f64) -> usize) -> Moves {
+    ladder.try_again(true);
+    let mut moves = Vec::new();
+    for tenths in (from * 10.0) as u64..(to * 10.0) as u64 {
+        let now = tenths as f64 / 10.0;
+        let over = ladder.state().depth < needs(now);
+        let pressure = if over { Pressure::Over(1.0) } else { Pressure::Paced };
+        if let Some(step) = ladder.update(secs(now), &reading(ThermalState::Nominal), pressure, None) {
+            moves.push((secs(now), step.to.depth, step.cause));
+        }
+    }
+    moves
+}
+
+/// When each move of `moves` was, in whole seconds.
+fn seconds(moves: &Moves) -> Vec<u64> {
+    moves.iter().map(|&(at, ..)| at.as_secs()).collect()
+}
+
+/// A heavy view took every rung of a phone's: in lighter ones each comes back after its hold, and nothing of the load
+/// is left for the rungs heat takes later.
+#[test]
+fn a_phone_tries_the_rungs_a_load_took() {
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    let moves = run_needing(&mut ladder, 0.0, 200.0, |now| if now < 20.0 { 4 } else { 0 });
+    assert_eq!(depths(&moves), [1, 2, 3, 4, 3, 2, 1, 0], "{moves:?}");
+    // From the first frame in time at the last rung, eight seconds in.
+    assert_eq!(seconds(&moves)[4..], [38, 68, 98, 128], "{moves:?}");
+    assert_eq!(ladder.stats().backoff, 1);
+    let hot = |now: f64| if now < 205.0 { ThermalState::Moderate } else { ThermalState::Nominal };
+    let moves = run(&mut ladder, 200.0, 300.0, |now| (hot(now), Pressure::Paced));
+    assert_eq!(seconds(&moves), [200, 215, 225], "{moves:?}");
+
+    // Mobile-High's cap holds a minute, and one that doesn't try stays where the load took it.
+    let mut ladder = Ladder::new(&tier(TierId::MobileHigh));
+    let moves = run_needing(&mut ladder, 0.0, 300.0, |now| if now < 20.0 { 5 } else { 0 });
+    assert_eq!(depths(&moves), [1, 2, 3, 4, 5, 4, 3, 2, 1, 0], "{moves:?}");
+    assert_eq!(seconds(&moves)[5..], [70, 100, 130, 160, 190], "{moves:?}");
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    run_needing(&mut ladder, 0.0, 20.0, |_| 4);
+    ladder.try_again(false);
+    assert!(run(&mut ladder, 20.0, 3600.0, |_| (ThermalState::Nominal, Pressure::Paced)).is_empty());
+}
+
+/// A load that goes on needing a rung: the tries fail, further and further apart, and never end in a deeper rung.
+#[test]
+fn a_rung_the_load_needs_is_tried_ever_less_often() {
+    for (id, needs, holds) in
+        [(TierId::MobileLow, 2, [30, 60, 120, 240]), (TierId::MobileHigh, 5, [60, 120, 240, 480])]
+    {
+        let mut ladder = Ladder::new(&tier(id));
+        let moves = run_needing(&mut ladder, 0.0, 7200.0, |_| needs);
+        let tries: Vec<_> = moves[needs..].chunks(2).collect();
+        assert!(tries.iter().all(|pair| pair[0].1 == needs - 1), "{moves:?}");
+        assert!(tries.iter().filter(|pair| pair.len() == 2).all(|pair| pair[1].1 == needs), "{moves:?}");
+        let mut last = moves[needs - 1].0;
+        for (index, pair) in tries.iter().enumerate() {
+            let waited = (pair[0].0 - last).as_secs_f64();
+            let hold = f64::from(holds[index.min(3)]);
+            assert!((hold..hold + 0.5).contains(&waited), "{id:?}, try {index}: {waited}");
+            last = pair.last().unwrap().0;
+        }
+        assert_eq!(ladder.stats().backoff, MAX_BACKOFF);
+    }
+}
+
+/// A heavy view that comes back fails one try, however many rungs it takes, and only within the last one's hold. Once
+/// the waits have grown, each rung that stands halves the next.
+#[test]
+fn a_heavy_view_that_comes_back_fails_one_try() {
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    let heavy = |now: f64| now < 20.0 || (140.0..160.0).contains(&now);
+    let moves = run_needing(&mut ladder, 0.0, 160.0, |now| if heavy(now) { 4 } else { 0 });
+    assert_eq!(depths(&moves), [1, 2, 3, 4, 3, 2, 1, 0, 1, 2, 3, 4], "{moves:?}");
+    assert_eq!(ladder.stats().backoff, 2);
+    let back = run_needing(&mut ladder, 160.0, 400.0, |_| 0);
+    let waits: Vec<_> = seconds(&back).windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!((depths(&back), waits), (vec![3, 2, 1, 0], vec![30, 30, 30]), "{back:?}");
+    assert_eq!(back[0].0.as_secs(), moves[11].0.as_secs() + 60);
+    // Back 40 s after the last rung stood its 30: that is a new load.
+    let since = back[3].0.as_secs_f64() + 40.0;
+    run_needing(&mut ladder, 400.0, 420.0, |now| if now > since { 4 } else { 0 });
+    assert_eq!((ladder.state().depth, ladder.stats().backoff), (4, 1));
+
+    // Tries that failed three times, and then room.
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    run_needing(&mut ladder, 0.0, 600.0, |_| 4);
+    assert_eq!(ladder.stats().backoff, MAX_BACKOFF);
+    let back = run_needing(&mut ladder, 600.0, 1400.0, |_| 0);
+    let waits: Vec<_> = seconds(&back).windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!((back.last().unwrap().1, waits), (0, vec![120, 60, 30]), "{back:?}");
+}
+
+/// A rung tried after a longer wait is on trial as long, for a load; heat that comes back in that time fails nothing.
+#[test]
+fn a_try_is_on_trial_as_long_as_its_hold() {
+    for (heat, backoff) in [(false, 8), (true, 4)] {
+        let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+        let mut now = 0.0;
+        // Two tries that fail, and a third, two minutes later, that stands for one.
+        for _ in 0..300 {
+            if ladder.stats().backoff < 4 {
+                run_needing(&mut ladder, now, now + 1.0, |_| 4);
+                now += 1.0;
+            }
+        }
+        run_needing(&mut ladder, now, now + 10.0, |_| 4);
+        let rise = run_needing(&mut ladder, now + 10.0, now + 135.0, |_| 0);
+        assert_eq!((depths(&rise), ladder.stats().backoff), (vec![3], 4), "{rise:?}");
+        now = rise[0].0.as_secs_f64().round() + 50.0;
+        run_needing(&mut ladder, rise[0].0.as_secs_f64() + 0.1, now, |_| 0);
+        if heat {
+            run(&mut ladder, now, now + 5.0, |_| (ThermalState::Severe, Pressure::Paced));
+        } else {
+            run_needing(&mut ladder, now, now + 5.0, |_| 4);
+        }
+        assert_eq!((ladder.state().depth, ladder.stats().backoff), (4, backoff), "heat {heat}");
+    }
+}
+
+/// What a load needed of a hotter phone is not tried by the frames of a cooler one.
+#[test]
+fn a_try_while_cool_says_nothing_of_a_hotter_phone() {
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    run_needing(&mut ladder, 0.0, 6.0, |_| 2);
+    let hot = |_: f64| (ThermalState::Light, Pressure::Over(1.0));
+    run(&mut ladder, 6.0, 11.0, hot);
+    assert_eq!(ladder.state().depth, 4);
+    run_needing(&mut ladder, 11.0, 200.0, |_| 0);
+    assert_eq!(ladder.state().depth, 0);
+    let cooling = |now: f64| if now < 205.0 { ThermalState::Moderate } else { ThermalState::Light };
+    let moves = run(&mut ladder, 200.0, 300.0, |now| (cooling(now), Pressure::Paced));
+    assert_eq!((depths(&moves), seconds(&moves)), (vec![2, 1], vec![200, 235]), "{moves:?}");
+}
+
+/// A rung tried while warm is tried for a cooler phone too: heat's own come back after their usual hold.
+#[test]
+fn a_try_while_warm_counts_for_a_cooler_phone() {
+    use ThermalState::{Light, Moderate};
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    run_needing(&mut ladder, 0.0, 10.0, |_| 2);
+    let moves = run(&mut ladder, 10.0, 60.0, |_| (Light, Pressure::Paced));
+    assert_eq!((depths(&moves), seconds(&moves)), (vec![1], vec![34]), "{moves:?}");
+    let heat = |now: f64| if now < 75.0 { Moderate } else { Light };
+    let moves = run(&mut ladder, 70.0, 90.0, |now| (heat(now), Pressure::Paced));
+    assert_eq!((depths(&moves), seconds(&moves)), (vec![2, 1], vec![70, 85]), "{moves:?}");
+}
+
+/// Tries that failed stretch the next ones alone: the rungs heat takes come back after their usual holds. Heat that
+/// comes and goes stretches the holds of tries too.
+#[test]
+fn failed_tries_do_not_slow_heats_rungs() {
+    let mut ladder = Ladder::new(&tier(TierId::MobileHigh));
+    run_needing(&mut ladder, 0.0, 1800.0, |_| 1);
+    assert_eq!((ladder.state().depth, ladder.stats().backoff), (1, MAX_BACKOFF));
+    let heat = |now: f64| if now < 1860.0 { ThermalState::Severe } else { ThermalState::Nominal };
+    let moves = run(&mut ladder, 1800.0, 2300.0, |now| (heat(now), Pressure::Paced));
+    assert_eq!(depths(&moves), [5, 4, 3, 2, 1, 0], "{moves:?}");
+    assert_eq!(seconds(&moves), [1800, 1920, 1930, 1940, 1950, 2190], "{moves:?}");
+    // Five minutes at the top end that.
+    let calm = |_: f64| (ThermalState::Nominal, Pressure::Paced);
+    run(&mut ladder, 2300.0, 2489.0, calm);
+    assert_eq!(ladder.stats().backoff, MAX_BACKOFF);
+    run(&mut ladder, 2489.0, 2495.0, calm);
+    assert_eq!(ladder.stats().backoff, 1);
+
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    ladder.try_again(true);
+    let mut now = 0.0;
+    for hold in [10.0, 20.0, 40.0] {
+        run(&mut ladder, now, now + 5.0, |_| (ThermalState::Light, Pressure::Paced));
+        run(&mut ladder, now + 5.0, now + hold + 6.0, |_| (ThermalState::Nominal, Pressure::Paced));
+        assert_eq!(ladder.state().depth, 0);
+        now += hold + 6.0;
+    }
+    let moves = run_needing(&mut ladder, now, now + 100.0, |at| if at < now + 5.0 { 1 } else { 0 });
+    assert_eq!((depths(&moves), seconds(&moves)[1] - seconds(&moves)[0]), (vec![1, 0], 80), "{moves:?}");
+    assert_eq!(ladder.stats().backoff, MAX_BACKOFF);
+}
+
+/// Rungs that came back on room and that the load took again stretch the tries' holds from ten seconds, not from the
+/// cap's minute: 60 fps is back after 80 s, not eight minutes.
+#[test]
+fn a_cap_is_tried_soon_after_room_that_came_and_went() {
+    let mut ladder = Ladder::new(&tier(TierId::MobileHigh));
+    ladder.try_again(true);
+    run_needing(&mut ladder, 0.0, 5.0, |_| 1);
+    let mut now = 5.0;
+    for (hold, backoff) in [(10.0, 2), (20.0, 4), (40.0, 8)] {
+        run(&mut ladder, now, now + hold + 1.0, |_| (ThermalState::Nominal, Pressure::Within(0.1)));
+        assert_eq!(ladder.state().depth, 0);
+        run_needing(&mut ladder, now + hold + 1.0, now + hold + 6.0, |_| 1);
+        assert_eq!((ladder.state().depth, ladder.backoff, ladder.try_backoff), (1, backoff, 1));
+        now += hold + 6.0;
+    }
+    let moves = run_needing(&mut ladder, now, now + 120.0, |at| if at < now + 10.0 { 5 } else { 0 });
+    assert_eq!(
+        (depths(&moves), seconds(&moves)[4] - seconds(&moves)[3]),
+        (vec![2, 3, 4, 5, 4], 80),
+        "{moves:?}"
+    );
+}
+
+/// A rung that comes back on room ends the trial of the one before: the load that takes it fails no try.
+#[test]
+fn room_after_a_try_ends_the_trial() {
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    let tried = run_needing(&mut ladder, 0.0, 40.0, |now| if now < 10.0 { 2 } else { 0 });
+    assert_eq!((depths(&tried), seconds(&tried)[2]), (vec![1, 2, 1], 34), "{tried:?}");
+    let room = run(&mut ladder, 40.0, 51.0, |_| (ThermalState::Nominal, Pressure::Within(0.1)));
+    assert_eq!((depths(&room), seconds(&room)), (vec![0], vec![50]), "{room:?}");
+    run_needing(&mut ladder, 51.0, 56.0, |_| 1);
+    assert_eq!((ladder.state().depth, ladder.backoff, ladder.try_backoff), (1, 2, 1));
+}
+
+/// A frame of room amid paced ones brings nothing back early; room that lasts does, and a rung it brought back that the
+/// load takes again stretches room's holds, not those of tries.
+#[test]
+fn a_frame_of_room_is_no_hold() {
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    run_needing(&mut ladder, 0.0, 5.0, |_| 1);
+    assert_eq!(ladder.state().depth, 1);
+    let blinks = |now: f64| {
+        if ((now * 10.0) as u64).is_multiple_of(30) { Pressure::Within(0.1) } else { Pressure::Paced }
+    };
+    let moves = run(&mut ladder, 5.0, 60.0, |now| (ThermalState::Nominal, blinks(now)));
+    assert_eq!((depths(&moves), seconds(&moves)), (vec![0], vec![32]), "{moves:?}");
+
+    let mut ladder = Ladder::new(&tier(TierId::MobileLow));
+    ladder.try_again(true);
+    let load = |now: f64| match now {
+        now if now < 2.1 || (20.0..22.1).contains(&now) => Pressure::Over(1.0),
+        _ => Pressure::Within(0.1),
+    };
+    let moves = run(&mut ladder, 0.0, 60.0, |now| (ThermalState::Nominal, load(now)));
+    assert_eq!((depths(&moves), seconds(&moves)), (vec![1, 0, 1, 0], vec![2, 12, 22, 42]), "{moves:?}");
+    let moves = run_needing(&mut ladder, 100.0, 150.0, |now| if now < 105.0 { 1 } else { 0 });
+    assert_eq!((depths(&moves), seconds(&moves)), (vec![1, 0], vec![102, 132]), "{moves:?}");
+
+    // A GPU whose own times say the rung wouldn't fit is not asked to try.
+    run_needing(&mut ladder, 200.0, 205.0, |_| 1);
+    let full = |_: f64| (ThermalState::Nominal, Pressure::Within(0.95));
+    assert_eq!((run(&mut ladder, 205.0, 900.0, full).len(), ladder.state().depth), (0, 1));
+}
+
+/// A lower tier a load took climbs back to its own top and stays: only heat's asks for the tier above again, whatever
+/// load it met since.
+#[test]
+fn a_tier_a_load_took_is_not_asked_back() {
+    let (high, low) = (tier(TierId::MobileHigh), tier(TierId::MobileLow));
+    let mut ladder = Ladder::new(&high);
+    let moves = run_needing(&mut ladder, 0.0, 60.0, |_| 6);
+    assert_eq!((moves.len(), ladder.tier_request()), (6, Some(TierId::MobileLow)), "{moves:?}");
+    let mut lower = Ladder::entered(&low, &ladder, Some(TierId::MobileHigh), secs(60.0));
+    let moves = run_needing(&mut lower, 60.0, 3600.0, |_| 0);
+    assert_eq!((depths(&moves), lower.tier_request()), (vec![3, 2, 1, 0], None), "{moves:?}");
+
+    let mut hot = Ladder::new(&high);
+    hot.try_again(true);
+    run(&mut hot, 0.0, 60.0, |_| (ThermalState::Critical, Pressure::Paced));
+    assert_eq!(hot.tier_request(), Some(TierId::MobileLow));
+    let mut lower = Ladder::entered(&low, &hot, Some(TierId::MobileHigh), secs(60.0));
+    let mut after_a_load = lower.clone();
+    run_needing(&mut lower, 60.0, 600.0, |_| 0);
+    assert_eq!(lower.tier_request(), Some(TierId::MobileHigh));
+    // A heavy view the lower tier met later was not what took the higher one.
+    run_needing(&mut after_a_load, 60.0, 600.0, |now| if (92.0..96.0).contains(&now) { 4 } else { 0 });
+    assert_eq!((after_a_load.state().depth, after_a_load.tier_request()), (0, Some(TierId::MobileHigh)));
+
+    // Nor does a load that took it from a hot phone hold it once a cool one meets another.
+    let mut hot = Ladder::new(&high);
+    run(&mut hot, 0.0, 60.0, |_| (ThermalState::Severe, Pressure::Over(1.0)));
+    assert_eq!(hot.tier_request(), Some(TierId::MobileLow));
+    let mut lower = Ladder::entered(&low, &hot, Some(TierId::MobileHigh), secs(60.0));
+    run_needing(&mut lower, 60.0, 600.0, |now| if (92.0..96.0).contains(&now) { 4 } else { 0 });
+    assert_eq!((lower.state().depth, lower.tier_request()), (0, Some(TierId::MobileHigh)));
+
+    // The waits that failed tries stretched stay so in the tier the game takes.
+    let mut failed = Ladder::new(&high);
+    run_needing(&mut failed, 0.0, 1800.0, |_| 1);
+    let lower = Ladder::entered(&low, &failed, None, secs(1800.0));
+    assert_eq!((lower.backoff, lower.try_backoff), (1, MAX_BACKOFF));
+
+    // A lower tier the game never took is let go like a rung.
+    run_needing(&mut ladder, 60.0, 80.0, |_| 0);
+    assert_eq!((ladder.state().depth, ladder.tier_request()), (5, None));
+}

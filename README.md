@@ -76,8 +76,9 @@ Four quality tiers with a ladder that steps down under heat, ASTC textures, a to
 - **Renderer:** `wgpu` over Metal, Vulkan and DX12, driven by a frame graph. HDR, bloom, a diffusion glow, gradient layers and a custom grade; cascaded shadows, ambient probes and AO; NPR foliage in the wind; TAA on desktop and 4× MSAA on phones.
 - **Content:** glTF, VRM 1.0 and FBX, cooked per platform (BC7 or ASTC) through a content-hash cache into packs, loaded asynchronously by asset ID. Signed releases patch themselves by downloading only the blocks that changed.
 - **Simulation:** a deterministic fixed 60 Hz step on `bevy_ecs`, whose replays are checked tick by tick on x86-64 and ARM. Our own animation runtime (inertialization, IK, spring bones), physics and navigation, with `kira` for audio.
-- **Iteration:** hot reload, and live link to any device: content, materials, time-of-day keys, cvars and shaders change in the running app. A debug overlay, a timeline editor, and playtest builds that bring back marked moments as replays.
-- **Proof:** more than 400 golden scenes compared on three GPU backends and about 40 replays, on every pull request; release packages for all five platforms, built nightly.
+- **World:** terrain, forests and grass, oceans and rivers, and one weather that drives rain, snow, sand, wind and wet ground, with fog, beams and caves. A generated benchmark zone draws them all; the game so far uses few of them.
+- **Iteration:** hot reload, and live link to any device: content, materials, time-of-day keys, cvars and shaders change in the running app. A debug overlay, an editor for zones, timelines, effects, looks and animation graphs, a Blender add-on, and playtest builds that bring back marked moments as replays.
+- **Proof:** more than 700 golden scenes compared on three GPU backends and 52 replays, on every pull request; release packages for all five platforms, built nightly.
 
 ## Quick start
 
@@ -93,7 +94,7 @@ cargo xtask run --platform desktop --release -- --look-dev hero  # the look-dev 
 
 ## Architecture
 
-Sixty-three crates in strict layers, which `cargo xtask check-layers` enforces: a crate depends only on the layers below it, and the shipping game never links the development tools.
+Sixty-six crates in strict layers, which `cargo xtask check-layers` enforces: a crate depends only on the layers below it, and the shipping game never links the development tools.
 
 <p align="center"><img src="docs/media/architecture.svg" alt="The crate layers: L6 the game and its apps, L5 the stage, L4 the framework, L3 the subsystems, L2 the services, L1 the platform and L0 the foundation, with the tools and the development-only crates beside them" width="100%"></p>
 
@@ -101,7 +102,7 @@ Each frame, the fixed step advances the simulation, then resolves everything the
 
 ## Status
 
-**Sapphire 0.2.0** is the second release: the milestones below, all built ([changelog](CHANGELOG.md)). M5's exit test 1 was not met on Desktop-High, by 0.03 ms of GPU frame on one valid round; the maintainer carried the rest to the next milestone. It runs on macOS, the iOS Simulator and the Android emulator; Windows and Linux build, pass their tests and render the golden images in CI. What only a phone, a store account or a person can prove is still owed.
+**Sapphire 0.3.0** is the third release: the milestones below, all built ([changelog](CHANGELOG.md)). Three of M6's fifteen exit tests were not met in full, and what M6 left open moved to M7. It runs on macOS, the iOS Simulator and the Android emulator, and it has run on one Android phone, a Galaxy S10e. Windows and Linux build, pass their tests and render the golden images in CI. Nobody has playtested it yet, and what only more devices, a store account or a person can prove is still owed.
 
 | Milestone | What it built |
 |---|---|
@@ -110,8 +111,9 @@ Each frame, the fixed step advances the simulation, then resolves everything the
 | **M3** World and tools | Zones, navigation, the sequencer and dialogue, Luau, UI and menus, saves, localization and the editor's documents: the Lantern Ward |
 | **M4** Ship readiness | Pipeline warm-up, signed patches, quality tiers and heat, crash symbols, accessibility, store packages and playtests |
 | **M5** Fidelity at scale | A generated benchmark at the content budgets; draw lists, instancing, culling and levels of detail; texture streaming inside a hard pool; reflection probes, wet streets, effect meshes, decals and depth of field; playable kinds, chain cloth, faces and a crowd |
+| **M6** Performance and production | A measured frame with headroom in the fight; the editor and an artist's pipeline; terrain, foliage, water, weather, fog and particles; animation graphs, traversal and ragdolls; a mix, rooms and voice languages |
 
-The spec's [milestones](docs/engine-spec.md#10-milestones) have each one's exit tests and results, [the M6 handoff](docs/m6-handoff.md) says what the next one inherits from M5, and [the M6 plan](docs/m6-plan.md), under way, says what it builds: performance and production.
+The spec's [milestones](docs/engine-spec.md#10-milestones) have each one's exit tests and results. M7 is next: [its plan](docs/m7/README.md) says what it builds, and [its handoff](docs/m7-handoff.md) where things stand.
 
 ## Documentation
 

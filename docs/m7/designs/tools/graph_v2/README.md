@@ -6,7 +6,7 @@
 
 **Line 47.** On [`4aee1aae`](https://github.com/nameless525/sapphire/blob/4aee1aaee375e10e34b6fc1e17b08b90ef66b5fb/crates/sapphire_body_pose/src/graph/v2_tests.rs#L132-L200) the unmodified release test again produced the exact seven `stock_release` values in the table. Retain the original labels, inputs and expected digests. The patch only changes the test’s state spelling lookup. It gives no evidence that the upstream test has been fixed.
 
-**Line 77.** On `08a724504` the unmodified test again fails in release with the same seven `stock_release` values and passes in dev. The patch still applies cleanly. With it the test passes in release and dev. The defect is still open. Rerun with `python3 -ISB designs/tools/graph_v2/check.py --engine /path/to/engine --rev 08a724504`.
+**Line 77.** On `08a724504` the unmodified test again fails in release with the same seven `stock_release` values and passes in dev. The patch still applies cleanly. With it the test passes in release and dev. The defect is still open. Rerun with `python3 -ISB designs/tools/graph_v2/check.py --engine ../.. --rev 08a724504`.
 
 **Line 78.** The 2026-12-24 ARM64 run on `0d3897b4` reproduced the same seven unmodified release mismatches. The bound-label patch in the disposable test tree restored every fixed and presentation pair on fresh compiles and historical v8 input in both profiles. The exhaustive reader rejected all 11,004 strict prefixes. This leaves the upstream fix and tag rerun open.
 
@@ -44,12 +44,12 @@ Each profile replayed all 8,224 archived frames, checked reachability, rejected 
 
 ## Reproduce
 
-Use a trusted local Sapphire repository with the [first three M6 revisions](../../m7-optimization.md#m6-playback) for the default run or the first five for `--line47`, Rust 1.99.0, Git, tar and the locked Cargo dependencies already cached. From the research root run
+Use a trusted local Sapphire repository with the [first three M6 revisions](../../m7-optimization.md#m6-playback) for the default run or the first five for `--line47`, Rust 1.99.0, Git, tar and the locked Cargo dependencies already cached. From the kit root run
 
 ```sh
-python3 -ISB designs/tools/graph_v2/check.py --engine /path/to/sapphire-checkout
-python3 -ISB designs/tools/graph_v2/check.py --engine /path/to/sapphire-checkout --line47
-python3 -ISB designs/tools/graph_v2/check.py --engine /path/to/sapphire-checkout --rev 0d3897b4 --exhaustive
+python3 -ISB designs/tools/graph_v2/check.py --engine ../..
+python3 -ISB designs/tools/graph_v2/check.py --engine ../.. --line47
+python3 -ISB designs/tools/graph_v2/check.py --engine ../.. --rev 0d3897b4 --exhaustive
 ```
 
 The first command tests `b04f89ad8`. The second tests `4aee1aae` with the same historical v8 inputs. The third adds the line 78 target to the default historical inputs and checks every truncation. Use `--expect-fixed --rev v0.3.0 --exhaustive` only to qualify the unmodified tag. The runner builds the focused tests in temporary Git archives. It requires the original dev success, the precise release failure, and both repaired results for fresh and archived programs. A different failure, missing case, changed graph, or release run filtered to zero tests fails the check. Cargo reports its expected original failure during the run. Read the final process status. The normal [M7 check](../m7_check.py) with `--engine` verifies source identities, fixture order, patch application and unchanged digests without running this native build.

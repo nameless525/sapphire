@@ -106,12 +106,12 @@ def tree_diff(repo, baseline, revision, watched):
 
 
 def scan(repo, rev):
+    """Read one commit's values and the paths to watch in it. A moved format is watched where it is."""
     oid, blobs = ref.snapshot(repo, rev)
     data = ref.compare(oid, blobs)
     rows = {(group, row["name"]): row for group in ref.GROUPS for row in data[group]}
-    paths = {r["path"] for r in rows.values()} | {ref.GRAPH} | EVIDENCE | TREES
-    files = objects(repo, oid, paths)
-    return oid, rows, files, blobs.get(ref.PLAN, "").split("\n")
+    paths = {r["path"] for r in rows.values()} | {ref.current_path(ref.GRAPH, blobs)} | EVIDENCE | TREES
+    return oid, rows, paths, blobs.get(ref.PLAN, "").split("\n")
 
 
 def _reviewed_delta(repo, watched, baseline, revision, expected_digest, coverage, label):
@@ -164,13 +164,18 @@ def line78_delta(repo, watched):
 
 def inventory(repo, candidate=None):
     tag = tag_id(repo) if candidate is None else None
-    revision, after, files, plan = scan(repo, candidate if tag is None else tag)
+    revision, after, paths, plan = scan(repo, candidate if tag is None else tag)
     if revision == DEVELOPMENT:
-        baseline, before, previous, previous_plan = revision, after, files, plan
+        baseline, before, previous_paths, previous_plan = revision, after, paths, plan
     else:
-        baseline, before, previous, previous_plan = scan(repo, DEVELOPMENT)
+        baseline, before, previous_paths, previous_plan = scan(repo, DEVELOPMENT)
     if baseline != DEVELOPMENT or before.keys() != after.keys() or len(after) != 100:
         raise ValueError("incomplete development reference or changed observation inventory")
+    # Watch both ends of a move, so the old file's removal and the new file's content are both compared.
+    paths |= previous_paths
+    files = objects(repo, revision, paths)
+    previous = files if revision == baseline else objects(repo, baseline, paths)
+    moved = {old: new for old, new in ref.MOVED.items() if old in files and files.get(new) and not files[old]}
 
     def row_digest(lines, line):
         return sha256(lines[line-1].encode()).hexdigest() if line else None
@@ -212,7 +217,7 @@ def inventory(repo, candidate=None):
     unexpected = []
     for path, entry in sorted(files.items()):
         modes = ("040000",) if path in TREES else ("100644", "100755")
-        if not entry or entry["mode"] not in modes:
+        if path not in moved and (not entry or entry["mode"] not in modes):
             unexpected.append(path)
     report = dict(mode="tag" if tag else "rehearsal", required_tag=TAG, tag_object=tag,
                 revision=revision, baseline=baseline, historical=m7.M6,
@@ -225,6 +230,8 @@ def inventory(repo, candidate=None):
                 changed_files=changed, missing_or_wrong_type=unexpected,
                 tree_diff=tree_diff(repo, baseline, revision, files),
                 objects={p: dict(baseline=previous[p], observed=files[p]) for p in sorted(files)})
+    if moved:
+        report["moved_files"] = moved
     if revision == m7.M6_LINE47:
         report["line47"] = line47_delta(repo, files)
     if revision == m7.M6_LINE77:
@@ -253,6 +260,9 @@ def summary(data):
                          ("missing_or_wrong_type", "Missing or unexpected path types")):
         if data[field]:
             print(label + " · " + ", ".join(data[field]))
+    if data.get("moved_files"):
+        print("Moved files, read at the new path · "
+              + ", ".join(f"{old} → {new}" for old, new in sorted(data["moved_files"].items())))
     diff = data["tree_diff"]
     print(f"Changed files · {len(diff['covered'])} covered by watched paths, "
           f"{len(diff['unreviewed'])} outside them.")

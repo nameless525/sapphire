@@ -52,8 +52,8 @@ Two separate compatibility checks found differences outside that replay corpus.
 Run from the kit with the pinned commits available locally. The first command includes earlier source checks. The second isolates the supplement in `line78.groups`.
 
 ```sh
-python3 -ISB designs/tools/m7_check.py --line78 /path/to/sapphire-checkout
-python3 -ISB designs/tools/m7_release_review.py --engine /path/to/sapphire-checkout --candidate 0d3897b427c601406e8dc3f9cb594137131d6c76 --json
+python3 -ISB designs/tools/m7_check.py --line78 ../..
+python3 -ISB designs/tools/m7_release_review.py --engine ../.. --candidate 0d3897b427c601406e8dc3f9cb594137131d6c76 --json
 ```
 
 - **Inventory.** The 19 groups cover 63 changed paths since line 77, including 9 watched and 54 outside the watches. The cumulative `tree_diff` from `b04f89ad8` covers 1,032 paths and leaves 737 outside the watches. These comparisons overlap. Only the exact line 78 commit gets the assignments.

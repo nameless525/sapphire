@@ -4,7 +4,7 @@ Two smoke sources flank the [Bronze Watch](../readable/README.md). One releases 
 
 **A straight gust leaves a reading of 127. A sideways gust takes it to 128.** In the first case the carriers can read. In the second they cannot. Applying 2% suppression to either source guarantees a read in both rooms under every admitted wind. Spending 1% on each leaves both releases unchanged after rounding.
 
-Run the [offline solver](forecast.py) from the repository root. It reports the number of componentwise minimal controls and the cheapest pair when a percentage point costs the same at either emitter. Ties favor less suppression of the first.
+Run the [offline solver](forecast.py) from the kit root. It reports the number of componentwise minimal controls and the cheapest pair when a percentage point costs the same at either emitter. Ties favor less suppression of the first.
 
 ```sh
 python3 -ISB designs/tools/field_transport/forecast.py 82 59

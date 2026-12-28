@@ -12,12 +12,12 @@ Each pass played 52 recordings across 32 scenario IDs for 90,558 steps. Nine run
 
 ## Repeat
 
-Run from the research root. The first two commands work offline with Python 3.9+ alone. The third builds each variant separately from a trusted local Git repository containing [the pinned commit](https://github.com/nameless525/sapphire/tree/185b06b484655979c4fe93ca5cab5c281037c3d1).
+Run from the kit root. The first two commands work offline with Python 3.9+ alone. The third builds each variant separately from a trusted local Git repository containing [the pinned commit](https://github.com/nameless525/sapphire/tree/185b06b484655979c4fe93ca5cab5c281037c3d1).
 
 ```sh
 python3 -ISB designs/tools/vm_alloc/check.py
 python3 -ISB designs/tools/test_m7_vm_alloc.py
-python3 -ISB designs/tools/vm_alloc/check.py --engine /path/to/sapphire
+python3 -ISB designs/tools/vm_alloc/check.py --engine ../..
 ```
 
 Native comparison requires arm64 macOS, Git, tar, rustup with Rust 1.99.0, a C++ compiler and cached Cargo dependencies, including the mlua 0.12.2 crate archive. The [driver](check.py) exports only the requested commit, validates the 52 recordings and both archived trails, and builds with Cargo `--frozen` in a fresh temporary target for each export. No prebuilt runner or existing target is accepted. The driver checks each variant twice. A mismatch of pin, architecture, mode, script path, counts or trail fails the run.

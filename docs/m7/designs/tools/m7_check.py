@@ -824,7 +824,7 @@ def main(argv=None):
     env[ACTIVE] = "1"
     temp = Path(tempfile.gettempdir()).resolve()
     if temp.is_relative_to(ROOT):
-        parser.error("select a temporary directory outside the workspace with TMPDIR")
+        parser.error("select a temporary directory outside the kit with TMPDIR")
     env["TMPDIR"] = str(temp)
     if "CARGO_HOME" in env:
         env["CARGO_HOME"] = str(Path(env["CARGO_HOME"]).expanduser().resolve())

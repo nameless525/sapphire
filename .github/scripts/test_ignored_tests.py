@@ -62,11 +62,18 @@ def ignored_in(name: str, lines: list[str]) -> tuple[list[tuple[str, str, str]],
     return found, unnamed
 
 
+def rust_sources() -> list[str]:
+    """The tracked Rust sources but the M7 kit's: its prototypes are outside the workspace (Cargo.toml's `exclude`),
+    so no `cargo test` here reaches them, and the kit's own checks run them (docs/m7/designs/m7-checks.md)."""
+    files = subprocess.run(["git", "ls-files", "-z", "*.rs", ":!docs/m7/"], cwd=ROOT, capture_output=True, text=True,
+                           check=True)
+    return files.stdout.split("\0")[:-1]
+
+
 def ignored_tests() -> tuple[list[tuple[str, str, str]], list[str]]:
     """Every `#[ignore]`d test in the workspace's tracked sources, and every #[ignore] that names none."""
-    files = subprocess.run(["git", "ls-files", "-z", "*.rs"], cwd=ROOT, capture_output=True, text=True, check=True)
     found, unnamed = [], []
-    for name in files.stdout.split("\0")[:-1]:
+    for name in rust_sources():
         tests, missed = ignored_in(name, (ROOT / name).read_text(encoding="utf-8").splitlines())
         found += tests
         unnamed += missed
@@ -528,6 +535,16 @@ class IgnoredTestsTests(unittest.TestCase):
         found, unnamed = ignored_in("m.rs", ["macro_rules! t { ($name:ident) => {", "#[ignore]", "fn $name() {}"])
         self.assertEqual(found, [])
         self.assertEqual(unnamed, ["m.rs:2: an #[ignore] with no plain fn after it"])
+
+    def test_the_m7_kits_prototypes_are_outside_the_workspace_and_this_scan(self):
+        manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertIn("docs/m7", manifest["workspace"]["exclude"])
+        sources = rust_sources()
+        self.assertEqual([name for name in sources if name.startswith("docs/m7/")], [])
+        # The kit alone is left out.
+        tracked = subprocess.run(["git", "ls-files", "-z", "*.rs"], cwd=ROOT, capture_output=True, text=True,
+                                 check=True).stdout.split("\0")[:-1]
+        self.assertEqual(sources, [name for name in tracked if not name.startswith("docs/m7/")])
 
     def test_a_shared_module_belongs_to_the_targets_that_declare_it(self):
         targets = targets_of("tools/sapphire_editor/tests/foliage_cook/mod.rs")

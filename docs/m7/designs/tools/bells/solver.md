@@ -124,7 +124,7 @@ m7-bells 1 1
 
 The extended line ends with `000 0 1 1 2 1 2`.
 
-## Reproduce from the repository root
+## Reproduce from the kit root
 
 ```sh
 out=$(mktemp -d)

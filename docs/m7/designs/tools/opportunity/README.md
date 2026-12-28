@@ -2,7 +2,7 @@
 
 A [Ward Guide](../test_m7_narrative_capture.py) authoring check for the [D37 response window](../../subsystems/04-gameplay-and-scripting/m7-d37-branching-narrative-quests-voice.md#capture-window). The public sign says the road is open or closed. Both worlds offer **Light** and **Leave**. A player can follow the sign or leave unconditionally. The test requires a fresh owner action for either choice. It distinguishes committing Leave from reaching the identical terminal node by timeout.
 
-Run from the repository root with Python 3.9+ and the kit's Rust compiler.
+Run from the kit root with Python 3.9+ and the kit's Rust compiler.
 
 ```sh
 python3 -ISB designs/tools/test_m7_opportunity.py
@@ -10,7 +10,7 @@ python3 -ISB designs/tools/test_m7_opportunity.py --report
 python3 -ISB designs/tools/test_m7_opportunity.py --measure
 ```
 
-The first command includes a [native differential](probe.rs) against the existing Ops crate. The two JSON commands use Python and the measured constants only. Rerun the differential after any kernel change. To review another bounded profile, import [audit.py](audit.py) from the repository root.
+The first command includes a [native differential](probe.rs) against the existing Ops crate. The two JSON commands use Python and the measured constants only. Rerun the differential after any kernel change. To review another bounded profile, import [audit.py](audit.py) from the kit root.
 
 ```python
 from designs.tools.opportunity.audit import Offer, Schedule, Service, review

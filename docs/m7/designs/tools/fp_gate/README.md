@@ -1,6 +1,6 @@
 # ED14 Rust FMA controls
 
-Run `python3 -ISB designs/tools/fp_gate/verify.py` from the research root. Requires Python 3.9+, rustup, Rust 1.99.0 (`b940084d7`, LLVM 23.1.1) and the five target standard libraries already installed. The [checker](verify.py) compiles only [control.rs](control.rs) in temporary directories. Missing targets, missing functions and changed instruction sequences fail the run.
+Run `python3 -ISB designs/tools/fp_gate/verify.py` from the kit root. Requires Python 3.9+, rustup, Rust 1.99.0 (`b940084d7`, LLVM 23.1.1) and the five target standard libraries already installed. The [checker](verify.py) compiles only [control.rs](control.rs) in temporary directories. Missing targets, missing functions and changed instruction sequences fail the run.
 
 Each target uses `--crate-type=cdylib --emit=asm`, optimization level 3, one codegen unit, panic abort and `-Cllvm-args=-fp-contract=off`. x86-64 also uses `-Ctarget-feature=-fma`. The results below held for both `f32` and `f64` under LTO off, fat LTO and ThinLTO.
 

@@ -2,7 +2,7 @@
 
 At the [Bronze Watch](../readable/README.md), Ren needs Kit to read a moving sign through two shutters. Kit can then warn Sela and Oren which ramp is weak. A vent beside the sign emits 62 units of smoke. **Turn on 2% suppression and the warning fails. Turn it up to 4% and the warning gets through again.**
 
-Try the three openings from the repository root with Python 3.9 or later. The fourth lets Oren leave 12 kg in custody for the high stair. No smoke result can grant that permission.
+Try the three openings from the kit root with Python 3.9 or later. The fourth lets Oren leave 12 kg in custody for the high stair. No smoke result can grant that permission.
 
 ```sh
 play=designs/tools/field_transport/bronze.py

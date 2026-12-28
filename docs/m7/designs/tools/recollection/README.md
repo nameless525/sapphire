@@ -12,7 +12,7 @@ Interrupt them. Three days later let them meet in private.
 >
 > **Nell**  “I might have it backwards. May I try a cross?”
 
-Run the [Studio scene](studio.py) from the repository root with `python3 -ISB designs/tools/recollection/studio.py`. Try bringing the loop anyway. In this opening, if both adults choose the lesson and the bench is cleared, **either attempt spends tomorrow's freight slot**. Only the cross qualifies Nell. On day nine Lise is away. If Nell takes the shift, the qualification opens a day-ten slot. All three installation wages stand in both histories. A posting moves no grain.
+Run the [Studio scene](studio.py) from the kit root with `python3 -ISB designs/tools/recollection/studio.py`. Try bringing the loop anyway. In this opening, if both adults choose the lesson and the bench is cleared, **either attempt spends tomorrow's freight slot**. Only the cross qualifies Nell. On day nine Lise is away. If Nell takes the shift, the qualification opens a day-ten slot. All three installation wages stand in both histories. A posting moves no grain.
 
 This optional [LC12](../../m7-native-life.md#conversation) and [LC13](../../m7-native-life.md#occupations) study uses the existing [Valley workshop](../valley/society.py). The trial supplies seed 7, opening histories `(5, 0)`, short oil on days one and two, no paid sample, and no declared pattern for Lise. Bram chooses loop, cross, cross, cross on days four through seven and cross again on day eight. He can change his mind. Lise can adopt a loop, refuse to teach or lose clearance. Nell can decline to study or decline the shift. The [tests](../test_m7_recollection.py) exercise these choices separately.
 

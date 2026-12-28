@@ -4,7 +4,7 @@
 
 **Development decision.** Before using these memory-only peaks, apply the [joint transfer calendar](m7-admission.md#mobile-low). It charges the independent raw worker, page tails and window on bounded-only controls. It also separates the two delayed source releases. Use the six-batch Mobile-Low trial only if the assets and retirement calendar qualify. Prototype the fixed 4× renderer independently. For already issued work keep the original dates and prices unless the replacement has its own evidence. A memory result cannot pay for a work unit, a rendering change or a delayed appointment. The results here are executable design controls. The production engine is still in M6.
 
-Run from the project root with Python 3.9 or newer.
+Run from the kit root with Python 3.9 or newer.
 
 ```sh
 python3 -ISB designs/tools/m7_resilience.py

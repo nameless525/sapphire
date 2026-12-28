@@ -41,7 +41,7 @@ The precedents are [reverse simulation by Carothers, Perumalla and Fujimoto](htt
 * For one arbitrary stripe copy a live window of `512 + 2Σk ≤ 672` bytes. Walk edges backwards, reducing the radius by that edge’s k. The displacement bound keeps all required survivor sources inside the previous window. Supply removed bytes from the edge.
 * For a full pass hold the fence throughout. `Stream::visit` maps opening ranks forward through chronological cursors. Each deletion can isolate one literal, adding at most two boundaries to an increasing survivor projection. Each insertion adds at most one. Thus **1 + 3Σk ≤ 241** pieces cover the live extension. The base uses at most 161 pieces by merging slot lists with oldest edit winning ties. Padding and opening overflow are separate. Fund the sink independently and discard its unpublished prefix on error.
 
-## Reproduce from the repository root
+## Reproduce from the kit root
 
 Only the standard libraries are used. The default Python run needs Python 3.9+ and no compiler. For the byte comparisons, pass the trusted executable explicitly. The two binary readbacks are test fixtures, 826,368 bytes for eight Valley steps and 224,112 bytes for the day-seven exchange.
 

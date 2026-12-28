@@ -2,11 +2,11 @@
 
 Naga folds a constant WGSL `fma` on the CPU before validation. A scan of the resulting shader IR can therefore miss a multiply-add that ran during shader preparation. A call with a function parameter survives as `MathFunction::Fma`.
 
-Run from the research root with Python 3.9+, rustup, Rust 1.99.0 and cached Cargo dependencies.
+Run from the kit root with Python 3.9+, rustup, Rust 1.99.0 and cached Cargo dependencies.
 
 ```sh
 out=$(mktemp -d)
-git -C /path/to/engine show a73ae4fcc6ec799488fe037bdacd6dceb476742e:Cargo.lock > "$out/Cargo.lock"
+git -C ../.. show a73ae4fcc6ec799488fe037bdacd6dceb476742e:Cargo.lock > "$out/Cargo.lock"
 python3 -ISB designs/tools/fp_gate/folding/verify.py "$out/Cargo.lock"
 ```
 

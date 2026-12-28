@@ -4,7 +4,7 @@
 
 ## Reproduce on macOS
 
-Use a Metal-capable Mac with Rust 1.99.0 and the locked crates cached locally. This standalone crate uses the dependency versions in [M6 development](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/Cargo.lock), including wgpu 30.0.2. From the repository root run
+Use a Metal-capable Mac with Rust 1.99.0 and the locked crates cached locally. This standalone crate uses the dependency versions in [M6 development](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/Cargo.lock), including wgpu 30.0.2. From the kit root run
 
 ```sh
 cd designs/tools/metal/backend
@@ -72,7 +72,7 @@ This safe-only executable uses extra readback buffers and copy-source usage outs
 
 ## R7 and R11 fragment readback
 
-[light_probe](src/bin/light_probe.rs) submits the two unmodified [RenderCore](../../render_core_v2.rs) fragment modules to Metal via wgpu 30.0.2. A test vertex shader draws one single-pixel quad per input into a 64×128 RGBA32Float target. Each of six passes checks that the unused tail stays clear. The [fixture and verifier](../../test_m7_light_readback.py) builds independent CPU expectations and checks the readback files. Run from the repository root with the existing Rust tools and cached crates.
+[light_probe](src/bin/light_probe.rs) submits the two unmodified [RenderCore](../../render_core_v2.rs) fragment modules to Metal via wgpu 30.0.2. A test vertex shader draws one single-pixel quad per input into a 64×128 RGBA32Float target. Each of six passes checks that the unused tail stays clear. The [fixture and verifier](../../test_m7_light_readback.py) builds independent CPU expectations and checks the readback files. Run from the kit root with the existing Rust tools and cached crates.
 
 ```sh
 python3 -ISB designs/tools/test_m7_light_readback.py

@@ -159,7 +159,7 @@ At the 64-rail ceiling, 2,048 buckets in one chain allow 2,045 pair starts. The 
 
 ## Repeat the checks
 
-From the repository root, use a trusted rustc 1.99.0 installation and Python 3.9 or later. No Cargo dependencies or network access are needed. The default executable does no timing.
+From the kit root, use a trusted rustc 1.99.0 installation and Python 3.9 or later. No Cargo dependencies or network access are needed. The default executable does no timing.
 
 ```sh
 cd designs/tools/garment

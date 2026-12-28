@@ -189,7 +189,7 @@ Use the list for stable, small sets only. Select the directory for scattered spa
 
 Both native probes reserve `u32::MAX` for an empty slot. Before the oracle or any staging, require positive days, period and jump and check `days + period < u32::MAX` in `u64`. Clamp each jump to the remaining span before adding it. Never clamp a successor date. The tagged Python control can pay on `u32::MAX` itself and expires the recurrence only when its exact successor is outside the domain.
 
-From the workspace root run the following on a disposable output path.
+From the kit root run the following on a disposable output path.
 
 ```sh
 rustc +1.99.0 --edition=2024 -O --test designs/tools/experiments/society_dates.rs -o /tmp/m7-dates-tests

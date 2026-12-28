@@ -4,7 +4,7 @@ A grower can sell three units of bellreed at the first bloom or leave them stand
 
 [Driver](main.cpp) · [Two-phase owner](plot.hpp) · [Replanting search](recovery.hpp) · [Controls](controls.hpp) · [Independent readback](verify.py)
 
-## Run from the repository root
+## Run from the kit root
 
 The emitter requires a POSIX host and C++17. Independent checks add Python 3.9+ and Rust 1.99.0 or compatible, with no external packages.
 

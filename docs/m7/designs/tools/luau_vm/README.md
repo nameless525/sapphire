@@ -4,7 +4,7 @@ Both probes run offline. The [debugger controls](#debugger-controls) build indep
 
 ## Stack retention
 
-Run from the repository root with Python 3.9+, POSIX `patch`, a C++17 compiler (`CXX` or `c++`) and the cached `luau0-src-0.22.0+luau740` crate under `CARGO_HOME` (default `~/.cargo`).
+Run from the kit root with Python 3.9+, POSIX `patch`, a C++17 compiler (`CXX` or `c++`) and the cached `luau0-src-0.22.0+luau740` crate under `CARGO_HOME` (default `~/.cargo`).
 
 ```sh
 python3 -B designs/tools/luau_vm/probe.py

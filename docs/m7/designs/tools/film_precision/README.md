@@ -4,7 +4,7 @@ Two isolated diagnostics for [D13 FM4](../../subsystems/02-rendering-and-world/m
 
 ## Run
 
-From the workspace root, run `python3 -ISB designs/tools/test_m7_film_precision.py`. The [focused suite](../test_m7_film_precision.py) uses Python 3.9+ and rustc 1.99.0 with overflow checks. It needs no GPU. It checks the arithmetic, haze bounds and recorded source hashes. The [Apple M5 record](apple_m5.txt) covers two local Metal executions with the same numerical results.
+From the kit root, run `python3 -ISB designs/tools/test_m7_film_precision.py`. The [focused suite](../test_m7_film_precision.py) uses Python 3.9+ and rustc 1.99.0 with overflow checks. It needs no GPU. It checks the arithmetic, haze bounds and recorded source hashes. The [Apple M5 record](apple_m5.txt) covers two local Metal executions with the same numerical results.
 
 To repeat the device checks on macOS with the existing cached [Metal dependencies](../metal/backend/Cargo.toml), use a fresh temporary target.
 

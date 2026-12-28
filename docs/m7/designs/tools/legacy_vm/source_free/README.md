@@ -2,7 +2,7 @@
 
 The [parent proof](../README.md) identified an 825 B source leak. This separate ED12 control tests the proposed fix on a private M6 copy. Keep the original proof as a positive control.
 
-Run from the research root with the [parent prerequisites](../README.md#repeat), a trusted checkout and the system `patch` tool.
+Run from the kit root with the [parent prerequisites](../README.md#repeat), a trusted checkout and the system `patch` tool.
 
 ```sh
 python3 -ISB designs/tools/legacy_vm/source_free/run.py --engine /path/to/sapphire

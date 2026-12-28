@@ -2,7 +2,7 @@
 
 ## Exact rest-pose vectors
 
-Run `python3 -ISB designs/tools/test_m7_rig_masses.py -v` from the workspace root with Python 3.9 or newer. The [standard-library tests](../../test_m7_rig_masses.py) use rational arithmetic and asymmetric synthetic rest pivots in mm. They follow the centers and masses in [A13 at the M6 benchmark pin `a73ae4f`](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/crates/sapphire_anim/src/ragdoll/profile.rs#L191-L360). The left leg spans 800 mm, giving size 1. Each row below has the same mass and first moment before and after conversion.
+Run `python3 -ISB designs/tools/test_m7_rig_masses.py -v` from the kit root with Python 3.9 or newer. The [standard-library tests](../../test_m7_rig_masses.py) use rational arithmetic and asymmetric synthetic rest pivots in mm. They follow the centers and masses in [A13 at the M6 benchmark pin `a73ae4f`](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/crates/sapphire_anim/src/ragdoll/profile.rs#L191-L360). The left leg spans 800 mm, giving size 1. Each row below has the same mass and first moment before and after conversion.
 
 | Optional bones and mass override | Bodies | kg | First moment in kg·mm (x, y, z) |
 |---|---:|---:|---|

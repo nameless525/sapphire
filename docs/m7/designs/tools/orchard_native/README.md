@@ -6,7 +6,7 @@ This experiment joins the [D44 orchard](../../subsystems/03-living-world/m7-d44-
 
 ## Reproduce
 
-From the repository root on a POSIX host, use Python 3.9+, a C++17 compiler and optionally Rust 1.99.0 or compatible. The first Python command runs the independent controls. Omit the Rust build and the `--reader` argument for the C++ and Python comparison alone.
+From the kit root on a POSIX host, use Python 3.9+, a C++17 compiler and optionally Rust 1.99.0 or compatible. The first Python command runs the independent controls. Omit the Rust build and the `--reader` argument for the C++ and Python comparison alone.
 
 ```sh
 work=$(mktemp -d)

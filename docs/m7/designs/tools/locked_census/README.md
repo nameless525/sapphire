@@ -2,7 +2,7 @@
 
 This [joint admission](../../m7-capacity.md#joint-admission) experiment tests the LC5 part of the 79-unit collision. It compares two native implementations of the same [D44 bloom](../../subsystems/03-living-world/m7-d44-living-campaigns.md#ecology). The result supports testing a four-habitat kernel on the target devices. **It grants no governor price or release credit.**
 
-Run from the repository root with Python 3.9+ and Clang with vector extensions on a little-endian 64-bit host.
+Run from the kit root with Python 3.9+ and Clang with vector extensions on a little-endian 64-bit host.
 
 ```sh
 python3 -ISB designs/tools/locked_census/run.py
@@ -59,7 +59,7 @@ Among column widths the slowest p95 occurs at three rows. The two-row preparatio
 
 ## Separate eight-row experiment
 
-Run [the second driver](wide.py) from the repository root. The first command prints warm host timings. The second checks the same cases under Clang’s undefined behavior and bounds sanitizers, with timing disabled.
+Run [the second driver](wide.py) from the kit root. The first command prints warm host timings. The second checks the same cases under Clang’s undefined behavior and bounds sanitizers, with timing disabled.
 
 ```sh
 python3 -ISB designs/tools/locked_census/wide.py

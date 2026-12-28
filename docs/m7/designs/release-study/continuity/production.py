@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Conditional M7 production and engineering witnesses. No release credit.
 
-Run from the research root with python3 -ISB path/to/production.py [--json|--full].
+Run from the kit root with python3 -ISB path/to/production.py [--json|--full].
 All content times are relative to the signed local S107.Q checkpoint. Whole
 writer and art tasks use the budgets in m7-campaign.md and m7-life-trials.md.
 Identity, skill, key stability and the assignment of words, lines and assets
@@ -17,7 +17,7 @@ for root in Path(__file__).resolve().parents:
     if (root / "designs/tools/m7_acceleration.py").is_file():
         break
 else:
-    raise RuntimeError("Run from the research root")
+    raise RuntimeError("Run from the kit root")
 sys.path.insert(0, str(root / "designs/tools"))
 import m7_acceleration as model
 

@@ -4,7 +4,7 @@ These results timed the retired 192 B window. The current 128 B window has no ti
 
 ## Reproduce offline
 
-Run from the workspace root with Python 3.9 or newer.
+Run from the kit root with Python 3.9 or newer.
 
 ```sh
 python3 -ISB designs/tools/jolt/window/check.py

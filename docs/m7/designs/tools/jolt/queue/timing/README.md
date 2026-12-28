@@ -33,7 +33,7 @@ Each pair runs in consecutive fresh processes, alternating which variant goes fi
 
 ## Reproduce offline
 
-Run from the workspace root with Python 3.9 or newer. The first command checks file hashes and summarizes [the first run](capture.json.gz) and [the repeat](repeat.json.gz), including p99 and maxima. Each gzip JSON file holds 192 rows in execution order. The fields are zero-based round, sphere count, pool width, variant and 96 update times in nanoseconds. A new capture also stores the digests of its sources, and the checker refuses one whose sources have changed.
+Run from the kit root with Python 3.9 or newer. The first command checks file hashes and summarizes [the first run](capture.json.gz) and [the repeat](repeat.json.gz), including p99 and maxima. Each gzip JSON file holds 192 rows in execution order. The fields are zero-based round, sphere count, pool width, variant and 96 update times in nanoseconds. A new capture also stores the digests of its sources, and the checker refuses one whose sources have changed.
 
 ```sh
 python3 -ISB designs/tools/jolt/queue/timing/check.py

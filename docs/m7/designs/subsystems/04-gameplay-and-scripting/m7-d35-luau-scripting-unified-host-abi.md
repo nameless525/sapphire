@@ -840,7 +840,7 @@ A host may index a verified immutable registry chain by the capture's private or
 
 Here `signal_heard` records an accepted whistle input. It says nothing about reception. For [the Bronze Watch](m7-d42-immsim-stealth-contraptions-arcane.md#the-bronze-watch), check genuine listener evidence, language and disclosure under the current grant. A Muffled cue conveys no words. When a guest event requires a target, suppress it before counting or indexing if that target cannot be disclosed. Keep any independently permitted direction cue on its native route.
 
-From the repository root, inspect the editable handler and compare each module’s direct requirements separately.
+From the kit root, inspect the editable handler and compare each module’s direct requirements separately.
 
 ```sh
 python3 -ISB designs/tools/m7_context.py --edit whistle

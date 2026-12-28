@@ -8,11 +8,11 @@ Use [`4aee1aae`](https://github.com/nameless525/sapphire/tree/4aee1aaee375e10e34
 
 ## Reproduce the review
 
-Run from the kit root with a local engine checkout containing the three commits below. Both commands read committed objects. Keep the output with the revision under test.
+Run from the kit root in a clone containing the three commits below. Both commands read committed objects. Keep the output with the revision under test.
 
 ```sh
-python3 -ISB designs/tools/m7_check.py --line47 /path/to/sapphire-checkout
-python3 -ISB designs/tools/m7_release_review.py --engine /path/to/sapphire-checkout --candidate 4aee1aaee375e10e34b6fc1e17b08b90ef66b5fb --json
+python3 -ISB designs/tools/m7_check.py --line47 ../..
+python3 -ISB designs/tools/m7_release_review.py --engine ../.. --candidate 4aee1aaee375e10e34b6fc1e17b08b90ef66b5fb --json
 ```
 
 | Comparison to `4aee1aae` | Changed paths | What to review |

@@ -14,7 +14,7 @@
 
 **A separate 105-date alternative** adds 48 lead dates to the 57-date transfer. For a new offer, check the [mandatory source and screen trials](m7-grid-transfer.md#pay-for-the-mandatory-source-on-every-display). [WD01](m7-grid-transfer.md#load-the-screen-after-the-final-w7-release) admits at most two hot `1×` banks. It then leaves 6,231,782 B below the guard and 89,504 B of peak display traffic before extra ledger pairs. It requires all releases, grants, timings and physical evidence in that trial. The commands below exercise the original admission controls.
 
-Run from the project root. The first command prints the independent counters and all 288 placements as aggregate counts. The second forces the OS limit one byte below the revised migration maximum. The third exceeds the settled comfort target by one byte at the worst eligible placement after both extra source pairs retire. While those pairs are held, that placement is already 826,446 B over comfort.
+Run from the kit root. The first command prints the independent counters and all 288 placements as aggregate counts. The second forces the OS limit one byte below the revised migration maximum. The third exceeds the settled comfort target by one byte at the worst eligible placement after both extra source pairs retire. While those pairs are held, that placement is already 826,446 B over comfort.
 
 ```sh
 python3 -ISB designs/tools/m7_admission.py

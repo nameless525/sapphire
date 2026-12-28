@@ -224,7 +224,7 @@ The [solver](tools/m7_acceleration.py) reads the live work index. The [independe
 - **Bounds.** Take the maximum of precedence, effort per available skill subset and a time-window capacity bound. For each proposed deadline count each interval at every tick it could cover between its earliest start and latest finish. Cap that count at team size. If its sum cannot supply the work, the deadline is impossible. Add the bounds across the three serial intervals. The solver compares deterministic path and phase priorities with virtual rehearsal deadlines. A positive gap is unresolved. Even zero gap proves only the specified model.
 - **Review alternatives.** `--slack 10` allows five working days for earlier cumulative F, L, P, Q and R receipts. `--team search` moves one slot at a time among five two-pillar pairs. It searches up to four neighborhoods. The active roster is reproducible with the commands below.
 
-From the workspace root, run the following commands separately.
+From the kit root, run the following commands separately.
 
 ```sh
 python3 -ISB designs/tools/m7_acceleration.py

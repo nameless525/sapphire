@@ -52,8 +52,8 @@ The first command checks the retained report and pin list with only Python 3.9+.
 
 ```sh
 python3 -ISB designs/tools/zone/current.py
-python3 -ISB designs/tools/zone/current.py --engine /path/to/sapphire
-python3 -ISB designs/tools/zone/current.py --engine /path/to/sapphire --build-gameplay --pipeline
+python3 -ISB designs/tools/zone/current.py --engine ../..
+python3 -ISB designs/tools/zone/current.py --engine ../.. --build-gameplay --pipeline
 ```
 
 Use trusted local Git objects for the [26 exact revisions](history.txt), Git with `--no-lazy-fetch`, tar, Rust 1.99.0 under rustup and a populated offline Cargo cache. The [runner](current.py) extracts Git archives into separate temporary trees and builds with `--frozen -j 2` and optimization disabled. No checkout is required. Each input SHA-256 covers the nine files in basename order, encoded as basename, NUL, little-endian 64-bit byte count and contents. The runner also checks the 32-byte zone envelopes, schema versions, byte counts, exact output rows, test names and results.
@@ -82,13 +82,13 @@ The [independent check](verify_gameplay.rs) matched each prebuilt gameplay libra
 Use a trusted local Sapphire Git repository containing the three [pins](../m7_check.py), Git with `--no-lazy-fetch`, tar, Python 3.9+, rustup with 1.99.0 installed and a populated Cargo cache. The [runner](check.py) reads Git objects, builds in temporary storage with `cargo test --frozen -j 3` and compares the six rows and test counts. It leaves the engine checkout untouched.
 
 ```sh
-python3 -ISB designs/tools/zone/check.py --engine /path/to/sapphire
+python3 -ISB designs/tools/zone/check.py --engine ../..
 ```
 
 For the independent gameplay check, let Cargo compile the probe against each revision. This takes three additional offline builds. Each runs in its own temporary source archive and target directory. The runner discards one build before starting the next. It requires both zone names, both full digests and all six embedded asset comparisons at every revision.
 
 ```sh
-python3 -ISB designs/tools/zone/check.py --engine /path/to/sapphire --build-gameplay
+python3 -ISB designs/tools/zone/check.py --engine ../.. --build-gameplay
 ```
 
 To reuse three trusted Rust 1.99.0 replay builds instead, append `--gameplay "$V29" "$V30" "$V31"` to the first command. For each pin use a separate target directory and the exact `libsapphire_gameplay-*.rlib` listed under `filenames` in the `sapphire_gameplay` compiler artifact from `cargo +1.99.0 build --frozen -p sapphire_replay --message-format=json`. Keep its sibling dependencies intact. A reused directory can hold several variants, including ones with stale dependencies. Picking by name or age can fail with Rust error E0463. Use `--build-gameplay` if provenance is uncertain.

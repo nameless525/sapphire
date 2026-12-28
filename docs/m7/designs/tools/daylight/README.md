@@ -6,7 +6,7 @@ The [upper-sky irradiance experiment](ambient/README.md) separately tests how th
 
 ## Reproduce
 
-From the repository root run the portable tests with Python 3.9 or newer. The second command is the kit's all-shader validation using cached Naga. Check that Naga actually ran, as its tests can skip when dependencies are missing.
+From the kit root run the portable tests with Python 3.9 or newer. The second command is the kit's all-shader validation using cached Naga. Check that Naga actually ran, as its tests can skip when dependencies are missing.
 
 ```sh
 python3 -ISB designs/tools/test_m7_daylight.py

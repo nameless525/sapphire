@@ -52,7 +52,7 @@ The purchase uses the [one-lot trade ledger](../test_m7_market_settlement.py) wi
 
 ## Reproduce and challenge
 
-From the repository root, run the Python suite. The standalone Rust comparison is optional and needs only a Rust 2021 compiler.
+From the kit root, run the Python suite. The standalone Rust comparison is optional and needs only a Rust 2021 compiler.
 
 ```sh
 python3 -ISB designs/tools/test_m7_shade.py

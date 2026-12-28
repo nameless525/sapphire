@@ -4,7 +4,7 @@ A hull samples a horizontal location `x`. A wave displaces its rest point `q` bo
 
 ## Reproduce
 
-From the repository root on Apple ARM64 with Rust 1.99.0, run the matched trial and all 19 G8 tests. On x86-64 add `-C target-feature=-fma` to both builds. The [native harness](../test_m7_world_render_core_v2.py) checks the complete suite and its pins.
+From the kit root on Apple ARM64 with Rust 1.99.0, run the matched trial and all 19 G8 tests. On x86-64 add `-C target-feature=-fma` to both builds. The [native harness](../test_m7_world_render_core_v2.py) checks the complete suite and its pins.
 
 ```sh
 out=$(mktemp -d)

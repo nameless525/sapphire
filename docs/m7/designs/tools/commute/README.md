@@ -6,7 +6,7 @@ Both choices close **3,986,648,903 rides** with identical departure grants, fare
 
 This is a native M7 research control for one newly authored routine. [D24](../../subsystems/03-living-world/m7-d24-world-scale-living-simulation.md) still requires disjoint raw ID intervals in its existing booking format. The trial needs a **different, indexed booking representation** at founding. It changes no issued schedule, save, platform cap or release gate.
 
-## Run from the repository root
+## Run from the kit root
 
 Use Python 3.9+, a recent Rust compiler and a C++17 compiler on a POSIX host. The [driver](../test_m7_commute.py) uses standard libraries, builds in a temporary directory and runs the five checks.
 

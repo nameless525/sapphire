@@ -419,7 +419,7 @@ The combined saving is **70.90%** against independent channels already retaining
 
 The `compact` path adds two checks. First, after validating the crossing and computing the current local center, a continuous channel can reuse its prior reading if the center is exactly unchanged and both prior momentum and its change exist and are zero. The mass and normal are then fixed. This saves one height dot product and both differences for each of 560 channels, bringing arithmetic to 89,286. Second, share equal immutable reading pairs within the sweep. Compare every field on a hash match. Keep support, mass bindings, tick and branch order separately. The fixture makes 227 table probes with 174 hits and retains **53 distinct pairs for 1,092 reports**. At 64 keys stop inserting and continue emitting every result. The changing-load control adds 24 probes with zero hits. Use the simpler path for mostly distinct measurements. Storage still grows with the output and the size of the exact numbers.
 
-Run `python3 -ISB designs/tools/test_m7_recovery_projection.py --benchmark` from the handoff root. Each cell gives **peak traced Python bytes / median process ms** on one CPython 3.9.6 host. All paths return the same complete in-memory reports and perform the same 507 crossing evaluations.
+Run `python3 -ISB designs/tools/test_m7_recovery_projection.py --benchmark` from the kit root. Each cell gives **peak traced Python bytes / median process ms** on one CPython 3.9.6 host. All paths return the same complete in-memory reports and perform the same 507 crossing evaluations.
 
 | Input lifetime | Shared | Rolling | Compact | Compact peak reduction vs shared |
 |---|---:|---:|---:|---:|

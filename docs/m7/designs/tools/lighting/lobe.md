@@ -2,7 +2,7 @@
 
 The [CPU prototype](lobe.py) compares five isotropic single-scatter distributions. At minimum roughness, clipping the GGX peak to 60,000 drops about 1.46% of its projected mass. Redistributing that mass and adjusting the masking term together substantially reduce the integrated difference from unrestricted GGX. The **narrow cubic** also avoids a large error near the roughness cutoff. Individual highlights can become brighter. This experiment leaves [RenderCore](../render_core_v2.rs), the material profiles, glTF mapping, anisotropy, clearcoat, DFG tables and all shipping paths unchanged.
 
-Run from the repository root with Python 3.9 or newer. The [tests](../test_m7_lobe.py) run short controls. The second command opts into the full binary64 sweep.
+Run from the kit root with Python 3.9 or newer. The [tests](../test_m7_lobe.py) run short controls. The second command opts into the full binary64 sweep.
 
 ```sh
 python3 -ISB designs/tools/test_m7_lobe.py

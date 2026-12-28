@@ -6,13 +6,13 @@ The 11 commits from `b04f89ad8` to [`185b06b4`](https://github.com/nameless525/s
 
 **Line 77 status.** The [current record](m7-line77.md) holds the [owner map and changes by package](m7-line77.md#changes-by-package), the [M6 exit tests](m7-line77.md#exit-status) and the [owners of M6's deferred work](m7-line77.md#deferred-list). M6 exits 6, 11 and 15 are open there as owned debt. The Desktop-High nature lines are 3.214 ms for the walk, weather, forest and coast and 3.402 ms for the fight.
 
-Run the [candidate review](tools/m7_release_review.py) against a checkout containing both commits.
+Run the [candidate review](tools/m7_release_review.py) against a clone containing both commits.
 
 ```sh
-python3 -ISB designs/tools/m7_release_review.py --engine /path/to/sapphire-checkout --candidate 185b06b484655979c4fe93ca5cab5c281037c3d1 --json
+python3 -ISB designs/tools/m7_release_review.py --engine ../.. --candidate 185b06b484655979c4fe93ca5cab5c281037c3d1 --json
 ```
 
-For an automated check use `python3 -ISB designs/tools/m7_check.py --line46 /path/to/sapphire-checkout`. This verifies the two source inventories, all cited line 46 blob paths and line ranges, and the schema reservations offline. Use the optional [fourth playback](../README.md#verification--tooling) to run the newer engine against its own archive.
+For an automated check use `python3 -ISB designs/tools/m7_check.py --line46 ../..`. This verifies the two source inventories, all cited line 46 blob paths and line ranges, and the schema reservations offline. Use the optional [fourth playback](../README.md#verification--tooling) to run the newer engine against its own archive.
 
 Three of 100 observations changed across two formats. Material appears as both a source pin and a cooked version. Foliage accounts for the third. The revised reservations clear both conflicts. All 46 primary rows retain their wording. Three of 24 supporting rows changed (G4b, V14b and W15), along with eight watched Git paths.
 

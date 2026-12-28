@@ -1,4 +1,4 @@
-"""Run python3 -ISB designs/release-study/check.py from the research root."""
+"""Run python3 -ISB designs/release-study/check.py from the kit root."""
 import unittest
 from pathlib import Path
 import sys

@@ -79,7 +79,7 @@ At 18,000 rows the packed images are 42.8–45.8% smaller. If both builds are ch
 
 ## Repeat the controls
 
-From the repository root on ARM64, with an installed Rust compiler and no Cargo dependencies, use a temporary output directory. On x86-64 add `-C target-feature=-fma` to the compiler flags.
+From the kit root on ARM64, with an installed Rust compiler and no Cargo dependencies, use a temporary output directory. On x86-64 add `-C target-feature=-fma` to the compiler flags.
 
 ```sh
 cd designs/tools/gait

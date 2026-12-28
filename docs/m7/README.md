@@ -4,11 +4,13 @@
 
 **[Open the research fieldbook](designs/m7-fieldbook.html)** · [What changed across the five pillars](designs/m7-research.md) · [Paired measurements](designs/m7-kernel-delta.md)
 
+GitHub shows the kit's eight HTML pages as source, so open them from a clone.
+
 Find a design question, see the result and its limits, then open the source. In **Work**, select any of 424 packages or 74 interfaces to trace which other work needs a recheck and why. For instance, [work package D3](designs/m7-plan.md#pkg-d3) belongs to [design D7](designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md).
 
 **M7 targets a deterministic desktop and mobile engine and a playable reference game, [Sapphire Valley](designs/m7-campaign.md).** It covers open worlds, a 3-workflow PBR and anime material architecture (`StandardPBR`, `StylizedPBR`, and `AnimeCharacter` on two shader cores at `+0` PSOs), character animation, Luau and authoring tools. The migration must preserve M6 combat, saves and replay behavior.
 
-This workspace holds the plan, models, prototypes and tests. The [Sapphire engine](https://github.com/nameless525/sapphire) lives in a separate checkout. **The [M6 handoff](designs/m7-plan.md#m6-handoff) is open.** Use the [line 77 schema review](designs/m7-line77.md) with the [line 78 rendering changes](designs/m7-line78.md) at `0d3897b4`. All [seven ARM64 replay builds](designs/m7-optimization.md#m6-playback) passed their own 52 recordings. Before implementing M7-A, verify `v0.3.0` with the verifier and lockfile that the M7 lead builds after the tag.
+This folder is the M7 kit: the plan, models, prototypes and tests. It lives in the [Sapphire engine](https://github.com/nameless525/sapphire)'s own repository at `docs/m7`, so from here the engine checkout is `../..`. **The [M6 handoff](designs/m7-plan.md#m6-handoff) is open.** Use the [line 77 schema review](designs/m7-line77.md) with the [line 78 rendering changes](designs/m7-line78.md) at `0d3897b4`. All [seven ARM64 replay builds](designs/m7-optimization.md#m6-playback) passed their own 52 recordings. Before implementing M7-A, verify `v0.3.0` with the verifier and lockfile that the M7 lead builds after the tag.
 
 ## Carry the research into implementation
 
@@ -56,7 +58,7 @@ For an overview, read the [delivery sequence](designs/m7-plan.md#delivery-sequen
 
 ## Pick a task
 
-Run commands from this directory with Python 3.9+. Lookup, impact reports and the two [quick checks](#verification--tooling) use the standard library.
+Run commands from this directory, the kit root, with Python 3.9+. Lookup, impact reports and the two [quick checks](#verification--tooling) use the standard library.
 
 For the [first shipping build](designs/m7-plan.md#first-shipping-build), start with [D0](designs/m7-plan.md#pkg-d0). Otherwise use the case-sensitive package ID from the [subsystem index](#subsystem-designs-by-pillar-d1d44).
 
@@ -102,7 +104,7 @@ python3 -ISB designs/tools/m7.py
 python3 -ISB designs/tools/check_links.py
 ```
 
-Look for `Derived files match the contracts.` and `0 errors`. Without `--engine`, the first command skips the M6 source check.
+Look for `Derived files match the contracts.` and `0 errors`. CI's Lint job runs both. Without `--engine`, the first command skips the M6 source check. Add `--engine ../..` to include it. That needs the repository's full history: a shallow clone lacks the pinned commits until you run `git fetch --unshallow`.
 
 For the [full check](designs/m7-checks.md#full-check), run `python3 -ISB designs/tools/m7_check.py` on POSIX with Git supporting `--no-lazy-fetch`, C++17, `rustc` on `PATH` or in `~/.cargo/bin` for the native kernel suites, and [cached Luau sources](designs/luau/README.md#run-and-type-check).
 
@@ -114,7 +116,7 @@ For the [full check](designs/m7-checks.md#full-check), run `python3 -ISB designs
 
 ## Release readiness
 
-Run the [tag inventory](designs/m7-checks.md#release-review) from the kit against the engine checkout. Only the [engine verifier and release evidence](designs/m7-plan.md#m6-handoff) can clear the handoff.
+Run the [tag inventory](designs/m7-checks.md#release-review) from the kit root with `--engine ../..`. Only the [engine verifier and release evidence](designs/m7-plan.md#m6-handoff) can clear the handoff.
 
 | Decision | Current position |
 |---|---|

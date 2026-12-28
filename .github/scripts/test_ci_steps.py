@@ -374,8 +374,11 @@ class CiStepsTests(unittest.TestCase):
         text = WORKFLOW.read_text()
         self.assertIn("python3 .github/scripts/run_tests.py", text)
         discovered = set(re.findall(r"unittest discover -s (\S+) -p 'test_\*\.py'", text))
-        files = subprocess.run(["git", "ls-files", "-z", "test_*.py", "*/test_*.py"], cwd=ROOT, capture_output=True,
-                               text=True, check=True).stdout.split("\0")[:-1]
+        # The M7 kit's own full check runs its tests (docs/m7/designs/m7-checks.md); Lint runs its two quick checks.
+        for check in ("m7.py", "check_links.py"):
+            self.assertIn(f"python3 -ISB designs/tools/{check}", commands(job_body(text, "lint")))
+        files = subprocess.run(["git", "ls-files", "-z", "test_*.py", "*/test_*.py", ":!docs/m7/"], cwd=ROOT,
+                               capture_output=True, text=True, check=True).stdout.split("\0")[:-1]
         self.assertIn(".github/scripts/test_ci_steps.py", files)
         # `run_tests.py` discovers its own folder's; Blender runs its tests by name.
         unrun = [name for name in files if str(Path(name).parent) not in discovered | {".github/scripts"}

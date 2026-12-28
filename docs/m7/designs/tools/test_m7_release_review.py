@@ -495,6 +495,42 @@ class ReleaseReviewTests(unittest.TestCase):
         self.assertEqual((row["name"], row["baseline"], row["observed"], row["line"]),
                          ("PACK_VERSION", 6, None, None))
 
+    def move(self, files):
+        for old in files:
+            (self.repo / old).unlink()
+        return self.commit({ref.MOVED[old]: text for old, text in files.items()})
+
+    def test_moved_formats_keep_their_values(self):
+        base = self.report("--candidate", self.base)
+        self.assertNotIn("moved_files", base)
+        self.move({old: self.files[old] for old in ref.MOVED})
+        result = self.report("--candidate", "HEAD")
+        self.assertEqual(result["changed_rows"], 0)
+        self.assertEqual(result["review_writer_versions"], [])
+        self.assertEqual(result["missing_or_wrong_type"], base["missing_or_wrong_type"])
+        self.assertEqual(result["moved_files"], ref.MOVED)
+        both = sorted([*ref.MOVED, *ref.MOVED.values()])
+        self.assertEqual(result["changed_files"], both)
+        self.assertEqual(result["tree_diff"], {"covered": both, "unreviewed": []})
+        paths = {r["name"]: r["path"] for r in result["observations"] if r["group"] == "cooked_versions"}
+        self.assertEqual(paths["Clip"], "crates/sapphire_pose_formats/src/clip.rs")
+        with redirect_stdout(StringIO()) as output:
+            review.main(["--engine", str(self.repo), "--candidate", "HEAD"])
+        self.assertIn("clip.rs → crates/sapphire_pose_formats/src/clip.rs", output.getvalue())
+
+    def test_a_moved_format_still_reports_drift_and_loss(self):
+        clip, rig = ref.rust_path("assets/clip"), ref.rust_path("assets/rig")
+        self.move({clip: self.files[clip].replace("= 2;", "= 3;")})
+        (self.repo / rig).unlink()
+        self.commit({})
+        result = self.report("--candidate", "HEAD", "--check", status=1)
+        changed = {r["name"]: r["observed"] for r in result["observations"] if r["changed"]}
+        self.assertEqual({name: changed[name] for name in ("Clip", "Rig")}, {"Clip": 3, "Rig": None})
+        self.assertIn("Clip", result["review_writer_versions"])
+        base = self.report("--candidate", self.base)["missing_or_wrong_type"]
+        self.assertEqual(result["missing_or_wrong_type"], sorted([*base, rig]))
+        self.assertEqual(result["moved_files"], {clip: ref.MOVED[clip]})
+
     def test_registry_change_tracks_the_declaring_module(self):
         self.commit({ref.GRAPH: self.files[ref.GRAPH].replace("sgraph", "other")})
         result = self.report("--candidate", "HEAD", "--check", status=1)

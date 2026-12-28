@@ -4,7 +4,7 @@ A rider stands 2 m off the turn axis. The ferry turns at 0.65 rad/s. She starts 
 
 This M7 offline pilot evaluates two distinct situations. A rider still on one foot can try an authored catch step. An actor already down can choose among approved get-up takes, using the actual fallen orientation and a continuous elbow clearance test. A failed step cannot invent a fall or a new impact. Unsupported or unresolved cases return a refusal. All events, contact results and directions in this directory are synthetic.
 
-Run from the workspace root with rustc 1.99 and Python 3.9+.
+Run from the kit root with rustc 1.99 and Python 3.9+.
 
 ```sh
 python3 -ISB designs/tools/test_m7_deck_recovery.py -v

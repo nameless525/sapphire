@@ -22,7 +22,7 @@ At the original prices, [production animation](m7-animation.md) added nine D16 p
 
 ## Repeat the measurements
 
-From the root run `python3 -ISB designs/tools/m7_batch_bench.py`. The [benchmark](tools/m7_batch_bench.py) first compares every returned record, tie and ordering. The live Luau sweep uses 82 selectors from 21 starters. The earlier 77-selector run predates `ward`, `ward_order` and `ward_panel`.
+From the kit root run `python3 -ISB designs/tools/m7_batch_bench.py`. The [benchmark](tools/m7_batch_bench.py) first compares every returned record, tie and ordering. The live Luau sweep uses 82 selectors from 21 starters. The earlier 77-selector run predates `ward`, `ward_order` and `ward_panel`.
 
 The live impact sweep now covers 532 M7 work IDs (424 packages, 74 interfaces and 34 aliases), 46 M6 inputs and 75 supporting M6 IDs (653 total). The timed 597-report snapshot below used the prior 419-package manifest. All batched reports matched their individual lookups. The 593-report sweep preceded the four [creature aliases](m7-checks.md#impact-reports). The earlier 586-report sweep had 23 aliases and omitted `SC6`, `ED8`, `ED9`, `DCC1`, `ED10`, `UX13` and `ED11`. The 573-report workload timed below also predates nine animation packages and four aliases (`AK1b`, `AK3a`, `AK5a` and `AK11`). Reproducing that workload requires the earlier graph.
 

@@ -243,6 +243,26 @@ class ReferenceTests(unittest.TestCase):
                 self.assertEqual([row["name"] for group in ref.GROUPS for row in report[group]
                                   if not row["matches"]], ["Texture"])
 
+    def test_formats_are_read_in_either_crate(self):
+        blobs = fixture()
+        old = ref.compare(m7.M6, blobs)
+        for before, after in ref.MOVED.items():
+            blobs[after] = blobs.pop(before)
+        new = ref.compare(m7.M6, blobs)
+        self.assertEqual([row for group in ref.GROUPS for row in new[group] if not row["matches"]], [])
+        moved = {}
+        for a, b in zip(old["cooked_versions"], new["cooked_versions"]):
+            self.assertEqual({**a, "path": b["path"]}, b)
+            if a["path"] != b["path"]:
+                moved[a["name"]] = (b["observed"], b["path"])
+        crate = "crates/sapphire_pose_formats/src/"
+        self.assertEqual(moved, {"Rig": (2, crate + "rig.rs"), "Skeleton": (1, crate + "skeleton.rs"),
+                                 "Clip": (2, crate + "clip.rs"), "AnimGraph": (8, crate + "graph/v2/program.rs")})
+        # Absent from both crates, a format is unknown at its historical path.
+        del blobs[crate + "rig.rs"]
+        row, = (row for row in ref.compare(m7.M6, blobs)["cooked_versions"] if row["name"] == "Rig")
+        self.assertEqual((row["observed"], row["path"]), (None, ref.rust_path("assets/rig")))
+
     def test_snapshot_resolves_once_and_keeps_batch_alignment(self):
         oid = "a" * 40
         def run(cmd, **kwargs):

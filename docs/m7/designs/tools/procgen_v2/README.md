@@ -4,7 +4,7 @@ The [Rust harness](../procgen_core_v2.rs) runs four extra offline experiments. A
 
 These are reproducible CPU references. Page boundaries, authored lake outlets and the placement rules are fixed. Cross-page spill reconciliation, live water, route grants, publication and device budgets require their own tests. The original twelve-kernel scorecard still runs with `--json`. Its digest is `0xe68200c7a6e8fdf8`.
 
-## Reproduce from the repository root
+## Reproduce from the kit root
 
 Use a 64-bit target. Add `-C target-feature=-fma` on x86-64. The [wrapper](../test_m7_procgen_core_v2.py) also checks the ABI, assembly and published pins.
 

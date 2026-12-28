@@ -4,7 +4,7 @@
 
 ## Reproduce
 
-Run from the repository root. The bake requires Rust alone. The Python suites also check the arithmetic, packed bytes and Naga reflection using the kit's normal [native prerequisites](../../m7-checks.md#native-checks).
+Run from the kit root. The bake requires Rust alone. The Python suites also check the arithmetic, packed bytes and Naga reflection using the kit's normal [native prerequisites](../../m7-checks.md#native-checks).
 
 ```sh
 out=$(mktemp -d)

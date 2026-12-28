@@ -28,7 +28,7 @@ The [M6 diagnostic](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799
 
 The ordinary M6 cook refused the two-literal expression. The probe scanned the unchecked fold without executing it. Only the arithmetic control calls `mul_add`. Keep raw modulo excluded from [v4 Sim and Shared](../../../subsystems/04-gameplay-and-scripting/m7-d35-luau-scripting-unified-host-abi.md#admission-and-isolation).
 
-## Repeat from the research root
+## Repeat from the kit root
 
 ```sh
 python3 -ISB designs/tools/legacy_vm/numbers/check.py

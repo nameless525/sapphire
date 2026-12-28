@@ -75,7 +75,7 @@ Run here. The first two commands check retained records using Python 3 alone. Th
 python3 -ISB verify.py
 python3 -ISB -m unittest discover -s ../../.. -p test_m7_campaign_gjk.py
 out=$(mktemp -d)
-python3 -ISB ../../../glam/replay.py --engine /path/to/sapphire --pairs "$out/gjk.bin"
+python3 -ISB ../../../glam/replay.py --engine "$(git rev-parse --show-toplevel)" --pairs "$out/gjk.bin"
 python3 -ISB verify.py --pairs "$out/gjk.bin"
 ```
 

@@ -4,7 +4,7 @@ The VM-only host matched M6 on one eight-actor fight and two visits to the Ward 
 
 ## Repeat
 
-From the research root, the first command verifies the retained fixture and trace with Python 3.9+. It also prints `historical receipt: driver changed since capture`, because `check.py` or `luau_check.py` was edited after the capture. The six fixture files still match their digests. The second rebuilds and compares both processes offline.
+From the kit root, the first command verifies the retained fixture and trace with Python 3.9+. It also prints `historical receipt: driver changed since capture`, because `check.py` or `luau_check.py` was edited after the capture. The six fixture files still match their digests. The second rebuilds and compares both processes offline.
 
 ```sh
 python3 -ISB designs/tools/legacy_vm/check.py

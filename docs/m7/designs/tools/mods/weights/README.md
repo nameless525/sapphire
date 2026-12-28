@@ -11,7 +11,7 @@ For example, multiply 65,536 by `0.00000762939453125000001`. This decimal rounds
 
 ## Reproduce offline
 
-From the repository root run `python3 -B designs/tools/mods/weights/verify.py`. Use Python 3.9+, POSIX, a C++17 compiler, Rust 1.99.0 and the local Cargo cache for [Luau](../../luau_check.py) and [the lockfile](Cargo.lock). The 14 registry versions and checksums match the [M6 development lock](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/Cargo.lock). [The driver](verify.py) runs Cargo with `--offline --locked` and a temporary `--target-dir`. It repeats the example with `--no-default-features` to isolate the effect of the parser flag.
+From the kit root run `python3 -B designs/tools/mods/weights/verify.py`. Use Python 3.9+, POSIX, a C++17 compiler, Rust 1.99.0 and the local Cargo cache for [Luau](../../luau_check.py) and [the lockfile](Cargo.lock). The 14 registry versions and checksums match the [M6 development lock](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/Cargo.lock). [The driver](verify.py) runs Cargo with `--offline --locked` and a temporary `--target-dir`. It repeats the example with `--no-default-features` to isolate the effect of the parser flag.
 
 On macOS arm64 the [trusted cook](../../../luau/tests/cook.luau), [rational oracle](../../test_m7_patch_weights.py) and [Rust reader](src/main.rs) agreed on 526 cases. All 1,052 finite RON and JSON inputs round-tripped through **both** serializers with unchanged typed fields and operand bits. The reader rejected 22 malformed records. The default JSON control reproduced the one-bit difference above.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare a local Sapphire commit to M7's historical M6 planning assumptions.
 
-python3 -B designs/tools/m7_reference.py --engine ../engine [--rev HEAD] [--json] [--check] [--citations]
+python3 -B designs/tools/m7_reference.py --engine ../.. [--rev HEAD] [--json] [--check] [--citations]
 
 Only committed Git objects are read. No checkout, network, build or release check.
 Exit 1 for absent/broken requested citations or --check drift, 2 on input errors.
@@ -84,6 +84,18 @@ def rust_path(stem):
     return f"crates/sapphire_{crate}/src/{file}.rs"
 
 
+# M6 moved these modules to sapphire_pose_formats after line 78 (381c0cffa),
+# with their versions unchanged. FORMATS keeps the historical locations.
+MOVED = {rust_path(f"assets/{file}"): rust_path(f"pose_formats/{file}")
+         for file in ("rig", "skeleton", "clip", "graph", "graph/v2/program")}
+
+
+def current_path(path, blobs):
+    """Where a snapshot holds a module: its new crate if the file is there, else the historical path."""
+    new = MOVED.get(path)
+    return new if new in blobs else path
+
+
 def source_citations(root):
     """Group immutable Sapphire blob links by commit. Never resolve a URL or ref from prose."""
     base = "https://github.com/nameless525/sapphire/blob/"
@@ -132,7 +144,7 @@ def snapshot(repo, rev, citations=None):
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid):
         raise ValueError(f"Cannot resolve one commit for {rev}")
     paths = sorted({PLAN, KINDS, GRAPH} | {path for path, _ in m7.M6_SOURCE_PINS}
-                   | {rust_path(stem) for _, _, stem, _ in FORMATS}
+                   | {rust_path(stem) for _, _, stem, _ in FORMATS} | set(MOVED.values())
                    | {target for _, target, _ in (citations or {}).get(oid, ())})
     batch = "".join(f"{oid}:{path}\n" for path in paths).encode()
     stream = BytesIO(git("cat-file", "--batch", data=batch))
@@ -312,7 +324,7 @@ def extension_slots(rust):
     symbols = dict(pairs)
     slots = []
     for tag, (name, _, stem, _) in enumerate(FORMATS, 1):
-        path = GRAPH if name == "AnimGraph" else rust_path(stem)
+        path = current_path(GRAPH if name == "AnimGraph" else rust_path(stem), rust)
         suffix, _ = declaration(rust.get(path, ""), symbols[name], visibility="pub")
         slots.append((tag, suffix))
     return slots
@@ -352,7 +364,7 @@ def compare(oid, blobs):
                                   path=path, line=line, matches=matches))
 
     for name, version, stem, owner in FORMATS:
-        path = rust_path(stem)
+        path = current_path(rust_path(stem), rust)
         value, line = declaration(rust.get(path, ""), owner, visibility="pub" if owner.isupper() else None)
         record("cooked_versions", name, version, value, path, line)
 

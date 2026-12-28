@@ -76,7 +76,7 @@ Seek the earliest candidate across these intervals, read its six actual signs an
 
 ## Reproduce and challenge
 
-From the repository root with Python 3.9+ and an installed Rust compiler. The timing program is optional.
+From the kit root with Python 3.9+ and an installed Rust compiler. The timing program is optional.
 
 ```sh
 python3 -ISB designs/tools/test_m7_watch.py

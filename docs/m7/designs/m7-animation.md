@@ -444,7 +444,7 @@ The [three captures](tools/recovery_reads_arm64.txt) use an optimized Rust 1.99 
 
 Use nine headings per press, rotated by twice the press index plus one. With `u` equal to the press count, uniform traces start at `3u` and advance by two units. The uneven trace starts at `3u + 1` with a previous deadline of `3u` and repeats advances 1, 2, 3. At 64 positions time 128 sweeps per batch with 37,440 observations each. At 1,024 use one sweep of **9,446,400 observations**. In the depleted case that schedule ends at `5u`. A press at zero-based position `p` expires at `5u + 2p`, so 9,207 of the 9,216 intents still have time remaining. Keep the separate through-expiry trial for final refusal evidence. The earlier single-row timings measure production without this complete reader and cannot be combined with these gains.
 
-**Whole-process memory for the same complete read.** The [peak driver](tools/m7_recovery_peak.py) first runs the 12 original Rust tests and differential trace check. In a temporary copy it adds a single test to construct the identical input and consume one full sweep per fresh process. Require 9,216 rows and the exact per-input checksum before accepting each reading. On ARM64 macOS with Rust 1.99 run `python3 -ISB designs/tools/m7_recovery_peak.py` from the handoff root. Discard one warm-up per input and reader, then use every order of the four readers once per input. Retain the [288 individual peaks](tools/recovery_peak_arm64.json) in bytes.
+**Whole-process memory for the same complete read.** The [peak driver](tools/m7_recovery_peak.py) first runs the 12 original Rust tests and differential trace check. In a temporary copy it adds a single test to construct the identical input and consume one full sweep per fresh process. Require 9,216 rows and the exact per-input checksum before accepting each reading. On ARM64 macOS with Rust 1.99 run `python3 -ISB designs/tools/m7_recovery_peak.py` from the kit root. Discard one warm-up per input and reader, then use every order of the four readers once per input. Retain the [288 individual peaks](tools/recovery_peak_arm64.json) in bytes.
 
 At 1,024 presses the medians for rolling row, archive, full-width view and selected phases were **2,605,056 → 2,588,672 → 2,506,752 → 2,473,984 B** on each of hit, depleted and uneven. Selected phases saved **5.03%**, **4.43%** and **1.31%** against the first three readers respectively. Each peak includes process startup, the Rust test harness, the pinned input and temporary storage. Page granularity and shared costs matter. Use these results only to compare these host processes. Measure the integrated game, retained results and device memory separately.
 
@@ -470,7 +470,7 @@ do
 done
 ```
 
-**Reproduce the comparisons.** From the handoff root run the following commands with Python 3.9+ and a trusted Rust toolchain. The optional timing flags never set release thresholds.
+**Reproduce the comparisons.** From the kit root run the following commands with Python 3.9+ and a trusted Rust toolchain. The optional timing flags never set release thresholds.
 
 ```sh
 python3 -ISB designs/tools/m7_recovery.py --dense --benchmark
@@ -496,7 +496,7 @@ The Rust timer rotates methods across 20 measured batches after four warmups. Ea
 
 ## Reproducing the numerical controls
 
-Run the [offline preflight](tools/m7_motion.py) from the handoff root. Use the synthetic examples to inspect the format. Build the real expected file independently from locked source contacts and load windows. Export the measured file from the candidate. Never derive expected identifiers from the candidate output.
+Run the [offline preflight](tools/m7_motion.py) from the kit root. Use the synthetic examples to inspect the format. Build the real expected file independently from locked source contacts and load windows. Export the measured file from the candidate. Never derive expected identifiers from the candidate output.
 
 ```sh
 python3 -ISB designs/tools/m7_motion.py --demo

@@ -21,10 +21,10 @@ Counts are static instructions in this macOS arm64 probe. Both LTO modes agree. 
 
 ## Repeat offline
 
-Run from the research root with a local engine Git repository containing `a73ae4fcc6ec799488fe037bdacd6dceb476742e`, the cached M6 crates.io sparse index and packages, native Apple Silicon, Xcode tools (Apple LLVM 17 here), rustup with Rust 1.99.0 installed, and Python 3.9+.
+Run from the kit root with a local engine Git repository containing `a73ae4fcc6ec799488fe037bdacd6dceb476742e`, the cached M6 crates.io sparse index and packages, native Apple Silicon, Xcode tools (Apple LLVM 17 here), rustup with Rust 1.99.0 installed, and Python 3.9+.
 
 ```sh
-python3 -ISB designs/tools/glam/verify.py /path/to/engine
+python3 -ISB designs/tools/glam/verify.py ../..
 ```
 
 [The verifier](verify.py) uses a temporary Git export and private Cargo cache, checks archive hashes against the pinned lock and resolves the default `game_app` normal edges. It gives `sapphire_math` the same glam features. It checks the original and patched locks, Rust flags, one codegen unit and panic abort. It keeps symbols for attribution and builds [M6 shipping](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/Cargo.toml#L482-L488) with fat LTO and then ThinLTO. It checks every four-byte slot of Mach-O `__TEXT,__text` using `llvm-objdump --macho --mcpu=apple-m1` and checks FMA imports. Without the CPU selection the local disassembler printed `.long` for `ldapr`. A missing or undecoded slot fails.
@@ -42,7 +42,7 @@ Patch excerpts use glam’s [MIT license](LICENSE-MIT) and [upstream notices](NO
 ```sh
 python3 -ISB designs/tools/glam/replay.py
 out=$(mktemp -d)
-python3 -ISB designs/tools/glam/replay.py --engine /path/to/engine --pairs "$out/gjk.bin"
+python3 -ISB designs/tools/glam/replay.py --engine ../.. --pairs "$out/gjk.bin"
 ```
 
 The runner uses the pinned dev profile and exports `Trail::at` after the M6 step-allocation check. With the current six-file patch, each of ten configurations ran twice on ARM64, with 52 recordings, 90,558 steps and 52 tick-zero hashes per run. It compares complete 64-bit streams across ARM64 configurations. For each configuration, [the retained digest](replay.json) hashes the ordered replay name, NUL and binary SHA-256 of its contiguous little-endian u64 stream. The archived x86-64 data supplies only 16 bits between checkpoints. A native x86-64 run with 64 bits per tick remains necessary.

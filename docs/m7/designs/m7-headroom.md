@@ -6,7 +6,7 @@
 
 **Decision.** Test the shared scratch plan before promoting any new kernel. The four-attachment route alone fits 70 of the 72 eligible placements. With the narrow index lists or the extended lifetime proof it closes the process guard gap for every eligible placement in the specified matrix, without changing indices, dropping assets or assuming a cheaper work unit. It requires ordered, compatible use from allocation onward. Keep separate textures on unsupported routes. Keep the original 79-unit incident blocked at its current prices. A placement result cannot authorize a missed appointment, and a cheaper kernel cannot authorize a memory overrun.
 
-From the repository root run the following. The second command adds two separate retiring thermal sets and two copies of the unnamed renderer balance. The third exercises the native kernel.
+From the kit root run the following. The second command adds two separate retiring thermal sets and two copies of the unnamed renderer balance. The third exercises the native kernel.
 
 ```sh
 python3 -ISB designs/tools/m7_headroom.py

@@ -2,7 +2,7 @@
 
 This laboratory gives the figures of [D32](../../../subsystems/03-living-world/m7-d32-dualvm-modding-worldforge-presets.md#guest-code-size): fuel and kept bytes of each form of a checked access, the bytes that the interpreter keeps, and the temporary memory of a trial load. It uses Wasmi 2.0.6 without the G2 patch. It is not the production rewriter, and its small allocator meter is not the slab.
 
-Run it from the repository root on ARM64 macOS with Rust 1.99.0 and the cached crates of [Cargo.lock](../Cargo.lock). Nothing is downloaded.
+Run it from the kit root on ARM64 macOS with Rust 1.99.0 and the cached crates of [Cargo.lock](../Cargo.lock). Nothing is downloaded.
 
 `python3 -ISB designs/tools/wasmi/verify.py --checked-access`
 

@@ -192,7 +192,7 @@ Check Mesh / standalone Material versions at entry (19/20), `L1` (20/20) and `VX
 
 ## Work packages
 
-This plan defines scope, IDs, estimates and direct prerequisites. Linked designs specify algorithms, layouts and fallbacks. Each **Active** link opens the package’s staffing, dates and cost. If a package link stays collapsed, open its track below. For a single brief, run `python3 -ISB designs/tools/m7_work.py D0` from the root. Replace `D0` with the work ID.
+This plan defines scope, IDs, estimates and direct prerequisites. Linked designs specify algorithms, layouts and fallbacks. Each **Active** link opens the package’s staffing, dates and cost. If a package link stays collapsed, open its track below. For a single brief, run `python3 -ISB designs/tools/m7_work.py D0` from the kit root. Replace `D0` with the work ID.
 
 `Baseline` requires the M6 handoff. **Done when** marks each package’s acceptance criteria. The [manifest](m7-manifest.json) records `specification`, `done_when` and `verification_and_fallback`. The [schedule](m7-schedule.md#early-interfaces) adds interfaces, shared-file order and barriers. **Days** and track totals report direct effort. In [package estimates](m7-estimates.md), `baseline_days` sums `original_days`, `build_days` and `verification_days`, including engineering reruns. **Active** reports total owner-days including coordination. Charge each interface or shared capture once.
 

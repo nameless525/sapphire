@@ -7,7 +7,7 @@ The [candidate](compat.rs) uses Rust and `glam` only. The [driver](main.rs) uses
 On native macOS arm64, install Rust 1.99.0 with rustup and have the locked Cargo dependencies cached. Supply a trusted local engine Git repository containing [the M6 commit](https://github.com/nameless525/sapphire/commit/a73ae4fcc6ec799488fe037bdacd6dceb476742e).
 
 ```sh
-python3 -ISB designs/tools/jolt/sharp/check.py /path/to/engine
+python3 -ISB designs/tools/jolt/sharp/check.py ../..
 ```
 
 [The runner](check.py) exports source and manifests at the pin to an empty temporary directory. It adds one diagnostic binary, leaving the M6 library unchanged. Cargo builds both paths together with `--frozen --profile tools` and the same `glam` 0.33.12. Each assertion compares the paths directly. A failure in the generated sample prints the profile and zero-based row with inputs. The final counts must match [the retained output](reference.txt). Keep the [attribution](NOTICE), [Apache 2.0](LICENSE-APACHE) and [MIT](LICENSE-MIT) terms with the adaptation.

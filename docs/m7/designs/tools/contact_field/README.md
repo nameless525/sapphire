@@ -2,7 +2,7 @@
 
 Three different questions arise when a hand closes around a vessel or someone stands up on a moving cushion. Is a local surface normal usable? How far along the proposed path can the hand move safely? Does a contact remain seated between two displayed samples? The probes answer each question from different evidence. No probe publishes a pose, advances time, changes a load or feeds gameplay.
 
-Run from the repository root with Python 3.9+ and rustc on PATH or in `~/.cargo/bin`. The test runner uses a temporary directory and no downloads.
+Run from the kit root with Python 3.9+ and rustc on PATH or in `~/.cargo/bin`. The test runner uses a temporary directory and no downloads.
 
 ```sh
 python3 -ISB designs/tools/test_m7_contact_field.py -v

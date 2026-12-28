@@ -40,7 +40,7 @@ The probe holds fixtures in memory. Sampled level 1 encoder and decoder context 
 
 ## Reproduce
 
-From the research root, the [offline tests](../test_m7_archive.py) check source and report hashes, short vectors, altered history, exact frame boundaries, all 128 partitions of eight controls, and long-run budgets.
+From the kit root, the [offline tests](../test_m7_archive.py) check source and report hashes, short vectors, altered history, exact frame boundaries, all 128 partitions of eight controls, and long-run budgets.
 
 ```sh
 python3 -ISB designs/tools/archive/m7_archive.py
@@ -53,6 +53,6 @@ For native comparison use a trusted local Git repository containing the three [M
 for pin in historical benchmark development
 do
     python3 -ISB designs/tools/archive/m7_archive.py --build \
-        --engine /path/to/sapphire --revision "$pin" || exit 1
+        --engine ../.. --revision "$pin" || exit 1
 done
 ```

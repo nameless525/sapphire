@@ -6,7 +6,7 @@ This is an offline CPU replay on the real mobile archives. It changes neither th
 
 ## Reproduce
 
-The kernel tests require only Rust on a 64-bit host. Run from the research repository root.
+The kernel tests require only Rust on a 64-bit host. Run from the kit root.
 
 ```sh
 T=$(mktemp -d)

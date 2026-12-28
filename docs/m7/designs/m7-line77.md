@@ -8,11 +8,11 @@ DH, DL, MH and ML are Desktop-High, Desktop-Low, Mobile-High and Mobile-Low. Tim
 
 ## Reproduce the review
 
-Run from the kit root with a local engine checkout containing the reviewed commits. Both commands read committed objects. Keep the output with the revision under test.
+Run from the kit root in a clone containing the reviewed commits. Both commands read committed objects. Keep the output with the revision under test.
 
 ```sh
-python3 -ISB designs/tools/m7_check.py --line77 /path/to/sapphire-checkout
-python3 -ISB designs/tools/m7_release_review.py --engine /path/to/sapphire-checkout --candidate 08a7245043f33f74bcdf5e78e7fb7412a2870211 --json
+python3 -ISB designs/tools/m7_check.py --line77 ../..
+python3 -ISB designs/tools/m7_release_review.py --engine ../.. --candidate 08a7245043f33f74bcdf5e78e7fb7412a2870211 --json
 ```
 
 | Comparison to `08a72450` | Changed paths | What to review |

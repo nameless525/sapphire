@@ -185,7 +185,7 @@ Track per-wave remaining active hours on the slowest history, the latest eligibl
 
 ## Reproduce
 
-Run from the research root with Python 3.11 or later and the standard library. No participant records, network or engine binary are needed.
+Run from the kit root with Python 3.11 or later and the standard library. No participant records, network or engine binary are needed.
 
 ```sh
 python3 -ISB designs/release-study/study.py --json > /tmp/sapphire-scenarios.json

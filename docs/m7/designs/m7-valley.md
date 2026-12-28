@@ -107,7 +107,7 @@ Two continuations run the calendar for 40 years, holding the later schedule assu
 
 ## Replay from source
 
-Run from the repository root. `m7_valley.py` uses Python 3.9+ and the standard library. Capitalization in `--as` follows the individual experiment. `lab` regenerates the main catalogue in memory and compares its bytes with the checked-in file. Only use `lab --write` when intentionally refreshing it. Each other data producer has its own check.
+Run from the kit root. `m7_valley.py` uses Python 3.9+ and the standard library. Capitalization in `--as` follows the individual experiment. `lab` regenerates the main catalogue in memory and compares its bytes with the checked-in file. Only use `lab --write` when intentionally refreshing it. Each other data producer has its own check.
 
 ```sh
 python3 -ISB designs/tools/m7_valley.py kettle --as Player

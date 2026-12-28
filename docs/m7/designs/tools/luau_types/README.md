@@ -4,7 +4,7 @@ This offline [D35 T4](../../subsystems/04-gameplay-and-scripting/m7-d35-luau-scr
 
 ## Reproduce offline
 
-Use a trusted, clean Git checkout of full Luau 0.740 at `c0e346edd89066b44dca174c9f54ce84c746a540`. The VM crate lacks Analysis. Configure from the repository root with CMake 3.22+, Ninja, C++17, Git and Python 3.9+. The configure step verifies the revision and Git status. Keep the checkout unchanged through the build.
+Use a trusted, clean Git checkout of full Luau 0.740 at `c0e346edd89066b44dca174c9f54ce84c746a540`. The VM crate lacks Analysis. Configure from the kit root with CMake 3.22+, Ninja, C++17, Git and Python 3.9+. The configure step verifies the revision and Git status. Keep the checkout unchanged through the build.
 
 ```sh
 build=$(mktemp -d)
@@ -103,7 +103,7 @@ Compare [one run](scheduler-1.csv) and [its repeat](scheduler-2.csv) on the same
 | 128 | 15.131 / 15.505 | 13.533 / 14.013 | 11.383 / 11.762 | 15.8% / 16.2% | 23/24 / 23/24 |
 | 256 | 29.742 / 29.504 | 26.623 / 26.399 | 22.490 / 21.973 | 15.4% / 17.0% | 24/24 / 24/24 |
 
-Run the following from the handoff root with the same Release build. The first command only requires Python.
+Run the following from the kit root with the same Release build. The first command only requires Python.
 
 ```sh
 python3 -ISB designs/tools/luau_types/cost.py --scheduler --check-captures
@@ -121,7 +121,7 @@ The mixed trial loads the current 256-key Sim catalogue, including the two requi
 
 All three columns check identical public source. **Repeated** and **shared** use the two full scheduling declarations above. **Bound** uses shared and moves `Builder<T>` from the return expression of `Rule.when` to the first type argument of each signal. A quest key then carries `Signal<Builder<QuestEvent>, "quest_started", {key: "harbor_watch"}?>`, and `when` returns the inferred builder through `<B, K, F...>(Signal<B, K, F...>, F...) -> B`. This changes the internal type shown in a key mismatch. It preserves the authored spelling and needs no call rewriting.
 
-Before timing 256 sites, the driver appends eleven invalid lines. All three declarations must report exactly one expected diagnostic per added line and no others. Checks include swapping equal-shaped quest keys, invalid or omitted filters, forbidden modifier order, payload inference in predicates and handlers, read-only fields, a fabricated signal and the hidden signature. The driver restores and checks the valid source before warm-up. Run these commands from the handoff root with a freshly built `type_cost`. The first command requires only Python.
+Before timing 256 sites, the driver appends eleven invalid lines. All three declarations must report exactly one expected diagnostic per added line and no others. Checks include swapping equal-shaped quest keys, invalid or omitted filters, forbidden modifier order, payload inference in predicates and handlers, read-only fields, a fabricated signal and the hidden signature. The driver restores and checks the valid source before warm-up. Run these commands from the kit root with a freshly built `type_cost`. The first command requires only Python.
 
 ```sh
 python3 -ISB designs/tools/luau_types/cost.py --mixed --check-captures

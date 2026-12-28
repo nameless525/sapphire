@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Reproduce release timing options from live M7 calendars without participant data.
-Run from the research root using python3 -ISB designs/release-study/study.py.
+Run from the kit root using python3 -ISB designs/release-study/study.py.
 """
 import argparse
 from fractions import Fraction

@@ -6,7 +6,7 @@ This is a self-contained M7 [LC16](../../m7-native-life.md#settlements) experime
 
 ## Try the two weeks
 
-Open [Alley of Ovens in the Valley lab](../../m7-valley-lab.html#alley). Cover both nights and watch the signatures move. Cross out one signer to check whether a fresh assignment is possible. Or try the same choices from the workspace root with Python 3.9+.
+Open [Alley of Ovens in the Valley lab](../../m7-valley-lab.html#alley). Cover both nights and watch the signatures move. Cross out one signer to check whether a fresh assignment is possible. Or try the same choices from the kit root with Python 3.9+.
 
 ```sh
 play=designs/tools/bylaw/play.py
@@ -113,7 +113,7 @@ Represent the two terms as a seven-bit cube. Bit 6 means this season. Opening a 
 
 ## Reproduce
 
-All commands run from the workspace root with the standard libraries. The default Python suite runs without a compiler. Supply only a trusted local executable for `--native`. The test record layout is private to this experiment.
+All commands run from the kit root with the standard libraries. The default Python suite runs without a compiler. Supply only a trusted local executable for `--native`. The test record layout is private to this experiment.
 
 ```sh
 out=$(mktemp -d)

@@ -8,7 +8,7 @@ This pilot runs a focused slice of the proposed API in the Luau 0.740 VM with a 
 
 ## Start with a working example
 
-From the repository root, use Python 3.9+ alone to list the `21` starters, find a call in context or print an editable script.
+From the kit root, use Python 3.9+ alone to list the `21` starters, find a call in context or print an editable script.
 
 ```sh
 python3 -ISB designs/tools/m7_api.py --list-starters
@@ -220,7 +220,7 @@ Require both `ok` and `analyzed` for a strict link. On a crossed flag or value, 
 
 ## Check several lessons in one game
 
-A flag can pass two single-project checks and still make a quest stop responding. With [the composition checker](../tools/m7_compose.py), put the selected editable modules in one directory. Run from the handoff root.
+A flag can pass two single-project checks and still make a quest stop responding. With [the composition checker](../tools/m7_compose.py), put the selected editable modules in one directory. Run from the kit root.
 
 ```sh
 project=$(mktemp -d)
@@ -253,7 +253,7 @@ The [VM lesson](tests/saddle.luau) prints `pilot saddle 1`. Its direct Sim mask 
 
 ## Check your first edit
 
-From the repository root, run `python3 -ISB designs/tools/m7_api.py --list-starters` to see all 21 examples. Use `--mode sim`, `stage`, `cook` or `test` to narrow the list. Add `--json` for the source path and literal member names. Only Sim and Stage starters have estimated runtime masks. Use those names with [`--grants`](#estimate-grants-for-a-rule) to see why each grant appears.
+From the kit root, run `python3 -ISB designs/tools/m7_api.py --list-starters` to see all 21 examples. Use `--mode sim`, `stage`, `cook` or `test` to narrow the list. Add `--json` for the source path and literal member names. Only Sim and Stage starters have estimated runtime masks. Use those names with [`--grants`](#estimate-grants-for-a-rule) to see why each grant appears.
 
 Export Knell once. The `sim` starter uses an explicit transaction. The `atomic` starter uses the short form. This check needs only Python and the [Luau 0.740 analyzer](https://github.com/luau-lang/luau/tree/c0e346edd89066b44dca174c9f54ce84c746a540).
 
@@ -339,7 +339,7 @@ Python tools can pass one `m7_needs.EditSession()` to `preview` or `check_exampl
 
 ## Find a feature
 
-From the repository root, use [the domain index](../tools/m7_api.py) for either a short human-readable answer or structured output for an assistant. It reads both domain tables and the [Stage subscriptions](../subsystems/04-gameplay-and-scripting/m7-d35-luau-scripting-unified-host-abi.md#stage-subscriptions) in D35 directly. Each JSON record includes its namespace, canonical modules, mode, domain bit, Wasm parity requirement, description and source location. An exact module name selects its owner. Qualified calls such as `Ai.set_brain`, `tx:check` or `Stage.ui.bind_target` match complete code names in the inventory.
+From the kit root, use [the domain index](../tools/m7_api.py) for either a short human-readable answer or structured output for an assistant. It reads both domain tables and the [Stage subscriptions](../subsystems/04-gameplay-and-scripting/m7-d35-luau-scripting-unified-host-abi.md#stage-subscriptions) in D35 directly. Each JSON record includes its namespace, canonical modules, mode, domain bit, Wasm parity requirement, description and source location. An exact module name selects its owner. Qualified calls such as `Ai.set_brain`, `tx:check` or `Stage.ui.bind_target` match complete code names in the inventory.
 
 Read `starter_sites[].mode` separately from the member’s mode in `--find` and `--find-many` JSON. For example, `Actor.citizen` belongs to Sim, but its published call is in the offline test `case`. An M6 redirect links to v4 source. Neither example grants runtime access.
 
@@ -407,7 +407,7 @@ Domain searches filter the **owner**. The `case` fixture uses five Sim operation
 
 ### Find one starter that uses several names
 
-Use `m7_context.py --using` when you know the Luau names but need a complete example showing how they fit together. Supply one runtime mode and use the exact case, receiver and selector. Start with `m7_api.py --members OWNER --json` to discover spellings. Run these commands from the workspace root.
+Use `m7_context.py --using` when you know the Luau names but need a complete example showing how they fit together. Supply one runtime mode and use the exact case, receiver and selector. Start with `m7_api.py --members OWNER --json` to discover spellings. Run these commands from the kit root.
 
 ```sh
 python3 -ISB designs/tools/m7_context.py --mode sim --using Rule.when Tx.run Ai.set_brain Combat.force_move
@@ -585,9 +585,9 @@ For a mistyped literal such as `habror_watch` in the Quest or Beacon filter, loo
 
 Use Python 3.9+, POSIX and a C++17 compiler (`c++` or the executable named by `CXX`). The parser and VM both need the [Cargo-pinned Luau source](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/Cargo.lock#L2594-L2597) in `$CARGO_HOME/registry/src/*/luau0-src-0.22.0+luau740/luau`. The default Cargo home is `~/.cargo`. The [runner](../tools/luau_check.py) validates the source digest and caches the compiled helper in a private temporary directory.
 
-If the source is missing, use the trusted M6 checkout at `a73ae4f` with network access and the installed Rust 1.99.0 toolchain. Run `cargo +1.99.0 fetch --locked --manifest-path /path/to/sapphire/Cargo.toml` once. Keep the same `CARGO_HOME` for the offline checks. They never fetch dependencies.
+If the source is missing, run `cargo +1.99.0 fetch --locked --manifest-path ../../Cargo.toml` once with network access and the installed Rust 1.99.0 toolchain. If the repository's `Cargo.lock` no longer pins `0.22.0+luau740`, use a checkout at `a73ae4f` instead. Keep the same `CARGO_HOME` for the offline checks. They never fetch dependencies.
 
-From the repository root, choose one command. The second adds strict analysis with a separate [Luau 0.740 analyzer](https://github.com/luau-lang/luau/tree/c0e346edd89066b44dca174c9f54ce84c746a540). The Cargo package omits the analyzer.
+From the kit root, choose one command. The second adds strict analysis with a separate [Luau 0.740 analyzer](https://github.com/luau-lang/luau/tree/c0e346edd89066b44dca174c9f54ce84c746a540). The Cargo package omits the analyzer.
 
 ```sh
 python3 -ISB designs/tools/m7_api.py --check

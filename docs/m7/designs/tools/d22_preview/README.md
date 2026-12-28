@@ -4,7 +4,7 @@
 
 ## Reproduce offline
 
-Set `ENGINE` to a local Git checkout containing the pinned commit. Start at the research repository root on a 64-bit little-endian host with Rust 1.99.0 and the locked dependencies already cached. The temporary export leaves the checkout unchanged. If the [mesh census](../mesh_census/README.md) already produced this exact mobile cook, use its temporary tree for `T` and resume at the copy step.
+Set `ENGINE` to a local Git checkout containing the pinned commit. Start at the kit root on a 64-bit little-endian host with Rust 1.99.0 and the locked dependencies already cached. The temporary export leaves the checkout unchanged. If the [mesh census](../mesh_census/README.md) already produced this exact mobile cook, use its temporary tree for `T` and resume at the copy step.
 
 ```bash
 set -euo pipefail

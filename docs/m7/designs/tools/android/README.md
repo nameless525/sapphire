@@ -4,7 +4,7 @@ This optional [D20 experiment](../../subsystems/05-ux-studio-and-liveops/m7-d20-
 reproduces a case where every APK passes `zipalign -c -P 16 4` and both packs
 still require bounded positional reads under the S38 policy.
 
-From the repository root, use Python 3.9+, Java 17, Android SDK platform 36,
+From the kit root, use Python 3.9+, Java 17, Android SDK platform 36,
 Build Tools 36.0.0 and a trusted local bundletool 1.18.3 installation.
 
 ```sh

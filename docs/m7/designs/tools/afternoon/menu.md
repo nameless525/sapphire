@@ -90,7 +90,7 @@ A poor bit order can multiply the number of cells. Even a compact graph can ask 
 
 ## Reproduce
 
-Run from the repository root. No Cargo dependencies. Timing is optional.
+Run from the kit root. No Cargo dependencies. Timing is optional.
 
 ```sh
 out=$(mktemp -d)

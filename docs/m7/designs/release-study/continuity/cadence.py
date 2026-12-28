@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Research only. Synthetic appointment witnesses from M7 templates.
-Run from the research root with Python 3.11+ and -ISB. No authority to change
+Run from the kit root with Python 3.11+ and -ISB. No authority to change
 a lock or recruit. No real calendars, personnel, approval or release evidence.
 """
 from collections import Counter, defaultdict

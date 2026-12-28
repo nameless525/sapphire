@@ -12,7 +12,7 @@ The [Studio data](../valley/studio/bronze-data.js) has three distinct kinds of e
 
 ## Reproduce
 
-From the repository root, using Python 3.9+ and a local Rust compiler. The last command is optional.
+From the kit root, using Python 3.9+ and a local Rust compiler. The last command is optional.
 
 ```sh
 python3 -ISB designs/tools/test_m7_readable.py

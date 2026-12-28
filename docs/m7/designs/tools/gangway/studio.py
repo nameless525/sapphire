@@ -1,6 +1,6 @@
 """Export and verify the four-traveler Studio replay using the independent game.
 
-From the workspace root, use python3 -ISB designs/tools/gangway/studio.py
+From the kit root, use python3 -ISB designs/tools/gangway/studio.py
 --check, optionally adding --native PATH_TO_GATE for a Rust differential.
 --write refreshes the committed file after verification.
 """

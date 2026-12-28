@@ -1,7 +1,7 @@
 //! Synthetic M6 baseline for mapping, touch attribution and deferred combat inputs.
 //! No platform loop or hardware. Each row asserts the observed M6 behavior, including
 //! stale activations that the M7 design aims to prevent.
-//! Run from the research root on macOS with M6 set to a clean checkout and Cargo
+//! Run from the kit root on macOS with M6 set to a clean checkout and Cargo
 //! dependencies cached. INPUT_TARGET_DIR can name an absolute scratch build directory
 //! outside the checkout. Otherwise this creates a fresh one.
 //!

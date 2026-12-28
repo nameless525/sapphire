@@ -2,7 +2,7 @@
 
 This opt-in companion to [D35](../../subsystems/04-gameplay-and-scripting/m7-d35-luau-scripting-unified-host-abi.md#porting-a-fight-script) checks the live G1 host behind the [flag](../test_m7_flag_schema.py) and [clock](../test_m7_legacy_slowmo.py) fixtures. The regular Python checks remain independent of Rust.
 
-From the research root, supply a local engine checkout at commit `185b06b484655979c4fe93ca5cab5c281037c3d1`.
+From the kit root, supply a local engine checkout at commit `185b06b484655979c4fe93ca5cab5c281037c3d1`.
 
 ```sh
 python3 -ISB designs/tools/legacy_hooks/run.py --engine "$ENGINE"

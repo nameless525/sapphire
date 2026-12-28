@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact S108 review reservations. Run from the Sapphire research root.
+"""Exact S108 review reservations. Run from the Sapphire kit root.
 
     python3 -ISB designs/release-study/reviews.py --pairs 2 4 6 10 13 --hours 20 28 30 35
     python3 -ISB designs/release-study/reviews.py --pairs 6 --hours 30 --json

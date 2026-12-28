@@ -1,6 +1,6 @@
 """Cross-check Rust policy tables, launch traces, poses and actual Quay receipts.
 
-Run python3 -ISB designs/tools/gangway/verify.py from the repository root.
+Run python3 -ISB designs/tools/gangway/verify.py from the kit root.
 Add --node /path/to/node for the optional Studio walking and crew checks.
 Add --date to print late ticket, position and trajectory totals.
 Requires the same POSIX host and native compilers as test_m7_commute.py.

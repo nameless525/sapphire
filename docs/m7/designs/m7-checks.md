@@ -2,7 +2,7 @@
 
 [Developer guide](../README.md) · [Impact](#impact-reports) · [Full check](#full-check) · [Native checks](#native-checks) · [Release review](#release-review) · [Targeted checks](#targeted-checks) · [Trial calendars](#trial-calendars) · [Kit abbreviations](#kit-abbreviations)
 
-Run these commands from the folder containing `README.md` and `designs/` with Python 3.9+. Replace `/path/to/…` with local paths. Start with the [plan and link checks](../README.md#verification--tooling). Without a write option these commands do not change the kit. [`m7.py --write`](#targeted-checks) updates the [delivery schedule](m7-delivery.md), [qualification plan](m7-qualification.md), estimates, integration order, implementation register and manifest, `m7_experiments.py --write` the comparison tables, `m7_api.py --write-surface` and `--generate-types` the Luau surface digests and types, and `luau_runner_names.py --write` the runner name table.
+Run these commands from the kit root, `docs/m7` in the engine's repository, with Python 3.9+. From there the engine checkout is `../..`. Replace `/path/to/…` with local paths. Start with the [plan and link checks](../README.md#verification--tooling). Without a write option these commands do not change the kit. [`m7.py --write`](#targeted-checks) updates the [delivery schedule](m7-delivery.md), [qualification plan](m7-qualification.md), estimates, integration order, implementation register and manifest, `m7_experiments.py --write` the comparison tables, `m7_api.py --write-surface` and `--generate-types` the Luau surface digests and types, and `luau_runner_names.py --write` the runner name table.
 
 ## Impact reports
 
@@ -30,7 +30,7 @@ python3 -ISB designs/tools/m7_experiments.py --work AK16 AN4 --json
 
 ## Full check
 
-Use a POSIX host with Git supporting `--no-lazy-fetch`, a C++17 compiler, `rustc` on `PATH` or in `~/.cargo/bin` for the eight native kernel suites, and the [pinned Luau source cache](luau/README.md#run-and-type-check). The full check fails without `rustc`. Keep temporary builds outside the kit. Set `TMPDIR` if needed. The default run works offline without an engine checkout.
+Use a POSIX host with Git supporting `--no-lazy-fetch`, a C++17 compiler, `rustc` on `PATH` or in `~/.cargo/bin` for the eight native kernel suites, and the [pinned Luau source cache](luau/README.md#run-and-type-check). The full check fails without `rustc`. Keep temporary builds outside the kit. Set `TMPDIR` if needed. The repository's `rust-toolchain.toml` selects Rust 1.99.0 for a rustup `rustc` or `cargo` started in the kit. The default run works offline and needs no Git history.
 
 ```sh
 python3 -ISB designs/tools/m7_check.py
@@ -44,8 +44,10 @@ For a complete local native run on Apple silicon, set `SAPPHIRE_JOLT_SRC` and `S
 
 ### Source and compiler options
 
+The source options read pinned commits from Git and ignore the working tree. They need the full history. A shallow clone lacks the older commits, so run `git fetch --unshallow` first. A partial clone can lack file contents, and these checks never fetch them, so use a full clone. The few tools that need a checkout at one commit say so. Make one with `git worktree add --detach /path/to/sapphire COMMIT`.
+
 ```sh
-python3 -ISB designs/tools/m7_check.py --engine /path/to/sapphire-checkout --line78 /path/to/sapphire-checkout \
+python3 -ISB designs/tools/m7_check.py --engine ../.. --line78 ../.. \
   --analyzer /path/to/luau-analyze --cxx /path/to/clang++
 ```
 
@@ -62,7 +64,7 @@ python3 -ISB designs/tools/m7_check.py --engine /path/to/sapphire-checkout --lin
 
 ## Native checks
 
-Add `--playback` to `m7_check.py --engine /path/to/sapphire-checkout`. Supply distinct trusted `sapphire_replay` executables for one architecture (`aarch64` or `x86_64`) in this order.
+Add `--playback` to `m7_check.py --engine ../..`. Supply distinct trusted `sapphire_replay` executables for one architecture (`aarch64` or `x86_64`) in this order.
 
 1. `bed1a153d` and `a73ae4fcc` for [historical and benchmark playback](m7-optimization.md#m6-playback).
 2. Optionally append `b04f89ad8` for development.
@@ -148,9 +150,9 @@ Kernel times use local fixtures. Preserve the known losses. Compare the same wor
 Retain the first three [playback commits](#native-checks) and the line 78 revision for the graph check. The current zone probe needs the [26 historical revisions](tools/zone/history.txt) in the same trusted checkout. For the earlier optional A5c `--line47` run, include the first five replay commits. Use Git, tar, rustup with Rust 1.99.0 and cached Cargo dependencies. These separate builds use temporary archives.
 
 ```sh
-python3 -ISB designs/tools/graph_v2/check.py --engine /path/to/sapphire-checkout --rev 0d3897b4 --exhaustive
-python3 -ISB designs/tools/zone/current.py --engine /path/to/sapphire-checkout --build-gameplay --pipeline
-python3 -ISB designs/tools/zone/check.py --engine /path/to/sapphire-checkout --build-gameplay
+python3 -ISB designs/tools/graph_v2/check.py --engine ../.. --rev 0d3897b4 --exhaustive
+python3 -ISB designs/tools/zone/current.py --engine ../.. --build-gameplay --pipeline
+python3 -ISB designs/tools/zone/check.py --engine ../.. --build-gameplay
 ```
 
 - [A5c](tools/graph_v2/README.md) accepts `--line47` for the line 47 comparison. At the known failures, require dev success and the exact release failure before checking the patch in both profiles. On a corrected tag use `--expect-fixed --rev v0.3.0 --exhaustive` to require both unmodified passes. Read the final process status.
@@ -158,11 +160,11 @@ python3 -ISB designs/tools/zone/check.py --engine /path/to/sapphire-checkout --b
 
 ## Release review
 
-Use a local engine checkout containing `b04f89ad8`. The inventory reads committed Git objects and ignores working tree edits. The first command rehearses against the baseline. Substitute any local commit for `--candidate`. The second requires the exact local lightweight or annotated `refs/tags/v0.3.0` and records the tag and commit.
+Use a clone with [the full history](#source-and-compiler-options). The inventory reads committed Git objects and ignores working tree edits. The first command rehearses against the baseline. Substitute any local commit for `--candidate`. The second requires the exact local lightweight or annotated `refs/tags/v0.3.0` and records the tag and commit.
 
 ```sh
-python3 -ISB designs/tools/m7_release_review.py --engine /path/to/sapphire-checkout --candidate b04f89ad8 --json
-python3 -ISB designs/tools/m7_release_review.py --engine /path/to/sapphire-checkout --since-line77 --since-line78 --json
+python3 -ISB designs/tools/m7_release_review.py --engine ../.. --candidate b04f89ad8 --json
+python3 -ISB designs/tools/m7_release_review.py --engine ../.. --since-line77 --since-line78 --json
 ```
 
 Use `--candidate 0d3897b4 --since-line77` for the [line 78 supplement](m7-line78.md#reproduce-the-review). The exact commit has 19 groups in `line78.groups`. Later commits must earn a fresh assignment even if their file trees are identical. Keep the original `tree_diff` from `b04f89ad8`. At the tag, omit `--candidate` and include `--since-line77 --since-line78`. Check both differences for reverts.
@@ -298,17 +300,18 @@ python3 -ISB designs/tools/m7_gpu.py --desktop-high
 
 ### Trial calendars
 
-Compare the [qualification plan](m7-qualification.md) with the [LC9 booking instructions](m7-integrated-review.md#book-the-human-trials). Save each export separately. Pass its path to `--check` to compare it with the current planning inputs.
+Compare the [qualification plan](m7-qualification.md) with the [LC9 booking instructions](m7-integrated-review.md#book-the-human-trials). Save each export separately, outside the kit. Pass its path to `--check` to compare it with the current planning inputs.
 
 ```sh
+out=$(mktemp -d)
 python3 -ISB designs/tools/m7_work.py LC9 --json
-python3 -ISB designs/tools/m7_qualification.py --json > qualification.json
-python3 -ISB designs/tools/m7_qualification.py --check qualification.json
-python3 -ISB designs/tools/m7_qualification.py --assignments > readers.json
-python3 -ISB designs/tools/m7_qualification.py --check readers.json
+python3 -ISB designs/tools/m7_qualification.py --json > "$out/qualification.json"
+python3 -ISB designs/tools/m7_qualification.py --check "$out/qualification.json"
+python3 -ISB designs/tools/m7_qualification.py --assignments > "$out/readers.json"
+python3 -ISB designs/tools/m7_qualification.py --check "$out/readers.json"
 for pace in 10 15 20 24 25; do
-  python3 -ISB designs/tools/m7_qualification.py --appointments "$pace" > "appointments-$pace.json"
-  python3 -ISB designs/tools/m7_qualification.py --check "appointments-$pace.json"
+  python3 -ISB designs/tools/m7_qualification.py --appointments "$pace" > "$out/appointments-$pace.json"
+  python3 -ISB designs/tools/m7_qualification.py --check "$out/appointments-$pace.json"
 done
 python3 -ISB designs/tools/m7_focus.py --suite test_m7_qualification.py --run
 ```
@@ -373,12 +376,12 @@ python3 -ISB designs/tools/m7_needs.py --source designs/luau/beacon.luau --json
 Supply the local commits named below. Only the historical revision should match the original planning assumptions. The last two commands check line 77 and 78 citations.
 
 ```sh
-python3 -ISB designs/tools/m7.py --engine /path/to/sapphire-checkout
-python3 -ISB designs/tools/m7_reference.py --engine /path/to/sapphire-checkout --rev bed1a153d --check --citations
-python3 -ISB designs/tools/m7_reference.py --engine /path/to/sapphire-checkout --rev a73ae4fcc --citations
-python3 -ISB designs/tools/m7_reference.py --engine /path/to/sapphire-checkout --rev b04f89ad8 --citations
-python3 -ISB designs/tools/m7_reference.py --engine /path/to/sapphire-checkout --rev 08a724504 --citations
-python3 -ISB designs/tools/m7_reference.py --engine /path/to/sapphire-checkout --rev 0d3897b4 --citations
+python3 -ISB designs/tools/m7.py --engine ../..
+python3 -ISB designs/tools/m7_reference.py --engine ../.. --rev bed1a153d --check --citations
+python3 -ISB designs/tools/m7_reference.py --engine ../.. --rev a73ae4fcc --citations
+python3 -ISB designs/tools/m7_reference.py --engine ../.. --rev b04f89ad8 --citations
+python3 -ISB designs/tools/m7_reference.py --engine ../.. --rev 08a724504 --citations
+python3 -ISB designs/tools/m7_reference.py --engine ../.. --rev 0d3897b4 --citations
 ```
 
 </details>

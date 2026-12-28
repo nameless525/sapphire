@@ -162,7 +162,7 @@ Three illustrative weekdays **per wave** allow for outstanding pre-play work, ad
 
 ## Reproduce
 
-From the research root, use Python 3.11 or later. All planning code uses the standard library. The optional browser test uses an installed Playwright browser. No personal data or engine execution is required.
+From the kit root, use Python 3.11 or later. All planning code uses the standard library. The optional browser test uses an installed Playwright browser. No personal data or engine execution is required.
 
 ```sh
 cd designs/release-study/continuity

@@ -16,7 +16,7 @@ The differential checks hit count, both world-frame points, axis, depth, IDs, fa
 
 ## Inherited behavior
 
-On macOS ARM64, use `python3 -ISB designs/tools/jolt/geometry/overlap_m6.py /path/to/engine` from the workspace root with Rust 1.99.0 and cached dependencies. [The runner](overlap_m6.py) creates a private export of the exact M6 benchmark pin `a73ae4f`, verifies the input archive, instruments query counters there and builds with Cargo offline. It ignores the worktree and uses a fresh target. [The control](overlap_m6.rs) checks fifteen cases and then all 52 native replays, excluding initialization from query counts. See [results and interpretation](../../../m7-optimization.md#overlap-compatibility). The witnesses and normal components in these edge cases are pinned to this architecture.
+On macOS ARM64, use `python3 -ISB designs/tools/jolt/geometry/overlap_m6.py ../..` from the kit root with Rust 1.99.0 and cached dependencies. [The runner](overlap_m6.py) creates a private export of the exact M6 benchmark pin `a73ae4f`, verifies the input archive, instruments query counters there and builds with Cargo offline. It ignores the worktree and uses a fresh target. [The control](overlap_m6.rs) checks fifteen cases and then all 52 native replays, excluding initialization from query counts. See [results and interpretation](../../../m7-optimization.md#overlap-compatibility). The witnesses and normal components in these edge cases are pinned to this architecture.
 
 ## Timings
 

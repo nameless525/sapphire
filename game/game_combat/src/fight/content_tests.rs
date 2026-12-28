@@ -689,10 +689,27 @@ fn a_new_character_and_a_new_enemy_graph_in_one_pack_reach_the_enemy_too() {
     stage.show.follow_content(
         &mut stage.scene,
         &mut stage.content,
-        ContentChanges { graphs: true, character: false },
+        ContentChanges { graphs: true, ..ContentChanges::default() },
     );
     assert!(stage.player_of(spare).has_replacement());
     assert!(stage.show.stocks[0].driver.is_some());
+}
+
+/// The arena's footsteps read a recooked terrain's layers, which the scene took.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_grounds_layers_reach_the_arena() {
+    let mut stage = Stage::new();
+    stage.play_fighters();
+    let layers = sapphire_zone::GroundLayers::default();
+    stage.scene.hold_ground_layers(Some(Arc::new(layers)));
+    for ground in [false, true] {
+        let changes = ContentChanges { ground, ..ContentChanges::default() };
+        stage.show.follow_content(&mut stage.scene, &mut stage.content, changes);
+        let arena = stage.show.arena_mut().expect("an arena");
+        assert_eq!(arena.ground_mut().layers().is_some(), ground);
+    }
 }
 
 #[test]
@@ -1332,6 +1349,8 @@ fn every_look_of_every_kind_declares_what_it_draws_through() {
 #[ignore = "needs a GPU"]
 fn every_look_of_the_heroine_stands_the_same_fight() {
     let Some(mut content) = stock_content() else { return };
+    // Her skeleton is named by the copy of her mesh every stage that stands her keeps.
+    content.keep_character_mesh();
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
     let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
     let mut renderer = Renderer::new(&gpu, FORMAT, RenderSettings::default()).expect("renderer");

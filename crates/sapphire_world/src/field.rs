@@ -336,6 +336,16 @@ impl FieldCells {
         }
     }
 
+    /// Lets go of every grass chunk, the cells' sets and far trees staying.
+    pub fn clear_grass(&mut self) {
+        let held: Vec<[i32; 2]> =
+            (self.cells.iter()).filter(|(_, cell)| !cell.grass.is_empty()).map(|(coord, _)| *coord).collect();
+        for coord in held {
+            self.cells.get_mut(&coord).expect("held").grass.clear();
+            self.changed(coord);
+        }
+    }
+
     /// Lets go of every cell and every grass chunk, as a zone leaving does: each leaves the field at the next
     /// flush.
     pub fn clear(&mut self) {

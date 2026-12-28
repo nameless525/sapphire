@@ -2287,7 +2287,15 @@ fn owed_particles(emitter: &EmitterDesc, state: &mut EmitterState, age: f32, ste
             if duration > 0.0 {
                 // Count through each endpoint, including births that did not fit. The last step always
                 // reconciles against the authored duration regardless of how the caller divided it.
-                let target = |time: f64| (time.max(0.0) * f64::from(per_second)).floor();
+                // The whole duration's count is its product rounded as an `f32`, as the GPU's particles have it: a
+                // duration of 0.7 is a hair under that, and would lose its last birth.
+                let target = |time: f64| {
+                    if time >= f64::from(duration) {
+                        f64::from(per_second * duration).floor()
+                    } else {
+                        (time.max(0.0) * f64::from(per_second)).floor()
+                    }
+                };
                 let previous = target(state.elapsed);
                 state.elapsed = (state.elapsed + f64::from(step)).min(f64::from(duration));
                 return (target(state.elapsed) - previous) as u32;

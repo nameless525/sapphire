@@ -95,6 +95,20 @@ fn grass_and_sets_leave_alone_and_an_empty_cell_goes() {
     assert_eq!(cells.stats().cells, 0);
 }
 
+/// The grass let go of whole leaves the sets, and takes out a cell that held grass alone.
+#[test]
+fn clearing_the_grass_keeps_the_sets() {
+    let mut cells = FieldCells::default();
+    let bytes = set([0, 0]);
+    cells.place([0, 0], ScatterSet::read(&bytes).unwrap(), [0.0; 3]);
+    cells.place_grass([0, 0], [1, 1], &clumps([1, 1], 3));
+    cells.place_grass([1, 0], [4, 0], &clumps([4, 0], 2));
+    flush(&mut cells);
+    cells.clear_grass();
+    assert_eq!(flush(&mut cells), [('+', [0, 0], vec![0], 1), ('-', [1, 0], vec![], 0)]);
+    assert_eq!(cells.stats().grass_chunks, 0);
+}
+
 /// A chunk the ring placed no grass in sends nothing, as most of a zone's are; placed empty where it held grass,
 /// its cell goes again without it.
 #[test]

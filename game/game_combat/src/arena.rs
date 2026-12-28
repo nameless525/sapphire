@@ -1672,21 +1672,40 @@ impl ArenaActors {
             let age = (latest.saturating_sub(event.tick) as f64 / f64::from(TICK_HZ)) as f32;
             scene.mark_water(mark, Vec3::new(event.at.x, surface, event.at.z), age);
         }
-        for (fighter, seen) in self.fighters.iter().zip(&self.seen) {
-            let Some(seen) = seen else { continue };
+        for place in 0..self.fighters.len() {
             // Every fighter is followed by its drawn entity (M6 H6b): afloat while it swims or dives, otherwise on
             // its feet, in the water or out of it (its legs' rings, its wake, its splash stepping or landing in).
-            let id = fighter.entity.to_bits();
-            match WaterFollow::of(seen.controller.state.traversal, fighter.surface) {
+            let Some((follow, at)) = self.water_follow(place, alpha, |feet| scene.wading_surface(feet))
+            else {
+                continue;
+            };
+            let id = self.fighters[place].entity.to_bits();
+            match follow {
                 WaterFollow::Swimmer(surface) => {
                     scene.follow_afloat(id);
-                    let at = fighter.root.transform(alpha).w_axis;
-                    scene.follow_swimmer(u64::from(seen.id.raw()), Vec3::new(at.x, surface, at.z));
+                    let Some(swimmer) = self.actor_of(place) else { continue };
+                    scene.follow_swimmer(u64::from(swimmer.raw()), Vec3::new(at.x, surface, at.z));
                 }
                 WaterFollow::Afloat => scene.follow_afloat(id),
-                WaterFollow::Wader(surface) => scene.follow_wader(id, fighter.root.position(alpha), surface),
+                WaterFollow::Wader(surface) => scene.follow_wader(id, at, surface),
             }
         }
+    }
+
+    /// How the water follows the fighter at `place`, and where, if it has an actor. One a timeline stages is on its
+    /// feet where it's staged, in the water `surface_over` says is there, whatever its actor stands in.
+    fn water_follow(
+        &self,
+        place: usize,
+        alpha: f32,
+        surface_over: impl Fn(Vec3) -> Option<f32>,
+    ) -> Option<(WaterFollow, Vec3)> {
+        let (seen, fighter) = (self.seen[place]?, &self.fighters[place]);
+        if let Some(placed) = fighter.staged {
+            return Some((WaterFollow::Wader(surface_over(placed.position)), placed.position));
+        }
+        let follow = WaterFollow::of(seen.controller.state.traversal, fighter.surface);
+        Some((follow, fighter.root.position(alpha)))
     }
 
     /// Keeps a stroke `fighter`'s pose passed this frame, drawn at `at` (M6 A19), under the surface its body was
@@ -1915,10 +1934,12 @@ impl ArenaActors {
             let actor = id.and_then(|id| simulation.actor(id));
             // Someone else came in: what's drawn starts on them, with no blend from who left.
             let swapped = self.seen[place].zip(actor).is_some_and(|(seen, actor)| seen.id != actor.id);
-            // Put somewhere by a teleport: what's drawn stands there, rather than sweeping across.
-            let teleported = self.seen[place]
-                .zip(actor)
-                .is_some_and(|(seen, actor)| seen.id == actor.id && seen.teleports != actor.teleports);
+            // Put somewhere by a teleport: what's drawn stands there, rather than sweeping across. So does someone
+            // who came in on that very step for the one it moved.
+            let teleported = self.seen[place].zip(actor).is_some_and(|(seen, actor)| {
+                let now = if seen.id == actor.id { Some(actor) } else { simulation.actor(seen.id) };
+                now.is_some_and(|now| now.teleports != seen.teleports)
+            });
             if place == 0 {
                 came_in[0] = swapped;
                 player_teleported = teleported;
@@ -2298,6 +2319,23 @@ mod tests {
         Player::new(Replay::decode(&bytes).expect("reads"), &scenarios).expect("starts")
     }
 
+    /// The water follows a fighter where a timeline stages it, on its feet, not where its actor stands, and follows
+    /// its actor again once it's let go.
+    #[test]
+    fn the_water_follows_a_fighter_where_a_timeline_stages_it() {
+        let (mut actors, _, mut sim, cast) = fight();
+        step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+        let stands = sim.actor(cast[0]).expect("alive").position;
+        // A pond well away from the fight.
+        let pond = Vec3::new(40.0, -0.4, 0.0);
+        let surface_over = |feet: Vec3| (feet.distance(pond) < 5.0).then_some(0.0);
+        assert_eq!(actors.water_follow(0, 1.0, surface_over), Some((WaterFollow::Wader(None), stands)));
+        actors.stage_at(0, Some(sapphire_sequencer::Placed { position: pond, yaw: 0.0 }));
+        assert_eq!(actors.water_follow(0, 1.0, surface_over), Some((WaterFollow::Wader(Some(0.0)), pond)));
+        actors.stage_at(0, None);
+        assert_eq!(actors.water_follow(0, 1.0, surface_over), Some((WaterFollow::Wader(None), stands)));
+    }
+
     #[test]
     fn an_overhead_channel_takes_no_wake_from_a_fighter_below_its_bed() {
         use sapphire_gameplay::{ActorSpawn, SimConfig, TickActions, ZoneCast};
@@ -2668,6 +2706,33 @@ mod tests {
         let sidecar = include_str!("../../../content/arena/square.colliders.ron.meta");
         let id = sidecar.split("id: \"").nth(1).and_then(|rest| rest.split('"').next()).expect("an ID");
         assert_eq!(AssetId::from_text(id), COLLIDERS);
+    }
+
+    /// A swap on the first step after a teleport: whoever comes in stands where the teleport put the one who left, and
+    /// the camera cuts there, though it isn't the actor drawn before.
+    #[test]
+    fn a_swap_right_after_a_teleport_stands_where_it_put_them() {
+        let (mut actors, mut world, mut sim, cast) = fight_of(PARTY_SCENARIO);
+        for _ in 0..30 {
+            step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+        }
+        actors.graph_input(0, 1.0);
+        let far = Vec3::new(8.6, 0.0, 7.0);
+        let place = sapphire_gameplay::Place { position: far, yaw: 1.0 };
+        sim.teleport(cast[0], place).expect("the player is alive");
+        step_fight(&mut actors, &mut sim, &cast, Buttons::SWAP);
+        let on_field = sim.party().on_field(cast[0]);
+        assert_ne!(on_field, cast[0], "it swaps on that step");
+        let landed = sim.actor(on_field).expect("alive").position;
+        assert!(landed.distance(far) < 0.5, "{landed}");
+        assert_eq!(actors.fighters[0].root.position(0.0), landed, "nothing sweeps across the square");
+        assert_eq!(actors.fighters[0].root.position(1.0), landed);
+        assert!(actors.graph_input(0, 1.0).expect("a fight").cut);
+
+        actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
+        actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+        let eye = world.resource::<OrbitCamera>().eye();
+        assert!(eye.distance(landed) < 8.0, "{eye} from {landed}");
     }
 
     /// The HUD's party (M5 C9) is the party's own state: none in a fight without one; with one, who's on the

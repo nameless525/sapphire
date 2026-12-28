@@ -24,6 +24,8 @@ pub struct ContentChanges {
     pub character: bool,
     /// A new version of a graph or of a clip one names.
     pub graphs: bool,
+    /// The layers the zone on stage's footsteps read, from a later version of its terrain ([`Scene::ground_layers`]).
+    pub ground: bool,
 }
 
 /// What a caller plays on a scene. Every method defaults to nothing, and each frame calls those after the first in this order.

@@ -6,7 +6,8 @@
 //!   the background, then the cast's meshes (on the renderer, with a copy kept for their skins), their
 //!   skeletons, the graph and its clips, so no frame waits on any of it; a capture or a bench waits for all of
 //!   it once, before its first frame ([`Scene::finish_ambient`]). A zone without the section has no crowd, and
-//!   nothing here costs it anything but a lookup as it opens.
+//!   nothing here costs it anything but a lookup as it opens. A later version of the section (its zone recooked
+//!   as the game runs) stands its crowd over again, as does a later pack that mends what didn't load.
 //! - **Who's there.** Each person belongs to the cell of the zone's grid their post stands in, or the middle
 //!   of their walk lies in. On every frame the cells within the tier's reach of the focus the zone streams
 //!   from are in ([`AmbientCap`]), and of their people the tier's count are drawn: by the ring of cells they're
@@ -45,7 +46,7 @@ use sapphire_anim::{
 };
 use sapphire_assets::graph::v2::program::{BlendAxes, PoseOp};
 use sapphire_assets::mesh::Mesh;
-use sapphire_assets::{AssetId, Handle, LoadPriority, LoadState};
+use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState};
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Mat4, Vec3};
@@ -274,7 +275,9 @@ struct Gestures {
 
 /// A zone's crowd, loaded.
 struct Cast {
-    _ambient: Handle<Ambient>,
+    /// The section, and the version of it the crowd stands by.
+    ambient: Handle<Ambient>,
+    version: u32,
     _meshes: Vec<Handle<Mesh>>,
     _skeletons: Vec<Handle<Skeleton>>,
     graph: Handle<GraphProgram>,
@@ -291,6 +294,8 @@ struct Cast {
 /// skeletons and clips.
 struct Loading {
     ambient: Handle<Ambient>,
+    /// The version of the section its cast was read from, once that's asked for.
+    version: u32,
     meshes: Vec<(AssetId, Handle<Mesh>)>,
     late_copy: Option<MeshCopyRead>,
     skeletons: Vec<Option<Handle<Skeleton>>>,
@@ -301,6 +306,9 @@ struct Loading {
 enum Load {
     None,
     Loading(Box<Loading>),
+    /// What didn't load, held so the server tries it again from a later pack, and what it was then
+    /// ([`Loading::state`]).
+    Failed(Box<Loading>, u64),
     Ready(Box<Cast>),
 }
 
@@ -334,15 +342,33 @@ fn ready<T: sapphire_assets::Asset>(content: &mut Content, handle: &Handle<T>) -
 
 impl Loading {
     fn start(content: &mut Content, id: AssetId, wait: &mut Wait<'_>) -> Result<Self, String> {
-        let ambient = ask(content, id, wait)?;
-        Ok(Self {
+        Ok(Self::of(ask(content, id, wait)?))
+    }
+
+    /// The crowd of `ambient` from the start.
+    fn of(ambient: Handle<Ambient>) -> Self {
+        Self {
             ambient,
+            version: 0,
             meshes: Vec::new(),
             late_copy: None,
             skeletons: Vec::new(),
             graph: None,
             clips: None,
-        })
+        }
+    }
+
+    /// A number that changes when an asset it holds fails, loads after all or is replaced.
+    fn state(&self, server: &AssetServer) -> u64 {
+        fn of<T: sapphire_assets::Asset>(server: &AssetServer, handle: &Handle<T>) -> u64 {
+            let failed = matches!(server.state(handle), LoadState::Failed(_));
+            2 * u64::from(server.generation(handle)) + u64::from(!failed)
+        }
+        of(server, &self.ambient)
+            + self.meshes.iter().map(|(_, mesh)| of(server, mesh)).sum::<u64>()
+            + self.skeletons.iter().flatten().map(|skeleton| of(server, skeleton)).sum::<u64>()
+            + self.graph.iter().map(|graph| of(server, graph)).sum::<u64>()
+            + self.clips.iter().flatten().map(|(_, clip)| of(server, clip)).sum::<u64>()
     }
 
     /// Takes the next steps that can be taken, and the cast once everything's in.
@@ -351,6 +377,7 @@ impl Loading {
             return Ok(None);
         }
         if self.graph.is_none() {
+            self.version = content.version_of(&self.ambient);
             let section = content.read(&self.ambient).ok_or("the section isn't resident")?;
             let graph = section.graph;
             let meshes: Vec<AssetId> = section.cast.iter().map(|member| member.mesh).collect();
@@ -521,7 +548,8 @@ impl Cast {
             })
             .unwrap_or(0.0);
         Ok(Self {
-            _ambient: loading.ambient.clone(),
+            ambient: loading.ambient.clone(),
+            version: loading.version,
             _meshes: loading.meshes.iter().map(|(_, mesh)| mesh.clone()).collect(),
             _skeletons: loading.skeletons.iter().flatten().cloned().collect(),
             graph: graph_handle,
@@ -707,6 +735,8 @@ pub(super) struct Crowd {
     /// The zone it's for, while one's on stage and the crowd is on.
     zone: Option<AssetId>,
     load: Load,
+    /// [`AssetServer::pack_changes`] at the last follow.
+    packs: u64,
     seed: u32,
     /// The zone's grid's cells' size, which people belong to cells of.
     cell_size: f32,
@@ -739,6 +769,7 @@ impl Default for Crowd {
             levels: AnimLevels::DESKTOP_HIGH,
             zone: None,
             load: Load::None,
+            packs: 0,
             seed: 0,
             cell_size: 32.0,
             people: Vec::new(),
@@ -919,7 +950,10 @@ impl Scene {
 
     fn follow_ambient_waiting(&mut self, content: &mut Content, mut wait: Wait<'_>) {
         let wanted = if self.ambient.on { self.zone_on_stage() } else { None };
-        if self.ambient.zone != wanted {
+        let packs = content.streaming_parts().0.pack_changes();
+        let pack_changed = std::mem::replace(&mut self.ambient.packs, packs) != packs;
+        // A later pack may hold the section no pack did.
+        if self.ambient.zone != wanted || (pack_changed && matches!(self.ambient.load, Load::None)) {
             self.ambient.clear(self.ecs.world_mut());
             self.ambient.zone = wanted;
             if let Some(zone) = wanted {
@@ -935,6 +969,25 @@ impl Scene {
                 }
             }
         }
+        // A later version of the section (its zone recooked as the game runs), or of what failed, starts it over.
+        let (server, _) = content.streaming_parts();
+        let again = match &self.ambient.load {
+            Load::None => None,
+            Load::Loading(loading) => (loading.graph.is_some()
+                && server.generation(&loading.ambient) != loading.version)
+                .then(|| loading.ambient.clone()),
+            Load::Failed(loading, state) => {
+                // What no pack held isn't in its state.
+                (pack_changed || loading.state(server) != *state).then(|| loading.ambient.clone())
+            }
+            Load::Ready(cast) => {
+                (server.generation(&cast.ambient) != cast.version).then(|| cast.ambient.clone())
+            }
+        };
+        if let Some(ambient) = again {
+            self.ambient.clear(self.ecs.world_mut());
+            self.ambient.load = Load::Loading(Box::new(Loading::of(ambient)));
+        }
         if let Load::Loading(loading) = &mut self.ambient.load {
             match loading.advance(content, &mut wait) {
                 Ok(None) => return,
@@ -942,7 +995,10 @@ impl Scene {
                 Err(error) => {
                     let zone = self.ambient.zone;
                     tracing::warn!(target: LOG_TARGET, ?zone, error, "the zone's crowd stays away");
-                    self.ambient.load = Load::None;
+                    if let Load::Loading(loading) = std::mem::replace(&mut self.ambient.load, Load::None) {
+                        let state = loading.state(content.streaming_parts().0);
+                        self.ambient.load = Load::Failed(loading, state);
+                    }
                     return;
                 }
             }
@@ -956,7 +1012,7 @@ impl Scene {
         let (server, _) = content.streaming_parts();
         let cell_size =
             server.get(zone.streamer.zone()).map_or(32.0, |zone| zone.presentation.cell_size.to_native());
-        let Some(section) = server.get(&cast._ambient) else { return };
+        let Some(section) = server.get(&cast.ambient) else { return };
         self.ambient.seed = section.seed.to_native();
         self.ambient.cell_size = cell_size;
         self.ambient.people = people_of(section, &cast, cell_size);

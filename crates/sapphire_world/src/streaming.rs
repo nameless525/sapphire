@@ -301,7 +301,7 @@ enum Meshes {
     Asking(Vec<Handle<Mesh>>),
     Loading(Loads),
     Loaded(Loads),
-    /// Stays so, and takes no time, until the focus has been past [`StreamSettings::release`].
+    /// Stays so, and takes no time, until the focus has been past [`StreamSettings::release`] or a pack changes.
     Failed,
 }
 
@@ -498,6 +498,8 @@ pub struct Streamer<P> {
     built: Option<u32>,
     /// Last publication checked for changed scatter in resident cells.
     reloads: u64,
+    /// [`AssetServer::pack_changes`] as the failed places were last given another try.
+    pack_changes: u64,
     places: Vec<StreamPlace<P>>,
     /// Places with work to do, nearest the focus first, as of the last rescan.
     pending: Vec<u32>,
@@ -527,6 +529,7 @@ impl<P> Streamer<P> {
             settings,
             built: None,
             reloads: 0,
+            pack_changes: 0,
             places: Vec::new(),
             pending: Vec::new(),
             scanned: None,
@@ -557,10 +560,15 @@ impl<P> Streamer<P> {
     /// Holds the streamer where it is, or lets it go (see the [module docs](self#held)). Held, an update
     /// asks for, places and removes nothing and takes no time but its own stats', once an update has streamed
     /// and found nothing near the focus unready; till then it streams as it would. Let go, it looks again at the
-    /// next update's focus.
+    /// next update's focus before another hold takes, even if nothing held it: so a run that starts over says that
+    /// the focus may have jumped.
     pub fn hold(&mut self, held: bool) {
-        if self.held && !held {
-            self.scanned = None;
+        if !held {
+            // Held again before that update, it looks first too: what it caught up with was an earlier focus.
+            self.caught_up = false;
+            if self.held {
+                self.scanned = None;
+            }
         }
         self.held = held;
     }
@@ -851,7 +859,7 @@ impl<P> Streamer<P> {
 
     /// Whether the zone can be read now, with `places` made from its version, for code that has no host
     /// yet as nothing can have been placed.
-    fn settled_on_zone(&mut self, server: &AssetServer) -> bool {
+    fn settled_on_zone(&mut self, server: &mut AssetServer) -> bool {
         let Some(generation) = ready_generation(&self.zone, server) else {
             return false;
         };
@@ -863,6 +871,7 @@ impl<P> Streamer<P> {
             }
             self.build(generation, server);
         }
+        self.retry_failed(server);
         true
     }
 
@@ -870,7 +879,7 @@ impl<P> Streamer<P> {
     /// whatever the old one placed, as its cells' indices and items mean something else now.
     fn settled_on_zone_hosted<H: CellHost<Placed = P>>(
         &mut self,
-        server: &AssetServer,
+        server: &mut AssetServer,
         host: &mut H,
     ) -> bool {
         let Some(generation) = ready_generation(&self.zone, server) else {
@@ -880,7 +889,29 @@ impl<P> Streamer<P> {
             self.clear(host);
             self.build(generation, server);
         }
+        self.retry_failed(server);
         true
+    }
+
+    /// Lets the failed places be asked for again once a pack has changed, and asks for the shelter tiles no pack held:
+    /// it may hold what they lacked, with the zone the same.
+    fn retry_failed(&mut self, server: &mut AssetServer) {
+        if self.pack_changes == server.pack_changes() {
+            return;
+        }
+        self.pack_changes = server.pack_changes();
+        for place in &mut self.places {
+            match place.meshes {
+                Meshes::Failed => {
+                    place.meshes = Meshes::None;
+                    place.shelter_handle = None;
+                    self.scanned = None;
+                }
+                // Its tile never held it back, so nothing else asks for it again.
+                Meshes::Loading(_) | Meshes::Loaded(_) => ask_shelter(place, server, LoadPriority::Normal),
+                Meshes::None | Meshes::Asking(_) => {}
+            }
+        }
     }
 
     fn build(&mut self, generation: u32, server: &AssetServer) {
@@ -959,7 +990,7 @@ impl<P> Streamer<P> {
                 place.meshes = Meshes::None;
                 place.shelter_handle = None;
             }
-            // Coming back is what tries a failed place again.
+            // Coming back tries a failed place again.
             if place.want == Want::Nothing && matches!(place.meshes, Meshes::Failed) {
                 place.meshes = Meshes::None;
                 place.shelter_handle = None;
@@ -1130,15 +1161,7 @@ fn ask<P>(
     priority: LoadPriority,
     limit: usize,
 ) -> usize {
-    // Its shelter tile beside its meshes (M6 W6), never holding them back: a tile that isn't in any pack is open sky.
-    if let Some(id) = place.shelter.filter(|_| place.shelter_handle.is_none()) {
-        match server.load_with(id, priority) {
-            Ok(handle) => place.shelter_handle = Some(handle),
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a cell's shelter isn't in any pack");
-            }
-        }
-    }
+    ask_shelter(place, server, priority);
     let mut meshes = match std::mem::replace(&mut place.meshes, Meshes::None) {
         Meshes::None => Vec::new(),
         Meshes::Asking(meshes) => meshes,
@@ -1169,6 +1192,18 @@ fn ask<P>(
         }
     };
     asked
+}
+
+/// Asks for its shelter tile beside its meshes (M6 W6), if it has one and doesn't hold it. It never holds them back: a
+/// tile that isn't in any pack is open sky.
+fn ask_shelter<P>(place: &mut StreamPlace<P>, server: &mut AssetServer, priority: LoadPriority) {
+    let Some(id) = place.shelter.filter(|_| place.shelter_handle.is_none()) else { return };
+    match server.load_with(id, priority) {
+        Ok(handle) => place.shelter_handle = Some(handle),
+        Err(error) => {
+            tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a cell's shelter isn't in any pack");
+        }
+    }
 }
 
 /// Moves a place on, if what it asked for has all landed, or some of it can't.

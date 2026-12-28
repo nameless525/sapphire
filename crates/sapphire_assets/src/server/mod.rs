@@ -586,7 +586,8 @@ struct Slot {
     loaded: bool,
     /// The version `state` loads replaces one the app holds, so uploading it is a new
     /// generation: a reload that [`AssetServer::reupload_all`] took over. It stays set through a
-    /// failure, since what is tried again still isn't what the app holds.
+    /// failure, since what is tried again still isn't what the app holds. So is one with the same bytes
+    /// that the app holds bound to a dependency's version before.
     replaces: bool,
     /// The retained material still binds a replaced texture until a new
     /// version or its own rebind succeeds.
@@ -595,9 +596,9 @@ struct Slot {
     /// Only a ready asset has one. Keep this and the optional CPU mesh out of the slots
     /// walked every frame. Most assets never need either.
     next: Option<Box<Next>>,
-    /// A replacement could not resolve this dependency. Applies only to
-    /// `entry`, cleared whenever that entry changes or disappears.
-    retry_dependency: Option<AssetId>,
+    /// The dependency a replacement failed on, then what that one failed on, and so on down. Applies
+    /// only to `entry`, cleared whenever that entry changes or disappears, or loads into `state`.
+    retry_dependencies: Vec<AssetId>,
 }
 
 impl Slot {
@@ -899,6 +900,8 @@ pub struct AssetServer {
     failures: u64,
     reloads: u64,
     reload_failures: u64,
+    /// Packs mounted, or remounted with something to try again ([`Self::pack_changes`]).
+    pack_changes: u64,
 }
 
 impl fmt::Debug for AssetServer {
@@ -966,6 +969,7 @@ impl AssetServer {
             failures: 0,
             reloads: 0,
             reload_failures: 0,
+            pack_changes: 0,
         }
     }
 
@@ -1078,6 +1082,12 @@ impl AssetServer {
         self.by_id.contains_key(&id)
     }
 
+    /// Whether the asset uploaded for `slot` is still here. One unloaded and asked for again since has another
+    /// slot, under the same ID.
+    pub fn is_live(&self, slot: AssetSlot) -> bool {
+        self.slots.contains_key(slot.0)
+    }
+
     /// Loads asset `id` as a `T` at [`LoadPriority::Normal`]: see [`Self::load_with`].
     pub fn load<T: Asset>(&mut self, id: AssetId) -> Result<Handle<T>, LoadError> {
         self.load_with(id, LoadPriority::Normal)
@@ -1141,7 +1151,7 @@ impl AssetServer {
             replaces: false,
             needs_rebind: false,
             next: None,
-            retry_dependency: None,
+            retry_dependencies: Vec::new(),
         });
         self.recount(key, 0);
         self.by_id.insert(id, key);
@@ -1164,6 +1174,7 @@ impl AssetServer {
         };
         let parts = self.mounts[slot.mount].parts.clone();
         let (dependencies, entry) = (parts.dependencies(entry), *parts.entry(entry));
+        self.slots[key].retry_dependencies.clear();
         match self.load_dependencies(key, dependencies) {
             Ok(children) => {
                 self.set_children(key, children);

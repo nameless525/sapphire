@@ -433,6 +433,23 @@ fn a_load_in_flight_fails_and_its_read_comes_back_to_nothing() {
     assert_eq!(server.stats().assets, 0);
 }
 
+/// The texture was asked for first, so its slot comes first, and failing it first would fail the others through it.
+#[test]
+fn whatever_was_loading_is_counted_and_fails_as_removed_in_any_order() {
+    let (mut server, source) = counted();
+    source.hold.store(true, Ordering::SeqCst);
+    let texture = server.load_untyped(id(TEXTURE), LoadPriority::Normal).unwrap();
+    let material = server.load_untyped(id(MATERIAL), LoadPriority::Normal).unwrap();
+    let mesh = server.load_untyped(id(MESH), LoadPriority::Normal).unwrap();
+
+    assert_eq!(server.unmount("zone").unwrap(), UnmountReport { unloaded: 0, held: 3, cancelled: 3 });
+    for handle in [texture, material, mesh] {
+        assert_eq!(server.untyped_state(&handle), LoadState::Failed(LoadError::Removed(handle.id())));
+    }
+    source.release();
+    drain(&mut server);
+}
+
 /// A load whose read has landed and whose decode may be running or done.
 #[test]
 fn a_load_being_decoded_never_reaches_the_uploader() {

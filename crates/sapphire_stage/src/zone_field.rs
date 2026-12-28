@@ -60,14 +60,25 @@ use crate::texture_levels::TextureLevels;
 pub(crate) struct ZoneField {
     /// The zone on stage's foliage, if it has any.
     foliage: Option<Handle<Foliage>>,
+    /// Its kinds were left out as one of their meshes failed to load.
+    meshes_failed: bool,
+    /// [`AssetServer::pack_changes`] when no pack held one of them, so they're asked for again once a pack changes.
+    meshes_absent: Option<u64>,
+    /// The generation of it its kinds are taken from, and whether that one failed, from the first update that holds it
+    /// ([`Self::follow_foliage`]): a good one after a failed first load has the same generation.
+    foliage_version: Option<(u32, bool)>,
     /// Its kinds' meshes, in its kinds' order, once asked for.
     meshes: Vec<Handle<Mesh>>,
     /// Its tree kinds' impostor atlases' textures (M6 W16), albedo then surface, kind by kind, once asked for: each
     /// its tail, under the level the desktop cook splits off (M6 W16b). One that isn't in any pack is left out,
     /// warned of once.
     atlases: Vec<Handle<TextureAsset>>,
-    /// The atlases are asked for (or the coming look asked), so they're never asked for, or warned of, again.
+    /// The atlases are asked for (or the coming look asked), so they're not asked for, or warned of, again until a
+    /// pack changes ([`Self::atlas_mended`]).
     atlases_asked: bool,
+    /// [`AssetServer::pack_changes`] as the kinds were set, or their missing atlases were last asked for again: `None`
+    /// where a pack that came between their asking and the kinds' setting holds one.
+    atlases_tried: Option<u64>,
     /// The tier's top of the atlases (M6 W16b, [`atlas_top`]).
     top: AtlasTop,
     /// The atlases this holds whole in the stage's texture levels ([`Self::hold_atlases`]).
@@ -100,10 +111,13 @@ pub(crate) struct ZoneField {
     instances: Vec<FieldInstance>,
     /// The zone on stage's far trees (M6 W16c), asked for at the first follow after it opens or arrives and handed
     /// to the cells once they're in and the kinds are set ([`Self::follow_far`]). Track both the zone's
-    /// selection and the generation of the set itself, since either can change independently.
+    /// selection and the generation of the set itself, since either can change independently, and whether that one
+    /// was placed: a set that failed at first has the same generation once a good one lands.
     far_zone: Option<(AssetId, Option<AssetId>)>,
     far: Option<Handle<ScatterSet>>,
-    far_placed: Option<u32>,
+    far_placed: Option<(u32, bool)>,
+    /// [`AssetServer::pack_changes`] when no pack held them, so a later pack's are asked for.
+    far_absent: Option<u64>,
     /// The far trees a trip brought with the zone it arrived in ([`Self::take`]), taken as its own at the next follow
     /// rather than asked for then, so they go in the cells with its kinds.
     far_coming: Option<Handle<ScatterSet>>,
@@ -137,6 +151,7 @@ impl ZoneField {
         far: Option<Handle<ScatterSet>>,
     ) {
         let last = std::mem::replace(&mut self.foliage, foliage);
+        (self.foliage_version, self.meshes_failed, self.meshes_absent) = (None, false, None);
         let meshes = std::mem::replace(&mut self.meshes, meshes);
         self.atlases_asked = atlases.is_some();
         self.atlases = atlases.unwrap_or_default();
@@ -146,6 +161,7 @@ impl ZoneField {
         self.cells.clear();
         self.grass.clear();
         (self.far_zone, self.far, self.far_placed, self.far_coming) = (None, None, None, far);
+        self.far_absent = None;
         self.kinds_wanted = true;
         self.kinds_set = false;
         self.atlas_levels.clear();
@@ -226,9 +242,10 @@ impl ZoneField {
     }
 
     /// Whether the zone's kinds are set in the field, or it has none to set: what a trip's arrival waits for, so
-    /// its plants are drawn as the wipe lifts.
+    /// its plants are drawn as the wipe lifts. Kinds that couldn't be set (a mesh that failed) are none: only a later
+    /// cook brings them, and it sets them then.
     pub(crate) fn kinds_in(&self) -> bool {
-        !self.kinds_wanted && (self.meshes.is_empty() || self.kinds_set)
+        !self.kinds_wanted
     }
 
     /// Whether every cell held is in the field, every grass chunk inside the ring with it, and none waits to come
@@ -257,11 +274,12 @@ impl ZoneField {
         let cell_size = read.presentation.cell_size.to_native();
         let wanted = read.presentation.far_trees.as_ref().copied();
         let selection = (zone.id(), wanted);
-        if self.far_zone != Some(selection) {
+        let packs = server.pack_changes();
+        if self.far_zone != Some(selection) || self.far_absent.is_some_and(|at| at != packs) {
             if self.far.is_some() {
                 self.cells.clear_far();
             }
-            self.far_placed = None;
+            (self.far_placed, self.far_absent) = (None, None);
             self.far_zone = Some(selection);
             let brought = self.far_coming.take().filter(|far| Some(far.id()) == wanted);
             self.far = brought.or_else(|| {
@@ -269,6 +287,7 @@ impl ZoneField {
                     Ok(handle) => Some(handle),
                     Err(error) => {
                         tracing::warn!(target: LOG_TARGET, %error, "a zone's far trees can't be asked for");
+                        self.far_absent = Some(packs);
                         None
                     }
                 })
@@ -287,19 +306,21 @@ impl ZoneField {
     fn place_far(&mut self, server: &AssetServer) {
         let Some(far) = self.far.as_ref().filter(|_| self.kinds_set) else { return };
         let generation = server.generation(far);
-        if self.far_placed == Some(generation) {
+        if self.far_placed == Some((generation, true)) {
             return;
         }
         match server.state(far) {
             LoadState::Failed(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "a zone's far trees didn't load: none draws past its cells");
-                self.far_placed = Some(generation);
+                if self.far_placed != Some((generation, false)) {
+                    tracing::warn!(target: LOG_TARGET, %error, "a zone's far trees didn't load: none draws past its cells");
+                    self.far_placed = Some((generation, false));
+                }
             }
             _ => {
                 if let Some(set) = server.get(far) {
                     let (cell_size, offset) = self.far_at;
                     self.cells.place_far(set, cell_size, offset);
-                    self.far_placed = Some(generation);
+                    self.far_placed = Some((generation, true));
                 }
             }
         }
@@ -374,6 +395,56 @@ impl ZoneField {
         self.grass.placed_again()
     }
 
+    /// Takes the kinds again from this update where a later version of the foliage landed (a cooked pack hot-reloaded
+    /// as the game runs): the sets cooked with it number its kinds in its own order. Their meshes and atlases are asked
+    /// for again, the last kinds' meshes held until then, and its grass, which its rules place, is made again. For a
+    /// zone whose streamer places the later sets: a layout's or a preview's stay as they were laid until laid again.
+    pub(crate) fn follow_foliage(&mut self, server: &AssetServer) {
+        let Some(foliage) = &self.foliage else { return };
+        let version = (server.generation(foliage), matches!(server.state(foliage), LoadState::Failed(_)));
+        let later = match self.foliage_version.replace(version) {
+            Some(last) => last != version,
+            // A trip asked for its kinds' meshes as it came, maybe of the version before.
+            None => server.get(foliage).is_some_and(|foliage| {
+                let asked = self.meshes.iter().map(Handle::id);
+                !self.meshes.is_empty()
+                    && !foliage.kinds.iter().map(|kind| kind.model.to_native().mesh()).eq(asked)
+            }),
+        };
+        // One of its meshes failed, and has loaded since: a later pack mended it, the foliage the same.
+        let mended = self.meshes_failed
+            && !self.meshes.iter().any(|mesh| matches!(server.state(mesh), LoadState::Failed(_)));
+        // One was in no pack, and a pack has changed since.
+        let found = self.meshes_absent.is_some_and(|at| at != server.pack_changes());
+        if !later && !mended && !found {
+            return;
+        }
+        self.start_kinds_again(Some(foliage.clone()));
+    }
+
+    /// Takes `foliage` as the zone on stage's in place of the one it named before a recook, or none: its kinds are set
+    /// once it's in, the cells the streamer placed kept, since the recooked zone's sets number the new kinds.
+    pub(crate) fn replace_foliage(&mut self, foliage: Option<Handle<Foliage>>) {
+        let last = std::mem::replace(&mut self.foliage, foliage);
+        self.foliage_version = None;
+        self.atlases.clear();
+        self.start_kinds_again(last);
+    }
+
+    /// Sets the kinds again from the next update, their meshes and atlases asked for again and the grass made again:
+    /// `last`, what the field holds the kinds of now, is held with its meshes until then.
+    fn start_kinds_again(&mut self, last: Option<Handle<Foliage>>) {
+        let meshes = std::mem::take(&mut self.meshes);
+        if self.leaving.is_none() {
+            self.leaving = last.map(|last| (last, meshes));
+        }
+        (self.atlases_asked, self.atlas_levels_asked) = (false, false);
+        (self.kinds_wanted, self.kinds_set) = (true, false);
+        (self.meshes_failed, self.meshes_absent) = (false, None);
+        self.cells.clear_grass();
+        self.grass.foliage_reloaded();
+    }
+
     /// A frame of it, after the uploads: the kinds set if they're wanted and in, then the cells' changes.
     pub(crate) fn update<'t>(
         &mut self,
@@ -392,19 +463,24 @@ impl ZoneField {
         renderer.declare_cover(self.covers);
         self.ask_atlas_levels(server);
         self.hold_atlases(levels, &texture);
+        self.kinds_wanted |= self.atlas_mended(server, &texture);
         if self.kinds_wanted {
             // A foliage still loading waits, and so do its kinds' meshes until each is on the renderer; none, or
             // one that won't read or whose meshes won't load, clears the field.
             if self.foliage.as_ref().is_some_and(|foliage| server.state(foliage) == LoadState::Loading) {
                 return;
             }
-            let meshes = match self.ask_meshes(server, LoadPriority::High) {
-                Ok(meshes) => meshes,
-                Err(error) => {
+            // One in no pack is asked for, and warned of, again only once a pack changes, however long the atlases
+            // take.
+            let packs = server.pack_changes();
+            if self.meshes_absent != Some(packs) {
+                let refused = self.ask_meshes(server, LoadPriority::High).err();
+                if let Some(error) = &refused {
                     tracing::warn!(target: LOG_TARGET, %error, "a zone's foliage meshes can't be asked for");
-                    &[]
                 }
-            };
+                self.meshes_absent = refused.map(|_| packs);
+            }
+            let meshes = &self.meshes;
             let failed = meshes.iter().any(|handle| matches!(server.state(handle), LoadState::Failed(_)));
             if !failed && meshes.iter().any(|handle| mesh(handle.id()).is_none()) {
                 // The last zone's plants go meanwhile, and with them what held its kinds' meshes.
@@ -468,6 +544,15 @@ impl ZoneField {
                 self.renderer_kinds = true;
                 true
             };
+            if failed {
+                tracing::warn!(target: LOG_TARGET, "a zone's foliage meshes didn't load: it draws no plants");
+            }
+            self.meshes_failed = failed;
+            // A trip asks for its atlases as it comes, and a pack mounted since may hold one that was in none.
+            let unasked = |id| server.contains(id) && !self.atlases.iter().any(|atlas| atlas.id() == id);
+            let found =
+                kind_atlases.iter().flatten().any(|&(albedo, surface)| unasked(albedo) || unasked(surface));
+            self.atlases_tried = (!found).then_some(packs);
             self.cells.set_kinds(read.filter(|_| set));
             self.leaving = None;
             self.kinds_wanted = false;
@@ -497,6 +582,32 @@ impl ZoneField {
                 renderer.remove_field_cell(coord);
             }
         });
+    }
+
+    /// Whether an impostor atlas one of its set kinds went without is on the renderer now, so the kinds are to be set
+    /// again with it: a later pack mended one that failed, or holds one that no pack did, which is asked for again as a
+    /// pack changes. Not while another is on its way, which would take the plants out until it's in.
+    fn atlas_mended<'t>(
+        &mut self,
+        server: &mut AssetServer,
+        texture: &impl Fn(AssetId) -> Option<&'t GpuTexture>,
+    ) -> bool {
+        let mut kinds = self.kind_atlases.iter().zip(&self.field_atlases);
+        if !self.kinds_set || !kinds.any(|(maps, given)| maps.is_some() && given.is_none()) {
+            return false;
+        }
+        let packs = server.pack_changes();
+        if self.atlases_tried.replace(packs) != Some(packs) {
+            (self.atlases_asked, self.atlas_levels_asked) = (false, false);
+            self.ask_atlases(server, LoadPriority::High);
+        }
+        let loading = |atlas: &Handle<TextureAsset>| {
+            !matches!(server.state(atlas), LoadState::Failed(_)) && texture(atlas.id()).is_none()
+        };
+        let came = |(maps, given): (&Option<(AssetId, AssetId)>, &Option<FieldImpostor>)| {
+            given.is_none() && maps.is_some_and(|maps| field_atlas(maps, texture).is_some())
+        };
+        self.kind_atlases.iter().zip(&self.field_atlases).any(came) && !self.atlases.iter().any(loading)
     }
 
     /// Asks for the levels above its atlases' tails where the tier takes the atlases whole, once the atlases are
@@ -797,6 +908,99 @@ mod tests {
             }
             assert!(observed, "far trees did not follow the edit (present = {present})");
         }
+    }
+
+    /// A trip asks for its kinds' meshes as its foliage lands, and a recook may land before it arrives: the field asks
+    /// again for the kinds it has now.
+    #[test]
+    fn a_foliage_recooked_on_the_way_has_its_new_kinds_meshes_asked_for() {
+        use sapphire_assets::pack::{Codec, PackAsset, write_pack};
+        use sapphire_assets::{AssetBudgets, AssetKind, MemoryPackSource};
+        use sapphire_zone::foliage::{CookedFoliageKind, FoliageModel};
+        use std::sync::Arc;
+
+        let foliage = AssetId::from_bytes([1; 16]);
+        let mesh = |index: u8| AssetId::from_bytes([2 + index; 16]);
+        let pack = |kinds: u8| {
+            let encode = |id, kind, bytes: &[u8]| {
+                PackAsset::encode(id, kind, Codec::None, bytes, Vec::new(), 0).unwrap()
+            };
+            let kinds = (0..kinds).map(|index| CookedFoliageKind {
+                id: sapphire_core::Name::new(&format!("kind {index}")).as_u64(),
+                name: format!("kind {index}"),
+                model: FoliageModel::Tree(mesh(index)),
+                grass: false,
+                vine: false,
+                impostor: None,
+                shed: None,
+                palettes: 0,
+            });
+            let cooked = Foliage { kinds: kinds.collect(), grass: String::new() }.to_cooked().unwrap();
+            let meshes = (0..2).map(|index| encode(mesh(index), AssetKind::Mesh, &[0; 64]));
+            write_pack(meshes.chain([encode(foliage, AssetKind::Foliage, &cooked)]).collect()).unwrap()
+        };
+        let source = Arc::new(MemoryPackSource::new());
+        source.insert("zone", pack(1));
+        let mut server = AssetServer::new(source.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now("zone").unwrap();
+        let handle = server.load::<Foliage>(foliage).unwrap();
+        server.finish(&handle, |_| Ok(())).unwrap();
+        let meshes = ask_kind_meshes(&mut server, &handle, LoadPriority::Normal).unwrap().unwrap();
+        for recooked in [false, true] {
+            if recooked {
+                source.insert("zone", pack(2));
+                server.remount("zone").unwrap();
+                while server.generation(&handle) == 0 {
+                    server.update();
+                    server.wait(std::time::Duration::from_millis(10));
+                }
+            }
+            let mut field = ZoneField::default();
+            field.take(Some(handle.clone()), meshes.clone(), None, None);
+            field.follow_foliage(&server);
+            assert_eq!(field.meshes.is_empty(), recooked, "asked for again once recooked");
+        }
+    }
+
+    /// A failed first load leaves the set at the generation the good one after it lands at.
+    #[test]
+    fn far_trees_that_failed_stand_once_a_good_cook_lands() {
+        use sapphire_assets::pack::{Codec, PackAsset};
+        use sapphire_assets::{AssetBudgets, AssetKind, MemoryPackSource};
+        use sapphire_synthetic_zone::SyntheticZone;
+        use std::sync::Arc;
+
+        let source = Arc::new(MemoryPackSource::new());
+        let write = |good: bool| {
+            let room = SyntheticZone::SMALL;
+            let (mut assets, foliage) = room.room_foliage(0);
+            let (far, id) = room.room_far_trees(0);
+            let broken = || PackAsset::encode(id, AssetKind::Scatter, Codec::None, &[0; 64], Vec::new(), 0);
+            assets.push(if good { far } else { broken().unwrap() });
+            let bytes = room
+                .dressed_room_pack(0, Vec::new(), assets, |look| {
+                    look.foliage = Some(foliage);
+                    look.far_trees = Some(id);
+                })
+                .unwrap();
+            source.insert("room", bytes);
+        };
+        write(false);
+        let mut server = AssetServer::new(source.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now("room").unwrap();
+        let zone = server.load::<Zone>(SyntheticZone::room_id(0)).unwrap();
+        server.finish(&zone, |_| Ok(())).unwrap();
+        let mut field = ZoneField { kinds_set: true, zone_on_stage: true, ..ZoneField::default() };
+        field.follow_far(&mut server, &zone, [0.0; 3]);
+        server.finish(field.far.as_ref().unwrap(), |_| Ok(())).unwrap_err();
+        field.follow_far(&mut server, &zone, [0.0; 3]);
+        assert!(!field.far_waits(), "the zone waits for no trees that can't load");
+        write(true);
+        server.remount("room").unwrap();
+        server.finish(field.far.as_ref().unwrap(), |_| Ok(())).unwrap();
+        field.follow_far(&mut server, &zone, [0.0; 3]);
+        field.cells.flush(|_| {});
+        assert!(field.stats().far_trees > 0, "the good cook's trees stand");
     }
 
     /// Desktop-Low takes the impostor atlases from half the desktop cook's side (M6 W16b); the rest take every

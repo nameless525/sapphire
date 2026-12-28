@@ -230,13 +230,12 @@ impl ModelAssets {
             _ => ExpressionBinds::NONE,
         };
         let height = copy.streams.bounds.max[1].max(0.1);
-        let rest_head = pose.rest_rotation(head);
-        let (_, head_rotation, head) = pose.model()[head].to_scale_rotation_translation();
+        let (joint, center, face) = head_of(&pose, head, height);
         let figure = Figure {
-            head: head + head_rotation * Vec3::new(0.0, HEAD_CENTER_SHARE * height, 0.0),
-            feet: Vec3::new(head.x, 0.0, head.z),
+            head: center,
+            feet: Vec3::new(joint.x, 0.0, joint.z),
             body_radius: BODY_RADIUS_SHARE * height,
-            face: (head_rotation * rest_head.inverse()).normalize(),
+            face,
             expression: FaceExpression { blush: 0.0, gloom: 0.0 },
             binds,
         };
@@ -244,6 +243,14 @@ impl ModelAssets {
         pose.write_palette(&mut palette);
         Ok((RenderPose { palette, morph_weights }, figure, place * root))
     }
+}
+
+/// Where the head joint `head` of a figure `height` tall is, the middle of its skull, and its turn from rest. The
+/// skull is over the joint at rest, whichever way the joint's own axes point.
+fn head_of(pose: &CharacterPose, head: usize, height: f32) -> (Vec3, Vec3, Quat) {
+    let (_, rotation, joint) = pose.model()[head].to_scale_rotation_translation();
+    let face = (rotation * pose.rest_rotation(head).inverse()).normalize();
+    (joint, joint + face * Vec3::new(0.0, HEAD_CENTER_SHARE * height, 0.0), face)
 }
 
 pub(crate) fn follow(world: &mut World, entity: Entity, content: &mut Content) {
@@ -323,5 +330,37 @@ mod tests {
         assert!(format!("{MESH}+grin").parse::<Model>().unwrap_err().contains("expression presets"));
         assert!("lancer".parse::<Model>().unwrap_err().contains("asset ID"));
         assert!(format!("{MESH}:{CLIP}@soon").parse::<Model>().unwrap_err().contains("tick"));
+    }
+
+    /// A rig whose bones lie along their own Z, as some tools export them: its head joint is turned at rest, and the
+    /// skull is over it all the same.
+    #[test]
+    fn a_skull_is_over_a_head_joint_turned_at_rest() {
+        use sapphire_assets::skeleton::{Joint, JointTransform, SkinBind};
+
+        let lies = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        for rest in [Quat::IDENTITY, lies] {
+            let skeleton = Skeleton::new(&[Joint {
+                name: HEAD.to_owned(),
+                parent: None,
+                rest: JointTransform {
+                    translation: [0.2, 1.5, 0.0],
+                    rotation: rest.to_array(),
+                    ..JointTransform::IDENTITY
+                },
+            }]);
+            let cooked = skeleton.to_cooked().expect("cooks");
+            let view = Skeleton::read(&cooked).expect("reads");
+            let bind = SkinBind { joint: 0, inverse_bind_matrix: Mat4::IDENTITY.to_cols_array_2d() };
+            let mut pose = CharacterPose::try_new(view, &[bind], &[], Vec::new()).expect("a pose");
+            pose.finish();
+            let (joint, center, face) = head_of(&pose, 0, 2.0);
+            assert!(joint.abs_diff_eq(Vec3::new(0.2, 1.5, 0.0), 1e-5), "{joint}");
+            assert!(
+                center.abs_diff_eq(joint + Vec3::Y * 0.12, 1e-5),
+                "{center} over {joint}, resting {rest}"
+            );
+            assert!(face.angle_between(Quat::IDENTITY) < 1e-3, "{face}");
+        }
     }
 }

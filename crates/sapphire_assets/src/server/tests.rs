@@ -16,6 +16,7 @@ mod lifetime;
 mod moves;
 mod reload;
 mod unmount;
+mod walk;
 
 use lifetime::CountedSource;
 

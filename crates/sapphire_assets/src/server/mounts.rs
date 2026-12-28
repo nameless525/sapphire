@@ -12,7 +12,8 @@ use sapphire_core::frame_loads::{self, LoadWork};
 
 use super::handle::SlotKey;
 use super::{
-    AssetServer, Completion, LOG_TARGET, LoadError, LoadPriority, MountError, PackFile, PackSource, SlotState,
+    AssetServer, Completion, LOG_TARGET, LoadError, LoadPriority, MountError, PackFile, PackSource, Slot,
+    SlotState,
 };
 use crate::AssetId;
 use crate::manifest::ReleasedPack;
@@ -431,7 +432,7 @@ impl AssetServer {
             .filter(|(_, slot)| slot.mount == key && slot.entry.is_some())
             .map(|(slot_key, slot)| {
                 slot.entry = None;
-                slot.retry_dependency = None;
+                slot.retry_dependencies.clear();
                 slot_key
             })
             .collect();
@@ -439,12 +440,21 @@ impl AssetServer {
         for &slot_key in &held {
             self.cancel_next(slot_key);
             self.try_queue_next(slot_key);
-            let slot = &self.slots[slot_key];
-            if matches!(slot.state, SlotState::Loading | SlotState::Waiting | SlotState::Queued) {
-                report.cancelled += 1;
-                let id = slot.handle.id();
-                self.fail(slot_key, LoadError::Removed(id));
-            }
+        }
+        // Dependencies last, so each fails as removed, not through a dependency that failed first.
+        let loading = |slot: &Slot| {
+            slot.mount == key
+                && matches!(slot.state, SlotState::Loading | SlotState::Waiting | SlotState::Queued)
+        };
+        let (mut cancelled, mut seen) = (Vec::new(), HashSet::new());
+        for &slot_key in held.iter().filter(|&&slot_key| loading(&self.slots[slot_key])) {
+            self.dependencies_first(slot_key, &mut seen, &mut cancelled);
+        }
+        cancelled.retain(|&slot_key| loading(&self.slots[slot_key]));
+        report.cancelled = cancelled.len() as u32;
+        for &slot_key in cancelled.iter().rev() {
+            let id = self.slots[slot_key].handle.id();
+            self.fail(slot_key, LoadError::Removed(id));
         }
         // New versions waiting on one that was dropped go on with the version it has.
         for &slot_key in &held {

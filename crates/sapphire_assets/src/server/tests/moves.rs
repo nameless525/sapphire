@@ -353,3 +353,182 @@ fn a_parent_that_failed_for_itself_or_for_another_pack_is_left_alone() {
     assert_eq!(server.remount(B).unwrap().reloading, 0);
     assert!(matches!(server.state(&material), LoadState::Failed(LoadError::Dependency { .. })));
 }
+
+#[test]
+fn a_loading_asset_isnt_failed_by_what_its_dependency_no_longer_needs() {
+    let material = |n| packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(n))));
+    let mesh = packed(id(MESH), AssetKind::Mesh, &mesh_bytes(id(MATERIAL)));
+    let (mut server, source) = serve_two(vec![mesh], vec![texture(1, 7), material(1)]);
+    // The texture was asked for first, as something else draws with it too.
+    let old: Handle<TextureAsset> = server.load(id(1)).unwrap();
+    let mesh: Handle<Mesh> = server.load(id(MESH)).unwrap();
+
+    // The material goes on to another texture, and the one it had leaves the pack.
+    source.insert(B, pack(vec![material(5), texture(5, 5)]));
+    server.remount(B).unwrap();
+    settle(&mut server, |_| Ok(()));
+    assert_eq!(server.state(&old), LoadState::Failed(LoadError::Removed(id(1))));
+    assert_eq!(server.state(&mesh), LoadState::Ready);
+}
+
+#[test]
+fn a_failed_parent_loads_when_its_dependency_was_already_loading_again() {
+    let mesh = |n| packed(id(n), AssetKind::Mesh, &mesh_bytes(id(MATERIAL)));
+    let material = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(1))));
+    let (mut server, source) = serve_two(vec![material, mesh(3)], vec![mesh(4)]);
+    source.insert("c", pack(vec![texture(1, 7), texture(5, 5)]));
+    server.mount_now("c").unwrap();
+    let meshes: [Handle<Mesh>; 2] = [id(3), id(4)].map(|n| server.load(n).unwrap());
+    // The texture leaves its pack while it loads.
+    source.insert("c", pack(vec![texture(5, 5)]));
+    server.remount("c").unwrap();
+    assert_eq!(server.stats().failed, 4);
+
+    // Mesh 4's pack tries the material again, and the texture's comes before that is read.
+    source.insert(B, pack(vec![mesh(4), texture(6, 6)]));
+    server.remount(B).unwrap();
+    source.insert("c", pack(vec![texture(1, 7), texture(5, 5)]));
+    server.remount("c").unwrap();
+    settle(&mut server, |_| Ok(()));
+    for mesh in &meshes {
+        assert_eq!(server.state(mesh), LoadState::Ready);
+    }
+}
+
+#[test]
+fn a_mesh_retries_when_the_texture_its_new_material_lacked_arrives() {
+    let material = |n, texture| packed(id(n), AssetKind::Material, &material_bytes(Some(id(texture))));
+    let mesh = |n| packed(id(MESH), AssetKind::Mesh, &mesh_bytes(id(n)));
+    let (mut server, source) =
+        serve_two(vec![texture(1, 1), material(MATERIAL, 1), mesh(MATERIAL)], vec![texture(6, 6)]);
+    let handle: Handle<Mesh> = server.load(id(MESH)).unwrap();
+    server.finish(&handle, |_| Ok(())).unwrap();
+
+    // Pack `a` changes some frames before `b`, which has the new texture: the new material fails, and
+    // goes, as nothing uses it.
+    source.insert(A, pack(vec![texture(1, 1), material(12, 5), mesh(12)]));
+    server.remount(A).unwrap();
+    settle(&mut server, |_| Ok(()));
+    server.update();
+    assert_eq!(server.generation(&handle), 0);
+    assert!(!server.is_resident(id(12)));
+
+    source.insert(B, pack(vec![texture(5, 5), texture(6, 6)]));
+    server.remount(B).unwrap();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(5), 0), (id(12), 0), (id(MESH), 1)]);
+}
+
+#[test]
+fn a_failed_material_whose_texture_was_replaced_loads_as_a_new_generation() {
+    let material = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(1))));
+    let (mut server, source) = serve_two(vec![material], vec![texture(1, 7)]);
+    let handle: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    server.finish(&handle, |_| Ok(())).unwrap();
+
+    // Sent again to a renderer that kept what it had, which refuses the material once.
+    server.reupload_all();
+    settle(&mut server, |upload| match upload.kind() {
+        AssetKind::Material => Err("out of memory".into()),
+        _ => Ok(()),
+    });
+    source.insert(B, pack(vec![texture(1, 9)]));
+    server.remount(B).unwrap();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(1), 1)]);
+
+    // The renderer's copy binds the texture before, so the same bytes are a version it lacks.
+    server.load::<Material>(id(MATERIAL)).unwrap();
+    uploads.clear();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(MATERIAL), 1)]);
+}
+
+#[test]
+fn a_material_that_couldnt_bind_a_new_texture_is_sent_again_as_a_new_generation() {
+    let material = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(1))));
+    let (mut server, source) = serve_two(vec![material], vec![texture(1, 7)]);
+    let handle: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    server.finish(&handle, |_| Ok(())).unwrap();
+
+    source.insert(B, pack(vec![texture(1, 9)]));
+    server.remount(B).unwrap();
+    settle(&mut server, |upload| match upload.kind() {
+        AssetKind::Material => Err("out of memory".into()),
+        _ => Ok(()),
+    });
+    assert_eq!(server.generation(&handle), 0);
+
+    // The renderer has the material at generation 0, with the texture before.
+    server.reupload_all();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(1), 1), (id(MATERIAL), 1)]);
+    // Only that once.
+    server.reupload_all();
+    uploads.clear();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(1), 1), (id(MATERIAL), 1)]);
+}
+
+#[test]
+fn a_material_sent_again_as_its_new_texture_arrives_goes_on_to_its_new_version() {
+    let material = |n| packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(n))));
+    let (mut server, source) = serve_two(vec![texture(1, 1), material(1)], vec![texture(6, 6)]);
+    let handle: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    server.finish(&handle, |_| Ok(())).unwrap();
+    // Its new version binds a texture no pack holds yet, so it keeps the last.
+    source.insert(A, pack(vec![texture(1, 1), material(5)]));
+    server.remount(A).unwrap();
+    settle(&mut server, |_| Ok(()));
+    assert_eq!(server.get(&handle).unwrap().textures[0].texture(), Some(id(1)));
+
+    // The texture comes while a new renderer waits for the version kept.
+    server.reupload_all();
+    source.insert(B, pack(vec![texture(5, 5), texture(6, 6)]));
+    server.remount(B).unwrap();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(server.get(&handle).unwrap().textures[0].texture(), Some(id(5)));
+    assert_eq!(uploads, [(id(1), 0), (id(5), 0), (id(MATERIAL), 1)]);
+}
+
+#[test]
+fn a_material_a_new_renderer_couldnt_have_goes_on_to_its_new_version_as_its_texture_arrives() {
+    let material = |n| packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(n))));
+    let (mut server, source) = serve_two(vec![texture(1, 1), material(1)], vec![texture(6, 6)]);
+    let handle: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    server.finish(&handle, |_| Ok(())).unwrap();
+    // The texture it has leaves, and no pack holds the one its new version binds. A new renderer can't get either.
+    source.insert(A, pack(vec![texture(7, 7), material(5)]));
+    server.remount(A).unwrap();
+    settle(&mut server, |_| Ok(()));
+    server.reupload_all();
+    let error = LoadError::Dependency { id: id(MATERIAL), dependency: id(1) };
+    assert_eq!(server.state(&handle), LoadState::Failed(error));
+
+    source.insert(B, pack(vec![texture(5, 5), texture(6, 6)]));
+    server.remount(B).unwrap();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(id(5), 0), (id(MATERIAL), 1)]);
+}
+
+#[test]
+fn a_mount_reads_what_failed_for_want_of_it_once() {
+    // The texture was asked for first, so what depends on it comes to it before its own turn.
+    let material = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(1))));
+    let (mut server, _) = serve_two(vec![texture(5, 5)], vec![texture(1, 1), material]);
+    let texture: Handle<TextureAsset> = server.load(id(1)).unwrap();
+    let material: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    server.unmount(B).unwrap();
+    settle(&mut server, |_| Ok(()));
+    assert!(matches!(server.state(&material), LoadState::Failed(_)));
+
+    server.mount_now(B).unwrap();
+    assert_eq!(server.stats().reads_in_flight, 2);
+    settle(&mut server, |_| Ok(()));
+    assert_eq!((server.state(&texture), server.state(&material)), (LoadState::Ready, LoadState::Ready));
+}

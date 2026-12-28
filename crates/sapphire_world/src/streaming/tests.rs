@@ -644,6 +644,47 @@ fn a_place_that_cant_load_is_counted_and_comes_back_with_its_pack() {
     assert_eq!((streamer.stats().failed, streamer.stats().active, host.live()), (0, 2, 2));
 }
 
+/// A place that failed is tried again where it stands once a pack changes: one whose mesh didn't load, and one
+/// whose meshes no pack held.
+#[test]
+fn a_failed_place_near_the_focus_comes_in_once_a_pack_changes() {
+    use sapphire_assets::pack::{Codec, PackAsset};
+    let zone = SyntheticZone { side: 1, instances: 0, lights: 0, ..SMALL };
+    let (mut server, source) = server_over(zone);
+    let mut host = Ledger::default();
+    let mut streamer = streamer(&mut server, StreamSettings { backdrop: false, ..settings() });
+    let focus = [16.0, 0.0, 16.0];
+    while streamer.stats().failed == 0 {
+        server.update();
+        server.upload(|_| Err("mesh upload refused".into()));
+        streamer.update(focus, &mut server, &mut host);
+        server.wait(Duration::from_millis(1));
+    }
+    settle(&mut streamer, focus, &mut server, &mut host);
+    assert_eq!((streamer.stats().failed, host.live()), (1, 0), "nothing changed, so it isn't tried again");
+    let other = PackAsset::encode(
+        SyntheticZone::backdrop_mesh().sub_asset("other"),
+        AssetKind::Scatter,
+        Codec::Lz4,
+        &[0; 16],
+        vec![],
+        3,
+    );
+    source.insert(PACK, zone.pack(vec![other.unwrap()]).unwrap());
+    server.remount(PACK).unwrap();
+    settle(&mut streamer, focus, &mut server, &mut host);
+    assert_eq!((streamer.stats().failed, host.live()), (0, 1));
+
+    settle(&mut streamer, FAR, &mut server, &mut host);
+    server.unmount(PACK).unwrap();
+    server.update();
+    settle(&mut streamer, focus, &mut server, &mut host);
+    assert_eq!((streamer.stats().failed, host.live()), (1, 0));
+    server.mount_now(PACK).unwrap();
+    settle(&mut streamer, focus, &mut server, &mut host);
+    assert_eq!((streamer.stats().failed, host.live()), (0, 1));
+}
+
 #[test]
 fn closing_with_cells_active_removes_them_and_the_pack_can_go() {
     let (mut server, source) = server_over(SMALL);
@@ -935,8 +976,71 @@ fn held_it_asks_and_places_nothing_and_let_go_it_catches_up() {
     assert_eq!(host.lights.len(), fresh_host.lights.len());
 }
 
+/// Let go and held again with no update between, as by a fight that starts over inside its trigger, a hold waits for
+/// what's near the focus as it is now: what it had caught up with was where the last fight was.
+#[test]
+fn held_again_before_an_update_it_brings_in_the_new_focus_first() {
+    let (mut server, _) = server_over(SMALL);
+    let mut host = Ledger::default();
+    let mut streamer = streamer(&mut server, settings());
+    let width = SMALL.cell_size * SMALL.side as f32;
+    let (near, across) = ([0.0, 0.0, 0.0], [width, 0.0, width]);
+    settle(&mut streamer, near, &mut server, &mut host);
+    streamer.hold(true);
+    frame(&mut streamer, near, &mut server, &mut host);
+    assert!(streamer.stats().held);
+    let last = SMALL.side - 1;
+    let corner = SyntheticZone::cell_mesh(last, last);
+    assert!(!host.has(corner), "it's past the release radius");
+
+    streamer.hold(false);
+    streamer.hold(true);
+    let start = Stopwatch::start();
+    frame(&mut streamer, across, &mut server, &mut host);
+    assert!(!streamer.stats().held, "it hasn't looked from there yet");
+    while !streamer.stats().held {
+        server.wait(Duration::from_millis(1));
+        frame(&mut streamer, across, &mut server, &mut host);
+        assert!(start.elapsed() < Duration::from_secs(60), "it stalled: {:?}", streamer.stats());
+    }
+    assert!(host.has(corner), "the ground under the focus");
+    assert_eq!(streamer.stats().unready, 0, "{:?}", streamer.stats());
+}
+
+/// Let go when nothing held it, as when a run starts over with no encounter running, it forgets what it had caught up
+/// with too: a hold that follows at once, from the new run's start, waits for what's near there.
+#[test]
+fn let_go_while_free_and_then_held_it_brings_in_the_new_focus_first() {
+    let (mut server, _) = server_over(SMALL);
+    let mut host = Ledger::default();
+    let mut streamer = streamer(&mut server, settings());
+    let width = SMALL.cell_size * SMALL.side as f32;
+    settle(&mut streamer, [0.0; 3], &mut server, &mut host);
+    let last = SMALL.side - 1;
+    let corner = SyntheticZone::cell_mesh(last, last);
+    assert!(!host.has(corner), "it's past the release radius");
+
+    streamer.hold(false);
+    streamer.hold(true);
+    let across = [width, 0.0, width];
+    let start = Stopwatch::start();
+    frame(&mut streamer, across, &mut server, &mut host);
+    assert!(!streamer.stats().held, "it hasn't looked from there yet");
+    while !streamer.stats().held {
+        server.wait(Duration::from_millis(1));
+        frame(&mut streamer, across, &mut server, &mut host);
+        assert!(start.elapsed() < Duration::from_secs(60), "it stalled: {:?}", streamer.stats());
+    }
+    assert!(host.has(corner), "the ground under the focus");
+}
+
 /// A pack of [`SMALL`] as room 0 with shelter tiles for `cells` (M6 W6), 4 m texels, every texel 3 m up.
 fn sheltered_pack(cells: &[[i32; 2]]) -> Vec<u8> {
+    sheltered_pack_without(cells, None)
+}
+
+/// The same, with the tile `lost` listed but not in it.
+fn sheltered_pack_without(cells: &[[i32; 2]], lost: Option<AssetId>) -> Vec<u8> {
     use sapphire_assets::pack::{Codec, PackAsset};
     use sapphire_zone::shelter::{CookedShelterCell, CookedZoneShelter, shelter_part};
     use sapphire_zone::{CellCoord, Grid};
@@ -955,6 +1059,7 @@ fn sheltered_pack(cells: &[[i32; 2]]) -> Vec<u8> {
         listed.push(CookedShelterCell { coord: [x, z], tile: id });
     }
     listed.sort_unstable_by_key(|cell| cell.coord);
+    extra.retain(|asset| Some(asset.id) != lost);
     SMALL
         .dressed_room_pack(0, Vec::new(), extra, |presentation| {
             presentation.shelter = Some(CookedZoneShelter { texel: 4.0, cells: listed });
@@ -992,6 +1097,35 @@ fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
     while server.wait(Duration::from_secs(10)) {}
     assert!(streamer.shelter_tile([0, 0], &server).is_none(), "let go with its cell");
     assert!(streamer.shelter_tile([7, 7], &server).is_some());
+}
+
+/// A tile no pack held as its cell came in is asked for again where it stands once a pack changes, the cell as it was.
+#[test]
+fn a_shelter_tile_in_no_pack_comes_with_a_later_one() {
+    let tile = SyntheticZone::room_id(0)
+        .sub_asset(&sapphire_zone::shelter::shelter_part(sapphire_zone::CellCoord { x: 0, z: 0 }));
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(PACK, sheltered_pack_without(&[[0, 0], [1, 0]], Some(tile)));
+    let mut server = AssetServer::new(source.clone(), unlimited());
+    server.mount_now(PACK).unwrap();
+    let zone: Handle<Zone> = server.load(SyntheticZone::room_id(0)).unwrap();
+    server.finish(&zone, accept).unwrap();
+    let mut streamer = Streamer::new(zone, settings());
+    let mut host = Ledger::default();
+    let focus = [16.0, 0.0, 16.0];
+    settle(&mut streamer, focus, &mut server, &mut host);
+    while server.wait(Duration::from_secs(10)) {}
+    assert!(streamer.shelter_tile([0, 0], &server).is_none(), "in no pack");
+    assert!(streamer.shelter_tile([1, 0], &server).is_some());
+
+    let (placed, generation) = (streamer.stats().total_placed, server.generation(streamer.zone()));
+    source.insert(PACK, sheltered_pack(&[[0, 0], [1, 0]]));
+    server.remount(PACK).unwrap();
+    settle(&mut streamer, focus, &mut server, &mut host);
+    while server.wait(Duration::from_secs(10)) {}
+    assert!(streamer.shelter_tile([0, 0], &server).is_some());
+    assert_eq!((streamer.stats().total_placed, streamer.stats().total_removed), (placed, 0));
+    assert_eq!(server.generation(streamer.zone()), generation);
 }
 
 #[test]

@@ -1868,6 +1868,27 @@ impl Scene {
         self.ground_layers = layers;
     }
 
+    /// Takes the layers footsteps read ([`Self::ground_layers`]) as the zone on stage's recooked terrain has them, once
+    /// they're built again, brushes' live pushes laid over them, and reads a zone walk's prints still to come again.
+    /// Whether it took any.
+    pub(super) fn follow_ground(&mut self, content: &mut Content) -> bool {
+        let Some(layers) = content.take_ground_again() else { return false };
+        self.ground_layers = layers;
+        #[cfg(feature = "dev")]
+        {
+            let none = crate::terrain::PushedGround::default();
+            let pushed = content.pushed_ground().unwrap_or(&none);
+            if let Some(layers) = self.ground_layers.as_mut().filter(|_| !pushed.is_empty()) {
+                let layers = Arc::make_mut(layers);
+                for (cell, control) in pushed.controls() {
+                    layers.lay_cell(cell, control);
+                }
+            }
+            self.reprint_walk(content, pushed);
+        }
+        true
+    }
+
     /// After a live terrain push landed on `content` (M6 W14c, [`Content::edit_terrain`]): the layers footsteps read
     /// ([`Self::ground_layers`]) take every pushed cell's control map, and a zone walk standing on ground that takes
     /// prints reads its steps still to come again, on the pushed cells' heights and layers. Returns the layers, for
@@ -1974,7 +1995,7 @@ impl Scene {
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
         let foliage = (look.foliage, look.foliage_meshes, look.foliage_atlases, look.far_trees);
-        content.watch_water(streamer.zone());
+        content.watch_zone(streamer.zone(), &target.pack);
         content.arrive_zone_draws(look.draws);
         content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain, foliage);
         // The arrived zone's water (M6 W5), as `open_zone` takes it: its splashes declared while it holds water it
@@ -2505,6 +2526,8 @@ impl Scene {
     /// quality tier.
     pub fn set_zone_meshes(&mut self, content: &mut Content, renderer: &mut Renderer, gpu: &GpuContext) {
         for next in &mut self.next_zones {
+            // Its sky, water and plants are on their way there again: it waits for them as it did the first time.
+            next.look.ready = false;
             if let Coming::Near(streamer) = &mut next.coming {
                 content.finish_zone_meshes(streamer.as_mut(), renderer, gpu);
             }

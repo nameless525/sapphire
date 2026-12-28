@@ -163,7 +163,7 @@ use crate::scene;
 use crate::studio::{self, CharacterCopies, StudioMeshes};
 #[cfg(feature = "samples")]
 use crate::swatches::{self, SWATCHES};
-use crate::terrain::{ZoneGround, ZoneTerrain};
+use crate::terrain::{GroundBuild, ZoneGround, ZoneTerrain};
 use crate::texture_levels::{
     TextureLevelState, TextureLevels, TextureLowers, TextureStreaming, TextureStreamingStats,
 };
@@ -391,6 +391,8 @@ struct GpuAssets {
     wanted_grid: Option<AssetId>,
     /// Every grid uploaded, by ID: its slot and version, which one put on from its bytes is held by.
     grids: HashMap<AssetId, (AssetSlot, u32)>,
+    /// The wanted grid's version the renderer refused as it was put on: not tried again, a later one is.
+    refused_grid: Option<(AssetSlot, u32)>,
     /// Every set of reflection probes uploaded, by ID, as its handle on the renderer and its key hours (M5 L3).
     /// The renderer keeps their texels, which the server doesn't. Since M6 E4 that's the zone on stage's alone, but
     /// for the trip's wipe that brings the next: a zone coming next asks for none until a trip arrives in it, and
@@ -400,6 +402,9 @@ struct GpuAssets {
     wanted_reflections: Option<AssetId>,
     /// The set shown, as the renderer was last told.
     shown_reflections: Option<AssetId>,
+    /// The version of a set the renderer refused to show: it isn't shown again until the zone is opened again, a later
+    /// version is.
+    refused_reflections: Option<(AssetSlot, u32)>,
     /// The wanted set is shown under a cover when it comes, made over frames (M6 E4): a trip's arrival, under its
     /// wipe. A set nothing covers (a zone's stand, the first frame drawn with it stood up; a new version) is
     /// whole on its first frame.
@@ -488,10 +493,12 @@ impl GpuAssets {
             studio_replaced: false,
             probe_grid: None,
             wanted_grid: None,
+            refused_grid: None,
             grids: HashMap::new(),
             reflections: HashMap::new(),
             wanted_reflections: None,
             shown_reflections: None,
+            refused_reflections: None,
             covered_show: false,
             reflections_whole: true,
             stale_reflections: Vec::new(),
@@ -524,23 +531,24 @@ impl GpuAssets {
         renderer.compact_meshes();
     }
 
-    /// Lets go of what's held of any asset `resident` no longer says is: this renderer was set aside
-    /// while a new one was tried, and only the new one heard of what the server unloaded meanwhile.
-    fn take_stale(&mut self, resident: impl Fn(AssetId) -> bool) {
-        let mut texture_bytes = self.texture_bytes;
+    /// Lets go of what's held for any slot `live` no longer says is: this renderer was set aside while a
+    /// new one was tried, and only the new one heard of what the server unloaded meanwhile. What it
+    /// unloaded and loaded again is in another slot, whose unload wouldn't free the copy held for this one.
+    fn take_stale(&mut self, live: impl Fn(AssetSlot) -> bool) {
+        self.levels.take_stale(&live);
+        let (texture_bytes, levels) = (&mut self.texture_bytes, &mut self.levels);
         self.textures.retain(|&id, held| {
-            let kept = resident(id);
+            let kept = live(held.slot);
             if !kept {
-                texture_bytes -= held.object.bytes();
+                *texture_bytes -= held.object.bytes();
+                levels.tail_unloaded(id);
             }
             kept
         });
-        self.texture_bytes = texture_bytes;
-        self.levels.take_stale(&resident);
         let (stale_materials, levels) = (&mut self.stale_materials, &mut self.levels);
         let material_textures = &mut self.material_textures;
         self.materials.retain(|&id, held| {
-            let kept = resident(id);
+            let kept = live(held.slot);
             if !kept {
                 stale_materials.push(held.object);
                 for (texture, whole) in material_textures.remove(&id).into_iter().flatten() {
@@ -551,8 +559,8 @@ impl GpuAssets {
         });
         let (stale_meshes, mesh_materials, variant_parts) =
             (&mut self.stale_meshes, &mut self.mesh_materials, &mut self.variant_parts);
-        self.meshes.retain(|&id, held| {
-            let kept = resident(id);
+        self.meshes.retain(|_, held| {
+            let kept = live(held.slot);
             if !kept {
                 stale_meshes.push(held.object.handle);
                 mesh_materials.remove(&held.object.handle);
@@ -564,8 +572,8 @@ impl GpuAssets {
                 *copy = None;
             }
         }
-        self.variants.retain(|&id, held| {
-            let kept = resident(id);
+        self.variants.retain(|_, held| {
+            let kept = live(held.slot);
             if !kept {
                 stale_meshes.push(held.object);
                 mesh_materials.remove(&held.object);
@@ -574,8 +582,8 @@ impl GpuAssets {
             kept
         });
         let stale_reflections = &mut self.stale_reflections;
-        self.reflections.retain(|&id, held| {
-            let kept = resident(id);
+        self.reflections.retain(|_, held| {
+            let kept = live(held.slot);
             if !kept {
                 stale_reflections.push(held.object.0);
             }
@@ -585,14 +593,14 @@ impl GpuAssets {
             self.shown_reflections = None;
         }
         let stale_water = &mut self.stale_water;
-        self.water.retain(|&id, held| {
-            let kept = resident(id);
+        self.water.retain(|_, held| {
+            let kept = live(held.slot);
             if !kept {
                 stale_water.push(held.object);
             }
             kept
         });
-        self.coasts.retain(|&id, _| resident(id));
+        self.coasts.retain(|_, held| live(held.slot));
     }
 
     /// Frees what's been let go of, on the renderer it's held on.
@@ -949,16 +957,22 @@ impl GpuAssets {
             }
         } else if let Some(grid) = upload.get::<ProbeGrid>() {
             // The renderer holds one grid, the one the stage wants: a new version (hot reload) replaces it there.
-            self.grids.insert(id, (slot, generation));
             if self.wanted_grid != Some(id)
                 || self
                     .probe_grid
                     .as_ref()
                     .is_some_and(|(_, held)| held.slot == slot && held.generation >= generation)
             {
+                self.grids.insert(id, (slot, generation));
                 return Ok(());
             }
-            renderer.set_probe_grid(Some(grid))?;
+            if let Err(error) = renderer.set_probe_grid(Some(grid)) {
+                // It took the last version off the renderer: the server keeps that one, and `follow_wanted_grid`
+                // puts it back from its bytes.
+                self.probe_grid = None;
+                return Err(error.into());
+            }
+            self.grids.insert(id, (slot, generation));
             self.probe_grid = Some((id, Held { slot, generation, object: grid.key_hours().collect() }));
         } else if let Some(mesh) = upload.get::<WaterMesh>() {
             if mesh.kind == ArchivedWaterKind::Ocean {
@@ -1065,6 +1079,7 @@ impl GpuAssets {
 
     fn follow_shown_reflections(&mut self, renderer: &mut Renderer) {
         let wanted = self.wanted_reflections.filter(|id| self.reflections.contains_key(id));
+        let wanted = wanted.filter(|_| !self.reflections_refused());
         if self.shown_reflections == wanted {
             return;
         }
@@ -1082,9 +1097,23 @@ impl GpuAssets {
                     tracing::error!(target: LOG_TARGET, %error, "hiding a zone's reflection probes failed");
                 }
                 self.shown_reflections = None;
-                self.wanted_reflections = None;
+                self.covered_show = false;
+                self.refused_reflections =
+                    wanted.and_then(|id| self.reflections.get(&id)).map(|held| (held.slot, held.generation));
             }
         }
+    }
+
+    /// Wants set `id` shown from the next update, or none. A zone opened again tries a set the renderer refused again:
+    /// it may only have been short of memory.
+    fn want_reflections(&mut self, id: Option<AssetId>) {
+        (self.wanted_reflections, self.refused_reflections) = (id, None);
+    }
+
+    /// Whether the renderer refused to show the version held of the set wanted.
+    fn reflections_refused(&self) -> bool {
+        let held = self.wanted_reflections.and_then(|id| self.reflections.get(&id));
+        held.is_some_and(|held| self.refused_reflections == Some((held.slot, held.generation)))
     }
 
     /// Puts the grid the stage wants on `renderer` if another is there, from the bytes the server kept of it,
@@ -1107,6 +1136,9 @@ impl GpuAssets {
             return;
         };
         let Some(&(slot, generation)) = self.grids.get(&id) else { return };
+        if self.refused_grid == Some((slot, generation)) {
+            return;
+        }
         let Some(grid) = wanted.filter(|handle| handle.id() == id).and_then(|handle| server.get(handle))
         else {
             return;
@@ -1119,7 +1151,7 @@ impl GpuAssets {
                 // The renderer took its last grid off: the zone stays lit by its hemisphere.
                 tracing::error!(target: LOG_TARGET, %error, grid = %id, "a zone's probe grid didn't reach the renderer");
                 self.probe_grid = None;
-                self.wanted_grid = None;
+                self.refused_grid = Some((slot, generation));
             }
         }
     }
@@ -1527,6 +1559,15 @@ pub struct Content {
     /// volumes, and the material its surface names, whether the water draws or not ([`twin_water`]).
     zone_twin: Vec<TwinWater>,
     water_source: Option<WaterSource>,
+    /// The zone on stage, watched for a recook that names another look or ground ([`Self::follow_zone_names`]). None
+    /// for a layout, which its editor lays again.
+    zone_names: Option<ZoneNames>,
+    /// The layers footsteps read, built again as the zone on stage's terrain has a later version, until the scene takes
+    /// them ([`Self::take_ground_again`]).
+    ground_again: Option<GroundBuild>,
+    /// The meshes the zone places undrawn moved as its terrain gave way to another, or to none
+    /// ([`Self::take_zone_stand_ins_moved`]).
+    stand_ins_moved: bool,
     /// The water, terrain and foliage on stage are a layout's ([`Self::mount_zone_layout`], M6 H7, W14c), which the
     /// next layout lets go of ([`Self::leave_zone_layout`]).
     layout_zone: bool,
@@ -2340,6 +2381,9 @@ impl Content {
             zone_water_materials: Vec::new(),
             zone_twin: Vec::new(),
             water_source: None,
+            zone_names: None,
+            ground_again: None,
+            stand_ins_moved: false,
             layout_zone: false,
             layout_sets: Vec::new(),
             water_stamp: 0,
@@ -2396,6 +2440,7 @@ impl Content {
         let assets = &mut self.gpu;
         self.server.upload(|upload| assets.upload(upload, renderer, gpu));
         self.follow_zone_water(renderer);
+        self.follow_zone_names(renderer);
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
@@ -2407,6 +2452,9 @@ impl Content {
         let (meshes, textures, levels) = (&self.gpu.meshes, &self.gpu.textures, &mut self.gpu.levels);
         let mesh = |id| meshes.get(&id).map(|held| held.object.handle);
         let texture = |id| textures.get(&id).map(|held| &held.object);
+        if self.zone_field.zone_on_stage && !self.layout_zone {
+            self.zone_field.follow_foliage(&self.server);
+        }
         self.zone_field.update(&mut self.server, mesh, texture, levels, renderer);
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);
@@ -3470,6 +3518,7 @@ impl Content {
         let source = WaterSource::read(&zone, &self.server);
         let draws = self.zone_draws(pack, read, self.zone_air(presentation));
         let drawn = self.mount_zone_pack(pack, draws, renderer)?;
+        let names = ZoneNames::read(&zone, pack, &self.server);
         let AskedLook { probes, sky, reflections } = self.ask_look(&zone)?;
         let water = ComingWater::ask(&mut self.server, (&water, sea), twin, LoadPriority::Critical)
             .map_err(AppInitError::msg)?;
@@ -3495,10 +3544,11 @@ impl Content {
         self.take_zone_ground(source, water, foliage, renderer, gpu)?;
         self.layout_zone = false;
         self.layout_sets.clear();
+        self.zone_names = Some(names);
         self.zone_drawn = Some(drawn);
         self.select_zone_grid(probes);
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
-        self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
+        self.gpu.want_reflections(reflections.as_ref().map(Handle::id));
         self.zone_sky = sky;
         self.zone_reflections = reflections;
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
@@ -3561,6 +3611,8 @@ impl Content {
         self.install_water(water);
         self.water_source = Some(source);
         self.zone_terrain = terrain;
+        self.ground_again = None;
+        self.stand_ins_moved = false;
         if let Some(terrain) = &mut self.zone_terrain {
             // Read before any cell is placed: no cell needs placing again for them.
             terrain.read_stand_ins(&self.server);
@@ -3660,19 +3712,34 @@ impl Content {
             terrain.take_stand_ins_moved();
         }
         self.zone_terrain = terrain;
+        self.ground_again = None;
+        self.stand_ins_moved = false;
         let reflections = reflections.and_then(|id| match self.server.load_with(id, LoadPriority::Critical) {
             Ok(reflections) => Some(reflections),
             Err(error) => {
                 tracing::error!(target: LOG_TARGET, %error, "a zone's reflection probes can't be asked for");
+                if let Some(names) = &mut self.zone_names {
+                    names.absent = Some(self.server.pack_changes());
+                }
                 None
             }
         });
         self.zone_field.take(foliage, meshes, atlases, far);
         self.zone_field.zone_on_stage = true;
         self.select_zone_grid(grid);
-        self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         self.gpu.covered_show = true;
         self.zone_sky = sky;
+        self.replace_reflections(reflections);
+        // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
+        // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
+        self.install_water(water);
+        self.gpu.give_back = GiveBack::Arrived;
+    }
+
+    /// Wants `reflections` shown in place of the zone on stage's, which go from the server now and from the renderer at
+    /// the next update, though their pack stays mounted: it holds one zone's keys at a time (M6 E4).
+    fn replace_reflections(&mut self, reflections: Option<Handle<ReflectionProbes>>) {
+        self.gpu.want_reflections(reflections.as_ref().map(Handle::id));
         if let Some(left) = std::mem::replace(&mut self.zone_reflections, reflections) {
             let id = left.id();
             drop(left);
@@ -3680,10 +3747,6 @@ impl Content {
                 self.server.unload(id);
             }
         }
-        // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
-        // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
-        self.install_water(water);
-        self.gpu.give_back = GiveBack::Arrived;
     }
 
     /// Publish a direct load's or a trip's water only once all required assets have arrived.
@@ -3697,8 +3760,154 @@ impl Content {
         self.gpu.water_changed = true;
     }
 
-    pub(crate) fn watch_water(&mut self, zone: &Handle<Zone>) {
+    /// Follows `zone`, of pack `pack`, which a trip is bringing on stage, as its cook changes: its water, and what it
+    /// names of its look and ground.
+    pub(crate) fn watch_zone(&mut self, zone: &Handle<Zone>, pack: &str) {
         self.water_source = Some(WaterSource::read(zone, &self.server));
+        self.zone_names = Some(ZoneNames::read(zone, pack, &self.server));
+    }
+
+    /// Follows a recook of the zone on stage to what it names now: another probe grid, sky material, set of reflection
+    /// probes, foliage or terrain, or none where it named one. Its cells, far trees and water follow it themselves, as
+    /// does a new version of any of these under the same ID. Each takes the last one's place once it's in and what it
+    /// draws through is built; one in no pack, or that doesn't load, leaves the last until a later pack brings it. The
+    /// foliage alone goes at once, since the recooked zone's sets number the next one's kinds. Allocates nothing while
+    /// nothing changed.
+    fn follow_zone_names(&mut self, renderer: &mut Renderer) {
+        let Some(mut names) = self.zone_names.take() else { return };
+        let (version, packs) = (self.server.generation(&names.zone), self.server.pack_changes());
+        if names.seen != version || names.absent.is_some_and(|at| at != packs) {
+            self.ask_zone_names(&mut names, version);
+        }
+        self.take_zone_names(&mut names, renderer);
+        self.zone_names = Some(names);
+    }
+
+    /// Reads what `names`' zone names at `version`, and asks for what isn't on stage.
+    fn ask_zone_names(&mut self, names: &mut ZoneNames, version: u32) {
+        let Some(zone) = self.server.get(&names.zone) else { return };
+        let presentation = &zone.presentation;
+        let probes = presentation.probes.as_ref().copied().filter(|_| self.probe_grids);
+        let sky = presentation.sky.as_ref().copied();
+        let reflections = presentation.reflections.as_ref().copied().filter(|_| self.reflection_probes);
+        let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
+        let mut draws = self.zone_draws(&names.pack, zone, self.zone_air(presentation));
+        if let Some(last) = &self.zone_drawn {
+            // Its water changes apart ([`Self::follow_zone_water`]).
+            (draws.water, draws.ocean, draws.ice) = (last.water, last.ocean, last.ice);
+        }
+        self.arrive_zone_draws(draws);
+        (names.seen, names.warmed) = (version, None);
+        // A walk's prints read the zone's own field and its surfaces' kinds.
+        self.ground_again = Some(GroundBuild::default());
+        let mut absent = false;
+        names.probes = Renamed::ask(&mut self.server, self.zone_probes.as_ref(), probes, &mut absent);
+        names.sky = Renamed::ask(&mut self.server, self.zone_sky.as_ref(), sky, &mut absent);
+        names.reflections =
+            Renamed::ask(&mut self.server, self.zone_reflections.as_ref(), reflections, &mut absent);
+        let held = self.zone_field.foliage().map(|(foliage, _)| foliage.id());
+        names.foliage = None;
+        if held != foliage {
+            names.foliage = foliage.and_then(|id| asked(&mut self.server, id, &mut absent));
+            self.zone_field.replace_foliage(None);
+        }
+        let terrain = match self.ground {
+            ZoneGround::Terrain => ZoneTerrain::ask(&mut self.server, &names.zone, LoadPriority::High),
+            ZoneGround::Meshes => Ok(None),
+        };
+        names.terrain = match terrain {
+            Ok(None) if self.zone_terrain.is_none() => None,
+            Ok(Some(next)) if self.zone_terrain.as_ref().is_some_and(|last| last.same_as(&next)) => None,
+            Ok(next) => Some(Renamed { next, failed: false }),
+            Err(error) => {
+                let zone = names.zone.id();
+                tracing::warn!(target: LOG_TARGET, %zone, error, "a recooked zone keeps its last terrain");
+                absent = true;
+                None
+            }
+        };
+        names.absent = absent.then(|| self.server.pack_changes());
+    }
+
+    /// Puts what `names`' zone names since its recook on stage, each once it's in.
+    fn take_zone_names(&mut self, names: &mut ZoneNames, renderer: &mut Renderer) {
+        let ZoneNames { probes, sky, reflections, foliage, terrain, warmed, .. } = names;
+        let looks = probes.is_some() || sky.is_some() || reflections.is_some();
+        if !looks && foliage.is_none() && terrain.is_none() {
+            return;
+        }
+        let request = match (*warmed, &self.zone_drawn) {
+            (Some(request), _) if renderer.owns_warm_up(request) => request,
+            (_, Some(draws)) => *warmed.insert(renderer.warm(draws)),
+            (_, None) => return,
+        };
+        if !renderer.is_warm(request) {
+            return;
+        }
+        if let Some(foliage) = foliage.take() {
+            self.zone_field.replace_foliage(Some(foliage));
+        }
+        let server = &self.server;
+        let state = |handle: &Handle<ProbeGrid>| server.state(handle);
+        if let Some(probes) = Renamed::take(probes, "probe grid", state) {
+            self.select_zone_grid(probes);
+        }
+        let server = &self.server;
+        if let Some(sky) = Renamed::take(sky, "sky material", |handle| server.state(handle)) {
+            self.zone_sky = sky;
+        }
+        if let Some(reflections) =
+            Renamed::take(reflections, "reflection probes", |handle| server.state(handle))
+        {
+            self.gpu.covered_show = false;
+            self.replace_reflections(reflections);
+        }
+        let server = &self.server;
+        if let Some(terrain) = Renamed::take(terrain, "terrain", |terrain| terrain.state(server)) {
+            self.replace_terrain(terrain);
+        }
+    }
+
+    /// Stands `terrain` in place of the zone on stage's, whose recook lays it otherwise, or none: what brushes pushed
+    /// live stays on the cells both have, the meshes that stood in for the last ground, or stand in for this, are
+    /// placed again, and its grass and footsteps' layers are made again.
+    fn replace_terrain(&mut self, mut terrain: Option<ZoneTerrain>) {
+        let last = self.zone_terrain.take();
+        if let Some(terrain) = &mut terrain {
+            terrain.read_stand_ins(&self.server);
+            terrain.take_stand_ins_moved();
+        }
+        let undrawn = |terrain: &Option<ZoneTerrain>| {
+            terrain.as_ref().map_or_else(Vec::new, |terrain| terrain.stand_ins().to_vec())
+        };
+        self.stand_ins_moved |= undrawn(&terrain) != undrawn(&last);
+        #[cfg(any(feature = "dev", feature = "tools"))]
+        if let (Some(terrain), Some(last)) = (&mut terrain, last) {
+            terrain.take_live(last);
+        }
+        self.zone_terrain = terrain;
+        self.terrain_changed();
+    }
+
+    /// The zone on stage's terrain has a later version, or gave way to another: its grass is made again on it, and the
+    /// layers its footsteps read.
+    fn terrain_changed(&mut self) {
+        #[cfg(any(feature = "dev", feature = "tools"))]
+        if let Some(terrain) = &self.zone_terrain {
+            self.zone_field.terrain_pushed(terrain.pushed().clone(), &[]);
+        }
+        self.zone_field.terrain_reloaded();
+        self.ground_again = Some(GroundBuild::default());
+    }
+
+    /// The layers footsteps read on the zone on stage's terrain, once they're built again from a later version of it:
+    /// `None` while there are none new, and none inside it for a zone that names no layer's kind now.
+    pub(crate) fn take_ground_again(&mut self) -> Option<Option<Arc<sapphire_zone::GroundLayers>>> {
+        let build = self.ground_again.as_mut()?;
+        if self.zone_terrain.as_ref().is_some_and(|terrain| !build.follow(terrain, &self.server)) {
+            return None;
+        }
+        self.ground_again.take().map(|mut built| built.take())
     }
 
     pub(crate) fn water_volumes(&self) -> &[CookedWaterVolume] {
@@ -3725,11 +3934,14 @@ impl Content {
                 return;
             }
             let version = self.server.generation(&source.zone);
+            if source.absent.is_some_and(|id| self.server.contains(id)) {
+                source.seen = None;
+            }
             if source.seen != Some(version) {
                 let Some(zone) = self.server.get(&source.zone) else { return };
                 let volumes = WaterSource::volumes(zone);
                 source.seen = Some(version);
-                source.pending = None;
+                (source.pending, source.absent) = (None, None);
                 source.blocked = true;
                 if source.pinned && volumes != source.volumes {
                     tracing::warn!(target: LOG_TARGET, zone = %source.zone.id(), "water physics changed, restart the fight to take the new water");
@@ -3742,10 +3954,14 @@ impl Content {
                 let inventory = PipelineInventory { water: water_pass, ocean, ice, ..Default::default() };
                 match ComingWater::ask(&mut self.server, (&water, sea), twin, LoadPriority::High) {
                     Ok(next) => {
-                        source.pending = Some(WaterChange { next, volumes, inventory, request: None })
+                        source.pending =
+                            Some(WaterChange { next, volumes, inventory, request: None, failed: false })
                     }
                     Err(error) => {
-                        tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water")
+                        tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water");
+                        let bodies = water.iter().flat_map(|body| [Some(body.mesh), body.look.material]);
+                        let sea = sea.iter().flat_map(|(sea, _)| [sea.material, sea.coast]);
+                        source.absent = bodies.chain(sea).flatten().find(|&id| !self.server.contains(id));
                     }
                 }
             }
@@ -3761,8 +3977,10 @@ impl Content {
                 }
                 match change.next.follow(&self.server) {
                     Err(error) => {
-                        tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water");
-                        source.pending = None;
+                        if !std::mem::replace(&mut change.failed, true) {
+                            tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water");
+                        }
+                        return;
                     }
                     Ok(true) if renderer.is_warm(request) => {
                         let change = source.pending.take().expect("the replacement just finished");
@@ -3775,7 +3993,10 @@ impl Content {
                         source.volumes = change.volumes;
                         self.install_water(change.next);
                     }
-                    _ => return,
+                    Ok(_) => {
+                        change.failed = false;
+                        return;
+                    }
                 }
             }
             if self.water_source.as_ref().is_some_and(|source| source.blocked) {
@@ -3897,12 +4118,12 @@ impl Content {
     /// Gives the renderer the zone on stage's terrain once it's in, again for a new version or a new renderer, or
     /// takes the last zone's off (the `terrain` module).
     /// A later version of the terrain (a cooked pack landing as the game runs) makes the zone's grass again on it
-    /// (M6 W14d).
+    /// (M6 W14d), and the layers its footsteps read ([`Self::take_ground_again`]).
     fn follow_terrain(&mut self, renderer: &mut Renderer) {
         match &mut self.zone_terrain {
             Some(terrain) => {
                 if terrain.follow(&mut self.server, renderer) {
-                    self.zone_field.terrain_reloaded();
+                    self.terrain_changed();
                 }
             }
             None if renderer.has_terrain() => {
@@ -3915,8 +4136,9 @@ impl Content {
     }
 
     /// Whether the zone on stage's reflection probes are whole on the renderer (M6 E4): shown, and every probe
-    /// composed since, or none are wanted, or they can't come (their load failed). A trip's arrival holds its
-    /// wipe until they are ([`crate::scene::Scene::zone_arrived`]), so it never opens on a set half made.
+    /// composed since, or none are wanted, or they can't come (their load failed, or the renderer refused them). A
+    /// trip's arrival holds its wipe until they are ([`crate::scene::Scene::zone_arrived`]), so it never opens on a
+    /// set half made.
     #[must_use]
     pub fn reflections_whole(&self) -> bool {
         let Some(wanted) = self.gpu.wanted_reflections else { return true };
@@ -3924,7 +4146,24 @@ impl Content {
             .zone_reflections
             .as_ref()
             .is_some_and(|reflections| matches!(self.server.state(reflections), LoadState::Failed(_)));
-        failed || (self.gpu.shown_reflections == Some(wanted) && self.gpu.reflections_whole)
+        failed
+            || self.gpu.reflections_refused()
+            || (self.gpu.shown_reflections == Some(wanted) && self.gpu.reflections_whole)
+    }
+
+    /// Takes the reflection probes shown from `renderer` under the content, so it's refused as it shows them again.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn lose_shown_reflections(&mut self, renderer: &mut Renderer) {
+        let shown = self.gpu.shown_reflections.take().and_then(|id| self.gpu.reflections.get(&id));
+        renderer.free_reflection_probes(shown.expect("a set is shown").object.0);
+    }
+
+    /// Hides the reflection probes shown as a `renderer` short of memory leaves them, refused though they're whole.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn refuse_shown_reflections(&mut self, renderer: &mut Renderer) {
+        let shown = self.gpu.shown_reflections.take().and_then(|id| self.gpu.reflections.get(&id));
+        self.gpu.refused_reflections = shown.map(|held| (held.slot, held.generation));
+        renderer.set_reflection_probes(None).expect("hidden");
     }
 
     /// The zone on stage's sky material on the renderer, once it's there: what the sky draws with in place of the
@@ -4043,6 +4282,9 @@ impl Content {
         self.zone_water_materials = Vec::new();
         self.zone_twin = Vec::new();
         self.water_source = None;
+        self.zone_names = None;
+        self.ground_again = None;
+        self.stand_ins_moved = false;
         self.gpu.water_looks = HashMap::new();
         self.gpu.zone_sea = None;
         self.gpu.water_changed = true;
@@ -4124,6 +4366,7 @@ impl Content {
         }
         self.take_zone_ground(source, water, foliage, renderer, gpu)?;
         self.layout_zone = true;
+        self.zone_names = None;
         // A still view's grass is placed whole at once, as a capture's settles.
         self.zone_field.grass_chunks = u32::MAX;
         for ((coord, _), set) in cells.into_iter().zip(&sets) {
@@ -4186,9 +4429,11 @@ impl Content {
     }
 
     /// Whether the meshes the zone places undrawn moved since the last call: its terrain refused, or a version taken
-    /// after one was (M6 W13a). The stage places the zone's cells again if so.
+    /// after one was (M6 W13a), or another terrain or none in its place since a recook. The stage places the zone's
+    /// cells again if so.
     pub(crate) fn take_zone_stand_ins_moved(&mut self) -> bool {
-        self.zone_terrain.as_mut().is_some_and(ZoneTerrain::take_stand_ins_moved)
+        let replaced = std::mem::take(&mut self.stand_ins_moved);
+        self.zone_terrain.as_mut().is_some_and(ZoneTerrain::take_stand_ins_moved) || replaced
     }
 
     /// [`Self::streaming_parts`] with the meshes a zone places undrawn, sorted: the stand-ins its terrain's tiles
@@ -5777,7 +6022,7 @@ impl Content {
     pub fn keep_renderer(&mut self, previous: RendererAssets) {
         self.gpu = previous.0;
         let server = &self.server;
-        self.gpu.take_stale(|id| server.is_resident(id));
+        self.gpu.take_stale(|slot| server.is_live(slot));
         self.server.reupload_all();
     }
 
@@ -6606,7 +6851,7 @@ pub(crate) mod new_renderer_tests {
 }
 
 #[cfg(all(test, feature = "dev"))]
-mod tests {
+pub(crate) mod tests {
     use sapphire_anim::{ClipSource, Joint, JointTransform};
     use sapphire_assets::material::AnimeCharacterMaterial;
     use sapphire_assets::mesh::{
@@ -6723,6 +6968,11 @@ mod tests {
     /// The first pack, with `graph` naming `clip`.
     fn pack_of_graph(x: f32, extra: usize, graph: GraphProgram, clip: AssetId, recovery: u32) -> Vec<u8> {
         write_pack(pack_assets(x, extra, graph, clip, recovery)).expect("a pack")
+    }
+
+    /// The test character's assets, its mesh and its graph, for a zone's crowd of it.
+    pub(crate) fn crowd() -> (Vec<PackAsset>, AssetId, AssetId) {
+        (pack_assets(0.0, 0, swing_graph(5), SWING, 0), MESH, GRAPH)
     }
 
     /// What [`pack_of_graph`] packs.
@@ -8111,6 +8361,52 @@ mod tests {
         assert!(content.mesh_copy(PART).is_none());
         let _again = content.hold::<Mesh>(PART, renderer, gpu).unwrap();
         assert!(content.mesh_copy(PART).is_some());
+    }
+
+    /// What's unloaded while another renderer is tried, and asked for again there, is another asset under its ID: the
+    /// renderer kept gives back its copy of the last one, though the new one doesn't load.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_renderer_kept_after_a_trial_gives_back_what_was_loaded_anew_during_it() {
+        use sapphire_assets::mesh::SlotMaterial;
+        let mut assets: Vec<PackAsset> = split_texture_assets(&[10, 20, 30], 1);
+        assets.retain(|asset| asset.id != MESH);
+        let mut part = triangle(0.0);
+        part.materials[0].material = SlotMaterial::Asset(SPLIT_MATERIAL);
+        let part = part.to_cooked().expect("cooked");
+        assets.push(packed_with(PART, AssetKind::Mesh, &part, vec![SPLIT_MATERIAL]));
+        assets.push(packed(MESH, AssetKind::Mesh, &triangle(0.0).to_cooked().expect("cooked")));
+        let mut stage =
+            Stage::over_pack_with(write_pack(assets).expect("a pack"), |_, _, _, mesh, bounds| {
+                Scene::with_character(mesh, bounds, false)
+            });
+        stage.frame();
+        let without = (stage.renderer.stats().meshes, stage.renderer.stats().materials);
+        let Stage { content, renderer, gpu, .. } = &mut stage;
+        let part = content.hold::<Mesh>(PART, renderer, gpu).expect("loads");
+        assert!(content.texture_bytes() > 0);
+
+        let kept = content.renderer_rebuilt();
+        let mut trial = Renderer::new(gpu, FORMAT, RenderSettings::default()).expect("renderer");
+        content.server.finish(&part, |upload| content.gpu.upload(upload, &mut trial, gpu)).expect("loads");
+        drop(part);
+        content.trim();
+        assert!(!content.is_resident(PART) && !content.is_resident(SPLIT));
+        let part = content.server.load::<Mesh>(PART).expect("its pack holds it");
+        content.server.finish(&part, |_| Err("out of memory".into())).expect_err("refused");
+        assert!(content.is_resident(PART) && content.is_resident(SPLIT));
+
+        content.keep_renderer(kept);
+        assert_eq!(content.texture_bytes(), 0);
+        for _ in 0..8 {
+            stage.frame();
+        }
+        let stats = stage.renderer.stats();
+        assert_eq!((stats.meshes, stats.materials), without, "{stats:?}");
+        // Loaded at last, it's all there again.
+        let Stage { content, renderer, gpu, .. } = &mut stage;
+        let _part = content.hold::<Mesh>(PART, renderer, gpu).expect("loads");
+        assert!(content.texture_bytes() > 0 && content.mesh_on_renderer(PART).is_some());
     }
 
     #[test]
@@ -9742,6 +10038,11 @@ mod tests {
     /// A pack with the mannequin character drawn through a material that binds [`SPLIT`], cooked as a tail
     /// and `above` levels above it, its levels [`split_levels`]`(shades)`.
     fn split_texture_pack(shades: &[u8], above: u32) -> Vec<u8> {
+        write_pack(split_texture_assets(shades, above)).expect("a pack")
+    }
+
+    /// What [`split_texture_pack`] packs.
+    fn split_texture_assets(shades: &[u8], above: u32) -> Vec<PackAsset> {
         use sapphire_assets::mesh::SlotMaterial;
         use sapphire_assets::texture::{Texture, TextureDesc, TextureFormat};
         let levels = split_levels(shades);
@@ -9791,7 +10092,7 @@ mod tests {
         mesh.materials[0].material = SlotMaterial::Asset(SPLIT_MATERIAL);
         let bytes = mesh.to_cooked().expect("cooked");
         assets.push(packed_with(MESH, AssetKind::Mesh, &bytes, vec![SPLIT_MATERIAL]));
-        write_pack(assets).expect("a pack")
+        assets
     }
 
     impl Stage {
@@ -9859,6 +10160,102 @@ mod tests {
             self.source.insert(PACK, pack);
             self.content.remount(PACK).expect("the new pack");
         }
+
+        /// The pack re-cooked as `pack`, as live link pushes it.
+        #[cfg(feature = "dev")]
+        fn push_as(&mut self, pack: Vec<u8>) {
+            use sapphire_livelink::{Client, LinkMode, LiveLink, Push};
+            let mode = LinkMode::Listen(([127, 0, 0, 1], 0).into());
+            let link = LiveLink::start(mode, self.content.live_packs()).expect("a link");
+            let address = link.address();
+            let tool = std::thread::spawn(move || {
+                Client::connect(address).expect("a device").push_pack(PACK, &pack).expect("the new pack")
+            });
+            while !tool.is_finished() {
+                match link.poll() {
+                    Some(Push::Pack { pack, reply }) => {
+                        let outcome = self.content.apply_pack(pack).expect("the new pack");
+                        reply.reply(sapphire_livelink::protocol::ReplyBody::PackApplied(outcome));
+                    }
+                    Some(_) => panic!("the tool only pushes a pack"),
+                    None => std::thread::sleep(std::time::Duration::from_millis(1)),
+                }
+            }
+            tool.join().expect("the tool");
+        }
+    }
+
+    /// A level a cook left out keeps its texture under it; the cook that brings it back, the tail as it was, raises it.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_texture_level_mended_alone_raises_its_texture() {
+        texture_level_mended_by(Stage::recook_as);
+    }
+
+    /// The same, the later cook pushed over live link rather than read from its file.
+    #[cfg(feature = "dev")]
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_texture_level_mended_by_a_push_raises_its_texture() {
+        texture_level_mended_by(Stage::push_as);
+    }
+
+    fn texture_level_mended_by(land: impl Fn(&mut Stage, Vec<u8>)) {
+        let shades = [10, 20, 30, 40];
+        let without = |level| {
+            let whole = split_texture_assets(&shades, 2);
+            let left = whole.into_iter().filter(|asset| asset.id != TextureLevel::id(SPLIT, level));
+            write_pack(left.collect()).expect("a pack")
+        };
+        let mut stage = Stage::split_texture(&shades, 2);
+        stage.content.set_texture_streaming(true);
+        stage.recook_as(without(0));
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frames_until(|stage| stage.split_top() == (1, 2));
+        for _ in 0..3 {
+            stage.frame();
+        }
+        assert_eq!(stage.split_top(), (1, 2), "level 0 is in no pack");
+        land(&mut stage, split_texture_pack(&shades, 2));
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
+    }
+
+    /// The same, the level in the first pack's table but its block corrupt: the repaired copy has the same table.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_texture_level_in_a_repaired_copy_of_its_pack_raises_its_texture() {
+        use sapphire_assets::pack::PackReader;
+        let shades = [10, 20, 30, 40];
+        let whole = split_texture_pack(&shades, 2);
+        let mut bad = whole.clone();
+        let reader = PackReader::new(&whole).expect("a pack");
+        let level = reader.toc().find(TextureLevel::id(SPLIT, 0)).expect("held");
+        bad[reader.toc().blocks(level)[0].offset as usize] ^= 1;
+        let mut stage =
+            Stage::over_pack_with(bad, |_, _, _, mesh, bounds| Scene::with_character(mesh, bounds, false));
+        stage.content.set_texture_streaming(true);
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frames_until(|stage| stage.split_top() == (1, 2));
+        for _ in 0..3 {
+            stage.frame();
+        }
+        assert_eq!(stage.split_top(), (1, 2), "level 0 is corrupt");
+        stage.recook_as(whole);
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
+    }
+
+    /// The same, the level in a pack mounted later.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_texture_level_in_a_pack_mounted_later_raises_its_texture() {
+        texture_level_mended_by(|stage, whole| {
+            use sapphire_assets::pack::PackReader;
+            let id = TextureLevel::id(SPLIT, 0);
+            let bytes = PackReader::new(&whole).expect("a pack").read(id).expect("the level");
+            let level = packed_with(id, AssetKind::TextureLevel, &bytes, vec![SPLIT]);
+            stage.source.insert("levels", write_pack(vec![level]).expect("a pack"));
+            stage.content.mount_pack("levels").expect("mounts");
+        });
     }
 
     #[test]
@@ -9893,6 +10290,38 @@ mod tests {
         assert_eq!(stage.content.texture_levels().collect::<Vec<_>>(), before);
         stage.content.gpu.unload(Unloaded { id: SPLIT, kind: AssetKind::Texture, slot: current });
         assert!(stage.content.texture_top(SPLIT).is_none());
+    }
+
+    /// Levels let go of while they load can't be unloaded yet, so they still arrive. Wanted again as they do, they
+    /// raise the texture without having been asked for again, and a later lower must still give them back: kept, the
+    /// server counts them against the pool with nothing drawn from them.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn levels_let_go_of_while_loading_and_wanted_as_they_land_go_back_at_the_next_lower() {
+        let mut stage = Stage::split_texture(&[10, 20, 30, 40], 2);
+        stage.content.set_texture_streaming(true);
+        let held = stage.content.server.in_use(AssetKind::Texture);
+        // Asked for, and let go of before the server has applied either read.
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frame();
+        stage.content.want_texture_top(SPLIT, Some(2));
+        let content = &mut stage.content;
+        content.gpu.follow_levels(&mut content.server, &mut stage.renderer, false);
+        assert!(stage.content.gpu.levels.waiting().is_empty(), "both let go of");
+        while stage.content.server.wait(std::time::Duration::from_secs(10)) {}
+        // Wanted again in the frame that uploads them.
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
+        stage.content.want_texture_top(SPLIT, Some(2));
+        stage.frames_until(|stage| stage.split_top() == (2, 2));
+        stage.frame();
+        for level in 0..2 {
+            assert!(
+                !stage.content.server.is_resident(TextureLevel::id(SPLIT, level)),
+                "level {level} went back"
+            );
+        }
+        assert_eq!(stage.content.server.in_use(AssetKind::Texture), held);
     }
 
     /// M5 M4: a material is ready, and draws, once its texture's tail is, and the stage raises the texture to
@@ -10709,12 +11138,105 @@ pub(crate) type ComingFoliage = (
     Option<Handle<ScatterSet>>,
 );
 
+/// The zone on stage, and what a recook of it names in place of what's on stage, on its way
+/// ([`Content::follow_zone_names`]).
+struct ZoneNames {
+    zone: Handle<Zone>,
+    /// Its pack, whose meshes' keys what it draws through starts from.
+    pack: String,
+    /// The version of it last read.
+    seen: u32,
+    /// [`AssetServer::pack_changes`] when it named something no pack held, so it's read again once a pack changes.
+    absent: Option<u64>,
+    probes: Option<Renamed<Handle<ProbeGrid>>>,
+    sky: Option<Renamed<Handle<Material>>>,
+    reflections: Option<Renamed<Handle<ReflectionProbes>>>,
+    foliage: Option<Handle<Foliage>>,
+    terrain: Option<Renamed<ZoneTerrain>>,
+    /// What it draws through now, warming up for them off the frame.
+    warmed: Option<WarmUpRequest>,
+}
+
+impl ZoneNames {
+    /// `zone`, of pack `pack`, as it is now: what's on stage is what it names.
+    fn read(zone: &Handle<Zone>, pack: &str, server: &AssetServer) -> Self {
+        Self {
+            zone: zone.clone(),
+            pack: pack.to_owned(),
+            seen: server.generation(zone),
+            absent: None,
+            probes: None,
+            sky: None,
+            reflections: None,
+            foliage: None,
+            terrain: None,
+            warmed: None,
+        }
+    }
+}
+
+/// What a recooked zone names in place of what's on stage, or that it names none.
+struct Renamed<T> {
+    next: Option<T>,
+    /// It failed to load, which is logged. It stays held, so the server loads it again from a later pack.
+    failed: bool,
+}
+
+impl<T: Asset> Renamed<Handle<T>> {
+    /// Asks for `wanted` in place of `held`: `None` if it's what's held, or in no pack (`absent` then says so).
+    fn ask(
+        server: &mut AssetServer,
+        held: Option<&Handle<T>>,
+        wanted: Option<AssetId>,
+        absent: &mut bool,
+    ) -> Option<Self> {
+        if held.map(Handle::id) == wanted {
+            return None;
+        }
+        let next = wanted.map(|id| asked(server, id, absent));
+        if matches!(next, Some(None)) { None } else { Some(Self { next: next.flatten(), failed: false }) }
+    }
+}
+
+impl<T> Renamed<T> {
+    /// Takes `waiting`'s, once `state` says it's in: `Some(None)` where the zone names none now.
+    fn take(waiting: &mut Option<Self>, what: &str, state: impl Fn(&T) -> LoadState) -> Option<Option<T>> {
+        let renamed = waiting.as_mut()?;
+        match renamed.next.as_ref().map_or(LoadState::Ready, state) {
+            LoadState::Ready => waiting.take().map(|renamed| renamed.next),
+            LoadState::Loading => {
+                renamed.failed = false;
+                None
+            }
+            LoadState::Failed(error) => {
+                if !std::mem::replace(&mut renamed.failed, true) {
+                    tracing::warn!(target: LOG_TARGET, %error, "a recooked zone keeps its last {what}");
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Asks for asset `id` a recooked zone names; one in no pack is warned of, and `absent` set.
+fn asked<T: Asset>(server: &mut AssetServer, id: AssetId, absent: &mut bool) -> Option<Handle<T>> {
+    let asked = server.load_with(id, LoadPriority::High);
+    asked
+        .inspect_err(|error| {
+            tracing::warn!(target: LOG_TARGET, %error, "what a recooked zone names can't be asked for");
+            *absent = true;
+        })
+        .ok()
+}
+
 /// Source generation read for the current zone or editor layout, and an in-flight replacement.
 struct WaterSource {
     zone: Handle<Zone>,
     seen: Option<u32>,
     volumes: Vec<CookedWaterVolume>,
     pending: Option<WaterChange>,
+    /// The asset no pack held when the replacement was asked for: it's asked for again once one does.
+    absent: Option<AssetId>,
     blocked: bool,
     pinned: bool,
 }
@@ -10724,6 +11246,8 @@ struct WaterChange {
     volumes: Vec<CookedWaterVolume>,
     inventory: PipelineInventory,
     request: Option<WarmUpRequest>,
+    /// Part of it failed, which is logged. It stays held, so the server loads that part again from a later pack.
+    failed: bool,
 }
 
 impl WaterSource {
@@ -10733,6 +11257,7 @@ impl WaterSource {
             seen: Some(server.generation(zone)),
             volumes: Self::volumes(server.get(zone).expect("the installed zone is ready")),
             pending: None,
+            absent: None,
             blocked: false,
             pinned: false,
         }

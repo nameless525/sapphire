@@ -564,6 +564,8 @@ struct TripHolds {
 #[derive(Clone, Default)]
 struct RoomLook {
     grid: Option<Vec<f32>>,
+    /// Its grid has more bricks than a renderer lights ([`too_large_grid`]).
+    grid_too_large: bool,
     sky: bool,
     day: bool,
     /// Its light rigs' document text, if it names any.
@@ -589,6 +591,14 @@ struct RoomLook {
     /// Its pond names a water material its pack doesn't hold (M6 H7's review): a layout with its water fails to
     /// mount partway.
     lost_material: bool,
+    /// The water material a [`Self::lost_material`] pond names is in its pack after all: whole, or cut short.
+    found_material: Option<bool>,
+    /// Its crowd's posts, if it has a crowd (M5 C10); none stands for a section that doesn't read.
+    #[cfg(feature = "dev")]
+    crowd: Option<Option<u32>>,
+    /// Its crowd's one mesh is in no pack.
+    #[cfg(feature = "dev")]
+    lost_cast: bool,
     /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
     reflections: Option<u32>,
     /// Its fog volumes (M6 V2).
@@ -597,6 +607,26 @@ struct RoomLook {
     beams: bool,
     /// It has [`SyntheticZone::room_foliage`]'s plants (M6 G2d).
     foliage: bool,
+    /// The grid, sky material, reflection probes and terrain it names are in no pack.
+    lost_names: bool,
+    /// Its tree's impostor atlas is in no pack.
+    lost_atlas: bool,
+    /// Its tree's impostor atlas doesn't read.
+    bad_atlas: bool,
+    /// All its [`Self::terrain`] is the second layer.
+    rock: bool,
+    /// Its [`Self::terrain`] stands a metre up at its cell's first sample.
+    spike: bool,
+    /// Its [`Self::terrain`] is all one kind of ground: its second layer names none.
+    one_kind: bool,
+    /// Its foliage has its tree alone, the grass kind left out: the same sets, cooked with another foliage.
+    tree_alone: bool,
+    /// Its foliage doesn't read.
+    bad_foliage: bool,
+    /// Its grass kind's mesh doesn't read.
+    bad_grass: bool,
+    /// Its grass kind's mesh is in no pack.
+    lost_grass: bool,
     /// With its plants, its far trees ([`SyntheticZone::room_far_trees`], M6 W16c).
     far_trees: bool,
     /// Its far trees named but in no pack (a stale or partial cook): a trip to it warns and arrives.
@@ -652,6 +682,22 @@ impl RoomLook {
         SyntheticZone::room_id(room).sub_asset("water material")
     }
 
+    /// Room `room`'s foliage without its grass kind ([`Self::tree_alone`]).
+    fn tree_alone(room: u32) -> sapphire_zone::foliage::Foliage {
+        use sapphire_zone::foliage::{CookedFoliageKind, Foliage, FoliageModel, ImpostorAtlas};
+        let tree = CookedFoliageKind {
+            id: sapphire_core::Name::new("tree").as_u64(),
+            name: "tree".to_owned(),
+            model: FoliageModel::Tree(SyntheticZone::room_foliage_mesh(room, 0)),
+            grass: false,
+            vine: false,
+            impostor: Some(ImpostorAtlas::of(SyntheticZone::room_foliage_id(room), "tree")),
+            shed: None,
+            palettes: 0,
+        };
+        Foliage { kinds: vec![tree], grass: String::new() }
+    }
+
     fn reflections_id(room: u32) -> AssetId {
         SyntheticZone::room_id(room).sub_asset("reflections")
     }
@@ -663,20 +709,20 @@ impl RoomLook {
     }
 
     /// A room's terrain (M6 W13c): one cell at the zone's origin, flat at 0, its −X half the first of two layers and
-    /// its +X half the second, each a white texel; and its field, which the simulation stands on. With `nature`,
-    /// its heights are the nature zone's land from [`NATURE_CORNER`] as its tiles hold them (M6 Z3's fall on its own
-    /// land).
-    fn terrain(cell_size: f32, nature: bool) -> (TerrainLayers, TerrainTile, CookedTerrainField) {
+    /// its +X half the second, each a white texel, as `look` changes them; and its field, which the simulation stands
+    /// on. With [`Self::nature_falls`], its heights are the nature zone's land from [`NATURE_CORNER`] as its tiles hold
+    /// them (M6 Z3's fall on its own land).
+    fn terrain(cell_size: f32, look: &Self) -> (TerrainLayers, TerrainTile, CookedTerrainField) {
         use sapphire_synthetic_zone::nature::land;
         let side = cell_size as u32 + 1;
         let mut file = TileFile::filled(side, Control::default(), [255; 4], 0, [0, 0]);
         for j in 0..side {
-            for i in side / 2..side {
+            for i in if look.rock { 0 } else { side / 2 }..side {
                 let index = file.index_of(i, j);
                 file.control[index] = Control { base: 1, ..Control::default() }.pack();
             }
         }
-        let range = if nature {
+        let range = if look.nature_falls {
             for j in 0..side {
                 for i in 0..side {
                     let index = file.index_of(i, j);
@@ -688,6 +734,9 @@ impl RoomLook {
         } else {
             HeightRange { min: 0.0, max: 1.0 }
         };
+        if look.spike {
+            file.heights[0] = u16::MAX;
+        }
         let field = CookedTerrainField::of_tiles(side, range, [(CellCoord { x: 0, z: 0 }, &file)]);
         let tile = TerrainTile::of(CellCoord { x: 0, z: 0 }, file, 1, [range.min, range.max], None);
         // A format the renderer reads, so a stage draws it (M6 W14c: a layout of the room stands it).
@@ -717,6 +766,25 @@ impl RoomLook {
         (layers, tile, field)
     }
 
+    /// `count` probes 4 m apart along a room's middle, each in a box of its own, black and shut to the sky.
+    fn reflection_probes(count: u32) -> ReflectionProbes {
+        let probe = |index: u32| {
+            let x = 4.0 * index as f32;
+            ReflectionProbe {
+                name: format!("probe {index}"),
+                position: [x, 1.5, 0.0],
+                parallax_min: [x - 2.0, 0.0, -2.0],
+                parallax_max: [x + 2.0, 3.0, 2.0],
+            }
+        };
+        ReflectionProbes {
+            size: REFLECTION_SIZE,
+            key_hours: vec![12.0],
+            probes: (0..count).map(probe).collect(),
+            texels: vec![0; count as usize * ReflectionProbes::cube_len(REFLECTION_SIZE)],
+        }
+    }
+
     /// The bytes of keys `probes` of the rooms' probes hold on a desktop renderer: six layers of one key each.
     fn reflection_key_bytes(probes: u32) -> u64 {
         u64::from(probes) * 6 * u64::from(REFLECTION_SIZE * REFLECTION_SIZE) * 8
@@ -726,7 +794,8 @@ impl RoomLook {
     fn assets(&self, zone: SyntheticZone, room: u32) -> (Vec<PackAsset>, impl FnOnce(&mut Zone) + use<>) {
         let mut assets = Vec::new();
         if let Some(hours) = &self.grid {
-            let bytes = probe_grid(hours).to_cooked().expect("a grid").into_vec();
+            let grid = if self.grid_too_large { too_large_grid(hours) } else { probe_grid(hours) };
+            let bytes = grid.to_cooked().expect("a grid").into_vec();
             let grid = Self::grid_id(room);
             assets.push(
                 PackAsset::encode(grid, AssetKind::ProbeGrid, Codec::Lz4, &bytes, Vec::new(), 3).unwrap(),
@@ -755,27 +824,57 @@ impl RoomLook {
                 PackAsset::encode(id, AssetKind::WaterMesh, Codec::Lz4, &bytes, Vec::new(), 3).unwrap(),
             );
         }
-        if let Some(count) = self.reflections {
-            // Probes 4 m apart along the room's middle, each in a box of its own, black and shut to the sky.
-            let probes = (0..count)
-                .map(|index| {
-                    let x = 4.0 * index as f32;
-                    ReflectionProbe {
-                        name: format!("probe {index}"),
-                        position: [x, 1.5, 0.0],
-                        parallax_min: [x - 2.0, 0.0, -2.0],
-                        parallax_max: [x + 2.0, 3.0, 2.0],
-                    }
-                })
-                .collect();
-            let texels = count as usize * ReflectionProbes::cube_len(REFLECTION_SIZE);
-            let probes = ReflectionProbes {
-                size: REFLECTION_SIZE,
-                key_hours: vec![12.0],
-                probes,
-                texels: vec![0; texels],
+        #[cfg(feature = "dev")]
+        if let Some(posts) = self.crowd {
+            use sapphire_zone::ambient::{ANYONE, CookedCastMember, CookedPost};
+            let (mut cast, mesh, graph) = crate::content::tests::crowd();
+            cast.retain(|asset| !self.lost_cast || asset.id != mesh);
+            assets.extend(cast);
+            let joint = |index: u32| format!("joint {index}");
+            let member = CookedCastMember {
+                name: "someone".to_owned(),
+                mesh,
+                head: joint(1),
+                feet: [joint(2), joint(3)],
             };
-            let bytes = probes.to_cooked().expect("it cooks").into_vec();
+            let post = |index: u32| CookedPost {
+                name: format!("post {index}"),
+                position: [8.0 + index as f32, 0.0, 8.0],
+                yaw: 0.0,
+                cast: ANYONE,
+                gestures: Vec::new(),
+                every: [5.0, 6.0],
+            };
+            let posts = posts.map(|posts| (0..posts).map(post).collect());
+            let bytes = posts.map_or_else(
+                || vec![0; 64],
+                |posts| {
+                    let crowd = sapphire_zone::Ambient {
+                        seed: 1,
+                        graph,
+                        cast: vec![member],
+                        posts,
+                        walks: Vec::new(),
+                    };
+                    crowd.to_cooked().expect("a crowd").into_vec()
+                },
+            );
+            let id = SyntheticZone::room_id(room).sub_asset(sapphire_zone::AMBIENT_PART);
+            assets
+                .push(PackAsset::encode(id, AssetKind::Ambient, Codec::Lz4, &bytes, Vec::new(), 3).unwrap());
+        }
+        if let Some(whole) = self.found_material {
+            let water = sapphire_assets::material::WaterMaterial::default();
+            let swizzles = [Swizzle::IDENTITY; sapphire_assets::material::WaterMaterial::TEXTURE_SLOTS.len()];
+            let material = Material::from_document(&water, &swizzles).expect("a water material");
+            let bytes = material.to_cooked().expect("it cooks").into_vec();
+            let bytes = if whole { &bytes[..] } else { &[0; 64] };
+            let id = Self::lost_material_id(room);
+            assets
+                .push(PackAsset::encode(id, AssetKind::Material, Codec::Lz4, bytes, Vec::new(), 3).unwrap());
+        }
+        if let Some(count) = self.reflections {
+            let bytes = Self::reflection_probes(count).to_cooked().expect("it cooks").into_vec();
             let id = Self::reflections_id(room);
             assets.push(
                 PackAsset::encode(id, AssetKind::ReflectionProbes, Codec::Lz4, &bytes, Vec::new(), 3)
@@ -783,7 +882,36 @@ impl RoomLook {
             );
         }
         let foliage = self.foliage.then(|| {
-            let (plants, foliage) = zone.room_foliage(room);
+            let (mut plants, foliage) = zone.room_foliage(room);
+            if self.tree_alone {
+                let id = foliage.foliage;
+                let bytes = Self::tree_alone(room).to_cooked().expect("a foliage").into_vec();
+                *plants.iter_mut().find(|asset| asset.id == id).expect("the room's foliage") =
+                    PackAsset::encode(id, AssetKind::Foliage, Codec::Lz4, &bytes, Vec::new(), 3).unwrap();
+            }
+            if self.bad_foliage {
+                let id = foliage.foliage;
+                *plants.iter_mut().find(|asset| asset.id == id).expect("the room's foliage") =
+                    PackAsset::encode(id, AssetKind::Foliage, Codec::None, &[0; 64], Vec::new(), 0).unwrap();
+            }
+            if self.bad_grass {
+                let id = SyntheticZone::room_foliage_mesh(room, 1);
+                *plants.iter_mut().find(|asset| asset.id == id).expect("the room's grass") =
+                    PackAsset::encode(id, AssetKind::Mesh, Codec::None, &[0; 64], Vec::new(), 0).unwrap();
+            }
+            if self.lost_grass {
+                plants.retain(|asset| asset.id != SyntheticZone::room_foliage_mesh(room, 1));
+            }
+            let atlas = SyntheticZone::room_foliage_id(room);
+            let atlas = sapphire_zone::foliage::ImpostorAtlas::of(atlas, "tree").albedo;
+            if self.lost_atlas {
+                plants.retain(|asset| asset.id != atlas);
+            }
+            if self.bad_atlas {
+                *plants.iter_mut().find(|asset| asset.id == atlas).expect("the room's atlas") =
+                    PackAsset::encode(atlas, AssetKind::Texture, Codec::None, &[0; 64], Vec::new(), 0)
+                        .unwrap();
+            }
             assets.extend(plants);
             // Its plants' meshes' key, listed as a cook lists every mesh's in its pack.
             let listed = LISTS_KEYS.sub_asset(&format!("foliage/{room}"));
@@ -798,7 +926,7 @@ impl RoomLook {
             id
         });
         let terrain = (self.terrain || self.nature_falls).then(|| {
-            let (layers, tile, field) = Self::terrain(SMALL.cell_size, self.nature_falls);
+            let (layers, tile, field) = Self::terrain(SMALL.cell_size, self);
             let (layers_id, tile_id) = Self::terrain_ids(room);
             let bytes = layers.to_cooked().expect("a table").into_vec();
             assets.push(
@@ -834,6 +962,15 @@ impl RoomLook {
                 .push(PackAsset::encode(id, AssetKind::Shelter, Codec::Lz4, &bytes, Vec::new(), 3).unwrap());
             CookedZoneShelter { texel: 1.0, cells: vec![CookedShelterCell { coord: [0, 0], tile: id }] }
         });
+        if self.lost_names {
+            let lost = [
+                Self::grid_id(room),
+                Self::sky_id(room),
+                Self::reflections_id(room),
+                Self::terrain_ids(room).0,
+            ];
+            assets.retain(|asset| !lost.contains(&asset.id));
+        }
         let look = self.clone();
         let dress = move |zone: &mut Zone| {
             zone.presentation.foliage = foliage;
@@ -849,7 +986,11 @@ impl RoomLook {
                     kinds: vec![kind("grass", None), kind("stone", look.prints.then_some(GRASS_PRINT))],
                     colliders: Vec::new(),
                     terrain: Some(0),
-                    layers: vec![CookedLayerSurface { layer: 1, surface: 1 }],
+                    layers: if look.one_kind {
+                        Vec::new()
+                    } else {
+                        vec![CookedLayerSurface { layer: 1, surface: 1 }]
+                    },
                 });
             }
             if let Some((volume, _)) = pond {
@@ -1168,6 +1309,18 @@ fn probe_grid(hours: &[f32]) -> ProbeGrid {
     }
 }
 
+/// [`probe_grid`]'s probes over so many bricks that relighting them takes more workgroups than a dispatch holds.
+fn too_large_grid(hours: &[f32]) -> ProbeGrid {
+    let bricks = [256, 256, 1];
+    let count = bricks[0] * bricks[1];
+    ProbeGrid {
+        bricks,
+        brick_table: (0..count).collect(),
+        brick_probes: (0..count).flat_map(|_| 0..BRICK_PROBES).collect(),
+        ..probe_grid(hours)
+    }
+}
+
 /// A boot's print that the snow fills (M6 V7), the rooms' grass's where a room's ground takes one.
 const GRASS_PRINT: sapphire_zone::Print = sapphire_zone::Print {
     shape: 0,
@@ -1221,7 +1374,7 @@ fn the_zone_walks_prints_go_by_the_layer_under_each_step() {
     let zone = server.load_with::<Zone>(SyntheticZone::room_id(0), LoadPriority::Critical).expect("loading");
     let read = server.finish_cpu(&zone, &|| Duration::from_secs(30)).expect("it loads");
     let presentation = &read.view().presentation;
-    let (_, tile, _) = RoomLook::terrain(SMALL.cell_size, false);
+    let (_, tile, _) = RoomLook::terrain(SMALL.cell_size, &RoomLook::default());
     let cooked = tile.to_cooked().expect("a tile");
     let layers = sapphire_zone::GroundLayers::of_tiles([TerrainTile::read(&cooked).expect("it reads")]);
     let layers = layers.expect("one tile");
@@ -1488,6 +1641,43 @@ fn a_new_renderer_draws_what_the_zone_had_placed() {
     let frame = walk.frame();
     assert!(frame.changed as u32 > cells.active, "all of it, sent again: {frame:?}");
     assert_eq!(walk.scene.stream_stats().expect("a zone is open").failed, 0);
+}
+
+/// A zone ready to arrive in isn't on a new renderer until its look has come to it again: its sky and its water, which
+/// nothing waits for as its meshes are finished there.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zone_coming_waits_for_its_look_on_a_new_renderer() {
+    let settings = small_settings();
+    let looks = [RoomLook::default(), RoomLook { sky: true, water: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.scene.prefetch_zone(room(1), settings);
+    let until_ready = |walk: &mut Walk| {
+        for _ in 0..100_000 {
+            if walk.scene.zone_load(room(1).zone) == ZoneLoad::Ready {
+                return;
+            }
+            walk.frame();
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        panic!("it never came: {:?}", walk.scene.zone_load(room(1).zone));
+    };
+    until_ready(&mut walk);
+
+    let _old = walk.content.renderer_rebuilt();
+    let mut renderer = Renderer::new(&walk.gpu, FORMAT, RenderSettings::default()).expect("renderer");
+    walk.content.character(&mut renderer, &walk.gpu).expect("the character");
+    walk.scene.set_zone_meshes(&mut walk.content, &mut renderer, &walk.gpu);
+    walk.renderer = renderer;
+    walk.scene.resend_instances();
+
+    let early = walk.scene.arrive_in_zone(room(1).zone, &mut walk.content);
+    assert!(early.is_none(), "arrived in with its look still to come to the renderer");
+    until_ready(&mut walk);
+    walk.scene.arrive_in_zone(room(1).zone, &mut walk.content).expect("it's ready");
+    assert!(walk.content.zone_sky_material().is_some(), "its sky came first");
 }
 
 #[test]
@@ -3620,6 +3810,381 @@ fn a_recooked_zone_on_stage_brings_its_look_again() {
     assert_eq!(walk.scene.time_of_day().timeline(), &stage_day, "a day left out gives the stage's back");
 }
 
+/// What of a zone's look and ground the stage has: its probe grid, sky material, reflection probes, terrain, footsteps'
+/// layers and plants.
+fn on_stage(walk: &Walk) -> [bool; 6] {
+    [
+        walk.renderer.stats().ambient.grid,
+        walk.content.zone_sky_material().is_some(),
+        !walk.content.reflection_hours().is_empty(),
+        walk.renderer.has_terrain(),
+        walk.scene.ground_layers().is_some(),
+        walk.renderer.stats().foliage_field.plants > 0,
+    ]
+}
+
+/// Remounts room 0 as `look` cooks it, and draws until `landed`.
+fn recook(walk: &mut Walk, source: &MemoryPackSource, look: &RoomLook, landed: impl Fn(&Walk) -> bool) {
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, look));
+    walk.content.remount(&room_pack(0)).expect("the new pack");
+    for _ in 0..5_000 {
+        walk.frame();
+        if landed(walk) {
+            return;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    panic!("the recook never landed: {:?}", on_stage(walk));
+}
+
+/// A recook that names a probe grid, sky material, reflection probes, terrain or foliage the zone on stage named none
+/// of brings each, one that names them no more takes each off, and those in no pack, and foliage that doesn't read,
+/// come with a later pack that holds them whole, the zone itself as it was. Nothing builds a pipeline on the frame's
+/// thread.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_zone_on_stage_has_what_it_names_now() {
+    let bare = RoomLook::default();
+    let full = RoomLook {
+        grid: Some(vec![6.0]),
+        sky: true,
+        reflections: Some(1),
+        terrain: true,
+        foliage: true,
+        ..RoomLook::default()
+    };
+    let lost = RoomLook { lost_names: true, ..full.clone() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&bare), no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.frame();
+    assert_eq!(on_stage(&walk), [false; 6]);
+    let built = walk.renderer.stats().pipelines.frame_thread_builds;
+    recook(&mut walk, &source, &full, |walk| on_stage(walk) == [true; 6]);
+    recook(&mut walk, &source, &bare, |walk| on_stage(walk) == [false; 6]);
+    recook(&mut walk, &source, &lost, |walk| on_stage(walk)[5]);
+    for _ in 0..20 {
+        walk.frame();
+    }
+    assert_eq!(on_stage(&walk), [false, false, false, false, false, true], "the rest is in no pack");
+    recook(&mut walk, &source, &bare, |walk| on_stage(walk) == [false; 6]);
+    let broken = RoomLook { bad_foliage: true, ..full.clone() };
+    recook(&mut walk, &source, &broken, |walk| on_stage(walk) == [true, true, true, true, true, false]);
+    for _ in 0..20 {
+        walk.frame();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!on_stage(&walk)[5], "its foliage doesn't read");
+    recook(&mut walk, &source, &full, |walk| on_stage(walk) == [true; 6]);
+    assert_eq!(
+        walk.renderer.stats().pipelines.frame_thread_builds,
+        built,
+        "{:?}",
+        walk.renderer.first_use_report()
+    );
+    walk.settle();
+    walk.field_follows_its_cells(0);
+}
+
+/// A recooked terrain's footsteps read its own layers, built again off the frame.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_terrain_brings_the_layers_its_footsteps_read() {
+    let look = RoomLook { terrain: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    let under = |walk: &Walk| walk.scene.ground_layers().and_then(|layers| layers.layer_at(4.0, 4.0));
+    assert_eq!(under(&walk), Some(0), "the meadow");
+    let rock = RoomLook { rock: true, ..look };
+    recook(&mut walk, &source, &rock, |walk| under(walk) == Some(1));
+}
+
+/// Raises the first sample of room 0's one cell of terrain to its height range's top, a metre, as a brush's push does.
+fn push_a_spike(walk: &mut Walk) {
+    use sapphire_livelink::protocol::{TerrainEdit, TileWrite, TileWrites};
+
+    let side = SMALL.cell_size as u32 + 1;
+    let heights = sapphire_zone::terrain::tile::channel_offsets(side)[2] as u32;
+    let write = TileWrite { at: heights, bytes: u16::MAX.to_le_bytes().to_vec() };
+    let tiles = vec![TileWrites { cell: [0, 0], writes: vec![write] }];
+    let edit = TerrainEdit { zone: room(0).zone, side, tiles };
+    walk.content.edit_terrain(&edit, &mut walk.renderer).expect("laid");
+}
+
+/// The first sample of room 0's terrain as it's drawn, and its height where a pushed cell holds it.
+fn spike(walk: &Walk) -> (u16, Option<Option<f32>>) {
+    let drawn = walk.renderer.terrain_tile([0, 0]).expect("its one cell").heights[0];
+    (drawn, walk.content.pushed_ground().and_then(|pushed| pushed.height_at(0.0, 0.0)))
+}
+
+/// Ground a brush pushed is the cook's again once a cook has it too and a later one changes it: its grass, footsteps
+/// and fights stand on what's drawn.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_later_cook_replaces_the_ground_a_brush_pushed() {
+    let look = RoomLook { terrain: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    push_a_spike(&mut walk);
+    let tile = walk.content.streaming_parts().0.load::<TerrainTile>(RoomLook::terrain_ids(0).1);
+    let tile = tile.expect("held");
+    let version = walk.content.version_of(&tile);
+    let caught_up = RoomLook { spike: true, ..look.clone() };
+    recook(&mut walk, &source, &caught_up, |walk| walk.content.version_of(&tile) > version);
+    walk.frame();
+    assert_eq!(spike(&walk), (u16::MAX, Some(Some(1.0))), "the cook has it too");
+    recook(&mut walk, &source, &look, |walk| spike(walk) == (0, None));
+}
+
+/// A recook that lays the zone's terrain anew, here naming no layer's kind and then naming one again, keeps what a
+/// brush pushed onto it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_terrain_laid_anew_keeps_what_a_brush_pushed() {
+    let look = RoomLook { terrain: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    push_a_spike(&mut walk);
+    for one_kind in [true, false] {
+        let recooked = RoomLook { one_kind, ..look.clone() };
+        recook(&mut walk, &source, &recooked, |walk| walk.scene.ground_layers().is_none() == one_kind);
+        walk.frame();
+        assert_eq!(spike(&walk), (u16::MAX, Some(Some(1.0))), "one kind: {one_kind}");
+    }
+}
+
+/// Reflection probes the renderer wouldn't show go on with the next good cook of them, and nothing waits meanwhile.
+#[test]
+#[ignore = "needs a GPU"]
+fn reflection_probes_the_renderer_refused_come_with_the_next_cook() {
+    let look = |count| RoomLook { reflections: Some(count), ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(1)], no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.content.lose_shown_reflections(&mut walk.renderer);
+    walk.frame();
+    assert!(walk.content.reflection_hours().is_empty(), "refused");
+    assert!(walk.content.reflections_whole(), "nothing to wait for");
+    // Another set takes the slot lost, so the next cook's is its own.
+    let other = RoomLook::reflection_probes(1).to_cooked().expect("it cooks");
+    let other = ReflectionProbes::read(&other).expect("it reads");
+    walk.renderer.upload_reflection_probes(other).expect("room for it");
+    recook(&mut walk, &source, &look(2), |walk| !walk.content.reflection_hours().is_empty());
+}
+
+/// Reflection probes the renderer refused are tried again as their zone is opened again: it may have been short of
+/// memory.
+#[test]
+#[ignore = "needs a GPU"]
+fn reflection_probes_the_renderer_refused_are_tried_again_as_their_zone_opens() {
+    let look = RoomLook { reflections: Some(1), ..RoomLook::default() };
+    let mut walk = Walk::dressed_rooms(SMALL, &[look], no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.content.refuse_shown_reflections(&mut walk.renderer);
+    walk.frame();
+    assert!(walk.content.reflection_hours().is_empty(), "not again while the zone stands");
+    let zone = SyntheticZone::room_id(0);
+    walk.content.begin_zone(zone, &room_pack(0), &mut walk.renderer, &walk.gpu).expect("it opens");
+    assert!(!walk.content.reflection_hours().is_empty(), "tried again");
+}
+
+/// A zone whose reflection probes were in no pack as it arrived has them once a later pack holds them.
+#[test]
+#[ignore = "needs a GPU"]
+fn reflection_probes_in_no_pack_come_with_a_later_one() {
+    let look = RoomLook { reflections: Some(1), lost_names: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    walk.settle();
+    assert!(walk.content.reflection_hours().is_empty(), "no pack holds them");
+    let whole = RoomLook { lost_names: false, ..look };
+    recook(&mut walk, &source, &whole, |walk| !walk.content.reflection_hours().is_empty());
+}
+
+/// A recook under a trip's wipe whose plant doesn't read holds the wipe no longer than it takes to fail.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_wipe_lifts_on_a_zone_whose_recooked_plants_failed() {
+    let look = RoomLook { foliage: true, tree_alone: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.trip(0, small_settings());
+    let bad = RoomLook { tree_alone: false, bad_grass: true, ..look };
+    recook(&mut walk, &source, &bad, |walk| {
+        let field = walk.renderer.stats().foliage_field;
+        field.kinds == 0
+    });
+    for _ in 0..200 {
+        walk.frame();
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(walk.renderer.stats().foliage_field.kinds, 0, "its grass didn't load");
+    assert!(walk.scene.zone_arrived(&walk.content), "nothing more is coming");
+}
+
+/// A tree whose impostor atlas is in no pack, or doesn't read, stands without it, and draws with it once a later pack
+/// holds it whole, its plants standing meanwhile.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_impostor_atlas_in_no_pack_or_broken_comes_with_a_later_one() {
+    for lost_atlas in [true, false] {
+        let look = RoomLook { foliage: true, lost_atlas, bad_atlas: !lost_atlas, ..RoomLook::default() };
+        let source = Arc::new(MemoryPackSource::new());
+        let mut walk =
+            Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+        walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+        walk.trip(0, small_settings());
+        walk.settle();
+        walk.frame();
+        let without = walk.renderer.stats().foliage_field;
+        assert!(without.kinds == 2 && without.plants > 0 && without.atlas_bytes == 0, "{without:?}");
+        let whole = RoomLook { lost_atlas: false, bad_atlas: false, ..look };
+        let stood = std::cell::Cell::new(true);
+        recook(&mut walk, &source, &whole, |walk| {
+            let field = walk.renderer.stats().foliage_field;
+            stood.set(stood.get() && field.plants == without.plants);
+            field.atlas_bytes > 0
+        });
+        assert!(stood.get(), "its plants never left");
+    }
+}
+
+/// An impostor atlas in no pack as a trip asked for it, in one mounted before the zone arrives, is drawn with too.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_impostor_atlas_mounted_under_a_trip_is_drawn_with() {
+    let look = RoomLook { foliage: true, lost_atlas: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.scene.prefetch_zone(room(0), small_settings());
+    for _ in 0..5_000 {
+        if walk.scene.zone_load(room(0).zone) == ZoneLoad::Ready {
+            break;
+        }
+        walk.frame();
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(walk.scene.zone_load(room(0).zone), ZoneLoad::Ready);
+    let atlas = SyntheticZone::room_foliage_id(0);
+    let atlas = sapphire_zone::foliage::ImpostorAtlas::of(atlas, "tree").albedo;
+    let (mut plants, _) = SMALL.room_foliage(0);
+    plants.retain(|asset| asset.id == atlas);
+    source.insert("atlases", write_pack(plants).expect("a pack"));
+    walk.content.streaming_parts().0.mount_now("atlases").expect("mounted");
+    walk.trip(0, small_settings());
+    for _ in 0..5_000 {
+        if walk.renderer.stats().foliage_field.atlas_bytes > 0 {
+            break;
+        }
+        walk.frame();
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let field = walk.renderer.stats().foliage_field;
+    assert!(field.plants > 0 && field.atlas_bytes > 0, "{field:?}");
+}
+
+/// A plant's mesh in no pack is warned of once a pack change, however many frames its trees' atlases take to come.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_plant_in_no_pack_is_warned_of_once_a_cook() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use tracing::span::{Attributes, Id, Record};
+
+    #[derive(Clone, Default)]
+    struct Warnings(Arc<AtomicU32>);
+    impl tracing::field::Visit for Warnings {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            let asked =
+                field.name() == "message" && format!("{value:?}").contains("meshes can't be asked for");
+            self.0.fetch_add(u32::from(asked), Ordering::Relaxed);
+        }
+    }
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() == tracing::Level::WARN
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut self.clone());
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    let look = RoomLook { foliage: true, tree_alone: true, lost_atlas: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(BASE_PACK, write_pack(vec![character()]).expect("a pack"));
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look));
+    let mut walk = Walk::standing(SlowReads(source.clone()), BASE_PACK, no_limits(), None);
+    walk.trip(0, small_settings());
+    walk.settle();
+    let log = Warnings::default();
+    tracing::subscriber::with_default(log.clone(), || {
+        let lost = RoomLook { tree_alone: false, lost_atlas: false, lost_grass: true, ..look };
+        recook(&mut walk, &source, &lost, |walk| walk.renderer.stats().foliage_field.kinds == 0);
+        for _ in 0..200 {
+            walk.frame();
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    });
+    assert_eq!(log.0.load(Ordering::Relaxed), 1);
+}
+
+/// A recooked probe grid the renderer refuses leaves the one before it lighting the zone, as any reload that fails
+/// keeps the last version, and a good cook after it goes on. One refused as its zone arrives is replaced by a good
+/// cook too.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_probe_grid_the_renderer_refuses_gives_way_to_the_last_good_one() {
+    let look = |hour: f32, grid_too_large| RoomLook {
+        grid: Some(vec![hour]),
+        grid_too_large,
+        ..RoomLook::default()
+    };
+    let lit = |walk: &Walk| (walk.renderer.stats().ambient.grid, walk.content.probe_hours().to_vec());
+    for refused_first in [false, true] {
+        let source = Arc::new(MemoryPackSource::new());
+        let first = [look(6.0, refused_first)];
+        let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &first, no_limits());
+        walk.trip(0, small_settings());
+        walk.frame();
+        assert_eq!(lit(&walk), if refused_first { (false, vec![]) } else { (true, vec![6.0]) });
+        let recook = |walk: &mut Walk, look: &RoomLook, landed: &dyn Fn(&Walk) -> bool| {
+            source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, look));
+            walk.content.remount(&room_pack(0)).expect("the new pack");
+            for _ in 0..10_000 {
+                walk.frame();
+                if landed(walk) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            panic!("it never landed: {:?}", lit(walk));
+        };
+        if !refused_first {
+            recook(&mut walk, &look(9.0, true), &|walk| walk.content.stats().reload_failures == 1);
+            assert_eq!(lit(&walk), (true, vec![6.0]), "the last good grid lights the zone");
+        }
+        recook(&mut walk, &look(12.0, false), &|walk| lit(walk) == (true, vec![12.0]));
+    }
+}
+
 /// Exit test 2: a zone coming parses its day and rigs on a job, so a trip into one that names both builds nothing
 /// on the frame's thread, and brings its look all the same.
 #[test]
@@ -4334,6 +4899,60 @@ fn a_zones_far_trees_stand_in_for_each_cell_it_doesnt_hold_every_frame() {
     assert_eq!(walk.renderer.stats().foliage_field.far_trees, trees);
 }
 
+/// A recook of a zone's foliage as the game runs sets its kinds again: a scatter set names a kind by its place in the
+/// foliage it was cooked with, and the streamer places a recooked set at once. Here a kind goes, then comes back; and
+/// goes, comes with a mesh that doesn't read or that no pack holds, and stands once a later pack mends the mesh alone.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_zones_plants_draw_their_new_kinds() {
+    let look = RoomLook { foliage: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&look), no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.frame();
+    let first = walk.renderer.stats().foliage_field;
+    assert!(first.kinds == 2 && first.plants > 0, "{first:?}");
+    let tree_alone = RoomLook { tree_alone: true, ..look.clone() };
+    let bad_grass = RoomLook { bad_grass: true, ..look.clone() };
+    let lost_grass = RoomLook { lost_grass: true, ..look.clone() };
+    let cooks = [
+        (&tree_alone, 1),
+        (&look, 2),
+        (&tree_alone, 1),
+        (&bad_grass, 0),
+        (&look, 2),
+        (&tree_alone, 1),
+        (&lost_grass, 0),
+        (&look, 2),
+    ];
+    for (look, kinds) in cooks {
+        let recooked = dressed_room(SMALL, 0, 1, look);
+        source.insert(&room_pack(0), recooked);
+        walk.content.remount(&room_pack(0)).expect("the new pack");
+        let mut frames = 0;
+        loop {
+            walk.frame();
+            let field = walk.renderer.stats().foliage_field;
+            // Nothing says the mesh failed but its kinds staying away.
+            if kinds == 0 && frames == 200 {
+                assert_eq!((field.kinds, field.plants), (0, 0), "{field:?}");
+                break;
+            }
+            if kinds > 0 && field.kinds == kinds && field.plants == first.plants {
+                break;
+            }
+            frames += 1;
+            assert!(frames < 2_000, "the recooked foliage's {kinds} kinds never came: {field:?}");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        if kinds > 0 {
+            walk.field_follows_its_cells(frames);
+        }
+    }
+}
+
 /// A trip from a zone with foliage into another with foliage (M6 G2b, proved here for G2d): the coming zone's kinds
 /// and their meshes are in before its arrival ends, the field never holds the last zone's plants in the next,
 /// and the last zone's meshes are held until the field has let them go.
@@ -4491,6 +5110,34 @@ fn a_trip_arrives_in_a_zone_whose_far_trees_are_in_no_pack() {
     walk.frame();
     let field = walk.renderer.stats().foliage_field;
     assert!(field.plants > 0 && field.far_trees == 0, "room 1's own plants, no far trees: {field:?}");
+}
+
+/// A zone's far trees in no mounted pack come once a later pack holds them, the zone itself as it was.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zones_far_trees_in_no_pack_come_with_a_later_one() {
+    let look = |far_trees_unpacked| RoomLook {
+        foliage: true,
+        far_trees: true,
+        far_trees_unpacked,
+        ..RoomLook::default()
+    };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(true)], no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, small_settings());
+    walk.settle();
+    walk.frame();
+    assert_eq!(walk.content.zone_field_stats().far_trees, 0, "no pack holds them");
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look(false)));
+    walk.content.remount(&room_pack(0)).expect("a new cook");
+    let mut frames = 0;
+    while walk.content.zone_field_stats().far_trees == 0 {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 2_000, "the far trees never came: {:?}", walk.content.zone_field_stats());
+        std::thread::sleep(Duration::from_micros(200));
+    }
 }
 
 /// A new renderer (a device lost, or the sandbox's new tier: M6 W16) takes the zone's foliage, its kinds' meshes
@@ -4662,7 +5309,15 @@ fn an_impostor_atlas_given_back_rises_again() {
     let tops = |walk: &Walk| -> Vec<u32> {
         atlases.iter().map(|&id| walk.content.texture_top(id).expect("on the renderer").0).collect()
     };
-    assert!(tops(&walk).iter().all(|&top| top == 0), "whole");
+    // A settle waits for the zone's places, not for the levels above the atlases' tails.
+    for frame in 0.. {
+        if tops(&walk).iter().all(|&top| top == 0) {
+            break;
+        }
+        assert!(frame < 400, "never whole: {:?}", tops(&walk));
+        walk.frame();
+    }
+    walk.frame();
     assert_eq!(walk.content.zone_field_atlas_state().0, 0, "the prefetch let go once the atlases were held");
     let whole = walk.renderer.stats().foliage_field.atlas_bytes;
     for &id in &atlases {
@@ -4864,6 +5519,93 @@ fn a_recooked_pond_changes_the_draw_and_twin_together() {
             assert_eq!(walk.renderer.stats().water.shown, u32::from(water));
             assert_eq!(walk.renderer.stats().ice_surfaces.draws, u32::from(frozen));
             assert_eq!(walk.content.water_volumes().len(), usize::from(water));
+        }
+    }
+}
+
+/// A recooked pond whose material is broken, or in no pack, keeps the last water; a later pack with that material good,
+/// the zone's own cook unchanged, brings the pond's.
+#[cfg(any(feature = "dev", feature = "tools"))]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_ponds_material_mended_alone_brings_its_water() {
+    for found_material in [None, Some(false)] {
+        let source = Arc::new(MemoryPackSource::new());
+        let pond = RoomLook { water: true, ..RoomLook::default() };
+        let mut walk =
+            Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&pond), no_limits());
+        walk.trip(0, small_settings());
+        walk.look_from(Vec3::new(8.0, 0.5, 8.0));
+        walk.frame();
+        let recook = |walk: &mut Walk, found_material| {
+            let look = RoomLook { frozen: true, lost_material: true, found_material, ..pond.clone() };
+            source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look));
+            walk.content.remount(&room_pack(0)).expect("a new cook");
+            for _ in 0..200 {
+                walk.frame();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            walk.scene.water_twin().bodies()[0].frozen
+        };
+        assert!(!recook(&mut walk, found_material), "the last water stays: {found_material:?}");
+        assert!(recook(&mut walk, Some(true)), "the pond's own water came: {found_material:?}");
+    }
+}
+
+/// A zone's crowd stands once a pack holds what no pack did as it opened: its section, or one of its cast's meshes.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_crowd_in_no_pack_comes_with_a_later_one() {
+    let whole = RoomLook { crowd: Some(Some(2)), ..RoomLook::default() };
+    for first in [RoomLook::default(), RoomLook { lost_cast: true, ..whole.clone() }] {
+        let source = Arc::new(MemoryPackSource::new());
+        let mut walk =
+            Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&first), no_limits());
+        walk.trip(0, small_settings());
+        walk.look_from(Vec3::new(8.0, 0.0, 8.0));
+        for _ in 0..200 {
+            walk.frame();
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        assert_eq!(walk.scene.ambient_stats().people, 0, "lost cast: {}", first.lost_cast);
+        source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &whole));
+        walk.content.remount(&room_pack(0)).expect("a new cook");
+        let mut frames = 0;
+        while walk.scene.ambient_stats().spawned != 2 {
+            walk.frame();
+            frames += 1;
+            assert!(frames < 5_000, "lost cast: {}, {:?}", first.lost_cast, walk.scene.ambient_stats());
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+}
+
+/// A zone's crowd follows its section as the zone recooks: from one that doesn't read to a good one, and on to one with
+/// other posts.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_crowd_stands_its_new_people() {
+    let look = |posts| RoomLook { crowd: Some(posts), ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(None)], no_limits());
+    walk.trip(0, small_settings());
+    walk.look_from(Vec3::new(8.0, 0.0, 8.0));
+    for _ in 0..200 {
+        walk.frame();
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(walk.scene.ambient_stats().people, 0, "a section that doesn't read has no one");
+    for posts in [2, 5, 1] {
+        source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look(Some(posts))));
+        walk.content.remount(&room_pack(0)).expect("a new cook");
+        let mut frames = 0;
+        while walk.scene.ambient_stats().people != posts || walk.scene.ambient_stats().spawned != posts {
+            walk.frame();
+            frames += 1;
+            assert!(frames < 5_000, "{posts} posts: {:?}", walk.scene.ambient_stats());
+            std::thread::sleep(Duration::from_micros(200));
         }
     }
 }

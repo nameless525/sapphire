@@ -1837,6 +1837,42 @@ fn a_reloaded_joint_identity_does_not_inherit_another_joints_decay() {
     assert!(new.evaluate(&in_move(2.0, JAB, 1, 1.0), source.as_slice(), 1));
 }
 
+/// A player whose joints are others' has drawn nothing: a move starting on its first frame shows as it is, not blended
+/// from the rest pose, and one on its next leaves the pose at rest there, not thrown on as if it had come from the rest
+/// pose in a tick.
+#[test]
+fn a_reload_onto_other_joints_leaves_nothing_from_the_rest_pose() {
+    let old_fixture = fixture();
+    let mut new_fixture = fixture();
+    let mut skeleton = Skeleton::from_cooked(&new_fixture.skeleton).expect("skeleton");
+    skeleton.names[usize::from(ARM)] = "different arm".into();
+    new_fixture.skeleton = skeleton.to_cooked().expect("cooked");
+    let old_source = old_fixture.source();
+    let source = new_fixture.source();
+    let reloaded = || {
+        let mut old = old_fixture.player(&plain());
+        old.evaluate(&idle(0.0), old_source.as_slice(), 0);
+        old.evaluate(&in_move(1.0, HOOK, 1, 0.0), old_source.as_slice(), 0);
+        let mut new = new_fixture.player(&plain());
+        new.continue_from(&old);
+        new
+    };
+    let arm = |player: &GraphPlayer| turn_of(player, ARM).to_scaled_axis().y;
+
+    let mut new = reloaded();
+    new.evaluate(&in_move(2.0, HOOK, 2, 0.0), source.as_slice(), 1);
+    assert!((arm(&new) - 1.5).abs() < 2e-3, "the move's first key: {}", arm(&new));
+
+    let mut new = reloaded();
+    new.evaluate(&in_move(2.0, HOOK, 1, 1.0), source.as_slice(), 1);
+    let left = arm(&new);
+    assert!(left > 1.4, "the move goes on: {left}");
+    for tick in 0..8 {
+        new.evaluate(&in_move(3.0 + f64::from(tick), JAB, 2, f64::from(tick)), source.as_slice(), 1);
+        assert!(arm(&new) < left + 1e-3, "{tick} ticks in: {} from {left}", arm(&new));
+    }
+}
+
 #[test]
 fn additive_reference_tracks_the_live_clip_version() {
     let original = fixture();

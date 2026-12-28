@@ -479,6 +479,8 @@ pub(crate) struct TextureLevels {
     /// A memory warning let the kept levels go ([`Self::drop_kept`]): lowers go at [`MAX_LOWERS`] a frame until none
     /// waits (M6 J4c).
     draining: bool,
+    /// [`AssetServer::pack_changes`] as the failed levels were last given another try.
+    pack_changes: u64,
 }
 
 /// One texture's levels.
@@ -498,7 +500,8 @@ struct Wanted {
     arrived: BTreeMap<u32, Arrived>,
     /// The version of each level above the tail on the GPU.
     written: BTreeMap<u32, Version>,
-    /// The deepest level that failed to load or raise: the texture stays under it until its tail changes.
+    /// The deepest level that failed to load or raise: the texture stays under it until its tail or a pack
+    /// changes.
     failed: Option<u32>,
     /// The deepest level the server let go of while it was on the GPU: the texture goes under it.
     lost: Option<u32>,
@@ -510,6 +513,8 @@ struct Wanted {
     /// [`TextureLevels::follow`], what it left on the renderer, for the count straight after it.
     shape: Option<Shape>,
     lowest: u32,
+    /// The bytes it holds at this plan, on the GPU and on their way.
+    held: u64,
     /// Its bytes from each top down, for its whole texture's shape.
     bytes: LevelBytes,
     /// The top a raise staged off the frame's thread takes it to, until it lands or is dropped (M6 J4).
@@ -983,25 +988,22 @@ impl TextureLevels {
         }
     }
 
-    /// Keeps only what the server still holds, by `resident`: a renderer set aside while a new one was
-    /// tried missed what the server unloaded meanwhile.
-    pub(crate) fn take_stale(&mut self, resident: impl Fn(AssetId) -> bool) {
-        self.owners.retain(|_, (texture, index)| resident(TextureLevel::id(*texture, *index)));
+    /// Keeps only what the server still holds, whose slots are `live`: a renderer set aside while a new one
+    /// was tried missed what the server unloaded meanwhile.
+    pub(crate) fn take_stale(&mut self, live: impl Fn(AssetSlot) -> bool) {
+        self.owners.retain(|&slot, _| live(slot));
         for (&texture, wanted) in &mut self.textures {
             unstage(texture, wanted, &mut self.cancels);
-            let gone: Vec<u32> = wanted
-                .written
-                .keys()
-                .copied()
-                .filter(|&index| !resident(TextureLevel::id(texture, index)))
-                .collect();
+            let written = wanted.written.iter();
+            let gone: Vec<u32> =
+                written.filter(|(_, version)| !live(version.slot)).map(|(&index, _)| index).collect();
             if let Some(&deepest) = gone.last() {
                 wanted.lost = wanted.lost.max(Some(deepest));
             }
             for index in gone {
                 wanted.written.remove(&index);
             }
-            wanted.arrived.retain(|&index, _| resident(TextureLevel::id(texture, index)));
+            wanted.arrived.retain(|_, arrived| live(arrived.version.slot));
         }
     }
 
@@ -1017,6 +1019,13 @@ impl TextureLevels {
         unlimited: bool,
     ) -> i64 {
         let stopwatch = Stopwatch::start();
+        // A level that failed may be in the pack that changed, under a tail that didn't.
+        if self.pack_changes != server.pack_changes() {
+            self.pack_changes = server.pack_changes();
+            for wanted in self.textures.values_mut() {
+                wanted.failed = None;
+            }
+        }
         for id in self.cancels.drain(..) {
             renderer.cancel_raise(id);
         }
@@ -1195,7 +1204,13 @@ impl TextureLevels {
             let lowest = wanted.lowest_held(texture.top);
             wanted.lowest = lowest;
             wanted.bytes.follow(&whole);
-            counted += wanted.bytes.from(lowest);
+            // A nearer level can be missing: it went back unwanted before a finer one came wanted again.
+            let missing: u64 = (lowest..texture.top)
+                .filter(|&index| !wanted.holds(index))
+                .map(|index| whole.level_byte_len(index))
+                .sum();
+            wanted.held = wanted.bytes.from(lowest) - missing;
+            counted += wanted.held;
             let choice = &mut wanted.choice;
             (choice.start, choice.lower) = (None, false);
             let before = choice.target;
@@ -1375,7 +1390,7 @@ impl TextureLevels {
         for (&id, wanted) in &self.textures {
             let Some(texture) = wanted.shape else { continue };
             let top = texture.top;
-            held += wanted.bytes.from(wanted.lowest);
+            held += wanted.held;
             if top < wanted.choice.planned {
                 self.order.push((rank(&texture, &wanted.choice, wanted.held_whole()), id));
             }
@@ -1399,7 +1414,7 @@ impl TextureLevels {
                 .filter(|index| wanted.handles.contains_key(index) && !wanted.arrived.contains_key(index))
                 .map(|index| texture.whole.level_byte_len(index))
                 .sum();
-            held -= wanted.bytes.from(lowest) - wanted.bytes.from(wanted.choice.planned) - loading;
+            held -= wanted.held - wanted.bytes.from(wanted.choice.planned) - loading;
             wanted.choice.lower = true;
         }
         self.stats.lowers_waiting = (self.order.len() - lowering) as u32;
@@ -1762,7 +1777,7 @@ fn wait(
 }
 
 /// Asks the server for `texture`'s levels from `top` to `on_gpu`, the texture's top, that aren't on their
-/// way, the nearest first, at `start`'s priority; with `None`, it asks for none it hasn't already. A level
+/// way, the nearest first, at `start`'s priority; with `None`, it asks for none that hasn't already come. A level
 /// that failed stops the texture under it; one the server says is ready but never handed over here (it was
 /// uploaded for another renderer) goes back, to be asked for again.
 fn ask_levels(
@@ -1795,7 +1810,10 @@ fn ask_levels(
             }
             continue;
         }
-        let Some(priority) = start else { continue };
+        // One come without a handle was let go of while it loaded, and is wanted again since. Held from here, so the
+        // lower that drops it gives it back.
+        let come = wanted.arrived.contains_key(&index).then_some(LoadPriority::Normal);
+        let Some(priority) = start.or(come) else { continue };
         match server.load_with::<TextureLevel>(TextureLevel::id(texture, index), priority) {
             Ok(handle) => {
                 wanted.handles.insert(index, handle);

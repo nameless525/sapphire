@@ -1194,3 +1194,52 @@ fn a_repaired_pack_retries_what_failed_on_it_in_other_packs() {
     assert_eq!(server.state(&mesh), LoadState::Ready);
     assert_eq!(uploads.len(), 3, "each once: {uploads:?}");
 }
+
+#[test]
+fn a_remount_never_reads_a_held_back_asset_its_new_pack_left_out() {
+    let texture = |n| packed(id(n), AssetKind::Texture, &texture_bytes(4, 4, n));
+    let material = |n| packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(n))));
+    let (mut server, source) = serve(
+        vec![texture(TEXTURE), material(4), texture(4), texture(5)],
+        AssetBudgets { admission: 1, ..unlimited() },
+    );
+    // Texture 1 holds the only admission, and texture 5 is the first read behind it.
+    let reading = server.load::<TextureAsset>(id(TEXTURE)).unwrap();
+    let handle = server.load::<Material>(id(MATERIAL)).unwrap();
+    let held = server.load_with::<TextureAsset>(id(5), LoadPriority::Critical).unwrap();
+    assert_eq!(server.stats().held_back, 3);
+
+    // Both leave the pack, so the material's changed load finds the admission free.
+    source.insert("shared", write_pack(vec![material(6), texture(6)]).unwrap());
+    server.remount("shared").unwrap();
+    settle(&mut server, |_| Ok(()));
+    assert_eq!(server.state(&reading), LoadState::Failed(LoadError::Removed(id(TEXTURE))));
+    assert_eq!(server.state(&held), LoadState::Failed(LoadError::Removed(id(5))));
+    assert_eq!(server.get(&handle).unwrap().textures[0].texture(), Some(id(6)));
+}
+
+/// As above, the read held back a new version's of an asset asked for before the material, so the remount comes to it
+/// after the material whichever way it goes through them.
+#[test]
+fn a_remount_never_reads_a_held_back_reload_its_new_pack_left_out() {
+    let texture = |n, fill| packed(id(n), AssetKind::Texture, &texture_bytes(4, 4, fill));
+    let material = |n| packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(n))));
+    let first = |fill| vec![texture(7, fill), material(4), texture(4, 4), texture(TEXTURE, 1)];
+    let (mut server, source) = serve(first(7), AssetBudgets { admission: 1, ..unlimited() });
+    let ready: Handle<TextureAsset> = server.load(id(7)).unwrap();
+    let handle: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    settle(&mut server, |_| Ok(()));
+    // Texture 1 holds the only admission, and texture 7's new version waits behind it.
+    let reading: Handle<TextureAsset> = server.load(id(TEXTURE)).unwrap();
+    source.insert("shared", write_pack(first(8)).unwrap());
+    server.remount("shared").unwrap();
+    assert_eq!((server.stats().held_back, server.stats().reloading), (1, 1));
+
+    // Both leave the pack, and the material's new texture is read in between.
+    source.insert("shared", write_pack(vec![material(6), texture(6, 6)]).unwrap());
+    server.remount("shared").unwrap();
+    settle(&mut server, |_| Ok(()));
+    assert_eq!(server.state(&ready), LoadState::Ready);
+    assert_eq!(server.state(&reading), LoadState::Failed(LoadError::Removed(id(TEXTURE))));
+    assert_eq!(server.get(&handle).unwrap().textures[0].texture(), Some(id(6)));
+}

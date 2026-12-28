@@ -269,8 +269,8 @@ impl Bed {
 }
 
 /// Drops `ragdoll` on `bed` at `frames` a second and `quality`, holding every frame's end out of the ground
-/// past [`SKIN`], its sleep out of it past [`REST`], and in front of the wall, allocating nothing: how long it took to sleep, if it did in 3 s.
-/// The wall stands 45 cm behind the body furthest back as it starts (A10's humanoid's stands 55 cm behind
+/// past [`SKIN`], its sleep out of it past [`REST`], and in front of the wall, allocating nothing: how long it
+/// took to sleep, if it did in 3 s. The wall stands 45 cm behind the body furthest back as it starts (A10's humanoid's stands 55 cm behind
 /// its hips), so a kind of any size starts clear of it.
 fn drop_on(
     ragdoll: &mut Ragdoll,

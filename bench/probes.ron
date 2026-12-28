@@ -7,7 +7,7 @@
 // and each package's go or kill from them; a run with no valid round runs again.
 //
 // The fields are `bench/scale.ron`'s, and its header says what each means; `settles` is this manifest's. The probes
-// serve no exit test, so none says `serves`, and the report gives no verdicts, only what each run settles.
+// have no batch verdicts (`serves`). With a reference, the report judges their explicit exit lines too.
 //
 // What proves a probe's subject drew (M6 Z3) is its `seen`: a count row each, and the least it must read in every
 // round (or half the same arm's most, where that is more), below which the report prints "not seen" in place of
@@ -49,6 +49,14 @@
     data: (
         title: Some("M6's probes"),
         preset: "budget",
+        // Length in simulation steps. Each phase completes its last replay before stopping.
+        replay_ticks: {
+            "course-swim.sreplay": 2550,
+            "district-encounter.sreplay": 1600,
+            "district-ultimate.sreplay": 1600,
+            "nature-encounter.sreplay": 1600,
+            "party-three-kinds.sreplay": 1200,
+        },
         rounds: 2,
         sitting_seconds: 600,
         load_bound: 8.0,
@@ -1034,7 +1042,7 @@
                     "desktop-high": ["--texture-pool", "1303", "--bench-pace", "60"],
                     "desktop-low": ["--texture-pool", "1303", "--bench-pace", "60"],
                 },
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Streaming],
                 timed: false,
@@ -1229,7 +1237,7 @@
                     "--time-of-day", "19.75", "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload",
                     "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 rounds: Some(1),
                 read: [Counts],
@@ -1399,7 +1407,7 @@
                     "13", "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload", "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "mobile-high"],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 rounds: Some(1),
                 read: [Counts],
@@ -1496,7 +1504,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload",
                     "--live-link", "off", "--after-resolve-passes", "split",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: []), (name: "off", args: ["--precipitation", "off"])],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "gpu precipitation"],
@@ -1933,7 +1941,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--weather-state", "storm",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: []), (name: "off", args: ["--storm-sky", "off"])],
                 trace: true,
@@ -2048,15 +2056,15 @@
             // W17b: MetalFX's spatial scaler (`--upscaler metal-fx`, dev builds) in the edge upscale's place against the
             // edge upscaler, on the district's fight by `district-fight`'s exact arguments, at Mobile-High's settings
             // and output (2532x1170, the scene at its 740 rows), each with the tier's sharpen after it. The scaler,
-            // below wgpu, takes no timestamps, so under MetalFX `gpu upscale` is the sharpen alone and the scaler shows
-            // in `gpu frame`: read `gpu frame`. The kill line (W17's row): MetalFX not cheaper than the edge upscaler
+            // below wgpu, takes no timestamps. `gpu upscale` times only the edge pass and excludes sharpening.
+            // Read `gpu frame` for the full cost of both arms. The kill line (W17's row): MetalFX not cheaper than the edge upscaler
             // at equal line contrast kills W17b; the contrast half is `look_tiers`'
             // `metal_fx_spatial_against_the_edge_upscaler_at_each_phone_floor` (see the spike's note). Read on the
             // Mac at the phone's settings (m6-plan §3, "Phones stay estimates"); a phone's figure is X3's. Where the
             // device has no MetalFX spatial scaler both arms draw the edge upscaler (the log warns once).
             (
                 name: "metal-fx-spatial",
-                about: "the district's fight at Mobile-High, upscaled by MetalFX's spatial scaler against the edge upscaler",
+                about: "the district's fight at Mobile-High, upscaled by MetalFX's spatial scaler against the edge upscaler. Compare gpu frame. The gpu upscale row times only the edge pass, absent when MetalFX runs",
                 args: [
                     "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
                     "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
@@ -2276,7 +2284,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
                     "off", "--weather-state", "aurora", "--moon-phase", "0.62",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: []), (name: "off", args: ["--sky-optics", "off"])],
                 trace: true,
@@ -2445,7 +2453,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--weather-state", "blizzard", "--after-resolve-passes", "split",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "all", args: []),
@@ -2469,7 +2477,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--weather-state", "sandstorm", "--after-resolve-passes", "split",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "all", args: []),
@@ -2508,7 +2516,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--weather-state", "blizzard", "--after-resolve-passes", "split",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: []), (name: "off", args: ["--cold-characters", "off"])],
                 rows: [
@@ -2562,7 +2570,7 @@
                     "off", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: []),
@@ -2863,7 +2871,7 @@
                     "off", "--weather-state", "storm",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high"],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--cloud-shadows", "on"]),
@@ -2888,7 +2896,7 @@
                     "off", "--weather-state", "clear:storm@0",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high"],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--cloud-shadows", "on"]),
@@ -3026,7 +3034,10 @@
                     "water dive passes", "water frames under water",
                 ],
                 settles: ["H4", "H4b", "H4c"],
-                seen: [(row: "water frames under water", least: 1, at: P95)],
+                seen: [
+                    (row: "water frames under water", least: 1, at: P95),
+                    (row: "water dive passes", arm: Some("on"), tiers: ["desktop-high", "desktop-low"], least: 1, at: P95, timing: Some("gpu main under water")),
+                ],
             ),
             // And the lines through the surface, down the beach toward the sea at 13:00 (H1a's `coast_dive:3` for 1,600
             // frames, stopping before it; `coast_dive:1.5` on Mobile-Low, which takes two steps a frame; on `coast` the
@@ -3604,7 +3615,7 @@
                     "off", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2",
                 ],
                 tiers: ["desktop-high", "mobile-high"],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--snow-press", "on"]),
@@ -3662,7 +3673,6 @@
                 ],
                 tiers: ["mobile-high"],
                 frames: Count(200),
-                phases: 1,
                 rounds: Some(1),
                 read: [Pipelines],
                 timed: false,
@@ -3912,7 +3922,7 @@
                     "--zone-walk", "tour", "--time-of-day", "23", "--mount", "zone_proving_hub", "--ambient", "on",
                     "--no-hot-reload", "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 rounds: Some(1),
                 read: [Counts],
@@ -3975,7 +3985,7 @@
                     "off", "--weather-state", "storm",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: []),
@@ -4144,7 +4154,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "storm-one", args: ["--weather-state", "storm"]),
@@ -4181,7 +4191,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
                     "off",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "snow-one", args: ["--weather-state", "snow"]),
@@ -4887,7 +4897,7 @@
                     "off", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: []),

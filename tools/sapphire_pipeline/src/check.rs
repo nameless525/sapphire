@@ -37,6 +37,7 @@
 //! | `device-size` | error | Any texture, procedural texture or generated map (a ramp's width among them) a cook can't store within what every GPU of its tier loads ([`texture::stored_limit`]: 8192 on desktop, 4096 on mobile), since it has no mips to drop to it; or one whose sidecar's `max_size` asks a cook for more than that, which the cook holds to the limit whatever it says (M6 Z3). A waiver passes `check`, never the cook. |
 //! | `non-ascii-path` | error | A source whose path under the root isn't ASCII: file systems store such names in different forms (macOS decomposes them), so a tree checked out elsewhere can name another file. |
 //! | `misplaced-role` | error | A role on a sidecar that isn't a mesh's. |
+//! | `orphaned-sidecar` | warning | A sidecar whose source is missing. Standalone checks name the sidecar. Cooks report it separately from the asset index. |
 //! | `unchecked-map` | warning | A role mesh binding a material or map that isn't in the tree checked (a check of a subfolder): `map-size` judges none of them, and one warning names them all (M6 Z3). |
 //! | `input-outside-tree` | warning | An image a map document names (an ILM's, a face SDF's or a layer mask's) that `..` takes out of the tree checked: it cooks where the file is, and on no checkout of the tree alone (M6 Z3). |
 //! | `unbound-slot` | warning | A role mesh's slot no material document is bound to: it draws the material its importer made. |
@@ -379,6 +380,7 @@ pub enum Rule {
     VineOffFace,
     UncheckedMap,
     InputOutsideTree,
+    OrphanedSidecar,
 }
 
 impl Rule {
@@ -416,6 +418,7 @@ impl Rule {
             Self::VineOffFace => "vine-off-face",
             Self::UncheckedMap => "unchecked-map",
             Self::InputOutsideTree => "input-outside-tree",
+            Self::OrphanedSidecar => "orphaned-sidecar",
         }
     }
 
@@ -434,7 +437,8 @@ impl Rule {
             | Self::VineOffFace
             | Self::IdleStrokes
             | Self::UncheckedMap
-            | Self::InputOutsideTree => Severity::Warning,
+            | Self::InputOutsideTree
+            | Self::OrphanedSidecar => Severity::Warning,
             Self::Triangles
             | Self::Joints
             | Self::Slots
@@ -618,7 +622,23 @@ pub fn check(root: &Path) -> Result<Report, CheckError> {
     let files = Sources::default();
     let resolved = cook::resolve_tree(root, &files)
         .map_err(|source| CheckError::Cook { path: root.to_owned(), source: Box::new(source) })?;
-    check_resolved(root, &resolved.assets, &files, None).map(|(report, _)| report)
+    let (mut report, _) = check_resolved(root, &resolved.assets, &files, None)?;
+    // A cook reports missing sources separately. Their sidecars have no asset to index or waive a rule on.
+    if !resolved.orphaned.is_empty() {
+        let rule = Rule::OrphanedSidecar;
+        report.findings.extend(resolved.orphaned.iter().map(|path| Finding {
+            source: audit::relative(path, root),
+            rule,
+            severity: rule.severity(),
+            cook: None,
+            message: "this sidecar has no source. Move it beside its source or delete it".to_owned(),
+            waived: None,
+            inherited: false,
+        }));
+        // Stable so a source's findings keep their rule and cook order.
+        report.findings.sort_by(|a, b| a.source.cmp(&b.source));
+    }
+    Ok(report)
 }
 
 /// [`check()`], of the tree under `root` as `resolved` already says it resolves, read through `files`: what a cook's

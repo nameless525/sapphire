@@ -22,6 +22,7 @@ How to build Sapphire, run its apps on every platform, and use the tools it give
 | macOS and iOS | Xcode 26 or newer, and an iOS Simulator runtime (`xcodebuild -downloadPlatform iOS`). |
 | Android | Build on macOS or Linux for `arm64-v8a`. Install JDK 17 (set `JAVA_HOME` for Gradle) and the Android SDK (set `ANDROID_HOME`, default `~/Library/Android/sdk`) with NDK r28 or newer, `platforms;android-36`, `build-tools;36.0.0` and `platform-tools`. |
 | Linux | SDL3 needs X11, Wayland, xkbcommon and udev development headers. On Ubuntu also install `build-essential pkg-config libasound2-dev`. Both desktop apps link the ALSA backend even for silent captures. [CI's Ubuntu package list](../.github/workflows/ci.yml#L60-L69) includes additional SDL features. |
+| Local CI script tests | Python 3.11 or newer for `tomllib` and `TestCase.enterContext`. Run `python3 .github/scripts/run_tests.py -v` from the repository root. |
 
 On Android, either connect an ARM64 phone with USB debugging enabled and check that `adb devices` lists it as `device`, or create an emulator. A connected phone needs no emulator packages.
 

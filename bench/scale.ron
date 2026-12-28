@@ -8,7 +8,10 @@
 // - `name`: its logs' stem, lowercase letters, digits and hyphens; `about`: what it measures, in the report.
 // - `args`: the sandbox's, after the runner's own `--bench <frames> --tier <tier> --size <size>` (and
 //   `--bench-trace` when `trace`); `{replays}` is the prepared replays' folder. `tier_args` adds a tier's own.
-// - `frames`: `Lap` (a lap of the 756 m tour at the tier's steps a frame) or `Count(n)`; `phases`: 3 for a walk
+// - `frames`: `Lap` (7,600 timed steps), `Steps(n)` (a route, including sparse walks) or `Count(n)` frames.
+//   The budget tour ends at 756 m, leaving 40 steps in the plaza. The nature walk's measured segment is
+//   760 m of its 786 m rail. Its first half is 380 m. The device tour uses the 372 m CI rail.
+//   `phases`: 3 for a walk
 //   or a fight (cold, CPU, GPU), 1 for a plain bench, which is how long the planner thinks it takes.
 // - `tier_frames`: a tier's own frames, where its walk would reach its rail's end before `frames` of them: a timed
 //   frame on Mobile-Low takes two steps (`steps`, on the tier), so a count that fits the other tiers' rail runs out
@@ -58,6 +61,16 @@
     version: 1,
     data: (
         preset: "budget",
+        // Length in simulation steps. Each phase completes its last replay before stopping.
+        replay_ticks: {
+            "crowd-60.sreplay": 1698,
+            "dialogue-closeup.sreplay": 36,
+            "district-encounter.sreplay": 1600,
+            "district-ultimate.sreplay": 1600,
+            "nature-encounter.sreplay": 1600,
+            "party-three-kinds.sreplay": 1200,
+            "zone-trip.sreplay": 720,
+        },
         rounds: 2,
         sitting_seconds: 600,
         // A round whose machine read more than this as its sitting's first unit started is void; a later start and
@@ -231,10 +244,25 @@
                 beside: Some("tour-night"),
                 serves: [1, 5, 7],
                 exercised: ["cpu frame", "gpu frame", "main draws", "lights", "skinned instances"],
-                // Exit test 2: 5% under the spec's 12 ms on Desktop-High, on each of two valid rounds. Exit test 12: the
-                // falls stay inside the Physical animation row.
+                // Exit test 2: 5% under the spec's 12 ms on Desktop-High, on each of two valid rounds.
                 lines: [
                     (test: 2, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                ],
+            ),
+            // Exit 12 uses the same fight with two bursts of death falls per lap. Keep the comparison above intact.
+            (
+                name: "district-bursts",
+                about: "the district fight with defeats at ticks 420 and 900 of every replay lap",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes", "--defeat-burst", "420,900",
+                ],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts, Cast, Pipelines],
+                trace: true,
+                exercised: ["cpu frame", "gpu frame", "main draws", "lights", "skinned instances", "physical animation", "ragdolls held", "ragdolls refused"],
+                lines: [
                     (test: 12, row: "physical animation", ms: {"desktop-high": 0.3, "desktop-low": 0.2, "mobile-high": 0.2, "mobile-low": 0.4}),
                 ],
             ),
@@ -433,7 +461,7 @@
                     "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload", "--live-link", "off",
                     "--no-probe-grid", "--no-reflection-probes",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Pipelines],
                 timed: false,
@@ -458,7 +486,7 @@
                     "mobile-high": ["--texture-pool", "333", "--bench-pace", "60"],
                     "mobile-low": ["--texture-pool", "333", "--bench-pace", "30"],
                 },
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Streaming, Pipelines],
                 timed: false,
@@ -476,7 +504,7 @@
                     "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload", "--live-link", "off",
                     "--no-probe-grid", "--no-reflection-probes",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Pipelines],
                 variants: [(name: "dry", args: ["--weather", "dry"]), (name: "wet", args: ["--weather", "0.8,0.4"])],
@@ -544,7 +572,7 @@
                     "mobile-low": ["--texture-pool", "27", "--bench-pace", "30"],
                 },
                 tiers: ["mobile-high", "mobile-low"],
-                frames: Lap,
+                frames: Steps(3720),
                 phases: 1,
                 rounds: Some(1),
                 read: [Counts, Streaming, Pipelines],
@@ -634,7 +662,7 @@
                     "--draw-every", "7", "--zone", "district", "--zone-walk", "tour", "--time-of-day", "13",
                     "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload", "--live-link", "off",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Pipelines],
                 timed: false,
@@ -762,7 +790,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "storm", args: ["--weather-state", "storm"]),
@@ -811,6 +839,7 @@
                 exercised: ["cpu frame", "gpu frame", "main draws", "field draws"],
                 lines: [
                     (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                    (test: 11, row: "field cull", ms: {"desktop-high": 0.15, "desktop-low": 0.2, "mobile-high": 0.25, "mobile-low": 0.4}),
                 ],
                 proposals: Some(1.5),
             ),
@@ -827,8 +856,10 @@
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "draw calls"],
                 exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches", "water grid draws"],
+                seen: [(row: "water frames under water", arm: Some("dive"), least: 1, at: P95)],
                 lines: [
                     (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                    (test: 11, row: "water twin", ms: {"desktop-high": 0.05, "desktop-low": 0.05, "mobile-high": 0.05, "mobile-low": 0.05}),
                 ],
                 proposals: Some(1.5),
             ),
@@ -874,7 +905,7 @@
                     "--draw-every", "7", "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75",
                     "--no-hot-reload", "--live-link", "off",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Pipelines],
                 timed: false,

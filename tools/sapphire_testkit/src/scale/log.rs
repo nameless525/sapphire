@@ -58,6 +58,33 @@ pub struct Trip {
     pub frame_p99_us: Option<f64>,
 }
 
+/// One defeat burst at its first crossed frame, with the work until the next burst or lap end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Burst {
+    pub phase: String,
+    pub lap: u64,
+    pub end: u64,
+    pub trigger: u64,
+    pub tick: u64,
+    pub starts: u64,
+    pub held: u64,
+    pub refused: u64,
+    pub rested: u64,
+    pub lost: u64,
+    pub dropped: u64,
+    pub peak: u64,
+    pub active_p95_us: f64,
+}
+
+/// Measured work, excluding warm-up. Only replays complete laps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub requested: u64,
+    pub laps: u64,
+    pub steps: u64,
+    pub drawn: u64,
+}
+
 /// A phase's pipeline line: what was built after the load, and the hour its first frame drew at.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pipelines {
@@ -182,7 +209,7 @@ pub struct Excluded {
     pub on_core_worst: Option<f64>,
     /// A restart's own time within its frame: 0 for a reason that isn't one.
     pub restart_p50: f64,
-    pub restart_worst: f64,
+    pub restart_worst: Option<f64>,
     /// The most a restart's own share allocated on the frame's thread (M6 J2), where the bench counts allocations
     /// by thread; a log from before J2, a reason that isn't a restart, or a target counting only the whole process
     /// has none.
@@ -256,6 +283,11 @@ pub struct Log {
     pub memory: BTreeMap<String, Memory>,
     pub trips: BTreeMap<String, Vec<Trip>>,
     pub pipelines: BTreeMap<String, Pipelines>,
+    pub work: BTreeMap<String, Work>,
+    pub pipeline_errors: Vec<String>,
+    pub bursts: Vec<Burst>,
+    pub burst_errors: Vec<String>,
+    pub over_budget_frames: Option<u64>,
     /// Each phase's `texture waits` line, while streaming.
     pub waits: BTreeMap<String, Waits>,
     /// Each phase's `texture wait reasons` line, while streaming.
@@ -311,16 +343,67 @@ impl Log {
         self.counted.iter().find(|((p, r), _)| p == phase && r == row).map(|(_, entry)| *entry)
     }
 
+    /// Counts missing from an older log are unknown. Require the current contract
+    /// before judging the load on any of its phases.
+    pub(crate) fn pipeline_schema(&self, expected: &[&str]) -> Vec<String> {
+        let mut failures = self.pipeline_errors.clone();
+        for &phase in expected {
+            if !self.pipelines.contains_key(phase) {
+                failures.push(format!("{phase}: missing complete pipelines line"));
+            }
+        }
+        for phase in self.pipelines.keys() {
+            if !expected.contains(&phase.as_str()) {
+                failures.push(format!("{phase}: unexpected pipeline phase"));
+            }
+        }
+        failures
+    }
+
+    pub(crate) fn pipeline_failures(&self, expected: &[&str]) -> Vec<String> {
+        let mut failures = self.pipeline_schema(expected);
+        for (phase, built) in &self.pipelines {
+            if [built.first_use, built.frame_thread, built.frame_waits, built.rebuilt].iter().any(|&n| n != 0)
+            {
+                failures.push(format!("{phase}: {built}"));
+            }
+        }
+        failures
+    }
+
     /// Reads a log's lines; lines it doesn't know are passed over.
     pub fn parse(text: &str) -> Self {
         let mut log = Self::default();
-        for line in text.lines() {
+        for (index, line) in text.lines().enumerate() {
             let fields = fields(line);
             let field = |name: &str| fields.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
             let float = |name: &str| field(name).and_then(|value| value.parse::<f64>().ok());
             let int = |name: &str| field(name).and_then(|value| value.parse::<u64>().ok());
             let key = || Some((field("phase")?.to_owned(), field("row")?.to_owned()));
-            if has(line, "fight row no upload") {
+            if message(line, "defeat burst") {
+                let burst = || {
+                    Some(Burst {
+                        phase: field("phase")?.to_owned(),
+                        lap: int("lap")?,
+                        end: int("end")?,
+                        trigger: int("trigger")?,
+                        tick: int("tick")?,
+                        starts: int("starts")?,
+                        held: int("held")?,
+                        refused: int("refused")?,
+                        rested: int("rested")?,
+                        lost: int("lost")?,
+                        dropped: int("dropped")?,
+                        peak: int("peak")?,
+                        active_p95_us: float("active_p95_us")?,
+                    })
+                };
+                if let Some(burst) = burst() {
+                    log.bursts.push(burst);
+                } else {
+                    log.burst_errors.push(format!("line {}: incomplete defeat burst", index + 1));
+                }
+            } else if has(line, "fight row no upload") {
                 let (Some(key), Some(samples), Some(p50), Some(p95), Some(p99)) =
                     (key(), int("samples"), float("p50_us"), float("p95_us"), float("p99_us"))
                 else {
@@ -343,7 +426,7 @@ impl Log {
                         worst_tick: int("worst_tick"),
                         on_core_worst: float("on_core_us_worst"),
                         restart_p50: read("restart_us_p50"),
-                        restart_worst: read("restart_us_worst"),
+                        restart_worst: float("restart_us_worst"),
                         restart_allocations_worst: int("restart_allocations_worst"),
                         allocations: int("allocations").unwrap_or(0),
                         allocations_worst: int("allocations_worst").unwrap_or(0),
@@ -425,6 +508,9 @@ impl Log {
                     log.counted.push((key, Entry::NotExercised));
                 }
             } else if has(line, "fight row") {
+                if field("samples").is_some() && int("samples").is_none_or(|samples| samples == 0) {
+                    continue;
+                }
                 let (Some(key), Some(p50), Some(p95), Some(p99), Some(worst)) =
                     (key(), float("p50_us"), float("p95_us"), float("p99_us"), float("worst_us"))
                 else {
@@ -481,19 +567,49 @@ impl Log {
                     capacity: int("capacity").unwrap_or(0),
                     floor: int("floor").unwrap_or(0),
                 });
-            } else if has(line, "zone walk") {
-                // A plain bench's walk (a counting walk's): its pipelines over the whole run, under the phase its
-                // count rows took, as a fight's bench logs each phase's.
-                log.pipelines.insert(
-                    "drawn".to_owned(),
-                    Pipelines {
-                        first_use: int("first_use").unwrap_or(0),
-                        frame_thread: int("frame_thread").unwrap_or(0),
-                        frame_waits: int("frame_waits").unwrap_or(0),
-                        rebuilt: int("rebuilt").unwrap_or(0),
-                        first_hour: None,
-                    },
-                );
+            } else if message(line, "zone walk") || message(line, "fight pipelines") {
+                let walk = message(line, "zone walk");
+                let phase = if walk { Some("drawn") } else { field("phase") };
+                let Some(phase) = phase else {
+                    log.pipeline_errors.push(format!("line {}: fight pipelines missing phase", index + 1));
+                    continue;
+                };
+                if walk {
+                    log.over_budget_frames = int("over_budget_frames");
+                }
+                if let [Some(requested), Some(laps), Some(steps), Some(drawn)] =
+                    ["requested", "laps", "steps", "drawn"].map(int)
+                {
+                    log.work.insert(phase.to_owned(), Work { requested, laps, steps, drawn });
+                }
+                let mut count = |key| {
+                    let mut values = fields.iter().filter(|(name, _)| *name == key);
+                    let value = values.next().and_then(|(_, value)| value.parse::<u64>().ok());
+                    if value.is_none() || values.next().is_some() {
+                        log.pipeline_errors.push(format!(
+                            "line {} {phase}: missing, malformed or repeated pipeline counter {key}",
+                            index + 1
+                        ));
+                        None
+                    } else {
+                        value
+                    }
+                };
+                let [Some(first_use), Some(frame_thread), Some(frame_waits), Some(rebuilt)] =
+                    ["first_use", "frame_thread", "frame_waits", "rebuilt"].map(&mut count)
+                else {
+                    continue;
+                };
+                let built = Pipelines {
+                    first_use,
+                    frame_thread,
+                    frame_waits,
+                    rebuilt,
+                    first_hour: float("first_hour"),
+                };
+                if log.pipelines.insert(phase.to_owned(), built).is_some() {
+                    log.pipeline_errors.push(format!("line {}: repeated pipeline phase {phase}", index + 1));
+                }
             } else if has(line, "texture waits") {
                 let bin = |name: &str| field(name).and_then(WaitFrames::parse);
                 let count = |name: &str| field(name).and_then(|value| value.parse::<u32>().ok());
@@ -529,18 +645,6 @@ impl Log {
                         open,
                         longest_open,
                         pool_longest_open: count("pool_longest_open_frames").unwrap_or(0),
-                    },
-                );
-            } else if has(line, "fight pipelines") {
-                let Some(phase) = field("phase") else { continue };
-                log.pipelines.insert(
-                    phase.to_owned(),
-                    Pipelines {
-                        first_use: int("first_use").unwrap_or(0),
-                        frame_thread: int("frame_thread").unwrap_or(0),
-                        frame_waits: int("frame_waits").unwrap_or(0),
-                        rebuilt: int("rebuilt").unwrap_or(0),
-                        first_hour: float("first_hour"),
                     },
                 );
             } else if has(line, "bench overlap") {
@@ -595,6 +699,25 @@ impl Log {
         }
         log
     }
+}
+
+impl std::fmt::Display for Pipelines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "first use {}, frame thread {}, frames waiting {}, rebuilt {}",
+            self.first_use, self.frame_thread, self.frame_waits, self.rebuilt
+        )
+    }
+}
+
+/// Match only the message itself, never words inside a quoted field.
+pub(crate) fn message(line: &str, message: &str) -> bool {
+    let words = line
+        .split_once('=')
+        .map_or(line, |(before, _)| before.rsplit_once(' ').map_or("", |(words, _)| words));
+    let words = words.trim_end();
+    words.ends_with(&format!(" {message}")) || words == message
 }
 
 /// Whether `line`'s message is `message`: the text between the log's target and its first field.
@@ -653,12 +776,12 @@ pub fn trace_column(text: &str, phase: &str, name: &str) -> Option<Vec<f64>> {
     )
 }
 
-/// The `share` percentile of `values` by nearest rank, as the bench's spreads take it.
+/// The `share` percentile of `values` at floor(share × (n - 1)), as the bench's spreads take it.
 pub fn percentile(values: &[f64], share: f64) -> Option<f64> {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     let last = sorted.len().checked_sub(1)?;
-    Some(sorted[((share * last as f64).round() as usize).min(last)])
+    Some(sorted[((share * last as f64).floor() as usize).min(last)])
 }
 
 #[cfg(test)]
@@ -671,11 +794,12 @@ mod tests {
     /// phase its count rows took, so the report's pipelines table shows them rather than assuming none.
     #[test]
     fn a_counting_walks_pipelines_are_read_from_its_walk_line() {
-        let line = "2026-11-15T10:00:00.000000Z  INFO sapphire::sandbox: zone walk frames=7660 \
+        let line = "2026-11-15T10:00:00.000000Z  INFO sapphire::sandbox: zone walk frames=7660 requested=7600 laps=0 steps=7600 drawn=1086 \
                     streaming_us_p50=0.0 prewarmed=812 first_use=0 rebuilt=0 warmed_off_frame=812 frame_thread=0 \
                     frame_waits=3";
         let log = Log::parse(line);
         assert_eq!(log.pipelines.get("drawn").map(|built| built.frame_waits), Some(3), "{log:?}");
+        assert_eq!(log.work["drawn"], Work { requested: 7600, laps: 0, steps: 7600, drawn: 1086 });
     }
 
     #[test]
@@ -787,14 +911,14 @@ mod tests {
         let ((phase, reason), restart) = &log.excluded[0];
         assert_eq!((phase.as_str(), reason.as_str()), ("cpu", "restart"));
         assert_eq!((restart.frames, restart.cpu_worst, restart.worst_tick), (2, 9200.0, Some(1201)));
-        assert_eq!((restart.on_core_worst, restart.restart_worst), (Some(8900.0), 7880.0));
+        assert_eq!((restart.on_core_worst, restart.restart_worst), (Some(8900.0), Some(7880.0)));
         assert_eq!((restart.allocations, restart.allocations_worst), (22_200, 11_100));
         assert_eq!(restart.restart_allocations_worst, None, "a line from before J2");
         assert_eq!(log.excluded[1].1, Excluded::default(), "none left out");
         let spread = &log.excluded[2].1;
         assert_eq!(
             (spread.frames, spread.restart_worst, spread.restart_allocations_worst),
-            (3, 21.0, Some(4))
+            (3, Some(21.0), Some(4))
         );
         assert_eq!(spread.allocations_worst, 8_754, "the frames' own, apart from the restart's share");
         let ((_, core), efficiency) = &log.by_core[0];
@@ -874,7 +998,11 @@ mod tests {
         let trace = "phase,frame,worst_texture_debt\nfirst,0,3\nfirst,1,40\ncpu,0,99\nfirst,2,5\n";
         let column = trace_column(trace, "first", "worst_texture_debt").unwrap();
         assert_eq!(column, [3.0, 40.0, 5.0]);
-        assert_eq!(percentile(&column, 0.99), Some(40.0));
+        assert_eq!(percentile(&column, 0.99), Some(5.0));
+        let samples: Vec<f64> = (1..=10).rev().map(f64::from).collect();
+        assert_eq!([0.5, 0.95, 0.99].map(|q| percentile(&samples, q)), [Some(5.0), Some(9.0), Some(9.0)]);
+        assert_eq!(percentile(&[2.0], 0.99), Some(2.0));
+        assert_eq!(percentile(&[3.0; 5], 0.95), Some(3.0));
         assert_eq!(percentile(&[], 0.5), None);
         assert!(trace_column(trace, "first", "no_such").is_none());
     }

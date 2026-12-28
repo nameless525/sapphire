@@ -79,8 +79,10 @@ Usage:
       manifest's sittings and their minutes by tier, and with --out what is done. `run` runs one
       sitting, the next with a unit left unless --sitting names one, skipping complete units, or
       with --counts every run of counts alone; it takes no gate slot. --desktop and --mobile are
-      each cook's packs with the district's beside them. Each unit writes <out>/<unit>.log and
-      .status (and .csv where its run traces). --smoke runs every run at 200 frames at 320x180.
+      sibling packs under <preset>/ or <preset>/with-content/, named desktop and mobile.
+      Include the sibling cooks any variant names. Each unit writes <out>/<unit>.log and
+      .status (and .csv where its run traces). --smoke requests up to 200 frames at 320x180.
+      Replays finish whole laps. Smoke reports check the logs without judging budgets or references.
       With --device, `run` runs the units that walk on that device (on the tiers --tier names, or
       all), each through --launch and its arguments, which take everything after it: given `--`
       and the unit's sandbox arguments, it starts the sandbox on the booted device and prints its
@@ -422,6 +424,9 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
                 (PathBuf::new(), PathBuf::new(), PathBuf::new(), PathBuf::new());
             let paths = out.map(|out| scale::Paths { sandbox, desktop, mobile, replays, out });
             finish(&args)?;
+            if let Some(paths) = &paths {
+                scale::preparation::verify(&manifest, &paths.out, smoke)?;
+            }
             print!("{}", scale::plan(&manifest, smoke, paths.as_ref()));
             Ok(Vec::new())
         }
@@ -494,6 +499,7 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
                 with.push(unit);
             }
             finish(&args)?;
+            scale::preparation::verify(&manifest, &out, smoke)?;
             eprint!("{}", scale::limits::calibrate(&manifest, &out, smoke, &with)?);
             Ok(Vec::new())
         }

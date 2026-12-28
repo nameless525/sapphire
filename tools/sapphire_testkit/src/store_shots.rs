@@ -221,13 +221,14 @@ pub fn run(paths: &Paths, timeout: Duration) -> Result<Vec<String>, String> {
     for size in &SIZES {
         for (index, shot) in SHOTS.iter().enumerate() {
             let file = format!("{:02}-{}.png", index + 1, shot.name);
+            let shared = !worded(shot, &scenes);
             let mut drawn: Option<PathBuf> = None;
             for language in LANGUAGES {
                 let dir = paths.out.join(size.store.name()).join(size.name).join(language);
                 fs::create_dir_all(&dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
                 let into = dir.join(&file);
                 match &drawn {
-                    Some(first) if !worded(shot, &scenes) => {
+                    Some(first) if shared => {
                         fs::copy(first, &into)
                             .map_err(|e| format!("failed to write {}: {e}", into.display()))?;
                     }
@@ -237,8 +238,12 @@ pub fn run(paths: &Paths, timeout: Duration) -> Result<Vec<String>, String> {
                         match draw(args, paths, (&logs, &label), (size, timeout))? {
                             Ok(image) => write_rgb(&image, &into)?,
                             Err(why) => {
-                                eprintln!("failed   {label}: {why}");
-                                failures.push(format!("{label}: {why}"));
+                                let scope = if shared { " (all languages)" } else { "" };
+                                eprintln!("failed   {label}{scope}: {why}");
+                                failures.push(format!("{label}{scope}: {why}"));
+                                if shared {
+                                    break;
+                                }
                                 continue;
                             }
                         }
@@ -440,6 +445,33 @@ mod tests {
             }
             assert!(size.scale >= 1.0 && size.touch == size.tier.starts_with("mobile"), "{}", size.name);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_captures_are_shared_only_for_unworded_shots() {
+        let out = std::env::temp_dir().join(format!("sapphire-shot-failures-{}", std::process::id()));
+        let paths = Paths {
+            sandbox: PathBuf::from("/usr/bin/false"),
+            content: PathBuf::from("unused"),
+            tests: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests"),
+            out,
+        };
+        let scenes = scenes::scenes(&paths.tests.join("golden")).unwrap();
+        let failures = run(&paths, Duration::from_secs(5)).unwrap();
+        let mut expected = 0;
+        for shot in &SHOTS {
+            let languages = if worded(shot, &scenes) { LANGUAGES.len() } else { 1 };
+            expected += languages * SIZES.len();
+            for size in &SIZES {
+                for (index, language) in LANGUAGES.iter().enumerate() {
+                    let log = format!("{}-{}-{language}-{}.log", size.store.name(), size.name, shot.name);
+                    assert_eq!(paths.out.join("logs").join(&log).exists(), index < languages, "{log}");
+                }
+            }
+        }
+        assert_eq!(failures.len(), expected);
+        fs::remove_dir_all(paths.out).unwrap();
     }
 
     #[test]

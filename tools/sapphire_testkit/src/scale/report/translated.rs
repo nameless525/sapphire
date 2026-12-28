@@ -46,7 +46,8 @@ use crate::scale::status::Status;
 /// The rows M6 added with only a proposal in spec §3.2 and §3.3, which a run's `proposals` holds to it (M6 Z3): the
 /// GPU's at that many times their proposal, the CPU's at 1.0, as exit test 11 says ("each within its proposal"). On
 /// the phones rain, snow and light beams draw in the main pass, so there their cost is `gpu main`'s, judged there.
-const NEW_ROWS: [&str; 9] = [
+const NEW_ROWS: [&str; 10] = [
+    "field cull",
     "physical animation",
     "water twin",
     "gpu eye adaptation",
@@ -414,7 +415,7 @@ fn judge(rounds: &Rounds, reference: &Reference, run: &Run, arm: Option<&str>, t
     // lap reads a restart of a few tenths of a µs): its restarts' own time at the worst of every valid round, against
     // exit test 4's line, through the unit's own restart figure or the district fight's.
     let replays = run.args.iter().any(|arg| arg == "--replay");
-    if replays && rounds.rounds.iter().any(|round| round.restart().is_some()) {
+    if replays && run.phases > 1 {
         let held = Held { ms: RESTART_MS, stated: Some("exit test 4".to_owned()) };
         let key = Key { run: &run.name, arm, tier, row: RESTART, at: Percentile::Worst };
         let factor = reference.factor(key).or_else(|| {
@@ -548,7 +549,14 @@ fn each_round(rounds: &Rounds, phase: &str, row: &str, at: Percentile, quiet: bo
             _ => None,
         }
     };
-    rounds.rounds.iter().filter_map(|round| Some((round.round, figure(round)? / 1000.0))).collect()
+    rounds
+        .rounds
+        .iter()
+        .filter_map(|round| {
+            let us = figure(round)?;
+            (us.is_finite() && us >= 0.0).then_some((round.round, us / 1000.0))
+        })
+        .collect()
 }
 
 /// "0.312, its own at 4cf2a9c84"; "not measured, the `gpu frame`'s (MacBook 11.360 at 4cf2a9c84)".
@@ -681,7 +689,8 @@ mod tests {
 
     /// A fight's restart row is held to exit test 4's 1 ms through the restart's factor (here 7.5 / 7.88): at the
     /// worst of every valid round, B3's row or v0.2.0's one restart, two rounds needed; a fight with no restart
-    /// figure of its own takes the district fight's, marked; a run that never restarts has no such line.
+    /// figure of its own takes the district fight's, marked. A timed replay missing its restart fails.
+    /// A walk has no such line.
     #[test]
     fn a_fights_restart_is_judged_at_exit_test_4s_line() {
         let restart = |round: u32, lock: f64, b3: Option<f64>, old: f64| {
@@ -739,10 +748,41 @@ mod tests {
         // A walk's lap reads a restart of a few tenths of a µs, and a walk replays nothing: no line.
         let walk = Rounds { rounds: vec![restart(1, 0.05, None, 0.1), restart(2, 0.05, None, 0.1)] };
         assert!(restart_line(judge(&walk, &reference, &unit("tour", ""), None, "desktop-high")).is_none());
-        let still = fight(&[([1.0, 2.0, 3.0], 0.05)]);
+        for name in ["district-fight", "fight-ships"] {
+            let verdict = |log: &str| {
+                let rounds = super::super::tests::rounds(&[log, log]);
+                restart_line(judge(&rounds, &reference, &replaying(name), None, "desktop-high"))
+                    .unwrap()
+                    .verdict
+            };
+            let read = "x INFO sapphire::sandbox: fight excluded phase=cpu reason=restart frames=2 restart_us_worst=0";
+            assert_eq!(verdict(read), Verdict::Pass);
+            assert_eq!(verdict(""), Verdict::Unproven(0));
+            assert_eq!(verdict(&read.replace("frames=2", "frames=0")), Verdict::Unproven(0));
+            assert_eq!(verdict(&read.replace("restart_us_worst=0", "")), Verdict::Unproven(0));
+        }
+    }
+
+    #[test]
+    fn display_lock_excludes_cpu_peaks_and_restarts_but_keeps_cpu_p95() {
+        let read = |lock, us| {
+            row("cpu", "secondary motion", [us; 3], 500)
+                + &row("gpu", "gpu frame", [us; 3], 12000)
+                + &reading(lock)
+                + &format!(
+                    "x INFO sapphire::sandbox: fight excluded phase=cpu reason=restart frames=2 restart_us_worst={us}\n"
+                )
+        };
+        let rounds = super::super::tests::rounds(&[&read(0.04, 300.0), &read(0.631, 1567.4)]);
+        let cpu = |at| each_round(&rounds, "cpu", "secondary motion", at, false);
+        assert_eq!(cpu(Percentile::P95).len(), 2);
+        assert_eq!(cpu(Percentile::Worst), [(1, 0.3)]);
+        assert_eq!(each_round(&rounds, "gpu", "gpu frame", Percentile::P95, false), [(1, 0.3)]);
+        let mut text = String::new();
+        super::super::rounds_table(&mut text, &rounds);
         assert!(
-            restart_line(judge(&still, &reference, &replaying("district-fight"), None, "desktop-high"))
-                .is_none()
+            text.contains("r2 CPU peaks excluded from exit 4 (ms): secondary motion 1.567, restart 1.567"),
+            "{text}"
         );
     }
 
@@ -1362,14 +1402,92 @@ mod tests {
         );
         assert!(line("cpu frame", "p95").contains("| factor not measured |"));
         assert!(line("secondary motion", "p95").contains("not measured, the `cpu frame`'s"));
-        assert_eq!(failures.len(), 1, "{failures:#?}");
+        // The cut-down logs omit the restart and their reference has no restart factor. Diagnostic
+        // output still shows the measured rows, but can't satisfy today's timed replay requirement.
+        assert!(line("restart", "worst").contains("| none | no factor:"));
+        assert_eq!(
+            failures,
+            [
+                "historical logs without a preparation identity are diagnostic only",
+                "district-fight secondary motion on desktop-low: worst 1.570 ms over its translated line 0.250 ms by 1.320",
+                "district-fight restart on desktop-low: not judged, no factor for exit test 4",
+            ]
+        );
         let tally = text.lines().find(|line| line.starts_with("**Tally:**")).expect("the tally");
         assert!(tally.contains("1 over)") && tally.contains("factor not measured"), "{tally}");
-        assert!(
-            failures[0].starts_with("district-fight secondary motion on desktop-low: worst 1.570 ms over")
-        );
         // Without a reference, no such section.
         let (without, _) = report(&Inputs { reference: None, ..inputs });
         assert!(!without.contains("## Judged on the Mac Studio"));
+    }
+
+    #[test]
+    fn two_burst_timings_use_the_district_fights_cpu_frame() {
+        let batch = ScaleBench::parse(include_str!("../../../../../bench/scale.ron")).unwrap();
+        let reference = Reference::parse(include_str!("../../../../../bench/reference.ron")).unwrap();
+        let run = batch.run("district-bursts").unwrap();
+        for (tier, ms, ratio) in [
+            ("desktop-high", 0.3, 2.8022 / 2.9827),
+            ("desktop-low", 0.2, 2.0659 / 2.1563),
+            ("mobile-high", 0.2, 1.2891 / 1.3045),
+            ("mobile-low", 0.4, 1.4694 / 1.4912),
+        ] {
+            let us = 1000.0 * ms * ratio;
+            let measured = |us| row("cpu", "physical animation", [us; 3], 0);
+            let low = measured(us - 1.0);
+            let high = measured(us + 1.0);
+            let line = |logs: &[&str]| {
+                let rounds = super::super::tests::rounds(logs);
+                judge(&rounds, &reference, run, None, tier)
+                    .into_iter()
+                    .find(|l| l.row == "physical animation")
+                    .unwrap()
+            };
+            let pass = line(&[&low, &low]);
+            assert_eq!(pass.verdict, Verdict::Pass);
+            assert!(pass.factor.contains("borrowed from `district-fight` (the `cpu frame`'s)"), "{pass:?}");
+            assert_eq!(line(&[&low]).verdict, Verdict::Unproven(1));
+            assert_eq!(line(&[&low, &measured(f64::NAN)]).verdict, Verdict::Unproven(1));
+            assert!(matches!(line(&[&low, &high]).verdict, Verdict::Over(_)));
+            assert!(matches!(line(&[&high, &low]).verdict, Verdict::Over(_)));
+        }
+    }
+
+    #[test]
+    fn nature_cpu_limits_require_both_rounds_with_their_own_or_borrowed_factor() {
+        let batch = ScaleBench::parse(include_str!("../../../../../bench/scale.ron")).unwrap();
+        for (tier, cull) in
+            [("desktop-high", 150), ("desktop-low", 200), ("mobile-high", 250), ("mobile-low", 400)]
+        {
+            for (run, name, limit) in
+                [("nature-forest", "field cull", cull), ("nature-coast", "water twin", 50)]
+            {
+                for borrowed in [true, false] {
+                    let source = if borrowed { "fight" } else { run };
+                    let anchor = FRAME
+                        .replace("fight", source)
+                        .replace("desktop-high", tier)
+                        .replace("gpu frame", "cpu frame")
+                        .replace("Some(4.0)", "Some(10.0)");
+                    let loan = format!("(run: \"{run}\", from: \"fight\", why: \"test\")");
+                    let reference = reference(&anchor, if borrowed { &loan } else { "" });
+                    let verdict = |samples: [i32; 2]| {
+                        let logs = samples.map(|us| {
+                            if us == 0 { String::new() } else { row("cpu", name, [f64::from(us); 3], 1) }
+                        });
+                        let rounds = super::super::tests::rounds(&[&logs[0], &logs[1]]);
+                        judge(&rounds, &reference, batch.run(run).unwrap(), borrowed.then_some("walk"), tier)
+                            .into_iter()
+                            .find(|l| l.row == name)
+                            .unwrap()
+                            .verdict
+                    };
+                    assert_eq!(verdict([0, 0]), Verdict::Unproven(0));
+                    assert_eq!(verdict([0, limit]), Verdict::Unproven(1));
+                    assert_eq!(verdict([limit - 1, limit]), Verdict::Pass);
+                    assert!(matches!(verdict([limit + 1, limit]), Verdict::Over(_)));
+                    assert!(matches!(verdict([limit, limit + 1]), Verdict::Over(_)));
+                }
+            }
+        }
     }
 }

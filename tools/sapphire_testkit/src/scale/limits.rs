@@ -205,24 +205,28 @@ pub fn calibrate(
             missing.push(format!("{what}: hasn't run whole"));
             continue;
         };
-        // The unit that opened it, the one `slot --load 8` let start, must have started quiet.
-        let opened = statuses.iter().find(|status| status.opened).unwrap_or(&statuses[0]);
-        match opened.load {
-            Some(load) if load <= f64::from(manifest.load_bound) => {}
-            Some(load) => {
-                missing.push(format!(
-                    "{what}: its first unit started at a load of {load:.1}, over {}, so its ends say nothing of a quiet \
-                     machine; move its units' files to void/ and run it again",
-                    manifest.load_bound
-                ));
+        // A paused sitting may have opened more than once. Each invocation must
+        // have started quiet, or none of the ends can calibrate a later sitting.
+        let marked = statuses.iter().any(|status| status.opened);
+        let before = missing.len();
+        for (index, (unit, status)) in sitting.units.iter().zip(&statuses).enumerate() {
+            if !status.opened && (marked || index != 0) {
                 continue;
             }
-            None => {
-                missing.push(format!(
-                    "{what}: no start load read for its first unit, so none of a quiet machine"
-                ));
-                continue;
-            }
+            let problem = match status.load {
+                Some(load) if (0.0..=f64::from(manifest.load_bound)).contains(&load) => continue,
+                Some(load) if load.is_finite() && load >= 0.0 => {
+                    format!("started at a load of {load:.1}, over {}", manifest.load_bound)
+                }
+                _ => "no start load read".into(),
+            };
+            missing.push(format!(
+                "{what}: {} opened it, {problem}. Move its files to void/ and run it again",
+                unit.name
+            ));
+        }
+        if missing.len() != before {
+            continue;
         }
         let Some(highest) = statuses.iter().filter_map(|status| status.load_end).reduce(f64::max) else {
             missing.push(format!("{what}: no end load read (the OS gave none)"));
@@ -410,6 +414,32 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!((limits.limits[0].highest, limits.limits[0].limit), (9.0, 11.0));
         assert!(!limits.limits[0].suspect(&manifest));
+    }
+
+    #[test]
+    fn each_resumption_must_start_quiet_before_its_ends_can_calibrate() {
+        let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let sitting =
+            manifest.sittings(None).into_iter().find(|s| s.calibrates && s.units.len() > 1).unwrap();
+        let folder = std::env::temp_dir().join(format!("testkit_resumed_calibration_{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for unit in &sitting.units[1..] {
+            ran(&folder, &sitting, Some(2.0), &[5.0, 12.0]);
+            let mut resumed = Status::read(&folder, &unit.name).unwrap();
+            resumed.opened = true;
+            for load in [Some(10.0), None] {
+                resumed.load = load;
+                resumed.write(&folder, &unit.name).unwrap();
+                let error = calibrate(&manifest, &folder, None, &[]).unwrap_err();
+                assert!(error.contains(&unit.name), "{error}");
+                assert!(LoadLimits::read(&folder).is_none());
+            }
+            resumed.load = Some(8.0);
+            resumed.write(&folder, &unit.name).unwrap();
+            calibrate(&manifest, &folder, None, &[]).unwrap();
+            assert_eq!(LoadLimits::read(&folder).unwrap().limits[0].limit, 14.0);
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     /// Each tier and kind's heaviest run is in its calibrating sitting, and every unit an exit test judges or reads

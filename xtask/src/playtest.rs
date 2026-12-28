@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 
 use crate::cli::Args;
 use crate::platforms::{self, App, Options, Platform};
@@ -32,9 +32,6 @@ const NAME: &str = "Sapphire";
 
 /// The directory the game keeps sessions in, under the player's (`sapphire_playtest::SESSIONS_DIR`).
 const SESSIONS: &str = "sessions";
-
-/// A session's runs, each in a directory of its own (`sapphire_playtest::RUNS_DIR`).
-const RUNS: &str = "runs";
 
 /// A session's document (`sapphire_playtest::DOCUMENT_FILE`).
 const DOCUMENT: &str = "session.ron";
@@ -117,8 +114,7 @@ pub fn run(command: &Command) -> anyhow::Result<()> {
                 eprintln!("no sessions on {}", pull.platform);
                 return Ok(());
             }
-            settle_all(&pulled)?;
-            if pull.replay { replay_all(&pulled, &dest.join("checks")) } else { Ok(()) }
+            settle_all(&pulled, pull.replay.then(|| dest.join("checks")).as_deref())
         }
         Command::Report { session } => {
             ensure!(
@@ -236,81 +232,28 @@ fn bring_back(pull: &Pull, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(pulled)
 }
 
-/// Writes each run's file and checksums in every session of `sessions`, from its journal, so `check --dir`
-/// plays it. A session killed before its first keep holds nothing yet, so it's passed over.
-fn settle_all(sessions: &[PathBuf]) -> anyhow::Result<()> {
+/// Settle and optionally check exactly the runs in each session's last keep. An interrupted
+/// first keep has no document. A bad session mustn't hide the results of later ones.
+fn settle_all(sessions: &[PathBuf], checks: Option<&Path>) -> anyhow::Result<()> {
     let runner = replay::runner()?;
+    let mut failed = Vec::new();
     for session in sessions {
-        if !session.join(DOCUMENT).is_file() {
+        if matches!(session.join(DOCUMENT).try_exists(), Ok(false)) {
             eprintln!("{} was killed before its first keep: it holds nothing", session.display());
             continue;
         }
-        workspace::run(Process::new(&runner).arg("settle").arg("--session").arg(session))?;
-    }
-    Ok(())
-}
-
-/// Replays every run of every session in `sessions`, writing what the runner makes under `checks`, and
-/// fails if any run doesn't reach the device's checksums here.
-fn replay_all(sessions: &[PathBuf], checks: &Path) -> anyhow::Result<()> {
-    let runner = replay::runner()?;
-    let checksums = format!("checksums.{}.txt", std::env::consts::ARCH);
-    let mut played = 0_usize;
-    let mut failed = Vec::new();
-    for session in sessions {
-        let name = session.file_name().context("a session has a name")?;
-        for run in read_dir_sorted(&session.join(RUNS)).unwrap_or_default() {
-            if !run.is_dir() {
-                continue;
-            }
-            let label = format!(
-                "{}/{RUNS}/{}",
-                name.to_string_lossy(),
-                run.file_name().unwrap_or_default().to_string_lossy()
-            );
-            if !run.join(&checksums).is_file() {
-                let recorded = recorded_on(&run);
-                bail!(
-                    "{label} was recorded on {}, and this machine is {}: replay it on a host of the device's \
-                     architecture",
-                    recorded.join(", "),
-                    std::env::consts::ARCH
-                );
-            }
-            let out = checks.join(&label);
-            let status = Process::new(&runner)
-                .arg("check")
-                .arg("--dir")
-                .arg(&run)
-                .arg("--out")
-                .arg(&out)
-                .status()
-                .with_context(|| format!("failed to run {}", runner.display()))?;
-            played += 1;
-            if !status.success() {
-                failed.push(label);
-            }
+        let mut command = Process::new(&runner);
+        command.arg("settle").arg("--session").arg(session);
+        if let Some(checks) = checks {
+            command.arg("--out").arg(checks.join(session.file_name().context("a session has a name")?));
+        }
+        if let Err(error) = workspace::run(&mut command) {
+            eprintln!("{}: {error:#}", session.display());
+            failed.push(session.display().to_string());
         }
     }
-    ensure!(
-        failed.is_empty(),
-        "{} of {played} runs differ from the device's: {}",
-        failed.len(),
-        failed.join(", ")
-    );
-    eprintln!("{played} runs replay to the device's checksums");
+    ensure!(failed.is_empty(), "failed to process sessions: {}", failed.join(", "));
     Ok(())
-}
-
-/// The architectures a run's checksums name.
-fn recorded_on(run: &Path) -> Vec<String> {
-    read_dir_sorted(run)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|path| {
-            path.file_name()?.to_str()?.strip_prefix("checksums.")?.strip_suffix(".txt").map(str::to_owned)
-        })
-        .collect()
 }
 
 fn read_dir_sorted(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
@@ -453,7 +396,6 @@ mod tests {
         );
         let lib = fs::read_to_string(workspace::root().join("crates/sapphire_playtest/src/lib.rs")).unwrap();
         assert!(lib.contains(&format!("SESSIONS_DIR: &str = \"{SESSIONS}\"")));
-        assert!(lib.contains(&format!("RUNS_DIR: &str = \"{RUNS}\"")));
         assert!(lib.contains(&format!("DOCUMENT_FILE: &str = \"{DOCUMENT}\"")));
     }
 }

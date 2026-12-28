@@ -2032,6 +2032,23 @@ fn a_frames_timings_name_its_untimed_passes_and_a_whole_one_has_a_span() {
     assert_eq!(spans, 1, "no frame in {FRAMES} came back whole; the last: {timings:?}");
 }
 
+/// A portable pixel comparison alone cannot establish B2 timing coverage on Metal.
+fn metal_serial_coverage(backend: wgpu::Backend, active: bool, complete: usize, comparisons: usize) -> bool {
+    backend == wgpu::Backend::Metal && active && complete > 0 && comparisons > 0
+}
+
+#[test]
+fn the_metal_serial_exit_check_requires_timing_and_a_complete_readback() {
+    use wgpu::Backend::{Metal, Vulkan};
+
+    assert!(metal_serial_coverage(Metal, true, 1, 3));
+    assert!(!metal_serial_coverage(Vulkan, true, 1, 3));
+    assert!(!metal_serial_coverage(Metal, false, 0, 0));
+    assert!(!metal_serial_coverage(Metal, false, 1, 3));
+    assert!(!metal_serial_coverage(Metal, true, 0, 2));
+    assert!(!metal_serial_coverage(Metal, true, 1, 0));
+}
+
 /// Passes timed alone draw the frame an overlapped, untimed graph draws, byte for byte (M6 B2): the
 /// serial mode with GPU timing on submits each pass with its timestamps and waits for it, so no
 /// pass starts before the one before it ended, and every pass that can take timestamps is timed in
@@ -2054,21 +2071,40 @@ fn passes_timed_alone_draw_the_same_frame_and_none_overlaps() {
         let timing = serial && frames.graph.set_gpu_timing(&gpu, true);
         let mesh = upload(&mut frames.renderer, &sphere(shaded(white(2.0), [0.6, 0.5, 0.7])));
         let instances = [instance(1, mesh, Mat4::IDENTITY)];
+        let mut seen = std::collections::BTreeSet::new();
         let mut whole = 0;
+        let mut comparisons = 0;
         for frame in 0..FRAMES {
             let changed = if frame == 0 { &instances[..] } else { &[] };
             assert!(frames.render(&gpu, &view, camera, changed, &[]).is_none(), "validates");
             gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-            let Some(timings) = frames.graph.gpu_timings().filter(|_| timing) else { continue };
-            assert_eq!(timings.untimed, untimed, "{timings:?}");
-            for pass in &timings.passes {
-                assert_eq!(
-                    pass.exclusive, pass.duration,
-                    "{} overlapped the pass before it: {timings:?}",
-                    pass.name
+            for timings in frames.graph.gpu_timings_read() {
+                assert!(seen.insert(timings.frame), "duplicate readback: {timings:?}");
+                assert_eq!(timings.untimed, untimed, "{timings:?}");
+                for pass in &timings.passes {
+                    assert_eq!(
+                        pass.exclusive, pass.duration,
+                        "{} overlapped the pass before it: {timings:?}",
+                        pass.name
+                    );
+                    comparisons += 1;
+                }
+                whole += usize::from(timings.every_timed_pass);
+            }
+        }
+        if serial {
+            let caps = gpu.caps();
+            let backend = caps.backend();
+            eprintln!(
+                "B2 serial adapter={:?} backend={backend:?} timing={timing} complete={whole} comparisons={comparisons}",
+                caps.adapter.name
+            );
+            if std::env::var_os("SAPPHIRE_REQUIRE_METAL_TIMING").is_some() {
+                assert!(
+                    metal_serial_coverage(backend, timing, whole, comparisons),
+                    "B2 exit requires Metal timestamps and a complete serial frame"
                 );
             }
-            whole += u32::from(timings.every_timed_pass);
         }
         if timing {
             assert!(whole > 0, "no frame in {FRAMES} came back with every timed pass");

@@ -13,11 +13,17 @@ use serde::Deserialize;
 #[type_path = "sapphire::testkit"]
 #[serde(deny_unknown_fields)]
 pub struct ScaleBench {
+    /// The exact document that selected a batch, including arguments and limits.
+    #[serde(skip)]
+    pub(super) digest: String,
     /// The report's heading: "Benches at scale" unless it says otherwise (M6 B9's probes, `bench/probes.ron`).
     #[serde(default)]
     pub title: Option<String>,
     /// The benchmark preset the district's runs mount (`cargo xtask bench-content --preset`).
     pub preset: String,
+    /// Replay lengths by file name. Older manifests omit them and price the requested frames only.
+    #[serde(default)]
+    pub replay_ticks: BTreeMap<String, u32>,
     /// Rounds of each run, unless the run says otherwise.
     pub rounds: u32,
     /// The longest a sitting may plan, in seconds, by its units' stated lengths: one whole-machine hold.
@@ -132,7 +138,9 @@ impl Cook {
 pub enum Frames {
     /// A lap of the tour at the tier's steps a frame ([`Tier::lap`]).
     Lap,
-    /// This many.
+    /// A zone walk measured in fixed simulation steps, independent of frame rate.
+    Steps(u32),
+    /// This many frames, independent of route.
     Count(u32),
 }
 
@@ -294,6 +302,9 @@ pub struct Run {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seen {
+    /// Where the count proves a GPU pass ran, require its timing in the same round.
+    #[serde(default)]
+    pub timing: Option<String>,
     /// A count row of the bench's (`count row`), by name.
     pub row: String,
     /// The arm that must show it; every arm where none is named.
@@ -481,7 +492,8 @@ pub const SMOKE: Smoke = Smoke { frames: 200, size: "320x180" };
 impl ScaleBench {
     /// The manifest in `text`, checked whole: the first problem found, as words.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let manifest: Self = sapphire_serialize::from_ron(text).map_err(|error| error.to_string())?;
+        let mut manifest: Self = sapphire_serialize::from_ron(text).map_err(|error| error.to_string())?;
+        manifest.digest = blake3::hash(text.as_bytes()).to_string();
         manifest.check()?;
         Ok(manifest)
     }
@@ -510,9 +522,9 @@ impl ScaleBench {
             if !tiers.insert(tier.name.as_str()) {
                 return Err(format!("tier {:?} is listed twice", tier.name));
             }
-            if tier.lap == 0 || tier.frames_a_second == 0 || size(&tier.size).is_none() {
+            if tier.lap == 0 || tier.steps == 0 || tier.frames_a_second == 0 || size(&tier.size).is_none() {
                 return Err(format!(
-                    "tier {:?}: a lap, a rate and a size <width>x<height> are needed",
+                    "tier {:?}: a lap, steps per frame, a rate and a size <width>x<height> are needed",
                     tier.name
                 ));
             }
@@ -531,11 +543,34 @@ impl ScaleBench {
             if let Some(owned) = run.args.iter().find(|arg| RUNNER_FLAGS.contains(&arg.as_str())) {
                 return Err(format!("{what}: {owned} is the runner's: the tier, `size` or `frames` give it"));
             }
+            if !self.replay_ticks.is_empty()
+                && let Some(file) = run.replay()
+                && self.replay_ticks.get(file).is_none_or(|ticks| *ticks == 0)
+            {
+                return Err(format!("{what}: missing or empty replay length for {file}"));
+            }
             if run.read.is_empty() {
                 return Err(format!("{what} is read for nothing"));
             }
-            if run.phases == 0 || run.rounds == Some(0) || run.frames == Frames::Count(0) {
+            if run.phases == 0
+                || run.rounds == Some(0)
+                || matches!(run.frames, Frames::Count(0) | Frames::Steps(0))
+            {
                 return Err(format!("{what}: phases, rounds and frames must be above 0"));
+            }
+            if matches!(run.frames, Frames::Steps(_))
+                && (!run.args.iter().any(|arg| arg == "--zone-walk")
+                    || !run.tier_frames.is_empty()
+                    || run
+                        .tier_args
+                        .values()
+                        .chain(run.variants.iter().map(|arm| &arm.args))
+                        .flatten()
+                        .any(|arg| arg == "--draw-every"))
+            {
+                return Err(format!(
+                    "{what}: Steps needs a zone walk with one draw policy and no frame override"
+                ));
             }
             if let Some(tier) =
                 self.tiers.iter().find(|tier| run.on(&tier.name) && run.pace(&tier.name) == Some(0))
@@ -888,9 +923,29 @@ impl ScaleBench {
         let frames = match (run.tier_frames.get(&tier.name), run.frames) {
             (Some(own), _) => *own,
             (None, Frames::Lap) => tier.lap,
+            // The sparse zone loop steps exactly once, even when paced. Timed
+            // walks advance at the tier rate. Fights have their own loop.
+            (None, Frames::Steps(steps)) => {
+                if run.args.iter().any(|arg| arg == "--draw-every") {
+                    steps
+                } else {
+                    steps.div_ceil(tier.steps)
+                }
+            }
             (None, Frames::Count(count)) => count,
         };
         smoke.map_or(frames, |smoke| frames.min(smoke.frames))
+    }
+
+    /// Requested frames are a minimum. Count the final, possibly short step
+    /// frame of every lap. Delays waiting for a restart are extra wall time.
+    fn work_frames(&self, run: &Run, tier: &Tier, smoke: Option<Smoke>) -> u64 {
+        let requested = u64::from(self.frames(run, tier, smoke));
+        let Some(ticks) = run.replay().and_then(|file| self.replay_ticks.get(file)) else {
+            return requested;
+        };
+        let lap = u64::from(ticks.div_ceil(tier.steps));
+        requested.div_ceil(lap) * lap
     }
 
     /// A unit's stated length: its load, then its phases' frames at the tier's rate, or its pace where that's
@@ -909,7 +964,7 @@ impl ScaleBench {
         frames_a_second: u32,
         startup_seconds: u32,
     ) -> u64 {
-        let frames = u64::from(self.frames(run, tier, smoke)) * u64::from(run.phases);
+        let frames = self.work_frames(run, tier, smoke) * u64::from(run.phases);
         let rate = run.pace(&tier.name).map_or(frames_a_second, |pace| pace.min(frames_a_second));
         u64::from(startup_seconds) + frames.div_ceil(u64::from(rate.max(1)))
     }
@@ -1055,6 +1110,12 @@ impl ScaleBench {
 }
 
 impl Run {
+    /// The replay all arms play, if any.
+    pub fn replay(&self) -> Option<&str> {
+        let pair = self.args.windows(2).find(|pair| pair[0] == "--replay")?;
+        pair[1].rsplit('/').next()
+    }
+
     /// Whether it runs on the tier called `tier`.
     pub fn on(&self, tier: &str) -> bool {
         self.tiers.is_empty() || self.tiers.iter().any(|name| name == tier)
@@ -1249,24 +1310,25 @@ mod tests {
                 ("nature-forest", 1),
                 ("nature-coast", 1),
             ] {
-                assert_eq!(held(&batch, unit, 11, tier), vec![("gpu frame".to_owned(), ms); arms], "{unit}");
+                let mut expected = vec![("gpu frame".to_owned(), ms); arms];
+                if unit == "nature-forest" {
+                    let limit = match tier {
+                        "desktop-high" => 0.15,
+                        "desktop-low" => 0.2,
+                        "mobile-high" => 0.25,
+                        _ => 0.4,
+                    };
+                    expected.push(("field cull".into(), limit));
+                } else if unit == "nature-coast" {
+                    expected.push(("water twin".into(), 0.05));
+                }
+                assert_eq!(held(&batch, unit, 11, tier), expected, "{unit}");
                 assert_eq!(batch.run(unit).unwrap().proposals, Some(1.5), "{unit}");
             }
         }
         assert_eq!(
-            held(&batch, "district-fight", 12, "mobile-low"),
+            held(&batch, "district-bursts", 12, "mobile-low"),
             [("physical animation".to_owned(), 0.4)]
-        );
-        assert_eq!(held(&batch, "fight-effects-heavy", 14, "desktop-low").len(), 2);
-        assert_eq!(held(&batch, "nature-storm-effects", 14, "desktop-low").len(), 2);
-        // The phones' effects, rain and beams draw in the main pass, so their lines are on what each adds to it.
-        assert_eq!(
-            held(&batch, "fight-effects-heavy", 14, "mobile-low"),
-            [("vfx simulation".to_owned(), 0.6)]
-        );
-        assert_eq!(held(&probes, "phone-effects-heavy", 14, "mobile-low"), [("gpu main".to_owned(), 2.2)]);
-        assert!(
-            held(&batch, "nature-storm-effects", 14, "mobile-high").contains(&("gpu main".to_owned(), 0.3))
         );
         let rain = held(&probes, "precipitation", 11, "mobile-high");
         assert!((rain[0].1 - 0.45).abs() < 1e-9, "{rain:?}");
@@ -1302,6 +1364,53 @@ mod tests {
                         "{name}'s {breakdown}"
                     );
                 }
+            }
+        }
+    }
+
+    /// Exit 14 needs both manifests. Only GPU costs are differences, and the phones
+    /// draw in the main pass. The CPU line is absolute on each enabled arm.
+    #[test]
+    fn the_particles_lines_cover_both_worlds_on_every_tier() {
+        let (batch, probes) = (committed("scale.ron"), committed("probes.ron"));
+        for (tier, combat, world, cpu) in [
+            ("desktop-high", 0.6, 0.2, 0.25),
+            ("desktop-low", 0.9, 0.3, 0.3),
+            ("mobile-high", 0.7, 0.3, 0.4),
+            ("mobile-low", 2.2, 0.8, 0.6),
+        ] {
+            let mut lines = Vec::new();
+            for manifest in [&batch, &probes] {
+                for run in &manifest.runs {
+                    for line in run.lines.iter().filter(|line| line.test == 14) {
+                        if let Some(ms) = line.on(tier) {
+                            assert_eq!(run.rounds.unwrap_or(manifest.rounds), 2);
+                            lines.push((
+                                run.name.as_str(),
+                                line.row.as_str(),
+                                line.arm.as_deref(),
+                                line.less.as_deref(),
+                                ms,
+                            ));
+                        }
+                    }
+                }
+            }
+            let phone = tier.starts_with("mobile");
+            let gpu = if phone { "gpu main" } else { "gpu effects" };
+            let expected = [
+                ("fight-effects-heavy", "vfx simulation", None, None, cpu),
+                ("nature-storm-effects", "vfx simulation", Some("on"), None, cpu),
+                ("nature-storm-effects", gpu, Some("on"), Some("off"), world),
+                if phone {
+                    ("phone-effects-heavy", gpu, Some("heavy"), Some("none"), combat)
+                } else {
+                    ("fight-effects-heavy", gpu, None, None, combat)
+                },
+            ];
+            assert_eq!(lines.len(), expected.len(), "{tier}: {lines:?}");
+            for line in expected {
+                assert!(lines.contains(&line), "{tier}: missing {line:?} from {lines:?}");
             }
         }
     }
@@ -1366,6 +1475,73 @@ mod tests {
         assert!(probes.outlasted(&rails).is_empty());
     }
 
+    #[test]
+    fn a_device_before_the_host_does_not_choose_the_default_preset() {
+        let text = small().replace(
+            "preset: \"ci\",",
+            r#"devices: [
+            (name: "sim", about: "a simulator",
+             preset: "ci"),
+        ],
+        preset: "budget","#,
+        );
+        let manifest = ScaleBench::parse(&text).unwrap();
+        assert_eq!(manifest.preset, "budget");
+        assert_eq!(manifest.devices[0].preset, "ci");
+    }
+
+    #[test]
+    fn replay_estimates_complete_every_lap_even_in_smoke() {
+        let mut manifest = committed("scale.ron");
+        let mut run = manifest.run("counted-fight").unwrap().clone();
+        for ticks in [1_600_u32, 1_601] {
+            manifest.replay_ticks.insert(run.replay().unwrap().to_owned(), ticks);
+            for tier in &manifest.tiers {
+                let lap = ticks.div_ceil(tier.steps);
+                for minimum in [1, 200, lap - 1, lap, lap + 1] {
+                    run.frames = Frames::Count(minimum);
+                    let actual = if minimum <= lap { lap } else { 2 * lap };
+                    assert_eq!(manifest.work_frames(&run, tier, None), u64::from(actual));
+                    assert_eq!(manifest.work_frames(&run, tier, Some(SMOKE)), u64::from(lap));
+                    assert_eq!(
+                        manifest.seconds(&run, tier, None),
+                        tier.startup_seconds + actual.div_ceil(tier.frames_a_second)
+                    );
+                }
+            }
+        }
+        let walk = manifest.run("counted").unwrap();
+        assert_eq!(manifest.work_frames(walk, &manifest.tiers[3], Some(SMOKE)), 200);
+    }
+
+    #[test]
+    fn the_planned_walks_cover_their_routes_at_both_step_rates() {
+        for name in ["scale.ron", "probes.ron"] {
+            let manifest = committed(name);
+            for unit in manifest.every_unit(None) {
+                let run = &manifest.runs[unit.run];
+                let args = manifest.args(&unit, None, "", None);
+                let Some(walk) = args.windows(2).find(|pair| pair[0] == "--zone-walk") else {
+                    continue;
+                };
+                let expected = match walk[1].as_str() {
+                    "tour" if unit.device.is_some() => crate::counts::FRAMES,
+                    "tour" if matches!(run.frames, Frames::Lap | Frames::Steps(_)) => 7_600,
+                    "walk" if run.about.contains("first half") => 3_800,
+                    "walk" if run.frames == Frames::Lap || run.name == "counted-nature" => 7_600,
+                    _ => continue,
+                };
+                let steps = if args.iter().any(|arg| arg == "--draw-every") {
+                    1
+                } else {
+                    manifest.tiers[unit.tier].steps
+                };
+                let frames = args[1].parse::<u32>().unwrap();
+                assert_eq!(frames * steps, expected, "{}", unit.name);
+            }
+        }
+    }
+
     /// What `seen`, `unseen` and `share` refuse.
     #[test]
     fn a_seen_a_run_cant_hold_is_refused() {
@@ -1424,6 +1600,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: false,
         };
         assert!(anywhere.tiers.iter().all(|tier| plain.judges(&tier.name)), "none named judges every tier");
@@ -1603,7 +1780,7 @@ mod tests {
             );
             district += 1;
         }
-        assert_eq!(district, 20, "M5's and B7's runs in the district");
+        assert_eq!(district, 21, "M5, B7 and the defeat bursts in the district");
     }
 
     /// A phone draws its tier's capped scene onto a native panel and upscales it (spec §3.1's "~1600×740 →
@@ -1658,7 +1835,7 @@ mod tests {
         let unit =
             manifest.units(None).into_iter().find(|unit| unit.name == "counted-streaming.mobile-low.r1");
         let tier = &manifest.tiers[3];
-        assert_eq!(unit.unwrap().seconds, tier.startup_seconds + tier.lap.div_ceil(30));
+        assert_eq!(unit.unwrap().seconds, tier.startup_seconds + 7_600_u32.div_ceil(30));
         assert!(manifest.run("counted").unwrap().pace("desktop-high").is_none());
         let unpaced = include_str!("../../../../bench/scale.ron")
             .replace("\"--bench-pace\", \"30\"", "\"--bench-pace\"");
@@ -1766,6 +1943,11 @@ mod tests {
         };
         let owned = |args: &[&str]| -> Vec<String> { args.iter().map(|arg| (*arg).to_owned()).collect() };
         assert!(manifest.run("fight-pool").is_none(), "moved to the probes");
+        let bursts = manifest.run("district-bursts").unwrap();
+        let mut expected = fight.args.clone();
+        expected.extend(owned(&["--defeat-burst", "420,900"]));
+        assert_eq!((&bursts.args, bursts.frames), (&expected, fight.frames));
+        assert!(fight.lines.iter().all(|line| line.test != 12));
         let pool = probes.run("fight-pool").unwrap();
         assert_eq!((&pool.args, pool.frames, pool.trace), (&fight.args, fight.frames, true));
         assert_eq!(pool.tiers, ["mobile-high", "mobile-low"]);
@@ -2324,10 +2506,8 @@ mod tests {
         }
     }
 
-    /// The planning figures key nothing (M6 B10c): under the MacBook's figures, which planned every batch before the
-    /// Mac Studio's, both manifests name every unit (timed, counted and a device's) as they do now, in the same order
-    /// and with the same arguments, so a batch's logs, its folder (the commit, `cargo xtask bench-scale`) and the
-    /// reference's figures (run, arm, tier, row) read as they did. Only stated lengths move, and so the sittings.
+    /// Rates change the manifest digest, stated lengths and sittings (M6 B10c). The same runs
+    /// keep their unit names and arguments under either machine's rates.
     #[test]
     fn the_planning_figures_move_no_units_name_or_arguments() {
         for text in

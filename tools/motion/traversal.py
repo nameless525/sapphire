@@ -348,12 +348,13 @@ def mantle_low():
     staged(m, keys, 0, 'Dip and reach for the top.', (0.0, 0.84, 0.02), dict(Hips=(10, 0, 0), Spine=(8, 0, 0)),
            ((0.22, top + 0.05, edge), (-0.22, top + 0.05, edge)),
            ((0.13, 0.04, 0.02, 0), (-0.13, 0.04, -0.04, 0)), look=(0, -10), fingers={**GRIP})
-    staged(m, keys, 4, 'Hands on the top; the shoes push off.', (0.0, 0.98, 0.12), lean, planted,
+    # Keep the hips low until release so the planted hands and the pushing shoe can reach.
+    staged(m, keys, 4, 'Hands on the top; the shoes push off.', (0.0, 0.935, 0.12), lean, planted,
            ((0.13, 0.08, 0.04, 30), (-0.13, 0.06, -0.02, 25)), look=(0, -18))
-    staged(m, keys, 9, 'The arms press the hips up toward the hands; the right knee comes up.', (0.0, 1.15, 0.2),
-           dict(Hips=(25, 0, 0), Spine=(10, 0, 0), Chest=(5, 0, 0)), planted,
+    staged(m, keys, 9, 'The arms press the hips up toward the hands; the right knee comes up.', (0.0, 1.11, 0.2),
+           dict(Hips=(25, 0, 0), Spine=(10, 0, 0), Chest=(5, 0, 0), UpperChest=(4, 0, 0)), planted,
            ((0.13, 0.45, 0.18, 20), (-0.13, 0.7, 0.28, 10)), look=(0, -26))
-    staged(m, keys, 14, 'Laid over the hands, the right shoe on the top.', (0.0, 1.3, 0.3),
+    staged(m, keys, 14, 'Laid over the hands, the right shoe on the top.', (0.0, 1.21, 0.3),
            dict(Hips=(45, 0, 0), Spine=(15, 0, 0), Chest=(8, 0, 0), UpperChest=(4, 0, 0)), planted,
            ((0.13, 0.8, 0.25, 15), (-0.12, top + 0.04, 0.52, 0)), look=(0, -12))
     staged(m, keys, 19, 'Stand up through the right leg; the left shoe comes over.', (0.0, 1.75, 0.5),

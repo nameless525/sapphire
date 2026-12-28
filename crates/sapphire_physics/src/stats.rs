@@ -42,6 +42,13 @@ pub struct PhysicsStats {
     pub narrow_tests: u32,
     /// Results that didn't fit the buffers callers gave. Non-zero means a query lost hits.
     pub results_dropped: u32,
+    /// Rigid bodies in the world.
+    pub rigid_bodies: u32,
+    /// Of those, the ones awake.
+    pub rigid_awake: u32,
+    /// Steps that dropped contacts between rigid bodies which didn't fit the world's limits. Jolt says that some were, not
+    /// how many.
+    pub rigid_steps_overflowed: u32,
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +64,7 @@ pub(crate) struct Counters {
     pub(crate) penetration_queries: AtomicU32,
     pub(crate) narrow_tests: AtomicU32,
     pub(crate) results_dropped: AtomicU32,
+    pub(crate) rigid_steps_overflowed: AtomicU32,
 }
 
 impl Counters {
@@ -65,7 +73,7 @@ impl Counters {
     }
 
     /// Every counter, named by destructuring so a new one can't be left out.
-    fn all(&self) -> [&AtomicU32; 11] {
+    fn all(&self) -> [&AtomicU32; 12] {
         let Self {
             moves,
             move_sweeps,
@@ -78,6 +86,7 @@ impl Counters {
             penetration_queries,
             narrow_tests,
             results_dropped,
+            rigid_steps_overflowed,
         } = self;
         [
             moves,
@@ -91,22 +100,23 @@ impl Counters {
             penetration_queries,
             narrow_tests,
             results_dropped,
+            rigid_steps_overflowed,
         ]
     }
 
     /// Every count as it stands, for [`Self::restore`].
-    pub(crate) fn snapshot(&self) -> [u32; 11] {
+    pub(crate) fn snapshot(&self) -> [u32; 12] {
         self.all().map(|counter| counter.load(Relaxed))
     }
 
     /// Puts back what [`Self::snapshot`] saw.
-    pub(crate) fn restore(&self, saved: [u32; 11]) {
+    pub(crate) fn restore(&self, saved: [u32; 12]) {
         for (counter, value) in self.all().into_iter().zip(saved) {
             counter.store(value, Relaxed);
         }
     }
 
-    pub(crate) fn take(&self, statics: u32, bodies: u32) -> PhysicsStats {
+    pub(crate) fn take(&self, statics: u32, bodies: u32, rigid: (u32, u32)) -> PhysicsStats {
         let take = |counter: &AtomicU32| counter.swap(0, Relaxed);
         PhysicsStats {
             statics,
@@ -122,6 +132,9 @@ impl Counters {
             penetration_queries: take(&self.penetration_queries),
             narrow_tests: take(&self.narrow_tests),
             results_dropped: take(&self.results_dropped),
+            rigid_bodies: rigid.0,
+            rigid_awake: rigid.1,
+            rigid_steps_overflowed: take(&self.rigid_steps_overflowed),
         }
     }
 }

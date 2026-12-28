@@ -295,7 +295,7 @@ impl PhysicsWorld {
             .map(|(entry, found)| (HitTarget::Static(entry.id), found.distance, found.normal));
 
         let start = Pose::at(origin);
-        for body in self.body_candidates(selector) {
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) {
                 continue;
             }
@@ -527,7 +527,7 @@ impl PhysicsWorld {
             }
         }
         let swept = swept_box(shape, &pose, &bounds, direction, max_distance);
-        for body in self.body_candidates(selector) {
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(&swept) {
                 continue;
             }
@@ -574,7 +574,7 @@ impl PhysicsWorld {
             // Its other triangles say no more.
             -1.0
         });
-        for body in self.body_candidates(selector) {
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(&area) {
                 continue;
             }
@@ -609,7 +609,7 @@ impl PhysicsWorld {
         match target {
             HitTarget::Static(_) => self.statics.set.point(mover, start, hit),
             HitTarget::Body(id) => {
-                let body = &self.bodies[self.body_slot(id).expect("a body it met")];
+                let body = self.body(id).expect("a body it met");
                 native::point_on(&body.shape, &body.pose(), mover, start, hit)
             }
         }
@@ -672,7 +672,7 @@ impl PhysicsWorld {
 
         let reach = |best: &Option<(HitTarget, sys::Hit)>| best.map_or(max_distance, |(_, hit)| hit.distance);
         let swept = swept_box(mover, start, box_at_start, direction, reach(&best));
-        for body in self.body_candidates(selector) {
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(&swept) {
                 continue;
             }
@@ -716,7 +716,7 @@ impl PhysicsWorld {
             }
             0.0
         });
-        for body in self.body_candidates(selector) {
+        for body in self.candidates(selector) {
             if !selector.takes_body(body) || !body.aabb.intersects(area) {
                 continue;
             }

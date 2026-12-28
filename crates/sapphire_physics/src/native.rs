@@ -2,6 +2,7 @@
 //! `unsafe` is here.
 
 pub(crate) mod figure;
+pub(crate) mod rigid;
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -64,6 +65,10 @@ fn convex(shape: &Shape) -> sys::Convex {
 
 fn place(pose: &Pose) -> sys::Place {
     sys::Place { position: pose.position.to_array(), rotation: pose.rotation.to_array() }
+}
+
+fn entry((shape, pose, memberships): (&NativeShape, &Pose, GroupMask)) -> sys::Entry {
+    sys::Entry { shape: shape.0.0.as_ptr(), place: place(pose), memberships: memberships.bits() }
 }
 
 /// A static shape as Jolt holds it.
@@ -211,13 +216,7 @@ impl NativeSet {
     pub(crate) fn new<'a>(
         entries: impl Iterator<Item = (&'a NativeShape, &'a Pose, GroupMask)>,
     ) -> Result<Self, Status> {
-        let entries: Vec<sys::Entry> = entries
-            .map(|(shape, pose, memberships)| sys::Entry {
-                shape: shape.0.0.as_ptr(),
-                place: place(pose),
-                memberships: memberships.bits(),
-            })
-            .collect();
+        let entries: Vec<sys::Entry> = entries.map(entry).collect();
         let mut set = std::ptr::null();
         // SAFETY: as many entries as the count says, each with a shape its borrow keeps alive for the call.
         match unsafe { sys::sj_set_create(entries.as_ptr(), entries.len() as u32, &mut set) } {

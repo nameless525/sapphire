@@ -17,7 +17,7 @@ use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_jolt_sys::{Memory, Status, sj_memory};
 use sapphire_physics::{
     BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, MoveOptions, PhysicsWorld, Pose,
-    QueryFilter, RayTally, Shape, ShapeHit, StaticCollider, StaticShape,
+    QueryFilter, RayTally, RigidDesc, RigidId, RigidLimits, Shape, ShapeHit, StaticCollider, StaticShape,
 };
 
 #[global_allocator]
@@ -323,4 +323,94 @@ fn a_figure_allocates_nothing_once_it_is_made() {
         }
     });
     assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ over 30 starts and 90 new grounds");
+}
+
+/// Rigid bodies that come, go, are pushed, kicked by a character and come to rest for 10,000 steps, zones changing under
+/// them, beside a plain list of who's there.
+#[test]
+fn rigid_bodies_never_allocate_and_match_a_plain_list() {
+    const COUNT: usize = 40;
+    let _alone = alone();
+    let zone = || {
+        let half_extents = Vec3::new(30.0, 0.5, 30.0);
+        let floor = StaticCollider {
+            id: ColliderId(0),
+            shape: StaticShape::Convex(Shape::Box { half_extents }),
+            pose: Pose::at(Vec3::NEG_Y * 0.5),
+            memberships: Group::World.mask(),
+        };
+        let limits = RigidLimits { bodies: COUNT as u32, pairs: 1024, contacts: 512, characters: 2 };
+        PhysicsWorld::new(vec![floor], 4).unwrap().with_rigid_bodies(&limits).unwrap()
+    };
+    let (mut world, mut other) = (zone(), zone());
+    let player = BodyId(1);
+    let all = Group::World | Group::Character | Group::Prop;
+    let shape = Shape::Capsule { half_height: 0.55, radius: 0.35 };
+    let groups = CollisionGroups::new(Group::Character.mask(), all);
+    world.add_body(BodyDesc { id: player, shape, pose: Pose::at(Vec3::Y * 0.91), groups }).unwrap();
+
+    let mut rng = common::Rng(17);
+    let mut lists = [[false; COUNT]; 2];
+    let (mut slept, mut added, mut removed) = (0, 0, 0);
+    let counts = counted(|| {
+        for step in 0..10_000_u32 {
+            // Left alone for a while now and then, they all come to rest.
+            if step % 1000 < 500 && step % 7 == 0 {
+                let number = rng.next() % COUNT as u32;
+                let id = RigidId(number);
+                let there = &mut lists[0][number as usize];
+                let place = Vec3::new(rng.range(-4.0, 4.0), rng.range(0.5, 3.0), rng.range(-4.0, 4.0));
+                if !*there {
+                    let shape = match number % 3 {
+                        0 => Shape::Box { half_extents: Vec3::splat(0.3) },
+                        1 => Shape::Box { half_extents: Vec3::new(1.5, 0.05, 1.5) },
+                        _ => Shape::Capsule { half_height: 0.3, radius: 0.2 },
+                    };
+                    let desc = RigidDesc {
+                        shape,
+                        pose: Pose::at(place),
+                        groups: CollisionGroups::new(Group::Prop.mask(), Group::World | Group::Prop),
+                        mass: 10.0,
+                        friction: 0.5,
+                        restitution: 0.1,
+                        damping: 0.5,
+                        spin_damping: 2.0,
+                    };
+                    assert!(!world.remove_rigid(id));
+                    world.add_rigid(id, &desc).unwrap();
+                    *there = true;
+                    added += 1;
+                } else if step % 2 == 0 {
+                    assert!(world.remove_rigid(id));
+                    *there = false;
+                    removed += 1;
+                } else {
+                    world.push_rigid(id, Vec3::new(20.0, 30.0, -10.0), place).unwrap();
+                }
+            }
+            if step % 1000 == 990 {
+                world.swap_statics(&mut other);
+                lists.swap(0, 1);
+            }
+            world.step(common::DT).unwrap();
+            let way = if step % 200 < 100 { Vec3::X } else { Vec3::NEG_X } * 2.0;
+            world.move_and_collide(player, way * common::DT, &MoveOptions::default()).unwrap();
+            world.set_character(player, if step % 1000 < 500 { way } else { Vec3::ZERO }).unwrap();
+
+            let mut listed = (0..).zip(&lists[0]).filter(|(_, there)| **there).map(|(number, _)| number);
+            for body in world.rigid_bodies() {
+                assert_eq!(Some(body.id.0), listed.next(), "in step {step}");
+                assert!(body.state.position.y > 0.0, "{body:?}");
+            }
+            assert_eq!(listed.next(), None);
+            let stats = world.take_stats();
+            assert_eq!(stats.rigid_steps_overflowed, 0);
+            slept += u32::from(stats.rigid_bodies > 0 && stats.rigid_awake == 0);
+        }
+    });
+    assert!(
+        slept > 100 && added > 100 && removed > 100,
+        "{slept} steps asleep, {added} in and {removed} out"
+    );
+    assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in 10,000 steps");
 }

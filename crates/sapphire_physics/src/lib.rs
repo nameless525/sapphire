@@ -1,5 +1,5 @@
 //! The collision world (spec §5.14): static colliders, kinematic bodies, a move-and-collide that
-//! character controllers build on, and ray, shape and overlap queries.
+//! character controllers build on, ray, shape and overlap queries, and rigid bodies.
 //!
 //! Everything public here is an engine type. The statics lie in Jolt Physics ([ADR
 //! 0005](https://github.com/nameless525/sapphire/blob/main/docs/adr/0005-jolt-physics-core.md)), which no public
@@ -29,8 +29,8 @@
 //!   down through it. The way out always clears the shape, and needn't be the shortest.
 //! - **A ray on a triangle, a ball or a capsule is this crate's own** (`ray`): one of Jolt's can slip between two
 //!   triangles that share an edge, and meets a thin capsule millimetres off from across a room.
-//! - **Bodies aren't in Jolt's tree.** They're a short list sorted by ID, scanned by group and bounds, so nothing
-//!   about them depends on what came before. Each candidate is one call for the pair.
+//! - **Bodies aren't in Jolt's tree.** They're a short list sorted by ID, rigid ones too, scanned by group and bounds,
+//!   so nothing a query says of them depends on what came before. Each candidate is one call for the pair.
 //!
 //! The first world of a process starts Jolt. Where it can't run, on an x86-64 CPU without SSE4.2 and POPCNT, building
 //! a world is [`WorldError::Unsupported`], which says what's missing.
@@ -38,15 +38,16 @@
 //! # Allocation (rule R6)
 //!
 //! Building a world allocates. After that, [`PhysicsWorld::move_and_collide`], every query, and
-//! adding bodies within the capacity the world was built with allocate nothing, ever: no warmup,
+//! adding bodies within the capacity the world was built with allocate nothing, ever, and neither does anything to do with
+//! rigid bodies once [`PhysicsWorld::with_rigid_bodies`] has made room for them: no warmup,
 //! no pools to grow. `tests/allocations.rs` holds this for Rust's allocator, Jolt's and C++'s `new`.
 //!
 //! # Determinism
 //!
 //! Single-threaded by construction: nothing here spawns work, and queries take `&self`, so
-//! threads may share a world between steps. There is no step: a body's move or new pose takes
-//! effect at once, so hit queries later in the same tick read this tick's positions, and the
-//! fixed step's physics stage has nothing to do until something dynamic exists. Results are
+//! threads may share a world between steps. A kinematic body's move or new pose takes effect at once, so
+//! hit queries later in the same tick read this tick's positions. Only rigid bodies wait for
+//! [`PhysicsWorld::step`], and [`rigid`] says what that depends on. Everything else's results are
 //! functions of the world's contents, not its history:
 //!
 //! - Static colliders sort by [`ColliderId`] before Jolt's tree is built, and bodies stay sorted by
@@ -88,8 +89,8 @@
 //!   [`PhysicsWorld::move_and_collide`] and the queries.
 //! - Hit queries and hurtboxes: `sapphire_gameplay`'s `hits` module (M2 D4), built on bodies,
 //!   [`Group::Hurtbox`], [`QueryFilter::excluding_bodies`] and [`PhysicsWorld::cast_shape_all`].
-//! - Anything that falls, as far as the world goes: [`dynamics`] is apart from it, for presentation, and
-//!   `sapphire_ragdoll` builds on that.
+//! - What a prop is, and what pushes it: [`rigid`] has bodies, and the simulation decides.
+//! - Ragdolls: [`dynamics`] is apart from the world, for presentation, and `sapphire_ragdoll` builds on that.
 //! - The document and cooked format: `sapphire_colliders`, which the cooker links without this
 //!   crate. Terrain's are `sapphire_zone::terrain`'s, and its rule for a square's diagonal.
 
@@ -113,6 +114,7 @@ mod narrow;
 mod native;
 mod query;
 mod ray;
+pub mod rigid;
 mod shape;
 mod stats;
 mod tree;
@@ -123,6 +125,7 @@ pub use inspect::{StaticGeometryView, StaticView};
 pub use mesh_axis::{MeshAxisBinding, MeshAxisError, MeshAxisProbe, MeshAxisWitness};
 pub use mover::{MAX_MOVE_HITS, MoveHit, MoveOptions, MoveOutcome};
 pub use query::{Overlaps, Penetration, QueryFilter, RayHit, RayTally, ShapeHit};
+pub use rigid::{RigidBody, RigidDesc, RigidId, RigidLimits, RigidState};
 pub use sapphire_colliders::{ColliderSet, CollisionGroups, Group, GroupMask};
 pub use shape::{Pose, Shape};
 pub use stats::{PhysicsStats, STEP_BUDGET_DESKTOP_LOW_US, STEP_BUDGET_MOBILE_LOW_US};

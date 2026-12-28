@@ -14,6 +14,7 @@ use crate::mesh_axis::axis_tree;
 use crate::narrow::Place;
 use crate::native::{self, NativeSet, NativeShape};
 use crate::query::Selector;
+use crate::rigid::{Rigid, RigidId, RigidLimits};
 use crate::shape::{Pose, Shape};
 use crate::stats::{Counters, PhysicsStats};
 use crate::tree::Tree;
@@ -146,6 +147,27 @@ pub enum WorldError {
     /// Growing would allocate in the fixed step, so the world refuses instead.
     #[error("the world holds at most {capacity} bodies")]
     TooManyBodies { capacity: usize },
+    #[error("body ID {} is one a rigid body has, from 2^30 to 2^31", .0.0)]
+    ReservedBody(BodyId),
+    /// See [`PhysicsWorld::with_rigid_bodies`].
+    #[error("the world was made without room for rigid bodies")]
+    NoRigidBodies,
+    /// A second room would come without what's in the first.
+    #[error("the world has room for rigid bodies already")]
+    HasRigidBodies,
+    #[error("a world can't have these limits for rigid bodies, on as many static colliders: {0:?}")]
+    InvalidRigidLimits(RigidLimits),
+    #[error("the world's rigid bodies are numbered from 0 to under {capacity}")]
+    TooManyRigidBodies { capacity: u32 },
+    /// [`RigidDesc`](crate::rigid::RigidDesc) has the ranges.
+    #[error("rigid body {}'s shape, pose, mass or surface is out of range, or it's too small to turn", .0.0)]
+    InvalidRigidBody(RigidId),
+    #[error("a push of rigid body {} isn't finite or is out of range", .0.0)]
+    InvalidPush(RigidId),
+    #[error("the world holds at most {capacity} characters among its rigid bodies")]
+    TooManyCharacters { capacity: u32 },
+    #[error("a step is 0 or from 0.0001 to 0.1 seconds, not {0}")]
+    InvalidStep(f32),
     /// Only spheres and capsules can move: see [`PhysicsWorld::move_and_collide`].
     #[error("body {} is a box, which `move_and_collide` can't resolve overlaps for", .0.0)]
     CannotMove(BodyId),
@@ -185,6 +207,10 @@ pub(crate) struct StaticEntry {
 }
 
 impl StaticEntry {
+    pub(crate) fn native(&self) -> &NativeShape {
+        &self.native
+    }
+
     pub(crate) fn triangle(&self, index: u32) -> [Vec3; 3] {
         match &self.geometry {
             StaticGeometry::Mesh(mesh) => mesh.triangle(index),
@@ -306,6 +332,8 @@ pub struct PhysicsWorld {
     /// Sorted by ID. Holds at most `body_capacity` entries, within its reserved space.
     pub(crate) bodies: Vec<BodyEntry>,
     body_index: BodyIndex,
+    /// Where there's room for any.
+    pub(crate) rigid: Option<Box<Rigid>>,
     pub(crate) counters: Counters,
     body_capacity: usize,
 }
@@ -318,6 +346,7 @@ impl std::fmt::Debug for PhysicsWorld {
             .field("statics", &self.statics.entries.len())
             .field("bodies", &self.bodies.len())
             .field("body_capacity", &self.body_capacity)
+            .field("rigid_bodies", &self.rigid_bodies().len())
             .field("statics_digest", &format_args!("{:016x}", self.statics.digest))
             .finish_non_exhaustive()
     }
@@ -344,6 +373,7 @@ impl PhysicsWorld {
             statics: Arc::new(Statics::new(entries, digest.digest())?),
             bodies: Vec::with_capacity(body_capacity),
             body_index: BodyIndex::default(),
+            rigid: None,
             counters: Counters::default(),
             body_capacity,
         })
@@ -405,6 +435,9 @@ impl PhysicsWorld {
         if slot.is_ok() && !replace {
             return Err(WorldError::DuplicateBody(desc.id));
         }
+        if RigidId::from_body(desc.id).is_some() {
+            return Err(WorldError::ReservedBody(desc.id));
+        }
         if slot.is_err() && self.bodies.len() >= self.body_capacity {
             return Err(WorldError::TooManyBodies { capacity: self.body_capacity });
         }
@@ -440,25 +473,28 @@ impl PhysicsWorld {
                 if self.bodies.is_empty() {
                     self.body_index = BodyIndex::default();
                 }
+                if let Some(rigid) = &mut self.rigid {
+                    rigid.forget_character(id);
+                }
                 true
             }
             Err(_) => false,
         }
     }
 
-    /// Where a body is.
+    /// Where a body is, a rigid one too.
     pub fn body_pose(&self, id: BodyId) -> Option<Pose> {
-        Some(self.bodies[self.body_slot(id).ok()?].pose())
+        Some(self.body(id)?.pose())
     }
 
-    /// A body's shape.
+    /// A body's shape, a rigid one's too.
     pub fn body_shape(&self, id: BodyId) -> Option<Shape> {
-        Some(self.bodies[self.body_slot(id).ok()?].shape)
+        Some(self.body(id)?.shape)
     }
 
-    /// What a body belongs to and what it may touch.
+    /// What a body belongs to and what it may touch, a rigid one too.
     pub fn body_groups(&self, id: BodyId) -> Option<CollisionGroups> {
-        Some(self.bodies[self.body_slot(id).ok()?].groups)
+        Some(self.body(id)?.groups)
     }
 
     /// Changes what a body belongs to and what it may touch, and leaves it where it is.
@@ -480,7 +516,8 @@ impl PhysicsWorld {
 
     /// The world's size and the work done since this was last called, which it resets.
     pub fn take_stats(&self) -> PhysicsStats {
-        self.counters.take(self.statics.entries.len() as u32, self.bodies.len() as u32)
+        let rigid = self.rigid.as_deref().map_or((0, 0), Rigid::count);
+        self.counters.take(self.statics.entries.len() as u32, self.bodies.len() as u32, rigid)
     }
 
     /// Runs `queries` on this world and leaves what [`Self::take_stats`] reports as it was before them: for
@@ -494,7 +531,7 @@ impl PhysicsWorld {
     /// their budgets by [`PhysicsStats`], so a step that ran its own casts in here would hide them from both.
     pub fn uncounted_for_presentation<R>(&self, queries: impl FnOnce(&Self) -> R) -> R {
         /// Puts the counts back when dropped, on return or unwind.
-        struct Restore<'a>(&'a Counters, [u32; 11]);
+        struct Restore<'a>(&'a Counters, [u32; 12]);
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
                 self.0.restore(self.1);
@@ -505,9 +542,17 @@ impl PhysicsWorld {
     }
 
     /// Trades its static colliders for `other`'s, bodies staying where they are: a change of zone between
-    /// two steps, which asks whatever's overlapping anything new to sort that out by moving. Allocates nothing.
+    /// two steps, which asks whatever's overlapping anything new to sort that out by moving. Rigid bodies go with the
+    /// colliders they lie on, each as it is, and the room for them does too. No character is one in either world until
+    /// [`Self::set_character`] says so again. Allocates nothing.
     pub fn swap_statics(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.statics, &mut other.statics);
+        std::mem::swap(&mut self.rigid, &mut other.rigid);
+        for world in [self, other] {
+            if let Some(rigid) = &mut world.rigid {
+                rigid.forget_characters();
+            }
+        }
     }
 
     /// A world of its static colliders alone, as they stand now, its tree and digest with them, holding no body,
@@ -521,6 +566,7 @@ impl PhysicsWorld {
             statics: Arc::clone(&self.statics),
             bodies: Vec::new(),
             body_index: BodyIndex::default(),
+            rigid: None,
             counters: Counters::default(),
             body_capacity: 0,
         }
@@ -536,8 +582,9 @@ impl PhysicsWorld {
     /// brush's dab over a terrain's cells, edited as a game runs, in a `dev` build, between steps). The statics' trees
     /// are built again once, over every static, as [`Self::new`] builds them, and the digest folds each new field in
     /// after the old digest, in the order given, so a world edited this way digests as no world built from
-    /// colliders does; none given changes nothing, the digest included. All or none: refused, changing nothing, for
-    /// an ID no height field has, one named twice or a field that isn't valid. Allocates: never in a step.
+    /// colliders does; none given changes nothing, the digest included. Rigid bodies asleep near one wake,
+    /// and one whose middle ends up under it falls. All or none: refused, changing nothing, for an ID no height field
+    /// has, one named twice or a field that isn't valid. Allocates: never in a step.
     pub fn replace_height_fields(
         &mut self,
         fields: Vec<(ColliderId, HeightField)>,
@@ -566,11 +613,17 @@ impl PhysicsWorld {
             };
             edited.push((slot, build_static(collider, &mut digest)?));
         }
+        let slots: Vec<usize> = edited.iter().map(|&(slot, _)| slot).collect();
         let mut entries = self.statics.entries.clone();
         for (slot, entry) in edited {
             entries[slot] = entry;
         }
         self.statics = Arc::new(Statics::new(entries, digest.digest())?);
+        if let Some(rigid) = &mut self.rigid {
+            for slot in slots {
+                rigid.set_static(slot, &self.statics.entries[slot]);
+            }
+        }
         Ok(())
     }
 
@@ -581,7 +634,9 @@ impl PhysicsWorld {
 
     /// Writes the world's state as canonical bytes for a simulation checksum: floats by their bits
     /// (one NaN for all), integers little-endian, no padding, bodies in ID order. Static colliders
-    /// go in as [`Self::statics_digest`], since they never change. Allocates nothing.
+    /// go in as [`Self::statics_digest`], since they never change. Rigid bodies come last, and a world without any writes
+    /// nothing for them; [`rigid`](crate::rigid#what-a-step-depends-on) says what of them isn't in it. Allocates
+    /// nothing.
     ///
     /// ```
     /// # use sapphire_physics::PhysicsWorld;
@@ -600,10 +655,40 @@ impl PhysicsWorld {
             sink(&body.groups.memberships.bits().to_le_bytes());
             sink(&body.groups.filter.bits().to_le_bytes());
         }
+        if let Some(rigid) = self.rigid.as_deref().filter(|rigid| rigid.has_bodies()) {
+            rigid.write_canonical(sink);
+        }
+    }
+
+    /// A body, rigid or not.
+    pub(crate) fn body(&self, id: BodyId) -> Option<&BodyEntry> {
+        let among = match RigidId::from_body(id) {
+            Some(_) => self.rigid.as_deref()?.entries(),
+            None => &self.bodies,
+        };
+        Some(&among[among.binary_search_by_key(&id, |body| body.id).ok()?])
     }
 
     pub(crate) fn body_slot(&self, id: BodyId) -> Result<usize, usize> {
         self.bodies.binary_search_by_key(&id, |body| body.id)
+    }
+
+    /// The bodies a walk may take, in ID order: characters, then rigid bodies, then hurtboxes.
+    pub(crate) fn candidates(&self, selector: Selector) -> impl Iterator<Item = &BodyEntry> {
+        let bodies = self.body_candidates(selector);
+        let wanted = match selector {
+            Selector::Query(filter) => filter.groups,
+            Selector::Mover { groups, .. } => groups.filter,
+        };
+        let (first, rigid, last) = match self.rigid.as_deref() {
+            Some(rigid) if wanted.intersects(rigid.groups()) => {
+                let (first, last) =
+                    bodies.split_at(bodies.partition_point(|body| body.id < RigidId(0).body()));
+                (first, rigid.entries(), last)
+            }
+            _ => (bodies, &[][..], &[][..]),
+        };
+        first.iter().chain(rigid).chain(last)
     }
 
     pub(crate) fn body_candidates(&self, selector: Selector) -> &[BodyEntry] {
@@ -706,7 +791,14 @@ fn build_static(collider: StaticCollider, digest: &mut Xxh3) -> Result<StaticEnt
     Ok(StaticEntry { id, geometry, pose, place, memberships: collider.memberships, aabb, native })
 }
 
-fn write_floats(values: &[f32], sink: &mut dyn FnMut(&[u8])) {
+pub(crate) fn write_f64s(values: &[f64], sink: &mut dyn FnMut(&[u8])) {
+    for value in values {
+        let bits = if value.is_nan() { f64::NAN.to_bits() } else { value.to_bits() };
+        sink(&bits.to_le_bytes());
+    }
+}
+
+pub(crate) fn write_floats(values: &[f32], sink: &mut dyn FnMut(&[u8])) {
     for value in values {
         // Rust doesn't promise a NaN's payload, so every NaN writes as one.
         let bits = if value.is_nan() { f32::NAN.to_bits() } else { value.to_bits() };
@@ -714,7 +806,7 @@ fn write_floats(values: &[f32], sink: &mut dyn FnMut(&[u8])) {
     }
 }
 
-fn write_shape(shape: &Shape, sink: &mut dyn FnMut(&[u8])) {
+pub(crate) fn write_shape(shape: &Shape, sink: &mut dyn FnMut(&[u8])) {
     match *shape {
         Shape::Box { half_extents } => {
             sink(&1u32.to_le_bytes());

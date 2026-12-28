@@ -1,7 +1,7 @@
 //! Exit test 2 (m3-plan §1): a boss is documents and a script under `content/`. For every boss a zone's
 //! document reaches, this holds that:
 //!
-//! 1. its name is in no `.rs` file: no word of its kind's file name or of its name's key;
+//! 1. its name is in no `.rs` file outside `docs/`: no word of its kind's file name or of its name's key;
 //! 2. everything it needs is reached from the zone's document, through files under `content/`: the zone's
 //!    encounters and spawners to its kind, and from its kind every asset by ID, its script among them;
 //! 3. the commit that put it in a zone touched only `content/`, `tests/replays/` and `tests/golden/`.
@@ -21,7 +21,8 @@ use std::process::Command;
 
 use sapphire_moves::EnemyDocument;
 
-/// Where the parts of a boss's name are looked for: every `.rs` file in the repository.
+/// Where the parts of a boss's name are looked for: every `.rs` file in the repository but those under `docs/`, the M7
+/// kit's prototypes, which no build here compiles.
 const CODE: &str = "rs";
 
 /// The trees the commit that adds a boss to a zone may touch.
@@ -229,6 +230,7 @@ fn a_zones_boss_is_content_its_code_never_names() {
 
     let mut code = Vec::new();
     files_under(&content.root, Some(CODE), &mut code);
+    code.retain(|path| !path.starts_with(content.root.join("docs")));
     assert!(code.len() > 100, "the repository's code is there: {}", code.len());
     for (zone, reached, boss) in bosses {
         let kind = content.relative(&boss.kind);

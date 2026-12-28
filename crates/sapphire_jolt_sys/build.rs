@@ -73,8 +73,8 @@ fn build() -> Result<(), String> {
     for flag in flags::flags(compiler, &arch, &vendor) {
         build.flag(flag);
     }
-    if compiler == Compiler::Msvc {
-        build.flag(format!("/FI{}", manifest.join("cpp/no_contract.h").display()));
+    for flag in flags::header(compiler, &manifest.join("cpp")) {
+        build.flag(flag);
     }
 
     // Line tables, as the profiles have for Rust. Cargo only says whether there's debug information, which cc

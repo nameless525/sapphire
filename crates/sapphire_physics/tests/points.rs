@@ -1,7 +1,7 @@
 //! Where two shapes touch along a line or over a face, the point a hit answers is the middle of it, and stays there when a
 //! rotation is off by a little. Combat puts a hit's effect there, and hashes it.
 
-use glam::{Quat, Vec3};
+use glam::{DVec3, Quat, Vec3};
 use sapphire_math::det::{quat_from_rotation_x, quat_from_rotation_y, quat_from_rotation_z};
 use sapphire_physics::{
     ColliderId, Group, GroupMask, HeightField, PhysicsWorld, Pose, QueryFilter, Shape, ShapeHit,
@@ -171,6 +171,49 @@ fn the_point_is_the_same_whichever_of_two_shapes_is_swept() {
                         apart.length() <= 3e-3,
                         "{name}, {up} up, turned {turn}: {one:?}, and the other way {other:?}"
                     );
+                }
+            }
+        }
+    }
+}
+
+/// The point of a triangle nearest to another, by its face and then its edges.
+fn nearest_on(corners: [DVec3; 3], to: DVec3) -> DVec3 {
+    let [a, b, c] = corners;
+    let edges = [(a, b), (b, c), (c, a)];
+    let normal = (b - a).cross(c - a);
+    if edges.iter().all(|&(p, q)| (q - p).cross(to - p).dot(normal) >= 0.0) {
+        return to - normal * ((to - a).dot(normal) / normal.length_squared());
+    }
+    let on =
+        edges.map(|(p, q)| p + (q - p) * ((to - p).dot(q - p) / (q - p).length_squared()).clamp(0.0, 1.0));
+    on.into_iter().min_by(|p, q| p.distance_squared(to).total_cmp(&q.distance_squared(to))).expect("three")
+}
+
+/// A ball touches a triangle at the one point nearest to it, however thin the triangle.
+#[test]
+fn a_ball_touches_a_needle_of_a_triangle_where_it_is_nearest() {
+    let ball = Shape::Sphere { radius: 0.3 };
+    for length in [1.0, 5.0, 20.0] {
+        for width in [5e-4, 5e-3, 5e-2, 0.5] {
+            for turn in 0..100 {
+                let turn =
+                    quat_from_rotation_y(0.37 * turn as f32) * quat_from_rotation_x(0.71 * turn as f32);
+                let at =
+                    |x: f32, y: f32| Vec3::new(1.7, 2.3, -0.9) + turn * Vec3::new(x * length, y * width, 0.0);
+                let corners = [at(-0.5, 0.0), at(0.5, 0.0), at(0.1, 1.0)];
+                let needle = StaticShape::Mesh { vertices: corners.to_vec(), indices: vec![[0, 1, 2]] };
+                let world = world(needle, Pose::IDENTITY);
+                for step in -10..=10 {
+                    let way =
+                        turn * Vec3::new(0.037 * step as f32, 0.15 * (step % 3) as f32, -0.8).normalize();
+                    let from = at(0.041 * step as f32, 0.3) - 2.0 * way;
+                    let hit =
+                        world.cast_shape(&ball, Pose::at(from), way, 4.0, &ALL).expect("it's in the way");
+                    let centre = from.as_dvec3() + way.as_dvec3() * f64::from(hit.distance);
+                    let off =
+                        nearest_on(corners.map(|corner| corner.as_dvec3()), centre) - hit.point.as_dvec3();
+                    assert!(off.length() <= 1e-3, "{length} by {width}, turned {turn}: {hit:?} is {off} off");
                 }
             }
         }

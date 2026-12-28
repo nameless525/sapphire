@@ -810,7 +810,8 @@ bool Apart(const Pair &pair, const SubShapeID &part, DVec3Arg at, Vec3Arg guess,
 }
 
 // Puts the point where two shapes touch, which `Apart` found with their cores apart, in the middle of what's as near, with the
-// moving one's centre at `at`. A ball has one point nearest to anything.
+// moving one's centre at `at`. A ball has one point nearest to anything, but Jolt's search can put it a metre along a
+// needle of a triangle, since that's as near by its own precision.
 void ToMiddle(const Pair &pair, const SubShapeID &part, DVec3Arg at, Overlap &out)
 {
     DVec3 along(Core(pair.target)), end(pair.start.Multiply3x3(Core(pair.moving)));
@@ -825,7 +826,7 @@ void ToMiddle(const Pair &pair, const SubShapeID &part, DVec3Arg at, Overlap &ou
         out.point = at + middle - DVec3(out.into * Radius(pair.target));
         return;
     }
-    if (end == DVec3::sZero())
+    if (end == DVec3::sZero() && pair.IsConvex())
         return;
     auto on = [&](const auto &target) { return MiddleOfNearest(end, -end, out.core, target).on; };
     if (pair.target->GetSubType() == EShapeSubType::Box)

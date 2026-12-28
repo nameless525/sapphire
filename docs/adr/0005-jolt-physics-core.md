@@ -1,15 +1,15 @@
 # ADR 0005: Jolt Physics as the core physics backend
 
-- **Status:** accepted by the owner. Collision runs on it. The XPBD ragdoll solver stays live until its replacement passes.
+- **Status:** accepted by the owner. Collision and ragdolls run on it.
 - **Date:** 2026-12-27
 
 ## Context
 
-The engine had two physics stacks. `sapphire_physics` did collision on `parry3d` 0.31 behind its own types: static colliders, kinematic bodies, a move-and-collide and queries, with nothing dynamic (spec §5.14, M2 D3). `sapphire_anim` does ragdolls, still, on an XPBD solver of the engine's own (spec §5.13, M6 A10 to A13). Both keep rule R6, no allocation in a fixed step, and give one result per architecture. The spec kept Jolt as the escape hatch, through `joltc`.
+The engine had two physics stacks. `sapphire_physics` did collision on `parry3d` 0.31 behind its own types: static colliders, kinematic bodies, a move-and-collide and queries, with nothing dynamic (spec §5.14, M2 D3). `sapphire_anim` did ragdolls on an XPBD solver of the engine's own (spec §5.13, M6 A10 to A13). Both keep rule R6, no allocation in a fixed step, and give one result per architecture. The spec kept Jolt as the escape hatch, through `joltc`.
 
 The owner decided on 27 December 2026 that Jolt Physics 5.7.0 becomes the core backend for collision and for ragdolls.
 
-This ADR covers the native library, how Jolt is kept, built and called, and collision, how queries work on it. It sets no rule for ragdolls. How those work on Jolt is decided with them.
+This ADR covers the native library (how Jolt is kept, built and called), collision (how queries work on it) and ragdolls.
 
 ## Decision
 
@@ -25,7 +25,7 @@ This ADR covers the native library, how Jolt is kept, built and called, and coll
 - **The build script reads its finished command line**, whether a flag is the crate's, `CXX`'s or `CXXFLAGS`'. It refuses fusing, exceptions, RTTI, link-time optimization, any `-m` flag but the few the builds need, a target for a newer CPU, the flags of Clang, GCC and MSVC that loosen the maths (listed in `build/flags.rs`), a `JPH_` definition that isn't the crate's own, one of the compiler's names for its instructions (`__AVX2__`), and any flag that takes a definition away. A flag that hides others, such as a file of them, is refused too. It can't see what a compiler reads elsewhere: MSVC's `CL` variable, or a configuration file of Clang's.
 - On x86-64, SSE4.2 and POPCNT, and neither AVX nor FMA.
 
-**A small private C ABI.** The bridge exposes worlds of boxes, spheres and capsules, a step on one thread, poses and velocities, and the state as bytes. Every function returns a status, and a bad handle, a value that isn't finite or a full world is an error. The library reports how it was built (its version, each definition and the sizes of the shared types), and Rust holds that to constants of its own. For collision it has two more things: shapes and static sets, below. `joltc` is left out: it follows its own release and definitions, and most of its surface would go unused.
+**A small private C ABI.** The bridge exposes worlds of boxes, spheres and capsules, a step on one thread, poses and velocities, and the state as bytes. Every function returns a status, and a bad handle, a value that isn't finite or a full world is an error. The library reports how it was built (its version, each definition and the sizes of the shared types), and Rust holds that to constants of its own. For collision it has shapes and static sets, and for ragdolls figures, both below. `joltc` is left out: it follows its own release and definitions, and most of its surface would go unused.
 
 **Only `sapphire_physics` may depend on the crate**, by any kind of dependency, and the cooker may not reach it. `xtask/layers.toml`'s new `[private]` table says so, and `cargo xtask check-layers` enforces it. `sapphire_physics` names it in no public item, and all its `unsafe` is in one module, `native`.
 
@@ -84,6 +84,23 @@ An earlier version of this design missed the limit over 1 mm on the first seven 
 
 **The other way was to measure every pair in Rust**, in `f64` by formula, with Jolt only finding what to measure. We built that too. It stays nearer to M6 (0.88 and 0.80 over 1 mm on the first and third rows), and it means keeping a narrow phase of our own beside Jolt's. The owner chose Jolt's answers.
 
+### Ragdolls
+
+**A figure is one character's bodies, its joints and its ground, in a Jolt world of its own.** Each character has its own clock, may be frozen, and is stepped by its own job. The bodies are made once and moved at each start. The joints (a cone with a twist, and a hinge) are remade in place at each start. After the first, nothing allocates.
+
+**The ground is one static shape of our own**, over fixed room for 128 boxes, spheres, capsules, planes and triangles. New ground changes what the shape holds and touches no heap and no tree. Jolt's narrow phase meets each piece as it would its own shape, and an edge that two triangles of one surface share is no edge to catch on.
+
+**The rules stay the engine's.** `sapphire_ragdoll` (L4) has the damping, the drives and the rules for coming to rest, and Jolt solves contacts, joints and limits. What isn't the solver's (profiles, reading a pose into bodies and back, when to sleep) stays in `sapphire_anim`, since the cooker uses that crate and may not reach physics.
+
+**Drives are the engine's own rule**, not Jolt's motors: each body is turned toward its target in the world's space, and nothing pushes back on its parent. In the benchmark before this, motors by frequency never came back to the pose, and by stiffness only did with two steps.
+
+Two of Jolt's answers aren't used as they are, and a test in `sapphire_jolt_sys` holds each:
+
+- Its contact points can miss how deep a limb is across an edge: 3 mm where the limb is 28 mm in. Then its one deepest point is used instead.
+- Its way out of a box with sharp edges is now and then the wrong one. A figure's boxes and its ground's have edges rounded by up to 1 cm.
+
+**Limbs of one character meet each other**, but not a body they're jointed to, nor one they overlap in the character's rest pose. Ragdolls don't meet each other.
+
 ## Consequences
 
 - The rules of every query and move are as they were, and most answers from one pose differ from `parry3d`'s in their last digits. Some differ by more: contact points along a line or a face, shallow stops, and the few moves counted above. Each step starts where the last one ended, so two runs of a script grow apart, to metres in a thousand steps. The older of the checksum's two scripts does that by itself: started 0.01 mm to one side, `parry3d`'s own run was over 1 m from itself at some hundredth step in 26 of 40 tries, and this one is in 38. So checksums that hold positions move, once an architecture, and say nothing of how near the two are.
@@ -93,6 +110,10 @@ An earlier version of this design missed the limit over 1 mm on the first seven 
 - A fixed step's collision takes about a tenth longer than it did, and about a quarter on a mesh 12 km wide. Rays take four times as long and overlaps twice, and a world two to three times as long to build (spec §5.14 has the figures).
 - **A shallow overlap can be missed on wide triangles.** Of 100,000 places each, a box on triangles 40 m wide and more missed up to 14 at 0.2 mm in, 3 at 5 mm and none at 1 cm, and a capsule up to 4 at 0.2 mm and none at 1 mm. On triangles and boxes smaller than that it was 2 at most, at 0.5 mm or less. `parry3d`'s build missed thousands at 0.2 mm in on ground kilometres wide.
 - A mesh's and a height field's data is held twice: by Jolt for its queries, and by Rust for rays, the probe and the tools.
+- A ragdoll's fall is one result per architecture, where the older solver's was one for all. Nothing in the simulation sees it.
+- A ragdoll holds about 280 kB, where the older solver's held about 40, so a fight keeps a few a kind and lends them out. A process may hold 256.
+- A frame of a ragdoll is at most six steps. In a frame of 1/15 s they are longer, and a hard landing may show a limb a few centimetres in the ground for that frame.
+- The older solver stays in `sapphire_anim` as the reference for tests. When it goes is the owner's decision.
 - Steps of one world run on the calling thread. More threads are a later decision.
-- The digest of a falling pile is pinned for arm64 and for x86-64, where Linux and Windows agree. Both are the same value, so this pile falls alike on both, to the bit.
+- The digest of a falling pile is pinned for arm64 and for x86-64, where Linux and Windows agree. Both are the same value, so this pile falls alike on both, to the bit. The settled fall of `sapphire_ragdoll`'s `tests/drops.rs` is pinned for arm64 only: x86-64's is unset until CI's Linux and Windows runners have both printed it, and that test fails there until then.
 - A build that links the crate ships Jolt's licence: `platform/notices/notices.toml` names third-party source that one of our own crates builds.

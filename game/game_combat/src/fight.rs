@@ -743,7 +743,12 @@ impl FightShow {
         if let Err(error) = made
             && self.fighters_posed
         {
-            tracing::warn!(target: LOG_TARGET, %error, "a kind of enemy plays its defeat and doesn't fall");
+            let what = if self.falls.has_kind(place) {
+                falls::FEWER_FALLS
+            } else {
+                "a kind of enemy plays its defeat and doesn't fall"
+            };
+            tracing::warn!(target: LOG_TARGET, %error, "{what}");
         }
     }
 

@@ -63,6 +63,9 @@ pub(crate) struct Mold {
     pub(crate) pose: CharacterPose,
 }
 
+/// What the log says of a kind when only some of its falls could be made.
+pub(crate) const FEWER_FALLS: &str = "a kind of enemy has fewer falls than its tier holds";
+
 /// One of the pool's ragdolls, and whose it is while it falls.
 struct Fall {
     /// The kind of enemy it is made for, by its place in the fight's kinds.
@@ -146,7 +149,7 @@ impl Falls {
         let Some(ground) = ground else { return };
         for (kind, mold) in &self.molds {
             if let Err(error) = fill(&mut self.pool, *kind, mold, per_kind, ground) {
-                tracing::warn!(target: LOG_TARGET, %error, "a kind of enemy has fewer falls than its tier holds");
+                tracing::warn!(target: LOG_TARGET, %error, "{FEWER_FALLS}");
             }
         }
     }

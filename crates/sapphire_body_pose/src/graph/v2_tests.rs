@@ -135,7 +135,11 @@ fn played(humanoid: &Humanoid, binding: &Arc<GraphBinding>, steps: &[Step]) -> P
         let sampled = sample::SAMPLED.with(std::cell::Cell::get) - before;
         shown.write(&[u8::from(changed)]);
         shown.write(&sampled.to_le_bytes());
-        shown.write(player.state().to_string().as_bytes());
+        // The pins hold the state's name as text, which a `Name` prints in a debug build only.
+        let state = player.state();
+        let label = player.label(state).expect("a bound graph labels its states");
+        assert_eq!(Name::new(label), state, "frame {frame}: {label}");
+        shown.write(label.as_bytes());
         let stats = player.stats();
         for count in [stats.transitions, stats.unmapped_moves, stats.missing_clips, player.teleports()] {
             shown.write(&count.to_le_bytes());

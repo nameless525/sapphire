@@ -16,6 +16,7 @@ use sapphire_platform::{
 use crate::download::{Room, table};
 use crate::plan::{Installed, InstalledError};
 use crate::staging::{Staging, StagingError};
+use crate::trial::{GIVEN_UP, GivenUp, STARTS, TRIAL, Trial};
 use crate::{file_path, pack_path};
 
 /// The content an app ships with, read-only: a directory on the desktop and in an iOS bundle, the APK's
@@ -152,7 +153,7 @@ pub struct Group {
     pub name: String,
     /// Its packs' bytes in all, from the manifest: what fetching it moves at most, and what it holds on the disk.
     pub size: u64,
-    /// Whether the install holds it whole: every pack of it in place at its size.
+    /// Whether the install holds it whole: every pack of it in place at its size, its header and tables whole.
     pub held: bool,
     /// Whether the app shipped it, so it can't be deleted.
     pub shipped: bool,
@@ -197,6 +198,14 @@ pub enum InstallError {
     Refresh(String),
     #[error("release {current} is current, not {expected}: the delete waits on the next launch")]
     ReleaseChanged { expected: u64, current: u64 },
+    /// A pack or a file of the installed patch can't be read. The patch's manifest was, so its version is known.
+    #[error("{} of release {version} can't be read: {source}", path.display())]
+    Unreadable {
+        version: u64,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error(transparent)]
     Staging(#[from] StagingError),
     #[error("nothing is staged to install")]
@@ -207,8 +216,14 @@ pub enum InstallError {
     GroupOfAnotherRelease { group: String, staged: u64, current: u64 },
     #[error("the group {group} came with the app, so it can't be deleted")]
     GroupShipped { group: String },
+    #[error(
+        "every pack of the group {group} is a file another pack the install keeps is too, so it stays held"
+    )]
+    GroupShared { group: String },
     #[error("the staged release is refused: {0}")]
     Refused(ManifestError),
+    #[error("release {version} was given up: it never stood here, so only a later one is installed")]
+    GivenUp { version: u64 },
     #[error(
         "release {version} changes {path}, which the simulation reads, so only an app build may change it"
     )]
@@ -251,9 +266,47 @@ pub struct Cleaned {
 pub const DISK_RESERVE: u64 = 64 << 20;
 
 const LOCK: &str = "lock";
+/// Locked shared by every process that reads the installed files ([`InUse`]).
+const IN_USE: &str = "in-use";
 const PART: &str = "part";
 const PACKS: &str = "packs";
 const FILES: &str = "files";
+/// An empty file that asks the next launch to read the installed packs through ([`Installation::suspect`]).
+const SUSPECT: &str = "suspect";
+
+/// Says this process reads what's installed under a root, for as long as it's kept. A game opens packs as it needs
+/// them, so while another one has this, a confirmed launch removes nothing ([`Installation::confirm_launch_beside`]).
+/// Taken before the [`Installation`] opens. The OS lets go of a killed process's.
+#[derive(Debug)]
+pub struct InUse(File);
+
+impl InUse {
+    /// `None` where there's no `root`, so nothing's installed: it makes no directory.
+    pub fn take(root: &Path) -> io::Result<Option<Self>> {
+        // NFS takes a shared lock only on a file that's open to read, an exclusive one only on one open to write.
+        let mut options = OpenOptions::new();
+        let file = match options.create(true).truncate(false).read(true).write(true).open(root.join(IN_USE)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            file => file?,
+        };
+        file.lock_shared()?;
+        Ok(Some(Self(file)))
+    }
+
+    /// Whether no other process has one. Asked under the root's lock: a process that takes one during it opens the
+    /// release current then, whose files a cleaning keeps, and nobody else is asking.
+    fn is_alone(&self) -> io::Result<bool> {
+        // Not every OS turns a shared lock into an exclusive one, or keeps the shared one if it can't.
+        self.0.unlock()?;
+        let alone = match self.0.try_lock() {
+            Ok(()) => self.0.unlock().map(|()| true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(error)) => Err(error),
+        };
+        self.0.lock_shared()?;
+        alone
+    }
+}
 
 /// The manifest and its exact signed bytes, selected together even if another
 /// installer replaces the release pointer before the first mount.
@@ -290,7 +343,8 @@ impl<S: Shipped> Installation<S> {
     /// patch of an unsigned package. A patch starts only if a key in `root_keys`, or one the shipped release
     /// names, signed it (`verify_strict`): one signed only by a key a later patch rotated to starts nothing until
     /// an app build trusts that key, so a release that rotates is signed by the old key and the new while builds
-    /// move ([`Manifest`]'s "Keys").
+    /// move ([`Manifest`]'s "Keys"). Neither a download over this install nor [`Self::install`] takes one that
+    /// would start nothing, so the patch the app runs on stays.
     ///
     /// This unversioned entry point is for tools inspecting any release. Apps
     /// should use [`Self::open_for_build`] to enforce the release's build floor.
@@ -342,9 +396,10 @@ impl<S: Shipped> Installation<S> {
 
     /// The current release: the installed patch's if it's newer than the shipped release, of the same cook,
     /// leaves what the simulation reads as the app shipped it, and has every required pack and file it installed
-    /// at its size; else the shipped release. So an app updated past a patch starts on its own release, and a
-    /// patch that lost a file starts nothing of its own. An optional group the install doesn't hold never fails a
-    /// release (M6 U13b).
+    /// at its size, each pack's header and tables and each file as the release names them; else the shipped release.
+    /// So an app updated past a patch starts on its own release, and a patch that lost a file, or whose pack
+    /// couldn't mount, starts nothing of its own and is installed again. An optional group the install doesn't hold
+    /// never fails a release (M6 U13b).
     pub fn current(&self) -> &Manifest {
         self.patch.as_ref().map_or(&self.layout.shipped_release, |patch| &patch.manifest)
     }
@@ -451,6 +506,7 @@ impl<S: Shipped> Installation<S> {
         Installed::read(self.current().clone(), self.held_groups(), |pack, offset, len| {
             readers.read_at(self, &self.pack_location(pack), pack, offset, len)
         })
+        .map(|installed| installed.started_by(self.trusted()).passing_over(self.given_up()))
     }
 
     /// Installs the release a download staged in `staging`, at `now` (seconds since the Unix epoch) in app
@@ -474,7 +530,18 @@ impl<S: Shipped> Installation<S> {
     ) -> Result<InstallOutcome, InstallError> {
         let staging = Staging::open(staging)?;
         let _lock = self.lock()?;
-        self.refresh()?;
+        // A patch that can't be read starts nothing, so this handle stands on what the app shipped: the same release
+        // or a later one may replace it, or storage that goes on failing would refuse every install.
+        let unreadable = match self.refresh() {
+            Err(InstallError::Unreadable { version, path, source }) if self.patch.is_none() => {
+                tracing::warn!(target: "sapphire::patch", version, path = %path.display(), %source, "the installed patch can't be read; a release as new replaces it");
+                Some(version)
+            }
+            refreshed => {
+                refreshed?;
+                None
+            }
+        };
         let signed = staging.manifest()?.ok_or(InstallError::NothingStaged)?;
         let from = self.version();
         let next = match self.current().accept_successor(&signed, now, app_build.min(self.app_build)) {
@@ -485,6 +552,15 @@ impl<S: Shipped> Installation<S> {
             }
             Err(error) => return Err(InstallError::Refused(error)),
         };
+        if let Some(installed) = unreadable.filter(|&version| next.version < version) {
+            return Err(InstallError::Refused(ManifestError::NotNewer { installed, offered: next.version }));
+        }
+        // The current patch may name a key this build doesn't trust: a release only that key signed would start
+        // nothing, and its commit would lose the patch.
+        Manifest::verify(&signed, &self.trusted()).map_err(InstallError::Refused)?;
+        if self.given_up().is_some_and(|given_up| next.version <= given_up) {
+            return Err(InstallError::GivenUp { version: next.version });
+        }
         if let Some(path) = self.current().unpatchable_change(&next) {
             return Err(InstallError::NotPatchable { version: next.version, path: path.to_owned() });
         }
@@ -537,12 +613,15 @@ impl<S: Shipped> Installation<S> {
             synced.map_err(|source| InstallError::Io { path: dir, source })?;
         }
 
+        // Before the switch, so the release is never current without it.
+        self.put_on_trial(&signed, committed, steps)?;
+
         // The one step that switches releases: everything it names is in place and whole, and its flush persists
         // what the parts' flushes left in the drive's cache before its rename (M6 K2d).
         let pointer = self.root().join(manifest::FILE_NAME);
         let committed = durable_replace_with(&pointer, &signed, steps);
         // The rename may have happened even if a step after it failed: read back what's current.
-        let refreshed = self.refresh();
+        let refreshed = self.read_patch().and_then(|disk| self.stand_on(disk));
         committed.map_err(|source| InstallError::Io { path: pointer, source })?;
         refreshed?;
         tracing::info!(target: "sapphire::patch", from, to = self.version(), "release installed");
@@ -626,7 +705,8 @@ impl<S: Shipped> Installation<S> {
     /// is removed, in name order, and the directory flushed after the first, from when the group isn't held, and
     /// again at the end; so a kill mid-delete leaves it held or gone, and what's left is removed by the next delete
     /// or confirmed launch. The caller unmounts its packs first: a mounted pack is an open file, which Windows
-    /// won't remove. A group the app shipped can't be deleted, and a required pack is no group's.
+    /// won't remove. A group the app shipped can't be deleted, nor one whose every file a pack the install keeps shares,
+    /// which would stay held ([`InstallError::GroupShared`]); and a required pack is no group's.
     /// A release change since this handle selected the group defers the delete until the next launch.
     pub fn delete_group(&mut self, name: &str) -> Result<GroupOutcome, InstallError> {
         self.delete_group_with(name, &mut OsSteps)
@@ -659,6 +739,9 @@ impl<S: Shipped> Installation<S> {
         }
         // A file another pack the install keeps names too stays: two packs of one header hash are one file.
         let kept = self.kept_paths_but(Some(name));
+        if !paths.is_empty() && paths.iter().all(|path| kept.contains(path)) {
+            return Err(InstallError::GroupShared { group: name.to_owned() });
+        }
         let packs = self.root().join(PACKS);
         let mut removed = 0;
         for path in paths.iter().filter(|path| !kept.contains(*path)) {
@@ -702,7 +785,268 @@ impl<S: Shipped> Installation<S> {
         keep
     }
 
-    /// Says the app launched well on the release it opened: removes what belongs neither to that release nor
+    /// Says a load or an install found bytes of the current release that aren't what it names, or a start on it
+    /// failed: the next launch reads the installed packs through ([`Self::begin_launch`]), since a launch's own look
+    /// at them stops at their tables. It removes nothing itself: this process may still mount them.
+    pub fn suspect(&self) {
+        let root = self.root();
+        if !root.join(PACKS).exists() {
+            return;
+        }
+        if let Err(error) = fs::write(root.join(SUSPECT), []) {
+            tracing::warn!(target: "sapphire::patch", root = %root.display(), %error, "the next launch won't check the installed packs");
+        }
+    }
+
+    /// Reads the current release's installed packs through and removes those that aren't whole, for
+    /// [`Self::suspect`], then sees what's current without them: a release short of a pack is none, so the app
+    /// starts on what it shipped and the next check installs it again, and a group short of one isn't held. One whose
+    /// bytes the storage lost ([`sapphire_platform::is_media_error`]) goes as well; any other failed read says nothing
+    /// of what it holds, so it stays.
+    ///
+    /// The marker goes first: a player who ends a long check, or storage that hangs in it, mustn't meet it again at
+    /// every launch. What's damaged still fails the load that reads it, which asks for the next one.
+    fn remove_damaged(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        let _lock = self.lock()?;
+        let marker = self.root().join(SUSPECT);
+        steps.remove(&marker).map_err(io_error(&marker))?;
+        for pack in &self.current().packs {
+            let Location::Patched(path) = self.pack_location(pack) else { continue };
+            let whole = match verify_pack(&path, pack, None) {
+                Err(error) if sapphire_platform::is_media_error(&error) => Ok(false),
+                read => read,
+            };
+            match whole {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(target: "sapphire::patch", pack = pack.name, "an installed pack is damaged; it goes");
+                    if let Err(error) = steps.remove(&path) {
+                        tracing::warn!(target: "sapphire::patch", pack = pack.name, %error, "the damaged pack stays");
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(target: "sapphire::patch", pack = pack.name, %error, "an installed pack can't be read");
+                }
+            }
+        }
+        self.patch = self.launch_patch().filter(|patch| patch.manifest.min_app_build <= self.app_build);
+        self.opened = self.patch.as_ref().map(|patch| patch.manifest.clone());
+        Ok(())
+    }
+
+    /// Says a launch is about to start on the current release, before anything reads its content. One that hasn't
+    /// stood yet ([`Self::confirm_launch`]) has this start counted. After `STARTS` that none stood from, it's given
+    /// up: the last patch that stood is current again, or the shipped release if there's none, or it's no longer
+    /// usable, and only a later release than the one given up is taken from then on. An error leaves the current
+    /// release as it was. Not called by a launch that installed the release itself, which is its first start.
+    ///
+    /// First it removes what's damaged, if anything said something is ([`Self::suspect`]), and goes back to the last
+    /// patch that stood if the one on trial isn't usable, by that or since the last launch. That one isn't given up:
+    /// an update brings it again.
+    pub fn begin_launch(&mut self) -> Result<(), InstallError> {
+        self.begin_launch_with(&mut OsSteps)
+    }
+
+    /// [`Self::begin_launch`], through `steps`.
+    pub fn begin_launch_with(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        // One that can't end mustn't keep the start from being counted.
+        if self.root().join(SUSPECT).exists()
+            && let Err(error) = self.remove_damaged(steps)
+        {
+            tracing::warn!(target: "sapphire::patch", %error, "the installed packs aren't checked");
+        }
+        if self.patch.is_none() && self.root().join(manifest::FILE_NAME).exists() {
+            self.go_back(steps)?;
+        }
+        // A release that has stood costs a launch this one look.
+        let Some(path) = self.trial_path().filter(|path| path.exists()) else { return Ok(()) };
+        let _lock = self.lock()?;
+        let Some(mut trial) = Trial::read(&path).map_err(io_error(&path))? else { return Ok(()) };
+        // Another process moved on since this one opened: its launch is the one counted.
+        let disk = self.read_patch()?;
+        if disk.as_ref().map(|patch| &patch.signed) != self.patch.as_ref().map(|patch| &patch.signed) {
+            return Ok(());
+        }
+        if trial.app_build != self.app_build {
+            (trial.app_build, trial.starts) = (self.app_build, 0);
+        }
+        if trial.starts < STARTS {
+            trial.starts += 1;
+            return durable_replace_with(&path, &trial.encode(), steps).map_err(io_error(&path));
+        }
+
+        let previous = self.last_stood();
+        let given_up = GivenUp { version: self.version(), app_build: self.app_build };
+        // First, so a kill between the two never offers the release again: the next launch gives it up again.
+        let marker = self.root().join(GIVEN_UP);
+        durable_replace_with(&marker, &given_up.encode(), steps).map_err(io_error(&marker))?;
+        let pointer = self.root().join(manifest::FILE_NAME);
+        match &previous {
+            Some(patch) => durable_replace_with(&pointer, &patch.signed, steps),
+            None => steps.remove(&pointer).and_then(|()| steps.sync_dir(self.root())),
+        }
+        .map_err(io_error(&pointer))?;
+        self.patch = previous;
+        self.opened = self.patch.as_ref().map(|patch| patch.manifest.clone());
+        tracing::warn!(
+            target: "sapphire::patch",
+            given_up = given_up.version,
+            version = self.version(),
+            "a release never stood, so the one before it is back"
+        );
+        Ok(())
+    }
+
+    /// Takes back the start this launch counted ([`Self::begin_launch`], or its install of the release): it ended in
+    /// order before the release could stand, which says nothing against it. Only for a launch that counted one, once.
+    /// A kill before it's written leaves the start counted. Nothing to do for a release that stood.
+    pub fn take_back_start(&self) -> Result<(), InstallError> {
+        self.take_back_start_with(&mut OsSteps)
+    }
+
+    /// [`Self::take_back_start`], through `steps`.
+    pub fn take_back_start_with(&self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        let Some(path) = self.trial_path().filter(|path| path.exists()) else { return Ok(()) };
+        let _lock = self.lock()?;
+        let trial = Trial::read(&path).map_err(io_error(&path))?;
+        let Some(trial) = trial.filter(|trial| trial.app_build == self.app_build && trial.starts > 0) else {
+            return Ok(());
+        };
+        let trial = Trial { starts: trial.starts - 1, ..trial };
+        durable_replace_with(&path, &trial.encode(), steps).map_err(io_error(&path))
+    }
+
+    /// Stands on the last patch that stood, if the installed one is damaged and hadn't stood yet. The shipped release,
+    /// which a damaged patch leaves otherwise, would clear that patch at its first good frame.
+    fn go_back(&mut self, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        let _lock = self.lock()?;
+        let damaged = match self.read_patch() {
+            Err(InstallError::Refresh(_)) => true,
+            Err(InstallError::Unreadable { source, .. }) => sapphire_platform::is_media_error(&source),
+            // Whole, for a later app build, or not readable just now: it stays.
+            _ => false,
+        };
+        let Some(patch) = damaged.then(|| self.last_stood()).flatten() else { return Ok(()) };
+        let signed = patch.signed.clone();
+        tracing::warn!(
+            target: "sapphire::patch",
+            version = patch.manifest.version,
+            "the installed patch is damaged and never stood, so the one before it is back"
+        );
+        self.opened = Some(patch.manifest.clone());
+        self.patch = Some(patch);
+        // This launch stands on it even if that can't be written: then its good frame clears nothing, as the disk names
+        // another, and the next launch does this again.
+        let pointer = self.root().join(manifest::FILE_NAME);
+        if let Err(error) = durable_replace_with(&pointer, &signed, steps) {
+            tracing::warn!(target: "sapphire::patch", path = %pointer.display(), %error, "the next launch goes back again");
+        }
+        Ok(())
+    }
+
+    /// The last patch that stood, as the trials in the root name it, if it's still usable: a release that comes in over
+    /// one on trial takes the name from there, and one that stands ends them all, or is named by the one on the disk.
+    fn last_stood(&self) -> Option<Patch> {
+        let entries = fs::read_dir(self.root()).ok()?.flatten().map(|entry| entry.path());
+        let trials = entries.filter(|path| path.extension().is_some_and(|extension| extension == TRIAL));
+        trials
+            .filter_map(|path| Trial::read(&path).ok().flatten())
+            .filter(|trial| !trial.previous.is_empty())
+            .filter_map(|trial| match self.check_patch(&trial.previous) {
+                Ok(patch) => Some(patch),
+                // One that can't be read may be whole, but the shipped release starts for sure.
+                Err(why) => {
+                    tracing::warn!(target: "sapphire::patch", %why, "the release that stood before isn't usable");
+                    None
+                }
+            })
+            .filter(|patch| patch.manifest.min_app_build <= self.app_build)
+            .max_by_key(|patch| patch.manifest.version)
+    }
+
+    /// The version this app build gave up, if it did: neither it nor an earlier one is taken again.
+    fn given_up(&self) -> Option<u64> {
+        let given_up = GivenUp::read(self.root()).unwrap_or_else(|error| {
+            let root = self.root().display();
+            tracing::warn!(target: "sapphire::patch", root = %root, %error, "can't tell which release was given up");
+            None
+        })?;
+        (given_up.app_build == self.app_build).then_some(given_up.version)
+    }
+
+    /// Where the installed patch's trial is kept while it hasn't stood.
+    fn trial_path(&self) -> Option<PathBuf> {
+        self.patch.as_ref().map(|patch| Trial::path(self.root(), &patch.signed))
+    }
+
+    /// Puts the release `signed` names on trial, beside the last one that stood, its first start this launch's. Its
+    /// flush is the parts': the manifest's persists it, unless they aren't `committed` by it.
+    fn put_on_trial(
+        &self,
+        signed: &[u8],
+        committed: bool,
+        steps: &mut impl InstallSteps,
+    ) -> Result<(), InstallError> {
+        let previous = match (&self.patch, self.trial_path()) {
+            (Some(patch), Some(path)) => match Trial::read(&path) {
+                // The current one hasn't stood either.
+                Ok(Some(trial)) => trial.previous,
+                Ok(None) => patch.signed.to_vec(),
+                // The shipped release is behind the new one, rather than no update coming in.
+                Err(error) => {
+                    tracing::warn!(target: "sapphire::patch", path = %path.display(), %error, "a trial can't be read");
+                    Vec::new()
+                }
+            },
+            // The installed one is damaged or can't be read, if there is one: what stood before it still did.
+            _ => self.last_stood().map_or_else(Vec::new, |patch| patch.signed.to_vec()),
+        };
+        let trial = Trial { app_build: self.app_build, starts: 1, previous };
+        let path = Trial::path(self.root(), signed);
+        let partial = PartialFile(path.with_added_extension(PART));
+        let part = &partial.0;
+        let mut file = File::create(part).map_err(io_error(part))?;
+        steps.write_temp(&mut file, &trial.encode()).map_err(io_error(part))?;
+        if committed { steps.sync_part(&file) } else { steps.sync_temp(&file) }.map_err(io_error(part))?;
+        drop(file);
+        steps.rename(part, &path).map_err(io_error(&path))?;
+        if committed { steps.sync_part_dir(self.root()) } else { steps.sync_dir(self.root()) }
+            .map_err(io_error(self.root()))
+    }
+
+    /// Ends the current patch's trial: it stood. Flushed, since a power cut that undid it would leave the starts
+    /// counted.
+    fn end_trial(&self) {
+        let Some(path) = self.trial_path().filter(|path| path.exists()) else { return };
+        let ended = fs::remove_file(&path).and_then(|()| OsSteps.sync_dir(self.root()));
+        let Err(error) = ended else { return };
+        tracing::warn!(target: "sapphire::patch", path = %path.display(), %error, "a trial's end isn't on the disk");
+        // One that can't be removed, held open by another process, say, mustn't go on counting.
+        if let Ok(Some(trial)) = Trial::read(&path) {
+            let _ = durable_replace_with(&path, &Trial { starts: 0, ..trial }.encode(), &mut OsSteps);
+        }
+    }
+
+    /// Names this patch, which just stood, as the one behind `disk`, if that's on trial: it came in while this one was
+    /// too, so what its trial names is older.
+    fn stand_behind(&self, disk: &Patch) {
+        let Some(stood) = &self.patch else { return };
+        let path = Trial::path(self.root(), &disk.signed);
+        let Ok(Some(trial)) = Trial::read(&path) else { return };
+        let as_new =
+            Manifest::read(&trial.previous).is_ok_and(|previous| previous.version >= stood.manifest.version);
+        // Another process may have cleared its files since.
+        if as_new || self.check_patch(&stood.signed).is_err() {
+            return;
+        }
+        let trial = Trial { previous: stood.signed.to_vec(), ..trial };
+        if let Err(error) = durable_replace_with(&path, &trial.encode(), &mut OsSteps) {
+            tracing::warn!(target: "sapphire::patch", path = %path.display(), %error, "a trial names an older release behind it");
+        }
+    }
+
+    /// Says the app launched well on the release it opened: ends its trial ([`Self::begin_launch`]) and removes what belongs neither to that release nor
     /// to the current one (which is another if this process has installed one since), so the release before
     /// them and whatever a killed install left half made go, and an installed patch the app no longer starts
     /// on. Until then the release before stays whole, since a process that started on it may still mount its
@@ -712,10 +1056,17 @@ impl<S: Shipped> Installation<S> {
     /// on (M6 K2c): another installation, in this process or another, put a release on the disk since this one
     /// read it, so this one's files are still read. The next launch, on the disk's release, clears them.
     pub fn confirm_launch(&mut self) -> Result<Cleaned, InstallError> {
+        self.confirm_launch_beside(None)
+    }
+
+    /// [`Self::confirm_launch`] by a process that has the root [`InUse`]: while another one has too, the trial ends
+    /// but nothing is removed. A later launch, alone, clears it.
+    pub fn confirm_launch_beside(&mut self, in_use: Option<&InUse>) -> Result<Cleaned, InstallError> {
         if !self.root().exists() {
             return Ok(Cleaned::default());
         }
         let _lock = self.lock()?;
+        self.end_trial();
         // A boot may still be using its previous view after a device loss.
         // Leave both releases intact until a launch on the new one succeeds.
         let disk = match self.read_patch() {
@@ -730,6 +1081,19 @@ impl<S: Shipped> Installation<S> {
                 version = self.version(),
                 on_disk = disk.as_ref().map(|patch| patch.manifest.version),
                 "the launch stands on a release the disk has left; the next launch clears what it leaves"
+            );
+            if let Some(disk) = &disk {
+                self.stand_behind(disk);
+            }
+            return Ok(Cleaned::default());
+        }
+        if let Some(in_use) = in_use
+            && !in_use.is_alone().map_err(io_error(&self.root().join(IN_USE)))?
+        {
+            tracing::info!(
+                target: "sapphire::patch",
+                version = self.version(),
+                "another game is running: a later launch clears what earlier releases left"
             );
             return Ok(Cleaned::default());
         }
@@ -747,7 +1111,20 @@ impl<S: Shipped> Installation<S> {
         if self.patch.is_none() {
             remove(&pointer);
         }
-        remove(&pointer.with_added_extension("tmp"));
+        // Earlier releases' trials, and what a kill left of a write beside the pointer.
+        let root = self.root();
+        for entry in fs::read_dir(root).map_err(io_error(root))? {
+            let path = entry.map_err(io_error(root))?.path();
+            if path
+                .extension()
+                .is_some_and(|extension| [TRIAL, PART, "tmp"].iter().any(|left| extension == *left))
+            {
+                remove(&path);
+            }
+        }
+        if self.given_up().is_none_or(|given_up| given_up <= self.version()) {
+            remove(&root.join(GIVEN_UP));
+        }
         // A group the install holds stays with its release, over the shipped one too (M6 U13b); one only part
         // fetched or deleted goes.
         let keep = self.kept_paths();
@@ -771,8 +1148,20 @@ impl<S: Shipped> Installation<S> {
 
     /// A writer must decide against the release under the lock. Falling back to
     /// shipped content on a read failure could let it overwrite a newer release.
+    /// One that stands on the shipped content already takes an unusable patch as none, as
+    /// [`Self::confirm_launch`] does: an app update past it, or a lost pack, mustn't refuse the patch that
+    /// replaces it. One whose packs or files can't be read is [`InstallError::Unreadable`], which only an install of
+    /// a release as new goes past.
     fn refresh(&mut self) -> Result<(), InstallError> {
-        let disk = self.read_patch()?;
+        let disk = match self.read_patch() {
+            Err(InstallError::Refresh(_)) if self.patch.is_none() => None,
+            result => result?,
+        };
+        self.stand_on(disk)
+    }
+
+    /// Makes `disk`, just read, the current release, unless it's a newer build's.
+    fn stand_on(&mut self, disk: Option<Patch>) -> Result<(), InstallError> {
         if let Some(patch) = &disk
             && patch.manifest.min_app_build > self.app_build
         {
@@ -805,9 +1194,14 @@ impl<S: Shipped> Installation<S> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(InstallError::Io { path, source }),
         };
+        self.check_patch(&bytes).map(Some)
+    }
+
+    /// The patch whose manifest is `bytes`, if it's usable (see [`Self::current`]): an [`InstallError::Refresh`]
+    /// says why it isn't, any other that it couldn't be read.
+    fn check_patch(&self, bytes: &[u8]) -> Result<Patch, InstallError> {
         let shipped = &self.layout.shipped_release;
-        let trusted: Vec<PublicKey> = self.root_keys.iter().chain(&shipped.successor_keys).copied().collect();
-        let patch = Manifest::verify(&bytes, &trusted).map_err(|error| {
+        let patch = Manifest::verify(bytes, &self.trusted()).map_err(|error| {
             InstallError::Refresh(format!("its manifest isn't one this build takes: {error}"))
         })?;
         if patch.version <= shipped.version {
@@ -828,29 +1222,31 @@ impl<S: Shipped> Installation<S> {
             )));
         }
         // An optional group the install doesn't hold, or lost a file of, is only not held (M6 U13b).
-        let sizes = patch
+        let packs = patch
             .packs
             .iter()
             .filter(|pack| !pack.is_optional())
-            .map(|pack| (self.pack_location(pack), pack.size))
-            .chain(patch.files.iter().map(|file| (self.file_location(file), file.size)));
-        for (location, size) in sizes {
-            if let Location::Patched(path) = location {
-                match fs::metadata(&path) {
-                    Ok(metadata) if metadata.len() == size => continue,
-                    Err(source) if source.kind() != io::ErrorKind::NotFound => {
-                        return Err(InstallError::Io { path, source });
-                    }
-                    _ => {
-                        return Err(InstallError::Refresh(format!(
-                            "{} is missing or the wrong size",
-                            path.display()
-                        )));
-                    }
-                }
+            .map(|pack| (self.pack_location(pack), Placed::Pack(pack)));
+        let files = patch.files.iter().map(|file| (self.file_location(file), Placed::File(file)));
+        // The release this handle stands on was read through when it was taken: its sizes say it's still there.
+        let read_before = self.patch.as_ref().is_some_and(|patch| &*patch.signed == bytes);
+        for (location, placed) in packs.chain(files) {
+            let Location::Patched(path) = location else { continue };
+            // A failed read says nothing of what's there: only an answer retires the patch.
+            let usable = if read_before { placed.is_at_size(&path) } else { placed.is_usable(&path) };
+            let version = patch.version;
+            let usable =
+                usable.map_err(|source| InstallError::Unreadable { version, path: path.clone(), source });
+            if !usable? {
+                return Err(InstallError::Refresh(format!("{} is missing or damaged", path.display())));
             }
         }
-        Ok(Some(Patch { manifest: patch, signed: bytes.into() }))
+        Ok(Patch { manifest: patch, signed: bytes.into() })
+    }
+
+    /// The keys a patch starts by: the build's, and those the shipped release names (see [`Self::open`]).
+    fn trusted(&self) -> Vec<PublicKey> {
+        self.root_keys.iter().chain(&self.layout.shipped_release.successor_keys).copied().collect()
     }
 
     /// Where any release keeps `pack` ([`Layout::pack_location`]).
@@ -880,6 +1276,45 @@ impl<S: Shipped> Installation<S> {
             Ok(()) => Ok(lock),
             Err(TryLockError::WouldBlock) => Err(InstallError::Busy { dir: self.root().to_owned() }),
             Err(TryLockError::Error(source)) => Err(InstallError::Io { path, source }),
+        }
+    }
+}
+
+/// A pack or a file of a release, as a launch checks the one installed at its place.
+enum Placed<'a> {
+    Pack(&'a ReleasedPack),
+    File(&'a ReleasedFile),
+}
+
+impl Placed<'_> {
+    /// Whether the one at `path` is there, at its size.
+    fn is_at_size(&self, path: &Path) -> io::Result<bool> {
+        let size = match self {
+            Self::Pack(pack) => pack.size,
+            Self::File(file) => file.size,
+        };
+        match fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.len() == size),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// [`Self::is_at_size`], and that a launch can start on it: a pack's header and tables, which its mount and the
+    /// next update's check refuse if a byte of them is wrong, or a file whole: the game's documents, KiB of text.
+    /// A pack's blocks aren't read, which would be the whole install at every launch: a load checks each it reads.
+    fn is_usable(&self, path: &Path) -> io::Result<bool> {
+        if !self.is_at_size(path)? {
+            return Ok(false);
+        }
+        let mut file = File::open(path)?;
+        match self {
+            Self::Pack(pack) => Ok(read_toc(&mut file, pack)?.is_some()),
+            Self::File(released) => {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                Ok(*blake3::hash(&bytes).as_bytes() == released.hash)
+            }
         }
     }
 }
@@ -929,14 +1364,16 @@ impl Layout {
     }
 
     /// Whether `release`'s optional group `name` is held: it has one, and every pack of it is where the app
-    /// shipped it or under the root at its size, as a launch checks a release's required packs.
+    /// shipped it or under the root, as a launch checks a release's required packs ([`Placed::is_usable`]). One that
+    /// can't be read now is held if it's there at its size, so a read that fails for a moment doesn't lose it.
     fn holds(&self, release: &Manifest, name: &str) -> bool {
         let mut packs = release.group_packs(name).peekable();
         packs.peek().is_some()
             && packs.all(|pack| match self.pack_location(pack) {
                 Location::Shipped => true,
                 Location::Patched(path) => {
-                    fs::metadata(path).is_ok_and(|metadata| metadata.len() == pack.size)
+                    let placed = Placed::Pack(pack);
+                    placed.is_usable(&path).unwrap_or_else(|_| placed.is_at_size(&path).unwrap_or(false))
                 }
             })
     }
@@ -1132,7 +1569,7 @@ impl<S: Shipped> Assembler<'_, S> {
     ///
     /// A target the current release names takes the full flush however it's committed (M6 K2d): a pack of a group it
     /// doesn't hold, which the new release makes required as it was, say. A launch reads the current release's packs
-    /// and files as held by their size alone ([`Layout::holds`], `read_patch`), so a power cut before the manifest's
+    /// and files as held without reading a pack's blocks ([`Placed::is_usable`]), so a power cut before the manifest's
     /// flush mustn't leave one there whole in size and torn in its bytes.
     fn sync(&self, part: &File, target: &Path, steps: &mut impl InstallSteps) -> io::Result<()> {
         if self.committed && !self.named(target) { steps.sync_part(part) } else { steps.sync_temp(part) }
@@ -1150,16 +1587,19 @@ impl<S: Shipped> Assembler<'_, S> {
 
     /// Checks a file at the place of the new release's `pack` of a group the install doesn't hold (M6 K2d), and
     /// removes it unless it's whole: a part a power cut tore before another install's commit, say, which this release
-    /// would count as its group's by its size alone ([`Layout::holds`]). One a current pack is ([`Self::in_place`])
-    /// was checked whole at its install. There's almost never a file there, so it costs nothing.
+    /// would count as its group's without reading its blocks ([`Layout::holds`]). One a current pack is
+    /// ([`Self::in_place`]) was checked whole at its install. There's almost never a file there, so it costs nothing.
     fn unheld(&self, pack: &ReleasedPack, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
         let Location::Patched(target) = self.installation.pack_location(pack) else { return Ok(()) };
         if !target.exists() || self.in_place(&target) {
             return Ok(());
         }
-        // A file that can't be read fails the install, as [`Self::pack`]'s does, rather than being removed.
-        let whole = verify_pack(&target, pack, None)
-            .map_err(|source| InstallError::Io { path: target.clone(), source })?;
+        // One that can't be read goes as well: left there it would count as held, and refusing the install for it
+        // would refuse every later one where the storage goes on failing.
+        let whole = verify_pack(&target, pack, None).unwrap_or_else(|error| {
+            tracing::warn!(target: "sapphire::patch", pack = pack.name, %error, "a pack of a group not held can't be read");
+            false
+        });
         if whole {
             return Ok(());
         }
@@ -1186,7 +1626,11 @@ impl<S: Shipped> Assembler<'_, S> {
         }
         // A killed install's, or an earlier release's: kept if it's whole, else made again.
         if target.exists() {
-            if verify_pack(&target, pack, None).map_err(io_error(&target))? {
+            let whole = verify_pack(&target, pack, None).unwrap_or_else(|error| {
+                tracing::warn!(target: "sapphire::patch", pack = pack.name, %error, "a pack in place can't be read; made again");
+                false
+            });
+            if whole {
                 return Ok(());
             }
             if at_size(&target, pack.size) {
@@ -1232,6 +1676,8 @@ impl<S: Shipped> Assembler<'_, S> {
         );
         let kept = cloned.map(|base| base.blocks);
         if !verify_pack(part, pack, kept.as_ref()).map_err(io_error(part))? {
+            // The staged blocks were checked, so a kept one is wrong.
+            installation.suspect();
             return Err(InstallError::NotWhole { pack: pack.name.clone() });
         }
         steps.rename(part, &target).map_err(io_error(&target))?;
@@ -1400,8 +1846,11 @@ impl<S: Shipped> Assembler<'_, S> {
                 self.budget.check(installation.root(), steps)?;
             }
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => return Err(InstallError::Io { path: target, source }),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!(target: "sapphire::patch", path = file.path, %error, "a file in place can't be read; made again");
+                }
+            }
         }
         let bytes = self.file_bytes(file).filter(|bytes| whole(bytes)).ok_or_else(|| {
             InstallError::Unavailable { what: format!("{} ({} bytes)", file.path, file.size) }
@@ -1458,6 +1907,8 @@ impl<S: Shipped> Assembler<'_, S> {
                 {
                     return Ok(bytes);
                 }
+                // The download planned it as held, so nothing staged it.
+                installation.suspect();
             }
         }
         let hashes_to = |bytes: &[u8]| blake3::hash(bytes).as_bytes() == hash;
@@ -1559,6 +2010,23 @@ impl Base {
     }
 }
 
+/// The table of contents of `file`, if it's `pack`'s: its length, its header by the hash the release names, and its
+/// table by the header's hash of it.
+fn read_toc(file: &mut File, pack: &ReleasedPack) -> io::Result<Option<Toc>> {
+    if file.metadata()?.len() != pack.size {
+        return Ok(None);
+    }
+    let header = read_at(file, 0, HEADER_LEN)?;
+    let Some(header) = PackHeader::read(&header).ok().filter(|header| header.hash() == pack.header_hash)
+    else {
+        return Ok(None);
+    };
+    let toc_range = header.toc_range();
+    let Ok(toc_len) = usize::try_from(toc_range.end - toc_range.start) else { return Ok(None) };
+    let bytes = read_at(file, toc_range.start, toc_len)?;
+    Ok(Toc::read(header, &bytes, pack.size).ok())
+}
+
 /// Whether the file at `path` is `pack` whole: its length and header hash, its table of contents, and every
 /// block's stored bytes by their hash. Every byte a reader uses, so a pack that passes reads as the release
 /// built it.
@@ -1573,20 +2041,10 @@ fn verify_pack(
     kept: Option<&BTreeMap<u64, ([u8; 32], u32)>>,
 ) -> io::Result<bool> {
     let mut file = File::open(path)?;
-    if file.metadata()?.len() != pack.size {
-        return Ok(false);
-    }
-    let header = read_at(&mut file, 0, HEADER_LEN)?;
-    let Some(header) = PackHeader::read(&header).ok().filter(|header| header.hash() == pack.header_hash)
-    else {
-        return Ok(false);
-    };
-    let toc_range = header.toc_range();
-    let Ok(toc_len) = usize::try_from(toc_range.end - toc_range.start) else { return Ok(false) };
-    let mut bytes = read_at(&mut file, toc_range.start, toc_len)?;
-    let Ok(toc) = Toc::read(header, &bytes, pack.size) else { return Ok(false) };
-    // The checked table lists blocks in file order. Reuse its buffer and seek only over padding or kept blocks.
-    let mut at = toc_range.end;
+    let Some(toc) = read_toc(&mut file, pack)? else { return Ok(false) };
+    // The checked table lists blocks in file order. Seek only over padding or kept blocks.
+    let mut bytes = Vec::new();
+    let mut at = toc.header().data_offset;
     for entry in toc.entries() {
         for block in toc.blocks(entry) {
             if kept.is_some_and(|kept| kept.get(&block.offset) == Some(&(block.hash, block.stored_len))) {
@@ -1604,4 +2062,22 @@ fn verify_pack(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    /// A network disk refuses a shared lock on a file that isn't open to read.
+    #[test]
+    fn a_shared_lock_is_asked_on_a_file_open_to_read() {
+        let root = std::env::temp_dir().join(format!("sapphire_patch-in-use-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("makes the root");
+        let in_use = InUse::take(&root).expect("takes it").expect("there's a root");
+        let read = (&in_use.0).read(&mut [0]);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(read.expect("reads"), 0);
+    }
 }

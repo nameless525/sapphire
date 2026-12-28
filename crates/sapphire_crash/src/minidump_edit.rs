@@ -2,8 +2,9 @@
 //! what the player's machine holds that reading a crash doesn't need, and on macOS leaves out a name that
 //! it does:
 //!
-//! - **The environment** (Linux's copy of `/proc/<pid>/environ`): the player's, not the game's, with their
-//!   user name, their home and whatever tokens their session exports. Zeroed.
+//! - **The environment:** the player's, not the game's, with their user name, their home and whatever tokens
+//!   their session exports. Zeroed in Linux's copy of `/proc/<pid>/environ`, and, on Linux and macOS, in the
+//!   main thread's stack, at whose end the OS puts it.
 //! - **The player's user name in paths:** wherever a path under their home directory appears (the module
 //!   list, Linux's maps, command line and loader list, the stacks' memory), the directory's last part is
 //!   overwritten with `*`s, as UTF-8 and as UTF-16. Symbols are found by each module's ID and file name,
@@ -18,13 +19,16 @@
 //! `/Applications` or `Program Files`), and whatever the game's memory holds that names the player some
 //! other way. The reports stay on the device; nothing sends them.
 
+use std::collections::HashSet;
 use std::io::{self, Read, Seek, Write};
 
 /// What [`apply`] changes.
 #[derive(Debug, Default)]
 pub(crate) struct Edits<'a> {
-    /// Zero the environment's stream.
+    /// Zero the environment's stream, and each of its variables wherever else it appears.
     pub environment: bool,
+    /// Variables to zero as well, each `NAME=value`: the app's, where the writer leaves no stream of them.
+    pub variables: &'a [Vec<u8>],
     /// The player's home directory, whose last part is masked wherever it appears.
     pub home: Option<&'a str>,
     /// The executable's file name, for a first module the writer left unnamed.
@@ -69,11 +73,16 @@ pub(crate) fn apply(
 /// [`apply`]'s edits, on the dump's bytes.
 fn edit(dump: &mut Vec<u8>, edits: &Edits<'_>) -> io::Result<()> {
     let streams = directory(dump)?;
+    let mut variables: HashSet<Vec<u8>> = edits.variables.iter().cloned().collect();
     if edits.environment {
         for stream in streams.iter().filter(|stream| stream.kind == ENVIRONMENT_STREAM) {
-            dump[stream.at..stream.at + stream.size].fill(0);
+            let stream = &mut dump[stream.at..stream.at + stream.size];
+            variables.extend(stream.split(|&byte| byte == 0).map(<[u8]>::to_vec));
+            stream.fill(0);
         }
     }
+    // Before the home directory is masked, which many of them name.
+    forget(dump, &variables);
     if let Some(home) = edits.home {
         mask_home(dump, home);
     }
@@ -81,6 +90,16 @@ fn edit(dump: &mut Vec<u8>, edits: &Edits<'_>) -> io::Result<()> {
         name_executable(dump, &streams, executable)?;
     }
     Ok(())
+}
+
+/// Zeroes each of `variables` (`NAME=value`) wherever it stands whole in `dump` between two NULs, as the OS lays
+/// a process's environment out.
+fn forget(dump: &mut [u8], variables: &HashSet<Vec<u8>>) {
+    for text in dump.split_mut(|&byte| byte == 0) {
+        if text.contains(&b'=') && variables.contains(&*text) {
+            text.fill(0);
+        }
+    }
 }
 
 /// Overwrites the last part of `home`, the player's user name, with `*`s wherever `home` begins a path
@@ -283,6 +302,24 @@ mod tests {
         assert_eq!(other.into_inner(), b"PK\x03\x04 not a dump", "nothing is written");
         let mut cut = dump[..40].to_vec();
         assert!(apply(&mut io::Cursor::new(&mut cut), &mut Vec::new(), &Edits::default()).is_err());
+    }
+
+    /// The OS keeps a process's environment at the end of its main thread's stack, which a dump holds whole.
+    #[test]
+    fn a_dump_keeps_no_environment_in_a_stack() {
+        let environment = b"USER=you\0TOKEN=secret\0";
+        let before = b"\x07\0\0\0game_app\0--set\0a=b\0";
+        let stack = [&before[..], environment, b"game_app\0"].concat();
+        let (mut dump, starts) = dump_of(&[(5, &stack), (ENVIRONMENT_STREAM, environment)]);
+        edit(&mut dump, &Edits { environment: true, ..Edits::default() }).unwrap();
+        let expected = [&before[..], &vec![0; environment.len()], b"game_app\0"].concat();
+        assert_eq!(dump[starts[0]..starts[1]], expected[..], "the variables go, and nothing else");
+
+        // macOS's writer leaves no stream of them, so the monitor names them.
+        let (mut dump, starts) = dump_of(&[(5, &stack)]);
+        let variables = [b"USER=you".to_vec(), b"TOKEN=secret".to_vec()];
+        edit(&mut dump, &Edits { variables: &variables, ..Edits::default() }).unwrap();
+        assert_eq!(dump[starts[0]..], expected[..]);
     }
 
     fn contains(bytes: &[u8], found: &[u8]) -> bool {

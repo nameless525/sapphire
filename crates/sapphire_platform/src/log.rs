@@ -7,8 +7,9 @@ use sapphire_core::log::{LogLevel, LogRecord, LogSink};
 use tracing::Level;
 
 /// Writes one line to the platform's native log: logcat on Android (tag `sapphire`, at
-/// the matching priority), the unified log through `NSLog` on Apple platforms (which
-/// also echoes to stderr when a console is attached), and stderr elsewhere.
+/// the matching priority, in as many entries as a long message needs), the unified log
+/// through `NSLog` on Apple platforms (which also echoes to stderr when a console is
+/// attached), and stderr elsewhere.
 ///
 /// Intended as the sink of the app's `tracing` subscriber on mobile, where stderr goes
 /// nowhere. Filtering is the subscriber's job: every level is written. Despite the name,
@@ -67,6 +68,32 @@ fn level_name(level: Level) -> &'static str {
     }
 }
 
+/// The most of a message one logcat entry is given, in bytes: `logd` cuts an entry at 4068 (`LOGGER_ENTRY_MAX_PAYLOAD`
+/// in `<log/log.h>`), its priority, tag and two NULs among them.
+#[cfg(target_os = "android")]
+const ENTRY: usize = 4000;
+
+/// `text` in pieces of at most `most` bytes (4 or more, a character's), each cut at the last line's end within reach,
+/// which is left out, else between two characters. A text that fits is one piece.
+#[cfg(any(target_os = "android", test))]
+fn pieces(text: &str, most: usize) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        if text.len() <= most {
+            rest = None;
+            return Some(text);
+        }
+        let reach = &text[..text.floor_char_boundary(most)];
+        let (piece, after) = match reach.rfind('\n').filter(|&at| at > 0) {
+            Some(at) => (&text[..at], &text[at + 1..]),
+            None => (reach, &text[reach.len()..]),
+        };
+        rest = Some(after);
+        Some(piece)
+    })
+}
+
 #[cfg(target_os = "android")]
 mod native {
     use std::ffi::{c_char, c_int};
@@ -93,10 +120,13 @@ mod native {
             Level::WARN => ANDROID_LOG_WARN,
             _ => ANDROID_LOG_ERROR,
         };
-        let text = crate::sdl::c_string_lossy(message);
-        // SAFETY: tag and text are valid C strings; liblog is thread-safe and needs no
-        // initialization.
-        unsafe { __android_log_write(priority, c"sapphire".as_ptr(), text.as_ptr()) };
+        // A shader's errors or a panic's backtrace run past one entry, and their end says the most.
+        for piece in super::pieces(message, super::ENTRY) {
+            let text = crate::sdl::c_string_lossy(piece);
+            // SAFETY: tag and text are valid C strings; liblog is thread-safe and needs no
+            // initialization.
+            unsafe { __android_log_write(priority, c"sapphire".as_ptr(), text.as_ptr()) };
+        }
     }
 }
 
@@ -183,6 +213,18 @@ mod tests {
         sdl_log(Level::DEBUG, "sapphire_platform log test");
         sdl_log(Level::WARN, "embedded \0 nul");
         assert_eq!(level_name(Level::ERROR), "ERROR");
+    }
+
+    #[test]
+    fn a_long_message_goes_whole_in_entries_that_fit() {
+        let of = |text, most| pieces(text, most).collect::<Vec<_>>();
+        assert_eq!(of("", 8), [""]);
+        assert_eq!(of("one\ntwo\n", 8), ["one\ntwo\n"], "it fits");
+        assert_eq!(of("one\ntwo\nthree", 8), ["one\ntwo", "three"], "at the last line in reach");
+        assert_eq!(of("\nabcdefghij", 8), ["\nabcdefg", "hij"], "no empty entry for a line's start");
+        assert_eq!(of("あいう", 8), ["あい", "う"], "between characters");
+        let long = "x".repeat(10_001);
+        assert_eq!(of(&long, 4000).iter().map(|piece| piece.len()).collect::<Vec<_>>(), [4000, 4000, 2001]);
     }
 
     #[test]

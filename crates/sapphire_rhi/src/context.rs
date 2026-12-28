@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use wgpu::{Adapter, Backend, Device, DeviceType, Queue, TextureFormat};
 
 use crate::caps::{FormatSupport, GpuCaps, REQUIRED_DOWNLEVEL};
-use crate::pipeline_cache::{PersistentPipelineCache, PipelineCacheDesc};
+use crate::pipeline_cache::{KeyLock, PersistentPipelineCache, PipelineCacheDesc};
 use crate::{GpuInstance, LOG_TARGET, RenderSurface, RhiError};
 
 /// Device-level GPU options.
@@ -95,13 +95,25 @@ impl GpuContext {
             let first_error = Arc::new(OnceLock::new());
             let held = desc.hold_errors.then(|| Arc::clone(&first_error));
             let errors = Arc::new(AtomicU32::new(0));
-            install_error_handlers(&device, Arc::clone(&lost), held, Arc::clone(&errors));
+            let cache_key = Arc::new(KeyLock::default());
+            install_error_handlers(
+                &device,
+                Arc::clone(&lost),
+                held,
+                Arc::clone(&errors),
+                Arc::clone(&cache_key),
+            );
             let pipeline_cache = match (&desc.pipeline_cache, caps.pipeline_cache) {
                 (Some(cache), true) => {
-                    PersistentPipelineCache::open(&device, &caps.adapter, cache).map(Arc::new)
+                    PersistentPipelineCache::open(&device, &caps.adapter, cache, Arc::clone(&cache_key))
+                        .map(Arc::new)
                 }
                 _ => None,
             };
+            // Lost before the cache took its key, so the handler had none to release.
+            if lost.load(Ordering::Acquire) {
+                cache_key.release();
+            }
             return Ok(Self {
                 instance: instance.clone(),
                 adapter,
@@ -306,6 +318,7 @@ fn install_error_handlers(
     lost: Arc<AtomicBool>,
     held: Option<Arc<OnceLock<String>>>,
     errors: Arc<AtomicU32>,
+    cache_key: Arc<KeyLock>,
 ) {
     let is_lost = Arc::clone(&lost);
     let warned = AtomicBool::new(false);
@@ -333,6 +346,7 @@ fn install_error_handlers(
     }));
     device.set_device_lost_callback(move |reason, message| {
         lost.store(true, Ordering::Release);
+        cache_key.release();
         match reason {
             wgpu::DeviceLostReason::Destroyed => {
                 tracing::debug!(target: LOG_TARGET, message, "GPU device destroyed");
@@ -398,6 +412,28 @@ mod tests {
         });
         assert_eq!(gpu.errors(), 1);
         assert!(gpu.first_error().is_some(), "and held, as before");
+    }
+
+    /// An app keeps the context it lost until another one works. Needs a GPU. Run with
+    /// `cargo test -p sapphire_rhi -- --ignored`.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_lost_device_leaves_its_pipeline_cache_to_the_next() {
+        let dir = std::env::temp_dir().join(format!("sapphire_rhi_lost_cache_{}", std::process::id()));
+        let path = dir.join("cache.bin");
+        let instance = GpuInstance::new(&crate::GpuInstanceDesc::default()).expect("instance");
+        let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+        let first = Arc::new(KeyLock::default());
+        install_error_handlers(gpu.device(), gpu.lost_flag(), None, Arc::default(), Arc::clone(&first));
+        first.take(&path).expect("the first device's key");
+        let next = KeyLock::default();
+        assert!(next.take(&path).is_err(), "a live device keeps its key");
+        gpu.device().destroy();
+        let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
+        assert!(gpu.is_lost());
+        next.take(&path).expect("the lost device's key");
+        drop((first, next));
+        std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
     /// Needs a GPU. Run with `cargo test -p sapphire_rhi -- --ignored`.

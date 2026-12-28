@@ -15,8 +15,8 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wgpu::{AdapterInfo, Device, PipelineCache, PipelineCacheDescriptor};
 use xxhash_rust::xxh3::xxh3_64;
@@ -36,14 +36,36 @@ pub struct PipelineCacheDesc {
     pub build_id: String,
 }
 
+/// The lock on a cache's key, which its device holds from open until it is lost. An app may keep a lost
+/// context until its replacement works, and the replacement needs the key. Holding the inner lock keeps
+/// the key through a write.
+#[derive(Debug, Default)]
+pub(crate) struct KeyLock(Mutex<Option<File>>);
+
+impl KeyLock {
+    fn file(&self) -> MutexGuard<'_, Option<File>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the key of the cache at `path`, unless another device holds it.
+    pub(crate) fn take(&self, path: &Path) -> std::io::Result<()> {
+        *self.file() = Some(lock_cache(path)?);
+        Ok(())
+    }
+
+    /// Lets another device take the key, once a write that holds it is done. This one writes no more.
+    pub(crate) fn release(&self) {
+        *self.file() = None;
+    }
+}
+
 /// A pipeline cache bound to a file named after the adapter.
 #[derive(Debug)]
 pub(crate) struct PersistentPipelineCache {
     cache: PipelineCache,
-    /// One owner per adapter, including reads, confirmation and all later writes.
-    _owner: File,
-    /// Calls on the same device can race too.
-    writer: Mutex<()>,
+    /// One owner per adapter, including reads, confirmation and all later writes. Calls on the same
+    /// device can race too, so each write holds it.
+    key: Arc<KeyLock>,
     path: PathBuf,
     sentinel: PathBuf,
     identity: u64,
@@ -54,19 +76,21 @@ pub(crate) struct PersistentPipelineCache {
 impl PersistentPipelineCache {
     /// Opens the cache for this adapter, seeding it from disk when a valid file exists and the
     /// previous run confirmed it. Returns `None` when wgpu has no cache key for this backend or
-    /// when the cache directory cannot be locked for this key.
-    pub(crate) fn open(device: &Device, adapter: &AdapterInfo, desc: &PipelineCacheDesc) -> Option<Self> {
+    /// when the cache directory cannot be locked for this key. `lock` takes the key.
+    pub(crate) fn open(
+        device: &Device,
+        adapter: &AdapterInfo,
+        desc: &PipelineCacheDesc,
+        lock: Arc<KeyLock>,
+    ) -> Option<Self> {
         // The key covers backend, vendor and device, so a GPU swap never reads a foreign cache.
         let key = wgpu::util::pipeline_cache_key(adapter)?;
         let path = desc.dir.join(&key).with_extension("bin");
         let sentinel = desc.dir.join(&key).with_extension("pending");
-        let owner = match lock_cache(&path) {
-            Ok(owner) => owner,
-            Err(err) => {
-                tracing::warn!(target: LOG_TARGET, path = %path.display(), %err, "pipeline cache unavailable");
-                return None;
-            }
-        };
+        if let Err(err) = lock.take(&path) {
+            tracing::warn!(target: LOG_TARGET, path = %path.display(), %err, "pipeline cache unavailable");
+            return None;
+        }
         let identity = identity(adapter, &desc.build_id);
         let file = read_seed(&path, &sentinel, identity);
         // Written even when there is nothing to seed, so a cache this run saves before
@@ -94,8 +118,7 @@ impl PersistentPipelineCache {
         );
         Some(Self {
             cache,
-            _owner: owner,
-            writer: Mutex::new(()),
+            key: lock,
             path,
             sentinel,
             identity,
@@ -111,6 +134,11 @@ impl PersistentPipelineCache {
     /// Removes the crash sentinel. Only the first call does any I/O.
     pub(crate) fn confirm(&self) {
         if self.confirmed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // Without the key the sentinel is the next device's.
+        let key = self.key.file();
+        if key.is_none() {
             return;
         }
         match std::fs::remove_file(&self.sentinel) {
@@ -136,9 +164,12 @@ impl PersistentPipelineCache {
         }
     }
 
-    /// Writes the cache atomically (temporary file, then rename).
+    /// Writes the cache atomically (temporary file, then rename). Does nothing once the device is lost.
     pub(crate) fn save(&self) -> Result<(), RhiError> {
-        let _writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = self.key.file();
+        if key.is_none() {
+            return Ok(());
+        }
         let Some(data) = self.cache.get_data() else {
             return Ok(());
         };

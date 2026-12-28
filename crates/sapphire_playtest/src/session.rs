@@ -468,10 +468,12 @@ fn prune(sessions: &Path) -> io::Result<()> {
     let surplus = kept.len().saturating_sub(MAX_SESSIONS);
     for (_, _, _, old) in &kept[..surplus] {
         tracing::info!(target: LOG_TARGET, dir = %old.display(), "the oldest session goes, to keep {MAX_SESSIONS}");
+        // One that won't go, as Windows keeps a folder with a file open, is tried again by the next launch. It's no
+        // reason to keep nothing of this one.
         if let Err(error) = fs::remove_dir_all(old)
             && error.kind() != io::ErrorKind::NotFound
         {
-            return Err(error);
+            tracing::warn!(target: LOG_TARGET, dir = %old.display(), %error, "an old session wasn't removed");
         }
     }
     Ok(())
@@ -510,6 +512,29 @@ mod tests {
             assert!(made[40 - MAX_SESSIONS..].iter().all(|path| path.exists()));
             fs::remove_dir_all(&sessions).unwrap();
         }
+    }
+
+    /// One old session that can't be removed (on Windows, a file of it open in another program) is no reason to keep
+    /// nothing of this play.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_session_that_stays_costs_no_new_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let sessions = scratch("stuck");
+        for second in 0..MAX_SESSIONS as u64 + 1 {
+            fs::create_dir_all(sessions.join(session_name(second))).unwrap();
+        }
+        let stuck = sessions.join(session_name(0));
+        fs::write(stuck.join("notes.txt"), b"open elsewhere").unwrap();
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let begun = Session::begin(&sessions, About { began: Some(100), ..about() }, Held::new(None));
+
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(begun.expect("begins").dir().is_dir());
+        assert!(!sessions.join(session_name(1)).exists(), "the next oldest still goes");
+        fs::remove_dir_all(&sessions).unwrap();
     }
 
     #[test]

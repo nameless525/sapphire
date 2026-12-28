@@ -900,6 +900,8 @@ pub struct AssetServer {
     failures: u64,
     reloads: u64,
     reload_failures: u64,
+    /// Whether a read of a pack failed, or gave bytes that aren't its own ([`Self::take_failed_reads`]).
+    reads_failed: bool,
     /// Packs mounted, or remounted with something to try again ([`Self::pack_changes`]).
     pack_changes: u64,
 }
@@ -969,12 +971,19 @@ impl AssetServer {
             failures: 0,
             reloads: 0,
             reload_failures: 0,
+            reads_failed: false,
             pack_changes: 0,
         }
     }
 
     pub fn budgets(&self) -> &AssetBudgets {
         &self.budgets
+    }
+
+    /// Whether a read of a mounted pack failed since the last call, or gave bytes that aren't what the pack names: its
+    /// storage may be damaged.
+    pub fn take_failed_reads(&mut self) -> bool {
+        std::mem::take(&mut self.reads_failed)
     }
 
     /// Bytes handed to the uploader since the server started. A frame may drain
@@ -1812,6 +1821,7 @@ impl AssetServer {
             && let Some(mount) = self.mounts.get_mut(slot.mount)
         {
             mount.read_failed = true;
+            self.reads_failed = true;
         }
         let before = slot.resident_size();
         if slot.state == SlotState::Loading {

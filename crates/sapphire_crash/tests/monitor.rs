@@ -156,6 +156,13 @@ mod desktop {
         let count = |kind| reports.iter().filter(|r| r.kind() == kind).count();
         assert_eq!(count(ReportKind::Panic), MAX_PANIC_DUMPS + 1, "{reports:#?}");
         assert_eq!(count(ReportKind::Minidump), MAX_PANIC_DUMPS, "{reports:#?}");
+        // Each dump holds the main thread's stack, where the OS put the child's environment.
+        let variable = format!("{SCENARIO_ENV}=panic-cap");
+        for report in reports.iter().filter(|r| r.kind() == ReportKind::Minidump) {
+            let dump = fs::read(report.path()).expect("read dump");
+            let kept = dump.windows(variable.len()).any(|window| window == variable.as_bytes());
+            assert!(!kept, "{} holds the environment", report.path().display());
+        }
         assert_no_partials(dir.path());
     }
 

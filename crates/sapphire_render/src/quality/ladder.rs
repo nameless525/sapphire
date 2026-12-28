@@ -43,7 +43,8 @@
 //! - **Pressure:** dynamic resolution at its lowest scale and still over its budget
 //!   ([`Pressure::Over`], [`DynamicResolution::pressure`](super::DynamicResolution::pressure)). Held for
 //!   [`PRESSURE_DWELL`] it takes one more rung, skipping a scale the controller already renders at or
-//!   below, and waits as long again before the next, so each rung's saving shows in the timings first.
+//!   below or a frame rate the player's cap already holds, and waits as long again before the next, so each
+//!   rung's saving shows in the timings first.
 //!   Desktops, which report no heat, go down the ladder only this way. Dynamic resolution is off by
 //!   default, and then there's none.
 //!
@@ -52,13 +53,20 @@
 //! One effective rung at a time. A fixed-size scaler skips scale rungs on the way back as it does on
 //! descent. Recovery runs only while heat asks for less than the ladder holds and the GPU has room for the
 //! rung back: the frame under dynamic resolution's low-water mark (85% of its budget) at the budget the
-//! rung above would give it, twice as long a frame under a 30 fps cap as at 60 ([`Pressure::Within`]),
-//! or nothing measured (dynamic resolution off). The hold is measured from the later of the last change
+//! rung above would give it, twice as long a frame under a 30 fps cap as at 60 ([`Pressure::Within`];
+//! the same under a cap of the player's that holds anyway, [`Ladder::cap_rate`]), or nothing measured
+//! (dynamic resolution off). The hold is measured from the later of the last change
 //! and the moment both became true: [`HOLD`] (10 s) for most rungs, [`FRAME_RATE_HOLD`] (60 s) for a
 //! frame-rate cap, which shows the most when it goes and comes. A load that only fits the rung below
-//! stays there rather than coming back to press again. A ladder that has to go down again within
-//! [`REDESCENT_WINDOW`] of coming up doubles its holds, up to [`MAX_BACKOFF`] times, until it has stood at
-//! its top for [`CALM_RESET`]: heat that comes and goes settles a rung lower instead of flapping.
+//! stays there rather than coming back to press again. A device that times no GPU passes can't say what
+//! room it has ([`Pressure::Paced`]), so there each rung comes back once it has held, but for those
+//! pressure took: they stay while the device is as hot as it was then, or hotter, so a rung the load
+//! needs is tried once and not again and again. For [`REDESCENT_WINDOW`] after a rung comes back so, misses
+//! no more than [`MISS_GAP`] apart press as one: a phone just past its limit misses now and then, never for
+//! long, and stood without a miss before. A lower tier that pressure took is held whole. A ladder
+//! that has to go down again within [`REDESCENT_WINDOW`] of coming up doubles its holds, up to
+//! [`MAX_BACKOFF`] times, until it has stood at its top for [`CALM_RESET`]: heat that comes and goes
+//! settles a rung lower instead of flapping.
 //!
 //! # Frames that draw no world
 //!
@@ -83,6 +91,7 @@
 //! The controller is pure: time comes in as a [`Duration`] from the app's clock, and nothing here reads
 //! the OS. It allocates nothing after it is made.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use bevy_reflect::Reflect;
@@ -104,6 +113,8 @@ pub const TIER_HOLD: Duration = Duration::from_secs(60);
 pub const PRESSURE_DWELL: Duration = Duration::from_secs(2);
 /// Going down again this soon after coming up doubles the holds.
 pub const REDESCENT_WINDOW: Duration = Duration::from_secs(30);
+/// Paced frames over budget at most this far apart press as one, soon after a rung came back.
+pub const MISS_GAP: Duration = Duration::from_millis(500);
 /// The holds grow at most this many times.
 pub const MAX_BACKOFF: u32 = 8;
 /// The holds go back to their own length after this long at the top.
@@ -301,12 +312,19 @@ pub fn heat(reading: &ThermalReading) -> ThermalState {
     reading.state.max(forecast).max(power)
 }
 
+/// The states heat has, each its own index.
+const HEATS: usize = ThermalState::Critical as usize + 1;
+
 /// One tier's ladder and where it stands (see the [module docs](self)).
 #[derive(Clone, Debug)]
 pub struct Ladder {
     rungs: Vec<Rung>,
     /// The tier's own frame rate, which a cap's room is measured against.
     frame_rate: u32,
+    /// The player's cap ([`Self::cap_rate`]).
+    cap: Option<NonZeroU32>,
+    /// The depth pressure last took it to, by the heat then: paced frames give nothing back past it.
+    pressed_to: [usize; HEATS],
     /// Rungs before a tier rung.
     soft: usize,
     /// The tier this one was lowered from, which it asks for again once calm.
@@ -315,6 +333,8 @@ pub struct Ladder {
     state: LadderState,
     heat: ThermalState,
     pressed_since: Option<Duration>,
+    /// When a frame was last over budget.
+    over_at: Option<Duration>,
     /// When demand fell below the depth.
     calm_since: Option<Duration>,
     /// When a lowered ladder last stood calm at its top.
@@ -366,12 +386,15 @@ impl Ladder {
         Self {
             rungs: rungs.clone(),
             frame_rate: tier.frame_rate,
+            cap: None,
+            pressed_to: [0; HEATS],
             soft,
             lowered_from: None,
             depth: 0,
             state: LadderState::TOP,
             heat: ThermalState::Unknown,
             pressed_since: None,
+            over_at: None,
             calm_since: None,
             top_since: None,
             changed_at: None,
@@ -382,6 +405,12 @@ impl Ladder {
             clock: HoldClock::default(),
             scale_held: false,
         }
+    }
+
+    /// Paces frames to at most `cap` whatever the rungs hold (the player's, or battery saver's): a frame-rate rung at
+    /// or above it changes no budget, so letting it go needs no more room.
+    pub fn cap_rate(&mut self, cap: Option<NonZeroU32>) {
+        self.cap = cap;
     }
 
     /// Holds the render scale still, or lets it go (M6 W17a, [`Quality::follow_renderer`](super::Quality::follow_renderer)):
@@ -423,6 +452,8 @@ impl Ladder {
         ladder.changed_at = Some(ladder.clock.run(now));
         ladder.rose_at = from.rose_at;
         ladder.backoff = from.backoff;
+        // A load that took the tier takes all of this one's rungs too, as far as paced frames can say.
+        ladder.pressed_to = from.pressed_to.map(|depth| if depth > from.soft { ladder.soft } else { 0 });
         ladder
     }
 
@@ -486,14 +517,21 @@ impl Ladder {
         if let Pressure::Over(factor) = pressure {
             self.calm_since = None;
             self.top_since = None;
+            self.over_at = Some(now);
             let since = *self.pressed_since.get_or_insert(now);
             let settled = self.changed_at.is_none_or(|at| now.saturating_sub(at) >= PRESSURE_DWELL);
             if now.saturating_sub(since) < PRESSURE_DWELL || !settled {
                 return None;
             }
             self.pressed_since = Some(now);
-            let next = self.next_saving(self.depth, factor)?;
-            return self.go(next, now, Cause::Pressure);
+            let next = self.next_saving(self.depth, factor);
+            self.pressed_to[self.heat as usize] = next.unwrap_or(self.depth);
+            return self.go(next?, now, Cause::Pressure);
+        }
+        if pressure == Pressure::Paced && self.misses_on_return(now) {
+            self.calm_since = None;
+            self.top_since = None;
+            return None;
         }
         self.pressed_since = None;
         // A GPU without room holds every rung: one back would press again.
@@ -559,16 +597,29 @@ impl Ladder {
     }
 
     /// Whether the GPU has room for the rung above: the frame under the low-water mark at the budget it
-    /// would have there, or nothing measured.
+    /// would have there, or nothing measured, or paced and no load took this rung at this heat or less.
     fn room(&self, pressure: Pressure) -> bool {
         match pressure {
             Pressure::Over(_) => false,
             Pressure::Unknown => true,
+            Pressure::Paced => {
+                let pressed = self.pressed_to[..=self.heat as usize].iter().max();
+                pressed.is_none_or(|&pressed| pressed == 0 || self.depth > pressed)
+            }
             Pressure::Within(share) => {
-                let rate = |state: LadderState| state.frame_rate.unwrap_or(self.frame_rate) as f32;
+                let cap = self.capped_at();
+                let rate = |state: LadderState| state.frame_rate.unwrap_or(self.frame_rate).min(cap) as f32;
                 share * rate(self.above()) / rate(self.state) <= LOW_WATER
             }
         }
+    }
+
+    /// A rung came back a short while ago, and a frame missed so lately that a paced one doesn't end the press.
+    fn misses_on_return(&self, now: Duration) -> bool {
+        let within = |at: Option<Duration>, window| at.is_some_and(|at| now.saturating_sub(at) < window);
+        self.pressed_since.is_some()
+            && within(self.rose_at, REDESCENT_WINDOW)
+            && within(self.over_at, MISS_GAP)
     }
 
     /// The depth heat asks for.
@@ -585,11 +636,19 @@ impl Ladder {
     }
 
     /// The depth past `from` whose last rung saves something while dynamic resolution renders at
-    /// `factor`: a scale at or above it changes nothing.
+    /// `factor`: a scale at or above it changes nothing, nor does a frame rate the player's cap holds already.
     fn next_saving(&self, from: usize, factor: f32) -> Option<usize> {
-        let index = (from..self.rungs.len())
-            .find(|&index| !matches!(self.rungs[index], Rung::Scale(scale) if scale >= factor))?;
+        let index = (from..self.rungs.len()).find(|&index| match self.rungs[index] {
+            Rung::Scale(scale) => scale < factor,
+            Rung::FrameRate(rate) => rate < self.capped_at(),
+            _ => true,
+        })?;
         Some(index + 1)
+    }
+
+    /// The player's cap in frames a second, past any rate without one.
+    fn capped_at(&self) -> u32 {
+        self.cap.map_or(u32::MAX, NonZeroU32::get)
     }
 
     /// A lowered ladder at its top with nothing asking (`calm`) asks for the tier it came from after

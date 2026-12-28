@@ -260,13 +260,15 @@ impl FightHud {
     }
 
     /// A new fight: the last one's numbers go with it. Offscreen they'd otherwise stay until the new
-    /// fight's clock caught up with when they were born. A fixed frame's are its own.
+    /// fight's clock caught up with when they were born. What its fighters start with is no change from
+    /// the last one's either: a meter they start with full hasn't just filled. A fixed frame's are its own.
     pub(crate) fn start_over(&mut self) {
         self.hits_read = None;
         self.pending_hits.clear();
         self.hit_projection = None;
         if self.options.mode == HudMode::Live {
             self.hud.clear_damage();
+            self.hud.fighters_came_in([true; 2]);
         }
     }
 
@@ -980,6 +982,33 @@ mod tests {
         assert_eq!(hud.pending_hits.front().unwrap().damage, 1);
         hud.start_over();
         assert!(hud.pending_hits.is_empty());
+    }
+
+    /// A run starts with a full meter. After one that ended with the ultimate still charging, that's no
+    /// ultimate coming ready.
+    #[test]
+    fn a_new_runs_full_meter_does_not_flash() {
+        let live = HudOptions { mode: HudMode::Live, ..HudOptions::default() };
+        let metrics = UiMetrics::new(Vec2::new(900.0, 400.0), Insets::default());
+        let mut list = UiDrawList::default();
+        let mut quads = |hud: &mut FightHud, at: u64, energy: f32| {
+            let _ = hud.update(ms(at), metrics);
+            let ultimate = Some(UltimateValues { energy, ready: energy >= 1.0 });
+            hud.show_fight(HudValues { ultimate, ..HudValues::default() }, Duration::ZERO);
+            list.reset();
+            hud.draw((900, 400), &mut list);
+            hud.last_frame().0.quads
+        };
+        let ready = quads(&mut FightHud::for_fight(live), 17, 1.0);
+
+        let mut hud = FightHud::for_fight(live);
+        quads(&mut hud, 1, 0.5);
+        assert_eq!(quads(&mut hud, 17, 1.0), ready + 1, "a meter that fills in a fight flashes");
+
+        let mut hud = FightHud::for_fight(live);
+        quads(&mut hud, 1, 0.5);
+        hud.start_over();
+        assert_eq!(quads(&mut hud, 17, 1.0), ready, "a new run's shows up full");
     }
 
     #[test]

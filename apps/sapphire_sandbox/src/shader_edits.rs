@@ -14,7 +14,8 @@
 //! it, and one answer covers every request it superseded; an edit of a file an earlier request
 //! edited too replaces that text, as the later save or push. A new
 //! renderer (a tier change, device loss) builds the newest sources asked for, or else the last
-//! edited ones swapped in, and the requests still waiting are answered when it has.
+//! edited ones swapped in, and the requests still waiting are answered when it has. If the newest
+//! fail on it, it builds the last ones swapped in after all.
 
 use sapphire_livelink::Responder;
 use sapphire_livelink::protocol::ReplyBody;
@@ -66,7 +67,7 @@ pub(crate) struct ShaderEdits {
     /// The newest sources asked for while a request waits: a new renderer builds them.
     newest: Option<ShaderSources>,
     /// The edited sources swapped in last, if they aren't the compiled-in ones: a new renderer
-    /// builds them when nothing waits.
+    /// builds them when nothing waits, or once what waited has failed.
     applied: Option<ShaderSources>,
 }
 
@@ -136,7 +137,15 @@ impl ShaderEdits {
             self.applied = (!current.is_compiled_in()).then(|| current.clone());
         }
         if self.waiting.is_empty() {
-            self.newest = None;
+            let answered_last = self.newest.take();
+            // A new renderer whose first build failed hasn't the edits in use before it either. Asked for
+            // once: what it refuses then is these sources themselves.
+            if renderer.shader_sources().is_compiled_in()
+                && let Some(sources) = self.applied.clone()
+                && answered_last.is_some_and(|last| last != sources)
+            {
+                self.request(renderer, sources, Origin::NewRenderer);
+            }
         }
         answered
     }
@@ -540,5 +549,34 @@ mod gpu_tests {
         assert_eq!(editing.save(ShaderFile::Frame, &text), 0);
         assert_eq!(editing.builds_started(), builds + 1);
         assert!(editing.errors()[0].contains("apply_fog"), "{:?}", editing.errors());
+    }
+
+    /// A new renderer starts on the compiled-in shaders. An edit still building when it came that then
+    /// fails must not cost the edits in use before it, and one the new renderer refuses is tried once.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_failed_edit_on_a_new_renderer_keeps_the_edits_in_use_before_it() {
+        let mut editing = Editing::new();
+        editing.disk.set(ShaderFile::Frame, apply_fog_renamed(ShaderFile::Frame));
+        editing.reload.request_shaders(editing.disk.clone(), &mut editing.renderer, &mut editing.edits);
+
+        let new_renderer = |editing: &Editing| {
+            let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+            Renderer::new(&editing.gpu, format, RenderSettings::default()).expect("renderer")
+        };
+        editing.renderer = new_renderer(&editing);
+        editing.edits.renderer_created(&mut editing.renderer);
+        assert_eq!(editing.settle(), 0);
+        assert!(editing.errors()[0].contains("apply_fog"), "{:?}", editing.errors());
+        editing.assert_in_use(&[]);
+
+        let mut refused = ShaderSources::compiled_in();
+        refused.set(ShaderFile::Frame, apply_fog_renamed(ShaderFile::Frame));
+        editing.renderer = new_renderer(&editing);
+        editing.edits.applied = Some(refused);
+        editing.edits.renderer_created(&mut editing.renderer);
+        // It would never settle if what the renderer refuses were asked for again and again.
+        editing.settle();
+        assert!(editing.renderer.shader_sources().is_compiled_in());
     }
 }

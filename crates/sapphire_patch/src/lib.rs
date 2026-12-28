@@ -71,7 +71,11 @@
 //! <root>/release.smanifest            the current release, as signed: the one name that switches releases
 //! <root>/packs/<header hash>.spack    each pack the app didn't ship, by its header hash in hex
 //! <root>/files/<blake3>               each file outside the packs the app didn't ship, by its blake3 in hex
-//! <root>/lock                         held while an install or a confirmed launch's cleaning runs
+//! <root>/<blake3>.trial               a release that hasn't stood yet, by its signed manifest's blake3 in hex
+//! <root>/given-up                     the last release given up
+//! <root>/suspect                      something installed didn't load or verify: the next launch looks
+//! <root>/lock                         held while an install, a start's count or a confirmed launch's cleaning runs
+//! <root>/in-use                       held shared by each running game ([`InUse`])
 //! ```
 //!
 //! A release's pack lives where the app shipped it if the app shipped the same pack under the same name
@@ -110,7 +114,7 @@
 //! What a power cut before the commit leaves can be torn, where each part used to be whole: the next install checks
 //! any it finds whole, as it does a killed install's, and makes it again if it isn't. A part at a path the current
 //! release names (a pack of a group it doesn't hold, made required unchanged) takes the full flush still, since a
-//! launch reads those by their size alone; so does every part when the `packs` or `files` directory is on another
+//! launch doesn't read their blocks; so does every part when the `packs` or `files` directory is on another
 //! device than the manifest ([`InstallSteps::same_device`]). A file at the place of a pack of a group the new release
 //! has and the install doesn't hold is checked whole before the commit and removed if it isn't, so the release never
 //! counts a torn one as its group's. A group's install has no manifest to commit it, so its parts keep the full flush.
@@ -122,12 +126,34 @@
 //! names the new one, every byte of which was in place and flushed first. A killed install's leftovers are
 //! checked whole before they're used, or made again. [`Installation::open`] starts on the installed patch only
 //! if it's newer than what the app shipped, of the same cook, leaves what the simulation reads as the app
-//! shipped it, and has every pack and file it installed at its size; else on the shipped release. So an app
-//! update past a patch starts on its own content, and so does a patch that lost a file.
+//! shipped it, and has every pack and file it installed at its size, with each pack's header and tables and each file
+//! as the release names them; else on the shipped release. So an app update past a patch starts on its own content,
+//! and so does a patch that lost a file, or one whose pack rotted where a mount would refuse it. A read that fails
+//! starts the app on the shipped release too, but never retires the patch: a later launch may read it. Only an install
+//! of the same release or a later one replaces it, its unreadable parts made again. Where the manifest itself can't be
+//! read, its version isn't known, and nothing is installed over what may be a newer release. An optional group's pack
+//! that can't be read stops no update: what one needs of it is fetched. A pack's blocks
+//! aren't read at a launch: one that rotted fails the load that reads it, or the install that keeps it. Either says so
+//! ([`Installation::suspect`]), and the next launch alone, however its look ends, reads the installed packs through and
+//! removes a damaged one, so the release is none, as with a lost file, and is installed again.
 //!
 //! **The release before stays** until [`Installation::confirm_launch`], which the game calls once it has
 //! launched well on the current one. A process still running on the old release may yet mount its packs, so
-//! only the next launch, on the new one, removes them, and with them whatever a killed install left.
+//! only the next launch, on the new one, removes them, and with them whatever a killed install left. It leaves them
+//! too while another game runs ([`InUse`]).
+//!
+//! **A release that never stands** is given up. Its signature and hashes say it's what was released, not that the game
+//! starts on it, and one that ends every launch would also end each before a fixed release could come in. So an
+//! install puts the new release on trial, a small file written before the switch, with the last patch that stood in it,
+//! and [`Installation::confirm_launch`] ends the trial. Each launch counts its start
+//! ([`Installation::begin_launch`]) before anything reads the content; after three that didn't stand, the one that
+//! installed it among them, the release before is current again, whole since nothing was removed, and the game starts
+//! on it at once. One found damaged before it stood gives way to that release too, but isn't given up: it's installed
+//! again. The one given up is noted first, so neither a download nor an install takes it, or an earlier one,
+//! again; a later one is taken as ever, and so is the same one by another app build. A launch that ends in order before
+//! its release stood takes its start back ([`Installation::take_back_start`]). What this can't tell apart is a crash, a
+//! kill or a power cut that has nothing to do with the release: three in a row put it off until the next one. A
+//! release that has stood once is never given up, and one an older build installed has no trial and counts as stood.
 //!
 //! **Room:** an install asks the disk first ([`InstallSteps::free_space`]) and refuses, with
 //! [`InstallError::NoRoom`], a release whose new packs and files wouldn't fit with [`DISK_RESERVE`] left over.
@@ -144,7 +170,8 @@
 //!
 //! A release manifest may name packs an install can be without: an optional group, a voice language's pack
 //! (`sapphire_assets::manifest::ReleasedPack::group`). An install **holds** a group when every pack of it is shipped or
-//! in place under the root at its size ([`Installation::groups`], [`Installation::holds`]); nothing else records it, so
+//! in place under the root, checked as a launch checks a required one ([`Installation::groups`],
+//! [`Installation::holds`]); nothing else records it, so
 //! the disk is the one truth. A group the app carries a pack of each name of is the app's (`Group::shipped`), so it's
 //! never deleted, even once a patch changes it, while its part count stays; it's built in only while held, so the app's
 //! older copy never stands in for a lost patched one. What a patch fetches, its room and [`Installation::files_over`]
@@ -183,14 +210,15 @@ mod keys;
 mod plan;
 mod staging;
 mod transport;
+mod trial;
 
 pub use download::{
     Download, DownloadError, Outcome, Phase, Progress, Request, Retries, Room, Staged, Watch,
 };
 pub use http::{HttpError, HttpTransport, Roots, Timeouts};
 pub use install::{
-    Cleaned, DISK_RESERVE, Group, GroupOutcome, InstallError, InstallOutcome, InstallSteps, Installation,
-    Location, Shipped, ShippedFile,
+    Cleaned, DISK_RESERVE, Group, GroupOutcome, InUse, InstallError, InstallOutcome, InstallSteps,
+    Installation, Location, Shipped, ShippedFile,
 };
 pub use keys::TEST_KEY;
 pub use plan::{Installed, InstalledBlock, InstalledError, Plan, PlanError, PlannedBlock};

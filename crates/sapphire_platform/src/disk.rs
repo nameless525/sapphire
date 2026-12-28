@@ -13,36 +13,64 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
 
 #[cfg(unix)]
 fn os_free_space(path: &Path) -> io::Result<u64> {
+    let stats = file_system(path)?;
+    // The fields' widths differ by OS; both are at most 64 bits.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let (available, unit) = (stats.f_bavail, u64::from(stats.f_bsize));
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[expect(clippy::useless_conversion, reason = "u64 on some targets, narrower on others")]
+    let (available, unit) = (u64::from(stats.f_bavail), u64::from(stats.f_frsize));
+    Ok(available.saturating_mul(unit))
+}
+
+/// Apple's `statvfs` counts blocks in 32 bits, which wrap at 16 TiB of 4 KiB blocks: a big disk read as nearly full.
+/// Its `statfs` counts them in 64.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use libc::statfs as query_file_system;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+use libc::statvfs as query_file_system;
+
+/// What the OS says of the volume holding `path`.
+#[cfg(unix)]
+fn file_system(path: &Path) -> io::Result<query_file_system> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
     let path = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL byte"))?;
-    // SAFETY: `statvfs` is plain old data, which zeroes make valid, and the call writes it whole on success.
-    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `path` is a valid C string, and `stats` a valid place to write one `statvfs`.
-    if unsafe { libc::statvfs(path.as_ptr(), &raw mut stats) } != 0 {
+    // SAFETY: the struct is plain old data, which zeroes make valid, and the call writes it whole on success.
+    let mut stats: query_file_system = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a valid C string, and `stats` a valid place to write one of the call's structs.
+    if unsafe { query_file_system(path.as_ptr(), &raw mut stats) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // The fields' widths differ by OS; both are at most 64 bits.
-    #[expect(clippy::useless_conversion, reason = "u64 on some targets, narrower on others")]
-    let (available, fragment) = (u64::from(stats.f_bavail), u64::from(stats.f_frsize));
-    Ok(available.saturating_mul(fragment))
+    Ok(stats)
 }
 
 #[cfg(windows)]
 fn os_free_space(path: &Path) -> io::Result<u64> {
-    use std::os::windows::ffi::OsStrExt;
-
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide = crate::wide::wide_path(path)?;
     let mut available = 0u64;
     // SAFETY: `wide` is NUL-terminated, and the one out-pointer given is valid; the others may be null.
     let ok = unsafe {
         GetDiskFreeSpaceExW(wide.as_ptr(), &raw mut available, std::ptr::null_mut(), std::ptr::null_mut())
     };
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(available) }
+}
+
+/// Whether `error`, a read's, says the storage lost what was there (a bad sector, a damaged file), rather than that this
+/// process can't read it just now: no permission, a locked device, too many files open.
+pub fn is_media_error(error: &io::Error) -> bool {
+    /// `EIO`.
+    #[cfg(unix)]
+    const LOST: &[i32] = &[libc::EIO];
+    /// `ERROR_CRC`, `ERROR_SECTOR_NOT_FOUND`, `ERROR_READ_FAULT`, `ERROR_IO_DEVICE`, `ERROR_FILE_CORRUPT` and
+    /// `ERROR_DISK_CORRUPT`.
+    #[cfg(not(unix))]
+    const LOST: &[i32] = &[23, 27, 30, 1117, 1392, 1393];
+    error.raw_os_error().is_some_and(|code| LOST.contains(&code))
 }
 
 /// Whether `a` and `b`, which must exist, are on one device: what decides whether one full flush of a file in `b`
@@ -186,6 +214,21 @@ fn os_clone_file(from: &Path, _to: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// Only the storage's own failure says a file's bytes are gone: one that can't be opened may be whole.
+    #[test]
+    fn a_file_that_cannot_be_opened_is_no_media_error() {
+        let missing = std::fs::File::open(std::env::temp_dir().join("sapphire_platform-none"))
+            .expect_err("no such file");
+        assert!(!is_media_error(&missing));
+        assert!(!is_media_error(&io::ErrorKind::PermissionDenied.into()));
+        #[cfg(unix)]
+        for (code, lost) in
+            [(libc::EIO, true), (libc::EACCES, false), (libc::EPERM, false), (libc::EMFILE, false)]
+        {
+            assert_eq!(is_media_error(&io::Error::from_raw_os_error(code)), lost, "{code}");
+        }
+    }
+
     /// A directory and one inside it are on one device; a missing path fails. On Unix, `/dev` is a device of its
     /// own (devfs on macOS, devtmpfs on Linux), so the temporary directory isn't on it.
     #[test]
@@ -208,6 +251,23 @@ mod tests {
         assert!(free_space(&dir.join("sapphire_platform_no_such_dir")).is_err());
         assert!(exclude_from_backup(&dir).is_ok());
         assert!(exclude_from_backup(&dir.join("sapphire_platform_no_such_dir")).is_err());
+    }
+
+    /// Windows' own calls read a plain path to its 260th unit, where `std`'s go on: a file is replaced, and its disk
+    /// asked, in a folder past that.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_past_260_characters_is_written_and_asked() {
+        let root = std::env::temp_dir().join(format!("sapphire_platform-deep-{}", std::process::id()));
+        let deep = (0..5).fold(root.clone(), |path, _| path.join("d".repeat(60)));
+        std::fs::create_dir_all(&deep).expect("makes the folders");
+        let file = deep.join("picture.png");
+        for bytes in [b"one", b"two"] {
+            crate::durable_replace(&file, bytes).expect("replaces the file");
+            assert_eq!(std::fs::read(&file).expect("reads it"), bytes);
+        }
+        assert!(free_space(&deep).expect("the volume's free space") > 0);
+        std::fs::remove_dir_all(&root).expect("removes the folders");
     }
 
     /// A clone reads as its source and is written apart from it, even from a read-only source; where the disk can't

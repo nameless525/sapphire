@@ -91,6 +91,36 @@ pub fn write_artifact(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, |file| file.write_all(bytes))
 }
 
+/// Flushes `file` to its disk, as far as its volume can: macOS's full flush is refused on some network volumes, which
+/// may send the file only at a plain one, so that's where a full server says so.
+fn flush(file: &fs::File) -> io::Result<()> {
+    flush_with(file.sync_all(), || plain_flush(file))
+}
+
+/// `full`, a full flush's result, or `plain`'s where the volume refused it.
+fn flush_with(full: io::Result<()>, plain: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let Err(error) = &full else { return full };
+    // `ENOTTY` and macOS's `ENOTSUP`, which have no kind of their own.
+    let unknown_call = cfg!(unix) && matches!(error.raw_os_error(), Some(25 | 45));
+    let unsupported = matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported);
+    if unknown_call || unsupported { plain() } else { full }
+}
+
+/// `fsync`, which [`fs::File::sync_all`] isn't on macOS and iOS.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn plain_flush(file: &fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    // SAFETY: the descriptor is the open file `file` holds through the call.
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Nothing more to ask for: [`fs::File::sync_all`] is the plain flush.
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn plain_flush(_file: &fs::File) -> io::Result<()> {
+    Ok(())
+}
+
 fn publish(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let mut index = 0_u64;
     let (temp, mut file) = loop {
@@ -101,7 +131,7 @@ fn publish(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> 
             Ok(file) => break (temp, file),
         }
     };
-    let result = write(&mut file).and_then(|()| file.sync_all());
+    let result = write(&mut file).and_then(|()| flush(&file));
     drop(file);
     let result = result.and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
@@ -169,4 +199,19 @@ fn a_short_write_keeps_the_previous_file() {
     assert_eq!(fs::read(&file).unwrap(), b"original");
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// `/dev` refuses the full flush on macOS, as some network volumes do.
+#[cfg(unix)]
+#[test]
+fn a_volume_that_cannot_flush_is_no_failure() {
+    flush(&fs::File::open("/dev").unwrap()).unwrap();
+}
+
+/// A network volume can refuse the full flush and send the file only at the plain one, whose failure stands.
+#[test]
+fn a_plain_flush_that_failed_is_a_failure() {
+    let refused = Err(io::ErrorKind::Unsupported.into());
+    let error = flush_with(refused, || Err(io::ErrorKind::StorageFull.into())).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
 }

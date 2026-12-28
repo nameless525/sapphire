@@ -181,6 +181,8 @@ mod sdl;
 mod system;
 mod thermal;
 mod usage;
+#[cfg(any(windows, test))]
+mod wide;
 mod window;
 mod workers;
 
@@ -192,7 +194,7 @@ pub use cores::{
     CoreKind, CoreLayout, ThreadClass, core_layout, current_core, set_thread_class, thread_class,
 };
 pub use dirs::{cache_dir, user_dir};
-pub use disk::{clone_file, exclude_from_backup, free_space, same_device};
+pub use disk::{clone_file, exclude_from_backup, free_space, is_media_error, same_device};
 pub use durable::{
     OsSteps, ReplaceSteps, durable_append, durable_replace, durable_replace_with, sync_dir_for_commit,
     sync_for_commit,

@@ -16,6 +16,7 @@ game/game_app/build.rs
 game/game_app/src/main.rs
 platform/**
 rust-toolchain.toml
+tools/os_litter.rs
 tools/sapphire_pipeline/compat/gcc10_avx2.h
 tools/sapphire_pipeline/src/icon.rs
 tools/sapphire_symbols/**

@@ -78,15 +78,24 @@ fn os_pictures_root(
 }
 
 /// The pictures folder a `user-dirs.dirs` names, `$HOME` put for `home`: `None` if it names none, or only the
-/// home folder itself (xdg-user-dirs' way of turning one off). A Linux path is absolute when it has a root, which
-/// `has_root` reads the same on every host (Windows' `is_absolute` also wants a drive), so the tests run anywhere.
+/// home folder itself (xdg-user-dirs' way of turning one off). A shell reads the file too, so a backslash stands
+/// before each character of a name that means something there, and the name ends at its quote. A Linux path is
+/// absolute when it has a root, which `has_root` reads the same on every host (Windows' `is_absolute` also wants
+/// a drive), so the tests run anywhere.
 fn user_dirs_pictures(text: &str, home: &Path) -> Option<PathBuf> {
     let value = text.lines().find_map(|line| line.trim().strip_prefix("XDG_PICTURES_DIR="))?;
-    let value = value.trim().trim_matches('"');
-    let path = match value.strip_prefix("$HOME/") {
-        Some(rest) => home.join(rest.trim_start_matches('/')),
-        None => PathBuf::from(value),
+    let value = value.trim();
+    let value = value.strip_prefix('"').unwrap_or(value);
+    let (in_home, value) = match value.strip_prefix("$HOME/") {
+        Some(rest) => (true, rest),
+        None => (false, value),
     };
+    let mut name = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next().filter(|&c| c != '"') {
+        name.extend(if c == '\\' { chars.next() } else { Some(c) });
+    }
+    let path = if in_home { home.join(name.trim_start_matches('/')) } else { PathBuf::from(name) };
     (path.has_root() && path != home).then_some(path)
 }
 
@@ -201,6 +210,11 @@ mod tests {
         assert_eq!(
             user_dirs_pictures("XDG_PICTURES_DIR=\"/srv/pictures\"", home),
             Some("/srv/pictures".into())
+        );
+        // xdg-user-dirs-update puts a backslash before a shell's own characters, and the value ends at its quote.
+        assert_eq!(
+            user_dirs_pictures(r#"XDG_PICTURES_DIR="$HOME/My \"best\" \$5 \\ shots" # mine"#, home),
+            Some(home.join(r#"My "best" $5 \ shots"#))
         );
         assert_eq!(user_dirs_pictures("XDG_MUSIC_DIR=\"$HOME/Music\"", home), None);
         if cfg!(windows) {

@@ -55,9 +55,10 @@
 //!
 //! - Panic reports name modules by their file alone, and write the player's home directory `~` in
 //!   the message, the location and the backtrace.
-//! - Minidumps (the monitor edits each one before keeping it): Linux's copy of the environment is
-//!   zeroed, and wherever a path under the home directory appears, memory included, its last part,
-//!   the user name, is masked with `*`s. Symbols are still found, by each module's ID and file name.
+//! - Minidumps (the monitor edits each one before keeping it): the environment is zeroed, in Linux's
+//!   copy of it and in the main thread's stack, and wherever a path under the home directory appears,
+//!   memory included, its last part, the user name, is masked with `*`s. Symbols are still found, by
+//!   each module's ID and file name.
 //! - Android's signal record lists `/proc/self/maps`, whose paths are the app's install and the
 //!   system's libraries: they name the package, not the player.
 //!

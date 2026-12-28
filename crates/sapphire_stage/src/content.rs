@@ -6153,6 +6153,11 @@ impl Content {
         self.server.stats()
     }
 
+    /// Whether a read of a mounted pack failed since the last call ([`AssetServer::take_failed_reads`]).
+    pub fn take_failed_reads(&mut self) -> bool {
+        self.server.take_failed_reads()
+    }
+
     /// Bytes handed to the uploader, including loads finished within a frame.
     #[must_use]
     pub fn uploaded_total(&self) -> u64 {

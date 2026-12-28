@@ -18,17 +18,18 @@
 //! **Patches (M4 P4)** are the first boot's to fetch and install (`game_flow::update`): it checks the build's
 //! host before anything else, and stands the game on what it installs. Every later boot, after a lost device,
 //! stands on the release that's current then. The launch is confirmed, and earlier releases' files cleared,
-//! once the stood game has presented a frame.
+//! once the stood game has presented a frame. One the player or the OS ends in order before that isn't held against its
+//! release ([`GameApp::take_back_start`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use game_combat::cues::PadRumble;
-use game_flow::boot::{Boot, BootUpdate};
+use game_flow::boot::{Boot, BootUpdate, MakeShow};
 use game_flow::kept::{Kept, PLAYER_SETTINGS};
 use game_flow::show::{GameShow, Reload};
-use game_flow::update::Patches;
+use game_flow::update::{Patches, Updated};
 use game_ui::menus::PlayerSettings;
 use sapphire_platform::raw_window_handle::HandleError;
 use sapphire_platform::{
@@ -166,12 +167,15 @@ impl App for GameApp {
         let rumble = chosen.rumble;
         let patches = options.patch_setup(platform).map(|setup| Patches::open(platform.host(), setup));
         let host = host_of(platform, patches.as_ref());
-        let update = patches
-            .as_ref()
-            .and_then(Patches::check)
-            .map(|update| BootUpdate { update, remake: options.make_show(platform, chosen.clone()) });
-        let on_device = boot_on_device(platform, &host, &window, &options, chosen.clone(), update, None)
-            .map_err(|failed| failed.error)?;
+        let update = patches.as_ref().and_then(Patches::check).map(|update| BootUpdate {
+            update,
+            remake: options.make_show(platform.user_dir(), chosen.clone(), None),
+        });
+        let show = options.make_show(platform.user_dir(), chosen.clone(), None);
+        let on_device = boot_on_device(platform, &host, &window, show, update, None).map_err(|failed| {
+            suspect(patches.as_ref());
+            failed.error
+        })?;
         Ok(Self {
             on_device: Some(on_device),
             reload: None,
@@ -212,14 +216,19 @@ impl App for GameApp {
             show.handle_event(event);
         }
         match event {
-            Event::Quit { .. } => return AppControl::Exit,
+            Event::Quit { .. } => {
+                self.take_back_start();
+                return AppControl::Exit;
+            }
             Event::Window { event, .. } => match *event {
-                WindowEvent::CloseRequested => return AppControl::Exit,
-                WindowEvent::PixelSizeChanged { width, height } => self.resize(width, height),
+                WindowEvent::CloseRequested => {
+                    self.take_back_start();
+                    return AppControl::Exit;
+                }
                 // SDL reports no 0×0 size on minimize; park the surface so nothing is acquired.
                 WindowEvent::Minimized => self.resize(0, 0),
-                WindowEvent::Restored => {
-                    let size = self.window.pixel_size();
+                WindowEvent::PixelSizeChanged { .. } | WindowEvent::Restored => {
+                    let size = self.window.surface_size();
                     self.resize(size.width, size.height);
                 }
                 // Whoever's holding the pad isn't watching any more, and a desktop's fight waits for them.
@@ -252,6 +261,7 @@ impl App for GameApp {
         if let Some(OnDevice { game: Game::Stood(stage), .. }) = &mut self.on_device
             && stage.show.read_input(&self.window, self.desktop, platform.now())
         {
+            self.take_back_start();
             return AppControl::Exit;
         }
         if let Some(chosen) = self.show_mut().and_then(GameShow::take_changed_settings) {
@@ -264,6 +274,7 @@ impl App for GameApp {
         let Some(on_device) = self.on_device.as_mut().filter(|on_device| !on_device.gpu().is_lost()) else {
             if let Err(error) = self.recover(platform) {
                 tracing::error!(target: LOG_TARGET, %error, "the game can't stand on a GPU device");
+                suspect(self.patches.as_ref());
                 return AppControl::Fail;
             }
             std::thread::sleep(IDLE_FRAME);
@@ -297,13 +308,7 @@ impl App for GameApp {
                         for event in platform.connected_gamepads() {
                             stage.show.handle_event(&event);
                         }
-                        // A boot that installed a release stood on it: so does every boot after.
-                        if let Some(running) = &boot.report().updated
-                            && let Some(patches) = &mut self.patches
-                            && let Err(error) = patches.reopen(running)
-                        {
-                            tracing::warn!(target: LOG_TARGET, %error, "deferring release confirmation and optional packs");
-                        }
+                        follow_release(self.patches.as_mut(), boot.report().updated.as_ref());
                         *game = Game::Stood(stage);
                     }
                     Ok(None) => {}
@@ -313,6 +318,7 @@ impl App for GameApp {
                     }
                     Err(error) => {
                         tracing::error!(target: LOG_TARGET, %error, "the game didn't boot");
+                        suspect(self.patches.as_ref());
                         return AppControl::Fail;
                     }
                 }
@@ -320,6 +326,7 @@ impl App for GameApp {
                     && let Err(error) = self.stood()
                 {
                     tracing::error!(target: LOG_TARGET, %error, "the game didn't boot");
+                    suspect(self.patches.as_ref());
                     return AppControl::Fail;
                 }
                 profiling::finish_frame!();
@@ -353,6 +360,7 @@ impl App for GameApp {
                 }
                 Err(error) => {
                     tracing::error!(target: LOG_TARGET, %error, "the game's sounds didn't load");
+                    suspect(self.patches.as_ref());
                     return AppControl::Fail;
                 }
             }
@@ -430,6 +438,9 @@ impl App for GameApp {
             std::thread::sleep(IDLE_FRAME);
         }
         stage.scene.end_frame();
+        if stage.content.take_failed_reads() {
+            suspect(self.patches.as_ref());
+        }
         #[cfg(feature = "playtest")]
         if let Some(playtest) = &mut self.playtest {
             playtest.frame(stage, frame_time, heat);
@@ -440,7 +451,7 @@ impl App for GameApp {
 
     fn quit(&mut self, _platform: &mut Platform) {
         self.save_pipeline_cache();
-        self.settings.finish();
+        self.settings.finish_with(&self.chosen);
         // The run's file, if it keeps one, and the save's last write. A stage lost and not yet stood again
         // wrote both as it went, and a boot has neither yet.
         if let Some(show) = self.show_mut()
@@ -604,7 +615,7 @@ impl GameApp {
                         }
                     }
                 }
-                Duty::FlushSettings => self.settings.finish(),
+                Duty::FlushSettings => self.settings.finish_with(&self.chosen),
                 Duty::SuspendAudio | Duty::ResumeAudio => {
                     if let Some(audio) = &mut self.audio {
                         audio.set_background(duty == Duty::SuspendAudio, platform);
@@ -621,6 +632,7 @@ impl GameApp {
                     }
                 }
                 Duty::SavePipelineCache => self.save_pipeline_cache(),
+                Duty::TakeBackStart => self.take_back_start(),
                 // `iterate` doesn't run while suspended on Android (or after a real iOS background), so the
                 // next frame would otherwise see the whole pause as one frame.
                 Duty::RestartClock => {
@@ -641,6 +653,25 @@ impl GameApp {
                     }
                 }
             }
+        }
+    }
+
+    /// The launch ends in order: a start whose game hasn't shown a frame yet isn't held against its release
+    /// (`Patches::take_back_start`), or a player who quits three boots would lose a good update. One that already
+    /// failed still counts, and so does one that hangs with its window alive: a lost device, a boot that's stuck.
+    fn take_back_start(&mut self) {
+        let Some(on_device) = &self.on_device else { return };
+        if self.losses.in_a_row > 0 || on_device.gpu().is_lost() {
+            return;
+        }
+        if let Game::Booting(boot) = &on_device.game {
+            if boot.is_stuck() {
+                return;
+            }
+            follow_release(self.patches.as_mut(), boot.taken_on());
+        }
+        if let Some(patches) = &mut self.patches {
+            patches.take_back_start();
         }
     }
 
@@ -675,6 +706,8 @@ impl GameApp {
                 Game::Booting(boot) => {
                     // Lost building its renderer, the next boot builds the tier below (M4 H9).
                     self.ceiling = boot.ceiling_after_loss();
+                    // The release it installed is on disk, and no later boot looks for an update.
+                    follow_release(self.patches.as_mut(), boot.report().updated.as_ref());
                     tracing::warn!(
                         target: LOG_TARGET,
                         step = boot.step().name(),
@@ -693,9 +726,9 @@ impl GameApp {
             return Ok(());
         }
         self.retry_due = self.real.elapsed() + RETRY;
-        let settings = self.reload.as_ref().map_or(&self.chosen, |reload| &reload.settings).clone();
+        let show = show_again(&self.options, platform.user_dir(), &self.chosen, self.reload.as_ref());
         let host = host_of(platform, self.patches.as_ref());
-        match boot_on_device(platform, &host, &self.window, &self.options, settings, None, self.ceiling) {
+        match boot_on_device(platform, &host, &self.window, show, None, self.ceiling) {
             Ok(on_device) => {
                 self.on_device = Some(on_device);
                 tracing::info!(target: LOG_TARGET, "the game boots on a new GPU device");
@@ -817,6 +850,8 @@ enum Duty {
     DropSurface,
     /// What the driver built this run, for the next boot.
     SavePipelineCache,
+    /// The app ends in order ([`GameApp::take_back_start`]).
+    TakeBackStart,
     /// The time away counts as no frame's.
     RestartClock,
     Draw,
@@ -855,7 +890,7 @@ fn duties(event: LifecycleEvent) -> &'static [Duty] {
         ],
         LifecycleEvent::DidEnterForeground => &[RestartClock, Draw, ResumeAudio, RebuildSurface],
         // The app may never quit: what a quit writes, written now.
-        LifecycleEvent::Terminating => &[PauseAndKeep, FlushSettings, SavePipelineCache],
+        LifecycleEvent::Terminating => &[PauseAndKeep, FlushSettings, TakeBackStart, SavePipelineCache],
         LifecycleEvent::LowMemory => &[TrimMemory],
         LifecycleEvent::DidEnterBackground | LifecycleEvent::WillEnterForeground => &[],
     }
@@ -903,20 +938,51 @@ struct Failed {
     reason: Failure,
 }
 
+/// A boot that installed a release stands on it, and so does every boot after, even if this one's device was
+/// lost before it stood the game. It confirms nothing: a stood game's first frame does. One lost while it still
+/// made its show again on the release isn't followed, and the session stays on the release before: nothing says
+/// yet that the new one's content loads, and a boot whose content doesn't ends the game.
+fn follow_release(patches: Option<&mut Patches>, updated: Option<&Updated>) {
+    if let Some(running) = updated
+        && let Some(patches) = patches
+        && let Err(error) = patches.reopen(running)
+    {
+        tracing::warn!(target: LOG_TARGET, %error, "deferring release confirmation and optional packs");
+    }
+}
+
+/// A start or a load failed: what's installed may be damaged, so the next launch checks it.
+fn suspect(patches: Option<&Patches>) {
+    if let Some(patches) = patches {
+        patches.suspect();
+    }
+}
+
 /// The device with the release the game stands on: `patches`', else what the app shipped.
 fn host_of(platform: &Platform, patches: Option<&Patches>) -> Host {
     patches.map_or(platform.host(), Patches::host).clone()
 }
 
-/// The game on a new device for `window`: the device, the window's surface sized to it, and the show `options`
-/// make with `settings` on `host`'s content booting on it, its screen's pipeline built and the rest building
+/// What makes the show of a boot after a lost device: as the show it took ended, by `reload`, or as `chosen` where
+/// it took none, a boot's.
+fn show_again(
+    options: &Options,
+    user_dir: &Path,
+    chosen: &PlayerSettings,
+    reload: Option<&Reload>,
+) -> MakeShow {
+    let settings = reload.map_or(chosen, |reload| &reload.settings).clone();
+    options.make_show(user_dir, settings, reload.and_then(|reload| reload.unsaved.clone()))
+}
+
+/// The game on a new device for `window`: the device, the window's surface sized to it, and the show `make_show`
+/// makes on `host`'s content booting on it, its screen's pipeline built and the rest building
 /// (`game_flow::boot`), the update first if given, at no tier above `ceiling`. At startup and after a lost one.
 fn boot_on_device(
     platform: &mut Platform,
     host: &Host,
     window: &Window,
-    options: &Options,
-    settings: PlayerSettings,
+    mut make_show: MakeShow,
     update: Option<BootUpdate>,
     ceiling: Option<TierId>,
 ) -> Result<OnDevice, Failed> {
@@ -944,7 +1010,7 @@ fn boot_on_device(
     };
     let device = |error| failure(error, Failure::Device);
     let game = |error| failure(error, Failure::Game);
-    let size = window.pixel_size();
+    let size = window.surface_size();
     surface
         .configure(&gpu, size.width, size.height, PresentPolicy::Fifo)
         .map_err(|error| device(error.into()))?;
@@ -952,7 +1018,7 @@ fn boot_on_device(
         .format()
         .ok_or_else(|| AppInitError::msg("configured surface reports no format"))
         .map_err(device)?;
-    let (show, first) = options.show(platform, host.content(), settings).map_err(game)?;
+    let (show, first) = make_show(host.content()).map_err(game)?;
     // The player's tier and dynamic resolution from the start, so a held tier's renderer is the first made.
     let quality = crate::tiers::starting_quality(&show, info.device_class);
     let quality = QualitySettings { ceiling, ..quality };
@@ -983,7 +1049,7 @@ fn window_desc(title: &str, info: &SystemInfo) -> WindowDesc {
 
 /// Makes the surface again from a freshly fetched native handle, or none, logged, for another try later.
 fn rebuild_surface(window: &Window, gpu: &GpuContext) -> Option<RenderSurface> {
-    let size = window.pixel_size();
+    let size = window.surface_size();
     let result = window.surface_handle().map_err(|error| error.to_string()).and_then(|handle| {
         let target = surface_target(&handle).map_err(|error| error.to_string())?;
         // SAFETY: this app owns the surface and drops it before SDL ends the run. The surface owns `handle`,
@@ -1128,7 +1194,9 @@ mod tests {
         // Where the OS may end the app without a quit, what a quit writes is written.
         let end = duties(LifecycleEvent::Terminating);
         assert!(at(end, Duty::PauseAndKeep) < at(end, Duty::FlushSettings));
-        assert!(end.contains(&Duty::SavePipelineCache));
+        assert!(end.contains(&Duty::SavePipelineCache) && end.contains(&Duty::TakeBackStart));
+        // Away in the background, the game may be killed for a boot that hangs: that start still counts.
+        assert!(!down.contains(&Duty::TakeBackStart));
     }
 
     /// Coming back: the time away is no frame's, the audio and the surface return, and the run stays at the
@@ -1180,5 +1248,43 @@ mod tests {
             assert!(losses.lost().is_ok());
             losses.presented();
         }
+    }
+
+    /// The show a new device gets goes on as the one the lost device took ended: with the player's settings, and
+    /// with progress that a save the game can't read kept off the disk.
+    #[test]
+    fn a_new_devices_show_goes_on_from_what_the_lost_ones_never_saved() {
+        use std::fs;
+
+        use game_flow::flow::FlowCommand;
+        use game_flow::progress::progress_store;
+        use sapphire_assets::AssetId;
+        use sapphire_save::Slot;
+
+        let dir = std::env::temp_dir().join(format!("game_app-unsaved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let documents = dir.join("content/documents");
+        fs::create_dir_all(documents.join("ui")).unwrap();
+        for file in ["game.documents.ron", "game.flow.ron", "flags.ron", "ui/menus.ron"] {
+            let authored = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content").join(file);
+            fs::copy(authored, documents.join(file)).unwrap();
+        }
+        let host = Host::with_content_at(&dir.join("content"));
+        let saves = dir.join("saves");
+        fs::create_dir_all(progress_store(&saves, durable_replace).slot_path(Slot::A)).unwrap();
+        let options = Options { save_dir: Some(saves), ..Options::default() };
+
+        let read = PlayerSettings { flash_notice_read: true, ..PlayerSettings::default() };
+        let (mut lost, _) = show_again(&options, &dir, &read, None)(host.content()).unwrap();
+        lost.choose(FlowCommand::NewGame);
+        lost.keep_look(AssetId::from_bytes([1; 16]), Some(AssetId::from_bytes([2; 16])));
+        let progress = lost.game().unwrap().progress().cloned().expect("a new game's");
+        let reload = lost.end_for_reload();
+
+        let chosen = PlayerSettings::default();
+        let (next, _) = show_again(&options, &dir, &chosen, Some(&reload))(host.content()).unwrap();
+        assert_eq!(next.game().unwrap().progress(), Some(&progress));
+        assert_eq!(next.settings(), &read);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

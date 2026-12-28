@@ -403,7 +403,7 @@ impl<T: Transport> Patcher<T> {
 
         self.shared.set_phase(Phase::Checking);
         let (signed, ()) = self.fetch(MANIFEST_PATH, None, manifest::MAX_LEN, self.checking, |_| Some(()))?;
-        let accepted = current.accept_successor(&signed, request.now, request.app_build);
+        let accepted = installed.accept_successor(&signed, request.now, request.app_build);
         let (plan, group) = match (accepted, request.group.clone()) {
             // A group is fetched of the release the app runs on only: a newer one is the boot's to install, and a
             // process keeps the release it opened.
@@ -413,6 +413,12 @@ impl<T: Transport> Patcher<T> {
                     installed: current.version,
                     offered: next.version,
                 });
+            }
+            // The app gave it up, so it waits for a later one.
+            (Ok(next), None) if installed.passes_over(next.version) => {
+                tracing::info!(target: "sapphire::patch", version = next.version, "the host's release was given up");
+                staging.clear()?;
+                return Ok(Outcome::UpToDate { version: current.version });
             }
             (Ok(next), None) => {
                 let (from, to) = (current.version, next.version);

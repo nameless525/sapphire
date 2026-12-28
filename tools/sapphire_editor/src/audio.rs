@@ -325,8 +325,12 @@ impl AudioList {
             self.reads += 1;
             std::fs::read(path).ok()
         });
-        if let (Some(path), Some(stamp)) = (&path, stamp) {
-            self.stamps.insert(path.clone(), stamp);
+        if let Some(path) = &path {
+            // One that couldn't be read is read at the next look, changed or not.
+            match stamp.filter(|_| bytes.is_some()) {
+                Some(stamp) => self.stamps.insert(path.clone(), stamp),
+                None => self.stamps.remove(path),
+            };
         }
         let revision = bytes.as_deref().map_or(0, hash);
         if path == self.listed_mix.path && revision == self.listed_mix.revision {
@@ -353,7 +357,10 @@ impl AudioList {
             return *named;
         }
         self.reads += 1;
-        let named = std::fs::read_to_string(path).ok().and_then(|text| CueTable::from_ron(&text).ok()?.mix());
+        let text = std::fs::read_to_string(path).ok();
+        // As for the mix: one that couldn't be read has no stamp.
+        let stamp = stamp.filter(|_| text.is_some());
+        let named = text.and_then(|text| CueTable::from_ron(&text).ok()?.mix());
         match stamp {
             Some(stamp) => self.stamps.insert(path.to_owned(), stamp),
             None => self.stamps.remove(path),
@@ -857,6 +864,31 @@ mod tests {
         let listed = list.cue(&hit).expect("listed");
         assert_ne!(listed.revision, before);
         assert_eq!(listed.bus(), Some(Bus::Music));
+    }
+
+    /// A mix or a table that can't be read, held by another program or closed to its reader, is read at the next look,
+    /// though nothing has written it since.
+    #[cfg(unix)]
+    #[test]
+    fn a_mix_and_a_table_that_couldnt_be_read_are_read_at_the_next_look() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("unread");
+        let mix = dir.write("game.mix.ron", MIX);
+        dir.write("game.mix.ron.meta", MIX_META);
+        let table =
+            dir.write("game_cues.ron", include_str!("../../../crates/sapphire_cues/default_cues.ron"));
+        let mode = |mode| {
+            for path in [&mix, &table] {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("its mode");
+            }
+        };
+        mode(0o000);
+        let (mut documents, mut list) = dir.list();
+        mode(0o600);
+        documents.rescan().expect("a look");
+        assert!(list.refresh(&documents));
+        assert_eq!(list.listed_mix().problem, None, "the mix");
+        assert!(list.listed_mix().named, "the table");
     }
 
     /// A look reads only the files that changed since they were read (M6 T12): a tree at rest, none.

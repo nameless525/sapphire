@@ -21,6 +21,8 @@ mod golden;
 mod golden_android;
 mod layers;
 mod link;
+#[path = "../../tools/os_litter.rs"]
+mod os_litter;
 mod patch;
 mod phone_session;
 mod platforms;

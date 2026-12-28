@@ -33,8 +33,9 @@
 //! the ceiling (Mobile-Low's 0.75 rung under its 0.85 floor). Off, the controller renders at the
 //! ceiling. It tells the ladder how loaded the GPU is ([`DynamicResolution::pressure`]): over budget
 //! at its lowest scale, which the ladder answers with its next rung, or the share of the budget the
-//! frame takes, which says whether a rung can come back. A frame-rate cap stretches its budgets
-//! ([`DynamicResolution::set_budget`]) without losing its estimate.
+//! frame takes, which says whether a rung can come back, or only that the frame keeps its pace
+//! ([`Pressure::Paced`]). A frame-rate cap stretches its budgets ([`DynamicResolution::set_budget`])
+//! without losing its estimate.
 //!
 //! Steps keep the frame graph's transient pool from making new textures for every frame: each
 //! step is one new set of scene-sized targets, and the pool keeps one spare set, for 60 frames at
@@ -49,11 +50,13 @@
 //!   controller waits rather than falling back: those frames' lengths include loading.
 //! - **Frame time** ([`ResolutionSignal::FrameTime`]), only on devices without timestamp
 //!   queries: the CPU's frame time against the tier's frame. A vsync-paced frame sits at the
-//!   budget whatever its headroom, so this signal counts only a missed vsync as over (115%), and
+//!   budget whatever its headroom, so this signal counts only a missed vsync as over (115%), starts
+//!   from a frame that kept its pace, as one refresh more can be the display's cadence (60 fps at 90 Hz), and
 //!   raises the scale only when frames come in well under the budget (without vsync); on a paced
-//!   display a lowered scale holds. It can't tell a CPU-bound frame from a GPU-bound one either,
-//!   and the app passes no length for frames that weren't steady (nothing presented, or a GPU
-//!   stack or renderer rebuilt).
+//!   display a scale the load lowered holds, and one a ceiling lowered goes back with the ceiling, as
+//!   no frame would ever say there is room for it. It can't tell a CPU-bound frame from a GPU-bound
+//!   one either, and the app passes no length for frames that weren't steady (nothing presented, or a
+//!   GPU stack or renderer rebuilt).
 //!
 //! [`GraphExecutor::set_gpu_timing`]: crate::graph::GraphExecutor::set_gpu_timing
 
@@ -74,6 +77,9 @@ const FRAME_TIME_HIGH_WATER: f32 = 1.15;
 const MAX_DROP_STEPS: u32 = 3;
 /// Frames the scale holds after a change before it may rise.
 const RAISE_HOLD_FRAMES: u64 = 30;
+/// Without GPU timings, frames after the ladder changes their pace or scale whose lengths don't count: those under
+/// way, and the display's own time to change rate.
+const PACE_FRAMES: u64 = 8;
 /// Frames whose scales are remembered for timings that come back late.
 const HISTORY: usize = 8;
 
@@ -85,6 +91,8 @@ pub enum Pressure {
     Over(f32),
     /// Within budget: the share of it the frame is predicted to take at the scale chosen.
     Within(f32),
+    /// The frame keeps its pace, on a device that times no GPU passes: how much room is left, nothing says.
+    Paced,
     /// Nothing measured, or no usable time budget.
     #[default]
     Unknown,
@@ -165,6 +173,10 @@ pub struct DynamicResolution {
     enabled: bool,
     /// Steps below the base: the factor is `1 − level × STEP`, within the floor and the top.
     level: u32,
+    /// The level the load asked for, which a ceiling may hold the scale below.
+    asked: u32,
+    /// The first frame whose length counts ([`Self::forget_pace`]).
+    paced_from: u64,
     min_level: u32,
     max_level: u32,
     /// The load by its last decision, at the scale it chose.
@@ -221,6 +233,8 @@ impl DynamicResolution {
             gpu_timings,
             enabled: false,
             level: 0,
+            asked: 0,
+            paced_from: 0,
             min_level: 0,
             max_level: levels_to(floor),
             pressure: Pressure::Unknown,
@@ -252,6 +266,9 @@ impl DynamicResolution {
     /// longer frame.
     pub fn set_budget(&mut self, budget: ResolutionBudget) {
         let floor = if budget.floor.is_finite() { budget.floor.clamp(f32::EPSILON, 1.0) } else { 1.0 };
+        if budget.frame != self.budget.frame {
+            self.forget_pace();
+        }
         self.budget = ResolutionBudget { floor, ..budget };
         self.pressure = Pressure::Unknown;
         self.bound();
@@ -282,12 +299,23 @@ impl DynamicResolution {
         self.floor = self.budget.floor.min(self.top).max(self.limit);
         self.min_level = levels_within(self.top);
         self.max_level = levels_to(self.floor).max(self.min_level);
-        let level =
-            if self.enabled { self.level.clamp(self.min_level, self.max_level) } else { self.min_level };
+        // Timed frames raise the scale under a ceiling that went; paced ones never would.
+        let from = if self.gpu_timings { self.level } else { self.asked };
+        let level = if self.enabled { from.clamp(self.min_level, self.max_level) } else { self.min_level };
         if level != self.level {
             self.level = level;
             self.pressure = Pressure::Unknown;
             self.changes += 1;
+            self.forget_pace();
+        }
+    }
+
+    /// Without GPU timings, drops the estimate as the ladder changes the frames' pace or pixels: a paced frame's
+    /// length was its pace, not its work, and would say the next pace or scale is missed.
+    fn forget_pace(&mut self) {
+        if !self.gpu_timings {
+            self.load = None;
+            self.paced_from = self.newest_frame() + PACE_FRAMES;
         }
     }
 
@@ -302,6 +330,7 @@ impl DynamicResolution {
             self.changes += 1;
         }
         self.level = self.min_level;
+        self.asked = 0;
         self.pressure = Pressure::Unknown;
         self.signal = None;
         self.load = None;
@@ -324,6 +353,7 @@ impl DynamicResolution {
         }
         if self.enabled
             && let Some((signal, time, pixels)) = self.sample(timing)
+            && self.sampled >= self.paced_from
         {
             self.observe(signal, time, pixels);
             self.decide(timing.frame, base_pixels);
@@ -345,12 +375,16 @@ impl DynamicResolution {
 
     /// Starts the frame count again if `frame` is behind it: a new frame graph executor's.
     fn follow_executor(&mut self, frame: u64) {
-        let newest = self.history.iter().map(|&(frame, ..)| frame).max().unwrap_or(0);
-        if frame < newest {
+        if frame < self.newest_frame() {
             self.history = [(0, 1.0, 0.0); HISTORY];
             self.sampled = 0;
             self.changed_at = 0;
+            self.paced_from = 0;
         }
+    }
+
+    fn newest_frame(&self) -> u64 {
+        self.history.iter().map(|&(frame, ..)| frame).max().unwrap_or(0)
     }
 
     /// The fraction of the base scale the controller renders at now.
@@ -412,7 +446,9 @@ impl DynamicResolution {
             self.load = None;
         }
         let load = time.as_secs_f32() / pixels;
-        self.load = Some(match self.load {
+        // The first length alone may be a refresh over the pace by the display's cadence: weigh it like any other.
+        let paced = (signal == ResolutionSignal::FrameTime).then(|| self.budget.frame.as_secs_f32() / pixels);
+        self.load = Some(match self.load.or(paced) {
             Some(smoothed) => smoothed + (load - smoothed) * SMOOTHING,
             None => load,
         });
@@ -444,6 +480,7 @@ impl DynamicResolution {
         };
         if next != self.level {
             self.level = next;
+            self.asked = next;
             self.changed_at = frame;
             self.changes += 1;
         }
@@ -451,6 +488,8 @@ impl DynamicResolution {
         let time = load * base_pixels * self.factor().powi(2);
         self.pressure = if self.level == self.max_level && time > high {
             Pressure::Over(self.factor_at(self.level))
+        } else if signal == ResolutionSignal::FrameTime && (low..=high).contains(&time) {
+            Pressure::Paced
         } else {
             let share = time * LOW_WATER / low;
             if share.is_finite() { Pressure::Within(share) } else { Pressure::Unknown }

@@ -1644,6 +1644,7 @@ impl Quality {
         let forced = usize::try_from(RUNG.get()).ok();
         let asked = self.ladder.tier_request();
         let step = if self.draws_world || !self.dynamic.is_enabled() {
+            self.ladder.cap_rate(self.resolution_cap);
             let pressure = self.dynamic.recovery_pressure(self.ladder.above().scale);
             self.ladder.update(now, reading, pressure, forced)
         } else {
@@ -2967,6 +2968,222 @@ mod tests {
                 quality.dynamic.update(&timing, 1_000_000.0);
             }
             assert_eq!(quality.dynamic.factor() < 1.0, drops);
+        }
+    }
+
+    /// Under the player's 30 fps a frame-rate rung holds nothing more, so letting it go leaves the frame its budget:
+    /// a GPU three fifths loaded there has room for it, and at the tier's 60 it hasn't.
+    #[test]
+    fn a_frame_rate_rung_under_a_30_hz_cap_comes_back() {
+        use sapphire_core::thermal::ThermalState;
+        for (cap, climbs) in [(Some(30), true), (None, false)] {
+            let mut quality = quality(QualitySettings::default());
+            quality.set_resolution_cap(cap.and_then(NonZeroU32::new));
+            quality.dynamic.set_enabled(true);
+            let reading = |state| ThermalReading { state, ..ThermalReading::default() };
+            quality.follow_heat(Duration::ZERO, &reading(ThermalState::Severe));
+            let capped = quality.ladder.state();
+            assert_eq!(capped.frame_rate, Some(30), "every rung short of a tier");
+            let gpu = quality.tier().resolution_budget_at(30).gpu_frame.mul_f32(0.6);
+            for frame in 1..=30 * 180u64 {
+                let timing = FrameTiming {
+                    frame,
+                    gpu: Some((frame.saturating_sub(1), gpu)),
+                    frame_time: Duration::from_millis(33),
+                };
+                quality.dynamic.update(&timing, 1_000_000.0);
+                let now = Duration::from_secs_f64(frame as f64 / 30.0);
+                quality.follow_heat(now, &reading(ThermalState::Nominal));
+            }
+            let depth = if climbs { 0 } else { capped.depth };
+            assert_eq!(quality.ladder.state().depth, depth, "capped at {cap:?}");
+        }
+    }
+
+    /// A phone that times no GPU passes: a frame lasts the refreshes the ladder's pace is due on, as the platform's
+    /// pacer counts them, or as many as its GPU takes, `full_ms` at full scale and an eighth less without the
+    /// optional passes.
+    struct Untimed {
+        quality: Quality,
+        full_ms: f32,
+        /// The display's refresh rate, 60 unless a test sets it.
+        hz: f64,
+        /// Every eighth frame takes this many times as long, 1 unless a test sets it.
+        eighth: f32,
+        /// What the frames so far overpaid, in refreshes.
+        carry: f64,
+        /// Frames that took longer than their pace.
+        missed: u32,
+        frame: u64,
+        now: f64,
+        length: f64,
+        /// When the ladder moved, and to what depth.
+        moves: Vec<(f64, usize)>,
+    }
+
+    impl Untimed {
+        fn new(full_ms: f32) -> Self {
+            let mut phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Vulkan, 8);
+            phone.timestamps = false;
+            let settings = QualitySettings::default();
+            let mut quality = Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, settings);
+            assert_eq!(quality.active().id, TierId::MobileHigh);
+            quality.dynamic.set_enabled(true);
+            Self {
+                quality,
+                full_ms,
+                hz: 60.0,
+                eighth: 1.0,
+                carry: 0.0,
+                missed: 0,
+                frame: 1,
+                now: 0.0,
+                length: 1.0 / 60.0,
+                moves: Vec::new(),
+            }
+        }
+
+        fn run(&mut self, seconds: f64, heat: sapphire_core::thermal::ThermalState) {
+            let reading = ThermalReading { state: heat, ..ThermalReading::default() };
+            let end = self.now + seconds;
+            while self.now < end {
+                if let Some(step) = self.quality.follow_heat(Duration::from_secs_f64(self.now), &reading) {
+                    self.moves.push((self.now, step.to.depth));
+                }
+                let state = self.quality.ladder.state();
+                self.quality.dynamic.set_ceiling(state.scale);
+                let frame_time = Duration::from_secs_f64(self.length);
+                let timing = FrameTiming { frame: self.frame, gpu: None, frame_time };
+                let factor = self.quality.dynamic.update(&timing, 1_000_000.0);
+                let shed = if state.shed.is_empty() { 1.0 } else { 0.87 };
+                let slow = if self.frame.is_multiple_of(8) { self.eighth } else { 1.0 };
+                let work = f64::from(self.full_ms * factor * factor * shed * slow) * self.hz / 1000.0;
+                let rate = self.quality.frame_rate().expect("a rate").get();
+                let owed = self.hz / f64::from(rate) - self.carry;
+                let due = (owed - 1e-4).ceil();
+                let late = work.ceil() > due;
+                self.missed += u32::from(late);
+                self.carry = if late { 0.0 } else { due - owed };
+                self.length = work.ceil().max(due) / self.hz;
+                self.now += self.length;
+                self.frame += 1;
+            }
+        }
+
+        fn depth(&self) -> usize {
+            self.quality.ladder.state().depth
+        }
+    }
+
+    /// Without GPU timings a paced frame says nothing of the room left. Heat's rungs come back all the same, and
+    /// the scale with them, to where the same load stands on a phone that was never hot.
+    #[test]
+    fn untimed_frames_give_back_what_heat_took() {
+        use sapphire_core::thermal::ThermalState::{Nominal, Severe};
+        // With room at full scale, with room at a lower one, and only at 30 frames a second.
+        for (full_ms, depth) in [(10.0, 0), (20.0, 0), (40.0, 5)] {
+            let mut cool = Untimed::new(full_ms);
+            cool.run(600.0, Nominal);
+            assert_eq!(cool.depth(), depth, "{full_ms} ms, never hot: {:?}", cool.moves);
+            let mut hot = Untimed::new(full_ms);
+            hot.run(5.0, Nominal);
+            hot.run(30.0, Severe);
+            assert_eq!(hot.depth(), 5, "{full_ms} ms, hot");
+            hot.run(600.0, Nominal);
+            assert_eq!(hot.depth(), depth, "{full_ms} ms, cool again: {:?}", hot.moves);
+            assert_eq!(hot.quality.dynamic.factor(), cool.quality.dynamic.factor(), "{full_ms} ms");
+        }
+    }
+
+    /// The other side of it: a phone at its limit takes each rung the load needs once, and doesn't try it again
+    /// while it's as hot as it was then, whether the heat stays or comes and goes.
+    #[test]
+    fn untimed_frames_try_a_rung_the_load_needs_once() {
+        use sapphire_core::thermal::ThermalState::{Light, Nominal, Severe};
+        for full_ms in [40.0, 80.0] {
+            for warm in [Nominal, Light] {
+                let mut phone = Untimed::new(full_ms);
+                phone.run(30.0, Severe);
+                phone.run(600.0, warm);
+                let settled = phone.moves.len();
+                assert!(settled <= 4, "{full_ms} ms, {warm:?}: {:?}", phone.moves);
+                phone.run(3600.0, warm);
+                assert_eq!(phone.moves.len(), settled, "{full_ms} ms, {warm:?}: {:?}", phone.moves);
+            }
+            let mut phone = Untimed::new(full_ms);
+            for _ in 0..6 {
+                phone.run(300.0, Light);
+                phone.run(300.0, Nominal);
+            }
+            let settled = phone.moves.len();
+            for _ in 0..6 {
+                phone.run(300.0, Light);
+                phone.run(300.0, Nominal);
+            }
+            assert_eq!(phone.moves.len(), settled, "{full_ms} ms, waves: {:?}", phone.moves);
+        }
+    }
+
+    /// At 90 or 144 Hz a 60 fps frame is one refresh longer than the next, so the one that comes first after a move
+    /// may be a long one: a phone with room keeps its full scale through it.
+    #[test]
+    fn untimed_frames_of_uneven_length_keep_the_scale() {
+        use sapphire_core::thermal::ThermalState::{Moderate, Nominal, Severe};
+        for hz in [90.0, 120.0, 144.0] {
+            let mut phone = Untimed::new(10.0);
+            phone.hz = hz;
+            phone.run(60.0, Nominal);
+            assert_eq!(phone.quality.dynamic.factor(), 1.0, "{hz} Hz, never hot");
+            for heat in [Severe, Moderate, Severe] {
+                phone.run(35.0, heat);
+                phone.run(601.0, Nominal);
+                assert_eq!(
+                    (phone.depth(), phone.quality.dynamic.factor()),
+                    (0, 1.0),
+                    "{hz} Hz, after {heat:?}"
+                );
+            }
+            assert_eq!(phone.missed, 0, "{hz} Hz");
+        }
+    }
+
+    /// A rung given back that misses a frame now and then, never for long, goes again, as far down as the load needs:
+    /// the phone stood without a miss before it came back.
+    #[test]
+    fn untimed_frames_take_back_a_rung_that_misses_now_and_then() {
+        use sapphire_core::thermal::ThermalState::{Nominal, Severe};
+        for (eighth, depth) in [(1.1, 1), (1.4, 5)] {
+            let mut phone = Untimed::new(29.0);
+            phone.eighth = eighth;
+            phone.run(60.0, Severe);
+            phone.run(300.0, Nominal);
+            phone.missed = 0;
+            phone.run(1800.0, Nominal);
+            assert_eq!((phone.missed, phone.depth()), (0, depth), "{eighth}: {:?}", phone.moves);
+        }
+    }
+
+    /// A 30 fps rung relieves nothing where the player's cap holds 30 already: the load that would take it takes the
+    /// one after it, or none.
+    #[test]
+    fn pressure_passes_a_frame_rate_rung_under_a_30_hz_cap() {
+        for (id, depths) in [(TierId::DesktopHigh, vec![2, 4, 6]), (TierId::DesktopLow, vec![2, 4])] {
+            let mut quality = quality(QualitySettings { tier: Some(id), ..QualitySettings::default() });
+            quality.set_resolution_cap(NonZeroU32::new(30));
+            quality.dynamic.set_enabled(true);
+            let gpu = quality.tier().resolution_budget_at(30).gpu_frame * 4;
+            let mut moves = Vec::new();
+            for frame in 1..=30 * 60u64 {
+                let timing = FrameTiming {
+                    frame,
+                    gpu: Some((frame.saturating_sub(1), gpu)),
+                    frame_time: Duration::from_millis(33),
+                };
+                quality.dynamic.update(&timing, 1_000_000.0);
+                let now = Duration::from_secs_f64(frame as f64 / 30.0);
+                moves.extend(quality.follow_heat(now, &ThermalReading::default()).map(|step| step.to.depth));
+            }
+            assert_eq!(moves, depths, "{id}");
         }
     }
 

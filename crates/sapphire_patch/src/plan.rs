@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 
-use sapphire_assets::manifest::{Manifest, ReleasedFile, ReleasedPack};
+use sapphire_assets::manifest::{Manifest, ManifestError, PublicKey, ReleasedFile, ReleasedPack};
 use sapphire_assets::pack::{Block, HEADER_LEN, PackError, PackHeader, Toc};
 
 /// An install as a plan sees it: its manifest, the optional groups it holds (M6 U13b), and where each block of
@@ -16,6 +16,10 @@ pub struct Installed {
     held: Vec<String>,
     /// Each block's stored bytes by their hash: the first place they lie.
     blocks: HashMap<[u8; 32], InstalledBlock>,
+    /// The keys the app starts a patch by, if it says ([`Self::started_by`]).
+    trusted: Option<Vec<PublicKey>>,
+    /// The latest release the app gave up, if any ([`Self::passing_over`]).
+    given_up: Option<u64>,
 }
 
 /// Where an installed block's stored bytes lie.
@@ -50,7 +54,8 @@ impl Installed {
     /// Reads the tables of every required pack `manifest` names, and of each pack of the optional groups `held`
     /// (M6 U13b), through `read_at(pack, offset, len)`, which reads `len` bytes of that pack's file from `offset`
     /// wherever the install keeps it (a directory, an APK's assets). Each must be the pack the manifest names, by
-    /// size and header hash.
+    /// size and header hash. One of an optional group that can't be read gives no blocks, so an update fetches what
+    /// it needs of it: a voice pack the storage lost mustn't stop every update.
     pub fn read(
         manifest: Manifest,
         held: Vec<String>,
@@ -68,25 +73,69 @@ impl Installed {
                 }
                 Ok(bytes)
             };
-            let header = PackHeader::read(&read(0, HEADER_LEN)?).map_err(pack_error)?;
-            if header.hash() != pack.header_hash || header.file_len() != pack.size {
-                return Err(InstalledError::NotAsReleased { pack: pack.name.clone() });
-            }
-            let toc_range = header.toc_range();
-            let toc_len = usize::try_from(toc_range.end - toc_range.start)
-                .map_err(|_| pack_error(PackError::Header("the table of contents is too long to read")))?;
-            let toc = Toc::read(header, &read(toc_range.start, toc_len)?, pack.size).map_err(pack_error)?;
+            let mut read_toc = || {
+                let header = PackHeader::read(&read(0, HEADER_LEN)?).map_err(pack_error)?;
+                if header.hash() != pack.header_hash || header.file_len() != pack.size {
+                    return Err(InstalledError::NotAsReleased { pack: pack.name.clone() });
+                }
+                let toc_range = header.toc_range();
+                let toc_len = usize::try_from(toc_range.end - toc_range.start).map_err(|_| {
+                    pack_error(PackError::Header("the table of contents is too long to read"))
+                })?;
+                Toc::read(header, &read(toc_range.start, toc_len)?, pack.size).map_err(pack_error)
+            };
+            let toc = match read_toc() {
+                Err(error @ InstalledError::Read { .. }) if pack.is_optional() => {
+                    tracing::warn!(target: "sapphire::patch", %error, "an optional group's pack can't be read");
+                    continue;
+                }
+                toc => toc?,
+            };
             for block in blocks_of(&toc) {
                 blocks
                     .entry(block.hash)
                     .or_insert_with(|| InstalledBlock { pack: pack.name.clone(), range: block.range() });
             }
         }
-        Ok(Self { manifest, held, blocks })
+        Ok(Self { manifest, held, blocks, trusted: None, given_up: None })
     }
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// Holds its successor to `trusted` too, the keys the app starts a patch by: a patch may name a key for its
+    /// successor that this app build doesn't trust yet.
+    #[must_use]
+    pub fn started_by(mut self, trusted: Vec<PublicKey>) -> Self {
+        self.trusted = Some(trusted);
+        self
+    }
+
+    /// Passes over the release `given_up` and those before it, which the app gave up for never standing: a download
+    /// takes one as nothing new.
+    #[must_use]
+    pub fn passing_over(mut self, given_up: Option<u64>) -> Self {
+        self.given_up = given_up;
+        self
+    }
+
+    pub(crate) fn passes_over(&self, version: u64) -> bool {
+        self.given_up.is_some_and(|given_up| version <= given_up)
+    }
+
+    /// Takes `next` as its release's successor ([`Manifest::accept_successor`]), if the app would start on it.
+    pub(crate) fn accept_successor(
+        &self,
+        next: &[u8],
+        now: u64,
+        app_build: u32,
+    ) -> Result<Manifest, ManifestError> {
+        let accepted = self.manifest.accept_successor(next, now, app_build)?;
+        if let Some(trusted) = &self.trusted {
+            Manifest::verify(next, trusted)?;
+        }
+        Ok(accepted)
     }
 
     /// Whether it holds the optional group `name`.

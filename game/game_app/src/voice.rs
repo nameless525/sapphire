@@ -426,6 +426,7 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use game_flow::update::PatchSetup;
     use sapphire_assets::manifest::{self, Manifest, ManifestSignature, ReleasedPack};
+    use sapphire_assets::pack;
     use sapphire_platform::Host;
     use sapphire_time::Stopwatch;
 
@@ -464,15 +465,22 @@ mod tests {
 
     /// An install of an unsigned release 0 without its Japanese pack, trusting `root_keys`, its host `host`.
     fn without_japanese(name: &str, host: Option<String>, root_keys: Vec<[u8; 32]>) -> (TestDir, Patches) {
+        shipping(name, &release(0, Vec::new()), host, root_keys)
+    }
+
+    /// An install of `shipped`, unsigned and with none of its packs in place.
+    fn shipping(
+        name: &str,
+        shipped: &Manifest,
+        host: Option<String>,
+        root_keys: Vec<[u8; 32]>,
+    ) -> (TestDir, Patches) {
         let dir = TestDir(std::env::temp_dir().join(format!("game_app-voice-{name}-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&dir.0);
         let content = dir.0.join("content");
         std::fs::create_dir_all(&content).expect("makes the content");
-        std::fs::write(
-            content.join(manifest::FILE_NAME),
-            release(0, Vec::new()).encode(&[]).expect("encodes"),
-        )
-        .expect("writes the shipped manifest");
+        std::fs::write(content.join(manifest::FILE_NAME), shipped.encode(&[]).expect("encodes"))
+            .expect("writes the shipped manifest");
         let setup = PatchSetup { dir: dir.0.join("patch"), host, root_keys, app_build: 1 };
         let patches = Patches::open(&Host::with_content_at(&content), setup);
         (dir, patches)
@@ -706,12 +714,17 @@ mod tests {
 
     #[test]
     fn a_completed_delete_names_the_requested_language_and_shows_the_selected_one() {
+        // A pack that mounts, since only one that would is held.
+        let bytes = pack::write_pack(Vec::new()).expect("an empty pack");
+        let mut shipped = release(0, Vec::new());
+        shipped.packs[0].size = bytes.len() as u64;
+        shipped.packs[0].header_hash = pack::PackHeader::read(&bytes).expect("its header").hash();
         for fail in [false, true] {
-            let (dir, mut patches) = without_japanese("delete-choice", None, Vec::new());
-            let pack = &release(0, Vec::new()).packs[0];
+            let (dir, mut patches) = shipping("delete-choice", &shipped, None, Vec::new());
+            let pack = &shipped.packs[0];
             let path = dir.0.join("patch/installed").join(sapphire_patch::pack_path(&pack.header_hash));
             std::fs::create_dir_all(path.parent().expect("folder")).expect("packs");
-            std::fs::File::create(&path).expect("pack").set_len(pack.size).expect("size");
+            std::fs::write(&path, &bytes).expect("pack");
             let mut voice = VoiceFollow::default();
             voice.stood("ja", Some(&patches));
             assert!(matches!(voice.pack, VoicePack::Held { .. }));

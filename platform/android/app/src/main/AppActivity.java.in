@@ -11,6 +11,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
@@ -160,6 +163,49 @@ public final class $(CLASS) extends SDLActivity {
     /** Called on SDL's thread when dispatching its low-memory event. */
     public int takeMemoryPressure() {
         return memoryPressure.getAndSet(0);
+    }
+
+    // Recent Android versions don't tell an app in the foreground that memory is short, so ask
+    // while resumed. On the main thread, where the system calls onTrimMemory: the call can wait on
+    // the system, and must not hold up a frame.
+    private static final long MEMORY_CHECK_MS = 2_000;
+
+    // While memory stays short, assets go on falling out of use, so tell the app again, but not at
+    // every check: what it drops, it may have to read again.
+    private static final long MEMORY_REPEAT_MS = 30_000;
+
+    private final Handler memoryChecks = new Handler(Looper.getMainLooper());
+    private final ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+    private boolean memoryLow;
+    private long memoryToldAt;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // SDL's native half isn't there to be told if its library didn't load.
+        if (!mBrokenLibraries) {
+            memoryChecks.postDelayed(this::checkMemory, MEMORY_CHECK_MS);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        memoryChecks.removeCallbacksAndMessages(null);
+        // What memory does meanwhile isn't known: if it's short after the return, say so again.
+        memoryLow = false;
+        super.onPause();
+    }
+
+    private void checkMemory() {
+        getSystemService(ActivityManager.class).getMemoryInfo(memory);
+        long now = SystemClock.uptimeMillis();
+        if (memory.lowMemory && (!memoryLow || now - memoryToldAt >= MEMORY_REPEAT_MS)) {
+            memoryToldAt = now;
+            memoryPressure.set(TRIM_MEMORY_RUNNING_LOW);
+            nativeLowMemory();
+        }
+        memoryLow = memory.lowMemory;
+        memoryChecks.postDelayed(this::checkMemory, MEMORY_CHECK_MS);
     }
 
     /**

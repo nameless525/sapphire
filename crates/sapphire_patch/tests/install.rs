@@ -22,6 +22,7 @@ use common::{
     toc, voiced,
 };
 use sapphire_assets::manifest::ManifestError;
+use sapphire_assets::pack::HEADER_LEN;
 use sapphire_patch::{
     DISK_RESERVE, Download, DownloadError, Group, GroupOutcome, HttpTransport, InstallError, InstallOutcome,
     InstallSteps, Installation, Location, Outcome, Request, Roots, Shipped, ShippedFile, Timeouts, pack_path,
@@ -154,13 +155,42 @@ fn a_launch_confirmed_on_a_release_the_disk_has_left_removes_nothing() {
     assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 2, to: 3 });
     let before = listing(&app.root);
     assert_eq!(on_two.confirm_launch().expect("confirms"), Default::default(), "nothing removed");
-    assert_eq!(listing(&app.root), before);
+    // Its own trial ends, for it stood; 3's goes on, and falls back on 2 as before.
+    let after = listing(&app.root);
+    let ended: Vec<_> = before.iter().filter(|name| !after.contains(name)).collect();
+    assert!(matches!(ended[..], [trial] if trial.ends_with(".trial")), "{ended:?}");
+    assert_eq!(after.len(), before.len() - 1);
     assert_starts_on(&on_two, &app.shipped, &second, 2);
 
     let mut on_three = app.open();
     let cleaned = on_three.confirm_launch().expect("confirms");
     assert_eq!(listing(&app.root), settled(&on_three));
     assert!(cleaned.removed > 0 && cleaned.left == 0, "{cleaned:?}");
+}
+
+/// A release that comes in over one on trial has what stood before both behind it, until the one under it stands after
+/// all, as a boot does whose update doesn't load: then that one is, and an older copy of the game standing later
+/// doesn't change it.
+#[test]
+fn a_release_that_stands_under_a_newer_one_is_what_that_one_falls_back_on() {
+    let dir = TestDir::new("stands_under");
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(&dir, &first);
+    let mut on_shipped = app.open();
+    stage(&app.staging, &first, &second, 2);
+    let mut on_two = app.open();
+    on_two.install(&app.staging, NOW, APP_BUILD).expect("installs");
+    stage(&app.staging, &second, &third, 3);
+    app.install().expect("installs");
+    on_two.confirm_launch().expect("confirms");
+    on_shipped.confirm_launch().expect("confirms");
+    for _ in 0..2 {
+        assert_starts_on(&launch(&app), &app.shipped, &third, 3);
+    }
+    let mut back = launch(&app);
+    assert_starts_on(&back, &app.shipped, &second, 2);
+    back.confirm_launch().expect("confirms");
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
 }
 
 /// A lost boot can retry on its original host even if a background installer
@@ -413,7 +443,9 @@ fn a_patch_to_one_block_of_a_part_writes_that_block_alone() {
         assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
         assert_starts_on(&app.open(), &app.shipped, &second, 2);
         let manifest = fs::metadata(app.root.join("release.smanifest")).expect("the manifest").len();
-        let written = steps.bytes - manifest;
+        // The trial's write isn't the part's either.
+        let trial: usize = steps.lengths[steps.lengths.len() - 2];
+        let written = steps.bytes - manifest - trial as u64;
         println!(
             "a patch to one block of a part of {} bytes, clones refused {refused:?}, {} cloned: {written} bytes \
              written for it",
@@ -634,8 +666,8 @@ fn a_patch_that_moves_blocks_writes_them_in_runs() {
         let outcome = app.open().install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
         assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
         assert_starts_on(&app.open(), &app.shipped, &second, 2);
-        // The manifest's write is the last.
-        let part_writes = steps.writes - 1;
+        // The trial's write and the manifest's are the last.
+        let part_writes = steps.writes - 2;
         println!(
             "a patch moving {moved} of {} blocks of a part of {} bytes, clones refused {refused:?}, {} cloned: \
              {part_writes} writes",
@@ -664,8 +696,8 @@ fn moved_blocks_past_a_mib_go_out_in_runs_of_a_mib() {
     let outcome = app.open().install_with(&app.staging, NOW, APP_BUILD, &mut steps).expect("installs");
     assert_eq!(outcome, InstallOutcome::Installed { from: 1, to: 2 });
     assert_starts_on(&app.open(), &app.shipped, &second, 2);
-    // The manifest's write is the last.
-    let part_writes = &steps.lengths[..steps.lengths.len() - 1];
+    // The trial's write and the manifest's are the last.
+    let part_writes = &steps.lengths[..steps.lengths.len() - 2];
     let written: usize = part_writes.iter().sum();
     println!("{written} bytes of the part written in {} writes, {} cloned", part_writes.len(), steps.cloned);
     assert!(written > 2 * RUN, "the moved blocks, cloned or not: {written} bytes");
@@ -739,12 +771,13 @@ fn a_release_is_committed_by_the_manifest_s_two_full_flushes() {
         // On another device than the manifest, the manifest's full flush can't persist the parts.
         let (part, part_dir) = if apart { ("full", "full dir") } else { ("part", "part dir") };
         let mut expected = vec![part; made];
-        expected.extend([part_dir, part_dir, "full", "switch", "full dir"]);
+        // The trial is flushed as the parts are, and its directory too.
+        expected.extend([part_dir, part_dir, part, part_dir, "full", "switch", "full dir"]);
         assert_eq!(steps.seen, expected, "{made} parts and files made, then the commit; apart: {apart}");
     }
 
     // A group the app doesn't hold, made required unchanged: its packs go where release 1 names them, which a
-    // launch reads as the group held by their size alone, so each takes the full flush.
+    // launch reads as the group held by their tables, not their blocks, so each takes the full flush.
     let dir = TestDir::new("install_flushes_named");
     let unheld = voiced(0);
     let mut required = unheld.clone();
@@ -757,7 +790,7 @@ fn a_release_is_committed_by_the_manifest_s_two_full_flushes() {
     assert_starts_on(&app.open(), &app.shipped, &required, 2);
     let parts = unheld.groups.values().filter(|group| *group == GROUP).count();
     let mut expected = vec!["full"; parts];
-    expected.extend(["part dir", "part dir", "full", "switch", "full dir"]);
+    expected.extend(["part dir", "part dir", "part", "part dir", "full", "switch", "full dir"]);
     assert_eq!(steps.seen, expected, "the group's {parts} parts, at paths release 1 names, then the commit");
 
     // A group fetched beside the release: no manifest commits it.
@@ -1110,7 +1143,7 @@ fn a_fault_at_every_step_of_an_install_with_full_flushes_leaves_one_whole_releas
 
 /// A file at the place of a pack of a group the new release has and the app doesn't hold, torn as a power cut leaves
 /// another install's part (M6 K2d), is checked whole before the commit and removed: the release never counts it as
-/// its group's by its size. One that's whole stays.
+/// its group's by its tables alone. One that's whole stays.
 #[test]
 fn a_torn_file_where_an_unheld_group_s_pack_goes_is_removed_before_the_commit() {
     let dir = TestDir::new("install_unheld_torn");
@@ -1197,6 +1230,64 @@ fn an_install_refuses_what_it_cant_trust_or_finish() {
     assert!(fs::read(target).unwrap() == second.packs["audio"], "the damaged cue must be replaced");
 }
 
+/// A patch may name a key this build doesn't trust for its successor. One signed by that key alone would start
+/// nothing, so it neither downloads nor replaces the patch the app runs on; signed by the old key too, it does.
+#[test]
+fn a_release_only_a_rotated_key_signed_leaves_the_installed_patch() {
+    const ROTATED: u8 = UNTRUSTED;
+    let dir = TestDir::new("rotated_key");
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(&dir, &first);
+    let manifest = app.staging.join("release.smanifest");
+    stage(&app.staging, &first, &second, 2);
+    fs::write(&manifest, second.signed_naming(2, EXPIRES, &[TRUSTED], ROTATED)).unwrap();
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+
+    let alone = third.signed_naming(3, EXPIRES, &[ROTATED], ROTATED);
+    stage(&app.staging, &second, &third, 3);
+    fs::write(&manifest, &alone).unwrap();
+    let refused = app.install().unwrap_err();
+    assert_eq!(app.open().version(), 2, "the patch stays, after {refused}");
+    assert!(matches!(refused, InstallError::Refused(ManifestError::Untrusted)), "{refused}");
+    let host = Host::start(third.host(&alone));
+    let refused = app.download(&host, None, None).unwrap_err();
+    assert!(matches!(refused, DownloadError::Refused(ManifestError::Untrusted)), "{refused}");
+
+    stage(&app.staging, &second, &third, 3);
+    fs::write(&manifest, third.signed_naming(3, EXPIRES, &[TRUSTED, ROTATED], ROTATED)).unwrap();
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 2, to: 3 });
+    assert_eq!(app.open().version(), 3);
+}
+
+/// A rotation to its end: a patch names the new key, the next is signed by both, and the new key alone signs from
+/// then on. A build that trusts it takes that release over the patch; one that doesn't keeps the patch.
+#[test]
+fn a_rotation_ends_on_the_new_key_alone_for_a_build_that_trusts_it() {
+    const ROTATED: u8 = UNTRUSTED;
+    let dir = TestDir::new("rotation");
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(&dir, &first);
+    let staged = |from: &Content, to: &Content, version, signers: &[u8]| {
+        stage(&app.staging, from, to, version);
+        let signed = to.signed_naming(version, EXPIRES, signers, ROTATED);
+        fs::write(app.staging.join("release.smanifest"), signed).unwrap();
+    };
+    staged(&first, &second, 2, &[TRUSTED]);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+    staged(&second, &third, 3, &[TRUSTED, ROTATED]);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 2, to: 3 });
+
+    staged(&third, &second, 4, &[ROTATED]);
+    assert!(matches!(app.install(), Err(InstallError::Refused(ManifestError::Untrusted))));
+    assert_eq!(app.open().version(), 3);
+    let trusts = [common::key(ROTATED).verifying_key().to_bytes()];
+    let updated = || Installation::open(ShippedDir(app.shipped.clone()), &app.root, &trusts).expect("opens");
+    assert_eq!(updated().version(), 3, "the shipped release still names the old key");
+    let outcome = updated().install(&app.staging, NOW, APP_BUILD).expect("installs");
+    assert_eq!(outcome, InstallOutcome::Installed { from: 3, to: 4 });
+    assert_eq!(updated().version(), 4);
+}
+
 #[test]
 fn a_manifest_read_error_cannot_retire_the_installed_release() {
     let dir = TestDir::new("manifest_unreadable");
@@ -1274,6 +1365,583 @@ fn an_app_starts_on_what_it_shipped_when_the_patch_is_stale_or_broken() {
     rebuilt.write_install(&app.shipped, 1);
     let installation = app.open();
     assert_starts_on(&installation, &app.shipped, &rebuilt, 1);
+}
+
+/// A patch the app no longer starts on doesn't hold up the next: an install or a group's over a pointer that an
+/// app update passed, or whose pack was lost, stands on what the app shipped, as the launch does.
+#[test]
+fn an_install_replaces_a_patch_the_app_no_longer_starts_on() {
+    let dir = TestDir::new("install_over_stale");
+    let (first, second, third) = (voiced(0), voiced(1), voiced(2));
+    let app = App::without(&dir, &first, &[GROUP]);
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs");
+
+    // A patched pack lost: the app starts on release 1, and the same patch installs again.
+    let Some(Location::Patched(shared)) = app.open().pack("shared") else { panic!("a patched pack") };
+    fs::remove_file(&shared).unwrap();
+    stage(&app.staging, &first, &second, 2);
+    assert_eq!(app.install().expect("installs again"), InstallOutcome::Installed { from: 1, to: 2 });
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+
+    // An app update ships release 3, past the patch: a group and then release 4 install before any launch on it
+    // is confirmed.
+    let _ = fs::remove_dir_all(&app.shipped);
+    third.write_install_without(&app.shipped, 3, &[GROUP]);
+    let mut updated = app.open();
+    stage_group(&app.staging, &third, 3, GROUP);
+    updated.install_group(&app.staging, GROUP).expect("installs the group");
+    assert!(updated.holds(GROUP));
+    stage(&app.staging, &third, &second, 4);
+    assert_eq!(
+        updated.install(&app.staging, NOW, APP_BUILD).expect("installs"),
+        InstallOutcome::Installed { from: 3, to: 4 }
+    );
+    assert_starts_on(&app.open(), &app.shipped, &second, 4);
+}
+
+/// Flips a byte of the file at `path`, `at` bytes in, as storage that rots does: its length stays.
+fn rot(path: &Path, at: usize) {
+    let mut bytes = fs::read(path).unwrap();
+    bytes[at] ^= 0x10;
+    fs::write(path, bytes).unwrap();
+}
+
+/// A patch that rotted where a launch reads it, at its size still, starts nothing: a pack's header or tables, which
+/// a mount refuses, or a document. The app starts on what it shipped, and the same patch installs over it.
+#[test]
+fn a_patch_whose_tables_or_documents_rotted_is_none_and_installs_again() {
+    let (first, second) = (first_release(), second_release());
+    let tables = header(&second.packs["shared"]).data_offset as usize;
+    for at in [0, 40, HEADER_LEN, tables - 1] {
+        let dir = TestDir::new(&format!("install_rot_{at}"));
+        let app = App::new(&dir, &first);
+        stage(&app.staging, &first, &second, 2);
+        app.install().expect("installs");
+        let Some(Location::Patched(shared)) = app.open().pack("shared") else { panic!("a patched pack") };
+        rot(&shared, at);
+        assert_starts_on(&app.open(), &app.shipped, &first, 1);
+        app.open().installed().expect("an update can still be planned");
+        stage(&app.staging, &first, &second, 2);
+        assert_eq!(app.install().expect("installs again"), InstallOutcome::Installed { from: 1, to: 2 });
+        assert_starts_on(&app.open(), &app.shipped, &second, 2);
+    }
+
+    let dir = TestDir::new("install_rot_document");
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs");
+    let menus = app.open().file("documents/ui/menus.ron");
+    let Some(Location::Patched(menus)) = menus else { panic!("a patched document") };
+    rot(&menus, 0);
+    let mut installation = app.open();
+    assert_starts_on(&installation, &app.shipped, &first, 1);
+    installation.confirm_launch().expect("confirms");
+    assert_eq!(listing(&app.root), ["lock"], "the first good launch without it clears it");
+}
+
+/// A pack or a document that can't be read just now says nothing of what it holds: the app starts on what it
+/// shipped, nothing older replaces the patch and nothing removes it, and it's back once it reads. The same release
+/// installs over it, or storage that goes on failing would refuse every update.
+#[cfg(unix)]
+#[test]
+fn a_patch_that_cant_be_read_for_now_is_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TestDir::new("install_unreadable");
+    let (first, second) = (voiced(0), voiced(1));
+    let app = App::without(&dir, &first, &[GROUP]);
+    stage_group(&app.staging, &first, 1, GROUP);
+    app.open().install_group(&app.staging, GROUP).expect("installs the group");
+    stage(&app.staging, &first, &second, 3);
+    app.install().expect("installs");
+    let before = listing(&app.root);
+    let readable = |path: &Path, on: bool| {
+        fs::set_permissions(path, fs::Permissions::from_mode(if on { 0o644 } else { 0 })).unwrap();
+        fs::read(path).is_ok()
+    };
+    let Some(Location::Patched(shared)) = app.open().pack("shared") else { panic!("a patched pack") };
+    if readable(&shared, false) {
+        return; // Root reads it whatever its mode.
+    }
+    let mut fallback = app.open();
+    assert_eq!(fallback.version(), 1);
+    assert!(matches!(fallback.confirm_launch(), Err(InstallError::Unreadable { version: 3, .. })));
+    stage(&app.staging, &first, &second, 2);
+    let refused = fallback.install(&app.staging, NOW, APP_BUILD).unwrap_err();
+    let newer = ManifestError::NotNewer { installed: 3, offered: 2 };
+    assert!(matches!(&refused, InstallError::Refused(error) if *error == newer), "{refused}");
+    assert_eq!(listing(&app.root), before);
+    assert!(readable(&shared, true));
+    assert_starts_on(&app.open(), &app.shipped, &second, 3);
+
+    let Some(Location::Patched(menus)) = app.open().file("documents/ui/menus.ron") else { panic!("patched") };
+    assert!(!readable(&shared, false) && !readable(&menus, false));
+    stage(&app.staging, &first, &second, 3);
+    assert_eq!(app.install().expect("installs over it"), InstallOutcome::Installed { from: 1, to: 3 });
+    assert_starts_on(&app.open(), &app.shipped, &second, 3);
+
+    // A group's pack the same: still held, so a confirmed launch keeps it.
+    let Some(Location::Patched(part)) = app.open().pack("vo_ja.1") else { panic!("a patched part") };
+    assert!(!readable(&part, false));
+    let mut patched = app.open();
+    assert!(patched.version() == 3 && patched.holds(GROUP));
+    patched.confirm_launch().expect("confirms");
+    assert!(readable(&part, true), "it's still there");
+}
+
+/// A pack that rotted in a block opens still. What finds it, a failed load or an install that keeps the block, says so,
+/// and the next launch removes the pack: the app starts on what it shipped, and the release installs again, whole.
+#[test]
+fn a_block_that_rotted_is_found_by_the_launch_after_it_is_suspected() {
+    let (first, second, third) = (district(4, false), district(4, true), district_shortened(4));
+    let part = "zone_district.1";
+    let last = toc(&second.packs[part]);
+    let last = last.entries().iter().flat_map(|entry| last.blocks(entry)).last().expect("a block").offset;
+    for by_install in [false, true] {
+        let dir = TestDir::new(&format!("install_rot_block_{by_install}"));
+        let app = App::new(&dir, &first);
+        stage(&app.staging, &first, &second, 2);
+        app.install().expect("installs");
+        launch(&app).confirm_launch().expect("confirms");
+        let Some(Location::Patched(damaged)) = app.open().pack(part) else { panic!("a patched part") };
+        // A block the third release keeps and moves.
+        rot(&damaged, last as usize + 100);
+        assert_eq!(launch(&app).version(), 2, "a launch reads no blocks");
+        if by_install {
+            stage(&app.staging, &second, &third, 3);
+            let refused = app.install().unwrap_err();
+            assert!(matches!(refused, InstallError::NotWhole { .. }), "{refused}");
+        } else {
+            app.open().suspect();
+        }
+        assert!(listing(&app.root).contains(&"suspect".to_owned()));
+        assert_starts_on(&launch(&app), &app.shipped, &first, 1);
+        assert!(!damaged.exists() && !listing(&app.root).contains(&"suspect".to_owned()));
+        stage(&app.staging, &first, &second, 2);
+        assert_eq!(app.install().expect("installs again"), InstallOutcome::Installed { from: 1, to: 2 });
+        assert_starts_on(&launch(&app), &app.shipped, &second, 2);
+
+        // Suspected for nothing, everything stays.
+        app.open().suspect();
+        let before = listing(&app.root);
+        assert_starts_on(&launch(&app), &app.shipped, &second, 2);
+        assert_eq!(listing(&app.root).len(), before.len() - 1, "the marker alone goes");
+    }
+}
+
+/// An optional group's pack that can't be read, for good, stops no update: one the update changes is fetched whole, and
+/// one no current release holds goes, with its group no longer held. Nor does a trial that can't be read.
+#[cfg(unix)]
+#[test]
+fn an_update_comes_in_past_a_group_s_pack_that_cant_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (first, second, third) = (voiced(0), voiced(1), voiced(2));
+    let app_holding = |dir: &TestDir| {
+        let app = App::without(dir, &first, &[GROUP]);
+        stage_group(&app.staging, &first, 1, GROUP);
+        app.open().install_group(&app.staging, GROUP).expect("installs the group");
+        app
+    };
+    let unreadable = |path: &Path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o0)).expect("sets its mode");
+        fs::read(path).is_err()
+    };
+
+    let dir = TestDir::new("group_unreadable");
+    let app = app_holding(&dir);
+    let Some(Location::Patched(part)) = app.open().pack("vo_ja.1") else { panic!("a patched part") };
+    if !unreadable(&part) {
+        return; // Root reads it whatever its mode.
+    }
+    let host = Host::start(second.host(&second.signed(2, EXPIRES, TRUSTED)));
+    assert!(matches!(app.download(&host, None, None), Ok(Outcome::Staged(_))));
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+    assert!(app.open().holds(GROUP));
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+
+    // The whole patch unreadable: the app stands on the shipped release, whose group went with the good launch.
+    app.open().confirm_launch().expect("confirms");
+    for name in listing(&app.root).iter().filter(|name| name.starts_with("packs/")) {
+        assert!(unreadable(&app.root.join(name)));
+    }
+    assert_eq!(app.open().version(), 1);
+    stage(&app.staging, &first, &third, 3);
+    assert_eq!(app.install().expect("installs over it"), InstallOutcome::Installed { from: 1, to: 3 });
+    assert!(!app.open().holds(GROUP), "a pack nothing could read isn't held");
+    assert_starts_on(&app.open(), &app.shipped, &third, 3);
+
+    // Nor does the trial of a release that hasn't stood.
+    let trials = || listing(&app.root).into_iter().filter(|name| name.ends_with(".trial"));
+    for trial in trials() {
+        assert!(unreadable(&app.root.join(trial)));
+    }
+    stage(&app.staging, &third, &second, 4);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 3, to: 4 });
+    assert_starts_on(&app.open(), &app.shipped, &second, 4);
+}
+
+/// Launches `app` as a boot does up to where it would read the content.
+fn launch(app: &App) -> Installation<ShippedDir> {
+    let mut installation = app.open();
+    installation.begin_launch().expect("counts the start");
+    installation
+}
+
+/// An app on `second` as release 2, which stood, with `third` installed over it as release 3: its first start.
+fn on_trial(dir: &TestDir) -> (App, Content, Content, Content) {
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs");
+    launch(&app).confirm_launch().expect("confirms");
+    stage(&app.staging, &second, &third, 3);
+    app.install().expect("installs");
+    (app, first, second, third)
+}
+
+/// A release whose starts all end before the game stands gives way to the last that stood, after three. The host
+/// that still offers it has nothing new, and a later one is taken.
+#[test]
+fn a_release_that_never_stands_gives_way_to_the_last_that_stood() {
+    let dir = TestDir::new("given_up");
+    let (app, _, second, third) = on_trial(&dir);
+    for _ in 0..2 {
+        assert_starts_on(&launch(&app), &app.shipped, &third, 3);
+    }
+    let mut back = launch(&app);
+    assert_starts_on(&back, &app.shipped, &second, 2);
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+
+    stage(&app.staging, &second, &third, 3);
+    assert!(matches!(back.install(&app.staging, NOW, APP_BUILD), Err(InstallError::GivenUp { version: 3 })));
+    let host = Host::start(third.host(&third.signed(3, EXPIRES, TRUSTED)));
+    let offered = app.download(&host, None, None).expect("nothing went wrong");
+    assert!(matches!(offered, Outcome::UpToDate { version: 2 }), "{offered:?}");
+    assert_eq!(host.log().len(), 1, "its manifest alone is fetched");
+
+    back.confirm_launch().expect("confirms");
+    let mut left = settled(&back);
+    left.push("given-up".to_owned());
+    left.sort();
+    assert_eq!(listing(&app.root), left, "the release given up goes, and is remembered");
+    let host = Host::start(third.host(&third.signed(4, EXPIRES, TRUSTED)));
+    assert!(matches!(app.download(&host, None, None), Ok(Outcome::Staged(_))));
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 2, to: 4 });
+    let mut later = launch(&app);
+    later.confirm_launch().expect("confirms");
+    assert_starts_on(&later, &app.shipped, &third, 4);
+    assert_eq!(listing(&app.root), settled(&later));
+}
+
+/// A release that has stood once is never given up, whatever its launches come to after.
+#[test]
+fn a_release_that_stood_once_stays() {
+    let dir = TestDir::new("stood");
+    let (app, _, _, third) = on_trial(&dir);
+    for _ in 0..2 {
+        launch(&app);
+    }
+    app.open().confirm_launch().expect("confirms");
+    for _ in 0..5 {
+        assert_starts_on(&launch(&app), &app.shipped, &third, 3);
+    }
+}
+
+/// With no patch before it, or one that's no longer whole, the release given up gives way to the shipped one.
+#[test]
+fn a_release_given_up_with_none_before_it_leaves_the_shipped_one() {
+    let dir = TestDir::new("given_up_first");
+    let (first, second) = (first_release(), second_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs");
+    for _ in 0..2 {
+        assert_eq!(launch(&app).version(), 2);
+    }
+    let mut back = launch(&app);
+    assert_starts_on(&back, &app.shipped, &first, 1);
+    back.confirm_launch().expect("confirms");
+    assert_eq!(listing(&app.root), ["given-up", "lock"]);
+
+    let dir = TestDir::new("given_up_lost");
+    let (app, first, ..) = on_trial(&dir);
+    let lost = app.root.join(pack_path(&header(&second.packs["loc"]).hash()));
+    fs::remove_file(lost).expect("release 2 loses a pack");
+    for _ in 0..2 {
+        assert_eq!(launch(&app).version(), 3);
+    }
+    assert_starts_on(&launch(&app), &app.shipped, &first, 1);
+}
+
+/// A trial that can't be read whole still says its release hasn't stood: it gets its starts again, then gives way to the
+/// shipped release, since the one before was named in it.
+#[test]
+fn a_release_whose_trial_is_damaged_is_still_given_up() {
+    for left in [0, 40] {
+        let dir = TestDir::new(&format!("trial_damaged_{left}"));
+        let (app, first, _, third) = on_trial(&dir);
+        let trial = listing(&app.root).into_iter().find(|name| name.ends_with(".trial")).expect("a trial");
+        fs::write(app.root.join(trial), vec![0; left]).expect("damages the trial");
+        for _ in 0..3 {
+            assert_starts_on(&launch(&app), &app.shipped, &third, 3);
+        }
+        assert_starts_on(&launch(&app), &app.shipped, &first, 1);
+    }
+}
+
+/// A check of suspected packs that can't finish, or that a kill ends, neither comes back at every launch nor keeps the
+/// start from being counted: a release that never stands is given up as ever, and what's damaged is found by the next
+/// check asked for.
+#[test]
+fn a_check_cut_short_neither_comes_back_nor_keeps_a_start_from_counting() {
+    let dir = TestDir::new("suspect_cut");
+    let (app, first, second, third) = on_trial(&dir);
+    let Some(Location::Patched(damaged)) = app.open().pack("shared") else { panic!("a patched pack") };
+    let suspected = || listing(&app.root).contains(&"suspect".to_owned());
+    let whole = fs::read(&damaged).expect("reads the pack");
+    rot(&damaged, whole.len() - 200);
+    app.open().suspect();
+    let mut steps = Faulty::new(2, Fault::Die, &app.root);
+    let killed = panic::catch_unwind(AssertUnwindSafe(|| app.open().begin_launch_with(&mut steps)));
+    assert!(killed.is_err_and(|payload| payload.is::<Died>()));
+    assert!(!suspected() && damaged.exists(), "killed as it removed the pack, with the marker gone");
+    fs::write(&damaged, whole).expect("puts the pack back");
+
+    // Each start fails, which suspects the packs, and the marker can't be removed.
+    for _ in 0..2 {
+        app.open().suspect();
+        let mut installation = app.open();
+        installation
+            .begin_launch_with(&mut Faulty::new(1, Fault::Fail, &app.root))
+            .expect("counts the start");
+        assert!(suspected());
+        assert_starts_on(&installation, &app.shipped, &third, 3);
+    }
+    let mut back = app.open();
+    back.begin_launch_with(&mut Faulty::new(1, Fault::Fail, &app.root)).expect("gives it up");
+    assert_starts_on(&back, &app.shipped, &second, 2);
+
+    // Asked for again, the check finds a damaged pack.
+    let Some(Location::Patched(damaged)) = app.open().pack("shared") else { panic!("a patched pack") };
+    rot(&damaged, fs::metadata(&damaged).expect("its size").len() as usize - 200);
+    assert_starts_on(&launch(&app), &app.shipped, &first, 1);
+    assert!(!damaged.exists() && !suspected());
+}
+
+/// A release damaged before it stood gives way to the last that stood, whole, not to the shipped one, whether a launch
+/// finds the damage itself or was asked to look for it. It isn't given up: it installs again.
+#[test]
+fn a_release_damaged_on_trial_gives_way_to_the_last_that_stood() {
+    for damage in ["a block", "the header", "a lost file"] {
+        let dir = TestDir::new(&format!("damaged_on_trial_{}", damage.replace(' ', "_")));
+        let (app, first, second, third) = on_trial(&dir);
+        let shared = || match app.open().pack("shared") {
+            Some(Location::Patched(path)) => path,
+            other => panic!("a patched pack, not {other:?}"),
+        };
+        let spoil = |path: &Path| match damage {
+            "a block" => {
+                rot(path, fs::metadata(path).expect("its size").len() as usize - 200);
+                app.open().suspect();
+            }
+            "the header" => rot(path, 0),
+            _ => fs::remove_file(path).expect("loses it"),
+        };
+        spoil(&shared());
+        let mut back = launch(&app);
+        assert_starts_on(&back, &app.shipped, &second, 2);
+        assert_starts_on(&app.open(), &app.shipped, &second, 2);
+        back.confirm_launch().expect("confirms");
+        assert_eq!(listing(&app.root), settled(&back), "{damage}: release 2 whole, and nothing else");
+
+        stage(&app.staging, &second, &third, 3);
+        assert_eq!(app.install().expect("installs again"), InstallOutcome::Installed { from: 2, to: 3 });
+        if damage != "a block" {
+            // A later release installed before a launch looked has the same one behind it.
+            spoil(&shared());
+            stage(&app.staging, &first, &first, 4);
+            assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 4 });
+        }
+        for _ in 0..2 {
+            assert!(launch(&app).version() > 2);
+        }
+        assert_starts_on(&launch(&app), &app.shipped, &second, 2);
+    }
+}
+
+/// A fault at every step of going back to the last release that stood leaves it whole: the launch stands on it where it
+/// lives on, a good frame then removes nothing of it, and the next launch is on it.
+#[test]
+fn a_fault_at_every_step_of_going_back_keeps_the_release_that_stood() {
+    let dir = TestDir::new("going_back_faults");
+    let (template, _, second, _) = on_trial(&dir);
+    let Some(Location::Patched(shared)) = template.open().pack("shared") else { panic!("a patched pack") };
+    rot(&shared, fs::metadata(&shared).expect("its size").len() as usize - 200);
+    template.open().suspect();
+    let run = |at: usize, fault: Fault| {
+        let app = App {
+            shipped: template.shipped.clone(),
+            root: dir.join(&format!("root-{at}-{fault:?}")),
+            staging: dir.join("staging-none"),
+        };
+        copy_dir(&template.root, &app.root);
+        let mut steps = Faulty::new(at, fault, &app.root);
+        let mut installation = app.open();
+        let result = panic::catch_unwind(AssertUnwindSafe(|| installation.begin_launch_with(&mut steps)));
+        (app, installation, result, steps)
+    };
+    let (_, clean, _, steps) = run(0, Fault::Fail);
+    assert_eq!(clean.version(), 2);
+    // Its first two steps are the check's: the marker's removal, and the damaged pack's.
+    assert!(steps.count > 2 && steps.commit.is_some());
+    for at in 1..=steps.count {
+        for fault in [Fault::Fail, Fault::Die] {
+            let (app, mut installation, result, _) = run(at, fault);
+            let context = format!("{fault:?} at step {at} of {}", steps.count);
+            if fault == Fault::Fail {
+                assert!(matches!(result, Ok(Ok(()))), "{context}");
+                // A check that couldn't end leaves the damage to the load that meets it, which asks again.
+                let found = at > 2;
+                assert_eq!(installation.version(), if found { 2 } else { 3 }, "{context}");
+                if found {
+                    installation.confirm_launch().expect("confirms");
+                }
+            }
+            app.open().suspect();
+            let mut next = launch(&app);
+            assert_starts_on(&next, &app.shipped, &second, 2);
+            next.confirm_launch().expect("confirms");
+            assert_eq!(listing(&app.root), settled(&next), "{context}");
+        }
+    }
+    println!("went back in {} steps, each failed and died at", steps.count);
+}
+
+/// A start that ends in order takes itself back, however many there are, the one that installed the release too. One
+/// that doesn't still counts, and so does one whose taking back a kill or a full disk stops.
+#[test]
+fn a_start_that_ends_in_order_isnt_held_against_the_release() {
+    let dir = TestDir::new("ended_in_order");
+    let (app, _, second, third) = on_trial(&dir);
+    app.open().take_back_start().expect("the start that installed it");
+    for _ in 0..7 {
+        let ended = launch(&app);
+        assert_starts_on(&ended, &app.shipped, &third, 3);
+        ended.take_back_start().expect("takes it back");
+    }
+    // Three that don't: a write that fails, a kill in the write, and a crash.
+    for fault in [Some(Fault::Fail), Some(Fault::Die), None] {
+        let ended = launch(&app);
+        assert_starts_on(&ended, &app.shipped, &third, 3);
+        let Some(fault) = fault else { continue };
+        let mut steps = Faulty::new(1, fault, &app.root);
+        let result = panic::catch_unwind(AssertUnwindSafe(|| ended.take_back_start_with(&mut steps)));
+        assert!(!matches!(result, Ok(Ok(()))));
+    }
+    let back = launch(&app);
+    assert_starts_on(&back, &app.shipped, &second, 2);
+    let before = listing(&app.root);
+    back.take_back_start().expect("nothing to take back");
+    assert_eq!(listing(&app.root), before);
+}
+
+/// A later release that comes in while one is on trial has the last that stood behind it, not that one.
+#[test]
+fn a_release_installed_over_one_on_trial_falls_back_past_it() {
+    let dir = TestDir::new("given_up_twice");
+    let (app, _, second, third) = on_trial(&dir);
+    launch(&app);
+    let fourth = first_release();
+    stage(&app.staging, &third, &fourth, 4);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 3, to: 4 });
+    for _ in 0..2 {
+        assert_starts_on(&launch(&app), &app.shipped, &fourth, 4);
+    }
+    assert_starts_on(&launch(&app), &app.shipped, &second, 2);
+}
+
+/// Another app build counts its own starts, and may take a release the one before gave up. An older build that can't
+/// run the release counts nothing.
+#[test]
+fn another_app_build_gives_a_release_its_starts_again() {
+    let dir = TestDir::new("given_up_build");
+    let (app, _, second, third) = on_trial(&dir);
+    let launch = |build| {
+        let mut installation =
+            Installation::open_for_build(ShippedDir(app.shipped.clone()), &app.root, &[], build).unwrap();
+        installation.begin_launch().expect("counts the start");
+        installation
+    };
+    for build in [1300, 1301] {
+        for _ in 0..3 {
+            assert_starts_on(&launch(build), &app.shipped, &third, 3);
+        }
+        for _ in 0..4 {
+            assert_eq!(launch(1199).version(), 1, "the patches need build 1200");
+        }
+    }
+    assert_starts_on(&launch(1301), &app.shipped, &second, 2);
+    stage(&app.staging, &second, &third, 3);
+    let refused = launch(1301).install(&app.staging, NOW, 1301).unwrap_err();
+    assert!(matches!(refused, InstallError::GivenUp { version: 3 }), "{refused}");
+    let outcome = launch(1302).install(&app.staging, NOW, 1302).expect("installs");
+    assert_eq!(outcome, InstallOutcome::Installed { from: 2, to: 3 });
+}
+
+/// A fault at every step of a counted start and of giving a release up leaves one whole release, and the next launch
+/// takes it from there.
+#[test]
+fn a_fault_at_every_step_of_giving_a_release_up_leaves_one_whole_release() {
+    let dir = TestDir::new("given_up_faults");
+    let (template, _, second, third) = on_trial(&dir);
+    let mut steps_taken = Vec::new();
+    for starts in 1..=3 {
+        let run = |at: usize, fault: Fault| {
+            let app = App {
+                shipped: template.shipped.clone(),
+                root: dir.join(&format!("root-{starts}-{at}-{fault:?}")),
+                staging: dir.join("staging-none"),
+            };
+            copy_dir(&template.root, &app.root);
+            let mut steps = Faulty::new(at, fault, &app.root);
+            let mut installation = app.open();
+            let result = panic::catch_unwind(AssertUnwindSafe(|| installation.begin_launch_with(&mut steps)));
+            (app, installation, result, steps)
+        };
+        let (_, clean, result, steps) = run(0, Fault::Fail);
+        assert!(matches!(result, Ok(Ok(()))));
+        assert_eq!(clean.version(), if starts < 3 { 3 } else { 2 });
+        for at in 1..=steps.count {
+            for fault in [Fault::Fail, Fault::Die] {
+                let (app, installation, result, _) = run(at, fault);
+                let context = format!("{fault:?} at step {at} of {} from {starts} starts", steps.count);
+                match result {
+                    Err(payload) => assert!(payload.is::<Died>(), "{context}: another panic"),
+                    Ok(result) => assert!(result.is_err(), "{context}"),
+                }
+                let switched = steps.commit.is_some_and(|commit| at > commit);
+                let (expected, version) = if switched { (&second, 2) } else { (&third, 3) };
+                assert_starts_on(&app.open(), &app.shipped, expected, version);
+                assert_eq!(installation.version(), 3, "{context}: this launch goes on as it was");
+                let mut launches = 0;
+                while launch(&app).version() == 3 {
+                    launches += 1;
+                    assert!(launches <= 3, "{context}: never given up");
+                }
+                assert_starts_on(&app.open(), &app.shipped, &second, 2);
+                launch(&app).confirm_launch().expect("confirms");
+                assert!(
+                    !listing(&app.root).iter().any(|name| name.ends_with(".tmp") || name.ends_with(".trial"))
+                );
+                let _ = fs::remove_dir_all(&app.root);
+            }
+        }
+        steps_taken.push(steps.count);
+        launch(&template);
+    }
+    println!("starts counted and a release given up in {steps_taken:?} steps, each failed and died at");
 }
 
 // Optional groups (M6 U13b): a voice language fetched, installed beside the release, patched and deleted.
@@ -1580,6 +2248,37 @@ fn an_app_update_past_a_patch_and_a_lost_group_file_start_on_what_they_should() 
     assert!(app.open().holds(GROUP));
 }
 
+/// A held group whose pack's tables rotted is only not held: the release starts and plans without it, a patch installs
+/// past it, and the group installs again.
+#[test]
+fn a_group_whose_tables_rotted_is_not_held_and_installs_again() {
+    let dir = TestDir::new("group_rot");
+    let (first, second) = (voiced(0), voiced(1));
+    let app = App::without(&dir, &first, &[GROUP]);
+    let fetch = |release: &Content, version| {
+        stage_group(&app.staging, release, version, GROUP);
+        app.open().install_group(&app.staging, GROUP).expect("installs the group");
+        assert!(app.open().holds(GROUP));
+    };
+    let rot_part = |name| {
+        let Some(Location::Patched(part)) = app.open().pack(name) else { panic!("a patched part") };
+        rot(&part, HEADER_LEN);
+        assert!(!app.open().holds(GROUP));
+        app.open().installed().expect("an update can still be planned");
+    };
+    fetch(&first, 1);
+    rot_part("vo_ja.1");
+    fetch(&first, 1);
+    // The part release 2 leaves as it was: its install can't carry it over.
+    rot_part("vo_ja");
+    stage(&app.staging, &first, &second, 2);
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+    let installed = app.open();
+    assert!(!installed.holds(GROUP));
+    assert_starts_on(&installed, &app.shipped, &second, 2);
+    fetch(&second, 2);
+}
+
 /// A group that won't fit is refused before a block of it is fetched, and an install that finds the room gone
 /// keeps the staging until there is room.
 #[test]
@@ -1725,7 +2424,8 @@ fn a_fault_at_every_step_of_a_delete_leaves_the_group_held_or_gone() {
 }
 
 /// Two packs of one header hash are one file (M6 U13b): a delete of one group leaves the file another held
-/// group's pack is, so that group stays whole.
+/// group's pack is, so that group stays whole. With every file shared the group would stay held too, so its delete is
+/// refused rather than said to be done.
 #[test]
 fn a_delete_leaves_a_file_a_kept_pack_shares() {
     let dir = TestDir::new("group_delete_shared");
@@ -1743,11 +2443,10 @@ fn a_delete_leaves_a_file_a_kept_pack_shares() {
     let installation = app.open();
     assert!(installation.holds(GROUP) && installation.holds("vo_ko"), "one file each, so both are held");
     let before = listing(&app.root);
-    assert_eq!(
-        app.open().delete_group(GROUP).expect("deletes"),
-        GroupOutcome::Deleted { group: GROUP.to_owned(), removed: 0 },
-        "every file of the group is one a kept pack is too"
-    );
+    let refused =
+        app.open().delete_group(GROUP).expect_err("every file of the group is one a kept pack is too");
+    assert!(matches!(&refused, InstallError::GroupShared { group } if group == GROUP), "{refused}");
     assert_eq!(listing(&app.root), before);
+    assert!(app.open().holds(GROUP), "as the refusal says");
     assert!(app.open().holds("vo_ko"), "the kept group is whole");
 }

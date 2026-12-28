@@ -4519,6 +4519,7 @@ dependencies = [
  "bevy_reflect",
  "blake3",
  "getrandom 0.4.3",
+ "libc",
  "ron",
  "sapphire_assets",
  "sapphire_colliders",
@@ -4907,6 +4908,7 @@ name = "sapphire_playtest"
 version = "0.2.0"
 dependencies = [
  "bevy_reflect",
+ "libc",
  "sapphire_core",
  "sapphire_gameplay",
  "sapphire_jobs",
@@ -5063,6 +5065,7 @@ name = "sapphire_save"
 version = "0.2.0"
 dependencies = [
  "bevy_reflect",
+ "libc",
  "sapphire_jobs",
  "sapphire_platform",
  "sapphire_reflect",

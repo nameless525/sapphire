@@ -556,13 +556,40 @@ pub fn assign(
     registry: &TypeRegistry,
 ) -> Result<(), String> {
     let info = target.get_represented_type_info().ok_or("it has no type")?;
-    let built = registry
-        .get_type_data::<ReflectFromReflect>(info.type_id())
-        .ok_or_else(|| format!("`{}` can't be built from a value", info.type_path()))?
-        .from_reflect(value)
-        .ok_or_else(|| format!("that isn't a `{}`", info.type_path()))?;
+    let Some(from) = registry.get_type_data::<ReflectFromReflect>(info.type_id()) else {
+        return assign_items(target, value, info, registry);
+    };
+    let built = from.from_reflect(value).ok_or_else(|| format!("that isn't a `{}`", info.type_path()))?;
     let target = target.try_as_reflect_mut().ok_or("it isn't a concrete value")?;
     target.set(built).map_err(|_| "it holds something else".to_owned())
+}
+
+/// An array's or a tuple's items from `value`'s, one by one: neither is registered with `FromReflect`, and neither
+/// changes its length. A refusal may leave the items before it set, so a caller assigns to a copy.
+fn assign_items(
+    target: &mut dyn PartialReflect,
+    value: &dyn PartialReflect,
+    info: &TypeInfo,
+    registry: &TypeRegistry,
+) -> Result<(), String> {
+    match (target.reflect_mut(), value.reflect_ref()) {
+        (ReflectMut::Array(items), ReflectRef::Array(from)) if items.len() == from.len() => {
+            for (at, from) in from.iter().enumerate() {
+                assign(items.get_mut(at).ok_or("it has no such item")?, from, registry)?;
+            }
+            Ok(())
+        }
+        (ReflectMut::Tuple(items), ReflectRef::Tuple(from)) if items.field_len() == from.field_len() => {
+            for (at, from) in from.iter_fields().enumerate() {
+                assign(items.field_mut(at).ok_or("it has no such item")?, from, registry)?;
+            }
+            Ok(())
+        }
+        (ReflectMut::Array(_) | ReflectMut::Tuple(_), _) => {
+            Err(format!("that isn't a `{}`", info.type_path()))
+        }
+        _ => Err(format!("`{}` can't be built from a value", info.type_path())),
+    }
 }
 
 /// What's at `path`, to change.

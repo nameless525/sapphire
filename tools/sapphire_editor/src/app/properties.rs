@@ -378,7 +378,7 @@ impl Editor {
     }
 
     /// The colour of three numbers at `path` in the document `id`, as it reads now.
-    fn rgb_of(&self, id: AssetId, path: &PropertyPath) -> Option<[f32; 3]> {
+    pub(super) fn rgb_of(&self, id: AssetId, path: &PropertyPath) -> Option<[f32; 3]> {
         let root = self.documents.any(id)?.value_reflect()?;
         walk::get(root, path).ok()?.try_downcast_ref::<[f32; 3]>().copied()
     }
@@ -444,11 +444,23 @@ impl Editor {
         at: impl FnOnce(&Self) -> TypedAt,
         literal: &str,
     ) {
+        self.text_field_across(ui, field, at, literal, 150.0);
+    }
+
+    /// [`Self::text_field`], `width` points across.
+    pub(super) fn text_field_across(
+        &mut self,
+        ui: &mut Ui,
+        field: egui::Id,
+        at: impl FnOnce(&Self) -> TypedAt,
+        literal: &str,
+        width: f32,
+    ) -> egui::Response {
         let typed = self.typed.as_ref();
         let here = typed.filter(|typed| typed.field == field);
         let waiting_elsewhere = typed.is_some_and(|typed| typed.refused.is_some() && typed.field != field);
         let mut buffer = here.map_or_else(|| literal.to_owned(), |typed| typed.text.clone());
-        let mut edit = egui::TextEdit::singleline(&mut buffer).id(field).desired_width(150.0);
+        let mut edit = egui::TextEdit::singleline(&mut buffer).id(field).desired_width(width);
         if here.is_some_and(|typed| typed.refused.is_some()) {
             edit = edit.text_color(Color32::from_rgb(255, 120, 110));
         }
@@ -459,6 +471,7 @@ impl Editor {
         if response.changed() {
             self.keep_typing(Typed { at: at(self), field, text: buffer, refused: None }, literal);
         }
+        response
     }
 }
 

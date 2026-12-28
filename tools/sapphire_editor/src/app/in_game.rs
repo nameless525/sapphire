@@ -72,6 +72,7 @@ impl Editor {
             game.stop();
         }
         self.waiting_game = None;
+        self.cooked_since_play = false;
         // Serialize recordings so a slow previous run cannot overwrite a newer one.
         let saving =
             self.saving_game.is_some() && matches!(target, GameTarget::Scenario { keep: Some(_), .. });
@@ -94,7 +95,9 @@ impl Editor {
             return Ok(());
         }
         let Some(target) = self.waiting_game.take() else { return Ok(()) };
-        if let Some(refusal) = self.cook_refusal() {
+        if self.cooked_since_play
+            && let Some(refusal) = self.cook_refusal()
+        {
             let why = format!("can't play {target}: cook refused: {}", refusal.message);
             self.link_back();
             return Err(why);

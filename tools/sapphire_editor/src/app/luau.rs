@@ -301,6 +301,8 @@ fn ends_a_step(command: &Command) -> bool {
         Command::Begin(_)
             | Command::End
             | Command::Cancel
+            // A pass with no button down lets go of any gesture.
+            | Command::Idle { .. }
             | Command::New { .. }
             | Command::NewAs { .. }
             | Command::Undo

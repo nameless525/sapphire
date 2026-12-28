@@ -16,6 +16,7 @@ use egui_kittest::kittest::{By, NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 use sapphire_assets::MemoryPackSource;
 use sapphire_editor::capture::{self, Textures};
+use sapphire_editor::commands::Command as EditorCommand;
 use sapphire_editor::edits::{self, EntryRef, Track};
 use sapphire_editor::judge::judge;
 use sapphire_editor::link::Pushed;
@@ -384,6 +385,40 @@ fn a_windows_body_a_cue_and_a_phase_edge_drag_in_ticks() {
     }
     assert_same(&text_of(&harness), PLAYER, "the text");
     assert!(!harness.state().current().expect("a file").is_dirty());
+}
+
+/// A move's end dragged and then held still stays where the pointer has it: the length it sets doesn't move the
+/// ticks under the pointer. Let go, it's one step, and the timeline fits the new length.
+#[test]
+fn a_moves_end_held_still_stays_under_the_pointer() {
+    let dir = TestDir::new("move_end");
+    let path = dir.write("player.moves.ron", PLAYER);
+    let mut harness = harness(&path);
+    harness.run_steps(3);
+    let (_, _, per_tick) = handles(&harness, "hit volumes light_1_hit 7..11", 4);
+    let end = harness.get_by_label("phases move end 34").rect().center();
+
+    // Left of its middle, clear of the edge of the pane, which is dragged too.
+    let grab = end - egui::vec2(3.0, 0.0);
+    harness.hover_at(grab);
+    harness.run_steps(2);
+    harness.drag_at(grab);
+    harness.step();
+    let held = grab - egui::vec2(6.0 * per_tick, 0.0);
+    harness.hover_at(held);
+    harness.run_steps(20);
+    let shorter = hand_edit(PLAYER, "light_1", "recovery: 23,", "recovery: 17,");
+    assert_same(&text_of(&harness), &shorter, "held still for twenty passes");
+    let shown = harness.get_by_label("phases move end 28").rect().center();
+    assert!((shown.x - held.x - 3.0).abs() < 1.0, "the edge is under the pointer: {shown:?}, {held:?}");
+
+    harness.drop_at(held);
+    harness.run_steps(3);
+    assert_same(&text_of(&harness), &shorter, "let go");
+    let fitted = harness.get_by_label("phases move end 28").rect().center();
+    assert!((fitted.x - end.x).abs() < 1.0, "the new length fits the pane: {fitted:?}, {end:?}");
+    harness.state_mut().undo();
+    assert_same(&text_of(&harness), PLAYER, "one undo");
 }
 
 /// Past what the document allows, a drag still goes where it's dragged: the document's own words say what's
@@ -1345,6 +1380,150 @@ fn opening_another_document_takes_what_is_being_typed() {
     assert_eq!(harness.state().current().expect("a file").undo_label(), Some("edit name"));
 }
 
+/// Delete while a cue is held takes it out, and its drag with it: the cue that comes to its place in the list isn't
+/// moved by the rest of the drag.
+#[test]
+fn a_cue_deleted_in_the_middle_of_its_drag_takes_the_drag_with_it() {
+    let dir = TestDir::new("drag_delete");
+    let path = dir.write("slice.moves.ron", SLICE);
+    let mut harness = harness(&path);
+    harness.run_steps(3);
+    let from = harness.get_by_label("cues swing_windup at 0").rect().center();
+    let other = harness.get_by_label("cues swing at 5").rect().center();
+    let per_tick = (other.x - from.x) / 5.0;
+    let to = |ticks: f32| from + egui::vec2(ticks * per_tick, 0.0);
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.step();
+    for ticks in [1.0, 2.0, 3.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    assert_ne!(text_of(&harness), SLICE, "it's held, and moves");
+    harness.key_press(Key::Delete);
+    harness.run_steps(2);
+    for ticks in [8.0, 9.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    harness.drop_at(to(9.0));
+    harness.run_steps(3);
+    let gone = SLICE.replacen("                    (name: \"swing_windup\", at: 0),\n", "", 1);
+    assert_same(&text_of(&harness), &gone, "the cue is gone, the other as it was");
+}
+
+/// The same with a cue like the one dragged next in the list: where it's dropped to, nothing tells them apart.
+#[test]
+fn a_cue_deleted_in_the_middle_of_its_drag_leaves_its_twin_alone() {
+    let dir = TestDir::new("drag_delete_twin");
+    let twins = SLICE.replacen("\"swing_windup\"", "\"swing\"", 1);
+    let path = dir.write("slice.moves.ron", &twins);
+    let mut harness = harness(&path);
+    harness.run_steps(3);
+    let from = harness.get_by_label("cues swing at 0").rect().center();
+    let other = harness.get_by_label("cues swing at 5").rect().center();
+    let per_tick = (other.x - from.x) / 5.0;
+    let to = |ticks: f32| from + egui::vec2(ticks * per_tick, 0.0);
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.step();
+    for ticks in [1.0, 3.0, 5.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    assert_eq!(text_of(&harness).matches("(name: \"swing\", at: 5)").count(), 2, "one on the other");
+    harness.key_press(Key::Delete);
+    harness.run_steps(2);
+    for ticks in [8.0, 9.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    harness.drop_at(to(9.0));
+    harness.run_steps(3);
+    let gone = twins.replacen("                    (name: \"swing\", at: 0),\n", "", 1);
+    assert_same(&text_of(&harness), &gone, "one is gone, the other as it was");
+}
+
+/// A phase's edge held as its move goes, by a redo, isn't the next move's: the rest of the drag does nothing.
+#[test]
+fn a_move_redone_away_in_the_middle_of_a_phase_drag_takes_the_drag_with_it() {
+    let dir = TestDir::new("phase_drag_redo");
+    let path = dir.write("slice.moves.ron", SLICE);
+    let mut harness = harness(&path);
+    harness.state_mut().run(EditorCommand::RemoveEntry("moves[0]".to_owned())).expect("the first move");
+    let without = text_of(&harness);
+    harness.state_mut().run(EditorCommand::Undo).expect("back");
+    harness.state_mut().run(EditorCommand::SelectMove("light_1".to_owned())).expect("it's there");
+    harness.run_steps(3);
+    let per_tick = (harness.get_by_label("cues swing at 5").rect().center().x
+        - harness.get_by_label("cues swing_windup at 0").rect().center().x)
+        / 5.0;
+    let from = harness.get_by_label("phases startup end 5").rect().center();
+    let to = |ticks: f32| from + egui::vec2(ticks * per_tick, 0.0);
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(to(0.45));
+    harness.step();
+    assert_same(&text_of(&harness), SLICE, "held, and not moved yet");
+    harness.state_mut().run(EditorCommand::Redo).expect("the move goes again");
+    assert_same(&text_of(&harness), &without, "gone");
+    for ticks in [1.0, 2.0] {
+        harness.hover_at(to(ticks));
+        harness.step();
+    }
+    harness.drop_at(to(2.0));
+    harness.run_steps(3);
+    assert_same(&text_of(&harness), &without, "the next move is as it was");
+}
+
+/// While a value the text won't have waits in its field, a command that would edit changes nothing, so it's refused
+/// rather than kept in the recording, and an undo lets go of the value alone.
+#[test]
+fn a_command_waiting_on_a_refused_value_isnt_recorded() {
+    let half = "\"half";
+    let dir = TestDir::new("typed_waits");
+    let path = dir.write("slice.moves.ron", SLICE);
+    let mut harness = harness(&path);
+    type_over_the_cue_name(&mut harness, half);
+    // An edit before the typing, which the undo mustn't reach: made here, as the field keeps what's typed.
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    harness.state_mut().nudge_selected(1);
+    harness.run_steps(2);
+    let nudged = text_of(&harness);
+    assert_ne!(nudged, SLICE);
+    harness.state_mut().record_to(dir.0.join("session.commands.ron"));
+    let opened = harness.state().recorded().expect("recording").commands.len();
+    let kept = |harness: &Harness<'static, Editor>| -> Vec<String> {
+        let recorded = &harness.state().recorded().expect("recording").commands[opened..];
+        recorded.iter().map(EditorCommand::to_text).collect()
+    };
+    field(&harness, CUE_NAME).focus();
+    harness.run_steps(1);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    field(&harness, CUE_NAME).type_text(half);
+    harness.run_steps(2);
+
+    let tick = harness.state().tick();
+    let startup = EditorCommand::SetProperty { path: "moves[0].startup".to_owned(), value: "6".to_owned() };
+    for command in [EditorCommand::Nudge(1), EditorCommand::Redo, startup, EditorCommand::Close] {
+        let named = command.to_text();
+        assert!(harness.state_mut().run(command).is_err(), "{named} did nothing");
+    }
+    assert_same(&text_of(&harness), &nudged, "nothing went in");
+    assert_eq!(harness.state().tick(), tick, "nor did the playhead go with the nudge");
+    assert_eq!(kept(&harness), Vec::<String>::new());
+
+    harness.state_mut().run(EditorCommand::Undo).expect("it lets go of what's typed");
+    assert_same(&text_of(&harness), &nudged, "and of nothing else");
+    assert!(kept(&harness).iter().all(|command| command != "Undo"), "a replay would take back the nudge");
+}
+
 /// Text the document couldn't read stops a save rather than being saved or dropped: it stays where it was
 /// typed, the top bar says why, and fixing it or dropping it are both there.
 #[test]
@@ -1474,6 +1653,37 @@ fn a_change_on_disk_doesnt_land_under_what_is_being_typed() {
     assert_same(&fs::read_to_string(&path).expect("the file"), &elsewhere, "nothing's lost");
     assert_same(&text_of(&harness), &slice_with_typed_name(), "and neither is what was typed");
     assert!(harness.state().current().expect("a file").conflict().is_some());
+}
+
+/// "Mine on top of the file's" keeps what's being typed with the other edits. The click lands with the keyboard still
+/// in the field, before the typing settles.
+#[test]
+fn mine_on_top_of_the_files_keeps_what_is_being_typed() {
+    let again = "\"typed_again\"";
+    let dir = TestDir::new("typed_on_top");
+    let path = dir.write("slice.moves.ron", SLICE);
+    let mut harness = harness(&path);
+    type_over_the_cue_name(&mut harness, TYPED_NAME);
+    let elsewhere = SLICE.replacen("startup: 5", "startup: 6", 1);
+    fs::write(&path, &elsewhere).expect("someone else's save");
+    // The save puts the first name in the text, and finds the file changed.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run_steps(2);
+    assert!(harness.state().current().expect("a file").conflict().is_some());
+
+    field(&harness, TYPED_NAME).focus();
+    harness.run_steps(1);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    field(&harness, TYPED_NAME).type_text(again);
+    harness.run_steps(2);
+    assert!(field(&harness, again).is_focused(), "the field holds what's typed, and has the keyboard");
+    assert_same(&text_of(&harness), &slice_with_typed_name(), "half a name isn't an edit yet");
+
+    harness.get_by_label("Mine on top of the file's").click();
+    harness.run_steps(3);
+    assert_same(&text_of(&harness), &elsewhere.replacen(CUE_NAME, again, 1), "both sides' edits");
+    assert!(harness.state().current().expect("a file").conflict().is_none());
 }
 
 /// A file that stopped being text can't be taken and isn't saved over, and the top bar has the way past.

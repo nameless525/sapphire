@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use sapphire_assets::AssetId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::disk::Temporary;
 use crate::document::UnsavedMark;
@@ -97,7 +97,8 @@ pub struct JournalEntry {
     pub version: u32,
     /// The document's ID, from its sidecar.
     pub id: AssetId,
-    /// Where its file was.
+    /// Where its file was, as near as text can say a path that isn't UTF-8: its ID finds the file.
+    #[serde(serialize_with = "path_as_text")]
     pub path: PathBuf,
     /// The blake3 hash, in hex, of the bytes the file held when its edits began: what says whether the file
     /// has moved on since.
@@ -446,6 +447,9 @@ pub struct Offer {
     pub modified: Option<SystemTime>,
     /// The entry's file.
     file: PathBuf,
+    /// The hash of the bytes beside it as they were when it was listed, if they could be read: a power cut can
+    /// leave them damaged already.
+    bytes_found: Option<String>,
 }
 
 impl Offer {
@@ -454,7 +458,9 @@ impl Offer {
         let (entry, passed_over) = JournalEntry::read_bytes(&bytes)?;
         let key = Self::key_for(file, &bytes);
         let modified = fs::metadata(file).and_then(|m| m.modified()).ok();
-        Ok((Self { entry, key, modified, file: file.to_owned() }, passed_over))
+        let mut offer = Self { entry, key, modified, file: file.to_owned(), bytes_found: None };
+        offer.bytes_found = offer.hash_beside();
+        Ok((offer, passed_over))
     }
 
     fn key_for(file: &Path, bytes: &[u8]) -> String {
@@ -490,6 +496,11 @@ impl Offer {
             return Err(format!("{}: its bytes don't have the hash its entry holds", beside.display()));
         }
         Ok(bytes)
+    }
+
+    /// The hash of what the file of its bytes holds now, if it can be read.
+    fn hash_beside(&self) -> Option<String> {
+        fs::read(self.bytes_file()?).ok().map(|bytes| hash_of(&bytes))
     }
 
     /// The file of its bytes, for a binary document's.
@@ -571,15 +582,34 @@ impl Appending {
     }
 }
 
+/// The lock on a session's folder, held until it's dropped. It's unlocked then, not only closed: a child process
+/// started meanwhile has a copy of every file open here until its own program runs, and one copy keeps a lock.
+#[derive(Debug)]
+struct SessionLock(File);
+
+impl SessionLock {
+    fn hold(file: File) -> Result<Self, TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // Closing it, next, lets go of it too, but for such a copy.
+        let _ = self.0.unlock();
+    }
+}
+
 /// One editor's session of the journal.
 #[derive(Debug)]
 pub struct Journal {
     /// This session's folder.
     session: PathBuf,
     /// Held while it runs: what tells another editor this session hasn't ended.
-    _lock: File,
+    _lock: SessionLock,
     /// The locks of the ended sessions whose entries it offers, by their folders.
-    adopted: BTreeMap<PathBuf, File>,
+    adopted: BTreeMap<PathBuf, SessionLock>,
     offers: Vec<Offer>,
     /// Entries it couldn't read, each with why, and changes of entries it offers that it passed over: left where
     /// they are for a person to look at.
@@ -605,13 +635,12 @@ impl Journal {
         // Locked under a hidden name and only then named, so an editor starting meanwhile never finds this
         // session's lock unheld: one with no lock is being made, and it leaves that alone.
         let making = session.join(format!(".{LOCK}.new"));
-        let lock = File::create(&making)?;
-        lock.try_lock().map_err(|error| match error {
+        let lock = SessionLock::hold(File::create(&making)?).map_err(|error| match error {
             TryLockError::Error(error) => error,
             TryLockError::WouldBlock => io::Error::other("a new session's lock is held already"),
         })?;
         // When this one was made, by the file system's clock, which is what the others' times are by.
-        let made = lock.metadata()?.modified().ok();
+        let made = lock.0.metadata()?.modified().ok();
         fs::rename(&making, session.join(LOCK))?;
         let mut journal = Self {
             session,
@@ -656,9 +685,7 @@ impl Journal {
                 return;
             }
         };
-        if lock.try_lock().is_err() {
-            return;
-        }
+        let Ok(lock) = SessionLock::hold(lock) else { return };
         for file in entries_in(session) {
             match Offer::read(&file) {
                 Ok((offer, passed_over)) => {
@@ -736,11 +763,18 @@ impl Journal {
         };
         let offer = &self.offers[at];
         let payload = offer.bytes_file();
-        if payload.is_some() {
-            offer.bytes().map_err(io::Error::other)?;
+        // What's gone already can't be a later edit, and would otherwise be offered for good.
+        // Nor can bytes that were already damaged when they were offered, if they're the same ones still.
+        if payload.as_ref().is_some_and(|file| !is_gone(file)) {
+            let beside = offer.hash_beside();
+            if beside.is_none() || beside != offer.bytes_found {
+                offer.bytes().map_err(io::Error::other)?;
+            }
         }
-        offer.check_file()?;
-        fs::remove_file(&offer.file)?;
+        if !is_gone(&offer.file) {
+            offer.check_file()?;
+            fs::remove_file(&offer.file)?;
+        }
         let offer = self.offers.remove(at);
         // The descriptor is gone. Any unreferenced payload we can't unlink goes with its
         // session when the last offer retires. Never queue a retry after releasing the lock.
@@ -1055,7 +1089,7 @@ fn sweep_if_killed_making(session: &Path, made: SystemTime) {
     }
     match File::options().write(true).open(&making) {
         Ok(lock) => {
-            if !stale(&making) || lock.try_lock().is_err() {
+            if !stale(&making) || SessionLock::hold(lock).is_err() {
                 return;
             }
         }
@@ -1087,6 +1121,16 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Writes a path that isn't UTF-8 too, which `serde`'s own refuses: refusing would lose the text beside it.
+fn path_as_text<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
+/// Whether nothing is at `path`: a path that can't be looked at isn't gone.
+fn is_gone(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     a == b
@@ -1098,6 +1142,22 @@ fn same_path(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::Change;
+
+    /// As a child process has one until its own program runs.
+    #[test]
+    fn a_copy_of_its_lock_doesnt_keep_an_ended_session_running() {
+        let root = std::env::temp_dir().join(format!("sapphire_journal_lock_copy_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let ended = Journal::open(&root).expect("a session");
+        let (folder, copy) = (ended.session.clone(), ended._lock.0.try_clone().expect("a copy"));
+        let running = Journal::open(&root).expect("beside it");
+        assert!(folder.exists(), "it's running still");
+        drop((ended, running));
+        let next = Journal::open(&root).expect("after it");
+        assert!(!folder.exists(), "it ended, and had nothing to offer");
+        drop((next, copy));
+        fs::remove_dir_all(&root).expect("cleaned up");
+    }
 
     #[test]
     fn every_byte_cut_in_a_change_keeps_the_previous_frame() {
@@ -1132,5 +1192,18 @@ mod tests {
         }
         file[0] = 0xff;
         assert!(JournalEntry::read_bytes(&file).is_err(), "a corrupt whole entry is refused");
+    }
+
+    /// A folder's name needn't be UTF-8 on Linux, and its documents still open and edit.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_utf8_is_kept_as_near_as_text_can() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/zones/caf\xe9")).join("a.moves.ron");
+        let id = AssetId::from_bytes([1; 16]);
+        let entry = JournalEntry::new(id, path, b"base", "edited".into(), None);
+        let read = JournalEntry::parse(&entry.to_text()).expect("reads");
+        assert_eq!(read.path, Path::new("/zones/caf\u{fffd}/a.moves.ron"));
+        assert_eq!((read.id, read.text.as_str()), (id, "edited"));
     }
 }

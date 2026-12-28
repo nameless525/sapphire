@@ -457,6 +457,40 @@ fn a_save_writes_through_a_document_that_is_a_link() {
     assert!(!set.is_dirty(id));
 }
 
+/// A name as long as a file system takes leaves no room for a temporary's to hold it whole.
+#[test]
+fn a_document_with_a_long_name_opens_and_saves() {
+    for letter in ["a", "庭"] {
+        // Its sidecar's name is 255 bytes, or as near as the letter comes.
+        let name = letter.repeat((250 - ".moves.ron".len()) / letter.len()) + ".moves.ron";
+        let dir = TestDir::new("long_name");
+        let (path, mut set, id) = dir.opened(&name, &player());
+        move_a_cue(&mut set, id, 3);
+        set.save(id).expect("saves");
+        assert_eq!(fs::read_to_string(&path).expect("reads"), text(&set, id));
+        assert_eq!(dir.left_beside(), 0);
+    }
+}
+
+/// The file a link leads to is what's written again when it's gone, through a second link too.
+#[cfg(unix)]
+#[test]
+fn a_save_through_a_link_to_a_gone_file_puts_the_file_back() {
+    let dir = TestDir::new("save_link_gone");
+    fs::create_dir(dir.0.join("real")).expect("a folder");
+    let real = dir.write("real/there.ron", &player());
+    std::os::unix::fs::symlink("there.ron", dir.0.join("real/again.ron")).expect("links");
+    let path = dir.0.join("linked.moves.ron");
+    std::os::unix::fs::symlink("real/again.ron", &path).expect("links");
+    let mut set = DocumentSet::new(vec![dir.0.clone()]);
+    let id = open(&mut set, &path).expect("opens");
+    move_a_cue(&mut set, id, 3);
+    fs::remove_file(&real).expect("gone");
+    set.save(id).expect("saves");
+    assert!(fs::symlink_metadata(&path).expect("there").is_symlink(), "the link stays");
+    assert_eq!(fs::read_to_string(&real).expect("reads"), text(&set, id));
+}
+
 #[test]
 fn a_file_that_isnt_text_is_refused_and_a_broken_one_opens_saying_why() {
     let dir = TestDir::new("refused");

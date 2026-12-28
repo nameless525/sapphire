@@ -323,3 +323,36 @@ impl Editor {
 fn file_name(path: &std::path::Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Options;
+    use crate::edits::test_files::PLAYER;
+
+    /// A script's paths climb out of its own folder, and the look at the roots finds files by their plain ones.
+    #[test]
+    fn a_document_opened_by_a_climbing_path_has_one_row() {
+        let folder = std::env::temp_dir().join(format!("sapphire_editor_one_row_{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("moves")).expect("a folder");
+        std::fs::create_dir_all(folder.join("scripts")).expect("a folder");
+        for name in ["a.moves.ron", "b.moves.ron"] {
+            std::fs::write(folder.join("moves").join(name), PLAYER).expect("a document");
+        }
+        let first = folder.join("moves").join("a.moves.ron");
+        let mut editor = Editor::new(Options { file: Some(first), ..Options::default() });
+        editor.settle_roots();
+        editor.open(&folder.join("scripts").join("..").join("moves").join("b.moves.ron"));
+        editor.settle_roots();
+        editor.browser_listing();
+        let mut listed: Vec<String> = (editor.browser.listing.rows.iter())
+            .filter_map(|row| match row {
+                Row::Document { path, .. } => Some(file_name(path)),
+                _ => None,
+            })
+            .collect();
+        listed.sort();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(listed, ["a.moves.ron", "b.moves.ron"]);
+    }
+}

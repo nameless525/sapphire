@@ -40,9 +40,11 @@ use sapphire_document::{PropertyPath, Step, walk, write};
 use sapphire_math::color::exact::{linear_to_srgb, srgb_to_linear, unorm8};
 use sapphire_stage::scene::TownLook;
 
-use super::Editor;
+use super::dispatch::last_step;
 use super::look::{hour_slider, shots_and_tiers};
+use super::{Editor, TypedAt};
 use crate::commands::Command;
+use crate::edits::EditError;
 use crate::look::LookShown;
 use crate::shell::Pane;
 
@@ -68,8 +70,6 @@ pub(super) struct MaterialsPanel {
     coloring: Option<AssetId>,
     /// The popup's response can keep changing after Cancel, until the same press ends.
     cancelled_color: bool,
-    /// A colour being typed as hex: its document, the field's path and its text.
-    hex: Option<(AssetId, String, String)>,
     /// Each ramp's row as drawn, by its document and path, for the document's revision it was evaluated at.
     rows: HashMap<(AssetId, String), Row>,
 }
@@ -93,7 +93,6 @@ impl MaterialsPanel {
     pub(super) fn forget(&mut self, id: AssetId) {
         self.rows.retain(|(of, _), _| *of != id);
         self.stop.take_if(|(of, _, _)| *of == id);
-        self.hex.take_if(|(of, _, _)| *of == id);
         self.worn.take_if(|worn| worn.id == id);
         if self.dragging.as_ref().is_some_and(|(of, _, _)| *of == id) || self.coloring == Some(id) {
             self.cancel();
@@ -208,6 +207,15 @@ impl Editor {
         }
     }
 
+    /// The stops of the ramp at `path` in the document `id`, as it reads now. `None` for an image's row.
+    fn ramp_of(&self, id: AssetId, path: &PropertyPath) -> Option<StopRamp> {
+        let root = self.documents.any(id)?.value_reflect()?;
+        match walk::get(root, path).ok()?.try_downcast_ref::<Ramp>()? {
+            Ramp::Stops(ramp) => Some(ramp.clone()),
+            Ramp::Image(_) => None,
+        }
+    }
+
     /// The ramp at `path` in the document `id`: its row as the cook stores it, its stops' handles and the picked
     /// stop's colour. Nothing for an image's row.
     pub(super) fn ramp_widget(&mut self, ui: &mut Ui, id: AssetId, path: &PropertyPath) {
@@ -308,14 +316,21 @@ impl Editor {
         let mut asked = Vec::new();
         ui.horizontal(|ui| {
             if ui.button("Add a stop").clicked() {
-                // Written as every value is, through reflection, so a field a later version adds is written too.
-                let stops = with_stop_added(&ramp, picked, default);
-                match self.documents.any(id).map(|document| write::canonical(&stops, document.registry())) {
-                    Some(Ok(value)) => {
-                        asked.push(Command::SetProperty { path: stops_path.to_string(), value })
+                // The click lands before a value being typed does, a stop's colour say, and the list written here is
+                // whole: it would take that back.
+                if !self.take_typed() {
+                    self.refuse("fix or drop the typed value before adding a stop");
+                } else if let Some(ramp) = self.ramp_of(id, path) {
+                    // Written as every value is, through reflection, so a field a later version adds is written too.
+                    let stops = with_stop_added(&ramp, picked, default);
+                    match self.documents.any(id).map(|document| write::canonical(&stops, document.registry()))
+                    {
+                        Some(Ok(value)) => {
+                            asked.push(Command::SetProperty { path: stops_path.to_string(), value })
+                        }
+                        Some(Err(why)) => self.refuse(why.to_string()),
+                        None => {}
                     }
-                    Some(Err(why)) => self.refuse(why.to_string()),
-                    None => {}
                 }
             }
             if let Some(index) = picked.filter(|index| *index < ramp.stops.len() && ramp.stops.len() > 1)
@@ -347,19 +362,7 @@ impl Editor {
                     let value = format!("\"{picked}\"");
                     asked.push(Command::SetProperty { path: color_path.to_string(), value });
                 }
-                if let Some(typed) = self.hex_field(ui, id, &color_path, &stop.color.to_string()) {
-                    // Six digits keep the stop's alpha; eight set it too.
-                    match typed.parse::<SrgbColor>() {
-                        Ok(SrgbColor([r, g, b, typed_a])) => asked.push(Command::SetProperty {
-                            path: color_path.to_string(),
-                            value: format!(
-                                "\"{}\"",
-                                SrgbColor([r, g, b, if typed.len() == 9 { typed_a } else { a }])
-                            ),
-                        }),
-                        Err(why) => self.refuse(why.to_string()),
-                    }
-                }
+                self.hex_field(ui, id, &color_path, &stop.color.to_string());
             });
         }
         for command in asked {
@@ -381,15 +384,7 @@ impl Editor {
             set = Some(color);
         }
         let hex = SrgbColor([values[0], values[1], values[2], 1.0].map(encode8));
-        let shown = hex.to_string();
-        if let Some(typed) = self.hex_field(ui, id, path, &shown) {
-            match typed.parse::<SrgbColor>() {
-                Ok(SrgbColor([r, g, b, _])) => {
-                    set = Some([r, g, b].map(|v| srgb_to_linear(f32::from(v) / 255.0)))
-                }
-                Err(why) => self.refuse(why.to_string()),
-            }
-        }
+        self.hex_field(ui, id, path, &hex.to_string());
         let Some(color) = set else { return };
         self.hold_gesture(id, RECOLOR);
         for (channel, value) in color.iter().enumerate() {
@@ -398,39 +393,73 @@ impl Editor {
                 self.act(Command::SetProperty { path: path.to_string(), value: float_literal(*value) });
             }
         }
-        if self.materials.coloring.is_none()
-            && self.documents.any(id).is_some_and(|document| document.in_gesture())
-        {
-            self.act(Command::End);
-        }
     }
 
-    /// A colour's hex as it's typed: what was typed once its field lets go, if it changed.
-    fn hex_field(&mut self, ui: &mut Ui, id: AssetId, path: &PropertyPath, shown: &str) -> Option<String> {
+    /// The field of a colour's sRGB hex, `shown` until it's typed over, held and landed as any field's text is
+    /// ([`super::Typed`]).
+    fn hex_field(&mut self, ui: &mut Ui, id: AssetId, path: &PropertyPath, shown: &str) {
         let key = path.to_string();
-        let mut text = match &self.materials.hex {
-            Some((document, of, text)) if (*document, of) == (id, &key) => text.clone(),
-            _ => shown.to_owned(),
-        };
-        let response = ui
-            .add(egui::TextEdit::singleline(&mut text).id_salt(("hex", id, &key)).desired_width(70.0))
+        let field = egui::Id::unique(("hex", id, &key));
+        let at = TypedAt::Hex { document: id, path: path.clone(), label: last_step(path) };
+        let response = self
+            .text_field_across(ui, field, |_| at, shown, 70.0)
             .on_hover_text("As 8-bit sRGB hex: Enter or a click away sets it");
+        let text = self
+            .typed
+            .as_ref()
+            .filter(|typed| typed.field == field)
+            .map_or(shown, |typed| typed.text.as_str());
         // Found by its field: there's one for each colour shown.
-        let named = format!("{key} as hex");
         response.widget_info(|| egui::WidgetInfo {
-            label: Some(named.clone()),
-            ..egui::WidgetInfo::text_edit(true, shown, &text, "")
+            label: Some(format!("{key} as hex")),
+            ..egui::WidgetInfo::text_edit(true, shown, text, "")
         });
-        if response.changed() {
-            self.materials.hex = Some((id, key.clone(), text.clone()));
+    }
+
+    /// Sets the colour at `path` in the document `id` to the hex `text`, as one step, and gives the commands that do
+    /// the same. A colour the file spells as hex keeps its alpha unless eight digits say one; one of three numbers
+    /// takes the channels that change, in linear light.
+    pub(super) fn spell_hex(
+        &mut self,
+        id: AssetId,
+        path: &PropertyPath,
+        text: &str,
+    ) -> Result<Vec<Command>, EditError> {
+        let text = text.trim();
+        let SrgbColor([r, g, b, a]) = text.parse::<SrgbColor>().map_err(|why| EditError(why.to_string()))?;
+        if let Some(now) = self.rgb_of(id, path) {
+            let color = [r, g, b].map(|code| srgb_to_linear(f32::from(code) / 255.0));
+            let sets: Vec<(PropertyPath, String)> = (0..3)
+                .filter(|channel| color[*channel].to_bits() != now[*channel].to_bits())
+                .map(|channel| (path.join(Step::Index(channel)), float_literal(color[channel])))
+                .collect();
+            self.documents.together(RECOLOR, |documents| {
+                let Some(document) = documents.edit(id) else {
+                    return Err(EditError(format!("no document with the ID {id} is open")));
+                };
+                for (path, value) in &sets {
+                    document.set_spelled(RECOLOR, path, value)?;
+                }
+                Ok(())
+            })?;
+            let sets =
+                sets.into_iter().map(|(path, value)| Command::SetProperty { path: path.to_string(), value });
+            return Ok(std::iter::once(Command::Begin(RECOLOR.to_owned()))
+                .chain(sets)
+                .chain([Command::End])
+                .collect());
         }
-        if response.lost_focus()
-            && self.materials.hex.as_ref().is_some_and(|(document, of, _)| (*document, of) == (id, &key))
-        {
-            self.materials.hex = None;
-            return (text.trim() != shown).then(|| text.trim().to_owned());
-        }
-        None
+        // A stop's: six digits keep its alpha.
+        let now = self
+            .documents
+            .any(id)
+            .and_then(|document| document.value_reflect())
+            .and_then(|root| walk::get(root, path).ok()?.try_downcast_ref::<SrgbColor>().copied())
+            .ok_or_else(|| EditError(format!("there's no colour at {path}")))?;
+        let a = if text.len() == 9 { a } else { now.0[3] };
+        let value = format!("\"{}\"", SrgbColor([r, g, b, a]));
+        self.spell(id, &format!("edit {}", last_step(path)), path, &value)?;
+        Ok(vec![Command::SetProperty { path: path.to_string(), value }])
     }
 }
 

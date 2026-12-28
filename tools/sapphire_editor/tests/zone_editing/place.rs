@@ -315,6 +315,72 @@ fn field_of(editor: &Editor) -> CookedTerrainField {
     CookedTerrainField::of_tiles(tiles[0].1.side, range, tiles.iter().map(|(cell, tile)| (*cell, tile)))
 }
 
+/// Tiles no one has opened are read from their files, and again once those change (a generator run again, another
+/// branch checked out): a drop lands on the ground as it is, not as it was when first read.
+#[test]
+fn a_drop_lands_on_unopened_tiles_as_their_files_are_now() {
+    let mut zone = on_terrain("tiles_on_disk");
+    zone.run("SaveAll");
+    zone.editor = editor_on(&zone.dir.0, &zone.zone);
+    let height = |zone: &mut Zone, id: &str| {
+        zone.run(&format!(r#"PlaceAtAs(prefab: "{PREFAB}", {}, id: "{id}")"#, down_onto(17.0, 15.5)));
+        zone.value().placements.last().expect("placed").at[1]
+    };
+    let before = height(&mut zone, "before");
+    let mut raised = 0;
+    for file in fs::read_dir(zone.dir.0.join("z")).expect("the zone's folder") {
+        let path = file.expect("a file").path();
+        if path.extension().is_some_and(|extension| extension == "tile") {
+            let mut tile = TileFile::read(&fs::read(&path).expect("its bytes")).expect("a tile");
+            tile.heights.iter_mut().for_each(|height| *height += 1000);
+            fs::write(&path, tile.to_bytes()).expect("the tile, a metre up");
+            raised += 1;
+        }
+    }
+    assert_eq!(raised, 4, "a tile a cell");
+    zone.editor.poll(10.0);
+    let after = height(&mut zone, "after");
+    assert!((after - before - 1.0).abs() < 1e-3, "a metre up: {before}, then {after}");
+}
+
+/// Tiles on disk all written again at another size are the ground from then on, rather than each refused as another
+/// size than the ones read before; one alone at another size is still refused.
+#[test]
+fn a_drop_lands_on_unopened_tiles_written_again_at_another_size() {
+    let mut zone = on_terrain("tiles_resized");
+    zone.run("SaveAll");
+    zone.editor = editor_on(&zone.dir.0, &zone.zone);
+    let drop = |id: &str| format!(r#"PlaceAtAs(prefab: "{PREFAB}", {}, id: "{id}")"#, down_onto(17.0, 15.5));
+    zone.run(&drop("before"));
+    let mut tiles: Vec<PathBuf> = (fs::read_dir(zone.dir.0.join("z")).expect("the zone's folder"))
+        .map(|file| file.expect("a file").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "tile"))
+        .collect();
+    tiles.sort_unstable();
+    assert_eq!(tiles.len(), 4, "a tile a cell");
+    let resize = |path: &PathBuf| {
+        let old = TileFile::read(&fs::read(path).expect("its bytes")).expect("a tile");
+        let samples = (old.side * 2 - 1).pow(2) as usize;
+        let tile = TileFile {
+            side: old.side * 2 - 1,
+            control: vec![old.control[0]; samples],
+            tint: vec![old.tint[0]; samples],
+            heights: vec![2000; samples],
+            cover: vec![old.cover[0]; samples],
+        };
+        fs::write(path, tile.to_bytes()).expect("the tile, twice the size");
+    };
+    resize(&tiles[0]);
+    zone.editor.poll(10.0);
+    let refused = zone.editor.run(Command::parse(&drop("half")).expect("a command")).expect_err("refused");
+    assert!(refused.contains("another size than the others"), "{refused}");
+    tiles[1..].iter().for_each(resize);
+    zone.editor.poll(20.0);
+    zone.run(&drop("after"));
+    let at = zone.value().placements.last().expect("placed").at;
+    assert!((at[1] - 2.0).abs() < 1e-3, "on the flat two metres up: {at:?}");
+}
+
 /// In a zone with a terrain (M6 T13b), a drop that meets it lands on its surface, as the editor holds its tiles, to
 /// within a millimetre: straight down or at a slant, on the grid; the snap to ground stands a placement lifted over
 /// it back on it; off the terrain the ground level still takes one, and over a hole in it a drop is refused.

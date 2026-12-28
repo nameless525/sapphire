@@ -4,7 +4,7 @@
 //! the commands a session ran does what the session did. A command a command runs on its own behalf isn't kept
 //! (running the outer one again runs it again), but a value typed that lands in the text is: it lands as the
 //! `SetValue` or `SetProperty` it amounts to, before whatever made it land. A command that's refused is kept out
-//! too, since it changed nothing.
+//! too, since it changed nothing, unless it went to another document, which is kept as an `Open` of that one.
 //!
 //! What a command leaves to write (the recording, the journal) is written once its frame is over, not once a
 //! command: a drag runs a command or two on each frame it moves, and a long session's file, or a large
@@ -129,6 +129,7 @@ impl Editor {
             _ => command,
         };
         let troubles = self.troubles;
+        let was_current = self.current;
         // A drag frame is timed from its command, all of its work in it, to the pass that draws it, if it changed
         // anything (M6 T12): a move under the snap's step isn't a frame.
         let dragged =
@@ -163,6 +164,11 @@ impl Editor {
                 self.stand_selection();
             }
         }
+        // Undo takes back a typed value that can't go in by itself, and that's all it does then.
+        let command = match command {
+            Command::Undo if self.depth == 0 && !self.take_typed() => Command::DropTyped,
+            command => command,
+        };
         self.depth += 1;
         self.perform(&command);
         self.depth -= 1;
@@ -208,6 +214,13 @@ impl Editor {
                 (command, ..) => command,
             };
             self.record(command);
+        } else if self.depth == 0
+            && self.current != was_current
+            && let Some(path) = self.current.and_then(|id| self.documents.path(id)).map(Path::to_owned)
+        {
+            // Refused, yet it went to a document (a problem's row whose field is gone): what's kept from here on is
+            // of that one.
+            self.record(Command::Open(path));
         }
         // Refused or not: a refused command can have landed a typed value first, or left a gesture's middle.
         if self.depth == 0 && !self.in_frame {
@@ -730,6 +743,10 @@ impl Editor {
                 self.after_take();
             }
             _ => {
+                // What's being typed is one of the edits this keeps.
+                if !self.take_typed() {
+                    return self.refuse("fix or drop the typed value before putting your edits on top");
+                }
                 // Ending the gesture may put an older step past the history limit.
                 self.end_gestures();
                 if let Some(preview) = self.documents.preview_protected_rebase(id) {
@@ -740,7 +757,6 @@ impl Editor {
                         return self.refuse(format!("couldn't replay edit `{}`: {}", first.label, first.why));
                     }
                 }
-                self.typed = None;
                 if let Some(rebased) = self.documents.rebase(id) {
                     let notice = super::top_bar::rebase_notice(&rebased);
                     self.notice = Some(notice);

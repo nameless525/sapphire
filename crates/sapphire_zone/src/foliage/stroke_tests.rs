@@ -199,6 +199,9 @@ fn a_documents_strokes_are_a_tile_a_cell() {
     for (strokes, field) in [
         (format!("(cell: (0, 0), tile: {}), (cell: (0, 0), tile: {})", tile(1), tile(2)), "strokes[1].cell"),
         (format!("(cell: (0, 0), tile: {}), (cell: (1, 0), tile: {})", tile(1), tile(1)), "strokes[1].tile"),
+        // Past the zone's reach, the last with no positive of its own.
+        (format!("(cell: (0, 2000000000), tile: {})", tile(1)), "strokes[0].cell"),
+        (format!("(cell: ({}, 0), tile: {})", i32::MIN, tile(1)), "strokes[0].cell"),
     ] {
         let error = FoliageDocument::from_ron(&with(&strokes)).expect_err("refused").to_string();
         assert!(error.contains(field), "{error}");

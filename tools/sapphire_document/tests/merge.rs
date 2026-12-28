@@ -121,6 +121,96 @@ fn entries_both_sides_add_both_go_in_with_their_comments() {
     assert_eq!(merged.text, expected);
 }
 
+/// An entry of theirs that goes in under a comment the base has, or takes the place of the entry below it, stands
+/// under that comment, which is there once even where ours changed the lines beside it.
+#[test]
+fn a_comment_theirs_put_an_entry_under_stays_one() {
+    const HEADING: &str = "            // A post.\n";
+    const REWORDED: &str = "            // Our post.\n";
+    const OURS: &str = "            // Our gate.\n";
+    const POST: &str = "            (id: \"post\", prefab: \"1ff3290e-5fa9-4f61-b891-2ca6d76b285f\", at: (-6.0, 0.0, -6.0)),\n";
+    let was = format!("{HEADING}{POST}");
+    assert_eq!(YARD.matches(&was).count(), 1);
+    let with = |lines: &[&str]| YARD.replace(&was, &lines.concat());
+    let turned = POST.replace("-6.0)),", "-6.0), turn: 10.0),");
+    let pole = POST.replace("\"post\"", "\"pole\"");
+    // Ours, theirs, the merge, and how many notes it has.
+    let cases = [
+        (with(&[HEADING, &turned]), with(&[HEADING, CART, POST]), with(&[HEADING, CART, &turned]), 0),
+        (with(&[HEADING, POST, OURS]), with(&[HEADING, &pole]), with(&[HEADING, &pole, OURS]), 0),
+        // Theirs wrote it twice.
+        (
+            with(&[HEADING, &turned]),
+            with(&[HEADING, CART, HEADING, POST]),
+            with(&[HEADING, CART, HEADING, &turned]),
+            0,
+        ),
+        // Ours says it another way, which stays.
+        (with(&[REWORDED, POST]), with(&[HEADING, CART, POST]), with(&[CART, REWORDED, POST]), 1),
+    ];
+    for (ours, theirs, expected, notes) in cases {
+        let merged = merge(Path::new(ZONE), YARD, &ours, &theirs);
+        assert!(merged.is_clean(), "{merged:?}");
+        by_path(&merged);
+        assert_eq!(merged.text, expected);
+        assert_eq!(merged.notes.len(), notes, "{:?}", merged.notes);
+    }
+}
+
+/// A comment ours wrote in an entry theirs took out goes with it, and a note says so; one ours has more than once
+/// is missed as any other is. A comment theirs put an entry under that stands above ours by then is no loss.
+#[test]
+fn a_note_names_the_comments_a_merge_leaves_out() {
+    const GATE: &str = "            (\n                id: \"gate\",\n                // A turned one.\n                prefab: \"1ff3290e-5fa9-4f61-b891-2ca6d76b285f\",\n                at: (6.0, 0.0, -6.0),\n                turn: 30.0,\n            ),\n";
+    assert_eq!(YARD.matches(GATE).count(), 1);
+    let theirs = YARD.replace(GATE, "");
+    let merged = |ours: &str, theirs: &str| {
+        let merged = merge(Path::new(ZONE), YARD, ours, theirs);
+        assert!(merged.is_clean(), "{merged:?}");
+        by_path(&merged);
+        merged
+    };
+    for ours in ["// Keep it shut.", "// A turned one."] {
+        let ours = YARD.replace(
+            "                turn: 30.0,\n",
+            &format!("                {ours}\n                turn: 30.0,\n"),
+        );
+        let merged = merged(&ours, &theirs);
+        assert_eq!(merged.text, theirs);
+        assert!(
+            matches!(merged.notes.as_slice(), [note] if note.contains("placements[\"gate\"]")),
+            "{:?}",
+            merged.notes
+        );
+    }
+    assert_eq!(merged(&YARD.replace("intensity: 6.0", "intensity: 7.0"), &theirs).notes, [""; 0]);
+
+    // Both put an entry under the post's comment.
+    let heading = "            // A post.\n";
+    let bench = CART.replace("\"cart\"", "\"bench\"");
+    let (ours, theirs) = (format!("{heading}{bench}"), format!("{heading}{CART}"));
+    let merged = merged(&YARD.replace(heading, &ours), &YARD.replace(heading, &theirs));
+    assert_eq!(merged.text, YARD.replace(heading, &format!("{ours}{CART}")));
+    assert_eq!(merged.notes, [""; 0]);
+}
+
+/// Ours takes one of a list's comments out where theirs puts a point in: the list is laid out again, and a note says
+/// so if the comment both left went with it.
+#[test]
+fn a_note_says_a_list_laid_out_again_lost_its_comments() {
+    let brook = YARD.replace(
+        "        spawners: [],\n",
+        "        water: [(name: \"brook\", shape: River(points: [\n            (at: (0.0, 0.0, 0.0), width: 2.0, speed: 1.0),\n            // The bend.\n            (at: (4.0, 0.0, 0.0), width: 2.0, speed: 1.0),\n            // The ford.\n            (at: (8.0, 0.0, 0.0), width: 2.0, speed: 1.0),\n        ]))],\n        spawners: [],\n",
+    );
+    let bend = "            // The bend.\n";
+    let ours = brook.replace(bend, "");
+    let theirs = brook.replace(bend, "            (at: (2.0, 0.0, 0.0), width: 2.0, speed: 1.0),\n");
+    let merged = merge(Path::new(ZONE), &brook, &ours, &theirs);
+    assert!(merged.is_clean(), "{merged:?}");
+    assert_eq!(read_zone(&merged.text).water, read_zone(&theirs).water);
+    assert!(merged.text.contains("// The ford.") || !merged.notes.is_empty(), "{}", merged.text);
+}
+
 /// Two fields of one entry, one on each side, both land, and so does a value inside a tuple (a position's `y`
 /// beside the other side's `x`).
 #[test]
@@ -732,6 +822,53 @@ fn appends_to_a_list_of_unnamed_entries_clash_on_the_list() {
     let reads = |text: &str| (kinds::day().parse)(text).expect("reads");
     assert!(reads(&resolve(&merged.text, Side::Ours)) == *ours.value().expect("reads"));
     assert!(reads(&resolve(&merged.text, Side::Theirs)) == *theirs.value().expect("reads"));
+}
+
+/// A list of unnamed entries is set whole, but only the values are theirs: a comment ours wrote in it stays beside
+/// their change, with the comment they wrote in it, and one of theirs that can't go in is a note. So it is where
+/// both made the same change.
+#[test]
+fn comments_both_sides_write_in_a_list_set_whole_stay() {
+    const FIRST: &str =
+        "                    (from: 2, to: 34, allow: [(intent: \"dodge\", move: \"dodge\")]),\n";
+    const SECOND: &str = "                    (from: 14, to: 28, allow: [\n";
+    const LATER: &str = "                    (from: 14, to: 27, allow: [\n";
+    const OURS: &str = "                    // Ours.\n";
+    const THEIRS: &str = "                    // Theirs.\n";
+    let relative = "content/combat/player/player.moves.ron";
+    let base = support::read(relative);
+    let was = format!("{FIRST}{SECOND}");
+    assert_eq!(base.matches(&was).count(), 1);
+    let with = |lines: &[&str]| base.replace(&was, &lines.concat());
+    let reads = |text: &str| (kinds::moves().parse)(text).expect("reads");
+    // Ours, theirs, the merge, and whether a comment is left out of it.
+    let cases = [
+        (with(&[OURS, FIRST, SECOND]), with(&[FIRST, LATER]), with(&[OURS, FIRST, LATER]), false),
+        (with(&[FIRST, OURS, SECOND]), with(&[FIRST, LATER]), with(&[FIRST, OURS, LATER]), false),
+        (
+            with(&[OURS, FIRST, SECOND]),
+            with(&[FIRST, THEIRS, LATER]),
+            with(&[OURS, FIRST, THEIRS, LATER]),
+            false,
+        ),
+        (with(&[FIRST, OURS, SECOND]), with(&[FIRST, THEIRS, LATER]), with(&[FIRST, OURS, LATER]), true),
+        (with(&[FIRST, LATER]), with(&[THEIRS, FIRST, LATER]), with(&[THEIRS, FIRST, LATER]), false),
+    ];
+    for (ours, theirs, expected, left_out) in cases {
+        let merged = merge(Path::new(relative), &base, &ours, &theirs);
+        assert!(merged.is_clean(), "{merged:?}");
+        by_path(&merged);
+        assert!(reads(&merged.text) == reads(&theirs));
+        assert!(merged.text == expected, "{}", lines_apart(&expected, &merged.text));
+        assert_eq!(!merged.notes.is_empty(), left_out, "{:?}", merged.notes);
+    }
+}
+
+/// The lines of `expected` and `text` that aren't in the other.
+fn lines_apart(expected: &str, text: &str) -> String {
+    let missing = expected.lines().filter(|line| !text.lines().any(|other| other == *line));
+    let extra = text.lines().filter(|line| !expected.lines().any(|other| other == *line));
+    format!("missing {:#?}, extra {:#?}", missing.collect::<Vec<_>>(), extra.collect::<Vec<_>>())
 }
 
 const WELL: &str =

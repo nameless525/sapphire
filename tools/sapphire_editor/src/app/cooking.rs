@@ -35,7 +35,11 @@ impl Editor {
                 }
             };
             match plan {
-                Ok(plan) => self.cooker = Some(Cooker::new(Box::new(Pipeline::new(plan)))),
+                Ok(plan) => {
+                    self.cooker = Some(Cooker::new(Box::new(Pipeline::new(plan))));
+                    // An earlier save's reason no longer holds: the first cook has been made since.
+                    self.no_cooker = None;
+                }
                 Err(why) => {
                     self.no_cooker = Some(why);
                     return;
@@ -67,6 +71,7 @@ impl Editor {
 
     /// Finds the document the cook refused among those open, once, so Properties compares IDs as it draws.
     fn cook_ended(&mut self, ended: &CookResult) {
+        self.cooked_since_play = true;
         if let Ok(cooked) = ended {
             self.cook_interrupted = false;
             self.push_packs_to_game(cooked);

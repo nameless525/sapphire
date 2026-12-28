@@ -775,6 +775,13 @@ impl Link {
                     }
                     Err(why) => {
                         self.device = None;
+                        // The thread asks for neither again until it's connected, so what they last said would stand.
+                        if self.trace.take().is_some() {
+                            self.trace_trouble = Some(why.clone());
+                        }
+                        if self.audio.take().is_some() {
+                            self.audio_trouble = Some(why.clone());
+                        }
                         self.trouble = Some(why);
                     }
                 },
@@ -1520,6 +1527,32 @@ mod tests {
         }
         assert!(matches!(link.answer("a"), Some(Pushed::Refused(_))));
         assert!(link.trouble().is_none(), "an application refusal keeps the device");
+    }
+
+    #[test]
+    fn a_lost_devices_audio_and_trace_go_with_it() {
+        let mut link = Link::new(None);
+        link.watch_audio(true);
+        link.watch_graph(Some("hero.animgraph.ron"));
+        let gone = || Report::Connection { target: 0, status: Err("gone".to_owned()) };
+        // One never heard on leaves the words to the connection's own trouble.
+        link.reports.send(gone());
+        link.poll();
+        assert_eq!((link.audio_trouble(), link.trace_trouble()), (None, None));
+        link.reports.send(Report::Audio { target: 0, report: Ok(Box::default()) });
+        link.reports.send(Report::Trace {
+            target: 0,
+            graph: "hero.animgraph.ron".to_owned(),
+            trace: Ok(Box::default()),
+        });
+        link.poll();
+        assert!(link.device_audio().is_some() && link.graph_trace().is_some());
+        link.reports.send(gone());
+        link.poll();
+        assert_eq!(link.device_audio(), None, "nothing plays on a device that's gone");
+        assert_eq!(link.audio_trouble(), Some("gone"));
+        assert_eq!(link.graph_trace(), None);
+        assert_eq!(link.trace_trouble(), Some("gone"));
     }
 
     #[test]

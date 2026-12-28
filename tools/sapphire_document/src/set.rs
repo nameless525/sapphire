@@ -948,7 +948,7 @@ impl DocumentSet {
     }
 
     /// Whether the document with this ID is open already: at `path`, or at a place it has moved from without a look
-    /// since. Open somewhere else, it's a copy.
+    /// since, whatever has its name there now. Open somewhere else, it's a copy.
     fn open_already(
         &mut self,
         id: AssetId,
@@ -956,7 +956,7 @@ impl DocumentSet {
         accepts: impl FnOnce(&OpenFile) -> bool,
     ) -> Result<bool, SetError> {
         let Some(open) = self.files.get_mut(&id) else { return Ok(false) };
-        if identity::same_place(&open.path, path) || !open.path.exists() {
+        if identity::same_place(&open.path, path) || !open.path.exists() || name_lost(&open.path, id) {
             if !accepts(open) {
                 return Err(SetError::DoesNotRead {
                     path: path.to_owned(),
@@ -1185,7 +1185,7 @@ impl DocumentSet {
         if self.gesture.is_some() {
             self.end_gesture();
         }
-        self.relocate_if_gone(id);
+        self.relocate(id);
         let file = self.files.get_mut(&id).ok_or(SetError::NotOpen(id))?;
         file.document.end_gesture();
         let path = file.path.clone();
@@ -1236,20 +1236,31 @@ impl DocumentSet {
             if !whole && stamp.is_some() && stamp == file.stamp {
                 continue;
             }
-            let on_disk = match fs::read(&file.path) {
-                Ok(on_disk) => on_disk,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let read = fs::read(&file.path);
+            // What's there may be another file, given this one's name once this one was renamed.
+            let lost = read.is_ok() && name_lost(&file.path, *id);
+            let on_disk = match read {
+                Ok(on_disk) if !lost => on_disk,
+                Err(error) if error.kind() != io::ErrorKind::NotFound => continue,
+                read => {
                     // Once when it goes, since it's most likely a rename just now. After that, the
-                    // timer's looks will find it, and a file that stays gone costs no walk a second.
-                    if !looked && !file.gone {
+                    // timer's looks will find it, and a file that stays gone costs no walk a second. Nor does one
+                    // whose sidecar isn't its own and whose ID is nowhere: only a look that still has it there is
+                    // old.
+                    let old = if lost {
+                        self.sidecars.source_of(*id).is_some_and(|at| name_lost(&at, *id))
+                    } else {
+                        !file.gone
+                    };
+                    if !looked && old {
                         looked = true;
                         self.scans += 1;
                         if let Ok(sidecars) = Sidecars::scan(&self.roots) {
                             install(&mut self.sidecars, &mut self.look_changes, sidecars);
                         }
                     }
-                    match self.sidecars.source_of(*id) {
-                        Some(now) => {
+                    match (self.sidecars.source_of(*id).filter(|at| !name_lost(at, *id)), read) {
+                        (Some(now), _) => {
                             let from = std::mem::replace(&mut file.path, now.clone());
                             noticed.push(Noticed::Moved { id: *id, from, to: now });
                             file.gone = false;
@@ -1260,7 +1271,9 @@ impl DocumentSet {
                                 Err(_) => continue,
                             }
                         }
-                        None => {
+                        // It's where it was: a save puts back a sidecar that's gone, and refuses another's.
+                        (None, Ok(on_disk)) => on_disk,
+                        (None, Err(_)) => {
                             if !file.gone {
                                 noticed.push(Noticed::Gone { id: *id });
                             }
@@ -1271,7 +1284,6 @@ impl DocumentSet {
                         }
                     }
                 }
-                Err(_) => continue,
             };
             file.gone = false;
             self.reads += 1;
@@ -1292,22 +1304,23 @@ impl DocumentSet {
     /// Writes its bytes if it holds edits, in one step, so a watcher or a crash never sees half a file. A file
     /// with nothing to save isn't touched. One changed on disk since it was read is refused, whatever it
     /// changed to, and one that can't be read is too, since there's no telling what would be lost. One that's
-    /// gone is looked for by its ID, and if it isn't anywhere it's written again, edits or none, since nothing
-    /// would be lost and this is the only copy. A document that's a link stays one: the file it leads to is
-    /// what's replaced. A sidecar that's gone comes back with the ID it held, since the next cook would
-    /// otherwise make a new one. A binary document whose bytes its layout no longer passes isn't written at all.
+    /// gone, or whose sidecar isn't beside it, is looked for by its ID, and if a gone one isn't anywhere it's
+    /// written again, edits or none, since nothing would be lost and this is the only copy. A document that's a
+    /// link stays one: the file it leads to is what's replaced. A sidecar that's gone comes back with the ID it
+    /// held, since the next cook would otherwise make a new one. A binary document whose bytes its layout no
+    /// longer passes isn't written at all.
     pub fn save(&mut self, id: AssetId) -> Result<(), SetError> {
         self.check_layer_moves(id)?;
         // A save ends a gesture, the set's too: what follows is a step of its own.
         if self.gesture.is_some() {
             self.end_gesture();
         }
-        self.relocate_if_gone(id);
+        self.relocate(id);
         let file = self.files.get_mut(&id).ok_or(SetError::NotOpen(id))?;
         file.document.end_gesture();
         let path = file.path.clone();
         let io_error = |source| SetError::Io { path: path.clone(), source };
-        let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let target = where_written(&path);
         let gone = fs::metadata(&path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
         let write = gone || file.document.is_dirty();
         if write {
@@ -1351,9 +1364,10 @@ impl DocumentSet {
         Ok(())
     }
 
-    fn relocate_if_gone(&mut self, id: AssetId) {
+    /// Finds a file that's gone, or whose sidecar isn't beside it, by its ID.
+    fn relocate(&mut self, id: AssetId) {
         let Some(file) = self.files.get_mut(&id) else { return };
-        if fs::symlink_metadata(&file.path).is_ok() {
+        if fs::symlink_metadata(&file.path).is_ok() && !name_lost(&file.path, id) {
             return;
         }
         self.scans += 1;
@@ -1655,6 +1669,7 @@ impl DocumentSet {
     pub fn delete(&mut self, id: AssetId) -> Result<(), SetError> {
         let file = self.files.get(&id).ok_or(SetError::NotOpen(id))?;
         let path = &file.path;
+        let deleted = path.clone();
         let meta = identity::sidecar_text(id, file.importer);
         let verify = |source: &Path| {
             for (path, expected) in [
@@ -1691,7 +1706,11 @@ impl DocumentSet {
             return Err(SetError::Io { path: staged, source });
         }
         self.close(id);
-        self.look()?;
+        // The delete is done, whether or not the roots can be looked at: a look that fails leaves the last one
+        // standing, without this file.
+        if self.look().is_err() && Arc::make_mut(&mut self.sidecars).forget(&deleted) {
+            self.look_changes += 1;
+        }
         Ok(())
     }
 
@@ -1781,6 +1800,30 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
             }
             Err(on_disk) => file.conflict = Some(on_disk),
         }
+    }
+}
+
+/// The file a write of `path` is to replace: where it leads if it's a link, whether or not that's there.
+fn where_written(path: &Path) -> PathBuf {
+    if let Ok(target) = fs::canonicalize(path) {
+        return target;
+    }
+    let mut target = path.to_owned();
+    // More links than any system follows, so a loop of them ends.
+    for _ in 0..64 {
+        let Ok(to) = fs::read_link(&target) else { break };
+        target = target.parent().map_or_else(|| to.clone(), |folder| folder.join(&to));
+    }
+    target
+}
+
+/// Whether the sidecar beside `path` is gone or holds another ID than `id`, as it does once the document was renamed
+/// and another file given its name. One that doesn't read says nothing.
+fn name_lost(path: &Path, id: AssetId) -> bool {
+    match identity::read_id(&identity::sidecar_path(path)) {
+        Ok(held) => held != id,
+        Err(IdentityError::Io { source, .. }) => source.kind() == io::ErrorKind::NotFound,
+        Err(_) => false,
     }
 }
 

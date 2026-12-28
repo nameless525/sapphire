@@ -115,6 +115,11 @@ pub(super) struct BrushPanel {
 }
 
 impl BrushPanel {
+    /// Looks at the files of the ground's tiles that aren't open ([`Heights::look_at_files`]).
+    pub(super) fn look_at_tiles(&mut self) {
+        self.heights.look_at_files();
+    }
+
     /// Whether a stroke is under way: a script's passes hold the button for it, as a hand does.
     pub(super) const fn stroking(&self) -> bool {
         self.stroke.is_some()
@@ -166,12 +171,11 @@ impl BrushPanel {
         // released in the pass it came in. Such a tap's stroke starts and ends here: one dab, at its own pressure.
         if !held
             && pointer.primary_pressed()
-            && response.contains_pointer()
             && let Some(at) = response
                 .ctx
                 .input(|input| pressed_at(&input.events))
                 .or_else(|| pointer.press_origin())
-                .filter(|at| rect.contains(*at))
+                .filter(|at| crate::viewport::uncovered(response, *at))
         {
             let ray = camera.ray(at, rect);
             asked.push(Command::BrushDown {
@@ -961,8 +965,15 @@ mod tests {
         let (asked, held) =
             run(vec![moved.clone(), vec![outside_button(true), egui::Event::PointerMoved(at)]], None);
         assert!(asked.is_empty() && !held, "a press outside the viewport is none of the brush's: {asked:?}");
-        let under = at - egui::vec2(10.0, 10.0);
-        for pressed in [vec![button(true)], vec![button(true), button(false)]] {
+        // Well inside the window, just inside its edge, and with the pointer off it by the pass's end.
+        let away = egui::Event::PointerMoved(at - egui::vec2(60.0, 60.0));
+        for (into, pressed) in [
+            (10.0, vec![button(true)]),
+            (10.0, vec![button(true), button(false)]),
+            (2.0, vec![button(true)]),
+            (10.0, vec![button(true), away]),
+        ] {
+            let under = at - egui::Vec2::splat(into);
             let (asked, held) = run(vec![moved.clone(), moved.clone(), pressed], Some(under));
             assert!(
                 asked.is_empty() && !held,

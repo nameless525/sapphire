@@ -80,23 +80,36 @@ struct Shown {
     view: WeatherView,
     state: usize,
     revisions: (Option<u64>, Option<u64>),
-    /// The revision of the open document of the look of the volume it stands in, if that's open.
-    over: Option<u64>,
+    /// The look of the volume it stands in, and the revision of its open document, if that's open.
+    over: Option<(PathBuf, Option<u64>)>,
+    /// That look's file as it was read, while it isn't open.
+    disk: Option<blake3::Hash>,
     scrubbed: Result<Arc<Scrubbed>, String>,
     look: Option<Arc<TownLook>>,
 }
 
 impl WeatherPanel {
-    /// A library named by the zone can change on disk while it has no document revision.
-    pub(super) fn poll_library(&mut self) {
+    /// The library named by the zone, and the look of the volume the scrub stands in, can change on disk while they
+    /// have no document revision.
+    pub(super) fn poll_files(&mut self) {
+        // The look shown is kept: a scrub that doesn't read stays on the last that did.
+        if let Some(shown) = &mut self.shown
+            && let Some((look, None)) = &shown.over
+            && hash_of(look) != shown.disk
+        {
+            shown.over = None;
+        }
         let Some(read) = self.read.as_ref().filter(|read| read.pair.library.1.is_none()) else { return };
-        let disk =
-            std::fs::read_to_string(&read.pair.library.0).ok().map(|text| blake3::hash(text.as_bytes()));
-        if read.disk != disk {
+        if read.disk != hash_of(&read.pair.library.0) {
             self.read = None;
             self.shown = None;
         }
     }
+}
+
+/// A file's text, hashed: `None` where it can't be read.
+fn hash_of(path: &Path) -> Option<blake3::Hash> {
+    std::fs::read_to_string(path).ok().map(|text| blake3::hash(text.as_bytes()))
 }
 
 /// What a drag of a weight or a region's number is in the history.
@@ -216,24 +229,26 @@ impl Editor {
         let read = self.weather_read(pair);
         let revisions = read.revisions;
         let (view, state) = (self.weather.view.clone(), self.weather.state);
-        let over = self.volume_revision(zone, &view);
+        let over = self.volume_shown(zone, &view);
         let fresh = self.weather.shown.as_ref().is_some_and(|shown| {
             shown.view == view && shown.state == state && shown.revisions == revisions && shown.over == over
         });
         if !fresh {
             let read = self.weather.read.as_ref().expect("just read");
+            // Before it's read: a change between the two is read twice rather than missed.
+            let disk = over.as_ref().filter(|(_, open)| open.is_none()).and_then(|(look, _)| hash_of(look));
             let scrubbed = scrub(&self.documents, read, zone, &view, state).map(Arc::new);
             let look = scrubbed.as_ref().ok().map(|scrubbed| Arc::new(scrubbed.town_look()));
             // A scrub that doesn't read keeps the stage on the last look that did.
             let look = look.or_else(|| self.weather.shown.as_ref().and_then(|shown| shown.look.clone()));
-            self.weather.shown = Some(Shown { view, state, revisions, over, scrubbed, look });
+            self.weather.shown = Some(Shown { view, state, revisions, over, disk, scrubbed, look });
         }
         self.weather.shown.as_ref()
     }
 
-    /// The revision of the open document of the look of the volume `view` stands in, in `zone`: an edit of the look on
-    /// the look pane shows here when it's next current.
-    fn volume_revision(&self, zone: Option<AssetId>, view: &WeatherView) -> Option<u64> {
+    /// The look of the volume `view` stands in, in `zone`, and the revision of its open document, if it's open: an
+    /// edit of the look on the look pane shows here when it's next current.
+    fn volume_shown(&self, zone: Option<AssetId>, view: &WeatherView) -> Option<(PathBuf, Option<u64>)> {
         let id = zone?;
         let document = self.documents.get::<ZoneDocument>(id)?.last_good()?;
         let Ok(Stand::Volume { look, .. }) =
@@ -241,11 +256,10 @@ impl Editor {
         else {
             return None;
         };
-        let open = self
-            .documents
-            .ids()
-            .find(|id| self.documents.path(*id).is_some_and(|open| normal(open) == look))?;
-        self.documents.any(open).map(|file| file.revision())
+        let open =
+            self.documents.ids().find(|id| self.documents.path(*id).is_some_and(|open| normal(open) == look));
+        let revision = open.and_then(|open| self.documents.any(open)).map(|file| file.revision());
+        Some((look, revision))
     }
 
     /// What the viewport shows while a weather library is the current document: the look-dev town at the scrub, at
@@ -443,17 +457,25 @@ impl Editor {
         let read = self.weather.read.as_ref().expect("read with the scrub");
         let states = read.states.as_ref().ok().cloned();
         let setup = read.setup.as_ref().ok().and_then(Option::as_ref).cloned();
+        let planned = read.setup.is_ok();
         if let Err(why) = &read.setup {
             ui.colored_label(Color32::from_rgb(255, 120, 110), format!("The plan doesn't read: {why}"));
         }
         if let (Some(states), Some(setup)) = (&states, &setup) {
             self.weather_strip(ui, states, setup, &view, &mut asked);
         }
-        if let Some(Ok(scrubbed)) = self.weather.shown.as_ref().map(|shown| &shown.scrubbed) {
-            readout(ui, scrubbed, &view, self.capture_of(scrubbed, &view));
-            if view.adaptation {
-                adaptation_readout(ui, self.viewport.adaptation(), self.eye_to_come(&view));
+        match self.weather.shown.as_ref().map(|shown| &shown.scrubbed) {
+            Some(Ok(scrubbed)) => {
+                readout(ui, scrubbed, &view, self.capture_of(scrubbed, &view));
+                if view.adaptation {
+                    adaptation_readout(ui, self.viewport.adaptation(), self.eye_to_come(&view));
+                }
             }
+            // A plan that doesn't read has said why above.
+            Some(Err(why)) if planned => {
+                ui.colored_label(Color32::from_rgb(255, 120, 110), format!("Nothing to show: {why}"));
+            }
+            _ => {}
         }
         if let (Some(id), Some(zone_path)) = (pair.zone, &zone_path) {
             self.stands_ui(ui, id, zone_path, &view, &mut asked);

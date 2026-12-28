@@ -806,10 +806,10 @@ impl FoliageDocument {
             return Err(ZoneError::invalid("strokes", problem));
         }
         let (mut cells, mut tiles) = (BTreeMap::new(), BTreeMap::new());
-        let reach = MAX_COORDINATE as i32;
+        let reach = MAX_COORDINATE as u32;
         for (index, entry) in self.strokes.iter().enumerate() {
             let field = |name: &str| format!("strokes[{index}].{name}");
-            if entry.cell.iter().any(|value| value.abs() > reach) {
+            if entry.cell.iter().any(|value| value.unsigned_abs() > reach) {
                 let problem = format!("{:?} is past the zone's reach", entry.cell);
                 return Err(ZoneError::invalid(field("cell"), problem));
             }

@@ -676,9 +676,10 @@ impl Drag {
                 if pressed.abs() < 1e-4 {
                     return None;
                 }
-                // Never through 0 to a mirror: one step at least.
-                let scaled = snap(scale.value[axis.index()] * now / pressed, SCALE_STEP).max(SCALE_STEP);
-                put(scale.number(axis.index()), scaled);
+                // Never through 0 to its mirror, whichever side it's on: one step at least.
+                let from = scale.value[axis.index()];
+                let scaled = snap(from.abs() * now / pressed, SCALE_STEP).max(SCALE_STEP);
+                put(scale.number(axis.index()), scaled.copysign(from));
             }
             (Handle::Size(axis), Pressed::Along(pressed), Pressed::Along(now)) => {
                 let extents = &grip.size.as_ref()?.extents;
@@ -734,6 +735,42 @@ mod tests {
         }
         assert_eq!(snap(0.46, 0.05).to_string(), "0.45");
         assert_eq!(snap(0.104, SCALE_STEP).to_string(), "0.1");
+    }
+
+    /// A mirrored axis keeps its mirror as its bar scales it, and stops a step short of 0 as any other does.
+    #[test]
+    fn a_mirrored_axis_scales_as_a_mirror() {
+        let mut grip = Grip::new(Vec3::ZERO);
+        grip.scale =
+            Some(Triple::at(PropertyPath::root().join(Step::Field("scale".to_owned())), [-2.0, 1.0, 1.0]));
+        let steps = Steps { grid: 0.05, yaw: 0.0 };
+        let drag =
+            Drag::start(grip, Handle::Scale(Axis::X), Axes::World, ray_down(Vec3::X)).expect("pressed");
+        let scaled = |to: f32| {
+            let numbers = drag.to(ray_down(Vec3::X * to), steps).expect("moved");
+            numbers.iter().find(|number| number.path.to_string() == "scale[0]").expect("its X").value
+        };
+        assert_eq!(scaled(1.0), -2.0, "at rest");
+        assert_eq!(scaled(1.5), -3.0);
+        assert_eq!(scaled(0.5), -1.0);
+        assert_eq!(scaled(-1.0), -SCALE_STEP, "never through 0");
+    }
+
+    /// An arrow dragged up past the horizon, where its line's nearest point would be behind the eye, stays where the
+    /// pointer last found it rather than jumping back over the camera.
+    #[test]
+    fn an_arrow_dragged_past_the_horizon_does_not_jump_behind_the_eye() {
+        let mut grip = Grip::new(Vec3::ZERO);
+        grip.position = Some(Triple::at(PropertyPath::root().join(Step::Field("at".to_owned())), [0.0; 3]));
+        let eye = Vec3::new(0.0, 2.0, 10.0);
+        let toward = |point: Vec3| Ray { origin: eye, direction: (point - eye).normalize() };
+        let drag =
+            Drag::start(grip, Handle::Move(Axis::Z), Axes::World, toward(Vec3::ZERO)).expect("pressed");
+        let steps = Steps { grid: 0.05, yaw: 0.0 };
+        let under = drag.to(toward(Vec3::NEG_Z * 40.0), steps).expect("under the horizon");
+        assert_eq!(under.last().expect("its Z").value, -40.0);
+        let over = Ray { origin: eye, direction: Vec3::new(0.0, 0.1, -1.0).normalize() };
+        assert_eq!(drag.to(over, steps), None, "over it");
     }
 
     /// A point dragged on its level lands on the grid, its height as it was.

@@ -69,7 +69,7 @@ use sapphire_moves::{MoveDocument, MoveSet, MoveSetDocument};
 use sapphire_render::quality::TierId;
 use sapphire_time::Stopwatch;
 
-use crate::commands::Command;
+use crate::commands::{Command, as_listed};
 use crate::cook::Cooker;
 use crate::cooked::{self, Cook};
 use crate::edits::{self, EditError, EntryRef, EntryValue, MovesDocument, Track};
@@ -299,6 +299,9 @@ pub struct Editor {
     game: Option<Game>,
     /// Play waiting for the saved sources to cook before the child mounts its first packs.
     waiting_game: Option<crate::game::GameTarget>,
+    /// Whether a cook has ended since Play was last asked for: one that refused stops a Play that waited for it, and
+    /// an older refusal doesn't.
+    cooked_since_play: bool,
     /// A stopped scenario still writing its recording. Joined on completion or editor shutdown.
     saving_game: Option<std::thread::JoinHandle<Result<String, String>>>,
     /// The last game that stopped by itself, and the end of its log, until another plays.
@@ -333,6 +336,8 @@ pub struct Editor {
     /// The text no longer compiles, so the preview is of what last did.
     stale: bool,
     selected_move: usize,
+    /// The moves as they last read, which what's selected is followed from.
+    read: Option<MoveSetDocument>,
     selected_entry: Option<EntryRef>,
     /// Objects by document and path, across documents, in the order they were picked.
     selection: Vec<ObjectId>,
@@ -435,13 +440,15 @@ pub(crate) enum TypedAt {
     Property { document: AssetId, path: PropertyPath, label: String },
     /// A field every selected object has, by its path under each.
     Shared { objects: Vec<ObjectId>, path: PropertyPath, label: String },
+    /// A colour of any document, as its sRGB hex.
+    Hex { document: AssetId, path: PropertyPath, label: String },
 }
 
 impl TypedAt {
     fn label(&self) -> &str {
         match self {
             Self::Entry { path, .. } => path,
-            Self::Property { label, .. } | Self::Shared { label, .. } => label,
+            Self::Property { label, .. } | Self::Shared { label, .. } | Self::Hex { label, .. } => label,
         }
     }
 }
@@ -516,6 +523,7 @@ impl Editor {
             launcher: None,
             game: None,
             waiting_game: None,
+            cooked_since_play: false,
             saving_game: None,
             game_died: None,
             link_before_game: None,
@@ -532,6 +540,7 @@ impl Editor {
             preview: None,
             stale: false,
             selected_move: 0,
+            read: None,
             selected_entry: None,
             selection: Vec::new(),
             problems: Vec::new(),
@@ -601,6 +610,15 @@ impl Editor {
         }
         editor.check_interrupted_cook();
         editor
+    }
+
+    /// Takes the cook a look for the first `found`, if it did: a save before it had none to remake, and said so.
+    fn take_cook(&mut self, found: Option<PathBuf>) {
+        if found.is_some() {
+            self.no_cooker = None;
+        }
+        self.content = found;
+        self.check_interrupted_cook();
     }
 
     fn check_interrupted_cook(&mut self) {
@@ -688,14 +706,7 @@ impl Editor {
             });
             return;
         }
-        let absolute;
-        let path = if path.is_absolute() {
-            path
-        } else {
-            // The browser lists what's under the roots, which are absolute: a row names one file once.
-            absolute = std::env::current_dir().map_or_else(|_| path.to_owned(), |dir| dir.join(path));
-            &absolute
-        };
+        let path = &as_listed(path);
         // Refused, never guessed: opened as another kind it wouldn't read, and its first open would write that
         // kind's sidecar beside it, which a cook then reads.
         let Some(kind) = Kind::of(path) else {
@@ -740,8 +751,7 @@ impl Editor {
                 | Kind::Foliage
         ) && self.content.is_none()
         {
-            self.content = find_cook(path);
-            self.check_interrupted_cook();
+            self.take_cook(find_cook(path));
         }
         // Establish the initial pack stamp before previews cache their first frame.
         if self.content.is_some() && self.cook.tried.is_none() {
@@ -976,8 +986,7 @@ impl Editor {
         }
         self.moves = Some(id);
         if self.content.is_none() {
-            self.content = find_cook(path);
-            self.check_interrupted_cook();
+            self.take_cook(find_cook(path));
         }
         self.reset_timeline();
         self.load_cook();
@@ -987,6 +996,7 @@ impl Editor {
     fn reset_timeline(&mut self) {
         self.view_fit = ViewFit::Pending;
         self.selected_move = 0;
+        self.read = None;
         self.selected_entry = None;
         self.tick = 0;
         self.play_from = 0;
@@ -1331,7 +1341,10 @@ impl Editor {
     fn load_cook(&mut self) {
         let generation = self.cook.generation + 1;
         self.cook = CookState { generation, ..CookState::default() };
-        self.view_fit = ViewFit::Pending;
+        // A save's cook lands here too: a view turned or zoomed by hand stays where it was put.
+        if !matches!(self.view_fit, ViewFit::Manual) {
+            self.view_fit = ViewFit::Pending;
+        }
         let Some(dir) = self.content.clone() else {
             self.cook.why_none = Some("no cook found: `cargo xtask content` makes one".to_owned());
             return;
@@ -1644,12 +1657,15 @@ impl Editor {
         self.play_from = self.tick;
     }
 
-    fn move_playhead(&mut self, tick: u32) {
-        let last = self
-            .document()
+    /// The last tick of the move selected.
+    fn last_tick(&self) -> u32 {
+        self.document()
             .and_then(|document| document.moves.get(self.selected_move))
-            .map_or(0, |mv| mv.ticks().saturating_sub(1));
-        self.tick = tick.min(last);
+            .map_or(0, |mv| mv.ticks().saturating_sub(1))
+    }
+
+    fn move_playhead(&mut self, tick: u32) {
+        self.tick = tick.min(self.last_tick());
         if let Some(run) = &self.run {
             self.frame = run.frame_at_tick(self.tick).unwrap_or(0);
         }
@@ -1752,12 +1768,39 @@ impl Editor {
             // What a device last said was about the text before this.
             self.link.clear_push();
         }
-        let moves = self.document().map_or(0, |document| document.moves.len());
-        if self.selected_move >= moves {
+        if let Some(now) = self.document().cloned() {
+            self.follow_moves(&now);
+            self.read = Some(now);
+            // The move may have got shorter, or be another.
+            let last = self.last_tick();
+            self.tick = self.tick.min(last);
+            self.play_from = self.play_from.min(last);
+        }
+        self.remake_run();
+    }
+
+    /// Keeps the move and the entry selected on what they were as their lists shift: another entry in its place
+    /// isn't what Delete or a drag was about.
+    fn follow_moves(&mut self, now: &MoveSetDocument) {
+        if let Some(was) = &self.read {
+            if let Some(entry) = self.selected_entry {
+                self.selected_entry = edits::follow_entry(was, now, entry);
+                if self.selected_entry != Some(entry) {
+                    // The timeline's drag, which selected it, holds it by its place.
+                    self.drag = None;
+                }
+            }
+            let index = edits::follow_move(was, now, self.selected_move);
+            if index != Some(self.selected_move) {
+                // Gone, or elsewhere: a phase's drag holds the move by its place too.
+                self.drag = None;
+                self.selected_move = index.unwrap_or(self.selected_move);
+            }
+        }
+        if self.selected_move >= now.moves.len() {
             self.selected_move = 0;
             self.selected_entry = None;
         }
-        self.remake_run();
     }
 
     fn remake_run(&mut self) {
@@ -1973,16 +2016,18 @@ impl Editor {
     /// stays in its field, and the top bar says why.
     fn take_typed(&mut self) -> bool {
         let Some(typed) = self.typed.take() else { return true };
-        // It lands as the command it amounts to, on the document it was typed in, which a script then repeats.
-        let (result, command): (Result<(), EditError>, Command) = match &typed.at {
+        // It lands as the commands it amounts to, on the document it was typed in, which a script then repeats.
+        let result: Result<Vec<Command>, EditError> = match &typed.at {
             TypedAt::Entry { entry, path } => {
                 let Some(document) = self.moves_document_mut() else { return true };
                 let label = format!("edit {path}");
                 let result = document
                     .together(&label, |document| edits::set_entry_value(document, *entry, path, &typed.text));
-                (result, Command::SetValue { entry: *entry, path: path.clone(), value: typed.text.clone() })
+                result.map(|()| {
+                    vec![Command::SetValue { entry: *entry, path: path.clone(), value: typed.text.clone() }]
+                })
             }
-            TypedAt::Property { document: id, path, .. } => {
+            TypedAt::Property { document: id, path, .. } | TypedAt::Hex { document: id, path, .. } => {
                 if self.current != Some(*id)
                     && let Some(path) = self.documents.path(*id).map(Path::to_owned)
                 {
@@ -1992,9 +2037,14 @@ impl Editor {
                 if self.documents.any(*id).is_none() {
                     return true;
                 }
-                let label = format!("edit {}", dispatch::last_step(path));
-                let result = self.spell(*id, &label, path, &typed.text);
-                (result, Command::SetProperty { path: path.to_string(), value: typed.text.clone() })
+                if matches!(typed.at, TypedAt::Hex { .. }) {
+                    self.spell_hex(*id, path, &typed.text)
+                } else {
+                    let label = format!("edit {}", dispatch::last_step(path));
+                    self.spell(*id, &label, path, &typed.text).map(|()| {
+                        vec![Command::SetProperty { path: path.to_string(), value: typed.text.clone() }]
+                    })
+                }
             }
             TypedAt::Shared { objects, path, .. } => {
                 // SetShared replays on the selection. If a target vanished, neither edit a subset nor record
@@ -2004,12 +2054,15 @@ impl Editor {
                 } else {
                     Err(EditError("the objects being edited are no longer all selected".to_owned()))
                 };
-                (result, Command::SetShared { path: path.to_string(), value: typed.text.clone() })
+                result
+                    .map(|()| vec![Command::SetShared { path: path.to_string(), value: typed.text.clone() }])
             }
         };
         match result {
-            Ok(()) => {
-                self.record(command);
+            Ok(commands) => {
+                for command in commands {
+                    self.record(command);
+                }
                 self.notice = None;
                 self.link.clear_push();
                 self.refresh();
@@ -2021,6 +2074,11 @@ impl Editor {
             }
             Err(error) => {
                 self.typed = Some(Typed { refused: Some(error.0), ..typed });
+                // A command that wanted it in first does nothing now, so it's refused: a replay, with nothing being
+                // typed, would do it.
+                if self.depth > 0 {
+                    self.refuse("fix or drop the typed value first: it can't go in");
+                }
                 false
             }
         }
@@ -2061,6 +2119,10 @@ impl Editor {
         self.drag = None;
         self.drag_label = None;
         self.materials.release();
+        // egui says a drag stopped only where the button came up: a key or a dial held as the focus went is still
+        // held to its pane, and the next press anywhere on the curve would move it.
+        self.let_go_of_keys();
+        self.effects_let_go();
         if self.documents.in_gesture()
             || self.documents.ids().any(|id| self.documents.file(id).is_some_and(|file| file.in_gesture()))
         {
@@ -2182,7 +2244,8 @@ impl Editor {
                     .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
             })
             .collect();
-        self.say(Notice {
+        // A warning, but not a refusal: the step went in, so a script goes on and a recording keeps it.
+        self.notice = Some(Notice {
             text: format!(
                 "`{label}` applied here alone because part of its history was unavailable. No changes to {}.",
                 names.join(", ")
@@ -2223,10 +2286,10 @@ impl Editor {
             return None;
         }
         let id = self.moves?;
-        self.go_to(id);
         let file = self.moves_document_mut()?;
         match file.together(label, edit) {
             Ok(result) => {
+                self.go_to(id);
                 self.notice = None;
                 self.refresh();
                 Some(result)
@@ -2335,6 +2398,8 @@ impl Editor {
         let label = format!("delete from {}", timeline::title(entry.track));
         if self.edit(&label, |text| edits::delete_entry(text, entry)).is_some() {
             self.selected_entry = None;
+            // An entry like it may be in its place, which a drag of the one that's gone doesn't hold.
+            self.drag = None;
         }
     }
 
@@ -2364,12 +2429,14 @@ impl Editor {
         let width = span.to.saturating_sub(span.from);
         let from = i64::from(span.from).saturating_add(by).clamp(0, i64::from(u32::MAX - width)) as u32;
         let to = from + width;
-        if entry.track.is_instant() {
-            self.edit("nudge an instant", |text| edits::set_instant(text, entry, from));
+        let nudged = if entry.track.is_instant() {
+            self.edit("nudge an instant", |text| edits::set_instant(text, entry, from))
         } else {
-            self.edit("nudge a window", |text| edits::set_window(text, entry, from, to));
+            self.edit("nudge a window", |text| edits::set_window(text, entry, from, to))
+        };
+        if nudged.is_some() {
+            self.set_tick(from);
         }
-        self.set_tick(from);
     }
 
     /// Looks at the files (the documents and the screens' model files) and the cook again, and takes what live
@@ -2394,6 +2461,7 @@ impl Editor {
             let look = Stopwatch::start();
             let noticed = if now >= self.next_whole_look {
                 self.next_whole_look = now + RESCAN_SECONDS;
+                self.brush.look_at_tiles();
                 self.documents.refresh()
             } else {
                 self.documents.refresh_moved()
@@ -2402,7 +2470,7 @@ impl Editor {
             self.say_noticed(noticed);
         }
         self.screen.poll_models(&self.documents);
-        self.weather.poll_library();
+        self.weather.poll_files();
         // The look at the roots is walked on a thread of its own and landed by a later pass (M6 T12g).
         self.order_roots_look(now);
         self.persist_layout();
@@ -2441,8 +2509,10 @@ impl Editor {
             return cook.is_stale();
         }
         if self.content.is_none() {
-            self.content = self.moves.and_then(|id| self.documents.path(id)).and_then(find_cook);
-            self.check_interrupted_cook();
+            // Beside the current document too: a zone's or a look's first cook, with no moves open.
+            let mut open = [self.moves, self.current].into_iter().flatten();
+            let found = open.find_map(|id| find_cook(self.documents.path(id)?));
+            self.take_cook(found);
         }
         let current = self.content.as_deref().map(cooked::pack_stamp);
         current.is_some() && current != self.cook.tried
@@ -2948,6 +3018,10 @@ mod tests {
         editor.set_tick(20);
         pump(&mut editor, Vec::new());
         assert_eq!(editor.view, manual);
+        // As a save's cook lands.
+        editor.load_cook();
+        pump(&mut editor, Vec::new());
+        assert_eq!(editor.view, manual, "a cook landing leaves a manual view");
         fs::remove_dir_all(dir).expect("cleanup");
     }
 

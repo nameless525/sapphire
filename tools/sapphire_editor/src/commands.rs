@@ -344,7 +344,7 @@ pub enum Command {
     /// probes have.
     PlaceWaterProbe { body: String, at: [f32; 3] },
     /// Shows a cell's plan in the foliage pane (M6 G7), drawn from the set the last cook made of it, by its `[x, z]`
-    /// on the zone's grid; or the first cell the cook has.
+    /// on the zone's grid; or the first cell the cook has, as while it has none there.
     FoliageCell(Option<[i32; 2]>),
     /// What the viewport shows of the foliage pane's cell (M6 G2c): every plant at a level (`LOD0` to `LOD3`, each kind
     /// at its last at most), or by distance with `None`, and the trees' canopy proxies in their cards' place, as the
@@ -517,10 +517,17 @@ impl Command {
         ron::from_str(text.trim()).map_err(|error| error.to_string())
     }
 
-    /// The command as a script writes it.
+    /// The command as a script writes it, a path that isn't UTF-8 as near as text can say it.
     #[must_use]
     pub fn to_text(&self) -> String {
-        ron::to_string(self).expect("a command is plain data")
+        ron::to_string(self).unwrap_or_else(|_| {
+            // Only such a path refuses to be written.
+            let mut said = self.clone();
+            for named in said.paths_mut() {
+                *named = PathBuf::from(named.to_string_lossy().into_owned());
+            }
+            ron::to_string(&said).expect("a command is plain data")
+        })
     }
 
     /// Makes the relative paths it names start from `folder`: a script's, of commands or of Luau (M6 T20).
@@ -1070,25 +1077,56 @@ impl Script {
 
     /// The script as a file at `path` says it: each path opened from that file's folder where both have a root in
     /// common, so the file and the documents it opens move together. Relative paths are taken from where the editor
-    /// runs.
+    /// runs. A path that would climb out of a linked folder is written whole: from there it leads elsewhere.
     #[must_use]
     pub fn relative_to(&self, path: &Path) -> Self {
-        let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-        let folder =
-            absolute(path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new(".")));
+        let folder = as_listed(
+            path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new(".")),
+        );
         let commands = self
             .commands
             .iter()
             .map(|command| {
                 let mut command = command.clone();
                 for named in command.paths_mut() {
-                    *named = relative(&absolute(named), &folder);
+                    let whole = as_listed(named);
+                    let from_folder = relative(&whole, &folder);
+                    *named = if tidy(&folder.join(&from_folder)) == whole { from_folder } else { whole };
                 }
                 command
             })
             .collect();
         Self { version: self.version, commands }
     }
+}
+
+/// `path` with each `.` dropped and each `..` taking off the name before it, as a script's paths from its own
+/// folder have them (`../../../content/…`): the document set knows a file by one path. After a link, `..` is the
+/// folder above the one it leads to, as the system has it.
+fn tidy(path: &Path) -> PathBuf {
+    let mut tidied = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if tidied.file_name().is_some() => {
+                if tidied.is_symlink()
+                    && let Ok(led_to) = tidied.canonicalize()
+                {
+                    tidied = led_to;
+                }
+                tidied.pop();
+            }
+            // Nothing's above the root.
+            Component::ParentDir if tidied.has_root() => {}
+            other => tidied.push(other),
+        }
+    }
+    tidied
+}
+
+/// `path` as a look under the roots names the same file, so a row names one file once: absolute, with no `..`.
+pub(crate) fn as_listed(path: &Path) -> PathBuf {
+    tidy(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()))
 }
 
 /// `path` from `folder`, both absolute, or `path` as it is if they share no root.
@@ -1226,5 +1264,54 @@ mod tests {
         let relative = Script::new(vec![Command::Open("relative.moves.ron".into())]);
         let written = relative.relative_to(&Path::new("target").join("session.commands.ron"));
         assert_eq!(written.commands, [Command::Open(Path::new("..").join("relative.moves.ron"))]);
+    }
+
+    /// `--record ../out/s.commands.ron` writes beside the working folder, and its paths climb from there.
+    #[test]
+    fn a_recording_beside_the_working_folder_names_its_documents_from_there() {
+        let repo = std::env::temp_dir().join("work").join("repo");
+        let script = Script::new(vec![Command::Open(repo.join("content").join("a.zone.ron"))]);
+        let written = script.relative_to(&repo.join("..").join("out").join("session.commands.ron"));
+        assert_eq!(
+            written.commands,
+            [Command::Open(Path::new("..").join("repo").join("content").join("a.zone.ron"))]
+        );
+    }
+
+    /// `..` after a link climbs out of the folder it leads to, not the one that holds it, which has a file of the
+    /// same name here: a recording names the first, whether the link is in a document's path or its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_climbs_out_of_a_linked_folder_leads_where_the_system_has_it() {
+        let work = std::env::temp_dir().join(format!("sapphire_editor_climbs_{}", std::process::id()));
+        std::fs::create_dir_all(work.join("deep").join("real")).expect("folders");
+        let work = work.canonicalize().expect("there");
+        std::os::unix::fs::symlink(Path::new("deep").join("real"), work.join("link")).expect("a link");
+        let (beside, above) = (work.join("a.moves.ron"), work.join("deep").join("a.moves.ron"));
+        for path in [&beside, &above] {
+            std::fs::write(path, "").expect("a file");
+        }
+        let climbs = work.join("link").join("..").join("a.moves.ron");
+        let listed = as_listed(&climbs);
+        let recorded = |document: &Path, folder: &str| {
+            let script = Script::new(vec![Command::Open(document.to_owned())]);
+            script.relative_to(&work.join(folder).join("session.commands.ron")).commands.remove(0)
+        };
+        let from_out = recorded(&climbs, "out");
+        let from_link = recorded(&beside, "link");
+        let _ = std::fs::remove_dir_all(&work);
+        assert_eq!(listed, above);
+        assert_eq!(from_out, Command::Open(Path::new("..").join("deep").join("a.moves.ron")));
+        assert_eq!(from_link, Command::Open(beside));
+        assert_eq!(as_listed(Path::new("/../a.moves.ron")), Path::new("/a.moves.ron"));
+    }
+
+    /// A folder's name needn't be UTF-8 on Linux: recording a document there never takes the editor down.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_on_a_path_that_is_not_utf8_still_writes() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/caf\xe9")).join("a.moves.ron");
+        assert_eq!(Command::Open(path).to_text(), "Open(\"/caf\u{fffd}/a.moves.ron\")");
     }
 }

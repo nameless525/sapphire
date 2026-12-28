@@ -253,6 +253,19 @@ impl Sidecars {
         new
     }
 
+    /// Takes out a file just deleted with its sidecar. Says whether this look held either.
+    pub(crate) fn forget(&mut self, source: &Path) -> bool {
+        let sidecar = sidecar_path(source);
+        let mut held = self.documents.remove(source).is_some();
+        self.claims.retain(|_, claims| {
+            let before = claims.len();
+            claims.retain(|claim| *claim != sidecar);
+            held |= claims.len() != before;
+            !claims.is_empty()
+        });
+        held
+    }
+
     /// Whether this look already holds `sidecar` claiming `id`, so [`Self::note`] would add nothing.
     #[must_use]
     pub fn holds_claim(&self, sidecar: &Path, id: AssetId) -> bool {

@@ -73,8 +73,9 @@ impl Editor {
     /// the entry the field is of, where it's of one (M6 T9b), so the viewport's mark, the gizmo and the zone pane's
     /// row are on it too: the entry, by its key, not a part of it such as a probe's box.
     pub(super) fn select_field(&mut self, picked: &Picked) {
-        if !self.can_select() {
-            return;
+        // Typed in the document this leaves, so it goes in there first, or the field it's in would take the editor back.
+        if !self.take_typed() {
+            return self.refuse("fix or drop the typed value before going to another field");
         }
         let written = match picked.path.parse::<PropertyPath>() {
             Ok(path) => path,
@@ -109,7 +110,17 @@ impl Editor {
         let zone = (entry.as_ref())
             .and_then(|_| sapphire_document::zone::zone_of(&self.documents, id))
             .filter(|zone| *zone != id);
-        self.go_to(zone.unwrap_or(id));
+        if matches!(walked, Some(Err(_))) && self.current != Some(id) {
+            // Refused below, so what a recording keeps is an `Open` of where it went: it does what that does, moves put
+            // on the timeline among it. A graph's layout alone is no kind to open, so there it goes nowhere.
+            if let Some(path) = self.documents.path(id).map(Path::to_owned)
+                && !sapphire_document::graph_layout::is_layout(&path)
+            {
+                self.open(&path);
+            }
+        } else {
+            self.go_to(zone.unwrap_or(id));
+        }
         self.graph_select_field(id, &picked.path);
         if zone.is_none() {
             self.shell.open(crate::shell::Pane::Properties);

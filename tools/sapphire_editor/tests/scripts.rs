@@ -17,7 +17,7 @@ use sapphire_assets::cue::{Bus, Cue};
 use sapphire_assets::mix::Mix;
 use sapphire_editor::audio::Picked;
 use sapphire_editor::capture;
-use sapphire_editor::commands::{Command, SCRIPT_SUFFIX, Script};
+use sapphire_editor::commands::{Command, Picked as Field, SCRIPT_SUFFIX, Script};
 use sapphire_editor::link::Pushed;
 use sapphire_editor::screen::{Aspect, StandIn};
 use sapphire_editor::shell::Pane;
@@ -488,6 +488,24 @@ mod ui {
         assert!(!editor.current().expect("a file").is_dirty());
     }
 
+    /// Commands name lengths, not places, so what the kittest holds still is only the drag's last length here.
+    #[test]
+    fn a_moves_end_held_still_stays_under_the_pointer() {
+        let dir = TestDir::new("move_end");
+        let path = dir.write("player.moves.ron", PLAYER);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("drag"), SetPhases(mv: 0, startup: 7, active: 4, recovery: 20),
+                SetPhases(mv: 0, startup: 7, active: 4, recovery: 17), End"#,
+        );
+        let shorter = hand_edit(PLAYER, "light_1", "recovery: 23,", "recovery: 17,");
+        assert_same(&text_of(&editor), &shorter, "let go");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PLAYER, "one undo");
+    }
+
     #[test]
     fn a_refusal_shows_its_move_and_track_and_keeps_the_state() {
         let dir = TestDir::new("refusal");
@@ -547,6 +565,23 @@ mod ui {
         assert_same(&text_of(&editor), &hand_edit(PLAYER, "light_1", "to: 11,", "to: 16,"), "the drag's end");
         run(&mut editor, &dir, "Undo");
         assert_same(&text_of(&editor), PLAYER, "one undo for the rest of the drag");
+    }
+
+    /// A move made shorter under the playhead brings it back to the move's last tick, where it plays from too.
+    #[test]
+    fn a_move_made_shorter_keeps_the_playhead_on_it() {
+        let dir = TestDir::new("shorter");
+        let path = dir.write("warrior.moves.ron", WARRIOR);
+        let mut editor = editor(&dir, Some(&path));
+        let ticks = parse(WARRIOR).moves.iter().find(|mv| mv.name == "swipe").expect("there").ticks();
+        run(&mut editor, &dir, &format!(r#"SelectMove("swipe"), Tick({})"#, ticks - 1));
+        assert_eq!(editor.tick(), ticks - 1);
+        let shorter = hand_edit(WARRIOR, "swipe", "recovery: 31", "recovery: 21");
+        let shorter = hand_edit(&shorter, "swipe", "(from: 46, to: 60,", "(from: 46, to: 50,");
+        fs::write(&path, &shorter).expect("written outside");
+        poll_until(&mut editor, "the shorter move", |editor| text_of(editor) == shorter);
+        assert_eq!(editor.tick(), ticks - 11, "the last tick there is");
+        assert_eq!(editor.play_from(), ticks - 11);
     }
 
     #[test]
@@ -978,6 +1013,128 @@ mod ui {
         assert_same(&file(&path), SLICE, "nothing was saved");
     }
 
+    /// Undo with a value in its field the text won't have lets go of that alone, which a script says as `DropTyped`:
+    /// the edit before it stays.
+    #[test]
+    fn a_command_waiting_on_a_refused_value_isnt_recorded() {
+        let dir = TestDir::new("typed_waits");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, &format!("Select(Some({FIRST_CUE})), Nudge(1)"));
+        let nudged = text_of(&editor);
+        refused(&mut editor, &format!(r#"SetValue(entry: {FIRST_CUE}, path: "name", value: "\"half")"#));
+        run(&mut editor, &dir, "DropTyped");
+        assert_same(&text_of(&editor), &nudged, "the nudge stays");
+    }
+
+    /// The slice with a line out of the first move's cues.
+    fn without_the_first_cue(text: &str) -> String {
+        text.replacen("                    (name: \"swing_windup\", at: 0),\n", "", 1)
+    }
+
+    /// What's selected on the timeline is an entry, not a place in a list: a cue someone else puts ahead of it, or
+    /// a move taken out ahead of its own, doesn't hand Delete another.
+    #[test]
+    fn a_timeline_selection_stays_on_its_entry_as_the_lists_shift() {
+        let dir = TestDir::new("timeline_follow");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, &format!("Select(Some({FIRST_CUE}))"));
+        let first = r#"(name: "swing_windup", at: 0),"#;
+        let ahead =
+            SLICE.replacen(first, &format!("(name: \"whoosh\", at: 0),\n                    {first}"), 1);
+        fs::write(&path, &ahead).expect("someone else's save");
+        editor.poll(100.0);
+        assert_same(&text_of(&editor), &ahead, "taken from the disk");
+        run(&mut editor, &dir, "Delete");
+        assert_same(&text_of(&editor), &without_the_first_cue(&ahead), "the cue that was selected");
+        assert!(editor.selected_entry().is_none());
+
+        run(&mut editor, &dir, r#"SelectMove("light_2"), RemoveEntry("moves[0]")"#);
+        assert_eq!(editor.selected_move_name(), Some("light_2"));
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(editor.selected_move_name(), Some("light_2"));
+
+        // The selected one itself taken out: nothing's selected, rather than what took its place.
+        run(
+            &mut editor,
+            &dir,
+            &format!(r#"SelectMove("light_1"), Select(Some({FIRST_CUE})), RemoveEntry("moves[0].cues[0]")"#),
+        );
+        assert!(editor.selected_entry().is_none());
+    }
+
+    /// The selected cue changed on disk and put after the next one: that one, now in its place, isn't selected.
+    #[test]
+    fn a_cue_moved_and_changed_on_disk_doesnt_leave_the_next_one_selected() {
+        let dir = TestDir::new("timeline_reordered");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, &format!("Select(Some({FIRST_CUE}))"));
+        let (first, next) = ("(name: \"swing_windup\", at: 0),", "(name: \"swing\", at: 5),");
+        let between = "\n                    ";
+        let sorted = SLICE.replacen(
+            &format!("{first}{between}{next}"),
+            &format!("{next}{between}(name: \"swing_windup\", at: 9),"),
+            1,
+        );
+        assert_ne!(sorted, SLICE);
+        fs::write(&path, &sorted).expect("someone else's save");
+        editor.poll(100.0);
+        assert_same(&text_of(&editor), &sorted, "taken from the disk");
+        run(&mut editor, &dir, "Delete");
+        assert_same(&text_of(&editor), &sorted, "the next cue is still there");
+    }
+
+    #[test]
+    fn a_cue_deleted_in_the_middle_of_its_drag_takes_the_drag_with_it() {
+        let dir = TestDir::new("drag_delete");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Select(Some({FIRST_CUE})), Begin("move cues swing_windup"),
+                SetInstant(entry: {FIRST_CUE}, at: 2), Tick(2), Delete, End"#
+            ),
+        );
+        assert_same(&text_of(&editor), &without_the_first_cue(SLICE), "the cue is gone, the other as it was");
+    }
+
+    #[test]
+    fn a_cue_deleted_in_the_middle_of_its_drag_leaves_its_twin_alone() {
+        let dir = TestDir::new("drag_delete_twin");
+        let twins = SLICE.replacen(CUE_NAME, "\"swing\"", 1);
+        let path = dir.write("slice.moves.ron", &twins);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Select(Some({FIRST_CUE})), Begin("move cues swing"), SetInstant(entry: {FIRST_CUE}, at: 5),
+                Tick(5), Delete, End"#
+            ),
+        );
+        let gone = twins.replacen("                    (name: \"swing\", at: 0),\n", "", 1);
+        assert_same(&text_of(&editor), &gone, "one is gone, the other as it was");
+    }
+
+    #[test]
+    fn a_move_redone_away_in_the_middle_of_a_phase_drag_takes_the_drag_with_it() {
+        let dir = TestDir::new("phase_drag_redo");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"RemoveEntry("moves[0]")"#);
+        let without = text_of(&editor);
+        run(
+            &mut editor,
+            &dir,
+            r#"Undo, SelectMove("light_1"), Begin("move startup end of light_1"), Redo, End"#,
+        );
+        assert_same(&text_of(&editor), &without, "the move is gone, the next one as it is");
+    }
+
     #[test]
     fn a_fields_typing_is_one_step_of_undo() {
         let dir = TestDir::new("typed_undo");
@@ -1011,6 +1168,23 @@ mod ui {
         assert_same(&file(&path), &elsewhere, "nothing's lost");
         assert_same(&text_of(&editor), &typed(), "and neither is what was typed");
         assert!(editor.current().expect("a file").conflict().is_some());
+    }
+
+    /// In commands nothing's half typed: the name set again goes on the file's text after the first one has.
+    #[test]
+    fn mine_on_top_of_the_files_keeps_what_is_being_typed() {
+        let again = "\"typed_again\"";
+        let dir = TestDir::new("typed_on_top");
+        let path = dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, &type_name(TYPED_NAME));
+        let elsewhere = SLICE.replacen("startup: 5", "startup: 6", 1);
+        fs::write(&path, &elsewhere).expect("someone else's save");
+        refused(&mut editor, "SaveAndPush");
+        assert!(editor.current().expect("a file").conflict().is_some());
+        run(&mut editor, &dir, &format!("{} MineOnTop", type_name(again)));
+        assert_same(&text_of(&editor), &elsewhere.replacen(CUE_NAME, again, 1), "both sides' edits");
+        assert!(editor.current().expect("a file").conflict().is_none());
     }
 
     #[test]
@@ -1436,6 +1610,28 @@ mod panes {
         assert_same(&text_of(&editor), CUE, "the text");
     }
 
+    /// A script's typing is `SetProperty`, in the document it's typed in; a field picked in another goes to that one.
+    #[test]
+    fn a_field_picked_elsewhere_while_typing_is_gone_to() {
+        let dir = TestDir::new("typed_then_picked");
+        let path = dir.write("hit_heavy.cue.ron", CUE);
+        dir.write("player.moves.ron", PLAYER);
+        let mut editor = editor(&dir, Some(&path));
+        let (first_sound, other) =
+            ("\"777260c4-e322-4f49-9a56-69565c28b7a0\"", "\"11111111-2222-4333-8444-555555555555\"");
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"SetProperty(path: "play[0].of[0][0]", value: {other:?}),
+                SelectField((document: "player.moves.ron", path: "moves[0].startup"))"#
+            ),
+        );
+        assert_eq!(editor.current().expect("a document").file_name(), "player.moves.ron");
+        run(&mut editor, &dir, r#"Open("hit_heavy.cue.ron")"#);
+        assert_same(&text_of(&editor), &CUE.replacen(first_sound, other, 1), "what was typed went in");
+    }
+
     #[test]
     fn a_capture_of_the_panes_reads() {
         let dir = TestDir::new("capture");
@@ -1752,6 +1948,28 @@ mod panes {
         run(&mut editor, &dir, r#"Open("yard.zone.ron"), Open("empty.colliders.ron")"#);
         assert_eq!(editor.current().expect("colliders").file_name(), "empty.colliders.ron");
         assert!(editor.where_used().is_none());
+    }
+
+    #[test]
+    fn typing_in_a_shared_field_goes_to_its_document() {
+        let dir = TestDir::new("shared_typed_elsewhere");
+        let path = dir.write("yard.zone.ron", YARD);
+        dir.write("yard.colliders.ron", YARD_COLLIDERS);
+        dir.write("yard.colliders.ron.meta", YARD_COLLIDERS_META);
+        dir.write("hit_heavy.cue.ron", CUE);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"SelectObjects([
+            (document: "yard.zone.ron", path: "placements[0]"),
+            (document: "yard.zone.ron", path: "placements[1]"),
+        ]), Open("hit_heavy.cue.ron"), Open("yard.zone.ron"), SetShared(path: "at[1]", value: "9.0")"#,
+        );
+        assert_eq!(editor.current().expect("a document").file_name(), "yard.zone.ron");
+        assert!(text_of(&editor).contains("(-6.0, 9.0, -6.0)"));
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), YARD, "undone");
     }
 
     #[test]
@@ -2377,6 +2595,61 @@ mod panes {
         assert_eq!(editor.current().expect("the rigs").document().history(), (0, 0), "no step");
     }
 
+    /// The kittest's lost focus is `End`: what was dragged by then is one step, and nothing after it is.
+    #[test]
+    fn an_effect_curves_key_is_let_go_when_the_focus_goes() {
+        let dir = TestDir::new("curve_focus");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("move a curve's key"), MoveCurveKey({SIZE}, key: 1, at: 0.4, value: [0.2]), End"#
+            ),
+        );
+        assert_ne!(text_of(&editor), EFFECTS, "dragged");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "one step");
+    }
+
+    /// The kittest's lost focus is `End`, as for an effects curve's key.
+    #[test]
+    fn a_weather_key_is_let_go_when_the_focus_goes() {
+        let dir = TestDir::new("weather_focus");
+        let path = dir.write("w/presets.weather.ron", PRESETS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("move a key"), SetProperty(path: "states[1].look?.keys[2].time", value: "13.0"), End"#,
+        );
+        assert_ne!(text_of(&editor), PRESETS, "dragged");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PRESETS, "one step");
+    }
+
+    /// A repository's first cook, made after a save found none, is the one the next save remakes, whatever is open:
+    /// here a zone, with no moves on the timeline.
+    #[test]
+    fn a_first_cook_made_after_a_save_is_found_and_remade() {
+        let dir = TestDir::new("first_cook");
+        let path = dir.write("content/yard.zone.ron", YARD);
+        let mut editor = Editor::new(Options {
+            file: Some(path.clone()),
+            content: None,
+            link: Some("127.0.0.1:9".parse().expect("an address")),
+            pipeline: Some(path.with_file_name("no_pipeline")),
+            game: None,
+        });
+        run(&mut editor, &dir, r#"SetProperty(path: "grid.cell_size", value: "8.0"), Save"#);
+        assert!(editor.cook_stats().is_none(), "there's none yet");
+        fs::create_dir_all(dir.0.join("target/content/editor")).expect("a first cook's folder");
+        editor.poll(10.0);
+        run(&mut editor, &dir, r#"SetProperty(path: "grid.cell_size", value: "16.0"), Save"#);
+        assert!(editor.cook_stats().is_some(), "the save asked for a cook");
+    }
+
     /// The kittest's Escape is `Cancel`: the drag's writes are taken back with no step, and nothing is held after.
     #[test]
     fn escape_mid_drag_takes_a_days_key_back() {
@@ -2492,6 +2765,53 @@ mod panes {
         assert_eq!(skin_day(&editor)[1].color, "#a0b0c0".parse().expect("a color"));
         run(&mut editor, &dir, "Undo");
         assert_same(&text_of(&editor), CHARACTER_RAMP, "one step of undo");
+    }
+
+    /// The document's side of the kittest of this name: Escape is `Cancel`, and what isn't a colour is refused.
+    #[test]
+    fn a_colour_typed_as_hex_goes_at_escape_and_into_a_save() {
+        let dir = TestDir::new("hex_typed");
+        let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+        let mut editor = editor(&dir, Some(&path));
+        let typed = |hex: &str| {
+            let path = format!("{SKIN_DAY}[1].color");
+            Command::SetProperty { path, value: format!("\"{hex}\"") }.to_text()
+        };
+        let set = format!(r#"Begin("recolor"), {}"#, typed("#a0b0c0"));
+        run(&mut editor, &dir, &format!("{set}, Cancel"));
+        assert_same(&text_of(&editor), CHARACTER_RAMP, "taken back");
+        assert!(!editor.is_dirty());
+        run(&mut editor, &dir, &format!("{set}, End, Save"));
+        let saved = file(&path);
+        assert!(saved.contains("#a0b0c0"), "{saved}");
+        assert_same(&text_of(&editor), &saved, "saved");
+        refused(&mut editor, &typed("#a0b0"));
+        assert_same(&text_of(&editor), &saved, "it's no colour");
+        assert!(!editor.is_dirty());
+    }
+
+    /// In commands the colour is a step before the stop's: the list written has it.
+    #[test]
+    fn a_stop_added_keeps_the_colour_being_typed() {
+        let dir = TestDir::new("hex_then_stop");
+        let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+        let mut editor = editor(&dir, Some(&path));
+        let set =
+            |path: String, value: &str| Command::SetProperty { path, value: value.to_owned() }.to_text();
+        run(&mut editor, &dir, &set(format!("{SKIN_DAY}[1].color"), "\"#a0b0c0\""));
+        let recoloured = text_of(&editor);
+        let mut stops = skin_day(&editor);
+        stops.insert(2, sapphire_assets::ramp::ColorStop { at: 0.85, ..stops[1] });
+        let spelled: Vec<String> = stops
+            .iter()
+            .map(|stop| format!("(at: {:?}, color: \"{}\", interpolation: None)", stop.at, stop.color))
+            .collect();
+        run(&mut editor, &dir, &set(SKIN_DAY.to_owned(), &format!("[{}]", spelled.join(", "))));
+        assert_eq!(skin_day(&editor), stops);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &recoloured, "the stop is a step of its own");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), CHARACTER_RAMP, "and the colour one before it");
     }
 
     /// The document's side of the kittest of this name: two stops a thousandth apart are each recoloured alone, a
@@ -2626,6 +2946,10 @@ mod panes {
         assert!(
             matches!(editor.audio_picked(), Some(Picked::Bus(bus)) if bus.name == "sfx" && bus.cues.len() == 1)
         );
+        // As a recording kept in a folder beside the cue's names it.
+        run(&mut editor, &dir, r#"SelectAudio(Cue("a/../a/hit_heavy.cue.ron"))"#);
+        assert!(matches!(editor.audio_picked(), Some(Picked::Cue(cue)) if cue.path == heavy));
+        run(&mut editor, &dir, r#"SelectAudio(Bus("sfx"))"#);
         assert!(refused(&mut editor, r#"SelectAudio(Bus("sfx/nowhere"))"#).contains("sfx/nowhere"));
         // A pick the list doesn't hold as a cue is refused, and the bus stays picked.
         dir.write("a/player.moves.ron", PLAYER);
@@ -3332,6 +3656,23 @@ mod panes {
         assert_eq!(editor.current().expect("layout").document().history().1, 1);
     }
 
+    /// A layout opens with its graph and can't be opened alone, so a recording couldn't say a refusal went to one: it
+    /// stays on the document it was on.
+    #[test]
+    fn a_refused_field_of_a_layout_stays_on_the_current_document() {
+        let dir = TestDir::new("graph_layout_field");
+        let mut editor = on_pair(&dir);
+        let node = r#"("machines[\"locomotion\"].states[\"air\"]", (300.0, 40.5))"#;
+        run(&mut editor, &dir, &format!(r#"GraphMove([{node}]), Open("pair.animgraph.ron")"#));
+        editor.record_to(dir.0.join(format!("session{SCRIPT_SUFFIX}")));
+        let kept = editor.recorded().expect("recording").commands.len();
+        let document = dir.0.join("pair.animgraph.layout.ron");
+        let gone = Field { document, path: "no_such_field".to_owned() };
+        editor.run(Command::SelectField(gone)).expect_err("no such field");
+        assert_eq!(editor.current().expect("a document").file_name(), "pair.animgraph.ron");
+        assert_eq!(editor.recorded().expect("recording").commands.len(), kept);
+    }
+
     #[test]
     fn a_closed_layout_is_opened_again_for_the_next_move() {
         let dir = TestDir::new("graph_closed_layout");
@@ -3634,6 +3975,32 @@ mod panes {
         assert_eq!(library.effects()[0].emitters[0].forces[0], sapphire_vfx::Force::LimitSpeed { max: 4.0 });
         run(&mut editor, &dir, "Undo, Undo, Undo");
         assert_same(&text_of(&editor), EFFECTS, "a step each");
+    }
+
+    /// In commands the emitter typed is a step before the event's: the list written has it.
+    #[test]
+    fn an_event_added_keeps_the_emitter_being_typed() {
+        let dir = TestDir::new("typed_then_event");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let read =
+            |editor: &Editor| sapphire_vfx::EffectLibrary::from_ron(&text_of(editor)).expect("it reads");
+        let at = read(&editor).names().position(|name| name == "debris_splash").expect("the splash");
+        let events = format!("effects[{at}].emitters[0].events");
+        let set =
+            |path: String, value: &str| Command::SetProperty { path, value: value.to_owned() }.to_text();
+        run(&mut editor, &dir, &set(format!("{events}[0].emitter"), "\"dust\""));
+        let typed = text_of(&editor);
+        let list = r#"[(on: Birth, emitter: "dust", inherit: 0.0), (on: Collide, emitter: "dust", inherit: 0.15), (on: Death, emitter: "flash", inherit: 0.0)]"#;
+        run(&mut editor, &dir, &set(events, list));
+        let library = read(&editor);
+        let fired: Vec<&str> =
+            library.effects()[at].emitters[0].events.iter().map(|event| event.emitter.as_str()).collect();
+        assert_eq!(fired, ["dust", "dust", "flash"]);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &typed, "a step of its own");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "and the typed one before it");
     }
 
     /// What the effects pane's "Meets the ground" and "Ends where it lands" send, a step each (M6 N12).
@@ -3983,6 +4350,31 @@ mod panes {
         assert_eq!(cold(&mut editor), old, "the open dirty library wins");
     }
 
+    /// The look of the volume the scrub stands in, read from its file while it isn't open, is read again once that
+    /// changes: broken it's said, and mended the refusal goes.
+    #[test]
+    fn a_closed_volume_look_follows_its_file() {
+        let dir = TestDir::new("closed_volume_look");
+        let mut editor = editor(&dir, Some(&weather_day(&dir)));
+        run(&mut editor, &dir, r#"WeatherStand(Some("cave"))"#);
+        let exposure = |editor: &mut Editor| {
+            let scrubbed = editor.weather_scrub().expect("a scrub").ok()?;
+            Some(scrubbed.over.as_ref().expect("the cave").1.keys()[0].exposure.expect("its exposure"))
+        };
+        assert_eq!(exposure(&mut editor), Some(1.2));
+        let changed = CAVE_DAY.replacen("exposure: 1.2", "exposure: 0.5", 1);
+        assert_ne!(changed, CAVE_DAY);
+        let path = dir.write("w/cave_day.ron", &changed);
+        editor.poll(10.0);
+        assert_eq!(exposure(&mut editor), Some(0.5), "changed on disk");
+        fs::write(&path, "incomplete").expect("a broken look");
+        editor.poll(20.0);
+        assert_eq!(exposure(&mut editor), None, "it doesn't read");
+        fs::write(&path, CAVE_DAY).expect("the look mended");
+        editor.poll(30.0);
+        assert_eq!(exposure(&mut editor), Some(1.2), "mended");
+    }
+
     #[test]
     fn weather_replay_follows_the_last_zone_even_without_pane_draws() {
         for reverse in [false, true] {
@@ -4098,6 +4490,23 @@ mod panes {
         assert_same(&text_of(&editor), &added, "the move, one step");
         run(&mut editor, &dir, "Undo");
         assert_same(&text_of(&editor), WEATHER_DAY, "the region, another");
+    }
+
+    /// The twin of the stand that's gone: the scrub fails with the words the pane shows.
+    #[test]
+    fn a_weather_pane_standing_nowhere_known_says_so() {
+        let dir = TestDir::new("weather_stand_gone");
+        let mut editor = editor(&dir, Some(&weather_day(&dir)));
+        run(
+            &mut editor,
+            &dir,
+            r#"AddWeatherRegion(name: "region-1", state: "clear", at: (0.0, 0.0, 0.0)), WeatherStand(Some("region-1"))"#,
+        );
+        assert!(editor.weather_scrub().expect("a scrub").is_ok());
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), WEATHER_DAY, "the region");
+        let why = editor.weather_scrub().expect("a scrub").expect_err("no such stand");
+        assert!(why.contains("no matching weather stand called \"region-1\""), "{why}");
     }
 
     #[test]
@@ -4294,6 +4703,28 @@ mod panes {
         assert_same(&text_of(&editor), water_cook::MATERIAL, "one turn");
     }
 
+    /// The kittest's Escape is `Cancel`, after a turn set and saved.
+    #[test]
+    fn a_heading_being_typed_is_an_edit_and_goes_into_a_save() {
+        let dir = TestDir::new("water_heading_saved");
+        let shore = water_cook::Shore::new(&dir.0);
+        let turned = water_cook::MATERIAL.replace("(1.0, 0.0)", "(0.0, 1.0)");
+        let mut editor = water_cook::editor(&shore);
+        let turn = |x: f32, z: f32| {
+            format!(
+                r#"Begin("turn a wave"),
+                SetProperty(path:"waves.gerstner[0].direction[0]",value:"{x:?}"),
+                SetProperty(path:"waves.gerstner[0].direction[1]",value:"{z:?}")"#
+            )
+        };
+        run(&mut editor, &dir, &format!(r#"Open("content/w/pond.material.ron"), {}, Save"#, turn(0.0, 1.0)));
+        assert_same(&file(&shore.material), &turned, "saved");
+        assert!(!editor.is_dirty());
+        run(&mut editor, &dir, &format!("{}, Cancel", turn(0.6, 0.8)));
+        assert_same(&text_of(&editor), &turned, "taken back to the save");
+        assert!(!editor.is_dirty());
+    }
+
     #[test]
     fn the_water_pane_can_start_from_a_dry_zone() {
         let dir = TestDir::new("start_water");
@@ -4387,6 +4818,32 @@ mod panes {
         );
     }
 
+    /// The twin of a picked cell the next cook places nothing in.
+    #[test]
+    fn a_picked_foliage_cell_the_cook_no_longer_has_gives_way_to_its_first() {
+        let dir = TestDir::new("foliage_cell_gone");
+        let (mut editor, grove) = on_the_grove(&dir, true);
+        editor.cook_with(Box::new(foliage_cook::StandIn(grove)));
+        let shown = |editor: &mut Editor| {
+            draw(editor);
+            let trouble = editor.foliage_trouble();
+            let (_, cell, _) = editor.foliage_plan().unwrap_or_else(|| panic!("a plan: {trouble:?}"));
+            [cell.x, cell.z]
+        };
+        run(&mut editor, &dir, "FoliageCell(Some((1, 1)))");
+        assert_eq!(shown(&mut editor), [1, 1]);
+        run(
+            &mut editor,
+            &dir,
+            r#"SetProperty(path: "layers[0].outlines",
+                value: "[[(-40.0, -40.0), (-1.0, -40.0), (-1.0, -1.0), (-40.0, -1.0)]]"), SaveAll"#,
+        );
+        editor.finish_cooks();
+        assert_eq!(shown(&mut editor), [-2, -2], "the cook's first cell");
+        run(&mut editor, &dir, "FoliageCell(Some((-1, -1)))");
+        assert_eq!(shown(&mut editor), [-1, -1]);
+    }
+
     /// The twin of a stroke dragged on the foliage plan: one step across the document and its new tile.
     #[test]
     fn a_stroke_dragged_on_the_foliage_plan_is_one_step_of_undo() {
@@ -4418,6 +4875,36 @@ mod panes {
             r#"FoliageStroke(kind: "birch", from: (0.0, 0.0), to: (1.0, 0.0), radius: 2.0, density: 0)"#,
         );
         assert!(why.contains("`birch` isn't one of the document's kinds"), "{why}");
+    }
+
+    /// The kittest's Escape is `Cancel`, after the stroke.
+    #[test]
+    fn escape_mid_drag_drops_a_foliage_stroke() {
+        let dir = TestDir::new("foliage_escape");
+        let (mut editor, _grove) = on_the_grove(&dir, true);
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("paint foliage"),
+            FoliageStroke(kind: "oak", from: (8.0, 16.0), to: (24.0, 16.0), radius: 4.0, density: 0), Cancel"#,
+        );
+        assert_same(&text_of(&editor), foliage_cook::GROVE, "taken back");
+        assert!(!editor.is_dirty());
+    }
+
+    /// The kittest's dropped dab sends nothing; its click is a stroke that stays where it starts, one step.
+    #[test]
+    fn escape_before_a_foliage_clicks_release_drops_its_dab() {
+        let dir = TestDir::new("foliage_escape_click");
+        let (mut editor, _grove) = on_the_grove(&dir, true);
+        run(
+            &mut editor,
+            &dir,
+            r#"FoliageStroke(kind: "oak", from: (16.0, 16.0), to: (16.0, 16.0), radius: 4.0, density: 0)"#,
+        );
+        assert_ne!(text_of(&editor), foliage_cook::GROVE, "dabbed");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), foliage_cook::GROVE, "one step");
     }
 
     /// The twin of a stroke of grass dragged on the foliage plan (M6 G8): the cover's, one step.
@@ -4926,6 +5413,7 @@ mod docking {
 /// What a person does in a window, kept by `--record` while kittest input drives the editor, and replayed by the
 /// binary's `--run`: the same bytes saved, and the same frame drawn.
 mod recorded {
+    use super::zone_ids::POSTS;
     use super::*;
 
     fn focused_field<'a>(harness: &'a Harness<'static, Editor>) -> egui_kittest::Node<'a> {
@@ -4957,6 +5445,153 @@ mod recorded {
         }
         harness.drop_at(to);
         harness.run_steps(3);
+    }
+
+    /// Every command a session kept, run on a second editor over documents of the same names in `again`.
+    fn replayed(session: &Editor, again: &TestDir) -> Editor {
+        let script = session.recorded().expect("recording").clone();
+        let kept = again.0.join(format!("session{SCRIPT_SUFFIX}"));
+        let from = session.current().expect("a document").path().parent().expect("its folder").to_owned();
+        fs::write(&kept, script.relative_to(&from.join(kept.file_name().expect("a name"))).to_text())
+            .expect("the recording");
+        let mut editor = editor(again, None);
+        editor.run_script(&Script::read(&kept).expect("it reads")).unwrap_or_else(|error| panic!("{error}"));
+        editor
+    }
+
+    /// A refused command isn't recorded, so it can't leave the session on another document unsaid: an edit after it
+    /// would be of one document here and of another when played back.
+    #[test]
+    fn a_refused_command_leaves_a_recording_on_the_sessions_document() {
+        let (session, again) = (TestDir::new("refused_current"), TestDir::new("refused_current_again"));
+        for dir in [&session, &again] {
+            dir.write("slice.moves.ron", SLICE);
+            dir.write("a_day.ron", LOOKDEV_DAY);
+        }
+        let mut live = editor(&session, Some(&session.0.join("slice.moves.ron")));
+        live.run(Command::Open(session.0.join("a_day.ron"))).expect("a day");
+        live.record_to(session.0.join(format!("session{SCRIPT_SUFFIX}")));
+
+        // An entry the timeline hasn't got: the day is still what's edited and saved.
+        refused(&mut live, "SetInstant(entry: (mv: 0, track: Cues, index: 99), at: 3)");
+        assert_eq!(live.current().expect("a document").file_name(), "a_day.ron");
+        // A field the moves haven't got: the row that names it goes to them all the same, and the recording says so.
+        let gone =
+            Field { document: session.0.join("slice.moves.ron"), path: "moves[0].no_such_field".to_owned() };
+        live.run(Command::SelectField(gone)).expect_err("no such field");
+        assert_eq!(live.current().expect("a document").file_name(), "slice.moves.ron");
+        run(&mut live, &session, r#"SetProperty(path: "moves[0].startup", value: "6")"#);
+
+        let replay = replayed(&live, &again);
+        assert_eq!(replay.current().expect("a document").file_name(), "slice.moves.ron");
+        assert_same(&text_of(&replay), &text_of(&live), "the edit, on the same document");
+    }
+
+    /// Going to moves that aren't the ones on the timeline is kept as opening them, which puts them on it, so a
+    /// refusal that went there has done that too: what the timeline edits next is of the same moves in both.
+    #[test]
+    fn a_refused_field_of_other_moves_puts_them_on_the_timeline_as_its_recording_does() {
+        let (session, again) = (TestDir::new("refused_moves"), TestDir::new("refused_moves_again"));
+        for dir in [&session, &again] {
+            dir.write("one.moves.ron", SLICE);
+            dir.write("two.moves.ron", SLICE);
+        }
+        let mut live = editor(&session, Some(&session.0.join("one.moves.ron")));
+        live.run(Command::Open(session.0.join("two.moves.ron"))).expect("the other moves");
+        live.record_to(session.0.join(format!("session{SCRIPT_SUFFIX}")));
+        let gone =
+            Field { document: session.0.join("one.moves.ron"), path: "moves[0].no_such_field".to_owned() };
+        live.run(Command::SelectField(gone)).expect_err("no such field");
+        run(&mut live, &session, &format!("SetInstant(entry: {FIRST_CUE}, at: 3)"));
+
+        let mut replay = replayed(&live, &again);
+        for name in ["one.moves.ron", "two.moves.ron"] {
+            live.run(Command::Open(session.0.join(name))).expect("open");
+            replay.run(Command::Open(again.0.join(name))).expect("open");
+            assert_same(&text_of(&replay), &text_of(&live), name);
+        }
+    }
+
+    /// The commands that select the first placement of each of two zones, written to `dir`, the first one current.
+    fn two_zones(dir: &TestDir) -> String {
+        let pick = |name: &str| format!(r#"(document: "{name}", path: "placements[0]")"#);
+        dir.write("one.zone.ron", POSTS);
+        dir.write("two.zone.ron", POSTS);
+        format!(
+            r#"Open("two.zone.ron"), Open("one.zone.ron"), SelectObjects([{}, {}])"#,
+            pick("one.zone.ron"),
+            pick("two.zone.ron")
+        )
+    }
+
+    /// An edit of what's selected is the current document's edit, though another document was opened since: an undo
+    /// right after it takes it back.
+    #[test]
+    fn a_shared_edit_goes_to_a_document_it_edited() {
+        let dir = TestDir::new("shared_elsewhere");
+        let select = two_zones(&dir);
+        dir.write("slice.moves.ron", SLICE);
+        let mut editor = editor(&dir, None);
+        run(&mut editor, &dir, &format!(r#"{select}, Open("slice.moves.ron")"#));
+        run(&mut editor, &dir, r#"SetShared(path: "at[1]", value: "9.0")"#);
+        assert!(text_of(&editor).contains("(-6.0, 9.0, -6.0)"), "one of the zones is current");
+        run(&mut editor, &dir, "Undo");
+        for name in ["one.zone.ron", "two.zone.ron"] {
+            run(&mut editor, &dir, &format!(r#"Open("{name}")"#));
+            assert_same(&text_of(&editor), POSTS, name);
+        }
+    }
+
+    /// A zone's layer has its undo with its zone, which stays the current one when an object of the layer's is edited.
+    #[test]
+    fn a_shared_edit_in_a_layer_leaves_its_zone_current() {
+        let dir = TestDir::new("shared_layer");
+        let layer = r#"(
+    type: "sapphire::zone::ZoneLayer",
+    version: 1,
+    data: (
+        placements: [(id: "gate", prefab: "1ff3290e-5fa9-4f61-b891-2ca6d76b285f", at: (6.0, 0.0, 0.0))],
+    ),
+)
+"#;
+        dir.write("dress.zonelayer.ron", layer);
+        let grid = "        grid: (cell_size: 16.0),\n";
+        let zone = POSTS.replacen(grid, &format!("{grid}        layers: [\"./dress.zonelayer.ron\"],\n"), 1);
+        let path = dir.write("posts.zone.ron", &zone);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"SelectObjects([(document: "dress.zonelayer.ron", path: "placements[0]")]),
+            SetShared(path: "at[1]", value: "9.0")"#,
+        );
+        assert_eq!(editor.current().expect("a document").file_name(), "posts.zone.ron");
+        run(&mut editor, &dir, "Undo, SaveAll");
+        assert_same(&file(&dir.0.join("dress.zonelayer.ron")), layer, "taken back from the zone");
+    }
+
+    /// A step of two documents undone in one, the other closed since, is said and is done: a script goes on past it,
+    /// and a recording has it.
+    #[test]
+    fn a_step_undone_in_one_document_alone_is_recorded() {
+        let (session, again) = (TestDir::new("alone"), TestDir::new("alone_again"));
+        let select = two_zones(&session);
+        two_zones(&again);
+        let mut live = editor(&session, None);
+        live.record_to(session.0.join(format!("session{SCRIPT_SUFFIX}")));
+        run(
+            &mut live,
+            &session,
+            &format!(
+                r#"{select}, SetShared(path: "at[1]", value: "9.0"), SaveAll, Open("two.zone.ron"), Close,
+                Open("one.zone.ron"), Undo"#
+            ),
+        );
+        assert_same(&text_of(&live), POSTS, "undone here");
+        let said = live.notice().expect("it says what it left").text.clone();
+        assert!(said.contains("two.zone.ron"), "{said}");
+        let replay = replayed(&live, &again);
+        assert_same(&text_of(&replay), POSTS, "and in the replay");
     }
 
     #[test]
@@ -5163,7 +5798,7 @@ mod zone_ids {
 
     use super::*;
 
-    const POSTS: &str = r#"(
+    pub(super) const POSTS: &str = r#"(
     type: "sapphire::zone::ZoneDocument",
     version: 2,
     data: (

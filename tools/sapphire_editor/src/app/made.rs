@@ -28,6 +28,7 @@ use sapphire_document::Kind;
 use sapphire_document::identity::Sidecars;
 
 use super::{Editor, Notice};
+use crate::commands::as_listed;
 
 /// A document `New` made this session.
 #[derive(Debug)]
@@ -47,7 +48,7 @@ impl Editor {
             self.refuse("nothing's made until what's being typed is fixed or dropped");
             return;
         }
-        let path = tidy(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
+        let path = as_listed(path);
         let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) else {
             self.refuse(format!("{} isn't a file's path", path.display()));
             return;
@@ -193,7 +194,8 @@ fn names_path(
     layer: bool,
 ) -> Result<bool, String> {
     let same = |at: PathBuf| {
-        tidy(&at) == target || matches!((at.canonicalize(), target.canonicalize()), (Ok(a), Ok(b)) if a == b)
+        as_listed(&at) == target
+            || matches!((at.canonicalize(), target.canonicalize()), (Ok(a), Ok(b)) if a == b)
     };
     match kind {
         Some(Kind::Zone) if layer => {
@@ -225,20 +227,4 @@ fn remove_empty_folders<'a>(folders: impl IntoIterator<Item = &'a PathBuf>) {
     for folder in folders {
         let _ = fs::remove_dir(folder);
     }
-}
-
-/// `path` with each `.` dropped and each `..` taking off the name before it, as a script's paths from its own
-/// folder have them (`../../../content/…`): the document set knows a file by one path.
-fn tidy(path: &Path) -> PathBuf {
-    let mut tidied = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir if tidied.file_name().is_some() => {
-                tidied.pop();
-            }
-            other => tidied.push(other),
-        }
-    }
-    tidied
 }

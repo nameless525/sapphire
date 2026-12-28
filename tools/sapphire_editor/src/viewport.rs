@@ -78,7 +78,7 @@ use game_combat::documents::FightDocuments;
 use game_combat::fight::{Fight, fight_stage};
 use game_ui::screen::{ScreenStack, StackSetup};
 use sapphire_assets::manifest::{self, Manifest};
-use sapphire_assets::ui::UiDocument;
+use sapphire_assets::ui::{UiDocument, UiModel};
 use sapphire_assets::{AssetChange, AssetId};
 use sapphire_controls::CombatControls;
 use sapphire_gameplay::ActorId;
@@ -214,6 +214,13 @@ enum Stood {
 enum Preview {
     Stage(Stood),
     Look(LookView, AssetId, Arc<TownLook>, Option<EffectAt>),
+}
+
+impl Preview {
+    /// The effect's playhead is left out: a stage that failed would be made again each tick it plays.
+    fn look(view: LookView, character: AssetId, look: &Arc<TownLook>, effect: Option<EffectAt>) -> Self {
+        Self::Look(view, character, Arc::clone(look), effect.map(|effect| EffectAt { ticks: 0, ..effect }))
+    }
 }
 
 /// The look-dev stage the look pane shows (M6 T15a), and what it was last handed. Nothing plays on it.
@@ -1081,6 +1088,13 @@ impl GraphSource {
 
 const RELOAD_FAILED: &str = "The preview kept the previous version of ";
 
+/// Whether `at` is on `response`'s widget with no window, menu or popup over it there. egui's `contains_pointer` says so
+/// a few points inside such a window's edge too, and of where the pointer is now rather than where it was pressed.
+pub(crate) fn uncovered(response: &egui::Response, at: egui::Pos2) -> bool {
+    response.interact_rect.contains(at)
+        && response.ctx.layer_id_at(at).is_none_or(|layer| layer == response.layer_id)
+}
+
 impl ViewportPane {
     /// The pilot needs the frame's motion before sizing its key's marks.
     fn take_motion(&mut self) -> Option<(Vec2, f32)> {
@@ -1411,8 +1425,9 @@ pub struct StageView {
     layout_failed: bool,
     /// The stage stood is a foliage document's cell's (M6 G2c).
     fielded: bool,
-    /// The foliage document, cell and cook it draws the plants of.
-    field: Option<(AssetId, CellCoord, u64)>,
+    /// The foliage document, cell and cook it draws the plants of: no cook once the stage has taken another, for the
+    /// cell to be laid out again.
+    field: Option<(AssetId, CellCoord, Option<u64>)>,
     /// What it shows of the plants (M6 G2c): a new one stands the stage again.
     field_view: FieldPreview,
     /// The timeline the stage plays, and the frame it's played to.
@@ -1451,8 +1466,12 @@ pub struct StageView {
 struct ScreenState {
     id: AssetId,
     language: String,
-    document: UiDocument,
+    /// The document it last took or refused, and the model file it read that against: `None` once a cook lands,
+    /// which it's taken again over.
+    taken: Option<(UiDocument, UiModel)>,
     values: Vec<(String, StandIn)>,
+    /// A cook has landed since its strings and fonts were read, which nothing keeps loaded for a remount to swap.
+    stale: bool,
 }
 
 impl StageView {
@@ -1564,9 +1583,7 @@ impl StageView {
         if std::mem::take(&mut pane.stop) || leaving {
             self.end_run(pane);
         }
-        if let Some(request) = pane.play.take() {
-            self.start_run(gpu, content, request, pane);
-        }
+        let refused = pane.play.take().and_then(|request| self.start_run(gpu, content, request, pane).err());
         let Some(wanted) = pane.wanted.take() else {
             // A run behind another tab holds the keys, with its Stop out of reach.
             self.end_run(pane);
@@ -1621,6 +1638,7 @@ impl StageView {
             self.sequenced = None;
         }
         // A run plays what it started on: its stage goes with it, and the next stands on the new cook.
+        let mut taken = Ok(true);
         if self.run.is_none() && self.cooked != cooked {
             if self.stage.is_none() {
                 // A stand that failed may have failed on what this cook made again: it tries again unasked.
@@ -1630,11 +1648,13 @@ impl StageView {
                 // it stands again on the new cook, whose manifest `Content::new` reads.
                 self.stage = None;
                 self.sequenced = None;
-            } else if !self.take_cook(content, pane) {
-                // Keep the current stage and leave this generation pending.
-                return;
+            } else {
+                taken = self.take_cook(content, pane);
             }
-            self.cooked = cooked;
+            // A cook that can't be read yet stays pending: until it's taken, edits show on the one the stage has.
+            if taken == Ok(true) {
+                self.cooked = cooked;
+            }
         }
         if self.stage.is_none() {
             if !self.stood(gpu, content, stood, pane) {
@@ -1661,21 +1681,32 @@ impl StageView {
                 pane.note = Some(format!("The foliage pane's cell isn't drawn: {why}"));
             }
         }
+        // The stage that stood in the run's place, and what it shows, cleared the note of their own.
+        if let Some(why) = refused {
+            pane.note = Some(why);
+        }
         self.look(pane, size);
         self.advance_run(now);
         self.draw_at(gpu, painter, pane, size);
+        match taken {
+            Ok(true) => {}
+            Ok(false) => pane.settling = true,
+            // Tried again on the next UI pass, without spinning on a persistent filesystem error.
+            Err(why) => pane.note = Some(why),
+        }
         pane.overlay_drawn =
             (stood == Stood::Zone).then(|| self.stage.as_ref().map(|stage| stage.show.drawn)).flatten();
     }
 
     /// Stands a stage of its own for `request`, with what was up gone first: nothing of it goes on into the run.
+    /// What keeps it from starting is noted on the pane, and returned to say again over the stage that stands next.
     fn start_run(
         &mut self,
         gpu: &Arc<GpuContext>,
         content: Option<&Path>,
         request: PlayRequest,
         pane: &mut ViewportPane,
-    ) {
+    ) -> Result<(), String> {
         self.end_run(pane);
         self.stage = None;
         self.moves = None;
@@ -1688,8 +1719,9 @@ impl StageView {
         self.sequenced = None;
         self.fought = None;
         let Some(content) = content else {
-            pane.note = Some("No cook to play: `cargo xtask content` makes one".to_owned());
-            return;
+            let why = "No cook to play: `cargo xtask content` makes one".to_owned();
+            pane.note = Some(why.clone());
+            return Err(why);
         };
         let PlayRequest { snapshot, script } = request;
         let option = CombatOption::Fight { script, party: false };
@@ -1717,8 +1749,13 @@ impl StageView {
                 });
                 let driver = FixedStepDriver::new(FixedStepConfig::default());
                 self.run = Some(Run { driver, snapshot, last: None, alpha: 1.0 });
+                Ok(())
             }
-            Err(why) => pane.note = Some(format!("Can't play: {why}")),
+            Err(why) => {
+                let why = format!("Can't play: {why}");
+                pane.note = Some(why.clone());
+                Err(why)
+            }
         }
     }
 
@@ -1832,21 +1869,13 @@ impl StageView {
     /// cook, so a cook that has started packing since isn't read half new. An unchanged pack's header says so and
     /// costs nothing more. New versions come in behind the handles the stage holds, as hot reload's do, and a zone's
     /// laid out again, so a placement whose shape the cook has just made draws. Says whether it looked: not while
-    /// another cook holds the folder.
-    fn take_cook(&mut self, content: Option<&Path>, pane: &mut ViewportPane) -> bool {
-        let (Some(stage), Some(content)) = (&mut self.stage, content) else { return true };
+    /// another cook holds the folder, and why if the lock can't be opened.
+    fn take_cook(&mut self, content: Option<&Path>, pane: &mut ViewportPane) -> Result<bool, String> {
+        let (Some(stage), Some(content)) = (&mut self.stage, content) else { return Ok(true) };
         let lock = match read_lock(content) {
             Ok(Some(lock)) => lock,
-            Ok(None) => {
-                pane.settling = true;
-                return false;
-            }
-            Err(error) => {
-                pane.note = Some(format!("Cannot lock the new cook: {error}"));
-                // Retry on the next UI pass without spinning on a persistent filesystem error.
-                pane.settling = false;
-                return false;
-            }
+            Ok(None) => return Ok(false),
+            Err(error) => return Err(format!("Cannot lock the new cook: {error}")),
         };
         if pane.note.as_deref().is_some_and(|note| note.starts_with("Cannot lock the new cook:")) {
             pane.note = None;
@@ -1858,7 +1887,7 @@ impl StageView {
             Ok(release) => release,
             Err(error) => {
                 pane.note = Some(format!("The new cook's {} can't be read: {error}", manifest::FILE_NAME));
-                return true;
+                return Ok(true);
             }
         };
         if pane.note.as_deref().is_some_and(|note| note.starts_with(RELOAD_FAILED)) {
@@ -1875,7 +1904,7 @@ impl StageView {
             tracing::warn!(%refused, "the viewport kept the cook it had");
             pane.note = Some(refused);
             self.settling = SETTLING_FRAMES;
-            return true;
+            return Ok(true);
         }
         if let Some((_, revision, laid)) = &mut self.zone {
             stage.scene.close_layout();
@@ -1886,8 +1915,15 @@ impl StageView {
             self.tiles_laid.clear();
             self.stroked = false;
         }
+        // A cell followed while the cook waited was laid out from the old one.
+        if let Some((.., landed)) = &mut self.field {
+            *landed = None;
+        }
+        if let Some(screen) = &mut self.screen {
+            (screen.taken, screen.stale) = (None, true);
+        }
         self.settling = SETTLING_FRAMES;
-        true
+        Ok(true)
     }
 
     /// Starts the fight over on the document's moves, when they've changed.
@@ -2053,7 +2089,7 @@ impl StageView {
         let Some(stage) = &mut self.stage else { return };
         // What the pane shows of the plants, set every pass: a stage of its own, so nothing else sees it.
         stage.renderer.set_field_preview(Some(view));
-        let key = (preview.foliage, preview.cell, preview.landed);
+        let key = (preview.foliage, preview.cell, Some(preview.landed));
         if self.field == Some(key) {
             return;
         }
@@ -2154,21 +2190,15 @@ impl StageView {
         self.piloted = true;
     }
 
-    /// Shows `shown` over the stage: loaded from the cook when it's a new screen or language, and as its document
-    /// and values read now when they've changed. What doesn't show says why, and what showed stays.
+    /// Shows `shown` over the stage: loaded from the cook when it's a new screen or language or a cook has landed, and
+    /// as its document and values read now when they've changed. What doesn't show says why, and what showed stays.
     fn follow_screen(&mut self, shown: &ScreenShown<'_>, pane: &mut ViewportPane) {
         let Some(stage) = &mut self.stage else { return };
         let new =
             self.screen.as_ref().is_none_or(|state| state.id != shown.id || state.language != shown.language);
         if new {
             match screen_stack(stage, shown) {
-                Ok(stack) => {
-                    if stack.holds_insets() && !std::mem::replace(&mut self.showcase, true) {
-                        let character = stage.scene.character();
-                        stage.scene.spawn_showcase(character, 0);
-                    }
-                    stage.show.screen = Some(stack);
-                }
+                Ok(stack) => stage.show.screen = Some(stack),
                 Err(why) => {
                     pane.note = Some(why);
                     stage.show.screen = None;
@@ -2180,22 +2210,53 @@ impl StageView {
             self.screen = Some(ScreenState {
                 id: shown.id,
                 language: shown.language.to_owned(),
-                document: shown.document.clone(),
+                taken: Some((shown.document.clone(), shown.model.clone())),
                 values: shown.values.to_vec(),
+                stale: false,
             });
             self.settling = SETTLING_FRAMES;
+            self.stand_showcase();
             return;
         }
-        let (Some(state), Some(stack)) = (&mut self.screen, &mut stage.show.screen) else { return };
-        if state.document != *shown.document {
-            pane.note = stack.replace_document(shown.document, shown.model).err();
-            state.document = shown.document.clone();
+        let Some(state) = &mut self.screen else { return };
+        // A path the model file didn't have may be there now, with the document as it was.
+        let same =
+            |(document, model): &(UiDocument, UiModel)| document == shown.document && model == shown.model;
+        if !state.taken.as_ref().is_some_and(same) {
+            let fresh = state.stale.then(|| screen_stack(stage, shown)).transpose();
+            pane.note = match fresh {
+                Ok(Some(stack)) => {
+                    stage.show.screen = Some(stack);
+                    state.stale = false;
+                    None
+                }
+                // Over the strings it has, which are a cook behind if the new one's can't be read.
+                kept => {
+                    let stack = stage.show.screen.as_mut();
+                    let refused =
+                        stack.and_then(|stack| stack.replace_document(shown.document, shown.model).err());
+                    kept.err().or(refused)
+                }
+            };
+            state.taken = Some((shown.document.clone(), shown.model.clone()));
             self.settling = SETTLING_FRAMES;
         }
+        let Some(stack) = &mut stage.show.screen else { return };
         if state.values != shown.values {
             stack.set_model(model_of(shown.values));
             state.values = shown.values.to_vec();
             self.settling = SETTLING_FRAMES;
+        }
+        self.stand_showcase();
+    }
+
+    /// Stands the character for the screen's insets, once a stage: a screen opened with one, or edited to have one.
+    fn stand_showcase(&mut self) {
+        let Some(stage) = &mut self.stage else { return };
+        if !self.showcase && stage.show.screen.as_ref().is_some_and(ScreenStack::holds_insets) {
+            let character = stage.scene.character();
+            stage.scene.spawn_showcase(character, 0);
+            self.showcase = true;
         }
     }
 
@@ -2558,7 +2619,7 @@ impl StageView {
         effect: Option<EffectAt>,
         pane: &mut ViewportPane,
     ) -> bool {
-        let request = Preview::Look(*view, character, Arc::clone(look), effect.clone());
+        let request = Preview::look(*view, character, look, effect.clone());
         if !self.should_stand(&request, pane) {
             return false;
         }
@@ -2725,6 +2786,22 @@ mod tests {
         stage.failed = Some(Preview::Stage(Stood::Zone));
         assert!(!stage.should_stand(&Preview::Stage(Stood::Zone), &mut pane));
         assert!(stage.should_stand(&request(13.0), &mut pane));
+    }
+
+    #[test]
+    fn a_failed_look_stays_quiet_while_its_effect_plays() {
+        let look = Arc::new(TownLook::default());
+        let character = AssetId::from_bytes([4; 16]);
+        let library = Arc::new(sapphire_vfx::EffectLibrary::default_effects());
+        let request = |place, ticks| {
+            let view = crate::effects::EffectsView { place, ticks, ..Default::default() };
+            Preview::look(LookView::default(), character, &look, Some(view.effect_at(Arc::clone(&library))))
+        };
+        let mut pane = ViewportPane::default();
+        let failed = Some(request(crate::effects::Place::Ground, 0));
+        let stage = StageView { failed, ..StageView::default() };
+        assert!(!stage.should_stand(&request(crate::effects::Place::Ground, 1), &mut pane), "the next tick");
+        assert!(stage.should_stand(&request(crate::effects::Place::Hit, 1), &mut pane), "another place");
     }
 
     #[test]

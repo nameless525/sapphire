@@ -555,14 +555,16 @@ impl ZonePanel {
             self.taken_back = pointer.primary_down();
             return true;
         }
-        if let Some(taken) = self.draw_box(&pointer, modifiers, camera, rect, asked) {
+        // A press on a window, menu or popup lying over the viewport is that one's, as a brush's is.
+        let on_view = |at: &egui::Pos2| crate::viewport::uncovered(response, *at);
+        let pressed = pointer.press_origin().filter(|_| pointer.primary_pressed()).filter(on_view);
+        if let Some(taken) = self.draw_box(&pointer, pressed, modifiers, camera, rect, asked) {
             return taken;
         }
         let gizmo = self.gripped(documents, zone, selection).map(|gripped| self.gizmo_of(&gripped, camera));
         if self.held.is_none()
-            && pointer.primary_pressed()
             && let Some(gizmo) = &gizmo
-            && let Some(at) = pointer.press_origin().filter(|at| rect.contains(*at))
+            && let Some(at) = pressed
             && let Some(handle) = gizmo.pick(camera, rect, at)
         {
             let ray = camera.ray(at, rect);
@@ -575,8 +577,9 @@ impl ZonePanel {
             return true;
         }
         let Some((handle, sent)) = self.held else {
-            self.hot =
-                pointer.hover_pos().zip(gizmo.as_ref()).and_then(|(at, gizmo)| gizmo.pick(camera, rect, at));
+            self.hot = (pointer.hover_pos().filter(on_view))
+                .zip(gizmo.as_ref())
+                .and_then(|(at, gizmo)| gizmo.pick(camera, rect, at));
             if self.hot.is_none() {
                 click_to_pick(response, modifiers, camera, rect, asked);
             }
@@ -608,10 +611,12 @@ impl ZonePanel {
 
     /// A box drawn with Shift held from a press in the pane, until its release selects what it holds (beside what's
     /// selected with Cmd held too): `Some` whether it took the pointer while one's under way, `None` otherwise. A
-    /// release before the pointer's gone [`BOX_START`] leaves it to the click.
+    /// release before the pointer's gone [`BOX_START`] leaves it to the click. `pressed` is where the pass's press on
+    /// the viewport was, if there was one.
     fn draw_box(
         &mut self,
         pointer: &egui::PointerState,
+        pressed: Option<egui::Pos2>,
         modifiers: egui::Modifiers,
         camera: &ViewCamera,
         rect: egui::Rect,
@@ -619,9 +624,8 @@ impl ZonePanel {
     ) -> Option<bool> {
         if self.held.is_none()
             && self.boxing.is_none()
-            && pointer.primary_pressed()
             && modifiers.shift
-            && let Some(at) = pointer.press_origin().filter(|at| rect.contains(*at))
+            && let Some(at) = pressed
         {
             self.boxing = Some((at, at));
         }
@@ -799,7 +803,7 @@ impl Editor {
     }
 
     /// The foliage document zone `zone` names, if it's open (M6 T13b).
-    fn open_foliage_of(&self, zone: AssetId) -> Option<AssetId> {
+    pub(super) fn open_foliage_of(&self, zone: AssetId) -> Option<AssetId> {
         let document = self.documents.get::<ZoneDocument>(zone)?;
         let foliage = document.value().or_else(|| document.last_good())?.foliage?;
         self.documents.get::<sapphire_zone::FoliageDocument>(foliage).map(|_| foliage)
@@ -2125,6 +2129,92 @@ mod tests {
         assert!(panel.held.is_none());
         panel.lost_view(&mut asked);
         assert_eq!(asked.len(), 1, "nothing held, nothing to end");
+    }
+
+    /// A press on a window lying over the viewport (a menu, a combo box's list, the palette) is that window's: it
+    /// neither takes hold of the gizmo's handle under it nor starts a box with Shift held, as the same press on the
+    /// viewport itself does.
+    #[test]
+    fn a_press_on_a_window_over_the_viewport_is_not_the_gizmos() {
+        let dir = std::env::temp_dir().join(format!("sapphire_editor_covered_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("yard.zone.ron");
+        let text = r#"(type: "sapphire::zone::ZoneDocument", version: 1, data: (grid: (cell_size: 16.0),
+            placements: [(prefab: "1ff3290e-5fa9-4f61-b891-2ca6d76b285f", at: (0.0, 0.0, 0.0))]))"#;
+        std::fs::write(&path, text).expect("a zone");
+        let mut documents = DocumentSet::new(Vec::new());
+        let zone = Kind::Zone.open(&mut documents, &path).expect("opens");
+        let camera = ViewCamera::of(&sapphire_render::CameraData::look_at(
+            Vec3::new(0.0, 6.0, 8.0),
+            Vec3::ZERO,
+            Vec3::Y,
+            0.8,
+            1.5,
+            0.1,
+        ));
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 400.0));
+        let new_panel = || {
+            let mut panel = ZonePanel::default();
+            panel.follow(&documents, Some(zone));
+            panel
+        };
+        let panel = new_panel();
+        let selection = [panel.cache.as_ref().expect("its objects").shown_object(0)];
+        let gripped = panel.gripped(&documents, zone, &selection).expect("a gizmo");
+        let gizmo = panel.gizmo_of(&gripped, &camera);
+        let on_a_handle = (0..60)
+            .flat_map(|x| (0..40).map(move |y| egui::pos2(x as f32 * 10.0 + 5.0, y as f32 * 10.0 + 5.0)))
+            .find(|at| gizmo.pick(&camera, rect, *at).is_some())
+            .expect("a handle in view");
+        // A press at `at`, that far into a window over the viewport if there's one, with the pointer then at `after` by
+        // the pass's end: whether it took hold of a handle, and whether it began a box.
+        let pressed_then = |at: egui::Pos2, modifiers: egui::Modifiers, into: Option<f32>, after| {
+            let context = egui::Context::default();
+            let mut panel = new_panel();
+            let mut asked = Vec::new();
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            };
+            let moved = [egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(at)];
+            // egui knows where a window is from the pass before, and sizes a new one in its first.
+            for events in [moved.to_vec(), Vec::new(), vec![press, egui::Event::PointerMoved(after)]] {
+                let input = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
+                let mut output = context.run_ui(input, |ui| {
+                    let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                    if let Some(into) = into {
+                        egui::Area::new(egui::Id::unique("a window over the viewport"))
+                            .fixed_pos(at - egui::Vec2::splat(into))
+                            .show(ui.ctx(), |ui| ui.add_sized([120.0, 60.0], egui::Button::new("over")));
+                    }
+                    panel.pointer(
+                        &documents,
+                        Some(zone),
+                        &selection,
+                        &response,
+                        Some(&camera),
+                        rect,
+                        &mut asked,
+                    );
+                });
+                output.textures_delta.clear();
+            }
+            (panel.held.is_some(), panel.boxing.is_some())
+        };
+        let pressed = |at, modifiers, into| pressed_then(at, modifiers, into, at);
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        assert_eq!(pressed(on_a_handle, none, None), (true, false), "a press on the handle takes it");
+        assert_eq!(pressed(on_a_handle, none, Some(20.0)), (false, false), "a press on the window over it");
+        assert_eq!(pressed(rect.center(), shift, None), (false, true), "a Shift press starts a box");
+        assert_eq!(pressed(rect.center(), shift, Some(20.0)), (false, false), "a Shift press on the window");
+        assert_eq!(pressed(on_a_handle, none, Some(2.0)), (false, false), "a press just inside its edge");
+        assert_eq!(pressed(rect.center(), shift, Some(2.0)), (false, false), "a Shift press there");
+        let away = on_a_handle + egui::vec2(-60.0, -60.0);
+        let taken = pressed_then(on_a_handle, none, Some(20.0), away);
+        assert_eq!(taken, (false, false), "a press on it, the pointer off it by the pass's end");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     std::thread_local! {

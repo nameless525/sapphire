@@ -853,6 +853,8 @@ impl ReloadTracker {
                         Err(index) => self.generations.insert(index, reloaded),
                     }
                     for (_, outcome) in &mut self.pending {
+                        // One that failed while the push waited has a new version after all.
+                        outcome.failed.retain(|known| known.id != id);
                         outcome.reloaded.retain(|known| known.id != id);
                         outcome.reloaded.push(reloaded);
                     }

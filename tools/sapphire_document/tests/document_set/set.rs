@@ -149,6 +149,107 @@ fn a_save_after_a_move_nobody_looked_at_follows_the_id() {
     assert_eq!(fs::read_to_string(&moved).expect("reads"), set.any(id).expect("open").text());
 }
 
+/// Another document renamed to the name an open one had: each is found by its ID, and neither takes the other's text.
+#[test]
+fn a_document_whose_name_another_took_follows_its_id() {
+    for looked in [true, false] {
+        let dir = TestDir::new("name_taken");
+        let text = read(PLAYER);
+        let (a, b) = (dir.write("a.moves.ron", &text), dir.0.join("b.moves.ron"));
+        let c = dir.write("c.moves.ron", &format!("// The other.\n{text}"));
+        let mut set = dir.set();
+        let edited = open_moves(&mut set, &a).expect("opens");
+        let other = open_moves(&mut set, &c).expect("opens");
+        edit(&mut set, edited);
+        let unsaved = set.any(edited).expect("open").text().to_owned();
+        for (from, to) in [(&a, &b), (&c, &a)] {
+            fs::rename(from, to).expect("moved");
+            fs::rename(sidecar_path(from), sidecar_path(to)).expect("moved");
+        }
+        if looked {
+            let mut noticed = set.refresh();
+            noticed.sort_by_key(|noticed| matches!(noticed, Noticed::Moved { id, .. } if *id == other));
+            let moved = |id, from: &Path, to: &Path| Noticed::Moved { id, from: from.into(), to: to.into() };
+            assert_eq!(noticed, [moved(edited, &a, &b), moved(other, &c, &a)]);
+        }
+        set.save(edited).expect("saves where it is now");
+        assert_eq!(set.path(edited), Some(b.as_path()));
+        assert_eq!(fs::read_to_string(&b).expect("reads"), unsaved);
+        assert_eq!(fs::read_to_string(&a).expect("reads"), format!("// The other.\n{text}"));
+    }
+}
+
+/// The same with nothing unsaved: it doesn't become the other document.
+#[test]
+fn a_clean_document_never_takes_the_text_of_one_given_its_name() {
+    let dir = TestDir::new("name_taken_clean");
+    let text = read(PLAYER);
+    let (a, b) = (dir.write("a.moves.ron", &text), dir.0.join("b.moves.ron"));
+    let c = dir.write("c.moves.ron", &format!("// The other.\n{text}"));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &a).expect("opens");
+    identity::write_sidecar(&sidecar_path(&c), identity::new_id().expect("an ID"), None).expect("writes");
+    for (from, to) in [(&a, &b), (&c, &a)] {
+        fs::rename(from, to).expect("moved");
+        fs::rename(sidecar_path(from), sidecar_path(to)).expect("moved");
+    }
+    assert_eq!(set.refresh(), [Noticed::Moved { id, from: a, to: b.clone() }]);
+    assert_eq!((set.path(id), set.any(id).expect("open").text()), (Some(b.as_path()), text.as_str()));
+}
+
+/// Opening it where it went, before any look, finds it open, its edits with it.
+#[test]
+fn a_document_whose_name_another_took_opens_where_it_went() {
+    let dir = TestDir::new("name_taken_open");
+    let text = read(PLAYER);
+    let (a, b) = (dir.write("a.moves.ron", &text), dir.0.join("b.moves.ron"));
+    let c = dir.write("c.moves.ron", &format!("// The other.\n{text}"));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &a).expect("opens");
+    let other = open_moves(&mut set, &c).expect("opens");
+    edit(&mut set, id);
+    let unsaved = set.any(id).expect("open").text().to_owned();
+    for (from, to) in [(&a, &b), (&c, &a)] {
+        fs::rename(from, to).expect("moved");
+        fs::rename(sidecar_path(from), sidecar_path(to)).expect("moved");
+    }
+    assert_eq!(open_moves(&mut set, &b).expect("open already"), id);
+    assert_eq!(open_moves(&mut set, &a).expect("open already"), other);
+    assert_eq!((set.path(id), set.path(other)), (Some(b.as_path()), Some(a.as_path())));
+    assert_eq!(set.any(id).expect("open").text(), unsaved);
+}
+
+/// A new file at the name a renamed document had, with no sidecar yet, isn't that document, though it says the
+/// same: a save goes where the document went, and gives the new file neither its text nor its ID.
+#[test]
+fn a_new_file_at_a_renamed_documents_name_is_left_alone() {
+    let text = read(PLAYER);
+    for new in [text.clone(), format!("// Another.\n{text}")] {
+        for (edited, looked) in [(true, true), (true, false), (false, true)] {
+            let dir = TestDir::new("name_reused");
+            let (a, b) = (dir.write("a.moves.ron", &text), dir.0.join("b.moves.ron"));
+            let mut set = dir.set();
+            let id = open_moves(&mut set, &a).expect("opens");
+            if edited {
+                edit(&mut set, id);
+            }
+            let held = set.any(id).expect("open").text().to_owned();
+            fs::rename(&a, &b).expect("moved");
+            fs::rename(sidecar_path(&a), sidecar_path(&b)).expect("moved");
+            fs::write(&a, &new).expect("another file");
+            if looked {
+                assert_eq!(set.refresh(), [Noticed::Moved { id, from: a.clone(), to: b.clone() }]);
+            }
+            set.save(id).expect("saves where it is now");
+            assert_eq!(set.path(id), Some(b.as_path()));
+            assert_eq!(set.any(id).expect("open").text(), held);
+            assert_eq!(fs::read_to_string(&b).expect("reads"), held);
+            assert_eq!(fs::read_to_string(&a).expect("reads"), new);
+            assert!(!sidecar_path(&a).exists(), "the ID stays with the document");
+        }
+    }
+}
+
 #[test]
 fn a_file_moved_without_its_sidecar_stops_and_says_so() {
     let dir = TestDir::new("without_sidecar");
@@ -284,6 +385,28 @@ fn a_blank_made_with_an_id_is_deleted_with_its_sidecar() {
     assert!(!zone.exists() && !sidecar_path(&zone).exists());
     assert!(set.any(id).is_none());
     assert_eq!(Kind::Zone.create(&mut set, &zone, Some(id)).expect("made again"), id);
+}
+
+/// The files are gone by the time the roots are looked at again, so a look that fails doesn't fail the delete.
+#[cfg(unix)]
+#[test]
+fn a_delete_is_done_though_the_look_after_it_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new("delete_unlooked");
+    let mut set = dir.set();
+    let path = dir.0.join("made.colliders.ron");
+    let id = Kind::Colliders.create(&mut set, &path, None).expect("made");
+    let closed = dir.0.join("closed");
+    fs::create_dir(&closed).expect("a folder");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("closed");
+    // Unless whoever runs this may read any folder.
+    let looks = set.rescan().is_ok();
+    let deleted = set.delete(id);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("opened");
+    assert!(!path.exists() && !sidecar_path(&path).exists());
+    assert!(looks || deleted.is_ok(), "{deleted:?}");
+    assert_eq!(set.sidecars().source_of(id), None, "nothing says it's there still");
+    assert_eq!(Kind::Colliders.create(&mut set, &path, Some(id)).expect("made again"), id);
 }
 
 #[test]

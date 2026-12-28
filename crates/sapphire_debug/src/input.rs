@@ -483,6 +483,9 @@ fn key_from_char(c: char) -> Option<Key> {
     })
 }
 
+/// The keypad's Enter, which the platform names no key for: as SDL's `SDL_SCANCODE_KP_ENTER`.
+const KEYPAD_ENTER: Scancode = Scancode(88);
+
 /// A key by its position (USB HID usage, as SDL numbers scancodes). Modifier keys map to
 /// nothing: egui hears about them through [`egui::Modifiers`].
 fn key_from_scancode(scancode: Scancode) -> Option<Key> {
@@ -547,7 +550,7 @@ fn key_from_scancode(scancode: Scancode) -> Option<Key> {
         30..=39 => DIGITS[usize::from(code - 30)],
         58..=69 => F_KEYS[usize::from(code - 58)],
         _ => match scancode {
-            Scancode::RETURN => Key::Enter,
+            Scancode::RETURN | KEYPAD_ENTER => Key::Enter,
             Scancode::ESCAPE => Key::Escape,
             Scancode::BACKSPACE => Key::Backspace,
             Scancode::TAB => Key::Tab,
@@ -654,6 +657,14 @@ mod tests {
         assert_eq!(key_from_scancode(Scancode::LEFT_SHIFT), None);
         assert_eq!(key_from_char('Z'), Some(Key::Z));
         assert_eq!(key_from_char('é'), None);
+    }
+
+    #[test]
+    fn the_keypads_enter_is_enter() {
+        let mut input = input();
+        input.push(&key(Scancode(88), (1 << 30) | 88, true, Modifiers::default()), None);
+        let events = take(&mut input);
+        assert!(matches!(events[0], egui::Event::Key { key: Key::Enter, pressed: true, .. }), "{events:?}");
     }
 
     #[test]

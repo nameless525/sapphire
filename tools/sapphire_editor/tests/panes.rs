@@ -681,6 +681,39 @@ fn properties_edit_a_document_the_editor_knows_nothing_of() {
     assert_eq!(text_of(&harness), CUE);
 }
 
+/// A click on a problem's row, a field of another document, comes after what was being typed: the value goes in, and
+/// the editor is where the click went, not back where the value was typed.
+#[test]
+fn a_field_picked_elsewhere_while_typing_is_gone_to() {
+    let dir = TestDir::new("typed_then_picked");
+    let path = dir.write("hit_heavy.cue.ron", CUE);
+    let moves = dir.write("player.moves.ron", PLAYER);
+    let mut harness = harness(&path);
+    harness.state_mut().run(Command::Open(moves.clone())).expect("the moves");
+    harness.state_mut().run(Command::Open(path)).expect("the cue");
+    harness.state_mut().run(Command::OpenPane(Pane::Properties)).expect("the pane");
+    harness.run_steps(3);
+    for name in ["play", "0", "of"] {
+        expand(&mut harness, name);
+    }
+    expand_nth(&mut harness, "0", 1);
+    let first_sound = "\"777260c4-e322-4f49-9a56-69565c28b7a0\"";
+    let other = "\"11111111-2222-4333-8444-555555555555\"";
+    harness.get(By::new().role(Role::TextInput).value(first_sound)).click();
+    harness.run_steps(2);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    harness.get(By::new().role(Role::TextInput).value(first_sound)).type_text(other);
+    harness.run_steps(2);
+
+    let picked = sapphire_editor::commands::Picked { document: moves, path: "moves[0].startup".to_owned() };
+    harness.state_mut().run(Command::SelectField(picked)).expect("the field");
+    harness.run_steps(3);
+    assert_eq!(harness.state().current().expect("a document").file_name(), "player.moves.ron");
+    harness.state_mut().run(Command::Open(dir.0.join("hit_heavy.cue.ron"))).expect("the cue");
+    assert_eq!(text_of(&harness), CUE.replacen(first_sound, other, 1), "what was typed went in");
+}
+
 /// What the panes look like, with no window: for a person, or an agent, to read.
 #[test]
 fn a_capture_of_the_panes_reads() {
@@ -1349,6 +1382,43 @@ fn clicking_another_placement_commits_shared_typing_before_selecting_it() {
     undo(&mut h);
     assert_eq!(text_of(&h), YARD);
     assert_eq!(open_text(&mut h, &colliders).as_deref(), Some(YARD_COLLIDERS));
+}
+
+/// Typing in a field the selected objects share goes to their document as it begins, as typing in any field does: gone
+/// to only as the value went in, it was in the middle of a command given to the document that was shown.
+#[test]
+fn typing_in_a_shared_field_goes_to_its_document() {
+    let dir = TestDir::new("shared_typed_elsewhere");
+    let path = dir.write("yard.zone.ron", YARD);
+    dir.write("yard.colliders.ron", YARD_COLLIDERS);
+    dir.write("yard.colliders.ron.meta", YARD_COLLIDERS_META);
+    let cue = dir.write("hit_heavy.cue.ron", CUE);
+    let mut h = harness(&path);
+    let pick = |index: usize| sapphire_editor::commands::Picked {
+        document: path.clone(),
+        path: format!("placements[{index}]"),
+    };
+    h.state_mut().run(Command::SelectObjects(vec![pick(0), pick(1)])).expect("two posts");
+    h.state_mut().run(Command::Open(cue)).expect("a cue");
+    h.state_mut().run(Command::OpenPane(Pane::Properties)).expect("the pane");
+    h.run_steps(3);
+    beside(&h, "at[1]", Role::TextInput).click();
+    h.run_steps(2);
+    assert_eq!(h.state().current().expect("a document").file_name(), "hit_heavy.cue.ron");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for typed in ["9", ".0"] {
+        beside(&h, "at[1]", Role::TextInput).type_text(typed);
+        h.run_steps(2);
+        assert_eq!(h.state().current().expect("a document").file_name(), "yard.zone.ron");
+    }
+    assert_eq!(text_of(&h), YARD, "not in yet");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let raised = text_of(&h);
+    assert!(raised.contains("(-6.0, 9.0, -6.0)") && raised.contains("(6.35, 9.0, -6.0)"), "{raised}");
+    undo(&mut h);
+    assert_eq!(text_of(&h), YARD);
 }
 
 const EVERY_KIND: &str = include_str!("zones/every_kind.zone.ron");
@@ -2218,8 +2288,81 @@ fn a_regions_colour_changed_is_one_step_of_undo() {
     assert_eq!(text_of(&harness), HERO_SKIN, "one step");
 }
 
+/// A colour being typed as hex is held as any field's text is: Escape takes it back, and a save puts it in first.
+#[test]
+fn a_colour_typed_as_hex_goes_at_escape_and_into_a_save() {
+    let dir = TestDir::new("hex_typed");
+    let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let handle = format!("Stop 1 of {SKIN_DAY}");
+    harness.get_by_label(&handle).scroll_to_me();
+    harness.run_steps(4);
+    harness.get_by_label(&handle).click();
+    harness.run_steps(2);
+    let name = format!("{SKIN_DAY}[1].color as hex");
+    type_over_hex(&mut harness, &name, "#a0b0c0");
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), CHARACTER_RAMP, "Escape takes the colour back");
+    assert!(!harness.state().is_dirty(), "with nothing left to save");
+
+    type_over_hex(&mut harness, &name, "#a0b0c0");
+    assert!(harness.state().is_dirty(), "what's typed counts as an edit");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run_steps(2);
+    assert_eq!(skin_day(&harness)[1].color, "#a0b0c0".parse().expect("a color"));
+    let saved = fs::read_to_string(&path).expect("the file");
+    assert!(saved.contains("#a0b0c0"), "the colour is in the file:\n{saved}");
+    assert!(!harness.state().is_dirty(), "and nothing's left to save");
+
+    // One that's no colour stays in its field, as any value that can't go in does, until it's dropped.
+    type_over_hex(&mut harness, &name, "#a0b0");
+    harness.key_press(Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), saved);
+    let _ = harness.get_by_label_contains("nothing else can until");
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert!(!harness.state().is_dirty());
+}
+
+/// "Add a stop" clicked with a stop's colour still being typed adds to the ramp with that colour: the click lands
+/// before the field lets go, and writes the whole list.
+#[test]
+fn a_stop_added_keeps_the_colour_being_typed() {
+    let dir = TestDir::new("hex_then_stop");
+    let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let handle = format!("Stop 1 of {SKIN_DAY}");
+    harness.get_by_label(&handle).scroll_to_me();
+    harness.run_steps(4);
+    harness.get_by_label(&handle).click();
+    harness.run_steps(2);
+    type_over_hex(&mut harness, &format!("{SKIN_DAY}[1].color as hex"), "#a0b0c0");
+    harness.get_all_by_label("Add a stop").next().expect("a row").click();
+    harness.run_steps(2);
+    let stops = skin_day(&harness);
+    let places: Vec<f32> = stops.iter().map(|stop| stop.at).collect();
+    assert_eq!(places, [0.0, 0.7, 0.85, 1.0], "after the stop picked");
+    assert_eq!(stops[1].color, "#a0b0c0".parse().expect("a color"), "the colour typed stays");
+    undo(&mut harness);
+    let stops = skin_day(&harness);
+    assert_eq!((stops.len(), stops[1].color), (3, "#a0b0c0".parse().expect("a color")), "a step of its own");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), CHARACTER_RAMP, "and the colour one before it");
+}
+
 /// Types `hex` into the colour field called `name` and lets it go with Enter.
 fn type_hex(harness: &mut Harness<'static, Editor>, name: &str, hex: &str) {
+    type_over_hex(harness, name, hex);
+    harness.key_press(Key::Enter);
+    harness.run_steps(2);
+}
+
+/// Types `hex` over what the colour field called `name` holds, and leaves the keyboard in it.
+fn type_over_hex(harness: &mut Harness<'static, Editor>, name: &str, hex: &str) {
     harness.get_by_label(name).scroll_to_me();
     harness.run_steps(4);
     harness.get_by_label(name).click();
@@ -2228,8 +2371,6 @@ fn type_hex(harness: &mut Harness<'static, Editor>, name: &str, hex: &str) {
     harness.run_steps(1);
     harness.get_by_label(name).type_text(hex);
     harness.run_steps(1);
-    harness.key_press(Key::Enter);
-    harness.run_steps(2);
 }
 
 /// The repository's `content/`.
@@ -3532,6 +3673,21 @@ fn a_weather_region_added_and_moved_is_a_step_each() {
     assert_eq!(text_of(&harness), WEATHER_DAY, "the region, another");
 }
 
+/// Standing in a region that's then taken out, the weather pane says why it shows no weather.
+#[test]
+fn a_weather_pane_standing_nowhere_known_says_so() {
+    let dir = TestDir::new("weather_stand_gone");
+    let mut harness = on_the_weather_plan(&dir);
+    press(&mut harness, "Add a region");
+    harness.state_mut().run(Command::WeatherStand(Some("region-1".to_owned()))).expect("stands there");
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Shares on arriving").is_some());
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), WEATHER_DAY);
+    assert!(harness.query_by_label_contains("Shares on arriving").is_none());
+    assert!(harness.query_by_label_contains("no matching weather stand called \"region-1\"").is_some());
+}
+
 /// A click on the weather pane's day scrubs to its hour, which edits nothing: about halfway through the change into
 /// the rain at 10:00, half a minute of world time on a day of 24 (M6 Y8).
 #[test]
@@ -3698,6 +3854,40 @@ fn a_cell_picked_on_the_foliage_pane_shows_its_cooked_plan() {
     assert!(expected.rgba.chunks(4).any(|pixel| pixel[..3] != [34, 40, 36]), "it shows plants");
 }
 
+/// A picked cell the next cook places nothing in gives way to the cook's first, in the pane and the viewport both, and
+/// the picker stays to choose another.
+#[test]
+fn a_picked_foliage_cell_the_cook_no_longer_has_gives_way_to_its_first() {
+    let dir = TestDir::new("foliage_cell_gone");
+    let (mut harness, grove) = on_the_grove(&dir, true);
+    harness.state_mut().cook_with(Box::new(foliage_cook::StandIn(grove)));
+    harness.state_mut().run(Command::FoliageCell(Some([1, 1]))).expect("a cell");
+    harness.run_steps(3);
+    let shown = |harness: &Harness<'static, Editor>| {
+        let trouble = harness.state().foliage_trouble();
+        let (_, cell, _) = harness.state().foliage_plan().unwrap_or_else(|| panic!("a plan: {trouble:?}"));
+        [cell.x, cell.z]
+    };
+    assert_eq!(shown(&harness), [1, 1]);
+
+    // The wood drawn in to the meadow's quarter, saved and cooked: nothing's placed in the cell picked.
+    let outlines = Command::SetProperty {
+        path: "layers[0].outlines".to_owned(),
+        value: "[[(-40.0, -40.0), (-1.0, -40.0), (-1.0, -1.0), (-40.0, -1.0)]]".to_owned(),
+    };
+    harness.state_mut().run(outlines).expect("the outline");
+    harness.state_mut().run(Command::SaveAll).expect("saved");
+    harness.state_mut().finish_cooks();
+    harness.run_steps(3);
+    assert_eq!(shown(&harness), [-2, -2], "the cook's first cell");
+    let preview = harness.state_mut().foliage_preview().expect("a foliage document").expect("a preview");
+    assert_eq!([preview.cell.x, preview.cell.z], [-2, -2], "the viewport's too");
+    harness.get(By::new().role(Role::ComboBox).value("cell (-2, -2)")).click();
+    harness.run_steps(2);
+    press(&mut harness, "cell (-1, -1)");
+    assert_eq!(shown(&harness), [-1, -1]);
+}
+
 /// A drag across the foliage plan is a stroke: one step of undo across the document and the tile it made, which
 /// takes both back (M6 G7).
 #[test]
@@ -3743,6 +3933,63 @@ fn a_stroke_dragged_on_the_foliage_plan_is_one_step_of_undo() {
     harness.run_steps(2);
     assert_eq!(text_of(&harness), stroked, "redone");
     assert_eq!(bytes(&harness), painted, "the tile too");
+}
+
+/// Escape in the middle of a stroke across the foliage plan drops it: nothing is painted and no tile is made, then or
+/// as the button comes up.
+#[test]
+fn escape_mid_drag_drops_a_foliage_stroke() {
+    let dir = TestDir::new("foliage_escape");
+    let (mut harness, _grove) = on_the_grove(&dir, true);
+    harness.state_mut().run(Command::FoliageCell(Some([0, 0]))).expect("a cell");
+    harness.run_steps(3);
+    let (_, _, drawn) = harness.state().foliage_plan().expect("a plan");
+    let plan = drawn.expect("drawn");
+    let from = egui::pos2(plan.left() + plan.width() * 0.25, plan.center().y);
+    let to = egui::pos2(plan.left() + plan.width() * 0.75, plan.center().y);
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    harness.hover_at(to);
+    harness.run_steps(1);
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "Escape paints nothing");
+    harness.drop_at(to);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "nor does the button coming up");
+    assert!(!harness.state().is_dirty());
+}
+
+/// Escape between a press on the foliage plan and its release, with nothing moved, drops the dab too; the next click
+/// dabs.
+#[test]
+fn escape_before_a_foliage_clicks_release_drops_its_dab() {
+    let dir = TestDir::new("foliage_escape_click");
+    let (mut harness, _grove) = on_the_grove(&dir, true);
+    // The passes here are half a second long, too long for a click of three.
+    harness.ctx.options_mut(|options| options.input_options.max_click_duration = 10.0);
+    harness.state_mut().run(Command::FoliageCell(Some([0, 0]))).expect("a cell");
+    harness.run_steps(3);
+    let (_, _, drawn) = harness.state().foliage_plan().expect("a plan");
+    let at = drawn.expect("drawn").center();
+    harness.hover_at(at);
+    harness.run_steps(1);
+    harness.drag_at(at);
+    harness.run_steps(1);
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    harness.drop_at(at);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "dropped");
+    assert!(!harness.state().is_dirty());
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run_steps(2);
+    assert_ne!(text_of(&harness), foliage_cook::GROVE, "a click of its own dabs");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "one step");
 }
 
 /// A drag across the plan with a grass kind picked paints the terrain's cover (M6 G8): the pane says so under the
@@ -3867,6 +4114,47 @@ fn a_force_added_in_the_effects_pane_is_one_step() {
         undo(&mut harness);
     }
     assert_eq!(text_of(&harness), EFFECTS, "a step each");
+}
+
+/// An event added in the effects pane keeps another event's emitter still being typed in Properties: the click lands
+/// before the field lets go, and writes the whole list.
+#[test]
+fn an_event_added_keeps_the_emitter_being_typed() {
+    let dir = TestDir::new("typed_then_event");
+    let path = dir.write("fx/default_effects.ron", EFFECTS);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let chips = |harness: &Harness<'static, Editor>| {
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(harness)).expect("it reads");
+        let at = library.names().position(|name| name == "debris_splash").expect("the splash");
+        let fired = library.effects()[at].emitters[0].events.iter().map(|event| event.emitter.clone());
+        (at, fired.collect::<Vec<_>>())
+    };
+    let (at, fired) = chips(&harness);
+    assert_eq!(fired, ["flash", "dust"]);
+    harness.state_mut().run(Command::PickEffect("debris_splash".to_owned())).expect("the effect");
+    harness.run_steps(2);
+    press(&mut harness, "Emitter chips");
+    bring(&mut harness, "+ flash");
+    let field = sapphire_editor::commands::Picked {
+        document: path,
+        path: format!("effects[{at}].emitters[0].events[0].emitter"),
+    };
+    harness.state_mut().run(Command::SelectField(field)).expect("its field");
+    harness.run_steps(4);
+    harness.get(By::new().role(Role::TextInput).value("\"flash\"")).click();
+    harness.run_steps(2);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    harness.get(By::new().role(Role::TextInput).value("\"flash\"")).type_text("\"dust\"");
+    harness.run_steps(2);
+    harness.get_by_label("+ flash").click();
+    harness.run_steps(2);
+    assert_eq!(chips(&harness).1, ["dust", "dust", "flash"], "{:?}", harness.state().notice());
+    undo(&mut harness);
+    assert_eq!(chips(&harness).1, ["dust", "dust"], "a step of its own");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "and the typed one before it");
 }
 
 /// A ground turned on in the effects pane and set to end what lands are a step each (M6 N12).
@@ -4172,6 +4460,114 @@ fn escape_mid_drag_takes_a_weather_key_back() {
     assert!(!harness.state().current().expect("w").in_gesture());
 }
 
+/// What the window does when its focus goes with a button down: the button is up, and nothing is dragged.
+fn lose_focus(harness: &mut Harness<'static, Editor>) {
+    harness.ctx.input_mut_for(egui::ViewportId::ROOT, |input| input.pointer = egui::PointerState::default());
+    harness.ctx.stop_dragging();
+    harness.run_steps(2);
+}
+
+/// A press at `from`, dragged to `to` and let go there.
+fn drag(harness: &mut Harness<'static, Editor>, from: egui::Pos2, to: egui::Pos2) {
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    harness.hover_at(to);
+    harness.run_steps(1);
+    harness.drop_at(to);
+    harness.run_steps(2);
+}
+
+/// An effects curve's key whose drag lost its button with the window's focus is let go: a press on the curve away
+/// from every key, later, doesn't bring it there.
+#[test]
+fn an_effect_curves_key_is_let_go_when_the_focus_goes() {
+    let dir = TestDir::new("curve_focus");
+    let mut harness = on_the_effects_pane(&dir);
+    let (key, between) = (on_size(&harness, 0.3, 0.3), on_size(&harness, 0.4, 0.2));
+    harness.hover_at(key);
+    harness.run_steps(1);
+    harness.drag_at(key);
+    harness.run_steps(1);
+    harness.hover_at(between);
+    harness.run_steps(1);
+    lose_focus(&mut harness);
+    let moved = text_of(&harness);
+    assert_ne!(moved, EFFECTS, "dragged");
+    let (from, to) = (on_size(&harness, 0.7, 0.3), on_size(&harness, 0.75, 0.28));
+    drag(&mut harness, from, to);
+    assert_eq!(text_of(&harness), moved, "nothing held");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "one step");
+}
+
+/// A weather state's key whose drag lost its button with the window's focus is let go, as an effects curve's is.
+#[test]
+fn a_weather_key_is_let_go_when_the_focus_goes() {
+    let dir = TestDir::new("weather_focus");
+    let path = dir.write("w/presets.weather.ron", PRESETS);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    press(&mut harness, "overcast");
+    bring(&mut harness, "State curves");
+    let curves = harness.get_by_label("State curves").rect();
+    let at = |hour: f32| egui::pos2(curves.left() + curves.width() * hour / 24.0, curves.bottom() - 6.0);
+    harness.hover_at(at(12.0));
+    harness.run_steps(1);
+    harness.drag_at(at(12.0));
+    harness.run_steps(1);
+    harness.hover_at(at(13.0));
+    harness.run_steps(1);
+    lose_focus(&mut harness);
+    let moved = text_of(&harness);
+    assert_ne!(moved, PRESETS, "dragged");
+    drag(&mut harness, at(15.0), at(16.0));
+    assert_eq!(text_of(&harness), moved, "nothing held");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), PRESETS, "one step");
+}
+
+/// A repository's first cook, made after a save found none, is the one the next save remakes, and the top bar
+/// stops saying there's none. The current document is a zone: a cook is looked for beside whatever is open.
+#[test]
+fn a_first_cook_made_after_a_save_is_found_and_remade() {
+    let dir = TestDir::new("first_cook");
+    let path = dir.write("content/yard.zone.ron", YARD);
+    let mut harness = harness_without_content(&path);
+    harness.run_steps(3);
+    let resize = |harness: &mut Harness<'static, Editor>, size: &str| {
+        let set = Command::SetProperty { path: "grid.cell_size".into(), value: size.into() };
+        harness.state_mut().run(set).expect("an edit");
+        harness.state_mut().run(Command::Save).expect("a save");
+        harness.run_steps(2);
+    };
+    resize(&mut harness, "8.0");
+    assert!(harness.query_by_label("no cook").is_some(), "there's none yet");
+    fs::create_dir_all(dir.0.join("target/content/editor")).expect("a first cook's folder");
+    harness.run_steps(6);
+    assert!(harness.query_by_label("no cook").is_none(), "it's found before the next save");
+    resize(&mut harness, "16.0");
+    assert!(harness.state().cook_stats().is_some(), "the save asked for a cook");
+    assert!(harness.query_by_label("no cook").is_none(), "and the top bar says how it goes");
+}
+
+/// An editor on `path` as [`harness`] starts one, which looks for its cook itself.
+fn harness_without_content(path: &Path) -> Harness<'static, Editor> {
+    let options = Options {
+        file: Some(path.to_owned()),
+        content: None,
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: Some(path.with_file_name("no_pipeline")),
+        game: None,
+    };
+    Harness::builder()
+        .with_size((1400.0, 900.0))
+        .with_accessibility_check(false)
+        .with_step_dt(0.5)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui), Editor::new(options))
+}
+
 /// Escape in the middle of a turn of the key light's dial takes it back (Z3's fix): the rigs are their bytes again with
 /// no step of undo, and the rest of the turn neither writes nor begins again.
 #[test]
@@ -4292,6 +4688,42 @@ fn typing_a_heading_does_not_feed_back_rounded_components() {
     assert!(harness.state().water_problems().is_empty());
     harness.state_mut().run(Command::Undo).expect("undo");
     assert_eq!(text_of(&harness), material);
+}
+
+#[test]
+fn a_heading_being_typed_is_an_edit_and_goes_into_a_save() {
+    let dir = TestDir::new("water_heading_saved");
+    let shore = water_cook::Shore::new(&dir.0);
+    let turned = water_cook::MATERIAL.replace("(1.0, 0.0)", "(0.0, 1.0)");
+    let mut editor = water_cook::editor(&shore);
+    editor.run(Command::Open(shore.material.clone())).expect("material");
+    let mut harness = water_pane(editor);
+    let field = By::new().role(Role::SpinButton);
+    harness
+        .get_all(field.clone())
+        .find(|node| node.accesskit_node().numeric_value() == Some(0.0) && node.rect().center().x < 650.0)
+        .expect("heading")
+        .click();
+    harness.run_steps(3);
+    let type_keys = |harness: &mut Harness<'static, Editor>, keys: [&str; 2]| {
+        for key in keys {
+            harness.get_all(field.clone()).find(|node| node.is_focused()).expect("heading").type_text(key);
+            harness.run_steps(2);
+        }
+    };
+    type_keys(&mut harness, ["9", "0"]);
+    assert!(harness.state().is_dirty(), "what's typed counts as an edit");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run_steps(2);
+    assert_eq!(fs::read_to_string(&shore.material).expect("the file"), turned, "and goes into a save");
+    assert!(!harness.state().is_dirty());
+
+    type_keys(&mut harness, [".", "5"]);
+    assert_ne!(text_of(&harness), turned);
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), turned, "Escape takes back what was typed since");
+    assert!(!harness.state().is_dirty());
 }
 
 #[test]

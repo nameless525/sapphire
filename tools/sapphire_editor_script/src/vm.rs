@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use mlua::chunk::ChunkMode;
 use mlua::{Error, Lua, LuaOptions, StdLib, Table, Value, Variadic, VmState};
 
 use crate::host::{Host, Key, Listed, Read};
@@ -282,7 +283,13 @@ impl EditorVm {
             let inherit = self.lua.create_table()?;
             inherit.raw_set("__index", self.lua.globals())?;
             environment.set_metatable(Some(inherit))?;
-            self.lua.load(source).set_name(format!("={name}")).set_environment(environment).exec()
+            // Text alone: left to tell, `mlua` runs a file that starts as bytecode does, which Luau doesn't check.
+            self.lua
+                .load(source)
+                .set_name(format!("={name}"))
+                .set_mode(ChunkMode::Text)
+                .set_environment(environment)
+                .exec()
         });
         let ended = ran.map_err(|error| match &error {
             _ if self.budget.over.load(Ordering::Relaxed) => ScriptError::OverBudget(message(&error)),

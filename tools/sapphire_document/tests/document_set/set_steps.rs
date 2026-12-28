@@ -601,6 +601,22 @@ fn a_placement_turned_turns_its_colliders() {
     );
 }
 
+/// The same turn said another way, or a whole one, turns nothing: its colliders stay as they're written.
+#[test]
+fn a_placement_whose_turn_is_only_respelled_leaves_its_colliders() {
+    let dir = TestDir::new("respelled");
+    let (mut set, zone, _) = zone_and_colliders(&dir);
+    let id = sapphire_document::zone::colliders_of(&mut set, zone).expect("opens").expect("named");
+    let before = text(&set, id);
+    for (field, ron) in [("rotation", "Some((0.0, 0.0, 0.0))"), ("rotation", "None"), ("turn", "360.0")] {
+        let done = edit_with_colliders(&mut set, zone, "respell", |zone| {
+            zone.set_ron("respell", &path(&format!("placements[1].{field}")), ron)
+        });
+        assert_eq!(done.expect("lands"), Outcome::Changed, "{ron}");
+        assert_eq!(text(&set, id), before, "{ron}");
+    }
+}
+
 trait ZoneValue {
     fn zone_value(&self, id: AssetId) -> &ZoneDocument;
 }

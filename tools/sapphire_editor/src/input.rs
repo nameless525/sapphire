@@ -222,12 +222,15 @@ fn pointer_button(button: MouseButton) -> Option<PointerButton> {
     })
 }
 
+/// The keypad's Enter, which the platform names no key for: as SDL's `SDL_SCANCODE_KP_ENTER`.
+const KEYPAD_ENTER: Scancode = Scancode(88);
+
 /// The key as the layout names it: the character it types, or the key that types none in that position.
 fn logical_key(keycode: Keycode, scancode: Scancode) -> Option<Key> {
     let typed = keycode.to_char().and_then(|c| Key::from_name(&c.to_ascii_uppercase().to_string()));
     typed.or_else(|| {
         Some(match scancode {
-            Scancode::RETURN => Key::Enter,
+            Scancode::RETURN | KEYPAD_ENTER => Key::Enter,
             Scancode::ESCAPE => Key::Escape,
             Scancode::BACKSPACE => Key::Backspace,
             Scancode::TAB => Key::Tab,
@@ -311,6 +314,13 @@ mod tests {
                 Key::End,
             ]
         );
+    }
+
+    #[test]
+    fn the_keypads_enter_is_enter() {
+        let mut input = WindowInput::default();
+        input.push(&key(Scancode(88), (1 << 30) | 88, Modifiers::default()));
+        assert_eq!(keys_of(&input.take()), [Key::Enter]);
     }
 
     #[test]

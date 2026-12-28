@@ -293,3 +293,11 @@ fn a_syntax_error_names_its_line() {
         "{error:?}"
     );
 }
+
+/// Luau's loader trusts bytecode whole, so a file that holds it would run outside the sandbox. Version 0 is the
+/// loader's way to carry a compile error: read as bytecode, this gives its text back and runs nothing.
+#[test]
+fn a_script_is_text_and_never_bytecode() {
+    let error = run(&vm(), "\0 read as bytecode").expect_err("not text");
+    assert!(matches!(&error, ScriptError::Syntax(text) if !text.contains("read as bytecode")), "{error:?}");
+}

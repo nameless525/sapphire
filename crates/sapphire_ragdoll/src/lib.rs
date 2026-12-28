@@ -71,8 +71,13 @@ const LARGEST: f32 = 100_000.0;
 /// The most steps of a frame, however long.
 pub const MAX_STEPS: u32 = 6;
 
-/// How closely each step is solved: a tier's. Measured on seeded falls, fewer passes than the phones' leave some with a
-/// limb resting over 2 cm in the ground.
+/// The least of a body's moments of inertia, as a share of its greatest. The ground pushes on a forearm, and that twists
+/// the upper arm about its own length, where it has next to no inertia: the solver holds a joint between two such bodies
+/// badly. The profile's own share is less.
+const LEAST_INERTIA: f32 = 0.7;
+
+/// How closely each step is solved: a tier's. The passes over what's still apart are what hold the joints to their
+/// limits, more than those over the velocities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RagdollQuality {
     /// How many times a step goes over the velocities (2 to 32), and then over what's still apart.
@@ -81,12 +86,12 @@ pub struct RagdollQuality {
 }
 
 impl RagdollQuality {
-    pub const DESKTOP_HIGH: Self = Self { velocity_passes: 10, position_passes: 2 };
-    pub const DESKTOP_LOW: Self = Self { velocity_passes: 6, position_passes: 2 };
-    pub const MOBILE_HIGH: Self = Self { velocity_passes: 6, position_passes: 1 };
+    pub const DESKTOP_HIGH: Self = Self { velocity_passes: 10, position_passes: 3 };
+    pub const DESKTOP_LOW: Self = Self { velocity_passes: 8, position_passes: 2 };
+    pub const MOBILE_HIGH: Self = Self { velocity_passes: 6, position_passes: 2 };
     pub const MOBILE_LOW: Self = Self::MOBILE_HIGH;
     /// Every tier's for a frame longer than a 30th of a second, which has more steps to pay for, and longer ones.
-    const LONG_FRAME: Self = Self { velocity_passes: 10, position_passes: 1 };
+    const LONG_FRAME: Self = Self { velocity_passes: 8, position_passes: 2 };
 }
 
 /// What a ragdoll did in a frame ([`Ragdoll::update`]), for the counters (rule R9).
@@ -565,16 +570,18 @@ impl Limbs {
         before_world_from_model: &Mat4,
     ) {
         rig.start(moving, world_from_model, before_world_from_model, |index, start| {
+            let inertia = 1.0 / start.inverse_inertia;
+            let inertia = inertia.max(Vec3::splat(LEAST_INERTIA * inertia.max_element()));
             self.parts[index] = Part {
                 shape: match start.shape {
                     BodyShape::Capsule { half_height, radius } => Shape::Capsule { half_height, radius },
                     BodyShape::Box { half_extents } => Shape::Box { half_extents },
                 },
                 mass: 1.0 / start.inverse_mass,
-                inertia: 1.0 / start.inverse_inertia,
+                inertia,
             };
             self.shapes[index] = start.shape;
-            self.gives[index] = (start.inverse_mass, start.inverse_inertia);
+            self.gives[index] = (start.inverse_mass, 1.0 / inertia);
             self.states[index] = PartState {
                 position: start.position,
                 rotation: start.rotation,

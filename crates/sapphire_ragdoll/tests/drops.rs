@@ -5,6 +5,7 @@
 //! nothing and make no NaN.
 
 use sapphire_anim::ragdoll::GRAVITY;
+use sapphire_anim::ragdoll::{JointLimit, RagdollJoint};
 use sapphire_anim::{CharacterPose, Skeleton, Transform};
 use sapphire_math::det::quat_from_axis_angle;
 use sapphire_math::rng::Pcg32;
@@ -422,7 +423,7 @@ fn a_settled_drop_is_the_same_bytes_on_one_architecture() {
 
 /// The step drop's settled pose, FNV-1a 64 over its bits, on arm64. A change to the solver, the humanoid's profile or
 /// the drop moves it, and says so.
-const SETTLED_AARCH64: Option<u64> = Some(0x068b_5c92_ca07_2ce2);
+const SETTLED_AARCH64: Option<u64> = Some(0x7466_65fa_d08b_63f1);
 
 /// x86-64: unset until CI's Linux and Windows runners have both printed it.
 const SETTLED_X86_64: Option<u64> = None;
@@ -512,6 +513,75 @@ fn a_shape_too_large_is_left_out_alone() {
         ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
     }
     assert!(middle_height(ragdoll) > 0.0, "{}", middle_height(ragdoll));
+}
+
+/// The least turn, in degrees, that would have a joint's child within its limits: what there is to see of a joint past
+/// them. Near a half turn of swing a twist says little by itself, since a wide one hardly moves the limb.
+fn past_limit(joint: &RagdollJoint, parent: Quat, child: Quat) -> f32 {
+    let [a, b] = [parent * joint.axis_in_parent, child * joint.axis_in_child].map(Vec3::normalize);
+    let swung = a.cross(b).length().atan2(a.dot(b));
+    let reference = parent * joint.reference_in_parent;
+    let undone = Quat::from_rotation_arc(b, a) * (child * joint.reference_in_child);
+    let across = |v: Vec3| v - a * a.dot(v);
+    let (from, to) = (across(reference), across(undone));
+    let twist = from.cross(to).dot(a).atan2(from.dot(to));
+    let (most, low, high) = match joint.limit {
+        JointLimit::ConeTwist { swing, twist_min, twist_max } => (swing, twist_min, twist_max),
+        JointLimit::Hinge { min, max } => (0.0, min, max),
+    };
+    let wrapped = |by: f32| by.sin().atan2(by.cos()).abs();
+    let twisted =
+        if (low..=high).contains(&twist) { 0.0 } else { wrapped(twist - low).min(wrapped(twist - high)) };
+    let (along, out) = ((0.5 * swung).cos() * (0.5 * twisted).cos(), (0.5 * swung).sin());
+    let nearest = out.atan2(along).clamp(0.0, 0.5 * most);
+    (2.0 * (along * nearest.cos() + out * nearest.sin()).clamp(-1.0, 1.0).acos()).to_degrees()
+}
+
+/// Thrown at every bed 12 ways, at every tier's quality: how far past its limits any joint goes as it falls and as it
+/// lies. An arm caught under a chest is what goes furthest.
+#[test]
+fn joints_keep_to_their_limits() {
+    let mut dropped = humanoid();
+    let mut random = Pcg32::new(0x11_31, 3);
+    let (mut falls, mut frames, mut over, mut bent) = (0_u32, 0_u32, 0_u32, 0_u32);
+    let (mut worst, mut lying) = (0.0_f32, 0.0_f32);
+    for bed in Bed::ALL {
+        let ground = bed.ground();
+        for way in 0..12 {
+            let mut range = |most: f32| most * (2.0 * random.unit_f32() - 1.0);
+            let velocity = Vec3::new(range(4.0), range(1.5), range(4.0));
+            let spin = Vec3::new(range(5.0), range(3.0), range(5.0));
+            let (place, ..) = bed.start();
+            for quality in
+                [RagdollQuality::DESKTOP_HIGH, RagdollQuality::DESKTOP_LOW, RagdollQuality::MOBILE_LOW]
+            {
+                start_at(&mut dropped, place + Vec3::Y * 0.2, velocity, spin, 60.0);
+                loop {
+                    dropped.ragdoll.update(1.0 / 60.0, &ground, quality);
+                    let turns: Vec<Quat> = dropped.ragdoll.bodies().map(|(_, turn)| turn).collect();
+                    let turn = |body: u16| turns[usize::from(body)];
+                    let past = dropped.profile.joints.iter().fold(0.0, |most, joint| {
+                        f32::max(most, past_limit(joint, turn(joint.parent), turn(joint.child)))
+                    });
+                    frames += 1;
+                    over += u32::from(past > 20.0);
+                    worst = worst.max(past);
+                    if dropped.ragdoll.is_asleep() {
+                        lying = lying.max(past);
+                        bent += u32::from(past > 5.0);
+                        falls += 1;
+                        break;
+                    }
+                    assert!(frames < 200_000, "{bed:?}, throw {way}: never slept");
+                }
+            }
+        }
+    }
+    let share = over as f32 / frames as f32;
+    assert!(
+        worst < 32.0 && share < 0.0015 && lying < 9.0 && bent * 50 <= falls,
+        "worst {worst}°, over 20° in {share} of {frames} frames; at rest {lying}°, over 5° in {bent} of {falls} falls"
+    );
 }
 
 /// A limb never rests in another: of the capsules (all but the feet, the hands and the trunk's boxes), those that

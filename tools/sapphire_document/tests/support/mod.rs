@@ -25,12 +25,12 @@ pub fn read(relative: &str) -> String {
     std::fs::read_to_string(repository_root().join(relative)).expect(relative)
 }
 
-/// `relative`, open.
+/// `relative`, open with its built-in schema as [`sapphire_document::Kind::open`] does.
 pub fn open<T>(relative: &str, schema: Schema<T>) -> Document<T>
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
-    Document::open(read(relative), schema, Arc::new(registry_of::<T>()))
+    Document::open_deterministic(read(relative), schema, Arc::new(registry_of::<T>()))
 }
 
 /// splitmix64: enough of a generator for a fuzz, and the same run every time.

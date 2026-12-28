@@ -330,7 +330,16 @@ fn wrap_width(max_width: Option<f32>, scale: f32) -> Option<f32> {
 }
 
 fn flatten(layout: &Layout<()>, faces: &HashMap<(u64, u32), FaceOptions>) -> ShapedText {
-    let mut shaped = ShapedText { width: layout.width(), height: layout.height(), ..ShapedText::default() };
+    // Most cached labels occupy one line and one run. Growing from empty would keep room for
+    // four of each. Line items estimate the runs because the whole label has one style.
+    let mut shaped = ShapedText {
+        width: layout.width(),
+        height: layout.height(),
+        runs: Vec::with_capacity(layout.lines().map(|line| line.len()).sum()),
+        glyphs: Vec::new(),
+        lines: Vec::with_capacity(layout.len()),
+        baselines: Vec::with_capacity(layout.len()),
+    };
     for line in layout.lines() {
         let range = line.text_range();
         shaped.lines.push(range.start as u32..range.end as u32);

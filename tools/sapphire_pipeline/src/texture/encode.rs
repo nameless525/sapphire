@@ -18,8 +18,8 @@
 //! Block formats take edge texels for the texels past a level's last whole block (a mip smaller
 //! than a block), as ctt's encoders did.
 
+use std::borrow::Cow;
 use std::sync::{PoisonError, RwLock};
-use std::thread;
 
 use ctt_astcenc as astc;
 use half::f16;
@@ -67,23 +67,22 @@ pub(super) enum AstcUsage {
 /// lock, any number at once.
 static ASTC_TABLES: RwLock<()> = RwLock::new(());
 
-/// Encodes one level, a block format's in strips on as many threads as the machine has
-/// ([`kernels::strips`]): the same bytes as on one. `level`'s texels are linear and carry the
-/// format's channels first.
-pub(super) fn encode_level(
-    level: &Level,
+/// One texture's encoder. Its ASTC contexts stay with this format and usage until the last mip.
+pub(super) fn encoder(
     format: TextureFormat,
     encoding: Encoding,
-) -> Result<Vec<u8>, EncodeError> {
-    encode_level_on(level, format, encoding, thread::available_parallelism().map_or(1, usize::from))
+    threads: usize,
+) -> impl FnMut(&Level) -> Result<Vec<u8>, EncodeError> {
+    let mut contexts = Vec::new();
+    move |level| encode_level(level, format, encoding, threads, &mut contexts)
 }
 
-/// [`encode_level`] on up to `threads` threads.
-pub(super) fn encode_level_on(
+fn encode_level(
     level: &Level,
     format: TextureFormat,
     encoding: Encoding,
     threads: usize,
+    contexts: &mut Vec<astc::Context>,
 ) -> Result<Vec<u8>, EncodeError> {
     let (width, height) = (level.width, level.height);
     let bytes = match (encoding, format) {
@@ -96,13 +95,13 @@ pub(super) fn encode_level_on(
         }
         (Encoding::Ispc, TextureFormat::Bc4RUnorm) => {
             kernels::check_cpu()?;
-            let texels = channels8(level, 1);
+            let texels = channels8::<1>(level);
             let (texels, width, height) = pad_to_blocks(&texels, width, height, 1);
             kernels::bc4(&Blocks { texels: &texels, width, height, bytes_per_texel: 1 }, threads)
         }
         (Encoding::Ispc, TextureFormat::Bc5RgUnorm) => {
             kernels::check_cpu()?;
-            let texels = channels8(level, 2);
+            let texels = channels8::<2>(level);
             let (texels, width, height) = pad_to_blocks(&texels, width, height, 2);
             kernels::bc5(&Blocks { texels: &texels, width, height, bytes_per_texel: 2 }, threads)
         }
@@ -125,7 +124,7 @@ pub(super) fn encode_level_on(
         (Encoding::Ispc, _) => unreachable!("the plan gives Intel's kernels BC4, BC5 and BC6H only"),
         (Encoding::Astc(usage), TextureFormat::Astc { block, srgb }) => {
             kernels::check_cpu()?;
-            astc(level, block.dimensions(), srgb, usage, threads)?
+            astc(level, block.dimensions(), srgb, usage, threads, contexts)?
         }
         (Encoding::Astc(_), _) => unreachable!("the plan gives astcenc ASTC formats only"),
     };
@@ -139,8 +138,8 @@ fn store(level: &Level, format: TextureFormat) -> Vec<u8> {
     let pixels = &level.pixels;
     match format {
         TextureFormat::Rgba8UnormSrgb => rgba8(level, true).into_iter().flat_map(u32::to_le_bytes).collect(),
-        TextureFormat::R8Unorm => channels8(level, 1),
-        TextureFormat::Rg8Unorm => channels8(level, 2),
+        TextureFormat::R8Unorm => channels8::<1>(level),
+        TextureFormat::Rg8Unorm => channels8::<2>(level),
         TextureFormat::R16Unorm => pixels.iter().flat_map(|p| unorm16(p[0])).collect(),
         TextureFormat::Rg16Unorm => {
             pixels.iter().flat_map(|p| [unorm16(p[0]), unorm16(p[1])]).flatten().collect()
@@ -153,9 +152,9 @@ fn store(level: &Level, format: TextureFormat) -> Vec<u8> {
     }
 }
 
-/// The level's first `n` channels as 8-bit linear unorms, texel after texel.
-fn channels8(level: &Level, n: usize) -> Vec<u8> {
-    level.pixels.iter().flat_map(|pixel| pixel[..n].iter().map(|&c| unorm8(c))).collect()
+/// The level's first `N` channels as 8-bit linear unorms, texel after texel.
+fn channels8<const N: usize>(level: &Level) -> Vec<u8> {
+    level.pixels.iter().flat_map(|pixel| std::array::from_fn::<_, N, _>(|i| unorm8(pixel[i]))).collect()
 }
 
 /// The level as RGBA8 words (R in the low byte): RGB sRGB-encoded if `srgb`, alpha linear.
@@ -201,11 +200,16 @@ fn rgb9e5([r, g, b, _]: [f32; 4]) -> u32 {
 }
 
 /// `texels` (tightly packed, `bytes_per_texel` each) grown to whole 4 × 4 blocks by repeating the
-/// last column and row, with its new size.
-fn pad_to_blocks(texels: &[u8], width: u32, height: u32, bytes_per_texel: usize) -> (Vec<u8>, u32, u32) {
+/// last column and row, with its new size. Whole blocks already have the layout the encoder reads.
+fn pad_to_blocks(
+    texels: &[u8],
+    width: u32,
+    height: u32,
+    bytes_per_texel: usize,
+) -> (Cow<'_, [u8]>, u32, u32) {
     let (padded_width, padded_height) = (width.next_multiple_of(4), height.next_multiple_of(4));
     if (padded_width, padded_height) == (width, height) {
-        return (texels.to_vec(), width, height);
+        return (Cow::Borrowed(texels), width, height);
     }
     let row = width as usize * bytes_per_texel;
     let mut out = Vec::with_capacity(padded_width as usize * padded_height as usize * bytes_per_texel);
@@ -217,7 +221,7 @@ fn pad_to_blocks(texels: &[u8], width: u32, height: u32, bytes_per_texel: usize)
             out.extend_from_slice(last);
         }
     }
-    (out, padded_width, padded_height)
+    (Cow::Owned(out), padded_width, padded_height)
 }
 
 /// The level through astcenc at its "medium" preset from RGBA8 texels, in strips of whole block
@@ -229,6 +233,7 @@ fn astc(
     srgb: bool,
     usage: AstcUsage,
     threads: usize,
+    contexts: &mut Vec<astc::Context>,
 ) -> Result<Vec<u8>, EncodeError> {
     let (profile, flags, swizzle) = match usage {
         AstcUsage::Color => (
@@ -244,21 +249,25 @@ fn astc(
     // The context only ever compresses.
     let flags = flags | astc::Flags::SELF_DECOMPRESS_ONLY;
     let strips = kernels::strips(level.height.div_ceil(block_y), threads);
-    let contexts = {
+    contexts.truncate(strips.len());
+    if contexts.len() < strips.len() {
         let _tables = ASTC_TABLES.write().unwrap_or_else(PoisonError::into_inner);
         let config = astc::config_init(profile, block_x, block_y, 1, astc::Preset::Medium, flags)?;
-        strips.iter().map(|_| astc::Context::new(&config)).collect::<Result<Vec<_>, _>>()?
-    };
-    let texels = rgba8(level, srgb);
-    let row_words = level.width as usize;
+        while contexts.len() < strips.len() {
+            contexts.push(astc::Context::new(&config)?);
+        }
+    }
+    // Each worker gets exclusive rows because the C interface takes a mutable image pointer.
+    let mut texels = rgba8(level, srgb);
+    let mut remaining = texels.as_mut_slice();
+    let mut jobs = Vec::with_capacity(strips.len());
+    for (rows, context) in strips.into_iter().zip(contexts) {
+        let height = (rows.end * block_y).min(level.height) - rows.start * block_y;
+        let strip = remaining.split_off_mut(..height as usize * level.width as usize).expect("complete rows");
+        jobs.push((height, strip, context));
+    }
     let _tables = ASTC_TABLES.read().unwrap_or_else(PoisonError::into_inner);
-    let jobs = strips.into_iter().zip(contexts).collect();
-    kernels::on_threads(jobs, |(rows, mut context)| -> Result<Vec<u8>, EncodeError> {
-        let first = rows.start * block_y;
-        let height = (rows.end * block_y).min(level.height) - first;
-        // astcenc only reads the image, through a mutable pointer of the C header's; each strip
-        // copies its rows so no two threads share one.
-        let mut strip = texels[first as usize * row_words..][..height as usize * row_words].to_vec();
+    kernels::on_threads(jobs, |(height, strip, context)| -> Result<Vec<u8>, EncodeError> {
         let mut data = strip.as_mut_ptr().cast::<std::ffi::c_void>();
         let mut image = astc::bindings::astcenc_image {
             dim_x: level.width,
@@ -269,6 +278,7 @@ fn astc(
         };
         let blocks = level.width.div_ceil(block_x) as usize * height.div_ceil(block_y) as usize;
         let mut out = vec![0; blocks * 16];
+        // astcenc_compress_image resets single-threaded contexts before every image.
         context.compress(&mut image, swizzle, &mut out)?;
         Ok(out)
     })
@@ -276,16 +286,30 @@ fn astc(
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use sapphire_assets::texture::AstcBlock;
 
+    use crate::texture::mips::{self, MipFilter};
+
     use super::*;
+
+    #[test]
+    fn whole_blocks_borrow_the_texels_and_partial_blocks_repeat_the_edges() {
+        let texels = [7u8; 16];
+        let (whole, width, height) = pad_to_blocks(&texels, 4, 4, 1);
+        assert_eq!((width, height), (4, 4));
+        assert_eq!(whole.as_ptr(), texels.as_ptr());
+        let (partial, width, height) = pad_to_blocks(&[1, 2, 3, 4], 2, 2, 1);
+        assert_eq!((width, height), (4, 4));
+        assert_eq!(partial.as_ref(), &[1, 2, 2, 2, 3, 4, 4, 4, 3, 4, 4, 4, 3, 4, 4, 4]);
+    }
 
     #[test]
     fn a_level_encodes_the_same_in_strips() {
         // Tall enough for several strips, and neither size a whole number of blocks, so the last
         // strip holds partial blocks; one strip has translucent texels and the rest are opaque.
-        let (width, height) = (38, 301);
-        let level = Level {
+        let level = |width, height| Level {
             width,
             height,
             pixels: (0..width * height)
@@ -306,11 +330,50 @@ mod tests {
             (TextureFormat::Astc { block: AstcBlock::B6x6, srgb: false }, Encoding::Astc(AstcUsage::Normal)),
             (TextureFormat::Astc { block: AstcBlock::B8x8, srgb: false }, Encoding::Astc(AstcUsage::Data)),
         ];
-        for (format, encoding) in encodings {
-            let whole = encode_level_on(&level, format, encoding, 1).unwrap();
+        let check = |level: &Level, format, encoding| {
+            let encode = |threads| encoder(format, encoding, threads)(level).unwrap();
+            let whole = encode(1);
             for threads in [2, 3, 7] {
-                let strips = encode_level_on(&level, format, encoding, threads).unwrap();
+                let strips = encode(threads);
                 assert!(strips == whole, "{format:?} on {threads} threads");
+            }
+        };
+        let tall = level(38, 301);
+        let wide = level(257, 133);
+        for (format, encoding) in encodings {
+            check(&tall, format, encoding);
+            if matches!(encoding, Encoding::Bc7 { .. }) {
+                check(&wide, format, encoding);
+            }
+        }
+    }
+
+    #[test]
+    fn reused_astc_contexts_match_fresh_ones_for_every_mip() {
+        let (width, height) = (17, 273);
+        let level = Level {
+            width,
+            height,
+            pixels: (0..width * height)
+                .map(|i| [(i % 13) as f32 / 12.0, (i % 17) as f32 / 16.0, 0.25, (i % 11) as f32 / 10.0])
+                .collect(),
+        };
+        let levels = mips::chain(level, MipFilter::Data, 9);
+        for (block, usage) in [
+            (AstcBlock::B4x4, AstcUsage::Color),
+            (AstcBlock::B5x5, AstcUsage::Data),
+            (AstcBlock::B6x6, AstcUsage::Normal),
+            (AstcBlock::B8x8, AstcUsage::TwoChannels),
+            (AstcBlock::B4x4, AstcUsage::OneChannel),
+        ] {
+            let format = TextureFormat::Astc { block, srgb: usage == AstcUsage::Color };
+            let encoding = Encoding::Astc(usage);
+            let mut one = encoder(format, encoding, 1);
+            let mut many = encoder(format, encoding, 4);
+            for (i, level) in levels.iter().enumerate() {
+                let fresh = encoder(format, encoding, 1)(level).unwrap();
+                assert_eq!(one(level).unwrap(), fresh, "{usage:?}, mip {i}");
+                assert_eq!(many(level).unwrap(), fresh, "{usage:?}, mip {i} in strips");
             }
         }
     }
@@ -324,17 +387,10 @@ mod tests {
         };
         let formats = [AstcBlock::B4x4, AstcBlock::B5x5, AstcBlock::B6x6, AstcBlock::B8x8]
             .map(|block| TextureFormat::Astc { block, srgb: true });
-        let serial =
-            formats.map(|format| encode_level(&level, format, Encoding::Astc(AstcUsage::Color)).unwrap());
+        let encode = |format| encoder(format, Encoding::Astc(AstcUsage::Color), 1)(&level).unwrap();
+        let serial = formats.map(encode);
         thread::scope(|scope| {
-            let handles: Vec<_> = (0..8)
-                .map(|i| {
-                    let level = &level;
-                    scope.spawn(move || {
-                        encode_level(level, formats[i % 4], Encoding::Astc(AstcUsage::Color)).unwrap()
-                    })
-                })
-                .collect();
+            let handles: Vec<_> = (0..8).map(|i| scope.spawn(move || encode(formats[i % 4]))).collect();
             for (i, handle) in handles.into_iter().enumerate() {
                 assert_eq!(handle.join().unwrap(), serial[i % 4]);
             }

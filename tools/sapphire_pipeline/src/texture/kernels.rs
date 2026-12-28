@@ -30,7 +30,6 @@
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!("the texture kernels are pinned for x86-64 and AArch64 only");
 
-use std::convert::Infallible;
 use std::ops::Range;
 use std::thread;
 
@@ -111,8 +110,8 @@ mod ffi {
     }
 }
 
-/// The fewest rows of blocks a strip holds (but a level's last): a level under two strips tall
-/// encodes on the calling thread, where a thread would cost more than it saves.
+/// A level under two standard strips tall encodes on the calling thread. Once parallel,
+/// wide BC7 levels use shorter runs to balance the workers.
 const STRIP_BLOCK_ROWS: u32 = 16;
 
 /// The strips a level of `block_rows` rows of blocks encodes in, in row order: at most `threads`,
@@ -122,7 +121,11 @@ const STRIP_BLOCK_ROWS: u32 = 16;
 /// many strips a level is cut into (`a_level_encodes_the_same_in_strips`), and a cook stays the
 /// same on every machine of an architecture whatever its core count.
 pub fn strips(block_rows: u32, threads: usize) -> Vec<Range<u32>> {
-    let count = (block_rows / STRIP_BLOCK_ROWS).clamp(1, u32::try_from(threads.max(1)).unwrap_or(u32::MAX));
+    strips_of(block_rows, threads, STRIP_BLOCK_ROWS)
+}
+
+fn strips_of(block_rows: u32, threads: usize, minimum: u32) -> Vec<Range<u32>> {
+    let count = (block_rows / minimum).clamp(1, u32::try_from(threads.max(1)).unwrap_or(u32::MAX));
     let per_strip = block_rows.div_ceil(count).max(1);
     (0..block_rows)
         .step_by(per_strip as usize)
@@ -137,7 +140,7 @@ pub fn on_threads<T: Send, E: Send>(
     encode: impl Fn(T) -> Result<Vec<u8>, E> + Sync,
 ) -> Result<Vec<u8>, E> {
     if strips.len() <= 1 {
-        return strips.into_iter().map(&encode).collect::<Result<Vec<_>, _>>().map(|bytes| bytes.concat());
+        return strips.into_iter().next().map_or_else(|| Ok(Vec::new()), encode);
     }
     thread::scope(|scope| {
         let encode = &encode;
@@ -156,16 +159,26 @@ fn blocks_in_strips(
     threads: usize,
     encode: impl Fn(&Blocks<'_>) -> Vec<u8> + Sync,
 ) -> Vec<u8> {
-    let encoded =
-        on_threads(strips(image.height / 4, threads), |rows| Ok::<_, Infallible>(encode(&image.rows(rows))));
-    match encoded {
-        Ok(bytes) => bytes,
+    let block_rows = image.height / 4;
+    if block_rows == 0 {
+        return Vec::new();
     }
+    if threads <= 1 || block_rows < 2 * STRIP_BLOCK_ROWS {
+        return encode(image);
+    }
+    // BC7 fits vary in cost and leave slower cores with disproportionately long strips.
+    // Give a free worker another short run. Keep cheap or narrow strips together.
+    let rows = if image.bytes_per_texel == 4 && image.width >= 256 {
+        strips_of(block_rows, threads.saturating_mul(8), 4)
+    } else {
+        strips(block_rows, threads)
+    };
+    crate::parallel::parallel_map(threads, rows.len(), |i| encode(&image.rows(rows[i].clone()))).concat()
 }
 
 /// BC7 blocks (16 bytes each) from an RGBA8 image (R first), at the architecture's pinned encoder:
 /// Intel's kernel on x86-64, `bc7e` on AArch64, in strips on up to `threads` threads
-/// ([`strips`]). `perceptual` weighs colour error by BT.601 luma, as suits colours and is wrong
+/// ([`blocks_in_strips`]). `perceptual` weighs colour error by BT.601 luma, as suits colours and is wrong
 /// for data; only `bc7e` can, so x86-64 ignores it. Call [`check_cpu`] first.
 pub fn bc7(image: &Blocks<'_>, perceptual: bool, threads: usize) -> Vec<u8> {
     #[cfg(target_arch = "x86_64")]

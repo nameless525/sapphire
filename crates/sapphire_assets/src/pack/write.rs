@@ -48,7 +48,51 @@ pub struct StoredBlock {
     pub codec: Codec,
     /// blake3 of [`Self::bytes`].
     pub hash: [u8; 32],
+    /// Payload in the stored codec.
+    #[serde(with = "block_bytes")]
     pub bytes: Vec<u8>,
+}
+
+/// Postcard stores a byte string exactly as a sequence of u8, but can copy the entire block in one go.
+/// Keep the sequence representation in text formats, where byte strings have a different spelling.
+mod block_bytes {
+    use sapphire_serialize::whole_bytes;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            bytes.serialize(serializer)
+        } else {
+            whole_bytes::serialize(bytes, serializer)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        if deserializer.is_human_readable() {
+            Vec::deserialize(deserializer)
+        } else {
+            whole_bytes::deserialize(deserializer)
+        }
+    }
+}
+
+#[test]
+fn cached_blocks_match_the_original_byte_sequence_encoding() {
+    use sapphire_serialize::{postcard, ron};
+
+    let block = StoredBlock { codec: Codec::None, hash: [0; 32], bytes: vec![1, 2, 3] };
+    let text = ron::to_string(&block).unwrap();
+    assert!(text.contains("bytes:[1,2,3]"));
+    assert_eq!(ron::from_str::<StoredBlock>(&text).unwrap(), block);
+
+    for len in [0, 1, 127, 128, BLOCK_SIZE] {
+        let bytes: Vec<_> = (0..len).map(|i| i as u8).collect();
+        let block = StoredBlock { codec: Codec::None, hash: *blake3::hash(&bytes).as_bytes(), bytes };
+        let original = postcard::to_allocvec(&(block.codec, block.hash, &block.bytes)).unwrap();
+        assert_eq!(postcard::to_allocvec(&block).unwrap(), original);
+        assert_eq!(postcard::from_bytes::<StoredBlock>(&original).unwrap(), block);
+        assert!(postcard::from_bytes::<StoredBlock>(&original[..original.len() - 1]).is_err());
+    }
 }
 
 impl PackAsset {
@@ -62,8 +106,23 @@ impl PackAsset {
         kind: AssetKind,
         codec: Codec,
         bytes: &[u8],
+        dependencies: Vec<AssetId>,
+        zstd_level: i32,
+    ) -> Result<Self, PackError> {
+        Self::encode_on(id, kind, codec, bytes, dependencies, zstd_level, 1)
+    }
+
+    /// [`Self::encode`] with up to four threads from the cooker's `workers` budget for a zstd asset
+    /// of at least 16 blocks. A budget of zero or one always runs on the calling thread.
+    /// Each block is a separate frame, so the cuts between workers change no compressed byte.
+    pub fn encode_on(
+        id: AssetId,
+        kind: AssetKind,
+        codec: Codec,
+        bytes: &[u8],
         mut dependencies: Vec<AssetId>,
         zstd_level: i32,
+        workers: usize,
     ) -> Result<Self, PackError> {
         if bytes.is_empty() || bytes.len() as u64 > MAX_ASSET_SIZE {
             return Err(PackError::Invalid { id, reason: "it is empty or larger than 1 GiB" });
@@ -73,6 +132,44 @@ impl PackAsset {
         if dependencies.contains(&id) {
             return Err(PackError::Invalid { id, reason: "it depends on itself" });
         }
+        let count = bytes.len().div_ceil(BLOCK_SIZE);
+        let blocks = if workers <= 1 || codec != Codec::Zstd || count < 16 {
+            Self::encode_blocks(id, codec, bytes, zstd_level)?
+        } else {
+            // One compressor per run, one shared source buffer. Join in block order, including
+            // on failure, as a serial encoder reports the first block it couldn't compress.
+            let run = count.div_ceil(workers.min(4)) * BLOCK_SIZE;
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = bytes
+                    .chunks(run)
+                    .map(|slice| scope.spawn(move || Self::encode_blocks(id, codec, slice, zstd_level)))
+                    .collect();
+                let mut blocks = Vec::with_capacity(count);
+                for handle in handles {
+                    blocks.extend(handle.join().expect("a pack encoding worker panicked")?);
+                }
+                Ok::<_, PackError>(blocks)
+            })?
+        };
+        Ok(Self {
+            id,
+            kind,
+            codec,
+            dependencies,
+            size: bytes.len() as u64,
+            hash: *blake3::hash(bytes).as_bytes(),
+            blocks,
+            pipeline_keys: Vec::new(),
+            name: None,
+        })
+    }
+
+    fn encode_blocks(
+        id: AssetId,
+        codec: Codec,
+        bytes: &[u8],
+        zstd_level: i32,
+    ) -> Result<Vec<StoredBlock>, PackError> {
         let encode_error = |reason: String| PackError::Encode { id, codec, reason };
         let mut zstd = match codec {
             Codec::Zstd => {
@@ -91,22 +188,16 @@ impl PackAsset {
                 (None, Codec::Zstd) => unreachable!("made above for zstd"),
             };
             let (codec, bytes) = match compressed {
-                Some(compressed) if saves_enough(compressed.len(), chunk.len()) => (codec, compressed),
+                Some(mut compressed) if saves_enough(compressed.len(), chunk.len()) => {
+                    // zstd reserves for the worst case. The packer holds every block until layout.
+                    compressed.shrink_to_fit();
+                    (codec, compressed)
+                }
                 _ => (Codec::None, chunk.to_vec()),
             };
             blocks.push(StoredBlock { codec, hash: *blake3::hash(&bytes).as_bytes(), bytes });
         }
-        Ok(Self {
-            id,
-            kind,
-            codec,
-            dependencies,
-            size: bytes.len() as u64,
-            hash: *blake3::hash(bytes).as_bytes(),
-            blocks,
-            pipeline_keys: Vec::new(),
-            name: None,
-        })
+        Ok(blocks)
     }
 
     /// Bytes its blocks take in a pack, without alignment padding.

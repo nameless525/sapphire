@@ -60,6 +60,12 @@ pub fn scan(root: &Path) -> io::Result<Vec<CodeName>> {
 fn in_text(text: &str) -> impl Iterator<Item = (usize, AssetId)> {
     let bytes = text.as_bytes();
     let mut names = Vec::new();
+    // Ordinary and raw literals both enclose an ID's 36 ASCII bytes directly in double quotes.
+    // Most files have none. Only tokenize those with a candidate to distinguish comments, escapes
+    // and nested quotes, and to find the lines.
+    if !text.split('"').any(|part| part.len() == 36 && part.parse::<AssetId>().is_ok()) {
+        return names.into_iter();
+    }
     let (mut at, mut line) = (0, 1);
     while at < bytes.len() {
         let start = at;
@@ -125,6 +131,14 @@ let escaped = "\" // "; let q = '\"'; let raw = r#"{TWO}"#;
         );
         let names: Vec<_> = in_text(&text).collect();
         assert_eq!(names, [(3, ONE.parse().unwrap()), (5, TWO.parse().unwrap())]);
+    }
+
+    #[test]
+    fn a_raw_literal_alone_survives_the_candidate_scan() {
+        let text = format!("// café\r\nlet id = r###\"{ONE}\"###;\r\n");
+        assert_eq!(in_text(&text).collect::<Vec<_>>(), [(2, ONE.parse().unwrap())]);
+        let text = format!("let s = \"\\\"{ONE}\\\"\";\r\n/* \"{TWO}\" */\r\n");
+        assert_eq!(in_text(&text).count(), 0);
     }
 
     #[test]

@@ -455,15 +455,14 @@ pub fn positional(root: &dyn PartialReflect, path: &PropertyPath) -> Result<Prop
     let mut at = through(root);
     let mut steps = path.prefix(0);
     for (taken, step) in path.steps().iter().enumerate() {
-        let next = child(at, step).ok_or_else(|| no_such_path(path, taken))?;
         let plain = match (step, at.reflect_ref()) {
             (Step::Key(key), ReflectRef::List(items)) => {
                 Step::Index(place_of_key(items, key).ok_or_else(|| no_such_path(path, taken))?)
             }
             _ => step.clone(),
         };
+        at = child(at, &plain).ok_or_else(|| no_such_path(path, taken))?;
         steps = steps.join(plain);
-        at = next;
     }
     Ok(steps)
 }
@@ -677,7 +676,7 @@ pub struct Property {
 #[must_use]
 pub fn properties(root: &dyn PartialReflect, tree: &Node, source: &str) -> Vec<Property> {
     let mut found = Vec::new();
-    visit(root, Some(tree), source, &PropertyPath::root(), &mut found);
+    visit(root, Some(tree), source, PropertyPath::root(), &mut found);
     found
 }
 
@@ -688,10 +687,11 @@ pub fn properties_under(
     source: &str,
     path: &PropertyPath,
 ) -> Result<Vec<Property>, NoSuchPath> {
-    let value = get(root, path)?;
-    let (node, taken) = place(root, tree, source, &positional(root, path)?)?;
+    let plain = positional(root, path)?;
+    let value = get(root, &plain)?;
+    let (node, taken) = place(root, tree, source, &plain)?;
     let mut found = Vec::new();
-    visit(value, (taken == path.steps().len()).then_some(node), source, path, &mut found);
+    visit(value, (taken == path.steps().len()).then_some(node), source, path.clone(), &mut found);
     Ok(found)
 }
 
@@ -699,7 +699,7 @@ fn visit(
     value: &dyn PartialReflect,
     node: Option<&Node>,
     source: &str,
-    path: &PropertyPath,
+    path: PropertyPath,
     out: &mut Vec<Property>,
 ) {
     let value = through(value);
@@ -709,7 +709,7 @@ fn visit(
     if is_option(value) {
         property(PropertyKind::Option);
         if let Some(inner) = child(value, &Step::Some) {
-            visit(inner, node.map(|node| inside_some(node, source)), source, &path.join(Step::Some), out);
+            visit(inner, node.map(|node| inside_some(node, source)), source, path.join(Step::Some), out);
         }
         return;
     }
@@ -733,7 +733,7 @@ fn visit(
                     _ => Step::Index(at),
                 };
                 let item = node.and_then(|node| node.items().get(at));
-                visit(entry, item, source, &path.join(step), out);
+                visit(entry, item, source, path.join(step), out);
             }
             return;
         }
@@ -744,20 +744,18 @@ fn visit(
         Shape::Fields(fields) => {
             for field in &fields {
                 let text = node.and_then(|node| field_text(node, value, &field.written));
-                visit(field.value, text, source, &path.join(Step::Field(field.name.to_string())), out);
+                visit(field.value, text, source, path.join(Step::Field(field.name.to_string())), out);
             }
         }
         Shape::Items(items) => {
             for (at, item) in items.into_iter().enumerate() {
                 let text = node.and_then(|node| node.items().get(at));
-                visit(item, text, source, &path.join(Step::Index(at)), out);
+                visit(item, text, source, path.join(Step::Index(at)), out);
             }
         }
-        Shape::Leaf if !is_enum => out.push(Property {
-            path: path.clone(),
-            kind: PropertyKind::Leaf,
-            written: node.map(|node| node.span.clone()),
-        }),
+        Shape::Leaf if !is_enum => {
+            out.push(Property { path, kind: PropertyKind::Leaf, written: node.map(|node| node.span.clone()) })
+        }
         Shape::Leaf => {}
     }
 }
@@ -766,15 +764,21 @@ fn visit(
 /// type has under that name, and every list is as long. So a rule of [`place`]'s that's wrong for a type
 /// fails here with the path it failed at, before any edit could land in the wrong bytes.
 pub fn agreement(root: &dyn PartialReflect, tree: &Node, source: &str) -> Result<(), String> {
-    agree(root, tree, source, &PropertyPath::root())
+    agree(root, tree, source, &PropertyPath::root)
 }
 
-fn agree(value: &dyn PartialReflect, node: &Node, source: &str, path: &PropertyPath) -> Result<(), String> {
+// Paths are needed only to explain a disagreement. Borrow each step on the call stack until then.
+fn agree(
+    value: &dyn PartialReflect,
+    node: &Node,
+    source: &str,
+    path: &dyn Fn() -> PropertyPath,
+) -> Result<(), String> {
     let value = through(value);
-    let differ = |what: String| Err(format!("at `{path}`: {what}"));
+    let differ = |what: String| Err(format!("at `{}`: {what}", path()));
     if is_option(value) {
         return match child(value, &Step::Some) {
-            Some(inner) => agree(inner, inside_some(node, source), source, &path.join(Step::Some)),
+            Some(inner) => agree(inner, inside_some(node, source), source, &|| path().join(Step::Some)),
             None if node.text(source) == "None" => Ok(()),
             None => differ(format!("the value is `None`, and the text `{}`", node.text(source))),
         };
@@ -794,7 +798,7 @@ fn agree(value: &dyn PartialReflect, node: &Node, source: &str, path: &PropertyP
                 }
                 for field in &fields {
                     if let Some(text) = node.field(&field.written) {
-                        let next = path.join(Step::Field(field.name.to_string()));
+                        let next = || path().join(Step::Field(field.name.to_string()));
                         agree(field.value, text, source, &next)?;
                     }
                 }
@@ -805,7 +809,7 @@ fn agree(value: &dyn PartialReflect, node: &Node, source: &str, path: &PropertyP
             // A struct that serde writes as a tuple, such as `Vec3`.
             Kind::Seq(items) if items.len() == fields.len() => {
                 for (field, text) in fields.iter().zip(items) {
-                    let next = path.join(Step::Field(field.name.to_string()));
+                    let next = || path().join(Step::Field(field.name.to_string()));
                     agree(field.value, text, source, &next)?;
                 }
                 Ok(())
@@ -821,7 +825,7 @@ fn agree(value: &dyn PartialReflect, node: &Node, source: &str, path: &PropertyP
                 ));
             }
             for (at, (item, text)) in items.into_iter().zip(node.items()).enumerate() {
-                agree(item, text, source, &path.join(Step::Index(at)))?;
+                agree(item, text, source, &|| path().join(Step::Index(at)))?;
             }
             Ok(())
         }
@@ -841,6 +845,17 @@ fn brief(text: &str) -> &str {
     &text[..end]
 }
 
+/// RON passes an unsuffixed decimal float to `FromStr` verbatim. Avoid building a deserializer
+/// and copying the digits for these leaves. All other spellings still go through RON, including
+/// special values (`FromStr` alone accepts `Infinity`), separators, suffixes and extensions.
+fn read_float<T: std::str::FromStr + serde::de::DeserializeOwned>(text: &str) -> Option<T> {
+    if text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E')) {
+        text.parse().ok()
+    } else {
+        ron::from_str(text).ok()
+    }
+}
+
 /// Whether a number, string or flag written as `text` reads as `value`. Anything else goes by its own type,
 /// which [`crate::document`]'s parse has read already.
 fn leaf_agrees(value: &dyn PartialReflect, text: &str) -> bool {
@@ -854,12 +869,12 @@ fn leaf_agrees(value: &dyn PartialReflect, text: &str) -> bool {
     // Debug's float spelling distinguishes signed zero and treats every NaN as the same value.
     // Ordinary equality would change both policies.
     if let Some(value) = value.try_downcast_ref::<f32>() {
-        return ron::from_str::<f32>(text)
-            .is_ok_and(|read| read.to_bits() == value.to_bits() || (read.is_nan() && value.is_nan()));
+        return read_float::<f32>(text)
+            .is_some_and(|read| read.to_bits() == value.to_bits() || (read.is_nan() && value.is_nan()));
     }
     if let Some(value) = value.try_downcast_ref::<f64>() {
-        return ron::from_str::<f64>(text)
-            .is_ok_and(|read| read.to_bits() == value.to_bits() || (read.is_nan() && value.is_nan()));
+        return read_float::<f64>(text)
+            .is_some_and(|read| read.to_bits() == value.to_bits() || (read.is_nan() && value.is_nan()));
     }
     read_as!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, bool, char, String);
     true
@@ -887,6 +902,37 @@ mod tests {
         let (field, taken) = place(&value, &tree, source, &rust).expect("a field");
         assert_eq!((field.text(source), taken), ("'a'", 1));
         assert!(agreement(&value, &tree, "Letter(as_written: 'b')").is_err());
+    }
+
+    #[test]
+    fn a_disagreement_names_the_nested_field() {
+        let value = vec![Some(Entry { id: "a".to_owned(), at: 3 })];
+        let source = r#"[Some((id: "a", at: 2))]"#;
+        let tree = crate::text::scan(source).expect("a list");
+        assert_eq!(
+            agreement(&value, &tree, source).unwrap_err(),
+            "at `[0]?.at`: the text `2` doesn't read as the value"
+        );
+    }
+
+    #[test]
+    fn decimal_float_reads_match_ron_even_at_the_edges_of_its_syntax() {
+        for text in [
+            "", ".", "..", "1..0", "+.", "-", ".0", "0.", "0.e+0", "-0.0", "+1E-05", "1e", "1ee1", "1e-1000",
+            "9e9999", "1_2.3_4", "_1", "inf", "-inf", "Infinity", "nan", "NaN", "NaNf32", "0f32", "-0f64",
+            " 4.0 ", "/*x*/3.4",
+        ] {
+            assert_eq!(
+                read_float::<f32>(text).map(f32::to_bits),
+                ron::from_str::<f32>(text).ok().map(f32::to_bits),
+                "{text}"
+            );
+            assert_eq!(
+                read_float::<f64>(text).map(f64::to_bits),
+                ron::from_str::<f64>(text).ok().map(f64::to_bits),
+                "{text}"
+            );
+        }
     }
 
     #[test]

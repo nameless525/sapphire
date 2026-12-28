@@ -190,6 +190,7 @@ pub mod moves;
 pub mod nav;
 pub mod optimize;
 pub mod pack;
+mod parallel;
 pub mod plant;
 pub mod playable;
 pub mod preset;

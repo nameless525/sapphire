@@ -1199,6 +1199,7 @@ impl GameMenus {
             for index in 0..self.shown.len() {
                 self.stack.tree_mut(index).cancel_pointer();
             }
+            self.orbit = Orbit::default();
             self.turned = Vec2::ZERO;
         }
     }

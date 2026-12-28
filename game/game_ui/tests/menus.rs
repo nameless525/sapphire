@@ -1276,7 +1276,7 @@ fn wardrobe_inherits_the_character_angle_then_turns_its_own_preview() {
 fn a_drag_turns_the_photo_only_if_it_begins_on_the_picture() {
     use game_ui::photo::PhotoModel;
     use sapphire_input::RawInput;
-    use sapphire_platform::TouchPhase;
+    use sapphire_platform::{Event, LifecycleEvent, TouchPhase};
     for locale in ["en", "ja"] {
         let mut walk = Walk::new(assets(), locale, false, (844, 390), Device::Finger);
         walk.menus.open(PHOTO);
@@ -1297,6 +1297,18 @@ fn a_drag_turns_the_photo_only_if_it_begins_on_the_picture() {
         assert_eq!(drag(&mut walk, TouchPhase::Down, list), Vec2::ZERO);
         assert_eq!(drag(&mut walk, TouchPhase::Moved, outside), Vec2::ZERO);
         assert_eq!(drag(&mut walk, TouchPhase::Up, outside), Vec2::ZERO);
+
+        // The OS can cancel a drag while suspended and reuse that finger on the list.
+        assert_eq!(drag(&mut walk, TouchPhase::Down, outside), Vec2::ZERO);
+        walk.menus.handle_event(&Event::Lifecycle {
+            timestamp: walk.now(),
+            event: LifecycleEvent::WillEnterBackground,
+        });
+        assert_eq!(drag(&mut walk, TouchPhase::Down, list), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Moved, outside), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Up, outside), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Down, outside), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Up, list), list - outside);
         assert!(walk.commands.is_empty());
     }
 }

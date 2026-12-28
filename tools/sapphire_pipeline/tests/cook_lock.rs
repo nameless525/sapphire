@@ -1,6 +1,7 @@
 //! Cooks started as commands take turns in a folder, and none waits for itself (`sapphire_pipeline::cook_lock`).
 
 use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
@@ -75,28 +76,53 @@ fn ends(cook: &mut Child, time: Duration) -> bool {
 }
 
 /// `cook`'s output, once it ended by itself and well.
-fn cooked(mut cook: Child) -> String {
+fn cooked(cook: Child) -> String {
+    finish(cook, None)
+}
+
+fn finish(mut cook: Child, log: Option<std::thread::JoinHandle<String>>) -> String {
     let ended = ends(&mut cook, LONG);
     if !ended {
         cook.kill().unwrap();
     }
     let Output { status, stdout, stderr } = cook.wait_with_output().unwrap();
-    let said = format!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+    let mut said = format!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+    if let Some(log) = log {
+        said.push_str(&log.join().unwrap());
+    }
     assert!(ended && status.success(), "{status}, ended by itself: {ended}\n{said}");
     said
 }
 
 /// Holds that a cook with `arguments` waits for the lock at `lock` and cooks once it's let go.
 fn waits(scratch: &Scratch, lock: &str, arguments: &[&str]) {
+    let ["--out", out, ..] = arguments else { unreachable!("expected an output folder") };
+    let material = scratch.path(out).join("stone.smat");
     let held = scratch.hold(lock);
     let mut cook = scratch.cook(arguments);
-    assert!(!ends(&mut cook, Duration::from_millis(1500)), "{arguments:?} ran past {lock}");
-    assert!(!scratch.path("out/stone.smat").exists(), "{arguments:?} cooked past {lock}");
+    // Start the observation window when the cook actually reaches the lock. A slow process
+    // launch must neither count as waiting nor let us release the lock before it tries.
+    let stderr = cook.stderr.take().unwrap();
+    let (send, signal) = std::sync::mpsc::channel();
+    let log = std::thread::spawn(move || {
+        let mut log = String::new();
+        let mut reader = BufReader::new(stderr);
+        while reader.read_line(&mut log).unwrap() != 0 {
+            if log.contains("waiting for another cook to finish") {
+                let _ = send.send(());
+                break;
+            }
+        }
+        reader.read_to_string(&mut log).unwrap();
+        log
+    });
+    let waiting = signal.recv_timeout(LONG).is_ok();
+    let escaped = ends(&mut cook, Duration::from_millis(1500)) || material.exists();
     drop(held);
-    let said = cooked(cook);
-    assert!(said.contains("waiting for another cook to finish"), "{said}");
-    assert!(scratch.path("out/stone.smat").exists());
-    fs::remove_file(scratch.path("out/stone.smat")).unwrap();
+    let said = finish(cook, Some(log));
+    assert!(waiting && !escaped, "{arguments:?} did not wait for {lock}: {said}");
+    assert!(material.exists());
+    fs::remove_file(material).unwrap();
 }
 
 #[test]
@@ -113,13 +139,22 @@ fn dotted_sibling_folders_have_separate_locks() {
 #[test]
 fn a_cook_waits_for_another_into_either_of_its_folders() {
     let scratch = Scratch::new("waits");
-    let (output, both) = (format!("out/{OUTPUT_LOCK}"), ["--out", "out", "--packs", "packs"]);
-    waits(&scratch, &output, &["--out", "out"]);
-    waits(&scratch, &output, &both);
-    waits(&scratch, "packs.lock", &both);
-    // The caller's word is on the packs' lock alone: nobody holds the output's for the cook.
+    let output = format!("out/{OUTPUT_LOCK}");
+    let both = ["--out", "out", "--packs", "packs"];
     let held = ["--out", "out", "--packs", "packs", "--lock-held"];
-    waits(&scratch, &output, &held);
+    let packs = Scratch::new("packs");
+    for folder in [&packs, &scratch] {
+        cooked(folder.cook(&both));
+        fs::remove_file(folder.path("out/stone.smat")).unwrap();
+    }
+    // Each contender keeps its full observation window. Separate trees keep the locks independent.
+    std::thread::scope(|scope| {
+        scope.spawn(|| waits(&Scratch::new("loose"), &output, &["--out", "out"]));
+        scope.spawn(|| waits(&Scratch::new("loose-both"), &output, &both));
+        scope.spawn(|| waits(&packs, "packs.lock", &both));
+        // The caller's word is on the packs' lock alone: nobody holds the output's for the cook.
+        waits(&scratch, &output, &held);
+    });
     let packs = scratch.hold("packs.lock");
     let said = cooked(scratch.cook(&held));
     assert!(!said.contains("waiting"), "{said}");
@@ -166,24 +201,29 @@ fn a_cook_never_waits_for_itself_however_its_folders_are_named() {
 fn a_folder_behind_a_link_or_in_a_read_only_one_still_cooks() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    let scratch = Scratch::new("links");
-    for folder in ["real/out", "real/packs", "shut/out", "shut/packs"] {
+    // Lock each real path against a cook by its link. Give each cook its own pair of links.
+    let check = |name: &str, lock: &str| {
+        let scratch = Scratch::new(name);
+        for folder in ["out", "packs"] {
+            let real = format!("real/{folder}");
+            fs::create_dir_all(scratch.path(&real)).unwrap();
+            symlink(real, scratch.path(&format!("{folder}-link"))).unwrap();
+        }
+        let linked = ["--out", "out-link", "--packs", "packs-link"];
+        let said = cooked(scratch.cook(&linked));
+        assert!(!said.contains("waiting") && !said.contains("warning"), "{said}");
+        fs::remove_file(scratch.path("real/out/stone.smat")).unwrap();
+        waits(&scratch, lock, &linked);
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| check("linked-packs", "real/packs.lock"));
+        check("linked-out", &format!("real/out/{OUTPUT_LOCK}"));
+    });
+
+    let scratch = Scratch::new("shut");
+    for folder in ["shut/out", "shut/packs"] {
         fs::create_dir_all(scratch.path(folder)).unwrap();
     }
-    symlink("real/out", scratch.path("out-link")).unwrap();
-    symlink("real/packs", scratch.path("packs-link")).unwrap();
-    let linked = ["--out", "out-link", "--packs", "packs-link"];
-    let said = cooked(scratch.cook(&linked));
-    assert!(!said.contains("waiting") && !said.contains("warning"), "{said}");
-    // Locked by what it is: a cook that names the folder itself holds it against one by the link.
-    for lock in ["real/packs.lock".to_owned(), format!("real/out/{OUTPUT_LOCK}")] {
-        let held = scratch.hold(&lock);
-        let mut cook = scratch.cook(&linked);
-        assert!(!ends(&mut cook, Duration::from_millis(1500)), "it ran past {lock}");
-        drop(held);
-        cooked(cook);
-    }
-
     // Nothing may be written beside these two. The output's lock is inside, and the packs' is gone without.
     let shut = scratch.path("shut");
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o555)).unwrap();

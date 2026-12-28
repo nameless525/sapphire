@@ -29,6 +29,7 @@ pub mod header;
 mod id;
 mod packed;
 pub mod save;
+pub mod whole_bytes;
 
 pub use cooked::{CookedError, access, access_unchecked, to_cooked};
 pub use document::{DocumentError, ReflectDocument, from_ron, from_ron_dynamic, to_ron, to_ron_dynamic};

@@ -3162,9 +3162,16 @@ impl RigSource<'_> {
 pub(crate) fn read_cooked(
     asset: &CookedAsset,
 ) -> Result<sapphire_serialize::cooked::AlignedVec<16>, io::Error> {
-    let bytes = fs::read(&asset.output)?;
-    let mut aligned = sapphire_serialize::cooked::AlignedVec::<16>::with_capacity(bytes.len());
-    aligned.extend_from_slice(&bytes);
+    let mut file = fs::File::open(&asset.output)?;
+    // Length only sizes the first allocation. Always read to EOF, including if the file grew.
+    let size = match file.metadata() {
+        Ok(meta) if meta.is_file() && meta.len() <= sapphire_assets::pack::MAX_ASSET_SIZE => {
+            meta.len() as usize
+        }
+        _ => 0,
+    };
+    let mut aligned = sapphire_serialize::cooked::AlignedVec::<16>::with_capacity(size);
+    aligned.extend_from_reader(&mut file)?;
     Ok(aligned)
 }
 
@@ -3633,6 +3640,9 @@ fn asset_key(
         }
         Part::Water(body) => assets.zones[path].water_recipe(*body, cook).map_err(zone_error(path))?,
         Part::Shelter(cell) => assets.zones[path].shelter_recipe(*cell, cook),
+        // The document selects the mesh. Its cooked geometry, materials and maps are dependencies,
+        // so edits to placement rules or trunks leave the atlas and its split levels alone.
+        Part::Impostor { mesh, .. } | Part::ImpostorLevel { mesh, .. } => blake3::hash(&mesh.to_bytes()),
         Part::Terrain(cell) => {
             assets.zones[path].terrain().expect("only a zone with terrain plans tiles").recipe(*cell)
         }
@@ -3789,6 +3799,9 @@ fn part_dependencies(
     // Subsets of a font share its sidecar and differ by their entry in it.
     if let Part::FontSubset { index, .. } = part {
         dependencies.push(marker(format!("#subset {index}")));
+    }
+    if let Some(decoder) = crate::cache::image_decoder(path, settings) {
+        dependencies.push(marker(decoder.to_owned()));
     }
     // A texture's levels differ by their place, and each holds its texture's ID.
     if let Part::Level { texture, level } = part {
@@ -6010,7 +6023,7 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
                 let hash = file_hash(&source.path, assets.files)?;
                 dependencies.push(Dependency::File { path: format!("#palette {id}"), hash });
                 // How it is read (a map's transfer, say). Budget waivers affect only checks.
-                let meta = crate::cache::sidecar_key(&source.meta.importer);
+                let meta = crate::cache::source_settings_key(source);
                 let hash = blake3::hash(meta.as_bytes());
                 dependencies.push(Dependency::File { path: format!("#palette meta {id}"), hash });
             }

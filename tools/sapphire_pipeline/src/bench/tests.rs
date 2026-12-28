@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::*;
 use crate::test_util::TempDir;
@@ -8,16 +9,31 @@ fn bench_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench")
 }
 
-/// Every file under `dir`, by its path from `dir`, with its bytes.
-fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
-    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+/// Share a complete desktop tree only among concurrent readers. The last reader drops its
+/// scratch directory. Tests that regenerate, compare runs or modify a tree own theirs.
+fn read_only_tree(preset: Preset) -> Arc<TempDir> {
+    static TREES: [Mutex<Weak<TempDir>>; Preset::ALL.len()] =
+        [const { Mutex::new(Weak::new()) }; Preset::ALL.len()];
+    let mut held = TREES[preset as usize].lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(dir) = held.upgrade() {
+        return dir;
+    }
+    let dir = Arc::new(TempDir::new(&format!("bench_{preset}")));
+    generate(&bench_dir(), preset, Cook::Desktop, dir.path()).unwrap();
+    *held = Arc::downgrade(&dir);
+    dir
+}
+
+/// Every file under `dir` in portable name order. Keep its native path for reading on demand.
+fn tree(dir: &Path) -> BTreeMap<String, PathBuf> {
+    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, PathBuf>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 walk(root, &path, files);
             } else {
-                let relative = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-                files.insert(relative, fs::read(&path).unwrap());
+                let relative = path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/");
+                assert!(files.insert(relative, path).is_none(), "duplicate generated path");
             }
         }
     }
@@ -26,22 +42,31 @@ fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     files
 }
 
+/// Require identical names, then compare every byte, holding only one file pair at a time.
+fn differences(first: &Path, second: &Path) -> Vec<String> {
+    let (a, b) = (tree(first), tree(second));
+    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>(), "{first:?} and {second:?}");
+    let mut differ = Vec::new();
+    for (name, path) in a {
+        if fs::read(path).unwrap() != fs::read(&b[&name]).unwrap() {
+            differ.push(name);
+        }
+    }
+    differ
+}
+
 #[test]
 fn generating_twice_writes_the_same_bytes() {
-    let dir = TempDir::new("bench_twice");
     for preset in Preset::ALL {
+        let dir = TempDir::new("bench_twice");
         let (first, second) =
             (dir.path().join(format!("{preset}_a")), dir.path().join(format!("{preset}_b")));
         generate(&bench_dir(), preset, Cook::Desktop, &first).unwrap();
         generate(&bench_dir(), preset, Cook::Desktop, &second).unwrap();
-        let (first, second) = (tree(&first), tree(&second));
-        assert_eq!(first.keys().collect::<Vec<_>>(), second.keys().collect::<Vec<_>>(), "{preset}");
-        for (path, bytes) in &first {
-            assert!(second[path] == *bytes, "{preset}: {path} differs");
-        }
+        let differ = differences(&first, &second);
+        assert!(differ.is_empty(), "{preset}: {differ:?} differ");
         // Again over the first: nothing changes.
-        let again =
-            generate(&bench_dir(), preset, Cook::Desktop, &dir.path().join(format!("{preset}_a"))).unwrap();
+        let again = generate(&bench_dir(), preset, Cook::Desktop, &first).unwrap();
         assert!(again.created.is_empty() && again.replaced.is_empty(), "{preset}: {again:?}");
     }
 }
@@ -91,10 +116,10 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("trees/conifer", "c8759cc52dc43015ea04e65ad94ea8fed885c0bc52dfa088d097a3ff301cd4b7"),
         ("trees/willow", "ed9ae508e9b0405e741bb2a155299099d3e41f659e9e96071403166716f1478d"),
     ];
-    let dir = TempDir::new("bench_pinned");
-    generate(&bench_dir(), Preset::Ci, Cook::Desktop, dir.path()).unwrap();
+    let dir = read_only_tree(Preset::Ci);
     let mut folders: BTreeMap<String, blake3::Hasher> = BTreeMap::new();
-    for (path, bytes) in tree(dir.path()) {
+    for (path, file) in tree(dir.path()) {
+        let bytes = fs::read(file).unwrap();
         let folder = path.rsplit_once('/').map_or(".", |(folder, _)| folder).to_owned();
         let hasher = folders.entry(folder).or_default();
         hasher.update(path.as_bytes());
@@ -138,7 +163,6 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
              2395cdc9227035e006367fc98d2ea5059c36745a5ef0f6be588b39515aa6b7a2",
         ),
     ];
-    let dir = TempDir::new("bench_nature");
     let mut found = Vec::new();
     for &(preset, _) in PINNED {
         let mut hasher = blake3::Hasher::new();
@@ -147,10 +171,10 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
             hasher.update(&(source.bytes.len() as u64).to_le_bytes());
             hasher.update(&source.bytes);
         }
-        let out = dir.path().join(preset.name());
-        generate(&bench_dir(), preset, Cook::Desktop, &out).unwrap();
+        let dir = read_only_tree(preset);
         let mut written = blake3::Hasher::new();
-        for (path, bytes) in tree(&out).into_iter().filter(|(path, _)| path.starts_with("nature/")) {
+        for (path, file) in tree(dir.path()).into_iter().filter(|(path, _)| path.starts_with("nature/")) {
+            let bytes = fs::read(file).unwrap();
             written.update(path.as_bytes());
             written.update(&(bytes.len() as u64).to_le_bytes());
             written.update(&bytes);
@@ -164,22 +188,21 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
 
 #[test]
 fn a_preset_scales_the_district_and_the_cast() {
-    let dir = TempDir::new("bench_presets");
     // The district's sets plus five grounds and a path in the nature zone, and the cast plus the common meshes
     // (four trees at three ages, seventeen cover variants, 32 × 20 terrain cells,
     // four floaters and the far ring's pieces).
     let common = 12 + 17 + 32 * 20 + 4 + nature::ring::pieces().len();
     let inventory = |preset: Preset, sets: usize, vrms: usize, models: usize| {
-        let out = dir.path().join(preset.name());
-        generate(&bench_dir(), preset, Cook::Desktop, &out).unwrap();
-        let files = tree(&out);
+        let dir = read_only_tree(preset);
+        let files = tree(dir.path());
         let count = |pattern: &str| files.keys().filter(|path| path.ends_with(pattern)).count();
         assert_eq!(count(".ptex.ron"), (sets + 6) * 3, "{preset}");
         assert_eq!((count(".vrm"), count(".glb")), (vrms, models + common), "{preset}");
-        files
+        (dir, files)
     };
     inventory(Preset::Ci, 4, 1, 3);
-    let files = inventory(Preset::Budget, 160, 3, 3 + 6);
+    // Keep the directory alive while reading the sidecars by path.
+    let (_dir, files) = inventory(Preset::Budget, 160, 3, 3 + 6);
 
     // Every source but the control maps, the face's threshold masks, the district's day and the nature zone's
     // day and weather states has a sidecar, every sidecar's ID is its own, and the zone reaches every material.
@@ -190,10 +213,10 @@ fn a_preset_scales_the_district_and_the_cast() {
         format!("nature/{}", nature::VOLUME_LOOK),
     ];
     let mut ids = BTreeSet::new();
-    for (path, bytes) in &files {
+    for (path, file) in &files {
         if let Some(source) = path.strip_suffix(".meta") {
             assert!(files.contains_key(source), "{path} has no source");
-            let meta: AssetMeta = sapphire_serialize::from_ron(std::str::from_utf8(bytes).unwrap()).unwrap();
+            let meta: AssetMeta = sapphire_serialize::from_ron(&fs::read_to_string(file).unwrap()).unwrap();
             assert!(ids.insert(meta.id), "{path}'s ID is another's");
             assert_eq!(
                 meta.id,
@@ -207,7 +230,7 @@ fn a_preset_scales_the_district_and_the_cast() {
             assert!(files.contains_key(&format!("{path}.meta")), "{path} has no sidecar");
         }
     }
-    let zone = std::str::from_utf8(&files["district/district.zone.ron"]).unwrap();
+    let zone = fs::read_to_string(&files["district/district.zone.ron"]).unwrap();
     for set in 0..160 {
         let id = asset_id("district", &format!("materials/set_{set:03}.material.ron"));
         assert!(zone.contains(&id.to_string()), "the zone doesn't reach set {set}");
@@ -224,7 +247,8 @@ fn what_an_earlier_run_wrote_goes() {
     assert!(!out.join("cast/hero_01").exists(), "an emptied folder goes too");
     let fresh = dir.path().join("fresh");
     generate(&bench_dir(), Preset::Ci, Cook::Desktop, &fresh).unwrap();
-    assert_eq!(tree(&out), tree(&fresh));
+    let differ = differences(&out, &fresh);
+    assert!(differ.is_empty(), "regenerated files differ: {differ:?}");
 }
 
 #[test]
@@ -276,18 +300,15 @@ fn a_tree_without_cell_levels_differs_only_in_the_zones_sidecar() {
     let (levels, whole) = (dir.path().join("levels"), dir.path().join("whole"));
     generate(&bench_dir(), Preset::Ci, Cook::Desktop, &levels).unwrap();
     generate_with(&bench_dir(), Preset::Ci, Cook::Desktop, CellLevels::Off, &whole).unwrap();
-    let (levels, whole) = (tree(&levels), tree(&whole));
-    assert_eq!(levels.keys().collect::<Vec<_>>(), whole.keys().collect::<Vec<_>>());
-    let differ: Vec<&String> =
-        levels.iter().filter(|(path, bytes)| whole[*path] != **bytes).map(|(path, _)| path).collect();
+    let differ = differences(&levels, &whole);
     assert_eq!(differ, [MARKER, "district/district.zone.ron.meta"]);
-    let sidecar = std::str::from_utf8(&whole["district/district.zone.ron.meta"]).unwrap();
-    let meta: AssetMeta = sapphire_serialize::from_ron(sidecar).unwrap();
+    let sidecar = fs::read_to_string(whole.join("district/district.zone.ron.meta")).unwrap();
+    let meta: AssetMeta = sapphire_serialize::from_ron(&sidecar).unwrap();
     let ImportSettings::Zone(settings) = meta.importer else { panic!("a zone's sidecar") };
     assert_eq!(settings.lods, crate::zone::ZoneSettings::default().lods);
-    let marker = std::str::from_utf8(&whole[MARKER]).unwrap();
+    let marker = fs::read_to_string(whole.join(MARKER)).unwrap();
     assert!(marker.contains("--cell-levels off"), "{marker}");
-    assert_eq!(marker_cook(marker), Cook::Desktop);
+    assert_eq!(marker_cook(&marker), Cook::Desktop);
     assert_eq!("off".parse::<CellLevels>().unwrap(), CellLevels::Off);
     assert!("none".parse::<CellLevels>().is_err());
 }
@@ -305,15 +326,12 @@ fn the_districts_simulation_half_is_m5s() {
         (Preset::Ci, "2fa0870f09a0d7c61e42c01ad8d3314cbee28088c10afad970e53636efc3d4bf"),
         (Preset::Budget, "cd63c60e8446c5b988cb27a5c08eb11fb7c1e790ff1fc9aef61859a8f484a12b"),
     ];
-    let dir = TempDir::new("bench_simulation");
     let mut found = Vec::new();
     for &(preset, _) in PINNED {
-        let out = dir.path().join(preset.name());
-        generate(&bench_dir(), preset, Cook::Desktop, &out).unwrap();
-        let files = tree(&out);
-        let zone: sapphire_zone::document::ZoneDocument =
-            sapphire_serialize::from_ron(std::str::from_utf8(&files["district/district.zone.ron"]).unwrap())
-                .unwrap();
+        let dir = read_only_tree(preset);
+        let district_dir = dir.path().join("district");
+        let text = fs::read_to_string(district_dir.join("district.zone.ron")).unwrap();
+        let zone: sapphire_zone::document::ZoneDocument = sapphire_serialize::from_ron(&text).unwrap();
         let half = (
             &zone.spawners,
             &zone.triggers,
@@ -326,7 +344,7 @@ fn the_districts_simulation_half_is_m5s() {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&sapphire_serialize::postcard::to_allocvec(&half).unwrap());
         for file in [district::ENCOUNTER, district::COLLIDERS] {
-            hasher.update(&files[&format!("district/{file}")]);
+            hasher.update(&fs::read(district_dir.join(file)).unwrap());
         }
         found.push((preset, hasher.finalize().to_hex().to_string()));
     }
@@ -343,4 +361,18 @@ fn the_districts_night_key_is_full_night() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/district").join(district::DAY);
     let day = sapphire_tod::TodTimeline::from_ron(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(day.evaluate(23.0).day_night, 1.0);
+}
+
+#[test]
+fn the_first_bad_part_is_reported_before_publishing() {
+    let dir = TempDir::new("bench_bad_part");
+    let district = dir.path().join("district");
+    fs::create_dir(&district).unwrap();
+    let document = district.join("district.ron");
+    fs::write(&document, "(").unwrap();
+    // All later parts that read documents also fail, with missing files.
+    let out = dir.path().join("out");
+    let result = generate(dir.path(), Preset::Ci, Cook::Desktop, &out);
+    assert!(matches!(result, Err(BenchError::Document { path, .. }) if path == document));
+    assert!(!out.exists());
 }

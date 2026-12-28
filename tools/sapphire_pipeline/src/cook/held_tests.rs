@@ -307,6 +307,30 @@ fn stone(base_color: [f32; 4]) -> String {
     sapphire_serialize::to_ron(&stone).unwrap()
 }
 
+#[test]
+fn a_moved_texture_keeps_its_key_only_with_the_same_decoder() {
+    let tree = lit("held-texture-decoder");
+    let rename = |from: &Path, to: &Path| {
+        fs::rename(from, to).unwrap();
+        fs::rename(sidecar_path(from), sidecar_path(to)).unwrap();
+    };
+    tree.cook();
+    let png = tree.content().join("materials/renamed.PNG");
+    rename(&tree.content().join("materials/stone.png"), &png);
+    let moved = tree.cook();
+    assert_eq!(by_id(&moved, IMAGE).status, CookStatus::Cached);
+    assert_eq!(by_id(&moved, STONE).status, CookStatus::UpToDate);
+
+    // Same bytes and sidecar, but the PNG can't be decoded as another format or with no decoder.
+    for extension in ["tga", "exr", "glb"] {
+        let invalid = png.with_extension(extension);
+        rename(&png, &invalid);
+        let error = tree.try_cook(false).unwrap_err();
+        assert!(matches!(&error, CookError::Texture { path, .. } if *path == invalid), "{error:?}");
+        rename(&invalid, &png);
+    }
+}
+
 /// A bake reads its meshes' materials' documents and colour maps for itself, and its key holds them as
 /// cooked.
 #[test]

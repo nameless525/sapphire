@@ -170,49 +170,50 @@ impl Bvh {
 
     /// Visits the triangles of every leaf the ray's box test passes, nearest node first;
     /// `visit` may shorten `limit`, and stops the walk by returning true.
-    fn walk(&self, origin: Vec3, dir: Vec3, limit: &mut f32, visit: &mut dyn FnMut(u32, &mut f32) -> bool) {
+    fn walk(&self, origin: Vec3, dir: Vec3, limit: &mut f32, visit: &mut impl FnMut(u32, &mut f32) -> bool) {
         if self.triangles.is_empty() {
             return;
         }
         let inverse = Vec3::ONE / dir;
-        // Each level holds at most the sibling it put off: never more than the tree's depth
-        // and the two children of the node being visited.
-        let mut stack = [0u32; MAX_DEPTH + 2];
+        let enter = |index: u32, limit| {
+            let node = &self.nodes[index as usize];
+            slab(node.min, node.max, origin, inverse, limit)
+        };
+        let Some(root) = enter(0, *limit) else { return };
+        // At most one sibling per level. Its box already passed. Only the hit limit can change
+        // while visiting the nearer child, so remember where the ray entered it.
+        let mut stack = [(0u32, 0.0); MAX_DEPTH + 1];
+        stack[0] = (0, root);
         let mut depth = 1;
         while depth > 0 {
             depth -= 1;
-            let node = self.nodes[stack[depth] as usize];
-            if slab(node.min, node.max, origin, inverse, *limit).is_none() {
+            let (mut index, near) = stack[depth];
+            if near > *limit {
                 continue;
             }
-            if node.count > 0 {
-                for &triangle in &self.order[node.first as usize..(node.first + node.count) as usize] {
-                    if visit(triangle, limit) {
-                        return;
+            loop {
+                let node = self.nodes[index as usize];
+                if node.count > 0 {
+                    for &triangle in &self.order[node.first as usize..(node.first + node.count) as usize] {
+                        if visit(triangle, limit) {
+                            return;
+                        }
                     }
+                    break;
                 }
-                continue;
+                let (a, b) = (node.first, node.first + 1);
+                index = match (enter(a, *limit), enter(b, *limit)) {
+                    (Some(ta), Some(tb)) => {
+                        let (first, later) = if tb < ta { (b, (a, ta)) } else { (a, (b, tb)) };
+                        stack[depth] = later;
+                        depth += 1;
+                        first
+                    }
+                    (Some(_), None) => a,
+                    (None, Some(_)) => b,
+                    (None, None) => break,
+                };
             }
-            let (a, b) = (node.first, node.first + 1);
-            let near_a =
-                slab(self.nodes[a as usize].min, self.nodes[a as usize].max, origin, inverse, *limit);
-            let near_b =
-                slab(self.nodes[b as usize].min, self.nodes[b as usize].max, origin, inverse, *limit);
-            // The farther child goes on the stack first, so the nearer is visited first.
-            let (first, second) = match (near_a, near_b) {
-                (Some(ta), Some(tb)) if tb < ta => (a, b),
-                (Some(_), Some(_)) => (b, a),
-                (Some(_), None) => (a, a),
-                (None, Some(_)) => (b, b),
-                (None, None) => continue,
-            };
-            stack[depth] = first;
-            depth += 1;
-            if second != first {
-                stack[depth] = second;
-                depth += 1;
-            }
-            // `first` was pushed first, so the nearer (`second`) pops first.
         }
     }
 }
@@ -430,6 +431,32 @@ mod tests {
         }
         assert!(bvh.closest(origin, Vec3::NEG_Y, 1.0, &|_| true).is_none());
         assert!(!bvh.occluded(origin, Vec3::NEG_Y, 1.0, &|_| true));
+    }
+
+    #[test]
+    fn deferred_boxes_match_a_scan_through_cutouts_and_range_limits() {
+        let bvh = floor_of_squares();
+        let origin = Vec3::new(0.125, 5.0, 0.375);
+        let accept = |hit: &Hit| !hit.triangle.is_multiple_of(3);
+        for x in -8..=8 {
+            for z in -8..=8 {
+                let dir = Vec3::new(x as f32 / 8.0, -1.0, z as f32 / 8.0);
+                for limit in [2.0, 5.0, 6.0] {
+                    let expected = bvh
+                        .triangles
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, triangle)| {
+                            let hit = intersect(triangle, origin, dir, limit)?;
+                            Some(Hit { triangle: index as u32, ..hit })
+                        })
+                        .filter(accept)
+                        .min_by(|a, b| a.t.total_cmp(&b.t).then(a.triangle.cmp(&b.triangle)));
+                    assert_eq!(bvh.closest(origin, dir, limit, &accept), expected);
+                    assert_eq!(bvh.occluded(origin, dir, limit, &accept), expected.is_some());
+                }
+            }
+        }
     }
 
     #[test]

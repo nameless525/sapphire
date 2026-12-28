@@ -423,7 +423,7 @@ mod tests {
         ("main.rs", 5, "the bakes' commands"),
         ("material.rs", 1, "cooked textures"),
         ("meta.rs", 2, "sidecars, and a new one's VRM version"),
-        ("pack.rs", 3, "cooked files and packs"),
+        ("pack.rs", 1, "pack notices"),
         ("preset.rs", 1, "presets, for a new sidecar"),
         ("probes.rs", 1, "cooked meshes"),
         ("refusal.rs", 1, "where in a document a cook that failed points"),

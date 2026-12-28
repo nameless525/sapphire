@@ -490,6 +490,14 @@ fn a_scrolled_child_is_hit_where_it_is_drawn() {
     let events = show.pointers(1.0, &pressed);
     assert_eq!(show.activated(&events), ["row2"]);
     assert_eq!(show.tree.hit(Vec2::new(10.0, 200.0)), UiHit::Nothing, "what's masked off isn't there");
+
+    // An immediate reset changes both drawing and hit testing without a tween or a layout.
+    show.tree.reset_scroll();
+    show.frame(2.0);
+    assert_eq!((show.list.tree.layouts, show.list.tree.scrolling), (0, 0));
+    assert_eq!(show.tree.screen_rect(row2), show.tree.rect(row2));
+    let row0 = show.tree.find("row0").unwrap();
+    assert_eq!(show.tree.hit(Vec2::new(10.0, 10.0)), UiHit::Focusable(row0));
 }
 
 /// A menu's shape, in shares of its frame, so it sits differently at each aspect.

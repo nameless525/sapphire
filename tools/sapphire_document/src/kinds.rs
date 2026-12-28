@@ -521,7 +521,12 @@ macro_rules! document_kinds {
             /// Opens the document at `path` as this kind.
             pub fn open(self, set: &mut DocumentSet, path: &Path) -> Result<AssetId, SetError> {
                 match self {
-                    $( Self::$kind => set.open(path, $schema(), self.registry()), )+
+                    $( Self::$kind => {
+                        let schema = $schema();
+                        set.open_with(path, schema.importer, |text| {
+                            crate::Document::open_deterministic(text, schema, self.registry())
+                        })
+                    }, )+
                 }
             }
 

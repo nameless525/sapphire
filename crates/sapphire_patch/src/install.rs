@@ -865,10 +865,6 @@ impl<S: Shipped> Installation<S> {
 
     /// Holds the root against another installer or a confirmed launch's cleaning, making it if it isn't there.
     fn lock(&self) -> Result<File, InstallError> {
-        let io_error = |path: &Path| {
-            let path = path.to_owned();
-            move |source| InstallError::Io { path, source }
-        };
         for sub in [PACKS, FILES] {
             let dir = self.root().join(sub);
             fs::create_dir_all(&dir).map_err(io_error(&dir))?;
@@ -1031,6 +1027,11 @@ impl Budget<'_> {
     }
 }
 
+/// Copy the path only on failure, including for writes issued once per block.
+fn io_error(path: &Path) -> impl FnOnce(io::Error) -> InstallError + '_ {
+    move |source| InstallError::Io { path: path.to_owned(), source }
+}
+
 /// Declared before opening the file so it is closed before cleanup on error.
 struct PartialFile(PathBuf);
 
@@ -1183,10 +1184,6 @@ impl<S: Shipped> Assembler<'_, S> {
         if self.in_place(&target) {
             return Ok(());
         }
-        let io_error = |path: &Path| {
-            let path = path.to_owned();
-            move |source| InstallError::Io { path, source }
-        };
         // A killed install's, or an earlier release's: kept if it's whole, else made again.
         if target.exists() {
             if verify_pack(&target, pack, None).map_err(io_error(&target))? {
@@ -1394,10 +1391,6 @@ impl<S: Shipped> Assembler<'_, S> {
     fn file(&mut self, file: &ReleasedFile, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
         let installation = self.installation;
         let Location::Patched(target) = installation.file_location(file) else { return Ok(()) };
-        let io_error = |path: &Path| {
-            let path = path.to_owned();
-            move |source| InstallError::Io { path, source }
-        };
         let whole =
             |bytes: &[u8]| bytes.len() as u64 == file.size && *blake3::hash(bytes).as_bytes() == file.hash;
         match fs::read(&target) {
@@ -1440,8 +1433,7 @@ impl<S: Shipped> Assembler<'_, S> {
             return Ok(read);
         }
         let path = self.staging.table_path(&pack.header_hash);
-        let staged =
-            self.staging.read_checked(&path, |bytes| table(pack, bytes).map(|toc| (bytes.to_vec(), toc)))?;
+        let staged = self.staging.read_checked(&path, |bytes| table(pack, bytes))?;
         staged.ok_or_else(|| InstallError::Unavailable { what: format!("the tables of pack {}", pack.name) })
     }
 
@@ -1470,8 +1462,8 @@ impl<S: Shipped> Assembler<'_, S> {
         }
         let hashes_to = |bytes: &[u8]| blake3::hash(bytes).as_bytes() == hash;
         let path = self.staging.block_path(hash);
-        let staged = self.staging.read_checked(&path, |bytes| hashes_to(bytes).then(|| bytes.to_vec()))?;
-        staged.ok_or_else(|| InstallError::Unavailable {
+        let staged = self.staging.read_checked(&path, |bytes| hashes_to(bytes).then_some(()))?;
+        staged.map(|(bytes, ())| bytes).ok_or_else(|| InstallError::Unavailable {
             what: format!("block {}", blake3::Hash::from_bytes(*hash).to_hex()),
         })
     }
@@ -1591,17 +1583,24 @@ fn verify_pack(
     };
     let toc_range = header.toc_range();
     let Ok(toc_len) = usize::try_from(toc_range.end - toc_range.start) else { return Ok(false) };
-    let toc_bytes = read_at(&mut file, toc_range.start, toc_len)?;
-    let Ok(toc) = Toc::read(header, &toc_bytes, pack.size) else { return Ok(false) };
+    let mut bytes = read_at(&mut file, toc_range.start, toc_len)?;
+    let Ok(toc) = Toc::read(header, &bytes, pack.size) else { return Ok(false) };
+    // The checked table lists blocks in file order. Reuse its buffer and seek only over padding or kept blocks.
+    let mut at = toc_range.end;
     for entry in toc.entries() {
         for block in toc.blocks(entry) {
             if kept.is_some_and(|kept| kept.get(&block.offset) == Some(&(block.hash, block.stored_len))) {
                 continue;
             }
-            let bytes = read_at(&mut file, block.offset, block.stored_len as usize)?;
-            if blake3::hash(&bytes).as_bytes() != &block.hash {
+            if block.offset != at {
+                file.seek(SeekFrom::Start(block.offset))?;
+            }
+            bytes.clear();
+            file.by_ref().take(u64::from(block.stored_len)).read_to_end(&mut bytes)?;
+            if bytes.len() != block.stored_len as usize || blake3::hash(&bytes).as_bytes() != &block.hash {
                 return Ok(false);
             }
+            at = block.range().end;
         }
     }
     Ok(true)

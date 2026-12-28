@@ -119,7 +119,7 @@ pub fn scale_cues(nature: &BenchNature, lamps: &[WalkLamp]) -> Cues {
         nature.walks.iter().all(|walk| from_polyline(at, &walk.points) >= reach + CUE_CLEAR)
             && spots.iter().all(|&spot| distance(at, spot) >= reach + LAMP_CLEAR)
             && from_rocks(at) >= reach + ROCK_CLEAR
-            && Land.water_reach(at) > reach + WATER_CLEAR
+            && Land::DIRECT.water_reach(at) > reach + WATER_CLEAR
             && !on_the_clearing(at)
     };
     let ruins = RUINS.iter().filter_map(|site| ruin_spot(site, nature, &clear)).collect();
@@ -250,7 +250,7 @@ fn ruin_spot(site: &RuinSite, nature: &BenchNature, clear: &dyn Fn([f32; 2], f32
                             middle[0] + long[0] * u + across[0] * v,
                             middle[1] + long[1] * u + across[1] * v,
                         ];
-                        let height = Land.height(at);
+                        let height = Land::DIRECT.height(at);
                         (low, high) = (low.min(height), high.max(height));
                     }
                 }

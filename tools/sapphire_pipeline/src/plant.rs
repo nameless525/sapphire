@@ -23,7 +23,7 @@ use sapphire_assets::AssetId;
 use crate::bench::{self, BenchError};
 use crate::check::Role;
 use crate::meta;
-use crate::samples::{Existing, Generated, write_files};
+use crate::samples::{Existing, Generated, write_prepared};
 use crate::tree::{self, cover};
 
 /// The root every generated plant's ID derives from ([`plant_id`]).
@@ -110,7 +110,7 @@ pub fn write(spec: &Path, atlas: Option<u32>, out: &Path, existing: Existing) ->
             source.into_outputs(name, id)
         })
         .collect();
-    let generated = write_files(out, outputs, existing)?;
+    let generated = write_prepared(out, outputs, existing)?;
     let mut models = Vec::new();
     let mut warnings = Vec::new();
     for path in &planned {

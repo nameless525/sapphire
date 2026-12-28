@@ -87,19 +87,55 @@ fn dilation_averages_normals_across_the_fold() {
     let hit = |normal: Vec3, ao, depth| {
         Some(Texel { albedo: [0.5, 0.25, 0.75, 1.0], surface: pack_surface(normal, ao, depth) })
     };
-    let mut hits = vec![None; 9];
+    let center = |mut hits: [Option<Texel>; 9]| {
+        dilate(&mut hits, 3);
+        hits[4].unwrap()
+    };
+    let mut hits = [None; 9];
     let near_back = Vec3::new(0.1, 0.1, -1.0);
     for other in [Vec3::new(-0.1, -0.1, -1.0), near_back] {
         hits[3] = hit(near_back, 0.5, 0.25);
         hits[5] = hit(other, 1.0, 0.75);
-        let pad = dilate(&hits, 3, 3)[4];
+        let pad = center(hits);
         assert!(surface_normal(pad.surface).z < -0.98);
         assert_eq!(&pad.surface[2..], &[0.75, 0.5]);
         assert_eq!(pad.albedo, [0.5, 0.25, 0.75, 0.0]);
     }
     hits[3] = hit(Vec3::X, 1.0, 0.5);
     hits[5] = hit(-Vec3::X, 1.0, 0.5);
-    assert_eq!(surface_normal(dilate(&hits, 3, 3)[4].surface), Vec3::Z);
+    assert_eq!(surface_normal(center(hits).surface), Vec3::Z);
+}
+
+#[test]
+fn dilation_at_cell_edges_matches_frozen_passes() {
+    for side in [1usize, 2, 3, 7, 13] {
+        // Two corners of different colours. Their fronts can meet, or leave clear texels.
+        let mut hits = vec![None; side * side];
+        for (index, value) in [(0, 0.15), (side * side - 1, 0.93)] {
+            hits[index] = Some(Texel { albedo: [value, 0.0, 0.0, 1.0], surface: MISS.surface });
+        }
+        let mut expected = hits.clone();
+        for _ in 0..DILATE {
+            let before = expected.clone();
+            for (index, slot) in expected.iter_mut().enumerate() {
+                if slot.is_some() {
+                    continue;
+                }
+                let neighbours = before.iter().enumerate().filter_map(|(other, texel)| {
+                    let near = (index % side).abs_diff(other % side) <= 1
+                        && (index / side).abs_diff(other / side) <= 1;
+                    texel.filter(|_| near).map(|t| t.albedo[0])
+                });
+                let (sum, count) = neighbours.fold((0.0, 0), |(sum, n), red| (sum + red, n + 1));
+                if count > 0 {
+                    *slot =
+                        Some(Texel { albedo: [sum / count as f32, 0.0, 0.0, 0.0], surface: MISS.surface });
+                }
+            }
+        }
+        dilate(&mut hits, side);
+        assert_eq!(hits, expected, "cell side {side}");
+    }
 }
 
 #[test]

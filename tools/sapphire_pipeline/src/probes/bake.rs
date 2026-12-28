@@ -10,6 +10,7 @@ use sapphire_assets::probes::{
 use sapphire_math::sh::{self, Projection, SkyTransfer};
 
 use super::bvh::{Bvh, Hit};
+use crate::parallel::parallel_map;
 use margin::Growth;
 
 pub mod cubes;
@@ -853,23 +854,6 @@ fn turned(seed: u32) -> impl Fn(Vec3) -> Vec3 {
     let tangent = Vec3::new(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x);
     let bitangent = Vec3::new(b, sign + n.y * n.y * a, -n.y);
     move |d: Vec3| tangent * d.x + bitangent * d.y + n * d.z
-}
-
-/// `f` over `0..count` on up to `threads` threads, in index order whatever their number.
-fn parallel_map<T: Send>(threads: usize, count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let chunk = count.div_ceil(threads.max(1)).max(1);
-    let mut out: Vec<Option<T>> = (0..count).map(|_| None).collect();
-    std::thread::scope(|scope| {
-        for (part, slots) in out.chunks_mut(chunk).enumerate() {
-            let f = &f;
-            scope.spawn(move || {
-                for (offset, slot) in slots.iter_mut().enumerate() {
-                    *slot = Some(f(part * chunk + offset));
-                }
-            });
-        }
-    });
-    out.into_iter().map(|value| value.expect("every slot was filled")).collect()
 }
 
 #[test]

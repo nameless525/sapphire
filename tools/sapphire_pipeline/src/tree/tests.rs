@@ -149,7 +149,7 @@ fn cards_sit_on_twig_tips() {
             let skeleton = grow::grow(&species, index);
             let tips: Vec<Vec3> =
                 skeleton.tips().iter().map(|&tip| skeleton.nodes[tip as usize].position).collect();
-            let cards = mesh::cards(&species, index, &skeleton);
+            let cards = mesh::cards(&species, index, &skeleton, &atlas::outlines(&species));
             let mut fans = std::collections::BTreeMap::<u32, u32>::new();
             for &[centre, _, last] in cards.indices.as_chunks::<3>().0 {
                 let end = fans.entry(centre).or_insert(last);

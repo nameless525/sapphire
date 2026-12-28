@@ -311,32 +311,53 @@ fn parallel_encoding_reports_the_first_error_in_asset_order() {
     }
 }
 
+fn worker_input(asset: &CookedAsset, codec: Codec) -> Packing<'_> {
+    let kind = kind(&asset.output).unwrap();
+    Packing {
+        asset,
+        kind,
+        codec,
+        key: CacheKey::packed(&asset.output_hash, kind, PACKER, codec, ZSTD_LEVEL),
+        pipeline_keys: Vec::new(),
+    }
+}
+
+#[test]
+fn only_a_dominant_zstd_job_takes_the_worker_budget_before_the_rest() {
+    let scratch = Scratch::new("pack_worker_budget");
+    let report = scratch.cook(Cook::Desktop);
+    let packing: Vec<_> = report.assets.iter().map(|asset| worker_input(asset, Codec::Zstd)).collect();
+    // Of 6 MiB, the middle job exceeds 1.5 workers' shares with four workers, but not two.
+    for (item, mib) in packing.iter().zip([1u64, 4, 1]) {
+        fs::File::create(&item.asset.output).unwrap().set_len(mib << 20).unwrap();
+    }
+    for (workers, budgets) in [(1, [1, 1, 1]), (2, [1, 1, 1]), (4, [1, 4, 1])] {
+        let started = AtomicUsize::new(0);
+        let results = encode_jobs_with(&packing, &[0, 1, 2], workers, |job, budget| {
+            assert_eq!(budget, budgets[job]);
+            if started.fetch_add(1, Ordering::Relaxed) == 0 && workers == 4 {
+                assert_eq!(job, 1);
+            }
+            Err(PackError::Changed { path: packing[job].asset.output.clone() })
+        });
+        assert_eq!(started.into_inner(), 3);
+        for (item, result) in packing.iter().zip(results) {
+            assert!(matches!(result.unwrap(), Err(PackError::Changed { path }) if path == item.asset.output));
+        }
+    }
+}
+
 #[test]
 fn worker_results_keep_asset_order_when_a_later_failure_finishes_first() {
     let scratch = Scratch::new("pack_worker_order");
     let report = scratch.cook(Cook::Desktop);
     let mut assets: Vec<_> = report.assets.iter().take(2).collect();
     assets.sort_by_key(|asset| asset.id);
-    let packing: Vec<_> = assets
-        .iter()
-        .map(|&asset| Packing {
-            asset,
-            kind: kind(&asset.output).unwrap(),
-            codec: Codec::None,
-            key: CacheKey::packed(
-                &asset.output_hash,
-                kind(&asset.output).unwrap(),
-                PACKER,
-                Codec::None,
-                ZSTD_LEVEL,
-            ),
-            pipeline_keys: Vec::new(),
-        })
-        .collect();
+    let packing: Vec<_> = assets.iter().map(|&asset| worker_input(asset, Codec::None)).collect();
     let (sent, received) = std::sync::mpsc::channel();
     let received = std::sync::Mutex::new(received);
     let completion = std::sync::Mutex::new(Vec::new());
-    let results = encode_jobs_with(&packing, &[0, 1], 2, |job| {
+    let results = encode_jobs_with(&packing, &[0, 1], 2, |job, _| {
         if job == 0 {
             received.lock().unwrap().recv_timeout(std::time::Duration::from_secs(1)).unwrap();
             completion.lock().unwrap().push(job);
@@ -357,13 +378,29 @@ fn worker_results_keep_asset_order_when_a_later_failure_finishes_first() {
 fn an_aliased_pack_directory_is_rejected_before_pruning_inputs() {
     use std::os::unix::fs::symlink;
     let scratch = Scratch::new("pack_alias");
-    let report = scratch.cook(Cook::Desktop);
+    let mut report = scratch.cook(Cook::Desktop);
     let loose = report.assets[0].output.parent().unwrap();
     let alias = scratch.dir.path().join("alias");
-    symlink(loose, &alias).unwrap();
+    symlink(fs::canonicalize(loose).unwrap(), &alias).unwrap();
     let before = fs::read(&report.assets[0].output).unwrap();
     assert!(matches!(pack_cooked(&report, &alias, None), Err(PackError::Overlap { .. })));
     assert_eq!(fs::read(&report.assets[0].output).unwrap(), before);
+
+    // Next to a safe input, a link can point into the pack directory. In the pack directory,
+    // a link can point out. Both must be refused, by target and by directory entry respectively.
+    let safe = fs::canonicalize(scratch.source().join("albedo.png")).unwrap();
+    let outside = scratch.source().join("inside.smesh");
+    let inside = loose.join("outside.smesh");
+    symlink(fs::canonicalize(&report.assets[0].output).unwrap(), &outside).unwrap();
+    symlink(&safe, &inside).unwrap();
+    report.assets.truncate(2);
+    report.assets[0].output = safe;
+    for link in [outside, inside] {
+        report.assets[1].output = link.clone();
+        let error = pack_cooked(&report, &alias, None).unwrap_err();
+        assert!(matches!(error, PackError::Overlap { output, .. } if output == link));
+        assert!(link.is_symlink());
+    }
 }
 
 #[test]
@@ -419,7 +456,7 @@ fn every_dependency_must_be_packed() {
 #[test]
 fn packs_never_share_a_directory_with_cooked_files_or_trust_changed_ones() {
     let scratch = Scratch::new("pack_overlap");
-    let report = scratch.cook(Cook::Desktop);
+    let mut report = scratch.cook(Cook::Desktop);
     let loose = scratch.dir.path().join("loose");
     let error = pack_cooked(&report, &loose, None).unwrap_err();
     assert!(matches!(error, PackError::Overlap { .. }), "{error:?}");
@@ -432,6 +469,12 @@ fn packs_never_share_a_directory_with_cooked_files_or_trust_changed_ones() {
     fs::write(&texture.output, bytes).unwrap();
     let error = pack_cooked(&report, &scratch.packs(Cook::Desktop), None).unwrap_err();
     assert!(matches!(error, PackError::Changed { .. }), "{error:?}");
+
+    // A public report may name a directory without a file name.
+    let directory = PathBuf::from(".");
+    report.assets[0].output = directory.clone();
+    let error = pack_cooked(&report, &scratch.packs(Cook::Desktop), None).unwrap_err();
+    assert!(matches!(error, PackError::UnknownKind { path } if path == directory));
 }
 
 /// A cooked file edited or gone since its cook is refused the same way however warm the cache: no pack
@@ -480,15 +523,17 @@ fn a_cooked_file_changed_or_gone_is_refused_on_every_path() {
                 *bytes.last_mut().unwrap() ^= 1;
                 fs::write(&texture.output, bytes).unwrap();
             }
-            let error = again().unwrap_err();
-            let named = match &error {
-                PackError::Changed { path } => !gone && *path == texture.output,
-                PackError::Read { path, source } => {
-                    gone && *path == texture.output && source.kind() == io::ErrorKind::NotFound
-                }
-                _ => false,
-            };
-            assert!(named, "{route:?}, gone {gone}: {error:?}");
+            // Preflight can refuse the pack before any worker reads the file.
+            for error in [cooked_bytes(texture).unwrap_err(), again().unwrap_err()] {
+                let named = match &error {
+                    PackError::Changed { path } => !gone && *path == texture.output,
+                    PackError::Read { path, source } => {
+                        gone && *path == texture.output && source.kind() == io::ErrorKind::NotFound
+                    }
+                    _ => false,
+                };
+                assert!(named, "{route:?}, gone {gone}: {error:?}");
+            }
         }
     }
 }

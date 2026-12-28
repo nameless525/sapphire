@@ -129,9 +129,9 @@
 //! costs an unchanged pack one read of its cooked files on every worker, about 50 ms of a warm cook's
 //! 650 on the M5 under load.
 //!
-//! Missing encodings run on at most four workers, with one job per content key. Each encoder
-//! still runs serially, so neither the compressed bytes nor the pack layout depends on the
-//! worker count. Results and errors are consumed in asset-ID order. The worker limit bounds
+//! Missing encodings run on at most four workers, with one job per content key. A lone or
+//! dominant zstd job can use the budget for its independent blocks. The remaining jobs run
+//! side by side. Results and errors are consumed in asset-ID order. The worker limit bounds
 //! zstd's compression contexts and source buffers while leaving the host usable during a cook.
 
 use std::collections::hash_map::Entry;
@@ -429,18 +429,20 @@ pub(crate) fn pack_cooked_in_parts(
     let mut folders: HashMap<&Path, PathBuf> = HashMap::new();
     for asset in &report.assets {
         let read_error = |source| PackError::Read { path: asset.output.clone(), source };
+        let name =
+            asset.output.file_name().ok_or_else(|| PackError::UnknownKind { path: asset.output.clone() })?;
         let parent =
             asset.output.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let folder = match folders.entry(parent) {
             Entry::Occupied(folder) => folder.into_mut(),
             Entry::Vacant(entry) => entry.insert(fs::canonicalize(parent).map_err(read_error)?),
         };
-        let input_location = folder.join(asset.output.file_name().expect("cooked outputs have file names"));
+        let input_location = folder.join(name);
         // Where the file itself leads: where it stands, unless it's a link.
         let link = fs::symlink_metadata(&asset.output).map_err(read_error)?.file_type().is_symlink();
-        let resolved_input =
-            if link { fs::canonicalize(&asset.output).map_err(read_error)? } else { input_location.clone() };
-        if resolved_input.starts_with(&resolved_out) || input_location.starts_with(&resolved_out) {
+        if input_location.starts_with(&resolved_out)
+            || (link && fs::canonicalize(&asset.output).map_err(read_error)?.starts_with(&resolved_out))
+        {
             return Err(PackError::Overlap { packs: out.to_owned(), output: asset.output.clone() });
         }
     }
@@ -553,7 +555,7 @@ fn fonts(report: &CookReport) -> Result<(FontPacks, BTreeSet<License>), PackErro
     let mut licenses = BTreeSet::new();
     for asset in &report.assets {
         if kind(&asset.output) == Some(AssetKind::Font) {
-            let bytes = read_cooked(asset)?;
+            let bytes = cooked_bytes(asset)?;
             let font = Font::read(&bytes)
                 .map_err(|source| PackError::Invalid { path: asset.output.clone(), source: source.into() })?;
             licenses.insert((font.family.to_string(), font.license.to_string()));
@@ -958,9 +960,7 @@ fn keys_of_rows(rows: &[u8]) -> Option<Vec<PipelineKey>> {
 /// The bytes of cooked `asset`, aligned as cooked files are read, if they're still what its cook wrote.
 fn cooked_bytes(asset: &CookedAsset) -> Result<AlignedVec<16>, PackError> {
     let path = &asset.output;
-    let read_error = |source| PackError::Read { path: path.clone(), source };
-    let mut bytes = AlignedVec::<16>::new();
-    bytes.extend_from_reader(&mut fs::File::open(path).map_err(read_error)?).map_err(read_error)?;
+    let bytes = cook::read_cooked(asset).map_err(|source| PackError::Read { path: path.clone(), source })?;
     if blake3::hash(&bytes) != asset.output_hash {
         return Err(PackError::Changed { path: path.clone() });
     }
@@ -1344,7 +1344,7 @@ fn encode_jobs(
     cache: Option<&Cache>,
     workers: usize,
 ) -> Vec<Option<Encoded>> {
-    let encode_job = |job: usize| {
+    let encode_job = |job: usize, workers| {
         let Packing { asset, kind, codec, key, .. } = &packing[jobs[job]];
         if let Some(cache) = cache
             && let Some(cached) = cache.get(key)?
@@ -1352,7 +1352,7 @@ fn encode_jobs(
         {
             return Ok((packed, false));
         }
-        let packed = encode(asset, *kind, *codec)?;
+        let packed = encode(asset, *kind, *codec, workers)?;
         if let Some(cache) = cache {
             cache.put(key, &postcard::to_allocvec(&packed).expect("pack assets always encode"))?;
         }
@@ -1366,26 +1366,39 @@ fn encode_jobs_with(
     packing: &[Packing<'_>],
     jobs: &[usize],
     workers: usize,
-    encode_job: impl Fn(usize) -> Encoded + Sync,
+    encode_job: impl Fn(usize, usize) -> Encoded + Sync,
 ) -> Vec<Option<Encoded>> {
-    let workers = workers.max(1).min(jobs.len());
-    if workers <= 1 {
-        return (0..jobs.len()).map(|job| Some(encode_job(job))).collect();
+    let workers = workers.max(1);
+    if workers == 1 || jobs.len() <= 1 {
+        return (0..jobs.len()).map(|job| Some(encode_job(job, workers))).collect();
     }
-    // Start larger files first to avoid leaving the longest compression to the last worker.
-    // Metadata failure is not an error here: encode reads the file and reports errors in ID order.
-    let mut schedule: Vec<usize> = (0..jobs.len()).collect();
-    schedule.sort_by_cached_key(|&job| {
-        std::cmp::Reverse(fs::metadata(&packing[jobs[job]].asset.output).map_or(0, |meta| meta.len()))
-    });
+    // A zone's reflection probes can dwarf everything else in its pack. Give each zstd job
+    // of at least 1 MiB and over 1.5 times a worker's share of all job bytes the budget first.
+    // Smaller jobs can keep the workers busy in parallel without splitting their blocks.
+    // Metadata is a hint only: encode reads the file and reports errors in ID order.
+    let sizes: Vec<_> = jobs
+        .iter()
+        .map(|&index| fs::metadata(&packing[index].asset.output).map_or(0, |meta| meta.len()))
+        .collect();
+    let share = sizes.iter().copied().fold(0u64, u64::saturating_add) / workers as u64;
+    let mut results: Vec<_> = (0..jobs.len()).map(|_| None).collect();
+    let mut schedule = Vec::with_capacity(jobs.len());
+    for (job, size) in sizes.into_iter().enumerate() {
+        if size > share + share / 2 && size >= 1 << 20 && packing[jobs[job]].codec == Codec::Zstd {
+            results[job] = Some(encode_job(job, workers));
+        } else {
+            schedule.push((std::cmp::Reverse(size), job));
+        }
+    }
+    schedule.sort_unstable();
     let next = AtomicUsize::new(0);
     let batches = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
+        let handles: Vec<_> = (0..workers.min(schedule.len()))
             .map(|_| {
                 scope.spawn(|| {
                     let mut completed = Vec::new();
-                    while let Some(&job) = schedule.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        completed.push((job, encode_job(job)));
+                    while let Some(&(_, job)) = schedule.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        completed.push((job, encode_job(job, 1)));
                     }
                     completed
                 })
@@ -1396,7 +1409,6 @@ fn encode_jobs_with(
             .map(|handle| handle.join().expect("pack encoding worker panicked"))
             .collect::<Vec<_>>()
     });
-    let mut results: Vec<_> = (0..jobs.len()).map(|_| None).collect();
     for batch in batches {
         for (job, result) in batch {
             results[job] = Some(result);
@@ -1444,26 +1456,18 @@ fn check_unchanged(packing: &[Packing<'_>], workers: usize, files: &StatCache) -
     failures.into_iter().min_by_key(|(id, _)| *id).map_or(Ok(()), |(_, error)| Err(error))
 }
 
-/// The bytes of a cooked asset, as its cook wrote them.
-fn read_cooked(asset: &CookedAsset) -> Result<AlignedVec<16>, PackError> {
-    let path = &asset.output;
-    let read_error = |source| PackError::Read { path: path.clone(), source };
-    let mut file = fs::File::open(path).map_err(read_error)?;
-    let mut bytes = AlignedVec::<16>::new();
-    bytes.extend_from_reader(&mut file).map_err(read_error)?;
-    if blake3::hash(&bytes) != asset.output_hash {
-        return Err(PackError::Changed { path: path.clone() });
-    }
-    Ok(bytes)
-}
-
 /// Reads a cooked asset, checks it as the runtime will, and encodes it.
-fn encode(asset: &CookedAsset, kind: AssetKind, codec: Codec) -> Result<PackAsset, PackError> {
+fn encode(
+    asset: &CookedAsset,
+    kind: AssetKind,
+    codec: Codec,
+    workers: usize,
+) -> Result<PackAsset, PackError> {
     let path = &asset.output;
-    let bytes = read_cooked(asset)?;
+    let bytes = cooked_bytes(asset)?;
     let dependencies =
         kind.references(&bytes).map_err(|source| PackError::Invalid { path: path.clone(), source })?;
-    PackAsset::encode(asset.id, kind, codec, &bytes, dependencies, ZSTD_LEVEL)
+    PackAsset::encode_on(asset.id, kind, codec, &bytes, dependencies, ZSTD_LEVEL, workers)
         .map_err(|source| PackError::Format { path: path.clone(), source })
 }
 

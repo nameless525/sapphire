@@ -577,16 +577,11 @@ pub(super) fn number_widget(
 fn tree_of(document: &dyn AnyDocument) -> Vec<Node> {
     let mut root = Vec::new();
     let Some(value) = document.value_reflect() else { return root };
-    // Every property's walk finds its entries through one index of the lists' keys (M6 T12): a keyed step alone
-    // looks through its list, which at a district's thousands of entries a property is thousands times thousands.
-    let mut keys = walk::KeyIndex::default();
+    let mut branch = Branch::new(value, 0);
     for property in document.properties() {
-        let steps = property.path.steps();
-        let Some(node) = place_of(&mut root, value, &mut keys, (&PropertyPath::root(), 0), steps) else {
-            continue;
-        };
-        let found = keys.get(value, &property.path).ok();
-        fill(node, &property, found, document);
+        if let Some((node, found)) = branch.place(&mut root, &property.path) {
+            fill(node, property, found, document);
+        }
     }
     for node in &mut root {
         mark_open(node);
@@ -672,10 +667,9 @@ fn renew(
     }
     let at = find(children, *last)?;
     let node = &mut children[at];
-    let below = path.clone();
     // What's under `path`, looked up from its own value: only lists inside it are indexed.
     let base = path.steps().len();
-    let mut keys = walk::KeyIndex::default();
+    let mut branch = Branch::new(entry, base);
     let mut made = Node {
         step: node.step.clone(),
         label: node.label.clone(),
@@ -689,25 +683,15 @@ fn renew(
         starts_open: false,
         children: Vec::new(),
     };
-    for property in &properties {
+    for mut property in properties {
         let Some(rest) = property.path.steps().get(base..) else { continue };
-        let found = keys.get(entry, &relative(rest)).ok();
-        let property = Property {
-            path: rest.iter().fold(below.clone(), |path, step| path.join(step.clone())),
-            kind: property.kind,
-            written: property.written.clone(),
-        };
-        let (above, rest) = match rest.split_first() {
-            Some((Step::Some, rest)) => (below.join(Step::Some), rest),
-            _ => (below.clone(), rest),
-        };
-        let at = if rest.is_empty() {
-            Some(&mut made)
-        } else {
-            place_of(&mut made.children, entry, &mut keys, (&above, base), rest)
-        };
-        if let Some(at) = at {
-            fill(at, &property, found, document);
+        let here = matches!(rest, [] | [Step::Some]);
+        property.path = rest.iter().fold(path.clone(), |path, step| path.join(step.clone()));
+        if here {
+            let found = walk::get(entry, &relative(&property.path.steps()[base..])).ok();
+            fill(&mut made, property, found, document);
+        } else if let Some((node, found)) = branch.place(&mut made.children, &property.path) {
+            fill(node, property, found, document);
         }
     }
     mark_open(&mut made);
@@ -717,16 +701,12 @@ fn renew(
 }
 
 /// Puts what `property` is, found in the document as `found`, on its node.
-fn fill(
-    node: &mut Node,
-    property: &Property,
-    found: Option<&dyn PartialReflect>,
-    document: &dyn AnyDocument,
-) {
+fn fill(node: &mut Node, property: Property, found: Option<&dyn PartialReflect>, document: &dyn AnyDocument) {
+    node.path = property.path;
     match property.kind {
         PropertyKind::Option => {
             let on = found.is_some_and(|value| !walk::is_none(value));
-            node.option = Some((property.path.clone(), on));
+            node.option = Some((node.path.clone(), on));
         }
         PropertyKind::List => node.list = true,
         PropertyKind::Enum => {
@@ -740,7 +720,7 @@ fn fill(
             node.variant = Some((now, names));
         }
         PropertyKind::Leaf => {
-            let written = property.written.clone();
+            let written = property.written;
             let literal = written
                 .as_ref()
                 .map(|span| document.text()[span.clone()].to_owned())
@@ -758,72 +738,83 @@ fn count(nodes: &[Node]) -> u64 {
     nodes.iter().map(|node| 1 + count(&node.children)).sum()
 }
 
-/// The node for `steps`, made if it isn't there. A `Some` is no place of its own: what's inside an `Option`
-/// shows at the `Option`.
-/// `document` is the value the path `above` is looked up in, past its first `base` steps: the document's, with `0`,
-/// or an entry's (as [`renew`] has it), with the entry's path's length.
-fn place_of<'t>(
-    nodes: &'t mut Vec<Node>,
-    document: &dyn PartialReflect,
-    keys: &mut walk::KeyIndex,
-    (above, base): (&PropertyPath, usize),
-    steps: &[Step],
-) -> Option<&'t mut Node> {
-    let (first, rest) = steps.split_first()?;
-    // The properties come depth first, in the document's order (`walk::properties`), so a node already made is the
-    // last of its siblings (M6 T12): a list of thousands is never looked through, for an entry there or a new one.
-    let at = nodes.last().filter(|node| node.step == *first).map(|_| nodes.len() - 1);
-    // What holds a field, looked up only for a node to make: what the file calls it, and whether it's a colour.
-    let holder = match first {
-        Step::Field(_) if at.is_none() => {
-            keys.get(document, &relative(above.steps().get(base..).unwrap_or_default())).ok()
+/// Properties arrive depth first, in document order. The last child at each level is the branch still
+/// being filled. Keep its reflected values beside it so every field and list entry is looked up once.
+struct Branch<'v> {
+    root: &'v dyn PartialReflect,
+    /// Steps above `root` when renewing one entry.
+    base: usize,
+    keys: walk::KeyIndex,
+    values: Vec<Option<&'v dyn PartialReflect>>,
+}
+
+impl<'v> Branch<'v> {
+    fn new(root: &'v dyn PartialReflect, base: usize) -> Self {
+        Self { root, base, keys: walk::KeyIndex::default(), values: Vec::new() }
+    }
+
+    fn place<'t>(
+        &mut self,
+        mut nodes: &'t mut Vec<Node>,
+        path: &PropertyPath,
+    ) -> Option<(&'t mut Node, Option<&'v dyn PartialReflect>)> {
+        let steps = path.steps();
+        let mut at = self.base;
+        let mut holder = Some(self.root);
+        if at != 0 && steps.get(at) == Some(&Step::Some) {
+            holder = walk::child(self.root, &Step::Some);
+            at += 1;
         }
-        _ => None,
-    };
-    let rgb = matches!(first, Step::Field(name) if holder.is_some_and(|holder| is_linear_rgb(holder, name)));
-    let label = match first {
-        // As the file calls it: only for a node to make.
-        Step::Field(name) if at.is_none() => {
-            holder.map_or(name.as_str(), |holder| walk::written_name(holder, name)).to_owned()
+        let mut depth = 0;
+        loop {
+            let step = steps.get(at)?;
+            at += 1;
+            if nodes.last().is_none_or(|node| node.step != *step) {
+                let label = match step {
+                    Step::Field(name) => {
+                        holder.map_or(name.as_str(), |v| walk::written_name(v, name)).to_owned()
+                    }
+                    Step::Key(name) => name.clone(),
+                    Step::Index(index) => index.to_string(),
+                    Step::Some => return None,
+                };
+                let rgb = matches!(step, Step::Field(name) if holder.is_some_and(|v| is_linear_rgb(v, name)));
+                // A terminal node takes the property's own path in fill.
+                let prefix = if at == steps.len() { PropertyPath::root() } else { path.prefix(at) };
+                let value = match step {
+                    // A keyed step alone scans its list. Index each list once, even at district scale.
+                    Step::Key(_) => self.keys.get(self.root, &relative(&steps[self.base..at])).ok(),
+                    _ => holder.and_then(|v| walk::child(v, step)),
+                };
+                self.values.truncate(depth);
+                self.values.push(value);
+                nodes.push(Node {
+                    step: step.clone(),
+                    label,
+                    path: prefix,
+                    option: None,
+                    variant: None,
+                    list: false,
+                    leaf: None,
+                    ramp: false,
+                    rgb,
+                    starts_open: false,
+                    children: Vec::new(),
+                });
+            }
+            let node = nodes.last_mut()?;
+            holder = self.values[depth];
+            depth += 1;
+            // The contents of an Option share its node, but their children belong to the inner value.
+            if steps.get(at) == Some(&Step::Some) {
+                holder = holder.and_then(|v| walk::child(v, &Step::Some));
+                at += 1;
+            }
+            if at == steps.len() {
+                return Some((node, holder));
+            }
+            nodes = &mut node.children;
         }
-        Step::Field(_) => String::new(),
-        Step::Key(name) => name.clone(),
-        Step::Index(at) => at.to_string(),
-        Step::Some => return None,
-    };
-    let at = match at {
-        Some(at) => at,
-        None => {
-            nodes.push(Node {
-                step: first.clone(),
-                label,
-                path: above.join(first.clone()),
-                option: None,
-                variant: None,
-                list: false,
-                leaf: None,
-                ramp: false,
-                rgb,
-                starts_open: false,
-                children: Vec::new(),
-            });
-            nodes.len() - 1
-        }
-    };
-    let node = &mut nodes[at];
-    let mut below = above.join(first.clone());
-    let rest = match rest.strip_prefix(std::slice::from_ref(&Step::Some)) {
-        Some(rest) => {
-            below = below.join(Step::Some);
-            rest
-        }
-        None => rest,
-    };
-    if rest.is_empty() {
-        node.path = below;
-        Some(node)
-    } else {
-        place_of(&mut node.children, document, keys, (&below, base), rest)
     }
 }
 
@@ -898,12 +889,8 @@ mod tests {
         ));
     }
 
-    /// A drag's frame makes the tree again at its object alone (M6 T12), and that's the tree made whole.
-    #[test]
-    fn a_tree_made_again_at_one_entry_is_the_tree_made_whole() {
-        let text = "(entries: [(id: \"a\", at: Some((1.0, 2.0)), choice: First), (id: \"b\", choice: Second), \
-                    (id: \"c\", at: None, choice: First)])";
-        let mut document = Document::open(
+    fn entries_document(text: &str) -> Document<Entries> {
+        Document::open(
             text.to_owned(),
             Schema::<Entries> {
                 parse: |text| ron::from_str(text).map_err(|error| error.to_string()),
@@ -912,7 +899,15 @@ mod tests {
                 importer: None,
             },
             Arc::new(registry_of::<Entries>()),
-        );
+        )
+    }
+
+    /// A drag's frame makes the tree again at its object alone (M6 T12), and that's the tree made whole.
+    #[test]
+    fn a_tree_made_again_at_one_entry_is_the_tree_made_whole() {
+        let text = "(entries: [(id: \"a\", at: Some((1.0, 2.0)), choice: First), (id: \"b\", choice: Second), \
+                    (id: \"c\", at: None, choice: First)])";
+        let mut document = entries_document(text);
         let mut nodes = tree_of(&document);
         let entries = PropertyPath::root().join(Step::Field("entries".to_owned()));
         let b = entries.join(Step::Key("b".to_owned()));
@@ -963,15 +958,21 @@ mod tests {
 
     #[test]
     fn equal_display_labels_keep_distinct_property_steps() {
-        let mut nodes = Vec::new();
-        let mut keys = walk::KeyIndex::default();
-        place_of(&mut nodes, &0_u32, &mut keys, (&PropertyPath::root(), 0), &[Step::Key("0".to_owned())])
-            .expect("key");
-        place_of(&mut nodes, &0_u32, &mut keys, (&PropertyPath::root(), 0), &[Step::Index(0)])
-            .expect("index");
-        assert_eq!(nodes.len(), 2);
+        // The unique ID "1" is a key. The two entries with the same ID go by index.
+        let document = entries_document(
+            r#"(entries: [(id: "1", choice: First), (id: "x", at: Some((1.0, 2.0)), choice: Second),
+                          (id: "x", choice: First)])"#,
+        );
+        let nodes = &tree_of(&document)[0].children;
+        assert_eq!(nodes.len(), 3);
         assert_eq!(nodes[0].label, nodes[1].label);
+        assert_eq!(nodes[0].step, Step::Key("1".to_owned()));
+        assert_eq!(nodes[1].step, Step::Index(1));
         assert_ne!(nodes[0].path, nodes[1].path);
+        for (node, expected) in nodes.iter().zip(["First", "Second", "First"]) {
+            let choice = node.children.iter().find(|field| field.label == "choice").expect("choice");
+            assert_eq!(choice.variant.as_ref().expect("an enum").0, expected);
+        }
     }
 
     #[test]

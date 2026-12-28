@@ -24,6 +24,16 @@ pub const STRAND_ASPECT: f32 = 4.0;
 /// `species` at age `age`, grown as `skeleton`, as a binary glTF.
 /// Refuses an age that cannot fill both material slots.
 pub fn tree_glb(species: &TreeSpecies, age: usize, skeleton: &Skeleton) -> Result<Vec<u8>, TreeError> {
+    tree_glb_with_outlines(species, age, skeleton, &atlas::outlines(species))
+}
+
+/// [`tree_glb`] with the atlas outlines shared across the species' ages.
+pub(crate) fn tree_glb_with_outlines(
+    species: &TreeSpecies,
+    age: usize,
+    skeleton: &Skeleton,
+    outlines: &[Vec<Vec2>],
+) -> Result<Vec<u8>, TreeError> {
     let name = format!("{}_{}", species.name, species.ages[age].name);
     if skeleton.nodes.is_empty()
         || skeleton
@@ -38,7 +48,7 @@ pub fn tree_glb(species: &TreeSpecies, age: usize, skeleton: &Skeleton) -> Resul
         });
     }
     let wood = wood(species, skeleton);
-    let leaves = cards(species, age, skeleton);
+    let leaves = cards(species, age, skeleton, outlines);
     slots_glb(&name, &[(BARK_SLOT, &wood), (LEAVES_SLOT, &leaves)])
 }
 
@@ -185,10 +195,14 @@ pub(super) fn tube(points: &[Vec3], radii: &[f32], sides: u32, height: f32) -> G
 /// The leaf cards: the spec's `cards` on every twig tip, each showing one cell of the atlas, sized by the
 /// age's `card` and set as the brush says ([`Brush`]), and cut to its cell's outline ([`atlas::outlines`],
 /// M6 G2c), so that it draws no more of its cell's clear texels than an octagon about its leaves must.
-pub(crate) fn cards(species: &TreeSpecies, age: usize, skeleton: &Skeleton) -> Geometry {
+pub(crate) fn cards(
+    species: &TreeSpecies,
+    age: usize,
+    skeleton: &Skeleton,
+    outlines: &[Vec<Vec2>],
+) -> Geometry {
     let brush = species.leaves.brush;
     let (columns, rows) = atlas::cells(brush);
-    let outlines = atlas::outlines(species);
     let size = species.ages[age].card;
     let mut rng = Rng(species.age_seed(age) ^ 0x1eaf_ca2d);
     let mut geometry = Geometry::default();

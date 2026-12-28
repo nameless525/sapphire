@@ -718,7 +718,6 @@ impl UiTree {
             ..UiTreeStats::default()
         };
         self.player.advance(frame.now, &mut self.nodes);
-        self.player.pose(frame.now, &mut self.nodes);
         self.check_model(frame.model);
         let new_language = self.revision != Some(fonts.revision);
         if new_language {
@@ -735,7 +734,8 @@ impl UiTree {
             self.scale = metrics.scale;
             self.size = metrics.size;
         }
-        if self.dirty {
+        let laid_out = self.dirty;
+        if laid_out {
             self.dirty = false;
             self.lay_out(fonts);
             for node in &mut self.nodes {
@@ -744,7 +744,7 @@ impl UiTree {
                 }
             }
         }
-        self.resolve(frame.now);
+        self.resolve(frame.now, laid_out);
         let previous = self.focus;
         self.settle_focus();
         if (initial || self.focus != previous)
@@ -1097,8 +1097,31 @@ impl UiTree {
 
     /// What this frame's timelines and scrolling make of what layout said: where each node is on the
     /// screen, how opaque, under what mask. Input reads this between frames and drawing writes it out.
-    fn resolve(&mut self, now: Timestamp) {
+    fn resolve(&mut self, now: Timestamp, laid_out: bool) {
         let scale = self.scale;
+        let scrolled = |placed: Placement, scroll: &Scroll| {
+            let moved = Placement { scale: 1.0, offset: -scroll.vector(scroll.offset(now)) };
+            placed.after(moved).snapped(scale)
+        };
+        // With no timeline playing, the next pose is exactly what the node holds. A stopped
+        // timeline may have left a new pose, and a drag, reset or final scroll step may have
+        // moved the children even when the scroller no longer reports motion.
+        let unchanged = |node: &Node| {
+            let pose = |p: Pose| [p.opacity, p.scale, p.offset.x, p.offset.y].map(f32::to_bits);
+            let offset = |p: Placement| p.offset.to_array().map(f32::to_bits);
+            pose(node.pose) == pose(node.held)
+                && node.scroll.as_ref().is_none_or(|scroll| {
+                    !scroll.moving(now) && offset(node.child_placed) == offset(scrolled(node.placed, scroll))
+                })
+        };
+        if !laid_out
+            && self.stats.bound_changes == 0
+            && self.player.playing() == 0
+            && self.nodes.iter().all(unchanged)
+        {
+            return;
+        }
+        self.player.pose(now, &mut self.nodes);
         for at in 0..self.nodes.len() {
             let (parent_opacity, parent_placed, mask) = match self.nodes[at].parent {
                 Some(parent) => {
@@ -1137,8 +1160,7 @@ impl UiTree {
                     if scroll.moving(now) {
                         self.stats.scrolling += 1;
                     }
-                    let moved = Placement { scale: 1.0, offset: -scroll.vector(scroll.offset(now)) };
-                    node.placed.after(moved).snapped(scale)
+                    scrolled(node.placed, scroll)
                 }
                 None => node.placed,
             };

@@ -346,29 +346,40 @@ pub(super) fn generate(
     settings: &FaceSdfSettings,
     inputs: &Inputs<'_>,
 ) -> Result<GeneratedMap, MapError> {
-    map.validate()?;
-    let mut size = None;
     let mut values = Vec::new();
-    for (channel, masks) in map.channels() {
-        values.push(threshold_channel(channel, masks, map, inputs, &mut size)?);
-    }
-    let [width, height] = size.expect("validated: every channel has masks");
-    let (layout, pixels, channels) = match &values[..] {
-        [horizontal] => {
-            (ChannelLayout::Gray, horizontal.iter().map(|&h| [h, h, h, 1.0]).collect(), SdfChannels::One)
-        }
+    let ([width, height], class) = read_masks(map, settings, inputs, Some(&mut values))?;
+    let (layout, pixels) = match &values[..] {
+        [horizontal] => (ChannelLayout::Gray, horizontal.iter().map(|&h| [h, h, h, 1.0]).collect()),
         [horizontal, vertical] => (
             // Gray + alpha: the two logical channels the SDF class takes.
             ChannelLayout::GrayAlpha,
             horizontal.iter().zip(vertical).map(|(&h, &v)| [h, h, h, v]).collect(),
-            SdfChannels::Two,
         ),
         _ => unreachable!("a face map has one or two channels"),
     };
     let image = SourceImage::new(width, height, layout, pixels).expect("one value per texel");
+    Ok(GeneratedMap { image, class })
+}
+
+/// Reads and checks every mask in channel order. Only the cook needs threshold values.
+pub(super) fn read_masks(
+    map: &FaceSdfMap,
+    settings: &FaceSdfSettings,
+    inputs: &Inputs<'_>,
+    mut values: Option<&mut Vec<Vec<f32>>>,
+) -> Result<([u32; 2], TextureClass), MapError> {
+    map.validate()?;
+    let mut size = None;
+    for (channel, masks) in map.channels() {
+        let thresholds = threshold_channel(channel, masks, map, inputs, &mut size, values.is_some())?;
+        if let Some(out) = values.as_deref_mut() {
+            out.push(thresholds);
+        }
+    }
+    let channels = if map.vertical.is_empty() { SdfChannels::One } else { SdfChannels::Two };
     let class =
         TextureClass::Sdf(SdfSettings { mips: settings.mips, channels, precision: settings.precision });
-    Ok(GeneratedMap { image, class })
+    Ok((size.expect("validated: every channel has masks"), class))
 }
 
 /// One channel's threshold values, from its masks (`map`'s, which says how to read them).
@@ -379,6 +390,7 @@ fn threshold_channel(
     map: &FaceSdfMap,
     inputs: &Inputs<'_>,
     size: &mut Option<[u32; 2]>,
+    interpolate: bool,
 ) -> Result<Vec<f32>, MapError> {
     let allowed = map.allowed_violations;
     let mut builder: Option<ChannelBuilder> = None;
@@ -387,8 +399,11 @@ fn threshold_channel(
         let (path, image) = inputs.image(&mask.path)?;
         let expected = *size.get_or_insert([image.width, image.height]);
         check_size(&path, &image, expected)?;
-        let builder = builder.get_or_insert_with(|| ChannelBuilder::new(expected[0], expected[1], map.edges));
-        builder.push(mask.angle, image.pixels.iter().map(|pixel| pixel[0]).collect());
+        let builder = builder
+            .get_or_insert_with(|| ChannelBuilder::new(expected[0], expected[1], map.edges, interpolate));
+        let red = image.pixels.iter().map(|pixel| pixel[0]).collect();
+        drop(image);
+        builder.push(mask.angle, red);
     }
     let (values, pairs) = builder.expect("validated: at least two masks").finish();
     let violations: Vec<Violation> = pairs
@@ -423,6 +438,8 @@ struct ChannelBuilder {
     width: u32,
     height: u32,
     edges: Edges,
+    /// A size check needs only the previous mask and pair diagnostics.
+    interpolate: bool,
     /// Every texel's value so far: set when the texel turns to shadow, or at the end.
     values: Vec<f32>,
     /// The masks fed so far.
@@ -440,8 +457,8 @@ struct ChannelBuilder {
 }
 
 impl ChannelBuilder {
-    fn new(width: u32, height: u32, edges: Edges) -> Self {
-        let texels = width as usize * height as usize;
+    fn new(width: u32, height: u32, edges: Edges, interpolate: bool) -> Self {
+        let texels = if interpolate { width as usize * height as usize } else { 0 };
         let cover = match edges {
             Edges::Binary => Vec::new(),
             Edges::AntiAliased => vec![1.0; texels],
@@ -450,6 +467,7 @@ impl ChannelBuilder {
             width,
             height,
             edges,
+            interpolate,
             values: vec![0.0; texels],
             count: 0,
             last: Vec::new(),
@@ -462,61 +480,74 @@ impl ChannelBuilder {
 
     /// Adds the mask for a light at `degrees`: each texel's value, row-major, lit from one half.
     fn push(&mut self, degrees: f32, mask: Vec<f32>) {
-        let value = encode_angle(degrees);
-        let (width, height) = (self.width as usize, self.height as usize);
         let lit_now: Vec<bool> = mask.iter().map(|&v| v >= 0.5).collect();
         if self.count > 0 {
             self.check_pair(&lit_now);
         }
-        let next: Vec<bool> = self.lit.iter().zip(&lit_now).map(|(&lit, &now)| lit && now).collect();
+        if self.interpolate {
+            self.interpolate_mask(degrees, &mask, &lit_now);
+        }
+        self.last = lit_now;
+        self.count += 1;
+    }
+
+    fn interpolate_mask(&mut self, degrees: f32, mask: &[f32], lit_now: &[bool]) {
+        let value = encode_angle(degrees);
+        let (width, height) = (self.width as usize, self.height as usize);
+        let next: Vec<bool> = self.lit.iter().zip(lit_now).map(|(&lit, &now)| lit && now).collect();
         // A NaN texel is in shadow, as it is binarized.
         let next_cover: Vec<f32> = self
             .cover
             .iter()
-            .zip(&mask)
+            .zip(mask)
             .map(|(&cover, &v)| cover.min(if v.is_nan() { 0.0 } else { v }))
             .collect();
-        let turned = |i: usize| self.lit[i] && !next[i];
-        if self.count == 0 {
-            // Shadowed by the first mask: never lit. The values are already 0.
-        } else if (0..next.len()).any(turned) {
-            // Distance to the previous lit region's edge, and to this one's lit region.
-            let (to_last, to_next): (Vec<f64>, Vec<f64>) = match self.edges {
-                Edges::Binary => (
-                    squared_distances(width, height, |i| !self.lit[i])
-                        .into_iter()
-                        .map(edge_distance)
-                        .collect(),
-                    squared_distances(width, height, |i| next[i]).into_iter().map(edge_distance).collect(),
-                ),
-                Edges::AntiAliased => {
-                    let shadow: Vec<f32> =
-                        self.cover.iter().map(|&cover| 1.0 - cover.clamp(0.0, 1.0)).collect();
-                    let lit: Vec<f32> = next_cover.iter().map(|&cover| cover.clamp(0.0, 1.0)).collect();
-                    (
-                        anti_aliased_distances(width, height, &shadow),
-                        anti_aliased_distances(width, height, &lit),
-                    )
+        // Shadowed by the first mask: never lit. The values are already 0.
+        if self.count > 0 {
+            // A texel turns only once in a channel. Find distances just for that band, but
+            // search the whole mask for the nearest feature on each side.
+            let turned: Vec<_> = (0..next.len()).filter(|&i| self.lit[i] && !next[i]).collect();
+            if !turned.is_empty() && self.lit.contains(&false) && next.contains(&true) {
+                let (to_last, to_next): (Vec<f64>, Vec<f64>) = match self.edges {
+                    Edges::Binary => (
+                        squared_distances(width, height, |i| !self.lit[i], &turned)
+                            .into_iter()
+                            .map(edge_distance)
+                            .collect(),
+                        squared_distances(width, height, |i| next[i], &turned)
+                            .into_iter()
+                            .map(edge_distance)
+                            .collect(),
+                    ),
+                    Edges::AntiAliased => {
+                        let shadow: Vec<f32> =
+                            self.cover.iter().map(|&cover| 1.0 - cover.clamp(0.0, 1.0)).collect();
+                        let lit: Vec<f32> = next_cover.iter().map(|&cover| cover.clamp(0.0, 1.0)).collect();
+                        (
+                            anti_aliased_distances(width, height, &shadow, &turned),
+                            anti_aliased_distances(width, height, &lit, &turned),
+                        )
+                    }
+                };
+                let (low, high) = (self.last_value, value);
+                let span = f64::from(high) - f64::from(low);
+                for ((i, last), next) in turned.into_iter().zip(to_last).zip(to_next) {
+                    let t = last / (last + next);
+                    // Strictly above the last mask's value, so the texel is still lit at that
+                    // mask's angle even where `t` is too small for f32 to show.
+                    self.values[i] = ((f64::from(low) + t * span) as f32).max(low.next_up()).min(high);
                 }
-            };
-            // No shadow in the last mask, or nothing lit in this one: no edge to sweep from or
-            // to, so the band turns at once, at this mask's angle. Gray texels under one half
-            // make no edge, as they are shadow binarized.
-            let edges = self.lit.contains(&false) && next.contains(&true);
-            let (low, high) = (self.last_value, value);
-            let span = f64::from(high) - f64::from(low);
-            for i in (0..next.len()).filter(|&i| turned(i)) {
-                let t = if edges { to_last[i] / (to_last[i] + to_next[i]) } else { 1.0 };
-                // Strictly above the last mask's value, so the texel is still lit at that
-                // mask's angle even where `t` is too small for f32 to show.
-                self.values[i] = ((f64::from(low) + t * span) as f32).max(low.next_up()).min(high);
+            } else {
+                // No shadow in the last mask, or nothing lit in this one: no edge to sweep
+                // from or to, so the band turns at once, at this mask's angle.
+                for i in turned {
+                    self.values[i] = value;
+                }
             }
         }
         self.lit = next;
         self.cover = next_cover;
-        self.last = lit_now;
         self.last_value = value;
-        self.count += 1;
     }
 
     /// Records the texels `mask` lights that the last mask shadows.
@@ -576,7 +607,7 @@ mod tests {
 
     /// Builds a channel from masks at their angles in degrees.
     fn build(masks: &[(f32, Mask)]) -> (Vec<f32>, Vec<PairViolation>) {
-        let mut builder = ChannelBuilder::new(masks[0].1.width, masks[0].1.height, Edges::Binary);
+        let mut builder = ChannelBuilder::new(masks[0].1.width, masks[0].1.height, Edges::Binary, true);
         for (degrees, mask) in masks {
             builder.push(*degrees, mask.lit.iter().map(|&lit| if lit { 1.0 } else { 0.0 }).collect());
         }
@@ -687,7 +718,7 @@ mod tests {
 
     /// Builds a channel from masks given as values, read with `edges`.
     fn build_values(width: u32, height: u32, edges: Edges, masks: &[(f32, Vec<f32>)]) -> Vec<f32> {
-        let mut builder = ChannelBuilder::new(width, height, edges);
+        let mut builder = ChannelBuilder::new(width, height, edges, true);
         for (degrees, mask) in masks {
             builder.push(*degrees, mask.clone());
         }

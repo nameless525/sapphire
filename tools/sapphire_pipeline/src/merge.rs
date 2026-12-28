@@ -1062,7 +1062,7 @@ impl GroupPlan {
                     Ok(Dependency::File { path: name, hash })
                 };
                 dependencies.push(file(format!("#merge source {id}"), &source.path)?);
-                let settings = crate::cache::sidecar_key(&source.meta.importer);
+                let settings = crate::cache::source_settings_key(source.asset);
                 dependencies.push(Dependency::File {
                     path: format!("#merge settings {id}"),
                     hash: blake3::hash(settings.as_bytes()),

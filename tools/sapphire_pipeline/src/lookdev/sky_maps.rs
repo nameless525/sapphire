@@ -214,9 +214,9 @@ impl Shape {
     }
 
     /// The cloud's texel at `p`, degrees across from its middle (arc along the parallel) and up
-    /// from its base: its distance field (degrees, negative inside), its front lobe's normal
-    /// across and up, and how open it is to the sky.
-    fn sample(&self, p: Vec2) -> (f32, Vec2, f32) {
+    /// from its base: its distance field (degrees, negative inside), and its contributions
+    /// to the normal and closure, fading out past its rim.
+    fn sample(&self, p: Vec2, heights: &mut Vec<f32>) -> (f32, Vec2, f32) {
         let seed = self.cloud.seed;
         // Warp the lookup so lobes aren't perfect circles, and ripple the edge: the irregular,
         // brush-like outline of a painted cloud.
@@ -226,22 +226,9 @@ impl Shape {
         ) - 0.5;
         let q = p + warp * 1.4;
         let mut distance = f32::INFINITY;
-        let mut front = f32::NEG_INFINITY;
-        // The lobes' fronts: a sphere's height inside it, falling off steeply outside, so the
-        // nearest lobe's rim carries on past the edge.
-        let height = |lobe: &Lobe| {
-            let offset = (q - lobe.center) / lobe.radius;
-            let squared = offset.length_squared();
-            if squared < 1.0 {
-                lobe.depth + lobe.radius * (1.0 - squared).sqrt()
-            } else {
-                lobe.depth - 3.0 * lobe.radius * (squared.sqrt() - 1.0)
-            }
-        };
         for lobe in &self.lobes {
             let d = (q - lobe.center).length() - lobe.radius;
             distance = smooth_min(distance, d, 0.3 * lobe.radius);
-            front = front.max(height(lobe));
         }
         // Ripples along the edge, and a finer grain over them, a brush's.
         let ripple = fbm(p / 1.4, (NO_PERIOD, NO_PERIOD), 2, seed ^ 0x53) - 0.5;
@@ -249,10 +236,30 @@ impl Shape {
         let base = 0.4 * (fbm(Vec2::new(p.x / 3.0, 0.0), (NO_PERIOD, NO_PERIOD), 2, seed ^ 0x54) - 0.5);
         // The flat base: nothing below it.
         let distance = (distance + ripple * 0.25 + grain * 0.1).max(base - q.y);
+        // The distance field extends beyond the rim's normals and shading.
+        let reach = smoothstep(2.0 * NORMAL_REACH, NORMAL_REACH, distance * TEXELS_PER_DEGREE);
+        if reach == 0.0 {
+            return (distance, Vec2::ZERO, 0.0);
+        }
+        // The lobes' fronts: a sphere's height inside it, falling off steeply outside, so the
+        // nearest lobe's rim carries on past the edge. Keep each height for the blend.
+        heights.clear();
+        let mut front = f32::NEG_INFINITY;
+        for lobe in &self.lobes {
+            let offset = (q - lobe.center) / lobe.radius;
+            let squared = offset.length_squared();
+            let height = if squared < 1.0 {
+                lobe.depth + lobe.radius * (1.0 - squared).sqrt()
+            } else {
+                lobe.depth - 3.0 * lobe.radius * (squared.sqrt() - 1.0)
+            };
+            front = front.max(height);
+            heights.push(height);
+        }
         // The front lobe's normal and depth, blended softly where two fronts meet.
         let (mut normal, mut front_depth, mut weight) = (Vec2::ZERO, 0.0, 0.0);
-        for lobe in &self.lobes {
-            let behind = front - height(lobe);
+        for (lobe, &height) in self.lobes.iter().zip(heights.iter()) {
+            let behind = front - height;
             if behind < 12.0 * FRONT_SOFTNESS {
                 let w = det::exp(-behind / FRONT_SOFTNESS);
                 normal += ((q - lobe.center) / lobe.radius).clamp_length_max(1.0) * w;
@@ -265,15 +272,21 @@ impl Shape {
         // in the crevices, deepest under them.
         let mut occlusion = 0.0f32;
         for lobe in &self.lobes {
-            let ahead = smoothstep(0.0, 0.25 * lobe.radius, lobe.depth - front_depth);
+            if lobe.depth <= front_depth {
+                continue;
+            }
             let outside = ((q - lobe.center).length() - lobe.radius).max(0.0);
             let near = 1.0 - smoothstep(0.0, 0.6 * lobe.radius, outside);
+            if near == 0.0 {
+                continue;
+            }
+            let ahead = smoothstep(0.0, 0.25 * lobe.radius, lobe.depth - front_depth);
             let under = smoothstep(0.0, 1.0, (lobe.center.y - q.y) / lobe.radius);
             occlusion = occlusion.max(ahead * near * (0.35 + 0.35 * under));
         }
         // Under the base, in shade.
         let open = smoothstep(-0.5, 3.0, q.y - base) * (1.0 - occlusion);
-        (distance, normal, open)
+        (distance, normal * reach, (1.0 - open) * reach)
     }
 }
 
@@ -293,7 +306,14 @@ fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
     if !a.is_finite() {
         return b;
     }
-    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    // Most lobes lie well beyond the current edge. With a gap at least
+    // twice the blend width, h clamps to 1. Keep the rounded subtraction
+    // and addition: for distant lobes their result can differ from a.
+    let half_gap = 0.5 * (b - a);
+    if half_gap >= k {
+        return b + (a - b);
+    }
+    let h = (0.5 + half_gap / k).clamp(0.0, 1.0);
     b + (a - b) * h - k * h * (1.0 - h)
 }
 
@@ -313,26 +333,34 @@ fn row_elevation(y: f32) -> f32 {
 
 /// The card band of towering cumulus (see the module docs).
 pub fn cumulus_png() -> io::Result<Vec<u8>> {
-    let shapes: Vec<Shape> = CLOUDS.iter().map(|&cloud| Shape::new(cloud)).collect();
-    let image = fill(CUMULUS_SIZE, |x, y| {
-        let azimuth = (x as f32 + 0.5) / TEXELS_PER_DEGREE;
-        let elevation = row_elevation(y as f32 + 0.5);
-        // Degrees of arc along the parallel at this elevation, and up.
-        let arc = det::cos(elevation.to_radians());
+    let shapes = CLOUDS.map(Shape::new);
+    // Each cloud's wrapped angle depends only on the column. The arc it spans
+    // at the row's elevation is that angle times the row's cosine.
+    let angles: Vec<_> = (0..CUMULUS_SIZE.0)
+        .map(|x| {
+            let azimuth = (x as f32 + 0.5) / TEXELS_PER_DEGREE;
+            CLOUDS.map(|cloud| wrap_degrees(azimuth - cloud.azimuth))
+        })
+        .collect();
+    let rows: Vec<_> = (0..CUMULUS_SIZE.1)
+        .map(|y| {
+            let elevation = row_elevation(y as f32 + 0.5);
+            (elevation, det::cos(elevation.to_radians()))
+        })
+        .collect();
+    let image = fill(CUMULUS_SIZE, |x, y, heights: &mut Vec<f32>| {
+        let (elevation, arc) = rows[y];
         // Where no cloud is, the map holds the flat normal and an open sky.
         let (mut normal, mut closed, mut field) = (Vec2::ZERO, 0.0, 0.0f32);
-        for shape in &shapes {
-            let across = wrap_degrees(azimuth - shape.cloud.azimuth) * arc;
+        for (shape, &angle) in shapes.iter().zip(&angles[x]) {
+            let across = angle * arc;
             let up = elevation - shape.cloud.base;
             if across.abs() > shape.half_width || up < -CLOUD_MARGIN || up > shape.top {
                 continue;
             }
-            let (distance, lobe, open) = shape.sample(Vec2::new(across, up));
-            // A cloud's normals and closure fade into those past its rim's reach, well inside its
-            // margin, so clouds apart add up to each one's own.
-            let reach = smoothstep(2.0 * NORMAL_REACH, NORMAL_REACH, distance * TEXELS_PER_DEGREE);
-            normal += lobe * reach;
-            closed += (1.0 - open) * reach;
+            let (distance, lobe, closure) = shape.sample(Vec2::new(across, up), heights);
+            normal += lobe;
+            closed += closure;
             field = field.max(dissolve_field(distance * FIELD_TEXELS_PER_DEGREE));
         }
         let normal = normal.clamp_length_max(1.0);
@@ -356,10 +384,13 @@ pub fn nebula_png() -> io::Result<Vec<u8>> {
     const AROUND: i32 = 64;
     // Every noise's frequency around the band is a whole multiple of the band's, so each
     // repeats once around it: no seam where the longitude wraps.
-    let image = fill(NEBULA_SIZE, |x, y| {
-        let (u, v) = ((x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32);
-        let (theta, phi) = (v * PI, (u - 0.5) * TAU);
-        let c = Vec3::new(det::sin(theta) * det::cos(phi), det::cos(theta), det::sin(theta) * det::sin(phi));
+    let angles = |angle| (det::sin(angle), det::cos(angle));
+    let columns: Vec<_> = (0..width).map(|x| angles(((x as f32 + 0.5) / width as f32 - 0.5) * TAU)).collect();
+    let rows: Vec<_> = (0..height).map(|y| angles((y as f32 + 0.5) / height as f32 * PI)).collect();
+    let image = fill(NEBULA_SIZE, |x, y, _: &mut ()| {
+        let (sin_theta, cos_theta) = rows[y];
+        let (sin_phi, cos_phi) = columns[x];
+        let c = Vec3::new(sin_theta * cos_phi, cos_theta, sin_theta * sin_phi);
         // Galactic latitude's sine, and longitude around the band in turns.
         let across = c.dot(pole);
         let along = det::atan2(c.dot(second), c.dot(first)) / TAU + 0.5;
@@ -378,8 +409,12 @@ pub fn nebula_png() -> io::Result<Vec<u8>> {
         let q = p + warp * Vec2::new(5.0, 4.0);
         // Billows: broad soft masses, a finer grain over them.
         let billow = fbm(q * 0.5, (AROUND / 2, NO_PERIOD), 5, 0x7c1);
+        let mass = smoothstep(0.36, 0.66, billow) * band;
+        if mass == 0.0 {
+            return image::Rgb([0; 3]);
+        }
         let grain = fbm(q * 2.0 + Vec2::splat(2.7), (2 * AROUND, NO_PERIOD), 3, 0x7c3);
-        let body = smoothstep(0.36, 0.66, billow) * band * (0.7 + 0.3 * grain);
+        let body = mass * (0.7 + 0.3 * grain);
         // Dust: wide dark rifts across the clouds, ragged at their edges.
         let dust = smoothstep(
             0.5,
@@ -388,35 +423,49 @@ pub fn nebula_png() -> io::Result<Vec<u8>> {
         );
         let clouds = body * (1.0 - 0.9 * dust);
         // Wisps: the clouds glowing where they meet the rifts, and in a few bright hearts.
-        let rim = 4.0 * dust * (1.0 - dust);
-        let hearts = smoothstep(0.6, 0.78, fbm(q, period, 4, 0x7d1)) * (1.0 - dust);
-        let wisps = ((0.85 * rim + 0.7 * hearts) * smoothstep(0.05, 0.4, body)).min(1.0);
+        let glow = smoothstep(0.05, 0.4, body);
+        let wisps = if glow == 0.0 {
+            0.0
+        } else {
+            let rim = 4.0 * dust * (1.0 - dust);
+            let hearts = smoothstep(0.6, 0.78, fbm(q, period, 4, 0x7d1)) * (1.0 - dust);
+            ((0.85 * rim + 0.7 * hearts) * glow).min(1.0)
+        };
         // Accents: a few broad knots deep in the clouds.
-        let knots = smoothstep(0.64, 0.8, fbm(q * 0.5 + Vec2::splat(7.7), (AROUND / 2, NO_PERIOD), 3, 0x7e1));
-        let accents = knots * smoothstep(0.3, 0.7, clouds);
+        let depth = smoothstep(0.3, 0.7, clouds);
+        let accents = if depth == 0.0 {
+            0.0
+        } else {
+            let knots =
+                smoothstep(0.64, 0.8, fbm(q * 0.5 + Vec2::splat(7.7), (AROUND / 2, NO_PERIOD), 3, 0x7e1));
+            knots * depth
+        };
         image::Rgb([unorm8(clouds), unorm8(wisps), unorm8(accents)])
     });
     png(image)
 }
 
-/// A `size` image from `texel(x, y)`, its rows shared among the cores: each texel depends
-/// on its position alone, so the image is the same however they are shared.
-fn fill<P: image::Pixel<Subpixel = u8>>(
+/// Share rows as workers finish them: rows near the horizon hold many more lobes than
+/// the empty sky above. Each worker reuses its scratch space across texels.
+fn fill<P: image::Pixel<Subpixel = u8>, S: Default>(
     size: (u32, u32),
-    texel: impl Fn(u32, u32) -> P + Sync,
+    texel: impl Fn(usize, usize, &mut S) -> P + Sync,
 ) -> image::ImageBuffer<P, Vec<u8>> {
     let (width, height) = (size.0 as usize, size.1 as usize);
     let channels = usize::from(P::CHANNEL_COUNT);
     let mut pixels = vec![0u8; width * height * channels];
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let rows = height.div_ceil(threads);
+    let rows = std::sync::Mutex::new(pixels.chunks_exact_mut(width * channels).enumerate());
     std::thread::scope(|scope| {
-        for (chunk, band) in pixels.chunks_mut(rows * width * channels).enumerate() {
-            let texel = &texel;
-            scope.spawn(move || {
-                for (index, pixel) in band.chunks_exact_mut(channels).enumerate() {
-                    let at = chunk * rows * width + index;
-                    pixel.copy_from_slice(texel((at % width) as u32, (at / width) as u32).channels());
+        for _ in 0..threads.min(height) {
+            scope.spawn(|| {
+                let mut scratch = S::default();
+                loop {
+                    let next = rows.lock().expect("row queue poisoned").next();
+                    let Some((y, row)) = next else { break };
+                    for (x, pixel) in row.chunks_exact_mut(channels).enumerate() {
+                        pixel.copy_from_slice(texel(x, y, &mut scratch).channels());
+                    }
                 }
             });
         }
@@ -436,6 +485,20 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_lobes_keep_the_blends_rounding() {
+        for k in [0.01, 0.3, 2.0] {
+            for a in [f32::INFINITY, -3.7, -0.0, 0.0, 0.01, 3.7] {
+                let edge = a + 2.0 * k;
+                for b in [-0.0, 0.0, a + k, edge.next_down(), edge, edge.next_up(), 28.0] {
+                    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+                    let full = if a.is_finite() { b + (a - b) * h - k * h * (1.0 - h) } else { b };
+                    assert_eq!(smooth_min(a, b, k).to_bits(), full.to_bits(), "{a}, {b}, {k}");
+                }
+            }
+        }
+    }
 
     /// Every cloud, its margin included, stays under the band's top row, so none is cut flat
     /// there; clouds stand on the horizon, their bases under the band's bottom, or float clear

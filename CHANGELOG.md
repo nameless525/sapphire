@@ -101,8 +101,9 @@ The audit's repairs are in pull requests #859 to #896. Among them:
 - Cook your content again (`cargo xtask content`): the pack format is 6, and this build reads no older one.
 - Ship a new app build. A 0.2.0 build refuses a 0.3.0 release's manifest, so no patch reaches it.
 - Saves and settings carry over. A settings file from 0.2.0 keeps its dynamic resolution setting, so a phone that had it off stays off, where a new install starts with it on.
-- Version 1 zone documents and older timelines are still read. Live link needs the same version at both ends.
-- The simulation, the pose formats and the scenarios have crates of their own: `sapphire_simulation`, `sapphire_pose_formats` and `sapphire_scenario`.
+- Version 1 zone documents and older timelines are still read. Two older sources are refused, and the message says what to change: a `game.documents.ron` that names `effects` (an effects library is a cooked asset now, named by the cue table's `effect_library`), and a music score with `duck_db` (the mix's ducking rules do that now). If you changed the engine's `default_camera.ron` or `tiers.ron`, carry your changes into 0.3.0's copies.
+- Live link needs the same version at both ends.
+- The simulation, the pose formats and the scenarios have crates of their own: `sapphire_simulation`, `sapphire_pose_formats` and `sapphire_scenario`. `sapphire_gameplay` and `sapphire_assets` still re-export what moved.
 
 ### Known at release
 - Three of M6's fifteen exit tests are not met in full, and the maintainer accepted that. [The exit run](docs/m6-exit-run.md) has every verdict, and [what M6 left to M7](docs/m7/designs/m7-m6-carryover.md) lists everything still open.

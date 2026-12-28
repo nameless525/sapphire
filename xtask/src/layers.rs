@@ -33,8 +33,11 @@
 //!   library has no business there (M2 D3). Each has a `clippy.toml` banning std's
 //!   transcendentals, so its bytes don't depend on the OS, and holding every ban in the
 //!   workspace's (M4 C3).
+//! - Only the crates `[private]` names for a crate may declare a dependency on it, of any kind: the raw
+//!   bindings to a C++ library belong to the one crate that wraps them (ADR 0005), and a test that called
+//!   past the wrapper would pin what the wrapper is free to change.
 //!
-//! Dev-dependencies are exempt throughout: tests never ship, and test-support tool
+//! Dev-dependencies are exempt from every other rule: tests never ship, and test-support tool
 //! crates (`en_testkit` in the spec) exist to be dev-depended on. The resolve graph is
 //! taken with `--all-features` for every platform, so optional and target-specific
 //! dependencies are covered too.
@@ -141,6 +144,9 @@ pub struct Config {
     simulation: Simulation,
     #[serde(default)]
     cooker: Cooker,
+    /// `[private]`: a crate, and the only crates that may depend on it.
+    #[serde(default)]
+    private: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -339,6 +345,14 @@ pub enum Violation {
         krate: String,
         problem: String,
     },
+    PrivateUnplaced {
+        krate: String,
+    },
+    PrivateDependency {
+        krate: String,
+        dependency: String,
+        owners: Vec<String>,
+    },
 }
 
 // Sorting violations groups them by kind, then by crate.
@@ -427,6 +441,14 @@ impl fmt::Display for Violation {
                 f,
                 "`{dependency}` is in the dependency tree of the content tool `{krate}`: {}",
                 path.join(" -> ")
+            ),
+            Self::PrivateUnplaced { krate } => {
+                write!(f, "[private] lists `{krate}`, which [crates] doesn't place")
+            }
+            Self::PrivateDependency { krate, dependency, owners } => write!(
+                f,
+                "`{krate}` depends on `{dependency}`, which [private] keeps to `{}`",
+                owners.join("`, `")
             ),
         }
     }
@@ -750,6 +772,12 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
         }
     }
 
+    for krate in config.private.iter().flat_map(|(krate, owners)| std::iter::once(krate).chain(owners)) {
+        if !config.crates.contains_key(krate) {
+            violations.push(Violation::PrivateUnplaced { krate: krate.clone() });
+        }
+    }
+
     let simulation_forbidden: BTreeSet<&str> =
         config.simulation.forbidden.iter().map(String::as_str).collect();
     let cooker_forbidden: BTreeSet<&str> = config.cooker.forbidden.iter().map(String::as_str).collect();
@@ -773,6 +801,19 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
                     to: to_package.name.clone(),
                     to_placement,
                     via,
+                });
+            }
+        }
+
+        // As declared, so a dependency for one platform or behind a feature counts too.
+        for dependency in &package.dependencies {
+            if let Some(owners) = config.private.get(&dependency.name)
+                && !owners.contains(&package.name)
+            {
+                violations.push(Violation::PrivateDependency {
+                    krate: package.name.clone(),
+                    dependency: dependency.name.clone(),
+                    owners: owners.clone(),
                 });
             }
         }
@@ -1602,6 +1643,37 @@ mod tests {
         );
         // Another crate may reach it.
         assert_eq!(check_with(&[("sapphire_render", "parry3d", Normal)]), []);
+    }
+
+    #[test]
+    fn a_private_crate_is_its_owners_alone() {
+        let mut config = config();
+        let jolt = Entry { placement: Placement::Runtime { layer: 0 }, features: BTreeSet::new() };
+        config.crates.insert("sapphire_jolt_sys".into(), jolt);
+        config.private.insert("sapphire_jolt_sys".into(), vec!["sapphire_render".into()]);
+        let members = [MEMBERS, &[("sapphire_jolt_sys", &[][..])]].concat();
+        let check_with = |config: &Config, extra: &[(&str, &str, Dep)]| {
+            check(config, &metadata(&members, &[CLEAN, extra].concat())).unwrap()
+        };
+        assert_eq!(check_with(&config, &[]), [], "nobody has to depend on it");
+        assert_eq!(check_with(&config, &[("sapphire_render", "sapphire_jolt_sys", Normal)]), []);
+        // Every kind counts, from a crate the layers let through: a tool may depend on anything by those.
+        for kind in [Normal, Optional, Build, Dev] {
+            for krate in ["sapphire_platform", "sapphire_sandbox", "sapphire_pipeline", "xtask"] {
+                let violations = check_with(&config, &[(krate, "sapphire_jolt_sys", kind)]);
+                assert_eq!(
+                    violations,
+                    [Violation::PrivateDependency {
+                        krate: krate.into(),
+                        dependency: "sapphire_jolt_sys".into(),
+                        owners: vec!["sapphire_render".into()],
+                    }]
+                );
+                assert!(violations[0].to_string().contains("keeps to `sapphire_render`"));
+            }
+        }
+        config.private.insert("sapphire_gone".into(), vec!["sapphire_core".into()]);
+        assert_eq!(check_with(&config, &[]), [Violation::PrivateUnplaced { krate: "sapphire_gone".into() }]);
     }
 
     #[test]

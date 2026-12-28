@@ -1,8 +1,9 @@
 //! No fused operation is anywhere in the built library on arm64, whose compilers fuse `a * b + c` by default.
 //! x86-64 has none to emit: the build gives it no `-mfma`, and refuses one (`build/flags.rs`).
 //!
-//! It reads the instructions themselves, every word of code of the archive that was linked, rather than trust a
-//! flag. `SAPPHIRE_JOLT_SCAN=<archive>` scans another arm64 one, an iOS or Android build's.
+//! It reads the instructions themselves, every word of code of the archive that was linked. The flag that turns
+//! fusing off isn't enough: a pragma of Jolt's turns it back on for one constructor under Clang
+//! (`flags::flags`). `SAPPHIRE_JOLT_SCAN=<archive>` scans another arm64 one, an iOS or Android build's.
 #![cfg(target_arch = "aarch64")]
 
 #[path = "../build/flags.rs"]

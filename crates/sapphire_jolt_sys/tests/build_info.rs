@@ -107,7 +107,7 @@ fn our_own_command_lines_pass() {
 fn contraction_must_be_off_last() {
     for (compiler, on) in [(Compiler::Clang, "-ffp-model=precise"), (Compiler::ClangCl, "/fp:precise")] {
         let error = check(compiler, "aarch64", &[on]).unwrap_err();
-        assert!(error.contains("must be the last word"), "{error}");
+        assert!(error.contains("must be the last flag"), "{error}");
     }
     let mut without = command_line(Compiler::Gnu, "aarch64", &[]);
     without.retain(|flag| flag != "-ffp-contract=off");

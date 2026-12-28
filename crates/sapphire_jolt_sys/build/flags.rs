@@ -56,6 +56,10 @@ impl Compiler {
 
 /// Our flags, in order. Contraction (`a * b + c` rounded once) is off, and the flag that turns it off comes
 /// after `-ffp-model=precise`, which turns it back on.
+///
+/// Under Clang the source still has a say. Jolt puts `#pragma float_control(precise, on, push)` around the
+/// constructor of `EPAConvexHullBuilder::Triangle`, and that allows contraction inside it whatever the flags are.
+/// Nothing there fuses today. `tests/fused.rs`, which reads the library's instructions, is what proves it.
 pub fn flags(compiler: Compiler, arch: &str, vendor: &str) -> Vec<&'static str> {
     let mut flags: Vec<&str> = match compiler {
         Compiler::Clang => vec![
@@ -176,7 +180,7 @@ pub fn check(compiler: Compiler, arch: &str, args: &[String]) -> Result<(), Stri
     }
     if contracts {
         return Err(
-            "fused multiply-adds are on: `-ffp-contract=off` must be the last word on them".to_owned()
+            "fused multiply-adds are on: `-ffp-contract=off` must be the last flag about them".to_owned()
         );
     }
     if compiler == Compiler::Msvc && !includes_no_contract {

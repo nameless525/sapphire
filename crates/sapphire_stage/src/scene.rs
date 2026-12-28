@@ -744,7 +744,8 @@ pub struct Scene {
     /// The ragdoll the look-dev character's graph falls as when its defeat lands (`--graph defeat
     /// --ragdoll-drop`, M6 A11), and whether its defeat has asked for it; or holds its heavy hit's reaction on
     /// powered (`--graph knockdown|hit-behind --ragdoll-drop`, M6 A12), and the playing it last asked for.
-    graph_fall: Option<RagdollDriver>,
+    /// Boxed: few scenes have one, and a scene moves by value on the main thread.
+    graph_fall: Option<Box<RagdollDriver>>,
     graph_fell: bool,
     graph_powered: Option<u32>,
     /// `--powered-reactions off` (M6 A12): its heavy hit's reaction plays as the graph has it.
@@ -2446,7 +2447,7 @@ impl Scene {
     pub fn fall_on_defeat(&mut self, fall: RagdollDriver) {
         // Read now, so the defeat's and the hit's frames allocate nothing.
         let _ = (DeathFall::shipped(), RagdollReactions::shipped());
-        if let Some(mut old) = self.graph_fall.replace(fall) {
+        if let Some(mut old) = self.graph_fall.replace(Box::new(fall)) {
             old.release(&mut self.ragdoll_slots);
         }
         self.graph_fell = false;
@@ -2816,7 +2817,7 @@ impl Scene {
                     evaluated: false,
                     spring_work: SpringWork::default(),
                     spring_time: Duration::ZERO,
-                    ragdoll: self.graph_fall.as_mut(),
+                    ragdoll: self.graph_fall.as_deref_mut(),
                     ragdoll_quality: ragdoll_quality(self.tier),
                     ragdoll_work: RagdollWork::default(),
                     ragdoll_time: Duration::ZERO,
@@ -5948,11 +5949,12 @@ mod tests {
 
     /// A scene moves by value through the app's startup on the main thread, which has 1 MiB on iOS,
     /// as a renderer does (`a_renderer_is_small_enough_to_move_on_the_main_thread`). What only some
-    /// runs use is boxed: box the next one rather than raise this. The limit binds only with `dev` and
+    /// runs use is boxed: box the next one rather than raise this. The limit is tightest with `dev` and
     /// the game crates' features on (the orchestrator's `dev-libs` gate, not a package's own tests):
     /// M6 line 49 (N16's ambient-life slots, Z3's weather clock, two new boxes) took it to 12,304
-    /// bytes, and boxing the zone's ambient life brought it back to about 11,904, so about 384 to
-    /// spare. It prints its size.
+    /// bytes, and boxing the zone's ambient life brought it back to about 11,904. Later fields, and
+    /// then Jolt's slightly larger ragdoll, took it to 12,320 (Linux), and boxing the look-dev
+    /// character's ragdoll brought it to 11,136 (macOS), so 1,152 to spare. It prints its size.
     #[test]
     #[allow(clippy::print_stdout, reason = "the size a package reads before it adds a field")]
     fn a_scene_is_small_enough_to_move_on_the_main_thread() {

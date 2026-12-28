@@ -10,13 +10,14 @@
 content/loc/en/game_ui.ftl
 content/loc/ja/game_ui.ftl
 content/third_party/amd_fsr1/LICENSE
+crates/sapphire_jolt_sys/**
 deny.toml
 game/game_app/Cargo.toml
 game/game_app/build.rs
 game/game_app/src/main.rs
 platform/**
 rust-toolchain.toml
-third_party/jolt/LICENSE
+third_party/jolt/**
 tools/os_litter.rs
 tools/sapphire_pipeline/compat/gcc10_avx2.h
 tools/sapphire_pipeline/src/icon.rs

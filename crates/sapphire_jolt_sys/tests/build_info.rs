@@ -5,6 +5,8 @@
 #[allow(dead_code, reason = "the build script uses the rest")]
 mod flags;
 
+use std::path::Path;
+
 use flags::Compiler;
 use sapphire_jolt_sys::{BuildInfo, EXPECTED_BUILD, Status, check_build, sj_build_info};
 
@@ -50,9 +52,8 @@ fn command_line(compiler: Compiler, arch: &str, extra: &[&str]) -> Vec<String> {
     for (name, value) in flags::DEFINITIONS {
         args.push(value.map_or_else(|| format!("-D{name}"), |value| format!("-D{name}={value}")));
     }
-    if compiler == Compiler::Msvc {
-        args.push("/FIC:\\sapphire\\crates\\sapphire_jolt_sys\\cpp\\no_contract.h".into());
-    }
+    let header = flags::header(compiler, Path::new("/sapphire/crates/sapphire_jolt_sys/cpp"));
+    args.extend(header.into_iter().map(|flag| flag.into_string().unwrap()));
     args.extend(extra.iter().map(|&arg| arg.into()));
     args
 }
@@ -273,6 +274,7 @@ fn a_flag_that_changes_the_results_or_the_build_is_refused() {
         &["-Xpreprocessor", "-DJPH_ENABLE_ASSERTS"],
         &["-Xarch_x86_64", "-mavx2"],
         &["-include", "other.h"],
+        &["-include", "other_gcc10.h"],
         &["-imacros", "other.h"],
         &["-fplugin=other.so"],
         &["--config=other.cfg"],
@@ -298,6 +300,7 @@ fn a_flag_that_changes_the_results_or_the_build_is_refused() {
         &["/UJPH_DOUBLE_PRECISION"],
         &["/u"],
         &["/FIother.h"],
+        &["/FIother_no_contract.h"],
     ];
     fn refused(compiler: Compiler, arch: &str, extra: &[&str]) {
         assert!(check(compiler, arch, extra).is_err(), "{compiler:?} {arch} {extra:?}");

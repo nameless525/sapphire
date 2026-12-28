@@ -20,10 +20,11 @@ const WORKFLOW: &str = ".github/workflows/packages.yml";
 /// (deny.toml's licences among them), and what compiles in the build number,
 /// Windows' resources and the symbols' checker. The repository's own actions and scripts the workflow
 /// runs are found in it ([`run_by_the_workflow`]).
-const READ: [&str; 27] = [
+const READ: [&str; 28] = [
     ".github/scripts/package_inputs.txt",
     ".github/scripts/flash_lanes.py",
     "tools/sapphire_pipeline/compat/gcc10_avx2.h",
+    "crates/sapphire_jolt_sys/cpp/gcc10.h",
     WORKFLOW,
     IDENTITY_FILE,
     ICON_FILE,

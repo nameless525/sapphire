@@ -72,8 +72,8 @@ fn broken(name: &str, instead: &[&str]) -> BTreeMap<String, u32> {
     for flag in flags::flags(compiler, std::env::consts::ARCH, vendor) {
         build.flag(flag);
     }
-    if compiler == Compiler::Msvc {
-        build.flag(format!("/FI{}", manifest.join("cpp/no_contract.h").display()));
+    for flag in flags::header(compiler, &manifest.join("cpp")) {
+        build.flag(flag);
     }
 
     let probe = out.join(format!("probe{}", std::env::consts::EXE_SUFFIX));

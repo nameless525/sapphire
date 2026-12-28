@@ -44,6 +44,8 @@ public:
 
     // Two a square, in the squares' order along +X and then +Z: the one toward +Z first.
     JPH::uint32 TriangleOf(const JPH::SubShapeID &id) const;
+    // False if there's none of that number.
+    bool CornersOf(JPH::uint32 triangle, JPH::Vec3 (&out)[3]) const;
 
 private:
     struct Square

@@ -65,6 +65,7 @@ fn the_rest() -> Vec<(&'static str, Status)> {
     let field = Field { spacing: 1.0, columns: 2, rows: 2, height_min: 0.0, height_max: 1.0 };
     let (heights, holes) = ([0_u16; 4], [0_u32]);
     let (mut made, mut hit, mut met) = (ptr::null(), Hit::default(), 0);
+    let mut point = [0.0_f32; 3];
     let (mut report, mut bytes, mut body) = (StepReport::default(), 0, 0);
     let (mut pose, mut velocity) = (common::at(0.0, 0.0, 0.0), Velocity::default());
     let desc = common::body(SHAPE_SPHERE, [1.0, 0.0, 0.0], MOTION_DYNAMIC, common::at(0.0, 0.0, 0.0));
@@ -76,6 +77,7 @@ fn the_rest() -> Vec<(&'static str, Status)> {
             ("field", sj_shape_field(&field, heights.as_ptr(), holes.as_ptr(), &mut made)),
             ("overlap", sj_convex_meet(&shape, &here, &still, &mut hit, &mut met)),
             ("cast", sj_convex_meet(&shape, &here, &moving, &mut hit, &mut met)),
+            ("point", sj_convex_point(&shape, &here, &shape, &here, &hit, point.as_mut_ptr())),
             ("destroy", sj_world_destroy(1)),
             ("step", sj_world_step(1, 0.01, &mut report)),
             ("state", sj_world_state(1, ptr::null_mut(), 0, &mut bytes)),

@@ -38,7 +38,7 @@
 //! - Every function returns a [`Status`]. A null pointer, a dead or foreign handle, a value that isn't finite or
 //!   is outside the range its type gives, and a full world are each an error that changes nothing.
 //! - What the compiler can't check is the safety contract of them all: **a pointer that isn't null points to its
-//!   type**, valid for the call, and [`sj_world_state`]'s buffer to `capacity` bytes.
+//!   type**, valid for the call, [`sj_world_state`]'s buffer to `capacity` bytes, and a point's to three floats.
 //! - A world is used by one thread at a time. A call that finds another thread inside returns [`Status::BUSY`].
 //! - A shape or a set never changes, so any number of threads may use one at once. It's a plain pointer, so it
 //!   must be alive for the whole call, and released once, with nobody using it.
@@ -432,11 +432,13 @@ pub struct Hit {
     pub depth: f32,
     /// A unit vector from the part toward the shape: the way out of an overlap.
     pub normal: [f32; 3],
-    /// On the part, to a millimetre: where they touch along a line or over a face, the middle of it.
-    pub point: [f32; 3],
     /// How fast a box closes the slowest of the ways it was already touching the part, for a metre a second: about 0 for
     /// one that slides flush along it. [`f32::MAX`] for none, or a round shape.
     pub pressed: f32,
+    /// This and the next two are for [`sj_set_point`] and [`sj_convex_point`], which say where the two touch.
+    pub at: [f64; 3],
+    pub near: [f64; 3],
+    pub across: [f64; 3],
 }
 
 /// Called for each part a cast meets, with `context`. Returns how far, in metres, whatever comes next is still wanted,
@@ -540,5 +542,24 @@ unsafe extern "C" {
         cast: *const Cast,
         out: *mut Hit,
         out_met: *mut u32,
+    ) -> Status;
+    /// Where a shape touches what it met, as three floats: on the part, to a millimetre, and where they touch along a line or
+    /// over a face, the middle of it. A cast meets more than its caller keeps, so this is for the hits that are kept.
+    /// `hit` is one that a cast of `shape` from `from` gave, of this set. A ray's is that far along it, and isn't asked.
+    pub fn sj_set_point(
+        set: *const Set,
+        shape: *const Convex,
+        from: *const Place,
+        hit: *const Hit,
+        out: *mut f32,
+    ) -> Status;
+    /// The same of one [`sj_convex_meet`] gave.
+    pub fn sj_convex_point(
+        convex: *const Convex,
+        place: *const Place,
+        shape: *const Convex,
+        from: *const Place,
+        hit: *const Hit,
+        out: *mut f32,
     ) -> Status;
 }

@@ -363,6 +363,46 @@ fn a_bad_set_or_cast_is_refused() {
     assert_eq!(found, 2);
 }
 
+/// A hit names an entry and a triangle, which a set may not have.
+#[test]
+fn the_point_of_a_hit_of_nothing_is_refused() {
+    let here = Place { position: [0.0; 3], rotation: UPRIGHT };
+    let field = Field { spacing: 1.0, columns: 2, rows: 2, height_min: 0.0, height_max: 1.0 };
+    let ground = Held::field(&field, &[0; 4], &[0]).unwrap();
+    let mesh = Held::mesh(&[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], &[[0, 1, 2]]).unwrap();
+    let ball = Held::convex(SHAPE_SPHERE, [0.5, 0.0, 0.0]).unwrap();
+    let set = Statics::try_new(&[(&ground, here, 1), (&mesh, here, 1), (&ball, here, 1)]).unwrap();
+    let ask = |shape: Convex, from: Place, entry, triangle| {
+        let hit = Hit { entry, triangle, at: [0.2, 1.0, 0.2], across: [0.0, -1.0, 0.0], ..Hit::default() };
+        let mut point = [7.0_f32; 3];
+        // SAFETY: the set is held, and every other pointer is to its type, valid for the call, the last to three floats.
+        let status = unsafe { sj_set_point(set.0, &shape, &from, &hit, point.as_mut_ptr()) };
+        (status, point)
+    };
+    let refused = (Status::INVALID_VALUE, [7.0; 3]);
+    // Straight under the ball, on the field's second triangle too.
+    for (entry, triangles) in [(0, 2), (1, 1)] {
+        assert_eq!(ask(BALL, here, entry, triangles - 1).0, Status::OK, "{entry}");
+        for triangle in [triangles, NO_TRIANGLE - 1, NO_TRIANGLE] {
+            assert_eq!(ask(BALL, here, entry, triangle), refused, "{entry}, {triangle}");
+        }
+    }
+    assert_eq!(ask(BALL, here, 1, 0), (Status::OK, [0.2, 0.0, 0.2]));
+    assert_eq!(ask(BALL, here, 2, NO_TRIANGLE).0, Status::OK);
+    for entry in [3, u32::MAX] {
+        assert_eq!(ask(BALL, here, entry, 0), refused, "{entry}");
+    }
+    let bad = Place { rotation: [0.0; 4], ..here };
+    for (shape, from) in [(RAY, here), (Convex { size: [1.0; 3], shape: 3 }, here), (BALL, bad)] {
+        assert_eq!(ask(shape, from, 1, 0), refused, "{shape:?}");
+        let mut point = [7.0_f32; 3];
+        let hit = Hit::default();
+        // SAFETY: every pointer is to its type, valid for the call, and the last to three floats.
+        let status = unsafe { sj_convex_point(&BALL, &here, &shape, &from, &hit, point.as_mut_ptr()) };
+        assert_eq!((status, point), refused, "{shape:?}");
+    }
+}
+
 #[test]
 fn a_null_pointer_to_a_static_is_refused() {
     let ball = Held::convex(SHAPE_SPHERE, [0.5, 0.0, 0.0]).unwrap();
@@ -373,6 +413,7 @@ fn a_null_pointer_to_a_static_is_refused() {
     let (corners, corner, heights, holes) = ([0.0_f32; 9], [0_u32, 1, 2], [0_u16; 4], [0_u32]);
     let cast = Cast { place: here, ..Cast::default() };
     let (mut shape, mut sets, mut tested, mut hit) = (ptr::null(), ptr::null(), 0, Hit::default());
+    let mut point = [0.0_f32; 3];
     let bad = Entry { shape: ptr::null(), place: here, memberships: 1 };
     let context = ptr::null_mut();
     // SAFETY: every pointer is null, which each function refuses, or to as much of its type as the call reads.
@@ -405,9 +446,20 @@ fn a_null_pointer_to_a_static_is_refused() {
             sj_convex_meet(&convex, &here, ptr::null(), &mut hit, &mut tested),
             sj_convex_meet(&convex, &here, &cast, ptr::null_mut(), &mut tested),
             sj_convex_meet(&convex, &here, &cast, &mut hit, ptr::null_mut()),
+            sj_set_point(ptr::null(), &convex, &here, &hit, point.as_mut_ptr()),
+            sj_set_point(set.0, ptr::null(), &here, &hit, point.as_mut_ptr()),
+            sj_set_point(set.0, &convex, ptr::null(), &hit, point.as_mut_ptr()),
+            sj_set_point(set.0, &convex, &here, ptr::null(), point.as_mut_ptr()),
+            sj_set_point(set.0, &convex, &here, &hit, ptr::null_mut()),
+            sj_convex_point(ptr::null(), &here, &convex, &here, &hit, point.as_mut_ptr()),
+            sj_convex_point(&convex, ptr::null(), &convex, &here, &hit, point.as_mut_ptr()),
+            sj_convex_point(&convex, &here, ptr::null(), &here, &hit, point.as_mut_ptr()),
+            sj_convex_point(&convex, &here, &convex, ptr::null(), &hit, point.as_mut_ptr()),
+            sj_convex_point(&convex, &here, &convex, &here, ptr::null(), point.as_mut_ptr()),
+            sj_convex_point(&convex, &here, &convex, &here, &hit, ptr::null_mut()),
         ]
     };
-    assert_eq!(statuses, [Status::NULL_POINTER; 27]);
+    assert_eq!(statuses, [Status::NULL_POINTER; 38]);
     assert!(shape.is_null() && sets.is_null());
 }
 

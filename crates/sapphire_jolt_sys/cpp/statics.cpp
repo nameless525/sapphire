@@ -78,6 +78,8 @@ struct SjShape : public RefTarget<SjShape>
     bool HasTriangles() const { return shape->GetType() != EShapeType::Convex || shape->GetSubType() == EShapeSubType::Triangle; }
 
     uint32 TriangleOf(SubShapeID id) const;
+    // A triangle's, from its centre. False if it has none of that number.
+    bool CornersOf(uint32 triangle, DVec3 (&out)[3]) const;
 
     // A mesh as the caller gave it: Jolt's own rounds a corner to a two-millionth of the width it's stored over.
     VertexList corners;
@@ -597,23 +599,7 @@ const Found &Pair::Find(const SubShapeID &part) const
     found.known = true;
     found.part = part;
     found.triangle = held == nullptr ? SJ_NO_TRIANGLE : held->TriangleOf(part);
-    found.has_corners = !IsConvex();
-    if (IsConvex())
-        return found;
-    if (!held->corners.empty())
-    {
-        const auto &triangle = held->triangles[found.triangle];
-        // The caller's are round the mesh's own origin, and a pair is round its centre, which is elsewhere for one far from it.
-        DVec3 middle(target->GetCenterOfMass());
-        for (uint i = 0; i < 3; ++i)
-            found.corners[i] = DVec3(Vec3(held->corners[triangle[i]])) - middle;
-        return found;
-    }
-    Shape::SupportingFace face;
-    target->GetSupportingFace(part, Vec3::sAxisY(), Vec3::sOne(), Mat44::sIdentity(), face);
-    found.has_corners = face.size() == 3;
-    for (uint i = 0; i < 3 && found.has_corners; ++i)
-        found.corners[i] = DVec3(face[i]);
+    found.has_corners = !IsConvex() && held->CornersOf(found.triangle, found.corners);
     return found;
 }
 
@@ -657,12 +643,14 @@ struct Overlap
 {
     float depth;
     Vec3 into;
-    DVec3 point;
+    DVec3 point; // or what `WherePairTouches` works that out from
     // How fast it closes the slowest of the ways it was already touching where it started.
     float pressed = FLT_MAX;
     // The nearest point of the core that `Apart` measured, a round moving shape's or else its target's, from the moving
     // shape's centre.
     DVec3 core = DVec3::sZero();
+    // Where the moving shape's centre is as they touch, and the way into the target, if the point isn't worked out.
+    DVec3 at = DVec3::sZero(), across = DVec3::sZero();
 };
 
 // Whether a box and a convex shape overlap where they stand. This is Jolt's own search and in its own order, kept apart here
@@ -809,32 +797,41 @@ bool Apart(const Pair &pair, const SubShapeID &part, DVec3Arg at, Vec3Arg guess,
     return true;
 }
 
-// Puts the point where two shapes touch, which `Apart` found with their cores apart, in the middle of what's as near, with the
-// moving one's centre at `at`. A ball has one point nearest to anything, but Jolt's search can put it a metre along a
-// needle of a triangle, since that's as near by its own precision.
-void ToMiddle(const Pair &pair, const SubShapeID &part, DVec3Arg at, Overlap &out)
+// Whether where `Apart` says two shapes touch may be one point of many, or not the nearest. A ball has one point nearest to
+// anything, but Jolt's search can put it a metre along a needle of a triangle, since that's as near by its own precision.
+bool HasMiddle(const Pair &pair)
+{
+    if (!IsRound(pair.moving))
+        return Core(pair.target) != Vec3::sZero();
+    return !pair.IsConvex() || Core(pair.moving) != Vec3::sZero();
+}
+
+// Leaves the middle of what's as near as the point `Apart` found to `WherePairTouches`, with the moving shape's centre at `at`.
+void LeaveMiddle(const Pair &pair, DVec3Arg at, Overlap &out)
+{
+    if (HasMiddle(pair))
+        out.point = out.core, out.at = at, out.across = DVec3(out.into);
+}
+
+// The middle of where a round shape and another touch, with the moving one's centre at `at`, from the nearest point of the core
+// that `Apart` measured.
+DVec3 MiddleOfRound(const Pair &pair, const DVec3 (&corners)[3], DVec3Arg at, DVec3Arg core, Vec3Arg into)
 {
     DVec3 along(Core(pair.target)), end(pair.start.Multiply3x3(Core(pair.moving)));
     if (!IsRound(pair.moving))
     {
-        if (along == DVec3::sZero())
-            return;
         // By the box's own axes, as in `Apart`.
         Quat back = pair.turned.Conjugated();
         BoxTarget box { DVec3::sZero(), DVec3(static_cast<const BoxShape *>(pair.moving)->GetHalfExtent()) };
-        DVec3 middle = Turned(pair.turned, MiddleOfNearest(Turned(back, along - at), Turned(back, -along - at), Turned(back, out.core), box).of);
-        out.point = at + middle - DVec3(out.into * Radius(pair.target));
-        return;
+        DVec3 middle = Turned(pair.turned, MiddleOfNearest(Turned(back, along - at), Turned(back, -along - at), Turned(back, core), box).of);
+        return at + middle - DVec3(into * Radius(pair.target));
     }
-    if (end == DVec3::sZero() && pair.IsConvex())
-        return;
-    auto on = [&](const auto &target) { return MiddleOfNearest(end, -end, out.core, target).on; };
+    auto on = [&](const auto &target) { return MiddleOfNearest(end, -end, core, target).on; };
     if (pair.target->GetSubType() == EShapeSubType::Box)
-        out.point = at + on(BoxTarget { -at, DVec3(static_cast<const BoxShape *>(pair.target)->GetHalfExtent()) });
-    else if (pair.IsConvex())
-        out.point = at + on(SegmentTarget { along - at, -along - at }) - DVec3(out.into * Radius(pair.target));
-    else if (DVec3 corners[3]; Corners(pair, part, at, corners))
-        out.point = at + on(TriangleTarget(corners));
+        return at + on(BoxTarget { -at, DVec3(static_cast<const BoxShape *>(pair.target)->GetHalfExtent()) });
+    if (pair.IsConvex())
+        return at + on(SegmentTarget { along - at, -along - at }) - DVec3(into * Radius(pair.target));
+    return at + on(TriangleTarget({ corners[0] - at, corners[1] - at, corners[2] - at }));
 }
 
 // Jolt's way out of an overlap is the shortest. Where a round shape's core goes through a triangle, that can lie past the
@@ -1009,6 +1006,17 @@ DVec3 WhereFacesMeet(const Pair &pair, const Flat &target, DVec3Arg to, DVec3Arg
     return MiddleOfFaces(face, sides(to, pair.start, pair.moving), into);
 }
 
+// Where a pair touches, on its target, from what a hit of one left: `near` itself, or with the moving shape's centre at `at` and
+// `across` the way into the target, the middle of what's as near.
+DVec3 WherePairTouches(const Pair &pair, DVec3Arg at, DVec3Arg near, DVec3Arg across)
+{
+    if (across == DVec3::sZero())
+        return near;
+    if (IsRound(pair.moving) || (pair.IsConvex() && IsRound(pair.target)))
+        return MiddleOfRound(pair, pair.found.corners, at, near, Vec3(across));
+    return at + WhereFacesMeet(pair, Flat::Of(pair, SubShapeID(), at), near, across);
+}
+
 // A box's cast at a box or a triangle, from where Jolt says they meet, `distance` on its way. A sharp box has no radius to
 // hide where Jolt's search gets too thin to tell the normal, but there are only so many directions one can have: it's the
 // one that closes last, and what's left to close that way puts the distance right. False if they pass each other within
@@ -1053,19 +1061,20 @@ bool BoxMeets(const Pair &pair, const SubShapeID &part, DVec3Arg direction, doub
     }
     overlap.depth = 0.0f;
     overlap.pressed = float(pressed);
+    overlap.at = at;
     if (apart == 0.0)
     {
         // It starts touching, whichever way it's headed.
-        overlap.into = Vec3(side);
-        overlap.point = at + WhereFacesMeet(pair, target, -distance * direction, side);
+        overlap.into = Vec3(side), overlap.across = side;
+        overlap.point = -distance * direction;
         distance = 0.0;
         return true;
     }
     if (further > leave)
         return false;
-    overlap.into = Vec3(last);
+    overlap.into = Vec3(last), overlap.across = last;
+    overlap.point = further * direction;
     distance = max(distance + further, 0.0);
-    overlap.point = at + WhereFacesMeet(pair, target, further * direction, last);
     return true;
 }
 
@@ -1081,7 +1090,8 @@ struct Teller
         hit.depth = overlap.depth;
         hit.pressed = overlap.pressed;
         (pair.turn * -overlap.into.NormalizedOr(Vec3::sAxisY())).StoreFloat3(reinterpret_cast<Float3 *>(hit.normal));
-        Vec3(pair.centre + Turned(pair.turn, overlap.point)).StoreFloat3(reinterpret_cast<Float3 *>(hit.point));
+        for (uint i = 0; i < 3; ++i)
+            hit.at[i] = overlap.at[i], hit.near[i] = overlap.point[i], hit.across[i] = overlap.across[i];
         return caller.reach = min(caller.reach, caller.meet(caller.context, &hit));
     }
 
@@ -1131,7 +1141,7 @@ public:
             if (!Touches(hit.mSubShapeID2, distance, overlap, apart))
                 return;
             if (apart)
-                ToMiddle(mPair, hit.mSubShapeID2, mPair.from + (distance - mSkipped) * mDirection, overlap);
+                LeaveMiddle(mPair, mPair.from + (distance - mSkipped) * mDirection, overlap);
         }
         mTeller.Tell(mPair, hit.mSubShapeID2, float(distance), overlap);
         ResetEarlyOutFraction(Wanted());
@@ -1255,7 +1265,7 @@ public:
             if (gap > 0.0f)
                 return;
             if (mDepth)
-                ToMiddle(mPair, part, mPair.from, overlap);
+                LeaveMiddle(mPair, mPair.from, overlap);
         }
         else if (mDepth)
             Inside(mPair, part, overlap);
@@ -1291,9 +1301,7 @@ public:
         Vec3 into(mDirection);
         if (mSkipped + along > 0.0)
             into = -mPair.target->GetSurfaceNormal(hit.mSubShapeID2, Vec3(mPair.from + along * mDirection));
-        double distance = mSkipped + along;
-        DVec3 at = mPair.from + along * mDirection;
-        mTeller.Tell(mPair, hit.mSubShapeID2, float(distance), { 0.0f, into, at });
+        mTeller.Tell(mPair, hit.mSubShapeID2, float(mSkipped + along), { 0.0f, into, DVec3::sZero() });
         ResetEarlyOutFraction(Wanted());
     }
 
@@ -1436,6 +1444,26 @@ struct SjSet
     PhysicsSystem system;
 };
 
+bool SjShape::CornersOf(uint32 triangle, DVec3 (&out)[3]) const
+{
+    if (shape->GetSubType() == EShapeSubType::User1)
+    {
+        Vec3 at[3];
+        if (!static_cast<const Field *>(shape.GetPtr())->CornersOf(triangle, at))
+            return false;
+        for (uint i = 0; i < 3; ++i)
+            out[i] = DVec3(at[i]);
+        return true;
+    }
+    if (triangle >= triangles.size())
+        return false;
+    // The caller's are round the mesh's own origin, and its centre is elsewhere for one far from it.
+    DVec3 middle(shape->GetCenterOfMass());
+    for (uint i = 0; i < 3; ++i)
+        out[i] = DVec3(Vec3(corners[triangles[triangle][i]])) - middle;
+    return true;
+}
+
 uint32 SjShape::TriangleOf(SubShapeID id) const
 {
     const Shape *at = shape;
@@ -1534,6 +1562,20 @@ struct Memberships final : public ObjectLayerFilter
     bool ShouldCollide(ObjectLayer layer) const override { return (layer & take) != 0 && (layer & leave) == 0; }
     ObjectLayer take, leave;
 };
+
+// Where a shape that's `from` a place touches a pair's target, from a hit of the two.
+SjStatus PointOf(Pair &pair, const SjPlace &from, const SjHit &hit, float *out)
+{
+    auto load = [](const double (&at)[3]) { return DVec3(at[0], at[1], at[2]); };
+    pair.turned = pair.turn.Conjugated() * Rotation(from);
+    pair.start = Mat44::sRotation(pair.turned);
+    pair.found.known = true;
+    if (!pair.IsConvex() && !(pair.found.has_corners = pair.held->CornersOf(hit.triangle, pair.found.corners)))
+        return SJ_INVALID_VALUE;
+    DVec3 point = WherePairTouches(pair, load(hit.at), load(hit.near), load(hit.across));
+    Vec3(pair.centre + Turned(pair.turn, point)).StoreFloat3(reinterpret_cast<Float3 *>(out));
+    return SJ_OK;
+}
 
 // Hands out a shape that's counted, or nothing if the library stopped meanwhile.
 SjStatus Hand(const Shape *shape, const SjShape **out, Triangles *mesh = nullptr)
@@ -1749,6 +1791,32 @@ SjStatus sj_convex_meet(const SjConvex *convex, const SjPlace *place, const SjCa
     float enters = float((pair.centre - path.start).Dot(DVec3(path.direction))) - around;
     MeetOne(pair, path, enters, cast->depth != 0, caller);
     return SJ_OK;
+}
+
+SjStatus sj_set_point(const SjSet *set, const SjConvex *shape, const SjPlace *from, const SjHit *hit, float *out) noexcept
+{
+    if (set == nullptr || shape == nullptr || from == nullptr || hit == nullptr || out == nullptr)
+        return SJ_NULL_POINTER;
+    if (!IsValid(*shape) || !IsValid(*from) || hit->entry >= set->targets.size())
+        return SJ_INVALID_VALUE;
+    Moving moving(*shape, true);
+    const Target &target = set->targets[hit->entry];
+    Pair pair { moving.Get(), target.shape->shape, target.shape, hit->entry, target.centre, target.inverse.Conjugated(), DVec3(), Mat44(), target.shape->size };
+    return PointOf(pair, *from, *hit, out);
+}
+
+SjStatus sj_convex_point(const SjConvex *convex, const SjPlace *place, const SjConvex *shape, const SjPlace *from, const SjHit *hit,
+    float *out) noexcept
+{
+    if (convex == nullptr || place == nullptr || shape == nullptr || from == nullptr || hit == nullptr || out == nullptr)
+        return SJ_NULL_POINTER;
+    if (SjStatus status = Running(); status != SJ_OK)
+        return status;
+    if (!IsValid(*convex) || !IsValid(*place) || !IsValid(*shape) || !IsValid(*from))
+        return SJ_INVALID_VALUE;
+    Moving moving(*shape, true), target(*convex, false);
+    Pair pair { moving.Get(), target.Get(), nullptr, 0, Position(*place), Rotation(*place), DVec3(), Mat44(), Extent(*convex, Quat::sIdentity()).ReduceMax() };
+    return PointOf(pair, *from, *hit, out);
 }
 
 } // extern "C"

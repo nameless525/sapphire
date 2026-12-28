@@ -6,7 +6,7 @@ use sapphire_jolt_sys as sys;
 
 use crate::bounds::Aabb;
 use crate::narrow::{Hit, Place, SweepMode, stops};
-use crate::native::Cast;
+use crate::native::{self, Cast};
 use crate::ray::{Met, Ray};
 use crate::shape::{Pose, Shape};
 use crate::stats::Counters;
@@ -452,7 +452,7 @@ impl PhysicsWorld {
         let bounds = query_shape(shape, &pose)?;
         let selector = Selector::Query(*filter);
         self.first_sweep(shape, (&pose, &bounds), direction, max_distance, selector, SweepMode::Query)
-            .map(|(target, hit)| shape_hit(target, hit, max_distance))
+            .map(|(target, hit)| self.shape_hit(shape, &pose, target, &hit, max_distance))
     }
 
     /// Everything `shape` hits along a sweep, nearest first (ties by [`HitTarget`]), into `out`:
@@ -482,8 +482,10 @@ impl PhysicsWorld {
         let selector = Selector::Query(*filter);
         let mut tests = 0;
         let mut results = Overlaps::default();
-        let mut keep = |hit: ShapeHit| {
+        let mut keep = |target: HitTarget, hit: &sys::Hit| {
             results.found += 1;
+            let hit = Hit::new(hit, shape, SweepMode::Query);
+            let hit = self.shape_hit(shape, &pose, target, &hit, max_distance);
             insert_sorted(out, &mut results.written, hit, |a, b| {
                 a.distance.total_cmp(&b.distance).then(a.target.cmp(&b.target))
             });
@@ -509,7 +511,7 @@ impl PhysicsWorld {
                 if let Some(known) = nearest
                     && known.entry != hit.entry
                 {
-                    keep(shape_hit(id(&known), Hit::new(&known, shape, SweepMode::Query), max_distance));
+                    keep(id(&known), &known);
                     nearest = None;
                 }
                 if hit.distance <= max_distance
@@ -521,7 +523,7 @@ impl PhysicsWorld {
                 nearest.map_or(max_distance, |known| known.distance)
             });
             if let Some(hit) = nearest {
-                keep(shape_hit(id(&hit), Hit::new(&hit, shape, SweepMode::Query), max_distance));
+                keep(id(&hit), &hit);
             }
         }
         let swept = swept_box(shape, &pose, &bounds, direction, max_distance);
@@ -533,8 +535,7 @@ impl PhysicsWorld {
             if let Some(hit) = cast.meet(&body.shape, &body.pose())
                 && hit.distance <= max_distance
             {
-                let hit = Hit::new(&hit, shape, SweepMode::Query);
-                keep(shape_hit(HitTarget::Body(body.id), hit, max_distance));
+                keep(HitTarget::Body(body.id), &hit);
             }
         }
 
@@ -594,7 +595,42 @@ impl PhysicsWorld {
         profiling::scope!("PhysicsWorld::penetration");
         Counters::add(&self.counters.penetration_queries, 1);
         let area = query_shape(shape, &pose)?;
-        self.deepest_overlap(shape, &pose, &area, Selector::Query(*filter))
+        self.deepest_overlap(shape, &pose, &area, Selector::Query(*filter)).map(|(target, hit)| Penetration {
+            target,
+            normal: hit.normal.into(),
+            depth: hit.depth,
+            point: self.point_of(shape, &pose, target, &hit),
+        })
+    }
+
+    /// Where `mover`, cast from `start`, touches what it met. Asked only of the hits that are answered: a sweep over a mesh
+    /// meets more triangles than it stops at.
+    pub(crate) fn point_of(&self, mover: &Shape, start: &Pose, target: HitTarget, hit: &sys::Hit) -> Vec3 {
+        match target {
+            HitTarget::Static(_) => self.statics.set.point(mover, start, hit),
+            HitTarget::Body(id) => {
+                let body = &self.bodies[self.body_slot(id).expect("a body it met")];
+                native::point_on(&body.shape, &body.pose(), mover, start, hit)
+            }
+        }
+    }
+
+    pub(crate) fn shape_hit(
+        &self,
+        mover: &Shape,
+        start: &Pose,
+        target: HitTarget,
+        hit: &Hit,
+        max_distance: f32,
+    ) -> ShapeHit {
+        ShapeHit {
+            target,
+            distance: hit.distance,
+            fraction: if max_distance > 0.0 { hit.distance / max_distance } else { 0.0 },
+            point: self.point_of(mover, start, target, &hit.met),
+            normal: hit.normal,
+            started_overlapping: hit.overlapping,
+        }
     }
 
     /// The nearest hit of a sweep over statics and bodies. The caller has checked the starting bounds.
@@ -661,7 +697,7 @@ impl PhysicsWorld {
         at: &Pose,
         area: &Aabb,
         selector: Selector,
-    ) -> Option<Penetration> {
+    ) -> Option<(HitTarget, sys::Hit)> {
         if matches!(mover, Shape::Box { .. }) {
             return None;
         }
@@ -693,12 +729,7 @@ impl PhysicsWorld {
             }
         }
         Counters::add(&self.counters.narrow_tests, tests);
-        deepest.map(|(target, hit)| Penetration {
-            target,
-            normal: hit.normal.into(),
-            depth: hit.depth,
-            point: hit.point.into(),
-        })
+        deepest
     }
 }
 
@@ -718,17 +749,6 @@ fn in_place<'a>(shape: &'a Shape, pose: &'a Pose, selector: Selector, depth: boo
 fn swept_box(shape: &Shape, start: &Pose, bounds: &Aabb, direction: Vec3, distance: f32) -> Aabb {
     let end = Pose::new(start.position + direction * distance, start.rotation);
     bounds.merged(&shape.aabb(&end))
-}
-
-pub(crate) fn shape_hit(target: HitTarget, hit: Hit, max_distance: f32) -> ShapeHit {
-    ShapeHit {
-        target,
-        distance: hit.distance,
-        fraction: if max_distance > 0.0 { hit.distance / max_distance } else { 0.0 },
-        point: hit.point,
-        normal: hit.normal,
-        started_overlapping: hit.overlapping,
-    }
 }
 
 /// Keeps `out` sorted while it fills, dropping whichever sorts last once it's full.

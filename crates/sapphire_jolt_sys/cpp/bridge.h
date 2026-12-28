@@ -201,10 +201,11 @@ typedef struct SjHit
     float distance;    // metres on the way, 0 where it starts
     float depth;       // metres the two overlap where the shape starts, and 0 for one met further on
     float normal[3];   // a unit vector from the part toward the shape: the way out of an overlap
-    float point[3];    // on the part, to a millimetre: where they touch along a line or over a face, the middle of it
     // How fast a box closes the slowest of the ways it was already touching the part, for a metre a second: about 0 for
     // one that slides flush along it. FLT_MAX for none, or a round shape.
     float pressed;
+    // For sj_set_point and sj_convex_point, which say where the two touch, in the part's own space.
+    double at[3], near[3], across[3];
 } SjHit;
 
 // Called for each part a cast meets. Returns how far, in metres, whatever comes next is still wanted, or less than 0 for
@@ -275,6 +276,13 @@ SjStatus sj_set_meet(const SjSet *set, const SjCast *cast, SjMeet meet, void *co
 // A ray at a ball or a capsule is in single precision from where it starts: from 15 m off, up to 9 mm out on a thin one.
 SjStatus sj_convex_meet(const SjConvex *convex, const SjPlace *place, const SjCast *cast, SjHit *out,
     uint32_t *out_met) noexcept;
+
+// Where a shape touches what it met, as three floats: on the part, to a millimetre, and where they touch along a line or over a
+// face, the middle of it. A cast meets more than its caller keeps, so this is for the hits that are kept. `hit` is one that a
+// cast of `shape` from `from` gave, of this set or this convex shape. A ray's is that far along it, and isn't asked.
+SjStatus sj_set_point(const SjSet *set, const SjConvex *shape, const SjPlace *from, const SjHit *hit, float *out) noexcept;
+SjStatus sj_convex_point(const SjConvex *convex, const SjPlace *place, const SjConvex *shape, const SjPlace *from,
+    const SjHit *hit, float *out) noexcept;
 
 #ifdef __cplusplus
 }

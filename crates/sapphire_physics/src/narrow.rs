@@ -62,10 +62,10 @@ pub(crate) struct Hit {
     pub(crate) distance: f32,
     /// Away from the target, toward the moving shape.
     pub(crate) normal: Vec3,
-    /// On the target's surface.
-    pub(crate) point: Vec3,
     /// It started inside the target. Touching isn't inside.
     pub(crate) overlapping: bool,
+    /// As it was met, which `PhysicsWorld::point_of` takes.
+    pub(crate) met: sys::Hit,
 }
 
 impl Hit {
@@ -80,8 +80,8 @@ impl Hit {
         Self {
             distance: hit.distance,
             normal: hit.normal.into(),
-            point: hit.point.into(),
             overlapping: hit.depth > clearance,
+            met: *hit,
         }
     }
 }
@@ -103,7 +103,7 @@ mod tests {
     use crate::closest::segment_to_triangle;
     use crate::query::Selector;
     use crate::{
-        ColliderId, Group, GroupMask, Penetration, PhysicsWorld, QueryFilter, StaticCollider, StaticShape,
+        ColliderId, Group, GroupMask, PhysicsWorld, QueryFilter, ShapeHit, StaticCollider, StaticShape,
     };
 
     const ALL: Selector = Selector::Query(QueryFilter::new(GroupMask::ALL));
@@ -143,10 +143,11 @@ mod tests {
         direction: Vec3,
         reach: f32,
         mode: SweepMode,
-    ) -> Option<Hit> {
+    ) -> Option<ShapeHit> {
         let bounds = mover.aabb(start);
-        let found = alone(target, at).first_sweep(mover, (start, &bounds), direction, reach, ALL, mode);
-        found.map(|(_, hit)| hit)
+        let world = alone(target, at);
+        let (target, hit) = world.first_sweep(mover, (start, &bounds), direction, reach, ALL, mode)?;
+        Some(world.shape_hit(mover, start, target, &hit, reach))
     }
 
     fn sweep(
@@ -157,7 +158,7 @@ mod tests {
         direction: Vec3,
         reach: f32,
         mode: SweepMode,
-    ) -> Option<Hit> {
+    ) -> Option<ShapeHit> {
         sweep_onto(&StaticShape::Convex(*target), at, mover, start, direction, reach, mode)
     }
 
@@ -168,8 +169,9 @@ mod tests {
         mover: &Shape,
         start: &Pose,
     ) -> Option<(Vec3, f32, Vec3)> {
-        let found = alone(target, at).deepest_overlap(mover, start, &mover.aabb(start), ALL);
-        found.map(|Penetration { normal, depth, point, .. }| (normal, depth, point))
+        let world = alone(target, at);
+        let (target, hit) = world.deepest_overlap(mover, start, &mover.aabb(start), ALL)?;
+        Some((hit.normal.into(), hit.depth, world.point_of(mover, start, target, &hit)))
     }
 
     fn contact(target: &Shape, at: &Pose, mover: &Shape, start: &Pose) -> Option<(Vec3, f32, Vec3)> {
@@ -356,7 +358,7 @@ mod tests {
                     sweep_onto(&target, &Pose::IDENTITY, &mover, &place, Vec3::NEG_X, 1.0, SweepMode::Query)
                         .unwrap_or_else(|| panic!("{what}: a cast from there met nothing"));
                 assert!(
-                    hit.overlapping && hit.distance == 0.0 && hit.normal.dot(normal) > 0.999,
+                    hit.started_overlapping && hit.distance == 0.0 && hit.normal.dot(normal) > 0.999,
                     "{what}: a cast says {hit:?}, not {normal}"
                 );
             }
@@ -372,13 +374,13 @@ mod tests {
         let hit = sweep(&target, &at, &capsule(), &start, Vec3::NEG_Y, 5.0, SweepMode::Blocking)
             .expect("moving in is blocked");
         assert_eq!(hit.distance, 0.0);
-        assert!(hit.overlapping);
+        assert!(hit.started_overlapping);
         assert_near(hit.normal, Vec3::Y);
         // Moving out isn't, for a body; a query still reports what it started in.
         assert!(sweep(&target, &at, &capsule(), &start, Vec3::Y, 5.0, SweepMode::Blocking).is_none());
         let hit = sweep(&target, &at, &capsule(), &start, Vec3::Y, 5.0, SweepMode::Query)
             .expect("a query reports it");
-        assert!(hit.overlapping);
+        assert!(hit.started_overlapping);
     }
 
     /// A capsule whose surface is a hair from a wall a hundred metres across, headed straight at it.
@@ -489,7 +491,7 @@ mod tests {
                 hit.point
             );
             assert!(
-                left.abs() < 1e-3 && hit.normal.y > 0.9999 && !hit.overlapping,
+                left.abs() < 1e-3 && hit.normal.y > 0.9999 && !hit.started_overlapping,
                 "case {case}: over the {name} it stopped with {left} m left, facing {}",
                 hit.normal
             );
@@ -502,7 +504,7 @@ mod tests {
             let pose = Pose::new(start, turn);
             sweep_onto(target, &Pose::IDENTITY, &cube(half_extents), &pose, direction, 50.0, SweepMode::Query)
         };
-        let check = |hit: Option<Hit>, distance: f32, normal: Vec3, point: Vec3| {
+        let check = |hit: Option<ShapeHit>, distance: f32, normal: Vec3, point: Vec3| {
             let hit = hit.expect("they meet");
             assert!((hit.distance - distance).abs() < 1e-3, "{hit:?}, not after {distance}");
             assert!(
@@ -563,7 +565,7 @@ mod tests {
             let go = |mode| sweep(&target, &Pose::IDENTITY, &cube(Vec3::ONE), &pose, direction, 5.0, mode);
             assert!(go(SweepMode::Blocking).is_none(), "{start} along {direction}");
             let hit = go(SweepMode::Query).unwrap_or_else(|| panic!("{start} along {direction}: a touch"));
-            assert!(hit.distance == 0.0 && !hit.overlapping, "{start} along {direction}: {hit:?}");
+            assert!(hit.distance == 0.0 && !hit.started_overlapping, "{start} along {direction}: {hit:?}");
         }
         let into = Pose::new(Vec3::new(2.0, 2.0, 0.0), Quat::IDENTITY);
         let direction = Vec3::new(-0.6, -0.8, 0.0);

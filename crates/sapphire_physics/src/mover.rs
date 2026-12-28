@@ -11,7 +11,7 @@ use sapphire_colliders::GroupMask;
 
 use crate::bounds::Aabb;
 use crate::narrow::{GRAZE, SweepMode};
-use crate::query::{Penetration, QueryFilter, Selector, ShapeHit, shape_hit};
+use crate::query::{QueryFilter, Selector, ShapeHit};
 use crate::shape::{Pose, Shape};
 use crate::stats::Counters;
 use crate::world::{BodyId, HitTarget, PhysicsWorld, WorldError};
@@ -190,7 +190,7 @@ impl PhysicsWorld {
         let walls = Selector::Query(QueryFilter::new(body.groups.filter).excluding_groups(GroupMask::ALL));
         let overlap_at = |position, area: &Aabb, with| {
             let at = Pose::new(position, body.rotation);
-            self.deepest_overlap(&shape, &at, area, with).filter(|overlap| overlap.depth >= MIN_OVERLAP)
+            self.deepest_overlap(&shape, &at, area, with).filter(|(_, overlap)| overlap.depth >= MIN_OVERLAP)
         };
         let mut area = body.aabb;
         let mut pushes = 0;
@@ -198,10 +198,10 @@ impl PhysicsWorld {
         // just press it against the wall again.
         let mut stopped = false;
         while pushes < MAX_OVERLAP_PUSHES
-            && let Some(Penetration { target, normal, depth, .. }) =
+            && let Some((target, overlap)) =
                 overlap_at(position, &area, if stopped { walls } else { selector })
         {
-            let push = normal * (depth + skin);
+            let push = Vec3::from(overlap.normal) * (overlap.depth + skin);
             let clear = position + push;
             position = match target {
                 HitTarget::Body(_) if !legacy => {
@@ -272,7 +272,7 @@ impl PhysicsWorld {
             outcome.hits[count] = MoveHit {
                 target,
                 normal: hit.normal,
-                point: hit.point,
+                point: self.point_of(&clearance, &at, target, &hit.met),
                 fraction: if total > 0.0 { (travelled / total).min(1.0) } else { 0.0 },
                 // Starting within the skin alone is never a physical overlap.
                 started_overlapping: hit.overlapping,
@@ -387,7 +387,7 @@ impl PhysicsWorld {
             selector,
             SweepMode::Blocking,
         );
-        Ok(hit.map(|(target, sweep)| shape_hit(target, sweep, max_distance)))
+        Ok(hit.map(|(target, hit)| self.shape_hit(&shape, &start, target, &hit, max_distance)))
     }
 }
 

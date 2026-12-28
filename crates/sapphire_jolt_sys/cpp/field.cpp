@@ -64,16 +64,24 @@ Vec3 Field::GetSurfaceNormal(const SubShapeID &id, Vec3Arg) const
     return ((triangle & 1) == 0 ? second.Cross(first) : first.Cross(second)).Normalized();
 }
 
-void Field::GetSupportingFace(const SubShapeID &id, Vec3Arg, Vec3Arg, Mat44Arg transform, SupportingFace &out) const
+bool Field::CornersOf(uint32 triangle, Vec3 (&out)[3]) const
 {
-    uint32 triangle = TriangleOf(id);
+    if (triangle / 2 >= mColumns * mRows)
+        return false;
     Square square = SquareAt(triangle / 2 % mColumns, triangle / 2 / mColumns);
     const Vec3(&at)[4] = square.corners;
     bool first = (triangle & 1) == 0;
+    out[0] = at[0], out[1] = at[first ? 2 : 3], out[2] = at[first ? 3 : 1];
+    return true;
+}
+
+void Field::GetSupportingFace(const SubShapeID &id, Vec3Arg, Vec3Arg, Mat44Arg transform, SupportingFace &out) const
+{
+    Vec3 corners[3];
+    CornersOf(TriangleOf(id), corners);
     out.resize(3);
-    out[0] = transform * at[0];
-    out[1] = transform * at[first ? 2 : 3];
-    out[2] = transform * at[first ? 3 : 1];
+    for (uint i = 0; i < 3; ++i)
+        out[i] = transform * corners[i];
 }
 
 // The engine's rule to the bit: in double, and rounded once.

@@ -192,6 +192,18 @@ impl Cast<'_> {
     }
 }
 
+/// Where `mover`, cast from `start`, touches a convex shape on a hit [`Cast::meet`] gave of it.
+pub(crate) fn point_on(shape: &Shape, pose: &Pose, mover: &Shape, start: &Pose, hit: &sys::Hit) -> Vec3 {
+    let mut point = [0.0; 3];
+    let (target, mover) = (convex(shape), convex(mover));
+    // SAFETY: every pointer is to its type, valid for the call, and the last to three floats.
+    let status = unsafe {
+        sys::sj_convex_point(&target, &place(pose), &mover, &place(start), hit, point.as_mut_ptr())
+    };
+    debug_assert_eq!(status, Status::OK);
+    point.into()
+}
+
 impl NativeSet {
     /// The shapes in the order a query's visits number them.
     pub(crate) fn new<'a>(
@@ -254,6 +266,19 @@ impl NativeSet {
             visit(hit)
         });
         tested + triangles
+    }
+
+    /// Where `mover`, cast from `start`, touches what it met on a hit [`Self::meet`] gave. Asked of the hits that are
+    /// kept, since most aren't.
+    pub(crate) fn point(&self, mover: &Shape, start: &Pose, hit: &sys::Hit) -> Vec3 {
+        let mut point = [0.0; 3];
+        // SAFETY: the set is alive while `self` is borrowed, and every other pointer is to its type, valid for the call, the
+        // last to three floats.
+        let status = unsafe {
+            sys::sj_set_point(self.0.as_ptr(), &convex(mover), &place(start), hit, point.as_mut_ptr())
+        };
+        debug_assert_eq!(status, Status::OK);
+        point.into()
     }
 
     fn meet_all<V: FnMut(&sys::Hit) -> f32>(&self, cast: &Cast<'_>, mut visit: V) -> u32 {

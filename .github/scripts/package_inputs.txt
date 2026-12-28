@@ -15,8 +15,8 @@ game/game_app/Cargo.toml
 game/game_app/build.rs
 game/game_app/src/main.rs
 platform/**
+third_party/mlua-sys/**
 rust-toolchain.toml
-third_party/**
 tools/os_litter.rs
 tools/sapphire_pipeline/compat/gcc10_avx2.h
 tools/sapphire_pipeline/src/icon.rs

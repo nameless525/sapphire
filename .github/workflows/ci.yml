@@ -1150,8 +1150,16 @@ jobs:
       # graph, compiling only the tool: the sandbox the tests start is the same executable.
       - name: Game options in dev builds
         run: cargo test --locked --package game_app --features dev --lib
+      # A playtest build catches no crashes, and the QA build does (M7 ED13): each is started and asked to crash,
+      # then read as a package is. The second reading is the check's own control: it must refuse.
       - name: Test the playtest game
-        run: cargo test --locked --package game_app --features playtest --lib
+        run: |
+          cargo test --locked --package game_app --features playtest --lib --test crash_capture
+          cargo --locked xtask --locked check-shipped target/debug/game_app
+      - name: Test the QA game, with crash capture
+        run: |
+          cargo test --locked --package game_app --features playtest,crash-capture --lib --test crash_capture
+          cargo --locked xtask --locked check-shipped target/debug/game_app --must-leak crash-crates,crash-monitor,crash-option
       - name: Build the app tests
         run: |
           tests() { cargo test --locked --no-run --message-format=json-render-diagnostics "$@" >> "$messages"; }

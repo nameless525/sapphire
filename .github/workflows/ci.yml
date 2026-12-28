@@ -1623,8 +1623,9 @@ jobs:
   # scripted fight at default and 56 reduced, about 1.2 and 2.0 s a frame. Split evenly by seconds, the ward's parts
   # took 46 to 165 minutes at the default in four and 39 to 175 reduced in five (the nightlies of 2026-12-10 to 13,
   # the garden's and the court's fights a frame three to five times the walk between them); since M6 Z3 they're
-  # split by that measured cost (`flash_lanes.py`'s `WARD_PARTS`), eight at the default estimated at 37 to 72
-  # minutes each and five reduced at 79 to 95, inside 180. The lanes are `pr-gates`': all on CI's nightly run and on
+  # split by that measured cost (`flash_lanes.py`'s `WARD_PARTS`), eight at the default and five reduced, up
+  # to about 81 and 107 minutes each by estimate, inside 180 (no nightly has timed the walk recorded on Jolt yet).
+  # The lanes are `pr-gates`': all on CI's nightly run and on
   # a dispatch, the default setting's on a pull request whose change against `main` can reach a judged frame (M6
   # Z3: the garden's ultimate failed on `main` from the nightly of 2026-12-12 while every pull request passed). A
   # pull request's lanes are about 350 to 540 runner-minutes; the account runs 20 jobs at once, and replayed under

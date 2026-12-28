@@ -1690,6 +1690,9 @@ SjStatus sj_convex_meet(const SjConvex *convex, const SjPlace *place, const SjCa
 {
     if (convex == nullptr || place == nullptr || cast == nullptr || out == nullptr || out_met == nullptr)
         return SJ_NULL_POINTER;
+    // Every other question is asked of a set, which nothing but a started library makes.
+    if (SjStatus status = Running(); status != SJ_OK)
+        return status;
     if (!IsValid(*convex) || !IsValid(*place) || !IsValid(*cast))
         return SJ_INVALID_VALUE;
     *out_met = 0;

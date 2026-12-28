@@ -46,9 +46,54 @@ fn empty() -> Result<*const Set, Status> {
     }
 }
 
+/// Every other call, on handles of nothing.
+fn the_rest() -> Vec<(&'static str, Status)> {
+    let here = Place { position: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
+    let shape = Convex { size: [1.0, 1.0, 0.0], shape: SHAPE_CAPSULE };
+    let cast = |direction, depth| Cast {
+        shape,
+        place: here,
+        direction,
+        reach: 1.0,
+        take: 1,
+        leave: 0,
+        all: 0,
+        depth,
+    };
+    let (still, moving) = (cast([0.0; 3], 1), cast([0.0, 1.0, 0.0], 0));
+    let (corners, ground) = ([0.0_f32, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0], [0_u32, 1, 2]);
+    let field = Field { spacing: 1.0, columns: 2, rows: 2, height_min: 0.0, height_max: 1.0 };
+    let (heights, holes) = ([0_u16; 4], [0_u32]);
+    let (mut made, mut hit, mut met) = (ptr::null(), Hit::default(), 0);
+    let (mut report, mut bytes, mut body) = (StepReport::default(), 0, 0);
+    let (mut pose, mut velocity) = (common::at(0.0, 0.0, 0.0), Velocity::default());
+    let desc = common::body(SHAPE_SPHERE, [1.0, 0.0, 0.0], MOTION_DYNAMIC, common::at(0.0, 0.0, 0.0));
+    // SAFETY: every pointer is to its type, valid for the call, with as many corners, triangles, heights and words of holes
+    // as the counts say, and no buffer for no bytes. A handle may be of nothing.
+    unsafe {
+        vec![
+            ("mesh", sj_shape_mesh(corners.as_ptr(), 3, ground.as_ptr(), 1, &mut made)),
+            ("field", sj_shape_field(&field, heights.as_ptr(), holes.as_ptr(), &mut made)),
+            ("overlap", sj_convex_meet(&shape, &here, &still, &mut hit, &mut met)),
+            ("cast", sj_convex_meet(&shape, &here, &moving, &mut hit, &mut met)),
+            ("destroy", sj_world_destroy(1)),
+            ("step", sj_world_step(1, 0.01, &mut report)),
+            ("state", sj_world_state(1, ptr::null_mut(), 0, &mut bytes)),
+            ("add", sj_body_add(1, &desc, &mut body)),
+            ("pose", sj_body_pose(1, 1, &mut pose)),
+            ("velocity", sj_body_velocity(1, 1, &mut velocity)),
+            ("set pose", sj_body_set_pose(1, 1, &pose)),
+            ("set velocity", sj_body_set_velocity(1, 1, &velocity)),
+        ]
+    }
+}
+
 #[test]
 fn the_library_starts_and_stops_once() {
     assert_eq!(create().err(), Some(Status::NOT_STARTED));
+    for (what, status) in the_rest() {
+        assert_eq!(status, Status::NOT_STARTED, "{what}");
+    }
     assert_eq!((ball(), empty()), (Err(Status::NOT_STARTED), Err(Status::NOT_STARTED)));
     assert_eq!(stop(), Status::NOT_STARTED);
 
@@ -92,6 +137,9 @@ fn the_library_starts_and_stops_once() {
     assert_eq!(start(JOLT_VERSION_ID, ABI_VERSION), Status::STOPPED);
     assert_eq!(create().err(), Some(Status::STOPPED));
     assert_eq!((ball(), empty()), (Err(Status::STOPPED), Err(Status::STOPPED)));
+    for (what, status) in the_rest() {
+        assert_eq!(status, Status::STOPPED, "{what}");
+    }
     // SAFETY: takes no pointer.
     assert_eq!(unsafe { sj_world_destroy(dead) }, Status::STOPPED);
 }

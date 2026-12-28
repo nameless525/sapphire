@@ -566,6 +566,7 @@ struct Pair
     DVec3 from; // the moving shape's centre
     Mat44 start; // and its place, in single precision
     float size;  // as SjShape::size
+    Quat turned = Quat::sIdentity(); // the moving shape's, as in `start`
 
     bool IsConvex() const { return held == nullptr || !held->HasTriangles(); }
 };
@@ -617,7 +618,7 @@ struct Overlap
 
 // A box and a convex shape where they stand. This is Jolt's own search and in its own order, kept apart here for what its last
 // step does with a core that overlaps the box: it lays flat faces inside round sides, and so falls short by up to a few
-// thousandths, and where the core only touches the box it can find nothing.
+// thousandths. Where the core only touches the box it can find nothing, so whether the two overlap at all is OverlapsRound's.
 bool OverlapsWhole(const Pair &pair, bool depth, Overlap &out)
 {
     Supported moving(pair.moving), target(pair.target);
@@ -639,10 +640,7 @@ bool OverlapsWhole(const Pair &pair, bool depth, Overlap &out)
         return true;
     }
     if (!search.GetPenetrationDepthStepEPA(moving_whole, *target.whole, depth ? cDefaultPenetrationTolerance : 1.0e6f, axis, on_moving, on_target))
-    {
-        out = { 0.0f, axis, pair.from };
-        return IsRound(pair.target);
-    }
+        return false;
     axis = axis.NormalizedOr(Vec3::sAxisY());
     out = { max(clears(axis), 0.0f), axis, DVec3(on_target) };
     return true;
@@ -735,18 +733,19 @@ bool Apart(const Pair &pair, const SubShapeID &part, DVec3Arg at, Vec3Arg guess,
     }
     else if (pair.IsConvex())
     {
-        Supported target(pair.target);
-        radius = target.without->GetConvexRadius();
+        radius = Radius(pair.target);
+        DVec3 along(Core(pair.target));
         if (IsRound(pair.moving))
         {
-            DVec3 along(Core(pair.target));
             nearest = { DVec3(end), along - at };
             nearest->TakeSegments(DVec3(end), -DVec3(end), along - at, -along - at);
         }
         else
         {
-            TransformedConvexObject other(Mat44::sTranslation(Vec3(-at)), *target.without);
-            apart = std::sqrt(search.GetClosestPoints(core, other, cSame, FLT_MAX, into, on_moving, on_target));
+            // The box asks, so it's the target's core that's measured to it, by the box's own axes.
+            Quat back = pair.turned.Conjugated();
+            Closest found = ToBox(Turned(back, along - at), Turned(back, -along - at), DVec3::sZero(), DVec3(static_cast<const BoxShape *>(pair.moving)->GetHalfExtent()));
+            nearest = { Turned(pair.turned, found.other), Turned(pair.turned, found.on) };
         }
     }
     else
@@ -858,6 +857,18 @@ void Inside(const Pair &pair, const SubShapeID &part, Overlap &overlap)
         LeaveBox(pair, overlap);
     else
         LeaveAcross(pair, overlap);
+}
+
+// Whether a box overlaps a round shape: by how far apart they are, as when the round one asks. Jolt's search says how deep,
+// where that's asked.
+bool OverlapsRound(const Pair &pair, bool depth, Overlap &out)
+{
+    out = { Radius(pair.target), Vec3::sAxisY(), pair.from };
+    if (float gap; Apart(pair, SubShapeID(), pair.from, Vec3::sAxisX(), gap, out) && gap > 0.0f)
+        return false;
+    if (depth)
+        Overlaps(pair, true, out);
+    return true;
 }
 
 // How far a box or a triangle reaches along `way`, from its least to its most.
@@ -1284,7 +1295,8 @@ void MeetOne(Pair &pair, const Path &path, float enters, bool depth, Caller &cal
     double skipped = enters > cNear ? double(enters) * (1.0 - 1.0e-6) - 1.0 : 0.0;
     Quat inverse = pair.turn.Conjugated();
     pair.from = Turned(inverse, path.start + skipped * DVec3(path.direction) - pair.centre);
-    pair.start = Mat44::sRotationTranslation(inverse * path.rotation, Vec3(pair.from));
+    pair.turned = inverse * path.rotation;
+    pair.start = Mat44::sRotationTranslation(pair.turned, Vec3(pair.from));
 
     if (path.direction == Vec3::sZero() && IsRound(pair.moving))
     {
@@ -1297,7 +1309,8 @@ void MeetOne(Pair &pair, const Path &path, float enters, bool depth, Caller &cal
     }
     if (path.direction == Vec3::sZero() && pair.IsConvex())
     {
-        if (Overlap overlap; Overlaps(pair, depth, overlap))
+        Overlap overlap;
+        if (IsRound(pair.target) ? OverlapsRound(pair, depth, overlap) : Overlaps(pair, depth, overlap))
             Teller { caller }.Tell(pair, SubShapeID(), 0.0f, overlap);
         return;
     }

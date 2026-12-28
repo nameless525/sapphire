@@ -337,7 +337,7 @@ fn a_ray_meets_a_thin_capsule_from_far_off_where_it_is() {
         // Of the ray as it is in single precision.
         let [from, along, across] = [origin, direction, side].map(|v| v.as_dvec3());
         let off = from.dot(across) / across.length();
-        let exact = -from.dot(along) / along.length() - (f64::from(radius).powi(2) - off * off).sqrt();
+        let exact = -from.dot(along) / along.length() - (f64::from(radius * radius) - off * off).sqrt();
         let still = world(vec![collider(1, StaticShape::Convex(capsule), Pose::IDENTITY)]);
         let mut moving = PhysicsWorld::new(vec![], 1).expect("an empty world");
         let groups = CollisionGroups::new(Group::Character.mask(), Group::World.mask());
@@ -353,6 +353,38 @@ fn a_ray_meets_a_thin_capsule_from_far_off_where_it_is() {
                 met.distance
             );
         }
+    }
+}
+
+/// A box beside a cable or a pole, a centimetre or more off it or in it: it's told which, and the pole is told the same.
+#[test]
+fn a_box_beside_a_long_capsule_is_told_whether_they_overlap() {
+    let mut rng = Rng(7);
+    for case in 0..40_000 {
+        let half_height = [0.5, 60.0, 1500.0, 6000.0][case % 4];
+        let radius = rng.range(0.02, 3.0);
+        let half = Vec3::new(rng.range(0.01, 1.0), rng.range(0.01, 1.0), rng.range(0.01, 1.0));
+        // By the box's own axes, with the pole upright: from above it's a circle beside a rectangle.
+        let gap = rng.range(0.01, 0.9) * if case % 3 == 0 { -radius.min(1.0) } else { 1.0 };
+        let away = way(&mut rng).with_y(0.0).normalize_or(Vec3::X);
+        let edge = Vec3::new(half.x.copysign(away.x), 0.0, half.z.copysign(away.z));
+        let along = (half_height - 0.4) * rng.range(-1.0, 1.0);
+        let pole = edge + away * (radius + gap) + Vec3::Y * along;
+        // And all of it turned as one.
+        let turned = turn(&mut rng);
+        let pole = Pose::new(turned * pole, turned);
+        let stands = Pose::new(Vec3::ZERO, turned);
+        let (cube, capsule) = (Shape::Box { half_extents: half }, Shape::Capsule { half_height, radius });
+        let what = format!("case {case}: {cube:?} at {stands:?}, {gap} m off {capsule:?} at {pole:?}");
+        let mut found = [HitTarget::Static(ColliderId(0)); 1];
+        let post = world(vec![collider(1, StaticShape::Convex(capsule), pole)]);
+        let over = post.overlap(&cube, stands, &ALL, &mut found).found == 1;
+        assert_eq!(over, gap < 0.0, "{what}, the box asking");
+        let hit = post.cast_shape(&cube, stands, turned * away, 0.0, &ALL);
+        assert_eq!(hit.is_some(), gap < 0.0, "{what}, the box cast: {hit:?}");
+        let block = world(vec![collider(1, StaticShape::Convex(cube), stands)]);
+        let over = block.overlap(&capsule, pole, &ALL, &mut found).found == 1;
+        assert_eq!(over, gap < 0.0, "{what}, the pole asking");
     }
 }
 

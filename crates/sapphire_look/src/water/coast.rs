@@ -78,6 +78,14 @@ pub fn info_placement(origin: [f32; 2], texel: f32, width: u32, height: u32) -> 
     [origin[0], origin[1], 1.0 / (width as f32 * texel), 1.0 / (height as f32 * texel)]
 }
 
+/// An [info placement](info_placement) whose coordinates and reciprocal spans are representable.
+#[must_use]
+pub fn checked_info_placement(origin: [f32; 2], texel: f32, width: u32, height: u32) -> Option<[f32; 4]> {
+    let placement = info_placement(origin, texel, width, height);
+    (placement.into_iter().all(f32::is_finite) && placement[2] > 0.0 && placement[3] > 0.0)
+        .then_some(placement)
+}
+
 /// The sea's info texture as the twin reads it: `width × height` texels of four half floats, little-endian (R the bed's
 /// depth, G the signed shore distance, metres, B and A the flow), rows along +X, row after row along +Z.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,14 +119,8 @@ impl ShoreMap {
         texels: Vec<[u8; 8]>,
     ) -> Option<Self> {
         let whole = width >= 1 && height >= 1 && texels.len() as u64 == u64::from(width) * u64::from(height);
-        (whole && texel.is_finite() && texel > 0.0).then(|| Self {
-            origin,
-            texel,
-            placement: info_placement(origin, texel, width, height),
-            width,
-            height,
-            texels,
-        })
+        let placement = checked_info_placement(origin, texel, width, height)?;
+        whole.then_some(Self { origin, texel, placement, width, height, texels })
     }
 
     /// Its first texel's corner, `(x, z)`, metres.
@@ -485,6 +487,17 @@ mod tests {
     fn storm(share: f32) -> (ResolvedWaves, ShoreTrain) {
         let state = SeaState { storm: swell(), share };
         (state.waves(MAX_WAVES), state.shore())
+    }
+
+    #[test]
+    fn shoreline_coordinates_must_be_representable() {
+        for (x, texel) in
+            [(f32::NAN, 1.0), (f32::INFINITY, 1.0), (0.0, 0.0), (0.0, f32::from_bits(1)), (0.0, f32::MAX)]
+        {
+            assert!(ShoreMap::new([x, 0.0], texel, (2, 1), vec![[0; 8]; 2]).is_none());
+        }
+        let map = ShoreMap::new([1.0, 2.0], 2.0, (2, 1), vec![[0; 8]; 2]).unwrap();
+        assert_eq!(map.placement, [1.0, 2.0, 0.25, 0.5]);
     }
 
     /// The map reads as the bilinear sum of its texels, its gradient the shore's rise across the plane beach.

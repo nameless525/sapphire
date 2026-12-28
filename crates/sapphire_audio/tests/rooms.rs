@@ -259,3 +259,38 @@ fn a_room_entered_in_silence_brings_back_no_earlier_tail() {
         assert!(soon <= tail * 1e-3, "{slots}: a second away: {soon} against {tail}");
     }
 }
+
+#[test]
+fn a_rate_change_keeps_pitch_and_elapsed_time_and_a_room_still_rings_out() {
+    use sapphire_audio::Output;
+    let rooms = rooms();
+    for target in [RATE, 2 * RATE] {
+        let mut system = mixer(2);
+        let mut rng = CueRng::new(1);
+        let clap = [CueRequest::new(CLAP, CueTarget::Flat)];
+        let frame = |cues| AudioFrame {
+            cues,
+            rooms: Rooms { rooms: &rooms, origin: Vec3::ZERO },
+            ..AudioFrame::new(1. / 60., Listener { position: Vec3::new(0., 0., -20.), ..Listener::default() })
+        };
+        for _ in 0..40 {
+            system.update(&frame(&[]), &mut rng);
+            system.backend_mut().output_mut().render(GAME_FRAME);
+        }
+        system.update(&frame(&clap), &mut rng);
+        let output = system.backend_mut().output_mut();
+        output.render(RATE as usize / 10);
+        let before = output.status().audio_nanos;
+        assert!(output.set_sample_rate(3_000).is_err());
+        output.set_sample_rate(target).unwrap();
+        let heard = left(&output.render(target as usize / 10));
+        assert_eq!(output.status().audio_nanos, before + 100_000_000);
+        let crossings = heard.windows(2).filter(|p| p[0] < 0. && p[1] >= 0.).count();
+        assert!((20..=24).contains(&crossings), "{target}: {crossings} cycles");
+        let tail = left(&output.render(target as usize * 3));
+        let start = target as usize / 20;
+        assert!(loudness(&tail[start..2 * start]) > 1e-4, "missing tail at {target}");
+        assert!(loudness(&tail[tail.len() - start..]) < 1e-5, "lingering tail at {target}");
+        assert_eq!(output.status().audio_nanos, before + 3_100_000_000);
+    }
+}

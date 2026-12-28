@@ -684,6 +684,24 @@ fn a_moves_root_motion_goes_through_the_controller() {
     assert_eq!(ghost.position.x, -10.0, "and no stick");
 }
 
+/// A shallow lunge finishes 3 mm into the skin under the old four-skin search.
+#[test]
+fn only_legacy_playback_needs_a_lift_after_a_shallow_lunge() {
+    for (legacy, lift) in [(true, 0.003), (false, 0.0)] {
+        let (mut sim, actors) = sim_with(vec![floor(1)], &[Vec3::Y * 0.097]);
+        if legacy {
+            sim.insert_resource(crate::simulation::LegacyTiming);
+        }
+        let id = actors[0];
+        let entity = entity(&sim, id);
+        sim.ecs_mut().world_mut().get_mut::<CharacterController>(entity).unwrap().drive =
+            ControllerDrive::flight(Vec3::new(1.0, -0.1, 0.0));
+        sim.step(&TickActions::NEUTRAL);
+        let state = sim.actor(id).unwrap().controller.state;
+        assert!((state.events.height_pop - lift).abs() < 1e-4, "{legacy}: {state:?}");
+    }
+}
+
 /// A strike ignores a press of jump, and a move can still ask for one: the seam a buffered intent uses.
 #[test]
 fn a_strike_takes_no_jump_but_a_drive_can_ask_for_one() {
@@ -910,7 +928,7 @@ fn a_stick_is_world_space() {
     assert!(view.position.z > 0.5 && view.position.x.abs() < 1e-4, "{}", view.position);
 }
 
-// --- One checksum for one set of inputs ---
+// --- One input sequence for the historical and current sweep rules ---
 
 #[path = "../../tests/support/mesh_arena.rs"]
 mod mesh_arena;
@@ -918,9 +936,7 @@ mod mesh_arena;
 /// arm64: an Apple M5. CI's macOS runners must agree.
 const CHECKSUM_AARCH64: u64 = 0x48c7_0f04_b2d2_93ed;
 
-/// x86-64: Linux and Windows must both reach this one value. **Not pinned yet:** the first CI run fails,
-/// printing the value to put here. Linux and Windows failing with different values is what this exists
-/// to find: something on that path reaches a platform's C math library.
+/// The historical x86-64 result on Linux and Windows.
 const CHECKSUM_X86_64: Option<u64> = Some(0x48c7_0f04_b2d2_93ed);
 
 const EXPECTED: Option<u64> = if cfg!(target_arch = "aarch64") {
@@ -935,7 +951,14 @@ const EXPECTED: Option<u64> = if cfg!(target_arch = "aarch64") {
 /// hitstop, a local scale and a world scale dropping in on their own rhythm. Returns every tick's
 /// checksum.
 fn scripted_run(ticks: u64) -> Vec<u64> {
+    scripted_run_with(ticks, false)
+}
+
+fn scripted_run_with(ticks: u64, legacy: bool) -> Vec<u64> {
     let mut sim = Simulation::new(SimConfig { max_actors: 16, seed: 3, ..SimConfig::default() });
+    if legacy {
+        sim.insert_resource(crate::simulation::LegacyTiming);
+    }
     sim.set_physics_world(PhysicsWorld::new(mesh_arena::statics(), sim.body_capacity()).unwrap()).unwrap();
     let profiles = mesh_arena::profiles().map(|profile| sim.add_controller_profile(&profile).unwrap());
     let actors: Vec<ActorId> = (0..6)
@@ -1052,10 +1075,14 @@ fn the_same_inputs_give_the_same_checksums_across_processes() {
 /// re-record.
 #[test]
 fn the_scripted_run_matches_this_architectures_checksum() {
-    let checksums = scripted_run(1500);
+    let checksums = scripted_run_with(1500, true);
+    let current = *scripted_run(1500).last().unwrap();
     let computed = *checksums.last().unwrap();
     let arch = std::env::consts::ARCH;
-    println!("sapphire_gameplay controller checksum on {arch}: {computed:#018x}");
+    println!("sapphire_gameplay controller checksum on {arch}: {current:#018x}, legacy {computed:#018x}");
+    // Pin x86-64 clearance when the Linux and Windows jobs agree on the value.
+    #[cfg(target_arch = "aarch64")]
+    assert_eq!(current, 0x578d_5a88_536d_e689, "clearance sweep");
     match EXPECTED {
         Some(expected) => assert_eq!(
             computed, expected,

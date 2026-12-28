@@ -37,7 +37,6 @@ sapphire_stage.workspace = true
 sapphire_time.workspace = true
 # A playtest build's session (M4 F1), through `playtest` alone.
 sapphire_playtest = { workspace = true, optional = true }
-png.workspace = true
 profiling.workspace = true
 tracing.workspace = true
 

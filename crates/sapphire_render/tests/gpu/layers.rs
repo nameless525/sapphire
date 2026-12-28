@@ -1447,7 +1447,7 @@ fn the_drive_scales_emission_and_flashes_over_the_surface() {
 fn the_half_colour_assembly_stays_within_a_code_of_the_full_one() {
     let materials = [
         ("flat", flat([0.8, 0.6, 0.5])),
-        ("highlight", highlight(SpecularModel::Blinn, 0.3)),
+        ("highlight", highlight(SpecularModel::Blinn, 1.0)),
         ("metal", metal([0.8, 0.6, 0.4], 1.0, 0.2)),
         ("stockings", stockinged(1.0, [0.4, 0.4, 0.5], 0.5)),
         ("glowing", glowing([0.3, 0.6, 0.1], Emission { period: 0.0, depth: 0.5, bloom: 1.0 })),

@@ -222,10 +222,15 @@ impl WeatherPlan {
         };
         let hour_seconds = f64::from(length) / f64::from(DAY_HOURS);
         let (day, from) = self.schedule.slot_start(clock.day, clock.hours);
-        let game = |day: i64, hours: f32| day as f64 * f64::from(DAY_HOURS) + f64::from(hours);
-        let since = (game(clock.day, clock.hours) - game(day, from)).max(0.0) * hour_seconds;
+        let elapsed = f64::from(clock.hours) - f64::from(from);
+        let since =
+            (if day == clock.day { elapsed } else { elapsed + f64::from(DAY_HOURS) }).max(0.0) * hour_seconds;
         // Directly index the preceding slot. Subtracting a hundredth can skip a short slot.
         let (_, slot) = self.schedule.slot_at(clock.day, clock.hours);
+        // No earlier transition is representable for the first slot or a clipped overnight slot.
+        if day == i64::MIN && (slot == 0 || from == 0.0) {
+            return WeatherBlend::settled(state);
+        }
         let outgoing = match slot {
             0 => self.schedule.pick(day - 1, self.schedule.starts().len() - 1),
             _ => self.schedule.pick(day, slot - 1),
@@ -451,7 +456,7 @@ impl Iterator for Flips<'_> {
     fn next(&mut self) -> Option<(f64, usize)> {
         while self.cycling && self.cursor < self.end {
             let begins = self.next_change(self.cursor);
-            if begins >= self.end {
+            if begins <= self.cursor || begins >= self.end {
                 self.cursor = self.end;
                 return None;
             }

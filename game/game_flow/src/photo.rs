@@ -29,7 +29,7 @@
 
 use std::f32::consts::{FRAC_PI_4, TAU};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, OnceLock, mpsc};
 
 use game_ui::photo::{PhotoAsk, PhotoModel};
 use sapphire_core::Name;
@@ -124,13 +124,10 @@ pub const MOST_PICTURE_PIXELS: u64 = 4 * DESKTOP_PICTURE_PIXELS;
 #[must_use]
 pub fn picture_times(window: (u32, u32), scale: u32, most: u32) -> u32 {
     let (width, height) = (window.0.max(1), window.1.max(1));
-    (1..=scale.max(1))
-        .rev()
-        .find(|&scale| {
-            let (wide, tall) = (u64::from(width) * u64::from(scale), u64::from(height) * u64::from(scale));
-            wide <= u64::from(most) && tall <= u64::from(most) && wide * tall <= MOST_PICTURE_PIXELS
-        })
-        .unwrap_or(1)
+    let side_limit = most / width.max(height);
+    let area = u64::from(width) * u64::from(height);
+    let pixel_limit = (MOST_PICTURE_PIXELS / area).isqrt() as u32;
+    scale.min(side_limit).min(pixel_limit).max(1)
 }
 
 /// The render scale a picture `size` pixels big draws at: 1, every pixel drawn, within `budget`; past it, the
@@ -263,6 +260,8 @@ pub enum Saved {
     /// Drawn, and being written: another isn't taken until it's done.
     Saving,
     Done,
+    /// The file is safe in the app, but gallery publication failed or was declined.
+    Private,
     Failed,
 }
 
@@ -273,42 +272,50 @@ impl Saved {
             Self::None => "none",
             Self::Saving => "saving",
             Self::Done => "done",
+            Self::Private => "private",
             Self::Failed => "failed",
         }
     }
 }
 
+/// Completion can arrive after a lost device has replaced the show.
+pub(crate) type Publication = Arc<OnceLock<Saved>>;
+
 /// The show owns the write across visits to photo mode. A replacement show inherits its result.
 #[derive(Debug, Default)]
 pub(crate) struct Pictures {
     pub(crate) saved: Saved,
-    writing: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+    writing: Option<mpsc::Receiver<Result<Publication, String>>>,
+    pub(crate) publishing: Option<Publication>,
 }
 
 impl Pictures {
     /// Called every frame, waiting only when the game may stop running.
     pub(crate) fn poll(&mut self, wait: bool) {
-        let Some(job) = &self.writing else { return };
-        let result = if wait {
-            job.recv().ok()
-        } else {
-            match job.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => None,
+        if let Some(job) = &self.writing {
+            let result = if wait {
+                job.recv().ok()
+            } else {
+                match job.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Empty) => return,
+                    Err(mpsc::TryRecvError::Disconnected) => None,
+                }
+            };
+            self.writing = None;
+            match result.unwrap_or_else(|| Err("the picture job ended".to_owned())) {
+                Ok(publication) => self.publishing = Some(publication),
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "a picture isn't saved");
+                    self.saved = Saved::Failed;
+                }
             }
-        };
-        self.writing = None;
-        self.saved = match result.unwrap_or_else(|| Err("the picture job ended".to_owned())) {
-            Ok(path) => {
-                tracing::info!(target: LOG_TARGET, path = %path.display(), "a picture is saved");
-                Saved::Done
-            }
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "a picture isn't saved");
-                Saved::Failed
-            }
-        };
+        }
+        // Never block on the OS asking permission. The private file is already complete.
+        if let Some(&saved) = self.publishing.as_ref().and_then(|pending| pending.get()) {
+            self.saved = saved;
+            self.publishing = None;
+        }
     }
 }
 
@@ -497,7 +504,7 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
         photo.turn(turned);
     }
     // One picture writes at a time, even across visits to the screen.
-    let writing = stage.show.pictures.writing.is_some();
+    let writing = stage.show.pictures.writing.is_some() || stage.show.pictures.publishing.is_some();
     if picture && writing {
         tracing::info!(target: LOG_TARGET, "a picture is still saving: this one isn't taken");
     } else if picture && pictures.is_none() {
@@ -610,12 +617,29 @@ impl Picture {
     /// The encoder's.
     pub fn png(&self) -> Result<Vec<u8>, png::EncodingError> {
         let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, self.width, self.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header()?.write_image_data(&self.pixels)?;
+        encode_png(&mut bytes, self.width, self.height, &self.pixels)?;
         Ok(bytes)
     }
+}
+
+/// Writes `rgba`, tightly packed 8-bit sRGB RGBA rows, as a PNG.
+///
+/// # Errors
+///
+/// Returns the encoder's error, including any failure to finish the file.
+pub fn encode_png(
+    out: impl std::io::Write,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), png::EncodingError> {
+    let mut encoder = png::Encoder::new(out, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(rgba)?;
+    writer.finish()
 }
 
 /// The stage's frame drawn again with no interface, at `scale` times `size`, held at most to what the device
@@ -624,7 +648,7 @@ impl Picture {
 ///
 /// # Errors
 ///
-/// The GPU's, a frame's or the readback's.
+/// An empty or oversized window, or a failure from the GPU, a frame or the readback.
 pub fn take_picture<H: FrameHooks<GameShow>>(
     stage: &mut Stage<GameShow, H>,
     alpha: f32,
@@ -632,12 +656,17 @@ pub fn take_picture<H: FrameHooks<GameShow>>(
     scale: u32,
 ) -> Result<Picture, AppInitError> {
     let most = stage.gpu.device().limits().max_texture_dimension_2d;
+    if size.0 == 0 || size.1 == 0 || size.0.max(size.1) > most {
+        return Err(AppInitError::msg(format!("cannot take a picture at {} × {}", size.0, size.1)));
+    }
     let asked = scale;
     let scale = picture_times(size, scale, most);
     if scale < asked {
         tracing::info!(target: LOG_TARGET, ?size, scale, "the picture is taken smaller than asked, to fit");
     }
-    let (width, height) = (size.0.max(1) * scale, size.1.max(1) * scale);
+    let (width, height) = (size.0 * scale, size.1 * scale);
+    // A wide window can fit a texture but exceed the device's buffer limit even at 1×.
+    let readback = Readback::try_new(&stage.gpu, width, height).map_err(AppInitError::msg)?;
     let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let base = stage.quality.tier().resolution.base_scale(size.1);
@@ -649,7 +678,6 @@ pub fn take_picture<H: FrameHooks<GameShow>>(
     let settle = stage.show.shows_photo_mode();
     stage.show.taking_picture = true;
     let drawn = stage.draw_aside(pinned, |stage| {
-        let readback = Readback::new(&stage.gpu, width, height);
         for sample in 0..=PICTURE_FRAMES {
             // Each render consumes the request. With the clock stopped, the eye and flares must
             // still follow the resolving picture, including the frame we actually read.
@@ -676,14 +704,29 @@ pub fn take_picture<H: FrameHooks<GameShow>>(
 }
 
 /// Encodes `picture` and writes it into `pictures` on a job, saying how it went on the channel returned.
-fn write_off_frame(picture: Picture, pictures: PathBuf) -> mpsc::Receiver<Result<PathBuf, String>> {
+fn write_off_frame(picture: Picture, pictures: PathBuf) -> mpsc::Receiver<Result<Publication, String>> {
     let (sender, receiver) = mpsc::channel();
     sapphire_jobs::spawn_async(move || {
         let written = picture.png().map_err(|error| error.to_string()).and_then(|png| {
             sapphire_platform::save_picture(&pictures, &png, sapphire_time::calendar_seconds())
                 .map_err(|error| error.to_string())
         });
-        let _ = sender.send(written);
+        let published = written.map(|path| {
+            tracing::info!(target: LOG_TARGET, path = %path.display(), "a picture is saved");
+            let publication = Publication::default();
+            let result = publication.clone();
+            sapphire_platform::publish_picture(&path, move |outcome| {
+                let _ = result.set(match outcome {
+                    Ok(()) => Saved::Done,
+                    Err(error) => {
+                        tracing::warn!(target: LOG_TARGET, %error, "the picture remains private to the app");
+                        Saved::Private
+                    }
+                });
+            });
+            publication
+        });
+        let _ = sender.send(published);
     });
     receiver
 }
@@ -694,11 +737,11 @@ mod tests {
 
     #[test]
     fn the_picture_job_stays_busy_until_its_result_is_collected() {
-        for (result, expected) in
-            [(Ok(PathBuf::from("photo.png")), Saved::Done), (Err("full".into()), Saved::Failed)]
-        {
+        let finished = Publication::default();
+        finished.set(Saved::Done).unwrap();
+        for (result, expected) in [(Ok(finished), Saved::Done), (Err("full".into()), Saved::Failed)] {
             let (send, job) = mpsc::channel();
-            let mut pictures = Pictures { saved: Saved::Saving, writing: Some(job) };
+            let mut pictures = Pictures { saved: Saved::Saving, writing: Some(job), publishing: None };
             pictures.poll(false);
             assert!(pictures.writing.is_some());
             send.send(result).unwrap();
@@ -707,6 +750,23 @@ mod tests {
             pictures.poll(false);
             assert_eq!(pictures.saved, expected);
         }
+    }
+
+    #[test]
+    fn shutdown_drains_the_file_without_waiting_for_gallery_consent() {
+        let (send, job) = mpsc::channel();
+        let mut pictures = Pictures { saved: Saved::Saving, writing: Some(job), publishing: None };
+        let permission = Publication::default();
+        send.send(Ok(permission.clone())).unwrap();
+        pictures.poll(true);
+        assert!(pictures.writing.is_none());
+        assert_eq!(pictures.saved, Saved::Saving);
+        let mut next =
+            Pictures { saved: pictures.saved, publishing: pictures.publishing.clone(), writing: None };
+        permission.set(Saved::Private).unwrap();
+        next.poll(false);
+        assert_eq!(next.saved, Saved::Private);
+        assert!(next.publishing.is_none());
     }
 
     #[test]
@@ -819,7 +879,11 @@ mod tests {
         };
         assert_eq!(picture.boxed_down(2).pixels, [65, 65, 66, 255]);
         let png = picture.png().expect("encodes");
-        assert_eq!(&png[1..4], b"PNG");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        assert_eq!(reader.info().srgb, Some(png::SrgbRenderingIntent::Perceptual));
+        let mut pixels = [0; 16];
+        reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(pixels.as_slice(), picture.pixels);
     }
 
     #[test]
@@ -853,6 +917,7 @@ mod tests {
     fn a_picture_is_at_most_twice_4k() {
         const MOST: u32 = 16_384;
         assert_eq!(picture_times((1920, 1080), 2, MOST), 2);
+        assert_eq!(picture_times((1920, 1080), u32::MAX, 3840), 2);
         assert_eq!(picture_times((3840, 2160), 2, MOST), 2, "4K's is 7680 x 4320");
         assert_eq!(picture_times((5120, 2880), 2, MOST), 1, "5K's is taken at its size");
         assert_eq!(picture_times((6016, 3384), 2, MOST), 1);

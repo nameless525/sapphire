@@ -43,7 +43,7 @@ pub enum PlayError {
          what moved"
     )]
     MovesChanged { recorded: u64, current: u64 },
-    #[error("the replay's starting cast changed, record it again")]
+    #[error("the replay's starting cast or cleared encounters changed, record it again")]
     CastChanged,
     #[error("the tuning selected by {command:?} at tick {tick} changed, record it again")]
     TuningChanged { tick: u32, command: ReplayCommand },
@@ -154,7 +154,7 @@ pub struct RunStart {
 }
 
 // Only portable setup data belongs here. A simulation checksum can differ by architecture.
-fn cast_digest(scenario: &Scenario, cast: &[ActorId]) -> u64 {
+fn cast_digest(scenario: &Scenario, cast: &[ActorId], sim: &Simulation) -> u64 {
     let mut hash = StateHasher::new();
     hash.u32(cast.len() as u32);
     for actor in cast {
@@ -178,6 +178,17 @@ fn cast_digest(scenario: &Scenario, cast: &[ActorId]) -> u64 {
             for &member in &party.members {
                 hash.u32(member as u32);
             }
+        }
+    }
+    // A saved start overrides the document's cleared list. Hash the IDs actually
+    // applied, in save order, so reordering that list does not change the setup.
+    if let Some(start) = sim.zone_start()
+        && !start.cleared.is_empty()
+    {
+        hash.bytes(b"cleared");
+        hash.u64(start.cleared.len() as u64);
+        for id in start.cleared {
+            hash.bytes(&id.to_bytes());
         }
     }
     hash.finish()
@@ -245,7 +256,7 @@ impl Player {
         let (scenario, mut sim, cast) = Self::setup(&replay, scenarios, live)?;
         let recorded = replay.tables_hash();
         if let Some(identity) = &replay.identity
-            && identity.cast != cast_digest(scenario, &cast)
+            && identity.cast != cast_digest(scenario, &cast, &sim)
         {
             return Err(PlayError::CastChanged);
         }
@@ -535,7 +546,7 @@ impl Recording {
             .map_err(|reason| PlayError::Configure { name: scenario.name.to_owned(), reason })?;
         sim.start_with_flags(&start.flags)?;
         let tables = sim.tables_hash();
-        recorder.set_identity(tables, cast_digest(scenario, &cast), plain != tables);
+        recorder.set_identity(tables, cast_digest(scenario, &cast, &sim), plain != tables);
         recorder.record_exact_timing();
         recorder.start_with_flags(sim.flags());
         Ok(Self {
@@ -1043,9 +1054,17 @@ mod tests {
     fn legacy_replay_keeps_the_exact_unconfigured_path() {
         let (current, recorded) = record(30, sweep());
         assert!(current.exact_timing());
+        let mut now = Player::new(current.clone(), &SCENARIOS).unwrap();
+        now.run_to_end();
+        assert_eq!(now.finish().trail, recorded.trail);
+
+        let (mut sim, _) = melee().start(current.config()).unwrap();
+        sim.insert_resource(crate::simulation::LegacyTiming);
+        let mut historical = Tracked::new(sim, current.ticks());
         let mut recorder =
             Recorder::new(current.scenario(), current.config(), current.tables_hash()).unwrap();
         for actions in current.actions() {
+            historical.step(&actions);
             recorder.push(&actions).unwrap();
         }
         let replay = recorder.finish();
@@ -1056,7 +1075,8 @@ mod tests {
         .unwrap();
         assert!(player.simulation().world().contains_resource::<crate::simulation::LegacyTiming>());
         player.run_to_end();
-        assert_eq!(player.finish().trail, recorded.trail);
+        assert_eq!(player.finish().trail, historical.trail);
+        assert_ne!(historical.trail, recorded.trail, "clearance changes this run");
     }
 
     #[test]
@@ -1159,6 +1179,34 @@ mod tests {
         doc.cast[1].brain = false;
         let changed = Scenario { setup: ScenarioSetup::Document(Box::leak(Box::new(doc))), ..*scenario };
         assert!(matches!(Player::new(replay, &[changed]), Err(PlayError::CastChanged)));
+    }
+
+    #[test]
+    fn cleared_encounters_bind_the_replay_unless_a_saved_start_overrides_them() {
+        let scenario = find_scenario(&SCENARIOS, "ward-run").unwrap();
+        let mut doc = scenario.document().unwrap().clone();
+        doc.cleared = doc.encounters[..2].to_vec();
+        let changed =
+            Scenario { setup: ScenarioSetup::Document(Box::leak(Box::new(doc.clone()))), ..*scenario };
+        let recording = Recording::new(&changed, changed.config).unwrap();
+        let replay = Replay::decode(&recording.so_far().encode()).unwrap();
+        assert!(matches!(Player::new(replay.clone(), &SCENARIOS), Err(PlayError::CastChanged)));
+
+        doc.cleared.reverse();
+        let reordered = Scenario { setup: ScenarioSetup::Document(Box::leak(Box::new(doc))), ..*scenario };
+        let player = Player::new(replay, &[reordered]).unwrap();
+        assert_eq!(player.trail(), recording.trail());
+
+        let start = RunStart { zone: Some(ZoneStart::default()), flags: Vec::new() };
+        let saved =
+            Recording::starting_from(&changed, changed.config, &LiveMoves::default(), &start, |_, _, _| {
+                Ok(())
+            })
+            .unwrap();
+        let replay = Replay::decode(&saved.so_far().encode()).unwrap();
+        let player = Player::new(replay, &SCENARIOS).unwrap();
+        assert_eq!(player.simulation().zone_start(), start.zone);
+        assert_eq!(player.trail(), saved.trail());
     }
 
     #[test]

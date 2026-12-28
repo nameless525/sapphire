@@ -78,9 +78,48 @@ impl Default for Options {
     }
 }
 
-/// Whether an argument asks for no window.
-pub(crate) fn is_offscreen_flag(arg: &str) -> bool {
-    arg.split_once('=').map_or(arg, |(name, _)| name) == CAPTURE_FLAG
+/// Split the command line once by the same rules for early launch decisions and the full parse.
+/// The program name and option operands are never interpreted as switches.
+pub(crate) fn arguments(args: &[String]) -> impl Iterator<Item = (&str, Option<&str>)> {
+    let mut args = args.iter().skip(1).map(String::as_str);
+    std::iter::from_fn(move || {
+        let flag = args.next()?;
+        if let Some((CAPTURE_FLAG, path)) = flag.split_once('=') {
+            return Some((CAPTURE_FLAG, Some(path)));
+        }
+        let value = match flag {
+            "--script"
+            | "--save-dir"
+            | "--patch-dir"
+            | "--record"
+            | "--replay"
+            | "--at-tick"
+            | CAPTURE_FLAG
+            | "--size"
+            | "--ticks"
+            | sapphire_crash::CRASH_FLAG => args.next(),
+            #[cfg(feature = "dev")]
+            "--update-host" | "--lose-device" => args.next(),
+            _ => None,
+        };
+        Some((flag, value))
+    })
+}
+
+pub(crate) fn asks_offscreen(args: &[String]) -> bool {
+    arguments(args).any(|(flag, _)| flag == CAPTURE_FLAG)
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn crash_requested(args: &[String]) -> Result<Option<sapphire_crash::ForcedCrash>, String> {
+    let mut crash = None;
+    for (flag, value) in arguments(args) {
+        if flag == sapphire_crash::CRASH_FLAG {
+            let name = value.ok_or_else(|| format!("{flag} needs a value"))?;
+            crash = Some(sapphire_crash::ForcedCrash::from_name(name)?);
+        }
+    }
+    Ok(crash)
 }
 
 impl Options {
@@ -89,11 +128,9 @@ impl Options {
     pub(crate) fn parse(args: &[String]) -> Result<Self, String> {
         let mut options = Self::default();
         let mut ticks = false;
-        let mut args = args.iter().skip(1);
-        while let Some(arg) = args.next() {
-            let mut value =
-                || args.next().ok_or_else(|| format!("{arg} needs a value")).map(|value| value.as_str());
-            match arg.as_str() {
+        for (arg, operand) in arguments(args) {
+            let value = || operand.ok_or_else(|| format!("{arg} needs a value"));
+            match arg {
                 // `--open-fight` is M3 S2's name for it, from before the flow.
                 "--new-game" | "--open-fight" => options.choose = Some(FlowCommand::NewGame),
                 "--continue" => options.choose = Some(FlowCommand::Continue),
@@ -111,7 +148,13 @@ impl Options {
                     options.at_tick =
                         Some(tick.ok_or_else(|| format!("--at-tick expects a tick from 1, got {raw:?}"))?);
                 }
-                CAPTURE_FLAG => options.capture = Some(PathBuf::from(value()?)),
+                CAPTURE_FLAG => {
+                    let path = value()?;
+                    if path.is_empty() {
+                        return Err("--capture needs a nonempty path".to_owned());
+                    }
+                    options.capture = Some(PathBuf::from(path));
+                }
                 "--size" => {
                     let raw = value()?;
                     let size = raw
@@ -388,8 +431,10 @@ mod tests {
         );
         assert!(!options.saves());
         assert!(!options.patches(), "a capture patches nothing unless told where");
-        assert!(is_offscreen_flag("--capture") && is_offscreen_flag("--capture=a.png"));
-        assert!(!is_offscreen_flag("--script"));
+        assert_eq!(parse(&["--capture=a.png"]), parse(&["--capture", "a.png"]));
+        assert_eq!(parse(&["--capture=a=b.png"]).unwrap().capture, Some(PathBuf::from("a=b.png")));
+        assert!(parse(&["--capture="]).is_err());
+        assert!(parse(&["--capture"]).is_err());
         let options =
             parse(&["--capture", "a.png", "--save-dir", "saves", "--continue", "--record", "runs"]).unwrap();
         assert!(options.saves());

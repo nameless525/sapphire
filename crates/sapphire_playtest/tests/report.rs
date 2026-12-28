@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_core::thermal::{ThermalReading, ThermalState};
-use sapphire_gameplay::replay::{ARCHITECTURE, Player, Replay};
+use sapphire_gameplay::TimelineId;
+use sapphire_gameplay::replay::{ARCHITECTURE, Player, Recorder, Replay, ReplayCommand};
 use sapphire_playtest::{About, Build, Check, DOCUMENT_FILE, Device, MetEnd, Report, SESSIONS_DIR, Session};
 use sapphire_script::scenarios::ALL;
 
@@ -181,6 +182,29 @@ fn a_run_that_differs_from_the_device_says_so() {
 
     fs::remove_file(dir.join(kept.file.replace(".sreplay", ".journal"))).unwrap();
     assert!(matches!(Report::read(&dir, &ALL).unwrap().runs[0].check, Check::Unread { .. }));
+}
+
+#[test]
+fn a_refused_terminal_command_invalidates_a_matching_checksum() {
+    let scratch = Scratch::new("command");
+    let mut session =
+        Session::begin(&scratch.0.join(SESSIONS_DIR), about(), Arc::new(common::Plain)).unwrap();
+    let dir = session.dir().to_owned();
+    let replay = committed("dodge-counter");
+    let mut player = Player::new(replay.clone(), &ALL).unwrap();
+    player.run_to_end();
+    let mut recorder = Recorder::resume(replay);
+    // Nothing changes in the simulation when a missing timeline fails to start.
+    recorder.command(ReplayCommand::PlayTimeline(TimelineId::from_raw(77)));
+    session.run_ended(recorder.finish(), player.finish().trail);
+    session.end(None);
+
+    let report = Report::read(&dir, &ALL).unwrap();
+    let check = &report.runs[0].check;
+    assert!(
+        matches!(check, Check::Unread { reason } if reason.contains("tick 1000") && reason.contains("77")),
+        "{check:?}"
+    );
 }
 
 #[test]

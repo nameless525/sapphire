@@ -189,6 +189,11 @@ impl MixState {
         self.now[bus]
     }
 
+    /// For an external index that may refer to a previous mix.
+    pub fn now_or_neutral(&self, bus: usize) -> BusNow {
+        self.now.get(bus).copied().unwrap_or(BusNow::NEUTRAL)
+    }
+
     /// Whether `bus` is `ancestor` or under it.
     pub fn is_under(&self, mut bus: usize, ancestor: usize) -> bool {
         loop {

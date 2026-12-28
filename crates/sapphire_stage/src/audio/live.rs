@@ -35,7 +35,7 @@ use sapphire_platform::AppInitError;
 use sapphire_render::Renderer;
 use sapphire_rhi::GpuContext;
 
-use super::{CueRole, Desk, DeviceAudio, Held, OfflineAudio, sound_uses_of};
+use super::{CueRole, Desk, DeviceAudio, Held, OfflineAudio, Playback, sound_uses_of};
 use crate::LOG_TARGET;
 use crate::content::Content;
 
@@ -79,13 +79,10 @@ pub trait LiveAudio {
     fn report(&self) -> AudioReport;
 }
 
-impl LiveAudio for DeviceAudio {
-    fn note_new(&mut self, content: &Content) {
-        note(&self.system, self.score, content, &mut self.desk, false);
-    }
-
-    fn reload_changed(
+impl Playback {
+    fn reload<B: AudioBackend>(
         &mut self,
+        system: &mut AudioSystem<B>,
         content: &mut Content,
         renderer: &mut Renderer,
         gpu: &GpuContext,
@@ -95,17 +92,32 @@ impl LiveAudio for DeviceAudio {
             leaving: &self.zone_cues.leaving,
             streams: &mut self.ambience_streams,
         };
-        reload(&mut self.system, self.score, &mut self.desk, ambience, content, renderer, gpu)
+        reload(system, self.score, &mut self.desk, ambience, content, renderer, gpu)
+    }
+}
+
+impl LiveAudio for DeviceAudio {
+    fn note_new(&mut self, content: &Content) {
+        note(&self.system, self.playback.score, content, &mut self.playback.desk, false);
+    }
+
+    fn reload_changed(
+        &mut self,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<AudioReloaded, AppInitError> {
+        self.playback.reload(&mut self.system, content, renderer, gpu)
     }
 
     fn report(&self) -> AudioReport {
-        report(&self.system, &self.stats(), &self.desk)
+        report(&self.system, &self.stats(), &self.playback.desk)
     }
 }
 
 impl LiveAudio for OfflineAudio {
     fn note_new(&mut self, content: &Content) {
-        note(&self.system, self.score, content, &mut self.desk, false);
+        note(&self.system, self.playback.score, content, &mut self.playback.desk, false);
     }
 
     fn reload_changed(
@@ -114,16 +126,11 @@ impl LiveAudio for OfflineAudio {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<AudioReloaded, AppInitError> {
-        let ambience = Ambience {
-            held: &self.zone_cues.held,
-            leaving: &self.zone_cues.leaving,
-            streams: &mut self.ambience_streams,
-        };
-        reload(&mut self.system, self.score, &mut self.desk, ambience, content, renderer, gpu)
+        self.playback.reload(&mut self.system, content, renderer, gpu)
     }
 
     fn report(&self) -> AudioReport {
-        report(&self.system, &self.stats(), &self.desk)
+        report(&self.system, &self.stats(), &self.playback.desk)
     }
 }
 

@@ -17,7 +17,7 @@
 //!   [`super::decal::SLOPE_BIAS`]), writing none.
 //! - **What they do:** multiply what the main pass drew there (blend zero, source), never add: the ground toward the
 //!   print's shade by its depth, and where weather's cover lies there (`cover.wgsl`'s patches, facing and shelter, as
-//!   the environment's cover surfaces read them), toward the cover's own cool shade, so a print in snow reads as a
+//!   the terrain or the mesh reads them), toward the cover's own cool shade, so a print in snow reads as a
 //!   shadowed hollow, never a stain; the whole pixel scaled by the key light's bend over the depth's slope (ambient
 //!   too), the wall facing the light lit and the far one shaded; the rim a little lifted. The fog in front scales the
 //!   whole fogged pixel, as a darkening decal's. Scene color's alpha is never written. In a trench pressed into the
@@ -75,7 +75,7 @@ pub(crate) struct GpuVfxStamp {
     world_from_local: [[f32; 4]; 4],
     /// Across, along, the atlas layer, how deep it still reads.
     size: [f32; 4],
-    /// Its shade, and 1 where the weather's cover draws (0 with it off, so the print keeps its own shade).
+    /// Its shade and the cover to sample (0 off, 1 mesh, 2 terrain).
     shade: [f32; 4],
 }
 
@@ -99,10 +99,17 @@ impl GpuVfxStamp {
         let shade = stamp.shade.to_array().map(|channel| sane(channel, 1.0));
         // Past the last shape, the look's own fallback, a boot, as the stage sized it (`StampShape::of`).
         let layer = StampShape::of(stamp.shape).layer();
+        let mode = if !cover {
+            0.0
+        } else if stamp.terrain {
+            2.0
+        } else {
+            1.0
+        };
         Some(Self {
             world_from_local: Mat4::from_rotation_translation(rotation, stamp.position).to_cols_array_2d(),
             size: [stamp.size.x, stamp.size.y, f32::from(layer), depth],
-            shade: [shade[0], shade[1], shade[2], if cover { 1.0 } else { 0.0 }],
+            shade: [shade[0], shade[1], shade[2], mode],
         })
     }
 }
@@ -503,6 +510,7 @@ mod tests {
 
     fn stamp() -> VfxStamp {
         VfxStamp {
+            terrain: false,
             position: Vec3::new(1.0, 0.0, 2.0),
             rotation: Quat::IDENTITY,
             size: Vec2::new(0.14, 0.32),
@@ -519,6 +527,9 @@ mod tests {
         assert_eq!(packed.world_from_local[3], [1.0, 0.0, 2.0, 1.0]);
         assert_eq!(packed.size, [0.14, 0.32, 3.0, 0.75]);
         assert_eq!(packed.shade, [0.6, 0.55, 0.5, 1.0], "the cover's shade where it lies");
+        let terrain = VfxStamp { terrain: true, ..stamp() };
+        assert_eq!(GpuVfxStamp::new(&terrain, true).unwrap().shade[3], 2.0);
+        assert_eq!(GpuVfxStamp::new(&terrain, false).unwrap().shade[3], 0.0);
         let bare = GpuVfxStamp::new(&stamp(), false).expect("packed");
         assert_eq!(bare.shade, [0.6, 0.55, 0.5, 0.0], "with the cover off, its own shade under any snow");
         let wild = VfxStamp { shape: 200, shade: Vec3::new(f32::NAN, 7.0, -1.0), ..stamp() };

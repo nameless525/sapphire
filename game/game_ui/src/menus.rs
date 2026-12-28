@@ -1189,6 +1189,18 @@ impl GameMenus {
             self.disarm_delete();
         }
         self.controls.handle_event(event);
+        if let Event::Lifecycle { timestamp, event: LifecycleEvent::WillEnterBackground } = event {
+            // Consume input through the OS release without dispatching a queued action or
+            // applying a partially captured binding on the first frame back.
+            let _ = self.controls.update(*timestamp);
+            if let Some(Remapping::Listening { device, .. }) = &self.remap {
+                self.controls.input_mut().capture_next(device.capture());
+            }
+            for index in 0..self.shown.len() {
+                self.stack.tree_mut(index).cancel_pointer();
+            }
+            self.turned = Vec2::ZERO;
+        }
     }
 
     /// Whether a landing at `share` of the window is on something of a screen that isn't modal (the HUD's

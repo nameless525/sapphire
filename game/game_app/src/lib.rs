@@ -2,9 +2,9 @@
 //!
 //! Everything it draws is `sapphire_stage`'s and everything it plays `game_flow`'s, `game_combat`'s and
 //! `game_ui`'s: what stands on the stage is `game_flow`'s [`GameShow`], which the sandbox's `--game` stands
-//! too. This is the app around it: the window's frame (`app.rs`), its flags (`options.rs`), where the player's
-//! settings live (`settings.rs`) and what mobile links. It has no scene-building flags: those are the
-//! sandbox's, which stays the bench and the goldens' host.
+//! too. This app owns the window's frame (`app.rs`), its flags (`options.rs`) and what mobile links. It loads
+//! [player settings](game_ui::menus::PlayerSettings) with [`game_flow::kept::Kept::load_settings`].
+//! Scene-building flags belong to the sandbox, which stays the bench and the goldens' host.
 //!
 //! The flow is the one the content names (`content/game.documents.ron`'s `flow`); content that names none
 //! plays the arena's fight alone, as before G1. The save is in the platform's directory for the player's
@@ -98,17 +98,14 @@ pub mod build_info {
     include!(concat!(env!("OUT_DIR"), "/build_info.rs"));
 }
 
-use std::sync::{Mutex, Once};
-
 use game_combat::combat::CombatOption;
 use game_combat::fight::{StandPlan, fight_stage};
 use game_ui::version::{BuildVersion, is_version_flag};
 use sapphire_core::alloc::EngineAllocator;
-use sapphire_core::log::{LogConfig, LogSink};
-use sapphire_crash::{CrashConfig, CrashGuard, ForcedCrash};
-use sapphire_platform::{App, AppInitError, DeviceClass, Host, Os, PlatformLogSink};
+use sapphire_crash::{CrashConfig, CrashGuard};
+use sapphire_platform::{App, AppInitError, Host};
 use sapphire_rhi::{GpuContext, wgpu};
-use sapphire_stage::{Content, Stage, StageDesc};
+use sapphire_stage::{AppStartup, Content, Stage, StageDesc};
 
 pub use app::GameApp;
 pub use game_flow::show::GameShow;
@@ -122,7 +119,7 @@ static GLOBAL: EngineAllocator = sapphire_core::alloc::engine_allocator();
 pub(crate) const LOG_TARGET: &str = "game::app";
 
 /// Crash capture for the whole process: installed by [`startup`], released by [`shutdown`].
-static CRASH_GUARD: Mutex<Option<CrashGuard>> = Mutex::new(None);
+static PROCESS: AppStartup<CrashGuard> = AppStartup::new();
 
 /// Process setup that runs before SDL starts, in the order `sapphire_crash` requires: logging, crash
 /// capture, a crash if one's asked for (`--crash`, or Android's `debug.sapphire.crash`), then the job system
@@ -130,18 +127,12 @@ static CRASH_GUARD: Mutex<Option<CrashGuard>> = Mutex::new(None);
 /// `sapphire_crash::run_monitor_if_requested`), and from `SDL_main` on Android, where it must not panic. Only
 /// the first call does anything.
 pub fn startup() {
-    static STARTUP: Once = Once::new();
-    STARTUP.call_once(|| {
-        // Mobile has no visible stderr: route log lines to logcat / the unified log.
-        let mobile = Os::CURRENT.device_class() == DeviceClass::Mobile;
-        let config = LogConfig { stderr: !mobile, ..LogConfig::default() };
-        let sink = mobile.then(|| Box::new(PlatformLogSink) as Box<dyn LogSink>);
-        if let Err(error) = sapphire_core::log::init(config, sink) {
-            sapphire_platform::sdl_log(tracing::Level::WARN, &format!("logging setup failed: {error}"));
-        }
-        let guard = install_crash_capture();
-        *CRASH_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = guard;
-        match ForcedCrash::requested() {
+    PROCESS.start(install_crash_capture, || {
+        #[cfg(target_os = "android")]
+        let request = sapphire_crash::ForcedCrash::requested();
+        #[cfg(not(target_os = "android"))]
+        let request = options::crash_requested(&process_args());
+        match request {
             Ok(Some(crash)) => crash.now(),
             Ok(None) => {}
             Err(error) => tracing::warn!(target: LOG_TARGET, %error, "no crash forced"),
@@ -192,30 +183,34 @@ pub fn build_version() -> BuildVersion<'static> {
 /// `--version`'s line, if the process's arguments ask for it: `main` prints it and exits before anything
 /// starts.
 pub fn version_requested() -> Option<String> {
-    let args: Vec<String> = std::env::args_os().filter_map(|arg| arg.into_string().ok()).collect();
-    version_asked(&args)
+    version_asked(&process_args())
+}
+
+fn process_args() -> Vec<String> {
+    std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect()
 }
 
 /// [`version_requested`] for `args`, the program's name first.
 fn version_asked(args: &[String]) -> Option<String> {
-    args.iter().skip(1).any(|arg| is_version_flag(arg)).then(|| build_version().line(GameApp::METADATA.name))
+    options::arguments(args)
+        .any(|(flag, _)| is_version_flag(flag))
+        .then(|| build_version().line(GameApp::METADATA.name))
 }
 
 /// Whether the arguments ask for [`OffscreenGame`] in the background, not the window.
 pub fn offscreen_requested() -> bool {
-    std::env::args_os().any(|arg| arg.to_str().is_some_and(options::is_offscreen_flag))
+    asks_offscreen(&process_args())
 }
 
-/// Whether `args` ask for [`OffscreenGame`]: [`offscreen_requested`] for arguments that aren't the
-/// process's. Android's `SDL_main` asks it of the launching intent's (M3 Z2b), so a capture runs there too.
+/// Whether `args`, program name first, ask for [`OffscreenGame`]. Android supplies them through `SDL_main`.
 pub fn asks_offscreen(args: &[String]) -> bool {
-    args.iter().any(|arg| options::is_offscreen_flag(arg))
+    options::asks_offscreen(args)
 }
 
 /// Releases process-wide resources once the platform loop has returned (desktop). iOS never returns from
 /// `run`, and Android keeps the process alive, so neither calls it.
 pub fn shutdown() {
-    drop(CRASH_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
+    PROCESS.shutdown();
 }
 
 /// Installs crash capture into the app's cache directory, which is never backed up. Failure leaves the app
@@ -254,10 +249,22 @@ mod tests {
     #[test]
     fn an_intent_asking_for_a_capture_runs_offscreen() {
         let args = |list: &[&str]| list.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
-        assert!(asks_offscreen(&args(&["--open-fight", "--capture", "fight.png", "--ticks", "600"])));
-        assert!(asks_offscreen(&args(&["--capture=title.png"])));
-        assert!(!asks_offscreen(&args(&["--open-fight", "--script", "fight-back"])));
+        assert!(asks_offscreen(&args(&["game", "--open-fight", "--capture", "fight.png", "--ticks", "600"])));
+        assert!(asks_offscreen(&args(&["game", "--capture=title.png"])));
+        assert!(!asks_offscreen(&args(&["game", "--open-fight", "--script", "fight-back"])));
         assert!(!asks_offscreen(&[]));
+        let paths = args(&["--capture", "--save-dir", "--version", "--record", "--capture"]);
+        assert!(!asks_offscreen(&paths));
+        assert_eq!(version_asked(&paths), None);
+        let parsed = super::options::Options::parse(&paths).unwrap();
+        assert_eq!(parsed.record, Some("--capture".into()));
+        assert_eq!(parsed.save_dir, Some("--version".into()));
+        #[cfg(not(target_os = "android"))]
+        assert!(
+            super::options::crash_requested(&args(&["game", "--record", "--crash", "panic"]))
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// `--version` says the game's name and this build's version, and its number only where `cargo xtask

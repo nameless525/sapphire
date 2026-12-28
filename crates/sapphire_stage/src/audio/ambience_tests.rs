@@ -108,6 +108,75 @@ fn sounds() -> Arc<CookedZoneSounds> {
     })
 }
 
+#[test]
+fn both_outputs_gather_the_same_requests_through_an_interruption_and_restart() {
+    use sapphire_assets::voice::VoiceLine;
+    use sapphire_audio::LineKey;
+
+    let with_line = || Loaded {
+        voices: vec![VoiceLines {
+            locale: "en".into(),
+            lines: vec![VoiceLine { key: "bird".into(), cue: CHIRP }],
+        }],
+        ..loaded()
+    };
+    let mut recording = AudioSystem::new(MockBackend::new());
+    let mut playback = Playback::load(&mut recording, with_line(), None).unwrap();
+    let mut offline = OfflineAudio::with_loaded(with_line(), None).unwrap();
+    let option = CueOption { id: CHIRP, repeat: Some(2.5 * DT) };
+    playback.repeating = Some(Repeating::new(&option));
+    offline.playback.repeating = Some(Repeating::new(&option));
+    let mut walk = Walk::new();
+    walk.stand(Vec3::ZERO, 1);
+    let requests = [CueRequest::new(CHIRP, CueTarget::Flat)];
+    for step in 0..5 {
+        let tier = if step < 2 { TierId::DesktopHigh } else { TierId::MobileLow };
+        let scene = SceneSound {
+            tier,
+            listener: Listener::default(),
+            ambience: Some(Arc::clone(&walk.sounds)),
+            ..walk.scene.sound()
+        };
+        let fight = CueSounds {
+            requests: &requests,
+            paused: step == 1,
+            started_over: step == 3,
+            speech: Some(SpeechRequest {
+                line: LineKey::of("bird"),
+                serial: if step < 3 { 1 } else { 2 },
+                target: CueTarget::Flat,
+                held: false,
+            }),
+            ..CueSounds::NONE
+        };
+        recording.set_interrupted(step == 2);
+        offline.system.set_interrupted(step == 2);
+        playback.update(&mut recording, DT, scene.clone(), fight);
+        offline.update(DT, scene, fight);
+        assert_eq!(playback.requests, offline.playback.requests);
+        assert_eq!(playback.emitters, offline.playback.emitters);
+        assert_eq!(playback.random, offline.playback.random);
+        assert_eq!(playback.ambience_random, offline.playback.ambience_random);
+        assert_eq!(playback.desk.paused, fight.paused);
+        assert_eq!(offline.playback.desk.paused, fight.paused);
+        assert_eq!(recording.voice_caps(), voice_caps(tier));
+        assert_eq!(offline.system.voice_caps(), voice_caps(tier));
+        assert_eq!(recording.stats().cues_played, offline.stats().cues_played);
+        assert_eq!(
+            recording.speaking().map(|voice| voice.serial),
+            offline.speaking().map(|voice| voice.serial)
+        );
+        if step == 0 || step == 3 {
+            assert_eq!(playback.requests[0].target, CueTarget::On(CHARACTER));
+            assert!(playback.requests.iter().any(|request| request.cue == MEADOW));
+        }
+    }
+    assert_eq!(offline.speaking().unwrap().serial, 2);
+    let mut heard = false;
+    offline.mix_with(DT, |samples| heard |= samples.iter().any(|sample| sample.abs() > 0.001));
+    assert!(heard);
+}
+
 /// The mixer on a mock, and what gathers a frame for it, as `DeviceAudio` holds them.
 struct Mixer {
     system: AudioSystem<MockBackend>,

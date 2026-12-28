@@ -24,9 +24,9 @@
 //!
 //! So the records up to any one, its own last line among them, are the run's replay and its checksums file as
 //! a whole write at that keep would have had them, byte for byte. A record a kill cut short fails its digest,
-//! and it and anything after it are left out; [`SessionDocument`](crate::SessionDocument) says how many ticks
-//! a run has and whether it had ended, and a reader takes the records up to the one that says so (a run's end
-//! can follow a keep at the same tick). Every keep re-sends at most a minute's 59
+//! and it and anything after it are left out. [`SessionDocument`](crate::SessionDocument) names the ticks,
+//! command count and end status of the last committed record. Commands and a run's end can both follow
+//! a keep at the same tick. Every keep re-sends at most a minute's 59
 //! fingerprints, 236 bytes, so that the lines that stay are the ones a whole file holds.
 
 use std::fmt::Write as _;
@@ -53,6 +53,8 @@ pub enum JournalError {
     Short { reached: u32, ticks: u32 },
     #[error("its records skip past tick {ticks}, which the session names")]
     Missed { ticks: u32 },
+    #[error("no matching keep at tick {ticks} with {commands} commands")]
+    MissingKeep { ticks: u32, commands: u32 },
     #[error("record {record}: {source}")]
     Replay { record: usize, source: ReplayError },
     #[error("record {record} holds text that isn't UTF-8")]
@@ -192,12 +194,23 @@ fn one(bytes: &[u8]) -> Option<(Record<'_>, &[u8])> {
     Some((Record { ticks, ended, replay, kept, last }, &bytes[end + 8..]))
 }
 
-/// A run as its journal holds it at `ticks`: its replay, its checksums file under `name` for `architecture`,
-/// as of the record that holds `ticks` and says whether the run had `ended`: a keep that lands on a run's last
-/// tick is followed by the run's end at the same tick, and the session's document names one or the other.
+/// Read the first record with this tick and end status, as a session before version 4 identified
+/// its keep. Use [`read_with_commands`] when reading a session with command counts.
 pub fn read(
     bytes: &[u8],
     (ticks, ended): (u32, bool),
+    name: &str,
+    architecture: &str,
+) -> Result<(Replay, ChecksumFile), JournalError> {
+    read_with_commands(bytes, (ticks, ended), None, name, architecture)
+}
+
+/// Reconstruct the replay and checksums at exactly the keep named by the session, ignoring
+/// later appends even if they have the same tick. Older sessions pass `None` for `commands`.
+pub fn read_with_commands(
+    bytes: &[u8],
+    (ticks, ended): (u32, bool),
+    commands: Option<u32>,
     name: &str,
     architecture: &str,
 ) -> Result<(Replay, ChecksumFile), JournalError> {
@@ -218,6 +231,10 @@ pub fn read(
             return Err(JournalError::Missed { ticks });
         }
         if record.ticks == ticks && record.ended == ended {
+            let current = recorder.as_ref().expect("made above");
+            if commands.is_some_and(|wanted| current.reached().commands != wanted) {
+                continue;
+            }
             text.push_str(utf8(index, record.last)?);
             let replay = recorder.take().expect("made above").finish();
             if replay.ticks() != ticks {
@@ -227,6 +244,11 @@ pub fn read(
                 ChecksumFile::parse(&text).map_err(|error| JournalError::Checksums(error.to_string()))?;
             return Ok((replay, checksums));
         }
+    }
+    if reached == ticks
+        && let Some(commands) = commands
+    {
+        return Err(JournalError::MissingKeep { ticks, commands });
     }
     Err(JournalError::Short { reached, ticks })
 }

@@ -233,6 +233,59 @@ fn a_fighter_with_no_enemy_draws_fewer_bars() {
     assert!(alone < with);
 }
 
+/// A full unit of the bar's distance field in points.
+fn bar_field_points(track: &UiQuad, list: &UiDrawList) -> f32 {
+    let atlas = list.atlas.as_ref().unwrap();
+    let texels = (track.uv[3] - track.uv[1]) * atlas.height as f32;
+    track.axis_y[1] * 2.0 * atlas.spread / texels
+}
+
+#[test]
+fn empty_thin_tracks_keep_their_rims_outside_the_fill() {
+    let layout = HudLayout::new(UiMetrics::new(Vec2::new(1280.0, 720.0), Insets::default()));
+    let mut party = PartyValues::default();
+    party.push(PartyMember::default());
+    let mut empty = HudValues {
+        enemy: Some(FighterValues::default()),
+        ultimate: Some(UltimateValues::default()),
+        party: Some(party),
+        ..HudValues::default()
+    };
+    empty.others.push(0.0);
+    let list = draw(&layout, &empty);
+    let other = Rect::around(
+        layout.others.center(),
+        Vec2::new(OTHER_BAR_WIDTH - OTHER_BAR_GAP, layout.others.height()) * 0.5,
+    );
+    for rect in [layout.player.poise, layout.enemy.poise, layout.energy, other, layout.party.rows[0].hp] {
+        let track = list
+            .quads
+            .iter()
+            .find(|quad| {
+                let [start, _, _, end] = quad_corners(quad);
+                quad.color == LOOK.track && ((start + end) * 0.5 - rect.center()).length() < 1e-3
+            })
+            .expect("track");
+        let points = bar_field_points(track, &list);
+        assert_eq!(track.outline_color, LOOK.rim);
+        assert!((track.outline * points - LOOK.rim_width).abs() < 1e-3, "{rect:?}");
+        // Recover the inner edge from the field. The track still meets the fill on all four sides.
+        let inset = Vec2::splat(track.edge * points);
+        let [start, _, _, end] = quad_corners(track);
+        assert!((start + inset - rect.min).length() < 1e-3);
+        assert!((end - inset - rect.max).length() < 1e-3);
+    }
+}
+
+#[test]
+fn no_rim_remains_when_the_enemy_has_no_room_for_its_bars() {
+    let design = HudDesign { bars_gap: 640.0, ..*HudDesign::shipped() };
+    let layout = HudLayout::designed(UiMetrics::new(Vec2::new(640.0, 360.0), Insets::default()), &design);
+    assert_eq!(layout.enemy.poise.width(), 0.0);
+    let alone = draw(&layout, &HudValues { enemy: None, ..values() });
+    assert_eq!(draw(&layout, &values()).quads.len(), alone.quads.len());
+}
+
 /// A boss's bars draw in the boss's place, wider than a foe's, with an inked mark across its health for each
 /// phase it has room for, and none at either end of the bar (M3 B3).
 #[test]
@@ -293,7 +346,18 @@ fn other_foes_get_a_small_bar_each() {
         for _ in 0..count {
             others.push(0.5);
         }
-        assert_eq!(draw(&layout, &HudValues { others, ..values() }).quads.len(), none + 2 * count);
+        let list = draw(&layout, &HudValues { others, ..values() });
+        assert_eq!(list.quads.len(), none + 2 * count);
+        let mut tracks = list.quads.iter().filter(|quad| {
+            let [start, _, _, end] = quad_corners(quad);
+            quad.color == LOOK.track && layout.others.contains((start + end) * 0.5)
+        });
+        let gap = layout.others.width() / count as f32 * (OTHER_BAR_GAP / OTHER_BAR_WIDTH);
+        for _ in 0..count {
+            let track = tracks.next().expect("other foe's track");
+            let rim = track.outline * bar_field_points(track, &list);
+            assert!((rim - LOOK.rim_width.min(gap * 0.5)).abs() < 1e-3, "{rim} rim in a gap of {gap}");
+        }
     }
     let mut foes = OtherFoes::default();
     for _ in 0..MAX_OTHER_FOES + 3 {
@@ -734,6 +798,9 @@ fn an_ultimate_draws_its_meter_and_button_only_when_there_is_one() {
 
     let charging = draw(&layout, &with(Some(UltimateValues { energy: 0.4, ready: false }))).quads;
     assert_eq!(violet(&charging), 1, "the meter's fill");
+    let fill = charging.iter().find(|quad| fills(quad, VIOLET)).unwrap();
+    let end = fill.origin[0] + fill.axis_x[0] * fill.clip[1];
+    assert!((end - layout.energy.min.x - 0.4 * layout.energy.width()).abs() < 1e-3);
     // The skill's cooldown is the other wedge.
     assert_eq!(swept(&charging), [0.5, 0.4], "the ring, as far as it's full");
     assert_eq!(outlined(&charging, VIOLET), 1, "the ring");
@@ -747,11 +814,15 @@ fn an_ultimate_draws_its_meter_and_button_only_when_there_is_one() {
     assert_eq!(violet(&empty), 0, "no fill for an empty meter");
     assert_eq!(swept(&empty), [0.5], "no arc either");
 
-    let ready = draw(&layout, &with(Some(UltimateValues { energy: 1.0, ready: true }))).quads;
-    assert_eq!(swept(&ready), [0.5], "the ring is closed");
-    assert!(ready.iter().any(|quad| quad.color == LIT), "the meter's full and lit");
+    let list = draw(&layout, &with(Some(UltimateValues { energy: 1.0, ready: true })));
+    let ready = &list.quads;
+    assert_eq!(swept(ready), [0.5], "the ring is closed");
+    let meter = ready.iter().find(|quad| quad.color == LIT).expect("the meter's full and lit");
+    let points = bar_field_points(meter, &list);
+    assert!((meter.outline * points - 1.2).abs() < 1e-3);
+    assert!((meter.softness * points - 0.6).abs() < 1e-3);
     assert!(ready.iter().any(|quad| quad.color == VIOLET_INK), "the button's ink is violet");
-    assert!(outlined(&ready, LIT) >= 2, "the ring and the button's edge");
+    assert!(outlined(ready, LIT) >= 2, "the ring and the button's edge");
 
     // A pad in use: the meter stays, the button goes.
     let mut hud = CombatHud::new();

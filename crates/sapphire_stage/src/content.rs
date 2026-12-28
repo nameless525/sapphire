@@ -86,7 +86,6 @@ use std::io;
 #[cfg(feature = "dev")]
 use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(feature = "dev")]
 use std::sync::mpsc;
 
 use sapphire_anim::{ArchivedClip, ArchivedSkeleton, Clip, GraphProgram, HeroineClearance, Skeleton};
@@ -299,6 +298,14 @@ pub(crate) struct Held<T> {
 
 /// Which version of a sea's coast the renderer took (M6 H2): its slot and generation, as the coast is held.
 type CoastVersion = (AssetSlot, u32);
+
+/// A cast can have one late mesh read in flight. Dropping the cast cancels its interest.
+pub(crate) struct MeshCopyRead {
+    slot: AssetSlot,
+    generation: u32,
+    start: Stopwatch,
+    result: mpsc::Receiver<Result<Mesh, LoadError>>,
+}
 
 /// A mesh on the renderer, with its bounds, and its canopy proxy's (M6 G5) if it has one.
 #[derive(Clone, Copy)]
@@ -3459,6 +3466,7 @@ impl Content {
         let water: Vec<DrawnWater> = if self.water { drawn_water(read) } else { Vec::new() };
         let sea = self.sea_to_draw(read);
         let twin = twin_water(read);
+        let source = WaterSource::read(&zone, &self.server);
         let draws = self.zone_draws(pack, read, self.zone_air(presentation));
         let drawn = self.mount_zone_pack(pack, draws, renderer)?;
         let AskedLook { probes, sky, reflections } = self.ask_look(&zone)?;
@@ -3483,7 +3491,7 @@ impl Content {
                 .finish(probes, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(failed("reflection probes"))?;
         }
-        self.take_zone_ground(&zone, water, foliage, renderer, gpu)?;
+        self.take_zone_ground(source, water, foliage, renderer, gpu)?;
         self.layout_zone = false;
         self.layout_sets.clear();
         self.zone_drawn = Some(drawn);
@@ -3502,14 +3510,17 @@ impl Content {
 
     /// Hold the current world while the replacement's water, terrain and foliage load. Both a zone's load
     /// and a whole layout use this path. Only the last step, after all required uploads, replaces the field.
+    /// The source must describe the same revision as `water`: any intervening upload wait can
+    /// publish a recook, which `follow_zone_water` must still see after this installation.
     fn take_zone_ground(
         &mut self,
-        zone: &Handle<Zone>,
+        source: WaterSource,
         water: ComingWater,
         foliage: Option<AssetId>,
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
+        let zone = &source.zone;
         let id = zone.id();
         let failed = |what: &'static str| {
             move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
@@ -3547,7 +3558,7 @@ impl Content {
         }
         self.take_zone_foliage(id, foliage, renderer, gpu)?;
         self.install_water(water);
-        self.watch_water(zone);
+        self.water_source = Some(source);
         self.zone_terrain = terrain;
         if let Some(terrain) = &mut self.zone_terrain {
             // Read before any cell is placed: no cell needs placing again for them.
@@ -4080,6 +4091,7 @@ impl Content {
                 (Some(foliage.foliage), cells.collect())
             });
         let twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
+        let source = WaterSource::read(&zone, &self.server);
         let (water, ocean, ice) = water_pipelines(&bodies, sea);
         let draws = PipelineInventory {
             water,
@@ -4109,7 +4121,7 @@ impl Content {
                 .finish_with_budget(set, &remaining, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(|error| AppInitError::msg(format!("zone {id}'s plants didn't load: {error}")))?;
         }
-        self.take_zone_ground(&zone, water, foliage, renderer, gpu)?;
+        self.take_zone_ground(source, water, foliage, renderer, gpu)?;
         self.layout_zone = true;
         // A still view's grass is placed whole at once, as a capture's settles.
         self.zone_field.grass_chunks = u32::MAX;
@@ -4491,20 +4503,67 @@ impl Content {
     }
 
     /// Keeps a copy of the mesh `id` while uploaded, for what's derived from it. Ask before loading
-    /// to make the copy on the decode job. A mesh already uploaded is copied here instead.
+    /// to make the copy on the decode job. For an already uploaded mesh this waits for one reread.
     pub fn keep_mesh_copy(&mut self, id: AssetId) {
+        self.register_mesh_copy(id);
+        if self.mesh_on_renderer(id).is_some()
+            && let Err(error) = self.finish_mesh_copy(id, &mut None, true)
+        {
+            tracing::warn!(target: LOG_TARGET, %id, %error, "could not copy the uploaded mesh");
+        }
+    }
+
+    /// Register before any request can start the mesh's read. Only future reads supply a copy.
+    pub(crate) fn register_mesh_copy(&mut self, id: AssetId) {
         if id == self.gpu.character && self.gpu.keep_character {
             return;
         }
         if !self.gpu.kept_meshes.iter().any(|(kept, _)| *kept == id) {
-            let resident = self
-                .mesh_on_renderer(id)
-                .and_then(|_| self.server.cooked_bytes(id))
-                .and_then(|bytes| Mesh::from_cooked(bytes).ok());
-            self.gpu.kept_meshes.push((id, resident));
+            self.gpu.kept_meshes.push((id, None));
         }
-        // Its decodes make it, off the frame's thread, from the next read on.
         self.server.keep_mesh_copy(id);
+    }
+
+    /// After upload, poll for a late copy if needed. Only a loading screen or capture waits.
+    pub(crate) fn finish_mesh_copy(
+        &mut self,
+        id: AssetId,
+        pending: &mut Option<MeshCopyRead>,
+        wait: bool,
+    ) -> Result<bool, LoadError> {
+        if self.mesh_copy(id).is_some() {
+            return Ok(true);
+        }
+        let held = self.gpu.meshes.get(&id).ok_or(LoadError::Removed(id))?;
+        let (_, copy) = self
+            .gpu
+            .kept_meshes
+            .iter_mut()
+            .find(|(kept, _)| *kept == id)
+            .ok_or(LoadError::CpuBytesReleased(id))?;
+        if pending.as_ref().is_none_or(|read| read.slot != held.slot || read.generation != held.generation) {
+            *pending = Some(MeshCopyRead {
+                slot: held.slot,
+                generation: held.generation,
+                start: Stopwatch::start(),
+                result: self.server.read_uploaded_mesh(id, held.slot, held.generation)?,
+            });
+        }
+        let read = pending.as_ref().expect("started above");
+        let remaining = LANDS_WITHIN.saturating_sub(read.start.elapsed());
+        let mesh = if wait {
+            sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Read);
+            read.result.recv_timeout(remaining).map_err(|_| LoadError::Stalled { id })??
+        } else {
+            match read.result.try_recv() {
+                Ok(result) => result?,
+                Err(mpsc::TryRecvError::Empty) if !remaining.is_zero() => return Ok(false),
+                Err(_) => return Err(LoadError::Stalled { id }),
+            }
+        };
+        *copy = Some(mesh);
+        *pending = None;
+        Ok(true)
     }
 
     /// The copy [`Self::keep_mesh_copy`] kept of the mesh `id`, as last uploaded.
@@ -8045,6 +8104,33 @@ mod tests {
         assert!(content.mesh_copy(PART).is_none());
         let _again = content.hold::<Mesh>(PART, renderer, gpu).unwrap();
         assert!(content.mesh_copy(PART).is_some());
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_cast_can_poll_for_a_mesh_copy_without_another_upload() {
+        use sapphire_core::frame_loads::{self, InPlay};
+
+        let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        let cooked = triangle(0.0).to_cooked().unwrap();
+        assets.push(packed(PART, AssetKind::Mesh, &cooked));
+        let mut stage = Stage::over_pack(write_pack(assets).unwrap());
+        let Stage { content, renderer, gpu, .. } = &mut stage;
+        let _held = content.hold::<Mesh>(PART, renderer, gpu).unwrap();
+        let uploaded = content.mesh_on_renderer(PART).unwrap();
+        assert!(content.mesh_copy(PART).is_none());
+        let mut pending = None;
+        let start = frame_loads::loads();
+        let in_play = InPlay::begin();
+        content.register_mesh_copy(PART);
+        while !content.finish_mesh_copy(PART, &mut pending, false).unwrap() {
+            std::thread::yield_now();
+        }
+        drop(in_play);
+        let loads = frame_loads::loads();
+        assert_eq!((loads.decodes, loads.builds), (start.decodes, start.builds));
+        assert_eq!(content.mesh_on_renderer(PART), Some(uploaded));
+        assert_eq!(content.mesh_copy(PART), Some(&Mesh::from_cooked(&cooked).unwrap()));
     }
 
     /// A kind's other look, worn after the load, is the only one resident beside its own mesh, and builds no

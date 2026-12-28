@@ -1258,3 +1258,53 @@ fn a_replacement_adopted_on_a_frozen_clock_drops_the_old_graphs_state_left() {
     player.evaluate(&input(40.0, true, kick), source.as_slice(), 0);
     assert!(player.events().is_empty(), "nothing from the old graph's state: {:?}", player.events());
 }
+
+#[test]
+fn turn_support_follows_the_gaits_markers_in_shared_phase() {
+    let human = feature_humanoid_landing(12);
+    let source = human.source();
+    for target in [Target::Presentation, Target::Simulation] {
+        for synced in [true, false] {
+            let mut text = feature_text(OVER, target);
+            if !synced {
+                text = text.replacen(r#"sync: Some("feet"), "#, "", 1);
+            }
+            let binding = human.bind(&feature_program(&text, target));
+            let mut player = GraphPlayer::new(binding, human.pose(), 1);
+            player.evaluate(&walking(1.0, 1.5), source.as_slice(), 0);
+            let expected = if synced {
+                [0.0, 0.2]
+            } else if target == Target::Simulation {
+                [0.0, 0.5]
+            } else {
+                [0.4, 0.6]
+            };
+            for (side, down) in expected.into_iter().enumerate() {
+                assert!(wrap_half(player.heel_phase(side, source.as_slice()) - down).abs() < 1e-5);
+                assert_eq!(player.match_gait_phase(1.0, source.as_slice(), Some(side)), Some(side));
+                assert!(wrap_half(player.layers.phase - (down + 0.04)).abs() <= 0.095);
+            }
+        }
+    }
+}
+
+#[test]
+fn rolling_launch_exposes_the_speed_before_its_first_step() {
+    use crate::FootContact;
+    let shipped = frozen_bindings().into_iter().find(|item| item.binding.footwork.is_some()).unwrap();
+    let source = shipped.humanoid.source();
+    let mut player = GraphPlayer::new(shipped.binding.clone(), shipped.humanoid.pose(), 1);
+    player.evaluate(&walking(0.0, 2.1), source.as_slice(), 0);
+    player.request_grounded_gather(true);
+    player.evaluate_with_support(&walking(1.0, 1.5), source.as_slice(), 0, None, Some(0));
+    assert!(matches!(player.ground_foot_contact(), Some(FootContact::Brake { .. })));
+    player.request_grounded_gather(false);
+    player.evaluate_with_support(&walking(2.0, 1.7), source.as_slice(), 0, None, Some(0));
+    assert!(matches!(
+        player.ground_foot_contact(),
+        Some(FootContact::Launch { elapsed: 1.0, speed: 1.7, .. })
+    ));
+    assert_eq!(player.launch_speed_before(), 1.5);
+    player.evaluate_with_support(&walking(3.0, 1.9), source.as_slice(), 0, None, Some(0));
+    assert_eq!(player.launch_speed_before(), 0.0);
+}

@@ -510,6 +510,8 @@ pub struct FootPlacement {
     /// Whether a launch's stepping shoe clears the ground before it travels ([`Self::set_launch_lifts_first`]):
     /// presentation's alone, so no step's history holds it.
     launch_lifts_first: bool,
+    /// Input for the next solve, consumed even if no launch begins.
+    pub(super) launch_speed_before: f32,
     takeoff_phase: Option<f32>,
     takeoff_support: Option<TakeoffSupport>,
     takeoff_carry: Option<TakeoffCarry>,
@@ -558,6 +560,7 @@ impl FootPlacement {
             airborne: false,
             prepared_release: false,
             launch_lifts_first: false,
+            launch_speed_before: 0.0,
             takeoff_phase: None,
             takeoff_support: None,
             takeoff_carry: None,
@@ -635,6 +638,7 @@ impl FootPlacement {
     /// Forgets the ground, for a cut or a teleport: what's under the feet next is taken at once.
     pub fn reset(&mut self) {
         self.airborne = false;
+        self.launch_speed_before = 0.0;
         self.prepared_release = false;
         self.solved = false;
         self.started = false;
@@ -728,6 +732,7 @@ impl FootPlacement {
         world_from_model: &Affine3A,
         dt: f32,
     ) {
+        let launch_speed_before = std::mem::take(&mut self.launch_speed_before);
         self.solved = true;
         self.fade_goal = input.weight.clamp(0.0, 1.0);
         // The hips ease more slowly than the fade goes, so they outlast it: off means they're home too.
@@ -798,7 +803,15 @@ impl FootPlacement {
                         let knee = pose.position(chain.mid);
                         let span = knee.distance(pose.position(chain.root))
                             + knee.distance(pose.position(chain.end));
-                        Footwork::begin(self.contact, shoes, world_from_model, world_turn, scale, span)
+                        Footwork::begin(
+                            self.contact,
+                            shoes,
+                            world_from_model,
+                            world_turn,
+                            scale,
+                            span,
+                            launch_speed_before,
+                        )
                     });
                 }
                 if let Some(step) = &mut self.footwork {

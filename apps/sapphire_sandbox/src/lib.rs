@@ -966,12 +966,10 @@ mod shader_edits;
 mod smoke;
 mod stats;
 
-use std::sync::{Mutex, Once};
-
 use sapphire_core::alloc::EngineAllocator;
-use sapphire_core::log::{LogConfig, LogSink};
 use sapphire_crash::{CrashConfig, CrashGuard};
-use sapphire_platform::{App, DeviceClass, Os, PlatformLogSink};
+use sapphire_platform::App;
+use sapphire_stage::AppStartup;
 
 pub use app::SandboxApp;
 pub use offscreen::OffscreenApp;
@@ -984,7 +982,7 @@ static GLOBAL: EngineAllocator = sapphire_core::alloc::engine_allocator();
 pub(crate) const LOG_TARGET: &str = "sapphire::sandbox";
 
 /// Crash capture for the whole process: installed by [`startup`], released by [`shutdown`].
-static CRASH_GUARD: Mutex<Option<CrashGuard>> = Mutex::new(None);
+static PROCESS: AppStartup<CrashGuard> = AppStartup::new();
 
 /// Process setup that runs before SDL starts, in the order `sapphire_crash` requires:
 /// logging, crash capture, then the job system (spec §5.2).
@@ -1001,23 +999,7 @@ pub fn startup() {
 
 /// Android supplies the launch arguments through SDL_main, independently of the process's.
 fn startup_with_args(args: &[String]) {
-    static STARTUP: Once = Once::new();
-    STARTUP.call_once(|| {
-        // Mobile has no visible stderr: route log lines to logcat / the unified log.
-        let mobile = Os::CURRENT.device_class() == DeviceClass::Mobile;
-        let config = LogConfig { stderr: !mobile, ..LogConfig::default() };
-        let sink = mobile.then(|| Box::new(PlatformLogSink) as Box<dyn LogSink>);
-        if let Err(error) = sapphire_core::log::init(config, sink) {
-            sapphire_platform::sdl_log(tracing::Level::WARN, &format!("logging setup failed: {error}"));
-        }
-
-        // A dev build's GPU traces name each pipeline by its whole key (M6 Z1c).
-        #[cfg(feature = "dev")]
-        sapphire_render::label_pipelines_by_key(true);
-
-        let guard = install_crash_capture();
-        *CRASH_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = guard;
-
+    PROCESS.start(install_diagnostics, || {
         let (config, classed) = worker_settings(args);
         let jobs = sapphire_jobs::init_with_starts(config, worker_starts(classed));
         tracing::info!(
@@ -1088,12 +1070,15 @@ pub fn asks_offscreen(args: &[String]) -> bool {
 /// Releases process-wide resources once the platform loop has returned (desktop). iOS never
 /// returns from `run`, and Android keeps the process alive, so neither calls it.
 pub fn shutdown() {
-    drop(CRASH_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
+    PROCESS.shutdown();
 }
 
-/// Installs crash capture into the app's cache directory, which is never backed up. Failure
-/// leaves the app running without it.
-fn install_crash_capture() -> Option<CrashGuard> {
+/// Set up GPU labels and crash capture. Capture failure still lets the app run.
+fn install_diagnostics() -> Option<CrashGuard> {
+    // A dev build's GPU traces name each pipeline by its whole key (M6 Z1c).
+    #[cfg(feature = "dev")]
+    sapphire_render::label_pipelines_by_key(true);
+
     let metadata = SandboxApp::METADATA;
     let dir = match sapphire_platform::cache_dir(&metadata) {
         Ok(dir) => dir.join("crashes"),

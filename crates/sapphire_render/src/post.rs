@@ -1420,11 +1420,6 @@ impl PostProcess {
         self.shed_shafts = shed;
     }
 
-    /// The levels a frame draws.
-    fn drawn_levels(&self) -> u32 {
-        self.bloom_levels - self.shed_levels
-    }
-
     /// Declares an inventory's insets and builds any missing pipelines the tier supports (M3 U6).
     pub(crate) fn build_inset(&mut self, on: BuildOn) -> u32 {
         self.declared_insets = true;
@@ -1801,7 +1796,7 @@ impl PostProcess {
             self.bind_groups.up = Default::default();
         } else {
             // Each additional bloom level uses one down and one up group.
-            let pairs = (self.bloom_levels - self.shed_levels - 1) as usize;
+            let pairs = (self.prepared_levels - 1) as usize;
             self.bind_groups.down[pairs..].fill_with(Default::default);
             self.bind_groups.up[pairs..].fill_with(Default::default);
             if self.shaft_frame.is_some() {

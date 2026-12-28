@@ -478,6 +478,7 @@ fn measure(
             } else {
                 FootContact::Sole
             });
+            ik.set_launch_speed_before(player.launch_speed_before());
             ik.set_airborne(!locomotion.grounded);
             ik.set_prepared_release(false);
             ik.set_moving_takeoff(locomotion.moving_jump_preparation);

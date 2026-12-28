@@ -855,7 +855,8 @@ fn post_layer_groups_round_trip_and_are_checked() {
     assert!(invalid("diffusion: (intensity: 1.0, color: (1.0, -1.0, 1.0))").contains("diffusion.color"));
     assert!(invalid("character_bloom: (threshold: -0.5)").contains("character_bloom.threshold"));
     let opacity = "gradients: [(shape: Linear(edge: 0.0), color: (1.0, 1.0, 1.0), opacity: 1.5)]";
-    assert!(invalid(opacity).contains("gradients.opacity"));
+    let error = invalid(opacity);
+    assert!(error.contains("keys[0].gradients[0].opacity"), "{error}");
     let layer = "(shape: Radial(center: (0.5, 0.5)), color: (1.0, 1.0, 1.0))";
     let five = format!("gradients: [{layer}, {layer}, {layer}, {layer}, {layer}]");
     assert!(invalid(&five).contains("at most 4"));

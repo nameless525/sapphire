@@ -51,14 +51,13 @@ impl Versioned for Sound {
 /// What a sound is made as.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Synth {
-    /// A music stem: one part, a loop of whole bars that a score plays with its other stems.
+    /// A music or ambience loop, or a one-shot weather or ambience effect.
     Stem(Stem),
     /// A voice line: syllables with no words.
     Line(Line),
 }
 
-/// A loop of `bars` bars of `beats_per_bar` beats at `tempo_bpm`, which must be its score's. What rings
-/// past its end comes round at its start, so it has no seam.
+/// A part timed in bars. Only loops wrap their tails to the beginning.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stem {
@@ -244,16 +243,16 @@ fn problem(field: impl Into<String>, why: impl Into<String>) -> Result<(), Probl
 impl Sound {
     /// Checks every value can be made, naming the first that can't.
     pub(crate) fn check(&self) -> Result<(), Problem> {
-        let parts: Vec<&str> = self.path.split('/').collect();
         // A stem is encoded here; a line is a master, which the voice-over tool encodes (M6 U11).
         let extension = match self.sound {
             Synth::Stem(_) => ".ogg",
             Synth::Line(_) => ".wav",
         };
         if !self.path.ends_with(extension)
-            || parts
-                .iter()
-                .any(|part| part.is_empty() || *part == "." || *part == ".." || part.contains(['\\', ':']))
+            || self
+                .path
+                .split('/')
+                .any(|part| part.is_empty() || part.starts_with('.') || part.contains(['\\', ':']))
         {
             return problem(
                 "path",
@@ -299,6 +298,11 @@ impl Stem {
         }
         if !(1..=MAX_BARS).contains(&self.bars) {
             return problem("sound.bars", format!("{} isn't from 1 to {MAX_BARS}", self.bars));
+        }
+        let frames = self.frames_per_beat() as u64 * u64::from(self.beats_per_bar) * u64::from(self.bars);
+        let limit = sapphire_assets::sound::MAX_SOUND_FRAMES;
+        if frames > u64::from(limit) {
+            return problem("sound.bars", format!("{frames} frames exceeds the decoder limit of {limit}"));
         }
         let bars = self.bars as usize;
         let per_bar = |field: &str, count: usize| {
@@ -349,6 +353,13 @@ impl Stem {
                         format!("{} is more than {MAX_PER_BEAT}", drums.hats_per_beat),
                     );
                 }
+                if drums.kick.is_empty()
+                    && drums.fill.is_empty()
+                    && drums.snare.is_empty()
+                    && drums.hats_per_beat == 0
+                {
+                    return problem("sound.part", "a drum pattern with no hits");
+                }
                 if drums.seed == 0 {
                     return problem("sound.part.seed", "0 makes no noise");
                 }
@@ -373,7 +384,14 @@ impl Stem {
                     return problem("sound.part.seed", "0 makes no noise");
                 }
             }
-            Part::Chirp(chirp) => self.tune(&chirp.tune)?,
+            Part::Chirp(chirp) => {
+                self.tune(&chirp.tune)?;
+                for (beat, note) in chirp.tune.iter().enumerate() {
+                    if note.is_some_and(|n| crate::synth::hz(n) * 1.5 >= f64::from(SAMPLE_RATE) / 2.) {
+                        return problem(format!("sound.part.tune[{beat}]"), "the chirp sweeps past Nyquist");
+                    }
+                }
+            }
             Part::Thunder(thunder) => {
                 if thunder.seed == 0 {
                     return problem("sound.part.seed", "0 makes no noise");
@@ -404,10 +422,10 @@ impl Stem {
     }
 }
 
-/// MIDI's notes go to 127.
+/// All fundamental frequencies, including chirps at the top of the sweep, must be below Nyquist.
 fn notes(field: &str, notes: &[u8]) -> Result<(), Problem> {
-    match notes.iter().find(|&&note| note > 127) {
-        Some(note) => problem(field, format!("note {note} is past MIDI's 127")),
+    match notes.iter().find(|&&note| crate::synth::hz(note) >= f64::from(SAMPLE_RATE) / 2.) {
+        Some(note) => problem(field, format!("note {note} reaches or exceeds the Nyquist frequency")),
         None => Ok(()),
     }
 }

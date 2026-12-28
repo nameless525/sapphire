@@ -174,6 +174,7 @@ use sapphire_math::{Affine3A, Quat, Vec3};
 use sapphire_body_pose::{CharacterPose, JointLayout, model_of};
 
 mod clearance;
+pub use clearance::ClearanceProfile;
 mod cloth;
 mod wind;
 
@@ -1154,7 +1155,20 @@ impl HeroineClearance {
     /// The fit for `mesh`, `skeleton` and `rig`, or `None` for a character it doesn't fit.
     #[must_use]
     pub fn new(mesh: &Mesh, skeleton: &ArchivedSkeleton, rig: &ArchivedCharacterRig) -> Option<Self> {
-        clearance::Clearance::new(mesh, skeleton, rig).map(|clearance| Self(Box::new(clearance)))
+        Self::with_profile(mesh, skeleton, rig, &ClearanceProfile::default())
+    }
+
+    /// Bind compatible geometry with custom material names and rest regions. A malformed profile or
+    /// missing shirt or strand fit returns `None`. As in [`Self::new`], the residual, cheek and
+    /// underarm passes are optional and skip geometry they cannot fit.
+    #[must_use]
+    pub fn with_profile(
+        mesh: &Mesh,
+        skeleton: &ArchivedSkeleton,
+        rig: &ArchivedCharacterRig,
+        profile: &ClearanceProfile<'_>,
+    ) -> Option<Self> {
+        clearance::Clearance::new(mesh, skeleton, rig, profile).map(|clearance| Self(Box::new(clearance)))
     }
 }
 

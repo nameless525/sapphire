@@ -102,11 +102,12 @@ Commands:
   release-key public <file>
       Print the public half of the release key in <file>, as platform/patch.toml's release-keys
       takes it (--next-keys takes the quoted digits). The seed is never printed.
-  patch serve <dir> [--port <n>]
+  patch serve <dir> [--port <n>] [--stop-on-eof]
       Serve a release directory laid out by `release` at http://127.0.0.1:<n>/ (default 8475):
       GET with byte ranges, kept alive, each request and its bytes printed. The iOS Simulator
       reaches it there, the Android emulator after `adb reverse tcp:<n> tcp:<n>`, and a dev
-      build of the game with `--update-host http://127.0.0.1:<n>/` (M4 P4).
+      build of the game with `--update-host http://127.0.0.1:<n>/` (M4 P4). With --stop-on-eof,
+      finish logging replies and exit when the launcher closes standard input.
   patch rehearse [--out <dir>]
       Exit test 2's lane (M4 P4): cook release 1 and, with one screen's edit, release 2 as its
       patch, both signed with the test key's public seed; then the game (dev, no window) patches

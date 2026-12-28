@@ -44,6 +44,8 @@ pub struct Loudness {
 
 /// Reads the loudness of `samples`, interleaved stereo at `sample_rate`, as the [module docs](self) say. A last
 /// part shorter than a sub-block of 100 ms is left out of the loudness, but not of the peaks.
+/// Nonfinite samples count as silence. Outside the supported 8–192 kHz range, K-weighting
+/// uses the nearest supported rate. The clock still counts input frames at the supplied rate.
 #[must_use]
 pub fn measure(samples: &[f32], sample_rate: u32) -> Loudness {
     let rate = f64::from(sample_rate.max(1));
@@ -56,7 +58,7 @@ pub fn measure(samples: &[f32], sample_rate: u32) -> Loudness {
     let mut energy = 0.0;
     let mut filled = 0;
     for frame in samples.as_chunks::<2>().0 {
-        let (left, right) = (frame[0], frame[1]);
+        let [left, right] = frame.map(|sample| if sample.is_finite() { sample } else { 0. });
         sample_peak = sample_peak.max(left.abs()).max(right.abs());
         true_peak = true_peak.max(peaks.push(left, right));
         let left = weighting[0].filter(f64::from(left));
@@ -161,6 +163,9 @@ pub(crate) struct KWeighting {
 
 impl KWeighting {
     pub(crate) fn new(rate: f64) -> Self {
+        // Keep the shelf below Nyquist even on an unsupported device.
+        let rates = sapphire_assets::sound::SOUND_SAMPLE_RATES;
+        let rate = rate.clamp(f64::from(*rates.start()), f64::from(*rates.end()));
         // The shelf: about +4 dB above 1.7 kHz.
         let (f0, gain_db, q) = (1_681.974_450_955_533, 3.999_843_853_973_347, 0.707_175_236_955_419_6);
         let k = (std::f64::consts::PI * f0 / rate).tan();
@@ -259,7 +264,7 @@ impl TruePeak {
 
     /// The peaks of the last [`Self::DELAY`] frames pushed, with silence after them: what a render's end holds.
     pub(crate) fn finish(&mut self) -> f32 {
-        let pending = self.seen.min(Self::DELAY);
+        let pending = if self.seen == 0 { 0 } else { Self::DELAY };
         let peak = (0..pending).map(|_| self.push(0.0, 0.0)).fold(0.0, f32::max);
         self.clear();
         peak
@@ -393,5 +398,37 @@ mod tests {
         let crest = decibels(0.5);
         assert!((read.sample_peak_db - (crest - 3.01)).abs() < 0.05, "{read:?}");
         assert!((read.true_peak_db - crest).abs() < 0.3, "{read:?} against {crest}");
+    }
+
+    #[test]
+    fn the_last_impulse_counts_even_before_the_detector_fills() {
+        for frames in 1..=7 {
+            let mut samples = vec![0.; frames * 2];
+            samples[frames * 2 - 1] = 1.;
+            let peak = measure(&samples, RATE).true_peak_db;
+            samples.extend([0.; 2 * TruePeak::DELAY]);
+            assert_eq!(peak, measure(&samples, RATE).true_peak_db);
+            assert_eq!(peak, 0.);
+        }
+    }
+
+    #[test]
+    fn invalid_samples_are_silent_and_unsupported_rates_stay_stable() {
+        let mut samples = sine(997., -18., 1., RATE);
+        let clean = measure(&samples, RATE);
+        samples[0] = f32::NAN;
+        samples[1] = f32::INFINITY;
+        assert_eq!(measure(&samples, RATE), clean);
+        for rate in [3000, 44_100, 48_000] {
+            let mut weighting = KWeighting::new(f64::from(rate));
+            weighting.filter(1.);
+            for _ in 0..rate {
+                weighting.filter(0.);
+            }
+            assert!(weighting.filter(0.).abs() < 1e-6);
+            let mut impulse = vec![0.; rate as usize * 2];
+            impulse[0] = 1.;
+            assert!(measure(&impulse, rate).integrated_lufs.is_finite());
+        }
     }
 }

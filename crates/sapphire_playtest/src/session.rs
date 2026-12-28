@@ -168,9 +168,9 @@ impl Session {
     }
 
     /// The standing run ended with `replay` and `trail`: it's kept as it ended, at once, and the next run has the
-    /// next number. A run with no ticks, the title's, is kept nowhere and leaves the number to the next.
+    /// next number. A run with neither ticks nor commands leaves its number to the next.
     pub fn run_ended(&mut self, replay: Replay, trail: Trail) {
-        if self.document.ended.is_some() || replay.ticks() == 0 {
+        if self.document.ended.is_some() || (replay.ticks() == 0 && replay.commands().is_empty()) {
             return;
         }
         // A keep, with the document that names the run's last ticks: a run's record waiting to be written may be
@@ -319,7 +319,8 @@ impl Session {
     /// moved since the last keep, and says so in the document.
     fn keep_run(&mut self, replay: Replay, trail: Trail, ended: bool) {
         let ticks = replay.ticks();
-        if ticks == 0 {
+        let commands = replay.reached().commands;
+        if ticks == 0 && commands == 0 {
             return;
         }
         let number = self.run;
@@ -342,6 +343,7 @@ impl Session {
                     scenario,
                     began: self.run_began.unwrap_or_else(|| self.at()),
                     ticks: 0,
+                    commands: None,
                     checksum: String::new(),
                     ended: false,
                 });
@@ -349,10 +351,12 @@ impl Session {
             }
         };
         let kept = &mut self.document.runs[index];
-        if kept.ticks == ticks && kept.ended == ended {
+        // A dialogue choice can change a held run without another simulation step.
+        if kept.ticks == ticks && kept.commands == Some(commands) && kept.ended == ended {
             return;
         }
         kept.ticks = ticks;
+        kept.commands = Some(commands);
         kept.ended = ended;
         kept.checksum = format!("{:016x}", trail.end());
         let journal = self.dir.join(kept.journal.as_deref().expect("this session's runs each have one"));

@@ -192,6 +192,14 @@ impl CharacterIk {
         }
     }
 
+    /// Supplies the previous controller speed for the next solve's initial launch.
+    /// Omit it for a start from rest.
+    pub fn set_launch_speed_before(&mut self, speed: f32) {
+        if let Some(feet) = &mut self.feet {
+            feet.launch_speed_before = if speed.is_finite() { speed.max(0.0) } else { 0.0 };
+        }
+    }
+
     /// Whether a start's stepping shoe clears the ground before it travels forward (M6 A7b): through the first
     /// fifth of its swing it only rises, where otherwise it sets off at once and its toe drags across the
     /// floor as it lifts. Presentation's alone, set by whoever poses

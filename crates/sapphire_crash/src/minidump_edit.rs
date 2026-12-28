@@ -18,7 +18,7 @@
 //! `/Applications` or `Program Files`), and whatever the game's memory holds that names the player some
 //! other way. The reports stay on the device; nothing sends them.
 
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, Write};
 
 /// What [`apply`] changes.
 #[derive(Debug, Default)]
@@ -52,16 +52,18 @@ const CODEVIEW_HEADER_SIZE: usize = 24;
 /// The name `minidump-writer` gives a module with no path.
 const UNKNOWN_MODULE: &[u8] = b"<Unknown>";
 
-/// Applies `edits` to the minidump in `file`, in place. A file that isn't a minidump, or whose stream
-/// directory runs past its end, is an error, and nothing is written.
-pub(crate) fn apply(file: &mut (impl Read + Write + Seek), edits: &Edits<'_>) -> io::Result<()> {
+/// Writes a complete edited copy of the dump to a separate file. The source remains the
+/// fallback even if writing fails after changing offsets to point to newly appended data.
+pub(crate) fn apply(
+    file: &mut (impl Read + Seek),
+    out: &mut impl Write,
+    edits: &Edits<'_>,
+) -> io::Result<()> {
     let mut dump = Vec::new();
-    file.seek(SeekFrom::Start(0))?;
+    file.rewind()?;
     file.read_to_end(&mut dump)?;
     edit(&mut dump, edits)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&dump)?;
-    file.flush()
+    out.write_all(&dump)
 }
 
 /// [`apply`]'s edits, on the dump's bytes.
@@ -271,16 +273,16 @@ mod tests {
         let command_line = b"game_app\0--crash\0fault\0";
         let (dump, starts) = dump_of(&[(0x4767_0006, command_line), (ENVIRONMENT_STREAM, environment)]);
         let mut file = io::Cursor::new(dump);
-        apply(&mut file, &Edits { environment: true, ..Edits::default() }).unwrap();
-        let dump = file.into_inner();
+        let mut dump = Vec::new();
+        apply(&mut file, &mut dump, &Edits { environment: true, ..Edits::default() }).unwrap();
         assert_eq!(dump[starts[1]..], vec![0; environment.len()][..]);
         assert_eq!(&dump[starts[0]..starts[1]], command_line);
 
         let mut other = io::Cursor::new(b"PK\x03\x04 not a dump".to_vec());
-        assert!(apply(&mut other, &Edits::default()).is_err());
+        assert!(apply(&mut other, &mut Vec::new(), &Edits::default()).is_err());
         assert_eq!(other.into_inner(), b"PK\x03\x04 not a dump", "nothing is written");
         let mut cut = dump[..40].to_vec();
-        assert!(apply(&mut io::Cursor::new(&mut cut), &Edits::default()).is_err());
+        assert!(apply(&mut io::Cursor::new(&mut cut), &mut Vec::new(), &Edits::default()).is_err());
     }
 
     fn contains(bytes: &[u8], found: &[u8]) -> bool {

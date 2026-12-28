@@ -829,12 +829,10 @@ fn a_landing_rests_on_the_floor_from_any_height() {
     println!("landings from 37 heights: feet on the floor each time");
 }
 
-/// A sweep keeps a skin from what it finds, and looks only 4 skins past its motion. At a shallow angle
-/// that's less than a skin's gap, so a motion can end with the ground 4 to 10 mm under it unnoticed,
-/// its feet under where they rest. They're lifted back that same tick, on a run onto level ground and
-/// on a lunge coming down.
+/// The sweep includes the skin, so even a shallow approach rests at the floor without
+/// a corrective lift at the end of the tick.
 #[test]
-fn a_shallow_approach_is_lifted_to_rest() {
+fn a_shallow_approach_rests_without_a_corrective_lift() {
     for degrees in [2.0_f32, 3.0, 5.0, 8.0, 12.0] {
         let x = 5.0;
         let feet = Vec3::new(x, feet_on_slope(x, 0.0, 0.0, degrees), 0.0);
@@ -848,11 +846,11 @@ fn a_shallow_approach_is_lifted_to_rest() {
         assert!(rig.feet().x < -0.5, "{degrees}°: past the foot of the ramp: {}", rig.feet());
         near(rig.feet().y, 0.0, 2e-4, "on the floor");
         assert_eq!(rig.mode(), GroundMode::Grounded);
-        assert!(degrees > 5.0 || lifted > 1e-3, "{degrees}°: this case is here for the lift: {lifted}");
+        assert!(lifted < 1e-4, "{degrees}°: unexpected lift of {lifted} m");
     }
 
-    // A metre a tick, a tenth of it down: 0.297, 0.197, 0.097, then −0.003, which is a gap of 7 mm.
-    // Along a path at 5.7° that's 7 cm past the motion, out of the sweep's sight.
+    // A metre a tick, a tenth of it down. The fourth sweep reaches the floor 97% through
+    // the motion, so the last 3 cm travel along it at full horizontal speed.
     let mut rig = Rig::new(vec![floor(1)], Vec3::new(0.0, 0.297, 0.0));
     let mut lifted = 0.0_f32;
     for _ in 0..4 {
@@ -860,7 +858,8 @@ fn a_shallow_approach_is_lifted_to_rest() {
         lifted = lifted.max(rig.state.events.height_pop);
     }
     println!("a lunge coming down at 5.7°: lifted by {lifted:.4} m, feet at {}", rig.feet());
-    near(lifted, 0.003, 1e-4, "the lift");
+    near(lifted, 0.0, 1e-4, "no lift");
+    near(rig.feet().x, 4.0, 1e-4, "full horizontal travel");
     near(rig.feet().y, 0.0, 2e-4, "on the floor");
 }
 

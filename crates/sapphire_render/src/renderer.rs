@@ -1513,7 +1513,7 @@ impl Renderer {
         let shared = Shared {
             layouts: Layouts::new(gpu.device(), read),
             pipeline_builds: PipelineBuilds::new(gpu.pipeline_cache()),
-            shaders: ShaderSources::compiled_in().reading(read),
+            shaders: ShaderSources::compiled_in().for_device(read, gpu.device()),
             edited_shaders: false,
             clouds: false,
         };
@@ -3234,7 +3234,7 @@ impl Renderer {
     pub fn request_shader_sources(&mut self, sources: ShaderSources) -> ShaderRequest {
         profiling::scope!("Renderer::request_shader_sources");
         // Assembled as this device reads reflection probes, whatever the sources say.
-        let request = self.builds.request(sources.reading(self.shaders.read()));
+        let request = self.builds.request(sources.for_device(self.shaders.read(), &self.device));
         let id = request.id;
         if let Some(request) = self.builds.supersede(request) {
             self.start_shader_build(request);
@@ -3269,7 +3269,7 @@ impl Renderer {
     pub fn set_shader_sources(&mut self, sources: &ShaderSources) -> Result<ShaderUpdate, ShaderError> {
         profiling::scope!("Renderer::set_shader_sources");
         // Assembled as this device reads reflection probes, whatever the sources say.
-        let sources = &sources.clone().reading(self.shaders.read());
+        let sources = &sources.clone().for_device(self.shaders.read(), &self.device);
         let changed = self.changed_programs(sources);
         if changed.is_empty() {
             self.take_shader_text(sources.clone());

@@ -58,7 +58,7 @@ use parry3d::query::{self, Ray, RayIntersection};
 use parry3d::shape::{Shape as ParryShape, Triangle};
 use sapphire_colliders::document::{MAX_COORDINATE, MIN_EXTENT};
 
-use crate::narrow::{self, Contact, Core, Sweep};
+use crate::narrow::{self, Contact, Core, Sweep, SweepMode};
 use crate::query::past;
 use crate::shape::Convex;
 
@@ -416,7 +416,7 @@ impl Field {
         start: &ParryPose,
         direction: Vec3,
         reach: f32,
-        separating_passes: bool,
+        mode: SweepMode,
         tests: &mut u32,
     ) -> Option<Sweep> {
         let local_start = pose.inv_mul(start);
@@ -434,7 +434,7 @@ impl Field {
                     &local_start,
                     local_direction,
                     best,
-                    separating_passes,
+                    mode,
                 ) && sweep.distance < best
                 {
                     best = sweep.distance;

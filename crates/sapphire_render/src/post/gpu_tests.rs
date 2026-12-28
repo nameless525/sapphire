@@ -355,6 +355,11 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
     bind(&mut post.bind_groups.down[0]);
     bind(&mut post.bind_groups.up[0]);
     bind(&mut post.bind_groups.composite);
+    // As in Renderer, prepare the frame before checking its upscale path. Reduced flash swing
+    // disables that path, and the swing uniform starts at zero until the first prepare.
+    let enabled =
+        PostParams { bloom: BloomParams { intensity: 1.0, ..BloomParams::default() }, ..passthrough() };
+    post.prepare(gpu.queue(), &enabled, None, (None, None), None, false, (0.0, false));
     assert!(post.ready_upscale((48, 36), (64, 48)));
     assert!(!post.bind_groups.upscale_edge.is_empty());
     assert!(!post.bind_groups.upscale_sharpen.is_empty());
@@ -362,11 +367,10 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
     assert!(post.bind_groups.upscale_edge.is_empty());
     assert!(post.bind_groups.upscale_sharpen.is_empty());
     assert!(post.ready_upscale((36, 48), (48, 64)), "pipelines stay ready after rotation");
-    let enabled =
-        PostParams { bloom: BloomParams { intensity: 1.0, ..BloomParams::default() }, ..passthrough() };
-    post.prepare(gpu.queue(), &enabled, None, (None, None), None, false, (0.0, false));
     assert_eq!(post.bind_groups.prefilter.get(gpu.device(), None, &layout, &[&post.no_bloom]), &prefilter);
     post.shed_bloom_levels(settings.bloom_levels - 1);
+    // The shorter chain takes effect on the next prepare. The current frame still draws both passes.
+    assert!(!post.bind_groups.down[0].is_empty() && !post.bind_groups.up[0].is_empty());
     post.prepare(gpu.queue(), &enabled, None, (None, None), None, false, (0.0, false));
     assert!(!post.bind_groups.prefilter.is_empty());
     assert!(post.bind_groups.down[0].is_empty() && post.bind_groups.up[0].is_empty());
@@ -486,7 +490,7 @@ fn bloom_taps_stay_finite_on_infinite_scene_color() {
         ("the world's, in the character mask's variant", "character_tap(input.rgb, 1.0, input.a)"),
     ];
     for (tap, expression) in taps {
-        let evaluator = GpuEvaluator::new(wgsl, Some(size_of::<PostUniforms>()), expression, 4);
+        let evaluator = GpuEvaluator::new(wgsl, Some(size_of::<PostUniforms>()), expression, 6);
         for exposure in [-1.0, 0.0, 0.9, 3.0] {
             // What this exposure takes exactly to the ceiling.
             let at_ceiling = ceiling / 2f32.powf(exposure);
@@ -495,6 +499,9 @@ fn bloom_taps_stay_finite_on_infinite_scene_color() {
                 [at_ceiling, at_ceiling, at_ceiling, 1.0],
                 [infinite, 1.0, 0.0, 4.0],
                 [at_ceiling, 1.0, 0.0, 4.0],
+                // A signed fog correction cannot subtract light from a nearby bloom.
+                [8.0, -1.0, 0.5, 1.0],
+                [8.0, 0.0, 0.5, 1.0],
             ];
             let params = PostParams {
                 exposure,
@@ -514,7 +521,7 @@ fn bloom_taps_stay_finite_on_infinite_scene_color() {
             }
             for pair in results.chunks(2) {
                 let same = pair[0].iter().zip(pair[1]).all(|(a, b)| (a - b).abs() <= 1e-4 * b.abs());
-                assert!(same, "{tap} at {exposure} EV: infinity is the ceiling: {pair:?}");
+                assert!(same, "{tap} at {exposure} EV: taps respect both bounds: {pair:?}");
             }
         }
     }

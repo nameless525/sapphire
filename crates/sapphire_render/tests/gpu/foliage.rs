@@ -3041,6 +3041,9 @@ fn a_field_and_its_impostor_take_local_and_underwater_fog_declared_after_the_tre
     use sapphire_render::{PipelineInventory, Underwater};
     for atlas in [false, true] {
         let mut harness = far_tree_scene(Harness::exact(), atlas, None);
+        // Underwater fog scatters light from above. With no ambient and the harness's
+        // horizontal key it would correctly be black, regardless of the water's tint.
+        harness.sun.direction = -Vec3::new(0.0, 1.0, 1.0).normalize();
         let clear = harness.render();
         let before = harness.renderer.stats().pipelines;
         harness.renderer.prewarm(&PipelineInventory { fog_volumes: true, water: true, ..Default::default() });
@@ -3052,18 +3055,23 @@ fn a_field_and_its_impostor_take_local_and_underwater_fog_declared_after_the_tre
             ..Default::default()
         });
         let local = harness.render();
+        let local_field = harness.renderer.stats().foliage_field;
         harness.volume = None;
         harness.underwater = Some(Underwater { surface_y: 3.0, density: 0.1, frozen: true, tint });
         let submerged = harness.render();
-        for frame in [local, submerged] {
+        let after = harness.renderer.stats();
+        for (medium, frame, field) in
+            [("local", local, local_field), ("underwater", submerged, after.foliage_field)]
+        {
+            // Dense fog colors the sky too. Check that the field still drew the tree.
+            assert_eq!(field.chunks_drawn, 1, "{medium}, atlas {atlas}");
+            assert_eq!(field.impostors, u32::from(atlas), "{medium}, atlas {atlas}");
             let blue = (0..SIDE * SIDE).filter(|&i| {
                 let (x, y) = (i % SIDE, i / SIDE);
                 clear.drawn(x, y) && frame.linear(x, y).z > clear.linear(x, y).z + 0.1
             });
-            assert!(blue.count() > 10, "the tree takes the fog's blue, atlas {atlas}");
+            assert!(blue.count() > 10, "the tree takes the {medium} fog's blue, atlas {atlas}");
         }
-        let after = harness.renderer.stats();
-        assert_eq!(after.foliage_field.impostors, u32::from(atlas));
         assert_eq!(after.pipelines.first_use_builds, before.first_use_builds);
     }
 }

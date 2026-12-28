@@ -447,15 +447,24 @@ pub fn value_of(settings: &PlayerSettings, setting: Setting) -> String {
 /// cooked content (`target/content/desktop` unless `SAPPHIRE_CONTENT_DIR` says), on the platform's loop, which
 /// must own the process's main thread (`harness = false`).
 pub fn main<A: App>(lane: &str) -> ExitCode {
+    checked::<A>(lane, || Ok(()))
+}
+
+/// As [`main`], running a lane's checks and setup only when the lane will run.
+pub fn checked<A: App>(lane: &str, before: impl FnOnce() -> Result<(), String>) -> ExitCode {
     if !std::env::args().any(|argument| argument == "--ignored") {
         eprintln!("{lane}: needs a GPU and cooked content; run it with --ignored");
         return ExitCode::SUCCESS;
     }
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
     if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
         let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
         // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
         unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
     }
+    if let Err(error) = before() {
+        eprintln!("{lane}: {error}");
+        return ExitCode::FAILURE;
+    }
+    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
     run_with::<A>(RunOptions { background: true, headless: true })
 }

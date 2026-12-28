@@ -20,6 +20,8 @@
 
 #![allow(clippy::print_stdout, reason = "the trips' frames, for a look at CI's log")]
 
+mod drive;
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -36,9 +38,7 @@ use game_flow::flow::{FlowCommand, FlowState, Run};
 use game_flow::game::{FlowContent, Game, GameSetup};
 use game_ui::menus::{MenuDocument, PlayerSettings};
 use sapphire_gameplay::replay::RunStart;
-use sapphire_platform::{
-    App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, Timestamp, run_with,
-};
+use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, Timestamp};
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
 use sapphire_stage::{CaptureTextures, Content, Readback, Stage, StageDesc, headless_gpu};
@@ -735,24 +735,11 @@ fn suspended_mid_trip_on(platform: &mut Platform, tier: TierId, after: u32) -> R
 }
 
 fn main() -> ExitCode {
-    if !std::env::args().any(|argument| argument == "--ignored") {
-        // A timed run is judged by its exit code, so one that would skip fails rather than pass having played
-        // nothing, as `zero_hitches` does (M4 H6, H8).
-        if timed() {
-            eprintln!(
-                "zone_trip: SAPPHIRE_HITCH_TIMED=1 asks for a timed run, which needs --ignored; nothing was played"
-            );
-            return ExitCode::FAILURE;
-        }
-        eprintln!("zone_trip: needs a GPU and cooked content; run it with --ignored");
-        return ExitCode::SUCCESS;
+    if timed() && !std::env::args().any(|argument| argument == "--ignored") {
+        eprintln!(
+            "zone_trip: SAPPHIRE_HITCH_TIMED=1 asks for a timed run, which needs --ignored; nothing was played"
+        );
+        return ExitCode::FAILURE;
     }
-    // The boot's steps say what each frame of its screen took (`RUST_LOG=info`), as the other lanes' do.
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
-        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
-        unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
-    }
-    run_with::<OutsideCaller>(RunOptions { background: true, headless: true })
+    drive::main::<OutsideCaller>("zone_trip")
 }

@@ -25,7 +25,7 @@ fn four_beats_at_120_bpm_decode_to_exactly_one_bar() {
 
 /// Every committed spec's file, made.
 fn generated() -> Vec<Generated> {
-    read_all(&specs_dir()).unwrap().iter().map(|(_, sound)| generate(sound)).collect()
+    read_all(&specs_dir()).unwrap().iter().map(|(_, sound)| generate(sound).unwrap()).collect()
 }
 
 /// The committed sounds were made here: macOS on arm64. CI's macOS runners are too.
@@ -115,10 +115,10 @@ fn a_changed_note_is_not_the_same_sound() {
         .into_iter()
         .find(|(path, _)| path.ends_with("lantern_bells.sound.ron"))
         .unwrap();
-    let file = generate(&sound);
+    let file = generate(&sound).unwrap();
     let Synth::Stem(Stem { part: Part::Bells(bells), .. }) = &mut sound.sound else { panic!("not bells") };
     bells.tune[2] = Some(81);
-    let changed = generate(&sound);
+    let changed = generate(&sound).unwrap();
     let (ours, theirs) = (file.bytes().unwrap(), changed.bytes().unwrap());
     let error = apart(&decode_vorbis(&ours).unwrap().samples, &decode_vorbis(&theirs).unwrap().samples);
     assert!(error > 4.0 * SAME_SOUND, "{error}");
@@ -127,7 +127,7 @@ fn a_changed_note_is_not_the_same_sound() {
 #[test]
 fn every_file_comes_out_the_same_twice_and_as_long_as_it_must_be() {
     for ((_, sound), twin) in read_all(&specs_dir()).unwrap().iter().zip(generated()) {
-        let file = generate(sound);
+        let file = generate(sound).unwrap();
         let bytes = file.bytes().unwrap();
         assert_eq!(bytes, twin.bytes().unwrap(), "{}", file.path);
         if let Synth::Stem(stem) = &sound.sound {
@@ -226,7 +226,7 @@ fn a_spec_that_reads_is_one_the_generator_can_make() {
     let path = scratch_spec("good", &stem(PAD));
     let sound = spec::read(&path).unwrap();
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    let file = generate(&sound);
+    let file = generate(&sound).unwrap();
     assert_eq!(file.samples.len(), 192_000);
     assert!(file.looped);
 }
@@ -284,4 +284,147 @@ fn two_specs_writing_one_file_is_an_error_naming_both() {
     let error = read_all(&dir).unwrap_err().to_string();
     fs::remove_dir_all(&dir).unwrap();
     assert!(error.contains("again.sound.ron") && error.contains("twice.sound.ron"), "{error}");
+}
+
+#[test]
+fn direct_generation_validates_before_synthesis() {
+    let mut line = Sound {
+        path: "line.wav".into(),
+        sound: Synth::Line(Line {
+            speaker_hz: 0.,
+            seed: 1,
+            syllables: vec![Syllable { vowel: Vowel::A, pitch: 1., seconds: 0.01, burst: false }],
+        }),
+    };
+    assert!(matches!(generate(&line), Err(SpecError::Field { field, .. }) if field == "sound.speaker_hz"));
+    if let Synth::Line(ref mut speaker) = line.sound {
+        speaker.speaker_hz = 120.;
+    }
+    assert_eq!(generate(&line).unwrap().samples.len(), 5040);
+
+    for path in [".ogg", ".mix/demo.ogg", "mix/.demo.ogg", "mix/demo.ogg"] {
+        let stem = Sound {
+            path: path.into(),
+            sound: Synth::Stem(Stem {
+                tempo_bpm: 120.,
+                beats_per_bar: 1,
+                bars: 1,
+                part: Part::Toll(Toll { notes: vec![45] }),
+            }),
+        };
+        assert_eq!(stem.check().is_ok(), path == "mix/demo.ogg");
+    }
+}
+
+#[test]
+fn reject_stems_over_the_decoder_limit_before_allocating_samples() {
+    for bars in [37, 38, 64] {
+        let sound = Sound {
+            path: "music.ogg".into(),
+            sound: Synth::Stem(Stem {
+                tempo_bpm: 30.,
+                beats_per_bar: 16,
+                bars,
+                part: Part::Toll(Toll { notes: vec![45; bars as usize] }),
+            }),
+        };
+        if bars == 37 {
+            sound.check().unwrap();
+        } else {
+            assert!(matches!(generate(&sound), Err(SpecError::Field { field, .. }) if field == "sound.bars"));
+        }
+    }
+}
+
+#[test]
+fn a_drum_pattern_needs_at_least_one_hit() {
+    for hit in ["none", "fill", "hat"] {
+        let sound = Sound {
+            path: "drums.ogg".into(),
+            sound: Synth::Stem(Stem {
+                tempo_bpm: 120.,
+                beats_per_bar: 1,
+                bars: 2,
+                part: Part::Drums(Drums {
+                    kick: vec![],
+                    fill: if hit == "fill" { vec![0.] } else { vec![] },
+                    snare: vec![],
+                    hats_per_beat: u32::from(hit == "hat"),
+                    seed: 1,
+                }),
+            }),
+        };
+        if hit == "none" {
+            assert!(matches!(generate(&sound), Err(SpecError::Field { field, .. }) if field == "sound.part"));
+        } else {
+            assert!(generate(&sound).unwrap().samples.iter().any(|sample| *sample != 0.));
+        }
+    }
+}
+
+#[test]
+fn a_chirps_last_pulse_cannot_wrap_into_an_opening_rest() {
+    for beats in [2, 4] {
+        let mut tune = vec![Some(80); beats];
+        tune[0] = None;
+        let file = generate(&Sound {
+            path: "chirp.ogg".into(),
+            sound: Synth::Stem(Stem {
+                tempo_bpm: 300.,
+                beats_per_bar: beats as u32,
+                bars: 1,
+                part: Part::Chirp(Chirp { tune }),
+            }),
+        })
+        .unwrap();
+        assert!(!file.looped);
+        assert_eq!(file.samples.len(), beats * 4800 + 480);
+        assert!(file.samples[beats * 4800..].iter().any(|x| x.abs() > 0.1));
+        let decoded = decode_vorbis(&file.bytes().unwrap()).unwrap();
+        assert!(decoded.samples[..480].iter().all(|x| x.abs() < 1e-4));
+    }
+}
+
+#[test]
+fn a_high_toll_omits_partials_that_would_fold_back() {
+    use std::f64::consts::TAU;
+    let sound = |note| Sound {
+        path: "toll.ogg".into(),
+        sound: Synth::Stem(Stem {
+            tempo_bpm: 120.,
+            beats_per_bar: 4,
+            bars: 1,
+            part: Part::Toll(Toll { notes: vec![note] }),
+        }),
+    };
+    assert!(generate(&sound(127)).is_err());
+    let samples = generate(&sound(112)).unwrap().samples;
+    let strength = |hz: f64| {
+        let (x, y) = samples.iter().enumerate().fold((0., 0.), |(x, y), (at, &sample)| {
+            let radians = TAU * hz * at as f64 / f64::from(SAMPLE_RATE);
+            (x + f64::from(sample) * radians.cos(), y + f64::from(sample) * radians.sin())
+        });
+        x.hypot(y) / samples.len() as f64
+    };
+    let freq = synth::hz(112);
+    assert!(strength(freq) > 0.01);
+    assert!(strength(f64::from(SAMPLE_RATE) - 2.5 * freq) < 0.001);
+}
+
+#[test]
+fn isolated_kick_and_bell_fade_to_silence_at_their_original_cutoffs() {
+    let drums = Part::Drums(Drums { kick: vec![0.], fill: vec![], snare: vec![], hats_per_beat: 0, seed: 1 });
+    let bells = Part::Bells(Bells { tune: vec![Some(76), None, None, None] });
+    for (part, cutoff) in [(drums, 10_800), (bells, 38_400)] {
+        let file = generate(&Sound {
+            path: "note.ogg".into(),
+            sound: Synth::Stem(Stem { tempo_bpm: 120., beats_per_bar: 4, bars: 1, part }),
+        })
+        .unwrap();
+        assert_eq!(file.samples.len(), 48_000);
+        assert!(file.samples[cutoff..].iter().all(|&x| x == 0.));
+        let tail = &file.samples[cutoff - 100..cutoff];
+        let step = tail.windows(2).map(|p| (p[0] - p[1]).abs()).fold(0., f32::max);
+        assert!(tail.last().unwrap().abs() < step, "{:?} vs {step}", tail.last());
+    }
 }

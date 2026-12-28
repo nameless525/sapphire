@@ -41,6 +41,7 @@ use std::path::{Path, PathBuf};
 
 use game_flow::capture::GameCapture;
 use game_flow::game::GameSetup;
+use game_flow::photo::encode_png;
 use game_flow::progress::{Progress, progress_store};
 use game_flow::show::GameShow;
 use game_ui::hud::OffscreenDisplay;
@@ -720,22 +721,6 @@ pub(crate) fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Re
     encode_png(BufWriter::new(file), width, height, rgba).map_err(AppInitError::msg)
 }
 
-/// Writes `rgba`, tightly packed 8-bit sRGB RGBA rows, as a PNG.
-pub(crate) fn encode_png(
-    out: impl std::io::Write,
-    width: u32,
-    height: u32,
-    rgba: &[u8],
-) -> Result<(), png::EncodingError> {
-    let mut encoder = png::Encoder::new(out, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(rgba)?;
-    writer.finish()
-}
-
 /// `rgba` (tightly packed 8-bit sRGB rows) as a PNG of at most `max_bytes`, halved as many times
 /// as that takes, and how many: live link's captures (`link.rs`), which must fit a frame.
 #[cfg(any(test, feature = "dev"))]
@@ -970,7 +955,10 @@ mod tests {
         assert_eq!(kept(4, 90, (1, 1), 3), named(&[87, 88, 89, 90]), "every frame");
         assert_eq!(kept(4, 90, (1, 2), 8), named(&[88, 90]), "none of the overlay's warm-up");
         let step = 1 << 29;
-        assert_eq!(kept(2, step, (step, step), OVERLAY_WARMUP_FRAMES), named(&[0, step]));
+        assert_eq!(
+            kept(2, step, (step, step), OVERLAY_WARMUP_FRAMES),
+            [Path::new("shots/walk.day-000000000.png"), Path::new("shots/walk.day-536870912.png")]
+        );
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub enum PhotoAsk {
 }
 
 /// What photo mode's document reads: each choice's key, `photo-<row>-<name>`, which its row's value shows, and
-/// what the last picture came to, `photo-saved-<none|touch|saving|done|failed>`.
+/// what the last picture came to, `photo-saved-<none|touch|saving|done|private|failed>`.
 #[derive(Clone, Debug, PartialEq, Eq, Reflect)]
 pub struct PhotoModel {
     pub distance: String,

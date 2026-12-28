@@ -222,6 +222,57 @@ fn cover_patches(shares: vec3<f32>) -> bool {
     return shares.x > 0.0 || shares.y > 0.0;
 }
 
+// The ground's cover feathered (M6 W21): its patches' edges this wide in the mask's levels (cover.wgsl's
+// COVER_PATCH_EDGE is 0.08), and the facing coming in over this much below each threshold (its COVER_SOFT is
+// 0.05), so snow and sand on open ground thin out into it rather than ending at a line. The environment's
+// surfaces and foliage keep cover.wgsl's own.
+const TERRAIN_COVER_EDGE: f32 = 0.25;
+const TERRAIN_COVER_SOFT: f32 = 0.15;
+
+// How far a cover whose threshold is `threshold` lies on ground facing `up`: cover.wgsl's `cover_facing`, softer
+// (TERRAIN_COVER_SOFT).
+fn terrain_cover_facing(up: f32, threshold: f32) -> f32 {
+    return smoothstep(threshold - TERRAIN_COVER_SOFT, threshold, up);
+}
+
+// How much of a patch of a cover at share `share` lies where the mask's level is `level`, changing by `width`
+// across the pixel: cover.wgsl's `cover_patch`, its edge TERRAIN_COVER_EDGE wide, so none at a share of 0 and all
+// of the ground at 1 still.
+fn terrain_cover_patch(level: f32, width: f32, share: f32) -> f32 {
+    let fill = share * (1.0 + 2.0 * TERRAIN_COVER_EDGE) - TERRAIN_COVER_EDGE;
+    let edge = saturate((fill - level) / TERRAIN_COVER_EDGE + 0.5);
+    return mix(edge, share, saturate(width * 8.0 - 1.0));
+}
+
+// The covers on the ground out in the open (M6 W21): cover.wgsl's `open_cover`, feathered (`terrain_cover_facing`,
+// `terrain_cover_patch`), each cover with a share of 0 skipped on its uniform share as there (M6 V5b); the shelter
+// goes over them in `cover_sheltered`.
+fn terrain_cover(shares: vec3<f32>, up: f32, level: f32, width: f32) -> Cover {
+    var cover: Cover;
+    if shares.x > 0.0 {
+        cover.snow = terrain_cover_patch(level, width, shares.x) * terrain_cover_facing(up, COVER_SNOW_FACING);
+    }
+    if shares.y > 0.0 {
+        cover.sand = terrain_cover_patch(level, width, shares.y) * terrain_cover_facing(up, COVER_SAND_FACING);
+    }
+    if shares.z > 0.0 {
+        cover.frost = shares.z * terrain_cover_facing(up, COVER_FROST_FACING);
+    }
+    return cover;
+}
+
+// The footprint takes its ground's own patch and slope feathering. Mode is packed by GpuVfxStamp.
+fn stamp_snow(mode: f32, share: f32, up: f32, level: f32, width: f32, exposure: f32) -> f32 {
+    let shares = vec3<f32>(share, 0.0, 0.0);
+    if mode == 2.0 {
+        return cover_sheltered(terrain_cover(shares, up, level, width), exposure).snow;
+    }
+    if mode == 1.0 {
+        return surface_cover(shares, up, level, width, exposure).snow;
+    }
+    return 0.0;
+}
+
 // An albedo under `cover`: sand, then frost's rime, then snow over it.
 fn cover_albedo(albedo: vec3<f32>, cover: Cover) -> vec3<f32> {
     var covered = mix(albedo, SAND_ALBEDO, cover.sand);
@@ -272,7 +323,11 @@ fn cover_glint(
     // No facet can turn a half vector this far off the surface's normal toward the camera (M6 V5c), so it glints
     // nowhere, whatever its cell holds: a bound smooth on screen, which whole SIMD groups skip together, where the
     // cells' hash scatters the work to nearly every group. A normal of 0 (`safe_normalize`'s) is left to the cells.
-    let half_vector = normalize(view_dir + light_dir);
+    let sum = view_dir + light_dir;
+    if dot(sum, sum) <= 1e-12 {
+        return 0.0;
+    }
+    let half_vector = normalize(sum);
     if dot(normal, half_vector) < GLINT_BOUND && dot(normal, normal) > 0.5 {
         return 0.0;
     }

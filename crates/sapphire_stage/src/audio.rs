@@ -415,6 +415,13 @@ impl Desk {
 /// The audio system on the real device, playing `--cue`'s one cue or a fight's: what a window hears.
 pub struct DeviceAudio {
     system: AudioSystem<KiraBackend<CpalOutput>>,
+    playback: Playback,
+    /// Seconds until the next stats line.
+    report_in: f32,
+}
+
+/// Frame state shared by the device and offline drivers. The output and its lifecycle stay with the driver.
+struct Playback {
     random: CueRng,
     /// The zone's ambience's picks (M6 U7), apart from the fight's.
     ambience_random: CueRng,
@@ -432,11 +439,77 @@ pub struct DeviceAudio {
     ambience_streams: Vec<AssetId>,
     /// The zone on stage's cues on their way, when it brought some the mixer hadn't.
     zone_cues: ZoneCues,
-    /// The weather's thunders asked of the mixer (M6 W8b), in all: [`Self::thunders_asked`].
+    /// The weather's thunders asked of the mixer (M6 W8b), in all.
     thunders: u64,
-    /// Seconds until the next stats line.
-    report_in: f32,
     desk: Desk,
+}
+
+impl Playback {
+    fn load<B: AudioBackend>(
+        system: &mut AudioSystem<B>,
+        loaded: Loaded,
+        score: Option<AssetId>,
+    ) -> Result<Self, AppInitError> {
+        let zone_cues = ZoneCues::holding(loaded.ambience.clone());
+        let desk = Desk::of(loaded.mix.as_ref());
+        add_loaded(system, loaded)?;
+        let ambience_streams = streaming_ambience(system, &zone_cues.held, &[]);
+        Ok(Self {
+            random: CueRng::new(CUE_SEED),
+            ambience_random: CueRng::new(AMBIENCE_SEED),
+            score,
+            repeating: None,
+            emitters: Vec::with_capacity(occlusion::MAX_MEASURED),
+            requests: Vec::with_capacity(REQUESTS),
+            occlusion: Occlusion::new(),
+            ambience: Ambience::new(),
+            ambience_streams,
+            zone_cues,
+            thunders: 0,
+            desk,
+        })
+    }
+
+    fn update<B: AudioBackend>(
+        &mut self,
+        system: &mut AudioSystem<B>,
+        dt: f32,
+        scene: SceneSound,
+        fight: CueSounds<'_>,
+    ) {
+        if fight.started_over {
+            system.stop_voices();
+        }
+        let due = self.repeating.as_mut().and_then(|repeating| repeating.due(dt));
+        let requests = due.map(|cue| [CueRequest::new(cue, CueTarget::On(CHARACTER))]);
+        let cues = requests.as_ref().map_or(fight.requests, |requests| requests.as_slice());
+        self.desk.paused = fight.paused;
+        let mut heard = Gathered {
+            emitters: &mut self.emitters,
+            requests: &mut self.requests,
+            occlusion: &mut self.occlusion,
+            ambience: &mut self.ambience,
+            ambience_streams: &self.ambience_streams,
+            thunders: &mut self.thunders,
+        };
+        let (parameters, starts) = heard.gather(system, dt, &scene, &fight, cues);
+        let frame = AudioFrame {
+            world_time_scale: scene.world_time_scale.min(fight.world_time_scale),
+            snapshots: fight.snapshots(),
+            emitters: &self.emitters,
+            cues: &self.requests[..starts],
+            ambience: &self.requests[starts..],
+            lines: fight.lines,
+            speech: fight.speech,
+            music: music(self.score, &fight),
+            rooms: scene.rooms(),
+            parameters,
+            ..AudioFrame::new(dt, scene.listener)
+        };
+        system.set_voice_caps(voice_caps(scene.tier));
+        system.set_reverb_slots(reverb_slots(scene.tier));
+        system.update_apart(&frame, &mut self.random, &mut self.ambience_random);
+    }
 }
 
 /// The audio-IO worker's start (M6 J3): the class the platform gives a stream worker (`WorkerKind::Stream`, the
@@ -457,7 +530,10 @@ impl DeviceAudio {
     ) -> Result<Option<Self>, AppInitError> {
         let sounds = ShowSounds { cues: vec![option.id], mix: Some(SHIPPED_MIX), ..ShowSounds::default() };
         let audio = Self::for_show(&sounds, platform, content, renderer, gpu)?;
-        Ok(audio.map(|audio| Self { repeating: Some(Repeating::new(option)), ..audio }))
+        Ok(audio.map(|mut audio| {
+            audio.playback.repeating = Some(Repeating::new(option));
+            audio
+        }))
     }
 
     /// Loads `sounds` and opens the device, with nothing due to play. `None`, logged, if the OS won't
@@ -496,31 +572,13 @@ impl DeviceAudio {
     /// mixer made and the sounds handed to it, which a [`DeviceOpening`] does on the warm-up pool.
     pub fn open_prepared(ready: ReadySounds, _: AudioPrepared) -> Result<Self, AppInitError> {
         let ReadySounds { loaded, score } = ready;
-        let zone_cues = ZoneCues::holding(loaded.ambience.clone());
         let Ok(mut backend) = KiraBackend::<CpalOutput>::new(());
         backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
         system.set_output_profile(output_profile(FormFactor::CURRENT));
         system.set_dynamic_range(DynamicRange::default());
-        let desk = Desk::of(loaded.mix.as_ref());
-        add_loaded(&mut system, loaded)?;
-        let ambience_streams = streaming_ambience(&system, &zone_cues.held, &[]);
-        Ok(Self {
-            system,
-            random: CueRng::new(CUE_SEED),
-            ambience_random: CueRng::new(AMBIENCE_SEED),
-            score,
-            repeating: None,
-            emitters: Vec::with_capacity(occlusion::MAX_MEASURED),
-            requests: Vec::with_capacity(REQUESTS),
-            occlusion: Occlusion::new(),
-            ambience: Ambience::new(),
-            ambience_streams,
-            zone_cues,
-            thunders: 0,
-            report_in: REPORT_EVERY,
-            desk,
-        })
+        let playback = Playback::load(&mut system, loaded, score)?;
+        Ok(Self { system, playback, report_in: REPORT_EVERY })
     }
 
     /// What the conversation's line says as of the last [`Self::update`] (M5 C6): its sound's mouth curve at
@@ -549,8 +607,8 @@ impl DeviceAudio {
     ) -> Result<(), AppInitError> {
         follow_resident(
             &mut self.system,
-            &mut self.ambience_streams,
-            &mut self.zone_cues,
+            &mut self.playback.ambience_streams,
+            &mut self.playback.zone_cues,
             scene,
             content,
             renderer,
@@ -569,38 +627,7 @@ impl DeviceAudio {
     pub fn update(&mut self, dt: f32, platform: &Platform, scene: SceneSound, fight: CueSounds<'_>) {
         let (interrupted, reactivated) = platform.poll_audio_session();
         self.system.set_audio_session(interrupted, reactivated);
-        if fight.started_over {
-            self.system.stop_voices();
-        }
-        let due = self.repeating.as_mut().and_then(|repeating| repeating.due(dt));
-        let requests = due.map(|cue| [CueRequest::new(cue, CueTarget::On(CHARACTER))]);
-        let cues = requests.as_ref().map_or(fight.requests, |requests| requests.as_slice());
-        self.desk.paused = fight.paused;
-        let mut heard = Gathered {
-            emitters: &mut self.emitters,
-            requests: &mut self.requests,
-            occlusion: &mut self.occlusion,
-            ambience: &mut self.ambience,
-            ambience_streams: &self.ambience_streams,
-            thunders: &mut self.thunders,
-        };
-        let (parameters, starts) = heard.gather(&self.system, dt, &scene, &fight, cues);
-        let frame = AudioFrame {
-            world_time_scale: scene.world_time_scale.min(fight.world_time_scale),
-            snapshots: fight.snapshots(),
-            emitters: &self.emitters,
-            cues: &self.requests[..starts],
-            ambience: &self.requests[starts..],
-            lines: fight.lines,
-            speech: fight.speech,
-            music: music(self.score, &fight),
-            rooms: scene.rooms(),
-            parameters,
-            ..AudioFrame::new(dt, scene.listener)
-        };
-        self.system.set_voice_caps(voice_caps(scene.tier));
-        self.system.set_reverb_slots(reverb_slots(scene.tier));
-        self.system.update_apart(&frame, &mut self.random, &mut self.ambience_random);
+        self.playback.update(&mut self.system, dt, scene, fight);
         self.report_in -= dt;
         if self.report_in <= 0.0 {
             self.report_in = REPORT_EVERY;
@@ -708,7 +735,7 @@ impl DeviceAudio {
     /// hasn't the thunder's cue isn't asked, and isn't counted.
     #[must_use]
     pub fn thunders_asked(&self) -> u64 {
-        self.thunders
+        self.playback.thunders
     }
 
     /// The counters, for the overlay: the mixer's, what measuring occlusion did (M6 U6) and what the zone's ambience
@@ -716,8 +743,8 @@ impl DeviceAudio {
     #[cfg(feature = "dev")]
     pub fn stats(&self) -> AudioStats {
         AudioStats {
-            occlusion: self.occlusion.stats(),
-            ambience: self.ambience.stats(),
+            occlusion: self.playback.occlusion.stats(),
+            ambience: self.playback.ambience.stats(),
             ..self.system.stats()
         }
     }
@@ -727,8 +754,8 @@ impl DeviceAudio {
     fn report(&mut self) {
         let stats = self.system.stats();
         let latency = self.system.output_latency();
-        let occlusion = self.occlusion.stats();
-        let ambience = self.ambience.stats();
+        let occlusion = self.playback.occlusion.stats();
+        let ambience = self.playback.ambience.stats();
         let peak = self.system.take_peak();
         let device = stats.device;
         tracing::info!(
@@ -1973,22 +2000,9 @@ const OFFLINE_BLOCK: usize = sapphire_audio::RING_SAMPLES / 2 / 4;
 /// must open no device.
 pub struct OfflineAudio {
     system: AudioSystem<KiraBackend<OfflineOutput>>,
-    random: CueRng,
-    ambience_random: CueRng,
-    score: Option<AssetId>,
-    emitters: Vec<Emitter>,
-    requests: Vec<CueRequest>,
-    occlusion: Occlusion,
-    ambience: Ambience,
-    ambience_streams: Vec<AssetId>,
-    zone_cues: ZoneCues,
-    /// The weather's thunders asked of the mixer (M6 W8b), in all: [`Self::thunders_asked`].
-    thunders: u64,
+    playback: Playback,
     /// One block of interleaved stereo samples, reused between renders.
     block: Vec<f32>,
-    /// `--offline-audio`'s `--cue` (M6 U12b), as [`DeviceAudio`]'s.
-    repeating: Option<Repeating>,
-    desk: Desk,
 }
 
 impl OfflineAudio {
@@ -2011,35 +2025,18 @@ impl OfflineAudio {
         gpu: &GpuContext,
     ) -> Result<Self, AppInitError> {
         let sounds = ShowSounds { cues: vec![option.id], mix: Some(SHIPPED_MIX), ..ShowSounds::default() };
-        let audio = Self::for_show(&sounds, content, renderer, gpu)?;
-        Ok(Self { repeating: Some(Repeating::new(option)), ..audio })
+        let mut audio = Self::for_show(&sounds, content, renderer, gpu)?;
+        audio.playback.repeating = Some(Repeating::new(option));
+        Ok(audio)
     }
 
     fn with_loaded(loaded: Loaded, score: Option<AssetId>) -> Result<Self, AppInitError> {
-        let zone_cues = ZoneCues::holding(loaded.ambience.clone());
         let mut backend = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE)
             .map_err(|error| AppInitError::msg(error.to_string()))?;
         backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
-        let desk = Desk::of(loaded.mix.as_ref());
-        add_loaded(&mut system, loaded)?;
-        let ambience_streams = streaming_ambience(&system, &zone_cues.held, &[]);
-        Ok(Self {
-            system,
-            random: CueRng::new(CUE_SEED),
-            ambience_random: CueRng::new(AMBIENCE_SEED),
-            score,
-            emitters: Vec::with_capacity(occlusion::MAX_MEASURED),
-            requests: Vec::with_capacity(REQUESTS),
-            occlusion: Occlusion::new(),
-            ambience: Ambience::new(),
-            ambience_streams,
-            zone_cues,
-            thunders: 0,
-            block: vec![0.0; 2 * OFFLINE_BLOCK],
-            repeating: None,
-            desk,
-        })
+        let playback = Playback::load(&mut system, loaded, score)?;
+        Ok(Self { system, playback, block: vec![0.0; 2 * OFFLINE_BLOCK] })
     }
 
     /// As [`DeviceAudio::said`].
@@ -2056,38 +2053,7 @@ impl OfflineAudio {
 
     /// One frame, `dt` seconds after the last, as [`DeviceAudio::update`] plays a fight's.
     pub fn update(&mut self, dt: f32, scene: SceneSound, fight: CueSounds<'_>) {
-        if fight.started_over {
-            self.system.stop_voices();
-        }
-        let due = self.repeating.as_mut().and_then(|repeating| repeating.due(dt));
-        let requests = due.map(|cue| [CueRequest::new(cue, CueTarget::On(CHARACTER))]);
-        let cues = requests.as_ref().map_or(fight.requests, |requests| requests.as_slice());
-        self.desk.paused = fight.paused;
-        let mut heard = Gathered {
-            emitters: &mut self.emitters,
-            requests: &mut self.requests,
-            occlusion: &mut self.occlusion,
-            ambience: &mut self.ambience,
-            ambience_streams: &self.ambience_streams,
-            thunders: &mut self.thunders,
-        };
-        let (parameters, starts) = heard.gather(&self.system, dt, &scene, &fight, cues);
-        let frame = AudioFrame {
-            world_time_scale: scene.world_time_scale.min(fight.world_time_scale),
-            snapshots: fight.snapshots(),
-            emitters: &self.emitters,
-            cues: &self.requests[..starts],
-            ambience: &self.requests[starts..],
-            lines: fight.lines,
-            speech: fight.speech,
-            music: music(self.score, &fight),
-            rooms: scene.rooms(),
-            parameters,
-            ..AudioFrame::new(dt, scene.listener)
-        };
-        self.system.set_voice_caps(voice_caps(scene.tier));
-        self.system.set_reverb_slots(reverb_slots(scene.tier));
-        self.system.update_apart(&frame, &mut self.random, &mut self.ambience_random);
+        self.playback.update(&mut self.system, dt, scene, fight);
     }
 
     /// As [`DeviceAudio::follow_zone`].
@@ -2100,8 +2066,8 @@ impl OfflineAudio {
     ) -> Result<(), AppInitError> {
         follow_resident(
             &mut self.system,
-            &mut self.ambience_streams,
-            &mut self.zone_cues,
+            &mut self.playback.ambience_streams,
+            &mut self.playback.zone_cues,
             scene,
             content,
             renderer,
@@ -2120,8 +2086,8 @@ impl OfflineAudio {
         let strikes = scene.may_thunder();
         follow_zone(
             &mut self.system,
-            &mut self.ambience_streams,
-            &mut self.zone_cues,
+            &mut self.playback.ambience_streams,
+            &mut self.playback.zone_cues,
             sounds.as_ref(),
             scene.coming_sounds(),
             strikes,
@@ -2238,14 +2204,14 @@ impl OfflineAudio {
     /// As [`DeviceAudio::thunders_asked`].
     #[must_use]
     pub fn thunders_asked(&self) -> u64 {
-        self.thunders
+        self.playback.thunders
     }
 
     /// What the mixer counted, with the occlusion measured and the ambience asked for beside it, as the device's.
     pub fn stats(&self) -> AudioStats {
         AudioStats {
-            occlusion: self.occlusion.stats(),
-            ambience: self.ambience.stats(),
+            occlusion: self.playback.occlusion.stats(),
+            ambience: self.playback.ambience.stats(),
             ..self.system.stats()
         }
     }

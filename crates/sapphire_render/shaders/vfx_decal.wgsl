@@ -224,7 +224,7 @@ fn fs_vfx_decal(in: VfxDecalVaryings) -> @location(0) vec4<f32> {
 // the shapes): a quad lying on the ground per print, its shape a layer of the stamp atlas (R the depth, G the rim's
 // lift), drawn by its own pipeline of this program before the decals. A print multiplies what the main pass drew
 // there (blend zero, source): the ground toward its shade by its depth, and where weather's cover lies there
-// (cover.wgsl, read as the environment's cover surfaces read it), toward the cover's own cool shade, so a print in
+// (cover.wgsl, read as the terrain or the mesh reads it), toward the cover's own cool shade, so a print in
 // snow reads as a shadowed hollow, never a stain; the whole pixel scaled by the key light's bend over the depth's
 // slope (ambient too); the rim lifted.
 
@@ -245,8 +245,7 @@ struct VfxStamp {
     world_from_local: mat4x4<f32>,
     // x, y: across and along, meters; z: the atlas layer; w: how deep it still reads, 0 to 1.
     size: vec4<f32>,
-    // rgb: what it multiplies bare ground by at its deepest; a: 1 where the renderer draws the weather's cover, 0
-    // where it's off (`--cover off`), so a print on bare ground keeps its own shade under falling snow.
+    // rgb multiplies bare ground at its deepest. Alpha selects cover (0 off, 1 mesh, 2 terrain).
     shade: vec4<f32>,
 }
 
@@ -271,7 +270,7 @@ struct VfxStampVaryings {
     // Its atlas layer, and its size across and along, meters, for its slope.
     @location(6) @interpolate(flat) layer: u32,
     @location(7) @interpolate(flat) size: vec2<f32>,
-    // 1 where the cover draws, 0 where it's off.
+    // Cover mode for stamp_snow.
     @location(8) @interpolate(flat) cover: f32,
 }
 
@@ -319,8 +318,8 @@ fn fs_vfx_stamp(in: VfxStampVaryings) -> @location(0) vec4<f32> {
     let rim = texel.g * fresh;
     // Where cover lies, the hollow takes its cool shade (snow's shade in shadow), else the print's own.
     let exposure = cover_exposure(stamp_shelter, frame.shelter, in.world, in.normal);
-    let cover = surface_cover(vec3<f32>(frame.weather.z, frame.weather.w, 0.0), in.normal.y, level, width, exposure);
-    let hollow = mix(in.shade.rgb, SNOW_SHADE, cover.snow * in.cover);
+    let snow = stamp_snow(in.cover, frame.weather.z, in.normal.y, level, width, exposure);
+    let hollow = mix(in.shade.rgb, SNOW_SHADE, snow);
     // The whole pixel scaled by the key light's bend over the hollow's walls (ambient too, so a print in a cast
     // shadow still shows them): the ground's height falls by the depth, so its normal leans toward where it deepens.
     let lean = slope * STAMP_DEPTH * fresh;
@@ -331,9 +330,9 @@ fn fs_vfx_stamp(in: VfxStampVaryings) -> @location(0) vec4<f32> {
     let bend = clamp(ratio, 1.0 - STAMP_BEND, 1.0 + STAMP_BEND);
     var shade = mix(vec3<f32>(1.0), hollow, depth) * bend * (1.0 + STAMP_RIM_LIFT * rim);
     // In a trench (M6 V8b) the snow under the print is its floor already: the darker of the two shades, never both.
-    if COVER_TRENCHES > 0u && cover.snow * in.cover > 0.0 {
+    if COVER_TRENCHES > 0u && snow > 0.0 {
         let view_dir = safe_normalize(view.position.xyz - in.world);
-        shade = trench_print(shade, in.world, view_dir, cover.snow, frame.weather.z);
+        shade = trench_print(shade, in.world, view_dir, snow, frame.weather.z);
     }
     // The fog in front scales the whole fogged pixel, as a darkening decal's.
     shade = mix(vec3<f32>(1.0), shade, decal_transmittance(in.world));

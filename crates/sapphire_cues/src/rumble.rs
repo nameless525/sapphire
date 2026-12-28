@@ -68,8 +68,16 @@ impl RumbleMixer {
         self.setting = if setting.is_finite() { setting.clamp(0.0, 1.0) } else { 0.0 };
     }
 
-    /// Starts `rumble`. A full mixer lets go of the one nearest its end.
+    /// Starts a finite non-silent pulse. A full mixer lets go of the one nearest its end.
     pub fn start(&mut self, rumble: Rumble) {
+        if !rumble.seconds.is_finite()
+            || rumble.seconds <= 0.
+            || !(0.0..=1.0).contains(&rumble.low)
+            || !(0.0..=1.0).contains(&rumble.high)
+            || (rumble.low == 0. && rumble.high == 0.)
+        {
+            return;
+        }
         let playing = Playing { rumble, fresh: true };
         if self.count < MAX_RUMBLES {
             self.playing[self.count] = playing;
@@ -123,7 +131,7 @@ impl RumbleMixer {
         // A rumble that changes nothing may still outlast what SDL was told.
         if felt != self.sent || (started && running) {
             self.sent = felt;
-            // `start` takes any length: one no `Duration` holds runs as long as a pad can.
+            // `start` takes any positive finite length: one no `Duration` holds runs as long as a pad can.
             let length = || Duration::try_from_secs_f32(longest).unwrap_or(Duration::MAX);
             sink.rumble(felt.0, felt.1, if running { length() } else { Duration::ZERO });
         }
@@ -169,7 +177,7 @@ mod tests {
         (a - b).abs() < 1e-4
     }
 
-    /// A table holds its rumbles to 2 s, but `start` takes any number, and one no `Duration` can hold runs
+    /// A table holds its rumbles to 2 s, but `start` takes any positive finite length, and one no `Duration` can hold runs
     /// as long as a pad can until something stops it.
     #[test]
     fn a_length_past_what_a_duration_holds_runs_until_it_is_stopped() {
@@ -183,7 +191,7 @@ mod tests {
             }
         }
 
-        for seconds in [f32::INFINITY, f32::MAX, 1e30] {
+        for seconds in [f32::MAX, 1e30] {
             let (mut mixer, mut pad) = (RumbleMixer::new(), Lengths::default());
             mixer.start(pulse(0.5, 0.25, seconds));
             mixer.update(FRAME, &mut pad);
@@ -405,5 +413,26 @@ mod tests {
         mixer.update(f32::NAN, &mut pad);
         mixer.update(-1.0, &mut pad);
         assert_eq!(mixer.playing(), 1);
+    }
+
+    #[test]
+    fn invalid_requests_do_not_displace_live_pulses_or_poison_a_muted_pad() {
+        let (mut mixer, mut pad) = (RumbleMixer::new(), Pad::default());
+        mixer.set_setting(0.);
+        for _ in 0..MAX_RUMBLES {
+            mixer.start(pulse(0.5, 1., 0.5));
+        }
+        mixer.update(0., &mut pad);
+        for bad in
+            [pulse(1., 1., 0.), pulse(1., 0., f32::INFINITY), pulse(f32::INFINITY, 0., 1.), pulse(0., 0., 2.)]
+        {
+            mixer.start(bad);
+            mixer.update(0., &mut pad);
+            assert_eq!(mixer.playing(), MAX_RUMBLES);
+        }
+        assert!(pad.0.is_empty());
+        mixer.set_setting(1.);
+        mixer.update(0., &mut pad);
+        assert_eq!(pad.0, [(0.5, 1., 0.5)]);
     }
 }

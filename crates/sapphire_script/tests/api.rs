@@ -29,6 +29,7 @@ use sapphire_script::{
 use support::run_hook;
 
 const DEFINITIONS: &str = include_str!("../sapphire.d.luau");
+const PARTY_FIELD: &str = include_str!("../test_content/party-field.luau");
 
 /// What `.d.luau` says of a function or a hook: its arguments' names, and how many it returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,25 +262,18 @@ fn hooks_can_distinguish_benched_actors_at_the_same_position() {
     let scenario = find_scenario(&SCENARIOS, "party").unwrap();
     let (mut sim, cast) = scenario.start(scenario.config).unwrap();
     let next = sim.party().slots().nth(1).unwrap().actor;
-    let source = format!(
-        "return {{ on_beat = function(tick)
-        sapphire.set_board(0, sapphire.is_on_field({}))
-        sapphire.set_board(1, sapphire.is_on_field({}))
-        end }}",
-        cast[0].raw(),
-        next.raw()
-    );
+    assert_eq!(sim.actor(cast[0]).unwrap().position, sim.actor(next).unwrap().position);
     let mut host = ScriptHost::new(Limits::default()).unwrap();
-    host.bind(&cook(&source).unwrap(), "=party").unwrap();
+    host.bind(&cook(PARTY_FIELD).unwrap(), "=party-field").unwrap();
     host.beat_every(1);
     attach(&mut sim, host);
     sim.step(&TickActions::NEUTRAL);
-    assert_eq!(&sim.scripts().unwrap().board()[..2], &[1.0, 0.0]);
+    assert_eq!(&sim.scripts().unwrap().board()[1..=5], &[1.0, 1.0, 0.0, 0.0, 0.0]);
     let mut swap = TickActions::NEUTRAL;
     swap.set(cast[0], ActorActions { buttons: Buttons::SWAP, ..Default::default() }).unwrap();
     sim.step(&swap);
     assert_eq!(sim.party().active(), Some(next));
-    assert_eq!(&sim.scripts().unwrap().board()[..2], &[0.0, 1.0]);
+    assert_eq!(&sim.scripts().unwrap().board()[1..=5], &[0.0, 1.0, 1.0, 0.0, 0.0]);
 }
 
 #[test]
@@ -537,24 +531,28 @@ fn a_world_with_no_scripts_hashes_as_it_did() {
     assert_eq!(once, twice, "asking twice is asking");
 }
 
-/// The committed chunks cook, load and between them use the lot (`arena-scripted` every hook, and every
-/// binding but the flags', which `dialogue-flag` uses), and a cooked form reaches a VM by the road a pack's
-/// does: `sapphire_pipeline` writes this envelope, and `sapphire_assets` reads it.
+/// Together the committed chunks use every binding. Each reaches the VM through
+/// the same cooked envelope as a pack, and `arena-scripted` covers every hook.
 #[test]
 fn the_scenarios_chunk_goes_all_the_way() {
-    let cooked = ScriptChunk { bytecode: cook(ARENA_SCRIPTED).unwrap().into_bytes() }.to_cooked().unwrap();
-    let archived = ScriptChunk::read(&cooked).unwrap();
+    let chunks = [
+        ("=arena-scripted", ARENA_SCRIPTED),
+        ("=dialogue-flag", DIALOGUE_FLAG),
+        ("=party-field", PARTY_FIELD),
+    ];
     let mut host = ScriptHost::new(Limits::default()).unwrap();
-    // SAFETY: the pinned cooker made these bytes, and the envelope gives them back unchanged.
-    let chunk = unsafe { CookedScript::from_trusted_bytes(archived.bytecode.to_vec()) };
-    host.bind(&chunk, "=arena-scripted").unwrap();
-
-    host.bind(&cook(DIALOGUE_FLAG).unwrap(), "=dialogue-flag").unwrap();
+    for (name, source) in chunks {
+        let cooked = ScriptChunk { bytecode: cook(source).unwrap().into_bytes() }.to_cooked().unwrap();
+        let archived = ScriptChunk::read(&cooked).unwrap();
+        // SAFETY: the pinned cooker made these bytes, and the envelope gives them back unchanged.
+        let chunk = unsafe { CookedScript::from_trusted_bytes(archived.bytecode.to_vec()) };
+        host.bind(&chunk, name).unwrap();
+    }
 
     for row in API {
         let call = format!("sapphire.{}(", row.binding.name);
         assert!(
-            ARENA_SCRIPTED.contains(&call) || DIALOGUE_FLAG.contains(&call),
+            chunks.iter().any(|(_, source)| source.contains(&call)),
             "a committed chunk should use every binding, and none uses {}",
             row.binding.name
         );

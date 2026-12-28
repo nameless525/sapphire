@@ -1512,6 +1512,36 @@ fn a_load_forced_onto_the_frames_thread_counts_by_kind() {
     assert_eq!(since(start), (3, 1, 1), "out of play again");
 }
 
+#[test]
+fn a_late_copy_reads_only_the_uploaded_mesh_without_replacing_it() {
+    let (mut server, source) = serve(character(), unlimited());
+    let mesh = server.load::<Mesh>(id(MESH)).unwrap();
+    server.finish(&mesh, |_| Ok(())).unwrap();
+    let slot = AssetSlot(mesh.key());
+    let generation = server.generation(&mesh);
+    let copy = server.read_uploaded_mesh(mesh.id(), slot, generation).unwrap();
+    let mut bytes = AlignedVec::<16>::new();
+    bytes.extend_from_slice(&mesh_bytes(id(MATERIAL)));
+    assert_eq!(
+        copy.recv_timeout(Duration::from_secs(10)).unwrap().unwrap(),
+        Mesh::from_cooked(&bytes).unwrap()
+    );
+    assert!(server.cpu_resident(&mesh).is_none());
+    assert_eq!(server.state(&mesh), LoadState::Ready);
+    assert_eq!(server.generation(&mesh), generation);
+    assert_eq!(server.upload(|_| panic!("no reupload")).assets, 0);
+
+    // The original is still drawn while a different mesh at the same ID loads.
+    let mut changed = character();
+    changed.pop();
+    changed.push(packed(id(4), AssetKind::Material, &material_bytes(None)));
+    changed.push(packed(id(MESH), AssetKind::Mesh, &mesh_bytes(id(4))));
+    source.insert("shared", write_pack(changed).unwrap());
+    server.remount("shared").unwrap();
+    assert_eq!(server.state(&mesh), LoadState::Ready);
+    assert!(matches!(server.read_uploaded_mesh(mesh.id(), slot, generation), Err(LoadError::Removed(_))));
+}
+
 /// Exit test 2 (M5 Z2): a mesh whose copy is kept comes to its uploader with the copy its decode made on a job,
 /// what `to_mesh` of its bytes gives, and nothing built on the frame's thread; one not asked for comes without,
 /// and so does one whose read was issued before it was asked for.

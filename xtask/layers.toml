@@ -186,7 +186,7 @@ sapphire_sandbox = { kind = "app", features = ["tracy", "dev"] }
 sapphire_editor = { kind = "tool" }
 sapphire_pipeline = { kind = "tool" }
 # The headless replay runner (M2 D2): what `cargo xtask replay` and CI's Replays job build.
-sapphire_replay = { kind = "tool" }
+sapphire_replay = { kind = "tool", features = ["ci-shuffle"] }
 # Generates the placeholder music stems and voice lines under `content/audio/generated/` (M3 A1).
 sapphire_soundgen = { kind = "tool" }
 # Shipped builds' symbols (M4 C1) and crash reading (M4 C2): checks each stripped binary against its

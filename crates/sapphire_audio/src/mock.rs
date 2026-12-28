@@ -127,6 +127,8 @@ pub struct MockBackend {
     refuse_mixes: bool,
     #[cfg(test)]
     pub(crate) fail_music: Option<StartError>,
+    #[cfg(test)]
+    pub(crate) stream_stats: StreamStats,
 }
 
 impl MockBackend {
@@ -221,6 +223,10 @@ impl AudioBackend for MockBackend {
     ) -> Result<(), StartError> {
         if !self.sounds.contains_key(&sound) {
             return Err(StartError::UnknownSound(sound));
+        }
+        #[cfg(test)]
+        if self.stream_stats.rings > 0 && self.stream_stats.free == 0 && self.sounds[&sound] == 0 {
+            return Err(StartError::MixerFull);
         }
         self.finished.remove(&slot);
         let VoiceStart { params, frozen, from_seconds, looped, fade_in, on_beat } = start;
@@ -391,6 +397,13 @@ impl AudioBackend for MockBackend {
 
     /// The mock streams nothing.
     fn streams(&self) -> StreamStats {
-        StreamStats::default()
+        #[cfg(test)]
+        {
+            self.stream_stats
+        }
+        #[cfg(not(test))]
+        {
+            StreamStats::default()
+        }
     }
 }

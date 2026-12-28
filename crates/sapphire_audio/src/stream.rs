@@ -241,7 +241,7 @@ impl Holding {
 pub struct StreamStats {
     /// Streams open now: voices playing a streamed sound, each holding a ring until it ends.
     pub open: u32,
-    /// The rings there are: [`MAX_STREAMS`] once a streamed sound has been added, and none before.
+    /// The decoder pool has [`MAX_STREAMS`] rings while its worker runs, and none otherwise.
     pub rings: u32,
     /// The rings a stream can open on now (M6 U8b): neither open nor given back and waiting for the worker to free.
     pub free: u32,
@@ -327,6 +327,19 @@ pub(crate) struct Streams {
 impl Streams {
     /// Makes the pool's rings and starts the worker, running `start` on it first.
     pub(crate) fn start(start: Option<fn()>) -> Self {
+        Self::launch(|pool| {
+            thread::Builder::new().name("sapphire-audio-io".to_owned()).spawn(move || {
+                // First, so a panic in the hook ends the streams too.
+                let _ending = Ending(Arc::clone(&pool));
+                if let Some(start) = start {
+                    start();
+                }
+                Worker::new(pool).run();
+            })
+        })
+    }
+
+    fn launch(spawn: impl FnOnce(Arc<Pool>) -> std::io::Result<JoinHandle<()>>) -> Self {
         let slots = (0..MAX_STREAMS)
             .map(|_| {
                 Arc::new(Slot {
@@ -340,7 +353,7 @@ impl Streams {
                 })
             })
             .collect();
-        let pool = Arc::new(Pool {
+        let mut pool = Arc::new(Pool {
             slots,
             held: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -351,17 +364,7 @@ impl Streams {
             settled: Mutex::new(0),
             settling: Condvar::new(),
         });
-        let worker = {
-            let pool = Arc::clone(&pool);
-            thread::Builder::new().name("sapphire-audio-io".to_owned()).spawn(move || {
-                // First, so a panic in the hook ends the streams too.
-                let _ending = Ending(Arc::clone(&pool));
-                if let Some(start) = start {
-                    start();
-                }
-                Worker::new(pool).run();
-            })
-        };
+        let worker = spawn(Arc::clone(&pool));
         let worker = match worker {
             Ok(handle) => {
                 let thread = handle.thread().clone();
@@ -370,6 +373,9 @@ impl Streams {
             Err(error) => {
                 // Every stream is refused, as a full mixer is; the app plays on without them.
                 tracing::error!(target: LOG_TARGET, %error, "can't start the audio-IO worker: no sound streams");
+                if let Some(pool) = Arc::get_mut(&mut pool) {
+                    pool.slots = Box::default();
+                }
                 None
             }
         };
@@ -380,9 +386,6 @@ impl Streams {
     /// (or there's no worker, or it died). The worker starts filling it at once. Allocates nothing.
     pub(crate) fn open(&self, sound: &Arc<Sound>, from: usize, looped: Option<LoopRegion>) -> Option<Stream> {
         let (_, worker) = self.worker.as_ref()?;
-        if self.pool.dead.load(Ordering::Acquire) {
-            return None;
-        }
         let Some(slot) =
             self.pool.slots.iter().find(|slot| slot.lease.load(Ordering::Acquire) & PHASE == FREE)
         else {
@@ -390,29 +393,44 @@ impl Streams {
             worker.unpark();
             return None;
         };
+        // Publish under the same lock that shutdown takes. Either the worker's death is already
+        // visible here, or shutdown will break this stream and discard its remaining request.
+        let mut request = slot.request.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.pool.dead.load(Ordering::Acquire) {
+            return None;
+        }
         let generation = (slot.lease.load(Ordering::Relaxed) >> 2) + 1;
         slot.ring.reset(sound.channels as usize);
         slot.complete.store(false, Ordering::Relaxed);
         slot.broken.store(false, Ordering::Relaxed);
-        *slot.request.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Request { sound: Arc::clone(sound), from, looped });
+        *request = Some(Request { sound: Arc::clone(sound), from, looped });
         slot.lease.store(generation << 2 | OPEN, Ordering::Release);
+        drop(request);
         worker.unpark();
         Some(Stream { slot: Arc::clone(slot), generation })
     }
 
+    /// All rings have the same fixed capacity, independent of a stream's channel count.
+    pub(crate) fn ring_bytes(&self) -> u64 {
+        let slots = &self.pool.slots;
+        slots.first().map_or(0, |slot| slot.ring.bytes() * slots.len() as u64)
+    }
+
     pub(crate) fn stats(&self) -> StreamStats {
         let slots = &self.pool.slots;
+        // A dead worker can never free a ring for pending speech or music. Keep reporting
+        // the memory and historical counters, but advertise no capacity to wait for.
+        let active: &[_] = if self.pool.dead.load(Ordering::Acquire) { &[] } else { slots };
         StreamStats {
-            open: slots.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == OPEN).count()
+            open: active.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == OPEN).count()
                 as u32,
-            rings: slots.len() as u32,
-            free: slots.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == FREE).count()
+            rings: active.len() as u32,
+            free: active.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == FREE).count()
                 as u32,
             underruns: slots.iter().map(|slot| slot.underruns.load(Ordering::Relaxed)).sum(),
             skipped: slots.iter().map(|slot| slot.skipped.load(Ordering::Relaxed)).sum(),
             encoded_bytes: 0,
-            ring_bytes: slots.iter().map(|slot| slot.ring.bytes()).sum(),
+            ring_bytes: self.ring_bytes(),
             decode_nanos: self.pool.decode_nanos.load(Ordering::Relaxed),
             audio_nanos: self.pool.audio_nanos.load(Ordering::Relaxed),
         }
@@ -439,7 +457,7 @@ impl Streams {
         let ask = pool.asked.fetch_add(1, Ordering::AcqRel) + 1;
         worker.unpark();
         let settled = pool.settled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // `dead` is set before the dying worker takes this lock to wake every waiter, so it's seen here.
+        // Shutdown holds this lock until every stream is broken.
         let dead = || pool.dead.load(Ordering::Acquire);
         let (settled, _) = pool
             .settling
@@ -812,12 +830,14 @@ impl Drop for Ending {
         if thread::panicking() {
             tracing::error!(target: LOG_TARGET, "the audio-IO worker panicked: every stream ends, and none opens");
         }
+        let settled = pool.settled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         pool.dead.store(true, Ordering::Release);
         for slot in &pool.slots {
+            let mut request = slot.request.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *request = None;
             slot.broken.store(true, Ordering::Relaxed);
         }
-        // Taken so a settle between its check and its wait can't miss the wake.
-        drop(pool.settled.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        drop(settled);
         pool.settling.notify_all();
     }
 }
@@ -886,6 +906,14 @@ mod tests {
         assert_eq!(LONGEST_LEAD_IN.as_secs(), 10, "a fifth of the M5's 50 s");
     }
 
+    #[test]
+    fn a_failed_launch_releases_the_rings() {
+        let streams = Streams::launch(|_| Err(std::io::Error::other("no thread")));
+        assert!(streams.open(&bell(), 0, None).is_none());
+        assert_eq!(streams.stats().rings, 0);
+        assert_eq!(streams.ring_bytes(), 0);
+    }
+
     /// A worker that dies breaks every open stream, so its voice ends; opens no more; and a wait to settle
     /// returns at once.
     #[test]
@@ -894,11 +922,17 @@ mod tests {
         let sound = bell();
         let stream = streams.open(&sound, 0, None).expect("a ring, the worker not yet dead");
         assert!(!stream.broken());
+        assert_eq!(streams.ring_bytes(), stream.slot.ring.bytes() * MAX_STREAMS as u64);
+        assert_eq!(Arc::strong_count(&sound), 2, "the pending request holds the sound");
         FAIL.store(true, Ordering::Release);
         let waited = Stopwatch::start();
         assert!(!streams.settle(), "a dead worker settles nothing");
         assert!(waited.elapsed() < SETTLE_LIMIT, "and says so before the limit");
         assert!(stream.broken(), "its stream ends");
+        let stats = streams.stats();
+        assert_eq!((stats.open, stats.rings, stats.free), (0, 0, 0), "no pool to wait for");
+        assert_eq!(stats.ring_bytes, stream.slot.ring.bytes() * MAX_STREAMS as u64);
+        assert_eq!(Arc::strong_count(&sound), 1, "an abandoned request is reclaimed");
         assert!(streams.open(&sound, 0, None).is_none(), "and none opens after");
     }
 }

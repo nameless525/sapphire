@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use game_combat::combat::{Combat, CombatOption, RunSoFar, read_bindings};
 use game_combat::dialogue::{DialogueEnded, DialogueRunError};
-use game_combat::documents::{FightDocuments, error_chain};
+use game_combat::documents::{DocumentReader, FightDocuments, error_chain};
 use game_combat::fight::{FightStand, NextRun};
 use game_ui::dialogue::DialoguePanel;
 use game_ui::hud::{FightHud, HudMode, HudOptions, OffscreenDisplay, ShownFight};
@@ -63,7 +63,7 @@ use crate::LOG_TARGET;
 use crate::flow::{After, FlowAction, FlowCommand, FlowState, WipeAsk};
 use crate::game::{FlowContent, Game, GameSetup};
 use crate::menus::{flow_command, show_hud, show_save, show_title};
-use crate::photo::{PhotoMode, Pictures, Saved};
+use crate::photo::{PhotoMode, Pictures, Publication, Saved};
 
 /// `bindings`, a game's document, with the player's remaps and toggles over it, compiled; or the document as it
 /// is, with a log line, if those don't compile, so a player's file can't stop the game.
@@ -100,6 +100,7 @@ pub struct Reload {
     /// A choice that had to wait for warm-up on the previous device.
     pending: Option<FlowCommand>,
     picture: Saved,
+    publishing: Option<Publication>,
 }
 
 /// See this module.
@@ -194,6 +195,16 @@ enum RunStanding {
     Standing(Box<Combat>),
 }
 
+fn read_documents(
+    read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<(FightDocuments, MenuDocument, Option<FlowContent>), String> {
+    let (manifest, mut files) = DocumentReader::open(read)?;
+    let fight = FightDocuments::from_manifest(&manifest, &mut files)?;
+    let screens = MenuDocument::from_manifest(&manifest, &mut files)?;
+    let flow = FlowContent::from_manifest(&manifest, &mut files)?;
+    Ok((fight, screens, flow))
+}
+
 impl GameShow {
     /// A show with nothing on the scene yet, at the title, on `documents` (the game's own, or Sapphire's), with
     /// the game's `screens` (M3 U9) and as `settings` have it.
@@ -284,12 +295,11 @@ impl GameShow {
         settings: PlayerSettings,
         setup: GameSetup,
     ) -> Result<(Self, CombatOption), AppInitError> {
-        let documents = FightDocuments::read(content).map_err(AppInitError::msg)?;
-        let screens = MenuDocument::read(content).map_err(AppInitError::msg)?;
+        let read = |path: &str| content.read(path).map_err(|error| error_chain(&error));
+        let (documents, screens, flow) = read_documents(&read).map_err(AppInitError::msg)?;
         let mut show = Self::new(documents, screens, settings)?;
         show.notice_source = Some(content.clone());
-        let read = |path: &str| content.read(path).map_err(|error| error_chain(&error));
-        let Some(flow) = FlowContent::read(&read).map_err(AppInitError::msg)? else {
+        let Some(flow) = flow else {
             return Ok((show, CombatOption::Fight { script: setup.script, party: false }));
         };
         let game =
@@ -511,6 +521,7 @@ impl GameShow {
                 played: self.is_played(),
                 notice: self.menus().is_some_and(|menus| menus.is_open(MenuScreen::NOTICE)),
                 picture: Saved::None,
+                publishing: None,
                 pending: match held {
                     Some(HeldPlay::Command(command)) => Some(command),
                     Some(HeldPlay::OpenFight) => Some(FlowCommand::Continue),
@@ -522,6 +533,7 @@ impl GameShow {
             tracing::warn!(target: LOG_TARGET, %error, "the run didn't end well");
         }
         reload.picture = self.pictures.saved;
+        reload.publishing = self.pictures.publishing.clone();
         reload
     }
 
@@ -530,6 +542,7 @@ impl GameShow {
     /// content names no flow. Playback starts again from its file. A player returns to the pause.
     pub fn reload_from(&mut self, reload: &Reload) {
         self.pictures.saved = reload.picture;
+        self.pictures.publishing = reload.publishing.clone();
         if let Some(command) = reload.pending {
             self.choose(command);
             return;
@@ -1397,7 +1410,7 @@ impl SceneShow for GameShow {
         self.follow_game_step();
         let followed = self.shown.fight.follow_step(scene, laps);
         self.shown.hear(followed);
-        self.shown.show_damage(scene);
+        self.shown.queue_damage();
         let fight = &mut self.shown.fight;
         if let Some(combat) = &mut fight.combat {
             match fight.dialogue.follow(combat) {
@@ -1591,6 +1604,28 @@ mod tests {
     fn a_show_is_small_enough_to_move_on_the_main_thread() {
         let size = size_of::<GameShow>();
         assert!(size <= 8 * 1024, "a show takes {size} bytes");
+    }
+
+    #[test]
+    fn startup_reads_the_manifest_and_each_document_once() {
+        use std::cell::RefCell;
+        use std::collections::BTreeSet;
+
+        let seen = RefCell::new(BTreeSet::new());
+        let (_, _, flow) = read_documents(&|path| {
+            assert!(seen.borrow_mut().insert(path.to_owned()), "read {path} twice");
+            let text = match path {
+                "documents/game.documents.ron" => include_str!("../../../content/game.documents.ron"),
+                "documents/game.flow.ron" => include_str!("../../../content/game.flow.ron"),
+                "documents/flags.ron" => include_str!("../../../content/flags.ron"),
+                "documents/ui/menus.ron" => include_str!("../../../content/ui/menus.ron"),
+                _ => return Err(format!("unexpected document {path}")),
+            };
+            Ok(text.as_bytes().to_vec())
+        })
+        .unwrap();
+        assert!(flow.is_some());
+        assert_eq!(seen.into_inner().len(), 4);
     }
 
     /// The game's screens.
@@ -1801,6 +1836,23 @@ mod tests {
     }
 
     #[test]
+    fn the_title_discards_a_confirm_queued_before_suspension() {
+        use sapphire_platform::LifecycleEvent;
+
+        let (mut show, mut clock) = show();
+        show.handle_event(&key(clock + 1, Scancode::RETURN, true));
+        show.handle_event(&Event::Lifecycle {
+            timestamp: Timestamp::from_nanos(clock + 2),
+            event: LifecycleEvent::WillEnterBackground,
+        });
+        show.leave_foreground();
+        assert!(!frame(&mut show, &mut clock));
+        assert!(show.on_title());
+        press(&mut show, &mut clock, Scancode::RETURN);
+        assert!(!show.on_title());
+    }
+
+    #[test]
     fn starting_from_the_title_opens_the_fight_and_the_press_doesnt_also_swing() {
         let (mut show, mut clock) = show();
         assert!(show.on_title() && is_open(&show, MenuScreen::TITLE));
@@ -1853,6 +1905,7 @@ mod tests {
             notice: false,
             pending: None,
             picture: Saved::None,
+            publishing: None,
         };
         let mut show = undrawn();
         show.play_waits = true;
@@ -2343,6 +2396,7 @@ mod tests {
             notice: false,
             pending: None,
             picture: Saved::None,
+            publishing: None,
         });
         show.play_ready();
         assert_eq!(show.game().unwrap().flow().state(), FlowState::Playing);
@@ -2396,6 +2450,7 @@ mod tests {
             notice: false,
             pending: None,
             picture: Saved::None,
+            publishing: None,
         };
         show.reload_from(&reload);
         assert_eq!(show.held, Some(HeldPlay::Reload(Box::new(reload))));

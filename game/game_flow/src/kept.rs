@@ -27,21 +27,21 @@ pub trait Store: Clone + Send + 'static {
     const WHAT: &'static str;
 
     /// The value as bytes, ready to go to a job.
-    fn snapshot(&self, value: &Self::Value) -> Result<Snapshot<Self::Value>, String>;
+    fn snapshot(&self, value: &Self::Value) -> Result<Snapshot<Self>, String>;
 
     /// Puts the bytes on disk. It can stall as long as the storage does.
-    fn write(&self, snapshot: &Snapshot<Self::Value>) -> Result<(), String>;
+    fn write(&self, snapshot: &Snapshot<Self>) -> Result<(), String>;
 }
 
 impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default + 'static> Store for SettingsFile<T> {
     type Value = T;
     const WHAT: &'static str = "settings";
 
-    fn snapshot(&self, value: &T) -> Result<Snapshot<T>, String> {
+    fn snapshot(&self, value: &T) -> Result<Snapshot<Self>, String> {
         SettingsFile::snapshot(self, value).map_err(|error| error.to_string())
     }
 
-    fn write(&self, snapshot: &Snapshot<T>) -> Result<(), String> {
+    fn write(&self, snapshot: &Snapshot<Self>) -> Result<(), String> {
         SettingsFile::write(self, snapshot).map_err(|error| error.to_string())
     }
 }
@@ -50,11 +50,11 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + 'static> Store for
     type Value = T;
     const WHAT: &'static str = "progress";
 
-    fn snapshot(&self, value: &T) -> Result<Snapshot<T>, String> {
+    fn snapshot(&self, value: &T) -> Result<Snapshot<Self>, String> {
         ProgressStore::snapshot(self, value).map_err(|error| error.to_string())
     }
 
-    fn write(&self, snapshot: &Snapshot<T>) -> Result<(), String> {
+    fn write(&self, snapshot: &Snapshot<Self>) -> Result<(), String> {
         ProgressStore::write(self, snapshot).map(drop).map_err(|error| error.to_string())
     }
 }
@@ -103,7 +103,7 @@ pub struct Kept<S: Store> {
     in_flight: u32,
     acknowledged: u32,
     /// What was asked for during a write.
-    newest: Option<(u32, Snapshot<S::Value>)>,
+    newest: Option<(u32, Snapshot<S>)>,
     stats: KeptStats,
 }
 

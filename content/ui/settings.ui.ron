@@ -1,6 +1,6 @@
 // The settings (M3 U7, M4 A1, M4 T3's graphics): the language, the voices' language (M6 U13a), and a row for each page
-// of the rest, each its own screen that `menus.rs`'s rows open, then the privacy policy's page (M4 Z3b). Back goes to
-// whoever opened it.
+// of the rest, each its own screen that `menus.rs`'s rows open, then privacy and licenses. Back goes to whoever
+// opened it. At 720 points high, 97% fits the 698-point panel including the list's padding.
 (
     type: "sapphire::assets::UiDocument",
     version: 2,
@@ -20,7 +20,7 @@
             (
                 name: "panel",
                 parent: "root",
-                layout: (direction: Column, gap: 8, width: Points(560), max_width: Percent(92), max_height: Percent(96), padding: (left: 24, right: 24, top: 16, bottom: 16)),
+                layout: (direction: Column, gap: 8, width: Points(560), max_width: Percent(92), max_height: Percent(97), padding: (left: 24, right: 24, top: 16, bottom: 16)),
                 look: (shape: Slice(sprite: Bar, corner: 16),
                     fill: Color((12, 16, 34, 225)),
                     outline: (color: (255, 255, 255, 64), width: 1),),

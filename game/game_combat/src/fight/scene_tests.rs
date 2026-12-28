@@ -1997,6 +1997,20 @@ fn ward_recording(name: &str) -> Combat {
     Combat::new(&option).expect("sets up")
 }
 
+#[test]
+fn the_cleared_courts_gate_stages_the_cast_duelist_before_the_first_step() {
+    let mut scene = ward_stage();
+    let combat = ward_recording("cast");
+    let simulation = combat.simulation();
+    let checksum = simulation.checksum();
+    let [_, opponent] = combat.cast() else { panic!("the court is a duel") };
+    scene.follow_simulation(simulation, combat.cast());
+    let arena = scene.show.arena.as_ref().expect("the duel");
+    let role = timeline::fighter_of_role(sapphire_core::Name::new("foe"), arena).expect("warden");
+    assert_eq!(arena.actor_of(role), Some(*opponent));
+    assert_eq!(simulation.checksum(), checksum);
+}
+
 /// What a frame of the ward's stage showed.
 struct WardFrame {
     eye: Vec3,
@@ -2481,7 +2495,7 @@ fn grass() -> sapphire_zone::Ground {
         lifetime: 90.0,
         refill: sapphire_zone::Refill::Snow,
     };
-    sapphire_zone::Ground { name: sapphire_core::Name::new("grass"), print: Some(print) }
+    sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("grass"), print: Some(print) }
 }
 
 /// A contact at `at`: a foot's where `foot`, else a clip's own event, on `ground`.
@@ -2503,7 +2517,8 @@ fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::Ground>) -> sapph
 /// (`Scene::may_print`), and the stage's own tests draw them on a zone whose ground does.
 #[test]
 fn a_foots_contact_on_ground_that_takes_a_print_lays_one() {
-    let stone = sapphire_zone::Ground { name: sapphire_core::Name::new("stone"), print: None };
+    let stone =
+        sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("stone"), print: None };
     let printed = Vec3::new(0.5, 0.0, -1.0);
     let contacts = [
         contact(printed, true, Some(grass())),

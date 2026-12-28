@@ -395,18 +395,32 @@ fn material_has_texture(modes: vec4<u32>, slot: u32) -> bool {
     return (modes.x & (1u << slot)) != 0u;
 }
 
+const SWIZZLE_IDENTITY: u32 = 0x688u;
+
 // The logical channels of a texel sampled from texture slot `slot`: A2's swizzle, by the code
 // in the block's `swizzles` (3 bits per component naming its source: 0–3 R, G, B, A, 4 zero,
 // 5 one; see `sapphire_assets::material::swizzle_code`). ASTC stores two-channel data as
 // luminance plus alpha, so without this its normal maps and masks would read (x, x, x, y).
 fn material_swizzle(sampled: vec4<f32>, swizzles: vec4<u32>, slot: u32) -> vec4<f32> {
     let code = (swizzles[slot / 2u] >> (12u * (slot % 2u))) & 0xfffu;
+    if code == SWIZZLE_IDENTITY {
+        return sampled;
+    }
     var logical: vec4<f32>;
     for (var component = 0u; component < 4u; component++) {
         let source = (code >> (3u * component)) & 7u;
         logical[component] = select(f32(source == 5u), sampled[min(source, 3u)], source < 4u);
     }
     return logical;
+}
+
+// On Apple M5, Metal can merge adjacent opaque triangles into one derivative quad.
+// Which triangle supplies a neighbouring lane can vary across identical draws, changing
+// the mip at the shared edge. A live barycentric input keeps the quad on one triangle
+// without exporting coverage. Even extrapolated weights sum to one, so at least one
+// is positive. Keep the test in the color path: an unused input gets optimized away.
+fn triangle_color(color: vec4<f32>, weights: vec3<f32>) -> vec4<f32> {
+    return select(color, vec4<f32>(0.0), all(weights < vec3<f32>(0.0)));
 }
 
 // A UV-mapped sample's coordinates and their screen derivatives. The derivatives are taken once,

@@ -176,7 +176,7 @@ struct ViewUniforms {
     // What keeps outlines whole below render scale 1 (M4 T6; outline.wgsl's `whole_line`): x,
     // the output's height over this target's (1 at scale 1, and in every view but the main
     // one); y, the narrowest line the target's samples draw without gaps, in its pixels (1
-    // single-sampled, 1/n under n× MSAA).
+    // single-sampled, 1/n under n× MSAA). zw hold the reciprocal output dimensions.
     lines: vec4<f32>,
     // x: the frame's fog volumes a ray through this view's pixels can reach, a bit each by its slot (M6 W28b,
     // `fog::GpuFogVolumes::seen`; see "Fog volumes" below): in the main view those its frustum doesn't leave out,
@@ -737,8 +737,7 @@ const FOG_EVERY_VOLUME: u32 = 0xffffffffu;
 // `fog::REACH_SCALED`), far past any rounding of the shape's own test (`fog_volume_span`). A box: within its
 // half-diagonal squared times the first, plus the distance squared from the eye to its centre times the second. An
 // ellipsoid, in its own frame, where it is the unit sphere: within the first, plus the eye's distance squared there
-// times the third, which outgrows the quadratic's cancellation (its discriminant off by under 17 units in the last
-// place of the eye's distance squared times the step's, so the margin is 15 times that).
+// times the third, retaining the conservative bound used before projecting onto the ray.
 const FOG_VOLUME_REACH_RADIUS: f32 = 1.015625;
 const FOG_VOLUME_REACH_DISTANCE: f32 = 0.0009765625;
 const FOG_VOLUME_REACH_SCALED: f32 = 0.0000152587890625;
@@ -872,10 +871,13 @@ fn fog_volume_span_in(volume: FogVolumeUniforms, local: FogVolumeFrame) -> FogVo
         span = vec2<f32>(max(max(near.x, near.y), near.z), min(min(far.x, far.y), far.z));
     } else {
         let a = dot(step, step);
-        let b = dot(origin, step);
-        let discriminant = b * b - a * (dot(origin, origin) - 1.0);
-        let root = sqrt(max(discriminant, 0.0));
-        span = select(vec2<f32>(0.0), vec2<f32>(-b - root, -b + root) / a, discriminant > 0.0);
+        // Project first to keep the unit radius even far from the eye.
+        let denominator = select(1.0, a, a > 0.0);
+        let nearest = -dot(origin, step) / denominator;
+        let residual = origin + step * nearest;
+        let room = 1.0 - dot(residual, residual);
+        let half = sqrt(max(room, 0.0) / denominator);
+        span = select(vec2<f32>(0.0), vec2<f32>(nearest - half, nearest + half), room > 0.0 && a > 0.0);
     }
     return FogVolumeSpan(origin, step, span);
 }
@@ -946,8 +948,7 @@ fn fog_volume_path_in(
 // (M6 W28b, `fog::reaches` on the CPU): whether its nearest point to the centre lies within the volume grown past
 // any rounding of its shape's own test (`FOG_VOLUME_REACH_*`). A box: the sphere about it, by its half-diagonal. An
 // ellipsoid: in its own frame, the ray `local` the span takes too (`fog_volume_frame`), where it is the unit sphere;
-// the nearest point is found there, not through the quadratic, so the test doesn't cancel as the quadratic does for
-// a thin one seen along its thin axis from afar. One it can't reach takes a path of exactly 0 through it
+// the nearest point here is clipped to the ray's length. One it can't reach takes a path of exactly 0 through it
 // (`fog_volume_over`'s `select`), so skipping it changes nothing.
 fn fog_volume_reached(
     volume: FogVolumeUniforms,
@@ -985,7 +986,8 @@ fn fog_unlit(darkness: f32, eye: vec3<f32>, dir: vec3<f32>, enter: f32, leave: f
         let offset = eye - lift.xyz;
         // The ray's nearest approach to the centre, and its distance squared there.
         let nearest = -dot(offset, dir);
-        let across = max(dot(offset, offset) - nearest * nearest, 0.0);
+        let residual = offset + dir * nearest;
+        let across = dot(residual, residual);
         let room = r2 - across;
         if room > 0.0 {
             let half = sqrt(room);

@@ -337,6 +337,15 @@ struct TrailRing {
     oldest: u16,
     len: u16,
     capacity: u16,
+    /// The part admitted this frame, before blades are written in slot order.
+    draw: Option<BladeSpan>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BladeSpan {
+    reached: usize,
+    head: Option<f32>,
+    lost: usize,
 }
 
 /// A particle, in the world from birth: its effect moves on without it.
@@ -860,7 +869,7 @@ impl VfxWorld {
             }
             ring.map(|ring| {
                 let capacity = desc.max_samples.min(MAX_TRAIL_SAMPLES as u32) as u16;
-                self.rings[ring] = TrailRing { live: true, oldest: 0, len: 0, capacity };
+                self.rings[ring] = TrailRing { live: true, capacity, ..TrailRing::default() };
                 ring as u16
             })
         });
@@ -1628,8 +1637,25 @@ impl VfxWorld {
         // One bound a live effect, in the order they started (M6 E1), after any the frame holds: what each draws
         // below is owned by its place. The world's cap and the append check keep every place representable.
         let base = frame.effects.len();
+        let mut room = self.budget.max_ribbon_points as usize;
+        let subdivisions = self.budget.trail_subdivisions.max(1) as usize;
         for (place, &index) in self.by_age.iter().enumerate() {
-            self.slots[usize::from(index)].drawn = (base + place) as u16;
+            let slot = &mut self.slots[usize::from(index)];
+            slot.drawn = (base + place) as u16;
+            // Earlier blades get first claim on complete stretches, even after a lower slot is reused.
+            if let Some(trail) = slot.trail {
+                let index = usize::from(trail);
+                let start = index * MAX_TRAIL_SAMPLES;
+                let ring = &mut self.rings[index];
+                ring.draw = admit_blade(
+                    *ring,
+                    &self.samples[start..start + MAX_TRAIL_SAMPLES],
+                    slot.age - unplayed * slot.step,
+                    subdivisions,
+                    &mut room,
+                    &mut self.dropped_ribbon_points,
+                );
+            }
         }
         frame.effects.resize(base + self.by_age.len(), VfxBound::EMPTY);
         frame.sprites.reserve(self.particles.len());
@@ -1702,9 +1728,8 @@ impl VfxWorld {
         frame.mesh_particles.extend(mesh_writes.iter().map(|&(_, _, mesh)| mesh));
         frame.owners.mesh_particles.extend(mesh_writes.drain(..).map(|(drawn, _, _)| drawn));
         let mut ribbons = 0;
-        // A blade that started earlier has priority, even when a newer one reused a lower slot.
-        for &index in &self.by_age {
-            let slot = &self.slots[usize::from(index)];
+        // Versions 1 to 4 wrote overlapping blades in slot order. Keep that order after admission.
+        for slot in self.slots.iter().filter(|slot| slot.live) {
             let Some(trail) = slot.trail else { continue };
             let Some(desc) = self.library.effect(EffectId(slot.effect)).and_then(|e| e.trail.as_ref()) else {
                 continue;
@@ -1712,19 +1737,21 @@ impl VfxWorld {
             let index = usize::from(trail);
             let start = index * MAX_TRAIL_SAMPLES;
             let before = frame.ribbon_points.len();
-            let drawn = write_ribbon(
+            let ring = self.rings[index];
+            let Some(span) = ring.draw else { continue };
+            write_ribbon(
                 desc,
-                self.rings[index],
+                ring,
                 &self.samples[start..start + MAX_TRAIL_SAMPLES],
                 (slot.age - unplayed * slot.step, slot.tint),
-                (self.budget, first.ribbon_points),
+                subdivisions,
+                span,
                 &mut frame.ribbon_points,
-                &mut self.dropped_ribbon_points,
             );
             // One owner a point it wrote, so a list another writer left without owners stays short of them.
             let wrote = frame.ribbon_points.len() - before;
             frame.owners.ribbon_points.extend(std::iter::repeat_n(slot.drawn, wrote));
-            ribbons += u32::from(drawn);
+            ribbons += 1;
         }
         self.dropped_sprite_bends = self.dropped_sprite_bends.saturating_add(dropped_bends);
         let (strips, strip_points) = self.write_strips(frame, unplayed, first.ribbon_points);
@@ -2847,28 +2874,24 @@ fn tinted(color: Vec3, takes: bool, tint: Vec3) -> Vec3 {
     if takes { color * tint } else { color }
 }
 
-/// Appends the strip of a trail's samples up to the effect's `age` to `points`, smoothed between them, its look by each
-/// point's age then, its glow in the effect's `tint`, as far as the budget's cap leaves room past `first`, where this
-/// world's points begin: a ribbon over it loses its oldest stretches. A frame that falls between two samples ends the
-/// strip there, on the spline the next frame will draw, so the head stays with the blade. Returns whether it drew.
-fn write_ribbon(
-    desc: &TrailDesc,
+/// Reserve this blade's complete stretches up to the interpolated head, dropping the oldest first.
+fn admit_blade(
     ring: TrailRing,
     samples: &[TrailSample],
-    (age, tint): (f32, Vec3),
-    (budget, first): (VfxBudget, usize),
-    points: &mut Vec<VfxRibbonPoint>,
+    age: f32,
+    subdivisions: usize,
+    room: &mut usize,
     dropped: &mut u64,
-) -> bool {
+) -> Option<BladeSpan> {
     let len = usize::from(ring.len);
     if len < 2 {
-        return false;
+        return None;
     }
     let sample = |place: usize| samples[(usize::from(ring.oldest) + place) % usize::from(ring.capacity)];
     // The samples this frame has reached, and how far into the stretch after them it has got.
     let reached = (0..len).rev().find(|&place| sample(place).time <= age).map_or(0, |place| place + 1);
     if reached == 0 {
-        return false;
+        return None;
     }
     let head = (reached < len).then(|| {
         let (from, to) = (sample(reached - 1), sample(reached));
@@ -2877,20 +2900,33 @@ fn write_ribbon(
     let head = head.filter(|&share| share > 0.0);
     let stretches = reached - 1 + usize::from(head.is_some());
     if stretches == 0 {
-        return false;
+        return None;
     }
-    let subdivisions = budget.trail_subdivisions.max(1) as usize;
     let wanted = stretches * subdivisions + 1;
-    let room = (budget.max_ribbon_points as usize).saturating_sub(points.len() - first);
-    if room <= subdivisions {
+    if *room <= subdivisions {
         *dropped += wanted as u64;
-        return false;
+        return None;
     }
-    // Whole stretches, oldest first, until it fits.
-    let lost = wanted.saturating_sub(room).div_ceil(subdivisions);
-    let drawn = wanted - lost * subdivisions;
-    *dropped += (wanted - drawn) as u64;
-    points.reserve(drawn);
+    let lost = wanted.saturating_sub(*room).div_ceil(subdivisions);
+    *room -= wanted - lost * subdivisions;
+    *dropped += (lost * subdivisions) as u64;
+    Some(BladeSpan { reached, head, lost })
+}
+
+/// Smooth the admitted stretches, ending on the spline between samples so the head stays with the blade.
+fn write_ribbon(
+    desc: &TrailDesc,
+    ring: TrailRing,
+    samples: &[TrailSample],
+    (age, tint): (f32, Vec3),
+    subdivisions: usize,
+    BladeSpan { reached, head, lost }: BladeSpan,
+    points: &mut Vec<VfxRibbonPoint>,
+) {
+    let len = usize::from(ring.len);
+    let sample = |place: usize| samples[(usize::from(ring.oldest) + place) % usize::from(ring.capacity)];
+    let stretches = reached - 1 + usize::from(head.is_some());
+    points.reserve((stretches - lost) * subdivisions + 1);
     let core_half_width = desc.core.half_width;
     let aged = desc.shown_age(age);
     let point = |base: Vec3, tip: Vec3, time: f32, ends: bool| {
@@ -2947,5 +2983,4 @@ fn write_ribbon(
         }
     }
     points.push(point(end.base, end.tip, end.time, true));
-    true
 }

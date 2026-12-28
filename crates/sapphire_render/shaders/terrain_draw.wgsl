@@ -111,13 +111,6 @@ const TERRAIN_SOAK_DARK: f32 = 0.75;
 const TERRAIN_SOAK_FROM: f32 = 0.35;
 const TERRAIN_SOAK_TO: f32 = 0.6;
 
-// The ground's cover feathered (M6 W21): its patches' edges this wide in the mask's levels (cover.wgsl's
-// COVER_PATCH_EDGE is 0.08), and the facing coming in over this much below each threshold (its COVER_SOFT is
-// 0.05), so snow and sand on open ground thin out into it rather than ending at a line. The environment's
-// surfaces and foliage keep cover.wgsl's own.
-const TERRAIN_COVER_EDGE: f32 = 0.25;
-const TERRAIN_COVER_SOFT: f32 = 0.15;
-
 override AMBIENT_PROBES: bool = false;
 override AMBIENT_PROBES_PER_VERTEX: bool = false;
 override CAPSULE_AO: bool = false;
@@ -556,38 +549,6 @@ fn terrain_ground(
         out.normal = safe_normalize(n + vec3<f32>(tilt.x, 0.0, -tilt.y));
     }
     return out;
-}
-
-// How far a cover whose threshold is `threshold` lies on ground facing `up`: cover.wgsl's `cover_facing`, softer
-// (TERRAIN_COVER_SOFT).
-fn terrain_cover_facing(up: f32, threshold: f32) -> f32 {
-    return smoothstep(threshold - TERRAIN_COVER_SOFT, threshold, up);
-}
-
-// How much of a patch of a cover at share `share` lies where the mask's level is `level`, changing by `width`
-// across the pixel: cover.wgsl's `cover_patch`, its edge TERRAIN_COVER_EDGE wide, so none at a share of 0 and all
-// of the ground at 1 still.
-fn terrain_cover_patch(level: f32, width: f32, share: f32) -> f32 {
-    let fill = share * (1.0 + 2.0 * TERRAIN_COVER_EDGE) - TERRAIN_COVER_EDGE;
-    let edge = saturate((fill - level) / TERRAIN_COVER_EDGE + 0.5);
-    return mix(edge, share, saturate(width * 8.0 - 1.0));
-}
-
-// The covers on the ground out in the open (M6 W21): cover.wgsl's `open_cover`, feathered (`terrain_cover_facing`,
-// `terrain_cover_patch`), each cover with a share of 0 skipped on its uniform share as there (M6 V5b); the shelter
-// goes over them in `cover_sheltered`.
-fn terrain_cover(shares: vec3<f32>, up: f32, level: f32, width: f32) -> Cover {
-    var cover: Cover;
-    if shares.x > 0.0 {
-        cover.snow = terrain_cover_patch(level, width, shares.x) * terrain_cover_facing(up, COVER_SNOW_FACING);
-    }
-    if shares.y > 0.0 {
-        cover.sand = terrain_cover_patch(level, width, shares.y) * terrain_cover_facing(up, COVER_SAND_FACING);
-    }
-    if shares.z > 0.0 {
-        cover.frost = shares.z * terrain_cover_facing(up, COVER_FROST_FACING);
-    }
-    return cover;
 }
 
 @fragment

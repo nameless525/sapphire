@@ -317,7 +317,8 @@ impl Limiter {
 /// The master's stages, as plain numbers: what the main track's effect runs and the costs test times. The player's
 /// [`DynamicRange`] toward the profile's loudness, then a look-ahead limiter holding the true peak to
 /// [`LIMITER_CEILING_DB`], its gain held over [`LIMITER_LOOK_AHEAD`] and let back up over [`LIMITER_RELEASE`]; the
-/// signal leaves [`Master::latency_frames`] late.
+/// signal leaves [`Master::latency_frames`] late. Outside 8–192 kHz, only the K-weighting
+/// coefficients use the nearest supported rate, as in [`crate::loudness::measure`].
 #[derive(Clone, Debug)]
 pub struct Master {
     range: RangeStage,

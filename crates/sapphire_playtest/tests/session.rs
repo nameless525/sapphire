@@ -84,8 +84,71 @@ fn a_killed_session_keeps_what_it_last_kept_and_replays_to_its_checksums() {
     assert!(frames.windows(2).all(|pair| pair[0].tick < pair[1].tick));
 }
 
+#[test]
+fn two_flushes_on_the_same_tick_can_hold_different_commands() {
+    use sapphire_gameplay::assist::TimingAssist;
+
+    let scratch = Scratch::new("held-tick");
+    let mut session = Session::begin(&scratch.sessions(), about(None), plain()).unwrap();
+    let mut played = Played::new();
+    played.play(&mut session, 60);
+    session.flush(Some(played.so_far()));
+    let path = session.dir().join(DOCUMENT_FILE);
+    let before = fs::read_to_string(&path).unwrap();
+    let original = played.recording.so_far();
+
+    assert!(played.recording.set_timing_assist(TimingAssist::Wide));
+    session.left_foreground();
+    session.flush(Some(played.so_far()));
+    let dir = session.dir().to_owned();
+    drop(session);
+    let kept = every_run_replays(&dir);
+    assert!(!kept.document.runs[0].ended);
+    assert_eq!(kept.document.runs[0].ticks, 60);
+    assert_eq!(kept.runs[0].as_ref().unwrap().replay, played.recording.so_far());
+
+    // If killed after the append but before publishing the new document, the earlier
+    // document must still read its own boundary. Version 3 identified it by tick alone.
+    fs::write(&path, &before).unwrap();
+    assert_eq!(every_run_replays(&dir).runs[0].as_ref().unwrap().replay, original);
+    let old = before
+        .replace("version: 4,", "version: 3,")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("commands:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(path, old).unwrap();
+    let legacy = every_run_replays(&dir);
+    assert_eq!(legacy.document.runs[0].commands, None);
+    assert_eq!(legacy.runs[0].as_ref().unwrap().replay, original);
+}
+
+#[test]
+fn commands_before_the_first_step_survive_suspension_and_run_end() {
+    use sapphire_gameplay::targeting::AutoTarget;
+
+    let scratch = Scratch::new("commands-only");
+    let mut session = Session::begin(&scratch.sessions(), about(None), plain()).unwrap();
+    let dir = session.dir().to_owned();
+    let mut played = Played::new();
+    assert!(played.recording.set_auto_target(AutoTarget::Strong));
+    session.flush(Some(played.so_far()));
+    let kept = every_run_replays(&dir);
+    assert_eq!(kept.document.runs[0].ticks, 0);
+    assert_eq!(kept.document.runs[0].commands, Some(1));
+    assert!(!kept.document.runs[0].ended);
+
+    let (replay, trail) = played.so_far();
+    session.run_ended(replay.clone(), trail);
+    assert_eq!(session.run(), 2);
+    assert_eq!(session.end(None).failed, 0);
+    let ended = every_run_replays(&dir);
+    assert!(ended.document.runs[0].ended);
+    assert_eq!(ended.runs[0].as_ref().unwrap().replay, replay);
+}
+
 /// A session that ends with the app keeps every run as it ended, numbered in order, and says how it ended. A
-/// run with no ticks, the title's, is kept nowhere.
+/// run with neither ticks nor commands, the title's, is kept nowhere.
 #[test]
 fn a_session_that_quits_keeps_each_run_as_it_ended() {
     let scratch = Scratch::new("quit");
@@ -169,18 +232,20 @@ fn a_version_1_session_reads() {
     let journal = dir.join(document.runs[0].journal.take().unwrap());
     fs::remove_file(journal).unwrap();
     document.frames = None;
+    document.runs[0].commands = None;
     fs::write(dir.join(&document.runs[0].file), replay.encode()).unwrap();
     let mut checksums = ChecksumFile::new(ARCHITECTURE);
     checksums.set("melee-1", sapphire_gameplay::replay::RecordedTrail::from_trail(&trail));
     fs::write(dir.join("runs/1").join(checksums_file_name(ARCHITECTURE)), checksums.to_text()).unwrap();
     let text = sapphire_serialize::to_ron(&document).unwrap();
-    assert!(text.contains("version: 3,"));
+    assert!(text.contains("version: 4,"));
     let old: String = text
-        .replace("version: 3,", "version: 1,")
+        .replace("version: 4,", "version: 1,")
         .lines()
         .filter(|line| {
             !line.trim_start().starts_with("journal:")
                 && !line.trim_start().starts_with("frames:")
+                && !line.trim_start().starts_with("commands:")
                 && !line.trim_start().starts_with("crash_capture:")
         })
         .map(|line| format!("{line}\n"))

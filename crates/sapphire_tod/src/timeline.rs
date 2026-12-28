@@ -93,7 +93,10 @@ impl TodTimeline {
     /// Whether the day can draw the moon in a phase other than full (M6 V11): any key's is. Between keys the
     /// phase turns from one key's to the next, so a day whose keys are all full stays full.
     pub fn keys_a_moon_phase(&self) -> bool {
-        self.keys.iter().filter_map(|key| key.moon_phase).any(|phase| phase != 0.0)
+        self.keys
+            .iter()
+            .filter_map(|key| key.moon_phase)
+            .any(|phase| !sapphire_look::MoonPhase(phase).is_full())
     }
 
     /// The groups every key sets.
@@ -118,6 +121,7 @@ impl TodTimeline {
     /// The look at `hours`: the groups this timeline sets, over the renderer's defaults for the
     /// rest, with the celestial sphere turned to the hour.
     pub fn evaluate(&self, hours: f32) -> TodLook {
+        let hours = if hours.is_finite() { hours } else { 0.0 };
         let mut look = TodLook { sphere: celestial_sphere(hours), ..TodLook::default() };
         self.apply(&mut look, hours, 1.0);
         look
@@ -145,6 +149,12 @@ pub struct Segment {
     pub weight: f32,
 }
 
+/// The start of the cycle also covers invalid times and remainders rounded up to the period.
+pub(super) fn wrapped_time(time: f32, period: f32) -> f32 {
+    let wrapped = time.rem_euclid(period);
+    if wrapped < period { wrapped } else { 0.0 }
+}
+
 /// Finds `time` among `keys` (sorted, at least one): wrapping around `period` if given, else
 /// holding the first and last keys' looks before and after them.
 pub fn segment(keys: &[TodKey], time: f32, period: Option<f32>) -> Segment {
@@ -154,11 +164,7 @@ pub fn segment(keys: &[TodKey], time: f32, period: Option<f32>) -> Segment {
         return hold(0);
     }
     let time = match period {
-        Some(period) => {
-            // `rem_euclid` can round up to the period itself for tiny negative times.
-            let wrapped = if time.is_finite() { time.rem_euclid(period) } else { 0.0 };
-            if wrapped >= period { 0.0 } else { wrapped }
-        }
+        Some(period) => wrapped_time(time, period),
         None if time.is_nan() || time <= keys[0].time => return hold(0),
         None if time >= keys[last].time => return hold(last),
         None => time,
@@ -223,4 +229,18 @@ pub fn check_keys(keys: &[TodKey], times: KeyTimes) -> Result<TodGroups, TodErro
         key.validate().map_err(|(field, problem)| TodError::Invalid { key: index, field, problem })?;
     }
     Ok(groups)
+}
+
+#[test]
+fn phase_inventory_and_midnight_fallback_agree_with_the_evaluated_day() {
+    let key = |time, phase| TodKey { time, moon_phase: Some(phase), ..TodKey::default() };
+    for (first, last, phased) in [(0.0, 0.0, false), (1.0, 1.0, false), (0.0, 1.0, false), (0.0, 0.25, true)]
+    {
+        let day = TodTimeline::new(vec![key(0.0, first), key(12.0, last)]).expect("valid day");
+        assert_eq!(day.keys_a_moon_phase(), phased);
+        assert_eq!(!day.evaluate(12.0).moon_phase.is_full(), phased);
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(day.evaluate(invalid), day.evaluate(0.0));
+        }
+    }
 }

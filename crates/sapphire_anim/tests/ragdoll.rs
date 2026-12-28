@@ -654,3 +654,27 @@ fn a_refused_override_leaves_the_entire_profile_unchanged() {
     profile.apply(&document, &bones, cooked.len()).expect("mass alone");
     assert_ne!(profile, before);
 }
+
+#[test]
+fn a_vertical_toe_uses_the_same_box_as_a_missing_toe() {
+    use sapphire_anim::ragdoll::BodyShape;
+    use sapphire_assets::rig::HumanBone;
+    let foot = |toe: Option<[f32; 3]>| {
+        let (mut source, mut bones) = humanoid::humanoid(0);
+        let index = bones.iter().find(|(name, _)| *name == HumanBone::LeftToes).unwrap().1;
+        if let Some(position) = toe {
+            source.rest[index].translation = position;
+        } else {
+            bones.retain(|(bone, _)| *bone != HumanBone::LeftToes);
+        }
+        let foot = bones.iter().find(|(name, _)| *name == HumanBone::LeftFoot).unwrap().1;
+        let bytes = source.to_cooked().unwrap();
+        let skeleton = Skeleton::read(&bytes).unwrap();
+        let profile = RagdollProfile::humanoid(skeleton, &bones).unwrap();
+        profile.bodies.into_iter().find(|b| usize::from(b.joint) == foot).unwrap()
+    };
+    assert_eq!(foot(None), foot(Some([0.0, -0.12, 0.0])));
+    let forward = foot(Some([0.0, -0.12, 0.2]));
+    let BodyShape::Box { half_extents } = forward.shape else { panic!("expected a foot box") };
+    assert!((half_extents.z - 0.2 * 1.3 * 0.6).abs() < 1e-6);
+}

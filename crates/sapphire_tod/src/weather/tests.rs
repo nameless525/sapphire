@@ -123,6 +123,17 @@ fn the_next_slot_is_where_the_state_may_change() {
 type Slots = Vec<(f32, Vec<(usize, u32)>)>;
 
 #[test]
+fn slots_stop_at_the_ends_of_the_day_counter() {
+    let schedule = WeatherSchedule::new(1, vec![(12.0, vec![(0, 1)])], 1).expect("valid");
+    assert_eq!(schedule.slot_at(i64::MIN, 11.0), (i64::MIN, 0));
+    assert_eq!(schedule.slot_start(i64::MIN, 11.0), (i64::MIN, 0.0));
+    assert_eq!(schedule.next_slot(i64::MIN, 11.0), (i64::MIN, 12.0));
+    assert_eq!(schedule.slot_start(i64::MIN + 1, 11.0), (i64::MIN, 12.0));
+    assert_eq!(schedule.next_slot(i64::MAX - 1, 13.0), (i64::MAX, 12.0));
+    assert_eq!(schedule.next_slot(i64::MAX, 13.0), (i64::MAX, DAY_HOURS));
+}
+
+#[test]
 fn a_bad_schedule_is_refused_by_its_field() {
     let cases: [(Slots, &str); 6] = [
         (vec![], "schedule"),
@@ -159,6 +170,21 @@ fn a_document_reads_writes_and_takes_its_defaults() {
     assert_eq!(document.seconds(0, 0), 30.0, "half a minute by default");
     let text = document.to_ron().expect("writes");
     assert_eq!(WeatherDocument::from_ron(&text).expect("reads back"), document);
+}
+
+#[test]
+fn a_transition_can_only_be_set_once_in_either_direction() {
+    for (from, to) in [("rain", "clear"), ("clear", "rain")] {
+        let transitions = Transitions {
+            pairs: vec![
+                TransitionPair { from: "clear".into(), to: "rain".into(), seconds: 3.0 },
+                TransitionPair { from: from.into(), to: to.into(), seconds: 9.0 },
+            ],
+            ..Transitions::default()
+        };
+        let result = WeatherDocument::new(vec![state("clear"), state("rain")], transitions);
+        assert_eq!(result.expect_err("duplicate pair").field, "transitions.pairs[1]");
+    }
 }
 
 #[test]
@@ -452,6 +478,11 @@ fn the_key_light_runs_between_its_keys_and_blends_by_weight() {
         WeatherDocument::new(vec![state("clear"), lid, late], Transitions::default()).expect("checks");
     let alone =
         |state: usize, hours: f32| document.key_light_over(Some(WeatherBlend::settled(state)), None, hours);
+    for hour in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for state in 0..3 {
+            assert_eq!(alone(state, hour), alone(state, 0.0));
+        }
+    }
     assert_eq!(alone(0, 12.0), 1.0, "a state keying none lets it all through");
     assert!(near(alone(1, 12.0), 0.4) && near(alone(1, 0.0), 0.2) && near(alone(1, 6.0), 0.3));
     assert!(near(alone(1, 18.0), 0.3) && near(alone(1, 23.9), 0.2 + 0.2 * 0.1 / 12.0), "wraps at midnight");
@@ -479,6 +510,9 @@ fn the_characters_share_is_keyed_and_blended_apart_from_the_key_lights() {
     let characters = |weight: f32, hours: f32| {
         document.character_light_over(Some(WeatherBlend { from: Some(0), to: 1, weight }), None, hours)
     };
+    for hour in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(characters(1.0, hour), characters(1.0, 0.0));
+    }
     assert!(
         near(characters(1.0, 12.0), 0.7)
             && near(characters(1.0, 6.0), 0.65)

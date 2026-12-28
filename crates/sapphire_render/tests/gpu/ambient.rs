@@ -385,9 +385,21 @@ impl Harness {
     }
 
     fn material<D: MaterialDocument>(&mut self, document: &D) -> MaterialHandle {
-        let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
+        self.material_with_map(document, None)
+    }
+
+    fn material_with_map<D: MaterialDocument>(
+        &mut self,
+        document: &D,
+        map: Option<&GpuTexture>,
+    ) -> MaterialHandle {
+        let swizzles: Vec<Swizzle> = document
+            .textures()
+            .iter()
+            .map(|slot| slot.and(map).map_or(Swizzle::IDENTITY, GpuTexture::swizzle))
+            .collect();
         let bytes = Material::from_document(document, &swizzles).expect("valid").to_cooked().expect("cook");
-        self.renderer.upload_material(Material::read(&bytes).expect("read"), |_| None).expect("upload")
+        self.renderer.upload_material(Material::read(&bytes).expect("read"), |_| map).expect("upload")
     }
 
     fn mesh(&mut self, mesh: &Mesh, material: MaterialHandle) -> MeshHandle {
@@ -411,14 +423,7 @@ impl Harness {
         map: Option<&GpuTexture>,
     ) -> InstanceId {
         let document = FoliageMaterial { base_color_map: map.map(|_| card_id()), ..document.clone() };
-        let swizzles: Vec<Swizzle> = document
-            .textures()
-            .iter()
-            .map(|slot| slot.and(map).map_or(Swizzle::IDENTITY, GpuTexture::swizzle))
-            .collect();
-        let bytes = Material::from_document(&document, &swizzles).expect("valid").to_cooked().expect("cook");
-        let material =
-            self.renderer.upload_material(Material::read(&bytes).expect("read"), |_| map).expect("upload");
+        let material = self.material_with_map(&document, map);
         let mut mesh = mesh(part);
         let still =
             FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 };
@@ -1479,4 +1484,55 @@ fn the_counters_count_lookups_by_path() {
     assert!(none(unclassed), "{unclassed:?}");
     let characters = measured(RenderSettings { measure_pixels: true, ..desktop });
     assert!(characters.frame > 0 && none(characters), "{characters:?}");
+}
+
+// Fold U at every column. Each cell spans 16 texels in at most four pixels, so only
+// green mips should show. Derivatives taken across a fold can cancel and sample red.
+#[test]
+#[ignore = "needs a GPU"]
+fn opaque_surfaces_take_derivatives_within_each_triangle() {
+    use sapphire_assets::material::MaterialFamily::{AnimeCharacter, Environment, Foliage};
+
+    let desc = TextureDesc {
+        format: TextureFormat::Rgba8UnormSrgb,
+        width: 16,
+        height: 16,
+        mip_level_count: 5,
+        swizzle: Swizzle::IDENTITY,
+    };
+    let red = [255, 0, 0, 255].repeat(16 * 16);
+    let green = [0, 255, 0, 255].repeat(8 * 8);
+    let levels = vec![&red[..], &green, &green[..64], &green[..16], &green[..4]];
+    let texture = Texture { desc, levels };
+    let leaks = [Environment, AnimeCharacter, Foliage].map(|family| {
+        let mut harness = Harness::new(settings(AmbientOcclusion::OFF));
+        harness.ambient = AmbientLight { sky: Vec3::ONE, ground: Vec3::ONE, intensity: 0.5 };
+        let map = GpuTexture::upload(&harness.gpu, &texture, "mips").expect("texture");
+        let base_color_map = Some(card_id());
+        let (mut vertices, indices) = tessellated(32, 0.09);
+        for row in vertices.as_chunks_mut::<33>().0 {
+            for vertex in row.iter_mut().skip(1).step_by(2) {
+                vertex.uv[0] = 1.0;
+            }
+        }
+        let part = (vertices, indices);
+        if family == Foliage {
+            harness.foliage(part, &leaves(0.0), Some(&map));
+        } else {
+            let material = if family == Environment {
+                harness.material_with_map(&EnvironmentMaterial { base_color_map, ..plain() }, Some(&map))
+            } else {
+                harness.material_with_map(
+                    &AnimeCharacterMaterial { base_color_map, ..character_material() },
+                    Some(&map),
+                )
+            };
+            let sheet = harness.mesh(&mesh(part), material);
+            harness.add(sheet);
+        }
+        let frame = harness.render();
+        assert!(frame.pixels.iter().filter(|p| p[1] > p[0]).count() > 1000, "{family:?}: missing green mips");
+        frame.pixels.iter().filter(|p| p[0] > p[1]).count()
+    });
+    assert_eq!(leaks, [0; 3], "environment, character, foliage");
 }

@@ -22,9 +22,9 @@
 //! determines retention even across clock changes. A session runs from the app's start to its quit, its kill
 //! or [`MAX_SECONDS`] of play. The oldest go once more than [`MAX_SESSIONS`] are there.
 //!
-//! - `session.ron`: a [`SessionDocument`] (version 3), rewritten whole at each keep. The build, device, crash capture,
+//! - `session.ron`: a [`SessionDocument`] (version 4), rewritten whole at each keep. The build, device, crash capture,
 //!   when it began, the seconds played as of this keep, how it ended (nothing for one still going or killed),
-//!   each run with its ticks, each mark, each settings file, each trip to the background, and how many rows
+//!   each run with its ticks and commands, each mark, settings file and trip to the background, and how many rows
 //!   `frames.csv` holds. Every `at` is seconds on the session's own clock: the frames' times summed, which
 //!   stops while the app is away. What the document doesn't count (a later keep's rows and records, written
 //!   before a kill stopped its document) a reader leaves out.
@@ -40,9 +40,9 @@
 //!   and writes them beside it ([`Kept::settle`]): `<scenario>-<n>.sreplay` and `checksums.<architecture>.txt`.
 //!   So `sapphire_replay check --dir runs/<n> --out <dir>` plays the run here and names the first tick where it
 //!   differs from the device's (`cargo xtask playtest pull` brings sessions back, settles them and does it). A
-//!   run that hasn't ended is kept as far as it had got at the last keep. A run with no ticks (the title's) is
-//!   kept nowhere. A session of version 1 (M4 F1) kept the `.sreplay` and the checksums itself, whole at every
-//!   keep, and reads as it is.
+//!   run that hasn't ended is kept as far as it had got at the last keep. Runs with neither ticks nor
+//!   commands (the title's) are omitted. A session of version 1 (M4 F1) kept the `.sreplay` and the
+//!   checksums itself, whole at every keep, and reads as it is.
 //!
 //! A mark is a run's number and a tick of it: replay the run's file to that tick to see the moment.
 //!
@@ -75,7 +75,7 @@ use std::time::Duration;
 pub use document::{Build, Device, Dropped, Ending, KeptRun, Mark, SessionDocument, SettingsKept};
 pub use frames::{FRAMES_HEADER, FrameRow, FramesError};
 pub use journal::JournalError;
-pub use kept::{Kept, ReadError, RunFiles};
+pub use kept::{Kept, ReadError, RunFiles, write_artifact};
 pub use report::{
     Check, Counts, Frames, IDLE_AFTER, MarkReport, Met, MetEnd, Part, REPORT_FILE, Report, ReportError,
     RunReport,

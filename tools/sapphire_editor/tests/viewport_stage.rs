@@ -340,7 +340,7 @@ fn the_portable_and_milestone_rgb_limits_are_distinct() {
         (24, 5, [false, false, false]),
     ] {
         let mut edited = Image { width: 10, pixels: vec![0; 400] };
-        for pixel in edited.pixels.chunks_exact_mut(4).take(changed) {
+        for pixel in edited.pixels.as_chunks_mut::<4>().0.iter_mut().take(changed) {
             pixel[2] = delta;
         }
         let (most, count, all) = differences(&plain, &edited, egui::Rect::ZERO, 1.0, 0);

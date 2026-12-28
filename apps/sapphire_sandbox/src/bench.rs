@@ -901,7 +901,7 @@ fn spin_insets(stage: &mut Stage, across: f32) {
     if across != 0.0
         && let Some(screen) = &mut stage.show.screen
     {
-        screen.turn_insets(across);
+        crate::screen::turn_preview(screen, across);
     }
 }
 

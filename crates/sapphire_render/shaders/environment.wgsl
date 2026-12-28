@@ -808,6 +808,10 @@ fn wet_albedo(albedo: vec3<f32>, soak: f32) -> vec3<f32> {
 
 @fragment
 fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
+    return shade_environment(in);
+}
+
+fn shade_environment(in: EnvironmentVaryings) -> vec4<f32> {
     let material = in.material;
     let modes = environment_materials[material].modes;
     let swizzles = environment_materials[material].swizzles;
@@ -955,7 +959,7 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
         // Its frosted rim along the bank (M6 H8a), by the body's own shore, which the renderer binds in the emission's
         // slot with its place in the block's emission: x and z of its corner, its width; 0 wide for none.
         let place = environment_materials[material].emission.xyz;
-        if place.z > 0.0 {
+        if place.z > 0.0 && dot(up, surface.view_dir) > 0.0 {
             let size = vec2<f32>(textureDimensions(emission_map));
             let at = (in.world_position.xz - place.xy) / (place.z * vec2<f32>(1.0, size.y / size.x));
             let shore = textureSampleLevel(emission_map, ramp_sampler, at, 0.0).g;

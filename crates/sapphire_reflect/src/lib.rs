@@ -7,10 +7,8 @@
 //!   true`, because the derive finds the crate by that name. Types are registered
 //!   explicitly; `bevy_reflect`'s automatic registration (`inventory`) is off, so what a
 //!   registry holds never depends on the linker.
-//! - Stable type names. A type that is serialized sets its path with `#[type_path =
-//!   "sapphire::<area>"]`, so moving or renaming the Rust type doesn't orphan data written
-//!   under the old name. [`stable_name`] reads it, and [`stable_hash`] turns it into the
-//!   64-bit ID that binary headers store.
+//! - Stable type names. [`stable_name`] reads the full name, and [`stable_hash`] turns it
+//!   into the 64-bit ID that binary headers store.
 //! - Schema versions and migrations: [`Versioned`].
 //!
 //! # Does not own
@@ -18,6 +16,26 @@
 //! - Formats and files: `sapphire_serialize` (RON documents, postcard saves, rkyv cooked
 //!   data).
 //! - ECS reflection (`ReflectComponent`, the inspector): with the debug overlay (M1 F5).
+//!
+//! # Moving or renaming a persisted type
+//!
+//! A `Camp` with `#[type_path = "sapphire::world"]` persists as `sapphire::world::Camp`.
+//! Moving it to a different module only requires keeping that attribute. Renaming the
+//! Rust type to `CampState` also requires preserving the original final name.
+//!
+//! ```
+//! use sapphire_reflect::{TypePath, stable_name};
+//!
+//! #[derive(TypePath)]
+//! #[type_path = "sapphire::world"]
+//! #[type_name = "Camp"]
+//! struct CampState { ticks: u32 }
+//!
+//! assert_eq!(stable_name::<CampState>(), "sapphire::world::Camp");
+//! ```
+//!
+//! Pin this literal in a test. Readers check type identity before running migrations,
+//! and the debug assertion in [`stable_name`] cannot tell that a name has changed.
 //!
 //! # Versions and migrations
 //!
@@ -132,7 +150,8 @@ where
     }
 }
 
-/// `T`'s stable name: its type path, which a serialized type sets with `#[type_path]`.
+/// The persisted path of `T`. Use `#[type_path]` for the namespace and `#[type_name]`
+/// for the original identifier when renaming a serialized type.
 ///
 /// # Panics
 ///

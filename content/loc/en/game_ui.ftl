@@ -272,6 +272,7 @@ photo-saved-none = The right stick or the wheel turns the camera.
 photo-saved-touch = Drag the view to turn the camera.
 photo-saved-saving = Saving the picture.
 photo-saved-done = Picture saved.
+photo-saved-private = Picture saved in the app only.
 photo-saved-failed = The picture couldn't be saved.
 
 dialogue-next = Next

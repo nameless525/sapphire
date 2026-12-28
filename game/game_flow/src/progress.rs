@@ -30,6 +30,7 @@ pub struct Progress {
     /// Where in it a run continued starts.
     pub start: ZoneStart,
     /// The story so far, including flags a newer registry no longer names, which stay in the file.
+    #[serde(deserialize_with = "sorted_flags")]
     pub flags: FlagValues,
     /// The look each playable kind wears (M6 W19), by the kind's ID and its variant's, a kind once, sorted by
     /// kind: a kind not here wears its own. A save read back is put in that order, the first of a kind listed
@@ -37,6 +38,13 @@ pub struct Progress {
     /// only, read by no step, so a run's checksum is the same whatever its kinds wear.
     #[serde(default, deserialize_with = "sorted_looks")]
     pub looks: Vec<(AssetId, AssetId)>,
+}
+
+/// The frame checks flags by binary search. Keep equal hashes in their original order for replay.
+fn sorted_flags<'de, D: serde::Deserializer<'de>>(data: D) -> Result<FlagValues, D::Error> {
+    let mut values = FlagValues::deserialize(data)?;
+    values.flags.sort_by_key(|&(hash, _)| hash);
+    Ok(values)
 }
 
 /// A save's `looks` as [`Progress::look`] finds them: sorted by kind, a kind once (the first listed).
@@ -68,6 +76,7 @@ mod v1 {
     pub(super) struct Progress {
         zone: AssetId,
         start: ZoneStart,
+        #[serde(deserialize_with = "super::sorted_flags")]
         flags: FlagValues,
     }
 
@@ -244,6 +253,37 @@ mod tests {
     }
 
     #[test]
+    fn a_continued_run_does_not_rewrite_an_unsorted_save() {
+        use sapphire_gameplay::replay::{LiveMoves, Recording, SCENARIOS, find_scenario};
+
+        let scenario = find_scenario(&SCENARIOS, "cart-yard").unwrap();
+        let names = [Name::new("one"), Name::new("two")];
+        let retired = Name::new("retired").as_u64();
+        let mut saved = Progress::new_game(WARD);
+        saved.flags.flags = vec![(names[0].as_u64(), 2), (names[1].as_u64(), 3), (retired, 4)];
+        saved.flags.flags.sort_by_key(|&(hash, _)| std::cmp::Reverse(hash));
+        let bytes = sapphire_serialize::to_save(&saved).unwrap();
+        let read: Progress = sapphire_serialize::from_save(&bytes).unwrap();
+        let start = read.run_start(WARD, &names).unwrap();
+        let recording =
+            Recording::starting_from(scenario, scenario.config, &LiveMoves::default(), &start, |_, _, _| {
+                Ok(())
+            })
+            .unwrap();
+        let sim = recording.simulation();
+        let zone = sim.zone().unwrap();
+        let start = sim.zone_start().unwrap();
+        assert!(!read.moved_on(zone, sim.flags()));
+        assert_eq!(read.after(&start, sim.flags()), None);
+        let mut changed = sim.flags().clone();
+        assert!(changed.set(names[0], 5));
+        assert!(read.moved_on(zone, &changed));
+        let next = read.after(&start, &changed).unwrap();
+        assert!(next.flags.flags.contains(&(retired, 4)));
+        assert!(!next.moved_on(zone, &changed));
+    }
+
+    #[test]
     fn a_save_comes_back_from_its_store_as_it_went() {
         let dir = std::env::temp_dir().join(format!("game_flow-progress-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -292,13 +332,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a directory of its own");
         let old = ProgressStore::<Old>::new(&dir, "progress", |path, bytes| std::fs::write(path, bytes));
-        let flags = FlagValues { flags: vec![(Name::new("ward_gate_answered").as_u64(), 1)] };
-        let saved = Old { zone: WARD, start: reached("court", &[COURT]), flags: flags.clone() };
+        let saved = Old {
+            zone: WARD,
+            start: reached("court", &[COURT]),
+            flags: FlagValues { flags: vec![(7, 3), (2, 1), (7, 2)] },
+        };
         old.write(&old.snapshot(&saved).expect("snapshots")).expect("writes");
         let store = progress_store(&dir, |path, bytes| std::fs::write(path, bytes));
         let loaded = store.load().expect("reads").expect("a save");
         std::fs::remove_dir_all(&dir).expect("cleans up");
         assert_eq!(loaded.upgraded_from, Some(1));
+        let flags = FlagValues { flags: vec![(2, 1), (7, 3), (7, 2)] };
         let expected = Progress { zone: WARD, start: reached("court", &[COURT]), flags, looks: Vec::new() };
         assert_eq!(loaded.value, expected);
         assert_eq!(loaded.value.look(HEROINE), None, "the heroine in her own look");

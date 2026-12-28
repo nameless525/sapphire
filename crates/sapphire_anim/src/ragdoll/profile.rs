@@ -358,8 +358,10 @@ impl RagdollProfile {
             profile.bodies.push(capsule(lower_legs[side], at(lower_legs[side]), at(feet[side]), 0.055, 3.5));
             let ankle = at(feet[side]);
             let toward = toes[side].map_or(Vec3::Z * (0.15 * size), |toes| (at(toes) - ankle) * 1.3);
-            let flat = unit(Vec3::new(toward.x, 0.0, toward.z)).unwrap_or(Vec3::Z);
-            let length = Vec3::new(toward.x, 0.0, toward.z).length();
+            // A toe directly below the ankle says as little about the sole as a missing toe.
+            let horizontal = Vec3::new(toward.x, 0.0, toward.z);
+            let (flat, length) =
+                unit(horizontal).map_or((Vec3::Z, 0.15 * size), |flat| (flat, horizontal.length()));
             profile.bodies.push(cuboid(
                 feet[side],
                 ankle + flat * (length * 0.4) - Vec3::Y * (0.03 * size),

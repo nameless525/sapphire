@@ -59,7 +59,7 @@ use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient};
 use super::{Figure, LOG_TARGET, Scene};
 use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation};
 use crate::anim_levels::{AnimLevels, AnimPace, LevelClock, LevelView, anim_levels};
-use crate::content::{Content, SourceRevision};
+use crate::content::{Content, MeshCopyRead, SourceRevision};
 use crate::extract::{RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev::FigureJoints;
 
@@ -292,6 +292,7 @@ struct Cast {
 struct Loading {
     ambient: Handle<Ambient>,
     meshes: Vec<(AssetId, Handle<Mesh>)>,
+    late_copy: Option<MeshCopyRead>,
     skeletons: Vec<Option<Handle<Skeleton>>>,
     graph: Option<Handle<GraphProgram>>,
     clips: Option<Vec<(AssetId, Handle<Clip>)>>,
@@ -334,7 +335,14 @@ fn ready<T: sapphire_assets::Asset>(content: &mut Content, handle: &Handle<T>) -
 impl Loading {
     fn start(content: &mut Content, id: AssetId, wait: &mut Wait<'_>) -> Result<Self, String> {
         let ambient = ask(content, id, wait)?;
-        Ok(Self { ambient, meshes: Vec::new(), skeletons: Vec::new(), graph: None, clips: None })
+        Ok(Self {
+            ambient,
+            meshes: Vec::new(),
+            late_copy: None,
+            skeletons: Vec::new(),
+            graph: None,
+            clips: None,
+        })
     }
 
     /// Takes the next steps that can be taken, and the cast once everything's in.
@@ -347,7 +355,7 @@ impl Loading {
             let graph = section.graph;
             let meshes: Vec<AssetId> = section.cast.iter().map(|member| member.mesh).collect();
             for &mesh in &meshes {
-                content.keep_mesh_copy(mesh);
+                content.register_mesh_copy(mesh);
             }
             for mesh in meshes {
                 let handle =
@@ -375,6 +383,12 @@ impl Loading {
                 continue;
             }
             if skeleton.is_none() {
+                if !content
+                    .finish_mesh_copy(*id, &mut self.late_copy, wait.is_some())
+                    .map_err(|error| format!("cast mesh {id}: {error}"))?
+                {
+                    return Ok(None);
+                }
                 let skin = content
                     .mesh_copy(*id)
                     .ok_or_else(|| format!("cast mesh {id} has no CPU copy"))?

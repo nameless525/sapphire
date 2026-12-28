@@ -31,10 +31,10 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use kira::clock::{ClockHandle, ClockSpeed, ClockTime};
+use kira::clock::{ClockHandle, ClockId, ClockSpeed, ClockTime};
 use kira::command::{CommandReader, CommandWriter, command_writer_and_reader};
 use kira::effect::compressor::CompressorBuilder;
 use kira::effect::eq_filter::{EqFilterBuilder, EqFilterKind};
@@ -138,9 +138,58 @@ struct MixTracks {
     master: TrackHandle,
 }
 
+/// The clock handle publishes ticks and fractions separately. Read both together from the
+/// renderer on the mix's master (even while the music bus is paused), then publish one value.
+#[derive(Clone)]
+struct BeatMeter {
+    clock: ClockId,
+    beats: Arc<AtomicU64>,
+}
+
+impl BeatMeter {
+    const STOPPED: u64 = (-1.0_f64).to_bits();
+    const RESET: u64 = (-2.0_f64).to_bits();
+
+    fn new(clock: ClockId) -> Self {
+        Self { clock, beats: Arc::new(AtomicU64::new(Self::STOPPED)) }
+    }
+
+    fn read(&self) -> Option<f64> {
+        let beats = f64::from_bits(self.beats.load(Ordering::Relaxed));
+        (beats >= 0.0).then_some(beats)
+    }
+
+    fn reset(&self) {
+        self.beats.store(Self::RESET, Ordering::Release);
+    }
+}
+
+impl Effect for BeatMeter {
+    fn on_start_processing(&mut self) {
+        // Kira starts the mix's effects before applying the clock commands. After this point,
+        // a new reset must silence this entire callback until the next one takes the command.
+        let _ = self.beats.compare_exchange(Self::RESET, Self::STOPPED, Ordering::Acquire, Ordering::Relaxed);
+    }
+
+    fn process(&mut self, _: &mut [Frame], _: f64, info: &Info<'_>) {
+        let old = self.beats.load(Ordering::Relaxed);
+        if old == Self::RESET {
+            return;
+        }
+        let now = info
+            .clock_info(self.clock)
+            .filter(|clock| clock.ticking)
+            .map_or(Self::STOPPED, |clock| (clock.time.ticks as f64 + clock.time.fraction).to_bits());
+        if old != now {
+            let _ = self.beats.compare_exchange(old, now, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+}
+
 /// The music: the clock its stems start on and their fades wait on, and the stems.
 struct Music {
     clock: ClockHandle,
+    meter: BeatMeter,
     /// Indexed by score position, including a hole for each stem the mixer refused.
     stems: Vec<Option<VoiceHandle>>,
     /// The streamed stems' streams, which the clock waits for (M6 U8b).
@@ -172,6 +221,7 @@ impl Music {
         self.readied.clear();
         self.readied_probes.clear();
         self.clock.stop();
+        self.meter.reset();
     }
 }
 
@@ -218,11 +268,12 @@ impl<O: Output> KiraBackend<O> {
             backend_settings: settings,
         })?;
         let room = Arc::new(RoomTap::new(INTERNAL_BUFFER_FRAMES));
-        let Some(mix) = build_mix(&mut manager, &Mix::plain(), &room, 2) else {
-            unreachable!("a new mixer has room for the plain mix")
-        };
         let Ok(clock) = manager.add_clock(ClockSpeed::TicksPerMinute(120.0)) else {
             unreachable!("a new mixer has room for a clock")
+        };
+        let meter = BeatMeter::new(clock.id());
+        let Some(mix) = build_mix(&mut manager, &Mix::plain(), &room, 2, &meter) else {
+            unreachable!("a new mixer has room for the plain mix")
         };
         Ok(Self {
             manager,
@@ -238,6 +289,7 @@ impl<O: Output> KiraBackend<O> {
             reverb_slots: 2,
             music: Music {
                 clock,
+                meter,
                 stems: Vec::with_capacity(MAX_STEMS),
                 probes: Vec::with_capacity(MAX_STEMS),
                 readied: Vec::with_capacity(MAX_STEMS),
@@ -331,6 +383,7 @@ fn build_mix<O: Output>(
     mix: &Mix,
     tap: &Arc<RoomTap>,
     slots: u8,
+    meter: &BeatMeter,
 ) -> Option<MixTracks> {
     let home = mix.profile(OutputProfile::Home);
     let home_db = mix.profiles[home].volume_db;
@@ -342,11 +395,12 @@ fn build_mix<O: Output>(
 
     let mut master =
         TrackBuilder::new().volume(Decibels(home_db)).sound_capacity(0).sub_track_capacity(Bus::ALL.len());
+    master.add_built_effect(Box::new(meter.clone()));
     let mut switches = Vec::new();
     for (place, profile) in mix.profiles.iter().enumerate() {
         for effect in &profile.effects {
             let on = Arc::new(AtomicBool::new(place == home));
-            master.add_built_effect(Box::new(Switched::new(build_effect(effect), Arc::clone(&on))));
+            master.add_built_effect(Box::new(Switched::new(effect, Arc::clone(&on))));
             switches.push((place, on));
         }
     }
@@ -432,8 +486,8 @@ fn build_effect(effect: &BusEffect) -> Box<dyn Effect> {
 }
 
 /// One of an output profile's effects on the master (M6 U2): in the signal while its profile plays, crossing
-/// over [`PROFILE_EASE_SECONDS`] each way, and out of it, unprocessed, otherwise. The dry signal it crosses
-/// from goes in a buffer made before the mixer runs.
+/// over [`PROFILE_EASE_SECONDS`] each way. A bypassed effect drains into the dry buffer on silence,
+/// then sleeps. The buffer is made before the mixer runs.
 struct Switched {
     inner: Box<dyn Effect>,
     on: Arc<AtomicBool>,
@@ -442,12 +496,28 @@ struct Switched {
     /// How far a frame moves `share`.
     step: f32,
     dry: Vec<Frame>,
+    drain_seconds: f64,
+    remaining: f64,
 }
 
 impl Switched {
-    fn new(inner: Box<dyn Effect>, on: Arc<AtomicBool>) -> Self {
+    fn new(effect: &BusEffect, on: Arc<AtomicBool>) -> Self {
         let share = if on.load(Ordering::Relaxed) { 1.0 } else { 0.0 };
-        Self { inner, on, share, step: 1.0, dry: Vec::new() }
+        // Sixteen release constants leave less than a millionth of a compressor's history.
+        // Allow long low-frequency resonances to die away in the filters too.
+        let drain_seconds = match *effect {
+            BusEffect::Compressor { release_ms, .. } => 16. * f64::from(release_ms) / 1000.,
+            _ => 10.,
+        };
+        Self {
+            inner: build_effect(effect),
+            on,
+            share,
+            step: 1.0,
+            dry: Vec::new(),
+            drain_seconds,
+            remaining: 0.,
+        }
     }
 
     fn ease_at(&mut self, sample_rate: u32) {
@@ -474,8 +544,16 @@ impl Effect for Switched {
     fn process(&mut self, input: &mut [Frame], dt: f64, info: &Info<'_>) {
         let target = if self.on.load(Ordering::Relaxed) { 1.0 } else { 0.0 };
         if target == 0.0 && self.share == 0.0 {
+            if self.remaining > 0.
+                && let Some(drain) = self.dry.get_mut(..input.len())
+            {
+                drain.fill(Frame::ZERO);
+                self.inner.process(drain, dt, info);
+                self.remaining -= dt * input.len() as f64;
+            }
             return;
         }
+        self.remaining = self.drain_seconds;
         // Wholly in, or a buffer longer than the one it was made for, which kira never gives.
         if (target == 1.0 && self.share == 1.0) || input.len() > self.dry.len() {
             self.share = target;
@@ -559,7 +637,9 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
     fn set_mix(&mut self, mix: &Mix) -> Result<(), MixRefused> {
         // Built first, so a mix there's no room for leaves the last one playing as it was. What plays on the last
         // mix's buses goes with them.
-        let Some(tracks) = build_mix(&mut self.manager, mix, &self.room, self.reverb_slots) else {
+        let Some(tracks) =
+            build_mix(&mut self.manager, mix, &self.room, self.reverb_slots, &self.music.meter)
+        else {
             tracing::error!(target: LOG_TARGET, "the mixer has no room for the mix, and keeps the last");
             return Err(MixRefused);
         };
@@ -865,11 +945,7 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
     }
 
     fn music_beats(&mut self) -> Option<f64> {
-        let clock = &self.music.clock;
-        clock.ticking().then(|| {
-            let time = clock.time();
-            time.ticks as f64 + time.fraction
-        })
+        self.music.meter.read()
     }
 
     fn suspend(&mut self) {
@@ -901,7 +977,7 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
     }
 
     fn decoded_bytes(&self) -> u64 {
-        self.decoded_bytes + self.streams().ring_bytes
+        self.decoded_bytes + self.streams.as_ref().map_or(0, Streams::ring_bytes)
     }
 
     fn streams(&self) -> StreamStats {
@@ -927,6 +1003,66 @@ mod tests {
     use crate::OfflineOutput;
 
     #[test]
+    fn a_reset_blocks_old_beat_publication_until_the_next_callback() {
+        let mut builder = kira::info::MockInfoBuilder::new();
+        let mut meter = BeatMeter::new(builder.add_clock(true, 3, 0.99));
+        let reader = meter.clone();
+        meter.on_start_processing();
+        meter.process(&mut [], 0., &builder.build());
+        assert_eq!(reader.read(), Some(3.99));
+        let mut next = kira::info::MockInfoBuilder::new();
+        assert_eq!(next.add_clock(true, 4, 0.01), meter.clock);
+        let info = next.build();
+        meter.process(&mut [], 0., &info);
+        assert_eq!(reader.read(), Some(4.01));
+        reader.reset();
+        meter.process(&mut [], 0., &info);
+        assert_eq!(reader.read(), None);
+        meter.on_start_processing();
+        let mut restart = kira::info::MockInfoBuilder::new();
+        assert_eq!(restart.add_clock(true, 0, 0.02), meter.clock);
+        meter.process(&mut [], 0., &restart.build());
+        assert_eq!(reader.read(), Some(0.02));
+    }
+
+    #[test]
+    fn only_an_accepted_mix_retires_the_music_and_returns_voice_slots() {
+        let sound = AssetId::from_bytes([7; 16]);
+        let mut backend = KiraBackend::<OfflineOutput>::new(48_000).unwrap();
+        backend
+            .add_sound(sound, &DecodedSound { sample_rate: 48_000, channels: 1, samples: vec![0.1; 8192] });
+        let slot = VoiceSlot(0);
+        let bus = BusId::category(Bus::Sfx);
+        let start = VoiceStart::once(VoiceParams::NEUTRAL, false);
+        backend.start_voice(slot, sound, bus, start).unwrap();
+        let stems = [StemStart { sound, gain_db: -6.0 }];
+        backend.load_music(120.0, &stems, Duration::ZERO).unwrap();
+        backend.play_music();
+        backend.ready_segment(&stems).unwrap();
+        backend.output_mut().render(256);
+        let mut occupied = Vec::new();
+        while let Ok(track) = backend.manager.add_send_track(SendTrackBuilder::new()) {
+            occupied.push(track);
+        }
+        assert!(backend.set_mix(&Mix::plain()).is_err());
+        backend.output_mut().render(256);
+        assert!(!backend.voice_finished(slot));
+        assert_eq!(backend.music.stems.len(), 1);
+        assert_eq!(backend.music.readied.len(), 1);
+        assert!(backend.music_beats().is_some());
+
+        drop(occupied);
+        backend.output_mut().render(256);
+        backend.set_mix(&Mix::plain()).unwrap();
+        backend.output_mut().render(256);
+        assert!(backend.voice_finished(slot));
+        assert!(backend.music.stems.is_empty() && backend.music.readied.is_empty());
+        assert!(backend.music_beats().is_none());
+        backend.start_voice(slot, sound, bus, start).unwrap();
+        assert!(!backend.voice_finished(slot));
+    }
+
+    #[test]
     fn a_refused_middle_stem_does_not_shift_later_fades() {
         let sound = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000a0");
         let mut backend = KiraBackend::<OfflineOutput>::new(48_000).expect("a mixer");
@@ -945,5 +1081,39 @@ mod tests {
         assert!(backend.output_mut().render(2048).iter().all(|&sample| sample == 0.0));
         backend.fade_stem(2, 0.0, 0, Duration::ZERO);
         assert!(backend.output_mut().render(2048).iter().any(|sample| sample.abs() > 0.01));
+    }
+
+    #[test]
+    fn a_bypassed_profile_releases_its_compressor() {
+        use kira::info::MockInfoBuilder;
+        let info = MockInfoBuilder::new().build();
+        let effect = BusEffect::Compressor {
+            threshold_db: -30.,
+            ratio: 8.,
+            attack_ms: 1.,
+            release_ms: 100.,
+            makeup_db: 0.,
+        };
+        let on = Arc::new(AtomicBool::new(true));
+        let mut switched = Switched::new(&effect, Arc::clone(&on));
+        switched.init(48_000, 128);
+        let block = |effect: &mut Switched, amplitude| {
+            let mut input = [Frame::new(amplitude, amplitude); 128];
+            effect.process(&mut input, 1. / 48_000., &info);
+            input[127].left
+        };
+        for _ in 0..40 {
+            block(&mut switched, 1.);
+        }
+        assert!(block(&mut switched, 1.) < 0.1);
+        on.store(false, Ordering::Relaxed);
+        for _ in 0..800 {
+            block(&mut switched, 0.);
+        }
+        assert!(switched.remaining <= 0.);
+        on.store(true, Ordering::Relaxed);
+        for _ in 0..40 {
+            assert!((block(&mut switched, 0.01) - 0.01).abs() < 1e-5);
+        }
     }
 }

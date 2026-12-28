@@ -587,8 +587,7 @@ fn ties_at_a_querys_limit_go_as_every_tie_does() {
     hits_first(&bodies, HitTarget::Body(BodyId(2)));
 }
 
-/// A move's reach goes four skins past its motion, and a surface exactly there is still past the
-/// motion: it goes the whole way, and nothing was hit.
+/// A surface several skins beyond the motion doesn't stop the body.
 #[test]
 fn a_surface_at_the_end_of_a_moves_reach_doesnt_stop_it() {
     let options = MoveOptions::default();
@@ -1073,6 +1072,68 @@ fn a_move_stops_a_skin_short_and_reports_the_wall() {
     assert_close(hit.point.x, 3.0);
     assert_close(hit.fraction, 0.249);
     assert!(!hit.started_overlapping);
+}
+
+#[test]
+fn shallow_motion_keeps_the_skin_without_reporting_an_overlap() {
+    for shape in [SPHERE, CAPSULE] {
+        let options = MoveOptions::default();
+        let sweep = |gap: f32, motion| {
+            let mut world = world(vec![WALL_X3(1)]);
+            let body = BodyDesc { shape, ..character(1, Vec3::X * (2.5 - gap)) };
+            world.add_body(body).expect("fits");
+            let outcome = world.move_and_collide(body.id, motion, &options).expect("moves");
+            assert!(!outcome.started_overlapping());
+            assert!(outcome.hits().iter().all(|hit| !hit.started_overlapping));
+            assert_close(outcome.moved.z, motion.z);
+            outcome
+        };
+        let motion = Vec3::new(0.1, 0.0, 0.99_f32.sqrt());
+        let shallow = sweep(0.105, motion);
+        assert_eq!(shallow.hits().len(), 1);
+        // Reach a 10 mm gap after 95 of the 100 mm of inward travel.
+        assert_close(shallow.hits()[0].fraction, 0.95);
+        assert_close(shallow.hits()[0].point.z, motion.z * 0.95);
+        assert_close(2.5 - shallow.position.x, options.skin);
+        assert_close(2.5 - sweep(0.105, Vec3::Z).position.x, 0.105);
+        // Starting partway into the margin can stop inward motion, never motion out or along.
+        assert_close(sweep(0.005, motion).moved.x, 0.0);
+        assert!(sweep(0.005, Vec3::Z).hits().is_empty());
+        assert!(sweep(0.005, -motion).hits().is_empty());
+    }
+}
+
+#[test]
+fn exact_contact_stays_a_touch_when_the_radius_plus_skin_rounds_up() {
+    // The capsule centre is 0.5 m from the wall. In f32, 0.6 - 0.5 > 0.1.
+    let mut world = world(vec![WALL_X3(1)]);
+    let body = character(1, Vec3::X * 2.5);
+    world.add_body(body).expect("fits");
+    let options = MoveOptions { skin: 0.1, ..Default::default() };
+    let outcome = world.move_and_collide(body.id, Vec3::X, &options).expect("moves");
+    assert!(!outcome.started_overlapping());
+    assert!(!outcome.hits()[0].started_overlapping);
+    assert_eq!(outcome.moved, Vec3::ZERO);
+}
+
+#[test]
+fn a_short_initial_gap_takes_time_even_at_a_shallow_angle() {
+    let (mut world, body) = moving_world(vec![WALL_X3(1)], Vec3::X * (2.49 - 4e-5));
+    let options = MoveOptions::default();
+    let motion = Vec3::new(0.01, 0.0, 1.0);
+    let outcome = world.move_and_collide(body, motion, &options).unwrap();
+    assert_close(outcome.hits()[0].fraction, 0.004);
+    assert_close(outcome.hits()[0].point.z, 0.004);
+    assert_close(outcome.moved.z, 1.0);
+}
+
+#[test]
+fn a_fast_nearly_head_on_move_keeps_its_tangent() {
+    let (mut world, body) = moving_world(vec![WALL_X3(1)], Vec3::X * 2.49);
+    let motion = Vec3::new(100_000.0, 0.0, 1.0);
+    let outcome = world.move_and_collide(body, motion, &MoveOptions::default()).unwrap();
+    assert_close(outcome.moved.x, 0.0);
+    assert_close(outcome.moved.z, 1.0);
 }
 
 #[test]

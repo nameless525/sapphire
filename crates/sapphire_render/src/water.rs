@@ -161,7 +161,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use sapphire_assets::material::{EnvironmentMaterial, Material, MaterialFamily, WaterMaterial, WaterParams};
 use sapphire_assets::texture::Swizzle;
-use sapphire_look::water::{MAX_WAVES, SWASH_LANDWARD, SeaState, ShoreTrain, info_placement};
+use sapphire_look::water::{MAX_WAVES, SWASH_LANDWARD, SeaState, ShoreTrain, checked_info_placement};
 use sapphire_rhi::wgpu;
 use sapphire_rhi::wgpu::util::DeviceExt;
 use serde::{Deserialize, Serialize};
@@ -748,6 +748,16 @@ pub struct WaterInfo<'a> {
     pub texels: &'a [InfoTexel],
     /// The body's fastest current, metres a second: 0 for still water, which draws no flow (M6 H3b).
     pub flow_scale: f32,
+}
+
+impl WaterInfo<'_> {
+    fn placement(&self) -> Result<[f32; 4], RenderError> {
+        if self.texels.len() as u64 != u64::from(self.width) * u64::from(self.height) {
+            return Err(RenderError::InvalidWater("its info texture's texels don't add up"));
+        }
+        checked_info_placement(self.origin, self.texel, self.width, self.height)
+            .ok_or(RenderError::InvalidWater("its info texture's placement isn't representable"))
+    }
 }
 
 /// One fall of a river as drawn (M6 H3b; `sapphire_zone::water::river::CookedFall`): where along the river its
@@ -2161,20 +2171,16 @@ impl Water {
         gpu: (&wgpu::Queue, &mut Materials, &[wgpu::BindGroupLayout]),
         sources: &ShaderSources,
     ) -> Result<WaterHandle, RenderError> {
+        let info = surface.info;
+        let placement = info.placement()?;
+        if !surface.indices.len().is_multiple_of(3) {
+            return Err(RenderError::InvalidWater("its indices don't add up"));
+        }
         let slot = self.free_slot(look.shown)?;
         let queue = gpu.0;
         self.default_material(gpu)?;
         if look.shown && !look.frozen {
             self.build(sources, BuildOn::ThisThread, WaterParts { bodies: true, sea: false });
-        }
-        let info = surface.info;
-        let texels = u64::from(info.width) * u64::from(info.height);
-        if info.width == 0
-            || info.height == 0
-            || info.texels.len() as u64 != texels
-            || !surface.indices.len().is_multiple_of(3)
-        {
-            return Err(RenderError::InvalidWater("its info texture's texels or its indices don't add up"));
         }
         let device = &self.builder.device;
         let vertices = buffer::filled(
@@ -2190,14 +2196,13 @@ impl Water {
             wgpu::BufferUsages::INDEX,
         );
         let texture = self.info_texture(queue, info.width, info.height, info.texels);
-        let placement = info_placement(info.origin, info.texel, info.width, info.height);
         let index_count = surface.indices.len() as u32;
         let mesh_bytes = (size_of_val(surface.vertices) + size_of_val(surface.indices)) as u64;
         let side = longest_edge(surface.vertices, surface.indices);
         Ok(self.place(
             slot,
             Surface::Mesh { vertices, indices, index_count, side },
-            (texture, placement, texels * size_of::<InfoTexel>() as u64, info.flow_scale),
+            (texture, placement, size_of_val(info.texels) as u64, info.flow_scale),
             (surface.bounds, mesh_bytes),
             look,
         ))
@@ -2218,15 +2223,10 @@ impl Water {
         if !height.is_finite() {
             return Err(RenderError::InvalidWater("the sea's height isn't finite"));
         }
-        let coast = coast.filter(|_| self.ocean.shore);
-        if let Some(info) = coast
-            && (info.width == 0
-                || info.height == 0
-                || info.texels.len() as u64 != u64::from(info.width) * u64::from(info.height)
-                || !(info.texel.is_finite() && info.texel > 0.0))
-        {
-            return Err(RenderError::InvalidWater("its coast's info texture's texels don't add up"));
-        }
+        let coast = coast
+            .filter(|_| self.ocean.shore)
+            .map(|info| info.placement().map(|placement| (info, placement)))
+            .transpose()?;
         let slot = self.free_slot(look.shown)?;
         let queue = gpu.0;
         self.default_material(gpu)?;
@@ -2235,9 +2235,9 @@ impl Water {
         // The coast's band, ringed by land on its landward side; or one texel of open sea over everything. The sea
         // never runs: no flow scale.
         let info = match coast {
-            Some(info) => (
+            Some((info, placement)) => (
                 self.info_texture(queue, info.width, info.height, info.texels),
-                info_placement(info.origin, info.texel, info.width, info.height),
+                placement,
                 size_of_val(info.texels) as u64,
                 0.0,
             ),
@@ -3240,6 +3240,23 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn water_uploads_check_the_placement_before_allocating() {
+        let info = WaterInfo {
+            origin: [1.0, 2.0],
+            texel: 2.0,
+            width: 2,
+            height: 1,
+            texels: &[[0; 8]; 2],
+            flow_scale: 0.0,
+        };
+        assert_eq!(info.placement().unwrap(), [1.0, 2.0, 0.25, 0.5]);
+        assert!(WaterInfo { origin: [f32::NAN, 0.0], ..info }.placement().is_err());
+        for texel in [0.0, f32::from_bits(1), f32::MAX] {
+            assert!(WaterInfo { texel, ..info }.placement().is_err());
+        }
+    }
+
     fn view() -> Mat4 {
         projection() * look_at_mat4(Vec3::new(0.0, 6.0, 0.0), Vec3::ZERO, Vec3::NEG_Z)
     }
@@ -3543,6 +3560,26 @@ mod tests {
             source.push_str(&text[start..end]);
         }
         source
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_still_reach_keeps_the_ribbons_direction_and_opposing_light_has_no_glint() {
+        let source = look_functions(&["water_river_direction", "water_glint_distribution", "water_ggx"]);
+        let results = shaders::evaluate_on_gpu(
+            &source,
+            None,
+            "vec4<f32>(water_river_direction(input.xy, vec2<f32>(input.z, 0.0), vec2<f32>(0.0, 1.0),
+                         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0)),
+                         water_glint_distribution(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, input.w, 0.0), 0.5),
+                         water_ggx(1.0, 0.5))",
+            &[[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, -1.0, 1.0], [0.0, -1.0, 1.0, 1.0]],
+        );
+        for (row, direction) in results.iter().zip([Vec2::X, Vec2::X, Vec2::NEG_Y]) {
+            assert!(Vec2::from_slice(row).abs_diff_eq(direction, 1e-5), "{row:?}");
+        }
+        assert_eq!(results[0][2], 0.0);
+        assert!((results[1][2] - results[1][3]).abs() < 1e-4);
     }
 
     #[test]

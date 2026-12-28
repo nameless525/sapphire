@@ -64,7 +64,7 @@
 //!   surfaces are. **Decision: line lists of the real vertex stages, on every device.** The
 //!   line fill mode (`POLYGON_MODE_LINE`) is missing on Vulkan devices without
 //!   `fillModeNonSolid` (many Android GPUs), and barycentric edges need `SHADER_BARYCENTRICS`
-//!   (Vulkan alone) or vertex pulling (the mesh pool's streams decoded a second way, the wind
+//!   (absent on some devices) or vertex pulling (the mesh pool's streams decoded a second way, the wind
 //!   and the eyes' drift written again). So a compute pass (`cs_debug_lines`) turns a copy of
 //!   the mesh pool's indices into each triangle's three edges, two indices each at twice the
 //!   triangle's position, and the replay draws every draw's range of them through copies of its
@@ -2577,17 +2577,22 @@ mod tests {
 
     #[test]
     fn the_values_codes_match_between_the_shaders() {
-        // `character_debug_values` writes them (character_surface.wgsl); `debug_view.wgsl`, which
-        // doesn't include that file, reads them.
-        let writer = Program::AnimeCharacter.files().last().expect("its own file last").compiled_in();
-        let reader = Program::DebugView.files().last().expect("its own file last").compiled_in();
+        // Check the programs as assembled. The surface and outline share character_debug_values,
+        // while the debug view reads those codes independently.
+        let sources = ShaderSources::compiled_in();
+        let writer = sources.program(Program::AnimeCharacter);
+        let outline = sources.program(Program::Outline);
+        let reader = sources.program(Program::DebugView);
         for constant in [
             "const DEBUG_DRAWN_SURFACE: f32 = 1.0;",
             "const DEBUG_DRAWN_LINE: f32 = 2.0;",
             "const DEBUG_TWO_BANDS: f32 = -1.0;",
             "const DEBUG_THREE_BANDS: f32 = -2.0;",
         ] {
-            assert!(writer.contains(constant) && reader.contains(constant), "{constant}");
+            assert!(
+                writer.contains(constant) && outline.contains(constant) && reader.contains(constant),
+                "{constant}"
+            );
         }
         assert!(writer.contains(&format!("const RAMP_ROWS: f32 = {:?};", ramp::ROWS as f32)));
         // Terrain's, from `fs_terrain_debug` (M6 W13b), past the characters' codes.

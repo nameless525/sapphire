@@ -38,7 +38,7 @@
 //!   below a `corner_hz`, swelling by `swell` once a bar, from a `seed`) or `Chirp` (a bird's quick upward
 //!   sweep from a note or a rest each beat, a scatterer's one-shot); for the weather (M6 W8b), `Thunder` (a
 //!   crack and a rolling rumble over the whole stem, from a `seed`, a lightning strike's one-shot). What rings
-//!   past the loop's end comes round at its start, so it loops with no seam but the codec's.
+//!   past a music loop's end comes round at its start. One-shots keep their tails at the end.
 //! - **A line** ([`Line`]) is a voice's shape with no words: the speaker's pitch in hertz, and
 //!   syllables, each a vowel (`A`, `E`, `I`, `O` or `U`, by its first two formants), how long it's
 //!   held, its pitch over the speaker's, and whether a consonant's burst leads it in. English lines are
@@ -47,7 +47,7 @@
 //!
 //! How each instrument and the voice sound (harmonics, envelopes, the drum kit, a bell's partials,
 //! formants) is code; what they play is the spec's. Every struct denies unknown fields, and a value
-//! that can't be played (a chord a bar short, a note past 127, a tempo whose beat isn't whole frames,
+//! that can't be played (a chord a bar short, a note above Nyquist, a tempo whose beat isn't whole frames,
 //! a seed of 0) fails naming its file and field. Every sound is normalized to the same peak, mono at
 //! [`SAMPLE_RATE`]. A stem's path ends in `.ogg` and a line's in `.wav`.
 //!
@@ -94,17 +94,22 @@ const PEAK: f32 = 0.7;
 pub struct Generated {
     pub path: String,
     pub samples: Vec<f32>,
-    /// Whether it's a stem, whose length is its bars'.
+    /// Whether the output loops at the exact end of its bars.
     pub looped: bool,
 }
 
 /// A spec's file, its samples made and normalized.
-pub fn generate(sound: &Sound) -> Generated {
+pub fn generate(sound: &Sound) -> Result<Generated, SpecError> {
+    sound.check().map_err(|(field, problem)| SpecError::Field {
+        path: sound.path.clone().into(),
+        field,
+        problem,
+    })?;
     let (samples, looped) = match &sound.sound {
-        Synth::Stem(stem) => (synth::stem(stem), true),
+        Synth::Stem(stem) => (synth::stem(stem), !matches!(stem.part, Part::Chirp(_) | Part::Thunder(_))),
         Synth::Line(line) => (synth::line(line), false),
     };
-    Generated { path: sound.path.clone(), samples: normalized(samples), looped }
+    Ok(Generated { path: sound.path.clone(), samples: normalized(samples), looped })
 }
 
 /// Every spec in `dir`, read and checked, with its file, by file name. Two specs writing one path is an
@@ -127,16 +132,16 @@ pub fn read_all(dir: &Path) -> Result<Vec<(PathBuf, Sound)>, SpecError> {
 
 impl Generated {
     /// The file's bytes. A stem's is its Ogg Vorbis stream, its serial [`serial_of`] its path, which must
-    /// decode to its bars to the frame, or this fails. A line's is its master, a WAV file of its samples as
+    /// decode to its bars to the frame for a loop. A line's is its master, a WAV file of its samples as
     /// made ([`wav::write_float`]), which `sapphire_pipeline vo` encodes (M6 U11).
     pub fn bytes(&self) -> anyhow::Result<Vec<u8>> {
-        if !self.looped {
-            return Ok(wav::write_float(SAMPLE_RATE, &self.samples));
+        if self.path.ends_with(".wav") {
+            return wav::write_float(SAMPLE_RATE, &self.samples);
         }
         let bytes = encode(&self.samples, SAMPLE_RATE, serial_of(&self.path))?;
         let frames = sapphire_assets::sound::decode_vorbis(&bytes)?.frames();
         anyhow::ensure!(
-            frames == self.samples.len(),
+            !self.looped || frames == self.samples.len(),
             "{} decodes to {frames} frames, not its {} frames of bars",
             self.path,
             self.samples.len()

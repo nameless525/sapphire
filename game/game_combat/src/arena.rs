@@ -1590,14 +1590,27 @@ impl ArenaActors {
         }
     }
 
-    fn follow_encounters(&mut self, simulation: &Simulation) {
+    fn follow_encounters(&mut self, simulation: &Simulation, cast: &[ActorId]) {
         let encounters = simulation.zone().map_or(&[][..], SimZone::encounters);
         self.has_encounters = !encounters.is_empty();
         let mut running =
             encounters.iter().filter(|e| e.phase() == sapphire_gameplay::EncounterPhase::Running);
         // The first authored spawner plays the lead. Don't guess when several rooms are active.
-        self.encounter_foe =
-            running.next().and_then(|e| e.fighters().next()).filter(|_| running.next().is_none());
+        self.encounter_foe = if let Some(lead) = running.next() {
+            lead.fighters().next().filter(|_| running.next().is_none())
+        } else if self.has_encounters
+            && let [_, opponent] = cast
+            && encounters.iter().all(|e| e.phase() == sapphire_gameplay::EncounterPhase::Cleared)
+            && let Some(player) = self.seen[0]
+            && let Some(foe) = self.place_of(*opponent).and_then(|slot| self.seen[slot])
+            && stands_against(&foe, player.fighter.faction())
+        {
+            // The court duel explicitly casts its own warrior in a ward with all rooms cleared.
+            // Resolve that actor by ID, even if defeated fighters still occupy earlier slots.
+            Some(*opponent)
+        } else {
+            None
+        };
     }
 
     pub(crate) fn stage_at(&mut self, fighter: usize, placed: Option<sapphire_sequencer::Placed>) {
@@ -1961,7 +1974,7 @@ impl ArenaActors {
                 camera.director.cut();
             }
         }
-        self.follow_encounters(simulation);
+        self.follow_encounters(simulation, cast);
         let shown = self.foe_to_show(started_over);
         came_in[1] = self.shown.zip(shown).is_some_and(|(was, is)| was != is);
         self.shown = shown;
@@ -2052,7 +2065,7 @@ impl ArenaActors {
             }
         }
         self.ground = ArenaGround::of_zone(ground, spawns).with_surfaces(surfaces).with_layers(layers);
-        self.follow_encounters(simulation);
+        self.follow_encounters(simulation, cast);
         self.shown = None;
         if let Some(camera) = &mut self.camera {
             camera.spawn_yaw = self.ground.spawns.player.yaw();
@@ -2191,9 +2204,7 @@ impl ArenaActors {
             // Input accumulates between presentations. A skipped surface frame still ends that
             // interval, or a held stick can apply seconds of motion on the first frame back.
             let Some(aspect) = aspect else {
-                camera.dt = 0.0;
-                camera.look = Vec2::ZERO;
-                camera.zoom = 0.0;
+                camera.discard_input();
                 return;
             };
             // A traversal mode's rig takes the view while it lasts, from the framing rigs.
@@ -2222,10 +2233,6 @@ impl ArenaActors {
             let mut view = world.resource_mut::<OrbitCamera>();
             view.set_pose(pose.eye, pose.rotation, pose.fov_y);
             view.set_shake(Vec3::ZERO, Vec3::ZERO);
-        } else if let Some(camera) = &mut self.camera {
-            // This frame had no drawable surface. A later frame gets its own elapsed
-            // time and input, even after a long stretch of skipped surface acquisitions.
-            camera.discard_input();
         }
     }
 

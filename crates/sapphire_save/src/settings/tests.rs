@@ -517,3 +517,18 @@ fn a_repair_rereads_after_a_writer_finishes_its_transaction() {
     assert_eq!(asides.len(), 1);
     assert_eq!(fs::read_to_string(dir.path().join(&asides[0])).expect("damaged aside"), damaged);
 }
+
+#[test]
+fn one_model_round_trips_through_each_store_in_its_own_encoding() {
+    let dir = TestDir::new("snapshot_types");
+    let settings = SettingsFile::new(dir.path(), "prefs", durable_replace);
+    let progress = crate::ProgressStore::new(dir.path(), "copy", durable_replace);
+    let value = Options { volume: 0.5, ..Options::default() };
+    let text = settings.snapshot(&value).unwrap();
+    let binary = progress.snapshot(&value).unwrap();
+    assert_ne!(text.as_bytes(), binary.as_bytes());
+    settings.write(&text).unwrap();
+    progress.write(&binary).unwrap();
+    assert_eq!(settings.load().value, value);
+    assert_eq!(progress.load().unwrap().unwrap().value, value);
+}

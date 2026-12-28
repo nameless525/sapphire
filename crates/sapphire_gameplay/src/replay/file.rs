@@ -499,7 +499,7 @@ impl Cursor {
 /// | 1 | the scenario name's length |
 /// | n | the scenario's name: `a-z`, `0-9`, `-`, `_` |
 /// | 4 + 1 | version 5 only: section layout (1 to 4) and setup (bit 0 configured, bit 1 lock-on level, bit 2 exact timing) |
-/// | 8 | version 5 only: cast digest |
+/// | 8 | version 5 only: digest of the starting cast and cleared encounters |
 /// | 4 | how many commands (layouts 2 to 4, never 0 in 2) |
 /// | 9 each | a command: its tick, 1 byte for its kind, 4 for its argument (likewise) |
 /// | 8 each | version 5 only: a row digest per targeting or assist command, in order |
@@ -746,8 +746,8 @@ impl Replay {
         self.identity.as_ref().is_some_and(|identity| identity.lock_on_level)
     }
 
-    /// Whether rises, rotational sweeps and path segment checks use the corrected rules.
-    /// Versions 1–4 retain the original step timing and path segment tests for playback
+    /// Whether rises, rotational sweeps, movement clearance and path segments use the corrected rules.
+    /// Versions 1–4 retain the original timing, sweeps and path segment tests for playback
     /// and continuation. Walking an existing route also retains the old search budget rules.
     #[must_use]
     pub fn exact_timing(&self) -> bool {

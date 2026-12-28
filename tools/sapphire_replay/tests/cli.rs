@@ -4,8 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use sapphire_gameplay::replay::{ARCHITECTURE, ChecksumFile, Recorder, Replay, checksums_file_name};
-use sapphire_gameplay::{ActorActions, Buttons};
+use sapphire_gameplay::replay::{
+    ARCHITECTURE, ChecksumFile, Recording, Replay, SCENARIOS, checksums_file_name, find_scenario,
+};
+use sapphire_gameplay::{ActorActions, ActorId, Buttons};
 
 /// A replay directory and an output directory of this test's own, gone when it ends.
 struct Suite(PathBuf);
@@ -148,9 +150,11 @@ fn a_failure_names_the_first_tick_that_differs() {
     suite.record("duel", "melee-sweep", 200);
     let path = suite.file("duel.sreplay");
     let original = Replay::decode(&fs::read(&path).expect("written")).expect("reads");
+    let scenario = find_scenario(&SCENARIOS, original.scenario()).expect("the recorded scenario");
+    assert!(original.exact_timing());
     for changed in [0_usize, 30, 59, 60, 119, 199] {
-        let mut recorder =
-            Recorder::new(original.scenario(), original.config(), original.tables_hash()).expect("good");
+        // Record under the same simulation rules as the CLI so only one action changes.
+        let mut recording = Recording::new(scenario, original.config()).expect("sets up");
         for (tick, mut actions) in original.actions().enumerate() {
             if tick == changed {
                 let (actor, was) = actions.iter().next().expect("the script moves everyone");
@@ -158,10 +162,11 @@ fn a_failure_names_the_first_tick_that_differs() {
                     .set(actor, ActorActions { buttons: was.buttons | Buttons::JUMP, ..was })
                     .expect("room");
             }
-            recorder.push(&actions).expect("short");
+            recording.step(&mut |_, _: &[ActorId]| actions).expect("short");
         }
-        fs::write(&path, recorder.finish().encode()).expect("writes");
-        let expected = format!("first differs at tick {}", changed + 1);
+        let (modified, _) = recording.finish();
+        fs::write(&path, modified.encode()).expect("writes");
+        let expected = format!("first differs at tick {}:", changed + 1);
         assert_fails_saying(&suite.check(&[]), &["duel", "diverged on", &expected]);
     }
 }
@@ -212,6 +217,15 @@ fn a_changed_move_hash_refuses_until_update_stamps_it() {
     assert_fails_saying(&suite.check(&[]), &["duel", "collision world changed", "re-record", "--update"]);
     assert_ne!(fs::read(&path).expect("there"), good, "a check leaves the file as it was");
 
+    let checksums = suite.this_architecture();
+    let before = fs::read(&checksums).unwrap();
+    let broken = suite.file("unreadable.sreplay");
+    fs::write(&broken, []).unwrap();
+    assert_fails_saying(&suite.check(&["--update"]), &["unreadable"]);
+    assert_eq!(fs::read(&path).unwrap(), replay.encode());
+    assert_eq!(fs::read(&checksums).unwrap(), before);
+    fs::remove_file(broken).unwrap();
+
     let output = suite.check(&["--update"]);
     assert_passes(&output);
     assert!(log(&output).contains("stamped the new move data's hash"), "{}", log(&output));
@@ -223,21 +237,20 @@ fn a_changed_move_hash_refuses_until_update_stamps_it() {
 #[test]
 fn an_unknown_legacy_setup_cannot_be_converted_into_a_plain_fight() {
     let suite = Suite::new("legacy");
-    suite.record("duel", "melee-play", 90);
-    let path = suite.file("duel.sreplay");
-    let good = Replay::decode(&fs::read(&path).unwrap()).unwrap();
-    let checksums = fs::read(suite.this_architecture()).unwrap();
-    let mut legacy = Recorder::new(good.scenario(), good.config(), good.tables_hash()).unwrap();
-    for actions in good.actions() {
-        legacy.push(&actions).unwrap();
-    }
-    let mut replay = legacy.finish();
-    fs::write(&path, replay.encode()).unwrap();
-    assert_passes(&suite.check(&[]));
-    replay.set_tables_hash(good.tables_hash() ^ 1);
+    // This recording predates setup markers. Its pinned trail uses the same historical rules.
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays");
+    let path = suite.file("melee-sweep.sreplay");
+    let original = fs::read(committed.join("melee-sweep.sreplay")).unwrap();
+    fs::write(&path, &original).unwrap();
+    let mut replay = Replay::decode(&original).unwrap();
+    assert!(!replay.recorded_plain() && !replay.exact_timing());
+    let checksums = fs::read(committed.join(checksums_file_name(ARCHITECTURE))).unwrap();
+    fs::write(suite.this_architecture(), &checksums).unwrap();
+    assert_passes(&suite.check(&["--replay", "melee-sweep"]));
+    replay.set_tables_hash(replay.tables_hash() ^ 1);
     let bytes = replay.encode();
     fs::write(&path, &bytes).unwrap();
-    assert_fails_saying(&suite.check(&["--update"]), &["original runtime setup"]);
+    assert_fails_saying(&suite.check(&["--replay", "melee-sweep", "--update"]), &["original runtime setup"]);
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert_eq!(fs::read(suite.this_architecture()).unwrap(), checksums);
 }
@@ -341,6 +354,30 @@ fn recording_into_a_checksum_file_that_doesnt_read_is_refused() {
 }
 
 #[test]
+fn command_and_name_errors_precede_shared_options() {
+    let suite = Suite::new("commands");
+    let output = Command::new(env!("CARGO_BIN_EXE_sapphire_replay")).arg("unknown").output().unwrap();
+    assert_fails_saying(&output, &["unknown command"]);
+    assert_fails_saying(&suite.run("record", &[]), &["record needs a name"]);
+    assert_fails_saying(
+        &suite.run("record", &["name", "--script", "--scenario", "melee"]),
+        &["--script needs a value"],
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unrepresentable_name_does_not_hide_valid_replays() {
+    use std::os::unix::ffi::OsStrExt;
+    let suite = Suite::new("raw_names");
+    let file = suite.dir().join(std::ffi::OsStr::from_bytes(b"bad\xff.sreplay"));
+    fs::write(file, []).unwrap();
+    suite.record("duel", "melee-play", 90);
+    assert_fails_saying(&suite.check(&[]), &["UTF-8", "ok duel"]);
+    assert_fails_saying(&suite.run("list", &[]), &["UTF-8", "duel:"]);
+}
+
+#[test]
 fn recording_refuses_what_it_cant_do() {
     let suite = Suite::new("refusals");
     suite.record("taken", "idle", 30);
@@ -435,7 +472,7 @@ fn the_committed_suite_reads() {
 
 #[test]
 fn pull_checks_only_the_document_even_with_partial_or_missing_journals() {
-    use sapphire_gameplay::replay::{Recording, SCENARIOS, find_script};
+    use sapphire_gameplay::replay::find_script;
     use sapphire_playtest::{About, Device, Disk, Session};
 
     struct Local;
@@ -483,6 +520,23 @@ fn pull_checks_only_the_document_even_with_partial_or_missing_journals() {
     assert_passes(&settle());
     fs::write(&document, both).unwrap();
     assert_passes(&settle());
+    assert_passes(&settle());
+    let report = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_sapphire_replay"))
+            .args(["report", "--session"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_passes(&output);
+        let saved = fs::read_to_string(path.join(sapphire_playtest::REPORT_FILE)).unwrap();
+        let report = sapphire_playtest::Report::from_ron(&saved).unwrap();
+        assert_eq!(report.to_text().as_bytes(), output.stdout);
+        report
+    };
+    assert!(report().runs.iter().all(|run| run.check == sapphire_playtest::Check::Same));
     fs::rename(path.join("runs/1"), path.join("withheld")).unwrap();
     assert_fails_saying(&settle(), &["run 1 doesn't read", "ok ", "1 of 2 committed runs failed"]);
+    let damaged = report();
+    assert!(matches!(damaged.runs[0].check, sapphire_playtest::Check::Unread { .. }));
+    assert_eq!(damaged.runs[1].check, sapphire_playtest::Check::Same);
 }

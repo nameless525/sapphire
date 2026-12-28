@@ -316,9 +316,8 @@ impl DodgeWindows {
             match self.told.iter().position(|(actor, ..)| *actor == foe.id) {
                 Some(index) if self.told[index] == strike => continue,
                 Some(index) => self.told[index] = strike,
-                None if self.told.len() < self.told.capacity() => self.told.push(strike),
-                // Past the pool it was sized for: announced every step rather than allocate.
-                None => {}
+                // At most one record per live foe. Reserving the pool avoids growth here.
+                None => self.told.push(strike),
             }
             fire(foe.id);
         }

@@ -216,12 +216,26 @@ fn a_character_walks_the_arena() {
     assert!(y_high < 2e-3, "{y_high}");
 
     // And round the ball, whose lower half overhangs the capsule's foot.
-    walker.run_to(0.05, -9.0, 400);
+    let start = Vec2::new(0.05, -9.0);
+    walker.run_to(start.x, start.y, 400);
+    // The run stops within 15 cm plus braking distance, wider than the
+    // intended 5 cm offset. Walk into line at up to 1 m/s, targeting
+    // half the remaining gap per tick (60 Hz, 4 m/s per unit of stick).
+    let ground = |feet: Vec3| Vec2::new(feet.x, feet.z);
+    for _ in 0..40 {
+        let remaining = start - ground(walker.feet());
+        walker.tick((remaining * 7.5).clamp_length_max(0.25), Buttons::NONE);
+    }
+    walker.ticks(Vec2::ZERO, 2);
+    assert!(ground(walker.feet()).distance(start) < 1e-3, "{}", walker.feet());
+    let mut closest = f32::INFINITY;
     let mut y_high = 0.0_f32;
     for _ in 0..120 {
         walker.tick(Vec2::Y, Buttons::NONE);
+        closest = closest.min(ground(walker.feet()).distance(Vec2::new(0.0, -5.0)));
         y_high = y_high.max(walker.feet().y);
     }
+    assert!((closest - (0.75 + REACH)).abs() < 1e-3, "ball contact at {closest}");
     println!("round the ball: reached {}, feet never over {y_high}", walker.feet());
     assert!(walker.feet().z > -3.5, "got round it: {}", walker.feet());
     assert!(y_high < 2e-3, "{y_high}");

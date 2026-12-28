@@ -23,12 +23,12 @@
 //! on drawing with the old ones, and swaps the new set in once it is complete (the
 //! `shader_builds` module, M1 A8 follow-up 2);
 //! [`Renderer::set_shader_sources`](crate::Renderer::set_shader_sources) does the same on the
-//! calling thread. Both check each program with naga ([`validate`]) the way wgpu compiles it,
-//! with no optional capabilities, so an error names the file and line it is in. Anything that
-//! fails keeps the pipelines the renderer has.
+//! calling thread. Both check each program with naga ([`validate`]) for the selected shader
+//! capabilities, so an error names the file and line it is in. A failed edit keeps the old pipelines.
 //!
 //! A new shader file joins [`ShaderFile`] (its name and its compiled-in text) and the programs
-//! that use it (`Program::files`); a new program also needs its pipelines' owner to build them
+//! that use it (`Program::listed` or `Program::opaque_entry`, joined by `ShaderSources::files_for`).
+//! A new program also needs its pipelines' owner to build it
 //! from [`ShaderSources`], to hand a rebuild of what it has built to `Renderer::shader_job` as
 //! an owned step a worker runs (`shader_builds::Step`), and to count what it has built in
 //! `Renderer::built`, as the mesh pipelines, the sky, post, temporal AA, the light clusters,
@@ -186,10 +186,14 @@ pub enum ShaderFile {
     Clouds,
     /// Shared mesh normal packing and the tangent frame used for outlines.
     Normals,
+    /// Single-sample opaque entry points on Metal with fragment barycentrics.
+    EnvironmentOpaque,
+    AnimeCharacterOpaque,
+    FoliageOpaque,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 63] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -250,6 +254,9 @@ impl ShaderFile {
         Self::SnowPress,
         Self::Clouds,
         Self::Normals,
+        Self::EnvironmentOpaque,
+        Self::AnimeCharacterOpaque,
+        Self::FoliageOpaque,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -315,6 +322,9 @@ impl ShaderFile {
             Self::SnowPress => "snow_press.wgsl",
             Self::Clouds => "clouds.wgsl",
             Self::Normals => "normals.wgsl",
+            Self::EnvironmentOpaque => "environment_opaque.wgsl",
+            Self::AnimeCharacterOpaque => "anime_character_opaque.wgsl",
+            Self::FoliageOpaque => "foliage_opaque.wgsl",
         }
     }
 
@@ -422,6 +432,9 @@ impl ShaderFile {
             Self::SnowPress => include_str!("../shaders/snow_press.wgsl"),
             Self::Clouds => include_str!("../shaders/clouds.wgsl"),
             Self::Normals => include_str!("../shaders/normals.wgsl"),
+            Self::EnvironmentOpaque => include_str!("../shaders/environment_opaque.wgsl"),
+            Self::AnimeCharacterOpaque => include_str!("../shaders/anime_character_opaque.wgsl"),
+            Self::FoliageOpaque => include_str!("../shaders/foliage_opaque.wgsl"),
         }
     }
 
@@ -634,7 +647,7 @@ impl Program {
 
     /// Its files, in order, joined as [`ShaderFile::includes`] says: `clouds.wgsl` right after `frame.wgsl`
     /// wherever a program lists it (M6 V16), so no list can leave out the storm deck `frame.wgsl` reads. The
-    /// renderer builds from [`Self::files_reading`]; tests read this.
+    /// renderer builds from [`ShaderSources::files_for`]. Tests read this.
     #[cfg(test)]
     pub(crate) fn files(self) -> Vec<ShaderFile> {
         self.files_reading(ProbeRead::Faces)
@@ -644,6 +657,15 @@ impl Program {
     /// reads them as faces, which every device can.
     pub(crate) fn files_reading(self, read: ProbeRead) -> Vec<ShaderFile> {
         ShaderFile::included(self.listed(), read)
+    }
+
+    fn opaque_entry(self) -> Option<ShaderFile> {
+        match self {
+            Self::Environment => Some(ShaderFile::EnvironmentOpaque),
+            Self::AnimeCharacter => Some(ShaderFile::AnimeCharacterOpaque),
+            Self::Foliage => Some(ShaderFile::FoliageOpaque),
+            _ => None,
+        }
     }
 
     /// Its module's label.
@@ -719,6 +741,7 @@ pub struct ShaderSources {
     /// How the programs that read reflection probes read their cubes: the device's choice, which a renderer
     /// stamps on the sources it's given ([`Self::reading`]). Not compared: it's the device's, not the text's.
     read: ProbeRead,
+    barycentrics: bool,
 }
 
 /// What a program's half type, `h16`, is (M6 P7): the file first in each program that names it, chosen when the
@@ -799,7 +822,14 @@ impl ShaderSources {
         Self {
             files: ShaderFile::ALL.map(|file| Cow::Borrowed(file.compiled_in())),
             read: ProbeRead::default(),
+            barycentrics: false,
         }
+    }
+
+    /// Select the device's shader interfaces again on every live edit.
+    pub(crate) fn for_device(mut self, read: ProbeRead, device: &wgpu::Device) -> Self {
+        self.barycentrics = device.features().contains(wgpu::Features::SHADER_BARYCENTRICS);
+        self.reading(read)
     }
 
     /// These sources, assembled for a device that reads reflection probes as `read` says.
@@ -829,6 +859,14 @@ impl ShaderSources {
         ShaderFile::ALL.into_iter().all(|file| self.get(file) == file.compiled_in())
     }
 
+    fn files_for(&self, program: Program) -> Vec<ShaderFile> {
+        let mut files = program.files_reading(self.read);
+        if self.barycentrics {
+            files.extend(program.opaque_entry());
+        }
+        files
+    }
+
     /// The source of `program` in full precision: its files, joined by newlines.
     #[cfg(test)]
     pub(crate) fn program(&self, program: Program) -> String {
@@ -838,7 +876,7 @@ impl ShaderSources {
     /// The source of `program` built at `precision` (M6 P7): its files, the half type's as `precision` says,
     /// joined by newlines.
     pub(crate) fn program_at(&self, program: Program, precision: Precision) -> String {
-        let files = program.files_reading(self.read);
+        let files = self.files_for(program);
         let mut source = String::with_capacity(files.iter().map(|&file| self.get(file).len() + 1).sum());
         for (index, &file) in files.iter().enumerate() {
             if index > 0 {
@@ -851,7 +889,7 @@ impl ShaderSources {
 
     /// Whether any file used by a supported precision of `program` differs from `other`.
     pub(crate) fn differs(&self, other: &Self, program: Program) -> bool {
-        program.files_reading(self.read).iter().any(|&file| {
+        self.files_for(program).iter().any(|&file| {
             self.get(file) != other.get(file)
                 || (file == ShaderFile::PrecisionFull
                     && Program::HALF.contains(&program)
@@ -861,7 +899,7 @@ impl ShaderSources {
 
     /// The file and line (1-based) of line `line` of `program`'s source at `precision`, which joins its files.
     fn locate(&self, program: Program, precision: Precision, line: u32) -> (ShaderFile, u32) {
-        let listed = program.files_reading(self.read);
+        let listed = self.files_for(program);
         let mut files = listed.iter().map(|&file| precision.file(file));
         let mut first = 1;
         for file in files.clone() {
@@ -899,11 +937,9 @@ pub enum ShaderError {
     Pipeline { programs: String, message: String },
 }
 
-/// Checks `program`'s source in `sources` as wgpu will compile it, with naga and no optional
-/// capabilities (every shader must run on every supported device) but the cube arrays of sources that read
-/// reflection probes through them ([`ProbeRead`]), and returns the module. A program built in half where a
-/// renderer takes it ([`Program::HALF`], M6 P7) is checked in half too, with `shader_f16`, so an edit that only
-/// one precision refuses is refused whichever a renderer builds.
+/// Checks the assembled source with naga, enabling cube arrays and fragment barycentrics
+/// only where the device's sources use them. Programs in [`Program::HALF`] must also validate
+/// with `shader_f16`, so an edit refused in either precision fails whichever a renderer builds.
 pub(crate) fn validate(program: Program, sources: &ShaderSources) -> Result<naga::Module, ShaderError> {
     let module = validate_at(program, sources, Precision::Full)?;
     if Program::HALF.contains(&program) {
@@ -933,6 +969,9 @@ pub(crate) fn validate_at(
         ProbeRead::Faces => naga::valid::Capabilities::empty(),
         ProbeRead::CubeArray => naga::valid::Capabilities::CUBE_ARRAY_TEXTURES,
     };
+    if sources.barycentrics {
+        capabilities |= naga::valid::Capabilities::SHADER_BARYCENTRICS;
+    }
     if precision == Precision::Half {
         capabilities |= naga::valid::Capabilities::SHADER_FLOAT16;
     }
@@ -1859,9 +1898,10 @@ mod tests {
             let reads = [ProbeRead::Faces, ProbeRead::CubeArray];
             let at = [Precision::Full, Precision::Half];
             let used = |program: &Program| {
-                reads.iter().any(|&read| {
-                    program.files_reading(read).iter().any(|&f| at.map(|at| at.file(f)).contains(&file))
-                })
+                program.opaque_entry() == Some(file)
+                    || reads.iter().any(|&read| {
+                        program.files_reading(read).iter().any(|&f| at.map(|at| at.file(f)).contains(&file))
+                    })
             };
             assert!(Program::ALL.iter().any(used), "{file}");
             assert_eq!(ShaderFile::from_file_name(file.file_name()), Some(file));
@@ -1879,6 +1919,19 @@ mod tests {
                 }
             }
             assert_eq!(program.files_reading(ProbeRead::CubeArray), expected, "{program:?}");
+        }
+    }
+
+    #[test]
+    fn opaque_entry_edits_rebuild_only_the_program_that_uses_them() {
+        for barycentrics in [false, true] {
+            let original = ShaderSources { barycentrics, ..ShaderSources::compiled_in() };
+            let mut edited = original.clone();
+            edited.set(ShaderFile::EnvironmentOpaque, "// changed");
+            for program in Program::ALL {
+                let changed = barycentrics && program == Program::Environment;
+                assert_eq!(edited.differs(&original, program), changed, "{program:?}");
+            }
         }
     }
 
@@ -2162,6 +2215,12 @@ mod tests {
                     }
                     let module = validate_at(program, &sources, precision).unwrap();
                     check_entries(program, &module, entries).unwrap();
+                    if program.opaque_entry().is_some() {
+                        let mut metal = sources.clone();
+                        metal.barycentrics = true;
+                        let module = validate_at(program, &metal, precision).unwrap();
+                        check_entries(program, &module, &[entries, &["fs_opaque"]].concat()).unwrap();
+                    }
                 }
             }
         }
@@ -3070,10 +3129,14 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
 
     #[test]
     fn wgsl_material_constants_match_rust() {
+        use sapphire_assets::material::swizzle_code;
+        use sapphire_assets::texture::Swizzle;
+
         use crate::pipelines::material_binding;
         type M = AnimeCharacterMaterial;
         type P = AnimeCharacterParams;
         let character = validate(Program::AnimeCharacter);
+        assert_eq!(wgsl_u32(&character, "SWIZZLE_IDENTITY"), swizzle_code(Swizzle::IDENTITY));
         let slots = [
             ("CHARACTER_BASE_COLOR", M::BASE_COLOR),
             ("CHARACTER_CONTROL", M::CONTROL),

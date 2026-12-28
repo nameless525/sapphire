@@ -67,11 +67,36 @@ fn marks() -> Vec<Mark> {
 fn marks_fired(name: &str, also: &str) -> (Vec<(u64, Name, ActorId)>, Vec<u64>) {
     let mut fight = Fight::new(name);
     let mut marks = CueMarks::default();
+    marks.reserve_actors(fight.player.replay().config().max_actors as usize);
+    let mut unprepared = CueMarks::default();
+    let mut announced = Vec::new();
     let (mut fired, mut seen) = (Vec::new(), Vec::new());
     while fight.player.step() {
         let sim = fight.player.simulation();
         let tick = sim.tick();
-        marks.read(sim, fight.player.cast().first().copied(), |cue, actor| fired.push((tick, cue, actor)));
+        let player = fight.player.cast().first().map(|&id| sim.party().on_field(id));
+        let before = fired.len();
+        marks.read(sim, player, |cue, actor| {
+            if cue == Name::new(DODGE_WINDOW) {
+                let current = sim.actor(actor).unwrap().moves.current.unwrap();
+                let mv = sim.move_library().get(current.at).unwrap();
+                let start = mv
+                    .hitboxes
+                    .iter()
+                    .filter(|hit| hit.attack.is_some())
+                    .map(|hit| hit.span.start().as_subticks())
+                    .filter(|&at| at > current.elapsed.as_subticks())
+                    .min()
+                    .unwrap();
+                let strike = (actor, current.serial, start);
+                assert!(!announced.contains(&strike), "announced twice: {strike:?}");
+                announced.push(strike);
+            }
+            fired.push((tick, cue, actor));
+        });
+        let mut other = Vec::new();
+        unprepared.read(sim, player, |cue, actor| other.push((tick, cue, actor)));
+        assert_eq!(&fired[before..], other);
         seen.extend(sim.cues().filter(|cue| cue.cue == Name::new(also)).map(|_| tick));
     }
     (fired, seen)
@@ -170,7 +195,7 @@ fn a_named_phase_is_marked_on_the_enemy_that_crossed_it() {
 }
 
 /// Every perfect dodge in the recording that dodges and counters had its window marked first, at most a
-/// second before, and no strike is announced twice on one step.
+/// second before, and no strike is announced twice across steps.
 #[test]
 fn every_perfect_dodge_had_its_window_marked_first() {
     let (fired, perfect) = marks_fired("dodge-counter", "perfect_dodge");
@@ -183,4 +208,24 @@ fn every_perfect_dodge_had_its_window_marked_first() {
     for pair in windows.windows(2) {
         assert!(pair[0].0 != pair[1].0 || pair[0].2 != pair[1].2, "announced twice: {pair:?}");
     }
+}
+
+#[test]
+fn restarting_a_party_replay_resets_the_dispatcher_with_the_marks() {
+    let mut fight = Fight::new("party-swap");
+    let first = fight.player.cast()[0];
+    assert!(fight.step().is_some());
+    let initial = fight.cues.stats().cues;
+    while fight.step().is_some() {
+        if fight.player.simulation().party().on_field(first) != first {
+            break;
+        }
+    }
+    assert_ne!(fight.player.simulation().party().on_field(first), first);
+    fight.cues.queue_flat_sound(sapphire_assets::AssetId::from_bytes([1; 16]));
+    let before = fight.cues.stats().cues;
+    fight.restart("party-swap");
+    assert!(fight.cues.sounds().is_empty());
+    assert!(fight.step().is_some());
+    assert_eq!(fight.cues.stats().cues - before, initial);
 }

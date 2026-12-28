@@ -131,8 +131,8 @@
 //!   every ray (the shader's `fog_volume_reached`, `reaches` on the CPU): a box's sphere about its half-diagonal,
 //!   grown by [`REACH_RADIUS`] of its square and [`REACH_DISTANCE`] of the eye's distance squared to its centre; an
 //!   ellipsoid's unit sphere in its own frame, grown by [`REACH_RADIUS`] and [`REACH_SCALED`] of the eye's distance
-//!   squared there, since the quadratic cancels for a thin one seen along its thin axis from afar, past any margin
-//!   the eye's distance alone gives; and a ray through one of the main view's own pixels (`fog_pixel_ray`:
+//!   squared there, to cover rounding even for a thin one seen along its thin axis from afar.
+//!   A ray through one of the main view's own pixels (`fog_pixel_ray`:
 //!   `fogged_pixel` and `fogged_sky`, the fog cards, the water's surface and its caustics) takes only the volumes whose sphere
 //!   (`reach_squared`, holding every ray the first test lets through) the view's frustum leaves in, by its four sides out by `view_cull::PAD_PIXELS` and a pixel for temporal
 //!   AA's jitter, from the eye and with no far plane (`GpuFogVolumes::seen`, a bit each in the main view's
@@ -300,10 +300,8 @@ pub const REACH_RADIUS: f32 = 1.0 + 1.0 / 64.0;
 pub const REACH_DISTANCE: f32 = 1.0 / 1024.0;
 
 /// And, for an ellipsoid, as a share of the eye's distance squared to its centre in its own frame
-/// (`FOG_VOLUME_REACH_SCALED`), where it is the unit sphere: the shader's quadratic, `b² − a(c − 1)`, cancels when
-/// the eye stands far off against the ellipsoid's extent along the look (a thin one seen along its thin axis), off
-/// by under 17 · 2⁻²⁴ of `a · c`, so a ray within `1 + 17 · 2⁻²⁴ · c` of its centre squared may take a path through
-/// it. This is 15 times that share, whatever the aspect.
+/// (`FOG_VOLUME_REACH_SCALED`), where it is the unit sphere. Keep the original conservative margin
+/// even though the intersection now measures the nearest point in that same frame.
 pub const REACH_SCALED: f32 = 1.0 / 65536.0;
 
 /// The volume's frame (M6 W28b, `fog_volume_frame` in `frame.wgsl`, written as it is): the eye's place and a ray's
@@ -1459,9 +1457,8 @@ mod tests {
     /// [`reaches`] turns away takes a depth of exactly 0 through the shape, as the shader's sum takes
     /// `fog_volume_over`'s 0, and every ray that takes a path passes within the view's sphere (`reach_squared`); for a
     /// turned box and ellipsoid, a thin one, the nature valley's mist, flat and wide, and hard-edged discs a quarter
-    /// metre, five centimetres and a millimetre thick (the least extent) seen along their thin axis from afar, where
-    /// the model's quadratic cancels and rays well past the disc's rim take a path. A sphere grown by the eye's distance
-    /// alone turns some of those away; rays just inside each shape's silhouette both reach and fog.
+    /// metre, five centimetres and a millimetre thick (the least extent) seen along their thin axis from afar.
+    /// The discs used to fog rays well past their rims when the quadratic lost the radius to rounding.
     #[test]
     fn a_ray_skips_only_the_fog_volumes_it_takes_no_path_through() {
         let hard = |center: Vec3, radii: Vec3| FogVolume {
@@ -1511,7 +1508,7 @@ mod tests {
                 center + Vec3::new(0.5, 1500.0, 0.25),
             ] {
                 let reach = reach_squared(slot, eye);
-                // The sphere about the shape grown by the eye's distance alone, which the thin discs outrun.
+                // An independent bound for the thin discs, grown by the eye's world distance alone.
                 let offset = center - eye;
                 let by_distance =
                     extents.max_element().powi(2) * REACH_RADIUS + offset.length_squared() * REACH_DISTANCE;
@@ -1548,7 +1545,7 @@ mod tests {
             }
         }
         assert!(skipped > 20_000 && fogged > 20_000, "{skipped} skipped, {fogged} fogged");
-        assert!(short > 0, "the thin discs' rays past the distance's sphere that take a path");
+        assert_eq!(short, 0, "a thin disc fogged rays outside its bounding sphere");
         // The margin is small for volumes near the eye: their squares within 4% of their bounding spheres'.
         let eye = Vec3::new(0.0, 2.0, 0.0);
         for (slot, bounding) in [(0, 6.0f32 * 6.0 + 2.0 * 2.0 + 9.0 * 9.0), (1, 8.0 * 8.0)] {

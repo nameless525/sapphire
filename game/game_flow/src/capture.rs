@@ -83,7 +83,8 @@ pub struct GameCapture {
     /// [`shadow_cache`](Self::shadow_cache), a capture that boots refuses it.
     pub spring_wind: Option<bool>,
     /// Whether photo mode opens over the fight [`PHOTO_LEAD`] frames before the last, as the pause's row opens
-    /// it (M6 W18): the last frame shows its screen over the paused fight. A capture saves no picture.
+    /// it (M6 W18). With [`at_tick`](Self::at_tick) those extra frames run paused at the marked tick.
+    /// A capture saves no picture itself. A caller can take one via [`capture_with`].
     pub photo: bool,
 }
 
@@ -181,6 +182,10 @@ pub fn capture_timed(
         // A booted game's play waits on its title for what its fades draw through (M4 C7), as a player's does.
         while stage.show.play_waits() {
             stage.skip_capture_frame(1.0);
+            stage.check_gpu()?;
+            if stage.show.play_waits() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         stage.show.choose_unattended(command)?;
     }
@@ -202,10 +207,29 @@ pub fn capture_timed(
     let reached = |stage: &Stage<GameShow>| {
         capture.at_tick.is_some_and(|tick| run_tick(stage).is_some_and(|now| now >= tick))
     };
-    for frame_at in 1..capture.ticks {
-        if reached(&stage) {
-            break;
-        }
+    // Fixed-length captures step their last frame at readback. A marked run may take every
+    // allowed step to reach its tick, then holds there for the photo screen's entrance.
+    let ticks = u64::from(capture.ticks);
+    let mut paused_frames = 0;
+    for frame_at in 1_u64.. {
+        let at_mark = reached(&stage);
+        let open_photo = if at_mark {
+            if !capture.photo || paused_frames == PHOTO_LEAD {
+                break;
+            }
+            paused_frames += 1;
+            paused_frames == 1
+        } else if capture.at_tick.is_some() {
+            if frame_at > ticks {
+                break;
+            }
+            false
+        } else {
+            if frame_at >= ticks {
+                break;
+            }
+            capture.photo && ticks - frame_at == u64::from(PHOTO_LEAD)
+        };
         let timer = Stopwatch::start();
         now += frame;
         let at = Timestamp::from_nanos(now.as_nanos() as u64);
@@ -216,7 +240,7 @@ pub fn capture_timed(
             stage.show.handle_event(&forward_key(now, true));
             held = true;
         }
-        if capture.photo && capture.ticks.checked_sub(PHOTO_LEAD) == Some(frame_at) {
+        if open_photo {
             stage.show.open_photo_mode();
         }
         // What a window's `read_input` does after the menus and the press: the HUD follows the fight.
@@ -228,13 +252,13 @@ pub fn capture_timed(
             tracing::info!(target: LOG_TARGET, frame = frame_at, "walked into a timeline");
         }
         // A pause steps nothing, as a window's frame advances no steps in one: photo mode's is (M6 W18).
-        if !stage.show.controls.is_paused() {
+        if !at_mark && !stage.show.controls.is_paused() {
             stage.step();
         }
         stage.show.drive_view(frame);
         let whole = match capture.at_tick {
-            Some(tick) => run_tick(&stage).is_some_and(|now| now + AT_TICK_LEAD >= tick),
-            None => frame_at >= capture.draw_from,
+            Some(tick) => run_tick(&stage).is_some_and(|now| now.saturating_add(AT_TICK_LEAD) >= tick),
+            None => frame_at >= u64::from(capture.draw_from),
         };
         let into = if whole { &view } else { &small };
         crate::photo::follow_photo(&mut stage, 1.0, None);

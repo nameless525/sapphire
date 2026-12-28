@@ -1262,7 +1262,11 @@ fn closing_a_zone_clears_its_prints() {
     let mut content = content_over_room(&RoomLook::default());
     let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
     scene.zone_air.prints = true;
-    let grass = sapphire_zone::Ground { name: sapphire_core::Name::new("grass"), print: Some(GRASS_PRINT) };
+    let grass = sapphire_zone::Ground {
+        terrain: false,
+        name: sapphire_core::Name::new("grass"),
+        print: Some(GRASS_PRINT),
+    };
     let footfall = Footfall::on(Some(&grass), Vec3::new(0.5, 0.0, -1.0), 0.0, Vec3::Y).expect("a print");
     scene.offer_footfall(footfall);
     assert_eq!(scene.frame_packet(1.0, Some((1, 1)), &mut ()).stamps.len(), 1);
@@ -2028,7 +2032,7 @@ fn water_draw_slots_are_per_zone_during_a_trip() {
             ponds.push((volume, id));
         }
         ponds.sort_by_key(|(volume, _)| volume.id);
-        let exits = [room ^ 1, room ^ 2].map(|next| CookedExit {
+        let mut exits = [room ^ 1, room ^ 2].map(|next| CookedExit {
             id: exit_to(next),
             name: format!("to_room_{next}"),
             to: SyntheticZone::room_id(next),
@@ -2036,6 +2040,7 @@ fn water_draw_slots_are_per_zone_during_a_trip() {
             arrive: 0,
             prefetch: true,
         });
+        exits.sort_unstable_by_key(|exit| exit.id);
         let bytes = SMALL
             .dressed_zone_pack(room, exits.to_vec(), assets, |zone| {
                 for (volume, id) in ponds {
@@ -2233,6 +2238,28 @@ fn a_layout_releases_its_mesh_with_the_last_placement() {
     assert_eq!(layout.spawned, 0, "the failed mount left the placement in place");
     scene.lay_out_zone(content, &pack, &[], renderer, gpu).unwrap();
     assert!(content.streaming_parts().0.unload(item.mesh));
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_failed_layout_keeps_the_previous_world_until_the_editor_leaves_it() {
+    let looks = [RoomLook { water: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    let Walk { scene, content, renderer, gpu, .. } = &mut walk;
+    let item = LaidOut { mesh: SyntheticZone::room_instance_mesh(0), transform: Mat4::IDENTITY };
+    let layout = scene.lay_out_whole_zone(content, &room_pack(0), &[item], renderer, gpu).unwrap();
+    assert!(layout.missing.is_empty());
+    assert!(scene.lay_out_whole_zone(content, "absent", &[], renderer, gpu).is_err());
+    walk.frame();
+    assert_eq!(walk.renderer.stats().water.shown, 1);
+    assert_eq!(walk.scene.water_twin().bodies().len(), 1);
+    assert!(!walk.content.streaming_parts().0.unload(item.mesh));
+    walk.scene.close_whole_layout(&mut walk.content);
+    assert!(walk.content.water_bodies().is_empty());
+    assert!(walk.content.streaming_parts().0.unload(item.mesh));
+    walk.frame();
+    assert_eq!(walk.renderer.stats().water.shown, 0);
+    assert!(walk.scene.water_twin().bodies().is_empty());
 }
 
 #[test]
@@ -4814,13 +4841,23 @@ fn a_recooked_pond_changes_the_draw_and_twin_together() {
             loop {
                 walk.frame();
                 let bodies = walk.scene.water_twin().bodies();
+                // Even if another cook landed during the layout's uploads, the installed volumes
+                // and twin must describe one generation until its replacement is ready.
+                let volumes = walk.content.water_volumes();
+                assert_eq!(volumes.len(), bodies.len());
+                for (volume, body) in volumes.iter().zip(bodies) {
+                    assert_eq!(volume.surface == sapphire_zone::WaterSurface::Frozen, body.frozen);
+                }
                 if bodies.len() == usize::from(water)
                     && bodies.first().is_none_or(|body| body.frozen == frozen)
                 {
                     break;
                 }
                 frames += 1;
-                assert!(frames < 1000, "the cook did not reach the water twin");
+                assert!(
+                    frames < 1000,
+                    "the cook did not reach the water twin (layout={layout}, water={water}, frozen={frozen})"
+                );
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(walk.content.pipeline_inventory().ice, frozen);

@@ -38,6 +38,7 @@ use sapphire_playtest::{DOCUMENT_FILE, Disk, FRAMES_FILE, Kept, RUNS_DIR, Sessio
 
 /// A frame of 100 ms, so a session keeps every 100 frames.
 const FRAME: Duration = Duration::from_millis(100);
+const FIRST_KEEP: u32 = 100;
 
 /// Each run's length, in ticks: a run ends, and another begins.
 const RUN: u32 = 700;
@@ -236,7 +237,11 @@ fn player(sessions: &Path, marker: PathBuf, aim: Option<(Place, usize)>) -> Exit
     let mut session = Session::begin(sessions, about(None), disk.clone()).expect("begins");
     loop {
         let mut played = Played::new();
-        played.play_with(&mut session, RUN - 10, FRAME, false);
+        // Frames poll the writer. Release the previous batch only once this run's first
+        // record is queued alongside the previous run's end, guaranteeing BetweenRecords.
+        played.play_with(&mut session, FIRST_KEEP, FRAME, false);
+        disk.hold(false);
+        played.play_with(&mut session, RUN - FIRST_KEEP - 10, FRAME, false);
         // The run ends on a slow disk: a keep's batch is held in flight while the run keeps once more and ends,
         // so the end overtakes that record and goes with the next run's first.
         session.flush(Some(played.so_far()));
@@ -247,7 +252,6 @@ fn player(sessions: &Path, marker: PathBuf, aim: Option<(Place, usize)>) -> Exit
         }
         let (replay, trail) = played.so_far();
         session.run_ended(replay, trail);
-        disk.hold(false);
     }
 }
 

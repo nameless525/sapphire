@@ -574,10 +574,16 @@ struct Voice {
     /// ever removed, so they sit side by side; a start counts once toward a limit while any of them lives, by its
     /// first live one ([`counts_start`]), and one made room for goes with all of them.
     start: VoiceId,
+    /// A layer of this start played, even if it finished before a pending layer could start.
+    counted: bool,
+    /// Stream rate and ring capacity at the last real start. A reload affects only future starts.
+    stream: Option<(u32, usize)>,
     /// The cue it plays, which its own limit counts by.
     cue: AssetId,
     sound: AssetId,
     place: Place,
+    /// Index in the current emitter list, refreshed after each change to that list.
+    emitter_slot: Option<u16>,
     /// The cue's priority: higher keeps a real voice first.
     priority: u8,
     /// Its voice group, by place in the mix's groups.
@@ -1116,10 +1122,10 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     /// The bus at `bus`'s place as the snapshots bend it now (M6 U12b): its low-pass cutoff (infinite when open)
-    /// and its voices' pitch, with every bus above it.
+    /// and its voices' pitch, with every bus above it. A missing bus returns an open filter and pitch 1.
     #[must_use]
     pub fn bus_bend(&self, bus: usize) -> (f32, f32) {
-        let now = self.mix.now(bus);
+        let now = self.mix.now_or_neutral(bus);
         (now.low_pass_hz, now.pitch)
     }
 
@@ -1563,9 +1569,12 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
         self.advance_voices(frame.dt, state);
         self.sync_stingers();
-        self.track_emitters(frame.emitters);
-        self.follow_occlusion(frame.dt);
-        self.end_loops_left_behind();
+        // A suspended frame need not report emitters. Resume from the next live report.
+        if state != DeviceState::Suspended {
+            self.track_emitters(frame.emitters);
+            self.follow_occlusion(frame.dt);
+            self.end_loops_left_behind();
+        }
         self.advance_speech();
         self.step_mix(frame);
         self.follow_room(&frame.rooms, &frame.listener);
@@ -1619,9 +1628,22 @@ impl<B: AudioBackend> AudioSystem<B> {
         if state == DeviceState::Running {
             self.music.heard(frame.dt);
         }
-        self.music_rings = if state.plays() { self.rings_for_music(frame.music) } else { 0 };
-        let may_start = state.plays() && self.music_rings == 0;
-        let step = self.music.update(frame.music, &frame.parameters, may_start, &mut self.backend);
+        let step = self.music.update(
+            frame.music,
+            &frame.parameters,
+            state.plays(),
+            &mut self.backend,
+            |stems, backend| {
+                let wanted = stems.iter().filter(|stem| self.streamed.contains_key(&stem.sound)).count();
+                if wanted == 0 {
+                    return 0;
+                }
+                // A backend with no rings (the mock, or a mixer streaming its own way) has no pool to wait for.
+                let StreamStats { rings, free, .. } = backend.streams();
+                if rings > 0 && wanted > free as usize { wanted } else { 0 }
+            },
+        );
+        self.music_rings = step.rings;
         self.follow_stingers(step, frame, random);
         self.stats.music_phase_changes = self.music.counts.phase_changes;
         self.stats.music_unknown_phases = self.music.counts.unknown_phases;
@@ -1635,7 +1657,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             self.voices.retain(Voice::live);
             self.confirm_starts();
         }
-        self.follow_bus_gains(frame.dt);
+        self.follow_bus_gains(frame.dt, state.plays().then_some(&frame.rooms));
         self.hear_speech(frame.dt, state);
         self.stats.latency = self.output_latency();
 
@@ -1789,6 +1811,20 @@ impl<B: AudioBackend> AudioSystem<B> {
                 self.emitters.push(Tracked::reported(emitter, occlusion_of(&emitter)));
             }
         }
+        for voice in &mut self.voices {
+            if let Place::On(id) = voice.place {
+                voice.emitter_slot = Self::emitter_slot(&self.emitters, id);
+            }
+        }
+    }
+
+    fn emitter_slot(emitters: &[Tracked], id: EmitterId) -> Option<u16> {
+        const { assert!(MAX_EMITTERS <= u16::MAX as usize) };
+        emitters.iter().position(|tracked| tracked.emitter.id == id).map(|index| index as u16)
+    }
+
+    fn tracked(&self, voice: &Voice) -> Option<&Tracked> {
+        voice.emitter_slot.map(|slot| &self.emitters[usize::from(slot)])
     }
 
     /// Moves each emitter's heard occlusion toward what was measured (M6 U6), `dt` real seconds on: by the mix's
@@ -1797,10 +1833,12 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn follow_occlusion(&mut self, dt: f32) {
         let Some(curve) = self.occlusion else { return };
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        let voices = &self.voices;
-        for tracked in &mut self.emitters {
+        let mut sounding = [false; MAX_EMITTERS];
+        for slot in self.voices.iter().filter_map(|voice| voice.emitter_slot) {
+            sounding[usize::from(slot)] = true;
+        }
+        for (tracked, sounding) in self.emitters.iter_mut().zip(sounding) {
             let target = occlusion_of(&tracked.emitter);
-            let sounding = voices.iter().any(|voice| voice.place == Place::On(tracked.emitter.id));
             tracked.occlusion = if sounding { toward(&curve, tracked.occlusion, target, dt) } else { target };
         }
     }
@@ -1940,11 +1978,8 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Ends each loop whose emitter this frame didn't report: it plays only while what makes it is there.
     fn end_loops_left_behind(&mut self) {
         for index in 0..self.voices.len() {
-            let (place, looped) = (self.voices[index].place, self.voices[index].looped);
-            let Place::On(id) = place else { continue };
-            let reported =
-                || self.emitters.iter().any(|tracked| tracked.emitter.id == id && tracked.reported);
-            if looped && !reported() {
+            let voice = &self.voices[index];
+            if voice.looped && !self.tracked(voice).is_some_and(|tracked| tracked.reported) {
                 self.end_voice(index, STOP_FADE);
             }
         }
@@ -2050,11 +2085,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         match voice.place {
             Place::Flat => None,
             Place::At(position) => Some(position),
-            Place::On(id) => self
-                .emitters
-                .iter()
-                .find(|tracked| tracked.emitter.id == id)
-                .map(|tracked| tracked.emitter.position),
+            Place::On(_) => self.tracked(voice).map(|tracked| tracked.emitter.position),
         }
     }
 
@@ -2138,14 +2169,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         random: &mut impl CueRandom,
         speech: Option<bool>,
     ) -> Option<(VoiceId, AssetId)> {
-        let emitter = match request.target {
-            CueTarget::On(id) => self
-                .emitters
-                .iter()
-                .find(|tracked| tracked.emitter.id == id)
-                .map(|tracked| &tracked.emitter.parameters),
+        let emitter_slot = match request.target {
+            CueTarget::On(id) => Self::emitter_slot(&self.emitters, id),
             CueTarget::Flat | CueTarget::At(_) => None,
         };
+        let emitter = emitter_slot.map(|slot| &self.emitters[usize::from(slot)].emitter.parameters);
         let Some((cue, plan)) = self.cues.get_mut(&request.cue) else {
             self.count_unknown(|| format!("cue {} isn't loaded", request.cue));
             return None;
@@ -2177,9 +2205,12 @@ impl<B: AudioBackend> AudioSystem<B> {
             id,
             mode: Mode::Asked,
             start: id,
+            counted: false,
+            stream: None,
             cue: request.cue,
             sound: first.sound,
             place,
+            emitter_slot,
             priority: cue.priority,
             group: group.map(|group| group as u16),
             looped: cue.looped,
@@ -2207,7 +2238,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         };
         let limit = cue.limit;
         if let Place::On(id) = place
-            && !self.emitters.iter().any(|tracked| tracked.emitter.id == id)
+            && emitter_slot.is_none()
         {
             self.count_unknown(|| format!("emitter {id:?} isn't in this frame"));
             return None;
@@ -2405,18 +2436,6 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.yield_rings();
     }
 
-    /// Every ring the stems of the score `music` would start take, if fewer are free (M6 U8b): the score waits for
-    /// them, as the one playing plays on, rather than failing for want of a ring. None if it starts now.
-    fn rings_for_music(&self, music: Option<MusicRequest<'_>>) -> usize {
-        let wanted = self.music.starting(music).filter(|sound| self.streamed.contains_key(sound)).count();
-        if wanted == 0 {
-            return 0;
-        }
-        // A backend with no rings (the mock, or a mixer streaming its own way) has no pool to wait for.
-        let StreamStats { rings, free, .. } = self.backend.streams();
-        if rings > 0 && wanted > free as usize { wanted } else { 0 }
-    }
-
     /// Gives the rings a score or the conversation's line waits for (M6 U8b): when fewer are free or on their way
     /// back than they want, the lowest-standing streamed voices other than the conversation's line end, as stolen
     /// ones do, and give theirs. One that can wait goes virtual and comes back as rings free, counted in
@@ -2438,13 +2457,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         let leaving = self.music.rings_coming().filter(|sound| self.streamed.contains_key(sound)).count();
         let coming = rings.saturating_sub(open) as usize + self.yielded.len() + leaving;
         for _ in coming..wanted {
-            let (voices, streamed) = (&self.voices, &self.streamed);
+            let voices = &self.voices;
             let lowest = (0..voices.len())
                 .filter(|&index| {
                     let voice = &voices[index];
-                    matches!(voice.mode, Mode::Real(_))
-                        && !voice.protected
-                        && streamed.contains_key(&voice.sound)
+                    matches!(voice.mode, Mode::Real(_)) && !voice.protected && voice.stream.is_some()
                 })
                 .max_by(|&a, &b| standing(&voices[a], &voices[b]));
             let Some(index) = lowest else { return };
@@ -2466,7 +2483,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         let voice = &self.voices[index];
         let frozen = self.is_frozen(voice);
         let bending = self.bends(voice);
-        // Only what this reads, not the whole voice (fixed after M6 U4b's review: a voice is 328 bytes).
+        // Copy only the fields used here. The full voice also owns cue and stream state.
         let (mode, params, sent, was_frozen) = (voice.mode, voice.params, voice.sent, voice.frozen);
         // A bend's end is sent exactly, however little of it was left (M6 U12b). It keys on the bus back at
         // exactly 1, so were a second snapshot still holding a pitch as one released, the last step under
@@ -2505,7 +2522,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             (Mode::Asked, false, true) => {
                 self.voices[index].mode = Mode::Virtual;
                 self.voices[index].frozen = frozen;
-                self.stats.cues_played += u64::from(self.first_to_play(index));
+                self.count_played(index);
                 self.stats.voices_virtualized += 1;
             }
             (Mode::Virtual, false, true) => self.voices[index].frozen = frozen,
@@ -2521,15 +2538,17 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
     }
 
-    /// Whether the voice at `index`, asked for and now playing real or virtual, is its start's first to (M6 U4a):
-    /// a start is one cue played, whichever of its voices the caps let in.
-    fn first_to_play(&self, index: usize) -> bool {
+    /// A start counts once across all its layers, including a lead waiting for a ring.
+    fn count_played(&mut self, index: usize) {
+        if self.voices[index].counted {
+            return;
+        }
+        self.stats.cues_played += 1;
         let start = self.voices[index].start;
-        start_before(&self.voices, index).all(|voice| !voice.playing())
-            && self.voices[index + 1..]
-                .iter()
-                .take_while(|voice| voice.start == start)
-                .all(|voice| !voice.playing())
+        let first = index - start_before(&self.voices, index).count();
+        for voice in self.voices[first..].iter_mut().take_while(|voice| voice.start == start) {
+            voice.counted = true;
+        }
     }
 
     /// Starts the voice at `index` in the mixer: one just asked for from its sound's start, a virtual one where
@@ -2567,14 +2586,16 @@ impl<B: AudioBackend> AudioSystem<B> {
         match result {
             Ok(slot) => {
                 self.voices[index].mode = Mode::Real(slot);
+                self.voices[index].stream = self.streamed.get(&voice.sound).copied();
                 // The slot's voice is new: it has sat nothing out.
                 (self.voices[index].sat_out, self.voices[index].sat_out_owed) = (Duration::ZERO, 0.0);
                 self.voices[index].sent = voice.params;
                 self.voices[index].bent = self.bends(&voice);
                 if revived {
+                    self.voices[index].length = self.lengths.get(&voice.sound).copied().unwrap_or_default();
                     self.stats.voices_revived += 1;
                 } else {
-                    self.stats.cues_played += u64::from(self.first_to_play(index));
+                    self.count_played(index);
                 }
             }
             // The conversation's line is never dropped for want of a ring: it waits to start, its playhead with it,
@@ -2589,7 +2610,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             Err(StartError::MixerFull) if kept && voice.can_wait() => {
                 if !revived {
                     self.voices[index].mode = Mode::Virtual;
-                    self.stats.cues_played += u64::from(self.first_to_play(index));
+                    self.count_played(index);
                     self.stats.voices_virtualized += 1;
                 }
             }
@@ -2613,7 +2634,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// volume with the snapshots' and the ducks' on top. The music's carries the
     /// player's volume too, as every voice does, since its stems' gains are the score's. A gain moving sends
     /// only steps a voice would; one come to rest is sent exactly.
-    fn follow_bus_gains(&mut self, dt: f32) {
+    fn follow_bus_gains(&mut self, dt: f32, rooms: Option<&Rooms<'_>>) {
         let (mix, voices, mouths) = (&self.mix, &self.voices, &self.mouths);
         for (level, (when, follow)) in self.levels.iter_mut().zip(mix.rules()) {
             // The loudest of the rule's voices: a line by its mouth at its playhead, anything else by being there.
@@ -2635,6 +2656,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                 .fold(0.0, f32::max);
         }
         self.mix.step_ducks(&self.levels, dt);
+        let mut sends_changed = [false; Bus::ALL.len()];
         let music = BusId::category(Bus::Music).index();
         for (bus, sent) in self.sent.iter_mut().enumerate() {
             let player_db = if bus == music { self.bus_volume_db[Bus::Music.index()] } else { 0.0 };
@@ -2644,17 +2666,43 @@ impl<B: AudioBackend> AudioSystem<B> {
             if moved {
                 self.backend.set_bus_gain(BusId(bus as u16), gain_db, BUS_FADE);
                 sent.gain_db = gain_db;
+                if bus < sends_changed.len() && self.room_db[bus].is_some() {
+                    sends_changed[bus] = true;
+                }
+            }
+        }
+        // Placement determines who actually ducked the bus. Its pre-fader sends must follow
+        // that gain change in this same update, even when the previous gain was silence.
+        let Some(rooms) = rooms else { return };
+        if self.room.is_none() || !sends_changed.contains(&true) {
+            return;
+        }
+        for index in 0..self.voices.len() {
+            let voice = &self.voices[index];
+            let Mode::Real(slot) = voice.mode else { continue };
+            if !sends_changed[voice.bus.index()] {
+                continue;
+            }
+            let send_db = add_db(self.send_of(voice, rooms), self.followed(voice).send_db);
+            let voice = &mut self.voices[index];
+            voice.params.send_db = send_db;
+            if voice.sent.send_db != send_db {
+                voice.sent.send_db = send_db;
+                self.backend.set_voice(slot, voice.sent);
             }
         }
     }
 
     fn in_hitstop(&self, voice: &Voice) -> bool {
-        let Place::On(id) = voice.place else { return false };
-        self.emitters.iter().any(|tracked| tracked.emitter.id == id && tracked.emitter.hitstop)
+        self.tracked(voice).is_some_and(|tracked| tracked.emitter.hitstop)
     }
 
     fn playable_pitch(&self, voice: &Voice, pitch: f32) -> f32 {
-        let Some(&(source, capacity)) = self.streamed.get(&voice.sound) else { return pitch };
+        let stream = match voice.mode {
+            Mode::Real(_) => voice.stream,
+            _ => self.streamed.get(&voice.sound).copied(),
+        };
+        let Some((source, capacity)) = stream else { return pitch };
         let rate = self.stats.device.sample_rate;
         let output = if rate == 0 { 48_000 } else { rate };
         crate::voice_sound::stream_pitch(pitch, source, output, capacity)
@@ -2674,14 +2722,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             return voice.holds;
         }
         let Some((_, plan)) = self.cues.get(&voice.cue) else { return voice.holds };
-        let emitter = match voice.place {
-            Place::On(id) => self
-                .emitters
-                .iter()
-                .find(|tracked| tracked.emitter.id == id)
-                .map(|tracked| &tracked.emitter.parameters),
-            Place::Flat | Place::At(_) => None,
-        };
+        let emitter = self.tracked(voice).map(|tracked| &tracked.emitter.parameters);
         plan.follow(&voice.blends, &Inputs { emitter, frame: &self.parameters, start: &voice.asked })
     }
 
@@ -2708,9 +2749,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             pan = side * inside;
         }
         // An emitter's share (M6 U7), a bed's fade at its edge.
-        if let Place::On(id) = voice.place
-            && let Some(tracked) = self.emitters.iter().find(|tracked| tracked.emitter.id == id)
-        {
+        if let Some(tracked) = self.tracked(voice) {
             gain_db = add_db(gain_db, tracked.emitter.share_db());
         }
         if let HitstopResponse::Duck(db) = voice.hitstop
@@ -2723,10 +2762,8 @@ impl<B: AudioBackend> AudioSystem<B> {
         // Only a voice on an emitter is occluded (M6 U6): one flat or at a point has nothing measured for it. The
         // lower of its cutoff and the curves' wins (M6 U4b).
         let mut low_pass_hz = followed.low_pass_hz;
-        if let (Some(curve), Place::On(id)) = (&self.occlusion, voice.place)
-            && let Some(occlusion) = self.heard_occlusion(id)
-        {
-            let (occluded_db, occluded_hz) = occluded(curve, occlusion);
+        if let (Some(curve), Some(tracked)) = (&self.occlusion, self.tracked(voice)) {
+            let (occluded_db, occluded_hz) = occluded(curve, tracked.occlusion);
             gain_db = add_db(gain_db, occluded_db);
             low_pass_hz = low_pass_hz.min(occluded_hz);
         }
@@ -3273,6 +3310,21 @@ mod tests {
             });
             assert_eq!(last, Some(1.0), "{slot:?}: {calls:?}");
         }
+    }
+
+    #[test]
+    fn a_removed_bus_reads_as_neutral() {
+        let mut system = system_with(plain_cue());
+        let mut mix = Mix::plain();
+        let mut child = mix.buses[0].clone();
+        child.name = "sfx/hits".to_owned();
+        let index = mix.buses.len();
+        mix.buses.push(child);
+        system.set_mix(&mix).unwrap();
+        assert_eq!(system.bus_bend(index), system.bus_bend(0));
+        system.set_mix(&Mix::plain()).unwrap();
+        assert_eq!(system.bus_bend(index), (f32::INFINITY, 1.0));
+        assert_eq!(system.bus_bend(0), (f32::INFINITY, 1.0));
     }
 
     /// M6 U2: a mix that doesn't check changes nothing, and one that does ends what played on the last.
@@ -4152,6 +4204,62 @@ mod tests {
         assert_eq!((stats.cues_played, stats.dropped_voice_limit), (1, 3));
     }
 
+    fn stream() -> Arc<Sound> {
+        Arc::new(Sound { sample_rate: 48_000, channels: 1, frames: 96_000, vorbis: vec![0], mouth: None })
+    }
+
+    #[test]
+    fn a_reloaded_sound_yields_a_ring_only_if_its_live_voice_streams() {
+        for was_streamed in [true, false] {
+            let mut system = system_with(Cue { looped: true, ..plain_cue() });
+            if was_streamed {
+                system.add_streamed_sound(SOUND_A, stream());
+            }
+            let here = [actor_at(Vec3::ZERO)];
+            system.update(&frame(&here, &play(CueTarget::On(ACTOR))), &mut CueRng::new(1));
+            if was_streamed {
+                system.add_sound(SOUND_A, &decoded());
+            } else {
+                system.add_streamed_sound(SOUND_A, stream());
+            }
+            system.backend_mut().take_calls();
+            system.backend_mut().stream_stats = StreamStats { rings: 1, open: 1, ..StreamStats::default() };
+            system.music_rings = 1;
+            system.yield_rings();
+            assert_eq!(stopped(system.backend().calls()).len(), usize::from(was_streamed));
+            if was_streamed {
+                system.music_rings = 0;
+                system.place_voices();
+                assert!(matches!(system.voices[0].mode, Mode::Real(_)));
+                assert!(system.voices[0].stream.is_none(), "revived with the decoded sound");
+            }
+        }
+    }
+
+    #[test]
+    fn a_delayed_lead_counts_once_even_if_its_side_finished() {
+        let mut system = speaker(1.);
+        system.add_cue(
+            CUE,
+            Cue {
+                play: CueNode::Layer(vec![CueNode::Sound(SOUND_A), CueNode::Sound(SOUND_B)]),
+                bus: Bus::Voice,
+                ..plain_cue()
+            },
+        );
+        system.add_streamed_sound(SOUND_A, stream());
+        system.backend_mut().stream_stats = StreamStats { rings: 1, open: 1, ..StreamStats::default() };
+        let mut rng = CueRng::new(1);
+        say(&mut system, greet(1, false), &mut rng);
+        assert_eq!(started_sounds(&system.backend_mut().take_calls()), [SOUND_B]);
+        assert_eq!(system.stats().cues_played, 1);
+        system.backend_mut().finish(VoiceSlot(0));
+        system.backend_mut().stream_stats = StreamStats { rings: 1, free: 1, ..StreamStats::default() };
+        say(&mut system, greet(1, false), &mut rng);
+        assert_eq!(started_sounds(&system.backend_mut().take_calls()), [SOUND_A]);
+        assert_eq!(system.stats().cues_played, 1);
+    }
+
     /// M6 U4a: a layered line holds, lets go and is cut as one, every voice of its start and not its own alone.
     #[test]
     fn a_layered_lines_voices_hold_and_end_with_it() {
@@ -4594,6 +4702,25 @@ mod tests {
         assert_eq!((system.stats().voices, system.stats().dropped_voice_limit), (1, 1));
     }
 
+    #[test]
+    fn a_suspended_loop_follows_its_emitter_when_the_list_compacts_on_resume() {
+        let mut system = system_with(Cue { looped: true, hitstop: HitstopResponse::Freeze, ..plain_cue() });
+        let mut rng = CueRng::new(1);
+        let here = [Emitter::new(EmitterId(999), Vec3::X, false), actor_at(Vec3::ZERO)];
+        system.update(&frame(&here, &play(CueTarget::On(ACTOR))), &mut rng);
+        system.set_interrupted(true);
+        system.update(&frame(&[], &[]), &mut rng);
+        assert!(system.has_voice(ACTOR));
+        system.set_interrupted(false);
+        let resumed = [Emitter { hitstop: true, ..here[1] }];
+        system.update(&frame(&resumed, &[]), &mut rng);
+        let calls = system.backend_mut().take_calls();
+        assert!(stopped(&calls).is_empty());
+        assert!(calls.contains(&MockCall::FreezeVoice { slot: VoiceSlot(0), frozen: true }));
+        system.update(&frame(&[], &[]), &mut rng);
+        assert_eq!(stopped(&system.backend_mut().take_calls()), [(VoiceSlot(0), STOP_FADE)]);
+    }
+
     /// M6 U3: a loop plays on an emitter, round and round, and ends when the emitter goes.
     #[test]
     fn a_loop_plays_on_its_emitter_until_it_goes() {
@@ -4706,6 +4833,34 @@ mod tests {
         }
         assert_eq!(rooms_asked(&system.backend_mut().take_calls()), []);
         assert_eq!((system.stats().room_changes, system.stats().reverbs_unknown), (0, 1));
+    }
+
+    #[test]
+    fn a_room_send_follows_both_edges_of_a_duck_on_the_same_update() {
+        let mut system = speaker(1.0);
+        system.add_cue(OTHER, plain_cue());
+        let mut mix = shipped();
+        mix.ducking[0].attack = 0.0;
+        mix.ducking[0].release = 0.0;
+        system.set_mix(&mix).unwrap();
+        system.backend_mut().take_calls();
+        let mut rng = CueRng::new(1);
+        let rooms = shelter("shelter");
+        let effect = [CueRequest::new(OTHER, CueTarget::Flat)];
+        let room = at(rooms[0].position, &rooms, &[], &[]);
+        system.update(&AudioFrame { cues: &effect, speech: greet(1, false), ..room }, &mut rng);
+        let bus = BusId::category(Bus::Sfx);
+        for gain_db in [-4.0, 0.0] {
+            let calls = system.backend_mut().take_calls();
+            assert!(calls.contains(&MockCall::SetBusGain { bus, gain_db, fade: BUS_FADE }), "{calls:?}");
+            let send = calls.iter().find_map(|call| match call {
+                MockCall::SetVoice { slot: VoiceSlot(0), params } => Some(params.send_db),
+                _ => None,
+            });
+            assert_eq!(send, Some(-10.0 + gain_db), "{calls:?}");
+            system.update(&room, &mut rng);
+        }
+        assert!(system.backend().calls().is_empty());
     }
 
     /// M6 U5: a voice reaches the room's reverb by its bus's level, and only from the listener's space; with no

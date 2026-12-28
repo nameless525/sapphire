@@ -28,6 +28,7 @@ use sapphire_gameplay::replay::{
     ChecksumFile, PlayError, Played, Player, RecordedTrail, Recording, Replay, SCRIPTS, Scenario,
     checksums_file_name, find_scenario, find_script, is_valid_name,
 };
+use sapphire_playtest::write_artifact;
 
 /// A replay file's extension.
 pub const EXTENSION: &str = "sreplay";
@@ -79,15 +80,16 @@ fn fail_without_counting() -> anyhow::Result<()> {
 }
 
 /// The names of the replays in `dir`, sorted.
-fn replay_names(dir: &Path) -> anyhow::Result<Vec<String>> {
+fn replay_names(dir: &Path, failures: &mut Vec<String>) -> anyhow::Result<Vec<String>> {
     let entries = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
     let mut names = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        if path.extension().is_some_and(|extension| extension == EXTENSION)
-            && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
-        {
-            names.push(name.to_owned());
+        if path.extension().is_some_and(|extension| extension == EXTENSION) {
+            match path.file_stem().and_then(|stem| stem.to_str()) {
+                Some(name) => names.push(name.to_owned()),
+                None => failures.push(format!("replay name isn't UTF-8: {path:?}")),
+            }
         }
     }
     names.sort_unstable();
@@ -195,7 +197,10 @@ pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
         }
         ChecksumFile::new(suite.architecture)
     });
-    let names = replay_names(suite.dir)?;
+    let names = replay_names(suite.dir, &mut outcome.failures)?;
+    if names.is_empty() && !outcome.failures.is_empty() {
+        bail!("{}", outcome.failures.join("\n"));
+    }
     let selected: Vec<&String> =
         names.iter().filter(|name| suite.only.is_none_or(|only| only == name.as_str())).collect();
     if let Some(only) = suite.only
@@ -258,11 +263,11 @@ pub fn check(suite: &Suite<'_>) -> anyhow::Result<Outcome> {
     fs::create_dir_all(suite.out).with_context(|| format!("creating {}", suite.out.display()))?;
     let text = current.to_text();
     let out_path = suite.out.join(&file_name);
-    fs::write(&out_path, &text).with_context(|| format!("writing {}", out_path.display()))?;
+    write_artifact(&out_path, text.as_bytes()).with_context(|| format!("writing {}", out_path.display()))?;
 
     if suite.update && outcome.failures.is_empty() {
         for (path, bytes) in migrations {
-            fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+            write_artifact(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
             eprintln!("{}: stamped the new move data's hash, keeping the actions", path.display());
         }
         update_file(&file_path, &file_name, suite.architecture, &text)?;
@@ -318,7 +323,7 @@ fn update_file(path: &Path, file_name: &str, architecture: &str, text: &str) -> 
         eprintln!("{file_name} already holds these values");
         return Ok(());
     }
-    fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+    write_artifact(path, text.as_bytes()).with_context(|| format!("writing {}", path.display()))?;
     eprintln!(
         "updated {file_name}, this architecture's ({architecture}) alone: no other architecture's file is \
          touched. Review the diff; CI's Replays job asks for any other architecture's new values."
@@ -421,6 +426,7 @@ pub fn record(request: &Record<'_>) -> anyhow::Result<()> {
     player.run_to_end();
     player.check_commands().map_err(str::to_owned).map_err(anyhow::Error::msg)?;
     let replayed = player.finish();
+    replayed.allocation_gate()?;
     ensure!(replayed.trail == played.trail, "the recording doesn't play back to the same checksums");
 
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -429,12 +435,13 @@ pub fn record(request: &Record<'_>) -> anyhow::Result<()> {
     let file_path = dir.join(&file_name);
     // Before anything is written: it holds other replays' values, which a recording mustn't lose.
     let mut file = read_recorded(&file_path, architecture)?.map_err(anyhow::Error::msg)?;
-    fs::write(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
+    write_artifact(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
     file.set(name, RecordedTrail::from_trail(&played.trail));
     let text = file.to_text();
-    fs::write(&file_path, &text).with_context(|| format!("writing {}", file_path.display()))?;
+    write_artifact(&file_path, text.as_bytes())
+        .with_context(|| format!("writing {}", file_path.display()))?;
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
-    fs::write(out.join(&file_name), &text)?;
+    write_artifact(&out.join(&file_name), text.as_bytes())?;
 
     let minutes = f64::from(replay.ticks()) / 3600.0;
     eprintln!(
@@ -462,7 +469,8 @@ pub fn list(dir: &Path, scenarios: &[Scenario]) -> anyhow::Result<()> {
         eprintln!("  {} ({} ticks): {}", script.name, script.ticks, script.about);
     }
     eprintln!("replays in {}:", dir.display());
-    for name in replay_names(dir)? {
+    let mut failures = Vec::new();
+    for name in replay_names(dir, &mut failures)? {
         let bytes = fs::read(replay_path(dir, &name))?;
         match Replay::decode(&bytes) {
             Ok(replay) => eprintln!(
@@ -474,5 +482,9 @@ pub fn list(dir: &Path, scenarios: &[Scenario]) -> anyhow::Result<()> {
             Err(error) => eprintln!("  {name}: {error}"),
         }
     }
+    ensure!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
+
+#[cfg(all(test, feature = "ci-shuffle"))]
+mod ci_schedule_shuffle;

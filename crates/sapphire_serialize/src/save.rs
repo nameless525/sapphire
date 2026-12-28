@@ -121,6 +121,35 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_type_reads_documents_and_saves_under_its_original_name() {
+        use sapphire_reflect::stable_name;
+
+        #[derive(TypePath, Deserialize)]
+        #[type_path = "sapphire::test"]
+        #[type_name = "Progress"]
+        struct Campaign {
+            chapter: u16,
+            characters: Vec<String>,
+            playtime_seconds: u64,
+        }
+        impl Versioned for Campaign {
+            const VERSION: u32 = 2;
+        }
+
+        assert_eq!(stable_name::<crate::AssetId>(), "sapphire::assets::AssetId");
+        assert_eq!(stable_name::<Progress>(), "sapphire::test::Progress");
+        assert_eq!(stable_name::<Campaign>(), "sapphire::test::Progress");
+        let old = progress();
+        let ron = crate::to_ron(&old).unwrap();
+        let save = to_save(&old).unwrap();
+        for read in [crate::from_ron::<Campaign>(&ron).unwrap(), from_save(&save).unwrap()] {
+            assert_eq!(read.chapter, old.chapter);
+            assert_eq!(read.characters, old.characters);
+            assert_eq!(read.playtime_seconds, old.playtime_seconds);
+        }
+    }
+
+    #[test]
     fn old_saves_upgrade() {
         // What a build at version 1 wrote: the same stable name, one field fewer.
         let old = v1::Progress { chapter: 3, characters: vec!["Kael".into()] };

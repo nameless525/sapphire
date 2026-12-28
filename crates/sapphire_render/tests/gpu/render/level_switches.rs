@@ -301,13 +301,23 @@ struct Switch {
 }
 
 impl Switch {
-    /// The step to a level of error `error` (meters) on `height` output rows at `bias`: good enough when
-    /// the error covers at most 2^bias output pixels at the nearest point, coarser only within that over
-    /// the margin (`levels::choose`).
-    fn to(error: f32, height: u32, bias: f32) -> Self {
+    /// The error must fit everywhere on the bounding sphere. Sample its near hemisphere
+    /// independently of the renderer's maximum-stretch calculation. At a lateral offset x and
+    /// depth z the projection stretches by focal × hypot(z, x) / z². For an on-axis threshold
+    /// d, solving z² = d × hypot(z, x) gives the minimum depth for that slice.
+    fn to(error: f32, height: u32, bias: f32, radius: f32) -> Self {
         let pixels_per_meter = height as f32 * 0.5 / (look::FOV.to_radians() * 0.5).tan();
-        let finer = error * pixels_per_meter / bias.exp2();
-        Self { coarser: COARSER_MARGIN * finer, finer }
+        let front = |d: f32| {
+            (0..=1024)
+                .map(|i| {
+                    let inset = radius * i as f32 / 1024.0;
+                    let x2 = inset * (2.0 * radius - inset);
+                    (0.5 * d * (d + (d * d + 4.0 * x2).sqrt())).sqrt() - inset
+                })
+                .fold(d, f32::max)
+        };
+        let d = error * pixels_per_meter / bias.exp2();
+        Self { coarser: front(COARSER_MARGIN * d), finer: front(d) }
     }
 }
 
@@ -321,7 +331,8 @@ fn switches(gpu: &GpuContext, tier: &QualityTier, family: Family, mesh: &Mesh, l
     let bounding = (Vec3::from(bounds.max) - Vec3::from(bounds.min)).length() * 0.5;
     let height = look::output(tier.id).1;
     let bias = tier.render_settings().levels.bias;
-    let steps: Vec<Switch> = errors[1..].iter().map(|&error| Switch::to(error, height, bias)).collect();
+    let steps: Vec<Switch> =
+        errors[1..].iter().map(|&error| Switch::to(error, height, bias, bounding)).collect();
     // Wide enough for the nearest picture's line and the sky past it, and at least the look test's width.
     let line_px = look::LINE_WIDTH * height as f32 / 1080.0;
     let nearest = steps.iter().map(|step| step.finer + bounding).fold(f32::INFINITY, f32::min);

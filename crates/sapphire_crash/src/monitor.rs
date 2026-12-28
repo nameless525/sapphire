@@ -243,21 +243,38 @@ impl Drop for MonitorCapture {
     fn drop(&mut self) {
         // Detach first, so no crash request can reach a monitor that is shutting down.
         // The private socket directory, if any, outlives the server.
-        let _socket = lock_link().take().map(|link| link.socket);
+        let socket = lock_link().take().map(|link| link.socket);
         // Closing the lifeline tells the monitor to exit.
         self.lifeline = None;
         let monitor = self.monitor.get_mut().unwrap_or_else(|poison| poison.into_inner());
+        Self::shutdown(monitor, socket);
+    }
+}
+
+impl MonitorCapture {
+    fn shutdown(monitor: &mut Child, socket: Option<SocketId>) {
         let mut backoff = Backoff::new(EXIT_TIMEOUT);
         loop {
             match monitor.try_wait() {
-                Ok(Some(_)) => return,
+                Ok(Some(_)) => break,
                 Ok(None) if backoff.sleep() => {}
-                Ok(None) | Err(_) => break,
+                Ok(None) | Err(_) => {
+                    tracing::warn!(target: "sapphire::crash", "the crash monitor did not shut down cleanly; killing it");
+                    let _ = monitor.kill();
+                    if monitor.wait().is_err() {
+                        return;
+                    }
+                    break;
+                }
             }
         }
-        tracing::warn!(target: "sapphire::crash", "the crash monitor did not shut down cleanly; killing it");
-        let _ = monitor.kill();
-        let _ = monitor.wait();
+        // Only the parent knows the name belongs to this run. A killed server never
+        // runs its destructor, so remove its leftover socket once it has exited.
+        #[cfg(target_os = "macos")]
+        if let Some(socket) = &socket {
+            socket.unlink();
+        }
+        drop(socket);
     }
 }
 
@@ -561,6 +578,15 @@ impl SocketId {
         &self.address
     }
 
+    #[cfg(target_os = "macos")]
+    fn unlink(&self) {
+        use std::os::unix::fs::FileTypeExt;
+        let path = Path::new(&self.address);
+        if path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket()) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
     fn name(&self) -> SocketName<'_> {
         #[cfg(target_os = "linux")]
         {
@@ -583,13 +609,9 @@ fn private_dir(run_id: &str) -> String {
 #[cfg(target_os = "macos")]
 impl Drop for SocketId {
     fn drop(&mut self) {
-        use std::os::unix::fs::FileTypeExt;
         if self.private {
-            let path = Path::new(&self.address);
-            if path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket()) {
-                let _ = fs::remove_file(path);
-            }
-            if let Some(dir) = path.parent() {
+            self.unlink();
+            if let Some(dir) = Path::new(&self.address).parent() {
                 let _ = fs::remove_dir(dir);
             }
         }
@@ -705,23 +727,46 @@ impl DumpWriter {
         self.writing.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn finish(&self, mut dump: MinidumpBinary, final_name: &str) -> io::Result<()> {
-        // Edited through the writer's own handle, which holds the partial's lock: Windows refuses a
-        // second handle's writes to a locked range. A dump that can't be edited is still kept: it's
-        // still the only record of the crash.
+    fn finish(&self, dump: MinidumpBinary, final_name: &str) -> io::Result<()> {
         let edits = minidump_edit::Edits {
             environment: cfg!(target_os = "linux"),
             home: self.home.as_deref(),
             executable: self.executable.as_deref(),
         };
-        if let Err(err) = minidump_edit::apply(&mut dump.file, &edits) {
-            eprintln!(
-                "sapphire_crash monitor: the minidump is kept as written, as it couldn't be edited: {err}"
-            );
+        Self::publish(dump, &self.dump_dir.join(final_name), |source, out| {
+            minidump_edit::apply(source, out, &edits)
+        })
+    }
+
+    /// Keep the writer's dump locked and untouched until the edited copy has reached disk.
+    fn publish(
+        mut dump: MinidumpBinary,
+        final_path: &Path,
+        edit: impl FnOnce(&mut File, &mut File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let staged = dump.path.with_extension("edit.partial");
+        // Create exclusively so the scratch file cannot alias the original.
+        let result = File::create_new(&staged).and_then(|mut out| {
+            let _ = out.try_lock();
+            let result = edit(&mut dump.file, &mut out)
+                .and_then(|()| out.sync_all())
+                .and_then(|()| fs::rename(&staged, final_path));
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            result
+        });
+        match result {
+            Ok(()) => {
+                let _ = fs::remove_file(&dump.path);
+                Ok(())
+            }
+            Err(err) => {
+                eprintln!("sapphire_crash monitor: keeping the unedited minidump: {err}");
+                dump.file.sync_all()?;
+                fs::rename(&dump.path, final_path)
+            }
         }
-        dump.file.sync_all()?;
-        // The partial's lock goes with `dump.file`, after the rename.
-        fs::rename(&dump.path, self.dump_dir.join(final_name))
     }
 }
 
@@ -757,6 +802,26 @@ impl ServerHandler for DumpWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_edit_publishes_the_whole_original() {
+        use std::io::Write;
+        let dir = crate::test_support::ScratchDir::new("edit");
+        let path = dir.path().join("sample.dmp.partial");
+        let published = dir.path().join("sample.dmp");
+        let mut file = report::create_partial(&path).unwrap();
+        let mut original = [0u8; 32];
+        original[..4].copy_from_slice(b"MDMP");
+        file.write_all(&original).unwrap();
+        let dump = MinidumpBinary { file, path, contents: None };
+        DumpWriter::publish(dump, &published, |_, out| {
+            out.write_all(b"MDMPchanged")?;
+            Err(io::Error::other("storage failure"))
+        })
+        .unwrap();
+        assert_eq!(fs::read(published).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     fn args(list: &[&str]) -> impl Iterator<Item = OsString> {
         list.iter().map(OsString::from).collect::<Vec<_>>().into_iter()
@@ -848,6 +913,20 @@ mod tests {
         #[cfg(not(target_os = "linux"))]
         assert!(socket.as_str().len() <= MAX_SOCKET_PATH_LEN);
         assert!(socket.as_str().contains("sapphire-crash-"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_killed_monitor_leaves_no_socket() {
+        let run = report::new_run_id(124, std::process::id());
+        let socket = SocketId::in_dir(Path::new("/tmp"), &run).unwrap();
+        let path = PathBuf::from(socket.as_str());
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        drop(listener);
+        assert!(path.exists());
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        MonitorCapture::shutdown(&mut child, Some(socket));
+        assert!(!path.exists());
     }
 
     #[cfg(target_os = "macos")]

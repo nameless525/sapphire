@@ -25,6 +25,7 @@ const SHADE: Vec3 = Vec3::new(0.5, 0.6, 0.7);
 /// A print of `shape`, `size` metres, in the middle of the ground, its toe down the frame.
 fn print(shape: StampShape, size: Vec2) -> VfxStamp {
     VfxStamp {
+        terrain: false,
         position: Vec3::new(0.0, 0.0, -DISTANCE),
         // Its +Y the ground's normal, toward the camera; its +Z (the toe) down the frame.
         rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),

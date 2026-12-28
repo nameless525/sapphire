@@ -17,7 +17,8 @@
 use std::path::PathBuf;
 
 use game_combat::combat::{Combat, CombatOption, SCENARIOS};
-use sapphire_assets::documents::{GameDocuments, MANIFEST_FILE, SHIPPED_DIR, shipped_path};
+use game_combat::documents::DocumentReader;
+use sapphire_assets::documents::{GameDocuments, shipped_path};
 use sapphire_core::Name;
 use sapphire_dialogue::FlagRegistry;
 use sapphire_gameplay::replay::{RunStart, find_scenario};
@@ -44,20 +45,22 @@ impl FlowContent {
     /// The flow and the flags the manifest a cook writes names, with `read` giving a file's bytes from the
     /// content's root. `None` for a game that names no flow.
     pub fn read(read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<Option<Self>, String> {
-        let manifest_path = format!("{SHIPPED_DIR}/{MANIFEST_FILE}");
-        let text = |path: &str| {
-            read(path).and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
-        };
-        let manifest = GameDocuments::from_ron(&text(&manifest_path)?)
-            .map_err(|error| format!("{manifest_path}: {error}"))?;
+        let (manifest, mut files) = DocumentReader::open(read)?;
+        Self::from_manifest(&manifest, &mut files)
+    }
+
+    pub(crate) fn from_manifest(
+        manifest: &GameDocuments,
+        files: &mut DocumentReader<'_>,
+    ) -> Result<Option<Self>, String> {
         let Some(flow) = &manifest.flow else { return Ok(None) };
         let path = shipped_path(flow);
-        let document = FlowDocument::from_ron(&text(&path)?)
+        let document = FlowDocument::from_ron(files.text(&path)?)
             .map_err(|error| format!("the game's flow, {path}: {error}"))?;
         let registered = match &manifest.flags {
             Some(flags) => {
                 let path = shipped_path(flags);
-                let registry = FlagRegistry::from_ron(&text(&path)?)
+                let registry = FlagRegistry::from_ron(files.text(&path)?)
                     .map_err(|error| format!("the game's flags, {path}: {error}"))?;
                 registry.flags.iter().map(|flag| Name::new(flag)).collect()
             }
@@ -260,16 +263,25 @@ impl Game {
     /// What the flow names that the game hasn't got, which only the game can check: a scenario it doesn't
     /// hold, a timeline or dialogue the scenario doesn't load, a flag the registry doesn't name.
     pub fn new(content: FlowContent, mut setup: GameSetup) -> Result<Self, String> {
-        let loads = check(&content)?;
+        let Loads { timelines, dialogues, checkpoints, encounters } = check(&content)?;
         // Even an embedded caller supplying both gets a disposable run. New Game writes before tick one.
         if setup.replay.is_some() {
             setup.store = None;
         }
-        let (saved, save_status) = match &setup.store {
-            Some(store) => loads.progress(store, content.document.zone),
+        let seen = RunSeen::new(timelines.len(), encounters.len());
+        let zone = content.document.zone;
+        let store = setup.store.take().map(|store| {
+            store.matching(move |save| {
+                save.zone == zone
+                    && save.start.checkpoint.as_ref().is_none_or(|name| checkpoints.contains(name))
+                    && save.start.cleared.iter().all(|id| encounters.contains(id))
+            })
+        });
+        let (saved, save_status) = match &store {
+            Some(store) => load_progress(store),
             None => (None, SaveStatus::Ready),
         };
-        let kept = setup.store.take().filter(|_| !save_status.temporary()).map(Kept::new);
+        let kept = store.filter(|_| !save_status.temporary()).map(Kept::new);
         Ok(Self {
             flow: Flow::new(content.document, saved.is_some()),
             registered: content.registered,
@@ -279,9 +291,9 @@ impl Game {
             retry_in: 0.0,
             kept,
             setup,
-            seen: RunSeen::new(loads.timelines.len(), loads.encounters.len()),
-            timelines: loads.timelines,
-            dialogues: loads.dialogues,
+            seen,
+            timelines,
+            dialogues,
             stats: GameStats::default(),
         })
     }
@@ -614,29 +626,22 @@ struct Loads {
     encounters: Vec<AssetId>,
 }
 
-impl Loads {
-    fn progress(&self, store: &ProgressStore<Progress>, zone: AssetId) -> (Option<Progress>, SaveStatus) {
-        let saved = store.load_matching(|save| {
-            save.zone == zone
-                && save.start.checkpoint.as_ref().is_none_or(|name| self.checkpoints.contains(name))
-                && save.start.cleared.iter().all(|id| self.encounters.contains(id))
-        });
-        match saved {
-            Ok(Some(save)) if save.fell_back() => {
-                tracing::warn!(target: LOG_TARGET, slot = %save.slot, "using the previous save");
-                (Some(save.value), SaveStatus::Recovered)
-            }
-            Ok(save) => (save.map(|held| held.value), SaveStatus::Ready),
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "no compatible save to continue");
-                let status = match error {
-                    LoadError::Incompatible => SaveStatus::Incompatible,
-                    LoadError::AllSlotsDamaged { .. } => SaveStatus::Damaged,
-                    LoadError::Newer(_) => SaveStatus::Newer,
-                    LoadError::Unreadable(_) => SaveStatus::Unreadable,
-                };
-                (None, status)
-            }
+fn load_progress(store: &ProgressStore<Progress>) -> (Option<Progress>, SaveStatus) {
+    match store.load() {
+        Ok(Some(save)) if save.fell_back() => {
+            tracing::warn!(target: LOG_TARGET, slot = %save.slot, "using the previous save");
+            (Some(save.value), SaveStatus::Recovered)
+        }
+        Ok(save) => (save.map(|held| held.value), SaveStatus::Ready),
+        Err(error) => {
+            tracing::warn!(target: LOG_TARGET, %error, "no compatible save to continue");
+            let status = match error {
+                LoadError::Incompatible => SaveStatus::Incompatible,
+                LoadError::AllSlotsDamaged { .. } => SaveStatus::Damaged,
+                LoadError::Newer(_) => SaveStatus::Newer,
+                LoadError::Unreadable(_) => SaveStatus::Unreadable,
+            };
+            (None, status)
         }
     }
 }
@@ -855,11 +860,7 @@ mod tests {
         let ward = combat.simulation().zone().expect("the ward");
         assert_eq!(ward.checkpoint("platform"), None, "the ward has no platform");
         let ward_names: Vec<String> = (0..ward.checkpoint_count() as u32)
-            .map(|raw| {
-                ward.checkpoint_name(sapphire_gameplay::CheckpointId::from_raw(raw))
-                    .expect("listed")
-                    .to_owned()
-            })
+            .map(|raw| ward.checkpoint_name(CheckpointId::from_raw(raw)).expect("listed").to_owned())
             .collect();
         combat.enter_zone(GROUND, "", Name::new("player_start").as_u64(), |_| None).expect("on the shelf");
         step(&mut game, &mut combat);

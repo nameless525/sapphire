@@ -97,11 +97,15 @@ fn the_rim_lies_along_the_bank_alone() {
     let draw = |strips: [(u8, u8); 4]| {
         let mut harness = Harness::new(settings(), AMBIENT);
         harness.body(&Lake::new(strips, 4), frozen());
-        harness.settle(2)
+        let above = harness.settle(2);
+        harness.camera = CameraData::look_at(Vec3::new(0.0, -6.0, 0.0), Vec3::ZERO, Vec3::Z, FOV, 1.0, 0.05);
+        (above, harness.settle(2))
     };
     // G is the signed shore distance, 4 a metre past 128.
-    let banked = draw([(40, 128), (40, 138), (40, 146), (40, 154)]);
-    let open = draw([(40, 160), (40, 160), (40, 160), (40, 160)]);
+    let (banked, below_bank) = draw([(40, 128), (40, 138), (40, 146), (40, 154)]);
+    let (open, below_open) = draw([(40, 160), (40, 160), (40, 160), (40, 160)]);
+    assert!(below_bank.covered() > 100);
+    assert_eq!(below_bank.at(Lake::strip(0)), below_open.at(Lake::strip(0)), "no rim below");
     let light = |frame: &Frame, index| frame.at(Lake::strip(index)).element_sum();
     assert!(
         light(&banked, 0) > 1.05 * light(&open, 0),

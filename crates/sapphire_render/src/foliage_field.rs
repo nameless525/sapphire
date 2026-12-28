@@ -936,9 +936,10 @@ struct Chunk {
     /// [`Self::cast`] reaches.
     kept: KeptChunk,
     /// On the per-object light path (M6 G2d): its four most influential lights by its box, chosen at
-    /// [`FieldLists::light_turn`] `lit`.
+    /// [`FieldLists::light_turn`] `lit` with the box grown by `lit_reach`.
     lights: ObjectLightList,
     lit: u64,
+    lit_reach: f32,
     /// Its crossfade from the level it switched from, while one runs.
     fade: Option<Fade>,
     /// Its cell's far trees of its kind (M6 W16c, [`FieldChunk::far`]).
@@ -1631,6 +1632,7 @@ impl FieldLists {
                 kept,
                 lights,
                 lit,
+                lit_reach: 0.0,
                 fade,
                 far,
                 sink,
@@ -1688,23 +1690,22 @@ impl FieldLists {
     /// volumes at all. Worked out again only when the volumes, the kinds' reach or the cells change; a field with
     /// no volumes about walks no chunk.
     fn follow_air(&mut self, meshes: &MeshPool, air: &dyn Fn(&MeshRecord) -> f32, push: &WindPush) {
-        let mut reaches = std::mem::take(&mut self.air_reaches);
-        reaches.clear();
-        reaches.extend(self.kinds.iter().map(|kind| {
-            let record = meshes.records().get(kind.mesh.index()).filter(|_| meshes.is_current(kind.mesh));
+        let reach = |mesh: MeshHandle| {
+            let record = meshes.records().get(mesh.index()).filter(|_| meshes.is_current(mesh));
             record.map_or([0.0; 2], |record| [cast_reach(record), air(record)])
-        }));
-        self.follow_air_by(reaches, push);
+        };
+        self.follow_air_by(reach, push);
     }
 
-    /// [`Self::follow_air`] with each kind's `reaches` found: its mesh's reach at [`MAX_SCALE`] and its materials'
+    /// [`Self::follow_air`] with a lookup for each kind: its mesh's reach at [`MAX_SCALE`] and its materials'
     /// at unit wind.
-    fn follow_air_by(&mut self, reaches: Vec<[f32; 2]>, push: &WindPush) {
-        let same = !self.air_stale && self.air_push == *push && reaches == self.air_reaches;
-        self.air_reaches = reaches;
-        if same {
+    fn follow_air_by(&mut self, reach: impl Fn(MeshHandle) -> [f32; 2], push: &WindPush) {
+        let reaches = self.kinds.iter().map(|kind| reach(kind.mesh));
+        if !self.air_stale && self.air_push == *push && reaches.clone().eq(self.air_reaches.iter().copied()) {
             return;
         }
+        self.air_reaches.clear();
+        self.air_reaches.extend(reaches);
         self.air_stale = false;
         self.air_push = *push;
         if !push.has_volumes() && !self.air_held {
@@ -2033,8 +2034,8 @@ impl FieldLists {
             let order = order as u32;
             self.stats.chunks_tested += 1;
             let kind = &self.resolved[chunk.kind as usize];
-            let (min, max) =
-                (chunk.roots.0 - (kind.reach + chunk.wind), chunk.roots.1 + (kind.reach + chunk.wind));
+            let reach = kind.reach + chunk.wind;
+            let (min, max) = (chunk.roots.0 - reach, chunk.roots.1 + reach);
             let distance = eye.clamp(min, max).distance(eye);
             // A tier's vine reach (M6 G10): a vine's chunk past it neither draws nor casts.
             let vine = self.kinds[chunk.kind as usize].vine;
@@ -2169,9 +2170,10 @@ impl FieldLists {
                     && (to != IMPOSTOR_LEVEL || fading.is_some_and(|(fade, _)| fade.from != IMPOSTOR_LEVEL));
                 let mesh_list = match frame.lights {
                     Some(lights) if meshed => {
-                        if chunk.lit != self.light_turn {
+                        if chunk.lit != self.light_turn || chunk.lit_reach != reach {
                             chunk.lights = choose_lights(lights.lights, &box_sphere(min, max));
                             chunk.lit = self.light_turn;
+                            chunk.lit_reach = reach;
                             self.stats.lights_chosen += 1;
                         }
                         let (lists, index) = (&mut self.light_lists, &mut self.light_index);

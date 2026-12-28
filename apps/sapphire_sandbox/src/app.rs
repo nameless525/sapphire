@@ -994,7 +994,7 @@ impl SandboxApp {
                 );
                 self.show.fight.show.show_cues(&mut self.scene, combat.simulation());
                 self.show.hear(followed);
-                self.show.show_damage(&self.scene);
+                self.show.queue_damage();
             }
         }
         steps
@@ -1031,7 +1031,7 @@ impl SandboxApp {
         // A capture live link asked for draws this frame into a texture it reads back, in place
         // of the surface's image: the display shows the frame before for one more refresh.
         #[cfg(feature = "dev")]
-        let capture = match self.surface.as_ref().and_then(RenderSurface::size) {
+        let mut capture = match self.surface.as_ref().and_then(RenderSurface::size) {
             Some(size) => {
                 self.dev.take_capture().and_then(|request| request.start(&self.gpu, size, self.format))
             }
@@ -1136,13 +1136,14 @@ impl SandboxApp {
                 if let Some(capture) = &capture {
                     capture.record(&mut graph, target);
                 }
-                if let Err(error) = self.graph.execute(&self.gpu, graph) {
-                    #[cfg(feature = "dev")]
-                    if let Some(capture) = capture {
-                        capture.refuse(&error);
-                    }
-                    return Err(error);
+                let submitted = self.graph.execute(&self.gpu, graph);
+                #[cfg(feature = "dev")]
+                if let Err(error) = &submitted
+                    && let Some(capture) = capture.take()
+                {
+                    capture.refuse(error);
                 }
+                submitted?;
                 self.stages.render = stopwatch.lap().saturating_sub(overlay);
                 #[cfg(feature = "dev")]
                 if let Some(capture) = capture {

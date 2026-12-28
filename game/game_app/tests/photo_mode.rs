@@ -20,7 +20,9 @@
 //! (`nightly-metal`), so its bounds' figures are Metal's, on Desktop-High, which it pins: an M5 stands on it, and
 //! CI's paravirtual GPU would choose Desktop-Low.
 
-use std::path::{Path, PathBuf};
+mod drive;
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use game_app::{GameApp, GameShow};
@@ -31,9 +33,9 @@ use game_flow::photo::{Picture, take_picture};
 use game_ui::hud::OffscreenDisplay;
 use game_ui::menus::PlayerSettings;
 use game_ui::photo::PhotoAsk;
-use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, run_with};
+use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform};
 use sapphire_render::quality::{QualitySettings, TierId};
-use sapphire_stage::Stage;
+use sapphire_stage::{Readback, Stage};
 use sapphire_testkit::golden::{Image, Thresholds, compare};
 
 /// The game's own run, from a new game to the win, from the repository's root.
@@ -130,6 +132,16 @@ impl Walk {
                 let (clock, tool) = stage_state(stage);
                 let found = self.found.as_ref().map(|(clock, tool, _)| (clock.clone(), tool.clone()));
                 self.stepped = found.is_some_and(|found| found.0 != clock && found.1 != tool);
+                for empty in [(0, SIZE.1), (SIZE.0, 0)] {
+                    assert!(take_picture(stage, 1.0, empty, 1).is_err());
+                }
+                // The device can support a larger texture than a single readback can hold.
+                let limits = stage.gpu.device().limits();
+                let side = limits.max_texture_dimension_2d;
+                if Readback::padded_row_bytes(side) * u64::from(side) > limits.max_buffer_size {
+                    let error = take_picture(stage, 1.0, (side, side), 1).unwrap_err();
+                    assert!(error.to_string().contains("readback buffer too large"), "{error}");
+                }
                 let one = picture(stage, 1, self);
                 let two = picture(stage, 2, self);
                 self.pictures = one.zip(two);
@@ -281,15 +293,5 @@ impl App for OutsideCaller {
 }
 
 fn main() -> ExitCode {
-    if !std::env::args().any(|argument| argument == "--ignored") {
-        eprintln!("photo_mode: needs a GPU and cooked content; run it with --ignored");
-        return ExitCode::SUCCESS;
-    }
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
-        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
-        unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
-    }
-    run_with::<OutsideCaller>(RunOptions { background: true, headless: true })
+    drive::main::<OutsideCaller>("photo_mode")
 }

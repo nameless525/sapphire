@@ -423,7 +423,11 @@ impl WindVolumeState {
     #[must_use]
     pub fn air(&self, position: Vec3) -> Vec3 {
         let [cx, cy, cz, radius] = self.center;
+        if !radius.is_finite() || radius <= 0.0 {
+            return Vec3::ZERO;
+        }
         let [vx, vy, vz, falloff] = self.velocity;
+        let falloff = falloff.max(MIN_VOLUME_FALLOFF);
         let [sx, sy, sz, radial] = self.swirl;
         let r = position - Vec3::new(cx, cy, cz);
         let axis = Vec3::new(sx, sy, sz);
@@ -550,6 +554,12 @@ mod tests {
 
     #[test]
     fn each_kind_of_volume_blows_its_own_way_and_fades_at_its_edge() {
+        let empty = WindVolumeState::default();
+        assert_eq!(empty.air(Vec3::ZERO), Vec3::ZERO);
+        assert_eq!(empty.air(Vec3::X), Vec3::ZERO);
+        let sharp = WindVolumeState { center: [0.0, 0.0, 0.0, 1.0], velocity: [1.0, 0.0, 0.0, 0.0], ..empty };
+        assert_eq!(sharp.air(Vec3::ZERO), Vec3::X);
+        assert_eq!(sharp.air(Vec3::X), Vec3::ZERO);
         let center = Vec3::new(10.0, 0.0, 0.0);
         let draught = WindVolume::directional(center, 4.0, Vec3::new(0.0, 0.0, 3.0)).state().unwrap();
         assert_eq!(draught.air(center), Vec3::new(0.0, 0.0, 3.0), "full inside");

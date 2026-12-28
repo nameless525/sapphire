@@ -34,7 +34,10 @@ impl Args {
 
     fn value(&mut self, name: &str) -> anyhow::Result<Option<String>> {
         let Some(index) = self.0.iter().position(|arg| arg == name) else { return Ok(None) };
-        anyhow::ensure!(index + 1 < self.0.len(), "{name} needs a value");
+        anyhow::ensure!(
+            self.0.get(index + 1).is_some_and(|value| !value.starts_with("--")),
+            "{name} needs a value"
+        );
         self.0.remove(index);
         Ok(Some(self.0.remove(index)))
     }
@@ -87,11 +90,12 @@ fn run() -> anyhow::Result<ExitCode> {
         verify(&session, &kept, out.as_deref(), scenarios)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let name = (command == "record" && !args.0.is_empty()).then(|| args.0.remove(0));
-    let dir = PathBuf::from(args.required("--dir")?);
-    let out = PathBuf::from(args.required("--out")?);
+    let directories = |args: &mut Args| -> anyhow::Result<_> {
+        Ok((PathBuf::from(args.required("--dir")?), PathBuf::from(args.required("--out")?)))
+    };
     match command.as_str() {
         "check" => {
+            let (dir, out) = directories(&mut args)?;
             let update = args.flag("--update");
             let only = args.value("--replay")?;
             args.finish()?;
@@ -114,7 +118,12 @@ fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::FAILURE)
         }
         "record" => {
-            let name = name.with_context(|| format!("record needs a name\n\n{USAGE}"))?;
+            anyhow::ensure!(
+                args.0.first().is_some_and(|name| !name.starts_with("--")),
+                "record needs a name\n\n{USAGE}"
+            );
+            let name = args.0.remove(0);
+            let (dir, out) = directories(&mut args)?;
             let scenario = args.required("--scenario")?;
             let script = args.required("--script")?;
             let ticks = args.number("--ticks")?;
@@ -134,6 +143,7 @@ fn run() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         "list" => {
+            let (dir, _) = directories(&mut args)?;
             args.finish()?;
             list(&dir, scenarios)?;
             Ok(ExitCode::SUCCESS)
@@ -148,7 +158,8 @@ fn report(session: &std::path::Path, scenarios: &[Scenario]) -> anyhow::Result<(
     let kept = settle(session)?;
     let report = Report::of(session, kept, scenarios);
     let path = session.join(REPORT_FILE);
-    std::fs::write(&path, report.to_ron()?).with_context(|| format!("writing {}", path.display()))?;
+    sapphire_playtest::write_artifact(&path, report.to_ron()?.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))?;
     // The text is the command's output, for a pipe or a file: the rest of the tool talks on stderr.
     std::io::Write::write_all(&mut std::io::stdout().lock(), report.to_text().as_bytes())
         .context("writing the report")?;

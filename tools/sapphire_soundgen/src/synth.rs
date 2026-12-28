@@ -1,16 +1,26 @@
-//! The instruments and the voice: how each part sounds, played from what its spec says. Each is
-//! written so that a spec of M3's constants makes M3's samples to the bit, which the committed files
-//! hold: change an expression's order here and every stem it plays moves.
+//! The instruments and the voice. The committed files hold each to its spec, to the bit on macOS
+//! arm64. Changing expression order can change the encoded stream.
 
 use std::f64::consts::TAU;
 
 use crate::SAMPLE_RATE;
 use crate::spec::{Bed, Bells, Chirp, Drums, Line, Pad, Part, Pulse, Stem, Syllable, Thunder, Toll, Vowel};
 
-/// A stem's samples, its loop's length.
+const NYQUIST: f64 = SAMPLE_RATE as f64 / 2.;
+const CHIRP_LENGTH: f64 = 0.09;
+const CHIRP_GAP: f64 = 0.13;
+
+/// The full bars, plus any one-shot tail. Only beats under 220 ms can need extra frames.
 pub(crate) fn stem(stem: &Stem) -> Vec<f32> {
     let frames = stem.frames_per_beat() as usize * (stem.beats_per_bar * stem.bars) as usize;
     let beat = 60.0 / stem.tempo_bpm;
+    let frames = if matches!(&stem.part, Part::Chirp(chirp) if chirp.tune.last().is_some_and(Option::is_some))
+    {
+        let last = frames - stem.frames_per_beat() as usize;
+        frames.max(last + ((CHIRP_GAP + CHIRP_LENGTH) * f64::from(SAMPLE_RATE)).round() as usize)
+    } else {
+        frames
+    };
     let clock = Clock {
         beat,
         bar: beat * f64::from(stem.beats_per_bar),
@@ -40,7 +50,7 @@ struct Clock {
 }
 
 /// The hertz of MIDI note `note`.
-fn hz(note: u8) -> f64 {
+pub(crate) fn hz(note: u8) -> f64 {
     440.0 * 2.0_f64.powf(f64::from(i32::from(note) - 69) / 12.0)
 }
 
@@ -48,6 +58,15 @@ fn hz(note: u8) -> f64 {
 struct Ring(Vec<f32>);
 
 impl Ring {
+    /// Exponential decays still have energy at cutoff. Ease the last five milliseconds down to
+    /// zero before mixing, so even a release across the loop seam ends without a step.
+    fn decaying(&mut self, start: f64, seconds: f64, mut voice: impl FnMut(f64) -> f64) {
+        self.add(start, seconds, |t| {
+            let left = ((seconds - t) / 0.005).min(1.);
+            voice(t) * (left * left * (3. - 2. * left))
+        });
+    }
+
     /// Adds `seconds` of `voice(t)`, from `start` seconds into the loop.
     fn add(&mut self, start: f64, seconds: f64, mut voice: impl FnMut(f64) -> f64) {
         let first = (start * f64::from(SAMPLE_RATE)).round() as usize;
@@ -88,7 +107,13 @@ fn play_pad(ring: &mut Ring, clock: &Clock, pad: &Pad) {
                     .map(|harmonic| {
                         let h = f64::from(harmonic);
                         // Two oscillators 4 cents apart beat slowly, which reads as a pad.
-                        ((TAU * base * h * t).sin() + (TAU * base * 1.0023 * h * t).sin()) / (h * h)
+                        let primary = if base * h < NYQUIST { (TAU * base * h * t).sin() } else { 0. };
+                        let second = if base * 1.0023 * h < NYQUIST {
+                            (TAU * base * 1.0023 * h * t).sin()
+                        } else {
+                            0.
+                        };
+                        (primary + second) / (h * h)
                     })
                     .sum();
                 tone * swell
@@ -104,8 +129,9 @@ fn play_pulse(ring: &mut Ring, clock: &Clock, pulse: &Pulse) {
         for pluck in 0..clock.beats_per_bar * pulse.per_beat {
             let start = bar as f64 * clock.bar + f64::from(pluck) * clock.beat / f64::from(pulse.per_beat);
             let accent = if pluck % pulse.per_beat == 0 { 1.0 } else { 0.7 };
-            ring.add(start, 0.3, |t| {
-                let tone = (TAU * root * t).sin() + 0.35 * (TAU * 2.0 * root * t).sin();
+            ring.decaying(start, 0.3, |t| {
+                let octave = if 2. * root < NYQUIST { 0.35 * (TAU * 2.0 * root * t).sin() } else { 0. };
+                let tone = (TAU * root * t).sin() + octave;
                 tone * (-t / 0.12).exp() * (t / 0.004).min(1.0) * accent
             });
         }
@@ -126,18 +152,18 @@ fn play_drums(ring: &mut Ring, clock: &Clock, drums: &Drums) {
         let top = f64::from(bar) * clock.bar;
         let fill = if bar + 1 == clock.bars { drums.fill.as_slice() } else { &[] };
         for &beat in drums.kick.iter().chain(fill) {
-            ring.add(top + beat * clock.beat, 0.45, kick);
+            ring.decaying(top + beat * clock.beat, 0.45, kick);
         }
         for &beat in &drums.snare {
             let burst: Vec<f64> = (0..(0.25 * rate) as usize).map(|_| noise.next()).collect();
-            ring.add(top + beat * clock.beat, 0.25, |t| {
+            ring.decaying(top + beat * clock.beat, 0.25, |t| {
                 let sample = burst[((t * rate) as usize).min(burst.len() - 1)];
                 0.5 * sample * (-t / 0.09).exp() + 0.4 * (TAU * 190.0 * t).sin() * (-t / 0.06).exp()
             });
         }
         for hat in 0..clock.beats_per_bar * drums.hats_per_beat {
             let burst: Vec<f64> = (0..(0.08 * rate) as usize + 1).map(|_| noise.next()).collect();
-            ring.add(top + f64::from(hat) * clock.beat / f64::from(drums.hats_per_beat), 0.08, |t| {
+            ring.decaying(top + f64::from(hat) * clock.beat / f64::from(drums.hats_per_beat), 0.08, |t| {
                 // A first difference of noise: its highs.
                 let at = ((t * rate) as usize).min(burst.len() - 2);
                 0.18 * (burst[at + 1] - burst[at]) * (-t / 0.025).exp()
@@ -151,8 +177,9 @@ fn play_bells(ring: &mut Ring, clock: &Clock, bells: &Bells) {
     for (beat, note) in bells.tune.iter().enumerate() {
         let Some(note) = *note else { continue };
         let carrier = hz(note);
-        ring.add(beat as f64 * clock.beat, 1.6, |t| {
-            let index = 2.5 * (-t / 0.3).exp();
+        ring.decaying(beat as f64 * clock.beat, 1.6, |t| {
+            // At the top of the register even the first upper sideband can fold.
+            let index = if 4.5 * carrier < NYQUIST { 2.5 * (-t / 0.3).exp() } else { 0. };
             (TAU * carrier * t + index * (TAU * 3.5 * carrier * t).sin()).sin()
                 * (-t / 0.7).exp()
                 * (t / 0.002).min(1.0)
@@ -177,9 +204,10 @@ const TOLL_PARTIALS: [(f64, f64, f64); 7] = [
 fn play_toll(ring: &mut Ring, clock: &Clock, toll: &Toll) {
     for (bar, &note) in toll.notes.iter().enumerate() {
         let strike = hz(note);
-        ring.add(bar as f64 * clock.bar, 2.0 * clock.bar, |t| {
+        ring.decaying(bar as f64 * clock.bar, 2.0 * clock.bar, |t| {
             let tone: f64 = TOLL_PARTIALS
                 .iter()
+                .filter(|&&(ratio, ..)| strike * ratio < NYQUIST)
                 .map(|&(ratio, share, rings)| share * (TAU * strike * ratio * t).sin() * (-t / rings).exp())
                 .sum();
             tone * (t / 0.003).min(1.0)
@@ -225,19 +253,28 @@ fn play_bed(ring: &mut Ring, clock: &Clock, bed: &Bed) {
 /// A chirp for each note of the tune, a beat apart: a sine sweeping up a fifth and back in 90 ms, struck and
 /// fading, twice in quick succession.
 fn play_chirp(ring: &mut Ring, clock: &Clock, chirp: &Chirp) {
-    const LENGTH: f64 = 0.09;
     for (beat, note) in chirp.tune.iter().enumerate() {
         let Some(note) = *note else { continue };
         let low = hz(note);
-        for (twice, gap) in [(1.0, 0.0), (0.6, 0.13)] {
+        for (twice, gap) in [(1.0, 0.0), (0.6, CHIRP_GAP)] {
             let mut phase = 0.0;
-            ring.add(beat as f64 * clock.beat + gap, LENGTH, |t| {
-                let up = (std::f64::consts::PI * t / LENGTH).sin();
+            ring.add(beat as f64 * clock.beat + gap, CHIRP_LENGTH, |t| {
+                let up = (std::f64::consts::PI * t / CHIRP_LENGTH).sin();
                 phase += low * (1.0 + 0.5 * up) / f64::from(SAMPLE_RATE);
                 (TAU * phase).sin() * up * twice
             });
         }
     }
+}
+
+fn thunder_rolls(seconds: f64, noise: &mut Noise) -> [(f64, f64, f64); 4] {
+    // Each roll: when it peaks, how long it swells, how high.
+    let start = 0.4_f64.min(seconds * 0.4);
+    std::array::from_fn(|_| {
+        let unit = |noise: &mut Noise| 0.5 * (noise.next() + 1.0);
+        let at = start + unit(noise) * (seconds * 0.66 - start);
+        (at, 0.6 + unit(noise), 0.5 + unit(noise))
+    })
 }
 
 /// A thunderclap over the whole stem: a bright crack of noise over its first tenth of a second, then a rumble of
@@ -251,12 +288,7 @@ fn play_thunder(ring: &mut Ring, thunder: &Thunder) {
     let mut noise = Noise(thunder.seed);
     let pole = |hz: f64| 1.0 - (-TAU * hz / rate).exp();
     let (low, mid, bright) = (pole(110.0), pole(420.0), pole(3_000.0));
-    // Each roll: when it peaks, how long it swells, how high.
-    let rolls: [(f64, f64, f64); 4] = std::array::from_fn(|_| {
-        let unit = |noise: &mut Noise| 0.5 * (noise.next() + 1.0);
-        let at = 0.4 + unit(&mut noise) * (seconds * 0.66 - 0.4);
-        (at, 0.6 + unit(&mut noise), 0.5 + unit(&mut noise))
-    });
+    let rolls = thunder_rolls(seconds, &mut noise);
     let (mut first, mut second, mut middle, mut crack) = (0.0, 0.0, 0.0, 0.0);
     for (frame, slot) in ring.0.iter_mut().enumerate() {
         let t = frame as f64 / rate;
@@ -347,4 +379,24 @@ pub(crate) fn line(line: &Line) -> Vec<f32> {
         at += frames;
     }
     samples
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn even_a_single_fast_beat_contains_every_thunder_roll() {
+        for seed in [1, 55, u64::MAX] {
+            for seconds in [0.2, 2.] {
+                let rolls = thunder_rolls(seconds, &mut Noise(seed));
+                for (at, ..) in rolls {
+                    assert!(at > 0. && at < 2. * seconds / 3.);
+                    if seconds == 2. {
+                        assert!(at >= 0.4);
+                    }
+                }
+            }
+        }
+    }
 }

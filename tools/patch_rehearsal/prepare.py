@@ -80,7 +80,10 @@ def main():
     args.add_argument("--cap", type=int, help="cut the pack again at this many bytes a part")
     args.add_argument("--bin", default="target/tools", help="where cargo built the tools profile")
     args.add_argument("--out", default="target/patch-rehearsal", help="the folder it makes, replaced whole")
-    args = args.parse_args()
+    parsed = args.parse_args()
+    if parsed.cap is not None and parsed.cap <= 0:
+        args.error("--cap must be positive")
+    args = parsed
     out = args.out
     pipeline = os.path.join(args.bin, "sapphire_pipeline")
     successor = os.path.join(args.bin, "examples", "patch_successor")
@@ -103,7 +106,7 @@ def main():
     os.makedirs(os.path.join(out, "logs"))
     open(os.path.join(out, MARKER), "w", encoding="utf-8").close()
 
-    cap = [str(args.cap)] if args.cap else []
+    cap = [str(args.cap)] if args.cap is not None else []
     first, second = os.path.join(out, "cook-1"), os.path.join(out, "cook-2")
     clone(args.content, first)
     for name in parts(first, args.pack):
@@ -137,4 +140,5 @@ def main():
     print(f"ready: {out}; the timed step is tools/patch_rehearsal/rehearse.py")
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -474,6 +474,28 @@ fn turbulence_curls_snow_and_a_draught_pushes_it_where_the_tier_takes_volumes() 
     assert_eq!(differing(&a.pixels, &b.pixels), 0, "no volume on a GPU that takes none");
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn resolved_storm_sheets_leave_a_bright_wall_in_front_intact() {
+    for froxels in [false, true] {
+        let draw = |sheets, fuse| {
+            let settings = RenderSettings { froxels, ..temporal_settings() };
+            let mut harness = Harness::new(fused(storm(settings, PrecipitationKinds::All, sheets), fuse));
+            harness.add_wall(-5.0, Vec3::new(0.6, 0.8, 0.3));
+            harness.render(|packet| {
+                rain(packet);
+                packet.fog.height.density = 0.01;
+                packet.froxels = froxels.then(sapphire_render::FroxelAir::default);
+            })
+        };
+        let control = draw(0, false);
+        for fuse in [false, true] {
+            let storm = draw(3, fuse);
+            assert_eq!(differing(&storm.pixels, &control.pixels), 0, "froxels {froxels}, fused {fuse}");
+        }
+    }
+}
+
 /// M6 Y5: a layer's far sheets are instances of its draw, as many as the tier draws from a density past a
 /// quarter; they show behind the box, and where the shelter stands over them they collapse with the drops.
 #[test]

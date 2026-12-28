@@ -2,7 +2,7 @@
 //! all as of the last keep the document says it had.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use sapphire_gameplay::replay::{ChecksumFile, Replay, checksums_file_name};
@@ -78,11 +78,36 @@ impl Kept {
             let (Some(_), Ok(files)) = (&run.journal, files) else { continue };
             let file = dir.join(&run.file);
             let checksums = file.with_file_name(checksums_file_name(files.checksums.architecture()));
-            fs::write(&file, files.replay.encode())?;
-            fs::write(checksums, files.checksums.to_text())?;
+            write_artifact(&file, &files.replay.encode())?;
+            write_artifact(&checksums, files.checksums.to_text().as_bytes())?;
         }
         Ok(())
     }
+}
+
+/// Publish a host-side replay, checksum file or session report only after its complete contents
+/// have reached disk. The temporary file is a sibling, so the rename stays on one filesystem.
+pub fn write_artifact(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish(path, |file| file.write_all(bytes))
+}
+
+fn publish(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+    let mut index = 0_u64;
+    let (temp, mut file) = loop {
+        let temp = path.with_file_name(format!(".replay-{}-{index}.tmp", std::process::id()));
+        match fs::File::create_new(&temp) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => index += 1,
+            Err(error) => return Err(error),
+            Ok(file) => break (temp, file),
+        }
+    };
+    let result = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 /// The run's stem, which its checksums are under.
@@ -97,7 +122,7 @@ fn read_run(dir: &Path, run: &KeptRun, architecture: &str) -> Result<RunFiles, S
     let (replay, checksums) = match &run.journal {
         Some(path) => {
             let bytes = fs::read(dir.join(path)).map_err(|error| format!("reading {path}: {error}"))?;
-            journal::read(&bytes, (run.ticks, run.ended), name, architecture)
+            journal::read_with_commands(&bytes, (run.ticks, run.ended), run.commands, name, architecture)
                 .map_err(|error| format!("{path}: {error}"))?
         }
         None => {
@@ -128,4 +153,20 @@ fn read_run(dir: &Path, run: &KeptRun, architecture: &str) -> Result<RunFiles, S
         return Err(format!("its file holds {} ticks, and the session says {}", replay.ticks(), run.ticks));
     }
     Ok(RunFiles { replay, checksums })
+}
+
+#[test]
+fn a_short_write_keeps_the_previous_file() {
+    let dir = std::env::temp_dir().join(format!("sapphire_replay_publish_{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("checksums.txt");
+    write_artifact(&file, b"original").unwrap();
+    let result = publish(&file, |file| {
+        file.write_all(b"partial")?;
+        Err(io::Error::other("out of space"))
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"original");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
 }

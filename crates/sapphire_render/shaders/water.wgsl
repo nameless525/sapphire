@@ -1023,6 +1023,14 @@ fn water_ggx(n_dot_h: f32, roughness: f32) -> f32 {
     return alpha2 / (3.14159265 * d * d);
 }
 
+// Opposing light and view have no half vector and no glint.
+fn water_glint_distribution(normal: vec3<f32>, sum: vec3<f32>, roughness: f32) -> f32 {
+    if dot(sum, sum) <= 1e-12 {
+        return 0.0;
+    }
+    return water_ggx(saturate(dot(normal, normalize(sum))), roughness);
+}
+
 // The light the surface reflects along `reflected` at `roughness` at `position`: the body's probe where it has
 // one shown and the tier reads probes, through its box on the desktops, else the sky.
 fn water_reflection(position: vec3<f32>, reflected: vec3<f32>, roughness: f32) -> vec3<f32> {
@@ -1132,6 +1140,27 @@ fn water_mid_river(shore: f32) -> f32 {
     return select(1.0, mix(WATER_MID_RIVER.x, WATER_MID_RIVER.y, water_step(0.0, WATER_MID_REACH, shore)), WATER_LOOK);
 }
 
+// A still reach keeps the ribbon's direction. The world tangent at constant U points
+// downstream (increasing V) after accounting for the sign of the UV determinant.
+fn water_river_direction(
+    flow: vec2<f32>,
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+) -> vec2<f32> {
+    let speed = length(flow);
+    if speed >= 1e-4 {
+        return flow / speed;
+    }
+    let det = uv_dx.x * uv_dy.y - uv_dy.x * uv_dx.y;
+    let tangent = (dy * uv_dx.x - dx * uv_dy.x) * sign(det);
+    if dot(tangent, tangent) > 1e-20 {
+        return normalize(tangent);
+    }
+    return vec2<f32>(0.0, 1.0);
+}
+
 // The surface's slope at a pixel: the ripples (riding the current on running water, `running` from
 // `water_running`), roughened by the storm's share; the waves; and the rain's rings, faded where the pixel,
 // `footprint` metres wide, is wider than they show, the ripples roughened by the rain there instead, and none of
@@ -1140,6 +1169,8 @@ fn water_slope(
     in: WaterVaryings,
     uv_dx: vec2<f32>,
     uv_dy: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
     info: WaterInfo,
     running: vec3<f32>,
     footprint: f32,
@@ -1151,7 +1182,7 @@ fn water_slope(
         slope = water_ridden_ripples(in, uv_dx, uv_dy, running.x * params.flow.x * water_mid_river(info.shore), running.y, running.z);
         if WATER_LOOK {
             // From across and along the river to the world's X and Z (M6 H8a), by the way the current runs.
-            let way = info.flow / max(length(info.flow), 1e-4);
+            let way = water_river_direction(info.flow, uv_dx, uv_dy, dx, dy);
             slope = slope.x * vec2<f32>(-way.y, way.x) + slope.y * way;
         }
     } else {
@@ -1292,8 +1323,8 @@ fn water_scene_point(at: vec2<i32>, offset: vec3<f32>, surface: f32) -> vec4<f32
 
 // The margin at a pixel (M6 H8a): what its ray meets, the water or the bank it stands on.
 struct WaterMargin {
-    // Where the ray meets the water's plane under the lifted margin, as the vertex stage would have passed it.
-    surface: WaterVaryings,
+    // Where the ray meets the water's plane under the lifted margin.
+    surface: vec3<f32>,
     // Whether it meets the bank before that, where (world X and Z), and how far over the water, metres.
     on_bank: bool,
     ground: vec2<f32>,
@@ -1307,25 +1338,16 @@ struct WaterMargin {
 // one straight step between the two.
 fn water_margin(in: WaterVaryings, dir: vec3<f32>, scene_point: vec3<f32>) -> WaterMargin {
     var margin: WaterMargin;
-    margin.surface = in;
     let fall = min(in.bank / max(-dir.y, 1e-3), WATER_BANK_SHIFT);
     let shift = dir * fall;
-    margin.surface.world_position = in.world_position + shift;
-    margin.surface.rest = in.rest + shift.xz;
-    let info = water_info_at(margin.surface.world_position.xz);
-    var along = shift.xz;
-    if WATER_RUNS && water_body.flow.x > 0.0 {
-        // A river's UV runs across it and along it.
-        let way = info.flow / max(length(info.flow), 1e-4);
-        along = vec2<f32>(dot(shift.xz, vec2<f32>(-way.y, way.x)), dot(shift.xz, way));
-    }
-    margin.surface.uv = in.uv + along;
+    margin.surface = in.world_position + shift;
     let level = in.world_position.y - in.bank;
     if WATER_SCENE_DEPTH {
-        margin.on_bank = dot(scene_point - margin.surface.world_position, dir) < 0.0;
+        margin.on_bank = dot(scene_point - margin.surface, dir) < 0.0;
         margin.ground = scene_point.xz;
         margin.rise = scene_point.y - level;
     } else {
+        let info = water_info_at(margin.surface.xz);
         margin.on_bank = info.shore < 0.0;
         let over = max(in.bank - water_info_at(in.world_position.xz).ground, 0.0);
         let under = max(info.ground, 1e-3);
@@ -1376,7 +1398,7 @@ fn water_bank_strength() -> f32 {
 // low look; in the fog.
 fn water_bank(margin: WaterMargin, dir: vec3<f32>, footprint: f32) -> vec4<f32> {
     let info = water_info_at(margin.ground);
-    let position = vec3<f32>(margin.ground.x, margin.surface.world_position.y + margin.rise, margin.ground.y);
+    let position = vec3<f32>(margin.ground.x, margin.surface.y + margin.rise, margin.ground.y);
     var film = water_bank_film(margin.ground, min(info.shore, 0.0), margin.rise, 0.0, footprint);
     if WATER_SCENE_DEPTH {
         // Only the ground takes it: what stands on the bank is over the ground the texture holds.
@@ -1515,7 +1537,7 @@ fn water_surface(in: WaterVaryings, pixel: WaterPixel, skip_under_sheet: bool) -
     }
     let moving = water_moving(running.x);
     var lip = 0.0;
-    let slope = water_slope(in, uv_dx, uv_dy, info, running, footprint, &lip);
+    let slope = water_slope(in, uv_dx, uv_dy, along_x.xz, along_y.xz, info, running, footprint, &lip);
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     let v = -dir;
     let n_dot_v = saturate(dot(n, v));
@@ -1614,14 +1636,13 @@ fn water_surface(in: WaterVaryings, pixel: WaterPixel, skip_under_sheet: bool) -
                 env = select(mix(env, over, share), over, share >= 1.0);
             }
         }
-        let h = normalize(l + v);
         // The sun's glint, painted: its size a multiple of the roughness, its peak stepped into bands where the
         // material asks, tinted and scaled (the defaults give the plain lobe).
         // What the pixel is too wide to show of the ripples widens it instead (M6 H8a), so far water holds a calm band of
         // light where its ripples would glitter.
         let calmed = select(0.0, params.surface.y * WATER_GLINT_CALM * (1.0 - water_octave(4.0 * footprint / max(params.ripple_sizes.x, 1e-3))), WATER_LOOK);
         let glint_roughness = max(sqrt(roughness * roughness + calmed * calmed) * params.depths.w, 0.02);
-        var lobe_d = water_ggx(saturate(dot(n, h)), glint_roughness);
+        var lobe_d = water_glint_distribution(n, l + v, glint_roughness);
         let steps = params.ripple_sizes.w;
         if steps > 0.0 {
             let peak = water_ggx(1.0, glint_roughness);
@@ -1747,7 +1768,9 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
     let params = water_body.params;
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
-    let footprint = max(length(dpdx(in.world_position)), length(dpdy(in.world_position)));
+    let along_x = dpdx(in.world_position);
+    let along_y = dpdy(in.world_position);
+    let footprint = max(length(along_x), length(along_y));
     let offset = in.world_position - view.position.xyz;
     let distance = max(length(offset), 1e-6);
     let dir = offset / distance;
@@ -1758,7 +1781,7 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
         running = water_running(info, in.uv);
     }
     var lip = 0.0;
-    let slope = water_slope(in, uv_dx, uv_dy, info, running, footprint, &lip);
+    let slope = water_slope(in, uv_dx, uv_dy, along_x.xz, along_y.xz, info, running, footprint, &lip);
     // Seen from below, the surface's normal looks down.
     let n = normalize(vec3<f32>(slope.x, -1.0, slope.y));
     let cos_in = saturate(dot(-dir, n));

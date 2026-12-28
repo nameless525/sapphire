@@ -38,7 +38,8 @@ pub const MAX_EMITTER_PARAMETERS: usize = 4;
 pub const MAX_FRAME_PARAMETERS: usize = 16;
 
 /// The parameter a footstep's surface is named by, which the shipped `step` cue switches on: `stone`, `grass`.
-/// Nothing passes it yet, so a footstep plays its switch's default (spec §5.15, "As built (M6 U4a)").
+/// A foot contact supplies the ground's case when known. An unclassified contact leaves it
+/// unset and the switch plays its default.
 pub const SURFACE: Name = Name::new("surface");
 
 /// The hour of the day, 0 up to 24, a zone's ambience sets on every frame (M6 U7): what a bed's curves read to

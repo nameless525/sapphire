@@ -179,7 +179,8 @@
 //! - **CPU-driven (portable everywhere):** one `draw_indexed` per draw or instanced run.
 //!   With `GpuCaps::base_vertex_first_instance`, `first_instance` selects the first draw record
 //!   in slot 0 and `base_vertex` selects a static mesh if its streams share one slab's numbering.
-//!   Buffer offsets select streams numbered apart and, on the iOS Simulator, every stream and record.
+//!   Buffer offsets select streams numbered apart and, without that capability (the iOS Simulator,
+//!   a macOS virtual machine), every stream and record.
 //! - **GPU-driven (later, desktop first):** GPU culling writes multi-draw-indirect records
 //!   whose `base_vertex` is the mesh's first vertex in its slab and whose `first_instance` is
 //!   the draw record. One indirect batch per position format, since each format has its own

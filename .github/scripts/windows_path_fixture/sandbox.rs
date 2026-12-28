@@ -10,4 +10,6 @@ fn main() {
     fs::copy(content.join("capture.png"), &capture).expect("write capture");
     fs::write(capture.with_extension("adapter.txt"), "backend=fixture\nadapter=path-only\n")
         .expect("write fixture identity");
+    // The count the runner reads from a capture's last log line, without which it accepts none.
+    println!("captured frame first_use=0");
 }

@@ -492,7 +492,16 @@ fn a_material_sent_again_as_its_new_texture_arrives_goes_on_to_its_new_version()
     let mut uploads = Vec::new();
     settle(&mut server, recording(&mut uploads));
     assert_eq!(server.get(&handle).unwrap().textures[0].texture(), Some(id(5)));
-    assert_eq!(uploads, [(id(1), 0), (id(5), 0), (id(MATERIAL), 1)]);
+    // Each once, and the material after the texture its new version binds. It no longer waits for the other one, which
+    // may be read before either or after both.
+    let place = |n| uploads.iter().position(|&(upload, _)| upload == id(n));
+    assert!(place(5) < place(MATERIAL), "{uploads:?}");
+    uploads.sort_unstable();
+    assert_eq!(uploads, [(id(1), 0), (id(MATERIAL), 1), (id(5), 0)]);
+    // The material let go of the old one.
+    server.unload_unused();
+    let unloaded: Vec<AssetId> = server.take_unloaded().iter().map(|unloaded| unloaded.id).collect();
+    assert_eq!(unloaded, [id(1)]);
 }
 
 #[test]

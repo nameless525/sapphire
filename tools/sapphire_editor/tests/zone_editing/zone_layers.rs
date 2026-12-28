@@ -630,6 +630,11 @@ fn a_save_one_document_of_would_refuse_writes_none() {
     assert_eq!(files.disk()[3], COLLIDERS, "nor its colliders");
 }
 
+/// `path` as the editor's messages write it: with the system's own separator throughout.
+fn shown(path: &Path) -> String {
+    path.components().collect::<PathBuf>().display().to_string()
+}
+
 #[test]
 fn save_all_keeps_a_move_together_and_saves_unrelated_edits() {
     for source in [true, false] {
@@ -649,7 +654,7 @@ fn save_all_keeps_a_move_together_and_saves_unrelated_edits() {
             .expect("a change");
         let before = files.disk();
         let why = editor.run(Command::SaveAll).expect_err("the conflict");
-        assert!(why.contains("1 saved, 2 failed") && why.contains(&changed.display().to_string()), "{why}");
+        assert!(why.contains("1 saved, 2 failed") && why.contains(&shown(changed)), "{why}");
         assert!(!why.contains("nothing was saved"));
         assert_eq!(files.disk(), before);
         assert_ne!(fs::read_to_string(other).expect("unrelated"), COLLIDERS);
@@ -703,7 +708,7 @@ fn either_conflict_blocks_both_halves_of_a_recovered_move() {
         let before = files.disk();
         for command in [Command::SaveAll, Command::Save] {
             let why = editor.run(command).expect_err("blocked");
-            assert!(why.contains(&changed.display().to_string()), "{why}");
+            assert!(why.contains(&shown(changed)), "{why}");
             assert_eq!(files.disk(), before);
             assert_eq!(editor.documents().dirty().len(), 2);
         }

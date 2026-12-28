@@ -131,6 +131,24 @@ class ExportTest(AddonTest):
             widths = [colors[:, 1].tolist() for colors in accessors(path, "COLOR_0", "<u2", 4)]
             self.assertEqual(widths, [[16384] * (24 // slots)] * slots)
 
+    def test_data_color_reaches_faces_without_a_material_in_both_exporter_layouts(self):
+        from io_scene_gltf2.blender.exp.primitive_extract import PrimitiveCreator
+
+        mesh_data.set_data_channel(self.obj.data, "WIDTH", 0.25)
+        method = "_PrimitiveCreator__manage_color_attributes"
+        # Slot 1 has no material: no entry before Blender 5.2.5, an empty list since.
+        for used, want in (({0: "COLOR_0"}, "COLOR_0"), ({0: ["COLOR_0"], 1: []}, ["COLOR_0"])):
+            state = SimpleNamespace(
+                vc_infos=[dict(color="Data", alpha="Data", forced=False, gltf_name="COLOR_0")],
+                material_idxs_using_vc=used,
+                prim_indices={0: None, 1: None},
+                blender_mesh=self.obj.data,
+            )
+            with patch.object(PrimitiveCreator, method, lambda self: None):
+                with export.every_materials_data_color([self.obj], []):
+                    getattr(PrimitiveCreator, method)(state)
+            self.assertEqual(state.material_idxs_using_vc, {0: want, 1: want})
+
     def test_an_exporter_without_the_patched_method_warns_of_faces_without_a_material(self):
         from io_scene_gltf2.blender.exp import primitive_extract
 

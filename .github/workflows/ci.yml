@@ -167,8 +167,9 @@ jobs:
     # the tests were cut off 38 minutes in, where `main`'s own run built in 24 and tested in 35. By 2026-12-01
     # `main`'s own run built in 39 and tested in 41, and #571's ran out of 120 in the output-path check after
     # building in 41 and testing in 69: 20 of those minutes were the weather library's document fuzz, since held
-    # to a budget a file, and 7 the probe bake's tests. 150 leaves the build as it now is half an hour of room.
-    timeout-minutes: 150
+    # to a budget a file, and 7 the probe bake's tests. 150 left that half an hour of room; Tracy's link, at the end
+    # since 2026-12-27, took up to 22 where it stood before.
+    timeout-minutes: 175
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,27 +214,35 @@ jobs:
           retention-days: 7
       # The workspace tests build the pipeline and check the committed exports through the importer.
       # Run the other half with the glTF revision used for the fixtures (v5.2.42).
+      # From Blender's mirrors: download.blender.org answers scripts with a browser check (403). The checksum is
+      # the one its release publishes, the same on five mirrors.
       - name: Re-export the character and tree with Blender 5.2.5
         if: runner.os == 'Linux'
         timeout-minutes: 15
         shell: bash
+        env:
+          BLENDER_SHA256: 6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204
         run: |
           out=$(mktemp -d "$RUNNER_TEMP/blender.XXXXXXXX")
           (
             cd "$out"
-            release=https://download.blender.org/release/Blender5.2
             archive=blender-5.2.5-linux-x64.tar.xz
-            curl -fsSL --retry 3 "$release/$archive" -o "$archive"
-            curl -fsSL --retry 3 "$release/blender-5.2.5.sha256" |
-              awk -v file="$archive" '$2 == file {print}' | sha256sum --check --strict
+            for mirror in mirrors.ocf.berkeley.edu mirrors.dotsrc.org ftp.halifax.rwth-aachen.de; do
+              curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 1000000 --speed-time 30 \
+                "https://$mirror/blender/release/Blender5.2/$archive" -o "$archive" &&
+                echo "$BLENDER_SHA256  $archive" | sha256sum --check --strict && break
+            done
+            echo "$BLENDER_SHA256  $archive" | sha256sum --check --strict
             tar -xf "$archive" --strip-components=1
           )
           blender=("$out/blender" -b --factory-startup --python-exit-code 1 --python)
           "${blender[@]}" tools/blender/test_addon.py
           "${blender[@]}" tools/blender/test_character.py -- --out "$out/character" --hull --refusals
           "${blender[@]}" tools/blender/test_tree.py -- --out "$out/tree" --pipeline target/debug/sapphire_pipeline
-          for file in character/test_character.glb tree/broadleaf_young.glb{,.meta}; do
-            cmp "tools/sapphire_pipeline/fixtures/$file" "$out/$file"
+          # The character came from a Mac, where Blender rounds some floats' last bits differently.
+          python3 .github/scripts/same_glb.py {tools/sapphire_pipeline/fixtures,"$out"}/character/test_character.glb
+          for file in broadleaf_young.glb{,.meta}; do
+            cmp "tools/sapphire_pipeline/fixtures/tree/$file" "$out/tree/$file"
           done
       # Runners have no sound hardware, or whatever passes for it: the mixer must run on, not fail.
       - name: Audio with whatever device there is
@@ -269,6 +278,11 @@ jobs:
       # so its failure skips no other check.
       - name: The plant and forest recipe
         run: cargo test --workspace --locked --test forest_recipe -- --ignored
+      # It builds most of the engine again, with Tracy: 17 to 22 minutes in the picture shards' build job, where it
+      # stood until 2026-12-27 and every shard waited for it.
+      - name: Link the sandbox with Tracy
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: cargo build --locked --package sapphire_sandbox --features tracy
 
   test-digests:
     name: Compare text and movement across platforms
@@ -422,9 +436,9 @@ jobs:
     runs-on: windows-2025
     # 28 m 18 s and 29 m 58 s on M3's last two runs (2026-11-10): the Windows build is the slowest step.
     # Since A16b's dev build it takes 34 to 45 minutes with the cache cold (2026-12-07: 27 to 30 building,
-    # about 16 cooking), and a run past its limit saves no cache, so the next one is cold too. An hour
-    # holds a cold run with room, as the WARP GPU tests' build job does.
-    timeout-minutes: 60
+    # about 16 cooking), and a run past its limit saves no cache, so the next one is cold too. On
+    # 2026-12-27, with Tracy's link still in this job, a cold run took 53 minutes and a slower one ran past 60, so 75.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *without-golden-pngs
@@ -440,8 +454,6 @@ jobs:
       # The development sandbox first, set aside as sapphire_sandbox_dev, for the scenes that say `dev: true`
       # (M6 A16b: the traversal course is a zone only a dev build carries); then the shipping one, which every
       # other scene plays in, at its own path. An estimated 3 to 6 more minutes: the dev features' crates.
-      - name: Link the sandbox with Tracy
-        run: cargo build --locked --package sapphire_sandbox --features tracy
       - name: Build capture executables
         shell: bash
         run: |
@@ -1191,8 +1203,9 @@ jobs:
     # a tier a lane. Its times (M6 lines 45 to 48): Desktop-High 21 to 35 minutes, so 60; Mobile-Low 82 to 115,
     # and cut off at 120 still in its test three times (line 47's dispatch, main's nightly at 4aee1aaee, line
     # 48's top), so 180. If a Mobile-Low run passes 150, split its day cold and warm, the warm lane filling the
-    # driver's cache with a short cold run first.
-    timeout-minutes: ${{ (matrix.lane == 'exit-day-mobile-low' && 180) || (matrix.lane == 'exit-day-desktop-high' && 60) || 90 }}
+    # driver's cache with a short cold run first. The rest took 87 on a slow runner (run 52080997094) with its
+    # longest step cut short, so 120.
+    timeout-minutes: ${{ (matrix.lane == 'exit-day-mobile-low' && 180) || (matrix.lane == 'exit-day-desktop-high' && 60) || (matrix.lane == 'the-rest' && 120) || 90 }}
     env:
       SAPPHIRE_GPU_BACKEND: vulkan
       SAPPHIRE_GPU_DEBUG: none
@@ -1501,15 +1514,15 @@ jobs:
       # viewport's stage against a capture of that cook, to the bound two runs agree to, and the undo. The test
       # cooks a copy of `content/` with the bundle's pipeline. The lane has no cook cache, so its first cook is
       # whole, 70 s on the producer (run 48983811770); its three others take from that. Then about 750 frames and
-      # six stands of the fight: 8 to 14 minutes at the pace of the viewport's step above, whose 7 stands and 160
-      # frames took 89 to 130 s, and near 20 on a slow runner. Lavapipe holds the 4-pixel bound for that step's
-      # settled views; a run of 150 ticks is new to it here, so on a miss the test says how far two captures of
-      # one run stand apart. Last but the session's, which runs after it either way, so that a miss hides no
-      # other step.
+      # six stands of the fight, each run captured twice: 19 minutes (run 52058667977), and past the 25 it had on a
+      # runner that took 1.7 times as long over the whole lane (run 52080997094), so 45. Lavapipe holds the 4-pixel
+      # bound for the viewport's settled views, the step above; a run of 150 ticks is new to it here, so on a miss
+      # the test says how far two captures of one run stand apart. Last but the session's, which runs after it
+      # either way, so that a miss hides no other step.
       - name: A graph's edit on the stage (the bundle's pipeline, real cook)
         id: graph
         if: matrix.lane == 'the-rest'
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: >-
           python3 .github/scripts/app_tests_bundle.py run viewport_stage -- --ignored --test-threads=1 --nocapture
           --exact a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook
@@ -1717,8 +1730,9 @@ jobs:
             fight::content_tests::the_stock_profile_does_not_move_with_the_heroines_kind \
             fight::content_tests::every_look_of_every_kind_declares_what_it_draws_through \
             fight::content_tests::every_look_of_the_heroine_stands_the_same_fight \
-            fight::content_tests::the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept | tee "$RUNNER_TEMP/combat.txt"
-          grep -q '^test result: ok. 4 passed;' "$RUNNER_TEMP/combat.txt"
+            fight::content_tests::the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept \
+            arena::framing::the_opening_shot_sees_both_fighters_through_the_cooked_town | tee "$RUNNER_TEMP/combat.txt"
+          grep -q '^test result: ok. 5 passed;' "$RUNNER_TEMP/combat.txt"
       # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job
       # once, not at every step); the long CPU runs after them run whatever happened above.
       - name: The editor's cook and viewport

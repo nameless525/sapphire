@@ -324,7 +324,10 @@ def every_materials_data_color(objects, warnings):
                 )
                 self.vc_infos_index += 1
             for material in self.prim_indices:
-                self.material_idxs_using_vc.setdefault(material, "COLOR_0")
+                # Faces the exporter gave no color: no entry before Blender 5.2.5, an empty list since.
+                used = self.material_idxs_using_vc.setdefault(material, "COLOR_0")
+                if used == []:
+                    used.append("COLOR_0")
         write_colors(self)
 
     setattr(creator, name, fixed)

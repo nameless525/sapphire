@@ -8409,6 +8409,8 @@ pub(crate) mod tests {
         assert_eq!(content.texture_bytes(), 0);
         for _ in 0..8 {
             stage.frame();
+            // The material goes once the GPU is done with the last frame that read it.
+            stage.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         }
         let stats = stage.renderer.stats();
         assert_eq!((stats.meshes, stats.materials), without, "{stats:?}");

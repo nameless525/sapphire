@@ -172,14 +172,14 @@ struct VisibleTown {
 }
 
 impl VisibleTown {
-    /// From `target/content/desktop`'s packs, or `None` with no cook to read.
-    fn load() -> Option<Self> {
+    /// From `target/content/desktop`'s packs, or why there is no current cook to read.
+    fn load() -> Result<Self, Box<dyn std::error::Error>> {
         let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        let bytes = std::fs::read(packs.join("shared.spack")).ok()?;
-        let pack = PackReader::new(&bytes).expect("the cook's pack reads");
+        let bytes = std::fs::read(packs.join("shared.spack"))?;
+        let pack = PackReader::new(&bytes)?;
         let name = sapphire_zone::pack_name(TOWN_STEM);
-        let zone_bytes = std::fs::read(packs.join(format!("{name}.spack"))).ok()?;
-        let zone_pack = PackReader::new(&zone_bytes).expect("the cook's pack reads");
+        let zone_bytes = std::fs::read(packs.join(format!("{name}.spack")))?;
+        let zone_pack = PackReader::new(&zone_bytes)?;
         let mut statics = Vec::new();
         let mut names = Vec::new();
         // In tiles: a world's trees have to stay shallow, and one mesh of a whole town's materials doesn't.
@@ -209,28 +209,28 @@ impl VisibleTown {
                 });
             }
         };
-        let zone = zone_pack.read(TOWN_ZONE).expect("the pack has the town");
-        let zone = sapphire_zone::Zone::read(&zone).expect("the town reads");
+        let zone = zone_pack.read(TOWN_ZONE)?;
+        let zone = sapphire_zone::Zone::read(&zone)?;
         let presentation = &zone.presentation;
         let backdrop = presentation.backdrop.as_ref().into_iter();
         for contents in backdrop.chain(presentation.cells.iter().map(|cell| &cell.contents)) {
             let Some(&mesh) = contents.mesh.as_ref() else { continue };
-            let mesh = zone_pack.read(mesh).expect("the pack has the cell");
-            let mesh = Mesh::read(&mesh).expect("the cell reads");
+            let mesh = zone_pack.read(mesh)?;
+            let mesh = Mesh::read(&mesh)?;
             for (slot, vertices, faces) in triangles(mesh, &Mat4::IDENTITY) {
                 add(slot, &vertices, &faces);
             }
         }
         for (plant, place) in plantings() {
-            let mesh = pack.read(plant.id()).expect("the pack has the plant");
-            let mesh = Mesh::read(&mesh).expect("the plant reads");
+            let mesh = pack.read(plant.id())?;
+            let mesh = Mesh::read(&mesh)?;
             let at = place.w_axis;
             for (_, vertices, faces) in triangles(mesh, &place) {
                 add(format!("{plant:?} at ({:.0}, {:.0})", at.x, at.z), &vertices, &faces);
             }
         }
         let world = PhysicsWorld::new(statics, 0).expect("the town builds");
-        Some(Self { world, names, filter: QueryFilter::new(Group::World.mask()) })
+        Ok(Self { world, names, filter: QueryFilter::new(Group::World.mask()) })
     }
 
     fn name_of(&self, hit: &RayHit) -> &str {
@@ -1421,11 +1421,18 @@ fn framing_stays_within_its_bounds() {
     assert!(past.is_empty(), "{}", past.join("\n"));
 }
 
-/// The opening shot has a clear line to both fighters through the drawn town as well as the colliders.
+/// The opening shot has a clear line to both fighters through the drawn town as well as the colliders. A local
+/// build can lack a current desktop cook; the nightly lane promises one.
 #[test]
-#[ignore = "needs the desktop cook"]
 fn the_opening_shot_sees_both_fighters_through_the_cooked_town() {
-    let town = VisibleTown::load().expect("cook desktop content first");
+    let town = match VisibleTown::load() {
+        Ok(town) => town,
+        Err(why) => {
+            assert!(std::env::var_os("SAPPHIRE_REQUIRE_COOK").is_none(), "required desktop cook: {why}");
+            eprintln!("skipped: {why}. Run `cargo xtask content`");
+            return;
+        }
+    };
     assert!(!town.names.is_empty());
     let colliders = Colliders::load();
     let fight = Fight { ticks: TICK_HZ, ..Fight::replay("arena-fight-still") };
@@ -1535,10 +1542,11 @@ fn every_bound_can_be_passed() {
 #[ignore = "the whole measurement, a few seconds; read it with --nocapture"]
 fn framing_report() {
     let colliders = Colliders::load();
-    let town = VisibleTown::load();
-    if town.is_none() {
-        println!("no cook in target/content/desktop: read against the colliders alone");
-    }
+    let town = VisibleTown::load()
+        .map_err(|why| {
+            println!("no cook in target/content/desktop ({why}): read against the colliders alone")
+        })
+        .ok();
     let tuning =
         std::env::var_os("SAPPHIRE_FRAMING_TUNING").map_or_else(CameraTuning::default_tuning, |path| {
             let text = std::fs::read_to_string(path).expect("the tuning to try");

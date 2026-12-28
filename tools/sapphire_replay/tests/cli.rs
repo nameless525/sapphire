@@ -481,10 +481,12 @@ fn pull_checks_only_the_document_even_with_partial_or_missing_journals() {
             fs::write(path, bytes)
         }
         fn append(&self, path: &Path, at: u64, bytes: &[u8]) -> std::io::Result<()> {
-            use std::io::Write;
-            let file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+            use std::io::{Seek, SeekFrom, Write};
+            // Not `append`: Windows won't cut a file opened for that alone.
+            let mut file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(path)?;
             file.set_len(at)?;
-            (&file).write_all(bytes)
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(bytes)
         }
     }
     let suite = Suite::new("settle");

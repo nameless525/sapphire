@@ -76,6 +76,8 @@
 //! - Ragdoll profiles ([`ragdoll`], `.sragdoll`, M6 A13): a skeleton's bodies, masses and joint limits, generated
 //!   at cook from its source's humanoid map and loaded beside the skeleton; and the override document
 //!   (`<name>.ragdoll.ron`) the cook reads for the rest.
+//! - Body profiles ([`physique`], `.sphysique`, M7 I2): a character mesh's segments, capsules, skin anchors, soft
+//!   regions and joint limits, fitted at cook and found by the mesh it belongs to. Nothing reads them yet.
 //! - Costume and skin variants ([`variant`], `.svariant`, M6 C9): a character's other looks over one base mesh,
 //!   its slots by index drawn with other materials or hidden, and static meshes at its joints.
 //! - Animation graphs (M2 N3, spec §5.13): [`graph`], the RON documents (cooked to `.sgraph`) that say
@@ -154,6 +156,7 @@ pub mod motion;
 pub mod mouth;
 pub mod pack;
 pub mod phonemes;
+pub mod physique;
 mod pipeline_key;
 pub mod probes;
 pub mod ragdoll;

@@ -109,6 +109,7 @@ archived_assets! {
     TerrainTile => sapphire_zone::TerrainTile,
     TerrainLayers => sapphire_zone::TerrainLayers,
     Ragdoll => crate::ragdoll::CookedRagdoll,
+    Physique => crate::physique::Physique,
     Shelter => sapphire_zone::ShelterTile,
     Ambience => sapphire_zone::Ambience,
 }

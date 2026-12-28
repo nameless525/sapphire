@@ -39,10 +39,9 @@ fn terrain_height(x: f32, _z: f32) -> f32 {
 
 /// How far into a shape, or under a mesh's, a slab's, a block's or a terrain's top, a frame may end. A landing's depth
 /// moves with its trajectory, so `a_terrain_landing_from_every_height_stays_within_the_skin` drops it from heights 1 mm
-/// apart across a whole frame of its fall. The most that sweep finds is 38.1 mm. That's a sweep's maximum and no bound on
-/// every landing, so re-run it after a change that moves trajectories. The limit is the one `sapphire_anim`'s own solver
-/// was held to.
-const SKIN: f32 = 0.045;
+/// apart across a whole frame of its fall. The most that sweep finds is 31.3 mm. That's a sweep's maximum and no bound on
+/// every landing, so re-run it after a change that moves trajectories. `sapphire_anim`'s own solver was held to 45 mm.
+const SKIN: f32 = 0.035;
 
 /// How far into a shape a frame of the soak's drops may end: thrown harder than the settle tests', at up to 2 m/s and
 /// 3 rad/s. `sapphire_anim`'s own solver was held to it too.

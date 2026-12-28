@@ -8,10 +8,10 @@ test-fast = "test --workspace --lib --bins --tests"
 # build (SDL). They must match LSMinimumSystemVersion / MinimumOSVersion in
 # platform/{macos,ios}/Info.plist, which `cargo xtask bundle` verifies. Forced so every
 # cargo invocation agrees: sdl3-sys doesn't rerun when these change, so a mismatch would
-# leave a stale SDL build (`cargo clean -p sdl3-sys` recovers).
+# leave a stale SDL build (docs/getting-started.md, "a minimum OS that doesn't match", cleans it).
 [env]
 MACOSX_DEPLOYMENT_TARGET = { value = "14.0", force = true }
-IPHONEOS_DEPLOYMENT_TARGET = { value = "17.0", force = true }
+IPHONEOS_DEPLOYMENT_TARGET = { value = "26.0", force = true }
 
 # Profiling builds (the sandbox's `tracy` feature): keep Tracy's own crash handler out, so it
 # can't take crashes ahead of sapphire_crash (on Windows, its vectored exception handler would

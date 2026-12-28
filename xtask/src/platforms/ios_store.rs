@@ -698,7 +698,7 @@ mod tests {
             let mut info = plist_value(&keys);
             info["ITSAppUsesNonExemptEncryption"] = false.into();
             info["LSApplicationCategoryType"] = GAMES_CATEGORY.into();
-            info["MinimumOSVersion"] = "17.0".into();
+            info["MinimumOSVersion"] = "26.0".into();
             info["UILaunchScreen"] = serde_json::json!({});
             for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
                 info[key] = serde_json::json!({"CFBundlePrimaryIcon": {"CFBundleIconName": "AppIcon"}});

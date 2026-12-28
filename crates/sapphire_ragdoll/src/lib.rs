@@ -151,7 +151,7 @@ pub struct Ragdoll {
     limbs: Limbs,
     /// The bodies the last step left on the ground, a bit each.
     touching: u32,
-    /// What the figure's ground was last made from, and whether that still holds: it's kept about the rig's origin.
+    /// What the figure was last handed as its ground, and whether that still holds: it's kept about the rig's origin.
     ground: Vec<RagdollShape>,
     ground_holds: bool,
     started: bool,
@@ -375,8 +375,8 @@ impl Ragdoll {
         work
     }
 
-    /// Hands `ground` to the figure, if it isn't what it stands on, and returns how many of its shapes are left out: those
-    /// too large or too far off for the solver, or all of them, if it refuses what's left.
+    /// Hands `ground` to the figure, if it isn't what it was last handed, and returns how many of its shapes that leaves
+    /// out: those too large or too far off for the solver, or all of them, if it refuses what's left.
     fn stand_on(&mut self, ground: &RagdollGround) -> u32 {
         if self.ground_holds && self.ground == ground.shapes() {
             return 0;
@@ -392,8 +392,10 @@ impl Ragdoll {
             left_out += u32::from(!fits);
             fits
         });
-        self.ground_holds = lay(&mut self.figure, fit.map(piece));
-        if self.ground_holds { left_out } else { self.ground.len() as u32 }
+        let taken = lay(&mut self.figure, fit.map(piece));
+        // Refused ground would be refused again, so it isn't handed over, or counted, at every update.
+        self.ground_holds = true;
+        if taken { left_out } else { self.ground.len() as u32 }
     }
 
     /// Pulls every body but the root toward where its target is `along` the frame, by its group's drive, and returns

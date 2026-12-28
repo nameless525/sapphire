@@ -1091,9 +1091,9 @@ The GPU's factor grows down the tiers, from about 0.3 on the desktops to 0.34 to
                         sapphire_patch · sapphire_online (later)
  L3  Subsystems         sapphire_render · sapphire_tod · sapphire_anim · sapphire_physics · sapphire_audio · sapphire_vfx
                         sapphire_ui · sapphire_text · sapphire_input · sapphire_nav · sapphire_body_pose
- L2  Services           sapphire_assets · sapphire_rhi · sapphire_ecs · sapphire_reflect · sapphire_serialize · sapphire_look
-                        sapphire_strings · sapphire_loc · sapphire_moves · sapphire_colliders · sapphire_contact
-                        sapphire_zone · sapphire_scenario · sapphire_navmesh · sapphire_timeline · sapphire_dialogue
+ L2  Services           sapphire_assets · sapphire_contact · sapphire_rhi · sapphire_ecs · sapphire_reflect · sapphire_serialize · sapphire_look
+                        sapphire_strings · sapphire_loc · sapphire_moves · sapphire_colliders · sapphire_zone
+                        sapphire_scenario · sapphire_navmesh · sapphire_timeline · sapphire_dialogue
                         sapphire_bytecode · sapphire_pose_formats
  L1  Platform & system  sapphire_platform (SDL3) · sapphire_jobs · sapphire_time · sapphire_crash
  L0  Foundation         sapphire_core · sapphire_math   (pure Rust: no SDL, no GPU)
@@ -1289,8 +1289,8 @@ pub struct FramePacket {
 | `sapphire_tod` | L3 | Time of day's model: keys, timelines, looks and how they blend | `serde`, `bevy_reflect` | M1 |
 | `sapphire_moves` | L2 | Moves as data: the documents a person writes and their cooked form, with frame data, baked root motion and hit-volume tables. The cooker can link it. | `rkyv`, `serde` | M2 |
 | `sapphire_anim` | L3 | Skeletal runtime, anim graph, IK, spring bones (cloth later) | Our own, on `glam` | M2 |
-| `sapphire_colliders` | L2 | Collider documents, their cooked form and collision groups, as plain data. The cooker can link it. | `rkyv` | M2 |
 | `sapphire_contact` | L2 | Contacts between posed characters, props and the world as plain data and rules: which hold, how firmly, and the group's clock (§5.31) | None | M7 |
+| `sapphire_colliders` | L2 | Collider documents, their cooked form and collision groups, as plain data. The cooker can link it. | `rkyv` | M2 |
 | `sapphire_physics` | L3 | Collision world, queries, character capsules, hit shapes | `parry3d` | M2 |
 | `sapphire_audio` | L3 | Audio backend and cue playback | `kira`, behind `AudioBackend` | M2 |
 | `sapphire_vfx` | L3 | Particles (CPU in M2, GPU later), trails, decals, screen effects | `sapphire_look` | M2–M3 |

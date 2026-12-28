@@ -52,9 +52,10 @@ flowchart TB
     subgraph L2["L2 services"]
         assets[sapphire_assets]
         rhi[sapphire_rhi]
+        contact["sapphire_contact (nothing uses it yet)"]
         ecs[sapphire_ecs]
         look[sapphire_look]
-        data2["plain data: moves, pose formats, colliders, contacts, zone, scenario, navmesh, timeline, dialogue, bytecode, strings"]
+        data2["plain data: moves, pose formats, colliders, zone, scenario, navmesh, timeline, dialogue, bytecode, strings"]
     end
     subgraph L1["L1 platform and system"]
         platform["sapphire_platform (SDL3)"]

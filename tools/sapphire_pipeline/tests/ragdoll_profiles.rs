@@ -227,6 +227,8 @@ enum Bed {
 
 /// How far into a shape a frame may end: A10's skin.
 const SKIN: f32 = 0.045;
+/// How far into a shape one may lie asleep. Contacts give softly, so a limb its joints hold down can stay in one.
+const REST: f32 = 0.025;
 const FLOOR: RagdollShape = RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 };
 
 impl Bed {
@@ -267,7 +269,7 @@ impl Bed {
 }
 
 /// Drops `ragdoll` on `bed` at `frames` a second and `quality`, holding every frame's end out of the ground
-/// past [`SKIN`] and in front of the wall, allocating nothing: how long it took to sleep, if it did in 3 s.
+/// past [`SKIN`], its sleep out of it past [`REST`], and in front of the wall, allocating nothing: how long it took to sleep, if it did in 3 s.
 /// The wall stands 45 cm behind the body furthest back as it starts (A10's humanoid's stands 55 cm behind
 /// its hips), so a kind of any size starts clear of it.
 fn drop_on(
@@ -311,6 +313,8 @@ fn drop_on(
     let (slept, deepest, behind) = slept;
     let case = format!("{name} on the {bed:?} at {frames} a second, {quality:?}");
     assert!(deepest < SKIN, "{case}: {deepest} m into the ground");
+    let resting = ground.shapes().iter().map(|shape| -ragdoll.clearance(shape)).fold(0.0, f32::max);
+    assert!(slept.is_none() || resting < REST, "{case}: asleep {resting} m in the ground");
     if matches!(bed, Bed::Wall) {
         assert!(behind > face, "{case}: a body went through the wall's face at {face}, to z = {behind}");
     }
@@ -558,7 +562,7 @@ fn the_cooked_profiles_are_the_same_bytes_everywhere() {
         ("lancer", "faca75612972b3daf247c251c4232a78764534a996da5c366144e7ae05d0ea7a"),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "0b9f339b3048299b03b14e56f4c89ce48319cccbe05e06e1191fe5a0513a4699",
+            "b33967600087adb9394b2203d89218017a2e46b4ecb416aac7585764173438dd",
         ),
         ("look-dev character", "09bd729cc3117d04fc3aa7b256a4420001331642cb342911875dbfb234ec808b"),
         ("hero", "b7ae809dff9f8ce7f5f4ee4d084cc20a7d1e77d243516cf488ae86ea77419c39"),

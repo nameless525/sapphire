@@ -446,6 +446,35 @@ fn two_keys() -> [PipelineKey; 2] {
 }
 
 #[test]
+fn table_queries_accept_local_copies_and_reject_matching_ranges_from_other_tables() {
+    let [outlined, plain] = two_keys();
+    let table = |byte, dependency, key| {
+        let mut asset = mesh_with_keys(byte, vec![key]);
+        asset.dependencies = vec![id(dependency)];
+        let bytes = write_pack(vec![asset]).unwrap();
+        PackReader::new(&bytes).unwrap().toc
+    };
+    let toc = table(1, 2, outlined);
+    let entry = toc.entries()[0];
+    assert_eq!(toc.entry_index(&entry), Some(0));
+    assert_eq!(toc.pipeline_keys_of(&entry), [outlined]);
+    assert_eq!(toc.dependencies(&entry), [id(2)]);
+    assert_eq!(toc.blocks(&entry).len(), 1);
+    for other in [table(3, 4, plain), table(1, 4, plain)] {
+        let foreign = &other.entries()[0];
+        assert_eq!(toc.entry_index(foreign), None);
+        assert!(std::panic::catch_unwind(|| toc.blocks(foreign)).is_err());
+        assert!(std::panic::catch_unwind(|| toc.dependencies(foreign)).is_err());
+        assert!(std::panic::catch_unwind(|| toc.pipeline_keys_of(foreign)).is_err());
+        assert!(std::panic::catch_unwind(|| toc.stored_range(foreign)).is_err());
+        assert!(matches!(
+            toc.decode_asset(foreign, &[], &mut Decoder::default()),
+            Err(PackError::Invalid { .. })
+        ));
+    }
+}
+
+#[test]
 fn a_meshs_pipeline_keys_are_its_own_in_slot_order() {
     let [outlined, plain] = two_keys();
     let rig = PackAsset::encode(id(5), AssetKind::Rig, Codec::Lz4, &[5; 64], Vec::new(), ZSTD_LEVEL).unwrap();
@@ -585,4 +614,27 @@ fn a_packs_length_is_at_most_its_assets_packed_lengths_and_the_overhead() {
     let bound: u64 = assets.iter().map(PackAsset::packed_len).sum::<u64>() + PACK_OVERHEAD;
     let len = write_pack(assets).unwrap().len() as u64;
     assert!(len <= bound && bound - len < 16 * 64, "{len} against {bound}");
+}
+
+#[test]
+fn metadata_admission_reserves_the_decoded_names_as_well_as_the_wire_table() {
+    let mut assets: Vec<_> = (1..=32)
+        .map(|n| PackAsset::encode(id(n), AssetKind::Mesh, Codec::None, &[1; 16], vec![], 3).unwrap())
+        .collect();
+    let plain = write_pack(assets.clone()).unwrap();
+    for (index, asset) in assets.iter_mut().enumerate() {
+        asset.name = Some(format!("asset-{index}"));
+    }
+    let named = write_pack(assets).unwrap();
+    let header = PackHeader::read(&named).unwrap();
+    let fixed = HEADER_LEN as u64
+        + header.toc_len()
+        + u64::from(header.entry_count) * size_of::<Entry>() as u64
+        + u64::from(header.block_count) * size_of::<Block>() as u64;
+    let budget = PackMetadataBudget::new(fixed);
+    let mut read = budget.begin().unwrap();
+    assert!(matches!(read.toc_read_len(&header, named.len() as u64), Err(PackError::MetadataBudget { .. })));
+    drop(read);
+    let mut read = budget.begin().unwrap();
+    read.toc_read_len(&PackHeader::read(&plain).unwrap(), plain.len() as u64).unwrap();
 }

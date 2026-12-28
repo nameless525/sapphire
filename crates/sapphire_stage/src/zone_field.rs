@@ -226,7 +226,7 @@ impl ZoneField {
     /// Whether the zone's kinds are set in the field, or it has none to set: what a trip's arrival waits for, so
     /// its plants are drawn as the wipe lifts.
     pub(crate) fn kinds_in(&self) -> bool {
-        !self.kinds_wanted
+        !self.kinds_wanted && (self.meshes.is_empty() || self.kinds_set)
     }
 
     /// Whether every cell held is in the field, every grass chunk inside the ring with it, and none waits to come

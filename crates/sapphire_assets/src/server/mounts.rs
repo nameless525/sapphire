@@ -29,6 +29,8 @@ pub(super) struct Mount {
     pub name: String,
     /// Each part's file, in part order.
     pub files: Vec<OpenPack>,
+    /// A read failed on this open, even if the source has since recovered.
+    pub read_failed: bool,
     pub parts: Arc<Parts>,
 }
 
@@ -109,6 +111,16 @@ impl Parts {
 pub(super) struct PendingMount {
     name: String,
     request: u64,
+    restart: bool,
+}
+
+impl PendingMount {
+    /// A worker checks the release it started with. Only that pack's
+    /// entries determine whether its result still applies after a cook.
+    pub(super) fn check_release(&mut self, before: Option<&[ReleasedPack]>, after: &[ReleasedPack]) {
+        let part = |pack: &&ReleasedPack| crate::pack::pack_of_part(&pack.name).0 == self.name;
+        self.restart |= before.is_none_or(|before| !before.iter().filter(part).eq(after.iter().filter(part)));
+    }
 }
 
 /// Where a pack is, from [`AssetServer::mount_state`].
@@ -176,34 +188,12 @@ pub(super) fn read_pack(
     release: Option<&[ReleasedPack]>,
     metadata: &mut PackMetadataRead,
 ) -> Result<(Vec<OpenPack>, Parts), MountError> {
-    let (first_file, first) = read_part(source, name, release, metadata)?;
-    let parts = first.header().parts;
-    let check = |part_name: &str, toc: &Toc, expected: u32| {
-        let header = toc.header();
-        if header.part == expected && header.parts == parts {
-            Ok(())
-        } else {
-            Err(MountError::Pack {
-                name: part_name.to_owned(),
-                source: PackError::Part {
-                    part: header.part,
-                    parts: header.parts,
-                    expected,
-                    expected_parts: parts,
-                },
-            })
-        }
-    };
-    check(name, &first, 0)?;
-    let cut = first.header().cut;
+    let (first_file, first) = read_part(source, name, release, metadata, 0, None)?;
+    let header = *first.header();
     let (mut files, mut tocs) = (vec![first_file], vec![first]);
-    for part in 1..parts {
+    for part in 1..header.parts {
         let part_name = part_name(name, part);
-        let (file, toc) = read_part(source, &part_name, release, metadata)?;
-        check(&part_name, &toc, part)?;
-        if toc.header().cut != cut {
-            return Err(MountError::Pack { name: part_name, source: PackError::OtherCut { part } });
-        }
+        let (file, toc) = read_part(source, &part_name, release, metadata, part, Some(&header))?;
         files.push(file);
         tocs.push(toc);
     }
@@ -218,6 +208,8 @@ fn read_part(
     name: &str,
     release: Option<&[ReleasedPack]>,
     metadata: &mut PackMetadataRead,
+    expected: u32,
+    first: Option<&PackHeader>,
 ) -> Result<(OpenPack, Toc), MountError> {
     let io_error = |source| MountError::Io { name: name.to_owned(), source };
     let pack_error = |source| MountError::Pack { name: name.to_owned(), source };
@@ -240,6 +232,18 @@ fn read_part(
     let header = PackHeader::read(&header).map_err(pack_error)?;
     if released.is_some_and(|released| released.header_hash != header.hash()) {
         return Err(not_as_released("its header isn't the release's"));
+    }
+    let expected_parts = first.unwrap_or(&header).parts;
+    if header.part != expected || header.parts != expected_parts {
+        return Err(pack_error(PackError::Part {
+            part: header.part,
+            parts: header.parts,
+            expected,
+            expected_parts,
+        }));
+    }
+    if first.is_some_and(|first| first.cut != header.cut) {
+        return Err(pack_error(PackError::OtherCut { part: expected }));
     }
     let toc_len = metadata.toc_read_len(&header, len).map_err(pack_error)?;
     let toc = read_now(&**source, file, HEADER_LEN as u64, toc_len).map_err(io_error)?;
@@ -270,7 +274,7 @@ impl AssetServer {
         self.failed_mounts.retain(|(failed, _)| failed != name);
         self.mount_requests += 1;
         let request = self.mount_requests;
-        self.pending_mounts.push(PendingMount { name: name.to_owned(), request });
+        self.pending_mounts.push(PendingMount { name: name.to_owned(), request, restart: false });
         self.reads_in_flight += 1;
         let (source, sender, name) = (self.source.clone(), self.sender.clone(), name.to_owned());
         let release = self.release.clone();
@@ -323,12 +327,21 @@ impl AssetServer {
         &mut self,
         request: u64,
         result: Result<(Vec<OpenPack>, Parts), MountError>,
+        metadata: PackMetadataRead,
     ) {
         let Some(pending) = self.pending_mounts.iter().position(|pending| pending.request == request) else {
             return;
         };
-        let PendingMount { name, .. } = self.pending_mounts.remove(pending);
-        let attached = result.and_then(|(files, parts)| self.attach(&name, files, parts));
+        let PendingMount { name, restart, .. } = self.pending_mounts.remove(pending);
+        let attached = if restart {
+            // Give the stale open's files and reservation back before
+            // starting the replacement, even under a single-open budget.
+            drop(result);
+            drop(metadata);
+            self.mount(&name)
+        } else {
+            result.and_then(|(files, parts)| self.attach(&name, files, parts))
+        };
         if let Err(error) = attached {
             tracing::warn!(target: LOG_TARGET, pack = name, %error, "pack didn't mount");
             self.failed_mounts.push((name, error));
@@ -339,7 +352,12 @@ impl AssetServer {
     fn attach(&mut self, name: &str, files: Vec<OpenPack>, parts: Parts) -> Result<(), MountError> {
         self.check_duplicates(name, &parts, None)?;
         let parts = Arc::new(parts);
-        let mount = self.mounts.insert(Mount { name: name.to_owned(), files, parts: parts.clone() });
+        let mount = self.mounts.insert(Mount {
+            name: name.to_owned(),
+            files,
+            read_failed: false,
+            parts: parts.clone(),
+        });
         self.index
             .extend(parts.entries().enumerate().map(|(index, entry)| (entry.id, (mount, index as u32))));
         let reloading = self.settle_mount(mount, &parts);
@@ -413,12 +431,14 @@ impl AssetServer {
             .filter(|(_, slot)| slot.mount == key && slot.entry.is_some())
             .map(|(slot_key, slot)| {
                 slot.entry = None;
+                slot.retry_dependency = None;
                 slot_key
             })
             .collect();
         let mut report = UnmountReport::default();
         for &slot_key in &held {
             self.cancel_next(slot_key);
+            self.try_queue_next(slot_key);
             let slot = &self.slots[slot_key];
             if matches!(slot.state, SlotState::Loading | SlotState::Waiting | SlotState::Queued) {
                 report.cancelled += 1;

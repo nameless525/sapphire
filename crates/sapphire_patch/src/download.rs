@@ -234,7 +234,7 @@ pub enum DownloadError {
 #[derive(Debug)]
 pub struct Download {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<Result<Outcome, DownloadError>>>,
+    thread: Option<JoinHandle<Result<(Outcome, Staging), DownloadError>>>,
 }
 
 impl Download {
@@ -248,9 +248,11 @@ impl Download {
             retries: request.retries,
         };
         let thread = thread::Builder::new().name("patcher".to_owned()).spawn(move || {
-            let outcome = patcher.run(request);
+            let outcome = Staging::open(&request.staging)
+                .map_err(DownloadError::from)
+                .and_then(|staging| patcher.run(request, &staging).map(|outcome| (outcome, staging)));
             match &outcome {
-                Ok(outcome) => tracing::info!(target: "sapphire::patch", ?outcome, "download done"),
+                Ok((outcome, _)) => tracing::info!(target: "sapphire::patch", ?outcome, "download done"),
                 Err(error) => tracing::warn!(target: "sapphire::patch", %error, "download stopped"),
             }
             patcher.shared.phase.store(Phase::Stopped as u8, Ordering::Release);
@@ -282,7 +284,12 @@ impl Download {
     }
 
     /// Waits for it to stop, and says how.
-    pub fn join(mut self) -> Result<Outcome, DownloadError> {
+    pub fn join(self) -> Result<Outcome, DownloadError> {
+        self.join_with_staging().map(|(outcome, _)| outcome)
+    }
+
+    /// As [`Self::join`], retaining the staging lock for handoff to an installer.
+    pub fn join_with_staging(mut self) -> Result<(Outcome, Staging), DownloadError> {
         let thread = self.thread.take().expect("joined once, since join takes the download");
         thread.join().unwrap_or(Err(DownloadError::Panicked))
     }
@@ -301,7 +308,8 @@ impl Watch {
         let shared = &self.shared;
         Progress {
             phase: Phase::from_u8(shared.phase.load(Ordering::Acquire)),
-            done: shared.done.load(Ordering::Relaxed),
+            // Each completion publishes the total that includes it.
+            done: shared.done.load(Ordering::Acquire),
             total: shared.total.load(Ordering::Relaxed),
             received: shared.received.load(Ordering::Relaxed),
         }
@@ -373,11 +381,11 @@ impl Shared {
     /// Counts `len` bytes both done and in the total: what's known only as it arrives.
     fn found(&self, len: u64) {
         self.total.fetch_add(len, Ordering::Relaxed);
-        self.done.fetch_add(len, Ordering::Relaxed);
+        self.done.fetch_add(len, Ordering::Release);
     }
 
     fn done(&self, len: u64) {
-        self.done.fetch_add(len, Ordering::Relaxed);
+        self.done.fetch_add(len, Ordering::Release);
     }
 }
 
@@ -389,8 +397,7 @@ struct Patcher<T> {
 }
 
 impl<T: Transport> Patcher<T> {
-    fn run(&mut self, mut request: Request) -> Result<Outcome, DownloadError> {
-        let staging = Staging::open(&request.staging)?;
+    fn run(&mut self, mut request: Request, staging: &Staging) -> Result<Outcome, DownloadError> {
         let installed = &request.installed;
         let current = installed.manifest();
 
@@ -401,7 +408,6 @@ impl<T: Transport> Patcher<T> {
             // A group is fetched of the release the app runs on only: a newer one is the boot's to install, and a
             // process keeps the release it opened.
             (Ok(next), Some(group)) => {
-                staging.clear()?;
                 return Err(DownloadError::NewerFirst {
                     group,
                     installed: current.version,
@@ -461,7 +467,8 @@ impl<T: Transport> Patcher<T> {
         let mut missing = Vec::new();
         for block in blocks {
             let hash = block.hash;
-            if staging.read_checked(&staging.block_path(&hash), |bytes| hashes_to(bytes, &hash))?.is_some() {
+            let check = |bytes: &[u8]| matches_body(bytes, block.stored_len(), &hash);
+            if staging.read_checked(&staging.block_path(&hash), check)?.is_some() {
                 shared.done(block.stored_len());
             } else {
                 missing.push(block);
@@ -469,9 +476,7 @@ impl<T: Transport> Patcher<T> {
         }
         let mut missing_files = Vec::new();
         for file in plan.files() {
-            let check = |bytes: &[u8]| {
-                (bytes.len() as u64 == file.size).then_some(()).and(hashes_to(bytes, &file.hash))
-            };
+            let check = |bytes: &[u8]| matches_body(bytes, file.size, &file.hash);
             if staging.read_checked(&staging.file_path(&file.hash), check)?.is_some() {
                 shared.done(file.size);
             } else {
@@ -510,7 +515,7 @@ impl<T: Transport> Patcher<T> {
             staging.write(&staging.file_path(&file.hash), &bytes)?;
             self.shared.done(file.size);
         }
-        self.fetch_blocks(&staging, &plan, missing)?;
+        self.fetch_blocks(staging, &plan, missing)?;
 
         let progress =
             (self.shared.total.load(Ordering::Relaxed), self.shared.received.load(Ordering::Relaxed));
@@ -632,7 +637,11 @@ impl<T: Transport> Patcher<T> {
             }
             if let Some((attempts, why)) = last {
                 self.failed(&path, attempts, why, self.retries)?;
-                queue.extend(runs(failed));
+                // The wait applies to this attempt. Retrying at the tail
+                // would pay the same outage backoff for every queued run.
+                for retry in runs(failed).into_iter().rev() {
+                    queue.push_front(retry);
+                }
             }
         }
         Ok(())
@@ -656,7 +665,14 @@ impl<T: Transport> Patcher<T> {
     }
 }
 
-/// `Some(())` if `bytes` hash to `hash`.
+/// Refuse a wrong length before hashing the staged bytes.
+fn matches_body(bytes: &[u8], size: u64, hash: &[u8; 32]) -> Option<()> {
+    if bytes.len() as u64 != size {
+        return None;
+    }
+    hashes_to(bytes, hash)
+}
+
 fn hashes_to(bytes: &[u8], hash: &[u8; 32]) -> Option<()> {
     (blake3::hash(bytes).as_bytes() == hash).then_some(())
 }

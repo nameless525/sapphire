@@ -353,6 +353,42 @@ fn a_blend_channels_curve_is_a_morph_weight_track() {
     assert!((weights[60] - 0.5).abs() < 1e-5, "{}", weights[60]);
 }
 
+#[test]
+fn an_empty_channel_cannot_drive_another_channels_shape() {
+    let bytes = String::from_utf8(morphing_mesh(&[(0.0, 0.0), (1.0, 50.0)]))
+        .unwrap()
+        .replace(
+            "\tDeformer: 301,",
+            "\tDeformer: 299, \"SubDeformer::Smile\", \"BlendShapeChannel\" {\n\t\tVersion: 100\n\t\tDeformPercent: 0\n\t}\n\tDeformer: 301,",
+        )
+        .replace("\tC: \"OO\",301,300", "\tC: \"OO\",299,300\n\tC: \"OO\",301,300");
+    let clips = FbxClips::import(bytes.as_bytes(), true).unwrap();
+    assert_eq!(clips.scene.blend_channels.len(), 2);
+    assert_eq!(clips.morph_defaults(), [0.0]);
+    let clip = clips.sample(0, &ClipSettings::default()).unwrap();
+    let [(0, weights)] = &clip.weights[..] else { panic!("{:?}", clip.weights) };
+    assert!((weights[60] - 0.5).abs() < 1e-5);
+}
+
+#[test]
+fn a_single_shape_uses_its_full_weight_at_rest_and_in_the_clip() {
+    for full in [50, 100, 150] {
+        let bytes = String::from_utf8(morphing_mesh(&[(0.0, 25.0), (1.0, 175.0)]))
+            .unwrap()
+            .replace("DeformPercent: 0", "DeformPercent: 25")
+            .replace("FullWeights: *1 { a: 100 }", &format!("FullWeights: *1 {{ a: {full} }}"));
+        let clips = FbxClips::import(bytes.as_bytes(), true).unwrap();
+        let expected = clips.scene.blend_channels[0].keyframes[0].effective_weight as f32;
+        assert_eq!(expected, 25.0 / full as f32);
+        assert_eq!(clips.morph_defaults(), [expected]);
+        let clip = clips.sample(0, &ClipSettings::default()).unwrap();
+        let [(0, weights)] = &clip.weights[..] else { panic!("{:?}", clip.weights) };
+        for (tick, value) in [(0, 25.0), (30, 100.0), (60, 175.0)] {
+            assert!((weights[tick] - value / full as f32).abs() < 1e-5, "{full}% at {tick}");
+        }
+    }
+}
+
 /// One bad FBX or setting, and what its error must say.
 struct Case {
     name: &'static str,

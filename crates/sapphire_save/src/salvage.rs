@@ -3,8 +3,8 @@
 //!
 //! Each entry's value is judged by the real parser afterward, in `settings`, so nothing here has to
 //! understand RON's values. It only has to find where one ends, and to keep one bad line from
-//! taking the lines after it: a missing comma ends an entry at the next line that looks like one,
-//! a bracket left open ends it the same way, and a line that's no entry at all is skipped.
+//! taking the lines after it. A new top-level name ends an entry even without a comma. Only an
+//! unclosed group needs indentation to guess where the next field starts.
 
 /// One `name: value` found in a file. The value is the raw text, and may be nonsense.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,8 +19,8 @@ pub(crate) fn data_entries(text: &str) -> Vec<Entry<'_>> {
     entries(data_body(text).unwrap_or(text))
 }
 
-/// The text after `data: (`, to the end: a close bracket damaged or misplaced inside must not end
-/// the scan, so nothing here looks for the matching one.
+/// Start after `data: (`. Reserve the closing pair of a whole envelope so an unclosed field
+/// cannot borrow its parent's bracket. A stray closer inside still doesn't end the scan.
 fn data_body(text: &str) -> Option<&str> {
     let mut at = 0;
     while at < text.len() {
@@ -31,7 +31,11 @@ fn data_body(text: &str) -> Option<&str> {
             let start = at + after_colon;
             let start = start + trivia_len(&text[start..]);
             if let Some(body) = text[start..].strip_prefix('(') {
-                return Some(body);
+                let inner = body
+                    .trim_end()
+                    .strip_suffix(')')
+                    .and_then(|tail| tail.trim_end().trim_end_matches(',').trim_end().strip_suffix(')'));
+                return Some(inner.unwrap_or(body));
             }
             at += after_colon;
         } else {
@@ -61,7 +65,7 @@ fn entries(body: &str) -> Vec<Entry<'_>> {
             at += skip;
         } else if let Some((name, after_colon)) = name_and_colon(rest) {
             let value_start = at + after_colon;
-            let value_end = value_start + value_len(&body[value_start..], column(body, at));
+            let value_end = value_start + value_len(&body[value_start..], || column(body, at));
             found.push(Entry { name, value: body[value_start..value_end].trim() });
             at = value_end;
         } else {
@@ -132,15 +136,12 @@ fn opaque_len(text: &str) -> Option<usize> {
     }
     let mut escaped = false;
     for (at, c) in token[1..].char_indices() {
-        if c == '\n' {
-            return Some(prefix + 1 + at);
-        }
         if c == quote && !escaped {
             return Some(prefix + 1 + at + c.len_utf8());
         }
         escaped = c == '\\' && !escaped;
     }
-    Some(text.len())
+    Some(line_len(text))
 }
 
 fn trivia_len(text: &str) -> usize {
@@ -181,33 +182,55 @@ fn column(text: &str, at: usize) -> usize {
     text[..at].rsplit('\n').next().map_or(0, |line| line.chars().count())
 }
 
-/// How long the value that `text` starts with is. `indent` is its entry's column.
-fn value_len(text: &str, indent: usize) -> usize {
-    let mut depth = 0usize;
+/// Look for a delimiter or the next top-level field. If an opening delimiter never closes,
+/// fall back to the first plausible field on a later line of the same or lesser indentation.
+fn value_len(text: &str, indent: impl Fn() -> usize) -> usize {
+    let mut closers = Vec::new();
+    let mut fallback = None;
     let mut at = 0;
     while at < text.len() {
-        if let Some(skip) = opaque_len(&text[at..]) {
-            // Keep a line comment's newline visible to missing-comma recovery.
-            let token = &text[at..at + skip];
+        let rest = &text[at..];
+        if let Some(skip) = opaque_len(rest) {
+            // Keep a line comment's newline visible to recovery.
+            let token = &rest[..skip];
             at += token.strip_suffix('\n').unwrap_or(token).len();
             continue;
         }
-        let c = text[at..].chars().next().expect("within the text");
+        let c = rest.chars().next().expect("within the text");
         match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' if depth == 0 => return at,
-            ')' | ']' | '}' => depth -= 1,
-            ',' if depth == 0 => return at,
-            '\n' if next_line_is_an_entry(&text[at + 1..], indent) => return at,
+            '(' => closers.push(')'),
+            '[' => closers.push(']'),
+            '{' => closers.push('}'),
+            ')' | ']' | '}' => {
+                if closers.pop() != Some(c) {
+                    return fallback.unwrap_or(at);
+                }
+                if closers.is_empty() {
+                    fallback = None;
+                }
+            }
+            ',' if closers.is_empty() => return at,
+            '\n' if !closers.is_empty()
+                && fallback.is_none()
+                && next_line_is_an_entry(&rest[1..], indent()) =>
+            {
+                fallback = Some(at);
+            }
+            _ if closers.is_empty() && is_name_char(c) => {
+                if name_and_colon(rest).is_some() {
+                    return at;
+                }
+                at += rest.find(|c| !is_name_char(c)).unwrap_or(rest.len());
+                continue;
+            }
             _ => {}
         }
         at += c.len_utf8();
     }
-    text.len()
+    fallback.unwrap_or(text.len())
 }
 
-/// Whether the next line with anything on it starts an entry no deeper than the current one. A
-/// nested struct's fields sit deeper, so they stay inside their value.
+/// Whether the next nonblank line starts an entry no deeper than this one.
 fn next_line_is_an_entry(text: &str, indent: usize) -> bool {
     let start = text.len() - text.trim_start().len();
     let line = &text[start..];
@@ -241,6 +264,26 @@ mod tests {
     fn a_missing_comma_costs_nothing() {
         let text = "(data: (\n    a: 1\n    b: 2,\n    c: 3\n))";
         assert_eq!(pairs(text), [("a", "1"), ("b", "2"), ("c", "3")]);
+    }
+
+    #[test]
+    fn a_field_after_a_missing_comma_can_be_anywhere_on_the_line_or_below() {
+        for (space, value) in [(" ", "75"), ("\n        ", "75"), (" /* gap */ ", "75 /* gap */")] {
+            let text = format!("(data: (\tshake: 75{space}flashes: Reduced, flash_notice_read: true))");
+            assert_eq!(
+                pairs(&text),
+                [("shake", value), ("flashes", "Reduced"), ("flash_notice_read", "true")]
+            );
+        }
+    }
+
+    #[test]
+    fn balanced_nested_values_and_multiline_strings_hide_field_names() {
+        let text = "(data: (\nkeys: (\njump: \"a\\\"\nvolume: 1\",\ndodge: \"b\",\n),\nvolume: bad,\n))";
+        assert_eq!(
+            pairs(text),
+            [("keys", "(\njump: \"a\\\"\nvolume: 1\",\ndodge: \"b\",\n)"), ("volume", "bad")]
+        );
     }
 
     #[test]

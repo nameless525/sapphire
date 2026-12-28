@@ -28,8 +28,9 @@ M0 has to run the same app crate on macOS, Windows, Linux, iOS and Android. The 
    - The GPU-driven multi-draw-indirect path (later, desktop) uses real `base_vertex` and `first_instance`, and is gated on `GpuCaps::base_vertex_first_instance`.
 5. **Crash capture per platform.**
    - Desktop: an out-of-process minidump monitor, which is the app re-executed with a guard.
-   - Android: an in-process signal record that chains to `debuggerd`; Sentry's Android NDK SDK supplies symbolicated native crashes.
-   - iOS: panic reports now; sentry-cocoa arrives with the Xcode project.
+   - The original Android NDK and iOS Sentry plans are historical. The uploader was removed on 2026-10-24. [Crash capture](../../crates/sapphire_crash/src/lib.rs) writes local reports for [offline symbolication](../../tools/sapphire_symbols/src/crash.rs) with `cargo xtask symbolicate`.
+   - Android writes an in-process signal record and chains to `debuggerd`. On Android 12 and later the next launch can also save a native tombstone.
+   - iOS installs the panic hook. Native iOS crash capture remains open.
 6. **Apple build environment.**
    - `.cargo/config.toml` forces `MACOSX_DEPLOYMENT_TARGET=14.0` and `IPHONEOS_DEPLOYMENT_TARGET=17.0` (spec §2) for every cargo invocation, and `xtask bundle` verifies the result against the Info.plist minimums.
    - For macOS builds only, xtask sets `SDKROOT` from `xcrun` when the user hasn't. That works around Command Line Tools SDKs that are newer than the active Xcode's linker.

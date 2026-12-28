@@ -280,11 +280,10 @@ impl AnimGraph {
     pub fn from_document(text: &str) -> Result<Self, GraphError> {
         let graph = sapphire_serialize::from_ron::<Self>(text).map_err(|error| match error {
             DocumentError::Parse(spanned) => {
-                let line = spanned.span.start.line;
-                let quoted = text.lines().nth(line.saturating_sub(1)).unwrap_or_default().trim();
+                let (line, column, quoted) = sapphire_serialize::document::parse_location(text, &spanned);
                 GraphError::Malformed {
                     line,
-                    column: spanned.span.start.col,
+                    column,
                     message: spanned.code.to_string(),
                     text: quoted.to_owned(),
                 }

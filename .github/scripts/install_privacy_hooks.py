@@ -18,19 +18,20 @@ def install():
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if configured.returncode not in (0, 1):
         raise RuntimeError("Unable to read hook configuration")
-    if configured.returncode == 0:
-        if configured.stdout.strip() == b".githooks":
-            print("Privacy hook path already configured; no settings changed.")
-            return
+    already = configured.returncode == 0 and configured.stdout.strip() == b".githooks"
+    if configured.returncode == 0 and not already:
         raise RuntimeError("An existing hooksPath is configured; integrate manually without replacing it")
     git_dir = Path(git("rev-parse", "--absolute-git-dir"))
-    if any(p.is_file() and not p.name.endswith(".sample") for p in (git_dir / "hooks").glob("*")):
+    if not already and any(p.is_file() and not p.name.endswith(".sample") for p in (git_dir / "hooks").glob("*")):
         raise RuntimeError("Existing local hooks found; integrate manually without replacing them")
-    for name in ("pre-commit", "commit-msg", "pre-push"):
+    for name in ("pre-commit", "commit-msg", "pre-push", "content-check"):
         path = root / ".githooks" / name
         if not path.is_file():
             raise RuntimeError("Missing privacy hook file")
         path.chmod(path.stat().st_mode | 0o111)
+    if already:
+        print("Privacy hook path already configured; no settings changed.")
+        return
     subprocess.run(["git", "config", "--local", "core.hooksPath", ".githooks"], check=True)
     print("Privacy hooks enabled in this standalone clone only; identity settings unchanged.")
 

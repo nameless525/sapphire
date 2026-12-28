@@ -90,7 +90,7 @@ pub fn finish_app(layout: &BundleLayout, app: &App, device: bool, checks: &Path)
     let merge = format!("Merge \"{}\"", keys.display());
     workspace::run(Command::new("/usr/libexec/PlistBuddy").args(["-c", &merge]).arg(&layout.info_plist))?;
     fs::remove_file(&keys).with_context(|| format!("failed to remove {}", keys.display()))?;
-    check_store_keys(&plist_json(&layout.info_plist)?, &store_keys)?;
+    check_store_keys(&plist_json(&layout.info_plist)?, &store_keys, &layout.resources_dir)?;
 
     let manifest_path = layout.root.join("PrivacyInfo.xcprivacy");
     fs::copy(workspace::root().join(privacy_manifest::MANIFEST_FILE), &manifest_path)
@@ -298,7 +298,11 @@ fn dt_xcode(version: &str) -> String {
 
 /// Fails unless the Info.plist (as JSON) holds every key `finish_app` merged with its value, and the
 /// store's keys from the template.
-fn check_store_keys(info: &serde_json::Value, keys: &[(&str, Value)]) -> anyhow::Result<()> {
+fn check_store_keys(
+    info: &serde_json::Value,
+    keys: &[(&str, Value)],
+    resources: &Path,
+) -> anyhow::Result<()> {
     for (key, value) in keys {
         ensure!(
             info.get(key) == Some(&value.json()),
@@ -314,9 +318,20 @@ fn check_store_keys(info: &serde_json::Value, keys: &[(&str, Value)]) -> anyhow:
     for (key, value) in wanted {
         ensure!(info.get(key) == Some(&value), "Info.plist's {key} is {:?}, not {value}", info.get(key));
     }
-    for key in ["MinimumOSVersion", "CFBundleIcons", "UILaunchScreen"] {
-        ensure!(info.get(key).is_some(), "Info.plist has no {key}");
+    ensure!(info["MinimumOSVersion"].is_string(), "Info.plist has no MinimumOSVersion string");
+    ensure!(info["UILaunchScreen"].is_object(), "Info.plist has no UILaunchScreen dictionary");
+    for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
+        ensure!(
+            info[key]["CFBundlePrimaryIcon"]["CFBundleIconName"] == "AppIcon",
+            "Info.plist's {key} must name AppIcon as its primary icon"
+        );
     }
+    let catalog = resources.join("Assets.car");
+    ensure!(
+        catalog.metadata().is_ok_and(|m| m.is_file() && m.len() != 0),
+        "missing or empty compiled icon catalog {}",
+        catalog.display()
+    );
     Ok(())
 }
 
@@ -431,16 +446,18 @@ fn find_plists(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Each linked slice's identity survives signing the app again.
+pub fn executable_uuids(file: &Path) -> anyhow::Result<Vec<(String, String)>> {
+    let text = workspace::output(Command::new("xcrun").args(["dwarfdump", "--uuid"]).arg(file))?;
+    let uuids = parse_uuids(&text);
+    ensure!(!uuids.is_empty(), "`dwarfdump --uuid` found no UUID in {}", file.display());
+    Ok(uuids)
+}
+
 /// Fails unless the executable's UUIDs (one per architecture) are its dSYM's: a dSYM from another link,
 /// even of the same source, symbolicates nothing.
 fn check_uuids(executable: &Path, dwarf: &Path, checks: &Path) -> anyhow::Result<()> {
-    let uuids = |file: &Path| -> anyhow::Result<Vec<(String, String)>> {
-        let text = workspace::output(Command::new("xcrun").args(["dwarfdump", "--uuid"]).arg(file))?;
-        let uuids = parse_uuids(&text);
-        ensure!(!uuids.is_empty(), "`dwarfdump --uuid` found no UUID in {}", file.display());
-        Ok(uuids)
-    };
-    let (built, symbols) = (uuids(executable)?, uuids(dwarf)?);
+    let (built, symbols) = (executable_uuids(executable)?, executable_uuids(dwarf)?);
     ensure!(built == symbols, "the executable's UUIDs {built:?} aren't its dSYM's {symbols:?}");
     let lines: String =
         built.iter().map(|(uuid, arch)| format!("{uuid} ({arch}): executable and dSYM\n")).collect();
@@ -673,29 +690,49 @@ mod tests {
 
     #[test]
     fn checks_the_merged_keys() {
-        let keys = toolchain("iphoneos").store_keys();
-        let mut info = plist_value(&keys);
-        let object = info.as_object_mut().unwrap();
-        object.insert("ITSAppUsesNonExemptEncryption".into(), false.into());
-        object.insert("LSApplicationCategoryType".into(), GAMES_CATEGORY.into());
-        for key in ["MinimumOSVersion", "UILaunchScreen", "CFBundleIcons"] {
-            object.insert(key.into(), "17.0".into());
-        }
-        check_store_keys(&info, &keys).unwrap();
+        let resources = std::env::temp_dir().join(format!("xtask-app-icons-{}", std::process::id()));
+        workspace::remove_dir_if_exists(&resources).unwrap();
+        fs::create_dir_all(&resources).unwrap();
+        for platform in ["iphoneos", "iphonesimulator"] {
+            let keys = toolchain(platform).store_keys();
+            let mut info = plist_value(&keys);
+            info["ITSAppUsesNonExemptEncryption"] = false.into();
+            info["LSApplicationCategoryType"] = GAMES_CATEGORY.into();
+            info["MinimumOSVersion"] = "17.0".into();
+            info["UILaunchScreen"] = serde_json::json!({});
+            for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
+                info[key] = serde_json::json!({"CFBundlePrimaryIcon": {"CFBundleIconName": "AppIcon"}});
+            }
+            let check = |value: &serde_json::Value| check_store_keys(value, &keys, &resources);
+            assert!(check(&info).unwrap_err().to_string().contains("Assets.car"));
+            fs::write(resources.join("Assets.car"), "catalog").unwrap();
+            check(&info).unwrap();
 
-        let mut wrong = info.clone();
-        wrong["DTPlatformName"] = "macosx".into();
-        let error = check_store_keys(&wrong, &keys).unwrap_err().to_string();
-        assert_eq!(error, r#"Info.plist's DTPlatformName is Some(String("macosx")), not "iphoneos""#);
-        let mut wrong = info.clone();
-        wrong["ITSAppUsesNonExemptEncryption"] = true.into();
-        assert!(check_store_keys(&wrong, &keys).is_err());
-        let mut wrong = info;
-        wrong.as_object_mut().unwrap().remove("CFBundleIcons");
-        assert_eq!(
-            check_store_keys(&wrong, &keys).unwrap_err().to_string(),
-            "Info.plist has no CFBundleIcons"
-        );
+            for key in [
+                "DTPlatformName",
+                "ITSAppUsesNonExemptEncryption",
+                "UILaunchScreen",
+                "CFBundleIcons",
+                "CFBundleIcons~ipad",
+            ] {
+                let mut wrong = info.clone();
+                wrong[key] = "wrong".into();
+                assert!(check(&wrong).unwrap_err().to_string().contains(key));
+                wrong.as_object_mut().unwrap().remove(key);
+                assert!(check(&wrong).is_err());
+            }
+            for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
+                let mut wrong = info.clone();
+                wrong[key]["CFBundlePrimaryIcon"]["CFBundleIconName"] = "wrong".into();
+                assert!(check(&wrong).is_err());
+                wrong[key]["CFBundlePrimaryIcon"] = "wrong".into();
+                assert!(check(&wrong).is_err());
+                wrong[key] = serde_json::json!({});
+                assert!(check(&wrong).is_err());
+            }
+            fs::remove_file(resources.join("Assets.car")).unwrap();
+        }
+        workspace::remove_dir_if_exists(&resources).unwrap();
     }
 
     #[test]

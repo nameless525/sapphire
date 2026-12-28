@@ -127,7 +127,7 @@ Usage:
       already at version 2 is left as its author wrote it. The converter drops comments: it prints
       each file it rewrote with the count of comment lines it dropped, to carry over by hand.
   sapphire_pipeline new-character --model <MODEL> [--out <DIR>] [--role <ROLE>] [--preset <FILE>]
-                                  [--part <SLOT>=<PART>]...
+                                  [--authored-lods] [--part <SLOT>=<PART>]...
       Scaffold a .vrm/.glb/.gltf/.fbx character so it cooks with no hand edit: copy MODEL into --out
       (default: its own folder), start its sidecar from a preset (FILE, an ImportPreset document, or the
       built-in character preset of its kind) cast as ROLE (hero, enemy, boss, ambient, tree or cover;
@@ -238,6 +238,7 @@ Options:
   --model <MODEL>            new-character: the character's model.
   --role <ROLE>              new-character: the role its new sidecar casts it in.
   --preset <FILE>            new-character: the ImportPreset its new sidecar starts from.
+  --authored-lods            new-character: start with authored levels and bake face masks from LOD0.
   --part <SLOT>=<PART>       new-character: the part a slot is, in place of the one its name says.
   --variant <BASE>           new-character: start a variant of the character whose sidecar is BASE.
   --name <NAME>              new-character --variant: the variant's name.
@@ -571,6 +572,13 @@ fn run(command: Command) -> anyhow::Result<()> {
             for (slot, part) in &scaffold.parts {
                 eprintln!("{slot:?}: {part}");
             }
+            if scaffold.unselected_levels {
+                eprintln!(
+                    "warning: {} has multiple mesh levels. Its sidecar imports them together. For authored levels, use --authored-lods on a new scaffold or set `lods: (authored: true)` in the existing sidecar and regenerate any unpainted face masks.",
+                    scaffold.model.display()
+                );
+            }
+            print_conflicts(&scaffold.conflicts);
             for slot in &scaffold.unbound_ilm {
                 eprintln!(
                     "note: {slot:?}'s vertices pick its regions, so its ILM document is written but not bound: \
@@ -630,16 +638,7 @@ fn run(command: Command) -> anyhow::Result<()> {
             for (slot, id) in &extraction.bound {
                 eprintln!("bound {slot:?} to {id}");
             }
-            for conflict in &extraction.conflicts {
-                eprintln!(
-                    "warning: {:?} uses {} as a {} texture, but it keeps its first role, {}: that map \
-                     is left unbound; give the use an image of its own to bind it",
-                    conflict.slot,
-                    conflict.image.display(),
-                    conflict.used_as,
-                    conflict.keeps
-                );
-            }
+            print_conflicts(&extraction.conflicts);
             eprintln!(
                 "{}: {} material(s) bound, {} file(s) written; commit them with the source",
                 source.display(),
@@ -648,11 +647,12 @@ fn run(command: Command) -> anyhow::Result<()> {
             );
         }
         Command::UpgradeGraphs { content } => {
-            let written = anim_graph::upgrade_tree(&content)?;
-            for (path, comments) in &written {
+            let mut written = 0;
+            anim_graph::upgrade_tree_with(&content, |path, comments| {
                 eprintln!("wrote {} ({comments} comment line(s) dropped)", path.display());
-            }
-            eprintln!("{}: {} graph(s) moved to version 2", content.display(), written.len());
+                written += 1;
+            })?;
+            eprintln!("{}: {written} graph(s) moved to version 2", content.display());
         }
         Command::Cook {
             source,
@@ -795,6 +795,19 @@ fn run(command: Command) -> anyhow::Result<()> {
         Command::Version => println!("sapphire_pipeline {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
+}
+
+fn print_conflicts(conflicts: &[extract::RoleConflict]) {
+    for conflict in conflicts {
+        eprintln!(
+            "warning: {:?} uses {} as a {} texture, but it keeps its first role, {}: that map \
+             is left unbound. Give the use an image of its own to bind it",
+            conflict.slot,
+            conflict.image.display(),
+            conflict.used_as,
+            conflict.keeps
+        );
+    }
 }
 
 /// `word` as a POSIX shell reads it back as one argument: as it is when it holds nothing a shell treats
@@ -1277,6 +1290,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
                 out: options.value("--out")?,
                 role,
                 preset: options.value("--preset")?,
+                authored_lods: options.flag("--authored-lods"),
                 parts,
             })
         }
@@ -1723,6 +1737,14 @@ mod tests {
             assert!(parse(&["bake-map", "a.facesdf.ron", "a.png", "--sheet", angles]).is_err(), "{angles:?}");
         }
         assert_eq!(
+            parse(&["new-character", "--model", "hero.glb", "--authored-lods"]).unwrap(),
+            Command::NewCharacter(NewCharacter {
+                model: "hero.glb".into(),
+                authored_lods: true,
+                ..NewCharacter::default()
+            })
+        );
+        assert_eq!(
             parse(&["new-character", "--model", "hero.glb"]).unwrap(),
             Command::NewCharacter(NewCharacter { model: "hero.glb".into(), ..NewCharacter::default() })
         );
@@ -1747,6 +1769,7 @@ mod tests {
                 out: Some("content/hero".into()),
                 role: Some(check::Role::Enemy),
                 preset: Some("presets/enemy.preset.ron".into()),
+                authored_lods: false,
                 parts: BTreeMap::from([
                     ("Face_00_SKIN".to_owned(), scaffold::Part::Face),
                     ("Ribbon".to_owned(), scaffold::Part::Hair),

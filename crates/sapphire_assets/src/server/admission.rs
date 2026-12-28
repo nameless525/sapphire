@@ -120,7 +120,7 @@ impl AssetServer {
     /// other dependencies, or awaited itself), and gives nothing back until they're in. A dependency
     /// that already held back a read for another asset is one this asset now waits on too. Keeps
     /// [admission](AssetServer#admission)'s rule that nothing admitted waits on a read held back.
-    fn admit_dependencies(&mut self, key: SlotKey) {
+    pub(super) fn admit_dependencies(&mut self, key: SlotKey) {
         let mut stack = vec![key];
         while let Some(key) = stack.pop() {
             let slot = &self.slots[key];

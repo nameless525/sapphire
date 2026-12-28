@@ -55,9 +55,9 @@ use sapphire_assets::manifest::PublicKey;
 pub use sapphire_patch::Group;
 use sapphire_patch::{
     Download, DownloadError, GroupOutcome, HttpTransport, InstallError, InstallOutcome, Installation,
-    Outcome, Phase, Request, Retries, Roots, Timeouts, Watch,
+    Outcome, Phase, Progress, Request, Retries, Roots, Staging, Timeouts, Watch,
 };
-use sapphire_platform::{ContentFs, Host};
+use sapphire_platform::{ContentFs, Host, OsSteps};
 use sapphire_time::Stopwatch;
 
 use crate::LOG_TARGET;
@@ -120,10 +120,11 @@ impl Patches {
         let shipped = host.content().clone();
         let mut patches = Self { installation: None, shipped, setup, host: host.clone() };
         let root = patches.setup.dir.join(INSTALLED);
-        let mut installation = match Installation::open(
+        let mut installation = match Installation::open_for_build(
             patches.shipped.clone(),
             &root,
             &patches.setup.root_keys,
+            patches.setup.app_build,
         ) {
             Ok(installation) => installation,
             Err(error) => {
@@ -188,8 +189,13 @@ impl Patches {
             };
             let root = self.setup.dir.join(INSTALLED);
             // The boot's own, to install with on the updater's thread: opening again is a read and a stat a file.
-            let installation = Installation::open(self.shipped.clone(), &root, &self.setup.root_keys)
-                .map_err(|error| error.to_string())?;
+            let installation = Installation::open_for_build(
+                self.shipped.clone(),
+                &root,
+                &self.setup.root_keys,
+                self.setup.app_build,
+            )
+            .map_err(|error| error.to_string())?;
             let download = Download::start(request, transport).map_err(|error| error.to_string())?;
             let watch = download.watch();
             let (sender, messages) = mpsc::channel();
@@ -238,8 +244,13 @@ impl Patches {
         self.host = self.host.with_content(running.content.clone());
         self.installation = None;
         let root = self.setup.dir.join(INSTALLED);
-        let installation = Installation::open(self.shipped.clone(), &root, &self.setup.root_keys)
-            .map_err(|error| format!("reopening release {}: {error}", running.version))?;
+        let installation = Installation::open_for_build(
+            self.shipped.clone(),
+            &root,
+            &self.setup.root_keys,
+            self.setup.app_build,
+        )
+        .map_err(|error| format!("reopening release {}: {error}", running.version))?;
         if installation.version() != running.version {
             return Err(format!(
                 "running release {}, found {} installed",
@@ -305,7 +316,6 @@ impl Patches {
                     state: Fetching::Starting(started),
                     shipped: self.shipped.clone(),
                     installation: None,
-                    staging: self.setup.dir.join(GROUP_STAGING),
                     received: 0,
                 })
             }
@@ -340,10 +350,11 @@ impl Patches {
         let version = self.installation.as_ref()?.version();
         let (shipped, root, keys) =
             (self.shipped.clone(), self.setup.dir.join(INSTALLED), self.setup.root_keys.clone());
+        let app_build = self.setup.app_build;
         let group = name.to_owned();
         let (sender, deleting) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("group-delete".to_owned()).spawn(move || {
-            let _ = sender.send(delete_on_thread(shipped, &root, &keys, &group, version));
+            let _ = sender.send(delete_on_thread(shipped, &root, &keys, &group, version, app_build));
         });
         match spawned {
             Ok(_) => Some(GroupDelete { group: name.to_owned(), deleting }),
@@ -362,11 +373,14 @@ impl Patches {
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => Err("the delete's thread panicked".to_owned()),
         };
-        Some(deleted.map(|(installation, removed)| {
+        Some(deleted.and_then(|(installation, removed)| {
+            if self.version() != Some(installation.version()) {
+                return Err("the release changed during deletion: relaunch to refresh the group".to_owned());
+            }
             tracing::info!(target: LOG_TARGET, group = %delete.group, removed, "an optional group deleted");
             self.installation = Some(installation);
             self.follow_current();
-            removed
+            Ok(removed)
         }))
     }
 
@@ -561,6 +575,11 @@ pub enum UpdateState {
     Done(Option<Updated>),
 }
 
+/// Only shown during fetching, once discovery has fixed the denominator.
+fn fraction(progress: Progress) -> f32 {
+    progress.done as f32 / progress.total.max(1) as f32
+}
+
 impl Update {
     /// Moves it on as far as it goes without waiting, and says where it is. `Done` once.
     pub fn poll(&mut self) -> UpdateState {
@@ -572,6 +591,7 @@ impl Update {
                     self.shown = UpdateState::Installing;
                 }
                 Ok(Said::NotStaged(outcome)) => {
+                    self.received = watch.progress().received;
                     self.state = State::Done;
                     return not_staged(outcome);
                 }
@@ -592,6 +612,7 @@ impl Update {
             return UpdateState::Installing;
         }
         let progress = watch.progress();
+        self.received = progress.received;
         match progress.phase {
             Phase::Checking if self.checking.elapsed() < self.deadline => self.shown = UpdateState::Checking,
             Phase::Checking => {
@@ -608,19 +629,15 @@ impl Update {
                 self.state = State::Done;
                 return UpdateState::Done(None);
             }
-            Phase::Reading | Phase::Fetching => {
-                self.received = progress.received;
-                let fraction =
-                    if progress.total == 0 { 0.0 } else { progress.done as f32 / progress.total as f32 };
-                self.shown = UpdateState::Downloading(fraction);
-            }
+            Phase::Reading => self.shown = UpdateState::Checking,
+            Phase::Fetching => self.shown = UpdateState::Downloading(fraction(progress)),
             // Stopped: the updater's next word says how, a moment from now.
             Phase::Stopped => {}
         }
         self.shown.clone()
     }
 
-    /// Bytes received from the host so far.
+    /// Bytes observed from the host through the most recent poll, before any cancellation.
     #[must_use]
     pub const fn received(&self) -> u64 {
         self.received
@@ -676,7 +693,6 @@ pub struct GroupFetch {
     shipped: ContentFs,
     /// The install it reads and writes: the start's thread's, taken by the installer's while it runs.
     installation: Option<Installation<ContentFs>>,
-    staging: PathBuf,
     /// Bytes received from the host.
     received: u64,
 }
@@ -710,8 +726,10 @@ fn delete_on_thread(
     keys: &[PublicKey],
     group: &str,
     version: u64,
+    app_build: u32,
 ) -> Result<(Installation<ContentFs>, usize), String> {
-    let mut installation = Installation::open(shipped, root, keys).map_err(|error| error.to_string())?;
+    let mut installation =
+        Installation::open_for_build(shipped, root, keys, app_build).map_err(|error| error.to_string())?;
     if installation.version() != version {
         return Err(format!(
             "release {} is current, not {version}: the delete waits on the next launch",
@@ -756,8 +774,9 @@ impl GroupStart {
             make_patch_dir(&self.dir)?;
             clear_group_staging(&self.dir);
             let root = self.dir.join(INSTALLED);
-            let installation = Installation::open(self.shipped, &root, &self.root_keys)
-                .map_err(|error| error.to_string())?;
+            let installation =
+                Installation::open_for_build(self.shipped, &root, &self.root_keys, self.app_build)
+                    .map_err(|error| error.to_string())?;
             if installation.version() != self.version {
                 return Ok(Started::Moved { installed: installation.version() });
             }
@@ -813,7 +832,7 @@ impl GroupFetch {
         &self.group
     }
 
-    /// Bytes received from the host so far.
+    /// Bytes observed from the host through the most recent poll, before any cancellation.
     #[must_use]
     pub const fn received(&self) -> u64 {
         self.received
@@ -842,17 +861,10 @@ impl GroupFetch {
             },
             Fetching::Downloading(download, before) => {
                 let progress = download.progress();
+                self.received = before + progress.received;
                 match progress.phase {
-                    Phase::Checking => return GroupState::Checking,
-                    Phase::Reading | Phase::Fetching => {
-                        self.received = before + progress.received;
-                        let fraction = if progress.total == 0 {
-                            0.0
-                        } else {
-                            progress.done as f32 / progress.total as f32
-                        };
-                        return GroupState::Downloading(fraction);
-                    }
+                    Phase::Checking | Phase::Reading => return GroupState::Checking,
+                    Phase::Fetching => return GroupState::Downloading(fraction(progress)),
                     Phase::Stopped => {}
                 }
                 let Fetching::Downloading(download, before) =
@@ -860,7 +872,7 @@ impl GroupFetch {
                 else {
                     unreachable!("matched above");
                 };
-                self.downloaded(download.join(), before)
+                self.downloaded(download.join_with_staging(), before)
             }
             Fetching::Installing(installed) => match installed.try_recv() {
                 Ok((installation, placed)) => {
@@ -885,13 +897,17 @@ impl GroupFetch {
     }
 
     /// A download's end: what it staged goes to the installer's thread, which places the content too.
-    fn downloaded(&mut self, outcome: Result<Outcome, DownloadError>, before: u64) -> GroupState {
-        let staged = match outcome {
-            Ok(Outcome::Staged(staged)) if staged.group.as_deref() == Some(self.group.as_str()) => staged,
-            Ok(Outcome::Staged(_)) => {
+    fn downloaded(&mut self, outcome: Result<(Outcome, Staging), DownloadError>, before: u64) -> GroupState {
+        let (staged, staging) = match outcome {
+            Ok((Outcome::Staged(staged), staging))
+                if staged.group.as_deref() == Some(self.group.as_str()) =>
+            {
+                (staged, staging)
+            }
+            Ok((Outcome::Staged(_), _)) => {
                 return self.failed("the host staged a release, not the group".to_owned());
             }
-            Ok(Outcome::UpToDate { version }) => {
+            Ok((Outcome::UpToDate { version }, _)) => {
                 return self.failed(format!("the host's release {version} has no group to fetch"));
             }
             Err(error @ DownloadError::NewerFirst { .. }) => {
@@ -903,11 +919,11 @@ impl GroupFetch {
         };
         self.received = before + staged.received;
         let mut installation = self.installation.take().expect("started once");
-        let (staging, group, shipped) = (self.staging.clone(), self.group.clone(), self.shipped.clone());
+        let (group, shipped) = (self.group.clone(), self.shipped.clone());
         let (sender, receiver) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("installer".to_owned()).spawn(move || {
             let placed = installation
-                .install_group(&staging, &group)
+                .install_staged_group(staging, &group, &mut OsSteps)
                 .map_err(|error| error.to_string())
                 .and_then(|_| content_of(&shipped, &installation));
             // Nobody's waiting if the game ended first.
@@ -963,9 +979,12 @@ fn unmark(staged: &Path) {
 /// left when the player chose another language. A fetch starts over, so nothing of a group outlives its process.
 fn clear_group_staging(dir: &Path) {
     let staging = dir.join(GROUP_STAGING);
-    match std::fs::remove_dir_all(&staging) {
+    if !staging.exists() {
+        return;
+    }
+    // Keep the lock file in place so another process can't open a second lock.
+    match Staging::open(&staging).and_then(|held| held.clear()) {
         Ok(()) => tracing::info!(target: LOG_TARGET, "cleared a group's staging"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => tracing::warn!(target: LOG_TARGET, %error, "a group's staging stays"),
     }
 }
@@ -1065,7 +1084,6 @@ mod tests {
             state: Fetching::Starting(starting),
             shipped: patches.shipped.clone(),
             installation: None,
-            staging: patches.setup.dir.join(GROUP_STAGING),
             received: 0,
         };
         assert_eq!(fetch.poll(), GroupState::NewerFirst);
@@ -1323,14 +1341,13 @@ mod tests {
             state: Fetching::Done,
             shipped: patches.shipped.clone(),
             installation: Some(Installation::open(patches.shipped.clone(), &root, &[]).expect("opens")),
-            staging: patches.setup.dir.join(GROUP_STAGING),
             received: 0,
         };
         assert!(patches.adopt(fetched(&patches)), "a fetch of the process's release is taken");
         let running = patches.installation.take();
         assert!(!patches.adopt(fetched(&patches)), "a process on no release takes none");
         patches.installation = running;
-        let refused = delete_on_thread(patches.shipped.clone(), &root, &[], "vo_ja", 1).err();
+        let refused = delete_on_thread(patches.shipped.clone(), &root, &[], "vo_ja", 1, 1).err();
         assert!(
             refused.as_deref().is_some_and(|error| error.starts_with("release 0 is current, not 1")),
             "{refused:?}"
@@ -1357,6 +1374,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_check_first_polled_after_stopping_reports_the_bytes_even_on_refusal() {
+        let dir = TestDir::new("received");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut update = check(&dir, format!("http://{}/", listener.local_addr().unwrap()));
+        listener.set_nonblocking(true).unwrap();
+        let started = Stopwatch::start();
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(started.elapsed() < Duration::from_secs(10));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0];
+        while !head.ends_with(b"\r\n\r\n") {
+            socket.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\noops").unwrap();
+        drop(socket);
+        let State::Running { watch, .. } = &update.state else { panic!("the check started") };
+        while watch.progress().phase != Phase::Stopped {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The updater may still have to send its final message after the download stops.
+        until_done(&mut update, started, Duration::from_secs(10));
+        assert_eq!(update.received(), 4);
+    }
+
     /// What a group's fetch left staged is gone once the patcher opens (M6 U13b).
     #[test]
     fn opening_the_patches_clears_a_groups_staging() {
@@ -1364,8 +1418,16 @@ mod tests {
         let left = dir.0.join("patch").join(GROUP_STAGING).join("blocks");
         std::fs::create_dir_all(&left).expect("makes the staging");
         std::fs::write(left.join("half"), [7; 64]).expect("leaves a block");
-        drop(check(&dir, "http://127.0.0.1:9/".to_owned()));
-        assert!(!dir.0.join("patch").join(GROUP_STAGING).exists());
+        let staging = dir.0.join("patch").join(GROUP_STAGING);
+        let held = Staging::open(&staging).unwrap();
+        let open = || patches(&dir, "http://127.0.0.1:9/".to_owned());
+        drop(open());
+        assert!(left.join("half").exists());
+        assert!(matches!(Staging::open(&staging), Err(sapphire_patch::StagingError::Busy { .. })));
+        drop(held);
+        drop(open());
+        assert!(!left.join("half").exists());
+        assert!(Staging::open(&staging).is_ok());
     }
 
     /// No host at the address: the check tries once and the game goes on at once, not after the download's

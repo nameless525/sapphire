@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::ffi::c_int;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -62,7 +63,15 @@ const LIBRARIES: &[(&str, &[&str])] = &[
     ),
 ];
 
-const PRELUDE: &str = include_str!("prelude.luau");
+#[cfg(test)]
+static PRELUDE_COMPILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+// Share only the compiler output. Each sandbox runs it to create its own library functions.
+static PRELUDE: LazyLock<Result<Vec<u8>, CookError>> = LazyLock::new(|| {
+    #[cfg(test)]
+    PRELUDE_COMPILES.fetch_add(1, Ordering::Relaxed);
+    compile::compile_unchecked(include_str!("prelude.luau"), compile::SHIPPING_LEVEL)
+});
 
 /// How much a hook may do.
 #[derive(Clone, Copy, Debug)]
@@ -361,7 +370,7 @@ impl ScriptVm {
         )?;
         let _frame = bindings::without_frame();
         bindings::install(&lua, more)?;
-        let prelude = compile::compile_unchecked(PRELUDE, compile::SHIPPING_LEVEL)?;
+        let prelude = PRELUDE.as_deref().map_err(Clone::clone)?;
         lua.load(prelude).set_name("=prelude").set_mode(ChunkMode::Binary).exec()?;
         keep_only(&lua.globals(), GLOBALS)?;
         for (library, keep) in LIBRARIES {
@@ -701,6 +710,22 @@ fn keep_only(table: &Table, keep: &[&str]) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_vms_install_independent_libraries_from_one_compilation() {
+        let a = ScriptVm::new(Limits::default()).unwrap();
+        let b = ScriptVm::new(Limits::default()).unwrap();
+        let sort = |vm: &ScriptVm| {
+            let table = vm.lua.globals().get::<Table>("table").unwrap();
+            table.get::<Function>("sort").unwrap()
+        };
+        assert_ne!(sort(&a).to_pointer(), sort(&b).to_pointer());
+        for vm in [&a, &b] {
+            let result: i32 = vm.lua.load("local t = {3, 1, 2} table.sort(t) return t[1]").eval().unwrap();
+            assert_eq!(result, 1);
+        }
+        assert_eq!(PRELUDE_COMPILES.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn a_graph_that_cannot_reserve_stack_space_is_refused() {

@@ -25,7 +25,6 @@ game_combat.workspace = true
 # A screen's preview draws through the game's own screen layer. Never with its `dev` either.
 game_ui.workspace = true
 png.workspace = true
-pollster.workspace = true
 ron.workspace = true
 # The preview's pose: what the sandbox samples, read from the same cooked clips.
 sapphire_anim.workspace = true

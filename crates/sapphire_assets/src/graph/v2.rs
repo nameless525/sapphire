@@ -75,7 +75,9 @@
 //! `locomotion`, its conditions expressions over the parameters they read, its combat table, additive
 //! layers and reactions layers, and what v1's runtime did by name or by asset ID (the heel-and-ball
 //! footwork's clips, the takeoff's carry) says so in the document. The shipped graphs were moved to
-//! version 2 so (`sapphire_pipeline upgrade-graphs`, M6 A5c); nothing writes version 1.
+//! version 2 so (`sapphire_pipeline upgrade-graphs`, M6 A5c). Nothing writes version 1.
+//! A v1 state named `*` gets a unique name to avoid the v2 wildcard. [`AnimGraph::from_document`]
+//! reports multiple v1 takeoffs before migration since v2 needs a unique target for mid-flight seeks.
 //!
 //! # Where an editor's layout goes
 //!
@@ -806,17 +808,19 @@ impl AnimGraph {
         // Version 1 reads through its own check, so a document it refuses never converts; anything
         // newer is version 2's to read.
         match super::v1::AnimGraph::from_document(text) {
-            Ok(old) => return Ok(convert::convert(&old)),
+            Ok(old) => {
+                convert::check_migration(&old)?;
+                return Ok(convert::convert(&old));
+            }
             Err(GraphError::Document(error)) if matches!(*error, DocumentError::TooNew { .. }) => {}
             Err(error) => return Err(error),
         }
         sapphire_serialize::from_ron::<Self>(text).map_err(|error| match error {
             DocumentError::Parse(spanned) => {
-                let line = spanned.span.start.line;
-                let quoted = text.lines().nth(line.saturating_sub(1)).unwrap_or_default().trim();
+                let (line, column, quoted) = sapphire_serialize::document::parse_location(text, &spanned);
                 GraphError::Malformed {
                     line,
-                    column: spanned.span.start.col,
+                    column,
                     message: spanned.code.to_string(),
                     text: quoted.to_owned(),
                 }

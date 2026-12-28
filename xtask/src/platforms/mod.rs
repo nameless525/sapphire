@@ -54,6 +54,7 @@ use crate::workspace::{self, BuildProfile, CargoBuild};
 
 pub use android::adb;
 pub use host::HostExecutable;
+pub use ios_store::executable_uuids;
 pub use package::{Target as PackageTarget, default_out as default_package_dir, package};
 pub use steampipe::steampipe;
 pub use symbols::{default_store as default_symbol_store, symbolicate, write_store as write_symbol_store};
@@ -214,6 +215,18 @@ impl App {
             "bundle-id `{bundle_id}`: use two or more dot-separated segments of ASCII letters and digits, each \
              starting with a letter, which is all that Apple and Android both take"
         );
+        // The generated launcher uses this ID verbatim in a Java package declaration.
+        const RESERVED: &str = "abstract assert boolean break byte case catch char class const continue \
+            default do double else enum extends final finally float for goto if implements import \
+            instanceof int interface long native new package private protected public return short \
+            static strictfp super switch synchronized this throw throws transient try void volatile \
+            while true false null";
+        for segment in bundle_id.split('.') {
+            ensure!(
+                !RESERVED.split_whitespace().any(|word| word == segment),
+                "bundle-id segment `{segment}` is reserved in the launcher's Java package"
+            );
+        }
         ensure!(
             placeholder == is_placeholder_id(&bundle_id),
             "{}",
@@ -367,6 +380,17 @@ impl BundleClaim {
     }
 }
 
+/// Check the session before building the testkit or district. Unlike a standalone bundle, the
+/// session must be installable on the named phone.
+pub fn check_session_options(platform: Platform, options: &Options) -> anyhow::Result<()> {
+    check_device_options(platform, options)?;
+    check_build_options(platform, options)?;
+    if platform == Platform::Ios {
+        ensure!(ios::signing(options)?.is_some(), "an iPhone session needs --identity and --profile");
+    }
+    Ok(())
+}
+
 /// Assembles an installable bundle.
 pub fn bundle(platform: Platform, app: &App, options: &Options) -> anyhow::Result<Bundle> {
     check_device_options(platform, options)?;
@@ -416,10 +440,76 @@ fn check_build_options(platform: Platform, options: &Options) -> anyhow::Result<
         );
     }
     ensure!(
-        options.content.is_none() || matches!(platform, Platform::IosSim | Platform::Android),
-        "only the Simulator's and the emulator's bundles carry other content"
+        options.content.is_none() || matches!(platform, Platform::Ios | Platform::IosSim | Platform::Android),
+        "only phone bundles carry other content"
     );
     Ok(())
+}
+
+/// A prebuilt executable's optional build record. The notices are computed for this checkout
+/// and these options, so reject a record that describes another build or a replaced executable.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prebuilt {
+    app: String,
+    target: String,
+    features: std::collections::BTreeSet<String>,
+    commit: String,
+    blob: String,
+}
+
+fn check_prebuilt(exe: &Path, app: &App, target: Option<&str>, features: &[String]) -> anyhow::Result<()> {
+    let mut path = exe.as_os_str().to_owned();
+    path.push(".sapphire-build.json");
+    let path = Path::new(&path);
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!(
+                "warning: no {}. NOTICES.txt is unverified for --exe. Check that the binary matches \
+                 this revision, --app {}, target {} and --features {features:?}",
+                path.display(),
+                app.package,
+                target.unwrap_or("host")
+            );
+            return Ok(());
+        }
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    };
+    let record: Prebuilt =
+        serde_json::from_slice(&bytes).with_context(|| format!("reading {}", path.display()))?;
+    let target = match target {
+        Some(target) => target.to_owned(),
+        None => notices::host_triple()?,
+    };
+    let commit =
+        workspace::output(Command::new("git").current_dir(workspace::root()).args(["rev-parse", "HEAD"]))?;
+    let blob = workspace::output(Command::new("git").args(["hash-object", "--no-filters", "--"]).arg(exe))?;
+    record
+        .check(&app.package, &target, features, commit.trim(), blob.trim())
+        .with_context(|| format!("--exe disagrees with {}", path.display()))
+}
+
+impl Prebuilt {
+    fn check(
+        &self,
+        app: &str,
+        target: &str,
+        features: &[String],
+        commit: &str,
+        blob: &str,
+    ) -> anyhow::Result<()> {
+        ensure!(self.app == app, "expected --app {}", self.app);
+        ensure!(self.target == target, "expected target {}", self.target);
+        ensure!(
+            self.features == features.iter().cloned().collect(),
+            "expected --features {:?}",
+            self.features
+        );
+        ensure!(self.commit == commit, "expected revision {}", self.commit);
+        ensure!(self.blob == blob, "executable bytes have changed");
+        Ok(())
+    }
 }
 
 /// The app's executable: `--exe` if given, else a fresh cargo build for `target` with the
@@ -433,6 +523,7 @@ fn executable(
     match &options.exe {
         Some(exe) => {
             ensure!(exe.is_file(), "--exe {} is not a file", exe.display());
+            check_prebuilt(exe, app, target, &options.features)?;
             Ok(exe.clone())
         }
         None => workspace::build_binary(
@@ -518,6 +609,19 @@ pub fn launch_on(platform: Platform, device: &str, app: &App, args: &[String]) -
     }
 }
 
+/// Query first so absence is unambiguous even where the uninstall tool uses the same
+/// exit status for a missing package, a refusal and a lost device.
+fn ensure_removed(
+    mut installed: impl FnMut() -> anyhow::Result<bool>,
+    uninstall: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    if installed()? {
+        uninstall()?;
+        ensure!(!installed()?, "the app is still installed after removal, so its cache may be warm");
+    }
+    Ok(())
+}
+
 /// Installs `bundle`, `app`'s, on a phone already connected, `device`, fresh: `app` uninstalled first so its
 /// pipeline cache starts cold (M6 X3). A simulator or the emulator is [`boot`]'s.
 pub fn install_fresh(platform: Platform, device: &str, app: &App, bundle: &Bundle) -> anyhow::Result<()> {
@@ -578,9 +682,15 @@ pub fn set_log_buffer(platform: Platform, device: &str, size: &str) -> anyhow::R
     }
 }
 
-/// Whether the Android device `serial` is the emulator rather than a phone (M6 X3).
-pub fn is_emulator(serial: &str) -> anyhow::Result<bool> {
-    android::is_emulator(serial)
+/// Whether the session runs on a phone, and what identifies it across installations.
+/// The caller fingerprints this local description before recording it.
+pub fn session_device(platform: Platform, id: &str) -> anyhow::Result<(bool, String)> {
+    match platform {
+        Platform::Ios => Ok((true, ios::device_identifier(id)?)),
+        Platform::IosSim => Ok((false, ios_sim::session_profile(id)?)),
+        Platform::Android => android::session_device(id),
+        _ => bail!("{platform} has no phone session"),
+    }
 }
 
 /// Whether the build hot reloads its content (the sandbox's `dev` feature, spec §5.10), so a
@@ -681,10 +791,11 @@ pub fn test_app() -> App {
     app_from_identity_file(SANDBOX)
 }
 
-/// The game's real identity: the one `package` packages.
+/// A fixed game identity for format tests, independent of the store configuration.
 #[cfg(test)]
 pub fn test_game() -> App {
-    app_from_identity_file(GAME)
+    App::from_sources(tests::IDENTITIES, r#"{"packages":[{"name":"game_app","version":"0.1.0"}]}"#, GAME)
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -694,6 +805,16 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_fresh_install_requires_verified_absence() {
+        ensure_removed(|| Ok(false), || panic!("nothing to remove")).unwrap();
+        let mut replies = [true, false].into_iter();
+        ensure_removed(|| Ok(replies.next().unwrap()), || Ok(())).unwrap();
+        assert!(ensure_removed(|| Ok(true), || Ok(())).is_err());
+        assert!(ensure_removed(|| Ok(true), || bail!("lost transport")).is_err());
+        assert!(ensure_removed(|| bail!("failed query"), || panic!("unknown state")).is_err());
+    }
 
     #[test]
     fn an_incremental_build_is_a_desktops_and_isnt_a_release() {
@@ -707,7 +828,7 @@ mod tests {
         assert!(check_build_options(Platform::Android, &Options::default()).is_ok());
     }
 
-    /// Only the Simulator's and the emulator's `dev` bundles carry content other than the mobile cook (M5 Z2's
+    /// Only `dev` phone bundles carry content other than the mobile cook (M5 Z2's
     /// district), so nothing a player installs or a store takes is made that way.
     #[test]
     fn only_a_dev_phone_bundle_carries_other_content() {
@@ -717,10 +838,10 @@ mod tests {
             content: Some(dir.clone()),
             ..Options::default()
         };
-        for platform in [Platform::IosSim, Platform::Android] {
+        for platform in [Platform::Ios, Platform::IosSim, Platform::Android] {
             assert!(check_build_options(platform, &options(&["dev"])).is_ok(), "{platform}");
         }
-        for platform in [Platform::Desktop, Platform::MacOs, Platform::Ios] {
+        for platform in [Platform::Desktop, Platform::MacOs] {
             assert!(check_build_options(platform, &options(&["dev"])).is_err(), "{platform}");
         }
         assert!(PhoneContent::of(&options(&[])).is_err(), "a shipping build mounts what its release names");
@@ -763,18 +884,12 @@ mod tests {
         assert!(!app.placeholder, "a development app's identity is its own");
     }
 
-    /// The game's identity is a placeholder until the maintainer chooses one (m4-plan §7), and it says so.
     #[test]
-    fn reads_the_games_placeholder_identity() {
-        let app = test_game();
-        assert_eq!(app.package, "game_app");
-        assert_eq!(app.bundle_id, "com.example.sapphire.game");
-        assert_eq!(app.bundle_name, "SapphireGame");
-        assert_eq!(app.display_name, DisplayName { en: "Sapphire".into(), ja: "サファイア".into() });
-        assert!(app.placeholder);
+    fn the_committed_game_identity_is_valid() {
+        app_from_identity_file(GAME);
     }
 
-    const IDENTITIES: &str = r#"
+    pub(super) const IDENTITIES: &str = r#"
         [sapphire_sandbox]
         bundle-id = "dev.sapphire.sandbox"
         bundle-name = "SapphireSandbox"
@@ -840,6 +955,38 @@ mod tests {
             bundle_id: bundle_id.into(),
             bundle_name: bundle_name.into(),
             display_name: DisplayName { en: "Game".into(), ja: "ゲーム".into() },
+        }
+    }
+
+    #[test]
+    fn prebuilt_notices_must_match_the_build_record() {
+        let mut record: Prebuilt = serde_json::from_str(
+            r#"{
+            "app":"game_app", "target":"host", "features":["dev"], "commit":"abc", "blob":"def"
+        }"#,
+        )
+        .unwrap();
+        let dev = ["dev".to_owned()];
+        assert!(record.check(GAME, "host", &dev, "abc", "def").is_ok());
+        assert!(record.check(GAME, "host", &[], "abc", "def").is_err());
+        assert!(record.check(SANDBOX, "host", &dev, "abc", "def").is_err());
+        assert!(record.check(GAME, "other", &dev, "abc", "def").is_err());
+        assert!(record.check(GAME, "host", &dev, "aaa", "def").is_err());
+        assert!(record.check(GAME, "host", &dev, "abc", "ddd").is_err());
+        record.features.clear();
+        assert!(record.check(GAME, "host", &dev, "abc", "def").is_err());
+        assert!(record.check(GAME, "host", &[], "abc", "def").is_ok());
+    }
+
+    #[test]
+    fn launcher_package_segments_are_java_identifiers() {
+        for reserved in ["package.studio.game", "io.super.game", "io.studio.class", "io.true.game", "io.null"]
+        {
+            let error = App::new(GAME, "1.2.3".into(), identity(reserved, "Game")).unwrap_err();
+            assert!(error.to_string().contains("Java package"), "{error}");
+        }
+        for valid in ["io.Super.game", "io.superb.game", "io.studio.game"] {
+            App::new(GAME, "1.2.3".into(), identity(valid, "Game")).unwrap();
         }
     }
 

@@ -108,29 +108,24 @@ pub fn outline_normals(mesh: &mut ImportedMesh, settings: &OutlineSettings) {
         mesh.indices = indices;
         return;
     }
-    let lods: Vec<Vec<u32>> = (mesh.lods.iter())
-        .map(|lod| {
-            (lod.submeshes.iter())
-                .flat_map(|s| &mesh.indices[s.first_index as usize..(s.first_index + s.index_count) as usize])
-                .copied()
-                .collect()
-        })
-        .collect();
-    let starts: Vec<usize> = (lods.iter().enumerate())
-        .map(
-            |(lod, indices)| {
-                if lod == 0 { 0 } else { indices.iter().min().map_or(usize::MAX, |&i| i as usize) }
-            },
-        )
-        .collect();
-    for (lod, indices) in lods.iter().enumerate() {
-        let end = starts.get(lod + 1).copied().unwrap_or(mesh.vertices.len()).min(mesh.vertices.len());
+    let mut first = 0;
+    for level in 0..mesh.lods.len() {
+        let lod = &mesh.lods[level];
+        let end = first + lod.vertex_count as usize;
+        let indices: Vec<u32> = lod
+            .submeshes
+            .iter()
+            .flat_map(|s| &mesh.indices[s.first_index as usize..(s.first_index + s.index_count) as usize])
+            .copied()
+            .collect();
         debug_assert!(
-            indices.iter().all(|&i| (starts[lod]..end).contains(&(i as usize))),
+            indices.iter().all(|&i| (first..end).contains(&(i as usize))),
             "levels own their vertices"
         );
-        bake_outline_normals(mesh, starts[lod]..end, indices, settings);
+        bake_outline_normals(mesh, first..end, &indices, settings);
+        first = end;
     }
+    debug_assert_eq!(first, mesh.vertices.len());
 }
 
 /// [`outline_normals`] over `vertices` of `mesh` and the triangles `indices` lists, which use only them.
@@ -299,6 +294,25 @@ mod tests {
             assert!(Vec3::from(v.outline_normal).abs_diff_eq(expected, 1e-6), "{v:?}");
             assert_eq!(v.normal, shading, "shading normals must stay split");
         }
+    }
+
+    #[test]
+    fn empty_levels_keep_adjacent_outline_welds_separate() {
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ZERO, Vec3::Y, Vec3::Z];
+        let mut mesh = mesh_from(positions.map(|p| vertex(p, Vec3::Y)).to_vec(), (0..6).collect());
+        mesh.lods = [0, 3]
+            .map(|first_index| Lod {
+                vertex_count: 3,
+                error: 0.0,
+                submeshes: vec![Submesh { first_index, index_count: 3, material: 0 }],
+            })
+            .to_vec();
+        let mut separated = mesh.clone();
+        separated.lods.insert(1, Lod::default());
+        bake(&mut mesh);
+        bake(&mut separated);
+        assert_ne!(mesh.vertices[0].outline_normal, mesh.vertices[3].outline_normal);
+        assert_eq!(mesh.vertices, separated.vertices);
     }
 
     #[test]

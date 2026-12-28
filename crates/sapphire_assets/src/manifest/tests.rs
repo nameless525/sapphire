@@ -162,6 +162,11 @@ fn a_format_1_manifest_reads_as_every_pack_required() {
 #[test]
 fn an_optional_group_names_its_packs_and_its_size() {
     let mut manifest = release(1);
+    for part in ["vo_de", "vo_de.1"] {
+        let mut pack = released(part, &pack_bytes(5));
+        pack.group = Some("vo_de".to_owned());
+        manifest.packs.push(pack);
+    }
     for part in ["vo_ja.1", "vo_ja.2"] {
         let mut pack = released(part, &pack_bytes(11));
         pack.group = Some("vo_ja".to_owned());
@@ -171,7 +176,12 @@ fn an_optional_group_names_its_packs_and_its_size() {
     let read = Manifest::read(&manifest.encode(&[]).unwrap()).unwrap();
     let size: u64 =
         read.packs.iter().filter(|pack| pack.name.starts_with("vo_ja")).map(|pack| pack.size).sum();
-    assert_eq!(read.groups(), [ReleasedGroup { name: "vo_ja".to_owned(), size, packs: 3 }]);
+    let groups = read.groups();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[1], ReleasedGroup { name: "vo_ja".to_owned(), size, packs: 3 });
+    for group in groups {
+        assert_eq!(read.group(&group.name), Some(group));
+    }
     assert_eq!(read.group("vo_ja").map(|group| group.size), Some(size));
     assert!(read.group("vo_en").is_none(), "the base language is required");
     assert_eq!(
@@ -302,9 +312,14 @@ fn what_a_manifest_names_is_held_to_its_rules() {
         invalid(&|manifest| manifest.packs[0].name = name.to_owned());
     }
     let mut parts = release(1);
-    for part in ["zone_town.1", "zone_town.10", "zone_town.2"] {
-        parts.packs.push(released(part, &pack_bytes(9)));
+    for part in 1..=10 {
+        parts.packs.push(released(&crate::pack::part_name("zone_town", part), &pack_bytes(9)));
     }
+    parts.packs.sort_by(|a, b| a.name.cmp(&b.name));
+    for name in ["zone_town.2", "zone_town.4096"] {
+        invalid(&|manifest| manifest.packs.push(released(name, &pack_bytes(9))));
+    }
+    invalid(&|manifest| manifest.packs.last_mut().unwrap().name = "zone_town.1".into());
     let bytes = parts.encode(&[]).expect("parts' names are a pack's");
     assert_eq!(Manifest::read(&bytes).expect("reads").packs, parts.packs);
     invalid(&|manifest| manifest.packs.swap(0, 1));
@@ -441,4 +456,20 @@ fn a_signed_successor_rotates_the_keys() {
         Err(ManifestError::Untrusted),
         "the old key is out"
     );
+}
+
+#[test]
+fn a_manifest_body_leaves_room_for_the_signature_count() {
+    let mut manifest = required(1);
+    manifest.files.clear();
+    let space = MAX_LEN - manifest.body().unwrap().len() - 1;
+    manifest.files = (0..MAX_FILES)
+        .map(|index| {
+            let width = space / MAX_FILES + usize::from(index < space % MAX_FILES) - 42;
+            file(&format!("{index:04}{}", "x".repeat(width - 4)), "", true)
+        })
+        .collect();
+    assert_eq!(manifest.encode(&[]).unwrap().len(), MAX_LEN);
+    manifest.files.last_mut().unwrap().path.push('x');
+    assert_eq!(manifest.body(), Err(ManifestError::TooLong(MAX_LEN + 1)));
 }

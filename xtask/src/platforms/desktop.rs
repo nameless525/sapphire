@@ -19,12 +19,13 @@ use super::CONTENT_DIR_ENV;
 /// Builds `target/desktop/<Name>/` ([`assemble`]).
 pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let claim = BundleClaim::take(Platform::Desktop)?;
-    let content = content::cook(Cook::Desktop)?;
     let executable = HostExecutable::for_app(app, options)?;
     let notices = notices::for_build(app, None, &options.features)?;
     let dir = claim.staging(&app.bundle_name)?;
     workspace::remove_dir_if_exists(&dir)?;
+    let content = content::cook(Cook::Desktop)?;
     assemble(&dir, executable.path(), &content.dir, &notices)?;
+    drop(content);
     claim.publish(&dir)
 }
 
@@ -58,8 +59,8 @@ pub fn run(app: &App, options: &Options, args: &[String]) -> anyhow::Result<()> 
 
 /// Cooks for desktop and builds for the host: what [`run`] launches.
 pub fn prepare(app: &App, options: &Options) -> anyhow::Result<(content::Cooked, HostExecutable)> {
-    let content = content::cook(Cook::Desktop)?;
     let executable = HostExecutable::for_app(app, options)?;
+    let content = content::cook(Cook::Desktop)?;
     Ok((content, executable))
 }
 

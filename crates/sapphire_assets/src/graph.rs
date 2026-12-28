@@ -439,7 +439,7 @@ pub enum GraphError {
     /// the field.
     #[error("line {line}, column {column}: {message}: `{text}`")]
     Malformed { line: usize, column: usize, message: String, text: String },
-    /// Everything a version 1 document's own check found wrong, which keeps it from converting.
+    /// Issues with a version 1 document or its migration to version 2.
     #[error("{}", issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Invalid { issues: Vec<GraphIssue> },
     #[error(transparent)]

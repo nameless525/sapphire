@@ -18,7 +18,7 @@
 //! - killed while a block it asked for stalls, fetches at the next launch only what wasn't staged whole (no
 //!   pack's header or table again), and stands on release 2.
 //!
-//! What it measured goes to `<out>/report.txt` (default `target/patch-rehearsal/`).
+//! What it measured goes to `<out>/report.txt` (default `target/patch-screen/`).
 //!
 //! `patch sizes <name>=<content dir>... [--cook desktop|mobile] [--out <dir>]` measures what a player downloads
 //! for edits (M4 Z1, spec §3.7): release 1 of the workspace's cook, then for each named copy of `content/` its
@@ -44,7 +44,7 @@ use anyhow::{Context as _, bail, ensure};
 use crate::cli;
 use crate::content::{self, Cook};
 use crate::release::{self, Release};
-use crate::workspace::{self, BuildProfile, CargoBuild};
+use crate::{platforms, workspace};
 
 /// The test key's seed, `[0x50; 32]`, in hex: what `SAPPHIRE_RELEASE_KEY` holds to sign as the test key.
 pub const TEST_SEED: &str = "5050505050505050505050505050505050505050505050505050505050505050";
@@ -92,7 +92,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         Some("rehearse") => {
             let out = args
                 .value::<PathBuf>("--out")?
-                .unwrap_or_else(|| workspace::output_dir().join("patch-rehearsal"));
+                .unwrap_or_else(|| workspace::output_dir().join("patch-screen"));
             args.finish(false)?;
             rehearse(&out)
         }
@@ -142,6 +142,8 @@ fn hex(digits: &str) -> [u8; 32] {
 /// One request the host answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Served {
+    /// The HTTP method, or "?" for an unreadable request.
+    pub method: &'static str,
     /// The path asked for, from the release's root, with no leading `/`.
     pub path: String,
     /// The bytes asked for, first and last, if a range was.
@@ -326,10 +328,10 @@ impl Shared {
     fn answer(&self, stream: &mut TcpStream, request: Result<Request, u16>) -> io::Result<()> {
         let request = match request {
             Ok(request) => request,
-            Err(status) => return self.status_only(stream, "", None, status, &[]),
+            Err(status) => return self.status_only(stream, None, status, &[]),
         };
         let Some(file) = self.file(&request.path) else {
-            return self.status_only(stream, &request.path, request.range, 404, &[]);
+            return self.status_only(stream, Some(request), 404, &[]);
         };
         let mut file = File::open(&file)?;
         let len = file.metadata()?.len();
@@ -340,7 +342,7 @@ impl Shared {
             }
             Some(_) => {
                 let range = format!("Content-Range: bytes */{len}\r\n");
-                return self.status_only(stream, &request.path, request.range, 416, range.as_bytes());
+                return self.status_only(stream, Some(request), 416, range.as_bytes());
             }
         };
         if let Some(stall) = &self.stall
@@ -376,7 +378,7 @@ impl Shared {
             io::copy(&mut file.take(count), stream)?
         };
         stream.flush()?;
-        self.logged(Served { path: request.path, range: request.range, status, bytes: sent });
+        self.logged(Some(request), status, sent);
         Ok(())
     }
 
@@ -384,8 +386,7 @@ impl Shared {
     fn status_only(
         &self,
         stream: &mut TcpStream,
-        path: &str,
-        range: Option<(u64, u64)>,
+        request: Option<Request>,
         status: u16,
         extra: &[u8],
     ) -> io::Result<()> {
@@ -394,11 +395,16 @@ impl Shared {
         stream.write_all(extra)?;
         stream.write_all(b"\r\n")?;
         stream.flush()?;
-        self.logged(Served { path: path.to_owned(), range, status, bytes: 0 });
+        self.logged(request, status, 0);
         Ok(())
     }
 
-    fn logged(&self, served: Served) {
+    fn logged(&self, request: Option<Request>, status: u16, bytes: u64) {
+        let (method, path, range) = match request {
+            Some(request) => (if request.head { "HEAD" } else { "GET" }, request.path, request.range),
+            None => ("?", String::new(), None),
+        };
+        let served = Served { method, path, range, status, bytes };
         let total = {
             let mut total = self.total.lock().expect("the total");
             *total += served.bytes;
@@ -407,7 +413,10 @@ impl Shared {
         if self.echo {
             let range =
                 served.range.map(|(first, last)| format!(" bytes={first}-{last}")).unwrap_or_default();
-            eprintln!("GET /{}{range} {} {} bytes (total {total})", served.path, served.status, served.bytes);
+            eprintln!(
+                "{method} /{}{range} {} {} bytes (total {total})",
+                served.path, served.status, served.bytes
+            );
         }
         self.log.lock().expect("the log").push(served);
     }
@@ -474,17 +483,73 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
+/// Only the marked scratch tree belongs to this command. The report directory
+/// can hold unrelated files, including a previous successful report.
+struct Scratch {
+    dir: PathBuf,
+    _lock: File,
+}
+
+impl Scratch {
+    fn prepare(out: &Path, command: &str, edits: &[Edit]) -> anyhow::Result<Self> {
+        let source = workspace::root().join(content::SOURCE_DIR);
+        let sources = std::iter::once(&source).chain(edits.iter().map(|edit| &edit.source));
+        fs::create_dir_all(out)?;
+        let root = out.canonicalize()?;
+        for source in sources {
+            let source = source.canonicalize().with_context(|| format!("reading {}", source.display()))?;
+            ensure!(
+                !root.starts_with(&source) && !source.starts_with(&root),
+                "patch output {} overlaps source {}",
+                root.display(),
+                source.display()
+            );
+        }
+        ensure!(
+            !root.join(".patch-rehearsal").try_exists()?,
+            "{} belongs to the timed rehearsal",
+            root.display()
+        );
+        let lock = workspace::lock_file(&root.join(".patch-report.lock"))?;
+        lock.try_lock().context("locking the patch report directory")?;
+        let dir = root.join(format!("patch-{command}-work"));
+        let marker = dir.join(".xtask");
+        if dir.try_exists()? {
+            ensure!(
+                dir.symlink_metadata()?.is_dir()
+                    && marker.symlink_metadata()?.is_file()
+                    && fs::read_to_string(&marker)? == command,
+                "refusing to replace unrecognized patch workspace {}",
+                dir.display()
+            );
+            fs::remove_dir_all(&dir)?;
+        }
+        fs::create_dir(&dir)?;
+        fs::write(marker, command)?;
+        fs::create_dir(dir.join("logs"))?;
+        Ok(Self { dir, _lock: lock })
+    }
+
+    fn publish(&self, text: &str) -> anyhow::Result<PathBuf> {
+        let report = self.dir.with_file_name("report.txt");
+        let pending = self.dir.join("report.txt");
+        fs::write(&pending, text)?;
+        fs::rename(pending, &report)?;
+        Ok(report)
+    }
+}
+
 /// What the rehearsal made, by path under its directory.
 struct Rehearsal {
     out: PathBuf,
-    game: PathBuf,
+    game: platforms::HostExecutable,
     report: String,
 }
 
 /// Exit test 2's lane (see the [module docs](self)).
 fn rehearse(out: &Path) -> anyhow::Result<()> {
-    workspace::remove_dir_if_exists(out)?;
-    fs::create_dir_all(out.join("logs"))?;
+    let scratch = Scratch::prepare(out, "rehearse", &[])?;
+    let out = &scratch.dir;
     let mut rehearsal = Rehearsal { out: out.to_owned(), game: dev_game()?, report: String::new() };
     let r = &mut rehearsal;
 
@@ -557,10 +622,7 @@ fn rehearse(out: &Path) -> anyhow::Result<()> {
     let again = r.capture("relaunched", &app1, Some(&patch_dir), Some(&host.url()))?;
     let checked = host.take_log();
     ensure!(again == shipped2, "the relaunch didn't stand on release 2");
-    ensure!(
-        checked.iter().all(|served| served.path == release::MANIFEST),
-        "the relaunch fetched more than the manifest: {checked:?}"
-    );
+    ensure!(only_manifest(&checked), "the relaunch must fetch exactly one manifest: {checked:?}");
     let bytes: u64 = checked.iter().map(|served| served.bytes).sum();
     let _ = writeln!(r.report, "relaunch: release 2 mounted, {bytes} bytes fetched (the manifest)");
     drop(host);
@@ -571,10 +633,7 @@ fn rehearse(out: &Path) -> anyhow::Result<()> {
     let refused = r.capture("refused", &app1, Some(&refused_dir), Some(&host.url()))?;
     let asked = host.take_log();
     ensure!(refused == shipped1, "a refused release changed what the game drew");
-    ensure!(
-        asked.iter().all(|served| served.path == release::MANIFEST),
-        "a refused release's packs were fetched: {asked:?}"
-    );
+    ensure!(only_manifest(&asked), "the untrusted host must serve exactly one manifest: {asked:?}");
     ensure!(
         !refused_dir.join("installed").join(release::MANIFEST).exists(),
         "a refused release was installed"
@@ -631,25 +690,21 @@ fn rehearse(out: &Path) -> anyhow::Result<()> {
         after.len()
     );
 
-    let report = out.join("report.txt");
-    fs::write(&report, &r.report)?;
+    let report = scratch.publish(&r.report)?;
     eprint!("{}", r.report);
     eprintln!("patch rehearsal passed; report in {}", report.display());
     Ok(())
 }
 
 /// The game as the lanes run it: a `dev` build, which trusts the test key and takes `--update-host`.
-fn dev_game() -> anyhow::Result<PathBuf> {
-    workspace::build_binary(
-        &CargoBuild {
-            package: "game_app",
-            target: None,
-            profile: BuildProfile::Tools,
-            features: &["dev".to_owned()],
-            env: &[],
-        },
-        "game_app",
-    )
+fn dev_game() -> anyhow::Result<platforms::HostExecutable> {
+    let app = platforms::App::load(platforms::GAME)?;
+    let options = platforms::Options {
+        incremental: true,
+        features: vec!["dev".to_owned()],
+        ..platforms::Options::default()
+    };
+    platforms::host_executable(&app, &options)
 }
 
 /// One edit `patch sizes` measures: its name, and the copy of `content/` that holds it.
@@ -749,8 +804,14 @@ fn dir_bytes(dir: &Path) -> anyhow::Result<u64> {
 
 /// `patch sizes` (see the [module docs](self)).
 fn sizes(out: &Path, cook: Cook, edits: &[Edit]) -> anyhow::Result<()> {
-    workspace::remove_dir_if_exists(out)?;
-    fs::create_dir_all(out.join("logs"))?;
+    // Each edit gets its own host, cook, log and installation. Keep
+    // those names distinct on case-insensitive filesystems too.
+    let mut names = BTreeSet::new();
+    for edit in edits {
+        ensure!(names.insert(edit.name.to_ascii_lowercase()), "duplicate patch edit name {:?}", edit.name);
+    }
+    let scratch = Scratch::prepare(out, "sizes", edits)?;
+    let out = &scratch.dir;
     let mut sizes = Rehearsal { out: out.to_owned(), game: dev_game()?, report: String::new() };
     let r = &mut sizes;
 
@@ -809,8 +870,7 @@ fn sizes(out: &Path, cook: Cook, edits: &[Edit]) -> anyhow::Result<()> {
         );
     }
 
-    let report = out.join("report.txt");
-    fs::write(&report, &r.report)?;
+    let report = scratch.publish(&r.report)?;
     eprint!("{}", r.report);
     eprintln!("patch sizes measured; report in {}", report.display());
     Ok(())
@@ -828,16 +888,18 @@ fn installed(cook: &Path, manifest: &Path, out: &Path) -> anyhow::Result<PathBuf
     Ok(out.to_owned())
 }
 
-/// Each pack's header and table requests in a download's log: the first two it asked of each pack.
+/// A controlled online check must actually reach the host.
+fn only_manifest(log: &[Served]) -> bool {
+    matches!(log, [served] if served.method == "GET" && served.path == release::MANIFEST && served.status == 200
+        && served.range.is_none() && served.bytes > 0)
+}
+
+/// The patcher requests a header at zero, then a table at the end of the
+/// 256-byte header, including on retries (`sapphire_assets::pack::HEADER_LEN`).
 fn header_and_tables(log: &[Served]) -> BTreeSet<(String, Option<(u64, u64)>)> {
-    let mut seen = std::collections::BTreeMap::<&str, usize>::new();
     log.iter()
         .filter(|served| served.path.starts_with("packs/"))
-        .filter(|served| {
-            let count = seen.entry(&served.path).or_default();
-            *count += 1;
-            *count <= 2
-        })
+        .filter(|served| matches!(served.range, Some((0 | 256, _))))
         .map(|served| (served.path.clone(), served.range))
         .collect()
 }
@@ -853,7 +915,7 @@ impl Rehearsal {
     ) -> anyhow::Result<Child> {
         let png = self.out.join(format!("{name}.png"));
         let log = File::create(self.out.join("logs").join(format!("{name}.log")))?;
-        let mut command = Command::new(&self.game);
+        let mut command = Command::new(self.game.path());
         command
             .args(["--capture".as_ref(), png.as_os_str()])
             .args(["--size", "640x360", "--ticks", "60"])
@@ -869,7 +931,7 @@ impl Rehearsal {
             command.args(["--update-host", host]);
         }
         eprintln!("$ {}", workspace::shell_line(&command));
-        command.spawn().with_context(|| format!("failed to start {}", self.game.display()))
+        command.spawn().with_context(|| format!("failed to start {}", self.game.path().display()))
     }
 
     /// Runs the game as [`Self::spawn`] does to the end, and returns the frame it captured.
@@ -905,6 +967,39 @@ impl Rehearsal {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_owned_scratch_is_replaced_and_failed_runs_leave_the_report() {
+        let out = std::env::temp_dir().join(format!("xtask-patch-report-{}", std::process::id()));
+        fs::create_dir(&out).unwrap();
+        let report = out.join("report.txt");
+        let sentinel = out.join("results.json");
+        fs::write(&report, "previous").unwrap();
+        fs::write(&sentinel, "keep").unwrap();
+        for command in ["rehearse", "sizes"] {
+            let dir = out.join(format!("patch-{command}-work"));
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join(".xtask"), "someone else").unwrap();
+            assert!(Scratch::prepare(&out, command, &[]).is_err());
+            assert_eq!(fs::read_to_string(dir.join(".xtask")).unwrap(), "someone else");
+            fs::remove_dir_all(&dir).unwrap();
+
+            drop(Scratch::prepare(&out, command, &[]).unwrap());
+            let edit = Edit { name: "edit".into(), source: dir.join("logs") };
+            assert!(Scratch::prepare(&out, command, &[edit]).is_err());
+            assert!(dir.join("logs").exists());
+            drop(Scratch::prepare(&out, command, &[]).unwrap());
+            assert_eq!(fs::read_to_string(&report).unwrap(), "previous");
+            assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep");
+        }
+        fs::write(out.join(".patch-rehearsal"), "").unwrap();
+        assert!(Scratch::prepare(&out, "rehearse", &[]).is_err());
+        fs::remove_file(out.join(".patch-rehearsal")).unwrap();
+        Scratch::prepare(&out, "rehearse", &[]).unwrap().publish("ready").unwrap();
+        assert_eq!(fs::read_to_string(report).unwrap(), "ready");
+        assert_eq!(fs::read_to_string(sentinel).unwrap(), "keep");
+        fs::remove_dir_all(out).unwrap();
+    }
+
     /// xtask doesn't link `sapphire_patch`, so it reads the key from its source.
     #[test]
     fn the_test_key_is_sapphire_patchs() {
@@ -932,8 +1027,20 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_edit_names_are_refused_before_making_output() {
+        let out = std::env::temp_dir().join(format!("xtask-duplicate-edit-{}", std::process::id()));
+        for edit in ["same=second", "Same=second"] {
+            let edits = [Edit::parse("same=first").unwrap(), Edit::parse(edit).unwrap()];
+            let error = sizes(&out, Cook::Desktop, &edits).unwrap_err();
+            assert!(error.to_string().contains("duplicate patch edit name"));
+            assert!(!out.exists());
+        }
+    }
+
+    #[test]
     fn a_downloads_bytes_are_counted_by_kind() {
         let served = |path: &str, range: Option<(u64, u64)>, bytes| Served {
+            method: "GET",
             path: path.to_owned(),
             range,
             status: if range.is_some() { 206 } else { 200 },
@@ -1014,7 +1121,7 @@ mod tests {
             let head = String::from_utf8(reply).unwrap();
             let len: usize =
                 head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
-            let mut body = vec![0; len];
+            let mut body = vec![0; if request.starts_with("HEAD ") { 0 } else { len }];
             stream.read_exact(&mut body).unwrap();
             format!(
                 "{}|{}",
@@ -1036,26 +1143,54 @@ mod tests {
         );
         assert_eq!(ask("GET /../outside HTTP/1.1\r\n\r\n"), "HTTP/1.1 404 Not Found|");
         assert_eq!(ask("GET /packs HTTP/1.1\r\n\r\n"), "HTTP/1.1 404 Not Found|");
+        assert_eq!(ask("HEAD /release.smanifest HTTP/1.1\r\n\r\n"), "HTTP/1.1 200 OK|");
         let log = host.take_log();
-        assert_eq!(log.len(), 5);
+        assert_eq!(log.len(), 6);
+        assert_eq!((log[0].method, log[0].bytes), ("GET", 8));
+        assert_eq!((log[5].method, log[5].bytes), ("HEAD", 0));
         assert_eq!(
             log[1],
-            Served { path: "packs/a.spack".to_owned(), range: Some((16, 19)), status: 206, bytes: 4 }
+            Served {
+                method: "GET",
+                path: "packs/a.spack".to_owned(),
+                range: Some((16, 19)),
+                status: 206,
+                bytes: 4
+            }
         );
         drop(host);
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn a_downloads_first_two_requests_of_a_pack_are_its_header_and_table() {
+    fn an_online_check_requires_one_nonempty_successful_manifest() {
+        let manifest =
+            Served { method: "GET", path: release::MANIFEST.to_owned(), range: None, status: 200, bytes: 9 };
+        assert!(only_manifest(std::slice::from_ref(&manifest)));
+        assert!(!only_manifest(&[]));
+        assert!(!only_manifest(&[manifest.clone(), manifest.clone()]));
+        assert!(!only_manifest(&[Served { status: 404, ..manifest.clone() }]));
+        assert!(!only_manifest(&[Served { bytes: 0, ..manifest }]));
+    }
+
+    #[test]
+    fn table_ranges_are_recognized_even_after_retries() {
         let served = |path: &str, first| Served {
+            method: "GET",
             path: path.to_owned(),
             range: Some((first, first + 1)),
             status: 206,
             bytes: 2,
         };
         let log = [
-            Served { path: "release.smanifest".to_owned(), range: None, status: 200, bytes: 9 },
+            Served {
+                method: "GET",
+                path: "release.smanifest".to_owned(),
+                range: None,
+                status: 200,
+                bytes: 9,
+            },
+            served("packs/a.spack", 0),
             served("packs/a.spack", 0),
             served("packs/a.spack", 256),
             served("packs/b.spack", 0),

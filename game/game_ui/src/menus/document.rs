@@ -100,6 +100,9 @@ pub enum RowAction {
     Command(MenuCommand),
     /// Puts the screen of this name on top.
     Open(String),
+    /// Show the next or previous page of the local licence texts.
+    NextLicense,
+    PreviousLicense,
     /// Steps a setting on.
     Step(Setting),
     /// The document's machine does all there is, by what the row fires: a way back, say.

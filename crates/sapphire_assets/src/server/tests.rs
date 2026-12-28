@@ -375,6 +375,7 @@ fn a_texture_and_its_levels_share_the_texture_pool() {
     assert_eq!((level_left, other_left), (false, true), "over it, the level, used longest ago, goes");
     let (_, level_left, other_left, _) = cached(total - 1, false);
     assert_eq!((level_left, other_left), (true, false), "over it, the other texture, used longest ago, goes");
+    assert_eq!(AssetBudgets::MOBILE.resident(AssetKind::TextureLevel), 600 << 20, "the textures' pool");
     assert_eq!(AssetBudgets::DESKTOP.resident(AssetKind::TextureLevel), 2560 << 20, "the textures' pool");
 }
 
@@ -664,6 +665,7 @@ fn a_cached_mesh_doesnt_keep_a_kind_over_budget() {
     }
     // A second mesh of the first texture.
     assets.extend(tree(40, 10));
+    let holder_size = assets[1].size + assets[2].size;
     let size = assets[0].size;
     let mut budgets = unlimited();
     budgets.resident[AssetKind::Texture.index()] = size;
@@ -696,6 +698,7 @@ fn a_cached_mesh_doesnt_keep_a_kind_over_budget() {
     // The trim counts the texture pool's bytes it unloaded, and leaves it within budget.
     let texture = AssetKind::Texture.index();
     assert_eq!((stats.evicted_bytes, stats.over_budget[texture]), (size, 0), "{stats:?}");
+    assert_eq!(stats.evicted_other_bytes, holder_size);
 
     // Over budget with all of it in use: nothing goes, and what's in use holds its own, counted as
     // what a budget that refused would have refused.
@@ -711,6 +714,7 @@ fn a_cached_mesh_doesnt_keep_a_kind_over_budget() {
     assert_eq!(gone(&mut server), sorted(vec![id(30), id(31), id(32)]));
     let stats = server.stats();
     assert_eq!((stats.evicted_bytes, stats.over_budget[texture]), (2 * size, 0), "{stats:?}");
+    assert_eq!(stats.evicted_other_bytes, 2 * holder_size);
 
     // A cached mesh of a texture the app holds through another isn't worth anything to evict.
     let first = load(&mut server, 12);
@@ -1272,7 +1276,23 @@ fn a_release_holds_what_mounts() {
         "{refused}"
     );
     source.insert("zone", zone);
-    server.mount_now("zone").expect("the release's zone");
+    server.mount("zone").unwrap();
+    let old = server.receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+    let updated_zone = zone_pack(8);
+    let mut recook = release.clone();
+    recook.packs[1] = released("zone", &updated_zone);
+    source.insert("zone", updated_zone);
+    server.mount_only_released(&recook);
+    server.complete(old);
+    assert!(matches!(server.mount_state("zone"), MountState::Mounting));
+    assert!(server.wait(Duration::from_secs(3)));
+    let texture = server.load::<TextureAsset>(id(9)).unwrap();
+    server
+        .finish(&texture, |upload| {
+            assert_eq!(upload.get::<TextureAsset>().unwrap().desc.width, 8);
+            Ok(())
+        })
+        .unwrap();
 
     // A remount is held to it as a mount is.
     source.insert("shared", write_pack(textures(1)).unwrap());
@@ -1588,4 +1608,64 @@ fn a_voice_table_stands_without_a_cue_that_wont_load() {
         "a cue falls with its sound"
     );
     assert!(matches!(server.load::<Cue>(gone), Err(LoadError::NotFound(_))));
+}
+
+#[test]
+fn named_assets_keep_their_id_order_and_dependencies_across_parts() {
+    let named = |n| {
+        let mut asset = packed(id(n), AssetKind::Material, &material_bytes(Some(id(n + 10))));
+        asset.name = Some(format!("material-{n}"));
+        asset
+    };
+    for parts in
+        [vec![vec![named(9), named(5), named(7)]], vec![vec![named(9), named(5)], vec![], vec![named(7)]]]
+    {
+        let source = MemoryPackSource::new();
+        insert_parts(&source, "shared", parts);
+        let mut server = AssetServer::new(source, unlimited());
+        server.mount_now("shared").unwrap();
+        let assets: Vec<_> = server.named(AssetKind::Material).collect();
+        assert_eq!(assets.len(), 3);
+        for (asset, n) in assets.iter().zip([5, 7, 9]) {
+            assert_eq!(asset.id, id(n));
+            assert_eq!(asset.name, format!("material-{n}"));
+            assert_eq!(asset.dependencies, [id(n + 10)]);
+        }
+    }
+}
+
+#[test]
+fn eviction_counts_the_whole_texture_for_one_byte_of_excess() {
+    let (mut server, _) = serve(textures(1), unlimited());
+    let texture = server.load::<TextureAsset>(id(1)).unwrap();
+    server.finish(&texture, |_| Ok(())).unwrap();
+    drop(texture);
+    let size = server.in_use(AssetKind::Texture);
+    let mut budgets = unlimited();
+    budgets.resident[AssetKind::Texture.index()] = size - 1;
+    server.set_budgets(budgets);
+    server.update();
+    assert_eq!(server.stats().evicted_bytes, size);
+}
+
+#[test]
+fn a_mixed_cut_stops_at_the_secondary_header() {
+    let first = write_part(textures(1), 0, 2, CUT).unwrap();
+    let second = write_part(textures(1), 1, 2, *b"othercut").unwrap();
+    assert_eq!(first.len(), second.len());
+    let source = Arc::new(SizedSource {
+        inner: CountedSource::default(),
+        file_len: first.len() as u64,
+        reads: Mutex::default(),
+    });
+    source.inner.inner.insert("cuts", first);
+    source.inner.inner.insert("cuts.1", second);
+    let mut server = AssetServer::new(source.clone(), unlimited());
+    assert!(matches!(
+        server.mount_now("cuts"),
+        Err(MountError::Pack { source: PackError::OtherCut { .. }, .. })
+    ));
+    let reads = source.reads.lock().unwrap();
+    assert_eq!(reads.len(), 3);
+    assert_eq!(reads[2], (0, crate::pack::HEADER_LEN));
 }

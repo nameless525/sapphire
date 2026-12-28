@@ -295,6 +295,10 @@ impl MipStreaming {
         self.stager.set_budget(bytes);
     }
 
+    pub(crate) fn pause_next_staging(&mut self) -> crate::staging_gate::Closed {
+        self.stager.pause_next()
+    }
+
     /// The staging buffers the workers' raises made since the renderer was (M6 J4's tests of their reuse).
     pub(crate) fn staging_made(&self) -> u64 {
         self.stager.made()

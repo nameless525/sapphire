@@ -56,6 +56,13 @@ public final class $(CLASS) extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Mark this launch in the retained log before SDL can start, even for a short-lived app.
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            String launch = getIntent().getStringExtra("sapphire.launch");
+            if (launch != null && launch.matches("[0-9a-f]{16}")) {
+                Log.i(TAG, "sapphire launch=" + launch + " pid=" + android.os.Process.myPid());
+            }
+        }
         // Before SDL starts the app, so crash capture finds the last run's tombstone in place.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             keepTombstones();

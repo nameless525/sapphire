@@ -442,15 +442,18 @@ pub struct Entry {
     pub size: u64,
     /// blake3 of the decoded asset.
     pub hash: [u8; 32],
-    blocks: (u32, u32),
-    dependencies: (u32, u32),
+    // Distinguish otherwise identical rows whose ranges lead into different tables.
+    // This guards against accidental table mixups, not corruption (checked by Toc::read).
+    table: [u8; 8],
+    first_block: u32,
+    first_dependency: u32,
     pipeline_keys: (u32, u16),
 }
 
 impl Entry {
     /// How many blocks the asset is cut into.
     pub fn block_count(&self) -> u32 {
-        self.blocks.1
+        self.size.div_ceil(BLOCK_SIZE as u64) as u32
     }
 }
 
@@ -570,8 +573,9 @@ impl Toc {
                 codec,
                 size,
                 hash,
-                blocks,
-                dependencies: dependency_run,
+                table: *header.toc_hash.first_chunk().expect("8 bytes"),
+                first_block: blocks.0,
+                first_dependency: dependency_run.0,
                 pipeline_keys: key_run,
             });
         }
@@ -586,7 +590,7 @@ impl Toc {
         let mut blocks = Vec::with_capacity(header.block_count as usize);
         let mut data_end = 0u64;
         for entry in &entries {
-            for block in 0..entry.blocks.1 {
+            for block in 0..entry.block_count() {
                 let index = blocks.len();
                 let fail = |reason| toc_error("block", index, reason);
                 // Every entry's blocks are within the table: checked with the entries.
@@ -643,21 +647,38 @@ impl Toc {
         self.names.iter().map(|(index, name)| (&self.entries[*index as usize], &**name))
     }
 
-    /// An asset's blocks, in order.
+    /// The row of a local entry, including an unmodified copy. Entries borrowed directly
+    /// from this table need no lookup.
+    pub fn entry_index(&self, entry: &Entry) -> Option<usize> {
+        self.entries.element_offset(entry).or_else(|| {
+            let index = self.entries.binary_search_by_key(&entry.id, |row| row.id).ok()?;
+            (self.entries[index] == *entry).then_some(index)
+        })
+    }
+
+    /// An asset's blocks, in order. Panics for a foreign entry (see [`Self::entry_index`]).
     pub fn blocks(&self, entry: &Entry) -> &[Block] {
-        let (first, count) = entry.blocks;
-        &self.blocks[first as usize..(first + count) as usize]
+        self.entry_index(entry).expect("entry from this table");
+        let first = entry.first_block;
+        &self.blocks[first as usize..(first + entry.block_count()) as usize]
     }
 
     /// The assets an asset references, which load before it: sorted, distinct, and possibly in
-    /// other packs.
+    /// other packs. Panics for a foreign entry (see [`Self::entry_index`]).
     pub fn dependencies(&self, entry: &Entry) -> &[AssetId] {
-        let (first, count) = entry.dependencies;
-        &self.dependencies[first as usize..(first + count) as usize]
+        let index = self.entry_index(entry).expect("entry from this table");
+        // The reader checks that the runs are contiguous in entry order.
+        let end = self
+            .entries
+            .get(index + 1)
+            .map_or(self.dependencies.len(), |next| next.first_dependency as usize);
+        &self.dependencies[entry.first_dependency as usize..end]
     }
 
     /// What a mesh's material slots draw through, in slot order; nothing for any other asset.
+    /// Panics for a foreign entry (see [`Self::entry_index`]).
     pub fn pipeline_keys_of(&self, entry: &Entry) -> &[PipelineKey] {
+        self.entry_index(entry).expect("entry from this table");
         let (first, count) = entry.pipeline_keys;
         &self.pipeline_keys[first as usize..first as usize + usize::from(count)]
     }
@@ -668,6 +689,7 @@ impl Toc {
     }
 
     /// Where an asset's blocks lie in the file, padding between them included: one read.
+    /// Panics for a foreign entry (see [`Self::entry_index`]).
     pub fn stored_range(&self, entry: &Entry) -> Range<u64> {
         let blocks = self.blocks(entry);
         let start = blocks.first().map_or(0, |block| block.offset);
@@ -685,6 +707,10 @@ impl Toc {
     ) -> Result<AlignedVec, PackError> {
         profiling::scope!("pack::decode_asset");
         sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Decode);
+        let index = self
+            .entry_index(entry)
+            .ok_or(PackError::Invalid { id: entry.id, reason: "entry does not belong to this table" })?;
+        let entry = &self.entries[index];
         let range = self.stored_range(entry);
         if stored.len() as u64 != range.end - range.start {
             return Err(PackError::Truncated {
@@ -843,10 +869,10 @@ fn block_len(size: u64, index: u32) -> u32 {
 /// Reads the names' section of a pack of `entries` assets. Nothing's asked of a name but to be text: what
 /// asks for one says what it expected.
 fn read_names(table: &[u8], entries: u32) -> Result<Vec<(u32, Box<str>)>, PackError> {
-    let mut names = Vec::new();
     if table.is_empty() {
-        return Ok(names);
+        return Ok(Vec::new());
     }
+    let mut names = Vec::with_capacity(entries as usize);
     let fail = |index: u32, reason| PackError::Toc { part: "name", index: index as usize, reason };
     let mut rest = table;
     for index in 0..entries {

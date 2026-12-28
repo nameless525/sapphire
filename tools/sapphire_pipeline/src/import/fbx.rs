@@ -96,7 +96,7 @@
 //!
 //! Each blend shape channel is a morph target named after the channel (Blender writes its shape
 //! keys' names), merged with same-named targets of other meshes, as glTF's are; two targets of one
-//! mesh with one name are an error. A target's default weight is its channel's. A channel with
+//! mesh with one name are an error. A single shape reaches weight 1 at its authored full weight. A channel with
 //! in-between shapes (Maya's, at weights below its full shape's) makes a target of each beside its
 //! full shape's (M6 C13), named after the shape (`<channel>@<percent>` for an unnamed one, the
 //! percentage to two decimals), and each target's default is the weight FBX gives its shape at the
@@ -145,6 +145,10 @@ pub(crate) mod tests;
 /// step with `Cargo.lock`: a ufbx upgrade can change what a file imports to. Bump the version
 /// whenever import output changes for the same file.
 ///
+/// 9: retain each authored level's vertex range.
+/// 8: refuse ambiguous joint names across authored levels.
+/// 7: measure authored levels on the surface at rest.
+/// 6: honour a single shape's authored full weight.
 /// 5: the anime data's sets by name (material IDs, the data color, outline normals, texture
 /// coordinates past an outline set), material user properties as extras, and in-between shapes as
 /// targets (M6 C13). A file with none of them imports to the same mesh as at 4.
@@ -152,7 +156,7 @@ pub(crate) mod tests;
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
 /// 2: generated materials take a material's double-sided feature (M1 C8).
-pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 5 };
+pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 9 };
 
 /// The color set the data color is read from (the Blender add-on's name for its attribute).
 pub const DATA_COLOR_SET: &str = "sapphire_data";
@@ -257,6 +261,8 @@ pub(crate) struct FbxImport {
     pub mesh: ImportedMesh,
     /// Per material slot of `mesh`.
     pub slots: Vec<SlotTextures>,
+    /// First contributing blend channel and shape key per imported morph, for clip sampling.
+    morph_channels: Vec<(u32, Option<usize>)>,
 }
 
 /// The textures a material slot's FBX material references, by the use the anime character family
@@ -386,9 +392,9 @@ pub fn warnings(bytes: &[u8]) -> Result<FbxWarnings, FbxImportError> {
 }
 
 /// Imports FBX bytes with the textures their materials reference, embedded images included.
-pub(crate) fn import_with_textures(bytes: &[u8]) -> Result<FbxImport, FbxImportError> {
+pub(crate) fn import_with_textures(bytes: &[u8], levels: Levels) -> Result<FbxImport, FbxImportError> {
     let scene = load(bytes, true, false)?;
-    import_scene(&scene)
+    import_scene_selecting(&scene, &[], levels)
 }
 
 /// Loads and converts a scene (see the [module docs](self)); embedded images and animation only
@@ -446,6 +452,7 @@ fn import_scene_selecting(
         slots: Vec::new(),
         skeleton,
         targets: HashMap::new(),
+        morph_channels: Vec::new(),
         mirror: scene.metadata.mirror_axis,
     };
     for visit in (0..nodes.len()).filter(|&visit| meshes[visit]) {
@@ -705,7 +712,7 @@ pub fn channel_split(keys: &[f64], weight: f64) -> Vec<f64> {
 }
 
 /// A blend channel's morph targets: `(name, key)` for each, the key its shape's index among the
-/// channel's keyframes, or `None` for a channel without in-betweens, whose target is its
+/// channel's keyframes, or `None` for a channel without keys, whose target is its
 /// `target_shape` at its own weight. `unnamed` names an unnamed channel's full shape.
 pub(crate) fn channel_targets(
     channel: &ufbx::BlendChannel,
@@ -715,7 +722,7 @@ pub(crate) fn channel_targets(
         "" => unnamed(),
         name => name.to_owned(),
     };
-    if channel.keyframes.len() < 2 {
+    if channel.keyframes.is_empty() {
         return vec![(name, None)];
     }
     let last = channel.keyframes.len() - 1;
@@ -755,6 +762,7 @@ struct Builder {
     skeleton: Option<Skeleton>,
     /// Morph target name → index into `mesh.morph_targets`.
     targets: HashMap<String, usize>,
+    morph_channels: Vec<(u32, Option<usize>)>,
     /// The axis ufbx mirrored the geometry in for handedness: its positions and normals, but not its UV
     /// sets, so an outline normal decoded from one is mirrored here.
     mirror: ufbx::MirrorAxis,
@@ -985,6 +993,7 @@ impl Builder {
                     }
                 };
                 let target = *self.targets.entry(name.clone()).or_insert_with(|| {
+                    self.morph_channels.push((channel.element.typed_id, key));
                     self.mesh.morph_targets.push(ImportedMorphTarget {
                         name: name.clone(),
                         default_weight,
@@ -1089,7 +1098,7 @@ impl Builder {
                 weights: skeleton.weights,
             });
         }
-        Ok(FbxImport { mesh: self.mesh, slots: self.slots })
+        Ok(FbxImport { mesh: self.mesh, slots: self.slots, morph_channels: self.morph_channels })
     }
 }
 

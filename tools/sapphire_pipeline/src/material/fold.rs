@@ -168,8 +168,13 @@ impl RegionIds {
 
     /// The ID at texel `(x, y)` of a map `width` × `height` laid over the control map, by nearest texel.
     pub fn at(&self, x: u32, y: u32, width: u32, height: u32) -> u8 {
-        let x = (u64::from(x) * u64::from(self.width) / u64::from(width)) as usize;
-        let y = (u64::from(y) * u64::from(self.height) / u64::from(height)) as usize;
+        // Compute floor((i + 0.5) * control / layer) without doubling a u64 product.
+        let nearest = |i: u32, layer: u32, control: u32| {
+            let control = u64::from(control);
+            ((u64::from(i) * control + control / 2) / u64::from(layer)) as usize
+        };
+        let x = nearest(x, width, self.width);
+        let y = nearest(y, height, self.height);
         self.ids[y * self.width as usize + x]
     }
 }

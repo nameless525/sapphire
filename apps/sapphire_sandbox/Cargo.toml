@@ -30,7 +30,6 @@ sapphire_serialize.workspace = true
 game_ui.workspace = true
 sapphire_assets.workspace = true
 sapphire_audio.workspace = true
-sapphire_camera.workspace = true
 sapphire_core = { workspace = true, features = ["mimalloc"] }
 sapphire_controls.workspace = true
 sapphire_crash.workspace = true
@@ -82,6 +81,8 @@ tracy = ["profiling/profile-with-tracy"]
 dev = ["dep:sapphire_debug", "dep:sapphire_hot_reload", "dep:sapphire_livelink", "sapphire_stage/dev", "game_combat/dev", "game_ui/dev"]
 
 [dev-dependencies]
+# Camera tuning in the live-link integration test.
+sapphire_camera.workspace = true
 sapphire_colliders.workspace = true
 # The test screens' tests build their own string tables.
 sapphire_loc.workspace = true

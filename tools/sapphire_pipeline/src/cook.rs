@@ -1097,7 +1097,7 @@ pub enum CookError {
         #[source]
         source: Box<FoliageCookError>,
     },
-    #[error("foliage document {} names {id} in `{field}`, which is not a static mesh of this content tree", path.display())]
+    #[error("foliage document {} names {id} in `{field}`, which must be a static mesh baked with `foliage` and drawing a foliage material on LOD0", path.display())]
     FoliageReference { path: PathBuf, field: String, id: AssetId },
     #[error("failed to cook locale {}", path.display())]
     Locale {
@@ -3248,14 +3248,10 @@ impl<'a> Assets<'a> {
     /// whose sidecar caps no joints on this cook, or whose skeleton fits its cap.
     fn dropped_joints(&self, id: AssetId) -> Result<Vec<String>, CookError> {
         let Some(source) = self.sources.get(&id) else { return Ok(Vec::new()) };
-        let ImportSettings::Vrm(settings) = &source.meta.importer else { return Ok(Vec::new()) };
-        let Some(cap) = settings.joints.of(self.cook) else { return Ok(Vec::new()) };
-        let path = &source.path;
-        let bytes = read_source(path, self.files)?;
-        let vrm::RigImport { rig, joints, .. } =
-            vrm::import_rig_with_slots(&bytes, settings.version).map_err(vrm_error(path))?;
-        let cut = skeleton::plan(&joints, &rig, cap.get(), self.cook).map_err(skeleton_error(path))?;
-        Ok(cut.map(|cut| cut.dropped(&joints).into_iter().map(str::to_owned).collect()).unwrap_or_default())
+        let Some(owner) = self.sources.get(&source.meta.importer.shared_rig().unwrap_or(id)) else {
+            return Ok(Vec::new());
+        };
+        dropped_joints(owner, self.cook, self.files)
     }
 
     /// The rig a key-pose document cooks for: `id`, which the sidecar must name, must have a map. Its
@@ -4011,19 +4007,30 @@ fn cook_source(
         | ImportSettings::Assembly(_)
             if *part == Part::Own =>
         {
-            let shared = shared_skeleton(settings, assets).map_err(clip_error)?;
-            // The joints the owner's cut dropped on this cook (M6 C8), which this mesh's skin folds too.
-            let cut = match settings.shared_rig() {
-                Some(owner) => assets.dropped_joints(owner)?,
-                None => Vec::new(),
+            let shared = match settings.shared_rig() {
+                Some(owner) => Some(SharedSkin {
+                    skeleton: assets
+                        .shared_rig_source(owner)
+                        .and_then(|rig| rig.read_skeleton())
+                        .map_err(clip_error)?,
+                    dropped: assets.dropped_joints(owner)?,
+                }),
+                None => None,
             };
             let mesh_settings = settings.mesh().expect("mesh importers have mesh settings");
             let lookup = |id| assets.source(id);
             let merge = mesh_merge(path, id, mesh_settings, cook, &lookup)?;
             let _held = assets.memory.hold(mesh_memory(path, bytes, settings, assets.files));
-            let shared = shared.as_ref().map(|shared| (shared, cut.as_slice()));
-            let mesh =
-                import_mesh(path, bytes, settings, cook, shared, skeleton, merge.as_ref(), assets.files)?;
+            let mesh = import_mesh(
+                path,
+                bytes,
+                settings,
+                cook,
+                shared.as_ref(),
+                skeleton,
+                merge.as_ref(),
+                assets.files,
+            )?;
             Ok(cooked_bytes(path, &mesh)?.into_vec())
         }
         ImportSettings::Vrm(vrm_settings) => {
@@ -4286,7 +4293,7 @@ impl LastImpostor {
         // Before the cast, so two kinds' maps are never held at once.
         *self.0.borrow_mut() = None;
         let (scene, frame) =
-            probes::impostor_scene(mesh, &|id| assets.probe_input(id)).map_err(probe_error(path))?;
+            probes::impostor_scene(mesh, cook, &|id| assets.probe_input(id)).map_err(probe_error(path))?;
         let mut atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook));
         drop(scene);
         let mut cook_map = |map: foliage::AtlasMap| {
@@ -4666,12 +4673,57 @@ fn morph_targets_of(
         .collect())
 }
 
-/// The skeleton a mesh source's sidecar says it shares, cooked.
-fn shared_skeleton(
-    settings: &ImportSettings,
-    assets: &Assets<'_>,
-) -> Result<Option<Skeleton>, ClipCookError> {
-    settings.shared_rig().map(|id| assets.shared_rig_source(id)?.read_skeleton()).transpose()
+/// A mesh sharing a rig follows the owner's cut, even if its own skin uses fewer joints.
+pub(crate) struct SharedSkin {
+    skeleton: Skeleton,
+    dropped: Vec<String>,
+}
+
+fn dropped_joints(source: &SourceAsset, cook: Cook, files: &Sources) -> Result<Vec<String>, CookError> {
+    let ImportSettings::Vrm(settings) = &source.meta.importer else { return Ok(Vec::new()) };
+    let Some(cap) = settings.joints.of(cook) else { return Ok(Vec::new()) };
+    let path = &source.path;
+    let bytes = read_source(path, files)?;
+    let vrm::RigImport { rig, joints, .. } =
+        vrm::import_rig_with_slots(&bytes, settings.version).map_err(vrm_error(path))?;
+    let cut = skeleton::plan(&joints, &rig, cap.get(), cook).map_err(skeleton_error(path))?;
+    Ok(cut.map(|cut| cut.dropped(&joints).into_iter().map(str::to_owned).collect()).unwrap_or_default())
+}
+
+/// A check or audit has the tree of sources but no cook plan. Rebuild the owner's skeleton as
+/// `Part::Skeleton` does, independent of the skin of the mesh that names it.
+pub(crate) fn source_skin(
+    asset: &SourceAsset,
+    lookup: &merge::Lookup<'_>,
+    cook: Cook,
+) -> Result<Option<SharedSkin>, CookError> {
+    let Some(id) = asset.meta.importer.shared_rig() else { return Ok(None) };
+    let error = |source| CookError::Clip { path: asset.path.clone(), source: Box::new(source) };
+    let owner = lookup(id)
+        .filter(|owner| owner.meta.importer.shared_rig().is_none())
+        .ok_or_else(|| error(ClipCookError::UnknownRig { id }))?;
+    let path = &owner.path;
+    let settings = &owner.meta.importer;
+    let bytes = read_source(path, owner.files)?;
+    let joints = if settings.is_animation_only() {
+        ClipSource::import(path, &bytes, settings, owner.files).map_err(error)?.joints
+    } else {
+        let mesh = imported_mesh(path, &bytes, settings, cook, owner.files)?;
+        mesh.skin.ok_or_else(|| error(ClipCookError::NoSkeleton))?.joints
+    };
+    let skeleton = Skeleton::new(&joints);
+    let dropped = dropped_joints(owner.asset, cook, owner.files)?;
+    Ok(Some(SharedSkin { skeleton, dropped }))
+}
+
+impl SharedSkin {
+    /// Fold the cut before simplification, which measures the positions of the posed vertices.
+    pub(crate) fn apply(&self, path: &Path, mesh: &mut ImportedMesh) -> Result<Vec<u16>, CookError> {
+        let error = |source| CookError::Clip { path: path.to_owned(), source: Box::new(source) };
+        let skin = mesh.skin.as_mut().ok_or_else(|| error(ClipCookError::NoSkeleton))?;
+        skeleton::cut_shared(skin, &self.dropped);
+        joint_remap(&skin.joints, &self.skeleton).map_err(|source| error(source.into()))
+    }
 }
 
 /// `clip` as cooked bytes, read back through the runtime's checks ([`Clip::read`]), so a cook never
@@ -5155,8 +5207,7 @@ fn source_dependencies(
             let hash = file_hash(&document.image_path(path), assets.files)?;
             Ok(vec![Dependency::File { path: document.image, hash }])
         }
-        // It reads nothing else, but each kind's mesh is held to a static mesh of the tree on every cook (M6
-        // G1a): a renderer instances it, so it has no skeleton.
+        // A single incompatible model would reject the renderer's whole list of kinds.
         ImportSettings::Foliage(_) => {
             let document = assets.reads.foliage_document(source.hash, || {
                 foliage::read(bytes()?).map_err(|source| CookError::FoliageDocument {
@@ -5164,38 +5215,34 @@ fn source_dependencies(
                     source: Box::new(source),
                 })
             })?;
+            let mut dependencies = Vec::new();
+            let mut seen = HashSet::new();
             for (index, kind) in document.kinds.iter().enumerate() {
-                let id = kind.model.mesh();
-                if !assets.get(id).is_some_and(Planned::is_static_mesh) {
-                    let field = format!("kinds[{index}].model");
-                    return Err(CookError::FoliageReference { path: path.to_owned(), field, id });
+                let model = kind.model.mesh();
+                // Each atlas reads just its own kind. The document checks every model, even on a cache hit.
+                if matches!(part, Part::Impostor { mesh, .. } | Part::ImpostorLevel { mesh, .. } if *mesh != model)
+                    || !seen.insert(model)
+                {
+                    continue;
                 }
+                let invalid = || CookError::FoliageReference {
+                    path: path.to_owned(),
+                    field: format!("kinds[{index}].model"),
+                    id: model,
+                };
+                if !assets.get(model).is_some_and(Planned::is_static_mesh) {
+                    return Err(invalid());
+                }
+                let read = probes::field_dependencies(model, |id| assets.probe_input(id))
+                    .map_err(probe_error(path))?
+                    .ok_or_else(invalid)?;
+                dependencies.extend(read);
             }
-            match part {
-                // An impostor map reads its tree's mesh and materials as cooked (M6 W16).
-                Part::Impostor { mesh, .. } | Part::ImpostorLevel { mesh, .. } => {
-                    probes::impostor_dependencies(*mesh, |id| assets.probe_input(id))
-                        .map_err(probe_error(path))
-                }
-                _ => {
-                    let mut dependencies = Vec::new();
-                    // Its kinds name their atlases by the document's ID.
-                    if document.impostor_kinds().next().is_some() {
-                        let path = format!("#impostors of {id}");
-                        dependencies.push(Dependency::File { path, hash: blake3::hash(b"") });
-                    }
-                    // A kind naming a palette (M6 G4b) reads its model's materials, as the impostors' bake does.
-                    for kind in document.kinds.iter().filter(|kind| kind.palette.is_some()) {
-                        let input = |id| assets.probe_input(id);
-                        let read = probes::impostor_dependencies(kind.model.mesh(), input)
-                            .map_err(probe_error(path))?;
-                        dependencies.extend(read);
-                    }
-                    dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-                    dependencies.dedup();
-                    Ok(dependencies)
-                }
+            if *part == Part::Own && document.impostor_kinds().next().is_some() {
+                let path = format!("#impostors of {id}");
+                dependencies.push(Dependency::File { path, hash: blake3::hash(b"") });
             }
+            Ok(dependencies)
         }
         ImportSettings::CharacterMap(settings, _) => {
             let inputs = character_maps::inputs(settings.kind(), bytes()?).map_err(map_error(path))?;
@@ -5540,7 +5587,7 @@ fn playable_references(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result
     let look = &document.look;
     reference("moves", "a move set document", document.moves, Planned::is_move_set)?;
     reference("look.mesh", "a mesh", look.mesh, Planned::is_mesh)?;
-    reference("look.rig", "a rig", look.rig, Planned::is_rig)?;
+    reference("look.rig", "a rig generated from a VRM mesh", look.rig, Planned::is_rig)?;
     reference("look.graph", "an animation graph", look.graph, Planned::is_anim_graph)?;
     if let Some(held) = &look.held {
         reference("look.held.mesh", "a mesh", held.mesh, Planned::is_mesh)?;
@@ -5667,8 +5714,7 @@ fn variant_inputs(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vari
         dependencies.extend(assets.cooked(part.mesh).map(key));
         attachments.insert(part.mesh, attachment);
     }
-    let owner = planned.asset.meta.importer.shared_rig().unwrap_or(base);
-    let dropped = assets.dropped_joints(owner)?;
+    let dropped = assets.dropped_joints(base)?;
     let merge = planned.asset.meta.importer.mesh().map(|mesh| mesh.merge.clone()).unwrap_or_default();
     Ok(VariantInputs { document, name, slots, joints, dropped, merge, materials, attachments, dependencies })
 }
@@ -6438,22 +6484,14 @@ fn import_mesh(
     bytes: &[u8],
     importer: &ImportSettings,
     cook: Cook,
-    shared: Option<(&Skeleton, &[String])>,
+    shared: Option<&SharedSkin>,
     skeleton_id: Option<AssetId>,
     merge: Option<&MeshMerge>,
     files: &Sources,
 ) -> Result<Mesh, CookError> {
     let mut mesh = imported_mesh(path, bytes, importer, cook, files)?;
-    let clip_error =
-        |source: ClipCookError| CookError::Clip { path: path.to_owned(), source: Box::new(source) };
-    let remap = shared
-        .map(|(shared, cut)| {
-            let skin = mesh.skin.as_mut().ok_or_else(|| clip_error(ClipCookError::NoSkeleton))?;
-            skeleton::cut_shared(skin, cut);
-            joint_remap(&skin.joints, shared).map_err(|source| clip_error(source.into()))
-        })
-        .transpose()?;
-    let shared = shared.map(|(shared, _)| shared);
+    let remap = shared.map(|shared| shared.apply(path, &mut mesh)).transpose()?;
+    let shared = shared.map(|shared| &shared.skeleton);
     let settings = importer.mesh().expect("only mesh importers import a mesh");
     // Packing would quantize a NaN to a corner of the bounds. glTF's importer says which primitive;
     // this holds for the others.
@@ -6715,7 +6753,7 @@ pub(crate) fn cook_mesh_as(
 
 /// Cooks the mesh source at `source` as a cook of the content tree at `source_root` would, its merge
 /// groups (M5 L15) included, without cooking anything else: for measuring a character's slots and draws.
-/// It reads and writes no sidecar, uses no cache, and doesn't share a skeleton.
+/// It resolves shared skeletons from the tree, writes no sidecar and uses no cache.
 pub fn cook_mesh_in(source_root: &Path, source: &Path, cook: Cook) -> Result<Mesh, CookError> {
     let files = Sources::default();
     let resolved = resolve_tree(source_root, &files)?;
@@ -6740,7 +6778,18 @@ pub(crate) fn cook_mesh_of(
     let merge = mesh_merge(source, asset.meta.id, settings, cook, lookup)?;
     let bytes = read_source(source, files)?;
     guarded(source, || {
-        import_mesh(source, &bytes, &asset.meta.importer, cook, None, None, merge.as_ref(), files)
+        let shared = source_skin(asset, lookup, cook)?;
+        let skeleton = asset.meta.importer.shared_rig().map(|id| meta::sub_asset_id(id, SKELETON));
+        import_mesh(
+            source,
+            &bytes,
+            &asset.meta.importer,
+            cook,
+            shared.as_ref(),
+            skeleton,
+            merge.as_ref(),
+            files,
+        )
     })
 }
 
@@ -8175,18 +8224,18 @@ mod tests {
         const LIMB: &str = "a1b2c3d4-0000-4000-8000-00000000000c";
         let scratch = Scratch::new("cook_fold_levels");
         // Region 1 everywhere, one value: the map folds.
-        let path = scratch.source().join("limb/control.png");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let control = scratch.source().join("limb/control.png");
+        fs::create_dir_all(control.parent().unwrap()).unwrap();
         let region = ilm::encode_material_id(MaterialId::new(1).unwrap());
         ::image::RgbaImage::from_pixel(
             16,
             16,
             ::image::Rgba([200, 150, 100, (region * 255.0).round() as u8]),
         )
-        .save_with_format(&path, ::image::ImageFormat::Png)
+        .save_with_format(&control, ::image::ImageFormat::Png)
         .unwrap();
         let settings = TextureSettings::from(TextureClass::Ilm(IlmSettings::default()));
-        write_sidecar(&path, CONTROL, ImportSettings::Texture(settings));
+        write_sidecar(&control, CONTROL, ImportSettings::Texture(settings));
         let skin = AnimeCharacterMaterial {
             control_map: Some(id(CONTROL)),
             regions: vec![CharacterRegion::default(); 2],
@@ -8209,6 +8258,94 @@ mod tests {
         assert_eq!(path.file_name(), limb.file_name());
         assert!(why.contains("slot `Skin`") && why.contains("every level"), "{why}");
         audited([Some(1.0); 3]).expect("every level's IDs agree with the map");
+
+        // The same material substituted by a costume must pass the same test on each cook.
+        let mesh = MeshSettings { lods: LodSettings::authored(1), ..MeshSettings::default() };
+        write_sidecar(&limb, LIMB, ImportSettings::Gltf(mesh));
+        let variant = scratch.source().join("limb/green.variant.ron");
+        let document = sapphire_assets::variant::CharacterVariant {
+            base: id(LIMB),
+            materials: vec![sapphire_assets::variant::SlotMaterialDocument {
+                slot: "Skin".into(),
+                material: id(SKIN),
+            }],
+            hidden: vec![],
+            attached: vec![],
+        };
+        fs::write(&variant, sapphire_serialize::to_ron(&document).unwrap()).unwrap();
+        write_sidecar(
+            &variant,
+            "a1b2c3d4-0000-4000-8000-00000000000d",
+            ImportSettings::Variant(Default::default()),
+        );
+        let cache = scratch.dir.path().join("cache");
+        let audit_variant = |cook| {
+            let report = scratch.cook_with(cook, true);
+            audit::write(&scratch.source(), &scratch.out_for(cook), cook, Some(&cache), &report)
+        };
+        for cook in [Cook::Desktop, Cook::Mobile] {
+            fs::write(&limb, fixture::gltf_with_region_ids([Some(1.0); 3])).unwrap();
+            audit_variant(cook).expect("matching replacement");
+            fs::write(&limb, fixture::gltf_with_region_ids([Some(1.0), Some(0.0), Some(1.0)])).unwrap();
+            let Err(audit::AuditError::Invalid { path, why }) = audit_variant(cook) else {
+                panic!("the variant's override disagrees on level 1");
+            };
+            assert_eq!(path, variant);
+            assert!(why.contains("materials[0].material") && why.contains("control_fold: false"), "{why}");
+        }
+        fs::write(&limb, fixture::gltf_with_region_ids([Some(1.0); 3])).unwrap();
+        audit_variant(Cook::Mobile).expect("the matching variant is cached");
+        ::image::RgbaImage::from_pixel(16, 16, ::image::Rgba([200_u8, 150, 100, 0]))
+            .save_with_format(&control, ::image::ImageFormat::Png)
+            .unwrap();
+        assert!(
+            matches!(audit_variant(Cook::Mobile), Err(audit::AuditError::Invalid { path, .. }) if path == variant)
+        );
+        let material = scratch.add_material(
+            "limb/skin.material.ron",
+            SKIN,
+            &AnimeCharacterMaterial { control_fold: false, ..skin },
+        );
+        audit_variant(Cook::Mobile).expect("keeping the map permits different vertex IDs");
+        let report = scratch.cook_with(Cook::Mobile, true);
+        let cooked = Material::from_cooked(&read_aligned(&asset(&report, &material).output)).unwrap();
+        assert_eq!(cooked.textures[AnimeCharacterMaterial::CONTROL].texture, Some(id(CONTROL)));
+    }
+
+    #[test]
+    fn shared_mesh_budget_and_audit_follow_the_owners_mobile_cut() {
+        let scratch = Scratch::new("shared_mesh_cut");
+        let root = scratch.source();
+        fs::create_dir_all(&root).unwrap();
+        let hero = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/combat/hero/hero.vrm");
+        let mut owner = meta::read(&sidecar_path(&hero)).unwrap();
+        let ImportSettings::Vrm(settings) = &mut owner.importer else { unreachable!() };
+        settings.mesh.merge.clear();
+        settings.mesh.materials.clear();
+        let mut shared = settings.mesh.clone();
+        shared.skeleton = Some(owner.id);
+        let mut mesh = AssetMeta::new(AssetId::from_bytes([7; 16]), ImportSettings::Gltf(shared));
+        mesh.budget = owner.budget.take();
+        let path = root.join("shared.glb");
+        fs::copy(&hero, &path).unwrap();
+        fs::write(sidecar_path(&path), sapphire_serialize::to_ron(&mesh).unwrap()).unwrap();
+        check::check(&root).expect_err("the owner is outside this tree");
+
+        let rig = root.join("owner.vrm");
+        fs::copy(&hero, &rig).unwrap();
+        fs::write(sidecar_path(&rig), sapphire_serialize::to_ron(&owner).unwrap()).unwrap();
+        let report = check::check(&root).unwrap();
+        assert_eq!(report.meshes[0].cooks.len(), 2);
+        for measured in &report.meshes[0].cooks {
+            let cook = measured.cook;
+            let built = scratch.cook_with(cook, true);
+            let output = read_mesh(&asset(&built, &path).output);
+            assert_eq!(measured.joints, output.skin.unwrap().joint_count);
+            assert_eq!(measured.joints, if cook == Cook::Mobile { 140 } else { 200 });
+            let triangles: u32 = output.lods[0].submeshes.iter().map(|sub| sub.index_count / 3).sum();
+            assert_eq!(measured.triangles, triangles);
+            audit::audit(&root, &scratch.out_for(cook), cook, None, &built).unwrap();
+        }
     }
 
     /// Every cook's audit (M6 K1) lands beside its cooked files, and a second cook, served from the cache or
@@ -8774,6 +8911,26 @@ mod tests {
             matches!(&error, CookError::PlayableReference { field, what: "a variant document", .. } if field == "looks[0]"),
             "a mesh isn't a look: {error}"
         );
+
+        // The VRM passed the rig reference above. Neither authored character format below produces
+        // that sub-asset, even with the same mesh ID and a skeleton.
+        fs::remove_file(&heroine).unwrap();
+        fs::remove_file(sidecar_path(&heroine)).unwrap();
+        for fixture in ["character/test_character.glb", "fbx/test_character.fbx"] {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(fixture);
+            let model = scratch.source().join("character").join(source.file_name().unwrap());
+            fs::copy(source, &model).unwrap();
+            sidecar(
+                &model,
+                "6f8a81b6-29c4-485f-b161-847b001d561f",
+                ImportSettings::for_new_sidecar(&model).unwrap(),
+            );
+            let error = refused(variant_id);
+            assert!(matches!(&error, CookError::PlayableReference { field, .. } if field == "look.rig"));
+            assert!(error.to_string().contains("VRM"), "{error}");
+            fs::remove_file(&model).unwrap();
+            fs::remove_file(sidecar_path(&model)).unwrap();
+        }
     }
 
     #[test]

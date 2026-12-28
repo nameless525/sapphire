@@ -14,12 +14,13 @@
 //!   reading that needs a phone's sensor, power or GPU counters says "not read here: needs a device" in its place:
 //!   the arms, the sittings (a minute each with `--quick`), the windows and the report are proved there, the
 //!   figures are the simulator's and decide nothing.
-//! - **The report** ([`report`]) is `report.md` beside every step's log and status and every device reading's
+//! - **The report** ([`Session::report`]) is `report.md` beside every step's log and status and every device reading's
 //!   file: each reading in the session's order, with its status, its figures where it has them, what it decides
 //!   and what it feeds. A reading the session didn't reach is marked missing, never left out.
 
 use std::fmt::Write as _;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -246,8 +247,15 @@ impl PhoneSession {
                     }
                 }
                 Step::Sitting { minutes, marks, .. } => {
-                    if *minutes == 0 || marks.iter().any(|mark| *mark == 0 || mark > minutes) {
-                        return Err(format!("reading {:?}: its marks fall inside its minutes", reading.name));
+                    if *minutes == 0
+                        || minutes.checked_mul(60).is_none()
+                        || marks.windows(2).any(|pair| pair[0] >= pair[1])
+                        || marks.iter().any(|mark| *mark == 0 || mark > minutes)
+                    {
+                        return Err(format!(
+                            "reading {:?}: its marks must increase within its minutes",
+                            reading.name
+                        ));
                     }
                 }
                 Step::Window { seconds: 0, .. } => {
@@ -316,14 +324,178 @@ fn window_stem(reading: &Reading, target: &Target) -> String {
     format!("{}.window.{}", reading.name, target.name)
 }
 
-/// A device reading's file: `<reading>.<read>.<when>.txt`, `when` its mark in minutes or `mid`.
-fn read_file(reading: &Reading, read: DeviceRead, when: &str) -> String {
-    format!("{}.{}.{when}.txt", reading.name, read.name())
+/// A timed observation. Only a sitting's final mark can legitimately lose the race with quit.
+#[derive(Debug)]
+struct Sample {
+    at: Duration,
+    what: DeviceRead,
+    file: String,
+    final_mark: bool,
+}
+
+fn samples(reading: &Reading, target: &Target, seconds: u32) -> Vec<Sample> {
+    let mut samples = Vec::new();
+    let mut add = |at, what: DeviceRead, when: &str| {
+        if target.reads(what) {
+            samples.push(Sample {
+                at,
+                what,
+                file: format!("{}.{}.{when}.txt", reading.name, what.name()),
+                final_mark: at == Duration::from_secs(u64::from(seconds)),
+            });
+        }
+    };
+    match &reading.step {
+        Step::Sitting { minutes, marks, .. } => {
+            for what in [DeviceRead::Brightness, DeviceRead::Battery, DeviceRead::Thermal] {
+                add(Duration::ZERO, what, "start");
+            }
+            for mark in marks {
+                // A quick sitting's marks fall at the same shares of its minute.
+                let at = Duration::from_secs(u64::from(seconds) * u64::from(*mark) / u64::from(*minutes));
+                for what in [DeviceRead::Battery, DeviceRead::Thermal] {
+                    add(at, what, &format!("{mark}m"));
+                }
+            }
+        }
+        Step::Window { read: Some(what), .. } => {
+            add(Duration::from_secs(u64::from(seconds)) / 2, *what, "mid");
+        }
+        _ => {}
+    }
+    samples
+}
+
+const FAILED_READ: &str = "the read failed";
+const SKIPPED: &str = "not read: the window ended before this mark\n";
+
+impl Sample {
+    fn result(&self, out: &Path) -> Ended {
+        match fs::read_to_string(out.join(&self.file)) {
+            Err(error) => Ended::Failed(format!("absent or unreadable: {error}")),
+            Ok(text) if text.trim().is_empty() => Ended::Failed("empty output".into()),
+            Ok(text) if text.starts_with(FAILED_READ) => Ended::Failed(FAILED_READ.into()),
+            Ok(text) if text == SKIPPED && self.final_mark => Ended::Missing,
+            Ok(text) if text.starts_with("not read") => Ended::Failed("missed the mark".into()),
+            Ok(_) => Ended::Complete,
+        }
+    }
+
+    fn take(&self, program: &str, leading: &[String], out: &Path, finished: bool) -> Result<(), String> {
+        let text = if finished {
+            SKIPPED.to_owned()
+        } else {
+            match Command::new(program).args(leading).args(["read", self.what.name()]).output() {
+                Ok(output) if output.status.success() => {
+                    String::from_utf8(output.stdout).unwrap_or_else(|error| format!("{FAILED_READ}: {error}"))
+                }
+                Ok(output) => {
+                    format!("{FAILED_READ} ({}):\n{}", output.status, String::from_utf8_lossy(&output.stderr))
+                }
+                Err(error) => format!("{FAILED_READ}: it couldn't start: {error}"),
+            }
+        };
+        // A partial dump left by a full disk or interrupted run is never a completed sample.
+        let partial = out.join(format!("{}.partial", self.file));
+        fs::write(&partial, text)
+            .and_then(|()| fs::rename(&partial, out.join(&self.file)))
+            .map_err(|error| format!("failed to write {}: {error}", self.file))
+    }
+}
+
+/// One target and the exact manifests used to plan and interpret its measurements.
+pub struct Session {
+    readings: PhoneSession,
+    probes: ScaleBench,
+    target: Target,
+    quick: bool,
+    inputs: String,
+}
+
+impl Session {
+    pub fn parse(session: &str, probes: &str, target: Target, quick: bool) -> Result<Self, String> {
+        if target.name.is_empty() || !target.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err("--target needs a platform name".into());
+        }
+        let mut hash = DefaultHasher::new();
+        (session, probes).hash(&mut hash);
+        let inputs = format!(
+            "v1 {:?} {:?} phone={} quick={quick} manifests={:016x}",
+            target.os,
+            target.name,
+            target.phone,
+            hash.finish()
+        );
+        let probes = ScaleBench::parse(probes)?;
+        let readings = PhoneSession::parse(session, &probes)?;
+        Ok(Self { readings, probes, target, quick, inputs })
+    }
+
+    /// Only the first run can label an empty directory. Never adopt older, unverified logs.
+    /// Offline reports check the same inputs and keep the original device and build.
+    pub fn check(&self, out: &Path, keys: Option<(&str, &str)>) -> Result<(), String> {
+        use std::io::Write as _;
+        let path = out.join("phone.session");
+        let refuse = || {
+            format!(
+                "{} holds an unverified or different phone session (device, build, mode or manifests). Use a new --out folder",
+                out.display()
+            )
+        };
+        let valid = |key: &str| key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit());
+        if let Some((device, build)) = keys {
+            if !valid(device) || !valid(build) {
+                return Err("expected hexadecimal device and build fingerprints from xtask".into());
+            }
+            let stamp = format!("{}\ndevice={device} build={build}\n", self.inputs);
+            fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
+            let mut files = fs::read_dir(out).map_err(|error| format!("{}: {error}", out.display()))?;
+            if files.next().is_none() {
+                return fs::File::create_new(&path)
+                    .and_then(|mut file| file.write_all(stamp.as_bytes()))
+                    .map_err(|error| format!("{}: {error}", path.display()));
+            }
+        }
+        let saved = fs::read_to_string(&path).map_err(|_| refuse())?;
+        let Some((inputs, source)) = saved.split_once('\n') else { return Err(refuse()) };
+        let Some((device, build)) =
+            source.strip_prefix("device=").and_then(|s| s.trim_end().split_once(" build="))
+        else {
+            return Err(refuse());
+        };
+        if inputs != self.inputs
+            || !valid(device)
+            || !valid(build)
+            || keys.is_some_and(|pair| pair != (device, build))
+        {
+            return Err(refuse());
+        }
+        Ok(())
+    }
+
+    /// Run only against a matching session, using xtask's local fingerprints.
+    pub fn run(
+        &self,
+        out: &Path,
+        device: &str,
+        build: &str,
+        tool: &[String],
+        replays: &str,
+    ) -> Result<Vec<String>, String> {
+        self.check(out, Some((device, build)))?;
+        run(&self.readings, &self.probes, &self.target, tool, replays, out, self.quick)
+    }
+
+    /// Regenerate the original session's report without a connected device.
+    pub fn report(&self, out: &Path) -> Result<String, String> {
+        self.check(out, None)?;
+        Ok(report(&self.readings, &self.probes, &self.target, out, self.quick))
+    }
 }
 
 /// Runs the session on `target` through `tool` into `out`, reading by reading, skipping steps whose status says
 /// they're complete, and writes `out/report.md`. Returns a line for each step that failed.
-pub fn run(
+fn run(
     session: &PhoneSession,
     probes: &ScaleBench,
     target: &Target,
@@ -339,22 +511,8 @@ pub fn run(
     let launch = |args: &[String]| {
         let mut command = Command::new(program);
         command.args(leading).arg("launch").arg("--").args(args);
-        let line = format!("{} launch -- {}", tool.join(" "), args.join(" "));
+        let line = format!("{} launch -- {}", target.name, args.join(" "));
         (command, line)
-    };
-    let read = |reading: &Reading, what: DeviceRead, when: &str| {
-        let file = out.join(read_file(reading, what, when));
-        let output = Command::new(program).args(leading).args(["read", what.name()]).output();
-        let text = match output {
-            Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).into_owned(),
-            Ok(output) => {
-                format!("{FAILED_READ} ({}):\n{}", output.status, String::from_utf8_lossy(&output.stderr))
-            }
-            Err(error) => format!("{FAILED_READ}: it couldn't start: {error}"),
-        };
-        if let Err(error) = fs::write(&file, text) {
-            eprintln!("failed to write {}: {error}", file.display());
-        }
     };
     let mut failures = Vec::new();
     for (index, reading) in session.readings.iter().enumerate() {
@@ -379,33 +537,19 @@ pub fn run(
             }
         }
         let Some((stem, args, seconds)) = planned.window else { continue };
-        if window_ended(out, &stem, seconds) == Ended::Complete {
+        let reads = samples(reading, target, seconds);
+        if window_result(out, &stem, seconds, &reads) == Ended::Complete {
             eprintln!("skipped  {stem} (complete)");
             continue;
         }
-        // The device's readings while the window runs, each at its time from the launch (its load included).
-        let mut reads: Vec<(Duration, DeviceRead, String)> = Vec::new();
-        match &reading.step {
-            Step::Sitting { minutes, marks, .. } => {
-                for read in [DeviceRead::Brightness, DeviceRead::Battery, DeviceRead::Thermal] {
-                    if target.reads(read) {
-                        reads.push((Duration::ZERO, read, "start".to_owned()));
-                    }
-                }
-                for mark in marks {
-                    // A quick sitting's marks fall at the same shares of its minute.
-                    let at = Duration::from_secs(u64::from(seconds) * u64::from(*mark) / u64::from(*minutes));
-                    for read in [DeviceRead::Battery, DeviceRead::Thermal] {
-                        if target.reads(read) {
-                            reads.push((at, read, format!("{mark}m")));
-                        }
-                    }
-                }
+        // Never combine a fresh window with samples from an earlier attempt.
+        let status = format!("{stem}.status");
+        for file in std::iter::once(&status).chain(reads.iter().map(|sample| &sample.file)) {
+            if let Err(error) = fs::remove_file(out.join(file))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("failed to clear {file}: {error}"));
             }
-            Step::Window { read: Some(read), .. } if target.reads(*read) => {
-                reads.push((Duration::from_secs(u64::from(seconds) / 2), *read, "mid".to_owned()));
-            }
-            _ => {}
         }
         let (command, line) = launch(&args);
         let deadline = Duration::from_secs(u64::from(seconds) + 600);
@@ -413,29 +557,22 @@ pub fn run(
             let window =
                 scope.spawn(|| crate::scale::run_named(out, &stem, seconds, None, command, line, deadline));
             let start = Stopwatch::start();
-            for (at, what, when) in &reads {
-                // Bounded by the window's own deadline: a read never outwaits the window it reads.
-                while start.elapsed() < *at && !window.is_finished() {
+            for sample in &reads {
+                while start.elapsed() < sample.at && !window.is_finished() {
                     std::thread::sleep(Duration::from_millis(250));
                 }
-                if window.is_finished() {
-                    // A mark the window didn't live to is marked, never dropped.
-                    let file = out.join(read_file(reading, *what, when));
-                    if let Err(error) =
-                        fs::write(&file, format!("{SKIPPED}: the window ended before this mark\n"))
-                    {
-                        eprintln!("failed to write {}: {error}", file.display());
-                    }
-                    continue;
+                if let Err(error) = sample.take(program, leading, out, window.is_finished()) {
+                    failures.push(error);
                 }
-                read(reading, *what, when);
             }
             window.join().map_err(|_| format!("{stem}'s runner panicked"))?
         })?;
-        if window.is_none()
-            && let Ended::Failed(why) = window_ended(out, &stem, seconds)
-        {
-            failures.push(format!("{stem}: {why}"));
+        if window.is_none() {
+            match window_result(out, &stem, seconds, &reads) {
+                Ended::Complete => {}
+                Ended::Failed(why) => failures.push(format!("{stem}: {why}")),
+                Ended::Missing => failures.push(format!("{stem}: missing status")),
+            }
         }
         failures.extend(window);
     }
@@ -512,7 +649,26 @@ fn arm_ended(out: &Path, name: &str, rows: &[String]) -> Ended {
         return Ended::Failed(status.describe());
     }
     let log = fs::read_to_string(out.join(format!("{name}.log"))).unwrap_or_default();
+    if name.starts_with("phone-warm-up.") && cache_seed(&log).is_some_and(|bytes| bytes > 0) {
+        return Ended::Failed("the warm-up loaded an existing pipeline cache".into());
+    }
     arm_fault(&log, rows).map_or(Ended::Complete, Ended::Failed)
+}
+
+/// Vulkan records how many bytes it read from the app's persistent pipeline cache.
+/// A backend without a cache (or a missing log line) makes no such claim.
+fn cache_seed(log: &str) -> Option<u64> {
+    log.lines()
+        .filter(|line| line.contains("pipeline cache opened"))
+        .filter_map(|line| {
+            crate::scale::log::fields(line)
+                .into_iter()
+                .find(|(key, _)| *key == "seeded_bytes")?
+                .1
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
 }
 
 /// Why an arm's log shows it measured nothing, if it does.
@@ -557,35 +713,18 @@ fn window_ended(out: &Path, stem: &str, seconds: u32) -> Ended {
     Ended::Complete
 }
 
-/// The device readings `reading` took, each file with what it holds: read, failed, or skipped.
-fn device_reads(out: &Path, reading: &Reading) -> Vec<(String, Ended)> {
-    let mut files: Vec<String> = fs::read_dir(out)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(&format!("{}.", reading.name)) && name.ends_with(".txt"))
-        .collect();
-    files.sort();
-    files
-        .into_iter()
-        .map(|file| {
-            let text = fs::read_to_string(out.join(&file)).unwrap_or_default();
-            let ended = if text.starts_with(FAILED_READ) {
-                Ended::Failed("the read failed".to_owned())
-            } else if text.starts_with(SKIPPED) {
-                Ended::Missing
-            } else {
-                Ended::Complete
-            };
-            (file, ended)
-        })
-        .collect()
+/// Resume, the command's exit and the report all require the same evidence.
+fn window_result(out: &Path, stem: &str, seconds: u32, samples: &[Sample]) -> Ended {
+    let ended = window_ended(out, stem, seconds);
+    if ended == Ended::Complete {
+        for sample in samples {
+            if let Ended::Failed(why) = sample.result(out) {
+                return Ended::Failed(format!("{}: {why}", sample.file));
+            }
+        }
+    }
+    ended
 }
-
-/// The first words of a device reading's file whose read failed, and of one the window ended before.
-const FAILED_READ: &str = "the read failed";
-const SKIPPED: &str = "not read";
 
 /// Where `reading` stands on `target` by what is in `out`.
 pub fn standing(
@@ -604,11 +743,9 @@ pub fn standing(
         .iter()
         .map(|(unit, _)| arm_ended(out, &unit.name, &probes.runs[unit.run].rows))
         .collect();
-    ended.extend(planned.window.as_ref().map(|(stem, _, seconds)| window_ended(out, stem, *seconds)));
-    // A device read that failed fails the reading; one the window ended before leaves it standing, and says so.
-    ended.extend(
-        device_reads(out, reading).into_iter().map(|(_, read)| read).filter(|read| *read != Ended::Missing),
-    );
+    if let Some((stem, _, seconds)) = planned.window {
+        ended.push(window_result(out, &stem, seconds, &samples(reading, target, seconds)));
+    }
     if ended.iter().any(|ended| matches!(ended, Ended::Failed(_))) {
         return Standing::Failed;
     }
@@ -628,13 +765,7 @@ pub fn standing(
 
 /// The report: a table of every reading's standing, then each reading in the session's order with what it
 /// decides, what it feeds, its steps' figures and files, and what only a phone reads for it.
-pub fn report(
-    session: &PhoneSession,
-    probes: &ScaleBench,
-    target: &Target,
-    out: &Path,
-    quick: bool,
-) -> String {
+fn report(session: &PhoneSession, probes: &ScaleBench, target: &Target, out: &Path, quick: bool) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "# The phone session on {}\n", target.name);
     let device = if target.phone {
@@ -686,7 +817,7 @@ pub fn report(
             Step::Probes(_) => arms(&mut text, probes, out, &planned.units),
             Step::Sitting { .. } | Step::Window { .. } => {
                 if let Some((stem, _, seconds)) = &planned.window {
-                    window(&mut text, reading, out, stem, *seconds);
+                    window(&mut text, out, stem, *seconds, &samples(reading, target, *seconds));
                 }
             }
             Step::ByHand(how) if target.phone => {
@@ -722,6 +853,17 @@ fn arms(text: &mut String, probes: &ScaleBench, out: &Path, units: &[(Unit, Vec<
         if run != Some(unit.run) {
             run = Some(unit.run);
             let _ = writeln!(text, "\n**`{}`**: {}.\n", named.name, named.about);
+            if named.name == "phone-warm-up" {
+                let seed = fs::read_to_string(out.join(format!("{}.log", unit.name)))
+                    .ok()
+                    .and_then(|log| cache_seed(&log));
+                let state = match seed {
+                    Some(0) => "started empty",
+                    Some(_) => "loaded a previous cache",
+                    None => "no seed count reported",
+                };
+                let _ = writeln!(text, "\nPipeline cache: {state}.\n");
+            }
             let columns = columns(named);
             let _ = writeln!(text, "| Arm | Tier | Ran | {} | Log |", columns.join(" | "));
             let _ = writeln!(text, "|---|---|---|{}---|", "---|".repeat(columns.len()));
@@ -809,22 +951,22 @@ fn median(log: &Log, row: &str) -> String {
 const NOT_LOGGED: &str = "not logged";
 
 /// A window's standing and what its `frame stats` lines say, then the device's readings beside it.
-fn window(text: &mut String, reading: &Reading, out: &Path, stem: &str, seconds: u32) {
+fn window(text: &mut String, out: &Path, stem: &str, seconds: u32, reads: &[Sample]) {
     let ran = Status::read(out, stem).map_or(0.0, |status| status.seconds);
-    let status = window_ended(out, stem, seconds).words(|| format!("ran {ran:.0} s of a stated {seconds}"));
+    let status =
+        window_result(out, stem, seconds, reads).words(|| format!("ran {ran:.0} s of a stated {seconds}"));
     let _ = writeln!(text, "\n**Window** (`{stem}.log`): {status}.");
     if let Ok(log) = fs::read_to_string(out.join(format!("{stem}.log"))) {
         let stats = FrameStats::read(&log);
         let _ = writeln!(text, "\n{}", stats.describe());
     }
-    let reads = device_reads(out, reading);
     if !reads.is_empty() {
         let list: Vec<String> = reads
             .iter()
-            .map(|(file, read)| match read {
-                Ended::Complete => format!("`{file}`"),
-                Ended::Failed(_) => format!("`{file}` (failed: the file says why)"),
-                Ended::Missing => format!("`{file}` (not read: the window ended before its mark)"),
+            .map(|sample| match sample.result(out) {
+                Ended::Complete => format!("`{}`", sample.file),
+                Ended::Failed(why) => format!("`{}` (failed: {why})", sample.file),
+                Ended::Missing => format!("`{}` (not read: the window ended before its mark)", sample.file),
             })
             .collect();
         let _ = writeln!(
@@ -1092,6 +1234,7 @@ mod tests {
                 .to_owned()
         };
         assert!(row("warm-up").ends_with("| ran here; its figures decide nothing |"), "{}", row("warm-up"));
+        assert!(text.contains("Pipeline cache: no seed count reported.\n\n| Arm | Tier | Ran |"));
         assert!(row("vertex-or-pixel").ends_with("| failed |"));
         assert!(row("tour-sitting").ends_with("| ran here; its figures decide nothing |"));
         assert!(row("fight-sitting").ends_with("| failed |"), "{}", row("fight-sitting"));
@@ -1170,6 +1313,13 @@ mod tests {
             Ended::Failed("its log has no bench result (no frames measured)".to_owned())
         );
         assert_eq!(arm_ended(&out, "never", &[]), Ended::Missing);
+        let warm = "phone-warm-up.mobile-high.android.r1";
+        status(warm, 9.0);
+        for bytes in [0, 4096] {
+            let log = format!("INFO pipeline cache opened seeded_bytes={bytes}\n{arm}");
+            fs::write(out.join(format!("{warm}.log")), log).unwrap();
+            assert_eq!(arm_ended(&out, warm, &[]) == Ended::Complete, bytes == 0);
+        }
 
         let window = fs::read_to_string(fixtures.join("window.log")).unwrap();
         status("window", 9.0);
@@ -1191,19 +1341,104 @@ mod tests {
         // A device read: read, failed, or not reached before the window ended.
         let session = session();
         let pre_rotation = session.readings.iter().find(|r| r.name == "pre-rotation").unwrap();
-        fs::write(out.join("pre-rotation.surfaces.mid.txt"), "Display 0\n").unwrap();
-        let skipped = format!("{SKIPPED}: the window ended before this mark\n");
-        fs::write(out.join("pre-rotation.battery.15m.txt"), skipped).unwrap();
-        assert_eq!(
-            device_reads(&out, pre_rotation),
-            [
-                ("pre-rotation.battery.15m.txt".to_owned(), Ended::Missing),
-                ("pre-rotation.surfaces.mid.txt".to_owned(), Ended::Complete)
-            ]
-        );
-        fs::write(out.join("pre-rotation.surfaces.mid.txt"), format!("{FAILED_READ} (exit status: 1):\n"))
-            .unwrap();
-        assert!(matches!(&device_reads(&out, pre_rotation)[1].1, Ended::Failed(_)));
+        fs::write(out.join("window.log"), window).unwrap();
+        let file = out.join("pre-rotation.surfaces.mid.txt");
+        for phone in [false, true] {
+            let target = Target { os: Os::Android, phone, name: "android".into() };
+            let reads = samples(pre_rotation, &target, 8);
+            assert_eq!(reads.len(), 1);
+            assert_eq!(reads[0].at, Duration::from_secs(4));
+            let result = || window_result(&out, "window", 8, &reads);
+            assert!(matches!(result(), Ended::Failed(_)));
+            for text in ["", "  ", SKIPPED, "the read failed (exit status: 1)"] {
+                fs::write(&file, text).unwrap();
+                assert!(matches!(result(), Ended::Failed(_)), "{text:?}");
+            }
+            fs::write(&file, [0xff]).unwrap();
+            assert!(matches!(result(), Ended::Failed(_)));
+            fs::write(&file, "Display 0\n").unwrap();
+            assert_eq!(result(), Ended::Complete);
+            fs::remove_file(&file).unwrap();
+        }
+        let sitting = session.readings.iter().find(|r| r.name == "tour-sitting").unwrap();
+        let target = Target { os: Os::Android, phone: true, name: "android".into() };
+        let reads = samples(sitting, &target, 60);
+        assert!(samples(sitting, &simulator(), 60).is_empty());
+        assert_eq!(reads.len(), 7);
+        for sample in &reads {
+            sample.take("", &[], &out, true).unwrap();
+            if sample.at == Duration::from_secs(60) {
+                assert_eq!(sample.result(&out), Ended::Missing);
+            } else {
+                assert!(matches!(sample.result(&out), Ended::Failed(_)));
+            }
+        }
+        assert!(reads[0].take("", &[], &file.join("missing"), true).is_err());
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn resumes_and_reports_only_the_device_build_mode_and_manifests_that_ran() {
+        let out = std::env::temp_dir().join(format!("sapphire_phone_identity_{}", std::process::id()));
+        let session = include_str!("../../../bench/phone-session.ron");
+        let probes = include_str!("../../../bench/probes.ron");
+        let android = |phone| Target { os: Os::Android, phone, name: "android".into() };
+        let original = Session::parse(session, probes, android(false), true).unwrap();
+        let keys = ("1234567890abcdef", "fedcba0987654321");
+        fs::create_dir(&out).unwrap();
+        let old = out.join("unverified.log");
+        fs::write(&old, "").unwrap();
+        assert!(original.check(&out, Some(keys)).is_err());
+        assert!(original.report(&out).is_err());
+        fs::remove_file(old).unwrap();
+        original.check(&out, Some(keys)).unwrap();
+        original.check(&out, Some(keys)).unwrap();
+        assert!(original.report(&out).unwrap().contains("Android emulator"));
+        assert!(original.check(&out, Some((keys.1, keys.1))).is_err());
+        assert!(original.check(&out, Some((keys.0, keys.0))).is_err());
+        for other in [
+            Session::parse(session, probes, android(true), true),
+            Session::parse(session, probes, android(false), false),
+            Session::parse(session, probes, simulator(), true),
+            Session::parse(&format!("{session}\n"), probes, android(false), true),
+            Session::parse(session, &format!("{probes}\n"), android(false), true),
+        ] {
+            let other = other.unwrap();
+            assert!(other.check(&out, Some(keys)).is_err());
+            assert!(other.report(&out).is_err());
+        }
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_sample_repeats_the_window_until_it_is_complete() {
+        let mut session = session();
+        session.readings.retain(|reading| reading.name == "pre-rotation");
+        let Step::Window { seconds, .. } = &mut session.readings[0].step else { unreachable!() };
+        *seconds = 1;
+        let probes = probes();
+        let target = Target { os: Os::Android, phone: false, name: "android".into() };
+        let out = std::env::temp_dir().join(format!("sapphire_phone_retry_{}", std::process::id()));
+        fs::create_dir(&out).unwrap();
+        let marker = out.join("launched");
+        let attempt = |read: &str| {
+            let script = format!(
+                r#"if [ "$1" = launch ]; then
+                echo ran >> "$0"
+                sleep 1
+                echo "mock quit presented=60"
+            else
+                {read}
+            fi"#
+            );
+            let tool = vec!["sh".into(), "-c".into(), script, marker.display().to_string()];
+            run(&session, &probes, &target, &tool, "", &out, false).unwrap()
+        };
+        assert!(!attempt("exit 1").is_empty());
+        assert!(attempt("echo Display").is_empty());
+        assert!(attempt("exit 1").is_empty());
+        assert_eq!(fs::read_to_string(marker).unwrap(), "ran\nran\n");
         fs::remove_dir_all(&out).unwrap();
     }
 

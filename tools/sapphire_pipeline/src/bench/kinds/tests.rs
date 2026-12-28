@@ -198,10 +198,10 @@ fn the_committed_kinds_are_the_party_s_and_the_wave_s() {
     );
 }
 
-/// What a cook of a kind's model makes, in its own folder by its committed sidecar: LOD0's triangles, the
+/// What a cook of a kind's model makes, in the generated tree by its sidecar: LOD0's triangles, the
 /// joints cooked and the material slots.
-fn cooked_in(folder: &Path, model: &Path, cook: Cook) -> (u32, u32, usize) {
-    let mesh = crate::cook::cook_mesh_in(folder, model, cook).unwrap();
+fn cooked_in(content: &Path, model: &Path, cook: Cook) -> (u32, u32, usize) {
+    let mesh = crate::cook::cook_mesh_in(content, model, cook).unwrap();
     let triangles = mesh.lods[0].submeshes.iter().map(|submesh| submesh.index_count / 3).sum();
     (triangles, mesh.skin.as_ref().map_or(0, |skin| skin.joint_count), mesh.materials.len())
 }
@@ -220,10 +220,9 @@ fn every_budget_kind_cooks_at_its_row() {
     let mobile_cap = MaxSize { desktop: None, mobile: std::num::NonZeroU32::new(1024) };
     for figure in figures(&root.join("bench"), &specs(), Preset::Budget).unwrap() {
         let files = figure::figure_files(&figure).unwrap();
-        let folder = out.join(&figure.dir);
         let model = out.join(&files[0].path);
         let (desktop, mobile) =
-            (cooked_in(&folder, &model, Cook::Desktop), cooked_in(&folder, &model, Cook::Mobile));
+            (cooked_in(&out, &model, Cook::Desktop), cooked_in(&out, &model, Cook::Mobile));
         let maps: Vec<((u32, u32), MaxSize)> = files
             .iter()
             .filter(|file| matches!(file.kind, FileKind::Palette(_)))

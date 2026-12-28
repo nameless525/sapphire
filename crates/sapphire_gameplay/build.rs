@@ -110,6 +110,9 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     code.push_str("];\n\npub(super) const NAMED_DOCUMENTS: &[(&str, &str)] = &[\n");
+    // Watch the directory even when an optional move is absent. The next bake can add
+    // it without touching a document. Cargo also watches the zones below it.
+    println!("cargo:rerun-if-changed={}", manifest.join("baked").display());
     let mut baked = BTreeSet::new();
     let embed = |relative: &str, code: &mut String| {
         let path = root.join(relative);
@@ -203,7 +206,6 @@ fn main() {
     for (stem, cooked) in &baked {
         writeln!(code, "    ({stem:?}, include_bytes!({:?})),", cooked.display().to_string())
             .expect("a string");
-        println!("cargo:rerun-if-changed={}", cooked.display());
     }
     code.push_str("];\n");
 
@@ -238,7 +240,6 @@ fn main() {
 /// `BAKED_ZONES`, by stem, and `SHELVED_ZONES`: the stem of every zone a scenario shelves, copied or not.
 fn baked_zones(root: &Path, manifest: &Path, shelved: &BTreeSet<String>) -> String {
     let copies = manifest.join("baked/zones");
-    println!("cargo:rerun-if-changed={}", copies.display());
     let mut stems = BTreeSet::new();
     for zone in shelved {
         let file = zone.rsplit('/').next().expect("a file");

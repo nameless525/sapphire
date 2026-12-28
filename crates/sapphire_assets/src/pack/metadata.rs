@@ -56,7 +56,16 @@ impl PackMetadataRead {
     pub fn toc_read_len(&mut self, header: &PackHeader, file_len: u64) -> Result<usize, PackError> {
         header.check_file_len(file_len)?;
         let wire = header.toc_len();
+        // A nonempty names section can name every entry. Reserve both
+        // the decoded index and the copied UTF-8 bytes while the wire
+        // table is still live.
+        let names = if header.names_len == 0 {
+            0
+        } else {
+            u64::from(header.entry_count) * size_of::<(u32, Box<str>)>() as u64 + u64::from(header.names_len)
+        };
         let bytes = wire
+            + names
             + u64::from(header.entry_count) * size_of::<Entry>() as u64
             + u64::from(header.block_count) * size_of::<Block>() as u64
             + u64::from(header.dependency_count) * size_of::<AssetId>() as u64

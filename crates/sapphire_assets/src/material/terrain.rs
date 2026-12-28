@@ -12,7 +12,7 @@
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
-use sapphire_reflect::Versioned;
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::ReflectDocument;
 use serde::{Deserialize, Serialize};
 
@@ -116,6 +116,13 @@ impl Versioned for TerrainMaterial {
     /// 1: M6 W13a, each layer's colour. 2: the look (M6 W13b): each layer's height, the blend, the slope rule,
     /// the normals' strength and the light's wrap, terminator and distance, each defaulted.
     const VERSION: u32 = 2;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
+    }
 }
 
 impl Default for TerrainMaterial {
@@ -261,6 +268,24 @@ impl MaterialDocument for TerrainMaterial {
 mod tests {
     use super::*;
     use crate::material::{AnyMaterialDocument, Material};
+
+    #[test]
+    fn the_first_terrain_schema_keeps_its_colors_and_defaults_the_new_look() {
+        let text = r#"(type:"sapphire::render::TerrainMaterial", version:1, data:(
+            layers:[(color:(0.5,0.25,1.0)), (color:(0.75,0.25,0.0))],
+        ))"#;
+        let expected = TerrainMaterial {
+            layers: vec![
+                TerrainLayerLook { color: [0.5, 0.25, 1.0], height: 0.0 },
+                TerrainLayerLook { color: [0.75, 0.25, 0.0], height: 0.0 },
+            ],
+            ..TerrainMaterial::default()
+        };
+        let any = AnyMaterialDocument::from_ron(text).unwrap();
+        assert_eq!(any, AnyMaterialDocument::Terrain(expected.clone()));
+        let saved = sapphire_serialize::to_ron(&expected).unwrap();
+        assert_eq!(AnyMaterialDocument::from_ron(&saved).unwrap(), any);
+    }
 
     #[test]
     fn a_terrain_material_cooks_its_look_and_fills_the_rest_with_its_first_layer() {

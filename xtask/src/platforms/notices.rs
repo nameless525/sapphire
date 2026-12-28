@@ -153,7 +153,7 @@ pub fn for_build(app: &App, target: Option<&str>, features: &[String]) -> anyhow
 }
 
 /// The host's target triple, as `rustc` names it: what a build with no `--target` builds for.
-fn host_triple() -> anyhow::Result<String> {
+pub(super) fn host_triple() -> anyhow::Result<String> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let info = workspace::output(Command::new(rustc).arg("-vV"))?;
     info.lines()
@@ -264,6 +264,19 @@ struct Config {
     vendored: Vec<Vendored>,
     #[serde(default)]
     unfiled: Vec<Unfiled>,
+    #[serde(default)]
+    source_header: Vec<SourceHeader>,
+}
+
+/// A notice in compiled sources, checked against the package before printing one copy.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceHeader {
+    #[serde(rename = "crate")]
+    krate: String,
+    version: String,
+    files: Vec<String>,
+    text: String,
 }
 
 /// A crate's licence files below its root, for code vendored in it: each is shipped or set aside.
@@ -278,7 +291,7 @@ struct Vendored {
     skip: Vec<String>,
     /// The crate's own licences whose text is among what `ship` ships, though it sits below the root.
     #[serde(default)]
-    covers: Vec<String>,
+    covers: BTreeMap<String, String>,
     #[expect(dead_code, reason = "for the person reading the file")]
     why: String,
 }
@@ -291,6 +304,7 @@ struct Unfiled {
     #[serde(rename = "crate")]
     krate: String,
     license: String,
+    version: Option<String>,
     #[serde(default)]
     copyright: Vec<String>,
     holders: Option<String>,
@@ -305,14 +319,25 @@ impl Config {
         for entry in &config.vendored {
             let name = &entry.krate;
             ensure!(seen.insert(("vendored", name)), "{CONFIG} lists `{name}` twice in [[vendored]]");
-            ensure!(
-                entry.covers.is_empty() || !entry.ship.is_empty(),
-                "{CONFIG}'s [[vendored]] `{name}` covers licences with nothing shipped"
-            );
+            for (licence, path) in &entry.covers {
+                ensure!(
+                    entry.ship.contains(path),
+                    "{CONFIG}'s [[vendored]] `{name}` must ship {path} for {licence}"
+                );
+            }
         }
         for entry in &config.unfiled {
             let name = &entry.krate;
+            ensure!(
+                parse_expression(&entry.license)?.len() == 1,
+                "{CONFIG}'s [[unfiled]] `{name}` must choose one licence option, found {}",
+                entry.license
+            );
             ensure!(seen.insert(("unfiled", name)), "{CONFIG} lists `{name}` twice in [[unfiled]]");
+            ensure!(
+                entry.copyright.is_empty() || entry.version.is_some(),
+                "{CONFIG}'s [[unfiled]] `{name}` must pin the version for its copyright holders"
+            );
             ensure!(
                 entry.copyright.is_empty() == entry.holders.is_none(),
                 "{CONFIG}'s [[unfiled]] `{name}` must say where its `copyright` holders come from in \
@@ -507,7 +532,7 @@ fn entry(inputs: &Inputs<'_>, package: &Package) -> anyhow::Result<Entry> {
         .vendored
         .iter()
         .filter(|entry| entry.krate == package.name)
-        .flat_map(|entry| entry.covers.iter().map(String::as_str))
+        .flat_map(|entry| entry.covers.keys().map(String::as_str))
         .collect();
 
     let mut allowed: Vec<(Vec<usize>, &Vec<String>)> = options
@@ -538,6 +563,12 @@ fn entry(inputs: &Inputs<'_>, package: &Package) -> anyhow::Result<Entry> {
     let unfiled = config.unfiled.iter().find(|entry| entry.krate == package.name);
     let (taken, texts) = match unfiled {
         Some(unfiled) => {
+            if let Some(version) = &unfiled.version {
+                ensure!(
+                    version == &package.version,
+                    "review copyright holders pinned to {version} in {CONFIG}"
+                );
+            }
             ensure!(
                 !files.holds_a_licence(),
                 "it ships licence files now ({}): remove its [[unfiled]] entry",
@@ -554,7 +585,7 @@ fn entry(inputs: &Inputs<'_>, package: &Package) -> anyhow::Result<Entry> {
                     )
                 })?;
             // A NOTICE or COPYRIGHT it ships goes with the standard text.
-            let mut texts = standard(inputs, &option, unfiled, !vendored.is_empty())?;
+            let mut texts = standard(inputs, &option, unfiled, &covered)?;
             texts.extend(files.root.values().cloned());
             (option, texts)
         }
@@ -595,6 +626,21 @@ fn entry(inputs: &Inputs<'_>, package: &Package) -> anyhow::Result<Entry> {
     }
     let mut texts = texts;
     texts.extend(vendored);
+    for header in config.source_header.iter().filter(|header| header.krate == package.name) {
+        ensure!(
+            header.version == package.version,
+            "review source headers pinned to {} in {CONFIG}",
+            header.version
+        );
+        let text = normalized(&header.text);
+        ensure!(!text.is_empty() && !header.files.is_empty(), "empty source header in {CONFIG}");
+        for path in &header.files {
+            ensure!(read_text(&dir.join(path))?.contains(&text), "review changed source header in {path}");
+        }
+        if !texts.contains(&text) {
+            texts.push(text);
+        }
+    }
     Ok(Entry { line, taken: taken_line, texts })
 }
 
@@ -605,18 +651,18 @@ fn same_licences(one: &[String], other: &[String]) -> bool {
 
 /// The standard texts of `option`'s licences that ask for one, for a crate that ships none at its root, with
 /// its copyright filled in. A licence with no standard text must be among what its `vendored` entry ships
-/// (`vendors_texts`), as a font's own licence is.
+/// (`covered`), as a font's own licence is.
 fn standard(
     inputs: &Inputs<'_>,
     option: &[String],
     unfiled: &Unfiled,
-    vendors_texts: bool,
+    covered: &BTreeSet<&str>,
 ) -> anyhow::Result<Vec<String>> {
     let mut texts = Vec::new();
     for licence in option.iter().filter(|licence| !OWES_NOTHING.contains(&licence.as_str())) {
         let Some(template) = inputs.standard.get(licence) else {
             ensure!(
-                vendors_texts,
+                covered.contains(licence.as_str()),
                 "{STANDARD_TEXTS}/ has no standard text for {licence}, and its [[vendored]] entry ships none"
             );
             continue;
@@ -803,6 +849,7 @@ fn file_families(name: &str) -> BTreeSet<&'static str> {
             "zlib" => Some("zlib"),
             "unicode" => Some("unicode"),
             "isc" => Some("isc"),
+            "cdla" => Some("cdla"),
             "mpl" => Some("mpl"),
             "cc0" => Some("cc0"),
             "ofl" => Some("ofl"),
@@ -824,6 +871,7 @@ fn licence_family(licence: &str) -> &'static str {
         "zlib" => "zlib",
         "unicode" => "unicode",
         "isc" => "isc",
+        "cdla" => "cdla",
         "mpl" => "mpl",
         "cc0" => "cc0",
         "bsl" => "bsl",
@@ -949,6 +997,8 @@ mod tests {
 
     #[test]
     fn file_names_say_which_licence_they_hold() {
+        assert_eq!(licence_family("CDLA-Permissive-2.0"), "cdla");
+        assert_eq!(file_families("LICENSE-CDLA-Permissive-2.0"), BTreeSet::from(["cdla"]));
         assert_eq!(file_families("LICENSE-APACHE"), BTreeSet::from(["apache"]));
         assert_eq!(file_families("LICENSE-MIT.md"), BTreeSet::from(["mit"]));
         assert_eq!(file_families("LICENSE.BSD-3-Clause"), BTreeSet::from(["bsd"]));
@@ -1273,6 +1323,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_source_notice_is_checked_and_shipped_once_beside_the_package_licence() {
+        let mut fixture = Fixture::new("headers");
+        fixture.package(
+            "native",
+            "1.0.0",
+            Some("MIT"),
+            &[
+                ("LICENSE", "MIT package licence"),
+                ("src/a.c", "/* preserve this notice */\nvoid a();"),
+                ("src/b.c", "/* preserve this notice */\nvoid b();"),
+            ],
+            true,
+        );
+        fixture.config.push_str(
+            r#"
+            [[source-header]]
+            crate = "native"
+            version = "1.0.0"
+            files = ["src/a.c", "src/b.c"]
+            text = "/* preserve this notice */"
+        "#,
+        );
+        let text = fixture.notices().unwrap().text;
+        assert_eq!(text.matches("MIT package licence").count(), 1);
+        assert_eq!(text.matches("preserve this notice").count(), 1);
+        fs::write(fixture.dir.join("native-1.0.0/src/b.c"), "changed").unwrap();
+        assert!(fixture.notices().unwrap_err().to_string().contains("review changed source header"));
+        fixture.config = fixture.config.replace("1.0.0", "0.9.0");
+        assert!(fixture.notices().unwrap_err().to_string().contains("review source headers pinned"));
+    }
+
     /// A crate that ships no licence file takes the standard text [[unfiled]] names, with its copyright; the
     /// entry must stay true.
     #[test]
@@ -1289,6 +1371,7 @@ mod tests {
             r#"
             [[unfiled]]
             crate = "bare"
+            version = "0.1.0"
             license = "MIT"
             copyright = ["2024 Bare's Authors", "2020 Its Origin"]
             holders = "the authors its manifest names, and its origin's"
@@ -1372,12 +1455,14 @@ mod tests {
         let error = fixture.error();
         assert!(error.contains("tracy-sys 0.1.0: it's under `(MIT OR Apache-2.0) AND BSD-3-Clause` and ships no licence text for Apache-2.0 or BSD-3-Clause or MIT (it has LICENSE-APACHE, LICENSE-MIT)"), "{error}");
 
-        fixture.config =
-            fixture.config.replace("why = \"Tracy's C++\"", "covers = [\"BSD-3-Clause\"]\nwhy = \"\"");
+        fixture.config = fixture.config.replace(
+            "why = \"Tracy's C++\"",
+            "covers = { \"BSD-3-Clause\" = \"tracy/LICENSE\" }\nwhy = \"\"",
+        );
         let text = fixture.notices().unwrap().text;
         assert!(text.contains("MIT AND BSD-3-Clause\n  tracy-sys 0.1.0, under (MIT OR Apache-2.0) AND BSD-3-Clause\n\nMIT License\n\nCopyright (c) Ada\n\nPermission is hereby granted.\n\nVendored in tracy-sys, its tracy/LICENSE:\n\nTracy's BSD.\n"), "{text}");
 
-        fixture.config = fixture.config.replace("[\"BSD-3-Clause\"]", "[\"BSD-3-Clause\", \"ISC\"]");
+        fixture.config = fixture.config.replace("covers = {", "covers = { ISC = \"tracy/LICENSE\",");
         assert!(fixture.error().contains("tracy-sys 0.1.0: its [[vendored]] entry covers what `(MIT OR Apache-2.0) AND BSD-3-Clause` doesn't offer: ISC"));
     }
 
@@ -1399,6 +1484,7 @@ mod tests {
                 r#"
                 [[unfiled]]
                 crate = "pointer"
+                version = "0.1.0"
                 license = "MIT"
                 copyright = ["Pointer's Authors"]
                 holders = "the authors its manifest names"
@@ -1502,6 +1588,31 @@ mod tests {
         assert!(shipped.contains("UNICODE LICENSE V3") && !shipped.contains('#'));
     }
 
+    #[test]
+    fn unfiled_licences_require_one_choice() {
+        let config = fs::read_to_string(workspace::root().join(CONFIG)).unwrap();
+        let case = |license: &str| {
+            Config::parse(&format!(
+                "{config}\n[[unfiled]]\ncrate = 'example'\nwhy = 'fixture'\nlicense = '{license}'\n"
+            ))
+        };
+        assert!(case("MIT OR ISC").unwrap_err().to_string().contains("one licence option"));
+        case("MIT AND ISC").unwrap();
+    }
+
+    #[test]
+    fn other_vendored_texts_cannot_substitute_for_a_missing_font_licence() {
+        let config = fs::read_to_string(workspace::root().join(CONFIG)).unwrap();
+        for (file, licence) in [("fonts/OFL.txt", "OFL-1.1"), ("fonts/UFL.txt", "Ubuntu-font-1.0")] {
+            let missing = config.replacen(&format!("\"{file}\", "), "", 1);
+            let error = Config::parse(&missing).unwrap_err().to_string();
+            assert!(
+                error.contains("epaint_default_fonts") && error.contains(file) && error.contains(licence),
+                "{error}"
+            );
+        }
+    }
+
     /// The real configuration reads, every licence it takes a standard text for has one, and its `prefer` list
     /// holds every licence `deny.toml` allows, the ones that ask nothing of a binary first.
     #[test]
@@ -1510,14 +1621,17 @@ mod tests {
         let config = Config::parse(&fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
         let standard = standard_texts(&root.join(STANDARD_TEXTS)).unwrap();
         for unfiled in &config.unfiled {
-            let vendors =
-                config.vendored.iter().any(|entry| entry.krate == unfiled.krate && !entry.ship.is_empty());
+            let vendored = config.vendored.iter().find(|entry| entry.krate == unfiled.krate);
             let mut names_holder = false;
             for option in parse_expression(&unfiled.license).unwrap() {
                 for licence in option.iter().filter(|licence| !OWES_NOTHING.contains(&licence.as_str())) {
                     match standard.get(licence) {
                         Some(text) => names_holder |= text.contains("{copyright}"),
-                        None => assert!(vendors, "{}: no standard text for {licence}", unfiled.krate),
+                        None => assert!(
+                            vendored.is_some_and(|entry| entry.covers.contains_key(licence)),
+                            "{}: no standard text for {licence}",
+                            unfiled.krate
+                        ),
                     }
                 }
             }

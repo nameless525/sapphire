@@ -174,7 +174,7 @@ impl Font {
 fn check_field(field: &ArchivedFontField) -> Result<(), &'static str> {
     let (width, height) = (u32::from(field.width.to_native()), u32::from(field.height.to_native()));
     let spread = field.spread.to_native();
-    if field.em.to_native() == 0 || spread.is_nan() || spread <= 0.0 {
+    if width == 0 || height == 0 || field.em.to_native() == 0 || !spread.is_finite() || spread <= 0.0 {
         return Err("no size or no spread");
     }
     if field.texels.len() as u64 != u64::from(width) * u64::from(height) * 4 {
@@ -240,11 +240,10 @@ impl FontChains {
     pub fn from_document(text: &str) -> Result<Self, FontError> {
         let chains = sapphire_serialize::from_ron::<Self>(text).map_err(|error| match error {
             DocumentError::Parse(spanned) => {
-                let line = spanned.span.start.line;
-                let quoted = text.lines().nth(line.saturating_sub(1)).unwrap_or_default().trim();
+                let (line, column, quoted) = sapphire_serialize::document::parse_location(text, &spanned);
                 FontError::Malformed {
                     line,
-                    column: spanned.span.start.col,
+                    column,
                     message: spanned.code.to_string(),
                     text: quoted.to_owned(),
                 }
@@ -403,6 +402,11 @@ mod tests {
         };
         assert!(refused(FontField { texels: vec![0; 31], ..field() }).contains("texels"));
         assert!(refused(FontField { em: 0, ..field() }).contains("size"));
+        assert!(refused(FontField { spread: f32::INFINITY, ..field() }).contains("spread"));
+        for (width, height) in [(0, 2), (2, 0)] {
+            let empty = FontField { width, height, glyphs: Vec::new(), texels: Vec::new(), ..field() };
+            assert!(refused(empty).contains("size"));
+        }
         let mut swapped = field();
         swapped.glyphs.reverse();
         assert!(refused(swapped).contains("order"));

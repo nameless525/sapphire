@@ -16,7 +16,8 @@ Usage:
   sapphire_symbols dump --shipped <binary> --symbols <dSYM, unstripped ELF or PDB>
       Prints the module's Breakpad .sym, after the same check.
   sapphire_symbols symbolicate --store <dir> [--package <dir>]... [--map <shipped>=<local>]... <report>...
-      Reads each crash report with the symbols the packages kept, and prints its frames.
+      Shows the reporting thread only. A minidump without a requesting thread gives a summary
+      without a stack. Use the companion minidump for native frames of a Windows panic.
   sapphire_symbols store --store <dir> --package <dir>...
       Writes the Breakpad .sym of every module the packages shipped into the store, and prints each path.
   sapphire_symbols scan [--forbid <path>]... <file or directory>...
@@ -43,6 +44,10 @@ impl Args {
         let (mut options, mut rest) = (Vec::new(), Vec::new());
         let mut args = args.iter();
         while let Some(arg) = args.next() {
+            if arg == "--" {
+                rest.extend(args.cloned());
+                break;
+            }
             if names.contains(&arg.as_str()) {
                 let value = args.next().with_context(|| format!("{arg} needs a value\n\n{USAGE}"))?;
                 options.push((arg.clone(), value.clone()));
@@ -91,10 +96,19 @@ fn run(args: Vec<String>) -> anyhow::Result<()> {
             let packaged = store::packaged(&packages)?;
             let store = Store { root: args.one("--store")? };
             let maps: Vec<PathMap> = args.all("--map").map(PathMap::parse).collect::<anyhow::Result<_>>()?;
+            let mut failures = Vec::new();
             for report in &args.rest {
-                let crash = crash::read(report.as_ref(), &packaged, &store)?;
-                writeln!(stdout.lock(), "{report}\n{}", crash::render(&crash, &maps))?;
+                match crash::read(report.as_ref(), &packaged, &store) {
+                    Ok(crash) => writeln!(stdout.lock(), "{report}\n{}", crash::render(&crash, &maps))?,
+                    Err(error) => failures.push(format!("{error:#}")),
+                }
             }
+            ensure!(
+                failures.is_empty(),
+                "failed to read {} report(s)\n{}",
+                failures.len(),
+                failures.join("\n")
+            );
         }
         "store" => {
             let args = Args::parse(args, &["--store", "--package"])?;

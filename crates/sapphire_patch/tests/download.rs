@@ -129,7 +129,10 @@ fn a_patch_moves_only_the_manifest_the_changed_tables_and_the_new_blocks() {
 
     // Again over the same staging: nothing but the manifest crosses.
     let before = host.sent();
-    let again = staged(download(&host, &dir).join());
+    let (outcome, held) = download(&host, &dir).join_with_staging().unwrap();
+    assert!(matches!(sapphire_patch::Staging::open(&dir.0), Err(sapphire_patch::StagingError::Busy { .. })));
+    drop(held);
+    let again = staged(Ok(outcome));
     assert_eq!(host.sent() - before, signed.len() as u64);
     assert_eq!(again.total, first.total);
 }
@@ -143,7 +146,7 @@ fn progress_reads_done_and_total_without_blocking() {
     let mut seen = Vec::new();
     while !patcher.is_finished() {
         let progress = patcher.progress();
-        assert!(progress.done <= progress.total || progress.phase == Phase::Checking, "{progress:?}");
+        assert!(progress.done <= progress.total, "{progress:?}");
         seen.push(progress);
         std::thread::sleep(Duration::from_millis(3));
     }
@@ -328,6 +331,27 @@ fn a_host_that_always_ignores_ranges_is_refused_and_a_good_one_resumes() {
     host.set_faults(|_| Fault::None);
     staged(download(&host, &dir).join());
     assert_staged_whole(&dir.0, &from, &to);
+}
+
+#[test]
+fn a_block_outage_exhausts_one_retry_budget_before_visiting_more_runs() {
+    let host = patch_host(2, EXPIRES, TRUSTED);
+    host.set_faults(|asked| {
+        if asked.path.starts_with("packs/")
+            && asked.range.as_ref().is_some_and(|range| !is_table_request(range))
+        {
+            Fault::IgnoreRange
+        } else {
+            Fault::None
+        }
+    });
+    let dir = TestDir::new("outage");
+    let error = download(&host, &dir).join().unwrap_err();
+    assert!(matches!(error, DownloadError::Host { last: FetchError::RangeIgnored, .. }));
+    let log = host.log();
+    let attempts: Vec<_> = log.iter().filter(|request| matches!(request.fault, Fault::IgnoreRange)).collect();
+    assert_eq!(attempts.len(), retries().attempts as usize);
+    assert!(attempts.iter().all(|request| request.asked.range == attempts[0].asked.range));
 }
 
 #[test]

@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "094091c4-122c-49ec-a7b6-141be19d3a33",
+        importer: Ui(()),
+    ),
+)

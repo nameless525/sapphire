@@ -7,7 +7,7 @@ game's log, its lines stamped, is in `<out>/logs/`, and everything read in `<out
 after a run that took the patch. The game starts on what it has after any failed update, with a short hold and an exit
 of 0, so a run ends with the reason and an exit of 1 unless the patched boot says it stands on the update, fetched
 blocks, was refused nothing and installed what the API's phases did, and the relaunch stands on the installed patch and
-fetched no block:
+fetched exactly one nonempty manifest:
 
 - `patched.booted.update_ms`: the hold, exit test 8's figure, read in a quiet window only;
 - `patched.served.total`: the bytes the boot fetched; `patched.installed`: the packs it wrote; `phases`: what each
@@ -39,7 +39,7 @@ import threading
 import time
 
 RUN_LIMIT = 240  # seconds for any one run
-SERVED = re.compile(r"GET /(\S+)(?: bytes=\d+-\d+)? (\d+) (\d+) bytes \(total \d+\)")
+SERVED = re.compile(r"GET /(\S+)(?: bytes=(\d+)-\d+)? (\d+) (\d+) bytes \(total \d+\)")
 FIELD = re.compile(r'(\w+)=("[^"]*"|\S+)')
 RESIDENT = re.compile(r"(\d+)\s+maximum resident set size")
 
@@ -57,8 +57,8 @@ class Host:
             port = s.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}/"
         self.served = []
-        self.lock = threading.Lock()
         self.ready = threading.Event()
+        self.reader = threading.Thread(target=self.read, daemon=True)
         self.process = subprocess.Popen(
             [xtask, "patch", "serve", directory, "--port", str(port)],
             stdout=subprocess.DEVNULL,
@@ -66,7 +66,7 @@ class Host:
             text=True,
         )
         try:
-            threading.Thread(target=self.read, daemon=True).start()
+            self.reader.start()
             if not self.ready.wait(60):
                 sys.exit("the host didn't start")
         except BaseException:
@@ -79,32 +79,31 @@ class Host:
                 self.ready.set()
             found = SERVED.match(line)
             if found:
-                path, status, sent = found.groups()
-                with self.lock:
-                    self.served.append((path, int(status), int(sent)))
+                path, first, status, sent = found.groups()
+                self.served.append((path, first, int(status), int(sent)))
 
     def take(self):
-        """What it served since it was last asked: bytes by kind, a pack's first two requests its header and table."""
-        with self.lock:
-            served, self.served = self.served, []
-        asked = {}
+        """Count retries with the same payload as their original range."""
+        served, self.served = self.served, []
         out = {"requests": len(served), "refused": 0, "manifest": 0, "tables": 0, "files": 0, "blocks": 0}
-        for path, status, sent in served:
-            asked[path] = asked.get(path, 0) + 1
+        for path, first, status, sent in served:
             if status not in (200, 206):
                 out["refused"] += 1
-            elif path == "release.smanifest":
+            elif path == "release.smanifest" and status == 200 and first is None:
                 out["manifest"] += sent
             elif path.startswith("files/"):
                 out["files"] += sent
             elif path.startswith("packs/"):
-                out["tables" if asked[path] <= 2 else "blocks"] += sent
+                # The patcher asks for the header at 0 and the table at HEADER_LEN.
+                out["tables" if first in ("0", "256") else "blocks"] += sent
         out["total"] = out["manifest"] + out["tables"] + out["files"] + out["blocks"]
         return out
 
     def stop(self):
         self.process.terminate()
         self.process.wait()
+        if self.reader.ident is not None:
+            self.reader.join()  # Drain stderr before judging the run.
 
 
 def end_session(process):
@@ -209,7 +208,7 @@ def faults(phases, patched, again):
     second = {
         f"updated={booted.get('updated')}, so it took an update again": booted.get("updated") == "false",
         "it didn't start on an installed patch": again["content"].get("patched") == "true",
-        f"it fetched {served['blocks']} bytes of blocks": served["blocks"] == 0,
+        "it didn't fetch exactly one manifest": served["requests"] == 1 and served["manifest"] > 0,
         f"the host refused {served['refused']} of its requests": served["refused"] == 0,
     }
     found = []
@@ -228,6 +227,9 @@ def main():
     args.add_argument("--xtask", default="target/debug/xtask")
     args = args.parse_args()
     out = args.out
+    marker = os.path.join(out, ".patch-rehearsal")
+    if os.path.islink(marker) or not os.path.isfile(marker):
+        sys.exit(f"{out} wasn't prepared by prepare.py")
     # First of all, so however this run ends an earlier one's figures never pass for its own.
     kept = os.path.join(out, "results.json")
     if os.path.lexists(kept):
@@ -246,10 +248,22 @@ def main():
         if os.path.lexists(folder):
             shutil.rmtree(folder)
 
+    def run(name, cmd, env=None, check=True):
+        # Give each launch a separate log. A slow stderr reader must never
+        # attribute the previous game's last request to the relaunch.
+        host = Host(args.xtask, os.path.join(out, "host"))
+        try:
+            if check:
+                cmd += [host.url]
+            lines, result = timed(cmd, os.path.join(logs, f"{name}.log"), env)
+        finally:
+            host.stop()
+        return lines, result | {"served": host.take()}
+
     def boot(name, *patching):
         capture = ["--capture", os.path.join(out, f"{name}.png"), "--size", "640x360", "--ticks", "60"]
         env = dict(os.environ, SAPPHIRE_CONTENT_DIR=os.path.abspath(app) + "/", RUST_LOG="info")
-        lines, result = timed([game, *capture, *patching], os.path.join(logs, f"{name}.log"), env)
+        lines, result = run(name, [game, *capture, *patching], env, check=bool(patching))
         booted = next((line for line in lines if "update_ms=" in line), None)
         if booted is None:
             sys.exit(f"{name} logged no `booted` line with its update_ms: see its log in {logs}")
@@ -260,28 +274,24 @@ def main():
             "order": order(os.path.join(logs, f"{name}.log")),
             "content": content,
             "warnings": warnings,
-            "served": host.take(),
             "installed": installed(by_game),
         }
 
     results = {"load_start": load()}
-    host = Host(args.xtask, os.path.join(out, "host"))
-    try:
-        # Metal's cache for this binary and the page cache for release 1, so no run below pays a first launch's.
-        results["warm"] = boot("warm")
-        lines, result = timed([phases, app, by_api, host.url], os.path.join(logs, "phases.log"))
-        read = {}
-        for line in lines:
-            read |= fields(line)
-        unsaid = [key for key in ("installed_packs", "installed_bytes", "held_peak_sampled") if key not in read]
-        if unsaid:
-            sys.exit(f"{phases} printed no {', '.join(unsaid)}: see its log in {logs}")
-        results["phases"] = read | result | {"served": host.take()}
-        patching = ("--patch-dir", by_game, "--update-host", host.url)
-        results["patched"] = boot("patched", *patching)
-        results["relaunched"] = boot("relaunched", *patching)
-    finally:
-        host.stop()
+    # Warm Metal's cache for this binary and the page cache for release 1.
+    results["warm"] = boot("warm")
+    lines, result = run("phases", [phases, app, by_api])
+    read = {}
+    for line in lines:
+        read |= fields(line)
+    expected = ("installed_packs", "installed_bytes", "held_peak_sampled", "sample_interval_ms", "held_before_clear")
+    unsaid = [key for key in expected if key not in read]
+    if unsaid:
+        sys.exit(f"{phases} printed no {', '.join(unsaid)}: see its log in {logs}")
+    results["phases"] = read | result
+    patching = ("--patch-dir", by_game, "--update-host")
+    results["patched"] = boot("patched", *patching)
+    results["relaunched"] = boot("relaunched", *patching)
     results["load_end"] = load()
     patched, again = results["patched"], results["relaunched"]
     wrong = faults(read, patched, again)
@@ -291,7 +301,8 @@ def main():
           f"to {results['load_end']}")
     print(f"updated: {patched['booted']['updated']}; fetched: {patched['served']['total']} bytes; the game installed: "
           f"{patched['installed']['packs']} pack files, {patched['installed']['bytes']} bytes")
-    print(f"through the API: held at most {read['held_peak_sampled']} bytes")
+    print(f"largest sampled sum of file lengths: {read['held_peak_sampled']} bytes "
+          f"({read['sample_interval_ms']} ms interval), {read['held_before_clear']} bytes before clearing staging")
     steps, booted = patched["order"], patched["booted"]
     if all(key in steps for key, _ in ORDER):
         after = {key: round((steps[key] - steps["download_done"]) * 1e3, 1) for key, _ in ORDER[1:]}

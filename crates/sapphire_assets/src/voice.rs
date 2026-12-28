@@ -22,6 +22,8 @@
 //! Since M6 U11 a table is written by `sapphire_pipeline vo` from a language's masters, and cooks with its
 //! cues and sounds into that language's pack ([`pack_name`]).
 
+use std::collections::BTreeSet;
+
 use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::{AlignedVec, CookedError};
@@ -142,19 +144,27 @@ impl VoiceLines {
 
     /// Checks every value, naming the first that's wrong.
     pub fn check(&self) -> Result<(), DocumentProblem> {
+        Self::check_keys(&self.locale, self.lines.iter().map(|line| line.key.as_str()))
+    }
+
+    fn check_keys<'a>(
+        locale: &str,
+        keys: impl ExactSizeIterator<Item = &'a str>,
+    ) -> Result<(), DocumentProblem> {
         let field = |field, problem: String| Err(DocumentProblem::Field { field, problem });
-        if !is_locale_tag(&self.locale) {
-            return field("locale", format!("{:?} isn't a language tag", self.locale));
+        if !is_locale_tag(locale) {
+            return field("locale", format!("{locale:?} isn't a language tag"));
         }
-        if self.lines.is_empty() || self.lines.len() > MAX_LINES {
-            return field("lines", format!("{} lines isn't from 1 to {MAX_LINES}", self.lines.len()));
+        if !(1..=MAX_LINES).contains(&keys.len()) {
+            return field("lines", format!("{} lines isn't from 1 to {MAX_LINES}", keys.len()));
         }
-        for (index, line) in self.lines.iter().enumerate() {
-            if !is_line_key(&line.key) {
-                return field("lines", format!("lines[{index}]'s key {:?} isn't a message's", line.key));
+        let mut seen = BTreeSet::new();
+        for (index, key) in keys.enumerate() {
+            if !is_line_key(key) {
+                return field("lines", format!("lines[{index}]'s key {key:?} isn't a message's"));
             }
-            if self.lines[..index].iter().any(|earlier| earlier.key == line.key) {
-                return field("lines", format!("`{}` is keyed twice", line.key));
+            if !seen.insert(key) {
+                return field("lines", format!("`{key}` is keyed twice"));
             }
         }
         Ok(())
@@ -167,7 +177,7 @@ impl VoiceLines {
     /// Reads cooked bytes in place, checking the envelope, the archive and every value.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedVoiceLines, VoiceLinesError> {
         let lines = sapphire_serialize::access::<Self>(bytes)?;
-        lines.to_owned_lines().check()?;
+        Self::check_keys(lines.locale.as_str(), lines.lines.iter().map(|line| line.key.as_str()))?;
         Ok(lines)
     }
 }
@@ -232,6 +242,20 @@ mod tests {
         assert_eq!(optional_group("vo_en"), None);
         assert_eq!(optional_group("vo_en.1"), None);
         assert_eq!(optional_group("audio"), None);
+    }
+
+    #[test]
+    fn a_full_table_reports_the_same_duplicate_in_cooked_bytes() {
+        let mut lines = VoiceLines::from_document(&document("en", &line("hello"))).unwrap();
+        lines.lines =
+            (0..MAX_LINES).map(|i| VoiceLine { key: format!("line-{i}"), cue: lines.lines[0].cue }).collect();
+        let bytes = lines.to_cooked().unwrap();
+        VoiceLines::read(&bytes).unwrap();
+        lines.lines.last_mut().unwrap().key = "line-0".into();
+        let expected = lines.check().unwrap_err().to_string();
+        let bytes = lines.to_cooked().unwrap();
+        let Err(error) = VoiceLines::read(&bytes) else { panic!("duplicate read") };
+        assert_eq!(error.to_string(), expected);
     }
 
     #[test]

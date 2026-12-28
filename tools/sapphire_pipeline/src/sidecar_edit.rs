@@ -174,7 +174,21 @@ fn check(
     Ok((had, foliage, lods_dropped))
 }
 
-/// The sidecar `text` with its mesh settings' field `name` (`foliage`, or `lods`) replaced by, or joined by,
+/// Apply the additions made by material extraction, retaining the author's surrounding text.
+pub(crate) fn with_extraction(text: &str, meta: &AssetMeta) -> Result<String, &'static str> {
+    let name = match meta.importer {
+        ImportSettings::Texture(_) => "class",
+        ImportSettings::Vrm(_) if settings(text, "materials").is_none() => "mesh",
+        _ => "materials",
+    };
+    let edited = with_field(text, meta, name)?;
+    if from_ron::<AssetMeta>(&edited).ok().as_ref() != Some(meta) {
+        return Err("the edited sidecar does not read back with just the requested changes");
+    }
+    Ok(edited)
+}
+
+/// The sidecar `text` with its importer settings' field `name` replaced by, or joined by,
 /// `meta`'s, as `meta`'s own sidecar text writes it, in `text`'s line endings.
 fn with_field(text: &str, meta: &AssetMeta, name: &str) -> Result<String, &'static str> {
     // A file whose every line ends in CRLF is edited as LF and given its CRLF back.
@@ -183,18 +197,32 @@ fn with_field(text: &str, meta: &AssetMeta, name: &str) -> Result<String, &'stat
         return edited.map(|edited| edited.replace('\n', "\r\n"));
     }
     let canonical = to_ron(meta).expect("an AssetMeta always serializes");
-    let written = mesh_settings(&canonical).ok_or("the pipeline's own sidecar text has no mesh settings")?;
+    let written = settings(&canonical, name).ok_or("the pipeline's own sidecar text has no settings")?;
     let field = written.fields.iter().find(|field| &canonical[field.name.clone()] == name);
     let field = field.ok_or("the pipeline's own sidecar text lacks the field")?;
     let value = &canonical[field.value.clone()];
     let from = indentation(&canonical, field.name.start);
 
-    let found = mesh_settings(text).ok_or("its text has no mesh settings where a sidecar holds them")?;
+    let found = settings(text, name).ok_or("its text has no settings where a sidecar holds them")?;
     let mut edited = String::with_capacity(text.len() + value.len() + 16);
     if let Some(old) = found.fields.iter().find(|field| &text[field.name.clone()] == name) {
         let to = indentation(text, old.name.start);
         edited.push_str(&text[..old.value.start]);
-        edited.push_str(&indented(value, from, to));
+        let previous = &text[old.value.clone()];
+        if name == "materials" && (previous.contains("//") || previous.contains("/*")) {
+            // Extraction only adds bindings. Insert those entries without disturbing annotated ones.
+            let before = from_ron::<AssetMeta>(text).map_err(|_| "cannot read the old bindings")?;
+            let old_bindings = &before.importer.mesh().ok_or("missing mesh settings")?.materials;
+            edited.push('{');
+            for (slot, id) in &meta.importer.mesh().ok_or("missing mesh settings")?.materials {
+                if !old_bindings.contains_key(slot) {
+                    edited.push_str(&format!("\n{to}    {slot:?}: \"{id}\","));
+                }
+            }
+            edited.push_str(previous.strip_prefix('{').ok_or("expected a material map")?);
+        } else {
+            edited.push_str(&indented(value, from, to));
+        }
         edited.push_str(&text[old.value.end..]);
     } else if let Some(last) = found.fields.last() {
         // After the last field's comma (past any space before it), or after a comma given it; then past a
@@ -269,20 +297,22 @@ struct Field {
     value: Range<usize>,
 }
 
-/// The mesh settings of a glTF's or FBX's sidecar text: `data`'s `importer`'s `Gltf((…))` or `Fbx((…))`.
-fn mesh_settings(text: &str) -> Option<Struct> {
+/// The settings that contain `name`, nested one level deeper for a VRM's material bindings.
+fn settings(text: &str, name: &str) -> Option<Struct> {
     let document = structure(text, trivia(text, 0))?;
     let data = document.fields.iter().find(|field| &text[field.name.clone()] == "data")?;
     let data = structure(text, data.value.start)?;
     let importer = data.fields.iter().find(|field| &text[field.name.clone()] == "importer")?;
     let variant = identifier(text, importer.value.start);
-    if !matches!(&text[importer.value.start..variant], "Gltf" | "Fbx") {
-        return None;
-    }
     let open = trivia(text, variant);
     (text.as_bytes().get(open) == Some(&b'(')).then_some(())?;
     // A struct may carry its name before its parentheses; the pipeline writes none.
-    structure(text, identifier(text, trivia(text, open + 1)))
+    let settings = structure(text, identifier(text, trivia(text, open + 1)))?;
+    if name == "materials" && &text[importer.value.start..variant] == "Vrm" {
+        let mesh = settings.fields.iter().find(|field| &text[field.name.clone()] == "mesh")?;
+        return structure(text, identifier(text, mesh.value.start));
+    }
+    Some(settings)
 }
 
 /// The struct whose `(` is at or after `at`, past trivia: its fields at its own depth.

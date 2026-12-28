@@ -831,3 +831,266 @@ fn a_probe_grid_uploads_and_reloads_in_place() {
     assert_eq!(reloaded, [(seen[0].0, 1, 3)]);
     assert_eq!(server.generation(&grid), 1);
 }
+
+#[test]
+fn a_zone_material_retries_when_its_new_texture_moves_to_shared() {
+    let texture = |n| packed(id(n), AssetKind::Texture, &texture_bytes(4, 4, n));
+    let material = |n| packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(n))));
+    for undo in [false, true] {
+        let (mut server, source) = serve(vec![texture(5)], unlimited());
+        source.insert("zone", write_pack(vec![texture(TEXTURE), material(TEXTURE), texture(4)]).unwrap());
+        server.mount_now("zone").unwrap();
+        let handle = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&handle, |_| Ok(())).unwrap();
+        assert!(!server.is_resident(id(4)));
+
+        source.insert("shared", write_pack(vec![texture(5), texture(4)]).unwrap());
+        assert!(matches!(server.remount("shared"), Err(MountError::Duplicate { .. })));
+        source.insert("zone", write_pack(vec![texture(TEXTURE), material(4)]).unwrap());
+        server.remount("zone").unwrap();
+        assert_eq!(server.get(&handle).unwrap().textures[0].texture(), Some(id(TEXTURE)));
+        assert!(matches!(server.take_changes().as_slice(), [AssetChange::ReloadFailed { .. }]));
+        if undo {
+            source.insert("zone", write_pack(vec![texture(TEXTURE), material(TEXTURE)]).unwrap());
+            server.remount("zone").unwrap();
+        }
+        server.remount("shared").unwrap();
+        let mut uploads = Vec::new();
+        settle(&mut server, recording(&mut uploads));
+        if undo {
+            assert!(uploads.is_empty());
+            assert_eq!(server.generation(&handle), 0);
+        } else {
+            assert_eq!(uploads, [(AssetKind::Texture, id(4), 0), (AssetKind::Material, id(MATERIAL), 1)]);
+            assert_eq!(server.get(&handle).unwrap().textures[0].texture(), Some(id(4)));
+            assert_eq!(server.generation(&handle), 1);
+        }
+    }
+}
+
+#[test]
+fn a_pin_keeps_a_failed_material_eligible_for_recovery() {
+    let (mut server, _) = serve(character(), unlimited());
+    let material = server.load::<Material>(id(MATERIAL)).unwrap();
+    server.finish(&material, |_| Ok(())).unwrap();
+    server.pin(&material);
+    server.pin(&material);
+    server.unpin(&material);
+    let weak = material.downgrade();
+    drop(material);
+    server.unmount("shared").unwrap();
+    server.reupload_all();
+    server.mount_now("shared").unwrap();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(AssetKind::Texture, id(TEXTURE), 0), (AssetKind::Material, id(MATERIAL), 0)]);
+    let material = server.upgrade(weak).unwrap();
+    assert_eq!(server.state(&material), LoadState::Ready);
+    server.unpin(&material);
+}
+
+#[test]
+fn dropping_a_material_edit_still_binds_its_changed_texture_once() {
+    for undo in [false, true] {
+        let (mut server, source) = serve(character(), AssetBudgets { upload_per_frame: 1, ..unlimited() });
+        let material = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&material, |_| Ok(())).unwrap();
+        let old = server.get(&material).unwrap().params().to_vec();
+        source.insert("shared", character_pack(9, &tinted_material()));
+        server.remount("shared").unwrap();
+        decode_all(&mut server);
+        let mut uploads = Vec::new();
+        server.upload(recording(&mut uploads));
+        assert_eq!(uploads, [(AssetKind::Texture, id(TEXTURE), 1)]);
+        if undo {
+            source.insert("shared", character_pack(9, &same_material()));
+            server.remount("shared").unwrap();
+        } else {
+            let refused = server.upload(|_| Err("failed material".into()));
+            assert_eq!(refused.assets, 1);
+        }
+        uploads.clear();
+        settle(&mut server, recording(&mut uploads));
+        assert_eq!(uploads, [(AssetKind::Material, id(MATERIAL), 1)]);
+        assert_eq!(server.get(&material).unwrap().params(), old);
+        assert_eq!(server.generation(&material), 1);
+
+        // Refusing a rebind itself does not schedule an endless retry.
+        source.insert("shared", character_pack(8, &same_material()));
+        server.remount("shared").unwrap();
+        decode_all(&mut server);
+        server.upload(|_| Ok(()));
+        let refused = server.upload(|_| Err("failed rebind".into()));
+        assert_eq!((refused.assets, refused.pending), (1, 0));
+    }
+}
+
+#[test]
+fn a_terrain_table_waits_for_its_material_again_on_a_new_renderer() {
+    use crate::material::TerrainMaterial;
+    use sapphire_zone::terrain::{CookedTerrainLayer, LayerTextures, TerrainLayers};
+
+    let textures = |format: TextureFormat, bytes| LayerTextures {
+        format: format.vk_format(),
+        width: 1,
+        height: 1,
+        levels: 1,
+        swizzle: *b"rgba",
+        layers: vec![bytes],
+    };
+    let table = |material| {
+        TerrainLayers {
+            layers: vec![CookedTerrainLayer {
+                name: "grass".into(),
+                albedo: id(3),
+                normal: id(4),
+                tiling: 1.0,
+                low_color: [1.0; 3],
+                mean: [1.0; 3],
+            }],
+            low: vec![0],
+            material,
+            albedo: textures(TextureFormat::Rgba8UnormSrgb, vec![127, 127, 255, 255]),
+            normal: textures(TextureFormat::Rg8Unorm, vec![127, 127]),
+        }
+        .to_cooked()
+        .unwrap()
+    };
+    let material = Material::from_document(&TerrainMaterial::default(), &[]).unwrap().to_cooked().unwrap();
+    let (mut server, _) = serve(
+        vec![
+            packed(id(1), AssetKind::TerrainLayers, &table(Some(id(2)))),
+            packed(id(2), AssetKind::Material, &material),
+            packed(id(5), AssetKind::TerrainLayers, &table(None)),
+        ],
+        unlimited(),
+    );
+    let ground = server.load::<TerrainLayers>(id(1)).unwrap();
+    let bare = server.load::<TerrainLayers>(id(5)).unwrap();
+    server.finish(&ground, |_| Ok(())).unwrap();
+    server.finish(&bare, |_| Ok(())).unwrap();
+    server.reupload_all();
+    assert_eq!(server.state(&ground), LoadState::Loading);
+    assert!(server.get(&ground).is_some(), "still holds its decoded table");
+    assert_eq!(server.state(&bare), LoadState::Ready);
+    assert!(matches!(
+        server.finish(&ground, |_| Err("material refused".into())),
+        Err(LoadError::Dependency { dependency, .. }) if dependency == id(2)
+    ));
+    assert_eq!(server.state(&bare), LoadState::Ready);
+    let retried = server.load::<TerrainLayers>(id(1)).unwrap();
+    let mut uploads = Vec::new();
+    server.finish(&retried, recording(&mut uploads)).unwrap();
+    assert_eq!(uploads, [(AssetKind::Material, id(2), 0)]);
+    assert_eq!(server.state(&ground), LoadState::Ready);
+}
+
+#[test]
+fn a_superseded_upload_does_not_lend_its_place_to_its_successor() {
+    let (mut server, source) = serve(textures(2), AssetBudgets { upload_per_frame: 1, ..unlimited() });
+    let _first = server.load::<TextureAsset>(id(1)).unwrap();
+    decode_all(&mut server);
+    let _second = server.load::<TextureAsset>(id(2)).unwrap();
+    decode_all(&mut server);
+    let mut assets = textures(2);
+    assets[0] = packed(id(1), AssetKind::Texture, &texture_bytes(8, 8, 9));
+    source.insert("shared", write_pack(assets).unwrap());
+    server.remount("shared").unwrap();
+    decode_all(&mut server);
+    let mut uploads = Vec::new();
+    assert_eq!(server.upload(recording(&mut uploads)).pending, 1);
+    assert_eq!(server.upload(recording(&mut uploads)).pending, 0);
+    assert_eq!(uploads, [(AssetKind::Texture, id(2), 0), (AssetKind::Texture, id(1), 0)]);
+}
+
+#[test]
+fn giving_back_a_material_also_releases_its_pending_texture() {
+    for hold in [false, true] {
+        let (mut server, source) = serve(character(), AssetBudgets { upload_per_frame: 1, ..unlimited() });
+        let material = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&material, |_| Ok(())).unwrap();
+        let mut assets = character();
+        assets[1] = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(4))));
+        assets.push(packed(id(4), AssetKind::Texture, &texture_bytes(4, 4, 9)));
+        source.insert("shared", write_pack(assets).unwrap());
+        server.remount("shared").unwrap();
+        decode_all(&mut server);
+        assert_eq!(server.upload(|_| Ok(())).pending, 1);
+        let _extra = hold.then(|| server.load::<TextureAsset>(id(4)).unwrap());
+        drop(material);
+        assert!(server.unload_with_dependencies(id(MATERIAL)));
+        assert!(!server.is_resident(id(TEXTURE)));
+        assert_eq!(server.is_resident(id(4)), hold);
+        assert_eq!(server.upload(|_| unreachable!()).pending, 0);
+    }
+}
+
+#[test]
+fn a_cached_replacement_is_not_an_external_user_of_its_shared_texture() {
+    for pinned in [false, true] {
+        let (mut server, source) = serve(character(), unlimited());
+        let material = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&material, |_| Ok(())).unwrap();
+        source.insert("shared", character_pack(7, &tinted_material()));
+        server.remount("shared").unwrap();
+        decode_all(&mut server);
+        if pinned {
+            server.pin(&material);
+        }
+        drop(material);
+        let mut budgets = unlimited();
+        let size = server.in_use(AssetKind::Texture);
+        let holder = server.in_use(AssetKind::Material);
+        budgets.resident[AssetKind::Texture.index()] = size - 1;
+        server.set_budgets(budgets);
+        server.update();
+        assert_eq!(server.is_resident(id(TEXTURE)), pinned);
+        let stats = server.stats();
+        assert_eq!(stats.evicted_bytes, if pinned { 0 } else { size });
+        assert_eq!(stats.evicted_other_bytes, if pinned { 0 } else { holder });
+    }
+}
+
+#[test]
+fn a_changed_cache_chain_is_released_before_either_reload_starts() {
+    for texture_first in [false, true] {
+        let (mut server, source) = serve(character(), unlimited());
+        if texture_first {
+            let texture = server.load::<TextureAsset>(id(TEXTURE)).unwrap();
+            server.finish(&texture, |_| Ok(())).unwrap();
+        }
+        let material = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&material, |_| Ok(())).unwrap();
+        drop(material);
+        source.insert("shared", character_pack(9, &tinted_material()));
+        assert_eq!(server.remount("shared").unwrap().reloading, 0);
+        assert_eq!(server.stats().reads_in_flight, 0);
+        assert_eq!(server.stats().assets, 0);
+    }
+}
+
+#[test]
+fn a_schema_upgrade_charges_retained_bytes_and_keeps_pack_identity() {
+    use crate::motion::Motion;
+    let old = include_bytes!("../../../tests/fixtures/motion_v1.smotion");
+    let motion = PackAsset::encode(id(1), AssetKind::Motion, Codec::Lz4, old, vec![], 3).unwrap();
+    let (mut server, source) = serve(vec![motion], unlimited());
+    let handle = server.load::<Motion>(id(1)).unwrap();
+    server.finish(&handle, |_| unreachable!()).unwrap();
+    let retained = server.cpu_resident(&handle).unwrap();
+    let bytes = retained.cooked_bytes();
+    assert_ne!(bytes.len(), old.len());
+    assert_eq!(server.in_use(AssetKind::Motion), bytes.len() as u64);
+    assert_eq!(retained.content_hash(), *blake3::hash(bytes).as_bytes());
+    assert_eq!(server.cooked_hash(id(1)), Some(*blake3::hash(old).as_bytes()));
+    assert_eq!(server.remount("shared").unwrap(), RemountReport::default());
+
+    // Recooking at the new schema changes the source identity even though
+    // the retained bytes of both versions are identical.
+    source.insert("shared", write_pack(vec![packed(id(1), AssetKind::Motion, bytes)]).unwrap());
+    assert_eq!(server.remount("shared").unwrap().reloading, 1);
+    settle(&mut server, |_| unreachable!());
+    assert_eq!(server.in_use(AssetKind::Motion), bytes.len() as u64);
+    assert_eq!(server.generation(&handle), 1);
+    assert_eq!(server.cooked_hash(id(1)), Some(retained.content_hash()));
+}

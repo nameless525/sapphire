@@ -147,9 +147,17 @@ pub fn comment_lines(text: &str) -> usize {
 /// Moves every version 1 graph document under `content` to version 2, returning the files it rewrote,
 /// each with the count of comment lines it dropped ([`comment_lines`]).
 pub fn upgrade_tree(content: &Path) -> anyhow::Result<Vec<(PathBuf, usize)>> {
+    let mut written = Vec::new();
+    upgrade_tree_with(content, |path, comments| written.push((path.to_owned(), comments)))?;
+    Ok(written)
+}
+
+/// Prepare every conversion before replacing the first file. Report a committed conversion
+/// immediately so a later write failure cannot hide a rewrite or its dropped comments.
+pub fn upgrade_tree_with(content: &Path, mut report: impl FnMut(&Path, usize)) -> anyhow::Result<()> {
     use anyhow::Context;
 
-    let mut written = Vec::new();
+    let mut pending = Vec::new();
     let mut folders = vec![content.to_owned()];
     while let Some(folder) = folders.pop() {
         let mut entries = std::fs::read_dir(&folder)
@@ -164,14 +172,18 @@ pub fn upgrade_tree(content: &Path) -> anyhow::Result<Vec<(PathBuf, usize)>> {
                 let text =
                     std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
                 if let Some(upgraded) = upgrade(&text).with_context(|| path.display().to_string())? {
-                    std::fs::write(&path, upgraded).with_context(|| format!("writing {}", path.display()))?;
-                    written.push((path, comment_lines(&text)));
+                    pending.push((path, upgraded, comment_lines(&text)));
                 }
             }
         }
     }
-    written.sort();
-    Ok(written)
+    pending.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, upgraded, comments) in pending {
+        crate::meta::replace_file(&path, upgraded.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+        report(&path, comments);
+    }
+    Ok(())
 }
 
 /// What keeps walking inside the character's cooked bounds, for the tests that hold locomotion to them.
@@ -544,6 +556,32 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.path().join("a/b/old.animgraph.ron")).expect("read"), upgraded);
         assert_eq!(fs::read_to_string(dir.path().join("a/other.ron")).expect("read"), VERSION_1);
         assert!(upgrade_tree(dir.path()).expect("it upgrades").is_empty());
+    }
+
+    #[test]
+    fn upgrades_preflight_the_tree_and_report_each_successful_replacement() {
+        let dir = TempDir::new("anim_graph_failure");
+        let first = dir.path().join("a.animgraph.ron");
+        let second = dir.path().join("b.animgraph.ron");
+        let text = format!("// Keep this note.\n{VERSION_1}");
+        fs::write(&first, &text).unwrap();
+        fs::write(&second, "(").unwrap();
+        assert!(upgrade_tree(dir.path()).is_err());
+        assert_eq!(fs::read_to_string(&first).unwrap(), text);
+        assert_eq!(fs::read_to_string(&second).unwrap(), "(");
+
+        fs::write(&second, &text).unwrap();
+        let mut rewritten = Vec::new();
+        let error = upgrade_tree_with(dir.path(), |path, comments| {
+            rewritten.push((path.to_owned(), comments));
+            // A directory appears where the second graph was going to be published.
+            fs::rename(&second, dir.path().join("saved")).unwrap();
+            fs::create_dir(&second).unwrap();
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("b.animgraph.ron"), "{error}");
+        assert_eq!(rewritten, [(first.clone(), comment_lines(&text))]);
+        assert_eq!(compile(&fs::read(first).unwrap()).unwrap(), compile(text.as_bytes()).unwrap());
     }
 
     /// Every shipped graph is at version 2 on disk: nothing in the content tree is left for

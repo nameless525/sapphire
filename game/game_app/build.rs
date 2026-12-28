@@ -149,7 +149,8 @@ fn resource_script(resources: &Resources<'_>) -> String {
         .unwrap_or_else(|_| panic!("build {} doesn't fit VERSIONINFO's 16 bits", resources.number));
     let four = format!("{major},{minor},{patch},{number}");
     let dotted = format!("{major}.{minor}.{patch}.{number}");
-    let mut script = String::new();
+    // rc.exe defaults to the host code page. Match the UTF-8 input embed-resource selects for llvm-rc.
+    let mut script = String::from("#pragma code_page(65001)\n");
     script.push_str(&format!("1 24 \"{}\"\n", rc_path(&resources.manifest)));
     if let Some(icon) = &resources.icon {
         script.push_str(&format!("1 ICON \"{}\"\n", rc_path(icon)));
@@ -205,8 +206,7 @@ fn rc_path(path: &Path) -> String {
     path.to_str().expect("the workspace's paths are UTF-8").replace('\\', "\\\\")
 }
 
-/// Text in a resource script's string: ASCII, since the script has no code page, with quotes doubled.
+/// Text in a resource string, with literal backslashes and quotes doubled.
 fn rc_text(text: &str) -> String {
-    assert!(text.is_ascii(), "{text:?} goes into VERSIONINFO, which this script writes as ASCII");
-    text.replace('"', "\"\"")
+    text.replace('\\', "\\\\").replace('"', "\"\"")
 }

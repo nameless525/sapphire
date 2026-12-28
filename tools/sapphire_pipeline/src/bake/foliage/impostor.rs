@@ -27,6 +27,8 @@
 //! ray caster's hits are the same on every target, so an atlas is the same bytes on every machine; rows
 //! are cast on several threads, each texel on its own.
 
+use std::sync::Arc;
+
 use glam::{Vec2, Vec3, Vec4};
 
 use crate::probes::bvh::{Bvh, Hit};
@@ -76,7 +78,8 @@ pub struct ImpostorMaterial {
 pub struct ImpostorMap {
     pub width: u32,
     pub height: u32,
-    pub texels: Vec<[f32; 4]>,
+    /// Slots that sample the same map share one allocation throughout the cast.
+    pub texels: Arc<[[f32; 4]]>,
 }
 
 impl ImpostorMap {

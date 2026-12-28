@@ -38,7 +38,7 @@ use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::{AlignedVec, CookedError};
 
-use crate::probes::MAX_KEYS;
+use crate::probes::{MAX_KEYS, valid_hours};
 
 /// Conventional file extension for cooked reflection probes.
 pub const REFLECTIONS_EXTENSION: &str = "sreflect";
@@ -193,9 +193,8 @@ impl ArchivedReflectionProbes {
         if keys == 0 || keys > MAX_KEYS as usize {
             return invalid("keys", format!("{keys}, 1..={MAX_KEYS}"));
         }
-        let hours: Vec<f32> = self.key_hours().collect();
-        if !hours.iter().all(|h| (0.0..24.0).contains(h)) || !hours.is_sorted_by(|a, b| a < b) {
-            return invalid("key hours", format!("{hours:?}"));
+        if !valid_hours(self.key_hours()) {
+            return invalid("key hours", format!("{:?}", self.key_hours().collect::<Vec<_>>()));
         }
         let count = self.probes.len();
         if count == 0 || count > MAX_PROBES {
@@ -305,6 +304,7 @@ mod tests {
         assert!(check(&|_| {}).is_ok());
         assert!(check(&|p| p.size = 12).is_err(), "not a power of two");
         assert!(check(&|p| p.size = 4).is_err(), "smaller than the chain's end");
+        assert!(check(&|p| p.key_hours = vec![0.0, 0.0]).is_err(), "duplicate key");
         assert!(check(&|p| p.key_hours = vec![6.0, 3.0]).is_err(), "keys out of order");
         assert!(check(&|p| p.key_hours = vec![24.0, 25.0]).is_err(), "past the day");
         assert!(

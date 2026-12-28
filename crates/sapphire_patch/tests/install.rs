@@ -163,6 +163,38 @@ fn a_launch_confirmed_on_a_release_the_disk_has_left_removes_nothing() {
     assert!(cleaned.removed > 0 && cleaned.left == 0, "{cleaned:?}");
 }
 
+/// A lost boot can retry on its original host even if a background installer
+/// switched releases before the game adopted its new host.
+#[test]
+fn a_content_view_keeps_its_verified_manifest_with_its_packs_across_a_commit() {
+    let dir = TestDir::new("pinned_manifest");
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().unwrap();
+    let shipped = sapphire_platform::Host::with_content_at(&app.shipped);
+    let mut running = app.open();
+    let old = shipped.content().with_files_over(running.files_over()).unwrap();
+    let signed = old.read("release.smanifest").unwrap();
+
+    stage(&app.staging, &second, &third, 3);
+    app.install().unwrap();
+    running.confirm_launch().unwrap();
+    assert_eq!(running.version(), 2);
+    let again = shipped.content().with_files_over(running.files_over()).unwrap();
+    let fresh = shipped.content().with_files_over(app.open().files_over()).unwrap();
+    assert_ne!(fresh.read("release.smanifest").unwrap(), signed);
+    assert_ne!(second.packs["shared"], third.packs["shared"]);
+    assert_eq!(fresh.read("shared.spack").unwrap(), third.packs["shared"]);
+    for view in [old, again] {
+        assert_eq!(view.read("release.smanifest").unwrap(), signed);
+        let mut bytes = vec![0; signed.len()];
+        view.open_reader("release.smanifest").unwrap().read_exact_at(0, &mut bytes).unwrap();
+        assert_eq!(bytes, signed);
+        assert_eq!(view.read("shared.spack").unwrap(), second.packs["shared"]);
+    }
+}
+
 /// What a shipped directory was asked: opens and reads at offsets, by path.
 #[derive(Clone, Default)]
 struct Asked {
@@ -494,6 +526,71 @@ fn a_patch_whose_install_cant_fit_is_refused_before_it_is_fetched() {
     // Once there's room, what was staged installs.
     assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
     assert_starts_on(&app.open(), &app.shipped, &second, 2);
+}
+
+#[test]
+fn duplicate_files_cross_once_and_repair_requires_room_for_one_copy() {
+    let dir = TestDir::new("file_repair");
+    let first = first_release();
+    let app = App::new(&dir, &first);
+    let mut next = first.clone();
+    let paths = ["documents/ui/menus.ron", "documents/ui/alias.ron"];
+    for path in paths {
+        next.files.insert(path.to_owned(), (b"new".to_vec(), true));
+    }
+    let host = Host::start(next.host(&next.signed(2, EXPIRES, TRUSTED)));
+    for _ in 0..2 {
+        app.download(&host, None, Some(DISK_RESERVE + 6)).unwrap();
+    }
+    assert_eq!(fetches(&host.log()).len(), 1);
+    let target = app.root.join(sapphire_patch::file_path(blake3::hash(b"new").as_bytes()));
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    for len in 0..=3 {
+        fs::write(&target, vec![0; len]).unwrap();
+        let error =
+            app.open().install_with(&app.staging, NOW, APP_BUILD, &mut Cramped(DISK_RESERVE)).unwrap_err();
+        assert!(matches!(error, InstallError::NoRoom { needed: 3, .. }));
+        assert_eq!(fs::metadata(&target).unwrap().len(), len as u64);
+    }
+    app.open().install_with(&app.staging, NOW, APP_BUILD, &mut Cramped(DISK_RESERVE + 3)).unwrap();
+    for path in paths {
+        assert_eq!(app.open().file(path), Some(Location::Patched(target.clone())));
+    }
+    assert_eq!(fs::read(target).unwrap(), b"new");
+}
+
+#[test]
+fn failed_assembly_and_a_killed_writers_part_do_not_block_retry() {
+    struct FailedSync;
+    impl ReplaceSteps for FailedSync {
+        fn sync_temp(&mut self, _: &File) -> io::Result<()> {
+            Err(io::Error::other("failed sync"))
+        }
+    }
+    impl InstallSteps for FailedSync {
+        fn sync_part(&mut self, part: &File) -> io::Result<()> {
+            self.sync_temp(part)
+        }
+    }
+
+    struct Retry(u64);
+    impl ReplaceSteps for Retry {}
+    impl InstallSteps for Retry {
+        fn free_space(&mut self, dir: &Path) -> io::Result<u64> {
+            Ok(self.0 - u64::from(dir.join("abandoned.spack.part").exists()))
+        }
+    }
+
+    let dir = TestDir::new("retry_space");
+    let (first, next) = (first_release(), second_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &next, 2);
+    assert!(app.open().install_with(&app.staging, NOW, APP_BUILD, &mut FailedSync).is_err());
+    assert!(!listing(&app.root).iter().any(|name| name.ends_with(".part")));
+    fs::write(app.root.join("packs/abandoned.spack.part"), [0]).unwrap();
+    let needed = app.open().bytes_to_install(&next.manifest(2, EXPIRES));
+    app.open().install_with(&app.staging, NOW, APP_BUILD, &mut Retry(needed + DISK_RESERVE)).unwrap();
+    assert_starts_on(&app.open(), &app.shipped, &next, 2);
 }
 
 /// How a fault meets a step.
@@ -1091,6 +1188,42 @@ fn an_install_refuses_what_it_cant_trust_or_finish() {
     assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
 }
 
+#[test]
+fn a_manifest_read_error_cannot_retire_the_installed_release() {
+    let dir = TestDir::new("manifest_unreadable");
+    let (first, second) = (first_release(), second_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().unwrap();
+    let pointer = app.root.join("release.smanifest");
+    let saved = fs::read(&pointer).unwrap();
+    fs::remove_file(&pointer).unwrap();
+    fs::create_dir(&pointer).unwrap();
+    let mut fallback = app.open();
+    assert_eq!(fallback.version(), 1);
+    assert!(matches!(fallback.confirm_launch(), Err(InstallError::Io { .. })));
+    fs::remove_dir(&pointer).unwrap();
+    fs::write(pointer, saved).unwrap();
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+}
+
+#[test]
+fn a_rolled_back_build_skips_a_newer_builds_patch_without_removing_it() {
+    let dir = TestDir::new("app_build");
+    let (first, second) = (first_release(), second_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().unwrap();
+    let minimum = second.manifest(2, EXPIRES).min_app_build;
+    let open =
+        |build| Installation::open_for_build(ShippedDir(app.shipped.clone()), &app.root, &[], build).unwrap();
+    let mut older = open(minimum - 1);
+    assert_eq!(older.version(), 1);
+    older.confirm_launch().unwrap();
+    assert_eq!(older.version(), 1);
+    assert_eq!(open(minimum).version(), 2);
+}
+
 /// The installed patch is the current release only while it's usable; else the app starts on what it
 /// shipped, and the next confirmed launch removes the patch.
 #[test]
@@ -1267,7 +1400,11 @@ fn a_group_asked_of_a_newer_host_is_refused_until_the_release_is_installed() {
     let (first, second) = (voiced(0), voiced(1));
     let app = App::without(&dir, &first, &[GROUP]);
     let host = Host::start(second.host(&second.signed(2, EXPIRES, TRUSTED)));
+    stage(&app.staging, &first, &second, 2);
+    let before = staged_hashes(&app.staging);
+    assert!(!before.0.is_empty());
     let refused = app.download(&host, Some(GROUP), None);
+    assert_eq!(staged_hashes(&app.staging), before);
     assert!(
         matches!(refused, Err(DownloadError::NewerFirst { installed: 1, offered: 2, .. })),
         "{refused:?}"
@@ -1289,6 +1426,65 @@ fn a_group_asked_of_a_newer_host_is_refused_until_the_release_is_installed() {
     let installed = app.open();
     assert!(installed.holds(GROUP));
     assert_starts_on(&installed, &app.shipped, &second, 2);
+}
+
+#[test]
+fn stale_writers_cannot_replace_a_newer_release_or_change_its_groups() {
+    let dir = TestDir::new("stale_writers");
+    let (first, next) = (voiced(0), voiced(1));
+    let app = App::without(&dir, &first, &[GROUP]);
+    stage_group(&app.staging, &first, 1, GROUP);
+    app.open().install_group(&app.staging, GROUP).unwrap();
+    let (mut patch, mut group, mut delete) = (app.open(), app.open(), app.open());
+    let older = dir.join("older");
+    stage(&older, &first, &next, 2);
+    let voice = dir.join("voice");
+    stage_group(&voice, &first, 1, GROUP);
+
+    stage(&app.staging, &first, &next, 3);
+    app.install().unwrap();
+    assert!(matches!(
+        patch.install(&older, NOW, APP_BUILD),
+        Err(InstallError::Refused(ManifestError::NotNewer { installed: 3, offered: 2 }))
+    ));
+    assert!(matches!(
+        group.install_group(&voice, GROUP),
+        Err(InstallError::GroupOfAnotherRelease { staged: 1, current: 3, .. })
+    ));
+    assert!(matches!(
+        delete.delete_group(GROUP),
+        Err(InstallError::ReleaseChanged { expected: 1, current: 3 })
+    ));
+    assert!(app.open().holds(GROUP));
+    assert_starts_on(&app.open(), &app.shipped, &next, 3);
+
+    let pointer = app.root.join("release.smanifest");
+    fs::write(&pointer, b"broken").unwrap();
+    assert!(matches!(patch.install(&older, NOW, APP_BUILD), Err(InstallError::Refresh(_))));
+    assert!(matches!(group.install_group(&voice, GROUP), Err(InstallError::Refresh(_))));
+    assert_eq!(fs::read(pointer).unwrap(), b"broken");
+}
+
+#[test]
+fn a_short_bundled_part_neither_claims_a_group_nor_displaces_its_download() {
+    let dir = TestDir::new("short_bundled_group");
+    let first = voiced(0);
+    let app = App::without(&dir, &first, &[GROUP]);
+    let part = app.shipped.join("vo_ja.1.spack");
+    for bytes in [0, 17] {
+        fs::write(&part, vec![0; bytes]).unwrap();
+        let mut installation = app.open();
+        assert!(!installation.holds(GROUP));
+        installation.installed().expect("required packs still plan");
+        stage_group(&app.staging, &first, 1, GROUP);
+        installation.install_group(&app.staging, GROUP).unwrap();
+        let mut reopened = app.open();
+        assert!(reopened.holds(GROUP));
+        assert!(matches!(reopened.pack("vo_ja.1"), Some(Location::Patched(_))));
+        reopened.confirm_launch().unwrap();
+        assert!(app.open().installed().unwrap().holds(GROUP));
+        reopened.delete_group(GROUP).unwrap();
+    }
 }
 
 /// A patch updates the groups an install holds and skips one it doesn't, which the release's install never
@@ -1395,6 +1591,10 @@ fn the_room_check_refuses_a_group_that_wont_fit() {
     assert!(staged_hashes(&app.staging).0.is_empty(), "no block staged");
 
     assert!(matches!(app.download(&host, Some(GROUP), None), Ok(Outcome::Staged(_))));
+    let Some(Location::Patched(part)) = app.open().pack("vo_ja.1") else { panic!("a patched part") };
+    fs::create_dir_all(part.parent().unwrap()).unwrap();
+    fs::write(&part, [0]).unwrap();
+    assert_eq!(app.open().group_bytes_to_install(GROUP), Some(size));
     let error = app
         .open()
         .install_group_with(&app.staging, GROUP, &mut Cramped(DISK_RESERVE + size - 1))
@@ -1506,6 +1706,12 @@ fn a_fault_at_every_step_of_a_delete_leaves_the_group_held_or_gone() {
             let _ = fs::remove_dir_all(&app.root);
         }
     }
+    // A missing second part doesn't flush the first removal again.
+    let Some(Location::Patched(part)) = template.open().pack("vo_ja.1") else { panic!("a patched part") };
+    fs::remove_file(part).unwrap();
+    let (_, result, steps) = run(0, Fault::Fail);
+    assert!(matches!(result, Ok(Ok(GroupOutcome::Deleted { removed: 1, .. }))));
+    assert_eq!(steps.count, total, "two removal attempts and two flushes");
     println!("deleting a group of two parts: {total} steps, each failed and died at");
 }
 

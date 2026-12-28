@@ -8,8 +8,10 @@
 //! one rule, as a zone's loop: still streamed, not decoded whole.
 //!
 //! It needs a `dev` build, a GPU and cooked content: `cargo xtask content`, then
-//! `cargo test -p sapphire_sandbox --features dev --test audio_link -- --ignored`. Unix only, as `live_tuning`.
-#![cfg(all(feature = "dev", unix))]
+//! `cargo test -p sapphire_sandbox --features dev --test audio_link -- --ignored`.
+#![cfg(feature = "dev")]
+
+mod serve;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,6 +62,8 @@ impl App {
             .env("SAPPHIRE_LOG", "info")
             .env_remove("RUST_LOG")
             .env("SAPPHIRE_CONTENT_DIR", workspace.join("target/content/desktop"))
+            .arg("--quit-on-stdin-eof")
+            .stdin(Stdio::piped())
             .stdout(file.try_clone().expect("the log"))
             .stderr(Stdio::from(file))
             .spawn()
@@ -114,8 +118,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        serve::stop(&mut self.child, &self.log);
         // The address goes with the app; its log stays for a failure to show.
         let _ = fs::remove_file(&self.said);
     }

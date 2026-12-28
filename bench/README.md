@@ -24,7 +24,7 @@ cook `content/` alone; `bench/` sits beside it, never in it.
 | `district/` | M5 B2 | `district.ron`: the streets, building variants, props, lanterns, dressing and look, and each preset's scale. `district_day.ron`: its midday, dusk and night keys (the midday key since M6 B4). The generator also writes the zone a probe grid (`district.probes.ron`) and reflection probes along the avenues and over the plaza (M6 B4). `prefabs/`: the props, from parametric shapes and builtins. `surfaces/`: procedural texture specs (`.ptex.ron`), the families the texture sets are varied from. The plaza's fight is code (`sapphire_synthetic_zone::district`), and so is what a body meets (M5 B5): the ground and a box a block, the same at every preset, which the generator writes as `district.colliders.ron` |
 | `cast/` | M5 B3 | `cast.ron`: each figure and what each preset makes of it. `figures/`: figure specs (the hero, an enemy, six ambient figures), built as `tools/figures/` specs are |
 | `trees/` | M6 G6a | `trees.ron`: the species and each preset's leaf atlas size. `species/`: a spec each (`.tree.ron`, `sapphire_pipeline::tree`) for a broadleaf, a blossom, a conifer and a willow, each grown at three ages by space colonization, with a leaf atlas painted in brush strokes: the trees the nature zone's forest places (M6 G2b) |
-| `cover/` | M6 G6b | `cover.ron`: the species and each preset's atlas size. `species/`: a spec each (`.cover.ron`, `sapphire_pipeline::tree::cover`) for a bush (grown as the trees are), a fern (fronds along their curves), two flowers (the daisy and the starflower), two grass clumps of opaque blades (meadow and tall), rocks cut from planes and outcrops, rock masses of 4 to 20 m the nature zone stands itself (M6 W22), the plants with atlases painted in the trees' brush strokes: the ground cover the nature zone's foliage places (M6 G2b) |
+| `cover/` | M6 G6b | [Cover manifest](cover/cover.ron) with the species and each preset’s atlas size. `species/`: a spec each (`.cover.ron`, `sapphire_pipeline::tree::cover`) for a bush (grown as the trees are), a fern (fronds along their curves), two flowers (the daisy and the starflower), two grass clumps of opaque blades (meadow and tall), a hanging vine, rocks cut from planes and outcrops, rock masses of 4 to 20 m the nature zone stands itself (M6 W22), the plants with atlases painted in the trees' brush strokes: the ground cover the nature zone's foliage places (M6 G2b) |
 | `nature/` | M6 W1 | `nature.ron`: the nature zone, 2,048 × 1,280 m of terrain cells on value-noise hills, its named areas (the forest block, the coast, the cave and the pit at its mound's foot, the valley, the frozen pond; since M6 W22 the land's rim of hills at the edge, the falls' cliff, the valley's terraces and the coast's two points, its rocks and outcrops, and a far ring of ranges and islands past the edge, `ring/`, in the backdrop; the forest block's trees, cover and grass are its foliage document's since G2b, `forest.foliage.ron`, which the scatter cook places), the meadow's trees each preset scatters, the cover its grass grows by (the foliage document's `meadow` layer, M6 G11), its walks, its look and probes. `nature_day.ron` and `nature.weather.ron`: its keys (M6 W20's sunrise, morning, midday, afternoon and golden hour, Y9's 07:00 morning, and the district's dusk and night) and the weather states its plan picks from (rain from 19:00). `surfaces/`: its five grounds. Its lake, river, frozen pond and the clearing's fight are code's, `sapphire_synthetic_zone::nature`, as the district's are |
 | `kinds.ron` | M5 C12b | The shipped kinds a preset makes again at spec §3.4's rows, from their specs in `tools/figures/`: see "The kinds", below |
 
@@ -36,8 +36,8 @@ The presets:
 
 | Preset | District | Cast | Trees | Cover | Nature |
 |---|---|---|---|---|---|
-| `ci` | 4 × 4 cells (the plaza and a ring of twelve blocks): 95 buildings of the 40 variants, 1,565 props, 133 lights, 4 texture sets at 256 texels | a small hero, an enemy and two ambient figures, maps at 256 texels | four species at three ages, atlases at 512 texels | seven species, eleven models, atlases at 256 texels | 640 terrain cells, a tree to each 24 m square of the forest, in groves, and 48 m of the meadow, grounds at 256 texels |
-| `budget` | 8 × 8 cells, 256 m square: 469 buildings of 40 variants, 6,943 props, 518 lights, 160 texture sets at 2048 texels: 2.5 GiB of maps on desktop, the texture pool. A desktop cell draws 13 of them, not 16 (M5 B7), so the tour's worst frame sits at spec §3.4's 2,500 main draws | three heroes at spec §3.4's hero row, three enemies at 8,000 triangles, six ambient figures sharing a skeleton | the same twelve trees, atlases at 1024 texels (512 on the phones) | the same eleven models, atlases at 512 texels (256 on the phones) | the same cells, a tree to each 12 m and 32 m square, grounds at 1024 texels (512 on the phones) |
+| `ci` | 4 × 4 cells (the plaza and a ring of twelve blocks): 95 buildings of the 40 variants, 1,565 props, 133 lights, 4 texture sets at 256 texels | a small hero, an enemy and two ambient figures, maps at 256 texels | four species at three ages, atlases at 512 texels | [nine species](cover/cover.ron), atlases at 256 texels | 640 terrain cells, a tree to each 24 m square of the forest, in groves, and 48 m of the meadow, grounds at 256 texels |
+| `budget` | 8 × 8 cells, 256 m square: 469 buildings of 40 variants, 6,943 props, 518 lights, 160 texture sets at 2048 texels: 2.5 GiB of maps on desktop, the texture pool. A desktop cell draws 13 of them, not 16 (M5 B7), so the tour's worst frame sits at spec §3.4's 2,500 main draws | three heroes at spec §3.4's hero row, three enemies at 8,000 triangles, six ambient figures sharing a skeleton | the same twelve trees, atlases at 1024 texels (512 on the phones) | the same nine species, atlases at 512 texels (256 on the phones) | the same cells, a tree to each 12 m and 32 m square, grounds at 1024 texels (512 on the phones) |
 | `double` | the budget's district at 320 texture sets: twice the pool | the budget's | the budget's | the budget's | the budget's |
 
 To open the district after a cook, a `dev` sandbox reads the shipped packs and the district's pack side by
@@ -110,14 +110,13 @@ The `ci` preset is what CI holds at scale, through a shipping sandbox. `cargo xt
 `target/bench/ci/with-content/desktop/`: the shipped cook's files, linked, with `zone_district.spack` beside
 them and a release manifest naming both (`sapphire_pipeline manifest`). The golden jobs bundle that folder, so:
 
-- **Every pull request** draws three district goldens (`zone-district-street-dusk`, `zone-district-plaza-night`,
-  `zone-district-plaza-phone` in `tests/golden/scenes.ron`), and the cooks-agree jobs hold the district's
-  pack to the same bytes on Linux, Windows and macOS as they hold the shipped packs.
-- **Every night** (and on a dispatch of CI), the scale lane walks the tour at each tier's settings, dusk and
-  night, and the nature zone's walk at dusk (M6 W1), a job each, and holds what each walk counted to `tests/counts/district-ci.txt` (`cargo xtask
-  counts`; `docs/development-iteration.md` says what to run when a count moves). The phone tiers' walks read
-  the mobile pair, which `--with-content --cook mobile` puts in `target/bench/ci/with-content/mobile/` and
-  those runs alone cook and bundle (M5 Z3).
+- **Every pull request** covers the district images selected by zone below. The cooks-agree jobs compare
+  the district pack with the same byte checks as the shipped packs.
+- **Scale counts** follow the [CI walk matrix](../.github/workflows/ci.yml). On every PR and push to main
+  lavapipe runs the four desktop district walks, two dusk nature walks and the moonlit Desktop-High walk.
+  Scheduled and manual runs add `nature-all-desktop-low-dusk`. Compare [the table](../tests/counts/district-ci.txt)
+  plus the [lavapipe differences](../tests/counts/district-ci-vulkan-lavapipe.txt), including field residency
+  on the moonlit walk. Phone tiers use the mobile cook on an ASTC-capable adapter.
 
 The `ci` cook took 19 s on the M5 (cold cache, under a load of about 20): 158 assets into a 10.8 MB
 `zone_district.spack` and a 1.2 MB `shared.spack` of the cast, which no test mounts.
@@ -125,13 +124,14 @@ The `ci` cook took 19 s on the M5 (cold cache, under a load of about 20): 158 as
 **A deliberate change to the generator or to `bench/`** moves, in the same change:
 
 1. the pipeline's pinned digests (`the_ci_preset_generates_the_same_bytes_on_every_machine`), and the
-   `sources:` digest in the counts table's header, which `cargo xtask counts` checks;
-2. the counts: `cargo xtask counts --update` on any machine, since every row it holds is exact and none depends on
-   the GPU (two Metal runs agree; that lavapipe agrees is the first nightly's to show), then read the diff
-   and say why each row moved;
-3. the three district goldens on all three backends, nine images: Metal here with `cargo xtask golden --update
-   --scene <name>` once for each, then lavapipe's and WARP's from the pull request's first CI run, as a new
-   scene's are taken (`tests/golden/scenes.ron`'s header).
+   `sources:` digest in the counts table's header, which `cargo xtask counts` checks.
+2. the counts. Run `cargo xtask counts --update` on Metal. Review changes to the Metal table and lavapipe differences separately.
+   Explain every changed row.
+3. all affected golden images. From the repository root run
+   `cargo run --locked -p sapphire_testkit --example zone_scenes -- district`. This resolves each scene’s
+   `--zone` argument including arrivals such as `district:plaza_arrive`. It currently lists 15 scenes.
+   Review desktop cooks on Metal, lavapipe and WARP, and the mobile cook on Metal. Follow the
+   [scene review procedure](../tests/golden/scenes.ron).
 
 ## At scale (M5 Z1)
 

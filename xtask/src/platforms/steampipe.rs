@@ -16,6 +16,9 @@
 //! they're Valve's examples, and every script says so. Nothing uploads: that's
 //! `steamcmd +login <account> +run_app_build <app build> +quit`, the maintainer's (m4-plan §7).
 //!
+//! The content release metadata must agree across platforms. Each package's cook and notices must
+//! still match its own `depot_content` inventory from packaging, including each file's bytes.
+//!
 //! **Read back** (M4 S7): once written, the scripts are read as SteamPipe reads them ([`check`]): the app
 //! build's ID, content root and depots, each depot's ID and mapping, the mapped folder's files against
 //! `depots.txt`, and each launch option's executable in its depot. `--all` also fails unless all three
@@ -24,6 +27,7 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context as _, bail, ensure};
 use serde::Deserialize;
@@ -110,6 +114,7 @@ struct Package {
     build_id: String,
     commit: String,
     dev: bool,
+    release: serde_json::Value,
 }
 
 impl Package {
@@ -131,6 +136,7 @@ impl Package {
             build_id: field("/build/id")?,
             commit: field("/build/commit")?,
             dev: field("/build/kind")? == "dev",
+            release: json["release"].clone(),
         };
         ensure!(
             package.platform == platform,
@@ -141,12 +147,18 @@ impl Package {
         ensure!(
             !package.app_path.is_empty()
                 && !package.app_path.contains(['/', '\\'])
-                && package.app_path != "..",
+                && !matches!(package.app_path.as_str(), "." | ".."),
             "{} names app_path {:?}, which isn't a name in the package",
             path.display(),
             package.app_path
         );
         ensure!(dir.join(&package.app_path).is_dir(), "{} has no {}", dir.display(), package.app_path);
+        ensure!(package.release["signed"].is_boolean(), "{} lacks a release mode", path.display());
+        let content = inventory(&dir.join(&package.app_path), platform)?;
+        ensure!(
+            json["depot_content"] == content,
+            "the {platform} depot's content or notices differ from its package inventory. Rebuild or restore the package"
+        );
         Ok(package)
     }
 
@@ -168,7 +180,10 @@ impl Package {
 /// Writes `<packages>/steam/` from the desktop packages there, reads it back ([`check`]) and returns its path
 /// and what the check found. With `all`, a missing desktop is an error rather than a warning.
 pub fn steampipe(packages: &Path, all: bool) -> anyhow::Result<(PathBuf, String)> {
-    let ids = Ids::load()?;
+    write_scripts(packages, all, Ids::load()?)
+}
+
+fn write_scripts(packages: &Path, all: bool, ids: Ids) -> anyhow::Result<(PathBuf, String)> {
     let mut found = Vec::new();
     for platform in PLATFORMS {
         let dir = packages.join(platform);
@@ -204,6 +219,12 @@ pub fn steampipe(packages: &Path, all: bool) -> anyhow::Result<(PathBuf, String)
             first.platform,
             first.build_id,
             first.commit
+        );
+        ensure!(
+            package.release == first.release,
+            "the {} and {} depots have different content release metadata",
+            first.platform,
+            package.platform
         );
     }
     if first.dev {
@@ -488,6 +509,34 @@ fn layouts(ids: &Ids, found: &[(Package, Vec<(String, u64)>)]) -> String {
     text
 }
 
+/// Package-time evidence for this platform's cook and notices. Hash the transferred bytes
+/// with Git's blob format, without filters or writes. A different host may cook different bytes.
+pub(super) fn inventory(app: &Path, platform: &str) -> anyhow::Result<serde_json::Value> {
+    let root = if platform == "macos" { app.join("Contents/Resources") } else { app.to_owned() };
+    let mut files = Vec::new();
+    walk(&root.join("content"), "content", &mut files)?;
+    let mut paths = vec![super::notices::FILE.to_owned()];
+    paths.extend(files.into_iter().map(|(path, _)| path));
+    paths.sort();
+    for required in ["content/release.smanifest", "content/shared.spack"] {
+        ensure!(paths.iter().any(|path| path == required), "the {platform} depot lacks {required}");
+    }
+    let mut inventory = serde_json::Map::new();
+    // Keep even a large cook within Windows' command-line limit.
+    for chunk in paths.chunks(32) {
+        let hashes = workspace::output(
+            Command::new("git")
+                .args(["hash-object", "--no-filters", "--"])
+                .args(chunk.iter().map(|name| root.join(name))),
+        )?;
+        ensure!(hashes.lines().count() == chunk.len(), "incomplete {platform} depot inventory");
+        for (file, hash) in chunk.iter().zip(hashes.lines()) {
+            inventory.insert(file.clone(), hash.into());
+        }
+    }
+    Ok(serde_json::Value::Object(inventory))
+}
+
 /// Every file under a package's app, as `<app path>/<path>` with forward slashes, sorted, with its size.
 fn files_of(dir: &Path, package: &Package) -> anyhow::Result<Vec<(String, u64)>> {
     let mut files = Vec::new();
@@ -520,10 +569,12 @@ mod tests {
         "placeholder = true\napp-id = 1000\n[depots]\nwindows = 1001\nlinux = 1002\nmacos = 1003\n";
 
     #[test]
-    fn the_committed_ids_are_marked_placeholders() {
-        let ids = Ids::load().unwrap();
-        assert!(ids.placeholder, "until the maintainer chooses, {IDS_FILE} holds placeholders");
-        assert_eq!(ids.app_id, PLACEHOLDER_APP);
+    fn the_committed_ids_are_valid() {
+        Ids::load().unwrap();
+    }
+
+    fn fixture_steampipe(dir: &Path, all: bool) -> anyhow::Result<(PathBuf, String)> {
+        write_scripts(dir, all, Ids::parse(PLACEHOLDERS)?)
     }
 
     #[test]
@@ -548,8 +599,11 @@ mod tests {
             let app_path = if *platform == "macos" { "SapphireGame.app" } else { "SapphireGame" };
             let package = dir.join(platform);
             let app = package.join(app_path);
-            fs::create_dir_all(app.join("content")).unwrap();
-            fs::write(app.join("content/shared.spack"), [0u8; 10]).unwrap();
+            let root = if *platform == "macos" { app.join("Contents/Resources") } else { app.clone() };
+            fs::create_dir_all(root.join("content")).unwrap();
+            fs::write(root.join("NOTICES.txt"), "n").unwrap();
+            fs::write(root.join("content/release.smanifest"), "m").unwrap();
+            fs::write(root.join("content/shared.spack"), [platform.as_bytes()[0]; 10]).unwrap();
             let exe = match *platform {
                 "windows" => "game_app.exe",
                 "macos" => "Contents/MacOS/game_app",
@@ -564,6 +618,8 @@ mod tests {
                 "platform": platform,
                 "build": { "id": "0.1.0+1188", "kind": "release", "commit": commit, "number": 1188 },
                 "app_path": app_path,
+                "release": { "signed": false },
+                "depot_content": inventory(&app, platform).unwrap(),
             });
             fs::write(package.join("package.json"), json.to_string()).unwrap();
         }
@@ -573,14 +629,14 @@ mod tests {
     #[test]
     fn writes_an_app_build_and_a_depot_for_each_package() {
         let dir = packages("all", &PLATFORMS, "1a2b3c4d5e6f7a8b");
-        let (out, checked) = steampipe(&dir, true).unwrap();
+        let (out, checked) = fixture_steampipe(&dir, true).unwrap();
         assert_eq!(
             checked,
-            "depot_build_1001.vdf: Depot 1001 (windows): windows/SapphireGame as ., 2 files, 14 bytes\n  \
+            "depot_build_1001.vdf: Depot 1001 (windows): windows/SapphireGame as ., 4 files, 16 bytes\n  \
              launches SapphireGame/game_app.exe\n\
-             depot_build_1002.vdf: Depot 1002 (linux): linux/SapphireGame as ., 2 files, 14 bytes\n  \
+             depot_build_1002.vdf: Depot 1002 (linux): linux/SapphireGame as ., 4 files, 16 bytes\n  \
              launches SapphireGame/game_app\n\
-             depot_build_1003.vdf: Depot 1003 (macos): macos/SapphireGame.app as SapphireGame.app, 2 files, 14 bytes\n  \
+             depot_build_1003.vdf: Depot 1003 (macos): macos/SapphireGame.app as SapphireGame.app, 4 files, 16 bytes\n  \
              launches SapphireGame.app/Contents/MacOS/game_app\n"
         );
         let app = fs::read_to_string(out.join("app_build_1000.vdf")).unwrap();
@@ -601,10 +657,35 @@ mod tests {
         assert!(macos.contains("\"LocalPath\" \"macos/SapphireGame.app/*\""), "{macos}");
         assert!(macos.contains("\"DepotPath\" \"SapphireGame.app\""), "{macos}");
         let layouts = fs::read_to_string(out.join("depots.txt")).unwrap();
-        assert!(layouts.contains("Depot 1001 (windows): windows/SapphireGame as ., 2 files, 14 bytes\nLaunch option: game_app.exe\n"), "{layouts}");
+        assert!(layouts.contains("Depot 1001 (windows): windows/SapphireGame as ., 4 files, 16 bytes\nLaunch option: game_app.exe\n"), "{layouts}");
         assert!(layouts.contains("Launch option: SapphireGame.app\n"), "{layouts}");
         assert!(layouts.contains("Launch option: game_app\n"), "{layouts}");
         assert!(!layouts.contains("symbols"), "symbols never go in a depot: {layouts}");
+
+        let chosen = "app-id = 3412340\n[depots]\nwindows = 3412341\nlinux = 3412342\nmacos = 3412343\n";
+        let (out, checked) = write_scripts(&dir, true, Ids::parse(chosen).unwrap()).unwrap();
+        assert!(checked.contains("Depot 3412341 (windows)"));
+        let app = fs::read_to_string(out.join("app_build_3412340.vdf")).unwrap();
+        assert!(!app.contains("PLACEHOLDER"), "{app}");
+        workspace::remove_dir_if_exists(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_depot_must_match_its_original_cook_and_the_other_depots_release() {
+        let dir = packages("transfer", &PLATFORMS, "abc123");
+        let linux = dir.join("linux");
+        let pack = linux.join("SapphireGame/content/shared.spack");
+        let bytes = fs::read(&pack).unwrap();
+        fs::remove_file(&pack).unwrap();
+        assert!(fixture_steampipe(&dir, true).unwrap_err().to_string().contains("shared.spack"));
+        fs::write(&pack, vec![0u8; bytes.len()]).unwrap();
+        assert!(fixture_steampipe(&dir, true).unwrap_err().to_string().contains("inventory"));
+        fs::write(&pack, bytes).unwrap();
+        let path = linux.join("package.json");
+        let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        json["release"] = serde_json::json!({ "signed": true, "version": 7 });
+        fs::write(path, json.to_string()).unwrap();
+        assert!(fixture_steampipe(&dir, true).unwrap_err().to_string().contains("release metadata"));
         workspace::remove_dir_if_exists(&dir).unwrap();
     }
 
@@ -614,19 +695,20 @@ mod tests {
         let mac = dir.join("macos/package.json");
         let text = fs::read_to_string(&mac).unwrap().replace("1a2b3c4d5e6f7a8b", "ffffffffffffffff");
         fs::write(&mac, text).unwrap();
-        assert!(steampipe(&dir, false).unwrap_err().to_string().contains("one build"));
+        assert!(fixture_steampipe(&dir, false).unwrap_err().to_string().contains("one build"));
         workspace::remove_dir_if_exists(&dir).unwrap();
 
         // A missing desktop is left out, with a warning, unless all are wanted; none at all is an error.
         let dir = packages("some", &["windows", "macos"], "1a2b3c4d5e6f7a8b");
-        let app = fs::read_to_string(steampipe(&dir, false).unwrap().0.join("app_build_1000.vdf")).unwrap();
+        let app =
+            fs::read_to_string(fixture_steampipe(&dir, false).unwrap().0.join("app_build_1000.vdf")).unwrap();
         assert!(app.contains("\"1001\"") && app.contains("\"1003\"") && !app.contains("\"1002\""), "{app}");
-        let error = steampipe(&dir, true).unwrap_err().to_string();
+        let error = fixture_steampipe(&dir, true).unwrap_err().to_string();
         assert!(error.starts_with("no linux package in") && error.contains("--all"), "{error}");
         workspace::remove_dir_if_exists(&dir).unwrap();
         let empty = packages("none", &[], "x");
         fs::create_dir_all(&empty).unwrap();
-        assert!(steampipe(&empty, false).unwrap_err().to_string().contains("no desktop package"));
+        assert!(fixture_steampipe(&empty, false).unwrap_err().to_string().contains("no desktop package"));
         workspace::remove_dir_if_exists(&empty).unwrap();
     }
 
@@ -635,8 +717,8 @@ mod tests {
     #[test]
     fn the_scripts_are_read_back_as_steampipe_reads_them() {
         let dir = packages("check", &PLATFORMS, "1a2b3c4d5e6f7a8b");
-        let (out, _) = steampipe(&dir, true).unwrap();
-        let ids = Ids::load().unwrap();
+        let (out, _) = fixture_steampipe(&dir, true).unwrap();
+        let ids = Ids::parse(PLACEHOLDERS).unwrap();
         let found: Vec<_> = PLATFORMS
             .iter()
             .map(|platform| {
@@ -668,7 +750,7 @@ mod tests {
         fs::write(&app, &text).unwrap();
 
         fs::remove_file(dir.join("linux/SapphireGame/game_app")).unwrap();
-        let error = format!("{:#}", steampipe(&dir, true).unwrap_err());
+        let error = format!("{:#}", fixture_steampipe(&dir, true).unwrap_err());
         assert!(error.contains("needs SapphireGame/game_app, which the depot doesn't hold"), "{error}");
         workspace::remove_dir_if_exists(&dir).unwrap();
 

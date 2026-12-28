@@ -53,6 +53,13 @@ pub enum DocumentError {
     Write(#[from] ron::Error),
 }
 
+/// The one-based line and column and the trimmed source line for a document parse error.
+pub fn parse_location<'a>(text: &'a str, error: &SpannedError) -> (usize, usize, &'a str) {
+    let start = error.span.start;
+    let quoted = text.lines().nth(start.line.saturating_sub(1)).unwrap_or_default().trim();
+    (start.line, start.col, quoted)
+}
+
 impl From<VersionError<SpannedError>> for DocumentError {
     fn from(error: VersionError<SpannedError>) -> Self {
         match error {
@@ -288,8 +295,10 @@ mod tests {
         let Err(DocumentError::Parse(error)) = from_ron::<Fog>(text) else {
             panic!("expected a parse error")
         };
-        assert_eq!(error.span.start.line, 5, "{error}");
-        assert!(error.span.start.col > 9, "{error}");
+        let (line, column, quoted) = parse_location(text, &error);
+        assert_eq!(line, 5, "{error}");
+        assert!(column > 9, "{error}");
+        assert_eq!(quoted, r#"density: "thick","#);
     }
 
     #[test]

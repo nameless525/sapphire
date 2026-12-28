@@ -146,6 +146,7 @@ pub(crate) struct RaiseStager {
     remapped: mpsc::Receiver<wgpu::Buffer>,
     written_to: mpsc::Sender<Written>,
     written: mpsc::Receiver<Written>,
+    pause_next: Option<Arc<gate::Gate>>,
 }
 
 impl RaiseStager {
@@ -169,7 +170,12 @@ impl RaiseStager {
             remapped,
             written_to,
             written,
+            pause_next: None,
         }
+    }
+
+    pub(crate) fn pause_next(&mut self) -> gate::Closed {
+        gate::close(&mut self.pause_next)
     }
 
     /// Hands `data`, the levels `levels` places, to an IO worker to write into staging, for the raise of texture
@@ -213,6 +219,7 @@ impl RaiseStager {
             lost: Arc::clone(&self.lost),
             cancel: Arc::clone(&cancel),
             made: Arc::clone(&self.made),
+            pause: self.pause_next.take(),
             buffer,
             size: staged,
             levels: levels.clone(),
@@ -400,6 +407,7 @@ impl RaiseStager {
 
 /// A worker's part of a raise: its levels written into a mapped buffer.
 struct Job {
+    pause: Option<Arc<gate::Gate>>,
     device: wgpu::Device,
     lost: Arc<AtomicBool>,
     /// Set when its raise is cancelled, and the stager's count of the buffers made.
@@ -437,7 +445,9 @@ impl Job {
         });
         {
             let mut mapped = buffer.slice(..self.size).get_mapped_range_mut().ok()?;
-            gate::pass();
+            if let Some(gate) = &self.pause {
+                gate::pass(gate);
+            }
             for (level, data) in self.levels.iter().zip(&self.data) {
                 if cancelled() {
                     break;
@@ -454,24 +464,18 @@ fn buffer_size(staged: u64) -> u64 {
     staged.max(STAGING_SIZE).next_power_of_two()
 }
 
-/// A latch a test closes to hold every staging worker mid-write, its buffer mapped, until it opens it again (M6 J4's
-/// lost-device test), so a loss lands while a worker writes for certain. Nothing else closes it; open, it costs a
-/// worker one atomic load.
+/// Hold a single staging write with its buffer mapped for the lost-device tests.
 #[doc(hidden)]
 pub mod gate {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::time::Duration;
-
-    static CLOSED: AtomicBool = AtomicBool::new(false);
-    static GATE: Mutex<Option<Arc<Gate>>> = Mutex::new(None);
 
     /// The longest [`Closed::wait_reached`] waits for a worker before it fails the test.
     const REACH_BOUND: Duration = Duration::from_secs(30);
 
     /// The latch: whether a worker has reached it, and whether it's open.
     #[derive(Debug, Default)]
-    pub struct Gate {
+    pub(crate) struct Gate {
         state: Mutex<(bool, bool)>,
         changed: Condvar,
     }
@@ -481,12 +485,9 @@ pub mod gate {
     #[derive(Debug)]
     pub struct Closed(Arc<Gate>);
 
-    /// Closes the latch: every staging worker from now on waits at it, mapped, until the guard opens it.
-    #[must_use = "the latch opens when the guard drops"]
-    pub fn close() -> Closed {
+    pub(super) fn close(next: &mut Option<Arc<Gate>>) -> Closed {
         let gate = Arc::new(Gate::default());
-        *GATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&gate));
-        CLOSED.store(true, Ordering::Release);
+        *next = Some(Arc::clone(&gate));
         Closed(gate)
     }
 
@@ -512,19 +513,13 @@ pub mod gate {
 
     impl Drop for Closed {
         fn drop(&mut self) {
-            CLOSED.store(false, Ordering::Release);
-            *GATE.lock().unwrap_or_else(PoisonError::into_inner) = None;
             self.0.state.lock().unwrap_or_else(PoisonError::into_inner).1 = true;
             self.0.changed.notify_all();
         }
     }
 
     /// A worker's pass: held while the latch is closed.
-    pub(crate) fn pass() {
-        if !CLOSED.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(gate) = GATE.lock().unwrap_or_else(PoisonError::into_inner).clone() else { return };
+    pub(super) fn pass(gate: &Gate) {
         let mut state = gate.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.0 = true;
         gate.changed.notify_all();

@@ -23,6 +23,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::hash::{BuildHasher as _, RandomState};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -88,9 +89,8 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let task = if options.release { GradleTask::AssembleProfile } else { GradleTask::AssembleDebug };
     let build_dir = build_dir(&super::bundle_dir(Platform::Android), app, &options.features);
     let gradle = Gradle { sdk: &sdk, ndk: &ndk, build_dir: &build_dir };
-    let assets = Assets { content: content.dir(), notices: &notices };
-    let built = gradle.build(app, version::development_number(), &library, &assets, task)?;
-    drop(content);
+    let assets = Assets { content, notices: &notices };
+    let built = gradle.build(app, version::development_number(), &library, assets, task)?;
     let apk = claim.staging(&format!("{}.apk", app.bundle_name))?;
     fs::copy(&built, &apk).with_context(|| format!("failed to copy {}", built.display()))?;
     claim.publish(&apk)
@@ -142,8 +142,8 @@ pub fn package(
     let library = build_library(app, &ndk, BuildProfile::Shipping, &[], env)?;
     let notices = notices::for_build(app, Some(TARGET), &[])?;
     let gradle = Gradle { sdk: &sdk, ndk: &ndk, build_dir: work_dir };
-    let assets = Assets { content, notices: &notices };
-    let aab = gradle.build(app, build, &library, &assets, GradleTask::BundleRelease)?;
+    let assets = Assets { content: PhoneContent::Given(content.to_owned()), notices: &notices };
+    let aab = gradle.build(app, build, &library, assets, GradleTask::BundleRelease)?;
     let tools = aab::Tools::locate(&sdk, &gradle.dir().join(BUNDLETOOL_CLASSPATH))?;
     let expected = aab::Expected {
         package: &app.bundle_id,
@@ -156,7 +156,8 @@ pub fn package(
         library: library_file(app),
         key,
     };
-    let checked = aab::check(&aab, &expected, &tools, &work_dir.join("checks"))?;
+    let assets = work_dir.join("gen").join(GradleTask::BundleRelease.variant()).join("assets");
+    let checked = aab::check(&aab, &expected, &tools, &work_dir.join("checks"), &assets)?;
     Ok(Packaged { aab, library, lint: gradle.dir().join(LINT_REPORT), checked })
 }
 
@@ -238,7 +239,7 @@ impl Gradle<'_> {
         app: &App,
         build: u32,
         library: &Path,
-        assets: &Assets<'_>,
+        assets: Assets<'_>,
         task: GradleTask,
     ) -> anyhow::Result<PathBuf> {
         let gen_dir = self.build_dir.join("gen").join(task.variant());
@@ -276,13 +277,13 @@ impl Gradle<'_> {
 /// What an app's `assets/` holds: the cooked content in `content/`, and the notices of what its library
 /// links beside it (M6 X6), the cook's own (the fonts') staying in `content/`.
 struct Assets<'a> {
-    content: &'a Path,
+    content: PhoneContent,
     notices: &'a Notices,
 }
 
 impl Assets<'_> {
-    fn write_into(&self, assets: &Path) -> anyhow::Result<()> {
-        workspace::copy_dir(self.content, &assets.join("content"))?;
+    fn write_into(self, assets: &Path) -> anyhow::Result<()> {
+        workspace::copy_dir(self.content.dir(), &assets.join("content"))?;
         self.notices.write_into(assets)
     }
 }
@@ -383,9 +384,7 @@ pub fn launch(serial: &str, app: &App, args: &[String]) -> anyhow::Result<()> {
 /// cold (M6 X3: the phone session's first reading is the cold warm-up).
 pub fn install_fresh(serial: &str, app: &App, apk: &Path) -> anyhow::Result<()> {
     let adb = Adb { program: adb()?, serial: serial.to_owned() };
-    // Uninstalling fails when it isn't installed.
-    let _ = adb.command().args(["uninstall", &app.bundle_id]).output();
-    workspace::run(adb.command().arg("install").arg(apk))
+    adb.install_fresh(app, apk)
 }
 
 /// Puts `files` in `folder` of `app`'s cache on the device `serial`, through `/data/local/tmp` and `run-as`
@@ -468,7 +467,7 @@ fn ring_size(answer: &str) -> Option<String> {
 
 /// Whether the device `serial` is an emulator, not a phone: its serial, or `ro.kernel.qemu` or `ro.boot.qemu`
 /// (newer emulator images may set only the second), for one reached by a TCP serial.
-pub fn is_emulator(serial: &str) -> anyhow::Result<bool> {
+fn is_emulator(serial: &str) -> anyhow::Result<bool> {
     if serial.starts_with("emulator-") {
         return Ok(true);
     }
@@ -479,6 +478,30 @@ pub fn is_emulator(serial: &str) -> anyhow::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// A TCP address or emulator port can name another device on the next run.
+pub(super) fn session_device(serial: &str) -> anyhow::Result<(bool, String)> {
+    let adb = Adb { program: adb()?, serial: serial.to_owned() };
+    let property = |name: &str| -> anyhow::Result<String> {
+        let value = workspace::output(adb.command().args(["shell", "getprop", name]))?;
+        let value = value.trim();
+        ensure!(!value.is_empty() && value != "unknown", "missing Android session property {name}");
+        Ok(value.to_owned())
+    };
+    let runtime = property("ro.build.fingerprint")?;
+    if !is_emulator(serial)? {
+        return Ok((true, format!("{} {runtime}", property("ro.serialno")?)));
+    }
+    let profile = property("ro.boot.qemu.avd_name").or_else(|_| -> anyhow::Result<String> {
+        let response = workspace::output(adb.command().args(["emu", "avd", "name"]))?;
+        let name = response.lines().next().context("the emulator has no AVD name")?;
+        ensure!(!name.is_empty() && !name.starts_with("KO") && name != "OK", "missing AVD name");
+        Ok(name.to_owned())
+    })?;
+    let size = workspace::output(adb.command().args(["shell", "wm", "size"]))?;
+    let density = workspace::output(adb.command().args(["shell", "wm", "density"]))?;
+    Ok((false, format!("{profile} {runtime} {size} {density}")))
 }
 
 /// Starts `app`'s activity with `args` and follows its logcat to the end ([`follow_logcat`]), giving it up
@@ -492,6 +515,10 @@ fn start_and_follow(
     let component = activity(app).component();
     let mut start = adb.command();
     start_args(&mut start, app, args);
+    // A PID alone can match a previous launch still in logd. The activity echoes this tag
+    // and its PID before SDL starts, so no other process's buffered logs reach the report.
+    let token = format!("{:016x}", RandomState::new().hash_one(adb.serial.as_str()));
+    start.args(["--es", "sapphire.launch", &token]);
     eprintln!("launching {component} on {}", adb.serial);
     // `am` prints its report, errors included, on stdout, and some versions exit 0 on errors.
     let launch = start.stderr(Stdio::inherit()).output().context("failed to run adb")?;
@@ -501,12 +528,22 @@ fn start_and_follow(
 
     let pids = adb.pids(&app.bundle_id).map_err(|why| anyhow!("lost {} during launch: {why}", adb.serial))?;
     let pid = match pids.as_slice() {
-        [pid] => pid,
-        [] => bail!("{} exited during launch; see `adb logcat`", app.bundle_id),
+        [pid] => pid.clone(),
+        [] => {
+            // A short app can have returned before `am start -W` handed back control.
+            let lines =
+                workspace::output(adb.command().args(["logcat", "-d", "-v", "raw", "-s", "Sapphire:I"]))?;
+            launch_pid(&lines, &token).context("the app exited without a launch marker")?.to_owned()
+        }
         _ => bail!("{} runs as several processes ({})", app.bundle_id, pids.join(", ")),
     };
     eprintln!("streaming logcat for pid {pid}; Ctrl-C detaches and leaves the app running");
-    follow_logcat(adb, &app.bundle_id, pid, surface_bound)
+    follow_logcat(adb, &app.bundle_id, &pid, &token, surface_bound)
+}
+
+fn launch_pid<'a>(lines: &'a str, token: &str) -> Option<&'a str> {
+    let prefix = format!("sapphire launch={token} pid=");
+    lines.lines().find_map(|line| line.trim().strip_prefix(&prefix).filter(|pid| pid.parse::<u32>().is_ok()))
 }
 
 /// `am start`'s arguments for `app` with `args`. `-S` stops a running instance first: the activity is
@@ -545,9 +582,7 @@ impl Emulator {
         };
         let mut emulator = Self { adb: Adb { program, serial }, process };
         emulator.adb.wait_for_boot(Some(&mut emulator.process))?;
-        // Uninstalling fails when it isn't installed, which a fresh emulator's state may well be.
-        let _ = emulator.adb.command().args(["uninstall", &app.bundle_id]).output();
-        workspace::run(emulator.adb.command().arg("install").arg(apk))?;
+        emulator.adb.install_fresh(app, apk)?;
         Ok(emulator)
     }
 
@@ -572,8 +607,40 @@ impl Drop for Emulator {
             "the emulator was still up a minute after `emu kill`; killing it (its log: {})",
             log.display()
         );
-        let _ = child.kill();
-        let _ = child.wait();
+        stop_child(child);
+    }
+}
+
+fn stop_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Only for the process started by this run. A reused emulator never passes through here.
+fn register_child(
+    child: &mut Child,
+    log: &Path,
+    attempts: u32,
+    mut discover: impl FnMut() -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<String> {
+    let mut wait = || -> anyhow::Result<String> {
+        for _ in 0..attempts {
+            if let Some(status) = child.try_wait()? {
+                bail!("the emulator exited during startup ({status}); see {}", log.display());
+            }
+            if let Some(serial) = discover()? {
+                return Ok(serial);
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        bail!("the emulator did not reach adb in {attempts} s; see {}", log.display())
+    };
+    match wait() {
+        Ok(serial) => Ok(serial),
+        Err(error) => {
+            stop_child(child);
+            Err(error)
+        }
     }
 }
 
@@ -597,11 +664,18 @@ const CRASH_MARKERS: [&str; 2] = ["Fatal signal", "FATAL EXCEPTION"];
 /// process itself lives on, cached), the process dies, logcat stops, the device drops
 /// (`logcat --pid` would outlive the first two) or, given a `surface_bound`, the main function
 /// hasn't started within it, then judges the run by [`AppLog::outcome`].
-fn follow_logcat(adb: &Adb, package: &str, pid: &str, surface_bound: Option<Duration>) -> anyhow::Result<()> {
+fn follow_logcat(
+    adb: &Adb,
+    package: &str,
+    pid: &str,
+    token: &str,
+    surface_bound: Option<Duration>,
+) -> anyhow::Result<()> {
     follow_logcat_with_timing(
         adb,
         package,
         pid,
+        token,
         LogcatTiming { process_poll: Duration::from_secs(1), drain: Duration::from_secs(1), surface_bound },
     )
 }
@@ -617,6 +691,8 @@ struct LogcatTiming {
 
 /// What the logcat forwarder tells [`follow_logcat`] of.
 enum Seen {
+    /// The activity marked this launch.
+    Launched,
     /// SDL started the app's main function: it had a surface.
     Started,
     /// The app's main function returned.
@@ -640,6 +716,7 @@ fn follow_logcat_with_timing(
     adb: &Adb,
     package: &str,
     pid: &str,
+    token: &str,
     timing: LogcatTiming,
 ) -> anyhow::Result<()> {
     let mut command = adb.command();
@@ -648,11 +725,20 @@ fn follow_logcat_with_timing(
     let mut logcat = command.spawn().context("failed to start adb logcat")?;
     let stdout = logcat.stdout.take().expect("stdout is piped");
     let (seen, seen_rx) = mpsc::channel();
+    let marker = format!("sapphire launch={token} pid={pid}");
     let forward = thread::spawn(move || -> std::io::Result<AppLog> {
         let mut log = AppLog::default();
+        let mut current = false;
         let mut out = std::io::stdout().lock();
         for line in BufReader::new(stdout).lines() {
             let line = line?;
+            if !current {
+                if line.trim_end().ends_with(&marker) {
+                    current = true;
+                    let _ = seen.send(Seen::Launched);
+                }
+                continue;
+            }
             writeln!(out, "{line}")?;
             let started = log.started;
             // The receiver is gone only if the caller already stopped following.
@@ -666,10 +752,15 @@ fn follow_logcat_with_timing(
     });
 
     let clock = Stopwatch::start();
+    let mut launched = false;
     let mut started = false;
     let stop = loop {
         let stop = match seen_rx.recv_timeout(timing.process_poll) {
             Ok(Seen::Returned) => break None,
+            Ok(Seen::Launched) => {
+                launched = true;
+                continue;
+            }
             Ok(Seen::Started) => {
                 started = true;
                 continue;
@@ -680,6 +771,7 @@ fn follow_logcat_with_timing(
                 Process::Unreachable(why) => Stop::DeviceLost(why),
             },
             Err(mpsc::RecvTimeoutError::Timeout) => match adb.process(package, pid) {
+                Process::Running if !launched && clock.elapsed() > SURFACE_BOUND => Stop::NoMarker,
                 Process::Running => match timing.surface_bound {
                     Some(bound) if !started && clock.elapsed() > bound => Stop::NoSurface(bound),
                     _ => continue,
@@ -702,6 +794,8 @@ fn follow_logcat_with_timing(
 /// Why [`follow_logcat`] stopped before the app's main function returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Stop {
+    /// The activity marker never reached the reader.
+    NoMarker,
     /// `pidof` no longer lists the process.
     ProcessGone,
     /// `adb logcat` exited while the process still ran.
@@ -772,6 +866,7 @@ impl AppLog {
             (Stop::DeviceLost(why), _) => {
                 bail!("lost the device while the app ran ({why}); its outcome is unknown")
             }
+            (Stop::NoMarker, _) => bail!("logcat never showed this launch's activity marker"),
             (Stop::NoSurface(bound), _) => Err(NoSurface(bound).into()),
         }
     }
@@ -876,12 +971,17 @@ pub fn adb() -> anyhow::Result<PathBuf> {
 /// The Android SDK: `ANDROID_HOME`, else the deprecated `ANDROID_SDK_ROOT`, else Android
 /// Studio's default location.
 fn sdk_dir() -> anyhow::Result<PathBuf> {
-    let configured = env::var_os("ANDROID_HOME").or_else(|| env::var_os("ANDROID_SDK_ROOT"));
+    let configured = configured_path(env::var_os("ANDROID_HOME"))
+        .or_else(|| configured_path(env::var_os("ANDROID_SDK_ROOT")));
     match configured.map(PathBuf::from).or_else(default_sdk_dir) {
         Some(dir) if dir.is_dir() => Ok(dir),
         Some(dir) => bail!("no Android SDK at {}; set ANDROID_HOME", dir.display()),
         None => bail!("Android SDK not found; set ANDROID_HOME"),
     }
+}
+
+fn configured_path(value: Option<OsString>) -> Option<OsString> {
+    value.filter(|path| !path.as_encoded_bytes().trim_ascii().is_empty())
 }
 
 fn default_sdk_dir() -> Option<PathBuf> {
@@ -916,7 +1016,7 @@ struct Ndk {
 impl Ndk {
     /// `ANDROID_NDK_HOME`, else the newest NDK installed in the SDK.
     fn locate(sdk: &Path) -> anyhow::Result<Self> {
-        let root = match env::var_os("ANDROID_NDK_HOME") {
+        let root = match configured_path(env::var_os("ANDROID_NDK_HOME")) {
             Some(root) => PathBuf::from(root),
             None => {
                 let dir = sdk.join("ndk");
@@ -980,10 +1080,28 @@ impl Ndk {
              include(\"{}\")\n",
             ndk_file.display().to_string().replace('\\', "/")
         );
-        let path = super::bundle_dir(Platform::Android).join("cmake/android.toolchain.cmake");
-        if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-            fs::create_dir_all(path.parent().expect("the path has a parent"))?;
-            fs::write(&path, text).with_context(|| format!("failed to write {}", path.display()))?;
+        Self::publish_toolchain(&super::bundle_dir(Platform::Android).join("cmake"), &text)
+    }
+
+    /// A package and a dev build have separate locks and can use different NDKs.
+    /// Publish under a content-specific directory so an active reader's include never changes.
+    fn publish_toolchain(root: &Path, text: &str) -> anyhow::Result<PathBuf> {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut key = DefaultHasher::new();
+        text.hash(&mut key);
+        let dir = root.join(format!("{:016x}", key.finish()));
+        fs::create_dir_all(&dir)?;
+        let lock = workspace::lock_file(&dir.join("publish.lock"))?;
+        lock.lock()?;
+        let path = dir.join("android.toolchain.cmake");
+        match fs::read_to_string(&path) {
+            Ok(prior) => ensure!(prior == text, "unexpected toolchain at {}", path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let partial = dir.join("toolchain.partial");
+                fs::write(&partial, text)?;
+                fs::rename(partial, &path)?;
+            }
+            Err(error) => return Err(error.into()),
         }
         Ok(path)
     }
@@ -1095,6 +1213,21 @@ struct Adb {
 }
 
 impl Adb {
+    fn install_fresh(&self, app: &App, apk: &Path) -> anyhow::Result<()> {
+        super::ensure_removed(
+            || {
+                let listing = workspace::output(self.command().args(["shell", "pm", "list", "packages"]))?;
+                ensure!(
+                    !listing.is_empty() && listing.lines().all(|line| line.starts_with("package:")),
+                    "unexpected Android package list"
+                );
+                Ok(listing.lines().any(|line| line.strip_prefix("package:") == Some(&app.bundle_id)))
+            },
+            || workspace::run(self.command().args(["uninstall", &app.bundle_id])),
+        )?;
+        workspace::run(self.command().arg("install").arg(apk))
+    }
+
     /// Picks the device: `ANDROID_SERIAL` if set, else the one connected device (an
     /// emulator that is still booting counts), else [`AVD`], reusing an instance that is
     /// already starting or booting it. Returns once Android has finished booting.
@@ -1131,7 +1264,12 @@ impl Adb {
             }
         };
         let adb = Self { program, serial };
-        adb.wait_for_boot(emulator.as_mut())?;
+        if let Err(error) = adb.wait_for_boot(emulator.as_mut()) {
+            if let Some((mut child, _)) = emulator {
+                stop_child(&mut child);
+            }
+            return Err(error);
+        }
         Ok(adb)
     }
 
@@ -1317,16 +1455,8 @@ fn start_avd(sdk: &Path, adb: &Path, extra: &[&str]) -> anyhow::Result<(String, 
     eprintln!("no device connected; booting {AVD} headless (log: {})", super::display(&log_path));
     let mut child = command.spawn().context("failed to start the emulator")?;
 
-    for _ in 0..REGISTER_TIMEOUT_SECS {
-        if let Some(status) = child.try_wait()? {
-            bail!("the emulator exited during startup ({status}); see {}", log_path.display());
-        }
-        if let Some(serial) = find_avd(adb)? {
-            return Ok((serial, Some((child, log_path))));
-        }
-        thread::sleep(Duration::from_secs(1));
-    }
-    bail!("the emulator did not reach adb in {REGISTER_TIMEOUT_SECS} s; see {}", log_path.display())
+    let serial = register_child(&mut child, &log_path, REGISTER_TIMEOUT_SECS, || find_avd(adb))?;
+    Ok((serial, Some((child, log_path))))
 }
 
 /// Deletes the [`AVD_LOCKS`] in the AVD's folder `dir` that name a process that's gone, saying so; keeps any
@@ -1483,11 +1613,54 @@ mod tests {
         let notices = Notices { text: "the crates' licences".into(), crates: 0, groups: 0 };
 
         let assets = scratch.join("gen/debug/assets");
-        Assets { content: &cooked, notices: &notices }.write_into(&assets).unwrap();
+        Assets { content: PhoneContent::Given(cooked), notices: &notices }.write_into(&assets).unwrap();
         assert_eq!(fs::read_to_string(assets.join("NOTICES.txt")).unwrap(), "the crates' licences");
         assert_eq!(fs::read_to_string(assets.join("content/NOTICES.txt")).unwrap(), "the fonts' licences");
         assert_eq!(fs::read_to_string(assets.join("content/shared.spack")).unwrap(), "pack");
         workspace::remove_dir_if_exists(&scratch).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn failed_registration_reaps_only_the_child_it_started() {
+        for (attempts, success) in [(0, false), (1, false), (1, true)] {
+            let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+            let result = register_child(&mut child, Path::new("test.log"), attempts, || {
+                if success { Ok(Some("serial".into())) } else { bail!("adb failed") }
+            });
+            assert_eq!(result.is_ok(), success);
+            let running = child.try_wait().unwrap().is_none();
+            if running {
+                stop_child(&mut child);
+            }
+            assert_eq!(running, success);
+        }
+    }
+
+    #[test]
+    fn simultaneous_toolchains_keep_their_own_contents() {
+        let root = env::temp_dir().join(format!("xtask-ndk-{}", std::process::id()));
+        let publish = |text| Ndk::publish_toolchain(&root, text).unwrap();
+        let paths = thread::scope(|scope| {
+            let other = scope.spawn(|| publish("include(a)"));
+            let b = publish("include(b)");
+            let a = publish("include(a)");
+            assert_eq!(other.join().unwrap(), a);
+            [a, b]
+        });
+        for (path, text) in paths.into_iter().zip(["include(a)", "include(b)"]) {
+            assert_eq!(path.file_name().unwrap(), "android.toolchain.cmake");
+            assert_eq!(fs::read_to_string(path).unwrap(), text);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blank_sdk_and_ndk_paths_do_not_disable_discovery() {
+        for path in ["", "  ", "\t"] {
+            assert!(configured_path(Some(path.into())).is_none());
+        }
+        assert_eq!(configured_path(Some("sdk folder".into())), Some("sdk folder".into()));
     }
 
     #[test]
@@ -1555,6 +1728,15 @@ mod tests {
             log.observe(line);
         }
         log
+    }
+
+    #[test]
+    fn a_short_launch_can_be_found_by_its_own_marker() {
+        let lines = "sapphire launch=old pid=777\nsapphire launch=current pid=4242\n";
+        assert_eq!(launch_pid(lines, "current"), Some("4242"));
+        assert_eq!(launch_pid(lines, "other"), None);
+        assert!(ACTIVITY_SOURCE.contains("sapphire.launch"));
+        assert!(ACTIVITY_SOURCE.contains("sapphire launch="));
     }
 
     #[test]
@@ -1649,7 +1831,42 @@ mod tests {
 scenario=$2
 shift 2
 line() { printf '10-27 12:00:00.000  4242  4260 %s\n' "$1"; }
-if [ "$1" = logcat ]; then echo "$$" > "$0.pid"; fi
+case "$scenario" in
+    absent|present|lost|retained)
+        case "$1" in
+            shell)
+                echo package:android
+                echo package:dev.sapphire.sandbox.other
+                if [ "$scenario" != absent ] && [ ! -f "$0.removed" ]; then echo package:dev.sapphire.sandbox; fi ;;
+            uninstall)
+                if [ "$scenario" = absent ] || [ "$scenario" = lost ]; then exit 1; fi
+                if [ "$scenario" = present ]; then : > "$0.removed"; fi ;;
+            install) : > "$0.installed" ;;
+            *) exit 2 ;;
+        esac
+        exit 0 ;;
+esac
+if [ "$scenario" = short ]; then
+    case "$1 $2" in
+        "shell am") for arg in "$@"; do token="$arg"; done; echo "$token" > "$0.token" ;;
+        "shell pidof") exit 1 ;;
+        "get-state "*) echo device ;;
+        "logcat -d") echo "sapphire launch=$(cat "$0.token") pid=4242" ;;
+        "logcat --pid=4242")
+            line "I Sapphire: sapphire launch=$(cat "$0.token") pid=4242"
+            line "I sapphire: main returned status=0" ;;
+        *) exit 2 ;;
+    esac
+    exit 0
+fi
+if [ "$1" = logcat ]; then
+    echo "$$" > "$0.pid"
+    line 'I Sapphire: sapphire launch=previous pid=4242'
+    line 'V SDL: Running main function SDL_main'
+    line 'I sapphire: main returned status=0'
+    line 'I sapphire: main returned status=1'
+    line 'I Sapphire: sapphire launch=current pid=4242'
+fi
 before_death() {
     # Force a process probe before the log line, to exercise startup/forwarding races.
     attempt=0
@@ -1664,6 +1881,7 @@ before_death() {
     exec sleep 30
 }
 case "$1 $scenario" in
+    "logcat failed") line "I sapphire: main returned status=12" ;;
     "logcat offline") echo 'error: device offline' >&2; exit 7 ;;
     "logcat finished") line 'V SDL     : Running main function SDL_main'; line 'V SDL     : Finished main function'; exec sleep 30 ;;
     "logcat killed") before_death 'I sapphire::sandbox: frame stats fps=30.0' ;;
@@ -1719,6 +1937,7 @@ esac
             &fake.adb,
             "dev.sapphire.sandbox",
             "4242",
+            "current",
             LogcatTiming { process_poll: Duration::from_millis(5), drain: Duration::ZERO, surface_bound },
         );
         let dir = fake.dir.clone();
@@ -1752,6 +1971,27 @@ esac
     #[test]
     fn a_run_succeeds_once_main_returns() {
         follow("finished").unwrap();
+        assert!(follow("failed").unwrap_err().to_string().contains("status 12"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_waits_for_a_clean_device() {
+        let turn = FakeAdb::turn();
+        for scenario in ["absent", "present", "lost", "retained"] {
+            let fake = FakeAdb::new(&turn, scenario);
+            let success = matches!(scenario, "absent" | "present");
+            assert_eq!(fake.adb.install_fresh(&test_app(), Path::new("fixture.apk")).is_ok(), success);
+            assert_eq!(fake.dir.join("adb.installed").exists(), success);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn follows_a_short_launch_that_exited_before_pidof() {
+        let turn = FakeAdb::turn();
+        let fake = FakeAdb::new(&turn, "short");
+        start_and_follow(&fake.adb, &test_app(), &[], Some(SURFACE_BOUND)).unwrap();
     }
 
     #[cfg(unix)]

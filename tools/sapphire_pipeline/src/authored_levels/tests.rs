@@ -189,6 +189,52 @@ fn the_fixture_cooks_its_levels_verbatim() {
     }
 }
 
+#[test]
+fn authored_error_uses_the_rest_surface_without_baking_it_into_the_vertices() {
+    let (base, levels) = gltf_levels();
+    let bytes = fbx_bytes();
+    for (mut base, mut far) in [
+        (base, levels[0].clone()),
+        (fbx::import_level(&bytes, 0).unwrap(), fbx::import_level(&bytes, 1).unwrap()),
+    ] {
+        let measure =
+            |a: &ImportedMesh, b: &ImportedMesh| join(a.clone(), vec![b.clone()]).unwrap().lods[1].error;
+        let baseline = measure(&base, &far);
+        for mesh in [&mut base, &mut far] {
+            mesh.skin.as_mut().unwrap().joints[0].rest.scale = [5.0; 3];
+        }
+        let joined = join(base.clone(), vec![far.clone()]).unwrap();
+        assert!((joined.lods[1].error - baseline * 5.0).abs() < 1e-5);
+        assert_eq!(&joined.vertices[base.vertices.len()..], far.vertices);
+
+        // Cancel the scale in the inverse binds. The tip's translation already undoes its local offset.
+        for mesh in [&mut base, &mut far] {
+            for bind in &mut mesh.skin.as_mut().unwrap().binds {
+                for column in &mut bind.inverse_bind_matrix[..3] {
+                    for component in &mut column[..3] {
+                        *component /= 5.0;
+                    }
+                }
+            }
+        }
+        assert!((measure(&base, &far) - baseline).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn rest_morphs_are_applied_before_nonuniform_skin_scale() {
+    let (mut base, _) = gltf_levels();
+    base.skin.as_mut().unwrap().joints[0].rest.scale = [2.0, 1.0, 3.0];
+    let before = rest_positions(&base, 0).unwrap();
+    let morph = &mut base.morph_targets[0];
+    morph.default_weight = 0.5;
+    let delta = morph.deltas[0];
+    let index = delta.vertex as usize;
+    let after = rest_positions(&base, 0).unwrap();
+    let expected = Vec3::from(delta.position) * 0.5 * Vec3::new(2.0, 1.0, 3.0);
+    assert!((after[index] - before[index] - expected).length() < 1e-6);
+}
+
 /// The glTF's levels, by name, and the FBX's, by group, cook to the same levels and switch distances.
 #[test]
 fn the_fbx_and_gltf_fixtures_cook_the_same_levels() {
@@ -365,6 +411,62 @@ fn skin_alone(level: &ImportedMesh) -> ImportedMesh {
     assert_eq!((skin.first_index, alone.materials[skin.material as usize].name.as_str()), (0, "Skin"));
     alone.indices.truncate(skin.index_count as usize);
     alone
+}
+
+#[test]
+fn an_unused_first_vertex_of_a_far_level_stays_out_of_lod_zero() {
+    let (base, mut levels) = gltf_levels();
+    let far = &mut levels[0];
+    let mut unused = far.vertices[0];
+    unused.position = [19.0; 3];
+    far.vertices.insert(0, unused);
+    far.authored_outline.insert(0, false);
+    let skin = far.skin.as_mut().unwrap();
+    skin.weights.insert(0, skin.weights[0]);
+    for index in &mut far.indices {
+        *index += 1;
+    }
+    for target in &mut far.morph_targets {
+        for delta in &mut target.deltas {
+            delta.vertex += 1;
+        }
+    }
+    let mut joined = join(base.clone(), levels).unwrap();
+    let recovered = lod0(&joined);
+    assert_eq!(recovered, base);
+    let geometry = |mesh: &ImportedMesh| mesh.authored_geometry(PositionFormat::Unorm16, None, None, None);
+    assert_eq!(geometry(&recovered), geometry(&base));
+    bake::outline_normals(&mut joined, &authored().outline);
+    let mut standalone = base;
+    bake::outline_normals(&mut standalone, &authored().outline);
+    assert_eq!(lod0(&joined), standalone);
+}
+
+#[test]
+fn authored_levels_refuse_ambiguous_joints_and_remap_reordered_palettes() {
+    let (mut base, mut levels) = gltf_levels();
+    let mut far = levels.remove(0);
+    let expected = join(base.clone(), vec![far.clone()]).unwrap();
+    let skin = far.skin.as_mut().unwrap();
+    skin.binds.swap(0, 1);
+    for weights in &mut skin.weights {
+        for (bind, weight) in weights.binds.iter_mut().zip(weights.weights) {
+            if weight > 0.0 {
+                *bind = 1 - *bind;
+            }
+        }
+    }
+    assert_eq!(join(base.clone(), vec![far.clone()]).unwrap(), expected);
+    base.skin.as_mut().unwrap().joints[0].name = "Tip".into();
+    assert_eq!(
+        check(&base, &far, 1).unwrap_err(),
+        LevelError::AmbiguousJoint { level: 0, joint: "Tip".into() }
+    );
+    far.skin.as_mut().unwrap().joints[0].name = "Tip".into();
+    assert_eq!(
+        join(base, vec![far]).unwrap_err(),
+        LevelError::AmbiguousJoint { level: 1, joint: "Tip".into() }
+    );
 }
 
 /// A level that would never draw is refused, and a dropped part's error leaves the later levels room: each level's

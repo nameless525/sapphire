@@ -71,21 +71,50 @@ const FOOTWORK_BRAKE: [&str; 2] = ["brake_left", "brake_right"];
 const FOOTWORK_LAUNCH: [&str; 2] = ["launch_left", "launch_right"];
 const FOOTWORK_GAITS: [(&str, f32, f32); 3] = [("walk", 24.0, 42.0), ("jog", 12.0, 34.0), ("run", 7.0, 26.0)];
 
-/// `old` as version 2. Total, but meant for a document version 1's check passes: that's what
-/// [`AnimGraph::from_document`] converts, and a document v1 refuses never reaches here through it.
+/// A name that keeps clear of existing names in the same list.
+fn available(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = base.to_owned();
+    let mut number = 1usize;
+    while taken(&name) {
+        number += 1;
+        name = format!("{base}_{number}");
+    }
+    name
+}
+
+/// Version 2 seeks to one takeoff on entering mid-flight. Tell the author which states need
+/// editing before an upgrade rewrites a version 1 document that cannot represent that choice.
+pub(super) fn check_migration(old: &v1::AnimGraph) -> Result<(), crate::graph::GraphError> {
+    let mut takeoffs = old.locomotion.states.iter().filter(|state| {
+        matches!(state.plays, StateMotion::TakeoffBlend(_) | StateMotion::TakeoffAnticipating(_))
+    });
+    if let (Some(first), Some(second)) = (takeoffs.next(), takeoffs.next()) {
+        return Err(crate::graph::GraphError::Invalid {
+            issues: vec![super::GraphIssue {
+                path: super::compile::named("locomotion.states", &second.name),
+                message: format!(
+                    "version 2 needs a single takeoff for mid-flight seeks. State `{}` is already a takeoff",
+                    first.name
+                ),
+            }],
+        });
+    }
+    Ok(())
+}
+
+/// `old` as version 2. Reflection upgrades must be total. The graph document reader first checks
+/// version 1's own rules and rejects ambiguous takeoff states.
 #[must_use]
 pub(crate) fn convert(old: &v1::AnimGraph) -> AnimGraph {
     let locomotion = &old.locomotion;
     // The converter's own layers keep clear of every additive layer's name.
-    let taken: Vec<&str> = old.additive.iter().map(|layer| layer.name.as_str()).collect();
-    let own = |base: &str| {
-        if taken.contains(&base) {
-            (2_u32..)
-                .map(|number| format!("{base}_{number}"))
-                .find(|name| !taken.contains(&name.as_str()))
-                .unwrap_or_default()
+    let own = |base: &str| available(base, |name| old.additive.iter().any(|layer| layer.name == name));
+    // An ordinary v1 state may have v2's wildcard name. Keep v1 names for rule lookups below.
+    let state_name = |name: &str| {
+        if name == super::ANY_STATE {
+            available("star", |name| locomotion.states.iter().any(|state| state.name == name))
         } else {
-            base.to_owned()
+            name.to_owned()
         }
     };
     let touchdown = |from: &str| {
@@ -117,8 +146,8 @@ pub(crate) fn convert(old: &v1::AnimGraph) -> AnimGraph {
             } else {
                 rules(change.when, touchdown(&change.from), landing_aware)
             },
-            from: change.from.clone(),
-            to: change.to.clone(),
+            from: state_name(&change.from),
+            to: state_name(&change.to),
             when: if matches!(change.when, Condition::Finished | Condition::FinishedAtPhase(_))
                 && never_finishes(&change.from)
             {
@@ -176,7 +205,7 @@ pub(crate) fn convert(old: &v1::AnimGraph) -> AnimGraph {
                     Motion::Landing(Entry { standing: entry.standing.clone(), moving: entry.moving.clone() })
                 }
             };
-            State { name: state.name.clone(), plays }
+            State { name: state_name(&state.name), plays }
         })
         .collect();
     let parameters = VALUES
@@ -252,7 +281,7 @@ pub(crate) fn convert(old: &v1::AnimGraph) -> AnimGraph {
         sync: Vec::new(),
         machines: vec![Machine {
             name: LOCOMOTION.to_owned(),
-            start: locomotion.start.clone(),
+            start: state_name(&locomotion.start),
             states,
             transitions,
         }],

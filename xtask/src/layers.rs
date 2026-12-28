@@ -548,19 +548,45 @@ fn check_app_tree(config: &Config, app: &str, tree: &str, playtest: bool) -> any
     Ok(())
 }
 
-/// `disallowed-methods` paths from a clippy.toml.
-fn banned_methods(text: &str) -> anyhow::Result<BTreeSet<String>> {
+/// Arithmetic reviewed for both deterministic simulation and reproducible cooks.
+const VECTOR_BANS: [&str; 6] = [
+    "glam::Vec4::distance",
+    "glam::Vec4::distance_squared",
+    "glam::Vec4::mul_add",
+    "glam::Vec3A::distance",
+    "glam::Vec3A::distance_squared",
+    "glam::Vec3A::mul_add",
+];
+
+const SIMULATION_TYPES: [&str; 4] = [
+    "std::collections::HashMap",
+    "std::collections::HashSet",
+    "std::hash::RandomState",
+    "std::hash::DefaultHasher",
+];
+
+struct Bans {
+    methods: BTreeSet<String>,
+    types: BTreeSet<String>,
+}
+
+fn bans(text: &str) -> anyhow::Result<Bans> {
     #[derive(Deserialize)]
     struct ClippyFile {
         #[serde(default, rename = "disallowed-methods")]
         methods: Vec<Ban>,
+        #[serde(default, rename = "disallowed-types")]
+        types: Vec<Ban>,
     }
     #[derive(Deserialize)]
     struct Ban {
         path: String,
     }
     let file: ClippyFile = toml::from_str(text)?;
-    Ok(file.methods.into_iter().map(|ban| ban.path).collect())
+    Ok(Bans {
+        methods: file.methods.into_iter().map(|ban| ban.path).collect(),
+        types: file.types.into_iter().map(|ban| ban.path).collect(),
+    })
 }
 
 /// Reads the workspace's clippy.toml and each simulation crate's, and checks them.
@@ -586,7 +612,9 @@ fn check_simulation_clippy(
     workspace: &str,
     crates: &[(&str, Option<String>)],
 ) -> anyhow::Result<Vec<Violation>> {
-    let required = banned_methods(workspace).context("the workspace's clippy.toml")?;
+    let mut required = bans(workspace).context("the workspace's clippy.toml")?;
+    required.types.extend(SIMULATION_TYPES.map(str::to_owned));
+    required.methods.extend(VECTOR_BANS.map(str::to_owned));
     let mut first: Option<(&str, &str)> = None;
     let mut violations = Vec::new();
     for (krate, text) in crates {
@@ -597,9 +625,11 @@ fn check_simulation_clippy(
             problem("is missing: a crate in [simulation] bans what breaks determinism".to_owned());
             continue;
         };
-        let bans = banned_methods(text).with_context(|| format!("`{krate}`'s clippy.toml"))?;
-        for missing in required.difference(&bans) {
-            problem(format!("doesn't ban `{missing}`, as the workspace's does, and it replaces that file"));
+        let found = bans(text).with_context(|| format!("`{krate}`'s clippy.toml"))?;
+        for missing in
+            required.methods.difference(&found.methods).chain(required.types.difference(&found.types))
+        {
+            problem(format!("doesn't ban `{missing}`"));
         }
         match first {
             None => first = Some((krate, text)),
@@ -653,7 +683,8 @@ const COOKER_BANS: [&str; 15] = [
 /// Each content tool must have a clippy.toml (`None` if not), holding every ban in the workspace's
 /// and [`COOKER_BANS`].
 fn check_cooker_clippy(workspace: &str, crates: &[(&str, Option<String>)]) -> anyhow::Result<Vec<Violation>> {
-    let mut required = banned_methods(workspace).context("the workspace's clippy.toml")?;
+    let mut required = bans(workspace).context("the workspace's clippy.toml")?.methods;
+    required.extend(VECTOR_BANS.map(str::to_owned));
     required.extend(COOKER_BANS.map(str::to_owned));
     let mut violations = Vec::new();
     for (krate, text) in crates {
@@ -664,7 +695,7 @@ fn check_cooker_clippy(workspace: &str, crates: &[(&str, Option<String>)]) -> an
             problem("is missing: the cooker bans what rounds by platform".to_owned());
             continue;
         };
-        let bans = banned_methods(text).with_context(|| format!("`{krate}`'s clippy.toml"))?;
+        let bans = bans(text).with_context(|| format!("`{krate}`'s clippy.toml"))?.methods;
         for missing in required.difference(&bans) {
             problem(format!("doesn't ban `{missing}`"));
         }
@@ -1388,6 +1419,36 @@ mod tests {
     }
 
     #[test]
+    fn comparison_and_symbol_readers_are_tool_only() {
+        let mut policy = config();
+        policy.tool_only_dependencies =
+            Config::parse(include_str!("../layers.toml")).unwrap().tool_only_dependencies;
+        for name in ["nv-flip", "pdb"] {
+            for deps in [
+                vec![("sapphire_platform", name, Normal)],
+                vec![("sapphire_platform", "helper", Normal), ("helper", name, Normal)],
+            ] {
+                let graph = metadata(MEMBERS, &deps);
+                let mut expected = vec!["sapphire_platform".to_owned()];
+                expected.extend(deps.iter().map(|edge| edge.1.to_owned()));
+                assert!(check(&policy, &graph).unwrap().contains(&Violation::ToolOnlyReachable {
+                    krate: "sapphire_platform".to_owned(),
+                    dependency: name.to_owned(),
+                    path: expected,
+                }));
+            }
+            let graph =
+                metadata(MEMBERS, &[("sapphire_pipeline", name, Normal), ("sapphire_platform", name, Dev)]);
+            assert!(
+                !check(&policy, &graph)
+                    .unwrap()
+                    .iter()
+                    .any(|v| matches!(v, Violation::ToolOnlyReachable { .. }))
+            );
+        }
+    }
+
+    #[test]
     fn tool_only_crates_never_reach_shipping_crates() {
         let violations = check_with(&[
             ("sapphire_platform", "png-helper", Normal),
@@ -1589,11 +1650,8 @@ mod tests {
     #[test]
     fn the_simulations_clippy_files_hold_every_ban_and_agree() {
         let workspace = r#"disallowed-methods = [{ path = "std::time::Instant::now" }]"#;
-        let good = r#"disallowed-methods = [
-            { path = "std::time::Instant::now", reason = "R2" },
-            { path = "f32::sin", reason = "pinned" },
-        ]"#;
-        let dropped = r#"disallowed-methods = [{ path = "f32::sin" }]"#;
+        let good = include_str!("../../crates/sapphire_gameplay/clippy.toml");
+        let dropped = good.replace("std::time::Instant::now", "other");
         let check = |crates: &[(&str, Option<String>)]| {
             let violations = check_simulation_clippy(workspace, crates).unwrap();
             violations.iter().map(ToString::to_string).collect::<Vec<_>>()
@@ -1603,7 +1661,16 @@ mod tests {
         assert_eq!(check(&[("a", file(good)), ("b", file(good))]), [] as [&str; 0]);
         let missing = check(&[("a", None)]);
         assert!(missing[0].contains("`a`'s clippy.toml is missing"), "{missing:?}");
-        let no_r2 = check(&[("a", file(dropped))]);
+        for ban in SIMULATION_TYPES.into_iter().chain(VECTOR_BANS) {
+            let lost = good.replace(ban, "other");
+            let missing = check(&[("a", file(&lost)), ("b", file(&lost))]);
+            assert_eq!(
+                missing.iter().filter(|problem| problem.contains(&format!("`{ban}`"))).count(),
+                2,
+                "{missing:?}"
+            );
+        }
+        let no_r2 = check(&[("a", file(&dropped))]);
         assert!(no_r2[0].contains("doesn't ban `std::time::Instant::now`"), "{no_r2:?}");
         let differs = check(&[("a", file(good)), ("b", file(&format!("# another\n{good}")))]);
         assert_eq!(differs.len(), 1);
@@ -1620,7 +1687,7 @@ mod tests {
         let root = workspace::root();
         assert_eq!(check_simulation_clippy_files(&config, &root).unwrap(), []);
         let text = std::fs::read_to_string(root.join("crates/sapphire_gameplay/clippy.toml")).unwrap();
-        let bans = banned_methods(&text).unwrap();
+        let bans = bans(&text).unwrap().methods;
         for ban in [
             "f32::sin",
             "f32::cos",
@@ -1655,6 +1722,7 @@ mod tests {
         let workspace = r#"disallowed-methods = [{ path = "std::time::Instant::now" }]"#;
         let all: String = std::iter::once("std::time::Instant::now")
             .chain(COOKER_BANS)
+            .chain(VECTOR_BANS)
             .map(|path| format!("{{ path = \"{path}\" }},"))
             .collect();
         let good = format!("disallowed-methods = [{all}]");

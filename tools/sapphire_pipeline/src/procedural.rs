@@ -60,7 +60,6 @@
 use std::path::{Path, PathBuf};
 
 use bevy_reflect::TypePath;
-use sapphire_assets::texture::MAX_TEXTURE_DIMENSION;
 use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
@@ -69,7 +68,7 @@ use crate::cache::Stage;
 use crate::character_maps::ramp::{Linear, SrgbColor};
 use crate::color;
 use crate::cook::Cook;
-use crate::import::image::{ChannelLayout, SourceImage};
+use crate::import::image::{ChannelLayout, SOURCE_BUDGET, SourceImage};
 use crate::samples::noise;
 use crate::texture::{
     self, ColorSettings, CookedTexture, MaskChannels, MaskSettings, MaxSize, NormalSettings, TextureClass,
@@ -77,7 +76,8 @@ use crate::texture::{
 };
 
 /// The rasterizer, as cache keys know it. Bump the version whenever it changes the texels of a document.
-pub const IMPORTER: Stage = Stage { name: "procedural texture", version: 1 };
+/// 2: enforce the source image budget before rasterization.
+pub const IMPORTER: Stage = Stage { name: "procedural texture", version: 2 };
 
 /// The end of a procedural texture's file name, lowercase.
 pub const SOURCE_SUFFIX: &str = ".ptex.ron";
@@ -310,8 +310,11 @@ impl ProceduralTexture {
         let invalid = |field, why: &str| Err(ProceduralError::Invalid { field, why: why.to_owned() });
         let unit = |value: f32| (0.0..=1.0).contains(&value);
         let joint = |width: f32| (0.0..0.5).contains(&width);
-        if self.size == 0 || !self.size.is_multiple_of(4) || self.size > MAX_TEXTURE_DIMENSION {
-            return invalid("size", &format!("must be a multiple of 4 up to {MAX_TEXTURE_DIMENSION}"));
+        if self.size == 0 || !self.size.is_multiple_of(4) {
+            return invalid("size", "must be a positive multiple of 4");
+        }
+        if !SOURCE_BUDGET.fits(self.size, self.size) {
+            return invalid("size", &format!("the source image must fit {SOURCE_BUDGET}"));
         }
         match self.pattern {
             Pattern::Plain => {}

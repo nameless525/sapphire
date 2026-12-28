@@ -30,7 +30,7 @@ use std::process::Command;
 use anyhow::bail;
 
 use crate::cli;
-use crate::content::{self, Cooked};
+use crate::content;
 use crate::workspace;
 
 /// What a release says beyond its content: the pipeline's `release` options.
@@ -73,10 +73,10 @@ impl Release {
 /// Signs `cooked`'s release and lays it out in `out`. Returns the signed manifest, `<out>/release.smanifest`,
 /// which an app's content carries too. Fails, with nothing published, unless `SAPPHIRE_RELEASE_KEY` holds the
 /// keys.
-pub fn publish(cooked: &Cooked, out: &Path, release: &Release) -> anyhow::Result<PathBuf> {
+pub fn publish(cooked: &Path, out: &Path, release: &Release) -> anyhow::Result<PathBuf> {
     let pipeline = content::pipeline()?;
     let mut command = Command::new(pipeline);
-    command.args(arguments(&cooked.dir, out, release));
+    command.args(arguments(cooked, out, release));
     workspace::run(&mut command)?;
     Ok(out.join(MANIFEST))
 }

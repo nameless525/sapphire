@@ -8,7 +8,7 @@
 //!   `n` ([`level_suffix`]); in an FBX too, and a level group's children (Maya's and 3ds Max's LOD groups) are
 //!   levels 0, 1, 2… in order. Every other mesh node is LOD0 (`_LOD0` may name it). The levels count up from 1
 //!   with none left out.
-//! - **Each level is held to LOD0** ([`check`]): the same skeleton (each of its joints one of LOD0's, by name,
+//! - **Each level is held to LOD0** ([`check`]): the same skeleton (each of its joints one of LOD0's, by unique name,
 //!   with the same parent and rest, and each bind one of LOD0's, the same joint in the same pose), material
 //!   slots LOD0 has (a level may leave a slot out, as when a part is dropped from far levels, but may not add
 //!   one, nor use one a level before it left out), the same morph targets by name, resting at the same weights,
@@ -43,8 +43,9 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use glam::Vec3;
+use glam::{Affine3, Mat4, Vec3};
 use sapphire_assets::mesh::{Lod, Submesh, VERTEX_COLOR_NEUTRAL};
+use sapphire_assets::skeleton::Joint;
 
 #[cfg(doc)]
 use crate::import::level_suffix;
@@ -74,6 +75,10 @@ pub enum LevelError {
     Skinned { level: u32, level_skinned: bool },
     #[error("level {level}'s joint `{joint}` {what}: bind every level to LOD0's armature, unchanged")]
     Joint { level: u32, joint: String, what: JointDifference },
+    #[error(
+        "level {level}'s joint name `{joint}` is ambiguous: give each joint a unique name across the armature"
+    )]
+    AmbiguousJoint { level: u32, joint: String },
     #[error(
         "level {level} binds joint `{joint}` in another pose than LOD0 does (its inverse bind matrix differs): bind \
          level {level} to the armature in the pose LOD0 was bound in"
@@ -113,6 +118,10 @@ pub enum LevelError {
          before)"
     )]
     SameShape { level: u32, before: u32 },
+    #[error(
+        "level {level}'s rest position is nonfinite: check its morphs, joint transforms and inverse binds"
+    )]
+    NonFiniteRest { level: u32 },
     #[error(
         "level {level}'s slot `{slot}` has no {set}, and LOD0's has: the outline would change where the level \
          switches, so export {set} on every level"
@@ -182,7 +191,12 @@ pub fn level_count(found: &[u32]) -> Result<u32, LevelError> {
 
 /// Holds `level`, level `index` of a source, to `lod0`, as the [module docs](self) say.
 pub fn check(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<(), LevelError> {
-    check_skin(lod0, level, index)?;
+    checked_binds(lod0, level, index).map(|_| ())
+}
+
+/// Check compatibility once, keeping the resulting palette mapping for the join.
+fn checked_binds(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<Vec<u16>, LevelError> {
+    let binds = check_skin(lod0, level, index)?;
     let slots: Vec<String> = lod0.materials.iter().map(|slot| slot.name.clone()).collect();
     if let Some(slot) = level.materials.iter().find(|slot| !slots.contains(&slot.name)) {
         return Err(LevelError::Slot { level: index, slot: slot.name.clone(), lod0: slots });
@@ -212,7 +226,7 @@ pub fn check(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<()
             });
         }
     }
-    Ok(())
+    Ok(binds)
 }
 
 /// [`check`]'s data sets, slot by slot: where LOD0's vertices of a slot carry data colours or authored outline
@@ -263,18 +277,28 @@ fn used_slots(mesh: &ImportedMesh) -> Vec<String> {
 
 /// [`check`]'s skeleton: skinned alike, each of the level's joints one of LOD0's by name, under the same parent
 /// and resting the same, and each of its binds one of LOD0's.
-fn check_skin(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<(), LevelError> {
+fn check_skin(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<Vec<u16>, LevelError> {
     let (ours, theirs) = match (&lod0.skin, &level.skin) {
-        (None, None) => return Ok(()),
+        (None, None) => return Ok(Vec::new()),
         (Some(ours), Some(theirs)) => (ours, theirs),
         (_, theirs) => return Err(LevelError::Skinned { level: index, level_skinned: theirs.is_some() }),
     };
-    let parent_name = |joints: &[sapphire_assets::skeleton::Joint], parent: Option<u16>| {
-        parent.map(|parent| joints[usize::from(parent)].name.clone())
-    };
+    fn by_name(joints: &[Joint], level: u32) -> Result<HashMap<&str, &Joint>, LevelError> {
+        let mut names = HashMap::new();
+        for joint in joints {
+            if names.insert(joint.name.as_str(), joint).is_some() {
+                return Err(LevelError::AmbiguousJoint { level, joint: joint.name.clone() });
+            }
+        }
+        Ok(names)
+    }
+    by_name(&theirs.joints, index)?;
+    let names = by_name(&ours.joints, 0)?;
+    let parent_name =
+        |joints: &[Joint], parent: Option<u16>| parent.map(|parent| joints[usize::from(parent)].name.clone());
     for joint in &theirs.joints {
         let fail = |what| LevelError::Joint { level: index, joint: joint.name.clone(), what };
-        let Some(own) = ours.joints.iter().find(|own| own.name == joint.name) else {
+        let Some(own) = names.get(joint.name.as_str()) else {
             return Err(fail(JointDifference::NotInLod0));
         };
         let (level_parent, lod0_parent) =
@@ -286,7 +310,7 @@ fn check_skin(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<(
             return Err(fail(JointDifference::Rest));
         }
     }
-    bind_remap(lod0, level, index).map(|_| ())
+    bind_remap(lod0, level, index)
 }
 
 /// The bits of an inverse bind matrix, which two binds must share to be one.
@@ -319,6 +343,43 @@ fn bind_remap(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<V
         .collect()
 }
 
+/// Evaluate the surface the renderer sees at rest just for error measurement. Packing still needs the
+/// original bind-space positions and the full morph deltas.
+fn rest_positions(mesh: &ImportedMesh, level: u32) -> Result<Vec<Vec3>, LevelError> {
+    let mut positions: Vec<_> = mesh.vertices.iter().map(|v| Vec3::from(v.position)).collect();
+    for target in &mesh.morph_targets {
+        if target.default_weight != 0.0 {
+            for delta in &target.deltas {
+                positions[delta.vertex as usize] += Vec3::from(delta.position) * target.default_weight;
+            }
+        }
+    }
+    if let Some(skin) = &mesh.skin {
+        let model = crate::clip::rest_model(&sapphire_assets::skeleton::Skeleton::new(&skin.joints));
+        let palette: Vec<_> = skin
+            .binds
+            .iter()
+            .map(|bind| {
+                let inverse = Affine3::from_mat4(Mat4::from_cols_array_2d(&bind.inverse_bind_matrix));
+                model[usize::from(bind.joint)] * inverse
+            })
+            .collect();
+        for (position, weights) in positions.iter_mut().zip(&skin.weights) {
+            let mut rest = Vec3::ZERO;
+            for (&bind, &weight) in weights.binds.iter().zip(&weights.weights) {
+                if weight > 0.0 {
+                    rest += palette[usize::from(bind)].transform_point3(*position) * weight;
+                }
+            }
+            *position = rest;
+        }
+    }
+    if positions.iter().any(|p| !p.is_finite()) {
+        return Err(LevelError::NonFiniteRest { level });
+    }
+    Ok(positions)
+}
+
 /// `lod0` with `levels` (levels 1, 2… in order) after it, each [`check`]ed and renumbered into LOD0's slots,
 /// palette and targets, its triangles a level of [`ImportedMesh::lods`], as the [module docs](self) say. A level
 /// uses no slot the level before left out ([`LevelError::SlotReturns`]), and its shape differs from the level
@@ -341,20 +402,18 @@ pub fn join(mut lod0: ImportedMesh, levels: Vec<ImportedMesh>) -> Result<Importe
             .copied()
             .collect()
     };
-    let positions_of =
-        |mesh: &ImportedMesh| -> Vec<Vec3> { mesh.vertices.iter().map(|v| Vec3::from(v.position)).collect() };
-    let (lod0_positions, lod0_triangles) = (positions_of(&lod0), triangles_of(&lod0));
+    lod0.lods[0].vertex_count = lod0.vertices.len() as u32;
+    let (lod0_positions, lod0_triangles) = (rest_positions(&lod0, 0)?, triangles_of(&lod0));
     let (mut before_positions, mut before_triangles) = (lod0_positions.clone(), lod0_triangles.clone());
     let mut before_slots = used_slots(&lod0);
     let mut error = 0.0f32;
     for (index, level) in (1..).zip(levels) {
-        check(&lod0, &level, index)?;
+        let binds = checked_binds(&lod0, &level, index)?;
         let slots = used_slots(&level);
         if let Some(slot) = slots.iter().find(|slot| !before_slots.contains(slot)) {
             return Err(LevelError::SlotReturns { level: index, slot: slot.clone(), before: index - 1 });
         }
-        let binds = bind_remap(&lod0, &level, index)?;
-        let (positions, triangles) = (positions_of(&level), triangles_of(&level));
+        let (positions, triangles) = (rest_positions(&level, index)?, triangles_of(&level));
         let step = deviation(&before_positions, &before_triangles, &positions, &triangles);
         if step == 0.0 {
             return Err(LevelError::SameShape { level: index, before: index - 1 });
@@ -373,7 +432,7 @@ pub fn join(mut lod0: ImportedMesh, levels: Vec<ImportedMesh>) -> Result<Importe
                 material: slot_of[submesh.material as usize],
             })
             .collect();
-        lod0.lods.push(Lod { vertex_count: 0, error, submeshes });
+        lod0.lods.push(Lod { vertex_count: level.vertices.len() as u32, error, submeshes });
         lod0.indices.extend(level.indices.iter().map(|&index| first_vertex + index));
         let count = level.vertices.len();
         lod0.vertices.extend(level.vertices);
@@ -408,7 +467,8 @@ pub fn lod0(mesh: &ImportedMesh) -> ImportedMesh {
     let level1 = mesh.lods.get(1).map(|lod| &lod.submeshes);
     let first_index = level1.and_then(|submeshes| submeshes.iter().map(|s| s.first_index).min());
     let indices = first_index.map_or(mesh.indices.len(), |first| first as usize);
-    let vertices = mesh.indices[indices..].iter().min().map_or(mesh.vertices.len(), |&first| first as usize);
+    // A far level's first vertex need not be referenced by its triangles.
+    let vertices = if level1.is_some() { mesh.lods[0].vertex_count as usize } else { mesh.vertices.len() };
     let mut lod0 = mesh.clone();
     lod0.lods.truncate(1);
     lod0.indices.truncate(indices);

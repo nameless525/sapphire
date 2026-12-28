@@ -218,7 +218,7 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         Target::Android => {
             let work = stage.with_extension("gradle");
             let packaged = android::package(&app, build.number, &env, &content, &work)?;
-            refuse_test_key_in(&packaged.library)?;
+            check_binary(&packaged.library)?;
             let aab = format!("{}.aab", app.bundle_name);
             copy(&packaged.aab, &stage.join(&aab))?;
             let library = packaged.library.file_name().context("the library has a name")?;
@@ -410,14 +410,16 @@ fn shipping_executable(
         split = artifact.filenames.into_iter().filter(|file| *file != executable).collect();
         Some(executable)
     })?;
-    refuse_test_key_in(&executable)?;
+    check_binary(&executable)?;
     Ok((executable, split))
 }
 
-/// Fails if the game's `binary` trusts the test key (`patch::refuse_test_key`): `platform/patch.toml` listed it.
-fn refuse_test_key_in(binary: &Path) -> anyhow::Result<()> {
+/// Fails if the game's `binary` trusts the test key (`patch::refuse_test_key`), which `platform/patch.toml` then
+/// lists, or holds Luau's compiler or a script's source ([`crate::script_free`], M7 ED12).
+fn check_binary(binary: &Path) -> anyhow::Result<()> {
     let bytes = fs::read(binary).with_context(|| format!("failed to read {}", binary.display()))?;
-    crate::patch::refuse_test_key(&format!("the game's binary, {},", binary.display()), &bytes)
+    crate::patch::refuse_test_key(&format!("the game's binary, {},", binary.display()), &bytes)?;
+    crate::script_free::check(&binary.display().to_string(), &bytes)
 }
 
 fn apple_app(

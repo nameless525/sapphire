@@ -107,6 +107,8 @@ unicode-width.workspace = true
 vrm-spec.workspace = true
 
 [dev-dependencies]
+# Compiles, as `mlua` itself does, the chunk its bindings hold compiled (M7 ED12).
+mlua.workspace = true
 # A move's tables played in the simulation, and a cooked zone stood up in one. Tests only: the cooker
 # itself doesn't link it (`[cooker]` in xtask/layers.toml looks at normal dependencies).
 sapphire_gameplay.workspace = true

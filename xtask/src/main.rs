@@ -31,6 +31,7 @@ mod playtest;
 mod release;
 mod replay;
 mod script_api;
+mod script_free;
 mod store_shots;
 mod test_parallel;
 mod version;
@@ -336,6 +337,10 @@ Commands:
   script-api [--check]
       Make crates/sapphire_script's wrappers and sapphire.d.luau from its api.toml, or fail if what's
       checked in isn't what it makes (spec §5.24).
+  check-script-free [--control] <executable>
+      Check that a shipping executable holds no Luau compiler and no script's source (spec §5.24).
+      --control checks the check instead: it fails unless the executable, one that compiles
+      scripts such as target/debug/sapphire_pipeline, holds a compiler.
   replay --list
       List the scenarios, scripts and replays.
   help
@@ -590,6 +595,13 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
             let check = args.flag("--check");
             args.finish(false)?;
             script_api::run(check)
+        }
+        "check-script-free" => {
+            let control = args.flag("--control");
+            match &args.files()?[..] {
+                [executable] => script_free::run(executable, control),
+                _ => bail!("check-script-free takes one executable"),
+            }
         }
         "playtest" => playtest::run(&playtest::Command::parse(args)?),
         "replay" => {

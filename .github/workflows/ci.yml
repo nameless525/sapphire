@@ -219,6 +219,12 @@ jobs:
         env:
           SAPPHIRE_NO_COMPILER: 1
         run: cargo test --package game_combat --locked --test shipping_scripts
+      # The control for what `xtask package` holds a shipping game to, on each platform's own linker: the cooker
+      # has the compiler, so the check has to find it there. The tests above built it.
+      - name: The check for a script compiler finds one
+        run: >-
+          cargo --locked xtask --locked check-script-free --control
+          target/debug/sapphire_pipeline${{ runner.os == 'Windows' && '.exe' || '' }}
       # After a failed test too: a digest is written before it's held to its pinned value, and the comparison
       # below then says whether the platforms still agree.
       - name: Retain determinism checksums

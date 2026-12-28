@@ -134,14 +134,6 @@ license = "Apache-2.0"
 why = "MIT OR Apache-2.0, and its package has no licence file"
 
 [[unfiled]]
-crate = "mlua-sys"
-version = "0.13.0"
-license = "MIT"
-copyright = ["2019-2021 A. Orlenko", "2017 rlua"]
-holders = "those of mlua's LICENSE: mlua, from the same repository under the same MIT, ships one"
-why = "MIT alone, and its package has no licence file; its sibling mlua's names rlua's holders beside its author"
-
-[[unfiled]]
 crate = "ndk"
 license = "Apache-2.0"
 why = "MIT OR Apache-2.0, and its package has no licence file"

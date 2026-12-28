@@ -18,6 +18,9 @@
 # registry crates: deny.toml's [sources] admits each one, and the lists below police their reach.
 
 [crates]
+# crates.io's, with a change of ours (third_party/mlua-sys/SOURCE.md). All its features but `luau-compiler` are
+# upstream's, and a build here takes `luau` and that one alone.
+mlua-sys = { kind = "runtime", layer = 0, features = ["external", "lua-src", "lua51", "lua52", "lua53", "lua54", "lua55", "luajit", "luajit-src", "luajit52", "luau", "luau-codegen", "luau-compiler", "luau-vector4", "luau0-src", "module", "vendored"] }
 # L0 foundation: pure Rust, no OS windowing.
 # `mimalloc`: the global allocator apps opt into (alloc::EngineAllocator).
 sapphire_core = { kind = "runtime", layer = 0, features = ["mimalloc"] }
@@ -335,4 +338,4 @@ crates = ["gltf", "image", "ctt-astcenc", "ctt-bc7enc-rdo", "ctt-intel-texture-c
 crates = ["egui", "egui-wgpu", "notify"]
 # `crate/feature`s no app turns on without `dev`: Luau's compiler. A game runs what `content/baked` holds, and
 # takes no script's text (M7 ED12).
-features = ["sapphire_bytecode/compile", "sapphire_script/compile"]
+features = ["mlua-sys/luau-compiler", "sapphire_bytecode/compile", "sapphire_script/compile"]

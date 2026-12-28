@@ -124,6 +124,23 @@ fn bake() -> BTreeMap<String, Vec<u8>> {
     baked
 }
 
+/// The chunk `mlua` compiles for itself as it makes a VM, which its bindings hold compiled for a build with no
+/// compiler (third_party/mlua-sys/SOURCE.md), by the options `mlua` gives it.
+#[test]
+fn mluas_own_chunk_is_what_its_source_compiles_to() {
+    const SOURCE: &str = "third_party/mlua-sys/src/luau/mlua_require.luau";
+    let made = mlua::chunk::Compiler::new().compile(read(SOURCE)).expect("it compiles");
+    let compiled = root().join(SOURCE).with_extension("luauc");
+    if std::env::var_os("SAPPHIRE_BAKE_SCRIPTS").is_some() {
+        fs::write(&compiled, &made).expect("writes");
+    }
+    assert!(
+        fs::read(&compiled).expect("it's committed") == made,
+        "{SOURCE}'s bytecode isn't what it compiles to: SAPPHIRE_BAKE_SCRIPTS=1 cargo test -p sapphire_pipeline \
+         --test scripts_baked"
+    );
+}
+
 #[test]
 fn what_a_build_runs_is_what_its_sources_compile_to() {
     let baked = bake();

@@ -85,7 +85,8 @@ fn is_source(text: &str, digest: &str) -> bool {
 
 /// The one way a script or a dialogue's conditions that nothing compiled in this process reach a VM, which
 /// scans them as it loads them. Private, and called on `index`'s tables alone (a test's made-up row is made of
-/// them). One more chunk is part of the executable and loads with no scan: [`prelude`]'s.
+/// them). Two more chunks are part of the executable and load with no scan: [`prelude`]'s, and the one `mlua`
+/// runs as it makes a VM (third_party/mlua-sys/SOURCE.md).
 fn trusted(chunk: &'static [u8]) -> CookedScript {
     // SAFETY: `chunk` is one of `index`'s, part of this executable, so whoever could change it could change
     // the code that reads it. The pinned compiler made it, of the Luau linked here (the assertion above), and

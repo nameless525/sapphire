@@ -16,6 +16,7 @@ game/game_app/build.rs
 game/game_app/src/main.rs
 platform/**
 rust-toolchain.toml
+third_party/**
 tools/os_litter.rs
 tools/sapphire_pipeline/compat/gcc10_avx2.h
 tools/sapphire_pipeline/src/icon.rs
@@ -27,5 +28,6 @@ xtask/src/main.rs
 xtask/src/patch.rs
 xtask/src/platforms/**
 xtask/src/release.rs
+xtask/src/script_free.rs
 xtask/src/version.rs
 xtask/src/workspace.rs

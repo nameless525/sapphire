@@ -34,6 +34,7 @@ use super::document::{KindOfEnemy, KindOfPlayable, ScenarioDocument, ScenarioRea
 use super::play::RunStart;
 use crate::actions::{Buttons, Controls};
 use crate::actors::{ActorId, ActorRequests, ActorSpawn, ActorTable, SpawnError};
+use crate::checkpoint::Place;
 use crate::controller::{ControllerProfile, PhysicsWorldError, ProfileError, ProfileId};
 use crate::dialogue::{DialogueEffect, DialogueId};
 use crate::encounter::{ZoneCast, ZoneStartError};
@@ -747,6 +748,7 @@ impl PreparedFight {
         live: &super::LiveMoves,
     ) -> Result<(Simulation, Vec<ActorId>), ScenarioError> {
         let mut sim = Simulation::new(config);
+        live.install_tuning(&mut sim);
         let (edited_player, edited_warrior) = (
             live.latest(document_file_name(PLAYER_MOVES_PATH)),
             live.latest(document_file_name(WARRIOR_MOVES_PATH)),
@@ -768,7 +770,7 @@ impl PreparedFight {
             warrior.clone(),
             &self.warrior_mind,
             &self.colliders,
-            self.spawns.clone(),
+            &self.spawns,
             self.party,
         )?;
         sim.check_cinematics()?;
@@ -793,6 +795,7 @@ pub struct FightWorld {
     config: SimConfig,
     actors: FightActors,
     initial_party: Party,
+    initial_flags: Box<crate::Flags>,
     /// Where it last entered a zone, which a restart starts at.
     door: Option<ZoneEntry>,
 }
@@ -849,6 +852,7 @@ impl FightWorld {
     /// Start again at revision zero of the current moves, allocating no new storage. A live edit
     /// that no longer supports this party is refused before changing any state, allowing recovery.
     pub fn restart(&mut self) -> Result<(), ScenarioError> {
+        self.simulation.check_cinematics()?;
         let party = self.initial_party.is_formed();
         if party {
             crate::party::check_member_set(
@@ -857,6 +861,7 @@ impl FightWorld {
             )?;
         }
         self.simulation.restart_builtin_fight(self.config);
+        self.simulation.resource_mut::<crate::Flags>().copy_from(&self.initial_flags);
         self.cast = self
             .actors
             .spawn(&mut self.simulation, party, Some(self.initial_party))
@@ -921,13 +926,20 @@ impl PreparedFight {
         let initial_party = *simulation.party();
         let player = simulation.actor(cast[0]).expect("the player was spawned");
         let warrior = simulation.actor(cast[1]).expect("the warrior was spawned");
+        let mut members = [Place { position: player.position, yaw: player.yaw }; PARTY_SLOTS];
+        for (place, slot) in members.iter_mut().zip(initial_party.slots()) {
+            let member = simulation.actor(slot.actor).expect("a party member was spawned");
+            *place = Place { position: member.position, yaw: member.yaw };
+        }
         let actors = FightActors {
-            spawns: self.spawns.clone(),
+            members,
+            enemy: Place { position: warrior.position, yaw: warrior.yaw },
             player: player.moves.set.expect("the player has a set"),
             warrior: warrior.moves.set.expect("the warrior has a set"),
             controller: player.controller.profile().expect("the player has a controller"),
         };
         Ok(FightWorld {
+            initial_flags: Box::new(simulation.flags().clone()),
             simulation,
             cast: cast.try_into().expect("a built-in fight's cast has two actors"),
             config,
@@ -971,14 +983,15 @@ pub(super) fn fight_on(
     warrior: MoveSet,
     mind: &EnemyMind,
     cooked: &[u8],
-    spawns: crate::arena::ArenaSpawns,
+    spawns: &crate::arena::ArenaSpawns,
     party: bool,
 ) -> Result<Vec<ActorId>, ScenarioError> {
     let set = ColliderSet::read(cooked)?;
     sim.set_physics_world(PhysicsWorld::from_cooked(set, sim.body_capacity())?)?;
     super::cinematics::load(sim, cinematics)?;
     let actors = FightActors {
-        spawns,
+        members: [Place { position: spawns.player.position(), yaw: spawns.player.yaw() }; PARTY_SLOTS],
+        enemy: Place { position: spawns.enemy.position(), yaw: spawns.enemy.yaw() },
         controller: sim.add_controller_profile(&crate::arena::profile())?,
         player: sim.add_move_set(player),
         warrior: sim.add_move_set(warrior),
@@ -989,11 +1002,10 @@ pub(super) fn fight_on(
     Ok(actors.spawn(sim, party, None)?.to_vec())
 }
 
-/// What a built-in fight spawns from, kept to spawn it again on a reset. Not `Copy`, since the arena's
-/// spawns hold its patrols.
-#[derive(Clone)]
+/// What a built-in fight spawns from. Keep configured transforms in radians without a lossy round trip.
 struct FightActors {
-    spawns: crate::arena::ArenaSpawns,
+    members: [Place; PARTY_SLOTS],
+    enemy: Place,
     player: MoveSetId,
     warrior: MoveSetId,
     controller: ProfileId,
@@ -1006,19 +1018,19 @@ impl FightActors {
         party: bool,
         initial_party: Option<Party>,
     ) -> Result<[ActorId; 2], ScenarioError> {
-        let Self { spawns, player, warrior, controller } = self;
+        let Self { members, enemy, player, warrior, controller } = self;
         let (moves, warrior, controller) = (Some(*player), Some(*warrior), Some(*controller));
-        let member = ActorSpawn {
-            position: spawns.player.position(),
-            yaw: spawns.player.yaw(),
+        let member = |slot: usize| ActorSpawn {
+            position: members[slot].position,
+            yaw: members[slot].yaw,
             moves,
             controller,
             faction: PLAYERS,
         };
-        let first = sim.spawn(member)?;
+        let first = sim.spawn(member(0))?;
         let enemy = sim.spawn(ActorSpawn {
-            position: spawns.enemy.position(),
-            yaw: spawns.enemy.yaw(),
+            position: enemy.position,
+            yaw: enemy.yaw,
             moves: warrior,
             controller,
             faction: WARRIORS,
@@ -1027,7 +1039,7 @@ impl FightActors {
         // the meter was, and a full meter stays out of the checksum.
         sim.fill_energy(first);
         if party {
-            let members = [first, sim.spawn(member)?, sim.spawn(member)?];
+            let members = [first, sim.spawn(member(1))?, sim.spawn(member(2))?];
             for &member in &members[1..] {
                 sim.fill_energy(member);
             }
@@ -1071,6 +1083,88 @@ mod tests {
             Box::leak(mesh.to_cooked().expect("writes").into_vec().into_boxed_slice());
         let refused = BakedZone { navmesh, ..*baked }.load().expect_err("no heights for its ground");
         assert!(format!("{refused:?}").contains("GroundHeights { ground: 1 }"), "{refused:?}");
+    }
+
+    #[test]
+    fn prepared_and_document_starts_take_the_same_tuning_and_cinematics() {
+        let prepared = PreparedFight::new(false).unwrap();
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+        let mut live = super::super::LiveMoves::default();
+        let mut fight = prepared.start_resettable(scenario.config, &live).unwrap();
+        let mut aim = fight.targeting();
+        aim.touch.range += 3.0;
+        aim.touch.keep_range += 3.0;
+        live.set_targeting(aim);
+        let mut body = fight.body_tuning();
+        body.look.rate += 0.5;
+        live.set_bodies(body);
+        let (tuned, _) = prepared.start(scenario.config, &live).unwrap();
+        assert_eq!(
+            (tuned.targeting().touch.range, tuned.body_tuning().look.rate),
+            (aim.touch.range, body.look.rate)
+        );
+
+        let mut document =
+            MoveSetDocument::parse(include_str!("../../../../content/combat/player/player.moves.ron"))
+                .unwrap();
+        for mv in &mut document.moves {
+            mv.cinematic = None;
+        }
+        live.remember(
+            document_file_name(PLAYER_MOVES_PATH),
+            document.compile_over(&prepared.player).unwrap(),
+        );
+        let (played, _) = live.start(scenario, scenario.config).unwrap();
+        assert_eq!(played.timeline_presentations().count(), 0);
+
+        document.moves[0].cinematic = Some("missing".into());
+        let edit = document.compile_over(&prepared.player).unwrap();
+        fight.step(&crate::TickActions::NEUTRAL);
+        fight.tune_move_set(MoveSetId(0), edit).unwrap();
+        let before = fight.checksum();
+        assert!(fight.restart().is_err());
+        assert_eq!(fight.checksum(), before);
+    }
+
+    #[test]
+    fn restart_restores_configured_transforms_without_rounding_the_yaw() {
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+        let start = Place { position: Vec3::new(3.0, 0.0, -2.0), yaw: 0.81 };
+        let mut world = PreparedFight::new(false)
+            .unwrap()
+            .start_resettable_with_setup(scenario.config, &super::super::LiveMoves::default(), |sim, cast| {
+                sim.teleport(cast[0], start).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let places = |world: &FightWorld| {
+            world.cast.map(|id| {
+                let actor = world.actor(id).unwrap();
+                Place { position: actor.position, yaw: actor.yaw }
+            })
+        };
+        let initial = places(&world);
+        assert_eq!(initial[0], start);
+        world.restart().unwrap();
+        assert_eq!(places(&world), initial);
+    }
+
+    #[test]
+    fn restart_restores_the_flags_present_at_the_end_of_setup() {
+        let prepared = PreparedFight::new(false).unwrap();
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+        let first = Name::new("first");
+        let later = Name::new("later");
+        let mut world = prepared
+            .start_resettable_with_setup(scenario.config, &super::super::LiveMoves::default(), |sim, _| {
+                sim.start_with_flags(&[(first, 2)]).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        world.simulation.resource_mut::<crate::Flags>().set(first, 3);
+        world.simulation.resource_mut::<crate::Flags>().set(later, 4);
+        world.restart().unwrap();
+        assert!(world.flags().iter().eq([(first, 2)]));
     }
 
     #[test]

@@ -89,8 +89,8 @@ use sapphire_dialogue::{DialogueDocument, FlagRegistry};
 use sapphire_math::Vec3;
 use sapphire_moves::{EnemyDocument, MoveSet, MoveSetDocument, MoveSetError, PlayableDocument};
 use sapphire_physics::PhysicsWorld;
-use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
+use sapphire_serialize::{AssetId, ron};
 use sapphire_timeline::TimelineDocument;
 use sapphire_zone::{BuiltZone, CookedWaterSurface, EncounterDocument, Zone, ZoneDocument, ZonePresentation};
 
@@ -127,8 +127,8 @@ fn invalid(field: impl Into<String>, problem: impl Into<String>) -> ScenarioErro
 }
 
 /// The ID in the sidecar beside `document`. A sidecar's importer is the cooker's business, so this reads the
-/// one line and nothing else of it.
-fn id_of(document: &str) -> Result<AssetId, ScenarioError> {
+/// identity and ignores the importer fields.
+pub fn id_of(document: &str) -> Result<AssetId, ScenarioError> {
     let path = format!("{document}.meta");
     id_in(named(&path)?, &path)
 }
@@ -163,11 +163,33 @@ pub fn encounter_path(id: AssetId) -> Option<&'static str> {
     })
 }
 
+/// The embedded look for a kind of enemy, including its figure measurements. A kind supplied by a
+/// pack alone has no document here.
+///
+/// # Errors
+///
+/// If the sidecar or the matching enemy document is invalid.
+pub fn enemy_look(id: AssetId) -> Result<Option<sapphire_moves::EnemyLookDocument>, ScenarioError> {
+    for &(path, text) in NAMED_DOCUMENTS {
+        if path.ends_with(".enemy.ron.meta") && id_in(text, path)? == id {
+            let document = path.trim_end_matches(".meta");
+            return Ok(Some(EnemyDocument::parse(named(document)?)?.look));
+        }
+    }
+    Ok(None)
+}
+
 /// The ID in a sidecar's `text`, from `path`.
-fn id_in(text: &str, path: &str) -> Result<AssetId, ScenarioError> {
-    let id = text.split("id:").nth(1).and_then(|rest| rest.split('"').nth(1));
-    let id = id.ok_or_else(|| invalid(path, "it has no `id`"))?;
-    id.parse().map_err(|_| invalid(path, format!("`{id}` isn't an ID")))
+pub(super) fn id_in(text: &str, path: &str) -> Result<AssetId, ScenarioError> {
+    #[derive(serde::Deserialize)]
+    struct Sidecar {
+        data: Identity,
+    }
+    #[derive(serde::Deserialize)]
+    struct Identity {
+        id: AssetId,
+    }
+    ron::from_str::<Sidecar>(text).map(|meta| meta.data.id).map_err(|error| invalid(path, error.to_string()))
 }
 
 /// The pack of the zone whose sidecar holds `id`, as a cook names it, among the zones this build holds.
@@ -560,22 +582,25 @@ pub(crate) trait ScenarioSetUp {
 
 impl ScenarioSetUp for ScenarioDocument {
     fn load_timelines_and_dialogues(&self, sim: &mut Simulation) -> Result<(), ScenarioError> {
-        for ((_, id), path) in self.timelines_by_id()?.into_iter().zip(&self.timelines) {
+        for ((asset, id), path) in self.timelines_by_id()?.into_iter().zip(&self.timelines) {
             let timeline = TimelineDocument::from_ron(named(path)?)?.cook()?;
-            if sim.add_timeline(timeline.simulation)? != id {
+            if sim.add_timeline_asset(timeline.simulation, Some(asset))? != id {
                 return Err(invalid(format!("timelines: {path}"), "something else loaded a timeline first"));
             }
         }
         let Some(flags) = self.flags.as_deref().filter(|_| !self.dialogues.is_empty()) else { return Ok(()) };
         let registry =
             FlagRegistry::from_ron(named(flags)?).map_err(|error| invalid("flags", error.to_string()))?;
-        for ((_, id), path) in self.dialogues_by_id()?.into_iter().zip(&self.dialogues) {
+        for ((asset, id), path) in self.dialogues_by_id()?.into_iter().zip(&self.dialogues) {
             let refused =
                 |error: &dyn std::fmt::Display| invalid(format!("dialogues: {path}"), error.to_string());
             let document = DialogueDocument::from_ron(named(path)?).map_err(|error| refused(&error))?;
             // Its conditions' source is the pipeline's to check: this keeps only the effects.
             let dialogue = document.cook(&registry, |_| Ok(())).map_err(|error| refused(&error))?;
-            if sim.add_dialogue(dialogue.simulation).map_err(|error| refused(&error))? != id {
+            sim.resource_mut::<crate::DialogueLibrary>().needs_scripts |= dialogue.needs_scripts();
+            if sim.add_dialogue_asset(dialogue.simulation, Some(asset)).map_err(|error| refused(&error))?
+                != id
+            {
                 return Err(refused(&"something else loaded a dialogue first"));
             }
         }
@@ -756,6 +781,8 @@ impl ScenarioSetUp for ScenarioDocument {
         run: &RunStart,
         zones: ZoneBuilders,
     ) -> Result<Vec<ActorId>, ScenarioError> {
+        // Callers may construct a document in memory without going through the build's registry.
+        self.check()?;
         if run.zone.is_some() && self.zone.is_none() && self.built.is_none() {
             return Err(invalid("zone", "a save's place needs a zone, and this names none"));
         }
@@ -773,7 +800,18 @@ impl ScenarioSetUp for ScenarioDocument {
         // Every cinematic the sets' moves name loads before them, in their order, as `fight_on`'s do (M3 Q3b,
         // Z5a): a second kind on the same moves names nothing they don't.
         let roster = self.roster()?;
-        let read = roster.moves.iter().map(|&path| Ok((path, moves_of(path)?)));
+        let first = sim.move_library().set_count();
+        let read = roster.moves.iter().enumerate().map(|(index, &path)| {
+            let id = crate::moves::MoveSetId((first + index) as u32);
+            let set = sim.resource_mut::<crate::moves::MoveLibrary>().take_stand_in(id);
+            Ok((
+                path,
+                match set {
+                    Some(edited) => edited,
+                    None => moves_of(path)?,
+                },
+            ))
+        });
         let read = read.collect::<Result<Vec<_>, ScenarioError>>()?;
         super::cinematics::add_cinematics(sim, read.iter().map(|(path, set)| (*path, set)))?;
         let controller = Some(sim.add_controller_profile(&ControllerProfile::default())?);
@@ -1076,6 +1114,52 @@ mod tests {
     /// The zones code builds, as the replay runner hands them over: the benchmark district and nature zone.
     const ZONES: ZoneBuilders = sapphire_synthetic_zone::ZONES;
 
+    #[test]
+    fn only_an_actual_sidecar_id_names_an_asset() {
+        let text = r#"// id: "00000000-0000-0000-0000-000000000000"
+            (version: 1, data: (importer: "id: ignored", id: "6f8a81b6-29c4-485f-b161-847b001d561f"))"#;
+        assert_eq!(
+            id_in(text, "sidecar").unwrap(),
+            AssetId::from_text("6f8a81b6-29c4-485f-b161-847b001d561f")
+        );
+    }
+
+    #[test]
+    fn the_ward_characters_attack_and_skill_match_the_help_screen() {
+        let scenario = crate::replay::find_scenario(&crate::replay::SCENARIOS, "ward-run").unwrap();
+        let starts = |buttons: Buttons, pressed: fn(u32) -> bool| {
+            let (mut sim, cast) = scenario.start(scenario.config).unwrap();
+            let mut previous = None;
+            let mut starts = Vec::new();
+            for tick in 0..130 {
+                let mut actions = TickActions::NEUTRAL;
+                if pressed(tick) {
+                    actions.set(cast[0], ActorActions { buttons, stick: Stick::CENTER }).unwrap();
+                }
+                sim.step(&actions);
+                let playing = sim.actor(cast[0]).unwrap().moves.current;
+                if let Some(mv) = playing
+                    && previous != Some(mv.serial)
+                {
+                    starts.push((tick, mv.name));
+                }
+                previous = playing.map(|mv| mv.serial);
+            }
+            starts
+        };
+        assert_eq!(starts(Buttons::LIGHT, |tick| tick < 120), [(0, Name::new("light_1"))]);
+        assert!(starts(Buttons::HEAVY, |tick| tick < 120).is_empty());
+        let combo = starts(Buttons::LIGHT, |tick| matches!(tick, 0 | 6 | 22));
+        assert_eq!(
+            combo.into_iter().map(|(_, name)| name).collect::<Vec<_>>(),
+            ["light_1", "light_2", "light_3"].map(Name::new)
+        );
+        assert_eq!(
+            starts(Buttons::SKILL, |tick| tick.is_multiple_of(2)),
+            [0, 52, 104].map(|tick| (tick, Name::new("skill")))
+        );
+    }
+
     fn arena_fight() -> ScenarioDocument {
         sapphire_serialize::from_ron(
             SCENARIO_DOCUMENTS.iter().find(|(name, _)| *name == "arena-fight").expect("held").1,
@@ -1161,6 +1245,31 @@ mod tests {
         assert_eq!(room, run.cast.len(), "{name}: every encounter fought: its cast alone");
     }
 
+    #[test]
+    fn presentation_ids_follow_registration_order_without_changing_gameplay() {
+        let a = AssetId::from_bytes([1; 16]);
+        let b = AssetId::from_bytes([2; 16]);
+        let run = |ids: [AssetId; 2]| {
+            let mut sim = Simulation::new(SimConfig::default());
+            for asset in ids {
+                sim.add_dialogue_asset(
+                    sapphire_dialogue::DialogueSimulation { effects: vec![] },
+                    Some(asset),
+                )
+                .unwrap();
+                sim.add_timeline_asset(
+                    sapphire_timeline::TimelineSimulation { ticks: 0, beats: vec![] },
+                    Some(asset),
+                )
+                .unwrap();
+            }
+            assert!(sim.dialogue_presentations().map(|(asset, _)| asset).eq(ids.map(Some)));
+            assert!(sim.timeline_presentations().map(|(asset, _)| asset).eq(ids.map(Some)));
+            (sim.tables_hash(), sim.checksum())
+        };
+        assert_eq!(run([a, b]), run([b, a]));
+    }
+
     /// A document's timelines load first, in its order, so each has the ID its place says, and the player's
     /// ultimate's cinematic comes after them (M3 G1): what the court's gate scripts play as timeline 0.
     #[test]
@@ -1172,6 +1281,9 @@ mod tests {
         assert_eq!(ids, [(gate, TimelineId::from_raw(0))]);
         let mut sim = Simulation::new(court.config());
         court.set_up(&mut sim, ZONES).expect("sets up");
+        let ultimate = id_of("content/combat/player/ultimate.timeline.ron").unwrap();
+        let presentations: Vec<_> = sim.timeline_presentations().map(|(asset, _)| asset).collect();
+        assert_eq!(presentations[..2], [Some(gate), Some(ultimate)]);
         let gate = TimelineDocument::from_ron(named(&court.timelines[0]).expect("held")).expect("reads");
         let digest = gate.cook().expect("cooks").simulation.digest();
         assert_eq!(sim.timeline_digest(TimelineId::from_raw(0)), Some(digest));

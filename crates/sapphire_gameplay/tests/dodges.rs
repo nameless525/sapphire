@@ -1454,7 +1454,7 @@ fn a_counter_needs_i_frames_only_against_another_swing() {
 }
 
 /// A new revision of the set is what the counter starts from, by name, like any window of an older one,
-/// and a revision nothing is playing any more can't keep a window open.
+/// and the dodge itself must still be running to keep its window across a reload.
 #[test]
 fn a_window_reads_the_revision_it_opened_in() {
     // Reload while the roll plays: its revision stays, and the counter starts the newest `riposte`.
@@ -1475,19 +1475,26 @@ fn a_window_reads_the_revision_it_opened_in() {
     assert_eq!(current.at.revision, 1);
     assert_eq!(sim.stats().counters_fired, 1);
 
-    // Reload after the roll has ended: nothing keeps its revision, so the window goes with it.
-    let (mut sim, attacker, dodger) = duel();
-    let schedule =
-        [(20, attacker, Buttons::LIGHT), (18, dodger, Buttons::DODGE), (41, dodger, Buttons::ULTIMATE)];
-    run(&mut sim, &schedule, 0, 41);
-    assert_eq!(playing(&sim, dodger), None);
-    // The attacker's slowed swing is the only thing still reading that revision.
-    assert!(sim.despawn(attacker));
-    let id = sim.actor(dodger).unwrap().moves.set.unwrap();
-    sim.replace_move_set(id, moves());
-    run(&mut sim, &schedule, 41, 42);
-    assert_eq!(playing(&sim, dodger), None);
-    assert_eq!(sim.stats().counters_fired, 0);
+    // Reload after the roll has ended, with or without a swing pinning the old revision.
+    for despawn in [false, true] {
+        let (mut sim, attacker, dodger) = duel();
+        let schedule =
+            [(20, attacker, Buttons::LIGHT), (18, dodger, Buttons::DODGE), (41, dodger, Buttons::ULTIMATE)];
+        run(&mut sim, &schedule, 0, 41);
+        assert_eq!(playing(&sim, dodger), None);
+        if despawn {
+            assert!(sim.despawn(attacker));
+        } else {
+            assert!(playing(&sim, attacker).is_some());
+        }
+        let before = sim.actor(dodger).unwrap().moves;
+        assert!(before.counter_closes_at.is_some());
+        sim.replace_move_set(before.set.unwrap(), moves()).unwrap();
+        assert_eq!(sim.actor(dodger).unwrap().moves.counter_closes_at, None);
+        run(&mut sim, &schedule, 41, 42);
+        assert_eq!(playing(&sim, dodger), None);
+        assert_eq!(sim.stats().counters_fired, 0);
+    }
 }
 
 // ------------------------------------------------------------------------------------------------

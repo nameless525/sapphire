@@ -21,8 +21,8 @@
 //! **What pins it:** every row's digest goes in [`Simulation::tables_hash`](crate::Simulation::tables_hash),
 //! so a replay refuses to start on zones that aren't the ones it recorded, and from the first entry the
 //! current zone's goes in [`Simulation::checksum`](crate::Simulation::checksum), so the first tick a run
-//! differs at says so if it's in another. A simulation with an empty shelf hashes what it always did, so no
-//! recorded replay moved for any of this.
+//! differs at says so if it's in another. A parked row contributes its progress, if any. A shelf
+//! with no parked progress therefore keeps its original checksum layout.
 //!
 //! Nothing here runs in a step, so the shelf and a swap may allocate, but for [`TerrainHeights::height_at`],
 //! which a navmesh's ground polygons read in the step (M6 W12c) and which allocates nothing: a binary search
@@ -42,7 +42,7 @@ use sapphire_physics::{
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 use sapphire_zone::terrain::ArchivedCookedTerrainField;
-use sapphire_zone::water::{ArchivedCookedWaterVolume, ArchivedWaterShape, RiverPoint, WaterSurface};
+use sapphire_zone::water::{ArchivedCookedWaterVolume, ArchivedWaterShape, WaterSurface};
 use sapphire_zone::{Zone, ZoneError};
 
 use crate::actions::Controls;
@@ -127,9 +127,10 @@ pub fn ice_colliders(
                     let vertices = outline.iter().map(|&[x, z]| Vec3::new(x, height, z)).collect();
                     (vertices, outline_triangles(&outline))
                 }
-                ArchivedWaterShape::River { points } => {
-                    river_ice(&points.iter().map(|point| point.to_native()).collect::<Vec<_>>())
-                }
+                ArchivedWaterShape::River { points } => sapphire_zone::water::ice::river_ice(
+                    &points.iter().map(|point| point.to_native()).collect::<Vec<_>>(),
+                    MIN_TRIANGLE_AREA,
+                ),
                 // Never: the sea doesn't freeze (`is_ice`).
                 ArchivedWaterShape::Ocean { .. } => (Vec::new(), Vec::new()),
             };
@@ -146,230 +147,10 @@ pub fn ice_colliders(
         })
 }
 
-/// The triangles of the simple polygon `outline`, `(x, z)` points in either winding, as indices into it, by
-/// clipping ears: each faces up (counter-clockwise seen from above, +Y), none lies outside the outline, and
-/// together they cover it. A corner on a straight line between its neighbours goes with no triangle, as does a
-/// sliver thinner than the physics world takes ([`MIN_TRIANGLE_AREA`], twice its area), so every triangle
-/// builds. Plain `f32` arithmetic over the points in their order, so every machine clips the same ears. Should
-/// rounding leave no ear a full turn round, the next convex corner goes regardless, and after a second turn any
-/// corner, so it always ends.
+/// The upward triangles of a lake after removing slivers too small for the collision world.
 #[must_use]
 pub fn outline_triangles(outline: &[[f32; 2]]) -> Vec<[u32; 3]> {
-    let point = |index: u32| outline[index as usize];
-    // Twice the area of the triangle `a`, `b`, `c` across the ground, positive where it faces up: its normal's Y.
-    let turn = |a: u32, b: u32, c: u32| {
-        let ([ax, az], [bx, bz], [cx, cz]) = (point(a), point(b), point(c));
-        (bz - az) * (cx - ax) - (bx - ax) * (cz - az)
-    };
-    let mut ring: Vec<u32> = (0..outline.len() as u32).collect();
-    // Wound the way an upward triangle turns, so every ear is a positive turn.
-    let twice_area: f32 = (1..ring.len().saturating_sub(1)).map(|i| turn(0, ring[i], ring[i + 1])).sum();
-    if twice_area < 0.0 {
-        ring.reverse();
-    }
-    let mut triangles = Vec::with_capacity(outline.len().saturating_sub(2));
-    let (mut at, mut misses) = (0, 0);
-    while ring.len() >= 3 {
-        let count = ring.len();
-        at %= count;
-        let (a, b, c) = (ring[(at + count - 1) % count], ring[at], ring[(at + 1) % count]);
-        let area = turn(a, b, c);
-        // No other corner in the triangle or on its edges, or the cut along `c`→`a` would leave the outline.
-        let holds = |q: u32| {
-            q != a && q != b && q != c && turn(a, b, q) >= 0.0 && turn(b, c, q) >= 0.0 && turn(c, a, q) >= 0.0
-        };
-        // A full turn round with no ear takes the next convex corner, and a second turn round any corner.
-        let stuck = misses >= count;
-        let ear =
-            misses >= 2 * count || area == 0.0 || (area > 0.0 && (stuck || !ring.iter().any(|&q| holds(q))));
-        if !ear {
-            at += 1;
-            misses += 1;
-            continue;
-        }
-        if area >= MIN_TRIANGLE_AREA {
-            triangles.push([a, b, c]);
-        }
-        if count == 3 {
-            break;
-        }
-        ring.remove(at);
-        misses = 0;
-    }
-    triangles
-}
-
-/// How many times [`river_ice`] halves an arc of a quarter turn or less: 8 triangles to it, so a chord falls short
-/// of the round edge by at most half a percent of the radius (2 cm at 4 m).
-const ARC_HALVINGS: u32 = 3;
-
-/// A river's ice (M6 V6b): the shape its water's column is ([`sapphire_zone`]'s `river_column`, a union of
-/// round-ended stretches, each point's surface and width blended straight along them, a point held by more than one
-/// taking the nearest's surface), as triangles each facing up:
-///
-/// - **Along each stretch** a flat polygon at the surface the stretch blends to, so its height is the column's: its
-///   ends square to the stretch at its points' half widths, but on a bend's inner side, where the two stretches'
-///   banks overlap, cut from the bend point to where their inner banks (each tapering as its stretch's width
-///   does) cross, which is where the nearer stretch changes.
-/// - **At each bend** a flat fan at the bend point's height over the wedge outside it, where the nearest point of
-///   both stretches is the bend point.
-/// - **At each end** a flat half-disc fan beyond the point, the column's round end.
-///
-/// The banks cross about `half · tan(turn / 2)` back along each stretch. A stretch's two cuts share its length, the
-/// earlier bend's first, so each polygon stays convex; a bend too sharp for what its stretches have left (on a river
-/// with stretches as long as it is wide, past about 90°), or turned straight back, keeps square inner ends,
-/// overlapping. There a body stands on the higher stretch's ice: exact on a level river, and on a falling one above
-/// the column's height by at most what the river falls from the point before the bend to the point after it.
-fn river_ice(points: &[RiverPoint]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let unit = |[x, z]: [f32; 2]| {
-        let length = (x * x + z * z).sqrt();
-        [x / length, z / length]
-    };
-    // Each stretch across the ground, its direction unit length, and its length: at least `MIN_STRETCH`.
-    let ground = |pair: &[RiverPoint]| [pair[1].at[0] - pair[0].at[0], pair[1].at[2] - pair[0].at[2]];
-    let along: Vec<[f32; 2]> = points.windows(2).map(|pair| unit(ground(pair))).collect();
-    let lengths: Vec<f32> = points.windows(2).map(ground).map(|[x, z]| (x * x + z * z).sqrt()).collect();
-    let across = |[x, z]: [f32; 2]| [-z, x];
-    let dot = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
-    let cross = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
-    // Each bend's inner side (1 where it turns toward the stretches' `across`, −1 the other way) and where the inner
-    // banks cross there, if its stretches have room for it: in point order, the stretch before keeping what the
-    // cut at its start took (`taken`, a share of it), so its two cuts never pass each other.
-    let mut bends: Vec<Option<(f32, [f32; 2])>> = vec![None; points.len()];
-    let mut taken = 0.0;
-    for index in 1..points.len().saturating_sub(1) {
-        let (a, b) = (along[index - 1], along[index]);
-        let turn = dot(across(a), b);
-        let inner = if turn > 0.0 { 1.0 } else { -1.0 };
-        // A stretch's inner bank, through its points' half widths: where it is at `point`.
-        let bank = |point: &RiverPoint, direction: [f32; 2]| {
-            let half = point.width * 0.5 * inner;
-            let side = across(direction);
-            [point.at[0] + side[0] * half, point.at[2] + side[1] * half]
-        };
-        let (bend, before, after) = (&points[index], &points[index - 1], &points[index + 1]);
-        let (near_a, near_b) = (bank(bend, a), bank(bend, b));
-        let (far_a, far_b) = (bank(before, a), bank(after, b));
-        let (to_a, to_b) =
-            ([far_a[0] - near_a[0], far_a[1] - near_a[1]], [far_b[0] - near_b[0], far_b[1] - near_b[1]]);
-        let between = [near_b[0] - near_a[0], near_b[1] - near_a[1]];
-        // Where the banks cross, as shares of each stretch back and on from the bend: no number on a straight run,
-        // where they never do. A turn straight back, or within a degree of it, has no cut.
-        let denominator = cross(to_a, to_b);
-        let (back, on) = (cross(between, to_b) / denominator, cross(between, to_a) / denominator);
-        let fits = dot(a, b) > -1.0 + 1e-4 && back >= 0.0 && on >= 0.0 && back <= 1.0 - taken && on <= 1.0;
-        bends[index] = fits.then_some((inner, [near_a[0] + to_a[0] * back, near_a[1] + to_a[1] * back]));
-        taken = if fits { on } else { 0.0 };
-    }
-    let mut mesh = IceMesh::default();
-    let mut outline: Vec<[f32; 2]> = Vec::new();
-    for (stretch, &direction) in along.iter().enumerate() {
-        let (from, to) = (&points[stretch], &points[stretch + 1]);
-        let side = across(direction);
-        // An end's corners, from the stretch's `across` side to the other: square, or cut on a bend's inner side.
-        let end = |point: &RiverPoint, bend: Option<(f32, [f32; 2])>, outline: &mut Vec<[f32; 2]>| {
-            let half = point.width * 0.5;
-            let [x, _, z] = point.at;
-            let square = |sign: f32| [x + side[0] * half * sign, z + side[1] * half * sign];
-            match bend {
-                Some((inner, crossing)) if inner > 0.0 => outline.extend([crossing, [x, z], square(-1.0)]),
-                Some((_, crossing)) => outline.extend([square(1.0), [x, z], crossing]),
-                None => outline.extend([square(1.0), square(-1.0)]),
-            }
-        };
-        outline.clear();
-        end(from, bends[stretch], &mut outline);
-        let far = outline.len();
-        end(to, bends[stretch + 1], &mut outline);
-        outline[far..].reverse();
-        // Each corner at the surface the stretch blends to there, by its place along it: one plane.
-        let height = |[x, z]: [f32; 2]| {
-            let t = dot([x - from.at[0], z - from.at[2]], direction) / lengths[stretch];
-            Vec3::new(x, from.at[1] + (to.at[1] - from.at[1]) * t, z)
-        };
-        let first = height(outline[0]);
-        for pair in outline[1..].windows(2) {
-            mesh.triangle(first, height(pair[0]), height(pair[1]));
-        }
-    }
-    let flip = |[x, z]: [f32; 2]| [-x, -z];
-    let mut rim = Vec::new();
-    for (index, point) in points.iter().enumerate() {
-        rim.clear();
-        let before = index.checked_sub(1).map(|stretch| along[stretch]);
-        let after = along.get(index).copied();
-        match (before, after) {
-            // A bend: the wedge outside it, from the first stretch's side through the way it turns away to the
-            // second's. The side away from the turn; turning straight back, either, the wedge a half-disc ahead.
-            (Some(a), Some(b)) => {
-                // Straight on, or near enough that no wedge is wider than a sliver, there's none.
-                let away = [a[0] - b[0], a[1] - b[1]];
-                if away[0] * away[0] + away[1] * away[1] < 1e-12 {
-                    continue;
-                }
-                let sign = if across(a)[0] * b[0] + across(a)[1] * b[1] > 0.0 { -1.0 } else { 1.0 };
-                let [first, last] = [across(a), across(b)].map(|side| side.map(|value| value * sign));
-                arc(first, unit(away), &mut rim);
-                arc(unit(away), last, &mut rim);
-            }
-            // An end: the half-disc beyond it, round from one side through the way out to the other.
-            (None, Some(out)) | (Some(out), None) => {
-                let out = if before.is_none() { flip(out) } else { out };
-                arc(across(out), out, &mut rim);
-                arc(out, flip(across(out)), &mut rim);
-            }
-            (None, None) => {}
-        }
-        let half = point.width * 0.5;
-        let [x, y, z] = point.at;
-        let middle = Vec3::new(x, y, z);
-        for pair in rim.windows(2) {
-            let [p, q] = [pair[0], pair[1]].map(|[dx, dz]| Vec3::new(x + dx * half, y, z + dz * half));
-            mesh.triangle(middle, p, q);
-        }
-    }
-    (mesh.vertices, mesh.indices)
-}
-
-/// The directions round an arc from `from` to `to`, unit vectors at most a quarter turn apart, both included (bar
-/// `from` when `out` already ends there), by halving it [`ARC_HALVINGS`] times: square roots and sums alone, so
-/// every machine finds the same points.
-fn arc(from: [f32; 2], to: [f32; 2], out: &mut Vec<[f32; 2]>) {
-    fn halve(from: [f32; 2], to: [f32; 2], times: u32, out: &mut Vec<[f32; 2]>) {
-        if times == 0 {
-            out.push(to);
-            return;
-        }
-        let [x, z] = [from[0] + to[0], from[1] + to[1]];
-        let length = (x * x + z * z).sqrt();
-        let middle = [x / length, z / length];
-        halve(from, middle, times - 1, out);
-        halve(middle, to, times - 1, out);
-    }
-    if out.last() != Some(&from) {
-        out.push(from);
-    }
-    halve(from, to, ARC_HALVINGS, out);
-}
-
-/// A mesh's triangles as [`river_ice`] gathers them, each facing up, a sliver the physics world wouldn't take left
-/// out.
-#[derive(Default)]
-struct IceMesh {
-    vertices: Vec<Vec3>,
-    indices: Vec<[u32; 3]>,
-}
-
-impl IceMesh {
-    fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3) {
-        let normal = (b - a).cross(c - a);
-        if normal.length_squared() < MIN_TRIANGLE_AREA * MIN_TRIANGLE_AREA {
-            return;
-        }
-        let first = self.vertices.len() as u32;
-        self.vertices.extend(if normal.y > 0.0 { [a, b, c] } else { [a, c, b] });
-        self.indices.push([first, first + 1, first + 2]);
-    }
+    sapphire_zone::water::ice::outline_triangles(outline, MIN_TRIANGLE_AREA)
 }
 
 /// A terrain's field in the collision world (M6 W12b): a [`HeightField`] a cell, in the field's cell order, with
@@ -625,6 +406,17 @@ fn lift(world: &mut World, actor: ActorId, entity: Entity, ground: f32) {
     let Some(mut placed) = world.get_mut::<ActorTransform>(entity) else { return };
     placed.position.y = ground;
     let transform = *placed;
+    let resolved = resolved_profile(world, entity);
+    // A live edit can move a diver all the way out of a pool before the next move decision.
+    let still_swimming = world
+        .get::<CharacterController>(entity)
+        .is_some_and(|controller| crate::controller::in_water(controller.state.traversal))
+        && resolved.as_ref().is_some_and(|profile| {
+            let Some(zone) = world.get_resource::<SimZone>() else { return false };
+            let physics = world.resource::<CharacterWorld>().physics();
+            crate::controller::water_at(zone.water(), physics, &std::cell::Cell::new(0), transform.position)
+                .is_some_and(|water| crate::controller::stays_in_water(&water, ground, profile))
+        });
     if let Some(mut controller) = world.get_mut::<CharacterController>(entity) {
         controller.state.velocity.y = 0.0;
         controller.state.mode = GroundMode::Grounded;
@@ -632,9 +424,13 @@ fn lift(world: &mut World, actor: ActorId, entity: Entity, ground: f32) {
         // Stood on the ground, a glide ends, as a landing ends it; a climb keeps its hold.
         if controller.state.traversal == TraversalMode::Gliding {
             drop_glide(&mut controller.state);
+        } else if still_swimming {
+            controller.state.mode = GroundMode::Airborne;
+        } else if crate::controller::in_water(controller.state.traversal) {
+            controller.state.traversal = TraversalMode::None;
         }
     }
-    if let Some(resolved) = resolved_profile(world, entity) {
+    if let Some(resolved) = resolved {
         let body = resolved.body(actor_body(actor), transform.position, transform.yaw);
         let _ = world.resource_mut::<CharacterWorld>().physics_mut().set_body_pose(body.id, body.pose);
     }
@@ -668,9 +464,14 @@ pub(crate) fn edit_terrain(world: &mut World, cells: &[TerrainCellEdit]) -> Resu
         let earlier = characters.edited.iter().position(|edited| Arc::ptr_eq(&edited.now, &field.heights));
         records.push((cell, earlier, field.clone()));
     }
+    let original = (characters.before_edits.is_none() && !records.is_empty())
+        .then(|| Box::new(characters.physics().statics_copy()));
     let replaced = replace_terrain_cells(characters.physics_mut(), cells)?;
     if replaced == 0 {
         return Ok(0);
+    }
+    if original.is_some() {
+        characters.before_edits = original;
     }
     for (cell, earlier, cooked) in records {
         let Some((_, field, _)) = cell_field(characters.physics(), cell) else { continue };
@@ -1003,10 +804,19 @@ impl ZoneShelf {
         }
     }
 
-    /// For the state checksum: which zone it's in, once it's in one.
+    /// The active zone's identity and any progress that will return on a later entry. The active
+    /// zone's state is written separately, while its row holds no [`SimZone`].
     pub(crate) fn write_state(&self, hasher: &mut StateHasher) {
         if let Some(zone) = self.current.and_then(|current| self.row(current)) {
             hasher.u64(zone.digest);
+        }
+        for (index, row) in self.rows.iter().enumerate() {
+            let Some(parked) = row.as_ref().and_then(ZoneGround::zone) else { continue };
+            if parked.has_parked_progress() {
+                hasher.bytes(b"parked");
+                hasher.u32(index as u32);
+                parked.write_state(hasher);
+            }
         }
     }
 }
@@ -1035,9 +845,17 @@ pub(crate) fn check_entry(
 /// Puts the zone's statics and navmesh where the simulation reads them, and those of the one it was in back
 /// on that one's row. What the simulation started on, which no row holds, stays in the current row's place.
 pub(crate) fn swap_in(world: &mut World, entry: ZoneEntry) {
+    if let Some(mut nav) = world.get_resource_mut::<SimNavigation>() {
+        nav.navigation_mut().reset_searches();
+    }
     world.resource_scope(|world, mut shelf: Mut<'_, ZoneShelf>| {
         let shelf = &mut *shelf;
         let (to, from) = (usize::from(entry.zone.0), shelf.current.map(|id| usize::from(id.0)));
+        // Entry despawned the non-travellers even if we're standing on the same row. Abandon their
+        // fights before the director mistakes their absence for a victory.
+        if let Some(mut zone) = world.get_resource_mut::<SimZone>() {
+            zone.left();
+        }
         if from == Some(to) {
             return;
         }
@@ -1047,12 +865,7 @@ pub(crate) fn swap_in(world: &mut World, entry: ZoneEntry) {
         if let Some(navigation) = incoming.navigation.take() {
             world.insert_resource(navigation);
         }
-        // What the zone left had done goes back to its row with it, less the fights the entry's despawns
-        // ended (`SimZone::left`); a zone the simulation started in, which no row holds, is done with.
-        let left = world.remove_resource::<SimZone>().map(|mut zone| {
-            zone.left();
-            zone
-        });
+        let left = world.remove_resource::<SimZone>();
         if let Some(zone) = incoming.zone.take() {
             world.insert_resource(zone);
         }
@@ -1097,6 +910,7 @@ pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32,
     let position = on_edited_ground(world.resource::<CharacterWorld>(), position);
     let on_field = !world.resource::<Party>().is_off_field(actor);
     world.resource_mut::<HitQuery>().forget_actor(actor);
+    crate::body::cut(world, actor);
     let mut entry = world.entity_mut(entity);
     if let Some(mut controls) = entry.get_mut::<Controls>() {
         *controls = Controls::default();
@@ -1293,6 +1107,59 @@ mod terrain_tests {
         sim.actor(actor).expect("alive").position
     }
 
+    #[test]
+    fn live_heights_and_holes_survive_reentry_but_expire_on_departure() {
+        for (metres, hole) in [(1.0, false), (-1.0, false), (0.0, true)] {
+            let (mut sim, profile, mut edit) = flat_terrain_run(metres);
+            if hole {
+                edit.holes.fill(!0);
+            }
+            let cooked = sim.physics().statics_digest();
+            let floor = |sim: &crate::Simulation, x| sim.physics().floor_below(Vec3::new(x, 60., 8.), 64.);
+            let level = floor(&sim, 24.).unwrap();
+            let position = Vec3::new(24., level, 8.);
+            let [home, away] = [1, 2].map(|id| {
+                let ground = ZoneGround {
+                    asset: AssetId::from_bytes([id; 16]),
+                    pack: String::new(),
+                    digest: cooked,
+                    physics: sim.physics().statics_copy(),
+                    navigation: None,
+                    spawners: vec![SimSpawner { id: 1, position, yaw: 0. }],
+                    cooked: Vec::new(),
+                    zone: None,
+                    tables: 0,
+                };
+                ZoneEntry { zone: sim.add_zone(ground).unwrap(), spawner: 0 }
+            });
+            let player = sim
+                .spawn(crate::ActorSpawn { position, controller: Some(profile), ..Default::default() })
+                .unwrap();
+            sim.enter_zone(home, player).unwrap();
+            sim.edit_terrain(std::slice::from_ref(&edit)).unwrap();
+            sim.edit_terrain(&[edit]).unwrap();
+            let changed = sim.physics().statics_digest();
+            assert_ne!(changed, cooked);
+            sim.enter_zone(home, player).unwrap();
+            assert_eq!(sim.physics().statics_digest(), changed);
+            assert_eq!(floor(&sim, 8.), Some(level));
+            if hole {
+                assert_eq!(floor(&sim, 24.), None);
+            } else {
+                assert!((feet(&sim, player).y - level - metres).abs() < 0.01);
+            }
+            sim.enter_zone(away, player).unwrap();
+            assert!(sim.world().resource::<CharacterWorld>().edited.is_empty());
+            sim.enter_zone(home, player).unwrap();
+            for _ in 0..=30 {
+                assert_eq!(sim.physics().statics_digest(), cooked);
+                assert_eq!(floor(&sim, 24.), Some(level));
+                assert!((feet(&sim, player).y - level).abs() < 0.01);
+                sim.step(&crate::TickActions::NEUTRAL);
+            }
+        }
+    }
+
     /// M6 W14d (a fix after its third review): after a raise, everything placed at the cook's height on the cell
     /// stands on the raised ground, through the one placement path: a spawn (a wave's, a restart's cast), a teleport
     /// (a checkpoint's return) and a zone's entry all place there. A raise of 3 m, past any capsule's height, too;
@@ -1356,6 +1223,42 @@ mod terrain_tests {
         assert!((cooked - low - 3.0).abs() < 0.01, "{cooked} to {low}");
         let spawned = sim.spawn(spawn(Vec3::new(24.0, cooked, 8.0))).expect("spawns");
         assert_eq!(feet(&sim, spawned).y, low, "on the dug ground, not in the air over it");
+    }
+
+    #[test]
+    fn a_lift_only_keeps_a_diver_in_deep_water() {
+        use crate::ActorSpawn;
+        use sapphire_zone::{ZoneDocument, ZoneGeometry};
+        for (level, expected) in [(10.0, TraversalMode::None), (16.0, TraversalMode::Diving)] {
+            let (mut sim, profile, raised) = flat_terrain_run(3.0);
+            let zone = format!(
+                r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
+                grid:(cell_size:32.0),water:[(name:"pool",
+                shape:Lake(outline:[(0.0,0.0),(40.0,0.0),(40.0,16.0),(0.0,16.0)],height:{level:?}))]))"#
+            );
+            let geometry =
+                ZoneGeometry { reflections: Some(AssetId::from_bytes([7; 16])), ..Default::default() };
+            let bytes = ZoneDocument::from_ron(&zone).unwrap().cook(geometry).unwrap().to_cooked().unwrap();
+            sim.set_zone(Zone::read(&bytes).unwrap(), ZoneCast { moves: &[], controller: None }, |_| None)
+                .unwrap();
+            let diver = sim
+                .spawn(ActorSpawn {
+                    position: Vec3::new(24.0, 9.0, 8.0),
+                    controller: Some(profile),
+                    ..ActorSpawn::default()
+                })
+                .unwrap();
+            let entity = sim.world().resource::<ActorTable>().entity(diver).unwrap();
+            let world = sim.ecs_mut().world_mut();
+            let mut controller = world.get_mut::<CharacterController>(entity).unwrap();
+            controller.state.traversal = TraversalMode::Diving;
+            controller.state.mode = GroundMode::Airborne;
+            sim.edit_terrain(&[raised]).unwrap();
+            let state = sim.actor(diver).unwrap().controller.state;
+            assert!((feet(&sim, diver).y - 11.0).abs() < 0.01);
+            assert_eq!(state.traversal, expected);
+            assert_eq!(state.mode == GroundMode::Grounded, expected == TraversalMode::None);
+        }
     }
 
     /// M6 W14d (a fix after its third review): a glider the raise swallowed is lifted onto it with its glide ended, as

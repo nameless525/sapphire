@@ -281,12 +281,23 @@ impl Fight {
     /// Goes through the zone on stage's exit `name`, as the game's flow asks (G1): a trip to where it leads.
     /// A replay takes its own, and nothing else.
     pub fn take_exit(&mut self, scene: &Scene, content: &mut Content, name: &str) -> Result<(), String> {
-        if self.combat.as_ref().is_some_and(|combat| combat.ticks_left().is_some()) {
-            return Err("a replay goes where it recorded".to_owned());
-        }
         let target = scene
             .zone_exit(Name::new(name).as_u64(), content)
             .ok_or_else(|| format!("the zone on stage has no exit `{name}`"))?;
+        self.request_exit(target)
+    }
+
+    fn request_exit(&mut self, target: ZoneTarget) -> Result<(), String> {
+        if let Some(combat) = &self.combat {
+            combat.check_destination(target.zone, target.arrive)?;
+        }
+        // A trip under cover owns its urgent prefetch. Repeating it is harmless.
+        if let Some(trip) = &self.show.trips.trip
+            && trip.phase.holds_simulation()
+            && (trip.stage_only || trip.target != target)
+        {
+            return Err("another zone entry is already under way".to_owned());
+        }
         self.begin_trip(target, false, None);
         Ok(())
     }
@@ -302,7 +313,7 @@ impl Fight {
     /// Nothing if the stage is there already, or nothing's known of where that is.
     pub(super) fn go_home(&mut self, scene: &Scene) {
         if self.show.trips.trip.take().is_some() {
-            self.show.draws_latest = false;
+            self.show.draws_latest = self.show.holds_simulation();
         }
         let on_stage = scene.zone_on_stage();
         match self.show.trips.home.clone() {
@@ -402,7 +413,7 @@ impl Fight {
             TripPhase::Uncovering => {
                 if !trips.wiped || trips.clear {
                     trips.trip = None;
-                    self.show.draws_latest = false;
+                    self.show.draws_latest = self.show.holds_simulation();
                 }
             }
         }
@@ -418,26 +429,44 @@ impl Fight {
         trip.swapped = Some(Stopwatch::start());
         trip.phase = TripPhase::Arriving;
         let target = trip.target.clone();
-        if !trip.stage_only
-            && let Some(combat) = &mut self.combat
-            && let Err(error) =
-                combat.enter_zone(target.zone, &target.pack, target.arrive, |id| content.cooked_bytes(id))
-        {
-            trip.error.get_or_insert(error);
-        }
-        let same = trip.same;
-        if trip.error.is_some() && !same && scene.zone_load(target.zone) != ZoneLoad::Ready {
-            return;
-        }
-        let (ground, surfaces) = match zone_ground(content, target.zone) {
-            Ok(ground) => ground,
-            Err(error) => {
-                trip.error.get_or_insert(error);
-                return;
+        // Validate presentation ground before moving a live run. A replay must still take its
+        // recorded entry when the destination pack or ground failed to load.
+        let prepared = if trip.error.is_some() {
+            None
+        } else {
+            match zone_ground(content, target.zone) {
+                Ok(ground) => Some(ground),
+                Err(error) => {
+                    trip.error = Some(error);
+                    None
+                }
             }
         };
-        if !same {
-            let Some(arrived) = scene.arrive_in_zone(target.zone, content) else { return };
+        if !trip.stage_only
+            && let Some(combat) = &mut self.combat
+        {
+            if trip.error.is_some() && !combat.is_replay() {
+                return;
+            }
+            match combat
+                .enter_for_stage(target.zone, &target.pack, target.arrive, |id| content.cooked_bytes(id))
+            {
+                Err(error) => {
+                    trip.error.get_or_insert(error);
+                    return;
+                }
+                Ok(Some(error)) => {
+                    trip.error.get_or_insert(error);
+                }
+                Ok(None) => {}
+            }
+        }
+        let Some((ground, surfaces)) = prepared else { return };
+        if !trip.same {
+            let Some(arrived) = scene.arrive_in_zone(target.zone, content) else {
+                trip.error.get_or_insert_with(|| format!("the stage could not enter zone {}", target.zone));
+                return;
+            };
             trip.left = arrived.left.and_then(|left| match left {
                 Ok(report) => Some(report),
                 Err(error) => {
@@ -445,6 +474,9 @@ impl Fight {
                     None
                 }
             });
+        }
+        if let Some(old) = self.show.arena.as_ref().map(|arena| arena.ground()) {
+            self.show.replace_ik_ground(scene, &old, &ground);
         }
         scene.stand_on(Arc::clone(&ground));
         // The layers its footsteps read, built on a job before the zone was ready to arrive in (M6 W13c): the swap
@@ -538,7 +570,78 @@ mod tests {
         assert!(trip.target.pack.is_empty(), "named on its first frame");
         let entered = trip.entered.take().expect("a replay's entry");
         let simulation = fight.combat.as_ref().expect("attached").simulation();
-        let pack = simulation.zone_ground(entered).expect("on the shelf").pack();
+        let pack = simulation.zone_ground(entered).expect("on the shelf").pack().to_owned();
         assert!(pack.starts_with("zone_"), "{pack}");
+
+        // A missing presentation cook is an error after entry. The replay still crossed the door.
+        let combat = fight.combat.as_mut().unwrap();
+        let warning = combat.enter_for_stage(trip.target.zone, &pack, trip.target.arrive, |_| None).unwrap();
+        assert!(warning.is_some());
+        assert_eq!(combat.simulation().current_zone(), Some(entered));
+    }
+
+    #[test]
+    fn a_recorded_exit_needs_a_shelved_zone_and_an_arrival_on_it() {
+        let door = |stem, spawner| ZoneTarget {
+            zone: sapphire_gameplay::replay::baked_zone(stem).unwrap().asset,
+            pack: sapphire_zone::pack_name(stem),
+            arrive: Name::new(spawner).as_u64(),
+        };
+        let hub = door("proving_hub", "from_ground");
+        let ground = door("proving_ground", "player_start");
+        for scenario in ["square-run", "ground-trip"] {
+            let mut fight = Fight::default();
+            let mut combat = Combat::new(&CombatOption::Run {
+                scenario: scenario.to_owned(),
+                start: Default::default(),
+                script: None,
+                keep: None,
+            })
+            .unwrap();
+            combat.enter_zone(hub.zone, &hub.pack, hub.arrive, |_| None).unwrap();
+            let before = combat.simulation().checksum();
+            fight.attach_combat(Some(combat));
+            assert!(fight.request_exit(door("proving_hub", "missing")).is_err());
+            assert!(!fight.holds_step());
+            if scenario == "square-run" {
+                assert!(fight.request_exit(ground.clone()).is_err());
+                assert!(!fight.holds_step());
+                assert_eq!(fight.combat.as_ref().unwrap().simulation().checksum(), before);
+                continue;
+            }
+            fight.request_exit(ground.clone()).unwrap();
+            fight.request_exit(ground.clone()).unwrap();
+            assert!(fight.request_exit(hub.clone()).is_err());
+            assert_eq!(fight.show.trips.trip.as_ref().unwrap().target, ground);
+            let combat = fight.combat.as_mut().unwrap();
+            combat.enter_zone(ground.zone, &ground.pack, ground.arrive, |_| None).unwrap();
+            let player = combat.simulation().actor(combat.cast()[0]).unwrap();
+            assert_eq!(player.position.to_array(), [1., 0., 1.]);
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn an_uncovered_trip_preserves_a_cutscenes_hold_on_the_latest_pose() {
+        let mut content = crate::fight::content_tests::mounted();
+        let mut scene =
+            Scene::with_character(sapphire_render::MeshHandle::from_raw(0), [[-1.; 3], [1.; 3]], false);
+        let mut fight = Fight::default();
+        for held in [false, true] {
+            let target = ZoneTarget { zone: AssetId::from_bytes([1; 16]), pack: String::new(), arrive: 1 };
+            fight.begin_trip(target, false, None);
+            let trip = fight.show.trips.trip.as_mut().unwrap();
+            trip.asked = true;
+            trip.phase = TripPhase::Uncovering;
+            if held {
+                let text = include_str!("../../../../content/sequences/square_look.timeline.ron");
+                let timeline = sapphire_timeline::TimelineDocument::from_ron(text).unwrap().cook().unwrap();
+                fight.show.play_timeline(Arc::new(timeline), sapphire_sequencer::Origin::default());
+            }
+            fight.advance_trip(&mut scene, &mut content);
+            assert_eq!(fight.show.holds_simulation(), held);
+            assert_eq!(fight.show.alpha_of_fighters(0.25), if held { 1.0 } else { 0.25 });
+            assert_eq!(fight.show.trip_phase(), None);
+        }
     }
 }

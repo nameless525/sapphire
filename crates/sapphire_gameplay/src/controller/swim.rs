@@ -96,10 +96,9 @@ impl Floor for SceneryFloor<'_> {
     }
 }
 
-/// How far under a swimmer's feet, at its line, the floor must be for it to swim, in metres. Shallower, it stands:
-/// a swim up a sloping bed leaves the water this far over the bed and comes down onto it, rather than its capsule
-/// meeting the slope first, which holds a swimmer (nothing in the air rises by what it meets) a hair short of
-/// shallow enough to leave.
+/// Minimum depth under the swim line, in metres. On a bank the rounded foot can already stand with
+/// deeper water under its axis. At the line the controller also checks for walkable support before
+/// entering or continuing a surface swim.
 pub const FLOOR_ROOM: f32 = 0.1;
 
 /// How far under the surface a swimmer's feet hold, and how deep water must be to swim: the profile's `swim_depth`
@@ -149,6 +148,9 @@ pub(super) fn enter(state: &mut ControllerState) {
     state.mode = GroundMode::Airborne;
     state.coyote = SimDuration::ZERO;
     state.jump_waiting = false;
+    state.jump_preparation = state.jump_preparation.map(|_| SimDuration::ZERO);
+    state.jump_preparation_moving = false;
+    state.jump_rebound = SimDuration::ZERO;
 }
 
 /// Out of the water, in the air, with the speed it had.
@@ -156,26 +158,25 @@ pub(super) fn leave(state: &mut ControllerState) {
     state.traversal = TraversalMode::None;
 }
 
-/// Whether a diving tick of `delta` spends the last of the profile's stamina, counting it.
-pub(super) fn tires(state: &mut ControllerState, profile: &ResolvedProfile, delta: SimDuration) -> bool {
-    let Some(stamina) = profile.stamina() else { return false };
-    state.stamina_spent += delta;
-    state.stamina_spent >= stamina
-}
-
-/// A swimming tick's velocity: across toward the stick's at the swim's speed, and up or down toward where its
-/// feet hold, from feet at height `feet` in `water`. `dt` is the tick's, in seconds.
-pub(super) fn velocity(
+/// Final velocity and displacement toward the stick and the swim line over `dt` seconds.
+pub(super) fn motion(
     state: &ControllerState,
     profile: &ResolvedProfile,
     water: &WaterSample,
     stick: Vec2,
     feet: f32,
     dt: f32,
-) -> Vec3 {
+) -> (Vec3, Vec3) {
     let p = profile.authored();
     let stick = stick.clamp_length_max(1.0) * p.swim_speed;
-    let across = move_towards(Vec2::new(state.velocity.x, state.velocity.z), stick, p.acceleration * dt);
+    let before = Vec2::new(state.velocity.x, state.velocity.z);
+    let change = stick - before;
+    let distance = change.length();
+    let limit = p.acceleration * dt;
+    let across = if distance <= limit { stick } else { before + change * (limit / distance) };
+    // A constant acceleration only lasts until the requested speed is reached.
+    let accelerating = (distance / p.acceleration).min(dt);
+    let travel = across * dt + (before - across) * (0.5 * accelerating);
     let (target, speed) = if state.traversal == TraversalMode::Diving {
         let floor = water.depth.map_or(f32::NEG_INFINITY, |depth| water.surface_y - depth);
         ((floor + FLOOR_CLEARANCE).max(water.surface_y - DEEPEST), DIVE_SPEED)
@@ -191,11 +192,22 @@ pub(super) fn velocity(
     } else {
         reach
     };
-    Vec3::new(across.x, up, across.y)
+    let mut rise = up * dt;
+    if state.velocity.y.abs() > speed {
+        let braking = ((reach - state.velocity.y).abs() / PLUNGE_BRAKE).min(dt);
+        rise += (state.velocity.y - up) * (0.5 * braking);
+    }
+    (Vec3::new(across.x, up, across.y), Vec3::new(travel.x, rise, travel.y))
 }
 
-fn move_towards(from: Vec2, to: Vec2, max_step: f32) -> Vec2 {
-    let between = to - from;
-    let distance = between.length();
-    if distance <= max_step { to } else { from + between * (max_step / distance) }
+#[test]
+fn entry_cancels_the_pending_jump_but_keeps_preparation_enabled() {
+    let mut state = ControllerState::default();
+    enter(&mut state);
+    assert_eq!(state.jump_preparation, None);
+    state.jump_preparation = Some(SimDuration::from_ticks(2));
+    state.jump_preparation_moving = true;
+    enter(&mut state);
+    assert_eq!(state.jump_preparation, Some(SimDuration::ZERO));
+    assert!(!state.jump_preparation_moving);
 }

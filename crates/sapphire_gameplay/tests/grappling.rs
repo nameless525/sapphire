@@ -142,6 +142,24 @@ fn gap() -> String {
     anchor("gap", GAP, 8.0, "")
 }
 
+#[test]
+fn a_running_grapple_keeps_its_original_anchor_across_a_reload() {
+    let (mut sim, actor) = heroine(3.0, &gap());
+    press_after(&mut sim, actor, 3);
+    let before = sim.actor(actor).unwrap().moves.current.unwrap();
+    let aim = before.aim.unwrap();
+    assert!(aim.hold.unwrap().distance(GAP) < 0.001);
+    let edited = include_str!("../../../content/combat/player/player.moves.ron")
+        .replace("grapple_hang: 1.9", "grapple_hang: 1.5");
+    let updated = replay::compile_document(&edited, Some(&replay::player_moves().unwrap())).unwrap();
+    assert_eq!(updated.set.traversal().unwrap().grapple_hang, 1.5);
+    sim.tune_move_set(before.at.set, updated.set).unwrap();
+    run_to(&mut sim, actor, 4);
+    let after = sim.actor(actor).unwrap().moves.current.unwrap();
+    assert_eq!(after.at, before.at);
+    assert_eq!(after.aim.unwrap(), aim);
+}
+
 /// A press in a fall with the gap's anchor in reach grapples it, by one ray: the pull brings her feet to hang
 /// [`GRAPPLE_HANG`] under it by the end of its window, and no glide opened.
 #[test]
@@ -276,6 +294,27 @@ fn an_anchors_cone_height_and_bearing_refuse_a_press() {
     let (mut sim, actor) = heroine(3.0, &facing_her);
     assert_eq!(press_after(&mut sim, actor, 3), 1);
     assert_eq!(sim.stats().grapples_started, 1);
+}
+
+#[test]
+fn short_offsets_still_have_a_bearing_and_both_cone_edges_count() {
+    let away = ", facing: Some((yaw_degrees: 0.0, within_degrees: 60.0))";
+    let sides = ", facing: Some((yaw_degrees: 180.0, within_degrees: 90.0))";
+    for (x, z, cone, accepted) in [
+        (0.0, 0.0, away, true),
+        (0.0, 0.09, away, false),
+        (0.0, 0.11, away, false),
+        (0.0, -0.09, "", false),
+        (0.0, -0.11, "", false),
+        (-1.0, 0.0, sides, true),
+        (1.0, 0.0, sides, true),
+    ] {
+        let anchors = anchor("side", Vec3::new(x, 6.0, z), 8.0, cone);
+        let (mut sim, actor) = heroine(3.0, &anchors);
+        assert_eq!(press_after(&mut sim, actor, 3), u64::from(accepted), "{anchors}");
+        assert_eq!(sim.stats().grapples_started, u64::from(accepted), "{anchors}");
+        assert_eq!(sim.stats().grapples_refused, u64::from(!accepted), "{anchors}");
+    }
 }
 
 /// Of two anchors in reach, the nearer is grappled.

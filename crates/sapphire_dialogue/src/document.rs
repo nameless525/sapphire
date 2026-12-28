@@ -39,7 +39,7 @@
 //! unknown fields are errors. A condition is the small language in [`crate::condition`]. Flags are
 //! [`FlagRegistry`]'s: a document naming one it doesn't list doesn't cook.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use bevy_reflect::Reflect;
@@ -378,6 +378,7 @@ impl Resolved<'_> {
 /// Everything a cook gathers before it writes: conditions in the order they're met, and effects.
 #[derive(Default)]
 struct Gathered {
+    start: u16,
     conditions: Vec<Condition>,
     effects: Vec<Effect>,
 }
@@ -405,9 +406,6 @@ impl DialogueDocument {
 
     /// Checks everything, naming the field, against the flags `registry` lists.
     pub fn check(&self, registry: &FlagRegistry) -> Result<(), DialogueError> {
-        if let Some(event) = &self.opens_on {
-            check_name(|| "opens_on".to_owned(), event)?;
-        }
         self.gather(registry).map(|_| ())
     }
 
@@ -436,17 +434,10 @@ impl DialogueDocument {
     ) -> Result<Dialogue, DialogueError> {
         let (nodes, gathered) = self.gather(registry)?;
         let source = source_of(&gathered.conditions).unwrap_or_default();
-        if !source.is_empty() {
-            compile(&source).map_err(DialogueError::Compile)?;
-        }
-        if let Some(event) = &self.opens_on {
-            check_name(|| "opens_on".to_owned(), event)?;
-        }
-        let resolved = self.resolve(registry)?;
         let dialogue = Dialogue {
             simulation: DialogueSimulation { effects: gathered.effects },
             presentation: DialoguePresentation {
-                start: resolved.node(|| "start".to_owned(), &self.start)?,
+                start: gathered.start,
                 nodes,
                 conditions: gathered.conditions.len() as u16,
                 source,
@@ -454,6 +445,9 @@ impl DialogueDocument {
             },
         };
         dialogue.validate()?;
+        if !dialogue.presentation.source.is_empty() {
+            compile(&dialogue.presentation.source).map_err(DialogueError::Compile)?;
+        }
         Ok(dialogue)
     }
 
@@ -477,14 +471,17 @@ impl DialogueDocument {
     }
 
     fn gather(&self, registry: &FlagRegistry) -> Result<(Vec<CookedNode>, Gathered), DialogueError> {
+        if let Some(event) = &self.opens_on {
+            check_name(|| "opens_on".to_owned(), event)?;
+        }
         let resolved = self.resolve(registry)?;
-        resolved.node(|| "start".to_owned(), &self.start)?;
-        let mut gathered = Gathered::default();
+        let start = resolved.node(|| "start".to_owned(), &self.start)?;
+        let mut gathered = Gathered { start, ..Gathered::default() };
         let mut nodes = Vec::with_capacity(self.nodes.len());
         for (index, node) in self.nodes.iter().enumerate() {
             nodes.push(cook_node(&resolved, &mut gathered, index, node)?);
         }
-        check_graph(&nodes, resolved.places[self.start.as_str()], |index| format!("nodes[{index}]"))?;
+        check_graph(&nodes, start, |index| format!("nodes[{index}]"))?;
         Ok((nodes, gathered))
     }
 }
@@ -618,6 +615,31 @@ pub(crate) fn check_graph(
     start: u16,
     field: impl Fn(usize) -> String,
 ) -> Result<(), DialogueError> {
+    let mut names = BTreeSet::new();
+    let mut incoming = vec![Vec::new(); nodes.len()];
+    let mut endings = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        if !names.insert(node.name) {
+            return Err(DialogueError::invalid(format!("{}.name", field(index)), "duplicate node name"));
+        }
+        if let Some(say) = &node.say {
+            for (at, face) in say.faces.iter().enumerate() {
+                if say.faces[..at].iter().any(|other| other.role == face.role) {
+                    return Err(DialogueError::invalid(
+                        format!("{}.say.faces[{at}].role", field(index)),
+                        "this line already sets the role's expression",
+                    ));
+                }
+            }
+            if node.next.is_none() && (node.choices.is_empty() || node.choices.iter().any(|c| c.to.is_none()))
+            {
+                endings.push(index);
+            }
+        }
+        for to in node.leads_to() {
+            incoming[usize::from(to)].push(index);
+        }
+    }
     let mut reached = vec![false; nodes.len()];
     let mut stack = vec![start];
     while let Some(at) = stack.pop() {
@@ -654,6 +676,16 @@ pub(crate) fn check_graph(
             field(looping),
             "its branches go round in a loop with no line in it",
         ));
+    }
+    // A spoken loop may let a player ask again, but every node needs some path out.
+    reached.fill(false);
+    while let Some(node) = endings.pop() {
+        if !std::mem::replace(&mut reached[node], true) {
+            endings.extend_from_slice(&incoming[node]);
+        }
+    }
+    if let Some(index) = reached.iter().position(|&ends| !ends) {
+        return Err(DialogueError::invalid(field(index), "no path from this node ends the conversation"));
     }
     Ok(())
 }

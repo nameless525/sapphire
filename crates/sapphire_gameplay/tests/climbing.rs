@@ -174,6 +174,18 @@ fn a_press_before_a_climbable_face_grabs_it() {
     assert!(!view.controller.state.events.jumped, "the press grabbed, and didn't jump");
 }
 
+#[test]
+fn a_climbable_wall_must_be_the_first_solid_face() {
+    for group in [Group::World, Group::CharacterBlocker, Group::CameraBlocker] {
+        let cover = block(2, Vec3::new(-3.0, 0.0, FACE_Z), Vec3::new(3.0, 6.0, FACE_Z + 0.1), group.mask());
+        let mut behind = wall(6.0, climbable());
+        behind.pose.position.z += 0.2;
+        let (mut sim, actor) = heroine(vec![floor(), cover, behind], 0.0);
+        step(&mut sim, actor, Buttons::JUMP, Stick::CENTER);
+        assert_eq!(climbing(&sim, actor), group == Group::CameraBlocker, "{group:?}");
+    }
+}
+
 /// The stick toward the face climbs straight up it at the climbing speed, each tick a sweep and the hold's ray.
 #[test]
 fn the_stick_toward_the_face_climbs_up_it() {
@@ -751,6 +763,38 @@ fn a_climb_to_the_top_tops_out_by_a_mantle() {
     assert!(view.position.z > FACE_Z + 0.3, "past the edge: {}", view.position);
 }
 
+#[test]
+fn the_mantle_range_must_cover_the_last_climbing_hold() {
+    let text = include_str!("../../../content/combat/player/player.moves.ron");
+    let set = replay::player_moves().unwrap();
+    for (field, value, replacement) in
+        [("mantle_max_height", "2.0", "1.6"), ("mantle_min_height", "0.5", "1.8"), ("up_to", "2.0", "1.62")]
+    {
+        let tuned = text.replacen(&format!("{field}: {value}"), &format!("{field}: {replacement}"), 1);
+        let error = replay::compile_document(&tuned, Some(&set)).expect_err("cannot top out").to_string();
+        assert!(error.contains(field) && error.contains("tops out"), "{error}");
+    }
+}
+
+#[test]
+fn a_top_out_reaches_the_lip_across_tick_alignments_and_clock_rates() {
+    for height in [4.0, 4.012, 4.024] {
+        for speed in [500, 1000, 2000, 3000] {
+            let (mut sim, actor) = heroine(vec![floor(), wall(height, climbable())], 0.0);
+            grab(&mut sim, actor);
+            sim.clock_mut(actor).unwrap().0.push_scale(sapphire_time::ScaleSource::Debug, speed).unwrap();
+            for _ in 0..360 {
+                let stick = if sim.stats().climb_top_outs == 0 { TOWARD } else { Stick::CENTER };
+                sim.step(&act(actor, Buttons::NONE, stick));
+            }
+            let view = sim.actor(actor).unwrap();
+            assert_eq!(sim.stats().climb_top_outs, 1, "at {height} m, {speed}‰");
+            assert_eq!(view.controller.state.mode, GroundMode::Grounded);
+            assert!((view.position.y - height).abs() < 0.01, "on the top: {}", view.position);
+        }
+    }
+}
+
 /// A press of jump while climbing lets go: she falls back to the floor, and stands there.
 #[test]
 fn a_press_lets_go_of_the_face() {
@@ -779,9 +823,18 @@ fn climbing_down_to_the_floor_stands_on_it() {
     for _ in 0..30 {
         step(&mut sim, actor, Buttons::NONE, TOWARD);
     }
+    let mut released = false;
     for _ in 0..60 {
+        let before = feet(&sim, actor);
         step(&mut sim, actor, Buttons::NONE, AWAY);
+        if !released && !climbing(&sim, actor) {
+            released = true;
+            let after = feet(&sim, actor);
+            assert!((before.y - after.y - CLIMB_SPEED / 60.0).abs() < 1e-4);
+            assert!((after.z - before.z).abs() < 1e-5, "the descent spent the whole step");
+        }
     }
+    assert!(released);
     let view = sim.actor(actor).unwrap();
     assert!(!climbing(&sim, actor));
     assert_eq!(view.controller.state.mode, GroundMode::Grounded);

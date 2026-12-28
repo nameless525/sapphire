@@ -20,6 +20,7 @@ use crate::resolve::HitOutcome;
 /// third of `step_bench`'s full pool's.
 pub const CUE_QUEUE_LEN: usize = 192;
 const _: () = assert!(CUE_QUEUE_LEN >= 2 * crate::hits::MAX_HIT_EVENTS + 64);
+const _: () = assert!(CUE_QUEUE_LEN <= u8::MAX as usize);
 
 /// Published after a hit's own cue, when it took the last of its target's poise.
 pub const POISE_BROKEN: Name = Name::new("poise_broken");
@@ -63,7 +64,7 @@ pub struct HitCue {
 /// A presentation event, with exactly when it happened.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CueEvent {
-    /// Whose it is: the mover's, a hit's attacker or a perfect dodge's dodger.
+    /// The mover, attacker, dodger, or target whose phase changed at the end of this step.
     pub actor: ActorId,
     /// What it is: E3's table says what that means.
     pub cue: Name,
@@ -84,6 +85,9 @@ pub struct CueEvent {
 #[derive(Resource, Debug)]
 pub struct CueQueue {
     events: [Option<CueEvent>; CUE_QUEUE_LEN],
+    /// The occurrence that triggered each cue. A named phase belongs to the struck actor
+    /// but shares its triggering hit's instant in the replay format.
+    origins: [u8; CUE_QUEUE_LEN],
     len: usize,
     published: u64,
     dropped: u64,
@@ -91,15 +95,21 @@ pub struct CueQueue {
 
 impl Default for CueQueue {
     fn default() -> Self {
-        Self { events: [None; CUE_QUEUE_LEN], len: 0, published: 0, dropped: 0 }
+        Self { events: [None; CUE_QUEUE_LEN], origins: [0; CUE_QUEUE_LEN], len: 0, published: 0, dropped: 0 }
     }
 }
 
 impl CueQueue {
     /// Publishes a cue, or counts it if this step has no room left.
     pub fn push(&mut self, event: CueEvent) {
+        self.push_from(event, self.len);
+    }
+
+    pub(crate) fn push_from(&mut self, event: CueEvent, origin: usize) {
         match self.events.get_mut(self.len) {
             Some(slot) => {
+                debug_assert!(origin <= self.len);
+                self.origins[self.len] = origin as u8;
                 *slot = Some(event);
                 self.len += 1;
                 self.published += 1;
@@ -111,6 +121,20 @@ impl CueQueue {
     /// This step's cues.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = CueEvent> + '_ {
         self.events[..self.len].iter().map(|event| event.expect("the first `len` are filled"))
+    }
+
+    /// Layout 10 timestamps every cue from a hit relative to the attacking move, including
+    /// phase changes. The target's current clock and running move are hashed on the actor.
+    pub(crate) fn replay_events(&self) -> impl Iterator<Item = CueEvent> + '_ {
+        self.iter().enumerate().map(|(index, mut event)| {
+            let origin = usize::from(self.origins[index]);
+            if origin != index {
+                let hit = self.events[origin].expect("a phase follows the hit that triggered it");
+                event.local_time = hit.local_time;
+                event.move_time = hit.move_time;
+            }
+            event
+        })
     }
 
     /// How many this step published.

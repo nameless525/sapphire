@@ -30,7 +30,8 @@ use crate::brain::Brain;
 use crate::checksum::StateHasher;
 use crate::flags::Flags;
 use crate::movement::ActorTransform;
-use crate::moves::{MoveLibrary, MoveRunner, MoveSetId};
+use crate::moves::{MoveLibrary, MoveOutput, MoveRunner, MoveSetId};
+use crate::party::Party;
 use crate::resolve::{AppliedHits, Fighter, SlowMotion};
 use crate::simulation::SimRng;
 use crate::targeting::SoftLock;
@@ -163,6 +164,8 @@ pub struct ActorFacts {
     pub health: u32,
     pub max_health: u32,
     pub defeated: bool,
+    /// Benched party members keep their last position.
+    pub off_field: bool,
     /// Its [`Faction`](crate::Faction)'s number.
     pub faction: u8,
     pub position: Vec3,
@@ -477,10 +480,12 @@ impl ScriptWorld {
     }
 }
 
-type WatchedActor<'a> = (&'a Fighter, &'a MoveRunner, &'a ActorTransform, &'a SoftLock, &'a Brain);
+type WatchedActor<'a> =
+    (&'a Fighter, &'a MoveRunner, &'a MoveOutput, &'a ActorTransform, &'a SoftLock, &'a Brain);
 
 /// Notes what this step did, against what each actor last showed. Runs whether or not a hook wants it,
 /// so a reload that binds a new hook answers from then on, and never the past.
+#[allow(clippy::too_many_arguments, reason = "a system's parameters read as what it touches")]
 pub(crate) fn gather_hook_events(
     mut scripts: ResMut<'_, ScriptWorld>,
     table: Res<'_, ActorTable>,
@@ -488,6 +493,7 @@ pub(crate) fn gather_hook_events(
     library: Res<'_, MoveLibrary>,
     applied: Res<'_, AppliedHits>,
     flags: Res<'_, Flags>,
+    party: Res<'_, Party>,
     actors: Query<'_, '_, WatchedActor<'_>>,
 ) {
     let scripts = &mut *scripts;
@@ -498,7 +504,7 @@ pub(crate) fn gather_hook_events(
     let mut read = 0;
     let mut facts = 0;
     for (id, entity) in table.iter() {
-        let Ok((fighter, runner, transform, lock, brain)) = actors.get(entity) else { continue };
+        let Ok((fighter, runner, output, transform, lock, brain)) = actors.get(entity) else { continue };
         // Those gone since sit between; a new ID is past them all, as IDs only grow.
         while read < was && scripts.watch[read].is_some_and(|watch| watch.id < id) {
             read += 1;
@@ -511,16 +517,16 @@ pub(crate) fn gather_hook_events(
         if let Some(phase) = library.phases(runner.set()).phase_of(health, max)
             && phase > watch.phase
         {
-            watch.phase = phase;
             if wants.phases {
-                scripts.push_event(HookEvent::Phase { actor: id, phase, health });
+                for crossed in watch.phase + 1..=phase {
+                    scripts.push_event(HookEvent::Phase { actor: id, phase: crossed, health });
+                }
             }
+            watch.phase = phase;
         }
-        if runner.started != watch.started {
-            watch.started = runner.started;
-            if wants.moves
-                && let Some(name) = runner.running_name(&library)
-            {
+        watch.started = runner.started;
+        if wants.moves {
+            for name in output.starts.iter() {
                 scripts.push_event(HookEvent::MoveStarted { actor: id, name });
             }
         }
@@ -539,6 +545,7 @@ pub(crate) fn gather_hook_events(
             health,
             max_health: max,
             defeated: fighter.is_defeated(),
+            off_field: party.is_off_field(id),
             faction: fighter.faction().number(),
             position: transform.position,
             soft_lock: lock.target(),
@@ -690,6 +697,7 @@ mod tests {
             health: raw * 10,
             max_health: 100,
             defeated: false,
+            off_field: false,
             faction: 0,
             position: Vec3::ZERO,
             soft_lock: None,

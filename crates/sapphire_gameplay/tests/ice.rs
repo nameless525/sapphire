@@ -288,6 +288,29 @@ fn a_tapered_bends_ice_follows_its_banks() {
     assert!(worst < 1e-3, "off by {worst}");
 }
 
+/// The bend bisector runs from (0, 0) to (-2, 2) even though the banks cross at (-2, 2.6).
+/// Both sides, and the strip beyond the narrower bank, belong on their own stretch's slope.
+#[test]
+fn a_falling_tapered_bend_changes_height_on_the_centreline_bisector() {
+    for sign in [-1.0, 1.0] {
+        for (first, last) in [(10.0, 4.0), (4.0, 10.0)] {
+            let points = [(-10.0, 2.0, 0.0, first), (0.0, 0.0, 0.0, 4.0), (0.0, -2.0, sign * 10.0, last)];
+            let (worst, columns) = survey(&points);
+            assert!(columns > 5000);
+            assert!(worst < 1e-3, "{points:?}: off by {worst}");
+            let (cooked, world) = river_ice(&points);
+            let zone = Zone::read(&cooked).expect("reads");
+            let filter = sapphire_physics::QueryFilter::new(Group::World.mask());
+            for (x, z) in [(-1.8, 2.2), (-1.5, 1.8), (-1.8, 1.5), (-2.2, 2.4), (-2.4, 2.2)] {
+                let z = sign * z;
+                let column = zone.simulation.water[0].column(x, z).expect("over the river");
+                let hit = world.cast_ray(Vec3::new(x, 50.0, z), Vec3::NEG_Y, 100.0, &filter).expect("ice");
+                assert!((hit.point.y - column.surface_y).abs() < 1e-3, "{points:?} at ({x}, {z})");
+            }
+        }
+    }
+}
+
 /// Past the cuts' room, a bend keeps square inner ends, overlapping: the frozen fall turning 120°, whose banks would
 /// cross 6.9 m back along its 4 m stretches. The ice covers the water, as everywhere, and on this falling river
 /// stands over its surface by at most what it falls from the point before the bend to the point after it (6 m), the
@@ -435,8 +458,8 @@ fn the_ice_stands_after_the_set_and_the_terrain_and_a_zone_without_ice_stands_no
         }
     }
     // The lake's sheet is its outline at its height, in two triangles. A river's: each stretch's polygon, square at
-    // an end and cut on a bend's inner side (3 triangles a stretch, for the glacier's 37° bend and the hairpin's
-    // 135°), then 16 at a bend's outer wedge and at each end.
+    // an end and cut on a bend's inner side (3 triangles a stretch), then 16 at the outer wedge and each end.
+    // The falling glacier widens on its second stretch, adding a triangle between the bisector and the bank.
     let order: Vec<_> =
         frozen.simulation.water.iter().filter(|body| body.surface() == WaterSurface::Frozen).collect();
     for (collider, body) in ice.iter().zip(order) {
@@ -446,7 +469,16 @@ fn the_ice_stands_after_the_set_and_the_terrain_and_a_zone_without_ice_stands_no
                 assert_eq!(indices.len(), 2);
                 assert!(vertices.iter().all(|vertex| vertex.y == SURFACE));
             }
-            "glacier" => assert_eq!((vertices.len(), indices.len()), (3 * 54, 54)),
+            "glacier" => {
+                let triangles = 3 + 4 + 3 * 16;
+                assert_eq!((vertices.len(), indices.len()), (3 * triangles, triangles));
+                // The bisector reaches the first bank at (13, 11), a metre along each
+                // stretch from the bend. Their heights differ by 2.5 cm there.
+                for y in [-0.4875, -0.5125] {
+                    let split = Vec3::new(13.0, y, 11.0);
+                    assert!(vertices.iter().any(|v| v.distance(split) < 1e-5), "{split:?}");
+                }
+            }
             "hairpin" => assert_eq!(indices.len(), 2 * 3 + 3 * 16),
             other => panic!("{other} isn't frozen"),
         }

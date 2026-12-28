@@ -260,7 +260,27 @@ pub const MOVEMENT_LIMITS: [MovementLimit; 30] = [
 /// The longest [`ControllerProfile::stamina`] a document may hold, in seconds.
 pub const MAX_STAMINA: f32 = 600.0;
 
+/// Tolerance in metres at a ledge's height limits. It never extends a mantle into the step.
+pub const HEIGHT_SLACK: f32 = 0.01;
+
 impl ControllerProfile {
+    /// Maximum rise between consecutive climbing holds, in metres. Even on a faster clock
+    /// the hands must test the face at least once per two ticks of upward travel.
+    #[must_use]
+    pub fn climb_rise_limit(&self) -> f32 {
+        self.climb_speed * (2.0 * sapphire_time::TICK_SECONDS)
+    }
+
+    /// At the last hold the hands are level with the lip or up to one climb step below it.
+    /// Reserve the ledge tolerance at both ends for rounding in the probe.
+    #[must_use]
+    pub fn can_top_out(&self, highest_mantle: f32) -> bool {
+        let hands = self.height + self.skin;
+        self.mantle_min_height <= hands
+            && self.step_height + 2.0 * HEIGHT_SLACK < hands
+            && hands + self.climb_rise_limit() <= self.mantle_max_height.min(highest_mantle)
+    }
+
     /// Whether a controller can run on these numbers: what its arithmetic needs of them. A document may
     /// hold a good deal less ([`Self::document_issues`]).
     pub fn check(&self) -> Result<(), ProfileError> {

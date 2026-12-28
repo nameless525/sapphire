@@ -151,6 +151,42 @@ fn walk(graph: &NavGraph, from: Location, to: Location) -> Result<Vec<Vec3>, Rou
 }
 
 #[test]
+fn a_patrol_and_encounter_share_a_spawner_over_terrain_alone() {
+    const YARD: AssetId = AssetId::from_bytes([0x72; 16]);
+    let (tree, files) = nav_tree("terrain-nav-encounter", "");
+    let path = tree.content().join("hills.zone.ron");
+    let text = fs::read_to_string(&path).expect("zone");
+    let hill = sample_height(&files, 20.0, 8.0);
+    let beside = sample_height(&files, 21.0, 8.0);
+    let fields = format!(
+        r#"
+        spawners: [(name: "gate", position: (20.0,{hill:?},8.0), spawns: "warrior", patrol: Some("walk"))],
+        splines: [(name: "walk", points: [(20.0,{hill:?},8.0),(21.0,{beside:?},8.0)])],
+        triggers: [(name: "yard", position: (20.0,{hill:?},8.0), volume: Sphere(radius: 2.0), event: "enter")],
+        encounters: ["{YARD}"],
+        navigation:"#
+    );
+    tree.write_at(&path, text.replace("navigation:", &fields).as_bytes());
+    let path = tree.write(
+        "yard.encounter.ron",
+        br#"(type:"sapphire::zone::EncounterDocument", version:1,
+        data:(starts_on:"enter", faction:2, tokens:1, waves:[(when:Start,spawners:["gate"])]))"#,
+    );
+    tree.sidecar(&path, YARD, ImportSettings::Encounter(encounter::EncounterSettings::default()));
+    for (cook, out) in [(Cook::Desktop, "desktop"), (Cook::Mobile, "mobile")] {
+        for _ in 0..2 {
+            let report = cook_on(&tree, cook, out).expect("cold and warm cooks");
+            let zone = read_aligned(&by_id(&report, ZONE).output);
+            let simulation = &Zone::read(&zone).expect("zone").simulation;
+            assert_eq!(simulation.patrols.len(), 1);
+            let encounter = read_aligned(&by_id(&report, YARD).output);
+            Encounter::read(&encounter).expect("encounter").check_in(simulation).expect("resolved");
+            NavMesh::read(&read_aligned(&by_id(&report, navigation_id()).output)).expect("navmesh");
+        }
+    }
+}
+
+#[test]
 fn the_test_terrains_navmesh_keeps_off_its_holes_and_no_navigation_and_walks_where_its_collision_stands() {
     let (tree, files) = nav_tree("terrain-nav", "");
     let desktop = cook_on(&tree, Cook::Desktop, "desktop").expect("cooks");

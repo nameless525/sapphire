@@ -1306,7 +1306,8 @@ pub struct CookedAsset {
     pub ships_with: Vec<AssetId>,
     /// What the cook warns of it that its bytes leave out, on every cook of it, cooked, cached or up to date:
     /// why a ragdoll profile is the cook's none, so its kinds play their authored defeats (M6 A13), or what a
-    /// zone's day or a material breaks of the look rule (M6 W23, [`zone::look_rule`]). `cook` prints it as
+    /// zone's day or a material breaks of the look rule (M6 W23, [`zone::look_rule`]), or a spawner that
+    /// cannot reach its patrol. `cook` prints it as
     /// `warning: <source>: <this>`.
     pub warning: Option<String>,
     /// What the cook did to it past its source, when it cooked it here (neither from the cache nor up to
@@ -1873,7 +1874,7 @@ fn cook_held(
     let localization = check_localization(&assets)?;
     let rivers = river_lines(&plan, &zones, &assets)?;
     check_dialogues(&assets)?;
-    check_timelines(&assets)?;
+    check_timelines(source_root, &assets, &screens)?;
     // Standalone unlocked previews may have their own manifests. A game loads just one.
     let game_fonts = options.locked || assets.iter().any(|asset| asset.id == UI_FONT_CHAINS);
     check_screens(&screens, &assets, game_fonts.then_some(UI_FONT_CHAINS))?;
@@ -2087,7 +2088,7 @@ fn check_dialogues(assets: &[CookedAsset]) -> Result<(), CookError> {
 
 /// Checks every key the tree's timelines' subtitles show against every locale's table (M6 T16a), from the files as
 /// they now are, as [`check_dialogues`] does.
-fn check_timelines(assets: &[CookedAsset]) -> Result<(), CookError> {
+fn check_timelines(source_root: &Path, assets: &[CookedAsset], screens: &Screens) -> Result<(), CookError> {
     let of = |extension: &'static str| {
         assets.iter().filter(move |asset| asset.output.extension().is_some_and(|e| e == extension))
     };
@@ -2106,19 +2107,13 @@ fn check_timelines(assets: &[CookedAsset]) -> Result<(), CookError> {
     if timelines.is_empty() {
         return Ok(());
     }
-    let mut tables = Vec::new();
-    for asset in of(STRINGS_EXTENSION) {
-        let bytes = fs::read(&asset.output)
-            .map_err(|source| CookError::Read { path: asset.output.clone(), source })?;
-        tables.push(StringTable::read(&bytes).map_err(|error| {
-            CookError::Localization(Box::new(LocCheckError::Read {
-                path: asset.output.clone(),
-                source: Box::new(error),
-            }))
-        })?);
+    timeline::check_keys(&timelines, screens.tables())
+        .map_err(|(path, missing)| CookError::TimelineKey { path, source: Box::new(missing) })?;
+    if let Some(id) = ui::game_hud(source_root)? {
+        let screen = assets.iter().find(|asset| asset.id == id).map(|asset| asset.source.as_path());
+        screens.check_subtitles(screen, &timelines)?;
     }
-    timeline::check_keys(&timelines, &tables)
-        .map_err(|(path, missing)| CookError::TimelineKey { path, source: Box::new(missing) })
+    Ok(())
 }
 
 /// The tree's screens and tables, from the files as they now are.
@@ -3869,6 +3864,9 @@ fn asset_warning(
     let SourceAsset { path, meta } = &planned.asset;
     match (&planned.part, &meta.importer) {
         (Part::Ragdoll, _) => ragdoll_warning(path, meta.id, &cooked()?, assets),
+        (Part::Navigation, _) if assets.zones[path].document().patrols().next().is_some() => {
+            zone::patrol_warning(&assets.zones[path], &cooked()?).map_err(zone_error(path))
+        }
         (Part::Own, ImportSettings::Zone(_)) => {
             Ok(zone::look_rule::zone_warning(path, assets.zones[path].document(), assets.files))
         }
@@ -6337,14 +6335,7 @@ fn check_encounter_in(
     let bytes = look_at(source, assets.files)?;
     let encounter = encounter::read(&bytes)
         .map_err(|error| CookError::Encounter { path: source.clone(), source: Box::new(error) })?;
-    // The encounter reads the zone's triggers and spawners, never its ground: a zone on terrain (M6 W13a) is
-    // held with its field left out, which only its cook makes, and its kinds of ground with it (M6 W13c), since
-    // a `surfaces` naming the terrain's kind or its layers' is refused on a zone without terrain.
-    let simulation = assets.reads.zone_simulation(path, || {
-        let simulation = ZoneDocument { terrain: None, surfaces: None, ..document.clone() }.simulation();
-        simulation.map_err(|error| zone_error(path)(error.into()))
-    })?;
-    encounter.check_in(&simulation).map_err(|error| {
+    encounter.check_in_document(document).map_err(|error| {
         let problem = format!("{}: {error}", source.display());
         zone_error(path)(ZoneCookError::invalid(field, problem))
     })
@@ -6414,30 +6405,12 @@ struct KeyReads<'a> {
     /// Each foliage document, by its bytes' hash: a forest's impostors and its other parts each key from it, and a
     /// `budget` no-op cook parsed its 220 KiB a part (a fifth of the time keying what reads something cooked).
     foliage: Mutex<HashMap<blake3::Hash, Arc<sapphire_zone::FoliageDocument>>>,
-    /// What the simulation reads of each zone, by its source, as its encounters are held to it: each of a zone's
-    /// parts that checks what it names cloned the whole document and checked it again for each encounter.
-    simulations: Mutex<HashMap<PathBuf, Arc<sapphire_zone::ZoneSimulation>>>,
     /// What each output was cached as at the last cook into this folder, which a cook of nothing new asks rather
     /// than each entry's header ([`crate::cache::OutputRecord`]).
     outputs: crate::cache::OutputRecord,
 }
 
 impl KeyReads<'_> {
-    /// What the simulation reads of the zone at `path`, as its plan holds it, by `read` the first time it's asked
-    /// for: one plan a zone a cook.
-    fn zone_simulation(
-        &self,
-        path: &Path,
-        read: impl FnOnce() -> Result<sapphire_zone::ZoneSimulation, CookError>,
-    ) -> Result<Arc<sapphire_zone::ZoneSimulation>, CookError> {
-        if let Some(simulation) = self.simulations.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
-            return Ok(Arc::clone(simulation));
-        }
-        let simulation = Arc::new(read()?);
-        let mut kept = self.simulations.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(Arc::clone(kept.entry(path.to_owned()).or_insert(simulation)))
-    }
-
     /// The foliage document whose bytes hash to `hash`, by `read` the first time it's asked for.
     fn foliage_document(
         &self,

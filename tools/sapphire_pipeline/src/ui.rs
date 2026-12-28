@@ -36,7 +36,8 @@ use read_fonts_for_skera::FontRef;
 use sapphire_assets::AssetId;
 use sapphire_assets::font::{FONTS_PACK, Font, FontChains};
 use sapphire_assets::ui::{UiDocument, UiError, UiModel, UiText};
-use sapphire_strings::{KeyShows, StringTable, key_shows};
+use sapphire_strings::{KeyShows, Pattern, StringTable, key_shows};
+use sapphire_timeline::Timeline;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{Dependency, Stage};
@@ -79,6 +80,8 @@ pub enum UiCookError {
 /// A screen that a language can't show, or that doesn't say enough to try.
 #[derive(Debug, thiserror::Error)]
 pub enum ScreenError {
+    #[error("{path}: {problem}")]
+    Subtitle { path: PathBuf, problem: String },
     #[error("reading {path}")]
     Read {
         path: PathBuf,
@@ -201,6 +204,44 @@ fn keys_of<'a>(text: &'a UiText, chain: &[&'a StringTable]) -> Vec<&'a str> {
     keys
 }
 
+/// Only a game selecting a HUD imposes its subtitle bindings on the tree's timelines.
+/// Read the selected screen ID without depending on the game crate or interpreting menu actions.
+pub(crate) fn game_hud(root: &Path) -> Result<Option<AssetId>, Box<ScreenError>> {
+    use sapphire_assets::documents::{GameDocuments, MANIFEST_FILE};
+    #[derive(Deserialize)]
+    struct Menus {
+        data: ScreensList,
+    }
+    #[derive(Deserialize)]
+    struct ScreensList {
+        screens: Vec<Screen>,
+    }
+    #[derive(Deserialize)]
+    struct Screen {
+        name: String,
+        document: AssetId,
+    }
+
+    let refused =
+        |path: &Path, problem: String| Box::new(ScreenError::Subtitle { path: path.to_owned(), problem });
+    let path = root.join(MANIFEST_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(refused(&path, error.to_string())),
+    };
+    let documents = GameDocuments::from_ron(&text).map_err(|error| refused(&path, error.to_string()))?;
+    let Some(menus) = documents.menus else { return Ok(None) };
+    if let Some(reason) = crate::documents::path_problem(&menus) {
+        return Err(refused(&path, format!("{menus}: {reason}")));
+    }
+    let path = root.join(menus);
+    let text = std::fs::read_to_string(&path).map_err(|error| refused(&path, error.to_string()))?;
+    let menus: Menus =
+        sapphire_serialize::ron::from_str(&text).map_err(|error| refused(&path, error.to_string()))?;
+    Ok(menus.data.screens.into_iter().find(|screen| screen.name == "hud").map(|screen| screen.document))
+}
+
 /// Every screen of a cooked tree and every table, as the font cook and the checks read them.
 #[derive(Debug, Default)]
 pub struct Screens {
@@ -242,6 +283,52 @@ impl Screens {
             }
         }
         Ok(screens)
+    }
+
+    pub(crate) fn tables(&self) -> &[StringTable] {
+        &self.tables
+    }
+
+    /// A subtitle supplies no variables. Even a translated key falls back to the HUD's own
+    /// text if it lies outside the selected node's key_from prefix.
+    pub(crate) fn check_subtitles(
+        &self,
+        screen: Option<&Path>,
+        timelines: &[(PathBuf, Timeline)],
+    ) -> Result<(), Box<ScreenError>> {
+        let hud = self.documents.iter().find(|(path, _)| Some(path.as_path()) == screen);
+        for (path, timeline) in timelines {
+            for (index, line) in timeline.presentation.subtitles.iter().enumerate() {
+                for (node, key) in [
+                    ("subtitle-line", Some(line.key.as_str())),
+                    ("subtitle-speaker", line.speaker.as_deref()),
+                ] {
+                    let Some(key) = key else { continue };
+                    let refused = |problem: &str| {
+                        Box::new(ScreenError::Subtitle {
+                            path: path.clone(),
+                            problem: format!("subtitles[{index}] {node} `{key}`: {problem}"),
+                        })
+                    };
+                    let Some((_, hud)) = hud else { return Err(refused("the selected HUD is missing")) };
+                    let binding = hud
+                        .texts()
+                        .find(|(held, _, _)| held.name == node)
+                        .and_then(|(_, text, _)| text.key_from.as_ref());
+                    let Some(binding) = binding else { return Err(refused("the HUD has no key binding")) };
+                    if !key.starts_with(&binding.prefix) {
+                        return Err(refused(&format!("the HUD requires prefix `{}`", binding.prefix)));
+                    }
+                    for table in &self.tables {
+                        let entry = self.chain_of(table).into_iter().find_map(|link| link.entry(key));
+                        if !entry.is_some_and(|entry| matches!(entry.pattern, Pattern::Plain(_))) {
+                            return Err(refused(&format!("locale {} needs a plain message", table.locale)));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether any screen shows text.
@@ -416,5 +503,48 @@ impl ScreenCharacters {
     /// What `family` must hold, if any screen shows it.
     pub fn of(&self, family: &str) -> Option<&BTreeSet<char>> {
         self.families.get(family)
+    }
+}
+
+#[cfg(test)]
+mod subtitle_tests {
+    use super::*;
+
+    #[test]
+    fn the_selected_hud_accepts_plain_subtitles_under_its_bindings() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+        let id = game_hud(&root).unwrap().unwrap();
+        assert_eq!(id, AssetId::from_text("a86b3aa5-faf3-4fb2-ab2c-27e9b0dae713"));
+        let hud = UiDocument::from_document(include_str!("../../../content/ui/hud.ui.ron")).unwrap();
+        let screen = Path::new("custom.ui.ron");
+        let strings = "subtitle-good = Hello\nspeaker-good = Speaker\ndialogue-guide-greet = Welcome\nsubtitle-variable = Hello { $name }\n";
+        let table = crate::loc::compile(
+            "en",
+            &crate::loc::LocaleDocument::default(),
+            &[("en.ftl".into(), strings.into())],
+        )
+        .unwrap();
+        let screens = Screens { documents: vec![(screen.to_owned(), hud)], tables: vec![table] };
+        let document = sapphire_timeline::TimelineDocument::from_ron(include_str!(
+            "../../../crates/sapphire_timeline/test_content/cutscene.timeline.ron"
+        ))
+        .unwrap();
+        let mut timeline = document.cook().unwrap();
+        timeline.presentation.subtitles.truncate(1);
+        timeline.presentation.subtitles[0].speaker = Some("speaker-good".to_owned());
+        let mut timelines = [("intro.timeline.ron".into(), timeline)];
+        for key in ["dialogue-guide-greet", "subtitle-variable", "subtitle-good"] {
+            timelines[0].1.presentation.subtitles[0].key = key.to_owned();
+            crate::timeline::check_keys(&timelines, screens.tables()).unwrap();
+            let result = screens.check_subtitles(Some(screen), &timelines);
+            if key == "subtitle-good" {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(key) && error.contains("intro.timeline.ron"), "{error}");
+            }
+        }
+        timelines[0].1.presentation.subtitles[0].speaker = Some("dialogue-guide-greet".to_owned());
+        assert!(screens.check_subtitles(Some(screen), &timelines).is_err());
     }
 }

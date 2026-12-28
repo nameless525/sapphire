@@ -397,6 +397,10 @@ fn blinking_graph(decay: u32) -> GraphProgram {
     cooked(&blinking_document(decay))
 }
 
+pub(super) fn mounted() -> Content {
+    Stage::mount(pack(0.0, 0)).1
+}
+
 impl Stage {
     fn new() -> Self {
         Self::over_pack(pack(0.0, 0))
@@ -428,10 +432,7 @@ impl Stage {
         scene
     }
 
-    fn over_pack_with(
-        pack: Vec<u8>,
-        scene: impl FnOnce(&mut Content, &mut Renderer, &GpuContext, MeshHandle, [[f32; 3]; 2]) -> Scene,
-    ) -> Self {
+    fn mount(pack: Vec<u8>) -> (Arc<MemoryPackSource>, Content) {
         let source = Arc::new(MemoryPackSource::new());
         source.insert(PACK, pack);
         let live_packs = Arc::new(LivePacks::new(source.clone()));
@@ -441,6 +442,14 @@ impl Stage {
         let character = server.load_with(heroine_look().mesh, LoadPriority::Critical).expect("loading");
         let mut content = Content::over_server(server, heroine_look().mesh, character, SKY, live_packs);
         content.keep_character_mesh();
+        (source, content)
+    }
+
+    fn over_pack_with(
+        pack: Vec<u8>,
+        scene: impl FnOnce(&mut Content, &mut Renderer, &GpuContext, MeshHandle, [[f32; 3]; 2]) -> Scene,
+    ) -> Self {
+        let (source, mut content) = Self::mount(pack);
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
         let mut renderer = Renderer::new(&gpu, FORMAT, RenderSettings::default()).expect("renderer");
@@ -661,6 +670,56 @@ fn a_new_character_and_a_new_enemy_graph_in_one_pack_reach_the_enemy_too() {
         }
     }
     assert!(waiting, "the enemy's new graph reached it");
+
+    drop(stage);
+
+    // Between waves a compatible edit must reach both spare bodies and the next cloned driver.
+    let mut stage = Stage::new();
+    stage.play_fighters();
+    stage.frame();
+    let spare = stage.show.warriors[0].body;
+    assert!(!stage.player_of(spare).has_replacement());
+    stage.show.spares.append(&mut stage.show.warriors);
+    stage.show.stocks[0].driver = None;
+    let mut edited = swing_graph(9);
+    for clip in &mut edited.clips {
+        clip.id = ENEMY_SWING;
+    }
+    stage.content.set_live_graph(ENEMY_GRAPH, Some(edited));
+    stage.show.follow_content(
+        &mut stage.scene,
+        &mut stage.content,
+        ContentChanges { graphs: true, character: false },
+    );
+    assert!(stage.player_of(spare).has_replacement());
+    assert!(stage.show.stocks[0].driver.is_some());
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_skeleton_reloaded_before_warming_reaches_the_first_arrival() {
+    let mut stage = Stage::new();
+    stage.play_fighters();
+    let joints = stage.enemy_joints();
+    let walk = find_scenario(&SCENARIOS, "lantern-walk").expect("listed");
+    let (sim, cast) = walk.start(walk.config).expect("starts");
+    stage.show.follow_simulation(&mut stage.scene, &sim, &cast);
+    assert!(stage.show.warriors.is_empty());
+    // Leave only stock, as for a kind with no instance yet.
+    for spare in stage.show.spares.drain(..) {
+        stage.scene.world_mut().despawn(spare.body);
+        if let Some(blade) = spare.blade {
+            stage.scene.world_mut().despawn(blade);
+        }
+    }
+    stage.recook(0.0, 1);
+    stage.frames_until(|stage| {
+        let stock = &stage.show.stocks[0];
+        stock.driver.as_ref().expect("driver").player.pose().joint_count() == joints + 1
+            && stock.held.pose.palette.len() == joints + 1
+    });
+    stage.start_fight();
+    assert_eq!(stage.enemy_joints(), joints + 1);
 }
 
 /// A new version of the enemy with a joint more, as a re-export of its model makes: it plays on, on the
@@ -679,6 +738,10 @@ fn a_new_skeleton_under_the_enemy_plays_on() {
     assert!(arena.take_fall(1, true).is_some(), "it can fall");
     arena.lie_down(1);
 
+    // The replacement driver and the held pose must agree on this kind's measurements.
+    stage.show.assets.kinds[0].look.shape.body_radius = 0.47;
+    let radius = stage.show.held_enemy(&stage.content).unwrap().figure.body_radius;
+    assert_eq!(radius, 0.47);
     // The character's in the pack too, and while part of it has landed its pose may not fit.
     stage.recook(0.0, 1);
     stage.frames_until(|stage| stage.enemy_joints() != joints && stage.versions() == (1, 1, 1));
@@ -689,6 +752,8 @@ fn a_new_skeleton_under_the_enemy_plays_on() {
         let stats = stage.step_fight(&mut fight);
         assert_eq!(stats.ignored_poses, 0, "{stats:?}");
     }
+    let body = stage.show.warriors[0].body;
+    assert_eq!(stage.scene.world().get::<Figure>(body).unwrap().body_radius, radius);
     let hand = stage.show.arena.as_deref_mut().expect("an arena").blade_hand(1).expect("a blade");
     assert_eq!(enemy::joint_names(Some(&held.joint))[hand], held.joint);
 }
@@ -965,6 +1030,25 @@ fn a_new_cooked_set_reaches_the_fight() {
     assert!(show.simulation().move_library().is_current(set, &show_moves(4)));
 }
 
+#[cfg(feature = "dev")]
+struct ScratchFolder(std::path::PathBuf);
+
+#[cfg(feature = "dev")]
+impl ScratchFolder {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("sapphire_sandbox_{name}_{}", std::process::id()));
+        std::fs::create_dir(&root).expect("a fresh scratch folder");
+        Self(root)
+    }
+}
+
+#[cfg(feature = "dev")]
+impl Drop for ScratchFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A cook reads a document when it starts, so one that started before the newest save brings what the
 /// file said then, which mustn't undo the save with nothing to say so. A cook of what the file says is
 /// no edit past its own.
@@ -975,10 +1059,8 @@ fn a_cook_older_than_the_newest_save_leaves_the_save_playing() {
     let mut stage = Stage::new();
     stage.play_graph();
     let handle = stage.content.hold_move_set(MOVES).expect("in the pack");
-    let file = std::env::temp_dir()
-        .join(format!("sapphire_sandbox_older_cook_{}", std::process::id()))
-        .join("show.moves.ron");
-    std::fs::create_dir_all(file.parent().expect("a folder")).expect("a folder");
+    let folder = ScratchFolder::new("older_cook");
+    let file = folder.0.join("show.moves.ron");
     let save = |longer_by: u32| {
         let text = include_str!("../../../../content/lookdev/character/show.moves.ron");
         let mut document = sapphire_moves::MoveSetDocument::parse(text).expect("parses");
@@ -1008,10 +1090,11 @@ fn a_cook_older_than_the_newest_save_leaves_the_save_playing() {
                 .iter()
                 .any(|change| matches!(change, AssetChange::Reloaded { kind: AssetKind::MoveSet, .. }));
             let fight = crate::tuning::LiveFight { combat: None, scene: &mut stage.scene };
-            assert_eq!(tuning.follow_packs(&changes, &stage.content, fight), Vec::<String>::new());
+            let errors = tuning.follow_packs(&changes, &stage.content, fight);
             if followed {
-                return;
+                return errors;
             }
+            assert!(errors.is_empty(), "{errors:?}");
         }
         panic!("the pack never landed");
     };
@@ -1021,21 +1104,22 @@ fn a_cook_older_than_the_newest_save_leaves_the_save_playing() {
 
     // Saved during the cook: seven ticks longer, where it read four.
     save(7);
-    land(&mut stage, &mut tuning, 4);
+    assert!(land(&mut stage, &mut tuning, 4).is_empty());
     assert!(plays(&stage, 7), "the save stands");
     assert_eq!(revision(&stage), Some(1), "one edit, not the cook and then the save");
 
     // The next cook reads the save, and is no edit.
-    land(&mut stage, &mut tuning, 7);
+    assert!(land(&mut stage, &mut tuning, 7).is_empty());
     assert!(plays(&stage, 7));
     assert_eq!(revision(&stage), Some(1));
 
-    // A file that doesn't read says nothing against a cook.
+    // A malformed save yields to the cook, with a diagnostic for the author.
     std::fs::write(&file, "half a docu").expect("half a save");
-    land(&mut stage, &mut tuning, 9);
+    let errors = land(&mut stage, &mut tuning, 9);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains(file.to_str().unwrap()) && errors[0].contains("cooked moves"), "{errors:?}");
     assert!(plays(&stage, 9));
     assert_eq!(revision(&stage), Some(2));
-    std::fs::remove_dir_all(file.parent().expect("a folder")).expect("cleaned up");
 }
 
 /// The enemy's graph, which a bad save and a cook meet the same way: the save gives way to a cook that
@@ -1048,9 +1132,8 @@ fn an_enemys_graph_that_never_fits_keeps_nothing_waiting() {
     stage.play_fighters();
     let _fight = stage.start_fight();
     let joints = stage.enemy_joints();
-    let folder = std::env::temp_dir().join(format!("sapphire_sandbox_unfit_enemy_{}", std::process::id()));
-    std::fs::create_dir_all(&folder).expect("a folder");
-    let file = folder.join("warrior.animgraph.ron");
+    let folder = ScratchFolder::new("unfit_enemy");
+    let file = folder.0.join("warrior.animgraph.ron");
     stage.content.read_graphs_from(vec![(ENEMY_GRAPH, file.clone())]);
     let save = blinking_document(4).replace(&SWING.to_string(), &ENEMY_SWING.to_string());
     std::fs::write(&file, save).expect("the save");
@@ -1058,7 +1141,7 @@ fn an_enemys_graph_that_never_fits_keeps_nothing_waiting() {
     stage.source.insert(PACK, pack_with_decay(0.0, 1, 7));
     stage.content.remount(PACK).expect("the new pack");
     stage.frames_until(|stage| stage.enemy_joints() != joints);
-    std::fs::remove_dir_all(&folder).expect("cleaned up");
+    drop(folder);
     assert_eq!(decay_of(stage.content.graph_program_of(ENEMY_GRAPH).expect("a graph")), 7, "the cook's");
 
     stage.source.insert(PACK, pack_of_graph(0.0, 2, blinking_graph(9), SWING, 0));
@@ -1304,6 +1387,42 @@ fn every_look_of_the_heroine_stands_the_same_fight() {
         digests.iter().all(|digest| *digest == first),
         "a look moved the fight: {first:?} then {worn:?} {digests:?}"
     );
+
+    // The mixed party keeps its playable documents while every mesh must reach a new renderer.
+    let party = playable::party_of_scenario(arena::KINDS_SCENARIO).unwrap().unwrap();
+    fight.show.load_party(Some(&party), &mut content, &mut renderer, &gpu).unwrap();
+    let other = party.kinds()[1];
+    assert_ne!(other, playable::KIND);
+    content.watch_uploads(Box::<PartyLooks>::default());
+    let _previous = content.renderer_rebuilt();
+    assert!(own_mesh(&content, other).is_none());
+    let mut rebuilt = Renderer::new(&gpu, FORMAT, RenderSettings::default()).unwrap();
+    let (base, _) = content.character(&mut rebuilt, &gpu).unwrap();
+    let slots = fight.show.reload_party_meshes(&mut content, base, &mut rebuilt, &gpu).unwrap().unwrap();
+    assert_eq!(slots[0], base);
+    assert_eq!(Some(slots[1]), own_mesh(&content, other));
+    assert_ne!(slots[1], base);
+}
+
+#[test]
+fn a_stage_without_the_stock_package_refuses_only_the_configured_fight() {
+    let mut content = mounted();
+    let mut fight = Fight::default();
+    let solo = CombatOption::Fight { script: Some("fight-back".to_owned()), party: false };
+    let error = fight.prepare_on_stage(&solo, &mut content).err().expect("no stock assets");
+    assert!(error.to_string().contains("prepare_stock_combat"));
+    assert!(fight.stock_arena.is_none() && fight.combat.is_none());
+
+    let party = CombatOption::Fight { script: None, party: true };
+    let replay = CombatOption::Replay {
+        path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/replays/arena-fight-won.sreplay"),
+        to_end: false,
+    };
+    for option in [party, replay] {
+        let combat = fight.prepare_on_stage(&option, &mut content).unwrap();
+        assert!(combat.simulation().overhead_presentation_pair().is_none());
+    }
 }
 
 /// M6 J2: once a `Fight`'s first stock fight has loaded the arena's bodies, a run starting over is prepared on the
@@ -1327,9 +1446,30 @@ fn the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept() {
         assert!(polls < 10_000, "still preparing after ten seconds");
         std::thread::sleep(Duration::from_millis(1));
     };
-    let again =
-        fight.prepare_stock_combat(&option, &mut content).expect("the stock arena stands on the frame");
+    let again = fight.prepare_on_stage(&option, &mut content).expect("the stock arena stands on the frame");
+    assert!(again.simulation().overhead_presentation_pair().is_some());
     assert_eq!(combat.simulation().tables_hash(), again.simulation().tables_hash());
     assert_eq!(combat.simulation().checksum(), again.simulation().checksum());
     assert_eq!(combat.cast(), again.cast());
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_failed_stand_does_not_reenter_its_partial_scene() {
+    let mut stage = Stage::new();
+    let combat = Combat::new(&CombatOption::Fight { script: None, party: true }).unwrap();
+    let mut plan = StandPlan::of_combat(&combat).unwrap();
+    plan.playable.kind = AssetId::from_bytes([0xee; 16]);
+    let mut stand = FightStand::over_frames(combat, plan, TierId::MobileLow);
+    let mut fight = Fight::default();
+    for expected in ["place", "failed", "failed"] {
+        assert_eq!(stand.next_part(), expected);
+        let error = fight
+            .stand_part(&mut stand, &mut stage.scene, &mut stage.content, &mut stage.renderer, &stage.gpu)
+            .expect_err("cannot stand a missing playable kind");
+        if expected == "failed" {
+            assert!(error.to_string().contains("already failed"));
+        }
+        assert!(fight.combat.is_none());
+    }
 }

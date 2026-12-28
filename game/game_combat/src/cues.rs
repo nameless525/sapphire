@@ -481,7 +481,19 @@ impl CueShow {
     /// Plays effects within `budget` from now on: a quality tier's change, at a pause or a wipe (M4 T3). Effects
     /// playing end.
     pub(crate) fn set_budget(&mut self, budget: VfxBudget) {
+        if self.world.budget() == budget {
+            return;
+        }
         self.world.set_budget(budget);
+        // The pool discarded every old effect. Recompute the enabled loads from its new limits.
+        #[cfg(any(test, feature = "dev"))]
+        {
+            self.set_ribbons(self.ribbons.is_some());
+            self.set_mesh_particles(self.meshes.is_some());
+            self.set_lit(self.lit.is_some());
+            self.set_hazy(self.hazy.is_some());
+            self.heavy_events = self.world.stats().events;
+        }
     }
 
     /// Reserves actor-owned presentation storage before the first fixed step.
@@ -565,6 +577,7 @@ impl CueShow {
         let members = player.into_iter().chain(sim.party().slots().map(|slot| slot.actor));
         let kept = party.iter_mut().zip(members).map(|(owner, actor)| *owner = owner_of(actor)).count();
         step.vfx.set_party(&party[..kept]);
+        self.marks.read_step(sim, player, &mut self.dispatcher, &mut step);
         // Every line the step said is captioned, in order (M4 A8): on the one character every line is the
         // player's.
         for said in self.dispatcher.said().skip(said_before) {
@@ -574,7 +587,6 @@ impl CueShow {
                 });
             self.captions.say(said.key, by_player);
         }
-        self.marks.read_step(sim, player, &mut self.dispatcher, &mut step);
         let blades = fighters.iter().enumerate();
         let blades = blades.map(|(place, view)| view.as_ref().filter(|_| place > 0 || player_blade));
         let tint = |actor| elements.tint(sim, actor);
@@ -623,8 +635,14 @@ impl CueShow {
             view_projection: Mat4::IDENTITY,
             stand_of: &|_| None,
         };
+        let said_before = self.dispatcher.said().len();
         for cue in fired {
             self.dispatcher.fire_at(cue.cue, cue.place, &mut step);
+        }
+        // A placed cue has no actor to identify as the player. Its line goes to the next audio
+        // update even on a frame without a simulation step.
+        for said in self.dispatcher.said().skip(said_before) {
+            self.captions.say(said.key, false);
         }
     }
 
@@ -1438,6 +1456,18 @@ mod tests {
             assert_eq!(show.ribboned.len(), laid, "{budget:?}");
             assert_eq!(show.world.stats().effects, 2 * fighters, "laid once each");
             assert!(fighters < 2 || frame.stats.strips > fighters, "{:?}", frame.stats);
+            show.set_budget(budget);
+            assert_eq!(show.ribboned.len(), laid);
+            for next in [VfxBudget::MOBILE_LOW, VfxBudget::DESKTOP_HIGH, budget] {
+                let mut fresh = CueShow::new(next, &presets).unwrap();
+                fresh.set_ribbons(true);
+                fresh.lay_ribbons(&sim);
+                show.set_budget(next);
+                show.lay_ribbons(&sim);
+                assert_eq!(show.ribboned.len(), fresh.ribboned.len());
+                assert_eq!(show.world.stats().effects, fresh.world.stats().effects);
+                assert!(show.lit.is_none() && show.meshes.is_none() && show.hazy.is_none());
+            }
             show.set_ribbons(false);
             show.lay_ribbons(&sim);
             assert!(show.ribbons.is_none() && show.ribboned.is_empty());
@@ -1942,7 +1972,7 @@ mod tests {
             })
             .collect();
         assert!(kinds.len() > 1, "{kinds:?}");
-        let elements = Elements { kinds: &kinds, party: None };
+        let elements = Elements { kinds: &kinds, ..Elements::default() };
         let mut player = Player::new(replay, &SCENARIOS).expect("recorded on these");
         let mut seen = Vec::new();
         while player.step() {
@@ -2074,6 +2104,68 @@ mod tests {
     /// The newest line captioned, if any.
     fn newest(show: &CueShow) -> Option<Captioned<'_>> {
         show.captions().last()
+    }
+
+    #[test]
+    fn a_placed_voice_is_captioned_even_without_a_simulation_step() {
+        let presets = ScreenLibrary::default_effects();
+        let mut show = CueShow::new(VfxBudget::DESKTOP_LOW, &presets).expect("resolves");
+        let mut screen = EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock());
+        let cue = FiredCue { cue: Name::new("swap_in"), place: Vec3::ZERO };
+        show.fire_placed(std::iter::once(cue), &mut screen, &presets, None);
+        assert_eq!(show.sounds().lines.len(), 1);
+        assert_eq!(newest(&show), Some(Captioned { key: "subtitle-swap-in", by_player: false }));
+        show.hear_lines(&[HeardLine { line: LineKey::of("swap-in"), seconds: 9.0 }]);
+        show.end_frame(1.0, UNHEARD_CAPTION_SECONDS, 1.0, &mut ());
+        assert_eq!(show.captions().count(), 1);
+        show.start_over(&mut screen);
+        assert!(show.sounds().lines.is_empty());
+        assert_eq!(show.captions().count(), 0);
+    }
+
+    #[test]
+    fn a_phase_and_its_derived_mark_are_captioned_once_in_speech_order() {
+        use sapphire_gameplay::replay::{Player, Replay, SCENARIOS};
+
+        let table = CueTable::from_ron(
+            r#"(type: "sapphire::cues::CueTable", version: 1, data: (rows: [
+                (cue: "enraged", line: Some("perfect-dodge")),
+                (cue: "named_phase", line: Some("swap-in")),
+            ]))"#,
+        )
+        .unwrap();
+        let presets = ScreenLibrary::default_effects();
+        let mut screen = EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock());
+        let mut show =
+            CueShow::with_table(table, VfxLibrary::default_effects(), VfxBudget::DESKTOP_LOW, &presets)
+                .unwrap();
+        let bytes = include_bytes!("../../../tests/replays/arena-boss.sreplay");
+        let mut player = Player::new(Replay::decode(bytes).unwrap(), &SCENARIOS).unwrap();
+        show.prepare(player.simulation());
+        let mut crossed = false;
+        while player.step() {
+            let sim = player.simulation();
+            let stage = CueStage::Actors {
+                director: None,
+                fighters: &[],
+                player_blade: false,
+                elements: Elements::default(),
+            };
+            show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
+            if crossed || sim.cues().any(|cue| cue.cue == Name::new("enraged")) {
+                let captions: Vec<_> = show.captions().map(|caption| caption.key).collect();
+                assert_eq!(captions, ["subtitle-perfect-dodge", "subtitle-swap-in"]);
+                if crossed {
+                    assert_eq!(show.dispatcher.said().len(), 0);
+                    return;
+                }
+                let lines: Vec<_> = show.dispatcher.said().map(|line| line.key).collect();
+                assert_eq!(lines, ["perfect-dodge", "swap-in"]);
+                crossed = true;
+            }
+            let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
+        }
+        panic!("the boss must cross its phase before the final step");
     }
 
     /// M4 A8: two lines said in one step are both captioned, the earlier above, each for its own time; the same

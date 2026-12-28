@@ -166,6 +166,8 @@ struct SimTrigger {
     /// Scratch for a step: whether someone's been found in it. Never read across steps.
     found: bool,
     fires: u32,
+    /// Presentation only. Cleared on departure even when the zone is parked.
+    last_fire: Option<u64>,
 }
 
 impl SimTrigger {
@@ -455,6 +457,7 @@ impl SimZone {
                 inside: false,
                 found: false,
                 fires: 0,
+                last_fire: None,
             })
             .collect();
         let mut encounters = Vec::with_capacity(simulation.encounters.len());
@@ -468,6 +471,16 @@ impl SimZone {
         for (name, id) in cast.moves {
             hasher.bytes(name.as_bytes());
             hasher.u32(id.0);
+        }
+        // The existing scenario format assigns profile zero to waves. Encode every
+        // deviation, including no fallback, without moving those recorded table hashes.
+        let controller = cast.controller.map(ProfileId::raw);
+        if !encounters.is_empty() && controller != Some(0) {
+            hasher.bytes(b"sapphire.wave-controller.v1");
+            hasher.u8(u8::from(controller.is_some()));
+            if let Some(id) = controller {
+                hasher.u32(id);
+            }
         }
         Ok(Self {
             tables: hasher.finish(),
@@ -508,6 +521,16 @@ impl SimZone {
     pub fn fires(&self, event: Name) -> u32 {
         let event = event.as_u64();
         self.triggers.iter().filter(|trigger| trigger.event == event).map(|trigger| trigger.fires).sum()
+    }
+
+    /// Latest step on which this event fired during this visit. Parked visits don't retrigger dialogue.
+    #[must_use]
+    pub fn last_fire(&self, event: Name) -> Option<u64> {
+        self.triggers
+            .iter()
+            .filter(|trigger| trigger.event == event.as_u64())
+            .filter_map(|trigger| trigger.last_fire)
+            .max()
     }
 
     /// Its grapple anchors (M6 A18), in the zone's order, which is by ID.
@@ -621,6 +644,7 @@ impl SimZone {
             trigger.inside = false;
             trigger.found = false;
             trigger.fires = 0;
+            trigger.last_fire = None;
         }
         for encounter in &mut self.encounters {
             encounter.restart();
@@ -638,12 +662,20 @@ impl SimZone {
         for trigger in &mut self.triggers {
             trigger.inside = false;
             trigger.found = false;
+            trigger.last_fire = None;
         }
         for encounter in &mut self.encounters {
             if encounter.phase == EncounterPhase::Running {
                 encounter.restart();
             }
         }
+    }
+
+    /// After [`Self::left`], these are the only ways this row can differ from its initial state.
+    pub(crate) fn has_parked_progress(&self) -> bool {
+        self.latest_checkpoint().is_some()
+            || self.triggers.iter().any(|trigger| trigger.fires != 0)
+            || self.encounters.iter().any(|encounter| encounter.phase != EncounterPhase::Waiting)
     }
 
     /// What goes in a simulation's `tables_hash`.
@@ -700,6 +732,7 @@ impl SimZone {
                 continue;
             }
             trigger.fires = trigger.fires.saturating_add(1);
+            trigger.last_fire = Some(tick);
             self.stats.triggers_fired += 1;
             for encounter in &mut self.encounters {
                 if encounter.phase == EncounterPhase::Waiting && encounter.starts_on == trigger.event {

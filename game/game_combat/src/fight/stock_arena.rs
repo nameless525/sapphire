@@ -6,7 +6,7 @@
 //! it rests on ([`BODY`]). Her playable kind's document (`heroine.playable.ron`) draws her, and a patch may
 //! change it, so it supplies none of them: a stand only checks that the kind it draws the player as names these
 //! assets, so what's drawn is the body the simulation solved. The assets' own bytes still come from the packs
-//! (M4's binding, which the release tool counts as presentation).
+//! (protected by the release tool's fixed-body record).
 
 use std::time::Duration;
 
@@ -81,7 +81,7 @@ impl StockArenaAssets {
         let remaining = || Duration::from_secs(15).saturating_sub(stopwatch.elapsed());
         let kind =
             content.preload_cpu::<Enemy>(enemy::KIND, &remaining).map_err(|error| error.to_string())?;
-        let look = enemy::Look::of(&kind.view().look());
+        let look = enemy::Look::for_kind(enemy::KIND, &kind.view().look())?;
         let blade = look.held.as_ref().map(|held| held.mesh).ok_or("the stock warrior holds no blade")?;
         // The first renderer upload may drain this preload before the arena reads the warrior skin.
         content.keep_mesh_copy(look.mesh);

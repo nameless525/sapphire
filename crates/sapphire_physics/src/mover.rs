@@ -244,6 +244,7 @@ impl PhysicsWorld {
     /// What a body would hit moving `direction` from where it stands, as [`Self::move_and_collide`]
     /// sees it: its own shape and groups, itself excepted, and what it's moving away from ignored.
     /// For ground probes and step-up checks; `offset` starts it from elsewhere, such as over a step.
+    /// A translated pose the body cannot take returns [`WorldError::InvalidBody`].
     pub fn cast_body(
         &self,
         id: BodyId,
@@ -253,11 +254,15 @@ impl PhysicsWorld {
     ) -> Result<Option<ShapeHit>, WorldError> {
         let slot = self.body_slot(id).map_err(|_| WorldError::UnknownBody(id))?;
         let body = &self.bodies[slot];
+        let position = body.pose.position + offset;
+        if !body.accepts_position(position) {
+            return Err(WorldError::InvalidBody(id));
+        }
         let Some(direction) = direction.try_normalize() else {
             return Ok(None);
         };
         let selector = Selector::Mover { id, groups: body.groups };
-        let start = with_position(&body.parry_pose, body.pose.position + offset);
+        let start = with_position(&body.parry_pose, position);
         Counters::add(&self.counters.shape_casts, 1);
         let hit = self.first_sweep(&body.convex, &start, direction, max_distance, selector, true);
         Ok(hit.map(|(target, sweep)| shape_hit(target, sweep, max_distance)))

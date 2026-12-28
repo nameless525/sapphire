@@ -1231,6 +1231,42 @@ fn a_wall_stops_nothing_by_default() {
 }
 
 #[test]
+fn a_capped_sweep_resumes_at_the_rearm_after_a_wall() {
+    let world = walled_world();
+    let mut points = [Vec3::new(2.5, 1.0, 0.0); 67];
+    points[0] = Vec3::Y;
+    points[1].x = 3.5;
+    points[66].x = 3.5;
+    let path = path_through(&points);
+    let mut sweep = swing(&path, SPHERE, ticks(0), ticks(66));
+    sweep.blocked_by = Group::World.mask();
+    sweep.rearm = &[65];
+    let walked = sub_steps(&sweep);
+    assert_eq!(walked.len() as u64, MAX_SUB_STEPS);
+    assert_eq!(walked.last().unwrap().from, ticks(65));
+    let mut hits = HitQuery::new();
+    let events = step(&mut hits, &world, &sweep);
+    assert_eq!(events.iter().map(|event| event.target).collect::<Vec<_>>(), [actor(2), actor(3)]);
+    assert_eq!(hits.stats().sub_steps, 2, "no casts while stopped");
+    assert_eq!(hits.stats().sweeps_capped, 1);
+}
+
+#[test]
+fn character_blockers_exclude_only_the_attackers_capsule() {
+    use sapphire_gameplay::{ResolvedProfile, actor_body};
+    let profile = ResolvedProfile::new(&Default::default()).unwrap();
+    let path = path_through(&[Vec3::Y, Vec3::new(4.0, 1.0, 0.0)]);
+    let mut sweep = swing(&path, SPHERE, ticks(0), ticks(1));
+    sweep.blocked_by = Group::Character.mask();
+    let mut world = empty_world();
+    add_target(&mut world, 2, 0, SPHERE, Vec3::new(3.0, 1.0, 0.0));
+    world.add_body(profile.body(actor_body(actor(1)), Vec3::ZERO, 0.0)).unwrap();
+    assert_eq!(step(&mut HitQuery::new(), &world, &sweep).len(), 1);
+    world.add_body(profile.body(actor_body(actor(3)), Vec3::X, 0.0)).unwrap();
+    assert!(step(&mut HitQuery::new(), &world, &sweep).is_empty());
+}
+
+#[test]
 fn a_wall_stops_a_volume_that_says_so_until_it_rearms() {
     // A metre a tick from x = 0: past the wall's face between ticks 1 and 2. A target before it is hit,
     // and one behind it is hit neither this tick nor when the path has gone through the wall.

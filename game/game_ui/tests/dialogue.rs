@@ -149,7 +149,7 @@ fn checksums(trail: &Trail) -> Vec<u64> {
     (0..=trail.ticks()).map(|tick| trail.at(tick).expect("in the trail")).collect()
 }
 
-/// By the keyboard, in English: greeted, asked with the hidden answer hidden, the ward lit, thanked, and the
+/// By the keyboard, in English: greeted, asked with a chance to ask again, the ward lit, thanked, and the
 /// branch the thanks' flag sends on to the farewell. Both effects are recorded where they were made, and
 /// replay to the same checksums.
 #[test]
@@ -163,7 +163,11 @@ fn the_keyboard_lights_the_ward_and_its_choice_replays() {
     visit.choose("next");
     let (line, answers) = visit.shown();
     assert_eq!(line, "dialogue-guide-ask");
-    assert_eq!(answers, ["dialogue-guide-choice-light", "dialogue-guide-choice-leave"], "the ward isn't lit");
+    assert_eq!(
+        answers,
+        ["dialogue-guide-choice-light", "dialogue-guide-choice-again", "dialogue-guide-choice-leave"],
+        "the ward isn't lit"
+    );
     assert!(!visit.model().next, "an answer's wanted");
 
     visit.choose("first");
@@ -196,7 +200,7 @@ fn the_keyboard_lights_the_ward_and_its_choice_replays() {
     let mut away = Visit::new("en", Device::Keyboard, &[]);
     assert_eq!(away.walk_in(), opened);
     away.choose("next");
-    away.choose("second");
+    away.choose("third");
     assert!(!away.runner.is_open());
     away.walk_on(AFTER);
     let (unchosen, away_trail) = away.finish();
@@ -205,12 +209,10 @@ fn the_keyboard_lights_the_ward_and_its_choice_replays() {
     assert_eq!(first, Some(opened + 1), "the effect lands in the first checksum after it");
 }
 
-/// By a pad, in Japanese, with the ward already lit from a save: the hidden answer shows, and asking again
-/// takes the branch back to the greeting, since the guide hasn't thanked anyone yet. Nothing's set.
+/// On a first visit, a player can ask again before deciding, then leave without setting anything.
 #[test]
-fn a_pad_finds_the_hidden_answer_and_the_branch_back() {
-    let lit = [(Name::new("ward_lit"), 1)];
-    let mut visit = Visit::new("ja", Device::Pad, &lit);
+fn a_pad_finds_the_branch_back_on_a_fresh_visit() {
+    let mut visit = Visit::new("ja", Device::Pad, &[]);
     visit.walk_in();
     visit.choose("next");
     let (line, answers) = visit.shown();
@@ -218,7 +220,7 @@ fn a_pad_finds_the_hidden_answer_and_the_branch_back() {
     assert_eq!(
         answers,
         ["dialogue-guide-choice-light", "dialogue-guide-choice-again", "dialogue-guide-choice-leave"],
-        "the ward's lit, so asking again shows"
+        "the player can ask again before lighting the ward"
     );
     visit.choose("second");
     assert_eq!(
@@ -232,6 +234,19 @@ fn a_pad_finds_the_hidden_answer_and_the_branch_back() {
     visit.walk_on(AFTER);
     let (replay, _) = visit.finish();
     assert!(replay.commands().is_empty());
+    assert!(replay.starting_flags().is_empty());
+}
+
+#[test]
+fn a_lit_save_keeps_its_flags_when_leaving() {
+    let lit = [(Name::new("ward_lit"), 1)];
+    let mut visit = Visit::new("ja", Device::Pad, &lit);
+    visit.walk_in();
+    visit.choose("next");
+    assert_eq!(visit.shown().1, ["dialogue-guide-choice-light", "dialogue-guide-choice-leave"]);
+    visit.choose("second");
+    visit.walk_on(AFTER);
+    let (replay, _) = visit.finish();
     assert_eq!(replay.starting_flags(), lit);
 }
 

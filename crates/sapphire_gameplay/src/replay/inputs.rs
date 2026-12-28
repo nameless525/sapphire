@@ -431,8 +431,8 @@ impl Leg {
         if into >= u64::from(self.ease) {
             return Stick::new(x, y);
         }
-        // Whole percent of the way: `into` is under `ease`, so both fit an `i32`.
-        let percent = (into as i32 + 1) * 100 / self.ease as i32;
+        // A stagger can start deep into a u32-long leg. Widen before scaling.
+        let percent = ((into + 1) * 100 / u64::from(self.ease)) as i32;
         let eased = |axis: i8| (i32::from(axis) * percent / 100) as i8;
         Stick::new(eased(x), eased(y))
     }
@@ -470,6 +470,12 @@ impl Script {
                     return Err(invalid("like", format!("`{named}` is like another itself")));
                 }
                 like.check().map_err(|error| invalid("like", format!("`{named}`: {error}")))?;
+                if let Some(index) = like.commands.iter().position(|&(tick, _)| tick > document.ticks) {
+                    return Err(invalid(
+                        "like",
+                        format!("`{named}` commands[{index}] is after the last tick"),
+                    ));
+                }
                 tracks.extend(like.tracks.iter().cloned());
                 commands.extend(like.commands.iter().map(|&(tick, command)| (tick, command.replay())));
             }
@@ -690,6 +696,16 @@ mod tests {
         for script in SCRIPTS.iter() {
             assert!(script.fits(room), "{} drives more than a tick holds", script.name);
         }
+    }
+
+    #[test]
+    fn a_long_ease_handles_a_large_stagger_and_inherited_commands_must_fit() {
+        let leg = Leg { stick: (127, -127), ticks: u32::MAX, ease: u32::MAX, jump: None };
+        assert_eq!(leg.stick(u64::from(u32::MAX) - 1), Stick::new(127, -127));
+        let base = document(r#"about: "base", ticks: 20, commands: [(20, PlayTimeline(0))]"#).unwrap();
+        let short = document(r#"about: "short", ticks: 10, like: "base""#).unwrap();
+        let error = Script::new("short", &short, Some(&base)).unwrap_err();
+        assert!(error.to_string().contains("base") && error.to_string().contains("commands[0]"));
     }
 
     #[test]

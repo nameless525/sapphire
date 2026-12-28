@@ -241,7 +241,9 @@ impl ArchivedNavMesh {
                     return Err(NavMeshError::Vertex { polygon, vertex, vertices: self.vertices.len() });
                 }
             }
-            self.check_winding(polygon, start, corners)?;
+            if !winds_right(corners, |i| self.vertex(self.corners[start + i].to_native() as usize)) {
+                return Err(NavMeshError::Winding { polygon });
+            }
         }
         if previous_end != self.corners.len()
             || self.polygon_starts.first().is_some_and(|v| v.to_native() != 0)
@@ -280,33 +282,35 @@ impl ArchivedNavMesh {
         }
         Ok(())
     }
+}
 
-    fn check_winding(&self, polygon: usize, start: usize, corners: usize) -> Result<(), NavMeshError> {
-        let at = |i: usize| self.vertex(self.corners[start + i % corners].to_native() as usize);
-        let cross = |a: [i32; 3], b: [i32; 3], c: [i32; 3]| {
-            let dx = i128::from(b[0]) - i128::from(a[0]);
-            let dz = i128::from(b[2]) - i128::from(a[2]);
-            dz * (i128::from(c[0]) - i128::from(a[0])) - dx * (i128::from(c[2]) - i128::from(a[2]))
-        };
-        let mut area = 0i128;
-        for i in 0..corners {
-            let (a, b) = (at(i), at(i + 1));
-            // Distinct projected corners rule out zero edges and polygons that walk an outline
-            // more than once. Checking every corner against every edge also rejects star polygons
-            // whose consecutive turns alone can all have the expected sign.
-            for j in 0..corners {
-                let c = at(j);
-                if (j != i && a[0] == c[0] && a[2] == c[2]) || cross(a, b, c) < 0 {
-                    return Err(NavMeshError::Winding { polygon });
-                }
-            }
-            area += cross(at(0), a, b);
-        }
-        if area == 0 {
-            return Err(NavMeshError::Winding { polygon });
-        }
-        Ok(())
+/// Whether a polygon is convex and winds as [`NavMesh`] requires. Shared with the tile baker
+/// so it can retry a bad contour before stitching. `at` reads corners in order, from zero.
+/// A straight side may contain seam cuts, but a whole polygon cannot lie on one line.
+pub fn winds_right(corners: usize, at: impl Fn(usize) -> [i32; 3]) -> bool {
+    if !(3..=MAX_CORNERS).contains(&corners) {
+        return false;
     }
+    let cross = |a: [i32; 3], b: [i32; 3], c: [i32; 3]| {
+        let dx = i128::from(b[0]) - i128::from(a[0]);
+        let dz = i128::from(b[2]) - i128::from(a[2]);
+        dz * (i128::from(c[0]) - i128::from(a[0])) - dx * (i128::from(c[2]) - i128::from(a[2]))
+    };
+    let mut area = 0i128;
+    for i in 0..corners {
+        let (a, b) = (at(i), at((i + 1) % corners));
+        // Distinct projected corners rule out zero edges and polygons that walk an outline
+        // more than once. Checking every corner against every edge also rejects star polygons
+        // whose consecutive turns alone can all have the expected sign.
+        for j in 0..corners {
+            let c = at(j);
+            if (j != i && a[0] == c[0] && a[2] == c[2]) || cross(a, b, c) < 0 {
+                return false;
+            }
+        }
+        area += cross(at(0), a, b);
+    }
+    area > 0
 }
 
 #[cfg(test)]

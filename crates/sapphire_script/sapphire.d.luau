@@ -26,9 +26,11 @@ declare sapphire: {
     max_health: (actor: number) -> number,
     -- 1 if an actor has fallen and is still in the world, or 0.
     is_defeated: (actor: number) -> number,
+    -- 1 if an actor is present and on the field, 0 if benched or absent.
+    is_on_field: (actor: number) -> number,
     -- The number of an actor's side, or 0 for none, as also for one that's gone.
     faction: (actor: number) -> number,
-    -- Where an actor stands, in metres, or the origin if it's gone.
+    -- Where an actor stands in metres, its last position if benched, or the origin if gone.
     position: (actor: number) -> (number, number, number),
     -- Who an actor's soft lock has chosen, or -1.
     soft_lock_target: (actor: number) -> number,

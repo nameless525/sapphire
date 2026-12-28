@@ -15,6 +15,7 @@ use sapphire_ecs::prelude::*;
 use crate::checksum::StateHasher;
 use crate::flags::Flags;
 use sapphire_core::Name;
+use sapphire_serialize::AssetId;
 
 /// A loaded dialogue's simulation half, by the order it was added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,12 +67,23 @@ pub enum DialogueEffectError {
 /// The loaded dialogues' simulation halves. Nothing here changes during a step.
 #[derive(Resource, Debug, Default)]
 pub struct DialogueLibrary {
-    dialogues: Vec<(DialogueSimulation, u64)>,
+    dialogues: Vec<(DialogueSimulation, u64, Option<AssetId>)>,
     applied: u64,
+    pub(crate) needs_scripts: bool,
 }
 
 impl DialogueLibrary {
-    pub(crate) fn add(&mut self, dialogue: DialogueSimulation) -> Result<DialogueId, DialogueError> {
+    /// Whether a registered document needs a condition evaluator in the live runner.
+    #[must_use]
+    pub const fn needs_scripts(&self) -> bool {
+        self.needs_scripts
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        dialogue: DialogueSimulation,
+        asset: Option<AssetId>,
+    ) -> Result<DialogueId, DialogueError> {
         dialogue.validate()?;
         let Ok(raw) = u16::try_from(self.dialogues.len()) else {
             return Err(DialogueError::Invalid {
@@ -80,7 +92,7 @@ impl DialogueLibrary {
             });
         };
         let digest = dialogue.digest();
-        self.dialogues.push((dialogue, digest));
+        self.dialogues.push((dialogue, digest, asset));
         Ok(DialogueId(raw))
     }
 
@@ -90,7 +102,7 @@ impl DialogueLibrary {
         effect: DialogueEffect,
         flags: &mut Flags,
     ) -> Result<(), DialogueEffectError> {
-        let (dialogue, _) = self
+        let (dialogue, ..) = self
             .dialogues
             .get(usize::from(effect.dialogue.0))
             .ok_or(DialogueEffectError::Unknown(effect.dialogue))?;
@@ -109,7 +121,11 @@ impl DialogueLibrary {
     /// The digest of dialogue `id`'s simulation half, if it's loaded.
     #[must_use]
     pub fn digest(&self, id: DialogueId) -> Option<u64> {
-        self.dialogues.get(usize::from(id.0)).map(|&(_, digest)| digest)
+        self.dialogues.get(usize::from(id.0)).map(|&(_, digest, _)| digest)
+    }
+
+    pub(crate) fn presentations(&self) -> impl Iterator<Item = (Option<AssetId>, u64)> + '_ {
+        self.dialogues.iter().map(|&(_, digest, asset)| (asset, digest))
     }
 
     /// Effects applied so far (rule R9).
@@ -124,7 +140,7 @@ impl DialogueLibrary {
             return;
         }
         hasher.u32(self.dialogues.len() as u32);
-        for &(_, digest) in &self.dialogues {
+        for &(_, digest, _) in &self.dialogues {
             hasher.u64(digest);
         }
     }

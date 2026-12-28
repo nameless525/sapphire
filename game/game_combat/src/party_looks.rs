@@ -260,6 +260,18 @@ impl Drawn {
         Self { meshes, ..self }
     }
 
+    /// A hot reload can retire a costume while its wearer is off the field. Apply every replacement
+    /// in order, including a second edit to a mesh introduced by the first.
+    pub(crate) fn replace_looks(&mut self, replacements: &[(MeshHandle, MeshHandle)]) {
+        for &(old, new) in replacements {
+            for mesh in &mut self.meshes {
+                if *mesh == old {
+                    *mesh = new;
+                }
+            }
+        }
+    }
+
     /// The mesh drawing now.
     pub(crate) fn mesh(self) -> MeshHandle {
         self.meshes[self.slot]
@@ -541,6 +553,34 @@ mod tests {
         assert_eq!(drawn.follow(sim.party()), None, "another kind's mesh comes with her kind");
         assert_eq!((drawn.kind(), drawn.mesh()), (kinds[1], meshes[1]));
         assert_eq!(drawn.follow(sim.party()), None, "once");
+
+        let rebuilt = [10, 11, 12].map(MeshHandle::from_raw);
+        let mut drawn = drawn.on_new_renderer(rebuilt);
+        assert_eq!((drawn.kind(), drawn.mesh()), (kinds[1], rebuilt[1]));
+        assert_eq!(drawn.follow(sim.party()), None, "the same member stayed on the field");
+    }
+
+    #[test]
+    fn swaps_after_two_reloads_keep_the_newest_costume_and_unrelated_recolors() {
+        let [old, recolor, other, second, latest] = [0, 1, 2, 3, 4].map(MeshHandle::from_raw);
+        let heroine = crate::playable::KIND;
+        for name in [crate::arena::PARTY_SCENARIO, crate::arena::KINDS_SCENARIO] {
+            let scenario = find_scenario(&SCENARIOS, name).unwrap();
+            let (sim, _) = scenario.start(scenario.config).unwrap();
+            let kinds = crate::playable::party_of_scenario(name)
+                .unwrap()
+                .map_or([heroine; SLOTS], |party| party.kinds());
+            for slot in 0..SLOTS {
+                let mut drawn = Drawn::new([old, recolor, other], kinds);
+                drawn.slot = slot;
+                drawn.replace_looks(&[(old, second), (second, latest)]);
+                assert_eq!(drawn.meshes, [latest, recolor, other]);
+                assert_eq!(drawn.slot, slot);
+                let swap = drawn.follow(sim.party());
+                assert_eq!(swap, (slot != 0 && kinds[slot] == kinds[0]).then_some(latest));
+                assert_eq!(drawn.mesh(), latest);
+            }
+        }
     }
 
     /// A party of two kinds with two members of the character's, the second recolored, once the character's kind

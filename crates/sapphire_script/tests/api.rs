@@ -19,7 +19,8 @@ use sapphire_gameplay::replay::{
 };
 use sapphire_gameplay::script::BOARD_SLOTS;
 use sapphire_gameplay::{
-    ActorId, ActorSpawn, Faction, HookFrame, ScriptCommand, ScriptScope, Simulation, TickActions,
+    ActorActions, ActorId, ActorSpawn, Buttons, Faction, HookFrame, ScriptCommand, ScriptScope, Simulation,
+    TickActions,
 };
 use sapphire_script::scenarios::{ARENA_SCRIPTED, DIALOGUE_FLAG, SCRIPTED};
 use sapphire_script::{
@@ -253,6 +254,32 @@ fn fight_with(source: &str, beat: u64, ticks: u32, limits: Limits) -> Simulation
 
 fn stats(sim: &Simulation) -> sapphire_script::ScriptStats {
     host_of(sim).stats()
+}
+
+#[test]
+fn hooks_can_distinguish_benched_actors_at_the_same_position() {
+    let scenario = find_scenario(&SCENARIOS, "party").unwrap();
+    let (mut sim, cast) = scenario.start(scenario.config).unwrap();
+    let next = sim.party().slots().nth(1).unwrap().actor;
+    let source = format!(
+        "return {{ on_beat = function(tick)
+        sapphire.set_board(0, sapphire.is_on_field({}))
+        sapphire.set_board(1, sapphire.is_on_field({}))
+        end }}",
+        cast[0].raw(),
+        next.raw()
+    );
+    let mut host = ScriptHost::new(Limits::default()).unwrap();
+    host.bind(&cook(&source).unwrap(), "=party").unwrap();
+    host.beat_every(1);
+    attach(&mut sim, host);
+    sim.step(&TickActions::NEUTRAL);
+    assert_eq!(&sim.scripts().unwrap().board()[..2], &[1.0, 0.0]);
+    let mut swap = TickActions::NEUTRAL;
+    swap.set(cast[0], ActorActions { buttons: Buttons::SWAP, ..Default::default() }).unwrap();
+    sim.step(&swap);
+    assert_eq!(sim.party().active(), Some(next));
+    assert_eq!(&sim.scripts().unwrap().board()[..2], &[0.0, 1.0]);
 }
 
 #[test]

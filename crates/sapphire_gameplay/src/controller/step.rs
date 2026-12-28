@@ -5,7 +5,7 @@ use sapphire_physics::{
     BodyId, Group, HitTarget, MoveHit, MoveOptions, PhysicsWorld, Pose, QueryFilter, WorldError,
 };
 use sapphire_time::SimDuration;
-use sapphire_zone::WaterSample;
+use sapphire_zone::{WaterSample, WaterSurface};
 
 use super::profile::ResolvedProfile;
 use super::{
@@ -14,7 +14,7 @@ use super::{
     REBOUND_JUMP_PREPARATION, REBOUND_MIN_LANDING_SPEED, STANDING_JUMP_MAX_SPEED, STANDING_JUMP_PREPARATION,
     TraversalMode,
 };
-use super::{climb, glide, swim};
+use super::{climb, glide, horizontal, swim, tires};
 use crate::movement::ActorTransform;
 
 /// Moves one tick may make, each after turning along what the last one hit.
@@ -73,12 +73,20 @@ pub fn step_controller(
     input: &ControllerInput,
     delta: SimDuration,
 ) -> Result<(), WorldError> {
-    step_counting(world, body, transform, state, profile, input, delta, &mut 0)
+    step_counting(world, body, transform, state, profile, input, delta, &mut StepContext::default())
 }
 
-/// [`step_controller`], adding to `casts` what a climb's tick casts (M6 A16a): the ground's probes aren't
-/// counted, as they never were.
-#[allow(clippy::too_many_arguments, reason = "step_controller's, and the count")]
+/// The ECS can sample the zone at the actual release point of a climb. Standalone
+/// callers pass an already sampled water column in the controller input.
+#[derive(Default)]
+pub(super) struct StepContext<'a> {
+    pub water: &'a [sapphire_zone::water::CookedWaterVolume],
+    pub rays: std::cell::Cell<u32>,
+    pub casts: u32,
+    pub legacy: bool,
+}
+
+#[allow(clippy::too_many_arguments, reason = "step_controller's, and the zone queries")]
 pub(super) fn step_counting(
     world: &mut PhysicsWorld,
     body: BodyId,
@@ -87,7 +95,7 @@ pub(super) fn step_counting(
     profile: &ResolvedProfile,
     input: &ControllerInput,
     delta: SimDuration,
-    casts: &mut u32,
+    context: &mut StepContext<'_>,
 ) -> Result<(), WorldError> {
     if world.body_pose(body).is_none() {
         return Err(WorldError::UnknownBody(body));
@@ -100,20 +108,48 @@ pub(super) fn step_counting(
             input.jump && input.drive.locomotion && state.climb.is_none() && !swim::in_water(state.traversal);
         return Ok(());
     }
+    let mut delta = delta;
+    let started = transform.position;
     if let Some(hold) = state.climb {
-        if input.drive.locomotion
-            && climb::step(world, body, transform, state, hold, profile, input.stick, delta, casts)?
-        {
-            return Ok(());
+        if input.drive.locomotion {
+            let Some(left) = climb::step(
+                world,
+                body,
+                transform,
+                state,
+                hold,
+                profile,
+                input.stick,
+                delta,
+                &mut context.casts,
+            )?
+            else {
+                return Ok(());
+            };
+            // A partial descent or blocked carry already used part of this tick.
+            let center = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?.position;
+            transform.position = center - profile.feet_to_center();
+            if !context.legacy {
+                if profile.stamina().is_some_and(|limit| state.stamina_spent < limit) {
+                    state.stamina_spent = state.stamina_spent - left;
+                }
+                delta = left;
+            }
         }
-        // A move has taken the stick, or the climb let go: from here it's in the air.
         climb::let_go(state);
     }
-    if let Some(water) = in_water(state, profile, world, body, input, delta)? {
-        return swim_tick(world, body, transform, state, profile, input, &water, delta);
+    let mut input = *input;
+    if delta != SimDuration::ZERO && !context.water.is_empty() {
+        let feet = if context.legacy { started } else { transform.position };
+        input.water = super::water_at(context.water, world, &context.rays, feet);
+    }
+    if delta != SimDuration::ZERO
+        && let Some(water) = in_water(state, profile, world, body, &input, delta)?
+    {
+        return swim_tick(world, body, transform, state, profile, &input, &water, delta, context.legacy);
     }
     let mut gliding = state.traversal == TraversalMode::Gliding && state.mode == GroundMode::Airborne;
-    if gliding && (!input.drive.locomotion || glide::tires(state, profile, delta)) {
+    if gliding && (!input.drive.locomotion || tires(state, profile, delta)) {
         // A move has taken the stick, or the stamina's spent: it falls from here.
         glide::drop(state);
         gliding = false;
@@ -171,8 +207,12 @@ pub(super) fn step_counting(
         GroundMode::Sliding | GroundMode::Airborne => travel + root,
     };
 
+    let starting_normal = state.ground_normal;
     tick.slide(state, motion, drive.mode == MovementMode::Free)?;
     tick.settle(state, &drive, start, fall_speed)?;
+    if state.events.ledge_held {
+        state.ground_normal = starting_normal;
+    }
     if gliding && state.mode != GroundMode::Airborne {
         // Down on the ground, or on a slope too steep to stand on: the glide is over.
         glide::drop(state);
@@ -189,13 +229,8 @@ pub(super) fn step_counting(
     }
 
     // A glide's facing is its heading, which its steering turned at its own rate.
-    let facing = if gliding {
-        None
-    } else {
-        drive.face.or_else(|| (want != Vec3::ZERO).then(|| det::yaw_of_direction(want)))
-    };
-    if let Some(target) = facing {
-        transform.yaw = det::turn_towards(transform.yaw, target, profile.turn_rate() * dt);
+    if !gliding {
+        turn(transform, profile, drive.face, want, dt);
     }
     let rotation = det::quat_from_rotation_y(transform.yaw);
     if rotation != tick.rotation {
@@ -218,7 +253,7 @@ pub(super) fn step_counting(
 fn in_water(
     state: &mut ControllerState,
     profile: &ResolvedProfile,
-    world: &PhysicsWorld,
+    world: &mut PhysicsWorld,
     body: BodyId,
     input: &ControllerInput,
     delta: SimDuration,
@@ -226,12 +261,34 @@ fn in_water(
     let water = input.water.filter(|_| input.drive.gravity);
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
     let feet = pose.position.y - profile.feet_to_center().y;
+    // At the swim line the round foot can already rest on a walkable bank even though the
+    // floor under its axis is deeper. Bound the extra cast by the steepest walkable slope.
+    // Give the same support priority on entry, so standing still doesn't restart the swim.
+    let line = swim::swim_line(profile);
+    let p = profile.authored();
+    let bank = (p.radius + TOUCHING_SKINS * p.skin) / profile.walkable_cos() - p.radius;
+    if let Some(water) = water
+        && water.surface == WaterSurface::Liquid
+        && swim::stays(&water, feet, profile)
+        && (state.traversal == TraversalMode::Swimming || state.mode == GroundMode::Grounded)
+        && water.surface_y - feet <= line + SETTLE
+        && water.depth.is_some_and(|depth| depth <= line + bank)
+    {
+        let tick = Tick { world, body, profile, center: pose.position, rotation: pose.rotation };
+        if let Footing::Ground { normal, .. } = tick.footing(0.0, 0.0)? {
+            swim::leave(state);
+            state.mode = GroundMode::Grounded;
+            state.velocity.y = 0.0;
+            state.ground_normal = normal;
+            return Ok(None);
+        }
+    }
     if swim::in_water(state.traversal) {
         let Some(water) = water.filter(|water| swim::stays(water, feet, profile)) else {
             swim::leave(state);
             return Ok(None);
         };
-        if state.traversal == TraversalMode::Diving && swim::tires(state, profile, delta) {
+        if state.traversal == TraversalMode::Diving && tires(state, profile, delta) {
             // Out of breath: it comes back up.
             state.traversal = TraversalMode::Swimming;
         }
@@ -257,6 +314,7 @@ fn swim_tick(
     input: &ControllerInput,
     water: &WaterSample,
     delta: SimDuration,
+    legacy: bool,
 ) -> Result<(), WorldError> {
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
     let dt = delta.as_secs_f32();
@@ -264,20 +322,20 @@ fn swim_tick(
     let stick = if !moved && input.stick.is_finite() { input.stick } else { Vec2::ZERO };
     let feet = pose.position.y - profile.feet_to_center().y;
     state.mode = GroundMode::Airborne;
-    state.velocity = swim::velocity(state, profile, water, stick, feet, dt);
-    let mut motion = state.velocity * dt;
+    let drive = sanitized(&input.drive);
+    let (velocity, travel) = swim::motion(state, profile, water, stick, feet, dt);
+    state.velocity = velocity;
+    // Earlier recordings applied the final velocity throughout even an accelerating step.
+    let mut motion = if legacy { velocity * dt } else { travel };
     if moved {
-        let table = sanitized(&input.drive).root_motion;
+        let table = drive.root_motion;
         state.velocity = Vec3::new(0.0, state.velocity.y, 0.0);
         motion = Vec3::new(table.x, motion.y, table.z);
     }
     let mut tick = Tick { world, body, profile, center: pose.position, rotation: pose.rotation };
     tick.slide(state, motion, false)?;
-    if stick != Vec2::ZERO {
-        let want = Vec3::new(stick.x, 0.0, stick.y);
-        transform.yaw =
-            det::turn_towards(transform.yaw, det::yaw_of_direction(want), profile.turn_rate() * dt);
-    }
+    let facing = if legacy { None } else { drive.face };
+    turn(transform, profile, facing, Vec3::new(stick.x, 0.0, stick.y), dt);
     let rotation = det::quat_from_rotation_y(transform.yaw);
     if rotation != tick.rotation {
         tick.rotation = rotation;
@@ -285,6 +343,12 @@ fn swim_tick(
     }
     transform.position = tick.center - profile.feet_to_center();
     Ok(())
+}
+
+fn turn(transform: &mut ActorTransform, profile: &ResolvedProfile, face: Option<f32>, want: Vec3, dt: f32) {
+    if let Some(target) = face.or_else(|| (want != Vec3::ZERO).then(|| det::yaw_of_direction(want))) {
+        transform.yaw = det::turn_towards(transform.yaw, target, profile.turn_rate() * dt);
+    }
 }
 
 /// A drive with anything that can't be applied made safe: the world refuses non-finite motion, and
@@ -611,6 +675,15 @@ impl Tick<'_> {
         Ok(match ray {
             Some(ray) if self.profile.walkable(ray.normal) => {
                 if ray.distance <= (p.radius + reach(ray.normal)) / ray.normal.y {
+                    // Keep the round foot's skin over a step lip, even while its normal is
+                    // steep. A side graze asking to lift us beyond a step's perch
+                    // allowance cannot set the resting height. Use the supporting plane.
+                    let drop = if self.profile.walkable(hit.normal) || drop >= -STEP_PERCH {
+                        drop
+                    } else {
+                        let supported = ray.distance - (p.radius + p.skin) / ray.normal.y;
+                        supported.min(0.0)
+                    };
                     Footing::Ground { normal: ray.normal, drop }
                 } else {
                     Footing::Nothing
@@ -761,12 +834,6 @@ fn is_static(target: HitTarget) -> bool {
 
 fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
-}
-
-/// A vector's horizontal part as a unit vector, if it has one.
-fn horizontal(v: Vec3) -> Option<Vec3> {
-    let flat = flat(v);
-    if flat.length_squared() < 1e-8 { None } else { flat.try_normalize() }
 }
 
 /// Horizontal motion laid onto ground facing `normal`, keeping its heading and making its length

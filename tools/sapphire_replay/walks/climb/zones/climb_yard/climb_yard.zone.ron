@@ -1,0 +1,9 @@
+(
+    type: "sapphire::zone::ZoneDocument",
+    version: 2,
+    data: (
+        grid: (cell_size: 32.0),
+        colliders: Some("581455c4-054c-4e32-b8fc-cf498a29d3cb"),
+        spawners: [(name: "start", position: (0.0, 0.0, 0.55), yaw_degrees: 0.0, spawns: "player")],
+    ),
+)

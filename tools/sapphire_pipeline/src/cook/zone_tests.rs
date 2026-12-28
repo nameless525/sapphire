@@ -1515,6 +1515,44 @@ fn a_placement_moved_by_the_editor_takes_its_collider_and_cooks() {
 }
 
 #[test]
+fn the_cook_warns_for_each_unreachable_patrol_even_with_a_warm_navmesh() {
+    let tree = Tree::new("zone-nav-patrol");
+    let colliders = tree.write(
+        "zone.colliders.ron",
+        br#"(type:"sapphire::colliders::ColliderDocument",version:1,data:(colliders:[
+        (name:"west",shape:Box(half_extents:(10.0,0.5,10.0)),position:(0.0,-0.5,0.0)),
+        (name:"east",shape:Box(half_extents:(10.0,0.5,10.0)),position:(40.0,-0.5,0.0))
+    ]))"#,
+    );
+    tree.sidecar(&colliders, COLLIDERS, ImportSettings::Colliders(Default::default()));
+    let patrols = |west: &str, east: &str| {
+        write_zone(
+            &tree,
+            &format!(
+                r#"colliders:Some("{COLLIDERS}"),
+            navigation:Some((min:(-16.0,-16.0),max:(56.0,16.0))),
+            spawners:[
+                (name:"west",position:(0.0,0.0,0.0),spawns:"warrior",patrol:"{west}"),
+                (name:"east",position:(40.0,0.0,0.0),spawns:"warrior",patrol:"{east}")],
+            splines:[
+                (name:"left",points:[(0.0,0.0,0.0),(5.0,0.0,0.0)]),
+                (name:"right",points:[(40.0,0.0,0.0),(45.0,0.0,0.0)])],"#
+            ),
+        );
+        let report = tree.cook();
+        let asset = by_id(&report, navigation_id());
+        (asset.key, asset.warning.clone().unwrap_or_default())
+    };
+    let (key, both) = patrols("right", "left");
+    assert!(both.contains("spawners[0].patrol") && both.contains("`right`"), "{both}");
+    assert!(both.contains("spawners[1].patrol") && both.contains("`left`"), "{both}");
+    assert_eq!(patrols("left", "right"), (key, String::new()));
+    assert_eq!(patrols("right", "left"), (key, both));
+    let (_, shared) = patrols("right", "right");
+    assert!(shared.contains("spawners[0].patrol") && !shared.contains("spawners[1].patrol"), "{shared}");
+}
+
+#[test]
 fn a_zones_navmesh_cooks_from_its_colliders_and_ships_with_it() {
     let data = format!("{} {NAV_SPAWNERS}", nav_zone(&placements()));
     let (tree, _) = nav_tree("zone-nav", &data);

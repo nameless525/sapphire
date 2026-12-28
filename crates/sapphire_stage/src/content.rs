@@ -1698,6 +1698,44 @@ pub struct CookTaken {
     pub refused: Vec<(String, MountError)>,
 }
 
+/// The simulation digest omits presentation, so even a full digest match cannot choose
+/// between two different lines or camera tracks. Only legacy slots need the pack scan.
+fn resolve_presentations<T>(
+    what: &str,
+    requests: &[(Option<AssetId>, u64)],
+    candidates: &[AssetId],
+    mut load: impl FnMut(AssetId) -> Result<(Arc<T>, u64), AppInitError>,
+) -> Result<Vec<Arc<T>>, AppInitError> {
+    let mut legacy = Vec::new();
+    for &id in candidates {
+        let (asset, digest) = load(id)?;
+        legacy.push((id, asset, digest));
+    }
+    requests.iter().map(|&(id, expected)| {
+        if let Some(id) = id {
+            let (asset, actual) = load(id)?;
+            if actual != expected {
+                return Err(AppInitError::msg(format!(
+                    "{what} {id} has digest {actual:#018x}, expected {expected:#018x}. Run `cargo xtask content`"
+                )));
+            }
+            return Ok(asset);
+        }
+        let mut found = legacy.iter().filter(|(_, _, digest)| *digest == expected);
+        let Some((first, asset, _)) = found.next() else {
+            return Err(AppInitError::msg(format!(
+                "no cooked {what} has the simulation's {what} {expected:#018x}: run `cargo xtask content`"
+            )));
+        };
+        if let Some((other, _, _)) = found.find(|(id, _, _)| id != first) {
+            return Err(AppInitError::msg(format!(
+                "ambiguous {what} {expected:#018x} matches {first} and {other}. Specify its asset ID"
+            )));
+        }
+        Ok(Arc::clone(asset))
+    }).collect()
+}
+
 impl Content {
     pub(crate) fn selection(&self) -> (AssetId, AssetId) {
         (self.character_asked, self.sky_id)
@@ -2600,6 +2638,13 @@ impl Content {
     #[must_use]
     pub fn parts_of(&self, mesh: MeshHandle) -> &[WornPart] {
         self.gpu.variant_parts.get(&mesh).map_or(&[], |parts| parts)
+    }
+
+    /// Worn mesh replacements in upload order. A show updates its inactive party members before
+    /// the scene consumes these replacements for the character on screen.
+    #[must_use]
+    pub fn replaced_looks(&self) -> &[(MeshHandle, MeshHandle)] {
+        &self.gpu.replaced_looks
     }
 
     /// The looks' meshes a new version replaced since the last call (a worn look's hot reload, M6 W19b), each old
@@ -4347,10 +4392,8 @@ impl Content {
         Ok(Arc::new(Timeline::from_archived(timeline)))
     }
 
-    /// Finds the cooked timeline whose simulation half has each of `digests`, among the shared pack's and
-    /// those of `zone`'s pack, by its stem: what presentation plays beside a simulation's timelines, found
-    /// by what the simulation pins rather than by any ID code holds (M3 Q3). Fails naming the first digest
-    /// no cooked timeline has, which is a cook older than the build.
+    /// Finds a unique cooked timeline for each digest across the shared and zone packs.
+    /// Prefer [`Self::resolve_timelines`] when the presentation IDs are known.
     pub fn find_timelines(
         &mut self,
         digests: &[u64],
@@ -4358,8 +4401,22 @@ impl Content {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Vec<Arc<Timeline>>, AppInitError> {
-        self.find_by_digest(AssetKind::Timeline, "timeline", digests, zone, |content, id| {
-            let timeline = content.load_timeline(id, renderer, gpu)?;
+        let requests: Vec<_> = digests.iter().map(|&digest| (None, digest)).collect();
+        self.resolve_timelines(&requests, zone, renderer, gpu)
+    }
+
+    /// Loads the requested timelines by ID and checks their simulation digests.
+    /// A slot without an ID must have exactly one matching asset.
+    pub fn resolve_timelines(
+        &mut self,
+        requests: &[(Option<AssetId>, u64)],
+        zone: Option<&str>,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Vec<Arc<Timeline>>, AppInitError> {
+        let candidates = self.legacy_candidates(AssetKind::Timeline, requests, zone);
+        resolve_presentations("timeline", requests, &candidates, |id| {
+            let timeline = self.load_timeline(id, renderer, gpu)?;
             let digest = timeline.simulation.digest();
             Ok((timeline, digest))
         })
@@ -4394,48 +4451,38 @@ impl Content {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Vec<Arc<Dialogue>>, AppInitError> {
-        self.find_by_digest(AssetKind::Dialogue, "dialogue", digests, zone, |content, id| {
-            let dialogue = content.load_dialogue(id, renderer, gpu)?;
+        let requests: Vec<_> = digests.iter().map(|&digest| (None, digest)).collect();
+        self.resolve_dialogues(&requests, zone, renderer, gpu)
+    }
+
+    /// Loads the requested dialogues by ID and checks their simulation digests.
+    /// A slot without an ID must have exactly one matching asset.
+    pub fn resolve_dialogues(
+        &mut self,
+        requests: &[(Option<AssetId>, u64)],
+        zone: Option<&str>,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Vec<Arc<Dialogue>>, AppInitError> {
+        let candidates = self.legacy_candidates(AssetKind::Dialogue, requests, zone);
+        resolve_presentations("dialogue", requests, &candidates, |id| {
+            let dialogue = self.load_dialogue(id, renderer, gpu)?;
             let digest = dialogue.simulation.digest();
             Ok((dialogue, digest))
         })
     }
 
-    /// What [`Self::find_timelines`] and [`Self::find_dialogues`] share: loads `kind`'s assets of the shared
-    /// pack and `zone`'s until every digest has one.
-    fn find_by_digest<T>(
-        &mut self,
+    fn legacy_candidates(
+        &self,
         kind: AssetKind,
-        what: &str,
-        digests: &[u64],
+        requests: &[(Option<AssetId>, u64)],
         zone: Option<&str>,
-        mut load: impl FnMut(&mut Self, AssetId) -> Result<(Arc<T>, u64), AppInitError>,
-    ) -> Result<Vec<Arc<T>>, AppInitError> {
-        let mut found: Vec<Option<Arc<T>>> = vec![None; digests.len()];
-        let packs = std::iter::once(PACK.to_owned()).chain(zone.map(sapphire_zone::pack_name));
-        let ids: Vec<AssetId> = packs.flat_map(|pack| self.server.assets_of_kind(&pack, kind)).collect();
-        for id in ids {
-            if found.iter().all(Option::is_some) {
-                break;
-            }
-            let (asset, digest) = load(self, id)?;
-            for (slot, _) in
-                found.iter_mut().zip(digests).filter(|(slot, want)| slot.is_none() && **want == digest)
-            {
-                *slot = Some(Arc::clone(&asset));
-            }
+    ) -> Vec<AssetId> {
+        if requests.iter().all(|(id, _)| id.is_some()) {
+            return Vec::new();
         }
-        found
-            .into_iter()
-            .zip(digests)
-            .map(|(asset, digest)| {
-                asset.ok_or_else(|| {
-                    AppInitError::msg(format!(
-                        "no cooked {what} has the simulation's {what} {digest:#018x}: run `cargo xtask content`"
-                    ))
-                })
-            })
-            .collect()
+        let packs = std::iter::once(PACK.to_owned()).chain(zone.map(sapphire_zone::pack_name));
+        packs.flat_map(|pack| self.server.assets_of_kind(&pack, kind)).collect()
     }
 
     /// Mounts the audio pack, which nothing else reads, and loads the cue `id` with its sounds until
@@ -9320,6 +9367,29 @@ mod tests {
             raises += mips.raises;
         }
         assert!(raises >= 3, "each texture rose, one a frame: {raises} in {frames} frames");
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+
+    #[test]
+    fn equal_digests_keep_distinct_presentations_and_legacy_needs_a_unique_match() {
+        let a = AssetId::from_bytes([1; 16]);
+        let b = AssetId::from_bytes([2; 16]);
+        let load = |id| Ok((Arc::new(id), 42));
+        for (first, second) in [(a, b), (b, a)] {
+            let requests = [(Some(first), 42), (Some(second), 42), (None, 42)];
+            let result = resolve_presentations("dialogue", &requests, &[a], load).unwrap();
+            assert_eq!((*result[0], *result[1], *result[2]), (first, second, a));
+            let error = resolve_presentations("dialogue", &requests, &[first, second], load).unwrap_err();
+            assert!(error.to_string().contains("ambiguous"));
+            assert!(error.to_string().contains(&first.to_string()));
+            assert!(error.to_string().contains(&second.to_string()));
+        }
+        assert!(resolve_presentations("timeline", &[(Some(b), 9)], &[], load).is_err());
+        assert!(resolve_presentations("timeline", &[(None, 42)], &[], load).is_err());
     }
 }
 

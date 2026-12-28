@@ -625,6 +625,9 @@ pub struct CharacterWorld {
     /// stands its actor on ([`crate::zone::on_edited_ground`]). Empty in any simulation no live edit reached, so
     /// in every replay; no checksum reads it.
     pub(crate) edited: Vec<crate::zone::EditedCell>,
+    /// The untouched statics while the current zone has live terrain. A departure shelves these
+    /// with the zone, matching the renderer which drops unsaved brush strokes on departure.
+    pub(crate) before_edits: Option<Box<PhysicsWorld>>,
 }
 
 impl CharacterWorld {
@@ -638,6 +641,7 @@ impl CharacterWorld {
             swims_started: 0,
             last_time: Duration::ZERO,
             edited: Vec::new(),
+            before_edits: None,
         }
     }
 
@@ -691,12 +695,17 @@ impl CharacterWorld {
             return Err(PhysicsWorldError::TooSmall { capacity: physics.body_capacity(), needed });
         }
         self.physics = physics;
+        self.before_edits = None;
         self.edited.clear();
         Ok(())
     }
 
     /// Trades the world's statics for those of `zone`, its bodies staying.
     pub(crate) fn swap_statics(&mut self, zone: &mut PhysicsWorld) {
+        if let Some(mut original) = self.before_edits.take() {
+            self.physics.swap_statics(&mut original);
+            self.edited.clear();
+        }
         self.physics.swap_statics(zone);
     }
 
@@ -770,6 +779,28 @@ pub enum PhysicsWorldError {
     TooSmall { capacity: usize, needed: usize },
 }
 
+/// A vector's horizontal part as a unit vector, if it has one.
+fn horizontal(v: Vec3) -> Option<Vec3> {
+    let flat = Vec3::new(v.x, 0.0, v.z);
+    if flat.length_squared() < 1e-8 { None } else { flat.try_normalize() }
+}
+
+/// Whether a traversal tick of `delta` spends the last of the profile's stamina, counting it.
+fn tires(state: &mut ControllerState, profile: &ResolvedProfile, delta: SimDuration) -> bool {
+    let Some(stamina) = profile.stamina() else { return false };
+    state.stamina_spent += delta;
+    state.stamina_spent >= stamina
+}
+
+pub(crate) fn water_at(
+    water: &[sapphire_zone::water::CookedWaterVolume],
+    physics: &PhysicsWorld,
+    rays: &Cell<u32>,
+    Vec3 { x, y, z }: Vec3,
+) -> Option<WaterSample> {
+    WaterVolumes::over(water, SceneryFloor::new(physics, rays)).at(x, y, z)
+}
+
 /// What [`move_characters`] reads and moves of each character: its fighter only to know whether it's defeated, which
 /// asks no water (M6 A19); its moves and their output only to end the move it enters water in (M6 A19), unless that
 /// move is a hit's reaction, and to take back that move's hit volumes and perfect-dodge window for this step.
@@ -792,6 +823,7 @@ pub(crate) fn move_characters(
     library: Res<'_, MoveLibrary>,
     mut characters: ResMut<'_, CharacterWorld>,
     zone: Option<Res<'_, SimZone>>,
+    legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
     mut actors: Query<'_, '_, MovedCharacter>,
 ) {
     let stopwatch = Stopwatch::start();
@@ -810,26 +842,21 @@ pub(crate) fn move_characters(
         let controller = &mut *controller;
         let drive = std::mem::take(&mut controller.drive);
         let pressed_jump = drive.locomotion && controls.pressed().contains(Buttons::JUMP);
-        // The water at the feet (M6 A19): a body's column, and under its surface a ray down for its floor and one
-        // up for ground over it (M6 W2b). The defeated have none: a defeat ends a swim, and the body sinks.
-        let rays = Cell::new(0_u32);
-        let water = (!water.is_empty() && !fighter.is_some_and(Fighter::is_defeated))
-            .then(|| {
-                let Vec3 { x, y, z } = transform.position;
-                WaterVolumes::over(water, SceneryFloor::new(&characters.physics, &rays)).at(x, y, z)
-            })
-            .flatten();
-        characters.swim_casts += u64::from(rays.get());
+        // The defeated have no water: a defeat ends a swim, and the body sinks.
+        let mut context = step::StepContext {
+            water: if fighter.is_some_and(Fighter::is_defeated) { &[] } else { water },
+            legacy: legacy.is_some(),
+            ..Default::default()
+        };
         let input = ControllerInput {
             stick: controls.current.stick.to_vec2(),
             jump: pressed_jump || drive.jump,
             drive,
-            water,
+            water: None,
         };
         let was = controller.state.traversal;
         // A body comes and goes with its actor, and only spheres and capsules move, so this has no
         // way to fail.
-        let mut casts = 0;
         let stepped = step::step_counting(
             &mut characters.physics,
             actor_body(id),
@@ -838,9 +865,10 @@ pub(crate) fn move_characters(
             profile,
             &input,
             clock.0.last_delta(),
-            &mut casts,
+            &mut context,
         );
-        characters.climb_casts += u64::from(casts);
+        characters.swim_casts += u64::from(context.rays.get());
+        characters.climb_casts += u64::from(context.casts);
         let entered = !in_water(was) && in_water(controller.state.traversal);
         characters.swims_started += u64::from(entered);
         // Nobody fights in the water (M6 A19): a move she comes in on, a swing pressed mid-jump or a dash attack
@@ -871,3 +899,10 @@ fn plays_a_reaction(library: &MoveLibrary, runner: &MoveRunner) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn a_horizontal_heading_needs_a_usable_projection() {
+    assert_eq!(horizontal(Vec3::new(0.00009, 1.0, 0.0)), None);
+    let direction = horizontal(Vec3::new(0.00011, 1.0, 0.0)).unwrap();
+    assert!(direction.abs_diff_eq(Vec3::X, 1e-6));
+}

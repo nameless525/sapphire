@@ -359,10 +359,16 @@ impl HitQuery {
     /// Sweeps one volume through this step's span and notes what it touches. See the
     /// [type's docs](Self) for the order to call this in.
     pub fn sweep(&mut self, world: &PhysicsWorld, volume: &VolumeSweep<'_>) {
-        self.sweep_excluding(world, volume, None);
+        self.sweep_excluding(world, volume, None, false);
     }
 
-    fn sweep_excluding(&mut self, world: &PhysicsWorld, volume: &VolumeSweep<'_>, omit: Option<ActorId>) {
+    fn sweep_excluding(
+        &mut self,
+        world: &PhysicsWorld,
+        volume: &VolumeSweep<'_>,
+        omit: Option<ActorId>,
+        legacy: bool,
+    ) {
         profiling::scope!("HitQuery::sweep");
         // Sweeps come in instance order, so an earlier instance's contacts this step were checked
         // against its records as they were made, and nothing still needs what goes here.
@@ -387,7 +393,7 @@ impl HitQuery {
         let stop = (volume.group, volume.path.name());
         let mut stopped_in = self.stopped.volley_of(volume.attacker, volume.instance, stop);
         let mut travelled = 0.0;
-        let capped = volume.walk(|sub| {
+        let capped = volume.walk_timed(legacy, |sub| {
             self.cast(world, volume, (&filter, omit), sub, travelled, &mut stopped_in);
             travelled += sub.motion;
         });
@@ -420,7 +426,8 @@ impl HitQuery {
         let pose = Pose::new(sub.start.position, rotation);
 
         if volume.blocked_by != GroupMask::NONE {
-            let walls = QueryFilter { groups: volume.blocked_by, ..*filter };
+            let walls = QueryFilter { groups: volume.blocked_by, ..*filter }
+                .excluding(crate::controller::actor_body(volume.attacker));
             if let Some(wall) = world.cast_shape(&volume.shape, pose, direction, distance, &walls) {
                 distance = wall.distance;
                 let volley = volume.volley_at(time_along(sub, if still { 0.0 } else { distance / length }));

@@ -90,12 +90,12 @@
 
 use sapphire_math::{Vec2, Vec3, det};
 use sapphire_physics::{
-    BodyId, Group, HitTarget, MoveOptions, PhysicsWorld, Pose, QueryFilter, RayHit, WorldError,
+    BodyId, Group, GroupMask, HitTarget, MoveOptions, PhysicsWorld, Pose, QueryFilter, RayHit, WorldError,
 };
 use sapphire_time::{SimDuration, TICK_SECONDS};
 
 use super::profile::ResolvedProfile;
-use super::{ClimbHold, ClimbTurn, ControllerState, GroundMode, Lip, TraversalMode};
+use super::{ClimbHold, ClimbTurn, ControllerState, GroundMode, Lip, TraversalMode, horizontal};
 use crate::movement::ActorTransform;
 use crate::traversal::APPROACH_COS;
 
@@ -131,9 +131,9 @@ fn hold_gap(profile: &ResolvedProfile) -> f32 {
     2.0 * profile.authored().skin
 }
 
-/// What a climb's rays meet: tagged scenery, never a character.
+/// Test the nearest solid face. A climbable tag on a wall behind it cannot supply a hold.
 fn climb_filter() -> QueryFilter {
-    QueryFilter::new(Group::Climbable.mask())
+    QueryFilter::new(Group::World | Group::CharacterBlocker).excluding_groups(GroupMask::ALL)
 }
 
 /// Where a capsule centred at `center` holds a face: its top. A grab's and a hold's rays start here.
@@ -161,7 +161,8 @@ pub fn face(
     reach: f32,
 ) -> Option<RayHit> {
     world.cast_ray(from, direction, reach, &climb_filter()).filter(|hit| {
-        matches!(hit.target, HitTarget::Static(_))
+        let HitTarget::Static(id) = hit.target else { return false };
+        world.collider_memberships(id).is_some_and(|groups| groups.intersects(Group::Climbable.mask()))
             && hit.distance > 0.0
             && !profile.walkable(hit.normal)
             && hit.normal.y >= OVERHANG
@@ -252,6 +253,8 @@ enum Went {
     Held { at: Vec3, normal: Vec3 },
     /// It found a corner's face and starts to turn onto it, from where its sweep left it.
     Turning(ClimbTurn),
+    /// Something stopped the capsule short of the hold.
+    Blocked,
     /// It found nothing to hold.
     Missed,
 }
@@ -294,12 +297,14 @@ impl Climb<'_> {
     }
 
     /// Sweeps the capsule to the gap off a face met `distance` along its level inward direction.
-    fn settle(&mut self, center: Vec3, normal: Vec3, distance: f32) -> Result<Vec3, WorldError> {
+    fn settle(&mut self, center: Vec3, normal: Vec3, distance: f32) -> Result<Option<Vec3>, WorldError> {
         let gap = distance - want(self.profile);
         if gap.abs() <= SETTLE {
-            return Ok(center);
+            return Ok(Some(center));
         }
-        Ok(self.sweep(into_face(normal) * gap)?.0)
+        let motion = into_face(normal) * gap;
+        let (at, _) = self.sweep(motion)?;
+        Ok((at.distance(center + motion) <= STOPPED).then_some(at))
     }
 
     /// Round an outside corner from `center` on `normal`'s face, going `way` along it: the face round it, seen
@@ -399,7 +404,7 @@ impl Climb<'_> {
             }
         }
         if let Some(held) = self.hold(center, normal) {
-            let at = self.settle(center, held.normal, held.distance)?;
+            let Some(at) = self.settle(center, held.normal, held.distance)? else { return Ok(Went::Blocked) };
             if let Some(way) = sideways
                 && let Some(turn) = self.ahead(at, held.normal, way)
             {
@@ -439,7 +444,7 @@ impl Climb<'_> {
             return Ok(Carried::On { at: center, normal });
         }
         let Some(held) = self.hold(center, turn.onto) else { return Ok(Carried::Lost) };
-        let at = self.settle(center, held.normal, held.distance)?;
+        let Some(at) = self.settle(center, held.normal, held.distance)? else { return Ok(Carried::Lost) };
         Ok(Carried::Done { at, normal: held.normal })
     }
 }
@@ -533,8 +538,16 @@ fn cross_y(a: Vec3, b: Vec3) -> f32 {
     a.x * b.z - a.z * b.x
 }
 
-/// One tick of a climber holding `hold`: see the [module docs](self). `false` if it let go, having moved
-/// nothing but what took it to the ground or a corner's carry as far as it went.
+/// Clock time used by the part of a straight sweep that reached its destination or a blocker.
+fn swept_time(budget: SimDuration, requested: Vec3, moved: Vec3) -> SimDuration {
+    if requested.length_squared() < MIN_MOTION * MIN_MOTION {
+        return SimDuration::ZERO;
+    }
+    let share = (moved.dot(requested) / requested.length_squared()).clamp(0.0, 1.0);
+    SimDuration::from_subticks((share * budget.as_subticks() as f32).round() as u64)
+}
+
+/// One tick of a climber holding `hold`. On release, returns the time left after any descent or corner sweep.
 #[allow(clippy::too_many_arguments, reason = "the controller's step, with the face it holds")]
 pub(super) fn step(
     world: &mut PhysicsWorld,
@@ -546,13 +559,10 @@ pub(super) fn step(
     stick: Vec2,
     delta: SimDuration,
     casts: &mut u32,
-) -> Result<bool, WorldError> {
+) -> Result<Option<SimDuration>, WorldError> {
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
-    if let Some(stamina) = profile.stamina() {
-        state.stamina_spent += delta;
-        if state.stamina_spent >= stamina {
-            return Ok(false);
-        }
+    if super::tires(state, profile, delta) {
+        return Ok(Some(delta));
     }
     let start = pose.position;
     let dt = delta.as_secs_f32();
@@ -565,8 +575,14 @@ pub(super) fn step(
                 hold.frame = turn.onto;
                 hold.latched = Vec2::ZERO;
             }
+            let before = turn.taken;
             match climb.carry(start, &mut turn, delta)? {
-                Carried::Lost => return Ok(false),
+                Carried::Lost => {
+                    let moved =
+                        climb.world.body_pose(body).ok_or(WorldError::UnknownBody(body))?.position - start;
+                    let requested = turn.at(turn.share()).0 - start;
+                    return Ok(Some(delta - swept_time(turn.taken - before, requested, moved)));
+                }
                 Carried::On { at, normal } => {
                     hold.normal = normal;
                     hold.turn = Some(turn);
@@ -587,7 +603,12 @@ pub(super) fn step(
         }
         None => match on_face(&mut climb, start, pose, &mut hold, reading, dt)? {
             Some(center) => center,
-            None => return Ok(false),
+            None => {
+                let moved =
+                    climb.world.body_pose(body).ok_or(WorldError::UnknownBody(body))?.position - start;
+                let requested = reading.way * (profile.authored().climb_speed * dt);
+                return Ok(Some(delta - swept_time(delta, requested, moved)));
+            }
         },
     };
 
@@ -602,7 +623,7 @@ pub(super) fn step(
     state.mode = GroundMode::Airborne;
     state.velocity = (center - start) / dt;
     transform.position = center - profile.feet_to_center();
-    Ok(true)
+    Ok(None)
 }
 
 /// A tick on `hold`'s face with no turn carrying it, from `pose`, the stick read as `reading`: where it ends, or
@@ -621,7 +642,13 @@ fn on_face(
         // At the top the hands go no higher: what's left is a top-out's, which is a move.
         way -= up * way.dot(up);
     }
-    let motion = way * (climb.profile.authored().climb_speed * dt);
+    // On losing the hold at a lip we return to the previous pose. Keep the last rise
+    // inside the range checked by ControllerProfile::can_top_out, even under haste.
+    let p = climb.profile.authored();
+    let mut motion = way * (p.climb_speed * dt);
+    if motion.y > p.climb_rise_limit() {
+        motion *= p.climb_rise_limit() / motion.y;
+    }
     let moving = motion.length_squared() >= MIN_MOTION * MIN_MOTION;
     // The way it goes along the face, if it goes along it: what a corner turns from.
     let along = motion.dot(side);
@@ -636,7 +663,7 @@ fn on_face(
     }
     let cornered = matches!(went, Went::Turning(_));
     let center = match went {
-        Went::Ground => return Ok(None),
+        Went::Ground | Went::Blocked => return Ok(None),
         Went::Held { at, normal } => {
             hold.normal = normal;
             at
@@ -674,10 +701,4 @@ fn on_face(
         hold.latched = Vec2::ZERO;
     }
     Ok(Some(center))
-}
-
-/// A vector's horizontal part as a unit vector, if it has one.
-fn horizontal(v: Vec3) -> Option<Vec3> {
-    let flat = Vec3::new(v.x, 0.0, v.z);
-    if flat.length_squared() < 1e-8 { None } else { flat.try_normalize() }
 }

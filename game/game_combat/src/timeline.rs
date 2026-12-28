@@ -11,7 +11,7 @@ use sapphire_anim::CombatInput;
 use sapphire_camera::{CameraDirector, CameraPose, ShotEye, TakeoverTerms};
 use sapphire_core::Name;
 use sapphire_gameplay::Simulation;
-use sapphire_sequencer::{CharacterCue, Origin, StepClock, TimelinePlayer};
+use sapphire_sequencer::{CharacterCue, Origin, Shot, StepClock, TimelinePlayer};
 use sapphire_timeline::{EyeRule, Timeline};
 
 use crate::arena::{ArenaActors, FighterKind};
@@ -24,8 +24,8 @@ const FOE: Name = Name::new("foe");
 const STAGED_SERIAL: u32 = 1 << 31;
 
 /// The fighter a timeline's or a conversation's role names: `hero` is the fight's player, the fighter drawn as
-/// its playable kind (M5 C7), and `foe` whoever they face, the second fighter, as since M3 Q3; and since M5 C5
-/// any other role names a kind of enemy by its name (`enemy-warrior`, `boss-captain`), and binds the first
+/// its playable kind (M5 C7), and `foe` whoever they face, the active encounter's first spawn or a duel's second fighter.
+/// Any other role names a kind of enemy by its name (`enemy-warrior`, `boss-captain`), and binds the first
 /// fighter of that kind.
 pub(crate) fn fighter_of_role(role: Name, arena: &ArenaActors) -> Option<usize> {
     let count = arena.fighter_count();
@@ -33,7 +33,7 @@ pub(crate) fn fighter_of_role(role: Name, arena: &ArenaActors) -> Option<usize> 
         return (0..count).find(|&fighter| arena.kind(fighter) == FighterKind::Playable);
     }
     if role == FOE {
-        return (count > 1).then_some(1);
+        return arena.staged_foe();
     }
     let kind = FighterKind::Enemy(arena.kind_named(role)?);
     (0..count).find(|&fighter| arena.kind(fighter) == kind)
@@ -65,6 +65,8 @@ pub(crate) struct TimelineShow {
     player: TimelinePlayer,
     /// The real seconds since the last frame, unscaled, and held by a pause.
     dt: f32,
+    /// Animation may sample before the packet is built. Only presentation consumes that sample.
+    sampled: Option<f32>,
     /// The steps the simulation's run has taken, while it has one.
     steps_taken: Option<u32>,
     /// Whether a skip may let it go: not a move's cinematic (M3 Q3b), which is the move's own steps.
@@ -73,7 +75,13 @@ pub(crate) struct TimelineShow {
 
 impl TimelineShow {
     pub(crate) fn new(timeline: Arc<Timeline>, origin: Origin) -> Self {
-        Self { player: TimelinePlayer::new(timeline, origin), dt: 0.0, steps_taken: None, skippable: true }
+        Self {
+            player: TimelinePlayer::new(timeline, origin),
+            dt: 0.0,
+            sampled: None,
+            steps_taken: None,
+            skippable: true,
+        }
     }
 
     /// The same, for a move's cinematic: placed on its owner, and with no skip.
@@ -82,7 +90,7 @@ impl TimelineShow {
     }
 
     pub(crate) fn skippable(&self) -> bool {
-        self.skippable
+        self.skippable && self.player.state() == sapphire_sequencer::Playing::Yes
     }
 
     pub(crate) fn player(&self) -> &TimelinePlayer {
@@ -107,6 +115,7 @@ impl TimelineShow {
     /// This much real time for the next frame.
     pub(crate) fn drive(&mut self, dt: f32) {
         self.dt += dt;
+        self.sampled = None;
     }
 
     /// Where the simulation's run has got to, after a step.
@@ -114,36 +123,43 @@ impl TimelineShow {
         self.steps_taken = simulation.timeline().map(|run| run.tick);
     }
 
+    pub(crate) fn sample(&mut self, alpha: f32) {
+        if self.sampled.is_none() {
+            let steps = self.steps_taken.map(|taken| StepClock { taken, alpha });
+            let dt = std::mem::take(&mut self.dt);
+            self.player.advance(dt, steps);
+            self.sampled = Some(dt);
+        }
+    }
+
     /// Moves the playhead to a frame drawn at `alpha`, and gives `director` its shot, or, over or skipped,
     /// lets it go on the blend out. The director's blend goes on from there with no one watching it.
     pub(crate) fn present(&mut self, alpha: f32, director: Option<&mut CameraDirector>) -> Shown {
-        let dt = std::mem::take(&mut self.dt);
-        let steps = self.steps_taken.map(|taken| StepClock { taken, alpha });
-        self.player.advance(dt, steps);
-        let mut shown = Shown { dt, cut: false };
-        let (Some(director), Some(terms)) = (director, self.player.camera_terms()) else { return shown };
+        self.sample(alpha);
+        let dt = self.sampled.take().unwrap_or_default();
+        let cut = director.is_some_and(|director| self.set_shot(director, self.player.shot()));
+        Shown { dt, cut }
+    }
+
+    /// Gives the view back on this track's terms for `None`, even when a replacement has no camera.
+    /// Returns whether the view cut.
+    pub(crate) fn set_shot(&self, director: &mut CameraDirector, shot: Option<Shot>) -> bool {
+        let Some(terms) = self.player.camera_terms() else { return false };
         let eye = match terms.eye {
             EyeRule::Exact => ShotEye::Exact,
             EyeRule::Clear => ShotEye::Clear,
         };
-        match self.player.shot() {
-            Some(shot) => {
-                director.set_takeover_terms(TakeoverTerms { eye, blend_half_life: terms.blend_in });
-                director.set_takeover(Some(CameraPose {
-                    eye: shot.eye,
-                    rotation: shot.rotation,
-                    fov_y: shot.fov_y,
-                }));
-                if shot.cut {
-                    director.cut_takeover();
-                    shown.cut = true;
-                }
-            }
-            None => {
-                director.set_takeover_terms(TakeoverTerms { eye, blend_half_life: terms.blend_out });
-                director.set_takeover(None);
-            }
+        let blend_half_life = if shot.is_some() { terms.blend_in } else { terms.blend_out };
+        director.set_takeover_terms(TakeoverTerms { eye, blend_half_life });
+        let cut = shot.as_ref().is_some_and(|shot| shot.cut);
+        director.set_takeover(shot.map(|shot| CameraPose {
+            eye: shot.eye,
+            rotation: shot.rotation,
+            fov_y: shot.fov_y,
+        }));
+        if cut {
+            director.cut_takeover();
         }
-        shown
+        cut
     }
 }

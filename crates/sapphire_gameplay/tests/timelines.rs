@@ -3,8 +3,8 @@
 //! same with a player in front of it, skipped at every frame.
 
 use sapphire_gameplay::replay::{
-    CINEMATIC, COMMANDS_FORMAT_VERSION, CUTSCENE, PLAIN_FORMAT_VERSION, Player, Recording, Replay,
-    ReplayCommand, ReplayError, SCENARIOS, Scenario, arena_fight, find_scenario, find_script,
+    CINEMATIC, CUTSCENE, FORMAT_VERSION, Player, Recording, Replay, ReplayCommand, ReplayError, SCENARIOS,
+    Scenario, arena_fight, find_scenario, find_script,
 };
 use sapphire_gameplay::{ActorId, Simulation, TickActions, TimelineId, TimelinePlayError};
 use sapphire_timeline::{Beat, BeatKind, TimelineDocument, TimelineSimulation};
@@ -208,28 +208,28 @@ fn the_scripts_pairs_reach_one_trail() {
 }
 
 #[test]
-fn a_file_of_commands_is_in_its_own_version_and_round_trips() {
+fn a_file_of_commands_carries_its_setup_and_round_trips() {
     let (replay, _) = watched();
     assert_eq!(replay.commands(), [(PLAY_AT, ReplayCommand::PlayTimeline(CINEMATIC))]);
     let bytes = replay.encode();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), COMMANDS_FORMAT_VERSION);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), FORMAT_VERSION);
     let decoded = Replay::decode(&bytes).expect("reads");
     assert_eq!(decoded, replay);
     assert_eq!(decoded.encode(), bytes, "one run, one encoding");
 }
 
 #[test]
-fn a_file_without_commands_keeps_the_bytes_it_always_had() {
+fn a_file_without_commands_round_trips() {
     let mut recording = recording();
     run_to(&mut recording, 10);
     let bytes = recording.finish().0.encode();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), PLAIN_FORMAT_VERSION);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), FORMAT_VERSION);
     assert!(Replay::decode(&bytes).expect("reads").commands().is_empty());
 }
 
 /// Offset of the commands' section in a `timelines` file, and how to reseal one.
 fn commands_at() -> usize {
-    8 + 4 + 4 + 8 + 4 + 8 + 8 + 4 + 1 + "timelines".len()
+    8 + 4 + 4 + 8 + 4 + 8 + 8 + 4 + 1 + "timelines".len() + 4 + 1 + 8
 }
 
 fn reseal(mut bytes: Vec<u8>) -> Vec<u8> {
@@ -305,7 +305,7 @@ fn crafted_commands_are_refused_by_name() {
 
 /// A file playing a timeline this build hasn't got can't reach a checksum, and doesn't crash.
 #[test]
-fn a_crafted_play_of_nothing_is_ignored() {
+fn a_crafted_play_of_nothing_fails_checked_playback() {
     let good = command_file(200);
     let mut bytes = good.clone();
     let argument = commands_at() + 4 + 4 + 1;
@@ -314,6 +314,8 @@ fn a_crafted_play_of_nothing_is_ignored() {
     let mut player = Player::new(decoded, &SCENARIOS).expect("starts");
     player.run_to_end();
     assert!(player.simulation().timeline().is_none());
+    let error = player.check_commands().unwrap_err();
+    assert!(error.contains("command 0") && error.contains("tick 0") && error.contains("77"), "{error}");
 }
 
 #[test]

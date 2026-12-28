@@ -139,6 +139,10 @@ fn lines(trail: &Trail, from: Option<u32>, ticks: u32) -> (String, String) {
     if !ticks.is_multiple_of(every) {
         line(&mut last, trail, Some(ticks / every * every), ticks);
     }
+    // The next append supersedes this boundary, even if it falls on a permanent checkpoint.
+    if let Some(checksum) = trail.terminal() {
+        let _ = writeln!(last, "terminal-v1 {checksum:016x}");
+    }
     (kept, last)
 }
 
@@ -239,7 +243,12 @@ mod tests {
         let mut recording = Recording::new(scenario, scenario.config).unwrap();
         let mut source = find_script("melee-play").unwrap();
         let mut copies = Vec::new();
-        for _ in 0..ticks {
+        for tick in 0..ticks {
+            // First selected after the torn-write test's initial snapshot.
+            if tick == 80 {
+                recording.set_timing_assist(sapphire_gameplay::assist::TimingAssist::Wide);
+                recording.set_auto_target(sapphire_gameplay::targeting::AutoTarget::Strong);
+            }
             recording.step(&mut source).unwrap();
             copies.push((recording.so_far(), recording.trail().clone()));
         }
@@ -281,6 +290,38 @@ mod tests {
                 read(&journal, (0, false), "melee-1", "aarch64"),
                 Err(JournalError::Missed { .. })
             ));
+        }
+    }
+
+    #[test]
+    fn terminal_commands_survive_the_last_append_without_replacing_a_checkpoint() {
+        use sapphire_gameplay::replay::{CINEMATIC, Player, find_scenario};
+        let scenario = find_scenario(&SCENARIOS, "timelines").unwrap();
+        for ticks in [0, 59, 60, 61] {
+            let mut recording = Recording::new(scenario, scenario.config).unwrap();
+            let mut source = find_script("idle").unwrap();
+            for _ in 0..ticks {
+                recording.step(&mut source).unwrap();
+            }
+            let before = RecordedTrail::from_trail(recording.trail());
+            let (mut journal, written) =
+                record(Written::default(), &recording.so_far(), recording.trail(), false).unwrap();
+            recording.play_timeline(CINEMATIC).unwrap();
+            let replay = recording.so_far();
+            let (last, _) = record(written, &replay, recording.trail(), true).unwrap();
+            journal.extend(last);
+            let (settled, checksums) = read(&journal, (ticks, true), "shot", "aarch64").unwrap();
+            let mut whole = ChecksumFile::new("aarch64");
+            whole.set("shot", RecordedTrail::from_trail(recording.trail()));
+            assert_eq!(checksums.to_text(), whole.to_text());
+            assert_eq!(replay.encode(), settled.encode());
+            let mut player = Player::new(settled, &SCENARIOS).unwrap();
+            player.run_to_end();
+            assert_eq!(player.trail().end(), player.simulation().checksum());
+            assert_eq!(checksums.get("shot").unwrap().first_difference(player.trail()), None);
+            assert_eq!(before.first_difference(player.trail()).unwrap().tick, ticks);
+            recording.step(&mut source).unwrap();
+            assert_eq!(recording.trail().terminal(), None);
         }
     }
 

@@ -100,6 +100,12 @@ pub(crate) fn chase(value: f32, from: f32, to: f32, rate: f32, dt: f32) -> f32 {
     if u <= 0.0 {
         return value;
     }
+    if u < 1e-3 {
+        // The fraction of a moving goal followed in one step is 1 - (1 - exp(-u)) / u.
+        let share = u * (0.5 + u * (-1.0 / 6.0 + u * (1.0 / 24.0 - u / 120.0)));
+        return (f64::from(value) - f64::from(from - value) * (-u).exp_m1() + f64::from(to - from) * share)
+            as f32;
+    }
     let decay = (-u).exp();
     let ramp_gain = f64::from(dt) - (1.0 - decay) / f64::from(rate);
     let ramp = f64::from(to - from) / f64::from(dt);
@@ -120,6 +126,8 @@ mod tests {
 
     #[test]
     fn tiny_positive_steps_preserve_finite_state_and_recover() {
+        let chased = chase(0.0, 0.0, 1.0, 1.0, 1e-20);
+        assert!((chased - 5e-21).abs() < 1e-26, "{chased}");
         for dt in [f32::from_bits(1), f32::MIN_POSITIVE, 1e-30, 1e-8] {
             for target in [Vec3::ZERO, Vec3::ONE] {
                 let mut follow = Follow::new(Vec3::ZERO);

@@ -151,10 +151,7 @@ impl Rotation {
                 };
                 Ok(det::quat_from_axis_angle(unit, degrees.to_radians()))
             }
-            Self::Quaternion(q) => {
-                check_quaternion(q)?;
-                Ok(Quat::from_array(q))
-            }
+            Self::Quaternion(q) => Ok(Quat::from_array(q)),
         }
     }
 }
@@ -211,7 +208,8 @@ impl ColliderDocument {
         let mut set = ColliderSet { colliders: Vec::with_capacity(order.len()), meshes: Vec::new() };
         for entry in order {
             let invalid = |problem: String| ColliderError::Invalid { name: entry.name.clone(), problem };
-            let rotation = entry.rotation.resolve().map_err(invalid)?;
+            let rotation = entry.rotation.resolve().map_err(invalid)?.to_array();
+            check_quaternion(rotation).map_err(invalid)?;
             check_position(entry.position).map_err(invalid)?;
             let memberships = entry.groups.iter().fold(GroupMask::NONE, |mask, &group| mask | group.mask());
             check_memberships(memberships.bits()).map_err(invalid)?;
@@ -239,7 +237,7 @@ impl ColliderDocument {
                 name: entry.name.clone(),
                 shape,
                 position: entry.position,
-                rotation: rotation.to_array(),
+                rotation,
                 memberships: memberships.bits(),
             });
         }
@@ -264,9 +262,10 @@ pub(crate) fn check_quaternion(q: [f32; 4]) -> Result<(), String> {
     if !q.iter().all(|v| v.is_finite()) {
         return Err(format!("rotation {q:?} isn't finite"));
     }
-    let length_squared: f32 = q.iter().map(|v| v * v).sum();
-    // The same tolerance as glam's `is_normalized`, which the physics world asks of its poses.
-    if (length_squared - 1.0).abs() > 2e-4 {
+    // Physics tests the squared length in f32, with a platform-dependent reduction order.
+    // Reserve a rounding allowance for each product and the three additions on its path.
+    let length_squared: f64 = q.into_iter().map(|v| f64::from(v) * f64::from(v)).sum();
+    if (length_squared - 1.0).abs() > 2e-4 - 4.0 * f64::from(f32::EPSILON) {
         return Err(format!("rotation {q:?} isn't a unit quaternion"));
     }
     Ok(())

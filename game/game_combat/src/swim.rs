@@ -73,7 +73,8 @@ pub fn bob(waves: &dyn WaveHeight, mode: TraversalMode, at: Vec3, seconds: f32) 
         return 0.0;
     }
     let cap = waves.max_amplitude().abs();
-    waves.height(at.x, at.z, seconds).clamp(-cap, cap)
+    let height = waves.height(at.x, at.z, seconds);
+    if height.is_finite() && cap.is_finite() { height.clamp(-cap, cap) } else { 0.0 }
 }
 
 /// What happened to a swimmer.
@@ -193,7 +194,7 @@ mod tests {
         }
     }
 
-    struct Storm;
+    struct Storm(f32);
 
     impl WaveHeight for Storm {
         fn height(&self, x: f32, _z: f32, _seconds: f32) -> f32 {
@@ -201,7 +202,7 @@ mod tests {
         }
 
         fn max_amplitude(&self) -> f32 {
-            0.35
+            self.0
         }
     }
 
@@ -209,11 +210,16 @@ mod tests {
     fn flat_water_bobs_nobody_and_waves_bob_a_surface_swimmer_within_their_amplitude() {
         let at = Vec3::new(0.2, 0.0, 0.0);
         assert_eq!(bob(&FlatWater, TraversalMode::Swimming, at, 3.0), 0.0);
-        assert_eq!(bob(&Storm, TraversalMode::Swimming, at, 0.0), 0.2);
-        assert_eq!(bob(&Storm, TraversalMode::Swimming, Vec3::new(2.0, 0.0, 0.0), 0.0), 0.35);
-        assert_eq!(bob(&Storm, TraversalMode::Swimming, Vec3::new(-2.0, 0.0, 0.0), 0.0), -0.35);
+        assert_eq!(bob(&Storm(0.35), TraversalMode::Swimming, at, 0.0), 0.2);
+        assert_eq!(bob(&Storm(0.35), TraversalMode::Swimming, Vec3::new(2.0, 0.0, 0.0), 0.0), 0.35);
+        assert_eq!(bob(&Storm(0.35), TraversalMode::Swimming, Vec3::new(-2.0, 0.0, 0.0), 0.0), -0.35);
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(bob(&Storm(invalid), TraversalMode::Swimming, at, 0.), 0.);
+            let bad = Vec3::new(invalid, 0., 0.);
+            assert_eq!(bob(&Storm(0.35), TraversalMode::Swimming, bad, 0.), 0.);
+        }
         for mode in [TraversalMode::Diving, TraversalMode::None, TraversalMode::Gliding] {
-            assert_eq!(bob(&Storm, mode, at, 0.0), 0.0, "{mode:?}");
+            assert_eq!(bob(&Storm(0.35), mode, at, 0.0), 0.0, "{mode:?}");
         }
     }
 

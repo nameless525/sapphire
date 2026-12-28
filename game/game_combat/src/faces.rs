@@ -12,9 +12,11 @@
 //! curve, read where the audio system says the voice has got to. A pause holds the voice and so the mouth; a
 //! line cut by the next, or by the conversation's end, shuts it, as does a voice that has run out.
 
+use std::sync::Arc;
+
 use sapphire_anim::{FaceLayer, FaceOrder, Mouth};
 use sapphire_core::Name;
-use sapphire_dialogue::DialogueView;
+use sapphire_dialogue::{Dialogue, DialogueView};
 use sapphire_sequencer::FaceCue;
 use sapphire_stage::audio::Said;
 use sapphire_timeline::DEFAULT_FACE_BLEND;
@@ -22,9 +24,6 @@ use sapphire_timeline::DEFAULT_FACE_BLEND;
 /// Set in a timeline's orders' keys, and in a conversation's, so that no key of one is ever the other's.
 const FROM_TIMELINE: u64 = 1 << 63;
 const FROM_DIALOGUE: u64 = 1 << 62;
-
-/// How many roles' faces a conversation holds at once: past that, a new role takes the last's place.
-const HELD: usize = 4;
 
 /// What a timeline's face key asks, for the `generation`th timeline the stage has shown: a timeline played
 /// again starts its faces again.
@@ -75,9 +74,10 @@ pub(crate) fn drive(face: &mut FaceLayer, dt: f32, order: Option<FaceOrder>) {
 }
 
 /// The faces the open conversation's lines have set, by role, and whose mouth the line shown moves.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct DialogueFaces {
-    held: [Option<(Name, FaceOrder)>; HELD],
+    held: Vec<(Name, FaceOrder)>,
+    first_line: Option<u64>,
     /// The line they were last followed at, by the runner's count of lines shown.
     line: Option<u64>,
     /// The role the line shown names for its voice's mouth (M5 C6), and that line, by the same count.
@@ -85,11 +85,46 @@ pub(crate) struct DialogueFaces {
 }
 
 impl DialogueFaces {
+    /// Reserve for the largest conversation before its first frame. Visiting a line more than once
+    /// replaces existing roles, so the total face count across its branches is an upper bound.
+    pub(crate) fn prepare(&mut self, dialogues: &[Arc<Dialogue>]) {
+        self.clear();
+        self.held.reserve(
+            dialogues
+                .iter()
+                .map(|dialogue| {
+                    dialogue
+                        .presentation
+                        .nodes
+                        .iter()
+                        .filter_map(|node| node.say.as_ref())
+                        .map(|say| say.faces.len())
+                        .sum::<usize>()
+                })
+                .max()
+                .unwrap_or(0),
+        );
+    }
+
+    fn clear(&mut self) {
+        self.held.clear();
+        self.first_line = None;
+        self.line = None;
+        self.mouth = None;
+    }
+
+    pub(crate) fn begin(&mut self, first_line: Option<u64>) {
+        if self.first_line != first_line {
+            self.clear();
+            self.first_line = first_line;
+        }
+    }
+
     /// Follows the conversation: a new line's faces take their roles' places, and with none open every face is
     /// let go. Allocates nothing.
     pub(crate) fn follow(&mut self, view: Option<&DialogueView<'_>>, lines_shown: u64) {
         let Some(view) = view else {
-            *self = Self::default();
+            self.clear();
             return;
         };
         if self.line == Some(lines_shown) {
@@ -106,19 +141,17 @@ impl DialogueFaces {
                 blend: face.blend,
                 since: 0.0,
             };
-            let slot = self
-                .held
-                .iter()
-                .position(|held| held.is_some_and(|(held, _)| held == role))
-                .or_else(|| self.held.iter().position(Option::is_none))
-                .unwrap_or(HELD - 1);
-            self.held[slot] = Some((role, order));
+            if let Some((_, current)) = self.held.iter_mut().find(|(held, _)| *held == role) {
+                *current = order;
+            } else {
+                self.held.push((role, order));
+            }
         }
     }
 
     /// The faces held, with their roles.
     pub(crate) fn held(&self) -> impl Iterator<Item = (Name, FaceOrder)> + '_ {
-        self.held.iter().flatten().copied()
+        self.held.iter().copied()
     }
 
     /// The role whose mouth moves, and how (M5 C6): the line shown's role, with `said`'s mouth if the voice
@@ -228,6 +261,19 @@ mod tests {
         assert_eq!(faces.held().count(), 2);
         faces.follow(None, 3);
         assert_eq!(faces.held().count(), 0);
+    }
+
+    #[test]
+    fn every_role_holds_until_a_new_conversation_opens() {
+        let mut faces = DialogueFaces::default();
+        faces.begin(Some(1));
+        faces.follow(Some(&view(&[face("a", "sad"), face("b", "sad"), face("c", "sad")])), 1);
+        faces.begin(Some(1));
+        faces.follow(Some(&view(&[face("hero", "happy"), face("boss", "angry")])), 2);
+        assert_eq!(faces.held().count(), 5);
+        faces.begin(Some(3));
+        faces.follow(Some(&view(&[face("guide", "sad")])), 3);
+        assert_eq!(faces.held().map(|(name, _)| name).collect::<Vec<_>>(), [Name::new("guide")]);
     }
 
     /// M5 C6: the mouth is the line shown's, and only its own voice's opens it.

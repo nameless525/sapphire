@@ -96,6 +96,9 @@ impl Flags {
     /// Makes this the same table as `other`, copying only what's used: what a hook's frame reads.
     pub fn copy_from(&mut self, other: &Self) {
         self.entries[..other.len].copy_from_slice(&other.entries[..other.len]);
+        if other.len < self.len {
+            self.entries[other.len..self.len].fill((0, 0));
+        }
         self.len = other.len;
         self.refused = other.refused;
     }
@@ -167,6 +170,28 @@ impl FlagValues {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrinking_a_copy_discards_every_unused_slot() {
+        let mut flags = Flags::default();
+        flags.set(Name::new("a"), 1);
+        flags.set(Name::new("b"), 2);
+        let mut other = Flags::default();
+        other.set(Name::new("c"), 3);
+        flags.copy_from(&other);
+        assert_eq!(flags, other);
+        flags.copy_from(&Flags::default());
+        assert_eq!(flags, Flags::default());
+    }
+
+    #[test]
+    fn the_last_starting_write_wins_even_when_it_clears_a_flag() {
+        let mut simulation = crate::Simulation::new(crate::SimConfig::default());
+        let a = Name::new("a");
+        let b = Name::new("b");
+        simulation.start_with_flags(&[(a, 1), (b, 1), (a, 0), (b, 2)]).unwrap();
+        assert!(simulation.flags().iter().eq([(b, 2)]));
+    }
 
     #[test]
     fn a_flag_reads_what_was_set_and_zero_before() {

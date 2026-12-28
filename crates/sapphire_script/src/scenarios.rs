@@ -74,10 +74,13 @@ pub static SCRIPTED: LazyLock<Vec<Scenario>> = LazyLock::new(|| {
 pub static ALL: LazyLock<Vec<Scenario>> =
     LazyLock::new(|| SCENARIOS.iter().map(with_its_script).chain(SCRIPTED.iter().copied()).collect());
 
-/// `scenario`, binding the scripts its document's kinds of enemy name, if they name any.
+/// Bind enemy scripts or provide dialogue conditions. Defer lookup failures to fallible setup.
 fn with_its_script(scenario: &Scenario) -> Scenario {
     match scenario.setup {
-        ScenarioSetup::Document(document) if document_scripts(document).next().is_some() => {
+        ScenarioSetup::Document(document)
+            if !document.dialogues.is_empty()
+                || !matches!(document.scripts(), Ok(scripts) if scripts.is_empty()) =>
+        {
             Scenario { setup: ScenarioSetup::DocumentAnd(document, bind_its_scripts), ..*scenario }
         }
         _ => *scenario,
@@ -94,12 +97,15 @@ fn document_scripts(document: &ScenarioDocument) -> impl Iterator<Item = Documen
 /// of it if the fight is a live one's ([`ScriptEdits`]), all in one host.
 fn bind_its_scripts(document: &ScenarioDocument, sim: &mut Simulation) -> Result<(), ScenarioError> {
     let scripts = document.scripts()?;
+    if scripts.is_empty() && !sim.world().resource::<sapphire_gameplay::DialogueLibrary>().needs_scripts() {
+        return Ok(());
+    }
     let first = scripts.first().map_or("", |script| script.file);
     let mut host = ScriptHost::new(Limits::default()).map_err(refused(first))?;
     for script in &scripts {
-        let cooked = newest(sim, script.file, script.source)?;
+        let cooked = newest(sim, script.path, script.source)?;
         let scope = ScriptScope::Kind(script.set);
-        host.bind_for(scope, &cooked, &format!("={}", script.file)).map_err(refused(script.file))?;
+        host.bind_for(scope, &cooked, &format!("={}", script.path)).map_err(refused(script.file))?;
     }
     attach(sim, host);
     Ok(())
@@ -125,7 +131,13 @@ fn bind_source(
 /// `file`'s source cooked: the newest edit of it if the fight is a live one's ([`ScriptEdits`]), or
 /// `source`, what this build holds.
 fn newest(sim: &Simulation, file: &str, source: &str) -> Result<CookedScript, ScenarioError> {
-    let edit = sim.world().get_resource::<ScriptEdits>().and_then(|edits| edits.source(file));
+    let edit = sim.world().get_resource::<ScriptEdits>().and_then(|edits| {
+        edits.source(file).or_else(|| {
+            let name = sapphire_gameplay::replay::document_file_name(file);
+            let unique = crate::host::source_path(name, SOURCES.iter().copied()).ok()??;
+            (unique == file).then(|| edits.source(name)).flatten()
+        })
+    });
     cook(edit.unwrap_or(source)).map_err(refused(file))
 }
 
@@ -212,7 +224,7 @@ fn skirmish() -> &'static Scenario {
 /// ([`ScriptEdits`]).
 fn arena_scripted(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
     let cast = skirmish().set_up(sim)?;
-    bind_source(sim, ARENA_SCRIPTED_FILE, ARENA_SCRIPTED, Some(ARENA_SCRIPTED_BEAT))?;
+    bind_source(sim, ARENA_SCRIPTED_PATH, ARENA_SCRIPTED, Some(ARENA_SCRIPTED_BEAT))?;
     Ok(cast)
 }
 
@@ -220,9 +232,10 @@ fn arena_scripted(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
 /// live one's ([`ScriptEdits`]).
 fn dialogue_flag(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
     let cast = skirmish().set_up(sim)?;
-    sim.add_dialogue(ward_guide().simulation)
+    let asset = sapphire_gameplay::replay::document::id_of("content/dialogue/ward_guide.dialogue.ron")?;
+    sim.add_dialogue_asset(ward_guide().simulation, Some(asset))
         .expect("the committed dialogue's effects are valid: a test holds it");
-    bind_source(sim, DIALOGUE_FLAG_FILE, DIALOGUE_FLAG, Some(DIALOGUE_FLAG_BEAT))?;
+    bind_source(sim, DIALOGUE_FLAG_PATH, DIALOGUE_FLAG, Some(DIALOGUE_FLAG_BEAT))?;
     Ok(cast)
 }
 
@@ -230,9 +243,28 @@ fn dialogue_flag(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
 mod tests {
     use std::path::Path;
 
-    use sapphire_gameplay::replay::{ScenarioReads, ScenarioSetup};
+    use sapphire_gameplay::replay::{SCENARIOS, Scenario, ScenarioReads, ScenarioSetup, find_scenario};
 
-    use super::{ALL, SCRIPTED, SCRIPTS, SOURCES, document_of};
+    use super::{ALL, SCRIPTED, SCRIPTS, SOURCES, document_of, ward_guide, with_its_script};
+
+    #[test]
+    fn a_guide_without_scripted_enemies_gets_a_separate_condition_heap() {
+        let base = find_scenario(&SCENARIOS, "dialogue-closeup").unwrap();
+        let mut document = base.document().unwrap().clone();
+        assert!(document.scripts().unwrap().is_empty());
+        document.dialogues = vec!["content/dialogue/ward_guide.dialogue.ron".into()];
+        document.flags = Some("content/flags.ron".into());
+        let scenario = with_its_script(&Scenario {
+            setup: ScenarioSetup::Document(Box::leak(Box::new(document))),
+            ..*base
+        });
+        let (sim, _) = scenario.start(scenario.config).unwrap();
+        let host = crate::host_of(&sim);
+        let before = host.vm().used_memory();
+        let conditions = host.bind_conditions(&ward_guide(), "=guide").unwrap();
+        assert!(!conditions.is_empty() && host.holds(&conditions));
+        assert_eq!(before, host.vm().used_memory());
+    }
 
     /// Every scenario with a script has its script's row, so hot reload watches it, and every row is a
     /// scenario's, built on a document this build holds, with a file that's there.
@@ -261,7 +293,7 @@ mod tests {
             let Some(document) = scenario.document() else { continue };
             let scripts = document.scripts().expect("it can say");
             let binds = matches!(scenario.setup, ScenarioSetup::DocumentAnd(..));
-            assert_eq!(binds, !scripts.is_empty(), "{}", scenario.name);
+            assert_eq!(binds, !scripts.is_empty() || !document.dialogues.is_empty(), "{}", scenario.name);
             for script in scripts {
                 assert!(SOURCES.contains(&script.path), "{}: {script:?}", scenario.name);
                 let on_disk = std::fs::read_to_string(root.join(script.path)).expect("it's there");

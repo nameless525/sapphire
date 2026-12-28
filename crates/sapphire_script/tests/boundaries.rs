@@ -267,6 +267,7 @@ fn invalid_numeric_indices_cannot_alias_slot_zero_or_another_actor() {
             health: 123,
             max_health: 123,
             defeated: false,
+            off_field: false,
             faction: 0,
             position: sapphire_math::Vec3::ZERO,
             soft_lock: None,

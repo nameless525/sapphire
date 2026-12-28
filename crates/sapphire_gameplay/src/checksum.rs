@@ -48,8 +48,13 @@ use crate::zone::ZoneShelf;
 /// L2's scripts, which write nothing in a world with no [`ScriptWorld`], and Q2's flags, which write
 /// nothing until one is set. 9: M3 S3b, a brain's `on`, `encounter` and `mind` each written in full, with a
 /// presence byte for the encounter (Z3c). 10: M6 A14, a controller's traversal mode, written in every state,
-/// with every recorded replay re-recorded in the same change.
+/// with every recorded replay re-recorded in the same change. In this layout, a phase cue's times
+/// are those of the impact that triggered it. Its presentation times are derived from the target's
+/// clock and running move at resolution, both already written on that actor.
 const CHECKSUM_LAYOUT: u32 = 10;
+/// Layout 11 prefixes the two active setting tags for non-default assists. Layout 10
+/// implies Off and Normal, except in legacy playback where neither setting was written.
+const ASSISTED_CHECKSUM_LAYOUT: u32 = 11;
 
 /// A hasher over canonical bytes: XXH3-64, a published, frozen algorithm, unlike `DefaultHasher`,
 /// so a recorded checksum stays good.
@@ -406,7 +411,7 @@ fn write_cues(hasher: &mut StateHasher, cues: &CueQueue) {
     // Nothing simulated reads these, but a cue that goes missing or arrives twice is a break in a
     // replay that only here shows: what a player sees and hears (pillar 3).
     hasher.u32(cues.len() as u32);
-    for event in cues.iter() {
+    for event in cues.replay_events() {
         hasher.u32(event.actor.raw());
         write_name(hasher, event.cue);
         hasher.u64(event.tick);
@@ -444,7 +449,17 @@ pub(crate) fn state_checksum(world: &World) -> u64 {
 
 pub(crate) fn legacy_state(world: &World) -> StateHasher {
     let mut hasher = StateHasher::new();
-    hasher.u32(CHECKSUM_LAYOUT);
+    let timing = *world.resource::<TimingAssist>();
+    let target = *world.resource::<AutoTarget>();
+    if (timing != TimingAssist::Off || target != AutoTarget::Normal)
+        && !world.contains_resource::<crate::simulation::LegacyTiming>()
+    {
+        hasher.u32(ASSISTED_CHECKSUM_LAYOUT);
+        hasher.u32(timing.to_raw());
+        hasher.u32(target.to_raw());
+    } else {
+        hasher.u32(CHECKSUM_LAYOUT);
+    }
 
     // The tick count is in here, with the rest of the world clock's state.
     world.resource::<WorldClock>().0.write_canonical(&mut |bytes| hasher.bytes(bytes));
@@ -459,7 +474,10 @@ pub(crate) fn legacy_state(world: &World) -> StateHasher {
     world.resource::<TimelineRun>().write_canonical(&mut hasher);
     world.resource::<ZoneShelf>().write_state(&mut hasher);
 
-    let navigated = world.contains_resource::<SimNavigation>();
+    let navigation = world.get_resource::<SimNavigation>();
+    if let Some(nav) = navigation {
+        nav.navigation().write_state(&mut |bytes| hasher.bytes(bytes));
+    }
     let table = world.resource::<ActorTable>();
     hasher.u32(table.len() as u32);
     for (id, entity) in table.iter() {
@@ -501,7 +519,9 @@ pub(crate) fn legacy_state(world: &World) -> StateHasher {
             write_soft_lock(&mut hasher, lock);
         }
         // With no navmesh nothing has a path, and the checksum is what it was before there were any.
-        if navigated && let Some(path) = actor.get::<WalkPath>() {
+        if navigation.is_some()
+            && let Some(path) = actor.get::<WalkPath>()
+        {
             path.write_state(&mut hasher);
         }
     }
@@ -605,6 +625,29 @@ mod sensitivity_tests {
     use crate::simulation::{SimConfig, Simulation};
 
     const SLICE: &str = include_str!("../../sapphire_moves/test_content/slice.moves.ron");
+
+    #[test]
+    fn assist_changes_are_visible_before_the_next_step_except_in_legacy_playback() {
+        let mut sim = Simulation::new(SimConfig::default());
+        let original = sim.checksum();
+        let mut seen = Vec::new();
+        for timing in TimingAssist::ALL {
+            for target in AutoTarget::ALL {
+                sim.set_timing_assist(timing);
+                sim.set_auto_target(target);
+                let checksum = sim.checksum();
+                assert!(!seen.contains(&checksum));
+                seen.push(checksum);
+            }
+        }
+        sim.set_timing_assist(TimingAssist::Off);
+        sim.set_auto_target(AutoTarget::Normal);
+        assert_eq!(sim.checksum(), original);
+        sim.insert_resource(crate::simulation::LegacyTiming);
+        sim.set_timing_assist(TimingAssist::Wide);
+        sim.set_auto_target(AutoTarget::Strong);
+        assert_eq!(sim.checksum(), original);
+    }
 
     /// A world where every piece of move state is in use: one actor mid-swing with a volume live, a
     /// warp target, a warp under way and a press buffered, and another mid-dodge with a hurtbox off.
@@ -1066,6 +1109,47 @@ mod sensitivity_tests {
         let moved = sapphire_physics::Pose::new(pose.position + Vec3::X, pose.rotation);
         characters.physics_mut().set_body_pose(body, moved).unwrap();
         assert_ne!(sim.checksum(), before);
+    }
+
+    #[test]
+    fn phase_cues_keep_layout_ten_impact_times_and_hash_the_target_clock_separately() {
+        use crate::cues::CueEvent;
+        let (mut sim, target, attacker) = world();
+        let hit = CueEvent {
+            actor: attacker,
+            cue: Name::new("hit"),
+            tick: sim.tick(),
+            local_time: SimTime::from_subticks(4000),
+            move_time: SimDuration::from_subticks(1000),
+            hit: None,
+        };
+        let phase = CueEvent { actor: target, cue: Name::new("fierce"), ..hit };
+        let mut queue = CueQueue::default();
+        queue.push(hit);
+        queue.push(phase);
+        *sim.ecs_mut().world_mut().resource_mut::<CueQueue>() = queue;
+        let recorded = sim.checksum();
+
+        let actor = sim.actor(target).unwrap();
+        let corrected = CueEvent {
+            local_time: actor.clock_now,
+            move_time: actor.moves.current.unwrap().elapsed,
+            ..phase
+        };
+        assert_ne!(corrected.local_time, hit.local_time);
+        assert_ne!(corrected.move_time, hit.move_time);
+        let mut queue = CueQueue::default();
+        queue.push(hit);
+        queue.push_from(corrected, 0);
+        *sim.ecs_mut().world_mut().resource_mut::<CueQueue>() = queue;
+        assert_eq!(sim.cues().last(), Some(corrected));
+        assert_eq!(sim.checksum(), recorded);
+
+        let world = sim.ecs_mut().world_mut();
+        let entity = world.resource::<ActorTable>().entity(target).unwrap();
+        let scaled = world.resource::<WorldClock>().0.clone();
+        world.get_mut::<EntityClock>(entity).unwrap().0.tick(&scaled);
+        assert_ne!(sim.checksum(), recorded, "a target clock change must still move the checksum");
     }
 
     /// Nothing reads the cue queue, so its effect on a run never shows except here.

@@ -163,6 +163,66 @@ fn the_eyes_bind_nothing_in_the_fixed_step_and_leave_the_fingerprint() {
     assert_ne!(plain.fingerprint(), held.fingerprint(), "a state that plays otherwise moves it");
 }
 
+#[test]
+fn fixed_body_blinks_change_the_published_eyelids_but_neither_endpoint_checksum() {
+    use sapphire_assets::graph::Blink;
+    use sapphire_assets::rig::{Expression, ExpressionOverride, ExpressionPreset, MorphTargetWeight};
+
+    let run = |close, base| {
+        let mut graph = test_graph();
+        graph.blink = Some(Blink { expression: "blink".into(), every: [30, 30], close, hold: 1, open: 2 });
+        let mut assets = test_assets();
+        assets.graph.graph =
+            CpuResident::from_cooked(graph.compile_for(Target::Simulation).unwrap().to_cooked().unwrap())
+                .unwrap();
+        let rig = CharacterRig {
+            joint_count: 1,
+            morph_target_count: 1,
+            expressions: vec![Expression {
+                name: "blink".into(),
+                preset: Some(ExpressionPreset::Blink),
+                binary: false,
+                override_blink: ExpressionOverride::None,
+                override_look_at: ExpressionOverride::None,
+                override_mouth: ExpressionOverride::None,
+                morph_targets: vec![MorphTargetWeight { target: 0, weight: 1.0 }],
+                material_colors: vec![],
+                texture_transforms: vec![],
+            }],
+            ..Default::default()
+        };
+        assets.rig = CpuResident::from_cooked(rig.to_cooked().unwrap()).unwrap();
+        let options = BodyProfileOptions { morphs: &[("eyelid".into(), base)], ..test_options(1.0) };
+        let profile = BodyProfile::bind(assets, options).unwrap();
+        let fingerprint = profile.fingerprint();
+        let mut sim = Simulation::new(SimConfig::default());
+        let actor = sim.spawn(ActorSpawn::default()).unwrap();
+        sim.attach_body(actor, None, profile).unwrap();
+        let entity = sim.world().resource::<ActorTable>().entity(actor).unwrap();
+        let mut sample = sim.body_sample_buffer(actor).unwrap();
+        let mut checksums = Vec::new();
+        let mut eyelids = Vec::new();
+        for tick in 0..75 {
+            if tick == 1 {
+                sim.ecs_mut().world_mut().get_mut::<EntityClock>(entity).unwrap().0.apply_hitstop(2);
+            }
+            if tick == 34 {
+                sim.cut_body(actor);
+            }
+            sim.step(&TickActions::NEUTRAL);
+            assert!(sim.read_body(actor, 0.5, &mut sample));
+            checksums.push(sim.checksum());
+            eyelids.push(sample.morphs().1[0]);
+        }
+        ((fingerprint, sim.tables_hash(), checksums), eyelids)
+    };
+    let (fast, first) = run(2, 0.1);
+    let (slow, second) = run(4, 0.1);
+    assert_ne!(first, second);
+    assert_eq!(fast, slow);
+    assert_ne!(fast.0, run(2, 0.2).0.0);
+}
+
 /// A graph's fit is presentation's alone (M6 A7): a body binds a graph with one, its lean too (M6 A7b), though
 /// its rig has no legs to fit or spine to lean, named or cooked, and it leaves the body's fingerprint.
 #[test]
@@ -353,6 +413,19 @@ const HUMANOID: [(HumanBone, usize); 9] = [
     (HumanBone::Head, 8),
 ];
 
+#[test]
+fn named_rig_identity_depends_on_joint_mappings_and_ignores_input_order() {
+    let fingerprint = |bones: &[(HumanBone, usize)]| {
+        let options = BodyProfileOptions { contact_joints: &["hips"], ..test_options(1.0) };
+        BodyProfile::bind_named(humanoid_assets(), bones, Vec3::Y * 0.05, options).unwrap().fingerprint()
+    };
+    let mut reversed = HUMANOID;
+    reversed.reverse();
+    assert_eq!(fingerprint(&HUMANOID), fingerprint(&reversed));
+    reversed[0].1 = 7;
+    assert_ne!(fingerprint(&HUMANOID), fingerprint(&reversed));
+}
+
 /// `melee`'s first two fighters, on its floor, as humanoid bodies looking at each other, on a fight started
 /// on `tuning` as a game's document starts one: its `tables_hash`, and both bodies' receipts after each
 /// of `ticks` steps.
@@ -466,6 +539,29 @@ fn fixed_body_is_ready_before_hits_and_reads_do_not_advance_it() {
         }
         assert_eq!(sim.checksum(), checksum);
         assert!(!alloc::PER_THREAD_COUNTS || allocations.counts().allocations == 0);
+    }
+}
+
+#[test]
+fn teleports_and_zone_arrivals_cut_the_body_before_another_step() {
+    let scenario = find_scenario(&SCENARIOS, "zone-trip").unwrap();
+    let (mut sim, cast) = scenario.start(scenario.config).unwrap();
+    let actor = cast[0];
+    sim.attach_body(actor, None, BodyProfile::bind(test_assets(), test_options(1.0)).unwrap()).unwrap();
+    let mut sample = sim.body_sample_buffer(actor).unwrap();
+    sim.step(&TickActions::NEUTRAL);
+    assert!(sim.read_body(actor, 1.0, &mut sample));
+    sim.teleport(actor, crate::Place { position: Vec3::X * 8.0, yaw: 0.0 }).unwrap();
+    for arrival in [false, true] {
+        if arrival {
+            sim.enter_zone(crate::replay::HUB_FROM_GROUND, actor).unwrap();
+        }
+        assert!(!sim.read_body(actor, 1.0, &mut sample));
+        sim.step(&TickActions::NEUTRAL);
+        assert!(sim.read_body(actor, 0.5, &mut sample));
+        let span = sample.span().unwrap();
+        assert_eq!(span.before, span.after);
+        assert_eq!(sample.root().translation, sim.actor(actor).unwrap().position);
     }
 }
 
@@ -699,6 +795,28 @@ fn bind_test_shadow(sim: &mut Simulation, actors: [ActorId; 2]) {
         anatomy: vec![ShadowCapsule { ends: [point(Vec3::ZERO), point(Vec3::Y)], radius: 0.1 }],
     };
     assert!(sim.attach_overhead_shadow(actors[1], actors[0], shape));
+}
+
+#[test]
+fn restarting_clears_the_previous_overhead_result_before_tick_one() {
+    let mut arena = crate::replay::PreparedFight::new(false)
+        .unwrap()
+        .start_resettable_with_setup(Default::default(), &LiveMoves::default(), |sim, cast| {
+            bind_test_shadow(sim, cast[..2].try_into().unwrap());
+            assert!(sim.force_move(cast[1], Name::new("overhead")));
+            Ok(())
+        })
+        .unwrap();
+    let idle = Some(OverheadShadowResult::Inactive);
+    for _ in 0..80 {
+        arena.step(&TickActions::NEUTRAL);
+        if arena.overhead_shadow() != idle {
+            break;
+        }
+    }
+    assert_ne!(arena.overhead_shadow(), idle);
+    arena.restart().unwrap();
+    assert_eq!(arena.overhead_shadow(), idle);
 }
 
 #[test]

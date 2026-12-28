@@ -61,6 +61,7 @@ pub(crate) fn place_hurtboxes(
 /// it.
 pub(crate) fn sweep_hits(
     mut hits: ResMut<'_, HitQuery>,
+    legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
     table: Res<'_, ActorTable>,
     library: Res<'_, MoveLibrary>,
     characters: Res<'_, CharacterWorld>,
@@ -80,7 +81,7 @@ pub(crate) fn sweep_hits(
             output,
             root: *root,
         };
-        hits.sweep_published(characters.physics(), &library, &moves);
+        hits.sweep_timed(characters.physics(), &library, &moves, legacy.is_some());
     }
     hits.finish_step();
 }

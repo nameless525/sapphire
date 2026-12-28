@@ -77,7 +77,10 @@ pub(crate) fn looking(
     turn: &mut f32,
 ) -> Vec3 {
     let along = pivot - eye + forward * LOOK_STEADY;
-    let Some(framed) = framed.filter(|_| share > 0.0) else { return along };
+    let Some(framed) = framed.filter(|_| share > 0.0) else {
+        *turn = 0.0;
+        return along;
+    };
     turned_toward(along.normalize_or(forward), (framed - eye).normalize_or(forward), share, turn)
 }
 
@@ -199,8 +202,11 @@ impl CameraPose {
         self.rotation * sapphire_math::FORWARD
     }
 
-    fn is_finite(&self) -> bool {
-        self.eye.is_finite() && self.rotation.is_finite() && self.fov_y.is_finite()
+    fn is_valid(&self) -> bool {
+        self.eye.is_finite()
+            && self.rotation.is_normalized()
+            && self.fov_y > 0.0
+            && self.fov_y < std::f32::consts::PI
     }
 
     /// World to view space, as `sapphire_math::projection::view_from_transform` builds it.
@@ -254,6 +260,7 @@ pub struct CameraDirector {
     /// Seconds since look input.
     idle: f32,
     recentering: bool,
+    diving: bool,
     /// What zoom has built up to: the natural log of the factor on every rig's distance.
     zoom: f32,
     /// Where the view looks across the ground, before any shake.
@@ -277,6 +284,8 @@ pub struct CameraDirector {
     arm: Arm,
     /// How much of the view is on who it's framing, for an eye shut in: [`shut_in`], softened.
     shut_in: Follow<f32>,
+    /// The last point of interest while a close view eases back after target loss.
+    shut_in_point: Option<Vec3>,
     /// How far round that goes: the yaw's whole turn ([`looking`]).
     shut_in_turn: f32,
     clearing: Clearing,
@@ -286,6 +295,8 @@ pub struct CameraDirector {
     last_takeover: Option<CameraPose>,
     /// The eye, from a takeover's first share of the view until it's back where the rigs have theirs.
     takeover_eye: Option<TakeoverEye>,
+    /// Last unshaken exact eye. Switching to collision checks starts here if it fits.
+    exact_eye: Option<Vec3>,
     /// This takeover's own terms, if it has any.
     takeover_terms: Option<TakeoverTerms>,
     /// Lands the takeover's eye at the next update, leaving the rigs where they are.
@@ -345,12 +356,14 @@ impl Angle {
     }
 
     /// Moves `heading` by what the rigs pull it for this step, at most `max_speed`.
-    fn steer(&mut self, pull: Pull, max_speed: f32, dt: f32, snap: bool) {
+    fn steer(&mut self, pull: Pull, max_speed: f32, dt: f32, snap: bool, limits: (f32, f32)) {
         if pull.rate <= 0.0 {
             self.goal = None;
             return;
         }
-        let goal = self.heading + pull.turn / pull.rate;
+        let turn = if snap { pull.full_turn } else { pull.turn };
+        let (low, high) = limits;
+        let goal = (self.heading + turn / pull.rate).clamp(low, high);
         let step = if snap {
             goal - self.heading
         } else {
@@ -364,7 +377,10 @@ impl Angle {
                 (chase(self.heading, from, goal, pull.rate, dt) - self.heading).clamp(-limit, limit)
             }
         };
-        self.heading += step;
+        // Only the applied part belongs in the rig spring. Otherwise its faster input
+        // counterpart must fight an ever-growing turn once a pitch limit is reached.
+        let step = step.clamp(low - self.heading, high - self.heading);
+        self.heading = (self.heading + step).clamp(low, high);
         self.turned += step;
         self.goal = Some(goal);
     }
@@ -386,6 +402,8 @@ impl Angle {
 /// scales with its weight, so one fading in or out never jumps.
 #[derive(Clone, Copy, Debug, Default)]
 struct Pull {
+    /// A cut lands on the actual goal. Only steering limits each rig's turn.
+    full_turn: f32,
     turn: f32,
     rate: f32,
     /// A pull is held to [`MOST_PULL`], so its goal moves along with the angle: not a goal to ramp toward.
@@ -395,6 +413,7 @@ struct Pull {
 impl Pull {
     /// A pull of `turn` radians (the short way to its goal) at `rate` per second.
     fn add(&mut self, turn: f32, rate: f32) {
+        self.full_turn += turn * rate;
         self.turn += turn.clamp(-MOST_PULL, MOST_PULL) * rate;
         self.rate += rate;
         self.held |= turn.abs() > MOST_PULL;
@@ -418,6 +437,7 @@ impl CameraDirector {
             side: 1.0,
             idle: 0.0,
             recentering: false,
+            diving: false,
             zoom: 0.0,
             heading: 0.0,
             pivot_across: Follow::new(Vec2::ZERO),
@@ -431,12 +451,14 @@ impl CameraDirector {
             target_offset: Follow::new(Vec3::ZERO),
             arm: Arm::new(radius),
             shut_in: Follow::new(0.0),
+            shut_in_point: None,
             shut_in_turn: 0.0,
             clearing: Clearing::new(),
             shakes: ShakeStack::new(seed),
             takeover: None,
             last_takeover: None,
             takeover_eye: None,
+            exact_eye: None,
             takeover_terms: None,
             takeover_cut_pending: false,
             last_frame: None,
@@ -470,6 +492,12 @@ impl CameraDirector {
         }
     }
 
+    /// A dive uses the swim rig but follows height as quickly as horizontal motion. At the surface
+    /// the slower height spring filters out the stroke. Set alongside [`Self::set_rig`] each frame.
+    pub fn set_diving(&mut self, diving: bool) {
+        self.diving = diving;
+    }
+
     /// A rig's current share of the view, 0 to 1. Its weight is a spring, and this eases in and out of
     /// that, so a rig popped on for a frame, whose weight reaches a few percent, has a share of a tenth
     /// of that.
@@ -487,13 +515,13 @@ impl CameraDirector {
     /// can't slide to it hops to after `stuck_time`, which [`CameraStats::hops`] counts. [`Self::cut`] goes
     /// straight there. Its rotation and field of view are always the shot's. The rigs keep running beneath
     /// it, so the view they hand back to is current, but look and zoom input don't reach them: nobody's
-    /// seeing what they'd turn, and it would turn the handing back. Shakes still apply on top. A pose with a
-    /// number that isn't finite changes nothing, as with [`Self::update`]'s frames: the eye goes on from
-    /// where it stands, so it would never get over one.
+    /// seeing what they'd turn, and it would turn the handing back. Shakes still apply on top. A shot
+    /// requires a finite eye, a unit rotation and a field of view strictly between zero and pi.
+    /// An invalid shot leaves the current one in place.
     ///
     /// [`Self::set_takeover_terms`] changes the half-life and takes the eye out of the collision's rule.
     pub fn set_takeover(&mut self, pose: Option<CameraPose>) {
-        if pose.is_some_and(|pose| !pose.is_finite()) {
+        if pose.is_some_and(|pose| !pose.is_valid()) {
             return;
         }
         self.wanted[Rig::Takeover as usize] = pose.is_some();
@@ -525,8 +553,12 @@ impl CameraDirector {
     }
 
     /// Faces the view this way at once, for a spawn or after a cut: `yaw` from +Z toward +X, and `pitch`
-    /// down, held to the tuning's limits.
+    /// down, held to the tuning's limits. Invalid angle pairs leave the current view alone.
     pub fn look_from(&mut self, yaw: f32, pitch: f32) {
+        if !yaw.is_finite() || !pitch.is_finite() {
+            return;
+        }
+        self.recentering = false;
         self.yaw.set(yaw);
         self.pitch.set(pitch.clamp(self.tuning.look.pitch_min, self.tuning.look.pitch_max));
     }
@@ -658,7 +690,14 @@ impl CameraDirector {
         if snap {
             self.shut_in_turn = 0.0;
         }
-        let looks = looking(eye, pivot, axes.forward, framed, share, &mut self.shut_in_turn);
+        if snap || framed.is_some() || share <= f32::EPSILON {
+            self.shut_in_point = framed;
+        }
+        let looks = looking(eye, pivot, axes.forward, self.shut_in_point, share, &mut self.shut_in_turn);
+        if framed.is_none() {
+            // A new target has no winding history with this one.
+            self.shut_in_turn = 0.0;
+        }
         let rotation = look_rotation(looks, &axes);
         let mut pose = CameraPose { eye, rotation, fov_y };
         let takeover_cut = std::mem::take(&mut self.takeover_cut_pending);
@@ -804,6 +843,7 @@ impl CameraDirector {
     /// Lays the takeover's shot over the rigs' `pose`. Its rotation and field of view blend at the pose. Its
     /// eye goes where the blend wants it by the collision's rule, until it's back where the rigs have theirs.
     fn step_takeover(&mut self, pose: &mut CameraPose, world: &PhysicsWorld, dt: f32, snap: bool) {
+        let previous_exact = self.exact_eye.take();
         let takeover = self.weight(Rig::Takeover);
         let shot = self.takeover.or(self.last_takeover).filter(|_| takeover > 0.0);
         if takeover <= 0.0 && !self.wanted[Rig::Takeover as usize] && self.takeover_eye.is_none() {
@@ -826,13 +866,21 @@ impl CameraDirector {
         }
         if self.is_eye_exact() {
             pose.eye = goal;
+            self.exact_eye = Some(goal);
             self.takeover_eye = None;
             return;
         }
-        let eye = self.takeover_eye.get_or_insert_with(|| TakeoverEye::at(self.arm.eye()));
+        let eye = self.takeover_eye.get_or_insert_with(|| {
+            let start = previous_exact
+                .filter(|_| !snap)
+                .and_then(|at| self.arm.clear_of_everything(world, at, &mut self.stats))
+                .unwrap_or_else(|| self.arm.eye());
+            TakeoverEye::at(start)
+        });
         pose.eye = eye.step(&self.arm, world, goal, &self.tuning.collision, dt, snap, &mut self.stats);
-        if shot.is_none() && eye.is_there() {
+        if !self.wanted[Rig::Takeover as usize] && shot.is_none() && eye.is_there() {
             self.takeover_eye = None;
+            self.takeover_terms = None;
         }
     }
 
@@ -952,9 +1000,11 @@ impl CameraDirector {
 
         // Look input turns the view, and under lock-on it only leans it.
         self.yaw.heading += frame.look.x * (1.0 - lock_on);
-        self.pitch.heading += frame.look.y * (1.0 - lock_on);
+        let limits = (look_tuning.pitch_min, look_tuning.pitch_max);
+        self.pitch.heading = (self.pitch.heading + frame.look.y * (1.0 - lock_on)).clamp(limits.0, limits.1);
         self.step_lean(frame, lock_on, dt);
-        if frame.look != Vec2::ZERO {
+        // A rig that owns the heading supersedes a manual recenter.
+        if frame.look != Vec2::ZERO || lock_on.max(climb).max(glide).max(swim) > 0.0 {
             self.recentering = false;
         }
         self.idle = if frame.look != Vec2::ZERO || explore < 1.0 { 0.0 } else { self.idle + dt };
@@ -1056,9 +1106,8 @@ impl CameraDirector {
             }
         }
 
-        self.yaw.steer(yaw, look_tuning.max_turn_rate, dt, snap);
-        self.pitch.steer(pitch, look_tuning.max_turn_rate, dt, snap);
-        self.pitch.heading = self.pitch.heading.clamp(look_tuning.pitch_min, look_tuning.pitch_max);
+        self.yaw.steer(yaw, look_tuning.max_turn_rate, dt, snap, (f32::NEG_INFINITY, f32::INFINITY));
+        self.pitch.steer(pitch, look_tuning.max_turn_rate, dt, snap, limits);
     }
 
     /// Lock-on's lean: input moves it within its limits, and it returns once input lets go.
@@ -1118,7 +1167,11 @@ impl CameraDirector {
         for (tuning, rig) in [(&self.tuning.glide, Rig::Glide), (&self.tuning.swim, Rig::Swim)] {
             let weight = self.weight(rig);
             if weight > 0.0 {
-                shot = shot.mixed(&Shot::following(tuning, anchor, &shot), weight);
+                let mut follow = Shot::following(tuning, anchor, &shot);
+                if rig == Rig::Swim && self.diving {
+                    follow.pivot_height_half_life = follow.pivot_height_half_life.min(follow.pivot_half_life);
+                }
+                shot = shot.mixed(&follow, weight);
             }
         }
         shot
@@ -1273,4 +1326,18 @@ fn look_rotation(direction: Vec3, axes: &Axes) -> Quat {
     let up = right.cross(forward);
     // Local +X is left: the engine's cameras face +Z.
     Quat::from_mat3(&Mat3::from_cols(-right, up, forward)).normalize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn losing_a_framed_target_forgets_its_winding() {
+        let mut turn = std::f32::consts::TAU;
+        looking(Vec3::ZERO, Vec3::Z, Vec3::Z, None, 0.5, &mut turn);
+        let forward = looking(Vec3::ZERO, Vec3::Z, Vec3::Z, Some(Vec3::Z), 0.5, &mut turn);
+        assert!(forward.z > 0.99);
+        assert_eq!(turn, 0.0);
+    }
 }

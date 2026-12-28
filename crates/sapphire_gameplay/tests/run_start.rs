@@ -1,5 +1,5 @@
-//! A run that starts from a save's place in its zone (M3 G1): its file holds the start, in format 3, and
-//! plays back from there; a run that starts fresh keeps the bytes it always had.
+//! A run that starts from a save's place in its zone (M3 G1): its file holds the start, and
+//! plays back from there; a run that starts fresh keeps the plain section layout.
 
 use sapphire_gameplay::ZoneStart;
 use sapphire_gameplay::replay::{
@@ -70,10 +70,13 @@ fn a_run_from_a_save_starts_there_and_its_file_says_so() {
 }
 
 #[test]
-fn a_fresh_run_keeps_the_bytes_it_had() {
+fn a_fresh_run_keeps_the_plain_section_layout() {
     let (replay, _) = record(&RunStart::default(), 30);
     assert_eq!(replay.zone_start(), None);
-    assert_eq!(version(&replay.encode()), PLAIN_FORMAT_VERSION);
+    let bytes = replay.encode();
+    assert_eq!(version(&bytes), FORMAT_VERSION);
+    let at = 49 + replay.scenario().len();
+    assert_eq!(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), PLAIN_FORMAT_VERSION);
     assert_eq!(COMMANDS_FORMAT_VERSION, 2, "committed files are in it");
 }
 

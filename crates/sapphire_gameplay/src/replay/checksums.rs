@@ -25,6 +25,7 @@ pub fn checksums_file_name(architecture: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trail {
     checksums: Vec<u64>,
+    terminal: Option<u64>,
 }
 
 impl Trail {
@@ -32,11 +33,24 @@ impl Trail {
         let room = (expected_ticks as usize).saturating_add(1).min(TRAIL_RESERVE);
         let mut checksums = Vec::with_capacity(room);
         checksums.push(start);
-        Self { checksums }
+        Self { checksums, terminal: None }
     }
 
     pub(crate) fn push(&mut self, checksum: u64) {
         self.checksums.push(checksum);
+        self.terminal = None;
+    }
+
+    /// Commands at the current boundary may still be followed by another step.
+    /// Keep their result separate so the immutable checkpoint at this tick can stand.
+    pub(crate) fn after_commands(&mut self, checksum: u64) {
+        self.terminal = (self.checksums.last() != Some(&checksum)).then_some(checksum);
+    }
+
+    /// The optional final sample after commands, when different from the last step.
+    #[must_use]
+    pub fn terminal(&self) -> Option<u64> {
+        self.terminal
     }
 
     /// Ticks run.
@@ -54,7 +68,8 @@ impl Trail {
     /// The checksum at the last tick run.
     #[must_use]
     pub fn end(&self) -> u64 {
-        *self.checksums.last().expect("a trail starts with the starting world")
+        self.terminal
+            .unwrap_or_else(|| *self.checksums.last().expect("a trail starts with the starting world"))
     }
 }
 
@@ -76,6 +91,7 @@ struct Checkpoint {
 pub struct RecordedTrail {
     ticks: u32,
     checkpoints: Vec<Checkpoint>,
+    terminal: Option<u64>,
 }
 
 /// Where a run left its recorded trail: see [`RecordedTrail::first_difference`].
@@ -118,7 +134,7 @@ impl RecordedTrail {
             let checksum = trail.at(tick).expect("within the trail");
             checkpoints.push(Checkpoint { tick, checksum, fingerprints });
             if tick == ticks {
-                return Self { ticks, checkpoints };
+                return Self { ticks, checkpoints, terminal: trail.terminal };
             }
             previous = Some(tick);
             tick = (tick + CHECKPOINT_EVERY).min(ticks);
@@ -134,7 +150,7 @@ impl RecordedTrail {
     /// The checksum at the recorded run's last tick.
     #[must_use]
     pub fn end(&self) -> u64 {
-        self.checkpoints.last().map_or(0, |checkpoint| checkpoint.checksum)
+        self.terminal.unwrap_or_else(|| self.checkpoints.last().map_or(0, |checkpoint| checkpoint.checksum))
     }
 
     /// The first tick where `trail` isn't what's recorded, comparing every tick both have. So a run
@@ -164,6 +180,14 @@ impl RecordedTrail {
                     whole: true,
                 });
             }
+        }
+        if self.ticks == trail.ticks() && self.end() != trail.end() {
+            return Some(Divergence {
+                tick: self.ticks,
+                recorded: self.end(),
+                actual: trail.end(),
+                whole: true,
+            });
         }
         None
     }
@@ -202,6 +226,9 @@ pub struct ChecksumsError {
 /// a window, for about 260 bytes per second of play. Fingerprints collide 1 time in 65,536: then the
 /// tick named is a later one. Nothing is missed for good, since a difference stays in the world and
 /// the next checkpoint holds all 64 bits.
+///
+/// When commands after the final step change the world, an extra `terminal-v1 <checksum>`
+/// line holds its final checksum. The original checkpoint still describes the step itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChecksumFile {
     architecture: String,
@@ -263,6 +290,9 @@ impl ChecksumFile {
                 }
                 text.push('\n');
             }
+            if let Some(checksum) = trail.terminal {
+                let _ = writeln!(text, "terminal-v1 {checksum:016x}");
+            }
         }
         text
     }
@@ -299,7 +329,8 @@ impl ChecksumFile {
                 if current.replays.contains_key(name) {
                     return Err(fail(format!("replay `{name}` is listed twice")));
                 }
-                open = Some((name.to_owned(), RecordedTrail { ticks, checkpoints: Vec::new() }));
+                open =
+                    Some((name.to_owned(), RecordedTrail { ticks, checkpoints: Vec::new(), terminal: None }));
                 continue;
             }
             let Some((_, trail)) = open.as_mut() else {
@@ -308,6 +339,22 @@ impl ChecksumFile {
             let (Some(checksum), fingerprints, None) = (words.next(), words.next(), words.next()) else {
                 return Err(fail("expected `<tick> <checksum> [<fingerprints>]`".to_owned()));
             };
+            if first == "terminal-v1" {
+                if fingerprints.is_some()
+                    || checksum.len() != 16
+                    || trail.terminal.is_some()
+                    || trail.checkpoints.last().is_none_or(|last| last.tick != trail.ticks)
+                {
+                    return Err(fail("expected one terminal checksum after the last checkpoint".to_owned()));
+                }
+                let checksum =
+                    parse_hex(checksum).ok_or_else(|| fail("invalid terminal checksum".to_owned()))?;
+                if checksum == trail.end() {
+                    return Err(fail("redundant terminal checksum".to_owned()));
+                }
+                trail.terminal = Some(checksum);
+                continue;
+            }
             let checkpoint =
                 parse_checkpoint(first, checksum, fingerprints.unwrap_or_default(), trail).map_err(fail)?;
             trail.checkpoints.push(checkpoint);
@@ -471,6 +518,26 @@ mod tests {
         let mut actual = trail(70);
         actual.checksums[65] ^= 1;
         assert_eq!(recorded.first_difference(&actual).map(|difference| difference.tick), Some(65));
+    }
+
+    #[test]
+    fn a_terminal_sample_is_checked_both_ways_and_only_after_the_last_checkpoint() {
+        let mut actual = trail(60);
+        let original = actual.clone();
+        actual.after_commands(17);
+        assert_eq!(original.at(60), actual.at(60));
+        assert_eq!(actual.end(), 17);
+        let mut file = ChecksumFile::new("test");
+        file.set("run", RecordedTrail::from_trail(&actual));
+        let text = file.to_text();
+        let decoded = ChecksumFile::parse(&text).unwrap();
+        let recorded = decoded.get("run").unwrap();
+        assert_eq!(recorded.first_difference(&trail(59)), None);
+        assert_eq!(recorded.first_difference(&actual), None);
+        assert_eq!(recorded.first_difference(&original).unwrap().tick, 60);
+        assert_eq!(RecordedTrail::from_trail(&original).first_difference(&actual).unwrap().tick, 60);
+        assert!(ChecksumFile::parse(&format!("{text}terminal-v1 0000000000000022\n")).is_err());
+        assert!(ChecksumFile::parse(&text.replace("replay run 60", "replay run 61")).is_err());
     }
 
     #[test]

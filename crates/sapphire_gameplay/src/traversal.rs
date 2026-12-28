@@ -14,22 +14,18 @@
 //! 1. **The face:** a ray from the axis at half the lowest ledge's height, along the facing, for the capsule's
 //!    radius and [`REACH`] more. It must meet a face too steep to walk up within 45° of the facing, inclusive by
 //!    a slack ([`APPROACH_COS`]).
-//! 2. **The top:** a ray down from over the highest ledge, just past the face's edge, where the axis would
-//!    stand. Its height over the feet must be within the profile's mantle heights, inclusive by
-//!    [`HEIGHT_SLACK`] (A14's course puts its stations on those limits), and walkable. The slack never reaches
-//!    into the step: a ledge no higher than `step_height` and the slack is stepped, never mantled.
-//! 3. **Room to rise:** the capsule cast straight up by the ledge's height and [`CLEARANCE`], or for a vault
-//!    (a running fighter, a set with one, an obstacle no taller than `vault_max_height`) by its table's apex
-//!    if that's higher.
-//! 4. For a vault, **the far side:** a ray down where the capsule's near side lands, [`ON_TOP`] past an
-//!    obstacle [`VAULT_DEPTH`] deep, which must find ground lower than the top by at least the lowest ledge;
-//!    without it, the press mantles instead. Then **room to cross**, and for a mantle **room to go in**: the
-//!    capsule cast at the height it rose to, over the edge to where it lands or stands. Something in the way,
-//!    such as a ceiling low over the top, refuses the press: a vault with no room doesn't fall back to a
-//!    mantle, which would cost more casts.
+//! 2. **The top:** a ray down where a mantle would stand, or just inside the edge for a possible running
+//!    vault. It must be walkable and within the mantle heights by [`HEIGHT_SLACK`]. A ledge no higher than
+//!    `step_height` and the slack is stepped, never mantled.
+//! 3. **Room to rise:** the capsule cast up by that height and [`CLEARANCE`], or for a vault by its table's
+//!    apex if higher.
+//! 4. **The far side:** a vault needs walkable ground both just beyond the depth limit and under the landing
+//!    axis. Without it the probe tries the mantle at its own standing point.
+//! 5. **Room to cross:** the capsule cast at the height it rose to, and for a vault down to the landing too.
+//!    A blocked arc refuses the press outright.
 //!
-//! So a press costs at most five casts (two rays and two capsule casts for a mantle, a ray and a cast more
-//! for a vault), and a tick with no press costs none: [`crate::SimStats::ledge_casts`] counts them. Only
+//! A mantle takes four casts, a vault seven and a mantle after checking both far points eight. A tick with
+//! no press costs none: [`crate::SimStats::ledge_casts`] counts them. Only
 //! static scenery in [`Group::World`] is a ledge; the capsule's own casts meet whatever it meets.
 //!
 //! # What it starts
@@ -165,7 +161,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{Move, MoveSet};
-use sapphire_physics::{BodyId, Group, PhysicsWorld, QueryFilter};
+use sapphire_physics::{BodyId, Group, PhysicsWorld, QueryFilter, RayHit};
 use sapphire_time::SimDuration;
 
 use crate::TraversalMode;
@@ -189,7 +185,7 @@ pub const REACH: f32 = 0.6;
 pub const APPROACH_COS: f32 = FRAC_1_SQRT_2 - 1e-4;
 /// How far outside the profile's mantle heights a ledge still counts, in metres, so a ledge built on a limit
 /// takes it.
-pub const HEIGHT_SLACK: f32 = 0.01;
+pub use sapphire_moves::HEIGHT_SLACK;
 /// How far over a ledge's top the feet come before they go in, in metres: the root's warp target.
 pub const CLEARANCE: f32 = 0.05;
 /// How far past a ledge's edge, beyond the capsule's radius and two skins, a mantle stands, in metres.
@@ -242,18 +238,27 @@ impl Anchor {
     pub fn weigh(&self, hands: Vec3, forward: Vec3) -> Option<f32> {
         let to = self.position - hands;
         let distance = to.length();
-        if distance > self.reach || to.y <= 0.0 {
+        if !distance.is_finite()
+            || !forward.is_finite()
+            || !self.reach.is_finite()
+            || self.facing.is_some_and(|(heading, within)| !heading.is_finite() || !within.is_finite())
+            || distance > self.reach
+            || to.y <= 0.0
+        {
             return None;
         }
         let across = flat(to);
         let length = across.length();
-        if length > ANCHOR_CLEAR {
+        // Directly overhead there is no horizontal bearing. For all other bearings allow
+        // the normalized direction and the cone's sine and cosine to round independently.
+        const DOT_SLACK: f32 = 1e-6;
+        if length > 0.0 {
             let bearing = across / length;
-            if bearing.dot(flat(forward)) < GRAPPLE_BEARING_COS {
+            if bearing.dot(flat(forward)) < GRAPPLE_BEARING_COS - DOT_SLACK {
                 return None;
             }
             if let Some((heading, within)) = self.facing
-                && (-bearing).dot(heading) < within
+                && (-bearing).dot(heading) < within - DOT_SLACK
             {
                 return None;
             }
@@ -461,7 +466,7 @@ pub fn glide_ray(profile: &ResolvedProfile, feet: Vec3) -> (Vec3, Vec3, f32) {
 pub enum ProbeCast {
     /// A ray from `from` along `direction` (a unit long) for `reach`, and where it met a ledge's scenery, if it did.
     Ray { from: Vec3, direction: Vec3, reach: f32, hit: Option<Vec3> },
-    /// The fighter's own capsule, lifted by `lift` from where it stands and swept along `direction` (a unit long,
+    /// The fighter's own capsule, offset by `lift` from where it stands and swept along `direction` (a unit long,
     /// or zero when `reach` is) for `reach`, and whether it had the room.
     Capsule { lift: Vec3, direction: Vec3, reach: f32, clear: bool },
 }
@@ -517,85 +522,83 @@ pub fn probe_traced(
         return Err(Refused::Approach);
     }
 
-    // Where the axis stands on the top: just past the edge, so the whole capsule is over it.
     let edge = flat(face.point);
     let past = p.radius + 2.0 * p.skin + ON_TOP;
-    let stand = edge + into * past;
     let above = highest + HEIGHT_SLACK + CLEARANCE;
-    *casts += 1;
-    let from = Vec3::new(stand.x, feet.y + above, stand.z);
-    let reach = above - lowest * 0.5;
-    let top = world.cast_ray(from, Vec3::NEG_Y, reach, &ledge_filter());
-    trace(ProbeCast::Ray { from, direction: Vec3::NEG_Y, reach, hit: top.map(|top| top.point) });
-    // A ray starting inside something has met a ledge taller than any mantle.
-    let top = top.filter(|top| top.distance > 0.0 && profile.walkable(top.normal)).ok_or(Refused::Height)?;
-    let height = above - top.distance;
-    // The slack widens the mantle's heights, never into the step's: a ledge the feet step onto, to within
-    // the slack, is stepped.
-    if height < p.mantle_min_height - HEIGHT_SLACK
-        || height <= p.step_height + HEIGHT_SLACK
-        || height > highest + HEIGHT_SLACK
+    let mut probe = LedgeProbe { world, body, feet, profile, casts, trace };
+    let top = |probe: &mut LedgeProbe<'_, _>, at| {
+        let height = above - probe.down(at, above, above - lowest * 0.5)?.distance;
+        (height >= p.mantle_min_height - HEIGHT_SLACK
+            && height > p.step_height + HEIGHT_SLACK
+            && height <= highest + HEIGHT_SLACK)
+            .then_some(height)
+    };
+
+    // A vault needn't have room to stand on the obstacle. Measure its height just inside the face.
+    let running = flat(velocity).length() >= p.walk_speed + (p.run_speed - p.walk_speed) * 0.5;
+    if let Some(apex) = vault_apex.filter(|_| running)
+        && let Some(height) = top(&mut probe, edge + into * ON_TOP)
+        && height <= p.vault_max_height + HEIGHT_SLACK
     {
-        return Err(Refused::Height);
-    }
+        let lift = height + CLEARANCE;
+        let rise = Vec3::Y * lift.max(apex);
+        probe.room(Vec3::ZERO, rise)?;
 
-    let lift = height + CLEARANCE;
-    let speed = flat(velocity).length();
-    let running = speed >= p.walk_speed + (p.run_speed - p.walk_speed) * 0.5;
-    // A vault rises to its table's apex, over the obstacle or not: the room is asked for that.
-    let vault_apex = vault_apex.filter(|_| running && height <= p.vault_max_height + HEIGHT_SLACK);
-    let rise = vault_apex.map_or(lift, |apex| lift.max(apex));
-    *casts += 1;
-    let clear = matches!(world.cast_body(body, Vec3::ZERO, Vec3::Y, rise), Ok(None));
-    trace(ProbeCast::Capsule { lift: Vec3::ZERO, direction: Vec3::Y, reach: rise, clear });
-    if !clear {
-        return Err(Refused::NoRoom);
-    }
-
-    if vault_apex.is_some() {
-        // The axis lands a capsule's radius past where the far ray looks, just beyond an obstacle
-        // VAULT_DEPTH deep, so the capsule's near side comes down on the ground past it.
+        // Allow a millimetre at the inclusive depth limit so a ray right on the back edge can't hit it.
+        let near = edge + into * (VAULT_DEPTH + ON_TOP + 0.001);
         let beyond = edge + into * (VAULT_DEPTH + past);
-        let near = beyond - into * (p.radius + 2.0 * p.skin);
-        let from = Vec3::new(near.x, feet.y + lift, near.z);
-        *casts += 1;
+        let limit = feet.y + height - lowest + HEIGHT_SLACK;
         let reach = lift + p.step_height;
-        let far = world.cast_ray(from, Vec3::NEG_Y, reach, &ledge_filter());
-        trace(ProbeCast::Ray { from, direction: Vec3::NEG_Y, reach, hit: far.map(|far| far.point) });
-        let landing = far
-            .filter(|far| far.distance > 0.0 && profile.walkable(far.normal))
-            .map(|far| from.y - far.distance);
-        if let Some(landing) = landing.filter(|&landing| landing <= feet.y + height - lowest + HEIGHT_SLACK) {
-            go_over(world, body, feet, beyond, rise, casts, trace)?;
-            return Ok(Ledge {
-                kind: LedgeKind::Vault,
-                height,
-                target: Vec3::new(beyond.x, landing, beyond.z),
-            });
+        if probe.down(near, lift, reach).is_some_and(|hit| hit.point.y <= limit)
+            && let Some(landing) = probe.down(beyond, lift, reach).filter(|hit| hit.point.y <= limit)
+        {
+            let across = beyond - flat(feet);
+            probe.room(rise, across)?;
+            // Keep the measured world-space height. Converting it to an offset and back
+            // can move the warp target even on a level floor.
+            let target = landing.point;
+            probe.room(rise + across, Vec3::Y * (target.y - feet.y) - rise)?;
+            return Ok(Ledge { kind: LedgeKind::Vault, height, target });
         }
     }
-    go_over(world, body, feet, stand, lift, casts, trace)?;
-    let target = Vec3::new(stand.x, feet.y + lift, stand.z);
+
+    let stand = edge + into * past;
+    let height = top(&mut probe, stand).ok_or(Refused::Height)?;
+    let lift = Vec3::Y * (height + CLEARANCE);
+    probe.room(Vec3::ZERO, lift)?;
+    probe.room(lift, stand - flat(feet))?;
+    let target = Vec3::new(stand.x, feet.y + lift.y, stand.z);
     Ok(Ledge { kind: LedgeKind::Mantle, height, target })
 }
 
-/// Whether the capsule, lifted by `lift`, has room to go across to over `to`.
-fn go_over(
-    world: &PhysicsWorld,
+/// The remaining casts after finding a face. All use the same feet and record the same geometry for the view.
+struct LedgeProbe<'a, F> {
+    world: &'a PhysicsWorld,
     body: BodyId,
     feet: Vec3,
-    to: Vec3,
-    lift: f32,
-    casts: &mut u32,
-    trace: &mut impl FnMut(ProbeCast),
-) -> Result<(), Refused> {
-    let across = to - flat(feet);
-    *casts += 1;
-    let reach = across.length();
-    let clear = matches!(world.cast_body(body, Vec3::Y * lift, across, reach), Ok(None));
-    let direction = across.try_normalize().unwrap_or(Vec3::ZERO);
-    trace(ProbeCast::Capsule { lift: Vec3::Y * lift, direction, reach, clear });
-    if clear { Ok(()) } else { Err(Refused::NoRoom) }
+    profile: &'a ResolvedProfile,
+    casts: &'a mut u32,
+    trace: &'a mut F,
+}
+
+impl<F: FnMut(ProbeCast)> LedgeProbe<'_, F> {
+    /// Walkable support below the ray origin. Starting inside a solid is never a top.
+    fn down(&mut self, at: Vec3, above: f32, reach: f32) -> Option<RayHit> {
+        let from = Vec3::new(at.x, self.feet.y + above, at.z);
+        *self.casts += 1;
+        let hit = self.world.cast_ray(from, Vec3::NEG_Y, reach, &ledge_filter());
+        (self.trace)(ProbeCast::Ray { from, direction: Vec3::NEG_Y, reach, hit: hit.map(|hit| hit.point) });
+        hit.filter(|hit| hit.distance > 0.0 && self.profile.walkable(hit.normal))
+    }
+
+    fn room(&mut self, lift: Vec3, travel: Vec3) -> Result<(), Refused> {
+        *self.casts += 1;
+        let reach = travel.length();
+        let clear = matches!(self.world.cast_body(self.body, lift, travel, reach), Ok(None));
+        let direction = travel.try_normalize().unwrap_or(Vec3::ZERO);
+        (self.trace)(ProbeCast::Capsule { lift, direction, reach, clear });
+        if clear { Ok(()) } else { Err(Refused::NoRoom) }
+    }
 }
 
 /// How high a vault's table lifts the root over where it starts: the room it needs over the fighter, and what
@@ -934,4 +937,12 @@ fn glide_press(
     }
     open_glide(&mut controller.state, profile);
     stats.glides_started += 1;
+}
+
+#[test]
+fn grapple_scoring_rejects_nonfinite_spatial_inputs() {
+    let anchor = Anchor { id: 1, position: Vec3::Y, reach: 2.0, facing: None };
+    assert_eq!(anchor.weigh(Vec3::ZERO, Vec3::Z), Some(1.0));
+    assert_eq!(anchor.weigh(Vec3::new(f32::NAN, 0.0, 0.0), Vec3::Z), None);
+    assert_eq!(anchor.weigh(Vec3::ZERO, Vec3::splat(f32::INFINITY)), None);
 }

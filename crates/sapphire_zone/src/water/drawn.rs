@@ -11,7 +11,9 @@
 //!   the zone's axes (whole squares inside, a square's share of the outline's triangles at its edge), so its
 //!   vertices are as dense as the grid wherever it lies, for waves to displace (H1a), and its edge is the grown
 //!   outline exactly. Its UV is its `(x, z)` in metres: still water, its maps tiled in the zone's space.
-//! - **A river's** is a ribbon along its points, its banks grown by its margin, mitred at each point and cut
+//! - **A frozen river** uses the walkable sheet ([`super::ice::river_ice`]), including its rounded ends
+//!   and the separate planes at a bend. Its UV is its `(x, z)` in metres, as for a lake.
+//! - **A liquid river's** is a ribbon along its points, its banks grown by its margin, mitred at each point and cut
 //!   into sections at most the grid's square apart, each the same number of columns across; beside a bend they
 //!   stand clear of where its inner bank falls back, so no square turns over. Its surface falls
 //!   with its points'. Its UV runs with the flow: `u` across in metres from the middle (the left bank, looking
@@ -149,7 +151,7 @@ pub const INLAND: InfoTexel = [0, 0, 0x00, 0xd0, 0, 0, 0, 0];
 pub struct WaterVertex {
     /// On the rest surface, in the zone's space.
     pub position: [f32; 3],
-    /// A lake's `(x, z)`; a river's `(across, along)`, in metres (see the [module docs](self#the-mesh)).
+    /// A lake's or ice sheet's `(x, z)`; a liquid river's `(across, along)`, in metres (see the [module docs](self#the-mesh)).
     pub uv: [f32; 2],
 }
 

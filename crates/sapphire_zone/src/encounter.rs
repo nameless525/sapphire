@@ -39,7 +39,7 @@ use sapphire_serialize::cooked::AlignedVec;
 use serde::{Deserialize, Serialize};
 
 use crate::cooked::{ArchivedZoneSimulation, ZoneSimulation};
-use crate::document::{MAX_NAME, ZoneError, check_name};
+use crate::document::{MAX_NAME, ZoneDocument, ZoneError, check_name};
 
 /// Conventional file extension for cooked encounters.
 pub const ENCOUNTER_EXTENSION: &str = "sencounter";
@@ -179,13 +179,26 @@ impl EncounterDocument {
 
     /// Checks what it names against what a zone has, naming the field.
     pub fn check_in(&self, zone: &ZoneSimulation) -> Result<(), ZoneError> {
-        if !zone.triggers.iter().any(|trigger| trigger.event == self.starts_on) {
+        self.check_names(zone.triggers.iter().any(|trigger| trigger.event == self.starts_on), |name| {
+            zone.spawners.iter().any(|spawner| spawner.name == name)
+        })
+    }
+
+    /// Check the zone's own names before the cook has built a terrain field or navmesh.
+    pub fn check_in_document(&self, zone: &ZoneDocument) -> Result<(), ZoneError> {
+        self.check_names(zone.triggers.iter().any(|trigger| trigger.event == self.starts_on), |name| {
+            zone.spawners.iter().any(|spawner| spawner.name == name)
+        })
+    }
+
+    fn check_names(&self, has_event: bool, has_spawner: impl Fn(&str) -> bool) -> Result<(), ZoneError> {
+        if !has_event {
             let problem = format!("no trigger of the zone fires `{}`", self.starts_on);
             return Err(ZoneError::invalid("starts_on", problem));
         }
         for (index, wave) in self.waves.iter().enumerate() {
             for (at, name) in wave.spawners.iter().enumerate() {
-                if !zone.spawners.iter().any(|spawner| spawner.name == *name) {
+                if !has_spawner(name) {
                     let problem = format!("the zone has no spawner `{name}`");
                     return Err(ZoneError::invalid(format!("waves[{index}].spawners[{at}]"), problem));
                 }

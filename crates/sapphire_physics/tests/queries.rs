@@ -126,6 +126,45 @@ fn a_ray_hits_a_mesh_from_either_side() {
 }
 
 #[test]
+fn a_ray_at_a_rotated_ramps_shared_edge_never_slips_through_to_the_floor() {
+    // The cooked rotation is ten degrees around Z. Footing casts from 0.5 m above the joint.
+    let rotation = Quat::from_xyzw(0.0, 0.0, 0.087_155_74, 0.996_194_7);
+    let foot = Vec3::new(2.402_931, 0.423_701_52 + 0.08, 1.56);
+    for split in [[[0, 1, 2], [2, 1, 3]], [[0, 1, 3], [0, 3, 2]]] {
+        for reversed in [false, true] {
+            let faces = split.map(|[a, b, c]| if reversed { [c, b, a] } else { [a, b, c] });
+            for indices in [faces, [faces[1], faces[0]]] {
+                let ramp = StaticCollider {
+                    id: ColliderId(2),
+                    shape: StaticShape::Mesh {
+                        vertices: vec![Vec3::ZERO, Vec3::Z * 4.0, Vec3::X * 4.0, Vec3::new(4.0, 0.0, 4.0)],
+                        indices: indices.to_vec(),
+                    },
+                    pose: Pose::new(Vec3::ZERO, rotation),
+                    memberships: Group::World.mask(),
+                };
+                let world = world(vec![plane_mesh(1, 0.0), ramp]);
+                for dx in [-0.001, 0.0, 0.001] {
+                    let from = foot + Vec3::X * dx + Vec3::Y * 0.5;
+                    let height = from.x * 0.176_326_98; // tan(10°)
+                    let hit = world.cast_ray(from, Vec3::NEG_Y, 1.5, &ALL).expect("ramp");
+                    assert_eq!(hit.target, HitTarget::Static(ColliderId(2)), "{indices:?}, {dx}");
+                    assert!((hit.point.y - height).abs() < 1e-5);
+                    assert!((world.floor_below(from, 1.5).unwrap() - height).abs() < 1e-5);
+                    assert_eq!(world.ground_over(from - Vec3::Y * 0.6, 1.0), !reversed);
+                    assert_near(hit.normal, rotation * Vec3::Y);
+                    assert!(world.cast_ray(from, Vec3::NEG_Y, hit.distance, &ALL).is_some());
+                    assert!(world.cast_ray(from, Vec3::NEG_Y, hit.distance.next_down(), &ALL).is_none());
+                }
+                let outside = Vec3::new(foot.x, foot.y, 4.0_f32.next_up());
+                let floor = world.cast_ray(outside, Vec3::NEG_Y, 1.0, &ALL).expect("floor");
+                assert_eq!(floor.target, HitTarget::Static(ColliderId(1)));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_ray_reports_the_nearest_of_statics_and_bodies() {
     let mut world = world(vec![collider(1, UNIT_BOX, Vec3::new(10.0, 0.0, 0.0))]);
     world.add_body(character(5, Vec3::new(4.0, 0.0, 0.0))).expect("fits");
@@ -1631,4 +1670,68 @@ fn a_bodys_groups_change_where_it_stands() {
     assert!(world.cast_ray(Vec3::new(-5.0, 0.0, 0.0), Vec3::X, 100.0, &ALL).is_none());
     assert_eq!(world.body_pose(BodyId(1)), Some(Pose::at(Vec3::ZERO)));
     assert!(matches!(world.set_body_groups(BodyId(2), gone), Err(WorldError::UnknownBody(_))));
+}
+
+#[test]
+fn an_axis_aligned_sweep_at_maximum_range_keeps_nearby_bodies() {
+    for axis in [Vec3::X, Vec3::NEG_Y, Vec3::Z] {
+        let mut world = world(Vec::new());
+        world.add_body(in_the_world(1, SPHERE, axis * 3.0)).expect("fits");
+        for range in [100.0, f32::MAX / 2.0, f32::MAX] {
+            let first = world.cast_shape(&SPHERE, Pose::IDENTITY, axis, range, &ALL).expect("a body");
+            assert_close(first.distance, 2.0);
+            let mut hits = [ShapeHit::NONE];
+            let all = world.cast_shape_all(&SPHERE, Pose::IDENTITY, axis, range, &ALL, &mut hits);
+            assert_eq!(all.found, 1);
+            assert_eq!(hits[0], first);
+        }
+    }
+}
+
+#[test]
+fn a_thin_slabs_nearer_face_decides_whether_the_ray_passes() {
+    let centre = Vec3::X * 10_000.0;
+    let slab = Shape::Box { half_extents: Vec3::new(1.0, 0.001, 1.0) };
+    let world = world(vec![collider(1, slab, centre), collider(2, UNIT_BOX, centre - Vec3::Y * 2.0)]);
+    for y in [0.001, 0.0009, 0.0, -0.0009, -0.001] {
+        let at = centre + Vec3::Y * y;
+        let inside = y >= 0.0;
+        assert_eq!(world.ground_over(at, 5.0), inside, "from {at}");
+        assert_close(world.floor_below(at, 5.0).expect("a floor"), if inside { y } else { -1.0 });
+    }
+}
+
+#[test]
+fn invalid_query_geometry_never_reaches_a_collider() {
+    let mut world = world(vec![collider(1, UNIT_BOX, Vec3::ZERO)]);
+    let bad_turn = Pose::new(Vec3::ZERO, Quat::from_xyzw(0.0, 0.0, 0.0, 2.0));
+    let huge = Pose::at(Vec3::X * f32::MAX);
+    for (shape, pose) in [
+        (Shape::Sphere { radius: -0.5 }, Pose::IDENTITY),
+        (Shape::Capsule { half_height: f32::NAN, radius: 1.0 }, Pose::IDENTITY),
+        (SPHERE, bad_turn),
+        (SPHERE, Pose::at(Vec3::NAN)),
+        (Shape::Sphere { radius: f32::MAX }, huge),
+    ] {
+        assert!(world.cast_shape(&shape, pose, Vec3::X, 1.0, &ALL).is_none());
+        assert_eq!(world.cast_shape_all(&shape, pose, Vec3::X, 1.0, &ALL, &mut []).found, 0);
+        assert_eq!(world.overlap(&shape, pose, &ALL, &mut []).found, 0);
+        assert!(world.penetration(&shape, pose, &ALL).is_none());
+    }
+    let id = BodyId(5);
+    world.add_body(character(5, Vec3::ZERO)).expect("fits");
+    for range in [f32::NAN, f32::INFINITY, -1.0] {
+        assert!(world.cast_ray(Vec3::ZERO, Vec3::X, range, &ALL).is_none());
+        assert!(world.floor_below(Vec3::ZERO, range).is_none());
+        assert!(!world.ground_over(Vec3::ZERO, range));
+        assert!(world.cast_shape(&SPHERE, Pose::IDENTITY, Vec3::X, range, &ALL).is_none());
+        assert_eq!(world.cast_shape_all(&SPHERE, Pose::IDENTITY, Vec3::X, range, &ALL, &mut []).found, 0);
+        assert!(world.cast_body(id, Vec3::ZERO, Vec3::X, range).expect("known").is_none());
+    }
+    assert!(matches!(
+        world.cast_body(id, Vec3::splat(f32::INFINITY), Vec3::X, 1.0),
+        Err(WorldError::InvalidBody(BodyId(5)))
+    ));
+    assert_eq!(world.take_stats().narrow_tests, 0);
+    assert!(world.cast_shape(&SPHERE, Pose::IDENTITY, Vec3::X, 0.0, &ALL).is_some());
 }

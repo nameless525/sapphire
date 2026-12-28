@@ -16,6 +16,7 @@ use crate::{RenderPose, RenderTransform};
 /// A render consumer of an authoritative simulation body.
 pub struct FixedBodyRenderer {
     sample: BodySample,
+    staged: Option<Mat4>,
     source_revision: u64,
     character_versions: Option<(u32, u32, u32)>,
     ready: bool,
@@ -84,6 +85,7 @@ impl FixedBodyRenderer {
     ) -> Self {
         Self {
             sample,
+            staged: None,
             source_revision,
             character_versions,
             ready: false,
@@ -133,8 +135,13 @@ impl FixedBodyRenderer {
         self.reset_springs = true;
     }
 
+    /// Set or release the timeline's world-space presentation root, leaving the sampled body unchanged.
+    pub fn stage_at(&mut self, root: Option<Mat4>) {
+        self.staged = root;
+    }
+
     pub fn root(&self) -> Option<Mat4> {
-        self.ready.then(|| Mat4::from(self.sample.root().affine()))
+        self.ready.then(|| self.staged.unwrap_or_else(|| Mat4::from(self.sample.root().affine())))
     }
 
     pub fn check_source(&self, clips: &ClipTable<'_>, versions: Option<(u32, u32, u32)>) {
@@ -162,8 +169,8 @@ impl FixedBodyRenderer {
             }
         }
         self.last_generation = Some(span.after.generation);
-        let root = self.sample.root().affine();
-        let active = driver.springs_run(view, &RenderTransform(Mat4::from(root)), figure, key);
+        let root = self.root().expect("the sampled body is ready");
+        let active = driver.springs_run(view, &RenderTransform(root), figure, key);
         let retained = self.impact_release.map_or(0.0, |(retained, _)| retained);
         let key = self.sample.pose_key().map(|key| (key, retained));
         // The eyes go over the published body on its owner's clock (M6 A22), as the face does.
@@ -181,20 +188,11 @@ impl FixedBodyRenderer {
         self.last_eyes = eyes;
         let ticks = self.impact_release.map_or_else(|| body_now, |(_, ticks)| ticks);
         // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
-        let wind = if active { driver.springs_air(view, &Mat4::from(root), figure) } else { Vec3::ZERO };
-        let frame = SpringFrame {
-            world_from_model: Affine3A::from_mat4(Mat4::from(root)),
-            ticks,
-            pose_moved,
-            active,
-            wind,
-        };
-        let (springs, elapsed) = driver.run_springs(
-            &frame,
-            self.sample.grounded(),
-            figure,
-            view.floor().then(|| Mat4::from(root)),
-        );
+        let wind = if active { driver.springs_air(view, &root, figure) } else { Vec3::ZERO };
+        let frame =
+            SpringFrame { world_from_model: Affine3A::from_mat4(root), ticks, pose_moved, active, wind };
+        let (springs, elapsed) =
+            driver.run_springs(&frame, self.sample.grounded(), figure, view.floor().then_some(root));
         let pose = driver.player.pose();
         assert!(
             self.sample.protected_matches_with_morph(pose, self.cosmetic_morph),

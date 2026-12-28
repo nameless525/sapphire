@@ -74,6 +74,16 @@ impl HitQuery {
         library: &MoveLibrary,
         moves: &PublishedMoves<'_>,
     ) {
+        self.sweep_timed(world, library, moves, false);
+    }
+
+    pub(super) fn sweep_timed(
+        &mut self,
+        world: &PhysicsWorld,
+        library: &MoveLibrary,
+        moves: &PublishedMoves<'_>,
+        legacy: bool,
+    ) {
         for (index, volume) in moves.output.volumes.iter().enumerate() {
             let Some(mv) = library.get(volume.at) else { continue };
             let (Some(hitbox), Some(path)) =
@@ -110,6 +120,7 @@ impl HitQuery {
                     to: volume.to,
                 },
                 omit,
+                legacy,
             );
         }
     }

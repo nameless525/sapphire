@@ -59,6 +59,7 @@ use sapphire_assets::{AssetChange, AssetId, AssetKind, Handle};
 use sapphire_camera::CameraTuning;
 use sapphire_core::Name;
 use sapphire_cues::CueTable;
+use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::replay::{LiveMoves, compile_document, document_file_name};
 use sapphire_gameplay::targeting::TargetingTuning;
@@ -84,7 +85,7 @@ pub use crate::documents::error_chain;
 use crate::fight::{ENEMY_GRAPH, Fight, FightShow};
 use sapphire_stage::SceneShow;
 use sapphire_stage::anim_graph::{GraphDriver, SHOW_MOVES_PATH};
-use sapphire_stage::content::{Content, GraphKey, newest_text};
+use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::scene::Scene;
 
 /// A document the sandbox swaps in while it runs, from hot reload or live link.
@@ -391,6 +392,7 @@ struct Source {
 
 /// A set's newest moves, which no attempt has played yet.
 struct Waiting {
+    show: bool,
     document: String,
     set: MoveSetId,
     stopwatch: Stopwatch,
@@ -398,6 +400,8 @@ struct Waiting {
 
 /// A set's newest `movement`, which no step has moved by yet.
 struct Moving {
+    show: bool,
+    run: (WorldId, u64),
     document: String,
     set: MoveSetId,
     /// The simulation's tick as the edit landed: a step after this reads it.
@@ -538,7 +542,7 @@ impl LiveTuning {
                     target: LOG_TARGET,
                     path = %path.display(),
                     "--watch-document takes `.moves.ron`, `.animgraph.ron`, `default_camera.ron`, \
-                     `default_cues.ron`, `default_effects.ron`, `combat_bindings.ron`, \
+                     `default_cues.ron`, `default_effects.ron`, `.effects.ron`, `.ui.ron`, `combat_bindings.ron`, \
                      `default_targeting.ron`, `default_body.ron`, `default_character_motion.ron`, `default_hud.ron` or a \
                      `.luau` script"
                 );
@@ -587,46 +591,57 @@ impl LiveTuning {
         self.check_takes(document)?;
         let LiveFight { combat, scene } = fight;
         let mut played = None;
-        let mut moved_by = None;
-        let mut tick = 0;
+        let mut moves_differently = false;
+        let mut observe = |sim: &Simulation, show, before, (id, tuned)| {
+            if let Tuned::Replaced { .. } = tuned {
+                self.waiting.retain(|w| w.show != show || w.document != document);
+                self.waiting.push(Waiting {
+                    document: document.to_owned(),
+                    show,
+                    set: id,
+                    stopwatch: Stopwatch::start(),
+                });
+                if before != set.movement().copied() {
+                    moves_differently = true;
+                    self.moving.retain(|m| m.show != show || m.document != document);
+                    self.moving.push(Moving {
+                        document: document.to_owned(),
+                        show,
+                        set: id,
+                        run: (sim.world().id(), sim.run_generation()),
+                        tick: sim.tick(),
+                        stopwatch: Stopwatch::start(),
+                    });
+                }
+            }
+            if played.is_none() || matches!(tuned, Tuned::Replaced { .. }) {
+                played = Some(tuned);
+            }
+        };
         if let Some(combat) = combat.filter(|combat| combat.plays(document).is_some()) {
-            moved_by = current_movement(combat.simulation(), combat.plays(document));
-            played = combat.tune(document, set.clone())?;
-            tick = combat.simulation().tick();
+            let before = current_movement(combat.simulation(), combat.plays(document));
+            if let Some(tuned) = combat.tune(document, set.clone())? {
+                observe(combat.simulation(), false, before, tuned);
+            }
         }
-        let show_set = scene.graph_show().and_then(|show| show.plays(document));
-        if let Some(show) = scene.graph_show().filter(|_| show_set.is_some()) {
-            moved_by = current_movement(show.simulation(), show_set);
+        let before =
+            scene.graph_show().and_then(|show| current_movement(show.simulation(), show.plays(document)));
+        if let Some(tuned) = scene.tune_show(document, set.clone()) {
+            observe(scene.graph_show().expect("the tuned show").simulation(), true, before, tuned);
         }
-        if let Some(show) = scene.tune_show(document, set.clone()) {
-            played = Some(show);
-            tick = scene.graph_show().map_or(tick, |show| show.simulation().tick());
-        }
-        let moves_differently = moved_by != set.movement().copied();
-        let unchanged = matches!(played, Some((_, Tuned::Unchanged { .. })));
-        if !unchanged {
+        if !matches!(played, Some(Tuned::Unchanged { .. })) {
             self.moves.remember(document, set);
             self.count_edit(document);
         }
         Ok(match played {
-            Some((set, Tuned::Replaced { revision })) => {
-                self.waiting.retain(|waiting| waiting.document != document);
-                let (document, stopwatch) = (document.to_owned(), Stopwatch::start());
+            Some(Tuned::Replaced { revision }) => {
                 let mut reply = format!("moves of {document}, as revision {revision}");
                 if moves_differently {
                     reply.push_str("; the next step moves by its new numbers");
-                    self.moving.retain(|moving| moving.document != document);
-                    self.moving.push(Moving {
-                        document: document.clone(),
-                        set,
-                        tick,
-                        stopwatch: Stopwatch::start(),
-                    });
                 }
-                self.waiting.push(Waiting { document, set, stopwatch });
                 reply
             }
-            Some((_, Tuned::Unchanged { revision })) => {
+            Some(Tuned::Unchanged { revision }) => {
                 format!("moves of {document} with the same moves, still revision {revision}")
             }
             None => format!("moves of {document}, for the next fight: none plays it now"),
@@ -722,10 +737,10 @@ impl LiveTuning {
             let document = cooked.document.clone();
             let Some(set) = content.move_set(&cooked.handle) else { continue };
             let fight = LiveFight { combat: fight.combat.as_deref_mut(), scene: &mut *fight.scene };
-            let taken = set
-                .to_owned_set()
-                .map_err(|error| error_chain(&error))
-                .and_then(|set| self.take_moves(&document, self.newest_of(&document, set), fight));
+            let taken = set.to_owned_set().map_err(|error| error_chain(&error)).and_then(|set| {
+                let newest = self.newest_of(&document, set, &mut errors);
+                self.take_moves(&document, newest, fight)
+            });
             match taken {
                 Ok(what) => tracing::info!(target: LOG_TARGET, what, "a pack replaced the moves"),
                 Err(error) => errors.push(format!("{document}, from its pack: {error}")),
@@ -739,10 +754,22 @@ impl LiveTuning {
     /// nothing to say so, while the file went on saying otherwise. So where there's a file it's the word,
     /// over the tables the cook made. What a cook read is the same bytes, and so no edit past its own. With
     /// no file, on a phone, or one that doesn't read yet, the cook is all there is.
-    fn newest_of(&self, document: &str, cooked: MoveSet) -> MoveSet {
+    fn newest_of(&self, document: &str, cooked: MoveSet, errors: &mut Vec<String>) -> MoveSet {
         let named = self.files.iter().filter(|path| path.file_name().is_some_and(|name| name == document));
-        let Some(text) = newest_text(named) else { return cooked };
-        compile_document(&text, Some(&cooked)).map_or(cooked, |live| live.set)
+        let Some(path) = named.max_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
+        else {
+            return cooked;
+        };
+        let error = match std::fs::read_to_string(path) {
+            Ok(text) => match compile_document(&text, Some(&cooked)) {
+                Ok(live) => return live.set,
+                Err(error) => error_chain(&error),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return cooked,
+            Err(error) => error.to_string(),
+        };
+        errors.push(format!("{}: {error}. Falling back to the cooked moves", path.display()));
+        cooked
     }
 
     /// Once a frame, after its fixed steps and before it draws: says when a step first moves by what an edit
@@ -751,17 +778,31 @@ impl LiveTuning {
         if self.waiting.is_empty() && self.moving.is_empty() {
             return;
         }
-        let combat = combat.map(|combat| (combat.simulation(), combat.cast()));
-        let show = scene.graph_show().map(|show| (show.simulation(), show.cast()));
+        // Set IDs and revisions are local to one simulation. Re-resolve a document
+        // after a restart, and only observe a run still using the edit we installed.
+        let observed = |document: &str, set: MoveSetId, show: bool| {
+            let (sim, cast, id) = if show {
+                let show = scene.graph_show()?;
+                (show.simulation(), show.cast(), show.plays(document)?)
+            } else {
+                let combat = combat?;
+                (combat.simulation(), combat.cast(), combat.plays(document)?)
+            };
+            (id == set && sim.move_library().current(id)? == self.moves.latest(document)?)
+                .then_some((sim, cast))
+        };
         self.moving.retain(|moving| {
-            let stepped = [combat, show].into_iter().flatten().find_map(|(sim, cast)| {
-                let actor = cast
-                    .iter()
-                    .map(|actor| sim.party().on_field(*actor))
-                    .find(|actor| sim.actor(*actor).is_some_and(|view| view.moves.set == Some(moving.set)))?;
-                (sim.tick() > moving.tick).then_some((sim, actor))
-            });
-            let Some((sim, actor)) = stepped else { return true };
+            let Some((sim, cast)) = observed(&moving.document, moving.set, moving.show) else { return false };
+            let same_run = moving.run == (sim.world().id(), sim.run_generation());
+            let edited_at = if same_run { moving.tick } else { 0 };
+            if sim.tick() <= edited_at {
+                return true;
+            }
+            let actor = cast
+                .iter()
+                .map(|actor| sim.party().on_field(*actor))
+                .find(|actor| sim.actor(*actor).is_some_and(|view| view.moves.set == Some(moving.set)));
+            let Some(actor) = actor else { return true };
             let movement = sim.movement_of(actor).map(|movement| *movement.authored());
             let velocity =
                 sim.actor(actor).map_or(sapphire_math::Vec3::ZERO, |view| view.controller.state.velocity);
@@ -778,17 +819,17 @@ impl LiveTuning {
             false
         });
         self.waiting.retain(|waiting| {
-            let playing = [combat, show].into_iter().flatten().find_map(|(sim, cast)| {
-                cast.iter().find_map(|actor| {
-                    let actor = &sim.party().on_field(*actor);
-                    let current = sim.actor(*actor)?.moves.current?;
-                    // The newest, which a fight started over from an edit has as its revision 0.
-                    let newest = sim.move_library().current_revision(waiting.set);
-                    let new = current.at.set == waiting.set && Some(current.at.revision) == newest;
-                    new.then_some((sim, *actor, current.at))
-                })
+            let Some((sim, cast)) = observed(&waiting.document, waiting.set, waiting.show) else {
+                return false;
+            };
+            let playing = cast.iter().find_map(|actor| {
+                let actor = sim.party().on_field(*actor);
+                let current = sim.actor(actor)?.moves.current?;
+                let newest = sim.move_library().current_revision(waiting.set);
+                let new = current.at.set == waiting.set && Some(current.at.revision) == newest;
+                new.then_some((actor, current.at))
             });
-            let Some((sim, actor, at)) = playing else { return true };
+            let Some((actor, at)) = playing else { return true };
             tracing::info!(
                 target: LOG_TARGET,
                 document = waiting.document,
@@ -803,7 +844,7 @@ impl LiveTuning {
         });
     }
 
-    /// Takes a script's new source, by its file name, for the fight running it: what it did, or why the
+    /// Takes a script's new source, by its path or unique file name, for the fight running it: what it did, or why the
     /// fight keeps what it runs. Every fight after this one starts from it.
     pub fn script(
         &mut self,
@@ -811,15 +852,25 @@ impl LiveTuning {
         source: &str,
         combat: Option<&mut Combat>,
     ) -> Result<Reloaded, String> {
-        let script = document_file_name(origin);
-        if !self.documents_of(Document::Script).any(|known| known == script) {
-            return Err(format!("{script} isn't a script any fight here runs"));
-        }
+        let paths = || {
+            self.sources
+                .iter()
+                .filter(|source| source.document == Document::Script)
+                .map(|source| source.path.as_str())
+        };
+        let origin = origin.replace('\\', "/");
+        let canonical = paths()
+            .find(|path| Path::new(&origin).ends_with(path))
+            .unwrap_or_else(|| document_file_name(&origin));
+        let script = sapphire_script::host::source_path(canonical, paths())
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("{origin} isn't a script any fight here runs"))?
+            .to_owned();
         let Some(combat) = combat else { return Err(format!("{script}: no fight is running")) };
-        let reloaded = combat.reload_script(script, source)?;
+        let reloaded = combat.reload_script(&script, source)?;
         if reloaded == Reloaded::Replaced {
-            self.moves.remember_script(script, source);
-            self.count_edit(script);
+            self.moves.remember_script(&script, source);
+            self.count_edit(&script);
             tracing::info!(
                 target: LOG_TARGET,
                 script,
@@ -861,8 +912,10 @@ impl LiveTuning {
     }
 
     fn count_edit(&mut self, document: &str) {
-        if let Some(source) =
-            self.sources.iter_mut().find(|source| document_file_name(&source.path) == document)
+        if let Some(source) = self
+            .sources
+            .iter_mut()
+            .find(|source| source.path == document || document_file_name(&source.path) == document)
         {
             source.edits += 1;
         }
@@ -1049,7 +1102,7 @@ fn warm_effects(show: &FightShow, renderer: &mut Renderer) {
 }
 
 /// They need no GPU, but compile only in `dev` builds, which CI tests in its GPU job: run them with
-/// `cargo test -p sapphire_stage --features dev --lib -- --ignored tuning::`.
+/// `cargo test -p game_combat --features dev --lib tuning::`.
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1119,6 +1172,24 @@ mod tests {
             hitbox.to += 2;
         }
         document.to_text().expect("writes")
+    }
+
+    #[test]
+    fn a_malformed_override_reports_its_path_and_fallback_and_recovers_on_the_next_save() {
+        let scratch = Scratch::new("override");
+        let name = scratch.0.file_name().unwrap().to_str().unwrap();
+        let tuning = tuning().reading(scratch.0.clone());
+        let cooked = MoveSetDocument::parse(SLICE).unwrap().compile().unwrap();
+        let mut errors = Vec::new();
+        assert_eq!(tuning.newest_of(name, cooked.clone(), &mut errors), cooked);
+        assert!(errors.is_empty());
+        std::fs::write(&scratch.0, "(broken").unwrap();
+        assert_eq!(tuning.newest_of(name, cooked.clone(), &mut errors), cooked);
+        let issue = errors.pop().unwrap();
+        assert!(issue.contains(name) && issue.contains("cooked moves"), "{issue}");
+        std::fs::write(&scratch.0, slower_text()).unwrap();
+        assert_ne!(tuning.newest_of(name, cooked.clone(), &mut errors), cooked);
+        assert!(errors.is_empty());
     }
 
     /// The rule the whole package is for, through the app's own path: pushed text, the next attempt.
@@ -1339,6 +1410,59 @@ mod tests {
         assert_eq!(replay.ticks(), 20);
     }
 
+    #[test]
+    fn targeting_warns_once_at_the_last_recorded_tick() {
+        use std::sync::{Arc, Mutex};
+        use tracing::span::{Attributes, Id, Record};
+
+        #[derive(Clone, Default)]
+        struct Warnings(Arc<Mutex<Vec<u64>>>);
+
+        impl tracing::field::Visit for Warnings {
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                if field.name() == "tick" {
+                    self.0.lock().unwrap().push(value);
+                }
+            }
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        }
+
+        impl tracing::Subscriber for Warnings {
+            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+                *metadata.level() == tracing::Level::WARN && metadata.target() == LOG_TARGET
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                event.record(&mut self.clone());
+            }
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+        }
+
+        let scratch = Scratch::new("targeting");
+        let mut combat = recording(&scratch.0);
+        for _ in 0..20 {
+            combat.step(&mut no_bindings);
+        }
+        let log = Warnings::default();
+        tracing::subscriber::with_default(log.clone(), || {
+            let mut weights = TargetingTuning::shipped();
+            combat.tune_targeting(weights).unwrap();
+            assert_eq!(combat.edited_at(), None);
+            weights.soft_lock.direction *= 0.9;
+            combat.tune_targeting(weights).unwrap();
+            combat.tune_targeting(weights).unwrap();
+            combat.step(&mut no_bindings);
+            combat.tune_targeting(TargetingTuning::shipped()).unwrap();
+        });
+        assert_eq!(combat.edited_at(), Some(20));
+        assert_eq!(*log.0.lock().unwrap(), [20]);
+    }
+
     /// With no fight running, an edit waits for the next, whose file says what it ran on.
     #[test]
     fn an_edit_with_no_fight_running_is_what_the_next_one_starts_from() {
@@ -1465,6 +1589,63 @@ mod tests {
         assert_eq!(library.current_revision(id), Some(0));
         assert!(library.is_current(id, &edited));
         assert_eq!(combat.simulation().tick(), 0);
+    }
+
+    #[test]
+    fn a_movement_edit_observes_the_first_step_after_a_restart() {
+        const PLAYER: &str = "player.moves.ron";
+        let mut live = tuning();
+        live.sources.push(Source {
+            path: "content/combat/player/player.moves.ron".into(),
+            document: Document::Moves,
+            edits: 0,
+        });
+        let mut combat = a_fight();
+        let mut scene = scene();
+        for _ in 0..45 {
+            combat.step(&mut no_bindings);
+        }
+        let id = combat.plays(PLAYER).unwrap();
+        let current = combat.simulation().move_library().current(id).unwrap();
+        let mut doc =
+            MoveSetDocument::parse(include_str!("../../../content/combat/player/player.moves.ron")).unwrap();
+        let mut profile = current.movement().copied().unwrap_or_default();
+        profile.run_speed = if profile.run_speed == 8.0 { 7.5 } else { 8.0 };
+        doc.fighter.as_mut().unwrap().movement = Some(profile);
+        let set = compile_document(&doc.to_text().unwrap(), Some(current)).unwrap().set;
+        live.take_moves(PLAYER, set, LiveFight { combat: Some(&mut combat), scene: &mut scene }).unwrap();
+        assert_eq!(live.moving[0].tick, 45);
+        combat.restart();
+        live.after_steps(Some(&combat), &scene);
+        assert_eq!(live.moving.len(), 1);
+        combat.step(&mut no_bindings);
+        live.after_steps(Some(&combat), &scene);
+        assert_eq!(combat.simulation().tick(), 1);
+        assert_eq!(
+            combat.simulation().movement_of(combat.cast()[0]).unwrap().authored().run_speed,
+            profile.run_speed
+        );
+        assert!(live.moving.is_empty());
+    }
+
+    #[test]
+    fn a_scenario_reusing_the_slot_discards_the_observation_before_any_attempt() {
+        let scratch = Scratch::new("other-scenario");
+        let mut duel = recording(&scratch.0);
+        let mut scene = scene();
+        let mut live = tuning();
+        live.moves_document(
+            SLICE_FILE,
+            &slower_text(),
+            None,
+            LiveFight { combat: Some(&mut duel), scene: &mut scene },
+        )
+        .unwrap();
+        let arena = a_fight();
+        assert_eq!(arena.plays("player.moves.ron"), Some(live.waiting[0].set));
+        assert!(arena.plays(SLICE_FILE).is_none());
+        live.after_steps(Some(&arena), &scene);
+        assert!(live.waiting.is_empty(), "remove before a move could read the unrelated revision");
     }
 
     /// In `arena-captain` the captain plays a copy of the warrior's moves (M3 B3b): a live edit of the

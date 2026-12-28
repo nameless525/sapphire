@@ -177,7 +177,9 @@ pub struct SequencerStats {
 pub struct TimelinePlayer {
     timeline: Arc<Timeline>,
     origin: Origin,
-    /// Seconds: never goes back.
+    /// Real-time accumulation stays precise even on hour-long timelines.
+    elapsed: f64,
+    /// Sample in track precision.
     playhead: f32,
     /// Where it was at the last advance's start.
     before: f32,
@@ -195,6 +197,7 @@ impl TimelinePlayer {
         Self {
             timeline,
             origin,
+            elapsed: 0.0,
             playhead: 0.0,
             before: 0.0,
             state: Playing::Yes,
@@ -217,21 +220,22 @@ impl TimelinePlayer {
             let length = self.length();
             let at = match self.presentation_clock() {
                 // Past a frame's worth of nothing: a NaN or negative step moves nothing.
-                TimelineClock::Real => self.playhead + if real_dt > 0.0 { real_dt } else { 0.0 },
+                TimelineClock::Real => self.elapsed + f64::from(real_dt.max(0.0)),
                 // What's drawn is between the last two steps, as poses are.
                 TimelineClock::Steps => match steps {
                     Some(steps) => {
                         let alpha = if steps.alpha.is_finite() { steps.alpha.clamp(0.0, 1.0) } else { 0.0 };
-                        (steps.taken as f32 - 1.0 + alpha) / TICK_HZ as f32
+                        f64::from((steps.taken as f32 - 1.0 + alpha) / TICK_HZ as f32)
                     }
-                    None => length,
+                    None => f64::from(length),
                 },
             };
-            self.playhead = at.clamp(self.playhead, length);
+            self.elapsed = at.clamp(self.elapsed, f64::from(length));
+            self.playhead = self.elapsed as f32;
             let cues = &self.timeline.presentation.cues;
             self.next_cue += cues[self.next_cue..].partition_point(|cue| cue.at <= self.playhead);
             self.stats.cues_fired += (self.next_cue - self.fired_from) as u64;
-            if self.playhead >= length {
+            if self.elapsed >= f64::from(length) {
                 self.state = Playing::Finished;
             }
         }
@@ -253,6 +257,7 @@ impl TimelinePlayer {
             self.next_cue = cues;
             self.fired_from = cues;
             self.playhead = self.length();
+            self.elapsed = f64::from(self.playhead);
             self.before = self.playhead;
             self.state = Playing::Skipped;
         }
@@ -513,7 +518,7 @@ pub fn looking(eye: Vec3, at: Vec3, roll: f32) -> Quat {
 /// looks with (`OrbitCamera::camera_data` looks with world up, +Y). Away from straight up or down that is the upright
 /// [`looking`] rolls from, so a shot of `roll` degrees gives minus `roll` in radians, away from a turn of half a
 /// circle; within a few degrees of vertical, where [`looking`] rolls from +Z's, it is what turns +Y's upright onto
-/// the shot. The one reckoning the arena's director and the editor's pilot share (M6 T16b).
+/// the shot. To preserve a full shot at a pole, pass its rotation directly to the camera.
 #[must_use]
 pub fn shake_roll(rotation: Quat) -> f32 {
     let forward = rotation * Vec3::Z;
@@ -841,6 +846,23 @@ mod tests {
         assert!(close(player.character(hero).unwrap().look.unwrap(), Vec3::new(12.0, 1.5, 0.0)));
         // And once it's over, the character's handed back, face and look with the rest.
         assert_eq!(at(6.0).character(hero), None);
+    }
+
+    #[test]
+    fn long_real_time_shots_end_on_the_first_frame_covering_their_length() {
+        let long = timeline(&CUTSCENE.replace("length: 6.0", "length: 3600.0"));
+        for hz in [30, 60, 120, 144] {
+            let mut player = TimelinePlayer::new(Arc::clone(&long), Origin::default());
+            let dt = 1.0 / hz as f32;
+            let frames = (3600.0 / f64::from(dt)).ceil() as usize;
+            for _ in 1..frames {
+                player.advance(dt, None);
+            }
+            player.advance(0.0, None);
+            assert!(player.holds_simulation(), "{hz} Hz");
+            player.advance(dt, None);
+            assert_eq!(player.state(), Playing::Finished);
+        }
     }
 
     #[test]

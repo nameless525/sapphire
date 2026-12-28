@@ -635,6 +635,40 @@ fn it_rises_inside_the_knockdowns_last_third() {
     assert!(ticks.len() > 3, "the draw varies it: {ticks:?}");
 }
 
+#[test]
+fn a_scaled_step_rises_at_the_chosen_instant_even_across_the_window_end() {
+    for rate in [200, 500, 1000, 2000, 5000] {
+        for at in [58, 77] {
+            let mut brain = brain_document();
+            let rise = brain.rise.as_mut().unwrap();
+            rise.from = at;
+            rise.to = at + 1;
+            let mut fight = Fight::new(brain, 2.0, 1);
+            let actor = fight.brain;
+            fight
+                .sim
+                .clock_mut(actor)
+                .unwrap()
+                .0
+                .push_scale(sapphire_time::ScaleSource::Debug, rate)
+                .unwrap();
+            assert!(fight.sim.force_move(actor, name("knockdown")));
+            fight.step();
+            let start = fight.view().moves.current.unwrap().started_at;
+            fight.sim.clock_mut(actor).unwrap().0.apply_hitstop(3);
+            for _ in 0..450 {
+                fight.step();
+                if fight.view().moves.current.is_some_and(|mv| mv.name == name("recover")) {
+                    break;
+                }
+            }
+            let current = fight.view().moves.current.expect("rose");
+            assert_eq!(current.name, name("recover"));
+            assert_eq!(current.started_at, start + SimDuration::from_ticks(u64::from(at)), "rate {rate}");
+        }
+    }
+}
+
 /// A poise break lying down still breaks: `stagger_heavy` replaces the knockdown, the press it had drawn
 /// is forgotten, and what follows is a stand, not a rise. Real hits land here: a first swipe with the
 /// warrior's poise of 12 and a meter of 10.
@@ -1083,5 +1117,33 @@ fn every_intent_a_brain_can_press_has_no_button() {
     let rise = def.rise.expect("it gets up").intent();
     for at in def.attacks.iter().map(|attack| attack.intent()).chain([rise]) {
         assert_eq!(shipped.intents()[at as usize].button, None);
+    }
+}
+
+#[test]
+fn undoing_an_incompatible_edit_restores_the_enemy_on_restart() {
+    let prepared = replay::PreparedFight::new(false).unwrap();
+    let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+    let live = replay::LiveMoves::default();
+    let start = || prepared.start_resettable(scenario.config, &live).unwrap();
+    let mut fight = start();
+    let id = fight.cast()[1];
+    let set = fight.actor(id).unwrap().moves.set.unwrap();
+    let renamed = WARRIOR.replace(r#""lunge""#, r#""charge""#);
+    let moves = MoveSetDocument::parse(&renamed).unwrap().compile().unwrap();
+    fight.tune_move_set(set, moves).unwrap();
+    assert!(fight.move_library().mind(set).is_none());
+    fight.tune_move_set(set, replay::warrior_moves().unwrap()).unwrap();
+    assert!(fight.move_library().mind(set).is_some());
+    for _ in 0..2 {
+        fight.restart().unwrap();
+        let mut fresh = start();
+        assert_eq!(fight.tables_hash(), fresh.tables_hash());
+        for _ in 0..300 {
+            fight.step(&TickActions::NEUTRAL);
+            fresh.step(&TickActions::NEUTRAL);
+            assert_eq!(fight.checksum(), fresh.checksum());
+        }
+        assert!(fight.actor(id).unwrap().moves.started > 0);
     }
 }

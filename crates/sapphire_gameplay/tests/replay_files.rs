@@ -201,6 +201,54 @@ fn with(edit: impl FnOnce(&mut Crafted)) -> Vec<u8> {
     crafted.bytes()
 }
 
+#[test]
+fn version_five_pins_the_setup_bits_and_one_digest_per_setting_command() {
+    let file = |layout: u32, setup: u8, commands: &[u8]| {
+        with(|file| {
+            file.version = 5;
+            file.body = joined(&[&layout.to_le_bytes(), &[setup], &[17; 8], commands, &file.body]);
+        })
+    };
+    for (layout, setup) in [(0, 0), (5, 0), (1, 8)] {
+        assert_eq!(Replay::decode(&file(layout, setup, &[])), Err(ReplayError::BadSetup));
+    }
+    // Two commands at tick zero, first a timeline, then Wide timing assist.
+    let commands = joined(&[&2_u32.to_le_bytes(), &[0; 9], &[0, 0, 0, 0, 6, 1, 0, 0, 0]]);
+    let bytes = file(2, 7, &joined(&[&commands, &[8; 8]]));
+    let replay = Replay::decode(&bytes).unwrap();
+    assert!(!replay.recorded_plain());
+    assert!(replay.lock_on_level() && replay.exact_timing());
+    assert_eq!(replay.commands().len(), 2);
+    assert_eq!(replay.encode(), bytes);
+    assert!(Replay::decode(&file(2, 7, &commands)).is_err());
+}
+
+#[test]
+fn saved_start_sections_have_independent_version_boundaries() {
+    let saved = |layout: u32, section: &[u8]| {
+        with(|file| {
+            file.version = layout;
+            // Empty command table, then flags and (in v4) the checkpoint and cleared encounters.
+            file.body = joined(&[&[0; 4], section, &file.body]);
+        })
+    };
+    assert_eq!(Replay::decode(&saved(3, &[0; 4])), Err(ReplayError::EmptyFlags));
+    let flags = saved(3, &[1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0]);
+    let replay = Replay::decode(&flags).unwrap();
+    assert_eq!(replay.starting_flags(), &[(sapphire_core::Name::from_u64(7), 42)]);
+    assert!(replay.zone_start().is_none());
+    assert_eq!(replay.encode(), flags);
+
+    let zone = saved(4, &joined(&[&[0; 4], &[1, b'x', 1, 0], &[9; 16]]));
+    let replay = Replay::decode(&zone).unwrap();
+    assert!(replay.starting_flags().is_empty());
+    let start = replay.zone_start().unwrap();
+    assert_eq!(start.checkpoint.as_deref(), Some("x"));
+    assert_eq!(start.cleared[0].to_bytes(), [9; 16]);
+    assert_eq!(replay.encode(), zone);
+    assert!(matches!(Replay::decode(&saved(4, &[0, 0, 0, 0, 0, 1, 0])), Err(ReplayError::Truncated { .. })));
+}
+
 /// A tick's bytes for one actor: its raw ID, buttons and stick.
 fn tick_bytes(raw: u32, buttons: u16, x: u8) -> Vec<u8> {
     let mut out = vec![1];

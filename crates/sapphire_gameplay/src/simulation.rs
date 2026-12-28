@@ -105,6 +105,12 @@ pub struct BetweenSteps;
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SimRng(pub Pcg32);
 
+/// Replays recorded before the format 5 exact-timing flag used a whole-tick recovery
+/// estimate, rounded sweep angles, truncated cinematic compensation and the original
+/// navigation, climbing and swimming rules. Live simulations never install this resource.
+#[derive(Resource)]
+pub(crate) struct LegacyTiming;
+
 /// Spec §5.22's fixed-step order for combat, chained inside
 /// [`FixedCombat`]. Each package's systems go in their step.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -298,6 +304,9 @@ impl Simulation {
             zone.restart();
         }
         world.resource_mut::<ZoneShelf>().restart();
+        if let Some(mut nav) = world.get_resource_mut::<SimNavigation>() {
+            nav.navigation_mut().reset_searches();
+        }
         *world.resource_mut::<WorldClock>() = WorldClock::default();
         *world.resource_mut::<SimRng>() = SimRng(Pcg32::new(config.seed, COMBAT_STREAM));
         *world.resource_mut::<CurrentActions>() = CurrentActions::default();
@@ -317,6 +326,7 @@ impl Simulation {
         *world.resource_mut::<Interpolation>() = Interpolation::default();
         if let Some(mut body) = world.get_resource_mut::<BodyAuthority>() {
             body.restart();
+            hits::overhead::clear_result(world, None);
         }
         let (requests, table, clock, _, _, actors, characters) =
             self.resolve.get_mut(world).expect(ACTORS_EXIST);
@@ -409,13 +419,21 @@ impl Simulation {
         Some(world.resource_scope(|world, mut lent: Mut<'_, R>| {
             world.resource_scope(|world, mut scripts: Mut<'_, ScriptWorld>| {
                 let frame = scripts.frame_mut();
-                let fault = frame.fault;
-                frame.set_flags(world.resource::<Flags>());
-                frame.set_read_only(true);
-                let answer = ask(&mut lent, frame);
-                frame.set_read_only(false);
-                frame.fault = fault;
-                answer
+                struct Restore<'a> {
+                    frame: &'a mut HookFrame,
+                    fault: bool,
+                    read_only: bool,
+                }
+                impl Drop for Restore<'_> {
+                    fn drop(&mut self) {
+                        self.frame.set_read_only(self.read_only);
+                        self.frame.fault = self.fault;
+                    }
+                }
+                let loan = Restore { fault: frame.fault, read_only: frame.is_read_only(), frame };
+                loan.frame.set_flags(world.resource::<Flags>());
+                loan.frame.set_read_only(true);
+                ask(&mut lent, loan.frame)
             })
         }))
     }
@@ -461,7 +479,8 @@ impl Simulation {
     /// ID this simulation never gave. Moves already running finish on what they started with; the
     /// next move to start reads this (M2 T2). So do hurtboxes and reactions, from the next step. A
     /// fighter takes the new numbers at once, each meter keeping what it's lost
-    /// ([`Fighter`]). See the `moves` module.
+    /// ([`Fighter`]). A counter left open by a finished dodge closes on replacement,
+    /// even if another actor still uses that revision. See the `moves` module.
     ///
     /// **Its `movement` is what the next step moves by.** Nothing moves now: position, velocity and
     /// what it's doing carry over, so a character in a jump finishes that jump's arc under the new
@@ -494,6 +513,11 @@ impl Simulation {
         let moves_by = world.resource::<MoveLibrary>().movement(id).copied();
         for actor in playing {
             let Some(entity) = world.resource::<ActorTable>().entity(actor) else { continue };
+            if let Some(mut runner) = world.get_mut::<MoveRunner>(entity)
+                && !runner.is_running()
+            {
+                runner.counter = None;
+            }
             if let Some(mut fighter) = world.get_mut::<Fighter>(entity) {
                 fighter.refit(def.as_ref());
             }
@@ -605,10 +629,8 @@ impl Simulation {
     /// Marks an explicit discontinuity for a scripted reposition or other non-swept replacement.
     pub fn cut_body(&mut self, actor: ActorId) {
         let world = self.ecs.world_mut();
-        if let Some(mut body) = world.get_resource_mut::<BodyAuthority>() {
-            body.cut(actor);
-            world.resource_mut::<HitQuery>().cut_overhead_delivery(actor);
-        }
+        body::cut(world, actor);
+        world.resource_mut::<HitQuery>().cut_overhead_delivery(actor);
     }
 
     /// Creates a reusable read buffer for the configured body outside the fixed step.
@@ -929,7 +951,11 @@ impl Simulation {
         if ground > 0 {
             return Err(NavMeshError::GroundHeights { ground });
         }
-        self.ecs.world_mut().insert_resource(navigation);
+        let world = self.ecs.world_mut();
+        for mut path in world.query::<&mut WalkPath>().iter_mut(world) {
+            *path = WalkPath::default();
+        }
+        world.insert_resource(navigation);
         Ok(())
     }
 
@@ -979,7 +1005,8 @@ impl Simulation {
     /// ground and is now under its new ground is lifted onto it at once, its move and everything else kept
     /// (M6 W14d): the controller never lifts a capsule out of ground raised through it. Anything placed later at
     /// an edited cell's cooked height (a spawn, a teleport, a checkpoint's return, a restart, a zone's entry) stands
-    /// on its edited ground.
+    /// on its edited ground. These edits last through same-zone entries and expire when leaving
+    /// for another zone, just like the stage's live tiles.
     /// Returns how many colliders it replaced.
     pub fn edit_terrain(
         &mut self,
@@ -1246,7 +1273,7 @@ impl Simulation {
 
     /// Gives a live actor a brain, from its next step, between steps: it picks its own foes, with the brain
     /// its kind of enemy's phases name for its health, or the kind's first. Returns whether its set is a kind
-    /// of enemy's ([`Self::add_enemy`]). See [`crate::brain`].
+    /// of enemy's ([`Self::add_enemy`]). A brain already thinking keeps its state. See [`crate::brain`].
     pub fn give_brain(&mut self, id: ActorId) -> bool {
         let world = self.ecs.world_mut();
         let Some(entity) = world.resource::<ActorTable>().entity(id) else { return false };
@@ -1257,6 +1284,9 @@ impl Simulation {
         else {
             return false;
         };
+        if world.get::<Brain>(entity).is_some_and(Brain::is_on) {
+            return true;
+        }
         let now = world.get::<EntityClock>(entity).expect("every pooled entity has a clock").0.now();
         let mut rng = world.resource::<SimRng>().0;
         let brain = Brain::fighting(def, now, &mut rng);
@@ -1288,7 +1318,7 @@ impl Simulation {
 
     /// Sets a live actor with a brain walking `patrol` from its nearest point, between steps, with no foe
     /// until it notices one. Returns whether it can: it needs a brain whose document has a `watch`, since
-    /// that says how, on the brain it fights with now. See [`crate::brain`].
+    /// that says how, and a patrol registered here. See [`crate::brain`].
     pub fn give_patrol(&mut self, id: ActorId, patrol: PatrolId) -> bool {
         let world = self.ecs.world_mut();
         let Some(entity) = world.resource::<ActorTable>().entity(id) else { return false };
@@ -1298,7 +1328,7 @@ impl Simulation {
             .and_then(|set| world.resource::<MoveLibrary>().mind(set))
             .and_then(|kind| kind.brain(mind))
             .is_some_and(|def| def.watch.is_some());
-        if !(on && watches) {
+        if !(on && watches && world.resource::<Patrols>().contains(patrol)) {
             return false;
         }
         let position = world.get::<ActorTransform>(entity).expect("every pooled entity has a place").position;
@@ -1379,7 +1409,21 @@ impl Simulation {
     /// [`Self::tables_hash`], so a replay that plays it says so if it changes. A scenario loads what a
     /// replay of it could play, up front.
     pub fn add_timeline(&mut self, timeline: TimelineSimulation) -> Result<TimelineId, TimelineError> {
-        self.ecs.world_mut().resource_mut::<TimelineLibrary>().add(timeline, None)
+        self.add_timeline_asset(timeline, None)
+    }
+
+    /// Loads a timeline with its presentation asset, which stays outside the simulation's hashes.
+    pub fn add_timeline_asset(
+        &mut self,
+        timeline: TimelineSimulation,
+        asset: Option<AssetId>,
+    ) -> Result<TimelineId, TimelineError> {
+        self.ecs.world_mut().resource_mut::<TimelineLibrary>().add(timeline, None, asset)
+    }
+
+    /// The presentation asset and expected simulation digest in timeline registration order.
+    pub fn timeline_presentations(&self) -> impl Iterator<Item = (Option<AssetId>, u64)> + '_ {
+        self.ecs.world().resource::<TimelineLibrary>().presentations()
     }
 
     /// Loads a move's cinematic under the `name` its moves give it, between steps and before the sets
@@ -1390,6 +1434,16 @@ impl Simulation {
         name: &str,
         timeline: TimelineSimulation,
     ) -> Result<TimelineId, CinematicError> {
+        self.add_cinematic_asset(name, timeline, None)
+    }
+
+    /// As [`Self::add_cinematic`], retaining the first document's presentation asset.
+    pub fn add_cinematic_asset(
+        &mut self,
+        name: &str,
+        timeline: TimelineSimulation,
+        asset: Option<AssetId>,
+    ) -> Result<TimelineId, CinematicError> {
         let library = self.ecs.world().resource::<TimelineLibrary>();
         if library.find(Name::intern(name)).is_some() {
             return Err(CinematicError::Taken(name.to_owned()));
@@ -1397,8 +1451,15 @@ impl Simulation {
         if timeline.ticks == 0 {
             return Err(CinematicError::Held(name.to_owned()));
         }
+        if let Some(beat) = timeline
+            .beats
+            .iter()
+            .find(|beat| matches!(beat.what, sapphire_timeline::BeatKind::Scale { per_mille: 0 }))
+        {
+            return Err(CinematicError::Frozen { name: name.to_owned(), tick: beat.tick });
+        }
         let library = &mut self.ecs.world_mut().resource_mut::<TimelineLibrary>();
-        Ok(library.add(timeline, Some(Name::intern(name)))?)
+        Ok(library.add(timeline, Some(Name::intern(name)), asset)?)
     }
 
     /// Refuses a fight whose move sets name a cinematic it hasn't loaded, naming the first: what a fight's
@@ -1429,8 +1490,8 @@ impl Simulation {
         Ok(())
     }
 
-    /// The digest of the loaded timeline `id` ([`TimelineSimulation::digest`]), for presentation to find the
-    /// cooked timeline that plays beside it: the one whose simulation half is this one.
+    /// The digest of the loaded timeline `id` ([`TimelineSimulation::digest`]), for presentation to verify
+    /// the cooked timeline that plays beside it.
     #[must_use]
     pub fn timeline_digest(&self, id: TimelineId) -> Option<u64> {
         self.ecs.world().resource::<TimelineLibrary>().digest(id)
@@ -1453,11 +1514,25 @@ impl Simulation {
     /// It goes in [`Self::tables_hash`], so a replay that applies one says so if it changes. A scenario
     /// loads what a replay of it could apply, up front.
     pub fn add_dialogue(&mut self, dialogue: DialogueSimulation) -> Result<DialogueId, DialogueError> {
-        self.ecs.world_mut().resource_mut::<DialogueLibrary>().add(dialogue)
+        self.add_dialogue_asset(dialogue, None)
     }
 
-    /// The digest of loaded dialogue `id`'s simulation half, which `tables_hash` holds: what presentation finds
-    /// the cooked dialogue by, as it does a timeline. `None` past the last one loaded.
+    /// Loads a dialogue with its presentation asset, which stays outside the simulation's hashes.
+    pub fn add_dialogue_asset(
+        &mut self,
+        dialogue: DialogueSimulation,
+        asset: Option<AssetId>,
+    ) -> Result<DialogueId, DialogueError> {
+        self.ecs.world_mut().resource_mut::<DialogueLibrary>().add(dialogue, asset)
+    }
+
+    /// The presentation asset and expected simulation digest in dialogue registration order.
+    pub fn dialogue_presentations(&self) -> impl Iterator<Item = (Option<AssetId>, u64)> + '_ {
+        self.ecs.world().resource::<DialogueLibrary>().presentations()
+    }
+
+    /// The digest of loaded dialogue `id`'s simulation half, which `tables_hash` holds: what presentation checks
+    /// the cooked dialogue against, as it does a timeline. `None` past the last one loaded.
     #[must_use]
     pub fn dialogue_digest(&self, id: DialogueId) -> Option<u64> {
         self.ecs.world().resource::<DialogueLibrary>().digest(id)
@@ -1481,9 +1556,13 @@ impl Simulation {
             return Err(StartFlagsError::Started);
         }
         let mut table = Flags::default();
-        // 0 is what a flag nobody set reads, so it starts nothing, and a replay's header doesn't hold it.
-        for &(name, value) in flags.iter().filter(|&&(_, value)| value != 0) {
-            if !table.set(name, value) {
+        // Resolve overrides before omitting zero values from the replay header. A final zero
+        // also releases its slot, so only the final nonzero names count against capacity.
+        let mut cleared = std::collections::BTreeSet::new();
+        for &(name, value) in flags.iter().rev() {
+            if value == 0 {
+                cleared.insert(name.as_u64());
+            } else if table.get(name) == 0 && !cleared.contains(&name.as_u64()) && !table.set(name, value) {
                 return Err(StartFlagsError::TooMany);
             }
         }

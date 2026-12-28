@@ -90,7 +90,7 @@ impl DialogueWalk {
     pub fn choose(&mut self, dialogue: &Dialogue, slot: u8, world: &mut impl DialogueWorld) -> bool {
         let Some(node) = self.node(dialogue) else { return false };
         let Some(Some(place)) = self.shown.get(usize::from(slot)).copied() else { return false };
-        let choice = &node.choices[usize::from(place)];
+        let Some(choice) = node.choices.get(usize::from(place)) else { return false };
         let (effect, to) = (choice.effect, choice.to);
         if let Some(effect) = effect {
             world.apply(EffectId(effect));
@@ -115,10 +115,12 @@ impl DialogueWalk {
     #[must_use]
     pub fn view<'a>(&self, dialogue: &'a Dialogue) -> Option<DialogueView<'a>> {
         let node = self.node(dialogue)?;
-        let say = node.say.as_ref().expect("a walk stops only at a line");
+        let say = node.say.as_ref()?;
         let mut choices = [None; MAX_CHOICES];
         for (slot, place) in choices.iter_mut().zip(self.shown) {
-            *slot = place.map(|place| ChoiceView { line: &node.choices[usize::from(place)].line });
+            if let Some(place) = place {
+                *slot = Some(ChoiceView { line: &node.choices.get(usize::from(place))?.line });
+            }
         }
         Some(DialogueView {
             speaker: &say.speaker,
@@ -151,7 +153,7 @@ impl DialogueWalk {
                 world.apply(EffectId(effect));
             }
             let mut slot = 0;
-            for (place, choice) in node.choices.iter().enumerate() {
+            for (place, choice) in node.choices.iter().take(MAX_CHOICES).enumerate() {
                 if choice.when.is_none_or(|when| world.ask(ConditionId(when))) {
                     self.shown[slot] = Some(place as u8);
                     slot += 1;

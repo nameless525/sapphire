@@ -274,6 +274,51 @@ fn settle(
 }
 
 #[test]
+fn translating_the_floor_and_the_model_preserves_free_fall() {
+    let mut dropped = humanoid();
+    let quality = RagdollQuality::DESKTOP_HIGH;
+    for thrown in [false, true] {
+        for rate in [60, 120, 240] {
+            let mut baseline = None;
+            for y in [0.0, 256.0, 512.0, 1024.0] {
+                let plane = RagdollShape::Plane { normal: Vec3::Y, offset: y };
+                let mut ground = RagdollGround::new();
+                assert!(ground.push(plane));
+                let doll = &mut dropped.ragdoll;
+                let rest = dropped.pose.rest();
+                let dt = 1.0 / rate as f32;
+                doll.start(rest, rest, dt, &Mat4::from_translation(Vec3::Y * (y + 2.0)));
+                if thrown {
+                    let throw = sapphire_anim::DeathFall::shipped().throw(None, &Mat4::IDENTITY);
+                    doll.throw(throw.velocity, throw.spin);
+                }
+                let start = doll.clearance(&plane);
+                for _ in 0..rate / 2 {
+                    doll.update(dt, &ground, quality);
+                    assert!(!doll.is_asleep());
+                }
+                let fall = start - doll.clearance(&plane);
+                let expected = *baseline.get_or_insert(fall);
+                assert!(
+                    fall > 0.8 && (fall - expected).abs() < 0.01,
+                    "{rate} Hz, {y} m, thrown {thrown}: {fall} vs {expected}"
+                );
+                let (low, high) = doll.swept_bounds(dt);
+                assert!(doll.bodies().all(|(at, _)| at.cmpge(low).all() && at.cmple(high).all()));
+                for _ in 0..rate * 3 {
+                    if doll.is_asleep() {
+                        break;
+                    }
+                    doll.update(dt, &ground, quality);
+                    assert!(doll.clearance(&plane) > -SKIN);
+                }
+                assert!(doll.is_asleep(), "{rate} Hz, {y} m, thrown {thrown}");
+            }
+        }
+    }
+}
+
+#[test]
 fn drops_settle_within_three_seconds_and_pass_through_nothing() {
     let mut dropped = humanoid();
     for bed in Bed::ALL {
@@ -584,4 +629,28 @@ fn a_cooked_profile_reads_back_as_it_was_and_an_override_changes_what_it_names()
         Err(RagdollError::Override { field, .. }) => assert_eq!(field, "bodies.LeftThumbProximal"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_refused_override_leaves_the_entire_profile_unchanged() {
+    use sapphire_anim::ragdoll::RagdollOverride;
+    use sapphire_assets::ragdoll::BodyOverride;
+    use sapphire_assets::rig::HumanBone;
+
+    let (skeleton, bones) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let mut profile = RagdollProfile::humanoid(cooked, &bones).expect("humanoid");
+    let before = profile.clone();
+    let mut document = RagdollOverride::default();
+    let foot = |mass, radius| BodyOverride { mass: Some(mass), radius, half_extents: None };
+    // The foot is a box. Fail first on its shape, then in the final consistency check.
+    for change in [foot(3.0, Some(0.1)), foot(-1.0, None)] {
+        document.bodies.insert(HumanBone::LeftFoot, change);
+        assert!(profile.apply(&document, &bones, cooked.len()).is_err());
+        assert_eq!(profile, before);
+    }
+    document.bodies.insert(HumanBone::LeftFoot, foot(3.0, None));
+    profile.apply(&document, &bones, cooked.len()).expect("mass alone");
+    assert_ne!(profile, before);
 }

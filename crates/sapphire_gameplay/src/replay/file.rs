@@ -7,12 +7,13 @@ use sapphire_serialize::AssetId;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::actions::{ActionsError, TickActions};
-use crate::assist::TimingAssist;
+use crate::assist::{TimingAssist, TimingAssistTuning};
 use crate::checkpoint::{CheckpointId, ZoneStart};
+use crate::checksum::StateHasher;
 use crate::dialogue::DialogueEffect;
 use crate::flags::{Flags, MAX_FLAGS};
-use crate::simulation::SimConfig;
-use crate::targeting::AutoTarget;
+use crate::simulation::{SimConfig, Simulation};
+use crate::targeting::{AutoTarget, TargetingTuning};
 use crate::timeline::TimelineId;
 use crate::zone::ZoneEntry;
 
@@ -42,25 +43,63 @@ pub enum ReplayCommand {
 
 const MAGIC: [u8; 8] = *b"SREPLAY\0";
 
-/// The file format's newest version, for a run that starts from a save's place in its zone (M3 G1). A change
-/// to its layout takes a new one, and older files are refused.
-///
-/// A file that starts where its scenario does is written in [`FLAGS_FORMAT_VERSION`] instead, which is this
-/// layout without the zone's start; one with no starting flags either in [`COMMANDS_FORMAT_VERSION`]; and
-/// one with no [`ReplayCommand`]s either in [`PLAIN_FORMAT_VERSION`]: most runs start from no save, play no
-/// timeline and teleport nobody, and they keep the bytes they've always had.
-pub const FORMAT_VERSION: u32 = 4;
+/// Recordings with verified starting conditions. Versions 1 to 4 remain readable and
+/// provide the four possible layouts after this version's identity block.
+pub const FORMAT_VERSION: u32 = 5;
+const ZONE_FORMAT_VERSION: u32 = 4;
 
-/// [`FORMAT_VERSION`]'s layout, without its zone's start (M3 Q2), whose starting flags are never none.
+/// Only setting commands carry digests. They follow the command list in order, both
+/// in a complete file and in each journal append.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Identity {
+    pub configured: bool,
+    pub lock_on_level: bool,
+    pub exact_timing: bool,
+    pub cast: u64,
+    pub tuning: Vec<u64>,
+}
+
+impl ReplayCommand {
+    fn selects_tuning(self) -> bool {
+        matches!(self, Self::AutoTarget(_) | Self::TimingAssist(_))
+    }
+
+    pub(super) fn tuning(self, sim: Option<&Simulation>) -> Option<u64> {
+        match self {
+            Self::AutoTarget(strength) => {
+                Some(sim.map_or_else(TargetingTuning::shipped, Simulation::targeting).digest(strength))
+            }
+            Self::TimingAssist(step) => {
+                let mut hash = StateHasher::new();
+                sim.map_or_else(TimingAssistTuning::shipped, |sim| {
+                    *sim.world().resource::<TimingAssistTuning>()
+                })
+                .write_tables(step, &mut hash);
+                Some(hash.finish())
+            }
+            _ => None,
+        }
+    }
+}
+
+fn read_tuning(reader: &mut Reader<'_>, commands: &[(u32, ReplayCommand)]) -> Result<Vec<u64>, ReplayError> {
+    commands
+        .iter()
+        .filter(|(_, command)| command.selects_tuning())
+        .map(|_| reader.u64("a setting digest"))
+        .collect()
+}
+
+/// A run with starting flags but no zone start (M3 Q2).
 pub const FLAGS_FORMAT_VERSION: u32 = 3;
 
 /// The longest checkpoint name a start holds.
 const MAX_CHECKPOINT_NAME: usize = 255;
 
-/// [`FORMAT_VERSION`]'s layout, without its zone's start or its starting flags (M3 Q1).
+/// A run with commands but no starting flags or zone start (M3 Q1).
 pub const COMMANDS_FORMAT_VERSION: u32 = 2;
 
-/// [`FORMAT_VERSION`]'s layout, without its zone's start, its starting flags or its commands.
+/// A run with actions only.
 pub const PLAIN_FORMAT_VERSION: u32 = 1;
 
 /// The longest replay: four hours at 60 Hz, past any session anyone would keep. The bound on what a
@@ -105,6 +144,8 @@ pub enum ReplayError {
          {FORMAT_VERSION}: record it again"
     )]
     FormatVersion { found: u32 },
+    #[error("invalid replay setup or section layout")]
+    BadSetup,
     #[error(
         "this replay's actions are in layout version {found}, and this build reads version {}: \
          record it again",
@@ -457,14 +498,19 @@ impl Cursor {
 /// | 4 | the tick count, at most [`MAX_TICKS`] |
 /// | 1 | the scenario name's length |
 /// | n | the scenario's name: `a-z`, `0-9`, `-`, `_` |
-/// | 4 | how many commands, never 0 in [`COMMANDS_FORMAT_VERSION`] (that and [`FORMAT_VERSION`]) |
+/// | 4 + 1 | version 5 only: section layout (1 to 4) and setup (bit 0 configured, bit 1 lock-on level, bit 2 exact timing) |
+/// | 8 | version 5 only: cast digest |
+/// | 4 | how many commands (layouts 2 to 4, never 0 in 2) |
 /// | 9 each | a command: its tick, 1 byte for its kind, 4 for its argument (likewise) |
-/// | 4 | how many starting flags, up to [`MAX_FLAGS`], never 0 in [`FLAGS_FORMAT_VERSION`] (that and [`FORMAT_VERSION`]) |
+/// | 8 each | version 5 only: a row digest per targeting or assist command, in order |
+/// | 4 | how many starting flags, up to [`MAX_FLAGS`], layouts 3 and 4, never 0 in 3 |
 /// | 12 each | a flag: its name's hash, then its value, never 0, ascending by hash (likewise) |
-/// | 1 | the zone's start: its checkpoint name's length, 0 for none ([`FORMAT_VERSION`] alone) |
-/// | n | the checkpoint's name, UTF-8 ([`FORMAT_VERSION`] alone) |
-/// | 2 | how many encounters it has cleared ([`FORMAT_VERSION`] alone) |
-/// | 16 each | a cleared encounter's ID, ascending ([`FORMAT_VERSION`] alone) |
+/// | 1 | the zone's start: its checkpoint name's length, 0 for none (layout 4) |
+/// | n | the checkpoint's name, UTF-8 (layout 4) |
+/// | 2 | how many encounters it has cleared (layout 4) |
+/// | 16 each | a cleared encounter's ID, ascending (layout 4) |
+/// | … | the body: runs of equal ticks, up to the digest |
+/// | 8 | XXH3-64 of every byte before it |
 ///
 /// A command's kind is 0 for a timeline played (its argument the timeline's ID), 1 for one skipped (how far
 /// in, in milliseconds), 2 for a return to a checkpoint (the checkpoint's place in its zone's list), 3 for
@@ -472,8 +518,6 @@ impl Cursor {
 /// effect's in the low), 5 for the player's auto-target strength (M4 A1: 0 weak, 1 normal, 2 strong) and 6
 /// for the player's timing assist (M4 A6: 0 off, 1 wide, 2 wider). A kind this build doesn't know is refused
 /// by its index, and so is a strength or a step it doesn't.
-/// | … | the body: runs of equal ticks, up to the digest |
-/// | 8 | XXH3-64 of every byte before it |
 ///
 /// A run is its length in ticks, in LEB128, then one tick in [`TickActions`]' own layout. Runs add
 /// up to the tick count, and a run is never empty or followed by a run of the same actions, so one
@@ -489,12 +533,11 @@ impl Cursor {
 /// The zone's start is a save's place in the scenario's zone (B4's [`ZoneStart`], M3 G1): its latest
 /// checkpoint and the encounters it has cleared, which the scenario's setup takes before the first step.
 ///
-/// A file with no zone's start is in [`FLAGS_FORMAT_VERSION`], with no flags either in
-/// [`COMMANDS_FORMAT_VERSION`]. /// A file with no flags is in [`COMMANDS_FORMAT_VERSION`], and with no commands either in
-/// [`PLAIN_FORMAT_VERSION`], so each run has one encoding.
+/// Layout 4 includes a zone start. Without one, the last populated section selects layout
+/// 3 (flags), 2 (commands) or 1 (actions only). In legacy versions 1 through 4 the format
+/// version doubles as the layout. Version 5 carries a separate layout after the name.
 ///
-/// The magic and both versions come first and never move, so any later format is refused by name.
-/// There are no upgrades: a replay of another version says so, and is recorded again.
+/// The magic and both versions come first and never move. Unknown versions are refused by name.
 ///
 /// # Crafted files
 ///
@@ -506,6 +549,7 @@ pub struct Replay {
     scenario: String,
     config: SimConfig,
     tables_hash: u64,
+    pub(super) identity: Option<Identity>,
     ticks: u32,
     commands: Vec<(u32, ReplayCommand)>,
     flags: Vec<(Name, i32)>,
@@ -561,17 +605,40 @@ impl Replay {
         if ticks > MAX_TICKS {
             return Err(ReplayError::TooManyTicks { count: u64::from(ticks) });
         }
+        let (version, mut identity) = if version == FORMAT_VERSION {
+            let layout = reader.u32("the replay section layout")?;
+            let [setup] = reader.array("the replay setup")?;
+            if !(PLAIN_FORMAT_VERSION..=ZONE_FORMAT_VERSION).contains(&layout) || setup > 7 {
+                return Err(ReplayError::BadSetup);
+            }
+            let cast = reader.u64("the cast digest")?;
+            (
+                layout,
+                Some(Identity {
+                    configured: setup & 1 != 0,
+                    lock_on_level: setup & 2 != 0,
+                    exact_timing: setup & 4 != 0,
+                    cast,
+                    tuning: Vec::new(),
+                }),
+            )
+        } else {
+            (version, None)
+        };
         let commands = match version {
             PLAIN_FORMAT_VERSION => Vec::new(),
             COMMANDS_FORMAT_VERSION => read_commands(&mut reader, ticks, false)?,
             _ => read_commands(&mut reader, ticks, true)?,
         };
+        if let Some(identity) = &mut identity {
+            identity.tuning = read_tuning(&mut reader, &commands)?;
+        }
         let flags = match version {
             FLAGS_FORMAT_VERSION => read_flags(&mut reader, false)?,
-            FORMAT_VERSION => read_flags(&mut reader, true)?,
+            ZONE_FORMAT_VERSION => read_flags(&mut reader, true)?,
             _ => Vec::new(),
         };
-        let start = if version == FORMAT_VERSION { Some(read_start(&mut reader)?) } else { None };
+        let start = if version == ZONE_FORMAT_VERSION { Some(read_start(&mut reader)?) } else { None };
         validate_body(reader.0, ticks)?;
 
         let config = SimConfig { seed, max_actors, step_budget, ..SimConfig::default() };
@@ -579,6 +646,7 @@ impl Replay {
             scenario: scenario.to_owned(),
             config,
             tables_hash,
+            identity,
             ticks,
             commands,
             flags,
@@ -594,12 +662,13 @@ impl Replay {
         let mut out = Vec::with_capacity(HEADER_LEN + self.scenario.len() + self.body.len() + DIGEST_LEN);
         out.extend_from_slice(&MAGIC);
         let version = match (self.start.is_some(), self.flags.is_empty(), self.commands.is_empty()) {
-            (true, _, _) => FORMAT_VERSION,
+            (true, _, _) => ZONE_FORMAT_VERSION,
             (false, false, _) => FLAGS_FORMAT_VERSION,
             (false, true, false) => COMMANDS_FORMAT_VERSION,
             (false, true, true) => PLAIN_FORMAT_VERSION,
         };
-        out.extend_from_slice(&version.to_le_bytes());
+        let format = if self.identity.is_some() { FORMAT_VERSION } else { version };
+        out.extend_from_slice(&format.to_le_bytes());
         out.extend_from_slice(&TickActions::LAYOUT_VERSION.to_le_bytes());
         out.extend_from_slice(&self.config.seed.to_le_bytes());
         out.extend_from_slice(&self.config.max_actors.to_le_bytes());
@@ -610,10 +679,24 @@ impl Replay {
         // At most MAX_NAME_LEN: every way in checks the name.
         out.push(self.scenario.len() as u8);
         out.extend_from_slice(self.scenario.as_bytes());
+        if let Some(identity) = &self.identity {
+            out.extend_from_slice(&version.to_le_bytes());
+            out.push(
+                u8::from(identity.configured)
+                    | (u8::from(identity.lock_on_level) << 1)
+                    | (u8::from(identity.exact_timing) << 2),
+            );
+            out.extend_from_slice(&identity.cast.to_le_bytes());
+        }
         if version != PLAIN_FORMAT_VERSION {
             out.extend_from_slice(&(self.commands.len() as u32).to_le_bytes());
             for &(tick, command) in &self.commands {
                 write_command(&mut out, tick, command);
+            }
+        }
+        if let Some(identity) = &self.identity {
+            for digest in &identity.tuning {
+                out.extend_from_slice(&digest.to_le_bytes());
             }
         }
         if version >= FLAGS_FORMAT_VERSION {
@@ -648,6 +731,27 @@ impl Replay {
     #[must_use]
     pub fn config(&self) -> SimConfig {
         self.config
+    }
+
+    /// Only a verified plain run can migrate to new tables in the headless runner.
+    /// Legacy files cannot establish this after a mismatch.
+    #[must_use]
+    pub fn recorded_plain(&self) -> bool {
+        self.identity.as_ref().is_some_and(|identity| !identity.configured)
+    }
+
+    /// Whether LockOn records the resolved binding level. Legacy files and scripts use pulses.
+    #[must_use]
+    pub fn lock_on_level(&self) -> bool {
+        self.identity.as_ref().is_some_and(|identity| identity.lock_on_level)
+    }
+
+    /// Whether rises, rotational sweeps and path segment checks use the corrected rules.
+    /// Versions 1–4 retain the original step timing and path segment tests for playback
+    /// and continuation. Walking an existing route also retains the old search budget rules.
+    #[must_use]
+    pub fn exact_timing(&self) -> bool {
+        self.identity.as_ref().is_some_and(|identity| identity.exact_timing)
     }
 
     /// The hash of the move data it was recorded against.
@@ -709,6 +813,7 @@ impl Replay {
     /// | 4 | the ticks it adds |
     /// | 4 | the commands it adds |
     /// | 9 each | a command, as the file holds one, at its tick in the whole run |
+    /// | 8 each | version 5 only: one digest per added setting command |
     /// | … | the added ticks' runs, as the file's body holds them |
     ///
     /// Its runs are canonical among themselves; the first may carry on the recording's last, and adding it
@@ -732,6 +837,12 @@ impl Replay {
         out.extend_from_slice(&(added.len() as u32).to_le_bytes());
         for &(tick, command) in added {
             write_command(&mut out, tick, command);
+        }
+        if let Some(identity) = &self.identity {
+            let count = added.iter().filter(|(_, command)| command.selects_tuning()).count();
+            for digest in &identity.tuning[identity.tuning.len() - count..] {
+                out.extend_from_slice(&digest.to_le_bytes());
+            }
         }
         // Past the runs that end by `from`, then what's left of the one it falls in, then the rest as they are.
         let mut rest = &self.body[..];
@@ -780,6 +891,7 @@ impl Recorder {
             scenario: scenario.to_owned(),
             config,
             tables_hash,
+            identity: None,
             ticks: 0,
             commands: Vec::with_capacity(COMMANDS_RESERVED),
             flags: Vec::new(),
@@ -813,7 +925,18 @@ impl Recorder {
     }
 
     /// Adds a command before the next tick: with no heap for a recording's first 64.
+    /// A resumed version 5 file uses shipped settings here. A running simulation
+    /// records its own settings through the higher-level recording interface.
     pub fn command(&mut self, command: ReplayCommand) {
+        self.command_from(command, None);
+    }
+
+    pub(super) fn command_from(&mut self, command: ReplayCommand, sim: Option<&Simulation>) {
+        if let Some(identity) = &mut self.replay.identity
+            && let Some(digest) = command.tuning(sim)
+        {
+            identity.tuning.push(digest);
+        }
         self.replay.commands.push((self.replay.ticks, command));
     }
 
@@ -834,9 +957,28 @@ impl Recorder {
         Ok(())
     }
 
-    /// Stamps the recording with the move data's hash, once its world is set up.
-    pub(crate) fn set_tables_hash(&mut self, tables_hash: u64) {
+    pub(super) fn record_exact_timing(&mut self) {
+        if let Some(identity) = &mut self.replay.identity {
+            identity.exact_timing = true;
+        }
+    }
+
+    pub(super) fn record_lock_on_level(&mut self) {
+        if let Some(identity) = &mut self.replay.identity {
+            identity.lock_on_level = true;
+        }
+    }
+
+    /// Stamps the recording with its setup identity once its world is ready.
+    pub(super) fn set_identity(&mut self, tables_hash: u64, cast: u64, configured: bool) {
         self.replay.tables_hash = tables_hash;
+        self.replay.identity = Some(Identity {
+            configured,
+            lock_on_level: false,
+            exact_timing: false,
+            cast,
+            tuning: Vec::with_capacity(COMMANDS_RESERVED),
+        });
     }
 
     fn end_run(&mut self) {
@@ -912,8 +1054,13 @@ impl Recorder {
             .ok_or(ReplayError::TooManyTicks { count: u64::from(reached.ticks) + u64::from(added) })?;
         let count = reader.u32("the part's commands")?;
         let commands = read_command_list(&mut reader, count, reached.ticks, ticks)?;
+        let tuning =
+            if self.replay.identity.is_some() { read_tuning(&mut reader, &commands)? } else { Vec::new() };
         validate_body(reader.0, added)?;
 
+        if let Some(identity) = &mut self.replay.identity {
+            identity.tuning.extend(tuning);
+        }
         self.replay.ticks = ticks;
         self.replay.commands.extend(commands);
         let mut rest = reader.0;
@@ -965,6 +1112,28 @@ mod tests {
             assert!(!is_valid_name(name), "{name:?}");
         }
         assert!(!is_valid_name(&"a".repeat(MAX_NAME_LEN + 1)));
+    }
+
+    #[test]
+    fn exact_timing_is_independent_of_the_camera_and_setup_bits() {
+        for exact in [false, true] {
+            for level in [false, true] {
+                let mut recorder = Recorder::new("s", SimConfig::default(), 0).unwrap();
+                recorder.set_identity(1, 2, true);
+                if exact {
+                    recorder.record_exact_timing();
+                }
+                if level {
+                    recorder.record_lock_on_level();
+                }
+                recorder.push(&TickActions::NEUTRAL).unwrap();
+                let replay = recorder.finish();
+                let read = Replay::decode(&replay.encode()).unwrap();
+                assert_eq!(read, replay);
+                assert_eq!(read.exact_timing(), exact);
+                assert_eq!(read.lock_on_level(), level);
+            }
+        }
     }
 
     /// A return to a checkpoint (M3 B4) is a command of its own kind beside a timeline's, in the same

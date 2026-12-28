@@ -87,7 +87,7 @@ static TRAVERSAL: Cvar<bool> = Cvar::new(
     "combat.view_traversal",
     false,
     "The traversal view: ledge probes and candidates, climbing holds, grapple anchors and rays, and glide rays \
-     (M6 A20, A18). Needs a fight: `--record` or `--replay`.",
+     (M6 A20, A18). Needs a fight: `--arena --fight`, `--record` or `--replay`.",
 );
 
 /// The view's cvar, for the app's registry, beside [`crate::combat_views::CVARS`].

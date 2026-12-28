@@ -135,15 +135,34 @@ impl Arm {
             start = self.pushed_out(world, anchor, stats);
             line = classify(world, &self.sphere, &self.filter, start, goal, thin, stats);
         }
+        if line == Line::StartsInside {
+            // The anchor may be wedged in a gap narrower than the camera. Try a sweep from
+            // the last clear eye. On the first cut even that origin may be inside, so check
+            // the destination directly before accepting it.
+            if let Some(previous) = self.clear_of_everything(world, self.eye, stats) {
+                start = previous;
+                line = classify(world, &self.sphere, &self.filter, start, goal, thin, stats);
+            }
+            if line == Line::StartsInside {
+                let eye = self
+                    .clear_of_everything(world, goal, stats)
+                    .unwrap_or_else(|| self.slide(world, self.eye, goal, stats));
+                self.reset(eye, start, goal, 0.0);
+                return eye;
+            }
+        }
         let offset = goal - start;
         let length = offset.length();
         if length < NO_MOVE {
-            self.eye = start;
-            return start;
+            let eye = self
+                .clear_of_everything(world, start, stats)
+                .or_else(|| self.clear_of_everything(world, self.eye, stats))
+                .unwrap_or(start);
+            self.reset(eye, start, goal, 0.0);
+            return eye;
         }
         let direction = offset / length;
-        let patient =
-            self.thin_for < tuning.thin_patience && self.stuck_for < tuning.stuck_time * 0.5 && !snap;
+        let patient = self.thin_for < tuning.thin_patience && !self.walking_in(tuning) && !snap;
 
         match line {
             Line::Clear | Line::StartsInside => self.thin_for = 0.0,
@@ -156,18 +175,12 @@ impl Arm {
         let mut wanted = pull_for(line, length, patient);
 
         if snap {
-            self.pull.reset(wanted);
-            self.since_pulled = 0.0;
-            self.thin_for = 0.0;
-            self.stuck_for = 0.0;
-            self.gap.reset(Vec3::ZERO);
-            self.eye = start + direction * (length - wanted);
-            self.last_proposed = self.eye;
+            self.reset(start + direction * (length - wanted), start, goal, wanted);
         } else {
             if dt > 0.0 {
                 let (start_soon, goal_soon) = (
-                    start + (start - self.last_start) * (tuning.lead_time / dt),
-                    goal + (goal - self.last_goal) * (tuning.lead_time / dt),
+                    predict(start, self.last_start, tuning.lead_time, dt),
+                    predict(goal, self.last_goal, tuning.lead_time, dt),
                 );
                 let worth = start_soon.distance_squared(start) > WORTH_LEADING * WORTH_LEADING
                     || goal_soon.distance_squared(goal) > WORTH_LEADING * WORTH_LEADING;
@@ -185,7 +198,7 @@ impl Arm {
             let mut aim = proposed + self.closed_gap(tuning, dt);
             // Slid as far as it goes, with its place round a corner: it comes round by the player's chest,
             // which sees its place, rather than wait to hop there.
-            if self.stuck_for >= tuning.stuck_time * 0.5
+            if self.walking_in(tuning)
                 && self.reach(world, self.eye, aim, stats) + NO_MOVE < self.eye.distance(aim)
             {
                 aim = self.eye + (start - self.eye).clamp_length_max(tuning.max_pull_speed * dt);
@@ -198,7 +211,7 @@ impl Arm {
                 0.0
             };
             self.eye = eye;
-            if self.stuck_for >= tuning.stuck_time && dt > 0.0 {
+            if self.stuck_for > 0.0 && self.stuck_for >= tuning.stuck_time && dt > 0.0 {
                 // To the eye's place, short of the near side of whatever's on the line.
                 let reach = match line {
                     Line::Thin { hit } | Line::Blocked { hit } => hit,
@@ -223,6 +236,22 @@ impl Arm {
         self.eye
     }
 
+    fn walking_in(&self, tuning: &CollisionTuning) -> bool {
+        self.stuck_for > 0.0 && self.stuck_for >= tuning.stuck_time * 0.5
+    }
+
+    fn reset(&mut self, eye: Vec3, start: Vec3, goal: Vec3, pull: f32) {
+        self.eye = eye;
+        self.last_proposed = eye;
+        self.last_start = start;
+        self.last_goal = goal;
+        self.pull.reset(pull);
+        self.gap.reset(Vec3::ZERO);
+        self.since_pulled = 0.0;
+        self.thin_for = 0.0;
+        self.stuck_for = 0.0;
+    }
+
     /// Where the eye stands, before anything moves the drawn pose off it.
     pub(crate) fn eye(&self) -> Vec3 {
         self.eye
@@ -244,10 +273,18 @@ impl Arm {
             return (hit.distance - SKIN).max(0.0);
         }
         let clear = self.pushed_out(world, start, stats);
+        let corrected = end - clear;
+        let span = corrected.length();
+        if span < NO_MOVE {
+            return length;
+        }
         stats.casts += 1;
-        world
-            .cast_shape(&self.sphere, Pose::at(clear), direction, length, &self.filter)
-            .map_or(length, |hit| if hit.started_overlapping { 0.0 } else { (hit.distance - SKIN).max(0.0) })
+        let hit = world.cast_shape(&self.sphere, Pose::at(clear), corrected / span, span, &self.filter);
+        match hit {
+            None => length,
+            Some(hit) if hit.started_overlapping => 0.0,
+            Some(hit) => length * ((hit.distance - SKIN) / span).clamp(0.0, 1.0),
+        }
     }
 
     /// Moves the eye by a shake's offset, stopping short of anything in the way. The result isn't
@@ -280,6 +317,10 @@ impl Arm {
     /// the player's face goes out as soon as it can, as quickly as it came: it sees nothing from there, so
     /// there's nothing to keep steady.
     fn pull_toward(&mut self, wanted: f32, length: f32, tuning: &CollisionTuning, dt: f32) {
+        // A shorter arm cannot carry its old pull past the anchor, even during recovery.
+        if self.pull.value > length {
+            self.pull.reset(length);
+        }
         let now = self.pull.value;
         let coming_in = wanted >= now - 1e-3;
         self.since_pulled = if coming_in { 0.0 } else { self.since_pulled + dt };
@@ -295,6 +336,9 @@ impl Arm {
         let limit = tuning.max_pull_speed * dt;
         self.pull.value = now + (self.pull.value - now).clamp(-limit, limit);
         self.pull.velocity = self.pull.velocity.clamp(-tuning.max_pull_speed, tuning.max_pull_speed);
+        if !(0.0..=length).contains(&self.pull.value) {
+            self.pull.reset(self.pull.value.clamp(0.0, length));
+        }
         // A spring never quite arrives: below this, the arm is out.
         if self.pull.value <= NO_MOVE * 100.0 && goal <= 0.0 {
             self.pull.reset(0.0);
@@ -347,7 +391,12 @@ impl Arm {
 
     /// `at`, or the nearest place out of everything it overlaps, if a few pushes find one: walls can stand
     /// too close together for the eye's sphere to fit between them.
-    fn clear_of_everything(&self, world: &PhysicsWorld, at: Vec3, stats: &mut CameraStats) -> Option<Vec3> {
+    pub(super) fn clear_of_everything(
+        &self,
+        world: &PhysicsWorld,
+        at: Vec3,
+        stats: &mut CameraStats,
+    ) -> Option<Vec3> {
         let mut at = at;
         for _ in 0..PUSHES_OUT {
             stats.casts += 1;
@@ -374,14 +423,14 @@ pub(crate) struct TakeoverEye {
 }
 
 impl TakeoverEye {
-    /// Setting out from `eye`, which is clear: the arm's, as the takeover gets its first share of the view.
+    /// Setting out from a clear eye, either the arm's or a checked exact shot's.
     pub(crate) fn at(eye: Vec3) -> Self {
         Self { eye, gap: Follow::new(Vec3::ZERO), last_place: eye, stuck_for: 0.0 }
     }
 
     /// Whether the eye's on its place, which it needn't have been for a shot to be over.
     pub(crate) fn is_there(&self) -> bool {
-        self.eye == self.last_place
+        self.eye.distance_squared(self.last_place) < NO_MOVE * NO_MOVE
     }
 
     /// Where the eye goes this frame, for a shot or a blend that wants it at `goal`. With `snap` it goes
@@ -416,7 +465,9 @@ impl TakeoverEye {
         } else {
             0.0
         };
-        if self.stuck_for >= tuning.stuck_time
+        if self.stuck_for > 0.0
+            && self.stuck_for >= tuning.stuck_time
+            && dt > 0.0
             && let Some(clear) = clear
         {
             self.eye = clear;
@@ -441,6 +492,13 @@ fn closed_gap(spring: &mut Follow<Vec3>, gap: Vec3, tuning: &CollisionTuning, dt
     spring.value = gap - closed;
     spring.velocity = spring.velocity.clamp_length_max(tuning.max_pull_speed);
     spring.value
+}
+
+/// Discard predictions more than 32 metres ahead. A teleport or a subnormal interval
+/// gives no useful velocity estimate. Keep ordinary prediction in the original precision.
+fn predict(now: Vec3, previous: Vec3, lead_time: f32, dt: f32) -> Vec3 {
+    let travel = (now - previous) * (lead_time / dt);
+    if travel.length_squared() <= 32.0 * 32.0 { now + travel } else { now }
 }
 
 /// How much pull a line asks for. A thin occluder asks for none while there's patience left.
@@ -482,5 +540,108 @@ fn classify(
         Some(back) if back.started_overlapping => Line::Blocked { hit },
         Some(back) if reach - back.distance > thin_occluder => Line::Blocked { hit },
         _ => Line::Thin { hit },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CameraTuning;
+    use sapphire_physics::{ColliderId, StaticCollider, StaticShape};
+
+    const DT: f32 = 1.0 / 60.0;
+
+    fn boxes(parts: &[(Vec3, Vec3)]) -> PhysicsWorld {
+        let colliders = parts
+            .iter()
+            .enumerate()
+            .map(|(index, &(centre, half_extents))| StaticCollider {
+                id: ColliderId(index as u32),
+                pose: Pose::at(centre),
+                shape: StaticShape::Convex(Shape::Box { half_extents }),
+                memberships: Group::World.mask(),
+            })
+            .collect();
+        PhysicsWorld::new(colliders, 0).unwrap()
+    }
+
+    #[test]
+    fn a_short_arm_cannot_recover_behind_its_anchor_and_a_collapsed_cut_forgets_the_pull() {
+        let mut tuning = CameraTuning::default_tuning().collision;
+        tuning.stuck_time = 0.01;
+        let mut stats = CameraStats::default();
+        let mut arm = Arm::new(tuning.radius);
+        let wall = boxes(&[(Vec3::Z * 2.0, Vec3::ONE)]);
+        let far = Vec3::Z * 12.0;
+        let eye = arm.resolve(&wall, Vec3::ZERO, far, &tuning, DT, true, &mut stats);
+        assert!(eye.z > 0.0 && eye.z < 1.0);
+        let open = boxes(&[]);
+        let near = arm.resolve(&open, Vec3::ZERO, Vec3::Z * 4.0, &tuning, DT, false, &mut stats);
+        assert!((0.0..=4.0).contains(&near.z));
+        arm.resolve(&open, Vec3::ZERO, Vec3::ZERO, &tuning, DT, true, &mut stats);
+        assert_eq!(arm.last_goal, Vec3::ZERO);
+        assert_eq!(arm.resolve(&open, Vec3::ZERO, far, &tuning, DT, false, &mut stats), far);
+    }
+
+    #[test]
+    fn a_wedged_anchor_and_a_blocked_goal_leave_the_eye_clear() {
+        let mut tuning = CameraTuning::default_tuning().collision;
+        tuning.stuck_time = 0.01;
+        tuning.lead_time = 0.0;
+        let side = Vec3::X * (1.0 + tuning.radius * 0.5);
+        let goal = Vec3::Z * 5.0;
+        let world = boxes(&[(side, Vec3::ONE), (-side, Vec3::ONE), (goal, Vec3::ONE)]);
+        for cut in [true, false] {
+            let mut stats = CameraStats::default();
+            let mut arm = Arm::new(tuning.radius);
+            if !cut {
+                arm.resolve(&world, Vec3::Z * 2.0, Vec3::Z * 3.0, &tuning, DT, true, &mut stats);
+            }
+            let eye = arm.resolve(&world, Vec3::ZERO, goal, &tuning, DT, cut, &mut stats);
+            assert!(world.penetration(&arm.sphere, Pose::at(eye), &arm.filter).is_none(), "{eye}");
+        }
+    }
+
+    #[test]
+    fn a_zero_timeout_only_hops_on_a_real_gap() {
+        let mut tuning = CameraTuning::default_tuning().collision;
+        tuning.stuck_time = 0.0;
+        let mut stats = CameraStats::default();
+        let mut arm = Arm::new(tuning.radius);
+        let world = boxes(&[(Vec3::ZERO, Vec3::new(10.0, 10.0, 0.1))]);
+        let anchor = Vec3::Z;
+        let goal = Vec3::Z * 4.0;
+        arm.resolve(&world, anchor, goal, &tuning, DT, true, &mut stats);
+        let mut shot = TakeoverEye::at(goal);
+        for _ in 0..10 {
+            arm.resolve(&world, anchor, goal, &tuning, DT, false, &mut stats);
+            shot.step(&arm, &world, goal, &tuning, DT, false, &mut stats);
+        }
+        assert_eq!(stats.hops, 0);
+        arm.resolve(&world, -anchor, -goal, &tuning, DT, false, &mut stats);
+        assert_eq!(stats.hops, 1);
+        shot.step(&arm, &world, -goal, &tuning, DT, false, &mut stats);
+        assert_eq!(stats.hops, 2);
+    }
+
+    #[test]
+    fn a_sideways_push_still_casts_to_the_requested_endpoint() {
+        let mut stats = CameraStats::default();
+        let arm = Arm::new(0.2);
+        let wall = (Vec3::new(-1.02, 0.0, -1.0), Vec3::ONE);
+        let blocker = (Vec3::new(-0.1, 0.0, 4.8), Vec3::splat(0.04));
+        let reach = |world: &PhysicsWorld, stats: &mut CameraStats| {
+            arm.reach(world, Vec3::ZERO, Vec3::Z * 5.0, stats)
+        };
+        assert_eq!(reach(&boxes(&[wall]), &mut stats), 5.0);
+        assert!(reach(&boxes(&[wall, blocker]), &mut stats) < 4.7);
+    }
+
+    #[test]
+    fn prediction_ignores_a_teleport_or_an_unusable_time_interval() {
+        assert_eq!(predict(Vec3::Z, Vec3::ZERO, 0.25, 0.125), Vec3::Z * 3.0);
+        let far = Vec3::Z * 100.0;
+        assert_eq!(predict(far, Vec3::ZERO, 0.25, DT), far);
+        assert_eq!(predict(Vec3::Z, Vec3::ZERO, 0.25, f32::from_bits(1)), Vec3::Z);
     }
 }

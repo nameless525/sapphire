@@ -465,6 +465,7 @@ fn the_whole_walk_replays_to_the_win() {
     let player = combat.cast()[0];
     let mut neutral = |_: u64, _: &[ActorId]| TickActions::NEUTRAL;
     let (mut cutscenes, mut conversations, mut was_cutscene) = (0, 0, false);
+    let mut retried = false;
     while !matches!(game.flow().state(), FlowState::Victory { .. }) {
         let sim = combat.simulation();
         assert!(combat.ticks_left() != Some(0), "the file ended short of the win: {}", describe(sim, player));
@@ -475,11 +476,37 @@ fn the_whole_walk_replays_to_the_win() {
             conversations += 1;
             game.command(FlowCommand::DialogueEnded);
         }
+        if !retried
+            && let Some(saved) = game.progress()
+            && saved.start.cleared.len() == 3
+            && combat
+                .simulation()
+                .zone()
+                .unwrap()
+                .encounters()
+                .iter()
+                .any(|encounter| encounter.phase() == EncounterPhase::Running)
+        {
+            assert_eq!(saved.start.checkpoint.as_deref(), Some("court"));
+            let start =
+                saved.run_start(flow().zone, &[Name::new("met_guide"), Name::new("ward_lit")]).unwrap();
+            let retry = Combat::new(&CombatOption::Run {
+                scenario: flow().scenario,
+                start,
+                script: None,
+                keep: None,
+            })
+            .unwrap();
+            assert_eq!(retry.zone_start().as_ref(), Some(&saved.start));
+            assert_eq!(retry.simulation().flags().get(Name::new("met_guide")), 1);
+            retried = true;
+        }
         let cutscene = matches!(game.flow().state(), FlowState::Cutscene { .. });
         cutscenes += u32::from(cutscene && !was_cutscene);
         was_cutscene = cutscene;
     }
     let sim = combat.simulation();
+    assert!(retried, "the terrace attempt has a retry point");
     assert!(cutscenes >= 1, "the court's gate among them, watched");
     // The file applies the guide's answer right after the step the gate ended on, before the flow looks: the
     // beat's `unless met_guide` then passes the conversation by, and the choice stands as the file made it.

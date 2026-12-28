@@ -411,10 +411,12 @@ impl Clearing {
             self.lean.update(0.0, tuning.half_life, dt);
             return;
         }
-        self.lean.update(self.lean_goal, tuning.half_life, dt);
         if held {
             self.goal = None;
+        } else {
+            self.lean_goal = 0.0;
         }
+        self.lean.update(self.lean_goal, tuning.half_life, dt);
         self.since_check += dt;
         if self.since_check < tuning.check_every - ON_TIME {
             return;

@@ -312,3 +312,52 @@ fn a_trip_brings_the_zones_encounters_and_checkpoints() {
     assert_eq!(ground.encounters()[0].phase(), EncounterPhase::Running);
     assert_eq!(ground.stats().encounters_started, 2);
 }
+
+#[test]
+fn reentering_the_same_zone_abandons_the_fight_without_clearing_it() {
+    let (mut sim, cast) = started();
+    let player = cast[0];
+    sim.enter_zone(GROUND_START, player).expect("ground");
+    let yard = Place { position: Vec3::new(9.0, 0.0, 10.0), yaw: 0.0 };
+    sim.teleport(player, yard).expect("standing");
+    neutral(&mut sim, 1);
+    assert_eq!(sim.zone().expect("ground").encounters()[0].phase(), EncounterPhase::Running);
+
+    for steps in [32, 1] {
+        sim.enter_zone(GROUND_START, player).expect("again");
+        neutral(&mut sim, steps);
+        let ground = sim.zone().expect("ground");
+        assert_eq!(ground.zone_start().cleared, []);
+        assert_eq!(ground.encounters()[0].phase(), EncounterPhase::Waiting);
+        assert_eq!(sim.actors().len(), 1);
+    }
+
+    sim.teleport(player, yard).expect("standing");
+    neutral(&mut sim, 1);
+    let ground = sim.zone().expect("ground");
+    assert_eq!(ground.stats().encounters_started, 2);
+    assert_eq!(ground.encounters()[0].waves_begun(), 1);
+}
+
+#[test]
+fn the_hub_checksum_keeps_progress_on_the_shelved_ground() {
+    let trip = |position| {
+        let (mut sim, cast) = started();
+        let player = cast[0];
+        sim.enter_zone(GROUND_START, player).unwrap();
+        sim.teleport(player, Place { position, yaw: 0.0 }).unwrap();
+        neutral(&mut sim, 1);
+        sim.enter_zone(HUB_START, player).unwrap();
+        neutral(&mut sim, 60);
+        let hub = sim.checksum();
+        sim.enter_zone(GROUND_START, player).unwrap();
+        (hub, sim.checksum())
+    };
+    let untouched = trip(Vec3::new(1.0, 0.0, 1.0));
+    for position in [Vec3::new(-6.0, 0.0, -20.0), Vec3::new(9.0, 0.0, 10.0)] {
+        let visited = trip(position);
+        assert_eq!(visited, trip(position));
+        assert_ne!(visited.0, untouched.0, "in the hub");
+        assert_ne!(visited.1, untouched.1, "back on the ground");
+    }
+}

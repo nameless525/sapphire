@@ -375,6 +375,56 @@ fn a_part_far_behind_a_triangle_is_let_by() {
     assert!((states[0].position[1] - 0.05).abs() < 0.007, "{:?}", states[0]);
 }
 
+/// A part beside a thin wall is behind the wall's other side, and one on a ridge's slope behind the other slope. Neither is
+/// in the ground, so nothing moves it over.
+#[test]
+fn a_part_beside_a_thin_wall_is_not_pulled_through_it() {
+    // A block under the line, 2 m to either side of z = 0.
+    let block = |line: &[[f32; 2]]| -> Vec<Piece> {
+        let quad = |from: [f32; 2], to: [f32; 2], z: [f32; 2]| {
+            let [a, b, c, d] =
+                [(from, z[0]), (from, z[1]), (to, z[1]), (to, z[0])].map(|([x, y], z)| [x, y, z]);
+            [[a, b, c], [a, c, d]]
+        };
+        let strips = [[-2.0, -0.5], [-0.5, 0.5], [0.5, 2.0]];
+        line.windows(2)
+            .flat_map(|ends| strips.map(|z| quad(ends[0], ends[1], z)))
+            .flatten()
+            .map(|corners| piece(SHAPE_TRIANGLE, corners.as_flattened()))
+            .collect()
+    };
+    let wall = |thick: f32| {
+        let x = 0.5 * thick;
+        block(&[[-2.0, 0.0], [-x, 0.0], [-x, 0.5], [x, 0.5], [x, 0.0], [2.0, 0.0]])
+    };
+    let ridge = block(&[[-2.0, -2.0], [0.0, 0.0], [2.0, -2.0]]);
+    let left = block(&[[0.0, 0.0], [0.0, 0.5]]);
+    let right = block(&[[0.0, 0.5], [0.0, 0.0]]);
+    let still = FigureStep { gravity: [0.0; 3], ..STEP };
+    // Each just clear of what's beside it.
+    for (name, ground, [x, y]) in [
+        ("a 2 cm wall", wall(0.02), [-0.061, 0.25]),
+        ("a 5 cm wall", wall(0.05), [-0.076, 0.25]),
+        ("a sheet of two sides", [left.clone(), right.clone()].concat(), [-0.051, 0.25]),
+        ("a sheet of two sides, the far one first", [right, left].concat(), [-0.051, 0.25]),
+        ("a ridge", ridge, [-0.1, -0.02]),
+    ] {
+        for z in [-0.4, 0.0, 0.1, 0.45] {
+            let (world, alone) = (world(), [Part { size: [0.05, 0.0, 0.0], shape: SHAPE_SPHERE, ..LIMB }]);
+            let mut states = lying(0.0);
+            states[0] = PartState { position: [x, y, z], rotation: UPRIGHT, ..PartState::default() };
+            assert_eq!(world.figure(&figure(&alone, &[]), &states[..1]), Status::OK);
+            assert_eq!(world.ground(&ground), Status::OK);
+            assert_eq!(world.start(&figure(&alone, &[]), &states[..1]), Status::OK);
+            for _ in 0..30 {
+                assert_eq!(world.move_figure(&still, &mut states).0, Status::OK);
+            }
+            let moved = distance(states[0].position, [x, y, z]);
+            assert!(moved < 0.002, "{name} at {z}: it moved {moved} m to {:?}", states[0].position);
+        }
+    }
+}
+
 /// Four corners in the ground are put right as one would be: together they don't send the part up out of it.
 #[test]
 fn a_part_put_right_does_not_hop() {

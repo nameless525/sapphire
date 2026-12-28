@@ -5,6 +5,7 @@
 //
 // - A round shape's stop goes on to where the two touch, by Jolt's closest points (Met::Touches).
 // - A sharp box's normal and distance come from the directions that can part it from what it met (BoxMeets).
+// - Cores that all but touch, and any core and a box, get their nearest points by formula (closest.h).
 // - A core that goes through the ground leaves by the side its centre is on, and one in a box by the nearest face
 //   (Inside).
 // - A triangle or a box much wider than what moves gives Jolt only its piece near the body (wide.h, CutBox). An overlap
@@ -17,6 +18,7 @@
 
 #include "library.h"
 
+#include "closest.h"
 #include "field.h"
 #include "wide.h"
 
@@ -52,6 +54,7 @@
 #include <cstddef>
 #include <cstring>
 #include <new>
+#include <optional>
 
 using namespace JPH;
 
@@ -684,57 +687,8 @@ bool Corners(const Pair &pair, const SubShapeID &part, DVec3Arg origin, DVec3 (&
 // Cores this near are in one place.
 constexpr float cSame = 1.0e-6f;
 
-// Whether a round shape's core, from `end` to `-end`, goes through a triangle. In double, since Jolt's search takes cores
-// a few ten-thousandths of the shapes' size apart for ones that do.
-bool Crosses(Vec3Arg end, const DVec3 (&corners)[3])
-{
-    auto [a, b, c] = corners;
-    DVec3 normal = (b - a).Cross(c - a), one(end), other(-end);
-    double from = normal.Dot(one - a), to = normal.Dot(other - a);
-    if (from * to > 0.0 || from == to)
-        return false;
-    DVec3 through = one + from / (from - to) * (other - one);
-    auto inside = [&](DVec3Arg p, DVec3Arg q) { return (q - p).Cross(through - p).Dot(normal) >= 0.0; };
-    return inside(a, b) && inside(b, c) && inside(c, a);
-}
-
-// Whether that core, round `at`, meets a box.
-bool Crosses(Vec3Arg end, DVec3Arg at, DVec3Arg half)
-{
-    double from = -1.0, to = 1.0;
-    for (int axis = 0; axis < 3; ++axis)
-        if (double way = double(end[axis]); way != 0.0)
-        {
-            double t0 = (-half[axis] - at[axis]) / way, t1 = (half[axis] - at[axis]) / way;
-            from = max(from, min(t0, t1));
-            to = min(to, max(t0, t1));
-        }
-        else if (std::abs(at[axis]) > half[axis])
-            return false;
-    return from <= to;
-}
-
-// The part of a round shape's core within `room` of a point along each axis, from there. False if none is.
-bool CoreNear(Vec3Arg end, DVec3Arg point, double room, StaticArray<Vec3, 2> &out)
-{
-    DVec3 one = DVec3(end) - point, way = -2.0 * DVec3(end);
-    double from = 0.0, to = 1.0;
-    for (int axis = 0; axis < 3; ++axis)
-        if (way[axis] != 0.0)
-        {
-            double t0 = (-room - one[axis]) / way[axis], t1 = (room - one[axis]) / way[axis];
-            from = max(from, min(t0, t1));
-            to = min(to, max(t0, t1));
-        }
-        else if (std::abs(one[axis]) > room)
-            return false;
-    if (from > to)
-        return false;
-    out.clear();
-    out.push_back(Vec3(one + from * way));
-    out.push_back(Vec3(one + to * way));
-    return true;
-}
+// Nearer than this, what Jolt's search is off by along two cores turns the way from one to the other by a degree and more.
+constexpr float cNearCores = 1.0e-2f;
 
 // Whether a box is too wide for Jolt's cast, as a triangle is.
 bool IsWideBox(const Shape *shape)
@@ -776,9 +730,9 @@ bool Overlaps(const Pair &pair, bool depth, Overlap &out)
     return true;
 }
 
-// How far two shapes are apart where the round one's centre is at `at`, and the way into the target, by Jolt's search for
-// the nearest points of their cores. Its origin is that centre, where single precision is finest, and a triangle's corners
-// are as the caller gave them. False if the cores meet.
+// How far two shapes are apart where the moving one's centre is at `at`, and the way into the target: by Jolt's search for
+// the nearest points of their cores, or by formula where that goes wrong. Its origin is that centre, where single precision
+// is finest, and a triangle's corners are as the caller gave them. False if the cores meet.
 bool Apart(const Pair &pair, const SubShapeID &part, DVec3Arg at, Vec3Arg guess, float &gap, Overlap &out)
 {
     Supported moving(pair.moving);
@@ -788,40 +742,11 @@ bool Apart(const Pair &pair, const SubShapeID &part, DVec3Arg at, Vec3Arg guess,
     GJKClosestPoint search;
     Vec3 end = pair.start.Multiply3x3(Core(pair.moving));
     double reach = double(end.Length() + moving.without->GetConvexRadius());
+    std::optional<Closest> nearest; // in place of Jolt's
     if (pair.target->GetSubType() == EShapeSubType::Box)
     {
-        DVec3 half(static_cast<const BoxShape *>(pair.target)->GetHalfExtent());
-        if (Crosses(end, at, half))
-            return false;
-        for (double room = 2.0 * reach + 1.0;; room *= 8.0)
-        {
-            AABox piece;
-            bool whole = CutBox(pair.target, at, room, piece);
-            if (piece.IsValid())
-            {
-                into = guess;
-                search.GetClosestPoints(core, piece, cSame, FLT_MAX, into, on_moving, on_target);
-                // The search stops once the distance gets no better, with the way there off by a few ten-thousandths still:
-                // too much for one that slides along a face. From a point of the core it's plain, and where the core
-                // leans over a face, that's an end of it.
-                apart = FLT_MAX;
-                for (Vec3 point : { on_moving, end, -end })
-                {
-                    DVec3 on = at + DVec3(point), nearest = DVec3::sMax(-half, DVec3::sMin(half, on));
-                    Vec3 way(nearest - on);
-                    if (float length = way.Length(); length < apart)
-                    {
-                        apart = length;
-                        into = way;
-                        on_target = Vec3(nearest - at);
-                    }
-                }
-            }
-            if (whole || (piece.IsValid() && double(end.Length() + apart) <= room))
-                break;
-        }
-        if (!(apart > cSame))
-            return false;
+        // Always: where a core touches a box, Jolt's search can say they're centimetres apart.
+        nearest = ToBox(DVec3(end), -DVec3(end), -at, DVec3(static_cast<const BoxShape *>(pair.target)->GetHalfExtent()));
     }
     else if (pair.IsConvex())
     {
@@ -829,57 +754,45 @@ bool Apart(const Pair &pair, const SubShapeID &part, DVec3Arg at, Vec3Arg guess,
         radius = target.without->GetConvexRadius();
         TransformedConvexObject other(Mat44::sTranslation(Vec3(-at)), *target.without);
         apart = std::sqrt(search.GetClosestPoints(core, other, cSame, FLT_MAX, into, on_moving, on_target));
-        if (!(apart > cSame))
-            return false;
+        if (IsRound(pair.moving) && apart < cNearCores)
+        {
+            DVec3 along(Core(pair.target));
+            nearest = { DVec3(end), along - at };
+            nearest->TakeSegments(DVec3(end), -DVec3(end), along - at, -along - at);
+        }
     }
     else
     {
         DVec3 corners[3];
         if (!Corners(pair, part, at, corners))
             return false;
-        Piece piece { corners[0], corners[1], corners[2] };
-        StaticArray<Vec3, 9> seen;
-        // The nearest points of what's within `room` of `point`: nothing further off is nearer than `room` tells.
-        auto look = [&](const auto &shape, DVec3Arg point) {
-            seen.clear();
-            for (const DVec3 &corner : piece)
-                seen.push_back(Vec3(corner - point));
-            into = guess;
-            apart = std::sqrt(search.GetClosestPoints(shape, PolygonConvexSupport(seen), cSame, FLT_MAX, into, on_moving, on_target));
-            on_target += Vec3(point);
-        };
-        on_target = Vec3::sZero();
-        if (!IsWide(Vec3(corners[0]), Vec3(corners[1]), Vec3(corners[2])))
-            look(core, DVec3::sZero());
-        else
-            for (double room = 2.0 * reach + 1.0;; room *= 8.0)
-            {
-                bool whole = CutTo(corners, DVec3::sReplicate(-room), DVec3::sReplicate(room), piece);
-                if (!piece.empty())
-                    look(core, DVec3::sZero());
-                if (whole || (!piece.empty() && double(end.Length() + apart) <= room))
-                    break;
-            }
-        if (!(apart > cSame))
+        for (double room = 2.0 * reach + 1.0;; room *= 8.0)
         {
-            if (Crosses(end, corners))
-                return false;
-            // Closer than the search tells at this size. It tells more of the little that's round where they nearly touch.
-            for (double room : { 0.05, 0.002 })
+            Piece piece { corners[0], corners[1], corners[2] };
+            bool whole = !IsWide(Vec3(corners[0]), Vec3(corners[1]), Vec3(corners[2])) || CutTo(corners, DVec3::sReplicate(-room), DVec3::sReplicate(room), piece);
+            StaticArray<Vec3, 9> seen;
+            for (const DVec3 &corner : piece)
+                seen.push_back(Vec3(corner));
+            if (!seen.empty())
             {
-                DVec3 point(on_target);
-                StaticArray<Vec3, 2> bit;
-                CutTo(corners, point - DVec3::sReplicate(room), point + DVec3::sReplicate(room), piece);
-                if (piece.empty() || !CoreNear(end, point, room, bit))
-                    return false;
-                look(PolygonConvexSupport(bit), point);
-                if (apart > cSame)
-                    break;
+                into = guess;
+                apart = std::sqrt(search.GetClosestPoints(core, PolygonConvexSupport(seen), cSame, FLT_MAX, into, on_moving, on_target));
             }
-            if (!(apart > cSame))
-                return false;
+            // Nothing further off than `room` is nearer than what's in it.
+            if (whole || (!seen.empty() && double(end.Length() + apart) <= room))
+                break;
         }
+        if (apart < cNearCores)
+            nearest = ToTriangle(DVec3(end), -DVec3(end), corners);
     }
+    if (nearest)
+    {
+        into = Vec3(nearest->Way());
+        apart = into.Length();
+        on_target = Vec3(nearest->other);
+    }
+    if (!(apart > cSame))
+        return false;
     gap = float(double(apart) - double(radius) - double(moving.without->GetConvexRadius()));
     out = { max(-gap, 0.0f), into / apart, at + DVec3(on_target - into * (radius / apart)) };
     return true;

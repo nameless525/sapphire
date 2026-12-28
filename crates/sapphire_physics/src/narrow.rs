@@ -100,6 +100,7 @@ mod tests {
     use glam::Quat;
 
     use super::*;
+    use crate::closest::segment_to_triangle;
     use crate::query::Selector;
     use crate::{
         ColliderId, Group, GroupMask, Penetration, PhysicsWorld, QueryFilter, StaticCollider, StaticShape,
@@ -287,6 +288,79 @@ mod tests {
     #[test]
     fn apart_is_no_contact() {
         assert!(contact(&cube(Vec3::ONE), &Pose::IDENTITY, &capsule(), &pose_at(9.0, 0.0, 0.0)).is_none());
+    }
+
+    /// A character that stands in a corner of something, its core on an edge or a hair off it, is pushed clear in one go,
+    /// and a cast from there says the same way out.
+    #[test]
+    fn a_core_a_hair_off_an_edge_is_pushed_clear() {
+        let mut state = 0x9e37_79b9_u32;
+        let mut range = move |low: f32, high: f32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            low + (high - low) * (state >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for (hair, longest) in [0.0, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2]
+            .into_iter()
+            .flat_map(|hair| [(hair, 0.9), (hair, 12.0), (hair, 60.0)])
+        {
+            for case in 0..600 {
+                // An edge along Z and what's under it: a box's, or a triangle's.
+                let half = Vec3::new(range(0.2, 1.5), range(0.2, 1.5), range(0.2, 1.5));
+                let (target, triangles, edge, middle) = if case % 2 == 0 {
+                    let corner = |k: usize| {
+                        half * Vec3::from_array(
+                            [0, 1, 2].map(|axis| if k >> axis & 1 == 0 { -1.0 } else { 1.0 }),
+                        )
+                    };
+                    let faces =
+                        [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
+                    let triangles = faces.map(|[a, b, c, d]| [[a, b, c], [a, c, d]].map(|t| t.map(corner)));
+                    let edge = Vec3::new(half.x, half.y, half.z * range(-0.8, 0.8));
+                    (StaticShape::Convex(cube(half)), triangles.concat(), edge, core::f32::consts::FRAC_PI_4)
+                } else {
+                    let corners =
+                        [Vec3::new(0.0, 0.0, -2.0), Vec3::new(0.0, 0.0, 2.0), Vec3::new(-2.0, 0.0, 0.0)];
+                    (triangle(corners), vec![corners], Vec3::Z * range(-1.5, 1.5), 0.0)
+                };
+                let (sine, cosine) = sapphire_math::det::sin_cos(middle + range(-0.7, 0.7));
+                let (out, across) = (Vec3::new(cosine, sine, 0.0), Vec3::new(-sine, cosine, 0.0));
+                let along = (across * range(-1.0, 1.0) + Vec3::Z * range(-0.6, 0.6)).normalize();
+                let half_height = longest * range(0.3, 1.0);
+                let mover = Shape::Capsule { half_height, radius: range(0.1, 0.5) };
+                let Shape::Capsule { radius, .. } = mover else { unreachable!() };
+                let turn = Vec3::Y.cross(along).extend(1.0 + along.y);
+                let place = Pose::new(
+                    edge + out * hair + along * half_height * range(-0.9, 0.9),
+                    sapphire_math::det::quat_normalize(Quat::from_vec4(turn)),
+                );
+                let what = format!("{hair} m off, case {case}: {mover:?} at {place:?} by {target:?}");
+
+                let (normal, depth, _) = contact_with(&target, &Pose::IDENTITY, &mover, &place)
+                    .unwrap_or_else(|| panic!("{what}: it says it's clear"));
+                let clear = (place.position + normal * depth).as_dvec3();
+                let end = (place.rotation * Vec3::Y * half_height).as_dvec3();
+                let left = triangles
+                    .iter()
+                    .map(|t| segment_to_triangle([clear + end, clear - end], t.map(|p| p.as_dvec3())))
+                    .map(|nearest| nearest.distance_squared().sqrt())
+                    .fold(f64::MAX, f64::min);
+                // To a tenth of a millimetre, and what the far end of a long one turns by in single precision.
+                let near = 1e-4 + 2e-6 * f64::from(half_height);
+                assert!(
+                    left > f64::from(radius) - near,
+                    "{what}: {left} m off, pushed {depth} along {normal}"
+                );
+                let hit =
+                    sweep_onto(&target, &Pose::IDENTITY, &mover, &place, Vec3::NEG_X, 1.0, SweepMode::Query)
+                        .unwrap_or_else(|| panic!("{what}: a cast from there met nothing"));
+                assert!(
+                    hit.overlapping && hit.distance == 0.0 && hit.normal.dot(normal) > 0.999,
+                    "{what}: a cast says {hit:?}, not {normal}"
+                );
+            }
+        }
     }
 
     #[test]

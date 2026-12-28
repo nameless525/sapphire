@@ -821,13 +821,13 @@ void ToMiddle(const Pair &pair, const SubShapeID &part, DVec3Arg at, Overlap &ou
         // By the box's own axes, as in `Apart`.
         Quat back = pair.turned.Conjugated();
         BoxTarget box { DVec3::sZero(), DVec3(static_cast<const BoxShape *>(pair.moving)->GetHalfExtent()) };
-        DVec3 middle = Turned(pair.turned, MiddleOfNearest(Turned(back, along - at), Turned(back, -along - at), Turned(back, out.core), box));
+        DVec3 middle = Turned(pair.turned, MiddleOfNearest(Turned(back, along - at), Turned(back, -along - at), Turned(back, out.core), box).of);
         out.point = at + middle - DVec3(out.into * Radius(pair.target));
         return;
     }
     if (end == DVec3::sZero())
         return;
-    auto on = [&](const auto &target) { return target.On(MiddleOfNearest(end, -end, out.core, target)); };
+    auto on = [&](const auto &target) { return MiddleOfNearest(end, -end, out.core, target).on; };
     if (pair.target->GetSubType() == EShapeSubType::Box)
         out.point = at + on(BoxTarget { -at, DVec3(static_cast<const BoxShape *>(pair.target)->GetHalfExtent()) });
     else if (pair.IsConvex())

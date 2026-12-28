@@ -93,33 +93,40 @@ struct TriangleTarget
     JPH::DVec3 corners[3], normal;
 };
 
-// The middle of what's nearest to `target` of the segment `a` to `b`, whose nearest point is about `nearest`: all that's as
-// far from it and to the same side, to within `cFlat`. By how far alone, a few centimetres past the target's end would still
-// count, or either side of where two capsules cross.
+// A point of a segment, and what of the target is as near as any to it.
+struct Touching
+{
+    JPH::DVec3 of, on;
+};
+
+// The middle of where the segment `a` to `b`, whose nearest point to `target` is about `nearest`, is as near as there. For
+// that the segment is moved until the two touch, and it's all of it that's then within `cFlat` of the target. Whichever of
+// two is moved to the other, that's the same stretch, to about `cFlat`: it ends where either of them does, and either side
+// of where they cross. By how much further each point's nearest is, it would be another one from each.
 template <class Target>
-JPH::DVec3 MiddleOfNearest(JPH::DVec3Arg a, JPH::DVec3Arg b, JPH::DVec3Arg nearest, const Target &target)
+Touching MiddleOfNearest(JPH::DVec3Arg a, JPH::DVec3Arg b, JPH::DVec3Arg nearest, const Target &target)
 {
     using namespace JPH;
     DVec3 way = b - a;
     double length_squared = way.LengthSq();
     if (length_squared == 0.0)
-        return a;
+        return { a, target.On(a) };
+    double least = std::clamp((nearest - a).Dot(way) / length_squared, 0.0, 1.0);
+    DVec3 from = a + least * way, moved = target.On(from) - from, start = a + moved, stop = b + moved;
     auto to_target = [&](double t) {
-        DVec3 point = a + t * way;
+        DVec3 point = start + t * way;
         return target.On(point) - point;
     };
-    double least = std::clamp((nearest - a).Dot(way) / length_squared, 0.0, 1.0);
-    DVec3 there = to_target(least);
     StaticArray<double, 9> cuts;
     target.Cuts([&](auto past) {
-        double from = past(a), to = past(b), cut = from / (from - to);
+        double here = past(start), there = past(stop), cut = here / (here - there);
         if (cut > 0.0 && cut < 1.0) // false for a plane it runs along
             cuts.push_back(cut);
     });
     // How far it goes toward one end: over whole regions at first, then part of one.
     auto until = [&](double end) {
         double in = least, out = end;
-        DVec3 in_off = DVec3::sZero(), out_off = to_target(end) - there;
+        DVec3 in_off = DVec3::sZero(), out_off = to_target(end);
         if (out_off.LengthSq() <= Square(cFlat))
             return end;
         for (;;)
@@ -130,7 +137,7 @@ JPH::DVec3 MiddleOfNearest(JPH::DVec3Arg a, JPH::DVec3Arg b, JPH::DVec3Arg neare
                     next = cut;
             if (next == end)
                 break;
-            DVec3 off = to_target(next) - there;
+            DVec3 off = to_target(next);
             if (off.LengthSq() > Square(cFlat))
             {
                 out = next, out_off = off;
@@ -144,7 +151,8 @@ JPH::DVec3 MiddleOfNearest(JPH::DVec3Arg a, JPH::DVec3Arg b, JPH::DVec3Arg neare
         double under = slope + std::sqrt(max(slope * slope + change.LengthSq() * left, 0.0));
         return in + (under > 0.0 ? min(left / under, 1.0) : 1.0) * (out - in);
     };
-    return a + 0.5 * (until(0.0) + until(1.0)) * way;
+    double middle = 0.5 * (until(0.0) + until(1.0));
+    return { a + middle * way, target.On(start + middle * way) };
 }
 
 // ---- Two flat faces

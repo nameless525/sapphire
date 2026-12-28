@@ -72,7 +72,7 @@ fn the_scripted_run_matches_this_architectures_checksum() {
     }
     // It moved as `CHECKSUM_AARCH64` did, and for the same reason.
     #[cfg(target_arch = "aarch64")]
-    assert_eq!(current, 0x7e22_3bf8_19d8_b9c8, "clearance sweep");
+    assert_eq!(current, 0x3421_97cf_fd41_0a2f, "clearance sweep");
     #[cfg(target_arch = "x86_64")]
     assert_eq!(current, 0x4605_12cf_cbf0_414f, "clearance sweep");
     match EXPECTED {

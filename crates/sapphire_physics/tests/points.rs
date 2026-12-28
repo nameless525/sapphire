@@ -134,3 +134,45 @@ fn the_point_goes_smoothly_from_the_middle_to_the_end_as_a_shape_leans() {
         }
     }
 }
+
+/// A sword that sweeps into a body and a body that runs onto the sword touch it at one place.
+#[test]
+fn the_point_is_the_same_whichever_of_two_shapes_is_swept() {
+    let capsule = |half_height, radius| Shape::Capsule { half_height, radius };
+    let boxed = |x, y, z| Shape::Box { half_extents: Vec3::new(x, y, z) };
+    let pairs = [
+        ("a weapon and a body", capsule(0.5, 0.12), capsule(0.55, 0.35)),
+        ("two bodies", capsule(0.55, 0.35), capsule(0.55, 0.35)),
+        ("a giant and a body", capsule(2.0, 1.0), capsule(0.55, 0.35)),
+        ("a body and a box it reaches past", capsule(0.55, 0.35), boxed(0.3, 0.4, 0.3)),
+        ("a box and a body", boxed(0.05, 0.5, 0.05), capsule(0.55, 0.35)),
+    ];
+    for (name, moving, still) in pairs {
+        for up in [0.0, 0.3, -0.3, 0.8] {
+            for step in 0..=500 {
+                let lean = 1e-4 * step as f32;
+                for turn in [
+                    quat_from_rotation_z(lean),
+                    quat_from_rotation_z(-lean),
+                    quat_from_rotation_x(lean),
+                    quat_from_rotation_z(-lean) * quat_from_rotation_x(0.5 * lean),
+                ] {
+                    let (here, there) =
+                        (Pose::new(Vec3::new(-3.0, 1.0 + up, 0.0), turn), Pose::at(Vec3::new(0.0, 1.0, 0.0)));
+                    let cast = |shape: Shape, from, target: Shape, at, way| {
+                        world(StaticShape::Convex(target), at)
+                            .cast_shape(&shape, from, way, 4.0, &ALL)
+                            .expect("it's in the way")
+                    };
+                    let one = cast(moving, here, still, there, Vec3::X);
+                    let other = cast(still, there, moving, here, Vec3::NEG_X);
+                    let apart = other.point + Vec3::X * other.distance - one.point;
+                    assert!(
+                        apart.length() <= 3e-3,
+                        "{name}, {up} up, turned {turn}: {one:?}, and the other way {other:?}"
+                    );
+                }
+            }
+        }
+    }
+}

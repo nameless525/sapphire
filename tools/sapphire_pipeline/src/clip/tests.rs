@@ -448,11 +448,43 @@ fn the_reconstruction_stays_within_the_stated_bound() {
     assert!(worst > 1e-5, "the test measured something: {worst}");
 }
 
+#[test]
+fn rest_rotations_compare_orientation_independently_of_length_and_sign() {
+    use super::source::{RigMismatch, joint_remap};
+    let mut joint = Joint { name: "root".into(), parent: None, rest: JointTransform::IDENTITY };
+    let shared = Skeleton::new(std::slice::from_ref(&joint));
+    for w in [1.001, -1.001] {
+        joint.rest.rotation[3] = w;
+        assert_eq!(joint_remap(std::slice::from_ref(&joint), &shared).unwrap(), [0]);
+    }
+    for invalid in [[0.0; 4], Quat::from_rotation_x(0.1).to_array()] {
+        joint.rest.rotation = invalid;
+        assert!(matches!(joint_remap(std::slice::from_ref(&joint), &shared), Err(RigMismatch::Rest { .. })));
+    }
+}
+
+#[test]
+fn a_half_turn_requires_its_full_angular_allowance_to_drop() {
+    let skeleton = chain(1);
+    let sampled = SampledClip {
+        name: "half-turn".into(),
+        rate: 60,
+        ticks: 2,
+        rotations: vec![(0, vec![Quat::from_xyzw(1.0, 0.0, 0.0, 0.0); 3])],
+        ..SampledClip::default()
+    };
+    for (distance, tracks) in [(0.30, 1), (0.31, 1), (0.32, 0)] {
+        let clip = cooked(&sampled, &skeleton, &ReductionError { distance, ..Default::default() });
+        assert_eq!(clip.rotations.len(), tracks, "{distance}");
+        read(&clip);
+    }
+}
+
 /// Sharing a rig goes by names alone, so a name two joints have says nothing: picking one would move
 /// the other's skin. It's an error wherever a joint being shared has one, and only there.
 #[test]
 fn a_name_two_joints_share_cant_share_a_rig() {
-    use super::source::{RigMismatch, joint_remap};
+    use super::source::{RigMismatch, joint_remap, joint_remap_cut};
 
     let joint = |name: &str, parent: Option<u16>, x: f32| Joint {
         name: name.to_owned(),
@@ -487,6 +519,16 @@ fn a_name_two_joints_share_cant_share_a_rig() {
     ];
     for (name, source, shared, expected) in rows {
         assert_eq!(joint_remap(source, &Skeleton::new(shared)), expected, "{name}");
+    }
+    let cut = ["part".to_owned()];
+    let root = Skeleton::new(&one[..1]);
+    assert_eq!(joint_remap_cut(&one, &root, &cut).unwrap(), [Some(0), None]);
+    let kept = Skeleton::new(&one);
+    for (source, shared) in [(&twins, &root), (&one, &kept), (&twins, &kept)] {
+        assert_eq!(
+            joint_remap_cut(source, shared, &cut),
+            Err(RigMismatch::AmbiguousName { joint: "part".into() })
+        );
     }
 }
 
@@ -953,6 +995,43 @@ fn root_motion_holds_its_bound_on_a_rig_modeled_off_the_origin() {
             let pose = sample_pose(clip, rig, f32::from(tick));
             let posed = Vec3::from(model_of(&pose, rig)[1].translation);
             assert!(turn.transform_point3(posed).distance(authored) <= allowed + error.distance);
+        }
+    }
+}
+
+#[test]
+fn a_reflected_root_keeps_its_authored_axes() {
+    for scale in [Vec3::ONE, Vec3::new(1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, -1.0)] {
+        let mut skeleton = chain(1);
+        skeleton.rest[0].scale = scale.to_array();
+        let rest = skeleton.to_cooked().unwrap();
+        let rig = Skeleton::read(&rest).unwrap();
+        let mut sampled = SampledClip {
+            name: "reflection".into(),
+            rate: 60,
+            ticks: 2,
+            translations: vec![],
+            rotations: vec![],
+            scales: vec![],
+            weights: vec![],
+            root: None,
+        };
+        lift_root(&mut sampled, &skeleton, 0, RootTranslation::Ground, RootRotation::Yaw).unwrap();
+        let lifted = &sampled.root.as_ref().unwrap().rotation;
+        for &rotation in lifted.iter().chain(&sampled.rotations[0].1) {
+            assert!(angle_between(rotation, Quat::IDENTITY) < 1e-5);
+        }
+        let reduced = cooked(&sampled, &skeleton, &ReductionError::default());
+        assert!(reduced.rotations.is_empty());
+        let bytes = read(&reduced);
+        let clip = Clip::read(&bytes).unwrap();
+        // A held identity still goes through the root track's rotation quantizer.
+        let packed = Quat::from_array(PackedRotation::encode(Quat::IDENTITY.to_array()).decode());
+        for tick in [0.0, 1.0, 2.0] {
+            let model = root_of(clip, tick) * model_of(&sample_pose(clip, rig, tick), rig)[0];
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                assert!(model.transform_vector3(axis).distance(packed * (axis * scale)) < 1e-5);
+            }
         }
     }
 }

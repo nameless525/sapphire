@@ -14,6 +14,8 @@ properties, which the export writes as its glTF extras:
 Back-face culling is the material's own setting: off, the slot is two-sided. A mesh's sidecar may bind a
 material document to a slot instead, and then the document wins."""
 
+import math
+
 import bpy
 from bpy.props import EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
 
@@ -40,10 +42,15 @@ class ExtrasError(Exception):
 
 
 def _numbers(key, value, count):
-    numbers = [float(number) for number in value]
+    try:
+        numbers = list(value)
+        if any(not math.isfinite(number) for number in numbers):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ExtrasError(f"{key} takes {count} finite numbers") from None
     if len(numbers) != count:
         raise ExtrasError(f"{key} takes {count} numbers, not {len(numbers)}")
-    return numbers
+    return [float(number) for number in numbers]
 
 
 def set_extras(material, *, shade_color=None, outline_color=None, character_shading=None, rim=None, rim_regions=None):
@@ -76,21 +83,38 @@ def remove_extra(material, key):
         del material[key]
 
 
-def extras(material):
-    """The extras `material` holds, as the export writes them."""
-    keys = ("shade_color", "outline_color", "character_shading", "rim", "rim_regions")
+def read_extra(material, key):
+    """Read one custom property, including ones edited outside the add-on."""
+    value = material[key]
+    if key in DEFAULTS:
+        return _numbers(key, value, len(DEFAULTS[key]))
+    if key == "rim":
+        if hasattr(value, "items") and all(
+            field in RIM_FIELDS and isinstance(number, (float, int)) and math.isfinite(number)
+            for field, number in value.items()
+        ):
+            return dict(value.items())
+        raise ExtrasError("rim needs named numeric fields")
+    try:
+        regions = [_numbers("a rim region", region, 3) for region in value]
+    except TypeError:
+        regions = []
+    if not 0 < len(regions) <= REGIONS:
+        raise ExtrasError(f"rim_regions takes 1 to {REGIONS} triples")
+    return regions
+
+
+def extras(material, invalid=None):
+    """The extras the material holds, as the export writes them."""
     found = {}
-    for key in keys:
-        if key not in material:
-            continue
-        value = material[key]
-        if hasattr(value, "to_dict"):
-            value = value.to_dict()
-        elif hasattr(value, "to_list"):
-            value = value.to_list()
-        else:
-            value = [list(region) for region in value]
-        found[key] = value
+    for key in (*DEFAULTS, "rim", "rim_regions"):
+        if key in material:
+            try:
+                found[key] = read_extra(material, key)
+            except ExtrasError as error:
+                if invalid is None:
+                    raise
+                invalid[key] = str(error)
     return found
 
 
@@ -213,6 +237,13 @@ class SAPPHIRE_PT_material(bpy.types.Panel):
         principled = material.node_tree.nodes.get("Principled BSDF") if material.node_tree else None
         if principled is not None:
             layout.prop(principled.inputs["Base Color"], "default_value", text="Base color")
+        invalid = {}
+        values = extras(material, invalid)
+        for key, message in invalid.items():
+            layout.label(text=message, icon="ERROR")
+            layout.operator("sapphire.extra_remove", text=f"Remove invalid {key}", icon="X").key = key
+        if invalid:
+            return
         for key, label in (("shade_color", "Shade color"), ("outline_color", "Outline color")):
             row = layout.row(align=True)
             if key in material:
@@ -229,7 +260,6 @@ class SAPPHIRE_PT_material(bpy.types.Panel):
                 box.prop(material, '["character_shading"]', index=index, text=label)
         else:
             layout.operator("sapphire.extra_add", text="Add character shading").key = "character_shading"
-        values = extras(material)
         box = layout.box()
         header = box.row()
         header.label(text="Rim")

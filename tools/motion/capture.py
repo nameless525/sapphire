@@ -17,6 +17,7 @@ committed file to what this writes.
     python3 tools/motion/capture.py          # checks the walk, writes nothing
     python3 tools/motion/capture.py --write  # writes tools/sapphire_pipeline/fixtures/bvh/synthetic_walk.bvh
 """
+import argparse
 import math
 import os
 import sys
@@ -157,7 +158,7 @@ def hips_at(t):
     return (0.0, 0.94 - 0.0275 * _cos(4.0 * PI * (phase - 0.05)), SPEED * t)
 
 
-def ankle_at(frame, side):
+def ankle_at(frame, side, slide=SLIDE):
     """Where a foot's ankle should be on `frame`, meters, and whether it's planted. The right foot runs half
     a stride behind the left."""
     t = frame / FPS
@@ -170,12 +171,12 @@ def ankle_at(frame, side):
     def plant(k):
         """Where stance `k` stands, with the injected slide's offset by the end of it."""
         z = SPEED * CYCLE * (k + shift) + STRIKE
-        return z, (SLIDE if side == 'Left' and k == 1 else 0.0)
+        return z, (slide if side == 'Left' and k == 1 else 0.0)
 
     if phase < STANCE:
         z, _ = plant(stride)
         if side == 'Left' and stride == 1:
-            z += SLIDE * _smooth((frame - INJECTED[0]) / (INJECTED[1] - INJECTED[0]))
+            z += slide * _smooth((frame - INJECTED[0]) / (INJECTED[1] - INJECTED[0]))
         return (x, ANKLE, z), True
     s = (phase - STANCE) / (1.0 - STANCE)
     start, slid = plant(stride)
@@ -301,13 +302,16 @@ def check():
 
 
 def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    parser.add_argument('--write', action='store_true', help='write the synthetic BVH fixture')
+    args = parser.parse_args(argv)
     problems = check()
     for problem in problems:
         print(problem)
     if problems:
         return 1
     text = bvh()
-    if '--write' in argv:
+    if args.write:
         os.makedirs(os.path.dirname(OUTPUT), exist_ok=True)
         with open(OUTPUT, 'w', encoding='utf-8', newline='\n') as f:
             f.write(text)

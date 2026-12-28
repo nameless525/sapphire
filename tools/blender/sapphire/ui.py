@@ -65,9 +65,9 @@ class SAPPHIRE_PT_foliage(_Sidebar, bpy.types.Panel):
             column.prop(settings, "count")
         picked = foliage.slots(settings)
         column.label(text="Slots: " + (", ".join(picked) if picked else "every slot"))
-        names = [slot.material.name for slot in obj.material_slots if slot.material is not None]
+        names = dict.fromkeys(slot.material.name for slot in obj.material_slots if slot.material is not None)
         # Slots picked before a material was renamed or removed stay listed, so they can be unpicked here.
-        names += [name for name in picked if name not in names]
+        names.update(dict.fromkeys(picked))
         if names:
             grid = column.grid_flow(columns=2, align=True)
             for name in names:

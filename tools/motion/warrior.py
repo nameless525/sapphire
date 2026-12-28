@@ -1,15 +1,18 @@
 """Author the warrior's contact poses. Run with --write to update the enemy's key-pose assets."""
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
 
-from guard_clearance import penalty as guard_clearance_penalty, floor_penalty, defeat_approach, swipe_approach
-import re
+from guard_clearance import (
+    check_approach, check_coverage, penalty as guard_clearance_penalty, floor_penalty, defeat_approach, swipe_approach,
+)
 import struct
 import uuid
 
+from frames import move_keys, move_set, ron_fields, ron_items
 from pose import (
     QI, add, cross, dot, forearm_twist, length, lerp, limb_vectors, mul, norm, qaxis,
     qinv, qmul, qnorm, qrot, reach_chain, reject, slerp, sub, to_euler, turn,
@@ -40,6 +43,8 @@ for side, suffix in (('Left', '.l'), ('Right', '.r')):
 
 def read_rig():
     data = (FOLDER / 'warrior.glb').read_bytes()
+    if hashlib.sha256(data).hexdigest() != '6710f40bc7f617151616839c7d99627f0c3ebe68d9537623dd53b441fa7f2ab0':
+        raise ValueError('warrior.glb changed. Recheck guard-cuff-sdf.npz and arm tracks per tools/motion/README.md.')
     json_size = struct.unpack_from('<I', data, 12)[0]
     nodes = json.loads(data[20:20 + json_size])['nodes']
     parents = {child: i for i, node in enumerate(nodes) for child in node.get('children', [])}
@@ -366,20 +371,26 @@ def nlerp(a, b, weight):
 
 def move_data(name):
     """Read the authored timing, root travel and blade capsules without writing the move set."""
-    source = (FOLDER / 'warrior.moves.ron').read_text()
-    body = re.search(r'name: "' + name + r'",\s+startup: (\d+),\s+active: (\d+),\s+recovery: (\d+),(.*?)(?=\n            \),)', source, re.S)
-    startup, active, recovery = (int(body[i]) for i in (1, 2, 3))
-    offsets = r'\(at: (\d+), offset: \(([^)]+)\)(?:, rotation: \(([^)]+)\))?\)'
-    root = [(0, (0, 0, 0))]
-    blade_pos, blade_rot = [], []
-    keys = re.search(r'root: \[(.*?)\]', body[4], re.S)
-    for tick, offset, _ in re.findall(offsets, keys[1]):
-        root.append((int(tick), tuple(float(v) / SCALE for v in offset.split(','))))
-    keys = re.search(r'name: "blade",\s+keys: \[(.*?)\]', body[4], re.S)
-    if keys:
-        for tick, offset, rotation in re.findall(offsets, keys[1]):
-            blade_pos.append((int(tick), tuple(float(v) for v in offset.split(','))))
-            blade_rot.append((int(tick), qnorm(tuple(float(v) for v in rotation.split(','))) if rotation else QI))
+    source = FOLDER / 'warrior.moves.ron'
+    _, moves = move_set(source)
+    try:
+        move = moves[f'"{name}"']
+        startup, active, recovery = (int(move[field]) for field in ('startup', 'active', 'recovery'))
+        motion = ron_fields(move['motion'])
+        root = [(0, (0, 0, 0))]
+        for tick, offset, _ in move_keys(motion['root']):
+            root.append((tick, tuple(v / SCALE for v in offset)))
+        blade_pos, blade_rot = [], []
+        for path in ron_items(motion.get('paths', '[]')):
+            fields = ron_fields(path)
+            if fields['name'] == '"blade"':
+                for tick, offset, rotation in move_keys(fields['keys']):
+                    blade_pos.append((tick, offset))
+                    blade_rot.append((tick, qnorm(rotation) if rotation else QI))
+        if active and not blade_pos:
+            raise ValueError('missing blade path')
+    except (KeyError, ValueError) as error:
+        raise ValueError(f'{source}: invalid move {name} ({error})') from error
     return startup, active, startup + active + recovery, root, blade_pos, blade_rot
 
 
@@ -1675,6 +1686,7 @@ def meet_attack_guard(poses, first, finish, handoff):
 
 def samples(name, make, shared_carry=True):
     ticks, build = make()
+    check_approach(name, ticks)
     poses = []
     right_arm = ('RightUpperArm', 'RightLowerArm', 'RightHand')
     movement_arm = None
@@ -1686,7 +1698,11 @@ def samples(name, make, shared_carry=True):
         # Hold the incoming carry across the toe catch, open through the
         # launch and lower the weapon to the shared down-to-rise pose.
         fall_arm = json.loads(Path(__file__).with_name('fall-carry-arm.json').read_text())
-        assert len(fall_arm) == ticks + 1
+        if len(fall_arm) != ticks + 1:
+            raise ValueError(f'fall-carry-arm.json is stale, expected ticks 0..{ticks}')
+    if name == 'swipe':
+        release = json.loads(Path(__file__).with_name('swipe-return-arm.json').read_text())
+        check_coverage('swipe-return-arm.json', release, 37, ticks)
     for tick in range(ticks + 1):
         pose = build(tick)
         previous = poses[-1] if poses else None
@@ -1741,7 +1757,6 @@ def samples(name, make, shared_carry=True):
         # Keep the released arm on the verified return after the legs have
         # settled into the same pose. Ease out of the earlier load first.
         arms = ('RightUpperArm', 'RightLowerArm', 'RightHand')
-        release = json.loads(Path(__file__).with_name('swipe-return-arm.json').read_text())
         for frame, turns in release.items():
             tick = int(frame)
             weight, = curve(tick, [(37,(0,)), (42,(1,))])

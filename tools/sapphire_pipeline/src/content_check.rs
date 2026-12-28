@@ -23,7 +23,7 @@ use sapphire_document::problem::{self, Problem};
 
 use crate::audit::{self, AuditError};
 use crate::check::{self, CheckError, Severity};
-use crate::cook::{self, Cook, CookOptions};
+use crate::cook::{self, Cook, CookError, CookOptions};
 use crate::refusal::{self, Refusal};
 
 /// The exit code of a `content-check` that ran and found problems: any other failure exits 1 (or, through
@@ -63,6 +63,27 @@ pub enum ContentCheckError {
     Missing(PathBuf),
     #[error("{} isn't under the source tree {}", .file.display(), .source_tree.display())]
     Outside { file: PathBuf, source_tree: PathBuf },
+    #[error(transparent)]
+    Cook(Box<CookError>),
+    #[error(transparent)]
+    Audit(Box<AuditError>),
+}
+
+/// A missing source dependency is a content problem. Reading back the scratch cook or
+/// accessing the cache can fail independently of the content.
+fn scratch_failure(error: &CookError, out: &Path) -> bool {
+    use crate::nav::NavBakeError;
+    use crate::zone::ZoneCookError;
+
+    match error {
+        CookError::Read { path, .. } => path.starts_with(out),
+        CookError::Write { .. } | CookError::Cache(_) => true,
+        CookError::Zone { source, .. } => matches!(
+            source.as_ref(),
+            ZoneCookError::Cache(_) | ZoneCookError::Navigation(NavBakeError::Cache(_))
+        ),
+        _ => false,
+    }
 }
 
 impl Checked {
@@ -123,6 +144,9 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
         &CookOptions { cook: options.cook, cache: options.cache, locked: options.locked, editor: false },
     );
     match cooked {
+        Err(error) if scratch_failure(&error, options.out) => {
+            return Err(ContentCheckError::Cook(Box::new(error)));
+        }
         Err(error) => {
             // Every refusal the record holds: a zone's navigation names each point it refuses (M6 T11).
             for refusal in Refusal::of_cook(&error).all() {
@@ -136,6 +160,15 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
             if let Err(error) =
                 audit::refusals(options.source, options.out, options.cook, options.cache, &report)
             {
+                let failed = match &error {
+                    AuditError::Read { path, .. } => path.starts_with(options.out),
+                    AuditError::Cache(_) | AuditError::Write { .. } => true,
+                    AuditError::Cook { source, .. } => scratch_failure(source, options.out),
+                    _ => false,
+                };
+                if failed {
+                    return Err(ContentCheckError::Audit(Box::new(error)));
+                }
                 let (document, message) = match &error {
                     AuditError::Invalid { path, why } => (path.as_path(), why.clone()),
                     _ => (options.source, refusal::chain(&error)),

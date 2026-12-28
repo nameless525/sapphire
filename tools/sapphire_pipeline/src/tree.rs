@@ -330,6 +330,8 @@ pub enum TreeError {
     Document { path: PathBuf, source: Box<DocumentError> },
     #[error("{path}: {why}")]
     Spec { path: PathBuf, why: String },
+    #[error("{name}: {why}")]
+    Model { name: String, why: String },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

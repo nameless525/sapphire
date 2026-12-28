@@ -134,8 +134,15 @@ use crate::keypose;
 /// 6: root motion's turn holds its bound on a rig off the origin, and a joint named by a name two joints
 /// share is an error, where it took the first.
 /// 7: contacts, events and the report, in a version 2 clip (M6 A1).
-/// 8: root yaw accounts for animated offsets from the rotation axis.
-pub const COOKER: Stage = Stage { name: "sclip", version: 8 };
+/// 8: preserve signed scales on root extraction and place the hips under their animated parent.
+/// 9: foot locking on splayed, folded and root legs.
+/// 10: check dropped joint names before discarding a shared clip's tracks.
+/// 11: mirror stretch along the reflected rest axes.
+/// 12: compare normalized rest rotations and use full-range angular error for large turns.
+/// 13: refuse singular parent transforms before converting authored translations.
+/// 14: root yaw accounts for animated offsets from the rotation axis.
+/// 15: contact and ground travel ignore soles far below the rest plane.
+pub const COOKER: Stage = Stage { name: "sclip", version: 15 };
 
 /// The `.sskel` writer. Bump its version whenever it changes output for the same import.
 pub const SKELETON_COOKER: Stage = Stage { name: "sskel", version: 1 };
@@ -359,7 +366,7 @@ pub enum ClipCookError {
     #[error("the sidecar's `clips` settings are for glTF and FBX; {importer} sources don't cook clips")]
     ClipsUnsupported { importer: &'static str },
     #[error(
-        "the sidecar's clip settings are out of range: a rate from 1 to {MAX_RATE}, errors at least 0, \
+        "the sidecar's clip settings are out of range: a rate from 1 to {MAX_RATE}, finite errors at least 0, \
          a retarget's scale above 0, contact thresholds above 0, event names of 1 to 32 printable bytes"
     )]
     Settings,
@@ -484,6 +491,16 @@ pub(crate) fn rest_model(skeleton: &Skeleton) -> Vec<Affine3> {
     model
 }
 
+/// A singular parent has no local space to place a model point in.
+pub(crate) fn checked_inverse(transform: Affine3) -> Option<Affine3> {
+    let determinant = transform.matrix3.determinant();
+    if !determinant.is_finite() || determinant == 0.0 {
+        return None;
+    }
+    let inverse = transform.inverse();
+    inverse.is_finite().then_some(inverse)
+}
+
 /// Why a root bone's motion can't be lifted.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error(
@@ -532,6 +549,7 @@ pub fn lift_root(
         models.push(parent * local(sampled, index, tick));
     }
 
+    let scales = sampled.scales.iter().find(|(id, _)| *id == joint);
     let (_, first_rotation, first_position) = models[0].to_scale_rotation_translation();
     let mut root_translation = Vec::with_capacity(count);
     let mut root_rotation = Vec::with_capacity(count);
@@ -551,7 +569,15 @@ pub fn lift_root(
             RootTranslation::All => moved,
         };
         let root = Affine3::from_rotation_translation(turn, lifted);
-        let residual = parents[tick].inverse() * root.inverse() * models[tick];
+        let mut residual =
+            checked_inverse(parents[tick]).ok_or(RootLiftError)? * root.inverse() * models[tick];
+        // Decomposition puts a reflection on X. The clip keeps the original signed scales,
+        // so remove their signs first or the compensating half turn would play on top.
+        let scale = scales.map_or_else(|| Vec3::from(skeleton.rest[index].scale), |(_, track)| track[tick]);
+        let signs = scale.signum();
+        residual.matrix3.x_axis *= signs.x;
+        residual.matrix3.y_axis *= signs.y;
+        residual.matrix3.z_axis *= signs.z;
         let (_, kept_rotation, kept_translation) = residual.to_scale_rotation_translation();
         root_translation.push(lifted);
         root_rotation.push(turn);
@@ -641,8 +667,8 @@ fn angle(a: [f32; 4], b: [f32; 4]) -> f32 {
     let dot: f32 = a.iter().zip(&b).map(|(a, b)| a * b).sum();
     let sign = if dot < 0.0 { -1.0 } else { 1.0 };
     let chord = a.iter().zip(&b).map(|(a, b)| (a - b * sign) * (a - b * sign)).sum::<f32>().sqrt();
-    // 4·asin(c/2), to the terms that count below a few degrees.
-    2.0 * chord * (1.0 + chord * chord / 24.0)
+    // The short expansion of 4·asin(c/2) is sufficient only below a few degrees.
+    if chord < 0.03 { 2.0 * chord * (1.0 + chord * chord / 24.0) } else { 4.0 * det::asin(0.5 * chord) }
 }
 
 fn distance3(a: [f32; 3], b: [f32; 3]) -> f32 {

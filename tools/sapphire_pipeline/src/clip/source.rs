@@ -7,8 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use glam::Quat;
 use gltf::Document;
 use sapphire_assets::skeleton::{Joint, Skeleton};
+use sapphire_math::det;
 
 use super::retarget::HumanMap;
 use super::{ClipCookError, ClipSettings, SampledClip};
@@ -206,16 +208,55 @@ pub fn joint_remap(joints: &[Joint], shared: &Skeleton) -> Result<Vec<u16>, RigM
             }
             let (own, theirs) = (&joint.rest, &shared.rest[index]);
             let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= REST_TOLERANCE);
-            let flipped = theirs.rotation.map(|value| -value);
+            // Match ArchivedSkeleton::validate before normalizing. A zero quaternion would
+            // otherwise become the identity even though it isn't a valid rest.
+            for rotation in [own.rotation, theirs.rotation] {
+                let squared = rotation.iter().map(|x| x * x).sum::<f32>();
+                if !squared.is_finite() || squared < 1e-6 {
+                    return Err(RigMismatch::Rest { joint: name() });
+                }
+            }
+            let ours = det::quat_normalize(Quat::from_array(own.rotation)).to_array();
+            let other = super::rest_rotation(shared, index).to_array();
+            let flipped = other.map(|value| -value);
             let same = near(&own.translation, &theirs.translation)
                 && near(&own.scale, &theirs.scale)
-                && (near(&own.rotation, &theirs.rotation) || near(&own.rotation, &flipped));
+                && (near(&ours, &other) || near(&ours, &flipped));
             if !same {
                 return Err(RigMismatch::Rest { joint: name() });
             }
             Ok(index as u16)
         })
         .collect()
+}
+
+/// A name used for a dropped joint must identify one joint on each side. Check this
+/// before removing anything, while both the kept and dropped names are still known.
+pub(crate) fn check_cut_names(
+    joints: &[Joint],
+    shared: &Skeleton,
+    cut: &[String],
+) -> Result<(), RigMismatch> {
+    if cut.is_empty() {
+        return Ok(());
+    }
+    let mut dropped = HashMap::new();
+    for name in cut {
+        dropped.entry(name).and_modify(|unique| *unique = false).or_insert(true);
+    }
+    for name in &shared.names {
+        if let Some(unique) = dropped.get_mut(name) {
+            *unique = false;
+        }
+    }
+    for joint in joints {
+        if let Some(unique) = dropped.get_mut(&joint.name)
+            && !std::mem::take(unique)
+        {
+            return Err(RigMismatch::AmbiguousName { joint: joint.name.clone() });
+        }
+    }
+    Ok(())
 }
 
 /// [`joint_remap`] onto a skeleton its cook cut (M6 C8, [`crate::skeleton`]): a joint named in `cut`,
@@ -227,6 +268,7 @@ pub fn joint_remap_cut(
     shared: &Skeleton,
     cut: &[String],
 ) -> Result<Vec<Option<u16>>, RigMismatch> {
+    check_cut_names(joints, shared, cut)?;
     let dropped: Vec<bool> = joints.iter().map(|joint| cut.contains(&joint.name)).collect();
     // The rest, as a skeleton of their own: a kept joint under a dropped one keeps that parent's name, so
     // its parent is wrong in the shared skeleton, as it would be anyway.

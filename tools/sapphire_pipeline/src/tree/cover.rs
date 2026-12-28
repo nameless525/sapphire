@@ -510,7 +510,8 @@ impl CoverSpecies {
     }
 
     /// Variant `variant`'s model, a binary glTF with [`Self::slots`], its origin on the ground at its foot.
-    pub fn model_glb(&self, variant: usize) -> Vec<u8> {
+    /// Refuses a variant that cannot fill all required material slots.
+    pub fn model_glb(&self, variant: usize) -> Result<Vec<u8>, TreeError> {
         let name = format!("{}_{}", self.name, self.variants[variant].name);
         let size = self.variants[variant].size;
         let seed = self.variant_seed(variant);

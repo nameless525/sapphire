@@ -353,6 +353,14 @@ pub(super) fn paint(
     mut painter: impl FnMut(u32, &mut Cell, &mut Rng),
 ) -> io::Result<Vec<u8>> {
     let (cell_width, cell_height) = (size / columns, size / rows);
+    // A texel two places in from each edge can pass the leaves' alpha
+    // cutoff. Narrower cells have only the transparent border and its fade.
+    if cell_width < 5 || cell_height < 5 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{size} px atlas leaves no interior for a {columns} by {rows} grid with clear borders"),
+        ));
+    }
     let mut image = image::RgbaImage::new(size, size);
     for index in 0..columns * rows {
         let cell = painted(seed, index, (cell_width, cell_height), ground(index), &mut painter);

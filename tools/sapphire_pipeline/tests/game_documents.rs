@@ -58,6 +58,22 @@ fn read(path: &Path) -> String {
 }
 
 #[test]
+fn invalid_utf8_in_even_a_comment_stops_shipping_before_any_output() {
+    let tree = Tree::new("utf8");
+    for invalid in [MANIFEST_FILE, "hud.ron"] {
+        tree.manifest(r#"hud: Some("hud.ron")"#);
+        tree.write("hud.ron", HUD);
+        let file = tree.source().join(invalid);
+        let mut bytes = fs::read(&file).unwrap();
+        bytes.extend_from_slice(b"\n// \xff");
+        fs::write(&file, bytes).unwrap();
+        let error = ship_documents(&tree.source(), &tree.packs()).unwrap_err();
+        assert!(matches!(error, DocumentsError::Encoding { path, .. } if path == file));
+        assert!(!tree.packs().exists());
+    }
+}
+
+#[test]
 fn what_a_manifest_names_ships_byte_for_byte_and_only_what_changed_is_written() {
     let tree = Tree::new("ships");
     let own = TARGETING.replacen("range: 12.0", "range: 20.0", 1).replacen(

@@ -64,7 +64,25 @@ const BUCKET: f64 = 8.0;
 
 /// The most buckets one triangle may span, past which the colliders are refused rather than filling memory:
 /// a 4 km square at 8 m.
-const MAX_BUCKETS: i64 = 1 << 18;
+const MAX_BUCKETS: u64 = 1 << 18;
+
+/// The footprint's buckets, edges included. Check both endpoints before converting to
+/// integers, and the inclusive area before visiting even the first bucket.
+fn buckets(low: [f64; 2], high: [f64; 2]) -> Result<impl Iterator<Item = (i64, i64)>, ZoneCookError> {
+    let too_large = || ZoneCookError::invalid("colliders", "a collider spans too much ground to bucket");
+    let bucket = |value: f64| {
+        let at = (value / BUCKET).floor();
+        if (i64::MIN as f64..i64::MAX as f64).contains(&at) { Ok(at as i64) } else { Err(too_large()) }
+    };
+    let (x0, z0) = (bucket(low[0])?, bucket(low[1])?);
+    let (x1, z1) = (bucket(high[0])?, bucket(high[1])?);
+    let width = x1.abs_diff(x0).saturating_add(1);
+    let depth = z1.abs_diff(z0).saturating_add(1);
+    if width.saturating_mul(depth) > MAX_BUCKETS {
+        return Err(too_large());
+    }
+    Ok((x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z))))
+}
 
 /// The zone's static colliders as ground: their faces that look up, by the buckets their footprints meet.
 pub struct ColliderGround {
@@ -74,6 +92,8 @@ pub struct ColliderGround {
     /// The closed solids among them (boxes, spheres' and capsules' prisms; not meshes, which have no underside),
     /// each its footprint's bounds and all its faces: what water stands outside of (M6 W3a).
     solids: Vec<Solid>,
+    /// The closed solids whose bounds reach each bucket, in input order.
+    solid_buckets: BTreeMap<(i64, i64), Vec<usize>>,
 }
 
 /// A closed, convex collider: its footprint's bounds on the ground plane, its lowest and highest corners' heights
@@ -129,12 +149,24 @@ impl ColliderGround {
                 Solid { low, high, bottom, top, faces }
             })
             .collect();
+        for (index, solid) in ground.solids.iter().enumerate() {
+            if !solid.faces.is_empty() {
+                for bucket in buckets(solid.low, solid.high)? {
+                    ground.solid_buckets.entry(bucket).or_default().push(index);
+                }
+            }
+        }
         Ok(ground)
     }
 
     /// The ground of `triangles`: those that face up, as `colliders_to_triangles` writes a top.
     pub fn new(triangles: &[Triangle]) -> Result<Self, ZoneCookError> {
-        let mut ground = Self { triangles: Vec::new(), buckets: BTreeMap::new(), solids: Vec::new() };
+        let mut ground = Self {
+            triangles: Vec::new(),
+            buckets: BTreeMap::new(),
+            solids: Vec::new(),
+            solid_buckets: BTreeMap::new(),
+        };
         for triangle in triangles {
             let corners = triangle.map(|corner| corner.map(f64::from));
             if up(&corners) <= 0.0 {
@@ -143,22 +175,14 @@ impl ColliderGround {
             let index = u32::try_from(ground.triangles.len()).map_err(|_| {
                 ZoneCookError::invalid("colliders", "they have too many faces to stand plants on")
             })?;
-            let bucket = |value: f64| (value / BUCKET).floor() as i64;
             let (low, high) = corners.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(low, high), corner| {
                 (
                     [low[0].min(corner[0]), low[1].min(corner[2])],
                     [high[0].max(corner[0]), high[1].max(corner[2])],
                 )
             });
-            let (x0, z0, x1, z1) = (bucket(low[0]), bucket(low[1]), bucket(high[0]), bucket(high[1]));
-            if (x1 - x0 + 1).saturating_mul(z1 - z0 + 1) > MAX_BUCKETS {
-                let problem = "a face of them spans more ground than plants may be placed on";
-                return Err(ZoneCookError::invalid("colliders", problem));
-            }
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    ground.buckets.entry((x, z)).or_default().push(index);
-                }
+            for bucket in buckets(low, high)? {
+                ground.buckets.entry(bucket).or_default().push(index);
             }
             ground.triangles.push(corners);
         }
@@ -194,6 +218,12 @@ impl ColliderGround {
         })
     }
 
+    /// Occupied bucket origins and widths in metres. A ground scan need not cross empty
+    /// space between disconnected collider patches.
+    pub(super) fn occupied(&self) -> impl Iterator<Item = ([f64; 2], f64)> + '_ {
+        self.buckets.keys().map(|&(x, z)| ([x as f64 * BUCKET, z as f64 * BUCKET], BUCKET))
+    }
+
     /// The ground its triangles cover, `(x, z)` from and to: none with none.
     pub fn bounds(&self) -> Option<([f64; 2], [f64; 2])> {
         let mut corners = self.triangles.iter().flatten();
@@ -211,6 +241,11 @@ impl ColliderGround {
         if self.in_solid(x, z, surface) {
             return (None, true);
         }
+        self.under_faces(x, z, surface)
+    }
+
+    /// As [`Self::under`] after the caller has already ruled out a solid interior.
+    pub(super) fn under_faces(&self, x: f32, z: f32, surface: f32) -> (Option<f64>, bool) {
         let surface = f64::from(surface);
         let (mut bed, mut covered) = (None::<f64>, false);
         for (height, _) in self.faces_at(x, z) {
@@ -234,7 +269,11 @@ impl ColliderGround {
     /// Whether the point of a water surface at `surface` over `(x, z)` lies inside a closed solid: land, whatever
     /// lies under it (M6 W3a; the terrain's bed reads it too, M6 W13a).
     pub fn in_solid(&self, x: f32, z: f32, surface: f32) -> bool {
-        self.solids.iter().any(|solid| solid.holds(f64::from(x), f64::from(surface), f64::from(z)))
+        let (x, z) = (f64::from(x), f64::from(z));
+        let bucket = ((x / BUCKET).floor() as i64, (z / BUCKET).floor() as i64);
+        self.solid_buckets.get(&bucket).is_some_and(|indices| {
+            indices.iter().any(|&index| self.solids[index].holds(x, f64::from(surface), z))
+        })
     }
 }
 
@@ -274,6 +313,11 @@ impl ColliderGround {
         }
         nearest.map(f64::sqrt)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SOLID_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Solid {
@@ -322,6 +366,8 @@ impl Solid {
     /// Whether `(x, y, z)` lies in it, its faces included: between the lowest and the highest of its faces over
     /// `(x, z)`, as a vertical line meets a convex solid. Sums, products and quotients, as `faces_at`'s.
     fn holds(&self, x: f64, y: f64, z: f64) -> bool {
+        #[cfg(test)]
+        SOLID_TESTS.set(SOLID_TESTS.get() + 1);
         if !(self.low[0] <= x && x <= self.high[0] && self.low[1] <= z && z <= self.high[1]) {
             return false;
         }
@@ -585,9 +631,11 @@ mod tests {
 
     #[test]
     fn a_face_too_wide_to_bucket_is_refused() {
-        let huge: Triangle = [[-1e5, 0.0, -1e5], [-1e5, 0.0, 1e5], [1e5, 0.0, 1e5]];
-        let error = ColliderGround::new(&[huge]).err().expect("refused").to_string();
-        assert!(error.contains("colliders"), "{error}");
+        for span in [1e5, 6e19, 1e25] {
+            let huge: Triangle = [[-span, 0.0, -span], [-span, 0.0, span], [span, 0.0, span]];
+            let error = ColliderGround::new(&[huge]).err().expect("refused").to_string();
+            assert!(error.contains("colliders"), "{error}");
+        }
     }
 
     #[test]

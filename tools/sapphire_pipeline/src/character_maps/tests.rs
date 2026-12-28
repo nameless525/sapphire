@@ -16,7 +16,7 @@ use super::*;
 use crate::cook::{CookError, CookOptions, CookReport, CookStatus, cook_dir};
 use crate::meta::{self, AssetMeta, ImportSettings, sidecar_path};
 use crate::test_util::TempDir;
-use crate::texture::{MaskSettings, SdfPrecision};
+use crate::texture::{MaskChannels, MaskSettings, SdfPrecision};
 
 /// The lit region of the test face at a light angle: a disc whose radius shrinks with the
 /// angle, centered left of the middle, so the shadow sweeps in from the right.
@@ -334,7 +334,7 @@ fn document_kinds_go_by_their_compound_extensions() {
     // Importers that decode images carry the image importer's version: the masks', and the ramp's for
     // its painted strips (since C7's review), so a change to the decoder recooks them all.
     for (kind, version) in
-        [(MapKind::FaceSdf, 1), (MapKind::Ilm, 1), (MapKind::LayerMask, 1), (MapKind::Ramp, 3)]
+        [(MapKind::FaceSdf, 1), (MapKind::Ilm, 1), (MapKind::LayerMask, 2), (MapKind::Ramp, 3)]
     {
         assert_eq!(kind.importer().version & 0xffff, image_import::IMPORTER.version, "{kind:?}");
         assert_eq!(kind.importer().version >> 16, version, "{kind:?}");
@@ -514,6 +514,30 @@ fn ilm_channels_pack_in_order_with_defaults() {
     )
     .unwrap_err();
     assert!(matches!(error, MapError::Ilm(IlmError::NoSize)), "{error:?}");
+}
+
+#[test]
+fn generated_layer_masks_require_all_four_channels() {
+    let document = LayerMaskMap {
+        size: Some([4, 4]),
+        matcap: ChannelInput::Constant(0.25),
+        metallic: ChannelInput::Constant(0.5),
+        emission: ChannelInput::Constant(0.75),
+        stocking: ChannelInput::Constant(0.125),
+    };
+    let text = to_ron(&document).unwrap();
+    let generate_with = |channels| {
+        let settings = MapSettings::LayerMask(MaskSettings { channels, ..MaskSettings::default() });
+        generate(Path::new("body.layers.ron"), text.as_bytes(), &settings, &Sources::default())
+    };
+    for channels in [MaskChannels::Auto, MaskChannels::Four] {
+        assert_eq!(generate_with(channels).unwrap().image.pixels[0], [0.25, 0.5, 0.75, 0.125]);
+    }
+    for channels in [MaskChannels::One, MaskChannels::Two, MaskChannels::Three] {
+        assert!(
+            matches!(generate_with(channels), Err(MapError::LayerMask(LayerMaskError::Channels(found))) if found == channels)
+        );
+    }
 }
 
 #[test]
@@ -699,21 +723,22 @@ fn a_map_is_capped_per_cook_as_a_texture_is() {
     assert_eq!(new.desc.mip_level_count, old.desc.mip_level_count - 2);
     assert_eq!(new.levels[..], old.levels[2..]);
 
-    // A committed sidecar writes back as it was, and keys as the variant's index then its settings.
+    // The sidecar still round-trips. Postcard still writes the variant index then its settings.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/combat/lancer/lancer.ilm.ron.meta");
     let text = fs::read_to_string(&path).unwrap();
     let meta: AssetMeta = from_ron(&text).unwrap();
     let ImportSettings::CharacterMap(settings, MaxSize::NONE) = &meta.importer else { panic!("{text}") };
     assert_eq!(to_ron(&meta).unwrap(), text);
-    let key = |importer: &ImportSettings| sapphire_serialize::postcard::to_allocvec(importer).unwrap();
+    let postcard = |importer: &ImportSettings| sapphire_serialize::postcard::to_allocvec(importer).unwrap();
     let mut plain = vec![3];
     plain.extend(sapphire_serialize::postcard::to_allocvec(settings).unwrap());
-    assert_eq!(key(&meta.importer), plain);
+    assert_eq!(postcard(&meta.importer), plain);
     let capped = ImportSettings::CharacterMap(*settings, max_size);
     let text = to_ron(&AssetMeta::new(meta.id, capped.clone())).unwrap();
     assert!(text.contains("mobile: Some(16)"), "{text}");
     assert_eq!(from_ron::<AssetMeta>(&text).unwrap().importer, capped);
-    assert_ne!(key(&capped), key(&meta.importer));
+    assert_ne!(postcard(&capped), postcard(&meta.importer));
+    assert_ne!(crate::cache::sidecar_key(&capped), crate::cache::sidecar_key(&meta.importer));
 }
 
 #[test]

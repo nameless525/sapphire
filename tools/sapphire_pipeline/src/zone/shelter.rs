@@ -17,8 +17,9 @@
 //!
 //! A tile's key holds its cell, the grid, the cook's texel, where each of the zone's instances stands (its mesh,
 //! place, turn, rotation and scale, as the reflection probes' key holds them) and this writer's version, with each
-//! mesh it reads a dependency by its key: a save to a light, a spawner or the weather leaves every tile alone, and
-//! a moved placement or instance recooks them all. Whether a zone has tiles at all, and for which
+//! mesh and its materials as dependencies by their keys, including the maps that determine foliage coverage.
+//! A save to a light, a spawner or the weather leaves every tile alone. A moved placement or instance
+//! recooks them all. Whether a zone has tiles at all, and for which
 //! cells, is its document's and its weather's states' to say: the `.szone`'s key holds the cells and this writer's
 //! version, and the cook holds the states it planned by to the ones it writes ([`crate::sources`]).
 
@@ -36,7 +37,7 @@ use crate::cook::Cook;
 use crate::probes::bake::BakeScene;
 
 /// The `.sshelter` writer. Bump the version whenever it changes output for the same meshes and grid.
-pub const SHELTER_COOKER: Stage = Stage { name: "sshelter", version: 1 };
+pub const SHELTER_COOKER: Stage = Stage { name: "sshelter", version: 2 };
 
 /// A bucket's side, in metres: a texel's faces are found among its bucket's, within the tile alone.
 const BUCKET: f64 = 4.0;
@@ -116,9 +117,13 @@ impl Occluders {
         for (index, corners) in triangles.iter().enumerate() {
             let (min, max) = footprint(corners);
             // A cell's edges are its own and its neighbour's: a face touching one reaches both.
-            let first = |value: f64| (value / size).ceil() as i64 - 1;
-            let last = |value: f64| (value / size).floor() as i64;
+            // Restrict the span to representable cells before subtracting endpoints.
+            let first = |value: f64| ((value / size).ceil() - 1.0).max(f64::from(i32::MIN)) as i64;
+            let last = |value: f64| (value / size).floor().min(f64::from(i32::MAX)) as i64;
             let (x0, x1, z0, z1) = (first(min[0]), last(max[0]), first(min[1]), last(max[1]));
+            if x1 < x0 || z1 < z0 {
+                continue;
+            }
             let reached = (x1 - x0 + 1).saturating_mul(z1 - z0 + 1);
             if reached <= wanted.len() as i64 {
                 for x in x0..=x1 {
@@ -300,6 +305,18 @@ mod tests {
                 }
                 assert_eq!(roofed > 0, cell.x == 0, "{cook:?} {cell:?}: the roof shows where it stands");
             }
+        }
+    }
+
+    #[test]
+    fn an_extreme_face_checks_the_requested_cells_and_a_border_reaches_both_sides() {
+        let grid = Grid { cell_size: 16.0 };
+        let cells = [CellCoord { x: -1, z: 0 }, CellCoord { x: 0, z: 0 }];
+        let huge = [[-1e25, 1.0, 0.0], [-1e25, 1.0, 1.0], [1e25, 1.0, 0.0]];
+        let border = [[0.0, 2.0, 2.0], [0.0, 2.0, 3.0], [1.0, 2.0, 2.0]];
+        let occluders = Occluders::new([huge, border], grid, &cells);
+        for cell in cells {
+            assert_eq!(occluders.by_cell[&cell], [0, 1]);
         }
     }
 

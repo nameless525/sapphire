@@ -5,7 +5,7 @@
 From the add-on's Masks panel, or headless on a character's .blend through the command line's entry,
 which never saves the .blend:
 
-    blender character.blend --background --python tools/blender/bake_character_masks.py -- \
+    blender character.blend --background --python-exit-code 1 --python tools/blender/bake_character_masks.py -- \
         --face Face --out content/characters/heroine/face --size 1024 --vertical 0:90:15
 
 For --face, it writes threshold masks for the SDF face map: masks/h_*.png for a light
@@ -23,16 +23,21 @@ Armatures are put in their rest pose while baking.
 """
 
 import argparse
+import contextlib
+import hashlib
 import math
 import os
+import re
+import shutil
 import tempfile
 import uuid
+from pathlib import Path
 
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, IntProperty, StringProperty
 
-from . import pipeline
+from . import export, mesh_data, pipeline
 
 # Levels of material IDs in the ILM map's alpha (sapphire_assets::character_maps).
 MATERIAL_IDS = 8
@@ -122,24 +127,34 @@ def parse_arguments(argv):
 
 def parse_angles(text):
     """Angles from 'start:stop:step' (stop included) or 'a,b,c'."""
-    if not text:
-        return []
-    if ":" in text:
-        start, stop, step = (float(value) for value in text.split(":"))
-        count = int(math.floor((stop - start) / step + 1e-6)) + 1
-        angles = [start + index * step for index in range(count)]
-    else:
-        angles = [float(value) for value in text.split(",")]
-    if len(angles) < 2 or any(b <= a for a, b in zip(angles, angles[1:])) or not 0 <= angles[0] <= angles[-1] <= 180:
-        raise BakeError(f"angles {text!r}: need at least two, increasing, within 0 to 180 degrees")
+    try:
+        if ":" in text:
+            start, stop, step = (float(value) for value in text.split(":"))
+            if not (0 <= start < stop <= 180 and math.isfinite(step) and step > 0):
+                raise ValueError
+            count = math.floor((stop - start) / step + 1e-6) + 1
+            # At most one mask per hundredth of a degree fits the filenames.
+            if count > 18001:
+                raise ValueError
+            angles = [start + index * step for index in range(count)]
+        else:
+            angles = [float(value) for value in text.split(",")]
+        if len(angles) < 2 or not all(0 <= a < b <= 180 for a, b in zip(angles, angles[1:])):
+            raise ValueError
+    except (ValueError, OverflowError):
+        raise BakeError(f"angles {text!r}: need two or more increasing angles in 0 to 180 with a positive step") from None
     return angles
 
 
 def parse_vector(text):
-    vector = np.array([float(value) for value in text.split(",")], dtype=np.float64)
-    if vector.shape != (3,) or not np.linalg.norm(vector) > 0:
-        raise BakeError(f"{text!r} is not a direction like 0,-1,0")
-    return vector / np.linalg.norm(vector)
+    try:
+        vector = np.array([float(value) for value in text.split(",")], dtype=np.float64)
+        length = math.hypot(*vector)
+        if vector.shape != (3,) or not math.isfinite(length) or length == 0:
+            raise ValueError
+    except ValueError:
+        raise BakeError(f"{text!r} is not a direction like 0,-1,0") from None
+    return vector / length
 
 
 class Session:
@@ -233,7 +248,7 @@ def bake(session, obj, size, uv_map, margin, pass_type, slot_colors=None, sample
             local.set(scene.cycles, "samples", samples)
             copy.select_set(True)
             bpy.context.view_layer.objects.active = copy
-            bpy.ops.object.bake(
+            result = bpy.ops.object.bake(
                 type=pass_type,
                 margin=margin,
                 margin_type="EXTEND",
@@ -242,6 +257,8 @@ def bake(session, obj, size, uv_map, margin, pass_type, slot_colors=None, sample
                 target="IMAGE_TEXTURES",
                 **options,
             )
+            if result != {"FINISHED"}:
+                raise BakeError(f"{obj.name}: the {pass_type} bake did not finish")
             bpy.context.view_layer.objects.active = None
         texels = np.empty(size * size * 4, dtype=np.float32)
         image.pixels.foreach_get(texels)
@@ -315,23 +332,55 @@ def check_documents(paths):
 
 def check_outputs(paths, overwrite):
     """Stops before anything is baked if an output exists and may not be replaced."""
-    existing = [path for path in paths if os.path.exists(path)]
+    existing = [path for path in paths if os.path.lexists(path)]
     if existing and not overwrite:
-        listed = "\n  ".join(existing)
+        listed = "\n  ".join(map(str, existing))
         raise BakeError(f"these exist; pass --overwrite to replace them (painted changes are lost):\n  {listed}")
 
 
-def remove_stale_masks(out, keep):
-    """Removes masks an earlier bake wrote that this one doesn't: left behind, a cook would take
-    them for textures of their own."""
-    directory = os.path.join(out, "masks")
-    if not os.path.isdir(directory):
-        return
-    for name in sorted(os.listdir(directory)):
-        path = os.path.join(directory, name)
-        if name[:2] in ("h_", "v_") and name.endswith(".png") and path not in keep:
-            os.remove(path)
-            print(f"removed stale {path}")
+def stale_masks(document, outputs):
+    """Only the bake's own angle rows in the previous marked document confer ownership."""
+    if not document.is_file():
+        return set()
+    row = re.compile(r' *\(angle: [0-9.eE+-]+, path: "(masks/[hv]_[0-9]{3}\.[0-9]{2}\.png)"\),')
+    previous = set()
+    for line in document.read_text(encoding="utf-8").splitlines():
+        match = row.fullmatch(line)
+        if match:
+            previous.add(Path(match[1]))
+    return previous.difference(outputs)
+
+
+def publish(stage, out, outputs, stale, overwrite):
+    """Publish the complete bake. Restore prior files if a later replacement or removal fails."""
+    check_outputs([out / path for path in outputs], overwrite)
+    check_documents([out / path for path in outputs if path.suffix == ".ron"])
+    with contextlib.ExitStack() as rollback:
+        for path in [*outputs, *sorted(stale)]:
+            target = out / path
+            if target.is_symlink():
+                raise BakeError(f"{target} is a symbolic link: choose a different bake folder")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if path.suffix == ".meta" or not overwrite:
+                # Keep sidecar IDs and honor Overwrite even if another writer races publication.
+                with (stage / path).open("rb") as source, target.open("xb") as file:
+                    rollback.callback(target.unlink, missing_ok=True)
+                    shutil.copyfileobj(source, file)
+                continue
+            if target.exists():
+                backup = stage / "previous" / path
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(target, backup)
+                rollback.callback(os.replace, backup, target)
+            elif path in stale:
+                continue
+            else:
+                rollback.callback(target.unlink, missing_ok=True)
+            if path in stale:
+                target.unlink()
+            else:
+                os.replace(stage / path, target)
+        rollback.pop_all()
 
 
 def save_png(path, gray, size):
@@ -348,27 +397,12 @@ def save_png(path, gray, size):
         image.save()
     finally:
         bpy.data.images.remove(image)
-    print(f"wrote {path}")
 
 
 def save_document(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as file:
         file.write(text)
-    print(f"wrote {path}")
-
-
-def save_sidecar(document, template):
-    """Writes `document`'s sidecar from `template` with a fresh ID, unless it has one: a bake again keeps
-    the ID whatever names it."""
-    path = document + ".meta"
-    try:
-        with open(path, "x", encoding="utf-8", newline="\n") as file:
-            file.write(template.format(id=uuid.uuid4()))
-    except FileExistsError:
-        print(f"kept {path}")
-        return
-    print(f"wrote {path}")
 
 
 def mask_name(prefix, angle):
@@ -383,33 +417,48 @@ def face_channels(args):
     return channels
 
 
-def face_outputs(args):
-    masks = [mask_name(prefix, angle) for _, prefix, angles in face_channels(args) for angle in angles]
-    return [os.path.join(args.out, path) for path in masks + ["face.facesdf.ron"]]
-
-
 def body_stem(name):
+    if any(character in name for character in '/\\:"\n\r'):
+        raise BakeError(f"{name!r} cannot be used as a mask filename: rename the mesh")
     return name.lower().replace(" ", "_")
 
 
-def body_outputs(args, name):
-    stem = body_stem(name)
-    return [os.path.join(args.out, f"{stem}{suffix}") for suffix in ("_ao.png", "_ids.png", ".ilm.ron")]
+def planned_outputs(args):
+    """Relative paths, with the source of each for collision diagnostics."""
+    outputs = {}
+
+    def add(path, source):
+        path = Path(path)
+        if path in outputs:
+            raise BakeError(f"{outputs[path]} and {source} both write {path}")
+        outputs[path] = source
+
+    if args.face:
+        for channel, prefix, angles in face_channels(args):
+            for angle in angles:
+                add(mask_name(prefix, angle), f"{channel} angle {angle}")
+        add("face.facesdf.ron", args.face)
+    for name in args.body:
+        for suffix in ("_ao.png", "_ids.png", ".ilm.ron"):
+            add(body_stem(name) + suffix, name)
+    return outputs
 
 
-def bake_face(session, args):
-    obj = mesh_object(args.face)
+def directions(args):
     forward = parse_vector(args.forward)
     up = parse_vector(args.up)
     up = up - forward * np.dot(up, forward)
     if np.linalg.norm(up) < 1e-6:
         raise BakeError("--forward and --up must not be parallel")
     up /= np.linalg.norm(up)
-    right = np.cross(forward, up)
+    return forward, {"horizontal": np.cross(forward, up), "vertical": up}
+
+
+def bake_face(session, args, forward, sides):
+    obj = mesh_object(args.face)
     covered = coverage(session, obj, args)
     normals = world_normals(session, obj, args)
 
-    sides = {"horizontal": right, "vertical": up}
     lines = [
         f"{MARK} from the shading normals",
         f"// of {obj.name!r}. Paint over the masks, keeping each inside the one before it, then cook.",
@@ -435,7 +484,6 @@ def bake_face(session, args):
     document = "\n".join(lines)
     path = os.path.join(args.out, "face.facesdf.ron")
     save_document(path, document)
-    save_sidecar(path, FACE_SDF_SIDECAR)
 
 
 def material_ids(obj, text):
@@ -443,7 +491,13 @@ def material_ids(obj, text):
     named = {}
     for pair in filter(None, (part.strip() for part in text.split(","))):
         name, _, value = pair.rpartition("=")
-        named[name] = int(value)
+        try:
+            material_id = int(value)
+            if not name or not 0 <= material_id < MATERIAL_IDS:
+                raise ValueError
+        except ValueError:
+            raise BakeError(f"material ID {pair!r}: expected Material=ID with ID from 0 to 7") from None
+        named[name] = material_id
     ids = []
     for index, slot in enumerate(obj.material_slots or [None]):
         name = slot.material.name if slot is not None and slot.material is not None else ""
@@ -454,13 +508,15 @@ def material_ids(obj, text):
     return ids
 
 
-def bake_body(session, args, name):
+def bake_body(session, args, name, ids):
     obj = mesh_object(name)
-    ids = material_ids(obj, args.material_ids)
     scene = bpy.context.scene
     with Session() as local:
-        if scene.world is not None:
-            local.set(scene.world.light_settings, "distance", args.ao_distance)
+        if scene.world is None:
+            world = bpy.data.worlds.new("sapphire_bake")
+            local.undo.append(lambda: bpy.data.worlds.remove(world))
+            local.set(scene, "world", world)
+        local.set(scene.world.light_settings, "distance", args.ao_distance)
         ao = bake(session, obj, args.size, args.uv_map, args.margin, "AO", samples=args.ao_samples)[:, 0]
     # IDs as the gray levels the ILM map stores, k / 7, emitted flat per material slot.
     levels = [(k / (MATERIAL_IDS - 1),) * 3 for k in ids]
@@ -482,26 +538,47 @@ def bake_body(session, args, name):
     )
     path = os.path.join(args.out, f"{stem}.ilm.ron")
     save_document(path, document)
-    save_sidecar(path, ILM_SIDECAR)
 
 
 def run(args):
     """Bakes what `args` (from `parse_arguments`) asks for: the face's masks and document, each body's."""
-    args.out = bpy.path.abspath(args.out)
+    if not args.out.strip():
+        raise BakeError("choose a folder for the masks")
+    if args.size < 1 or args.margin < 0 or args.ao_samples < 1:
+        raise BakeError("need a positive size, nonnegative margin and positive AO samples")
+    if not (math.isfinite(args.ao_distance) and args.ao_distance >= 0 and math.isfinite(args.terminator)):
+        raise BakeError("need a finite terminator and finite nonnegative AO distance")
+    out = Path(bpy.path.abspath(args.out)).resolve()
+    outputs = planned_outputs(args)
     objects = [mesh_object(name) for name in ([args.face] if args.face else []) + args.body]
-    outputs = face_outputs(args) if args.face else []
-    for name in args.body:
-        outputs += body_outputs(args, name)
-    check_outputs(outputs, args.overwrite)
-    check_documents([path for path in outputs if path.endswith(".ron")])
     if args.face:
-        remove_stale_masks(args.out, set(outputs))
-    with Session() as session:
-        prepare(session, objects)
-        if args.face:
-            bake_face(session, args)
-        for name in args.body:
-            bake_body(session, args, name)
+        forward, sides = directions(args)
+    bodies = {name: material_ids(mesh_object(name), args.material_ids) for name in args.body}
+    check_outputs([out / path for path in outputs], args.overwrite)
+    documents = [path for path in outputs if path.suffix == ".ron"]
+    check_documents([out / path for path in documents])
+    stale = stale_masks(out / "face.facesdf.ron", outputs) if args.face and args.overwrite else set()
+
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out, prefix=".sapphire-bake-") as folder:
+        stage = Path(folder)
+        staged = argparse.Namespace(**vars(args))
+        staged.out = folder
+        with mesh_data.EditSelection(bpy.context), export.hull_previews_off(), Session() as session:
+            prepare(session, objects)
+            if args.face:
+                bake_face(session, staged, forward, sides)
+            for name, ids in bodies.items():
+                bake_body(session, staged, name, ids)
+        for document in documents:
+            meta = document.with_suffix(".ron.meta")
+            if not (out / meta).exists():
+                template = FACE_SDF_SIDECAR if document.name == "face.facesdf.ron" else ILM_SIDECAR
+                save_document(stage / meta, template.format(id=uuid.uuid4()))
+                outputs[meta] = outputs[document]
+        publish(stage, out, outputs, stale, args.overwrite)
+    for path in outputs:
+        print(f"wrote {out / path}")
 
 
 class _BakeOptions:
@@ -525,7 +602,7 @@ class _BakeOptions:
     def bake(self, words):
         try:
             run(parse_arguments(words))
-        except BakeError as error:
+        except (BakeError, OSError, RuntimeError, UnicodeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
         self.report({"INFO"}, f"baked into {bpy.path.abspath(self.out)}")
@@ -556,7 +633,7 @@ class SAPPHIRE_OT_bake_face_masks(_BakeOptions, bpy.types.Operator):
         words = self.common() + ["--face", context.active_object.name, "--horizontal", self.horizontal]
         if self.vertical:
             words += ["--vertical", self.vertical]
-        return self.bake(words + ["--forward", self.forward, "--up", self.up])
+        return self.bake(words + [f"--forward={self.forward}", f"--up={self.up}"])
 
 
 class SAPPHIRE_OT_bake_body_masks(_BakeOptions, bpy.types.Operator):
@@ -596,10 +673,14 @@ class SAPPHIRE_OT_face_sheet(bpy.types.Operator):
         return context.window_manager.invoke_props_dialog(self)
 
     def execute(self, context):
+        if not self.document:
+            self.report({"ERROR"}, "choose a face SDF document")
+            return {"CANCELLED"}
         document = bpy.path.abspath(self.document)
         # Outside the content tree, which would cook a PNG beside the document as a texture.
         stem = os.path.basename(document).split(".")[0]
-        output = os.path.join(tempfile.gettempdir(), f"{stem}.sheet.png")
+        key = hashlib.sha256(os.fsencode(os.path.realpath(document))).hexdigest()[:16]
+        output = os.path.join(tempfile.gettempdir(), f"{stem}.{key}.sheet.png")
         try:
             angles = [float(angle) for angle in self.angles.split(",")]
             pipeline.face_sheet(pipeline.binary(context), document, output, angles)

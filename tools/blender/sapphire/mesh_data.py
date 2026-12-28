@@ -27,6 +27,8 @@ from mathutils.bvhtree import BVHTree
 from mathutils.geometry import closest_point_on_tri
 from mathutils.interpolate import poly_3d_calc
 
+from . import materials
+
 MATERIAL_ID = "_MATERIAL_ID"
 OUTLINE_NORMAL = "_OUTLINE_NORMAL"
 DATA_COLOR = "sapphire_data"
@@ -39,7 +41,7 @@ WELD = 1e-4
 
 # The hull preview: its modifier, node group, material and the per-face width it reads.
 HULL_MODIFIER = "Sapphire hull"
-HULL_GROUP = "Sapphire hull preview"
+HULL_GROUP = "Sapphire hull preview (world width)"
 HULL_MATERIAL = "Sapphire hull"
 HULL_WIDTH = "sapphire_hull_width"
 # A generated material's outline width in pixels when its extras set none (`Outline::default`).
@@ -80,10 +82,9 @@ def assign_material_id(mesh, material_id, faces=None):
 
 def material_ids(mesh):
     """Each polygon's material ID (0 without the attribute)."""
-    layer = mesh.attributes.get(MATERIAL_ID)
     values = np.zeros(len(mesh.polygons), dtype=np.int32)
-    if layer is not None:
-        layer.data.foreach_get("value", values)
+    if MATERIAL_ID in mesh.attributes:
+        _attribute(mesh, MATERIAL_ID, "INT", "FACE").data.foreach_get("value", values)
     return values
 
 
@@ -251,7 +252,10 @@ def outline_width(material):
     """The outline width in pixels a material's extras give its generated material (`character_shading`'s
     fourth number), or the engine's default."""
     if material is not None and "character_shading" in material:
-        return float(material["character_shading"][3])
+        try:
+            return materials.read_extra(material, "character_shading")[3]
+        except materials.ExtrasError as error:
+            raise MeshDataError(f"{material.name}: {error}") from error
     return DEFAULT_OUTLINE_WIDTH
 
 
@@ -291,9 +295,25 @@ def _hull_group():
     links.new(outline.outputs["Exists"], direction.inputs["Switch"])
     links.new(shading.outputs["Normal"], direction.inputs["False"])
     links.new(outline.outputs["Attribute"], direction.inputs["True"])
+    # Transform the normal by the inverse transpose, normalize in world space and take
+    # that unit displacement back into object space. This follows animated scale and shear.
+    owner = nodes.new("GeometryNodeSelfObject")
+    info = nodes.new("GeometryNodeObjectInfo")
+    info.transform_space = "ORIGINAL"
+    links.new(owner.outputs[0], info.inputs["Object"])
+    inverse = nodes.new("FunctionNodeInvertMatrix")
+    links.new(info.outputs["Transform"], inverse.inputs[0])
+    transpose = nodes.new("FunctionNodeTransposeMatrix")
+    links.new(inverse.outputs[0], transpose.inputs[0])
+    world = nodes.new("FunctionNodeTransformDirection")
+    links.new(direction.outputs["Output"], world.inputs[0])
+    links.new(transpose.outputs[0], world.inputs[1])
     unit = nodes.new("ShaderNodeVectorMath")
     unit.operation = "NORMALIZE"
-    links.new(direction.outputs["Output"], unit.inputs[0])
+    links.new(world.outputs[0], unit.inputs[0])
+    local = nodes.new("FunctionNodeTransformDirection")
+    links.new(unit.outputs["Vector"], local.inputs[0])
+    links.new(inverse.outputs[0], local.inputs[1])
 
     color = nodes.new("GeometryNodeInputNamedAttribute")
     color.data_type = "FLOAT_COLOR"
@@ -319,7 +339,7 @@ def _hull_group():
     links.new(inputs.outputs["Pixel"], meters.inputs[1])
     offset = nodes.new("ShaderNodeVectorMath")
     offset.operation = "SCALE"
-    links.new(unit.outputs["Vector"], offset.inputs[0])
+    links.new(local.outputs[0], offset.inputs[0])
     links.new(meters.outputs[0], offset.inputs["Scale"])
 
     moved = nodes.new("GeometryNodeSetPosition")
@@ -354,7 +374,7 @@ def show_hull(obj, pixel):
     modifier = hull_modifier(obj)
     if modifier is None:
         modifier = obj.modifiers.new(HULL_MODIFIER, "NODES")
-        modifier.node_group = _hull_group()
+    modifier.node_group = _hull_group()
     pixel_input = modifier.node_group.interface.items_tree["Pixel"].identifier
     getattr(modifier.properties.inputs, pixel_input).value = pixel
     mesh.update()
@@ -370,7 +390,7 @@ def hide_hull(obj):
         obj.data.attributes.remove(layer)
 
 
-class _EditSelection:
+class EditSelection:
     """In edit mode, leaves it for the operator's change and returns after, so the mesh's selection and
     data are current; outside edit mode does nothing."""
 
@@ -413,7 +433,7 @@ class SAPPHIRE_OT_material_id_assign(bpy.types.Operator):
     def execute(self, context):
         mesh = context.active_object.data
         try:
-            with _EditSelection(context) as selection:
+            with EditSelection(context) as selection:
                 assign_material_id(mesh, self.material_id, selection.faces(mesh))
         except MeshDataError as error:
             self.report({"ERROR"}, str(error))
@@ -436,9 +456,19 @@ class SAPPHIRE_OT_material_id_select(bpy.types.Operator):
 
     def execute(self, context):
         mesh = context.active_object.data
-        with _EditSelection(context):
-            chosen = material_ids(mesh) == self.material_id
-            mesh.polygons.foreach_set("select", chosen)
+        try:
+            with EditSelection(context):
+                chosen = material_ids(mesh) == self.material_id
+                # Otherwise re-entering edit mode rebuilds the faces from the old vertex/edge selection.
+                context.tool_settings.mesh_select_mode = (False, False, True)
+                for elements in (mesh.vertices, mesh.edges):
+                    elements.foreach_set("select", np.zeros(len(elements), dtype=bool))
+                hidden = np.zeros(len(mesh.polygons), dtype=bool)
+                mesh.polygons.foreach_get("hide", hidden)
+                mesh.polygons.foreach_set("select", chosen & ~hidden)
+        except MeshDataError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
         return {"FINISHED"}
 
 
@@ -466,7 +496,7 @@ class SAPPHIRE_OT_data_color_set(bpy.types.Operator):
     def execute(self, context):
         mesh = context.active_object.data
         try:
-            with _EditSelection(context) as selection:
+            with EditSelection(context) as selection:
                 set_data_channel(mesh, self.channel, self.value, selection.vertices(mesh))
         except MeshDataError as error:
             self.report({"ERROR"}, str(error))
@@ -493,7 +523,7 @@ class SAPPHIRE_OT_outline_normals(bpy.types.Operator):
             self.report({"ERROR"}, "the source is the mesh itself: clear it to weld the mesh's own normals")
             return {"CANCELLED"}
         try:
-            with _EditSelection(context):
+            with EditSelection(context):
                 set_outline_normals(obj, source, context.evaluated_depsgraph_get())
         except MeshDataError as error:
             self.report({"ERROR"}, str(error))
@@ -513,7 +543,7 @@ class SAPPHIRE_OT_outline_normals_clear(bpy.types.Operator):
         return _mesh_poll(context) and OUTLINE_NORMAL in context.active_object.data.attributes
 
     def execute(self, context):
-        with _EditSelection(context):
+        with EditSelection(context):
             clear_outline_normals(context.active_object.data)
         return {"FINISHED"}
 
@@ -534,11 +564,15 @@ class SAPPHIRE_OT_hull_preview(bpy.types.Operator):
 
     def execute(self, context):
         obj = context.active_object
-        with _EditSelection(context):
-            if self.show:
-                show_hull(obj, context.scene.sapphire.hull_pixel)
-            else:
-                hide_hull(obj)
+        try:
+            with EditSelection(context):
+                if self.show:
+                    show_hull(obj, context.scene.sapphire.hull_pixel)
+                else:
+                    hide_hull(obj)
+        except MeshDataError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
         return {"FINISHED"}
 
 

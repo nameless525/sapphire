@@ -224,6 +224,66 @@ const UNGROUNDED: RetargetOptions = RetargetOptions {
 };
 
 #[test]
+fn a_mirror_stretches_the_reflected_model_axis_or_refuses_shear() {
+    for roll in [0.0, QUARTER, QUARTER * 0.5] {
+        let (skeleton, map) = rig(&[
+            ("Hips", None, [0.0; 3], Quat::IDENTITY, Some(Hips)),
+            ("Left", Some(0), [1.0, 0.0, 0.0], Quat::IDENTITY, Some(LeftUpperArm)),
+            ("Right", Some(0), [-1.0, 0.0, 0.0], Quat::from_rotation_z(roll), Some(RightUpperArm)),
+        ]);
+        let body = Rig { skeleton: &skeleton, map: &map };
+        let mut input = still(1);
+        input.scales.push((1, vec![Vec3::new(2.0, 1.0, 1.0); 2]));
+        let result = clip::mirror::mirror(&input, body);
+        if roll == QUARTER * 0.5 {
+            assert!(matches!(
+                result,
+                Err(clip::mirror::MirrorError::Scale { joint: 2, partner: 1, tick: 0 })
+            ));
+            input.scales[0].1.fill(Vec3::splat(2.0));
+            clip::mirror::mirror(&input, body).expect("uniform scaling needs no shear");
+            let noisy = Vec3::new(1.0, 1.0 - f32::EPSILON, 1.0 + f32::EPSILON);
+            input.scales[0].1.fill(noisy);
+            let mirrored = clip::mirror::mirror(&input, body).unwrap();
+            assert_eq!(mirrored.scales, vec![(2, vec![noisy; 2])]);
+            continue;
+        }
+        let out = result.unwrap();
+        let rest = pose(&still(1), &skeleton, 0)[2];
+        let deformation = pose(&out, &skeleton, 0)[2] * rest.inverse();
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let expected = axis * Vec3::new(2.0, 1.0, 1.0);
+            assert!(deformation.transform_vector3(axis).distance(expected) < 1e-5, "{roll}: {axis}");
+        }
+    }
+}
+
+#[test]
+fn following_a_parent_above_the_hips_preserves_model_motion_and_grounding() {
+    let (skeleton, map) = rig(&[
+        ("Root", None, [0.0; 3], Quat::IDENTITY, None),
+        ("Hips", Some(0), [0.0, 1.0, 0.0], Quat::IDENTITY, Some(Hips)),
+        ("Foot", Some(1), [0.0; 3], Quat::IDENTITY, Some(LeftFoot)),
+    ]);
+    let body = Rig { skeleton: &skeleton, map: &map };
+    for (turn, ground) in [
+        (Quat::IDENTITY, false),
+        (Quat::from_rotation_y(QUARTER), false),
+        (Quat::IDENTITY, true),
+        (Quat::from_rotation_x(QUARTER), true),
+    ] {
+        let mut clip = turned(still(1), &[(0, turn)]);
+        clip.translations.push((1, vec![Vec3::new(0.5, 1.0, 0.0); 2]));
+        let options = RetargetOptions { scale: Some(1.0), ground, follow: vec!["Root".into()], ..UNGROUNDED };
+        let out = retarget(&clip, body, body, &options).unwrap();
+        let (input, output) = (pose(&clip, &skeleton, 0), pose(&out, &skeleton, 0));
+        for joint in [1, 2] {
+            assert!(at(&input, joint).distance(at(&output, joint)) < 1e-5, "{turn:?} joint {joint}");
+        }
+    }
+}
+
+#[test]
 fn the_scale_is_the_ratio_of_the_rigs_legs() {
     let (source_skeleton, source_map) = source_rig();
     let (target_skeleton, target_map) = target_rig();

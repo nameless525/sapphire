@@ -1,6 +1,6 @@
 //! Test helpers.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sapphire_assets::material::AnimeCharacterMaterial;
 use sapphire_serialize::cooked::AlignedVec;
@@ -19,27 +19,21 @@ pub(crate) fn read_aligned(path: &Path) -> AlignedVec {
     bytes
 }
 
-/// A uniquely named scratch directory that is removed on drop.
-pub(crate) struct TempDir(PathBuf);
+mod temp_dir;
+pub(crate) use temp_dir::TempDir;
 
-impl TempDir {
-    pub fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("sapphire_pipeline-{}-{name}", std::process::id()));
-        // A previous run with the same PID may have left it behind.
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("create scratch directory");
-        Self(path)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+#[test]
+fn unwinding_removes_only_the_current_fixture() {
+    let other = TempDir::new("unwind");
+    let mut path = None;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fixture = TempDir::new("unwind");
+        std::fs::write(fixture.path().join("fixture"), b"partial").unwrap();
+        path = Some(fixture.path().to_owned());
+        panic!("interrupted test");
+    }));
+    assert!(result.is_err());
+    assert!(!path.unwrap().exists() && other.path().exists());
 }
 
 /// Whether two f32s generated on different platforms agree: within a millionth, relative to

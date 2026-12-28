@@ -456,12 +456,14 @@ fn place(
     let wanted = ankle + correction.across;
     let Some((swing, bend)) = solve(hip, knee, ankle, wanted, left) else { return };
 
-    let parent = |joint: usize| usize::from(skeleton.parents[joint]);
-    let (upper_parent, lower_parent, foot_parent) = (parent(leg.upper), parent(leg.lower), parent(leg.foot));
     let rotation = |joint| model(sampled, skeleton, joint, tick);
-    let (above_upper, upper) = (rotation(upper_parent), rotation(leg.upper));
-    let (above_lower, lower) = (rotation(lower_parent), rotation(leg.lower));
-    let (above_foot, foot) = (rotation(foot_parent), rotation(leg.foot));
+    let above = |joint: usize| match skeleton.parents[joint] {
+        NO_PARENT => Quat::IDENTITY,
+        parent => rotation(usize::from(parent)),
+    };
+    let (above_upper, upper) = (above(leg.upper), rotation(leg.upper));
+    let (above_lower, lower) = (above(leg.lower), rotation(leg.lower));
+    let (above_foot, foot) = (above(leg.foot), rotation(leg.foot));
     // The upper leg swings; the lower leg bends under it; the foot keeps its turn in model space, and
     // turns about +Y by the correction's.
     let upper_local = det::quat_mul(det::quat_conjugate(above_upper), det::quat_mul(swing, upper));
@@ -489,15 +491,35 @@ fn solve(hip: Vec3, knee: Vec3, ankle: Vec3, wanted: Vec3, left: Vec3) -> Option
     let reach = det::max((thigh + shin) * STRAIGHT, ankle.distance(hip));
     let distance_wanted = det::max(det::min(distance, reach), (thigh - shin).abs());
     let cosine = (thigh * thigh + shin * shin - distance_wanted * distance_wanted) / (2.0 * thigh * shin);
-    let angle = det::acos(det::max(det::min(cosine, 1.0), -1.0));
+    let angle = if cosine > 0.9999 {
+        // Near a fully folded leg, the cosine rounds to one. Solve for sin(angle / 2)
+        // from the same triangle, keeping the small requested span.
+        let difference = thigh - shin;
+        let square = (distance_wanted * distance_wanted - difference * difference) / (4.0 * thigh * shin);
+        2.0 * det::asin(det::max(0.0, square).sqrt())
+    } else {
+        det::acos(det::max(cosine, -1.0))
+    };
 
     let (to_hip, to_ankle) = (hip - knee, ankle - knee);
     let normal = to_hip.cross(to_ankle);
     // A knee bends forward, which turns the shin about the body's left-to-right axis.
-    let axis = if normal.length() > 1e-4 * thigh * shin { normal.normalize() } else { -left.normalize() };
+    let axis = if normal.length() > 1e-4 * thigh * shin {
+        normal.normalize()
+    } else {
+        // The triangle's angle is about an axis perpendicular to the thigh, including
+        // when a straight leg splays sideways or lies along the hip line.
+        let along = to_hip / thigh;
+        let across = along.cross((-left).cross(along));
+        if across.length() > 1e-4 * left.length() {
+            across.normalize()
+        } else {
+            along.any_orthonormal_vector()
+        }
+    };
     let bend = det::quat_from_axis_angle(axis, angle - det::angle_between(to_hip, to_ankle));
     let bent = knee + det::quat_rotate(bend, to_ankle);
-    let swing = det::quat_from_rotation_arc((bent - hip).normalize(), span / distance);
+    let swing = det::quat_from_rotation_arc((bent - hip).try_normalize()?, span / distance);
     Some((swing, bend))
 }
 

@@ -238,9 +238,21 @@ fn partition(slice: &mut [u32], keep: impl Fn(&u32) -> bool) -> usize {
 fn slab(min: Vec3, max: Vec3, origin: Vec3, inverse: Vec3, limit: f32) -> Option<f32> {
     let t0 = (min - origin) * inverse;
     let t1 = (max - origin) * inverse;
-    let near = t0.min(t1);
-    let far = t0.max(t1);
-    // NaN (a zero direction component on the slab's plane) counts as inside.
+    let mut near = t0.min(t1);
+    let mut far = t0.max(t1);
+    // A parallel ray on either face stays inside this slab. Zero times infinity
+    // is NaN, so component-wise min and max alone can pick the opposite face.
+    if !inverse.is_finite() {
+        for axis in 0..3 {
+            if inverse[axis].is_infinite() {
+                if origin[axis] < min[axis] || origin[axis] > max[axis] {
+                    return None;
+                }
+                near[axis] = f32::NEG_INFINITY;
+                far[axis] = f32::INFINITY;
+            }
+        }
+    }
     let enter = near.x.max(near.y).max(near.z).max(0.0);
     let exit = far.x.min(far.y).min(far.z).min(limit);
     (enter <= exit).then_some(enter)
@@ -357,6 +369,22 @@ mod tests {
             .map(|hit| hit.t)
             .fold(f32::INFINITY, f32::min);
         assert_eq!(bvh.closest(origin, dir, f32::INFINITY, &|_| true).map(|hit| hit.t), Some(brute));
+    }
+
+    #[test]
+    fn parallel_rays_on_either_box_face_reach_triangle_edges() {
+        let triangles = square(0.0, 0.0, 0.0);
+        let bvh = Bvh::new(triangles.to_vec());
+        for zero in [0.0, -0.0] {
+            let dir = Vec3::new(zero, -1.0, zero);
+            for x in [-0.01, 0.0, 0.5, 1.0, 1.01] {
+                let origin = Vec3::new(x, 1.0, 0.5);
+                let hits = triangles.iter().any(|triangle| intersect(triangle, origin, dir, 2.0).is_some());
+                assert_eq!(hits, (0.0..=1.0).contains(&x));
+                assert_eq!(bvh.closest(origin, dir, 2.0, &|_| true).is_some(), hits);
+                assert_eq!(bvh.occluded(origin, dir, 2.0, &|_| true), hits);
+            }
+        }
     }
 
     #[test]

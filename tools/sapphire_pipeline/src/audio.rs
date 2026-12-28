@@ -217,8 +217,7 @@ pub fn mix_output_path(relative: &Path, extension: &str) -> PathBuf {
 }
 
 fn output_path(relative: &Path, suffix: &str, extension: &str) -> PathBuf {
-    let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let stem = &name[..name.len().saturating_sub(suffix.len())];
+    let stem = crate::meta::source_stem(relative, suffix);
     relative.with_file_name(format!("{stem}.{extension}"))
 }
 
@@ -986,6 +985,36 @@ mod tests {
         assert_eq!((lines.locale.as_str(), lines.lines[0].cue), ("ja", cue));
     }
 
+    #[test]
+    fn a_score_loads_its_voice_stinger_from_audio_in_either_source_order() {
+        let (tree, voice, cue) = music_tree("audio_stinger");
+        fs::write(tree.content().join("music.ogg"), stem_ogg()).unwrap();
+        tree.cook().unwrap();
+        let score = tree.id_of("fight.score.ron");
+        let music = tree.id_of("music.ogg");
+        fs::write(tree.content().join("fight.score.ron"), score_moving(music, 1, Some(cue))).unwrap();
+        let packs = tree.dir.path().join("packs");
+        let run = || {
+            pack_cooked(&tree.cook().unwrap(), &packs, None).unwrap();
+            let audio = fs::read(packs.join("audio.spack")).unwrap();
+            let source = Arc::new(MemoryPackSource::new());
+            source.insert(pack::AUDIO, audio.clone());
+            let mut server = AssetServer::new(source, AssetBudgets::DESKTOP);
+            server.mount_now(pack::AUDIO).unwrap();
+            let handle: Handle<Score> = server.load(score).unwrap();
+            server.finish(&handle, |upload| panic!("unexpected {}", upload.kind())).unwrap();
+            let sound: Handle<Sound> = server.load(voice).unwrap();
+            assert!(server.get(&sound).is_some());
+            (audio, fs::read(packs.join("vo_ja.spack")).unwrap())
+        };
+        let before = run();
+        for suffix in ["score.ron", "score.ron.meta"] {
+            let path = |name: &str| tree.content().join(format!("{name}.{suffix}"));
+            fs::rename(path("fight"), path("music")).unwrap();
+        }
+        assert_eq!(before, run());
+    }
+
     /// What two languages' lines share, and a sound a voice cue and a plain cue share, stay in `audio.spack`
     /// (fixed after M6 U11's review, which found the split untested); what one language's lines alone reach goes
     /// in its pack.
@@ -1030,6 +1059,36 @@ mod tests {
         assert_eq!(ids(pack::AUDIO), BTreeSet::from([source, shared, both, ja_only, bell]));
         assert_eq!(ids("vo_en"), BTreeSet::from([en_lines, en, en_only]));
         assert_eq!(ids("vo_ja"), BTreeSet::from([ja_lines, ja]));
+
+        // A zone names one line's cue and a plain cue of the other line's sound. Both must
+        // load without either voice pack. The other line's cue remains language-specific.
+        let scatterer = |name: &str, cue: AssetId| {
+            format!(
+                r#"(name:"{name}",position:(1.0,2.0,3.0),shape:Sphere(radius:3.0),every:6.0,cue:"{cue}")"#
+            )
+        };
+        let zone = format!(
+            r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(grid:(cell_size:16.0),sounds:Some((scatterers:[{},{}]))))"#,
+            scatterer("call", en),
+            scatterer("bell", bell)
+        );
+        fs::write(tree.content().join("yard.zone.ron"), zone).unwrap();
+        let mut report = tree.cook().unwrap();
+        let cache = tree.dir.path().join("cache");
+        for _ in 0..2 {
+            pack_cooked(&report, &packs, Some(&cache)).unwrap();
+            assert_eq!(ids("vo_en"), BTreeSet::from([en_lines]));
+            assert_eq!(ids("vo_ja"), BTreeSet::from([ja_lines, ja]));
+            let source = Arc::new(MemoryPackSource::new());
+            source.insert(pack::AUDIO, fs::read(packs.join("audio.spack")).unwrap());
+            let mut server = AssetServer::new(source, AssetBudgets::DESKTOP);
+            server.mount_now(pack::AUDIO).unwrap();
+            for id in [en, bell] {
+                let cue: Handle<Cue> = server.load(id).unwrap();
+                server.finish(&cue, |upload| panic!("unexpected {}", upload.kind())).unwrap();
+            }
+            report.assets.reverse();
+        }
     }
 
     #[test]

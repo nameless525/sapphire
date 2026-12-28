@@ -767,6 +767,13 @@ impl AssetKind {
         Ok(references)
     }
 
+    /// Whether [`Self::reach`] can return any IDs. Playable kinds, ambient characters and
+    /// foliage have presentation references even though loading them loads no dependencies.
+    pub fn may_reach(self) -> bool {
+        matches!(self, Self::Playable | Self::Ambient | Self::Foliage)
+            || Self::ALL.iter().any(|&to| self.may_depend_on(to))
+    }
+
     /// [`Self::references`], and what an asset names without holding: a zone's cell and instance meshes
     /// and its probe grid, an enemy's meshes and graph, a playable kind's meshes, rig, graph and motion, a
     /// zone's ambient characters' cast meshes and graph, and a foliage's kinds' meshes and impostor atlases, which

@@ -173,7 +173,7 @@ fn each_model_stands_on_the_ground_at_its_size() {
     let mut wrong = Vec::new();
     for species in species() {
         for (index, variant) in species.variants.iter().enumerate() {
-            let mesh = import::gltf::import_slice(&species.model_glb(index), None).unwrap();
+            let mesh = import::gltf::import_slice(&species.model_glb(index).unwrap(), None).unwrap();
             let what = format!("{} {}", species.name, variant.name);
             let names: Vec<&str> = mesh.materials.iter().map(|slot| slot.name.as_str()).collect();
             assert_eq!(names, species.slots(), "{what}");
@@ -223,7 +223,7 @@ fn grass_is_opaque_blades_plants_are_cards_and_rocks_are_the_worlds() {
                 };
                 assert_eq!((blades.alpha_cutoff, blades.base_color_map), (0.0, None), "{}", species.name);
                 assert_eq!(foliage.unwrap().normals, NormalTransfer::Up);
-                let mesh = import::gltf::import_slice(&species.model_glb(0), None).unwrap();
+                let mesh = import::gltf::import_slice(&species.model_glb(0).unwrap(), None).unwrap();
                 let triangles: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.to_vec();
                 for pair in triangles.chunks(2) {
                     let [[a, b, c], [d, e, f]] = [pair[0], pair[1]];
@@ -310,7 +310,7 @@ fn a_rocks_faces_are_flat_and_broad() {
     for species in species() {
         let Form::Rock(rock) = &species.form else { continue };
         for (index, variant) in species.variants.iter().enumerate() {
-            let mesh = import::gltf::import_slice(&species.model_glb(index), None).unwrap();
+            let mesh = import::gltf::import_slice(&species.model_glb(index).unwrap(), None).unwrap();
             let mut faces: BTreeMap<[i32; 3], f32> = BTreeMap::new();
             let mut total = 0.0;
             for triangle in mesh.indices.as_chunks::<3>().0 {
@@ -390,7 +390,7 @@ fn a_vine_hangs_from_its_top_and_thins_at_the_trees_levels() {
     assert_eq!(settings.levels, TREE_LEVELS.to_vec());
     let hang = settings.hang.map(|hang| (hang.share, hang.from));
     assert_eq!(hang, Some((1.0, HangFrom::Top)), "no crown bends it");
-    let mut mesh = import::gltf::import_slice(&vine.model_glb(1), None).unwrap();
+    let mut mesh = import::gltf::import_slice(&vine.model_glb(1).unwrap(), None).unwrap();
     crate::bake::foliage::bake(&mut mesh, &settings, crate::bake::DEFAULT_WELD_TOLERANCE).unwrap();
     assert_eq!(mesh.lods.len(), 1 + TREE_LEVELS.len());
     let lod0 = mesh.lods[0].vertex_count as usize;

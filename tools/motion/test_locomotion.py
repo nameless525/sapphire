@@ -1,15 +1,21 @@
 """The walks (M6 A7c): what's committed is what `locomotion.py` writes for the walk and the slow end's walk, and the
 slow walk is the walk's keys at its own pace, the walk's pace changing nothing."""
+import contextlib
+import io
 import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import locomotion
+import moves
+from figure_pose import same_pose
 from hem_fold import apply_ground_hem_folds
 from moves import sidecar
 from rig import REPO
@@ -23,6 +29,27 @@ WALKS = {
 
 
 class Walks(unittest.TestCase):
+    def test_all_generated_player_and_locomotion_poses_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            player = root / 'content/combat/player'
+            character = root / 'content/lookdev/character'
+            player.mkdir(parents=True)
+            character.mkdir(parents=True)
+            with contextlib.redirect_stdout(io.StringIO()), patch.object(locomotion, 'REPO', tmp), \
+                    patch.object(sys, 'argv', ['locomotion.py', '--write']):
+                moves.main(['--write'], folder=player)
+                locomotion.main()
+            for folder, count in [(player, 7), (character, 12)]:
+                generated = list(folder.glob('*.keypose.ron'))
+                self.assertEqual(len(generated), count)
+                for path in generated:
+                    source = Path(REPO) / path.relative_to(root)
+                    with self.subTest(clip=source.name):
+                        made = path.read_text(encoding='utf-8')
+                        held = source.read_text(encoding='utf-8')
+                        self.assertTrue(made == held or same_pose(made, held), source.name)
+
     def test_the_committed_walks_are_what_the_module_writes(self):
         for name, (build, id) in WALKS.items():
             move = build()

@@ -19,17 +19,17 @@ This recipe bakes the masks the first two read from a character in Blender. The 
 ## 1. Prepare the face
 
 - **Normals decide the starting masks.** Anime faces read best with smooth, rounded normals rather than the sculpted ones. Transfer normals from a sphere or ellipsoid around the head with a Data Transfer modifier (Face Corner Data → Custom Normals), as the research notes describe (character rendering §3.2). The bake uses the evaluated mesh, so modifiers and custom normals count.
-- **Orientation.** Head-forward and head-up are world directions, by default `-Y` and `+Z`: Blender's front view, which is how VRM imports face. Pass `--forward` and `--up` otherwise.
+- **Orientation.** Head-forward and head-up are world directions, by default `-Y` and `+Z`: Blender's front view, which is how VRM imports face. Pass `--forward` and `--up` otherwise. Attach a leading minus with `=`, as in `--forward=-1,0,0`.
 - Armatures are put in their rest pose while the script bakes, and restored afterwards.
 
 ## 2. Bake
 
 ```bash
-blender character.blend --background --python tools/blender/bake_character_masks.py -- \
+blender character.blend --background --python-exit-code 1 --python tools/blender/bake_character_masks.py -- \
     --face Face --out content/characters/heroine/face \
     --size 1024 --horizontal 0:180:10 --vertical 0:90:15
 
-blender character.blend --background --python tools/blender/bake_character_masks.py -- \
+blender character.blend --background --python-exit-code 1 --python tools/blender/bake_character_masks.py -- \
     --body Body --body Hair --material-ids Skin=0,Cloth=1,Metal=2,Hair=3 \
     --out content/characters/heroine --size 2048
 ```
@@ -48,7 +48,7 @@ blender character.blend --background --python tools/blender/bake_character_masks
 | `--margin N` | 8 | Texels baked past UV island edges, so filtering at seams finds valid values |
 | `--ao-samples`, `--ao-distance` | 64, 0.1 m | The AO bake's samples and ray length |
 | `--material-ids` | slot order | `Material=ID` pairs, IDs 0 to 7 |
-| `--overwrite` | off | Replace existing masks and documents, and remove masks at angles this bake no longer has (painted changes are lost). Without it, the script stops before baking if any output exists |
+| `--overwrite` | off | Replace existing masks and marked documents (painted changes are lost). Once the entire bake succeeds, remove obsolete angles listed in the previous marked face document in the original row format. Without it, the script stops before baking if any output exists |
 
 ## 3. What it writes
 

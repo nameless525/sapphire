@@ -75,8 +75,7 @@ pub fn is_source(path: &Path) -> bool {
 
 /// The cooked file a source at `relative` writes: `grove.foliage.ron` → `grove.sfoliage`.
 pub fn output_path(relative: &Path, extension: &str) -> PathBuf {
-    let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let stem = &name[..name.len().saturating_sub(SOURCE_SUFFIX.len())];
+    let stem = crate::meta::source_stem(relative, SOURCE_SUFFIX);
     relative.with_file_name(format!("{stem}.{extension}"))
 }
 
@@ -102,7 +101,9 @@ pub fn cook(
 /// that changes output for the same mesh and materials: 2 since M6 W16b, whose desktop cook splits a map into a
 /// tail and the level above it; 3 since M6 W16d, whose levels filter each view's cell alone and keep its coverage.
 /// 4: sample procedural colour maps at each hit.
-pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 4 };
+/// 5: keep parallel rays on box faces.
+/// 6: filter object-space normals through dilation and mip generation.
+pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 6 };
 
 /// One map of a tree kind's impostor atlas: a texture of its own, a sub-asset of the kind's foliage document
 /// ([`sapphire_zone::foliage::ImpostorAtlas`]).

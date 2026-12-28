@@ -336,7 +336,12 @@ pub fn cumulus_png() -> io::Result<Vec<u8>> {
             field = field.max(dissolve_field(distance * FIELD_TEXELS_PER_DEGREE));
         }
         let normal = normal.clamp_length_max(1.0);
-        [unorm8(0.5 + 0.5 * normal.x), unorm8(0.5 + 0.5 * normal.y), unorm8(field), unorm8(1.0 - closed)]
+        image::Rgba([
+            unorm8(0.5 + 0.5 * normal.x),
+            unorm8(0.5 + 0.5 * normal.y),
+            unorm8(field),
+            unorm8(1.0 - closed),
+        ])
     });
     png(image)
 }
@@ -389,31 +394,34 @@ pub fn nebula_png() -> io::Result<Vec<u8>> {
         // Accents: a few broad knots deep in the clouds.
         let knots = smoothstep(0.64, 0.8, fbm(q * 0.5 + Vec2::splat(7.7), (AROUND / 2, NO_PERIOD), 3, 0x7e1));
         let accents = knots * smoothstep(0.3, 0.7, clouds);
-        [unorm8(clouds), unorm8(wisps), unorm8(accents), 255]
+        image::Rgb([unorm8(clouds), unorm8(wisps), unorm8(accents)])
     });
-    let rgb = image::DynamicImage::ImageRgba8(image).to_rgb8();
-    png(rgb)
+    png(image)
 }
 
-/// A `size` RGBA image from `texel(x, y)`, its rows shared among the cores: each texel depends
+/// A `size` image from `texel(x, y)`, its rows shared among the cores: each texel depends
 /// on its position alone, so the image is the same however they are shared.
-fn fill(size: (u32, u32), texel: impl Fn(u32, u32) -> [u8; 4] + Sync) -> image::RgbaImage {
+fn fill<P: image::Pixel<Subpixel = u8>>(
+    size: (u32, u32),
+    texel: impl Fn(u32, u32) -> P + Sync,
+) -> image::ImageBuffer<P, Vec<u8>> {
     let (width, height) = (size.0 as usize, size.1 as usize);
-    let mut pixels = vec![0u8; width * height * 4];
+    let channels = usize::from(P::CHANNEL_COUNT);
+    let mut pixels = vec![0u8; width * height * channels];
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let rows = height.div_ceil(threads);
     std::thread::scope(|scope| {
-        for (chunk, band) in pixels.chunks_mut(rows * width * 4).enumerate() {
+        for (chunk, band) in pixels.chunks_mut(rows * width * channels).enumerate() {
             let texel = &texel;
             scope.spawn(move || {
-                for (index, pixel) in band.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                for (index, pixel) in band.chunks_exact_mut(channels).enumerate() {
                     let at = chunk * rows * width + index;
-                    *pixel = texel((at % width) as u32, (at / width) as u32);
+                    pixel.copy_from_slice(texel((at % width) as u32, (at / width) as u32).channels());
                 }
             });
         }
     });
-    image::RgbaImage::from_raw(size.0, size.1, pixels).expect("sized to the image")
+    image::ImageBuffer::from_raw(size.0, size.1, pixels).expect("sized to the image")
 }
 
 fn png<P: image::PixelWithColorType>(image: image::ImageBuffer<P, Vec<P::Subpixel>>) -> io::Result<Vec<u8>>

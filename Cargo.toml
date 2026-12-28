@@ -376,6 +376,8 @@ vrm-spec = { version = "0.1.1", default-features = false, features = ["gltf_inde
 # FBX import (M1 A10, spec §5.27): bindings to ufbx, a single C file built with cc (already in the
 # tree through blake3 and zstd). MIT or Unlicense. No default features to turn off; `mint` stays off.
 ufbx = "0.11.5"
+# Display columns for font attribution headings in the pack tool.
+unicode-width = "0.2.2"
 # Texture compression (M1 A2, spec §5.27): ctt's encoder crates, without ctt's converter, whose SIMD
 # paths depend on the CPU (M4 C3). bc7enc-rdo for BC7 and Intel's kernels for BC4, BC5 and BC6H,
 # both ISPC and prebuilt, so no ISPC toolchain is needed; the pipeline calls their AVX2 builds by

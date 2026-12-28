@@ -460,6 +460,23 @@ mod tests {
         members.into_iter().find(|member| member.figure.name == name).unwrap_or_else(|| panic!("no {name}"))
     }
 
+    #[test]
+    fn the_hero_and_enemy_match_their_shipped_figures() {
+        for (cast, game) in [("hero", "hero"), ("enemy", "ember_lancer")] {
+            let mut spec = figure::read(&cast_dir().join(format!("figures/{cast}.figure.ron"))).unwrap();
+            let shipped =
+                figure::read(&cast_dir().join(format!("../../tools/figures/{game}.figure.ron"))).unwrap();
+            // The copies have different output directories. Only the enemy is renamed.
+            spec.dir.clone_from(&shipped.dir);
+            if cast != game {
+                assert_eq!(spec.name, cast);
+                assert_eq!(shipped.name, game);
+                spec.name.clone_from(&shipped.name);
+            }
+            assert_eq!(spec, shipped, "keep the benchmark's {cast} and the game's {game} in sync");
+        }
+    }
+
     /// The enemy stands on the Lancer's skeleton, joint for joint, so the Lancer's clips play on it.
     #[test]
     fn the_enemy_has_the_lancer_s_skeleton() {

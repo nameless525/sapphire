@@ -52,7 +52,8 @@ pub const IMPORTER: Stage = Stage { name: "reflection probes", version: 1 };
 /// 2: the cubes' surfels turn their rays by their place (triangle and sample), as the probe grid's do,
 /// not by their index in a list (M6 E3a).
 /// 3: include procedural surface colours in the light bake.
-pub const COOKER: Stage = Stage { name: "sreflect bake", version: 3 };
+/// 4: keep parallel rays on box faces.
+pub const COOKER: Stage = Stage { name: "sreflect bake", version: 4 };
 
 /// Texels along a face's side for `cook` (see the [module docs](self)).
 pub const fn size(cook: Cook) -> u32 {

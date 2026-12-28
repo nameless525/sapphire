@@ -335,7 +335,10 @@ pub struct Recipe {
 /// `sapphire_math::det::mat4_inverse`, and bounds take their zeros' signs from `det::min` and `max`, so a
 /// mesh cooks to the same bytes on x86-64 and AArch64 (M4 C6).
 /// 8: a hanging vertex of foliage carries its depth below its hang point (M6 G11).
-pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 8 };
+/// 9: distinguish a merged mesh by the generated material IDs it binds.
+/// 10: check dropped joint names before cutting a shared skin.
+/// 12: measure collapsed authored triangles as segments and match both signs of zero in rig poses.
+pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 12 };
 
 /// What a source's skeleton's ID is derived from.
 pub const SKELETON: &str = sapphire_assets::skeleton::SKELETON_SUB_ASSET;
@@ -860,8 +863,7 @@ pub enum CookError {
     SourceChanged { path: PathBuf },
     #[error(
         "{} recooked from {} isn't what the cache holds under its key: importer `{}` (version {}) or cooker `{}` \
-         (version {}) changed what it makes without its version moving; bump the one that changed (deleting the \
-         cache serves until then)",
+         (version {}) may have a missing key input or a missing version bump",
         output.display(),
         path.display(),
         importer.name,
@@ -2037,6 +2039,14 @@ fn check_localization(assets: &[CookedAsset]) -> Result<LocReport, CookError> {
         let table = StringTable::read(&bytes).map_err(|source| {
             Box::new(LocCheckError::Read { path: asset.output.clone(), source: Box::new(source) })
         })?;
+        let expected = loc::locale_of_document(&asset.source);
+        if table.locale != expected {
+            return Err(CookError::Localization(Box::new(LocCheckError::WrongLocale {
+                path: asset.output.clone(),
+                expected: expected.to_owned(),
+                found: table.locale,
+            })));
+        }
         tables.push(table);
     }
     loc::check(&tables).map_err(|error| CookError::Localization(Box::new(error)))
@@ -2484,15 +2494,20 @@ fn sub_assets(
             }
             Ok(Vec::new())
         }
-        ImportSettings::KeyPose(settings) => Ok(settings
-            .also
-            .iter()
-            .map(|&rig| PlannedPart {
-                id: meta::sub_asset_id(meta.id, &format!("rig/{rig}")),
-                part: Part::KeyPose { rig, file: rig.to_string() },
-                recipe: own,
-            })
-            .collect()),
+        ImportSettings::KeyPose(settings) => {
+            if !settings.error.is_valid() {
+                return Err(clip_error(ClipCookError::Settings));
+            }
+            Ok(settings
+                .also
+                .iter()
+                .map(|&rig| PlannedPart {
+                    id: meta::sub_asset_id(meta.id, &format!("rig/{rig}")),
+                    part: Part::KeyPose { rig, file: rig.to_string() },
+                    recipe: own,
+                })
+                .collect())
+        }
         // The first subset is the source's own asset. Checked here, before anything cooks.
         ImportSettings::Font(settings) => {
             font::check_settings(settings).map_err(font_error(path))?;
@@ -3073,8 +3088,8 @@ struct Assets<'a> {
     textures: &'a LastTexture,
     /// The impostor atlas this thread baked last (M6 W16b).
     impostors: &'a LastImpostor,
-    /// What the shelter tiles of the zone this thread keyed last read (M6 C11b). Every mesh a zone places has
-    /// cooked before its first tile is keyed and a tile reads nothing else, so it stands for the whole cook.
+    /// What the shelter tiles of the zone this thread keyed last read (M6 C11b). Placed meshes and their
+    /// materials have cooked before the first tile is keyed, so this stands for the whole cook.
     shelter: &'a LastZone,
     /// What the scatter sets of the zone this thread keyed last all read (M6 C11b), their own cells' strokes aside.
     scatter: &'a LastZone,
@@ -3358,7 +3373,7 @@ impl ClipSamples {
         contacts: ContactSettings,
         events: &[EventSettings],
     ) -> Result<Vec<u8>, ClipCookError> {
-        if !contacts.is_valid() || !events.iter().all(EventSettings::is_valid) {
+        if !error.is_valid() || !contacts.is_valid() || !events.iter().all(EventSettings::is_valid) {
             return Err(ClipCookError::Settings);
         }
         clip::check_events(&self.sampled, events)?;
@@ -3511,6 +3526,8 @@ struct LastZone(RefCell<Option<(PathBuf, Vec<Dependency>)>>);
 
 #[cfg(test)]
 thread_local! {
+    static ENCOUNTER_READINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CUE_READINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How often this thread's [`LastZone`]s have read what they keep.
     static ZONE_READINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -3794,6 +3811,13 @@ fn part_dependencies(
     // A zone's proxies' palettes share its sidecar and their materials, and differ by their map (M6 J7b).
     if let Part::ProxyMap(map) = part {
         dependencies.push(marker(format!("#proxy palette {}", map.name())));
+    }
+    if matches!(settings, ImportSettings::EffectSheet(_)) {
+        dependencies.push(sheet_stages([image::IMPORTER, texture::COOKER]));
+    }
+    // A locale's exact tag is part of its table even when there are no Fluent files.
+    if matches!(settings, ImportSettings::Locale(_)) {
+        dependencies.push(marker(format!("#locale {}", loc::locale_of_document(path))));
     }
     // A key-pose clip takes its name from its file, which a key doesn't otherwise hold.
     if matches!(settings, ImportSettings::KeyPose(_)) {
@@ -4114,9 +4138,7 @@ fn cook_source(
         ImportSettings::Variant(_) => cook_variant(path, bytes, assets),
         ImportSettings::Ambience(_) => ambience::cook(bytes)
             .map_err(|source| CookError::Ambience { path: path.to_owned(), source: Box::new(source) }),
-        ImportSettings::TerrainLayers(_) => {
-            cook_terrain_layers(path, bytes, assets, true).map(|(bytes, _)| bytes)
-        }
+        ImportSettings::TerrainLayers(_) => cook_terrain_layers(path, bytes, assets),
         ImportSettings::Effects(_) => effects::cook(bytes)
             .map_err(|source| CookError::Effects { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::EffectSheet(_) => {
@@ -4294,7 +4316,9 @@ impl LastImpostor {
         *self.0.borrow_mut() = None;
         let (scene, frame) =
             probes::impostor_scene(mesh, cook, &|id| assets.probe_input(id)).map_err(probe_error(path))?;
-        let mut atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook));
+        let mut atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook))
+            .map_err(ProbeCookError::from)
+            .map_err(probe_error(path))?;
         drop(scene);
         let mut cook_map = |map: foliage::AtlasMap| {
             map.cook(&mut atlas, cook)
@@ -5183,9 +5207,7 @@ fn source_dependencies(
             variant_inputs(path, bytes()?, assets).map(|inputs| inputs.dependencies)
         }
         // Its textures as this cook made them, each slot's held to one shape (M6 W12a).
-        ImportSettings::TerrainLayers(_) => {
-            cook_terrain_layers(path, bytes()?, assets, false).map(|(_, keys)| keys)
-        }
+        ImportSettings::TerrainLayers(_) => terrain_layer_keys(path, bytes()?, assets),
         // It names effects by name and assets not at all (M6 N1).
         // It names its sheets by their IDs, which must be sheets' (M6 N4a); it reads none of their output.
         ImportSettings::Effects(_) => {
@@ -5412,6 +5434,14 @@ fn merge_dependencies(
     let mut dependencies = Vec::new();
     for plan in &plans {
         dependencies.extend(plan.dependencies(&lookup).map_err(merge_error(path))?);
+        if *part == Part::Own {
+            // Only the mesh embeds this ID. Copies still share identical atlas pixels.
+            let material = merge::material_id(id, &plan.name);
+            dependencies.push(Dependency::File {
+                path: format!("#merged material {material}"),
+                hash: blake3::hash(b""),
+            });
+        }
     }
     if let Part::MergedMaterial { group } = part {
         let (plan, layout) = merge_group(path, plans, group, assets.cook, &lookup)?;
@@ -5745,21 +5775,63 @@ fn cook_variant(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<u8
     Ok(cooked.into_vec())
 }
 
+/// The table reads the whole texture. The plan already names its contiguous
+/// levels above the tail, so a hit needs no texture reads or array assembly.
+fn terrain_layer_keys(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<Dependency>, CookError> {
+    let error = |source| CookError::TerrainLayers {
+        path: path.to_owned(),
+        cook: assets.cook,
+        source: Box::new(source),
+    };
+    let document = terrain::read_layers(bytes).map_err(error)?;
+    let mut keys = Vec::new();
+    let mut seen = HashSet::new();
+    for id in document.layers.iter().flat_map(|layer| [layer.albedo, layer.normal]) {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(texture) =
+            assets.get(id).filter(|planned| planned.is_texture()).and_then(|_| assets.cooked(id))
+        else {
+            continue; // A missing slot is diagnosed by field when assembling the table.
+        };
+        keys.push(Dependency::Asset { id, key: texture.key });
+        for level in 0..sapphire_assets::texture_level::MAX_LEVELS {
+            let level_id = TextureLevel::id(id, level);
+            let Some(mip) = assets
+                .get(level_id)
+                .filter(|planned| planned.part == Part::Level { texture: id, level })
+                .and_then(|_| assets.cooked(level_id))
+            else {
+                break;
+            };
+            keys.push(Dependency::Asset { id: level_id, key: mip.key });
+        }
+    }
+    if let Some(id) = document.material
+        && let Some(material) =
+            assets.get(id).filter(|planned| planned.is_material()).and_then(|_| assets.cooked(id))
+    {
+        keys.push(Dependency::Asset { id, key: material.key });
+    }
+    Ok(keys)
+}
+
+#[cfg(test)]
+thread_local! {
+    static LAYER_ASSEMBLIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Cooks a terrain's layer table against its textures as this cook made them, each slot's held to one size, format
-/// and level count (M6 W12a), and held whole in the table, its tail's levels and every level above (M6 W13b): its
-/// bytes, and the textures', their levels' and its material's keys, which key it. Each layer's albedo's mean (M6
-/// G4d) is taken from its source before compression where `means` asks for it (the cook); keying asks only that
-/// each has a source to take it from, and the albedo's own key covers that source.
-fn cook_terrain_layers(
-    path: &Path,
-    bytes: &[u8],
-    assets: &Assets<'_>,
-    means: bool,
-) -> Result<(Vec<u8>, Vec<Dependency>), CookError> {
+/// and level count (M6 W12a), and held whole in the table, its tail's levels and every level above (M6 W13b).
+/// Take each distinct albedo's mean from its source before compression (M6 G4d). The texture key already
+/// covers that source, so a cache hit needs no decoding or rasterization.
+fn cook_terrain_layers(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
+    #[cfg(test)]
+    LAYER_ASSEMBLIES.set(LAYER_ASSEMBLIES.get() + 1);
     let cook = assets.cook;
     let error = |source| CookError::TerrainLayers { path: path.to_owned(), cook, source: Box::new(source) };
     let document = terrain::read_layers(bytes).map_err(error)?;
-    let mut keys = Vec::new();
     let mut shapes = HashMap::new();
     for id in document.layers.iter().flat_map(|layer| [layer.albedo, layer.normal]) {
         if shapes.contains_key(&id) {
@@ -5774,7 +5846,6 @@ fn cook_terrain_layers(
             read_cooked(cooked).map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
         let tail = sapphire_assets::texture::TextureTail::from_ktx2(&texture)
             .map_err(|source| error(LayersCookError::Cooked { id, source }))?;
-        keys.push(Dependency::Asset { id, key: cooked.key });
         // Its levels above the tail, from the largest, then the tail's own.
         let mut whole = Vec::new();
         for level in 0..tail.above {
@@ -5784,7 +5855,6 @@ fn cook_terrain_layers(
             let bytes = read_cooked(cooked)
                 .map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
             whole.extend_from_slice(&TextureLevel::read(&bytes).map_err(|why| unread(why.to_string()))?.data);
-            keys.push(Dependency::Asset { id: level_id, key: cooked.key });
         }
         for level in &tail.texture.levels {
             whole.extend_from_slice(level);
@@ -5800,18 +5870,16 @@ fn cook_terrain_layers(
         let bytes =
             read_cooked(cooked).map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
         family = Material::read(&bytes).ok().map(|material| material.family);
-        keys.push(Dependency::Asset { id, key: cooked.key });
     }
     let texture = |id| shapes.get(&id).map(|(desc, whole): &(_, Vec<u8>)| (*desc, whole.as_slice()));
     let mut taken = HashMap::new();
     for id in document.layers.iter().map(|layer| layer.albedo) {
         if let std::collections::hash_map::Entry::Vacant(slot) = taken.entry(id) {
-            slot.insert(albedo_mean(id, assets, means)?);
+            slot.insert(albedo_mean(id, assets, true)?);
         }
     }
     let mean = |id| taken.get(&id).copied().flatten();
-    let cooked = terrain::cook_layers(bytes, texture, mean, |_| family).map_err(error)?;
-    Ok((cooked, keys))
+    terrain::cook_layers(bytes, texture, mean, |_| family).map_err(error)
 }
 
 /// The mean colour of texture `id`'s source, linear RGB (M6 G4d): its image imported or its procedural document
@@ -5907,8 +5975,8 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
                 })?;
                 let hash = file_hash(&source.path, assets.files)?;
                 dependencies.push(Dependency::File { path: format!("#palette {id}"), hash });
-                // How it is read: its sidecar (a map's transfer, say) as well as its bytes.
-                let meta = sapphire_serialize::to_ron(&source.meta).expect("a sidecar always writes");
+                // How it is read (a map's transfer, say). Budget waivers affect only checks.
+                let meta = crate::cache::sidecar_key(&source.meta.importer);
                 let hash = blake3::hash(meta.as_bytes());
                 dependencies.push(Dependency::File { path: format!("#palette meta {id}"), hash });
             }
@@ -5965,48 +6033,6 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
             matches!(planned.asset.meta.importer, ImportSettings::Colliders(_))
         })?;
     }
-    if let Some(id) = document.probes {
-        reference("probes".to_owned(), "a probe grid", id, Planned::is_probe_grid)?;
-    }
-    if let Some(id) = document.sky {
-        reference("sky".to_owned(), "a sky material", id, Planned::is_material)?;
-        let source = &assets.get(id).expect("just checked").asset.path;
-        let bytes = look_at(source, assets.files)?;
-        zone::check_sky_material(&bytes).map_err(zone_error(path))?;
-    }
-    for (index, body) in document.water.iter().enumerate() {
-        if let Some(id) = body.material {
-            reference(format!("water[{index}].material"), "a material", id, Planned::is_material)?;
-        }
-    }
-    for (index, &id) in document.encounters.iter().enumerate() {
-        let field = format!("encounters[{index}]");
-        reference(field.clone(), "an encounter document", id, |planned| {
-            matches!(planned.asset.meta.importer, ImportSettings::Encounter(_))
-        })?;
-        check_encounter_in(path, document, &field, id, assets)?;
-    }
-    // Its sounds' cues (M6 U7): a bed's and an emitter's loop, a scatterer's doesn't. Whether each loops is held,
-    // and nothing else of it, so a cue that stops or starts looping cooks the zone again and one tuned otherwise
-    // doesn't; one that won't read is its own cook's to refuse.
-    let mut cue_sources = Vec::new();
-    for (field, id, looped) in document.sounds.iter().flat_map(sapphire_zone::ZoneSounds::named_cues) {
-        let what = if looped { "a looped cue" } else { "a cue that doesn't loop" };
-        reference(field.clone(), what, id, Planned::is_cue)?;
-        let source = &assets.get(id).expect("just checked").asset.path;
-        let bytes = look_at(source, assets.files)?;
-        let loops = audio::read_cue(&bytes).ok().map(|cue| cue.looped);
-        if loops.is_some_and(|loops| loops != looped) {
-            return Err(CookError::ZoneReference { path: path.to_owned(), field, what, id });
-        }
-        let held = [match loops {
-            Some(true) => 1,
-            Some(false) => 0,
-            None => 2,
-        }];
-        cue_sources.push(Dependency::File { path: format!("#cue-loops {id}"), hash: blake3::hash(&held) });
-    }
-    let mut dependencies = cue_sources;
     let cooked_key = |id: AssetId, field: String, what| {
         let cooked = assets.cooked(id);
         let cooked = cooked.ok_or(CookError::ZoneReference { path: path.to_owned(), field, what, id })?;
@@ -6081,10 +6107,10 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         }
         return Ok(dependencies.into_iter().chain(foliage).collect());
     }
-    // A shelter tile measures what the zone draws (M6 W6), each mesh by its key; its recipe holds the rest.
+    // A shelter tile measures what the zone draws (M6 W6), each mesh and material by its key.
     if let Part::Shelter(_) = part {
         let meshes = reflections::placed_meshes(plan).into_iter().map(|placed| placed.mesh);
-        return probes::mesh_dependencies(meshes, |id| assets.probe_input(id))
+        return probes::surface_dependencies(meshes, |id| assets.probe_input(id))
             .map_err(|source| CookError::Shelter { path: path.to_owned(), source: Box::new(source) });
     }
     // Its bed is the colliders', if the zone names any (M6 W3a); its recipe holds the rest.
@@ -6098,6 +6124,62 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         return reflections::dependencies(plan, path, assets.files, |id| assets.probe_input(id)).map_err(
             |source| CookError::Reflections { path: path.to_owned(), source: Box::new(source.into()) },
         );
+    }
+    // Only the .szone holds these references. Check them once per cook, including on
+    // cache hits, after the parts with their own dependencies have returned.
+    debug_assert_eq!(part, &Part::Own);
+    if let Some(id) = document.probes {
+        reference("probes".to_owned(), "a probe grid", id, Planned::is_probe_grid)?;
+    }
+    if let Some(id) = document.sky {
+        reference("sky".to_owned(), "a sky material", id, Planned::is_material)?;
+        let source = &assets.get(id).expect("just checked").asset.path;
+        let bytes = look_at(source, assets.files)?;
+        zone::check_sky_material(&bytes).map_err(zone_error(path))?;
+    }
+    for (index, body) in document.water.iter().enumerate() {
+        if let Some(id) = body.material {
+            reference(format!("water[{index}].material"), "a material", id, Planned::is_material)?;
+        }
+    }
+    for (index, &id) in document.encounters.iter().enumerate() {
+        let field = format!("encounters[{index}]");
+        reference(field.clone(), "an encounter document", id, |planned| {
+            matches!(planned.asset.meta.importer, ImportSettings::Encounter(_))
+        })?;
+        #[cfg(test)]
+        ENCOUNTER_READINGS.set(ENCOUNTER_READINGS.get() + 1);
+        check_encounter_in(path, document, &field, id, assets)?;
+    }
+    // Its sounds' cues (M6 U7): a bed's and an emitter's loop, a scatterer's doesn't. Whether each loops is held,
+    // and nothing else of it, so a cue that stops or starts looping cooks the zone again and one tuned otherwise
+    // doesn't; one that won't read is its own cook's to refuse.
+    let mut dependencies = Vec::new();
+    let mut cue_loops = HashMap::new();
+    for (field, id, looped) in document.sounds.iter().flat_map(sapphire_zone::ZoneSounds::named_cues) {
+        let what = if looped { "a looped cue" } else { "a cue that doesn't loop" };
+        // Each distinct cue is parsed once, but every use is checked against its own field.
+        let loops = if let Some(&loops) = cue_loops.get(&id) {
+            loops
+        } else {
+            reference(field.clone(), what, id, Planned::is_cue)?;
+            let source = &assets.get(id).expect("just checked").asset.path;
+            let bytes = look_at(source, assets.files)?;
+            #[cfg(test)]
+            CUE_READINGS.set(CUE_READINGS.get() + 1);
+            let loops = audio::read_cue(&bytes).ok().map(|cue| cue.looped);
+            cue_loops.insert(id, loops);
+            loops
+        };
+        if loops.is_some_and(|loops| loops != looped) {
+            return Err(CookError::ZoneReference { path: path.to_owned(), field, what, id });
+        }
+        let held = [match loops {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => 2,
+        }];
+        dependencies.push(Dependency::File { path: format!("#cue-loops {id}"), hash: blake3::hash(&held) });
     }
     if let Some(id) = plan.navigation_id() {
         dependencies.push(cooked_key(id, "navigation".to_owned(), "a navmesh")?);
@@ -6224,6 +6306,14 @@ fn tiles_written(kind: &str, cooker: Stage, cells: impl Iterator<Item = CellCoor
     let cells: Vec<[i32; 2]> = cells.map(|cell| [cell.x, cell.z]).collect();
     let tiles = format!("{cooker:?} {cells:?}");
     Dependency::File { path: format!("#{kind} tiles"), hash: blake3::hash(tiles.as_bytes()) }
+}
+
+/// The image decoder and texture encoder a sheet uses in addition to its own stages.
+fn sheet_stages(stages: [Stage; 2]) -> Dependency {
+    Dependency::File {
+        path: "#sheet stages".to_owned(),
+        hash: blake3::hash(format!("{stages:?}").as_bytes()),
+    }
 }
 
 /// What reads a palette's maps for the means it's made of: the procedural generator, the image decoder, and the
@@ -8207,6 +8297,34 @@ mod tests {
         assert!(problems.iter().all(|problem| !problem.message.contains("slot `Hair`")), "{problems:?}");
     }
 
+    #[test]
+    fn switching_between_locked_borders_and_authored_levels_matches_an_uncached_cook() {
+        let scratch = Scratch::new("cook_lod_settings");
+        let source = scratch.source();
+        fs::create_dir_all(&source).unwrap();
+        let limb = source.join("limb.glb");
+        fs::write(&limb, authored_levels::fixture::gltf_with_region_ids([None; 3])).unwrap();
+        let cache = scratch.dir.path().join("cache");
+        for cook in Cook::ALL {
+            let run = |root: &str, cache: Option<&Path>| {
+                let dest = scratch.dir.path().join(root).join(cook.name());
+                let out = dest.join("loose");
+                let options = CookOptions { cook, cache, locked: true, editor: false };
+                let report = cook_dir(&source, &out, &options).unwrap();
+                let audited = audit::write(&source, &out, cook, cache, &report).unwrap();
+                crate::index::write(&source, &out, cook, cache, &report, &audited.audit).unwrap();
+                crate::pack::pack_cooked(&report, &dest.join("packs"), cache).unwrap();
+                files_under(&dest)
+            };
+            let locked = LodSettings::none().lock_border(true);
+            for lods in [locked.clone(), LodSettings::authored(0), locked] {
+                let mesh = MeshSettings { lods, ..MeshSettings::default() };
+                write_sidecar(&limb, HAIR, ImportSettings::Gltf(mesh));
+                assert_eq!(run("cached", Some(&cache)), run("bare", None), "{cook}");
+            }
+        }
+    }
+
     /// Authored levels (M6 C14) are held to a folded material's map level by level: the authored-level fixture
     /// whose LOD0 carries the map's region IDs but whose level 1 lost them is refused by the cook's audit, naming
     /// the slot; with every level's IDs right it passes.
@@ -8450,6 +8568,69 @@ mod tests {
                 fs::copy(&path, &target).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn copies_share_an_atlas_but_bind_their_own_merged_material() {
+        let scratch = Scratch::new("cook_merged_owners");
+        let texture = scratch.add_texture("skin.png", ALBEDO, TextureClass::Color(Default::default()), 1);
+        ::image::RgbImage::new(64, 64).save(&texture).unwrap();
+        let skin = AnimeCharacterMaterial { base_color_map: Some(id(ALBEDO)), ..Default::default() };
+        scratch.add_material("skin.material.ron", HAIR, &skin);
+        let settings = MeshSettings {
+            materials: ["Skin", "Hair"].map(|slot| (slot.to_owned(), id(HAIR))).into(),
+            merge: vec![MergeGroup {
+                name: "body".to_owned(),
+                slots: vec!["Skin".to_owned(), "Hair".to_owned()],
+                cooks: merge::Cooks::Mobile,
+            }],
+            ..Default::default()
+        };
+        let mut writer = GltfWriter::default();
+        let [skin, hair] = ["Skin", "Hair"].map(|name| writer.add_material(json!({ "name": name })));
+        let triangle = |x| Geometry {
+            positions: vec![[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let mesh = writer.add_mesh("model", &[(&triangle(0.0), Some(skin)), (&triangle(2.0), Some(hair))]);
+        let node = writer.add_node(json!({ "mesh": mesh }));
+        writer.add_root(node);
+        let bytes = writer.to_glb();
+        let sources = [("a.glb", RAMP), ("b.glb", HAIR_MASK)].map(|(name, owner)| {
+            let source = scratch.source().join(name);
+            fs::write(&source, &bytes).unwrap();
+            write_sidecar(&source, owner, ImportSettings::Gltf(settings.clone()));
+            source
+        });
+        let [a, b] = [RAMP, HAIR_MASK].map(id);
+        let desktop = scratch.cook();
+        assert_eq!(asset(&desktop, &sources[0]).key, asset(&desktop, &sources[1]).key);
+        let run = |cache| {
+            let report = scratch.cook_with(Cook::Mobile, cache);
+            crate::pack::pack_cooked(&report, &scratch.dir.path().join("packs"), None).unwrap();
+            if sources[0].exists() {
+                let [first, second] = [a, b].map(|owner| {
+                    let atlas = merge::atlas_id(owner, "body", merge::AtlasMap::BaseColor);
+                    report.assets.iter().find(|asset| asset.id == atlas).unwrap().key
+                });
+                assert_eq!(first, second);
+            }
+            for mesh in report.assets.iter().filter(|asset| [a, b].contains(&asset.id)) {
+                let expected = merge::material_id(mesh.id, "body");
+                assert!(read_mesh(&mesh.output).materials.iter().any(|slot| {
+                    matches!(&slot.material, SlotMaterial::Asset(bound) if *bound == expected)
+                }));
+            }
+            files_under(&scratch.out_for(Cook::Mobile))
+        };
+        let cold = run(true);
+        assert_eq!(cold, run(true));
+        assert_eq!(cold, run(false));
+        fs::remove_file(&sources[0]).unwrap();
+        fs::remove_file(sidecar_path(&sources[0])).unwrap();
+        assert_eq!(run(true), run(false));
     }
 
     /// spec §3.4's one-hero row cooked a copy of `content/` (M6 C12), and a merge group's key held its

@@ -23,11 +23,11 @@ use super::ilm::{ChannelInput, InputImages};
 use super::{GeneratedMap, Inputs, MapError, with_image_importer};
 use crate::cache::Stage;
 use crate::import::image::{ChannelLayout, SourceImage};
-use crate::texture::{MaskSettings, TextureClass};
+use crate::texture::{MaskChannels, MaskSettings, TextureClass};
 
 /// This importer, as cache keys know it: reading the document and its images, and packing
 /// them. Bump the version whenever the packed map changes for the same inputs.
-pub const IMPORTER: Stage = Stage { name: "layers", version: with_image_importer(1) };
+pub const IMPORTER: Stage = Stage { name: "layers", version: with_image_importer(2) };
 
 /// A `.layers.ron` document: the input of each layer mask channel.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
@@ -64,6 +64,8 @@ pub fn unpainted() -> ChannelInput {
 /// Errors in a layer mask document.
 #[derive(Debug, thiserror::Error)]
 pub enum LayerMaskError {
+    #[error("layer masks require all four channels; set `channels` to Auto or Four, found {0:?}")]
+    Channels(MaskChannels),
     #[error("every channel is a constant, so the document must give the map's `size`")]
     NoSize,
     #[error("size {}x{} must be 1 to {MAX_TEXTURE_DIMENSION} texels on each side", size[0], size[1])]
@@ -109,6 +111,9 @@ pub(super) fn generate(
     inputs: &Inputs<'_>,
 ) -> Result<GeneratedMap, MapError> {
     map.validate()?;
+    if !matches!(settings.channels, MaskChannels::Auto | MaskChannels::Four) {
+        return Err(LayerMaskError::Channels(settings.channels).into());
+    }
     let channels = map.channels();
     let wanted = channels.iter().filter_map(|(_, input)| input.image());
     let (size, images) = InputImages::read(inputs, wanted, map.size)?;

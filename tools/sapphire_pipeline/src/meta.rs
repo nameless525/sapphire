@@ -703,6 +703,17 @@ pub struct MeshSettings {
     pub merge: Vec<crate::merge::MergeGroup>,
 }
 
+/// The source's name without the compound extension recognized by the importer. Keep
+/// unexpected names intact when an output helper is called outside source discovery.
+pub(crate) fn source_stem<'a>(source: &'a Path, suffix: &str) -> &'a str {
+    let name = source.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let split = name.len().saturating_sub(suffix.len());
+    match name.split_at_checked(split) {
+        Some((stem, found)) if found.eq_ignore_ascii_case(suffix) => stem,
+        _ => name,
+    }
+}
+
 /// The sidecar of `source`: its whole file name with `.meta` appended.
 pub fn sidecar_path(source: &Path) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -717,7 +728,7 @@ fn source_path(sidecar: &Path) -> PathBuf {
 }
 
 fn is_sidecar(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == SIDECAR_EXTENSION)
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(SIDECAR_EXTENSION))
 }
 
 /// A fresh random asset ID, laid out as a version 4 UUID (RFC 9562 §5.4).
@@ -776,6 +787,9 @@ pub fn sub_asset_id(parent: AssetId, name: &str) -> AssetId {
 pub enum MetaError {
     #[error("{} is not a regular source file", path.display())]
     NotFile { path: PathBuf },
+    #[error("sidecar extension must be lowercase: keep exactly one sidecar named {} for {}",
+        expected.display(), list(found))]
+    SidecarCase { expected: PathBuf, found: Vec<PathBuf> },
     #[error("failed to read {}", path.display())]
     Read {
         path: PathBuf,
@@ -962,6 +976,20 @@ impl SourceTree {
     pub fn scan(root: &Path) -> Result<Self, MetaError> {
         let mut tree = Self::default();
         tree.walk(root)?;
+        // Validate spelling from directory entries, even if this host would open an uppercase
+        // sidecar using its lowercase name. A second spelling could carry a different ID.
+        if let Some(path) =
+            tree.sidecars.iter().find(|path| path.extension().is_some_and(|ext| ext != SIDECAR_EXTENSION))
+        {
+            let expected = path.with_extension(SIDECAR_EXTENSION);
+            let found = tree
+                .sidecars
+                .iter()
+                .filter(|path| path.with_extension(SIDECAR_EXTENSION) == expected)
+                .cloned()
+                .collect();
+            return Err(MetaError::SidecarCase { expected, found });
+        }
         Ok(tree)
     }
 
@@ -1143,6 +1171,31 @@ mod tests {
     }
 
     #[test]
+    fn mixed_case_sidecars_are_diagnosed_before_resolving_or_creating_ids() {
+        let dir = TempDir::new("meta_case");
+        let source = dir.path().join("a.glb");
+        let upper = dir.path().join("a.glb.META");
+        let lower = sidecar_path(&source);
+        fs::write(&source, b"").unwrap();
+        assert!(create(&upper, &meta(0.002)).unwrap());
+        let check = |paths: &[PathBuf]| {
+            let error = SourceTree::scan(dir.path()).unwrap_err();
+            assert!(
+                matches!(&error, MetaError::SidecarCase { expected, found }
+                if expected == &lower && found == paths),
+                "{error}"
+            );
+        };
+        check(std::slice::from_ref(&upper));
+        assert_eq!(listing(dir.path()), ["a.glb", "a.glb.META"]);
+        assert_eq!(read(&upper).unwrap(), meta(0.002));
+        // On case-sensitive hosts both spellings can be present.
+        if create(&lower, &meta(0.003)).unwrap() {
+            check(&[upper.clone(), lower.clone()]);
+        }
+    }
+
+    #[test]
     fn sidecars_are_versioned_documents() {
         let text = to_ron(&meta(0.002)).unwrap();
         let level = |ratio: &str, error: &str| {
@@ -1205,6 +1258,25 @@ mod tests {
             "Gltf((lods: (levels: [(triangle_ratio: 0.5, max_error: 0.1), (triangle_ratio: 0.6, max_error: 0.2)])))",
         );
         assert!(from_ron::<AssetMeta>(&rising).is_err(), "ratios must fall level by level");
+    }
+
+    #[test]
+    fn output_helpers_only_strip_the_expected_suffix_at_a_character_boundary() {
+        type Output = fn(&Path, &str) -> PathBuf;
+        let cases: [(&str, Output); 6] = [
+            (".variant.ron", variant::output_path),
+            (".keypose.ron", keypose::output_path),
+            (".material.ron", material::output_path),
+            (".moves.ron", moves::output_path),
+            (".dialogue.ron", dialogue::output_path),
+            (".locale.ron", loc::output_path),
+        ];
+        for (suffix, output) in cases {
+            let valid = format!("森{}", suffix.to_ascii_uppercase());
+            assert_eq!(output(Path::new(&valid), "out"), Path::new("森.out"));
+            let unexpected = format!("森{}", "x".repeat(suffix.len() - 2));
+            assert_eq!(output(Path::new(&unexpected), "out"), PathBuf::from(format!("{unexpected}.out")));
+        }
     }
 
     #[test]

@@ -64,7 +64,7 @@ pub fn is_source(path: &Path) -> bool {
 pub fn output_path(relative: &Path, extension: &str) -> PathBuf {
     let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let suffix = if name.to_ascii_lowercase().ends_with(LIBRARY_SUFFIX) { LIBRARY_SUFFIX } else { ".ron" };
-    let stem = &name[..name.len().saturating_sub(suffix.len())];
+    let stem = crate::meta::source_stem(relative, suffix);
     relative.with_file_name(format!("{stem}.{extension}"))
 }
 

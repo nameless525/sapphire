@@ -77,5 +77,5 @@ impl CookLocks {
 
 /// The lock beside `folder`, as xtask and the editor name it: none for one whose path ends in no name.
 fn beside(folder: &Path) -> Option<PathBuf> {
-    folder.file_name().map(|_| folder.with_extension("lock"))
+    folder.file_name().map(|_| folder.with_added_extension("lock"))
 }

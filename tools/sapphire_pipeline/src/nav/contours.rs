@@ -55,7 +55,8 @@ pub fn merge_holes(set: &mut ContourSet) -> (usize, usize) {
             let around = set.contours.iter().position(|c| {
                 c.region == region
                     && signed_area(&c.vertices) > 0
-                    && hole.iter().any(|(corner, _)| contains(&c.vertices, *corner))
+                    && hole.iter().all(|(corner, _)| contains(&c.vertices, *corner))
+                    && !contours_cross(&c.vertices, &hole)
             });
             let Some(outline) = around else {
                 dropped += 1;
@@ -75,18 +76,39 @@ pub fn merge_holes(set: &mut ContourSet) -> (usize, usize) {
     (merged, dropped)
 }
 
-/// Whether any two edges of any one contour cross. Read before holes join, since a join's diagonal
-/// runs along itself.
+/// A proper crossing excludes shared vertices and coincident boundaries.
+fn proper_crossing(a: U16Vec3, b: U16Vec3, c: U16Vec3, d: U16Vec3) -> bool {
+    let (abc, abd, cda, cdb) = (area(a, b, c), area(a, b, d), area(c, d, a), area(c, d, b));
+    (abc > 0 && abd < 0 || abc < 0 && abd > 0) && (cda > 0 && cdb < 0 || cda < 0 && cdb > 0)
+}
+
+fn contours_cross(one: &[Corner], other: &[Corner]) -> bool {
+    one.iter().enumerate().any(|(i, &(a, _))| {
+        let b = one[(i + 1) % one.len()].0;
+        other.iter().enumerate().any(|(j, &(c, _))| proper_crossing(a, b, c, other[(j + 1) % other.len()].0))
+    })
+}
+
+/// Whether any contour crosses itself or a hole crosses another contour of its region.
+/// Read before holes join, since a join's diagonal runs along itself.
 pub fn any_crossed(set: &ContourSet) -> bool {
-    set.contours.iter().any(|contour| {
+    set.contours.iter().enumerate().any(|(index, contour)| {
         let corners = &contour.vertices;
+        if signed_area(corners) < 0
+            && set.contours.iter().enumerate().any(|(other_index, other)| {
+                other.region == contour.region
+                    && index != other_index
+                    && contours_cross(corners, &other.vertices)
+            })
+        {
+            return true;
+        }
         let n = corners.len();
         (0..n).any(|i| {
             let (a, b) = (corners[i].0, corners[(i + 1) % n].0);
             (i + 2..n).any(|j| {
                 let (c, d) = (corners[j].0, corners[(j + 1) % n].0);
-                let (abc, abd, cda, cdb) = (area(a, b, c), area(a, b, d), area(c, d, a), area(c, d, b));
-                (abc > 0 && abd < 0 || abc < 0 && abd > 0) && (cda > 0 && cdb < 0 || cda < 0 && cdb > 0)
+                proper_crossing(a, b, c, d)
             })
         })
     })
@@ -295,6 +317,18 @@ mod tests {
         assert_eq!(merge_holes(&mut two), (1, 0));
         assert_eq!(two.contours[0].vertices.len(), 4, "not the first outline");
         assert_eq!(two.contours[1].vertices.len(), 4 + 4 + 2);
+    }
+
+    #[test]
+    fn a_hole_crossing_its_outline_requires_exact_contours() {
+        let straddling = [(30, 10), (50, 10), (50, 20), (30, 20)];
+        let mut crossed = set(vec![contour(1, &OUTLINE), contour(1, &straddling)]);
+        assert!(any_crossed(&crossed));
+        assert_eq!(merge_holes(&mut crossed), (0, 1));
+
+        let touching = [(30, 10), (40, 10), (40, 20), (30, 20)];
+        assert!(!any_crossed(&set(vec![contour(1, &OUTLINE), contour(1, &touching)])));
+        assert!(!any_crossed(&set(vec![contour(1, &OUTLINE), contour(2, &straddling)])));
     }
 
     #[test]

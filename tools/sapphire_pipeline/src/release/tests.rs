@@ -559,6 +559,16 @@ fn dates_are_utc_midnights() {
     }
 }
 
+/// An install takes a release until its expiry, that second not included.
+#[test]
+fn a_release_that_expired_is_refused() {
+    let options = options(4);
+    options.check_expiry(options.expires - 1).unwrap();
+    for now in [options.expires, options.expires + 1] {
+        assert!(matches!(options.check_expiry(now), Err(ReleaseError::Expired { version: 4 })));
+    }
+}
+
 #[test]
 fn only_clips_the_stock_program_plays_are_protected() {
     use sapphire_assets::clip::{Clip, DEFAULT_RATE, PackedRotation, RotationTrack};
@@ -619,4 +629,52 @@ fn only_clips_the_stock_program_plays_are_protected() {
         Err(ReleaseError::NotPatchable { path, .. }) if path == fixed::FILE
     ));
     assert!(!out.join("manifests/3.smanifest").exists());
+}
+
+/// A patch that changes a move set or an enemy's mind is refused, since the app plays its compiled-in one; an
+/// enemy's look ships.
+#[test]
+fn a_patch_of_moves_or_an_enemys_mind_is_refused_and_its_look_ships() {
+    use sapphire_moves::{EnemyDocument, MoveSetDocument};
+
+    let cooked = Cooked::new("release_compiled_in");
+    let out = cooked.out();
+    let document = include_str!("../../../../crates/sapphire_moves/test_content/slice.enemy.ron");
+    let moves = MoveSetDocument::parse(include_str!(
+        "../../../../crates/sapphire_moves/test_content/slice.moves.ron"
+    ))
+    .unwrap();
+    let ids = [AssetId::from_bytes([5; 16]), AssetId::from_bytes([6; 16])];
+    let cook = |set: &[u8], enemy: &str| {
+        let enemy = EnemyDocument::parse(enemy).unwrap().compile(&moves).unwrap().to_cooked().unwrap();
+        let asset =
+            |id, kind, bytes: &[u8]| PackAsset::encode(id, kind, Codec::Zstd, bytes, vec![], 3).unwrap();
+        let assets = vec![asset(ids[0], AssetKind::MoveSet, set), asset(ids[1], AssetKind::Enemy, &enemy)];
+        fs::write(cooked.packs().join("shared.spack"), write_pack(assets).unwrap()).unwrap();
+        write_manifest(&cooked.packs(), Cook::Desktop).unwrap();
+    };
+    let edited = |from: &str, to: &str| {
+        assert_eq!(document.matches(from).count(), 1, "{from}");
+        document.replace(from, to)
+    };
+    let set = moves.compile().unwrap().to_cooked().unwrap();
+    cook(&set, document);
+    publish(&cooked.packs(), &out, &options(1), &[key(7)]).unwrap();
+    let patch =
+        |version| ReleaseOptions { patch_from: Some(out.join("manifests/1.smanifest")), ..options(version) };
+    // Only its bytes' digests are compared, so any others stand for an edited set's.
+    let retimed = [&set[..], &[0]].concat();
+    for (set, enemy, id) in [
+        (&retimed[..], document.to_owned(), ids[0]),
+        (&set[..], edited("patience: (min: 2, max: 6)", "patience: (min: 3, max: 6)"), ids[1]),
+    ] {
+        cook(set, &enemy);
+        let refused = publish(&cooked.packs(), &out, &patch(2), &[key(7)]).unwrap_err();
+        let named = format!("{id} in shared isn't release 1's");
+        let refused = refused.to_string();
+        assert!(refused.contains(&named) && refused.contains("ship it as an app build"), "{refused}");
+        assert!(!out.join("manifests/2.smanifest").exists(), "a refused patch publishes nothing");
+    }
+    cook(&set, &edited("framed_radius: 0.45", "framed_radius: 0.5"));
+    publish(&cooked.packs(), &out, &patch(2), &[key(7)]).unwrap();
 }

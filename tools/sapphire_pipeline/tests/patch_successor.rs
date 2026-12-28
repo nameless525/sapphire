@@ -174,3 +174,16 @@ fn check_successor(cook: Cook) {
     assert!(patch_successor::run(&["edit"]).is_err(), "and so are arguments that aren't its own");
     fs::remove_dir_all(&scratch).expect("cleans up");
 }
+
+/// No install would take it, so the command stops before it signs or writes anything.
+#[test]
+fn the_release_command_refuses_a_day_already_past() {
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_sapphire_pipeline"))
+        .args(["release", "--packs", "no-such-packs", "--out", "no-such-host", "--release-version", "2"])
+        .args(["--expires", "2020-01-01", "--min-build", "1"])
+        .env("SAPPHIRE_RELEASE_KEY", "07".repeat(32))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success() && said.contains("would be expired already"), "{said}");
+}

@@ -228,6 +228,18 @@ fn the_figure_imports_cleanly() {
     assert_eq!(mesh.morph_targets.len(), 1);
 }
 
+/// The `gltf` crate takes a GLB's header off the length it gives for itself, unchecked.
+#[test]
+fn a_glb_shorter_than_its_header_by_its_own_length_is_an_error() {
+    for length in [0_u32, 11] {
+        let mut glb = b"glTF\x02\0\0\0".to_vec();
+        glb.extend_from_slice(&length.to_le_bytes());
+        glb.extend_from_slice(b"\x04\0\0\0JSON{}  ");
+        let error = import_slice(&glb, None).unwrap_err();
+        assert!(matches!(error, GltfImportError::Parse(::gltf::Error::Binary(_))), "{length}: {error}");
+    }
+}
+
 /// Accessors whose types the `gltf` readers don't expect (AS-4).
 #[test]
 fn off_spec_accessor_types_are_errors() {

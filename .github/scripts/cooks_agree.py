@@ -79,14 +79,14 @@ def entries(pack: bytes) -> dict:
 def compare(first: Cook, second: Cook, across_architectures: bool) -> int:
     """Prints what differs and returns how many differences count against the cooks."""
     a, b = first.files, second.files
+    if not all(any(name.endswith(".spack") for name in files) for files in (a, b)):
+        raise ValueError("Each cook must contain at least one pack")
     if across_architectures:
         # The packs' own bytes hold the textures, and the release manifest the packs: only assets count.
         def packs(files):
             return {name: digest for name, digest in files.items() if name.endswith(".spack")}
 
         a, b = packs(a), packs(b)
-        if not a or not b:
-            raise ValueError("Each cook must contain at least one pack")
     differing = sorted(name for name in a.keys() | b.keys() if a.get(name) != b.get(name))
     print(f"{len(a)} content files from {first.family}, {len(b)} from {second.family}"
           + (f", commit {first.commit}" if first.commit else ""))

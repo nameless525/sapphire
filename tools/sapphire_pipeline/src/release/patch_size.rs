@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read as _, Seek as _, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sapphire_assets::manifest::Manifest;
 use sapphire_assets::pack::{HEADER_LEN, PACK_VERSION, PackHeader, Toc};
@@ -88,13 +88,7 @@ impl PatchSize {
         release: &Manifest,
         signed_len: u64,
     ) -> Result<Self, ReleaseError> {
-        let parent = from_path.parent().unwrap_or(Path::new("."));
-        let host =
-            if !from_path.ends_with(sapphire_assets::manifest::FILE_NAME) && parent.ends_with("manifests") {
-                parent.parent().unwrap_or(Path::new("."))
-            } else {
-                parent
-            };
+        let host = host_of(from_path);
         let architecture = host.join("manifests").join(format!("{}.{ARCH_EXTENSION}", from.version));
         let mut held_blocks = HashSet::new();
         let mut missing = Vec::new();
@@ -102,11 +96,7 @@ impl PatchSize {
         // and will only download those groups on demand.
         let required = from.packs.iter().filter(|pack| !pack.is_optional());
         for pack in required.clone() {
-            let path = host.join("packs").join(format!(
-                "{}.{}",
-                hex(&pack.header_hash),
-                sapphire_assets::pack::PACK_EXTENSION
-            ));
+            let path = hosted_pack(host, &pack.header_hash);
             if !path.is_file() {
                 missing.push(pack.name.clone());
                 continue;
@@ -205,7 +195,8 @@ impl PatchSize {
         }
         if !self.missing.is_empty() {
             warnings.push(format!(
-                "release {}'s packs {} aren't in the host beside its manifest, so all their blocks counted as new",
+                "release {}'s packs {} aren't in the host beside its manifest, so all their blocks counted as new, and \
+                 no move set or enemy in them was held to the release's",
                 self.from,
                 self.missing.join(", ")
             ));
@@ -274,6 +265,21 @@ fn grouped(bytes: u64) -> String {
     text
 }
 
+/// The directory a release was published to, from its manifest's path there: the live one, or its archive's.
+pub(super) fn host_of(manifest: &Path) -> &Path {
+    let parent = manifest.parent().unwrap_or(Path::new("."));
+    if !manifest.ends_with(sapphire_assets::manifest::FILE_NAME) && parent.ends_with("manifests") {
+        parent.parent().unwrap_or(Path::new("."))
+    } else {
+        parent
+    }
+}
+
+/// Where `host` keeps the pack whose header hash is `hash`.
+pub(super) fn hosted_pack(host: &Path, hash: &[u8; 32]) -> PathBuf {
+    host.join("packs").join(format!("{}.{}", hex(hash), sapphire_assets::pack::PACK_EXTENSION))
+}
+
 /// The architecture record at `path`, if there's one.
 pub(super) fn read_architecture(path: &Path) -> Result<Option<String>, ReleaseError> {
     match fs::read_to_string(path) {
@@ -283,10 +289,9 @@ pub(super) fn read_architecture(path: &Path) -> Result<Option<String>, ReleaseEr
     }
 }
 
-/// A pack's checked table of contents, read without its data.
 /// Refuses a patch over a release whose pack at `path` is another pack format than this build's (M6 K2): an
 /// install of it reads only its own format, so what changed format ships as an app build.
-fn check_format(from: u64, path: &Path) -> Result<(), ReleaseError> {
+pub(super) fn check_format(from: u64, path: &Path) -> Result<(), ReleaseError> {
     let io_error = |source| ReleaseError::Io { path: path.to_owned(), source };
     let mut start = [0; 8];
     fs::File::open(path).and_then(|mut file| file.read_exact(&mut start)).map_err(io_error)?;
@@ -297,6 +302,7 @@ fn check_format(from: u64, path: &Path) -> Result<(), ReleaseError> {
     Err(ReleaseError::PatchOtherFormat { from, path: path.to_owned(), found })
 }
 
+/// A pack's checked table of contents, read without its data.
 pub(super) fn read_toc(path: &Path) -> Result<Toc, ReleaseError> {
     let io_error = |source| ReleaseError::Io { path: path.to_owned(), source };
     let pack_error = |source| ReleaseError::Pack { path: path.to_owned(), source };

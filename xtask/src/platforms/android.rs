@@ -21,13 +21,14 @@
 //! Needs a macOS or Linux host, NDK r28+ (16 KB page alignment, spec §6.7), the Android
 //! SDK, and JDK 17+ for Gradle.
 
-use std::ffi::OsString;
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::hash::{BuildHasher as _, RandomState};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 use std::{env, thread};
 
@@ -269,6 +270,7 @@ impl Gradle<'_> {
             .args(task.args())
             .args(gradle_properties(app, build, self.ndk, &gen_dir, &gradle_dir))
             .env("ANDROID_HOME", self.sdk);
+        give_passwords(&mut gradle, UPLOAD_PASSWORDS.get().map_or(&[], Vec::as_slice));
         workspace::run(&mut gradle)?;
         Ok(gradle_dir.join(task.output()))
     }
@@ -288,13 +290,44 @@ impl Assets<'_> {
     }
 }
 
+/// The variables that hold the upload key's passwords, which only `app/build.gradle.kts` reads.
+const PASSWORD_VARS: [&str; 2] = ["SAPPHIRE_UPLOAD_KEYSTORE_PASSWORD", "SAPPHIRE_UPLOAD_KEY_PASSWORD"];
+
+/// The upload key's passwords xtask was started with, by variable, once [`take_upload_passwords`] has them.
+static UPLOAD_PASSWORDS: OnceLock<Vec<(&'static str, OsString)>> = OnceLock::new();
+
+/// Takes the upload key's passwords out of this process's environment, as `release::take_key` does the release
+/// key, so cargo and the build scripts it runs start without them. Only Gradle gets them back.
+///
+/// # Safety
+///
+/// No other thread may be running, as [`std::env::remove_var`] asks.
+pub unsafe fn take_upload_passwords() {
+    let mut taken = Vec::new();
+    for name in PASSWORD_VARS {
+        if let Some(password) = env::var_os(name) {
+            // SAFETY: no other thread is running, as this function asks of its caller.
+            unsafe { env::remove_var(name) };
+            taken.push((name, password));
+        }
+    }
+    let _ = UPLOAD_PASSWORDS.set(taken);
+}
+
+/// Sets `passwords` on Gradle's run. Every task needs them, since the project reads them as it's configured.
+fn give_passwords(gradle: &mut Command, passwords: &[(&'static str, OsString)]) {
+    for (name, password) in passwords {
+        gradle.env(name, password);
+    }
+}
+
 /// The variable that lets Gradle fetch what its cache lacks: CI's Android job sets it, since each job starts
 /// with an empty cache. Anywhere else Gradle runs offline.
 const GRADLE_ONLINE: &str = "SAPPHIRE_GRADLE_ONLINE";
 
 /// Whether Gradle runs `--offline`, given `SAPPHIRE_GRADLE_ONLINE`: unless it's set to something other than
 /// empty or `0`.
-fn gradle_offline(online: Option<&std::ffi::OsStr>) -> bool {
+fn gradle_offline(online: Option<&OsStr>) -> bool {
     online.is_none_or(|value| value.is_empty() || value == "0")
 }
 
@@ -735,7 +768,10 @@ fn follow_logcat_with_timing(
             if !current {
                 if line.trim_end().ends_with(&marker) {
                     current = true;
+                    log.unmarked.clear();
                     let _ = seen.send(Seen::Launched);
+                } else {
+                    log.hold(line);
                 }
                 continue;
             }
@@ -818,9 +854,36 @@ struct AppLog {
     status: Option<i32>,
     /// The first line that reported a crash.
     crash: Option<String>,
+    /// The last [`UNMARKED_LINES`] before this launch's marker, until it comes: an earlier process's of the same
+    /// ID, or this one's if it ended before its activity could mark the launch.
+    unmarked: VecDeque<String>,
 }
 
+/// How many lines a launch that never marked itself is reported with: a Java exception's trace and what's around it.
+const UNMARKED_LINES: usize = 60;
+
 impl AppLog {
+    /// Keeps a line from before this launch's marker, and says nothing of it unless the marker never comes.
+    fn hold(&mut self, line: String) {
+        if self.unmarked.len() == UNMARKED_LINES {
+            self.unmarked.pop_front();
+        }
+        self.unmarked.push_back(line);
+    }
+
+    /// What was held, to end an error with.
+    fn unmarked_lines(&self) -> String {
+        let mut text = String::new();
+        if !self.unmarked.is_empty() {
+            text.push_str(". Its log's last lines, which may be an earlier process's of the same ID:");
+        }
+        for line in &self.unmarked {
+            text.push('\n');
+            text.push_str(line);
+        }
+        text
+    }
+
     /// Takes in one logcat line; true when it says the app's main function returned.
     fn observe(&mut self, line: &str) -> bool {
         if line.contains(MAIN_STARTED) {
@@ -858,6 +921,10 @@ impl AppLog {
         };
         match (stop, &self.crash) {
             (Stop::ProcessGone, Some(crash)) => bail!("the app crashed: {crash}"),
+            (Stop::ProcessGone, None) if !self.unmarked.is_empty() => bail!(
+                "the app's process ended before its activity marked this launch{}",
+                self.unmarked_lines()
+            ),
             (Stop::ProcessGone, None) => bail!(
                 "the app's process ended without returning from its main function: it was stopped (swiped \
                  away, `am force-stop`, low memory) or crashed without saying why; see the log above"
@@ -866,7 +933,9 @@ impl AppLog {
             (Stop::DeviceLost(why), _) => {
                 bail!("lost the device while the app ran ({why}); its outcome is unknown")
             }
-            (Stop::NoMarker, _) => bail!("logcat never showed this launch's activity marker"),
+            (Stop::NoMarker, _) => {
+                bail!("logcat never showed this launch's activity marker{}", self.unmarked_lines())
+            }
             (Stop::NoSurface(bound), _) => Err(NoSurface(bound).into()),
         }
     }
@@ -1586,8 +1655,19 @@ mod tests {
     }
 
     #[test]
+    fn gradle_is_given_the_upload_keys_passwords() {
+        let passwords = PASSWORD_VARS.map(|name| (name, OsString::from("a password")));
+        let mut gradle = Command::new("gradlew");
+        give_passwords(&mut gradle, &passwords);
+        let given: Vec<_> = gradle.get_envs().collect();
+        assert_eq!(given.len(), 2);
+        for name in PASSWORD_VARS {
+            assert!(given.contains(&(OsStr::new(name), Some(OsStr::new("a password")))), "{name}");
+        }
+    }
+
+    #[test]
     fn gradle_runs_offline_unless_the_environment_says_online() {
-        use std::ffi::OsStr;
         assert!(gradle_offline(None));
         assert!(gradle_offline(Some(OsStr::new(""))));
         assert!(gradle_offline(Some(OsStr::new("0"))));
@@ -1865,7 +1945,7 @@ if [ "$1" = logcat ]; then
     line 'V SDL: Running main function SDL_main'
     line 'I sapphire: main returned status=0'
     line 'I sapphire: main returned status=1'
-    line 'I Sapphire: sapphire launch=current pid=4242'
+    if [ "$scenario" != unmarked ]; then line 'I Sapphire: sapphire launch=current pid=4242'; fi
 fi
 before_death() {
     # Force a process probe before the log line, to exercise startup/forwarding races.
@@ -1886,10 +1966,11 @@ case "$1 $scenario" in
     "logcat finished") line 'V SDL     : Running main function SDL_main'; line 'V SDL     : Finished main function'; exec sleep 30 ;;
     "logcat killed") before_death 'I sapphire::sandbox: frame stats fps=30.0' ;;
     "logcat crashed") before_death 'F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 4260 (SDLThread), pid 4242' ;;
+    "logcat unmarked") before_death 'E AndroidRuntime: java.lang.UnsatisfiedLinkError: dlopen failed' ;;
     "logcat stopped") line 'I sapphire::sandbox: frame stats fps=30.0'; exit 0 ;;
     "logcat surfaceless") line 'V SDLActivity: onResume()'; exec sleep 30 ;;
     "shell finished"|"shell failed"|"shell stopped"|"shell surfaceless") echo 4242 ;;
-    "shell killed"|"shell crashed")
+    "shell killed"|"shell crashed"|"shell unmarked")
         : > "$0.probed"
         if [ -f "$0.ready" ]; then exit 1; else echo 4242; fi ;;
     "shell "*) exit 1 ;;
@@ -2009,6 +2090,22 @@ esac
         assert!(error.contains("without returning from its main function"), "{error}");
         let error = follow("crashed").unwrap_err().to_string();
         assert!(error.contains("crashed") && error.contains("Fatal signal 6"), "{error}");
+    }
+
+    /// An app that ends before its activity's `onCreate` marks nothing, so its lines are only in the error.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_dies_before_its_marker_shows_what_was_logged() {
+        let error = follow("unmarked").unwrap_err().to_string();
+        assert!(error.contains("before its activity marked this launch"), "{error}");
+        assert!(error.ends_with("java.lang.UnsatisfiedLinkError: dlopen failed"), "{error}");
+
+        let mut log = AppLog::default();
+        for line in 0..UNMARKED_LINES + 5 {
+            log.hold(format!("line {line}"));
+        }
+        let error = log.outcome(Some(Stop::NoMarker), "").unwrap_err().to_string();
+        assert!(!error.contains("line 4\n") && error.contains("line 5\n"), "only the last lines: {error}");
     }
 
     #[cfg(unix)]

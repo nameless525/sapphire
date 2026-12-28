@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sapphire_gameplay::replay::{ChecksumFile, Replay, checksums_file_name};
 
@@ -51,18 +51,17 @@ impl Kept {
         let document = SessionDocument::from_ron(&text)
             .map_err(|source| ReadError::Document { path, source: Box::new(source) })?;
         let path = dir.join(FRAMES_FILE);
-        let mut frames = match fs::read_to_string(&path) {
-            Ok(text) => FrameRow::read_all(&text)
+        // The rows past the document's are a later keep's, which a power cut may have left as any bytes at all.
+        let counted = document.frames.map_or(usize::MAX, |rows| rows as usize);
+        let frames = match fs::read(&path) {
+            Ok(bytes) => FrameRow::read_first(&String::from_utf8_lossy(&bytes), counted)
                 .map_err(|source| ReadError::Frames { path: path.clone(), source })?,
             // A session killed before its first keep.
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(source) => return Err(ReadError::Read { path, source }),
         };
-        if let Some(rows) = document.frames {
-            if frames.len() < rows as usize {
-                return Err(ReadError::FewerRows { path, found: frames.len(), expected: rows });
-            }
-            frames.truncate(rows as usize);
+        if let Some(rows) = document.frames.filter(|&rows| frames.len() < rows as usize) {
+            return Err(ReadError::FewerRows { path, found: frames.len(), expected: rows });
         }
         let architecture = document.device.architecture.clone();
         let runs = document.runs.iter().map(|run| read_run(dir, run, &architecture)).collect();
@@ -146,8 +145,24 @@ fn stem(file: &str) -> &str {
     name.strip_suffix(".sreplay").unwrap_or(name)
 }
 
+/// Whether `path` leads to somewhere in `dir`: it climbs nowhere, and nothing on its way there is a link.
+fn is_inside(dir: &Path, path: &str) -> bool {
+    let mut at = dir.to_owned();
+    Path::new(path).components().all(|part| {
+        at.push(part);
+        matches!(part, Component::Normal(_)) && !at.is_symlink()
+    })
+}
+
 /// One run's file and checksums, from its journal or, before version 2, the files themselves.
 fn read_run(dir: &Path, run: &KeptRun, architecture: &str) -> Result<RunFiles, String> {
+    // The document came off a device: what it names is read, and written by `settle`, in the session alone.
+    let beside = checksums_file_name(architecture);
+    for path in [&run.file, &beside].into_iter().chain(&run.journal) {
+        if path.is_empty() || !is_inside(dir, path) {
+            return Err(format!("{path:?} isn't a path inside the session"));
+        }
+    }
     let name = stem(&run.file);
     let (replay, checksums) = match &run.journal {
         Some(path) => {

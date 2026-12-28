@@ -72,6 +72,8 @@ locally with Git; do not paste its contents into public CI, PRs or issues.
   rejected. So are Claude Code's encoded home paths: it names directories after a
   working directory, as in `-Users-<name>-work-engine` or `-home-<name>-work-engine`.
   Raw binary and UTF-16 strings are also inspected; this is not an archive decoder.
+- A slash or an at sign in a text file counts as itself where it's written `%2F`, `\u002f`, `\x2f` or `&#47;`,
+  and `%40` and the like, in either case.
 - A lowercase `/home/` or `/users/` right after a public URL's host, or after an
   `api` or `api/v2` root, is a site's own page and passes. Every other prefix stays
   a home path: `file://`, a local host such as `localhost:8000`, `/mnt/c`, a

@@ -471,5 +471,5 @@ pub fn checked<A: App>(lane: &str, before: impl FnOnce() -> Result<(), String>) 
         return ExitCode::FAILURE;
     }
     sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    run_with::<A>(RunOptions { background: true, headless: true })
+    run_with::<A>(RunOptions { background: true, headless: true, signals_end: false })
 }

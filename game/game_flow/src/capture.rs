@@ -142,6 +142,9 @@ pub fn capture_timed(
 ) -> Result<Captured, AppInitError> {
     show.stand_for(capture.display);
     let gpu = headless_gpu()?;
+    // Before anything draws at the size: a boot at one the device can't draw blames each quality tier in turn.
+    let (width, height) = capture.size;
+    let readback = Readback::try_new(&gpu, width, height).map_err(AppInitError::msg)?;
     let (mut stage, boot) = if capture.boot {
         if capture.shadow_cache.is_some() || capture.local_air.is_some() || capture.spring_wind.is_some() {
             return Err(AppInitError::msg(
@@ -190,8 +193,6 @@ pub fn capture_timed(
         stage.show.choose_unattended(command)?;
     }
 
-    let (width, height) = capture.size;
-    let readback = Readback::try_new(&stage.gpu, width, height).map_err(AppInitError::msg)?;
     let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let small = stage.target(
@@ -212,6 +213,11 @@ pub fn capture_timed(
     let ticks = u64::from(capture.ticks);
     let mut paused_frames = 0;
     for frame_at in 1_u64.. {
+        if let Some((tick, end)) = capture.at_tick.zip(replay_end(&stage))
+            && tick > end
+        {
+            return Err(AppInitError::msg(format!("tick {tick} is past the run's end, tick {end}")));
+        }
         let at_mark = reached(&stage);
         let open_photo = if at_mark {
             if !capture.photo || paused_frames == PHOTO_LEAD {
@@ -273,7 +279,7 @@ pub fn capture_timed(
         Some(tick) => {
             if !reached(&stage) {
                 return Err(AppInitError::msg(format!(
-                    "the run stood at tick {} after {} frames, short of tick {tick}: past its end, or held there",
+                    "the run stood at tick {} after {} frames, short of tick {tick}: held there",
                     run_tick(&stage).unwrap_or_default(),
                     capture.ticks
                 )));
@@ -327,6 +333,12 @@ pub fn capture_timed(
 /// The standing run's tick, if one stands.
 fn run_tick(stage: &Stage<GameShow>) -> Option<u64> {
     Some(stage.show.shown.fight.combat.as_ref()?.simulation().tick())
+}
+
+/// The last tick of the file the standing run plays, if it plays one: past it the run's tick stays.
+fn replay_end(stage: &Stage<GameShow>) -> Option<u64> {
+    let combat = stage.show.shown.fight.combat.as_ref()?;
+    Some(combat.simulation().tick() + combat.ticks_left()?)
 }
 
 /// The keyboard's forward, down or up, at `now`, as a window would send it.

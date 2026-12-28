@@ -116,10 +116,15 @@ const IN_DANGER: f32 = 6.0;
 /// How far ahead of a foe's strike the dodge goes, inside its 13 ticks out of reach and the perfect
 /// window's first 6.
 const DODGE_LEAD: u64 = 4;
+/// Up to this tick of a dodge there's enough of its 13 ticks out of reach left for a strike `DODGE_LEAD` ahead.
+const DODGE_COVERS: u64 = 6;
 /// A swing never seen before is dodged from this tick of its wind-up...
 const UNSEEN_FIRST: u64 = 18;
 /// ...and again each time a dodge's 13 ticks out of reach run out, until it strikes.
 const UNSEEN_EVERY: u64 = 13;
+/// How far ahead of a foe's strike the last attack is pressed: a press waits up to 14 ticks for its turn, and one
+/// that waits into the dodge ends it at its 9th tick, for the dash attack, with the swing perhaps still going.
+const PRESS_LEAD: u64 = DODGE_LEAD + 14;
 
 /// What the walk is doing, for the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,12 +138,17 @@ enum Doing {
 #[derive(Clone, Copy, Debug)]
 struct Seen {
     serial: u32,
-    /// The tick it started on.
-    started: u64,
     /// Whether its startup's length has been taken down.
     timed: bool,
-    /// Whether the walker has dodged it.
-    dodged: bool,
+}
+
+/// What the foes near enough are about to do.
+#[derive(Clone, Copy, Debug, Default)]
+struct Danger {
+    /// A swing is about to strike: time to dodge.
+    strikes: bool,
+    /// One strikes soon, or is still going: no time to attack.
+    looms: bool,
 }
 
 /// A player who reads the simulation before each step: along the tour, and at whoever's nearest while a
@@ -147,7 +157,8 @@ struct Seen {
 /// - **Moves:** the three-hit string, each cut pressed as the next one's window opens, since a dodge can
 ///   cut any of them short; the ultimate whenever its meter's full; a dodge out of a reaction.
 /// - **Dodges:** each kind of swing is watched once, for how long its wind-up is, and from then on dodged a
-///   few ticks before it strikes, with the dash attack out of the dodge.
+///   few ticks before it strikes, whichever foe's it is, with the dash attack out of the dodge once it's over.
+///   A swing is read on its foe's own clock, as an eye on it does: a freeze or a slowed world makes it late.
 ///
 /// What it learns is a function of the run so far, so the same run teaches it the same things.
 #[derive(Debug, Default)]
@@ -160,10 +171,12 @@ struct Walker {
     next: usize,
     /// Each foe's move, by actor.
     seen: Vec<(ActorId, Seen)>,
-    /// How long each move's startup ran, by the move's name, as first seen.
+    /// How long each move's startup ran on its foe's clock, by the move's name, as first seen.
     startups: Vec<(Name, u64)>,
     /// The player's own move: its serial and the tick it started on.
     mine: (u32, u64),
+    /// Whether the last tick pressed a dodge: the next lets go, so that another is a press of its own.
+    dodging: bool,
 }
 
 fn stick_toward(from: [f32; 2], to: [f32; 2]) -> Stick {
@@ -185,49 +198,52 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 impl Walker {
-    /// Takes down each foe's move as it stands, and says whether one near enough is about to strike.
-    fn watch(&mut self, sim: &Simulation, at: [f32; 2], faction: sapphire_gameplay::Faction) -> bool {
-        let tick = sim.tick();
-        let mut strike = false;
+    /// Takes down each foe's move as it stands, and says what those near enough to `me` are about to do.
+    fn watch(&mut self, sim: &Simulation, me: &sapphire_gameplay::ActorView) -> Danger {
+        let (at, faction) = (ground(me.position), me.fighter.faction());
+        let mut danger = Danger::default();
         for foe in sim.actors().filter(|actor| !actor.off_field && actor.fighter.is_foe_of(faction)) {
             let Some(current) = foe.moves.current else { continue };
             let place = match self.seen.iter().position(|&(id, _)| id == foe.id) {
                 Some(place) => place,
                 None => {
-                    let fresh = Seen { serial: 0, started: tick, timed: false, dodged: false };
-                    self.seen.push((foe.id, fresh));
+                    self.seen.push((foe.id, Seen { serial: 0, timed: false }));
                     self.seen.len() - 1
                 }
             };
             let seen = &mut self.seen[place].1;
             if seen.serial != current.serial {
-                *seen = Seen { serial: current.serial, started: tick, timed: false, dodged: false };
+                *seen = Seen { serial: current.serial, timed: false };
             }
-            let since = tick - seen.started;
+            let since = current.tick();
             if current.phase != Phase::Startup && !seen.timed {
                 seen.timed = true;
                 if !self.startups.iter().any(|&(name, _)| name == current.name) {
                     self.startups.push((current.name, since));
                 }
             }
-            let near = distance(at, ground(foe.position)) < IN_DANGER;
-            if near && foe.brain.is_attacking() && current.phase == Phase::Startup && !seen.dodged {
-                match self.startups.iter().find(|&&(name, _)| name == current.name) {
+            if distance(at, ground(foe.position)) >= IN_DANGER || !foe.brain.is_attacking() {
+                continue;
+            }
+            match current.phase {
+                Phase::Startup => match self.startups.iter().find(|&&(name, _)| name == current.name) {
                     Some(&(_, startup)) => {
-                        if since + DODGE_LEAD >= startup {
-                            seen.dodged = true;
-                            strike = true;
-                        }
+                        danger.strikes |= since + DODGE_LEAD >= startup;
+                        danger.looms |= since + PRESS_LEAD >= startup;
                     }
                     // A swing not seen before: out of reach through its wind-up from its 18th tick, a dodge
                     // at a time, as each one's 13 ticks end.
                     None => {
-                        strike |= since >= UNSEEN_FIRST && (since - UNSEEN_FIRST).is_multiple_of(UNSEEN_EVERY)
+                        danger.strikes |=
+                            since >= UNSEEN_FIRST && (since - UNSEEN_FIRST).is_multiple_of(UNSEEN_EVERY);
+                        danger.looms |= since >= UNSEEN_FIRST;
                     }
-                }
+                },
+                Phase::Active => danger.looms = true,
+                _ => {}
             }
         }
-        strike
+        danger
     }
 
     /// The button for the player's next move, from the one it's in.
@@ -265,7 +281,12 @@ impl Walker {
         let fighting = sim
             .zone()
             .is_some_and(|zone| zone.encounters().iter().any(|held| held.phase() == EncounterPhase::Running));
-        let strike = self.watch(sim, at, faction);
+        let danger = self.watch(sim, &me);
+        // Not while the last dodge still covers it, and again if that one never came.
+        let covered = (me.moves.current)
+            .is_some_and(|mine| mine.name == Name::new("dodge") && mine.tick() < DODGE_COVERS);
+        let dodge = danger.strikes && !covered && !self.dodging;
+        self.dodging = dodge;
         let nearest = sim
             .actors()
             .filter(|actor| !actor.off_field && actor.fighter.is_foe_of(faction))
@@ -274,14 +295,16 @@ impl Walker {
         let (buttons, stick, doing) = match nearest {
             Some((range, foe)) if fighting || range < 12.0 => {
                 let ready = me.fighter.max_energy() > 0 && me.fighter.can_afford(me.fighter.max_energy());
-                if strike {
+                if dodge {
                     (Buttons::DODGE, Stick::CENTER, Doing::Fighting)
                 } else if range > IN_REACH {
                     (Buttons::NONE, stick_toward(at, ground(foe.position)), Doing::Fighting)
                 } else if ready && sim.tick().is_multiple_of(2) {
                     (Buttons::ULTIMATE, Stick::CENTER, Doing::Fighting)
                 } else {
-                    (self.next_move(sim, &me), Stick::CENTER, Doing::Fighting)
+                    let next = self.next_move(sim, &me);
+                    let waits = danger.looms && next == Buttons::LIGHT;
+                    (if waits { Buttons::NONE } else { next }, Stick::CENTER, Doing::Fighting)
                 }
             }
             _ if fighting => (Buttons::NONE, Stick::CENTER, Doing::Waiting),

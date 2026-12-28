@@ -504,7 +504,13 @@ pub fn new_character(request: &NewCharacter, ids: &mut IdSource) -> Result<Scaff
         }
     }
     let (extraction, parts, unbound_ilm) = slots(&model, &options, ids, None, request)?;
-    scaffold.written.extend(extraction.written);
+    // Binding the materials edits the sidecar just written: one file, listed once.
+    let listed = scaffold.written.len();
+    for path in extraction.written {
+        if !scaffold.written[..listed].contains(&path) {
+            scaffold.written.push(path);
+        }
+    }
     scaffold.parts = parts;
     scaffold.kept = extraction.kept;
     scaffold.conflicts = extraction.conflicts;

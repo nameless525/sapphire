@@ -202,8 +202,9 @@ fn a_character_in_no_role_meets_uncapped_map_as_made() {
 #[test]
 fn a_second_run_changes_nothing_and_a_seed_repeats_every_byte() {
     let (first, second) = (TempDir::new("scaffold_again_a"), TempDir::new("scaffold_again_b"));
-    new_character(&request(first.path()), &mut IdSource::seeded(5)).unwrap();
+    let made = new_character(&request(first.path()), &mut IdSource::seeded(5)).unwrap();
     let written = files(first.path());
+    assert_eq!(made.written.len(), written.len(), "each file listed once: {:?}", made.written);
     let again = new_character(&request(first.path()), &mut IdSource::seeded(6)).unwrap();
     assert_eq!(again.written, Vec::<PathBuf>::new());
     assert_eq!(again.kept.len(), 4);

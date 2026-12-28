@@ -1,5 +1,6 @@
 """Adversarial privacy fixtures stay in disposable repos and never use real user data."""
 
+import contextlib
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
@@ -41,6 +42,10 @@ class ContentTests(unittest.TestCase):
                  ("\\\\" + "wsl$\\Ubuntu\\home\\real-person", "personal-home-path"),
                  ("file://" + "%2FUs" + "ers%2Freal-person%2Fwork", "personal-home-path"),
                  ("/ho" + "me/\u00e9lodie/work", "personal-home-path"),
+                 # Some JSON writers escape every slash (Apple's do), and a joined path can double one.
+                 (HOME.replace("/", "\\/"), "personal-home-path"),
+                 (HOMES.replace("/", "\\/") + "real-person", "personal-home-path"),
+                 (USERS + "/real-person/work", "personal-home-path"),
                  (PRIVATE, "non-public-email"), (TOKEN, "access-token"),
                  ("-----BEGIN " + "OPENSSH PRIVATE KEY-----", "private-key"),
                  ("https://" + "user:password" + "@" + "host.test", "credential-url")]
@@ -49,6 +54,23 @@ class ContentTests(unittest.TestCase):
                 self.assertIn(rule, self.rules(value.encode()))
             with self.subTest(rule=rule, encoding="utf16"):
                 self.assertIn(rule, self.rules(value.encode("utf-16")))
+
+    def test_an_encoded_slash_or_at_sign_hides_nothing(self):
+        for slash in ("%2F", "%2f", "\\u002f", "\\\\u002F", "\\x2f", "&#47;", "&#x2F;", "&#x0002f;"):
+            with self.subTest(slash=slash):
+                self.assertIn("personal-home-path", self.rules(HOME.replace("/", slash).encode()))
+                self.assertFalse(self.rules((HOMES + "runner/work").replace("/", slash).encode()))
+        for at in ("%40", "\\u0040", "\\x40", "&#64;", "&#x40;"):
+            with self.subTest(at=at):
+                found = pg.content_findings(("\n" + PRIVATE.replace(AT, at)).encode())
+                self.assertEqual(found, [("non-public-email", 2)])
+                self.assertFalse(self.rules(PUBLIC.replace(AT, at).encode()))
+
+    def test_an_address_may_end_its_name_in_a_letter_ascii_lacks(self):
+        self.assertIn("non-public-email", self.rules(("jos\u00e9" + AT + "personal.test").encode()))
+        self.assertFalse(self.rules(("jos\u00e9" + AT + "example.com").encode()))
+        # Nor does its own domain hide the address it's the name of.
+        self.assertIn("non-public-email", self.rules(("jos\u00e9" + AT + "example.com" + AT + "personal.test").encode()))
 
     def test_binary_paths_and_personal_email(self):
         self.assertIn("personal-home-path", self.rules(b"\xff\0" + HOME.encode("utf-16-le")))
@@ -183,6 +205,17 @@ class ContentTests(unittest.TestCase):
                           "https://github.com" + LOWER_USERS + "nameless525/projects/1",
                           "https://example.com" + HOMES + "index.html",
                           "https://example.com:8443" + HOMES + "index.html"])
+
+    def test_site_paths_with_escaped_slashes_are_ordinary(self):
+        def escaped(value):
+            return value.replace("/", "\\/")
+
+        self.assert_none([escaped("https://api.github.com" + LOWER_USERS + "nameless525"),
+                          escaped("https://example.org" + HOMES + "news"),
+                          escaped("api/v2" + LOWER_USERS + "42")])
+        self.assert_all("personal-home-path", [escaped("http://localhost" + HOMES + "real-person"),
+                                               escaped("file://" + HOMES + "real-person"),
+                                               escaped("https://example.org" + USERS + "real-person")])
 
     def test_paths_near_site_paths_are_still_homes(self):
         self.assert_all("personal-home-path", [
@@ -417,6 +450,16 @@ class RepositoryTests(unittest.TestCase):
         code, output = self.check("--commit-msg", str(path))
         self.assertEqual(code, 1)
         self.assertNotIn(PRIVATE, output)
+
+    def test_whole_tree_is_scanned_from_a_subfolder(self):
+        self.write("notes.txt", TOKEN)
+        base = self.commit()
+        self.write("docs/guide.md", "safe\n")
+        self.commit()
+        with contextlib.chdir(self.root / "docs"):
+            code, output = self.check("--head", "HEAD", "--base", base)
+        self.assertEqual(code, 1)
+        self.assertIn("access-token", output)
 
     def test_transient_secret_removed_in_later_commit_is_still_rejected(self):
         self.write("notes.txt", TOKEN)

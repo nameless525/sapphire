@@ -371,6 +371,10 @@ Android environment:
   ANDROID_SERIAL    The device to use when several are connected.";
 
 fn main() -> ExitCode {
+    // SAFETY: nothing has started a thread yet.
+    unsafe { release::take_key() };
+    // SAFETY: as above.
+    unsafe { platforms::take_upload_passwords() };
     let mut args = cli::Args::new(std::env::args().skip(1));
     workspace::set_locked(args.flag("--locked"));
     match run(args) {

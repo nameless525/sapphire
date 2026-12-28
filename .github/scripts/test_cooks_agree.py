@@ -75,8 +75,9 @@ class CooksAgreeTests(unittest.TestCase):
         metal = self.cook("metal", dict([self.mesh]))
         self.assertEqual(cooks_agree.compare(linux, metal, across_architectures=True), 1)
         empty = cooks_agree.Cook(self.root)
-        with self.assertRaisesRegex(ValueError, "pack"):
-            cooks_agree.compare(empty, empty, across_architectures=True)
+        for across_architectures in (True, False):
+            with self.assertRaisesRegex(ValueError, "pack"):
+                cooks_agree.compare(empty, empty, across_architectures=across_architectures)
 
     def test_a_texture_may_differ_only_across_architectures(self):
         texture_id, (kind, size, _) = self.texture

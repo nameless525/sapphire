@@ -1,6 +1,7 @@
 """The generated figures' clips: what's committed is what the posing makes, and a hand lets go of the
 weapon as a blend starts."""
 import importlib
+import re
 import unittest
 
 import figure_pose as fp
@@ -57,6 +58,15 @@ class FigureClipTests(unittest.TestCase):
             fp.sample(rig, clip)
         with self.assertRaisesRegex(ValueError, 'dense span'):
             fp.motion(clip, samples, ('spear', 1.25))
+
+    def test_a_root_that_holds_still_says_when_it_leaves(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        clip = fp.Clip('test', '', 40, [lancer.at(0, lancer.STANCE), lancer.at(20), lancer.at(24, root=(0.0, 1.0)),
+                                        lancer.at(28), lancer.at(32), lancer.at(36, root=(0.0, 2.0)), lancer.at(40)])
+        printed = fp.motion(clip, fp.sample(rig, clip), ('spear', 1.25)).split('paths')[0]
+        keys = [(int(at), float(z)) for at, z in re.findall(r'at: (\d+), offset: \(0, 0.0, ([\d.]+)\)', printed)]
+        self.assertEqual(keys, [(20, 0.0), (24, 1.0), (32, 1.0), (36, 2.0)])
 
     def test_half_turn_keeps_two_hands_apart(self):
         import lancer

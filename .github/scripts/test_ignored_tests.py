@@ -410,7 +410,58 @@ def placed(entry: tuple[str, str, str, int], path: str, test: str, reason: str) 
     return f"line {number}: no such place as {kind}"
 
 
+def plain_runs(text: str) -> list[list[str]]:
+    """Each `cargo test` a step runs for its plain tests: its arguments before libtest's own."""
+    found = []
+    for command in commands(text):
+        if not command.startswith("cargo test "):
+            continue
+        tokens = shlex.split(command.partition(" | ")[0])
+        split = tokens.index("--") if "--" in tokens else len(tokens)
+        if "--no-run" not in tokens[:split] and "--ignored" not in tokens[split:]:
+            found.append(tokens[2:split])
+    return found
+
+
+def picks(arguments: list[str], flag: str, value: str) -> bool:
+    return any(pair == (flag, value) for pair in zip(arguments, arguments[1:]))
+
+
 class IgnoredTestsTests(unittest.TestCase):
+    def test_a_plain_test_behind_a_feature_has_a_lane(self):
+        # `cargo test --workspace` builds an integration test behind `dev` empty, and the lanes that build it with
+        # `dev` run only its ignored tests.
+        steps = plain_runs(CI.read_text(encoding="utf-8"))
+        unrun = []
+        for package, directory in package_dirs().items():
+            for path in sorted((ROOT / directory / "tests").glob("*.rs")):
+                code = path.read_text(encoding="utf-8")
+                gate = re.search(r'^#!\[cfg\(feature = "(\w+)"\)\]', code, re.M)
+                if gate and any(
+                    any(re.match(r"#\[\s*test\s*\]", attr) for _, attr in attributes)
+                    and not any(IGNORE.search(attr) for _, attr in attributes)
+                    for _, attributes in rust_functions(path, code)
+                ) and not any(
+                    picks(step, "--package", package) and picks(step, "--features", gate[1])
+                    and picks(step, "--test", path.stem) for step in steps
+                ):
+                    unrun.append(path.relative_to(ROOT).as_posix())
+        self.assertEqual(unrun, [])
+
+    def test_a_test_without_a_default_feature_has_a_lane(self):
+        steps = [step for step in plain_runs(CI.read_text(encoding="utf-8")) if "--no-default-features" in step]
+        gated, unrun = set(), []
+        for package, directory in package_dirs().items():
+            manifest = tomllib.loads((ROOT / directory / "Cargo.toml").read_text(encoding="utf-8"))
+            for feature in manifest.get("features", {}).get("default", []):
+                absent = f'#[cfg(all(test, not(feature = "{feature}")))]'
+                if any(absent in path.read_text(encoding="utf-8") for path in (ROOT / directory / "src").rglob("*.rs")):
+                    gated.add(package)
+                    if not any(picks(step, "--package", package) for step in steps):
+                        unrun.append(package)
+        self.assertEqual(gated, {"sapphire_hot_reload", "sapphire_watch"})
+        self.assertEqual(unrun, [])
+
     def test_the_filters_match_as_libtest_matches_them(self):
         self.assertTrue(matches("the_exit_runs_day_on_x", [], [], False))
         self.assertFalse(matches("the_exit_runs_day_on_x", [], ["the_exit_runs_day"], False))

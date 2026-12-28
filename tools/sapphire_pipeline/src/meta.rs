@@ -136,6 +136,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bevy_reflect::TypePath;
 use sapphire_assets::AssetId;
@@ -945,6 +946,26 @@ pub(crate) fn staging_path(path: &Path) -> PathBuf {
     name.push(path.file_name().unwrap_or_default());
     name.push(format!(".{}-{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
     path.with_file_name(name)
+}
+
+/// How old a staged file is before its writer is taken to be dead: far longer than writing one takes.
+const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Removes the staged file `entry` ([`staging_path`]) if its writer died and left it. Never fails: another cook
+/// may have it, and the next sweep comes by.
+pub(crate) fn remove_abandoned(entry: &fs::DirEntry) {
+    let name = entry.file_name();
+    let staged = name.to_str().is_some_and(|name| {
+        let made = name.strip_prefix('.').and_then(|name| name.strip_suffix(".tmp"));
+        made.and_then(|made| made.rsplit_once('.')?.1.split_once('-')).is_some_and(|(process, count)| {
+            [process, count].iter().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        })
+    });
+    let now = UNIX_EPOCH + Duration::from_secs(sapphire_time::calendar_seconds());
+    let written = || entry.metadata()?.modified();
+    if staged && written().is_ok_and(|written| written + ABANDONED_AFTER < now) {
+        let _ = fs::remove_file(entry.path());
+    }
 }
 
 /// Replaces a test sidecar. Commands splice changes into existing sidecars to preserve comments.

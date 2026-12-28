@@ -285,6 +285,31 @@ fn an_escape_cut_short_by_a_wide_character_names_its_line() {
     assert!(table.pool.contains("\\u日") && table.pool.contains("\\u本"), "{table:?}");
 }
 
+/// Enough placeables in each other to run the parser out of stack are refused by line. What only looks open is
+/// not counted.
+#[test]
+fn placeables_nested_past_the_parsers_stack_are_refused() {
+    for (open, close) in [("{ ", " }"), ("{ NUMBER(", ") }"), ("{ $n ->\n *[other] ", "\n }")] {
+        let deep = format!("{}1{}", open.repeat(100_000), close.repeat(100_000));
+        let tree = Tree::new("braces", "title = One\n", &format!("title = 題\nopen = {deep}\n"));
+        let message = tree.failure();
+        assert!(message.contains("a.ftl:") && message.contains("deep in each other"), "{message}");
+    }
+    let tangled = r#"# an open { and { $n ->
+quote = (((( { "{" } { "\"{" }
+size = { $n ->
+    [one] 5" (wide { $n }
+      ] and "
+   *[other] { $n }" ) wide
+ }
+"#;
+    let text: String = (0..300)
+        .map(|n| tangled.replace("quote", &format!("quote{n}")).replace("size", &format!("size{n}")))
+        .collect();
+    let tree = Tree::new("shallow", &text, "unrelated = x\n");
+    tree.cook().unwrap();
+}
+
 #[test]
 fn the_limits_a_format_runs_under_are_refused_at_cook() {
     // Sixty-four references deep.

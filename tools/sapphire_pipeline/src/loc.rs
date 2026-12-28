@@ -207,7 +207,14 @@ pub fn cook(
 /// Where a string literal's `\u` or `\U` escape is cut short by a character of more than one byte, `parse` slices
 /// inside that character and panics. A copy with those characters blanked, byte for byte, parses to the same place
 /// and gives its errors instead.
-pub(crate) fn parse_ftl(text: &str) -> Result<ast::Resource<&str>, Vec<ParserError>> {
+///
+/// `parse` calls itself for each placeable or call in another, so what goes past [`MAX_NESTING`] is refused
+/// before it, or enough of them end the cook with its stack.
+pub(crate) fn parse_ftl(text: &str) -> Result<ast::Resource<&str>, Vec<FtlError>> {
+    if let Some(at) = too_deep(text) {
+        let message = format!("placeables and calls more than {MAX_NESTING} deep in each other");
+        return Err(vec![FtlError { at, message }]);
+    }
     let mut blanked = String::new();
     let mut copied = 0;
     for (at, _) in text.match_indices('\\') {
@@ -231,10 +238,75 @@ pub(crate) fn parse_ftl(text: &str) -> Result<ast::Resource<&str>, Vec<ParserErr
         if let Err((_, errors)) = parse(blanked.as_str())
             && errors.iter().any(|error| matches!(error.kind, ErrorKind::InvalidUnicodeEscapeSequence(_)))
         {
-            return Err(errors);
+            return Err(errors.iter().map(FtlError::from).collect());
         }
     }
-    parse(text).map_err(|(_, errors)| errors)
+    parse(text).map_err(|(_, errors)| errors.iter().map(FtlError::from).collect())
+}
+
+/// How deep placeables and calls may go in each other in a Fluent source: far past any message, and past what
+/// a table runs ([`sapphire_strings::MAX_DEPTH`]).
+const MAX_NESTING: usize = 200;
+
+/// What's wrong with a Fluent source, and where, in bytes.
+#[derive(Debug)]
+pub(crate) struct FtlError {
+    at: usize,
+    message: String,
+}
+
+impl From<&ParserError> for FtlError {
+    fn from(error: &ParserError) -> Self {
+        Self { at: error.pos.start, message: error.to_string() }
+    }
+}
+
+/// Where `text` first goes past [`MAX_NESTING`]. Braces in comments, and parentheses and quotes in a message's
+/// text or a variant's, are only text.
+fn too_deep(text: &str) -> Option<usize> {
+    // What's open: a call, or a placeable and whether it's in a variant's text.
+    enum Open {
+        Call,
+        Placeable { in_text: bool },
+    }
+    let mut open: Vec<Open> = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let line_start = start;
+        start += line.len();
+        if line.starts_with('#') {
+            continue;
+        }
+        // A variant's text ends where a line starts the next one or closes the placeable.
+        if let Some(Open::Placeable { in_text }) = open.last_mut()
+            && line.trim_start().starts_with(['[', '*', '}'])
+        {
+            *in_text = false;
+        }
+        let mut quoted = false;
+        let mut bytes = line.bytes().enumerate();
+        while let Some((at, byte)) = bytes.next() {
+            let expression = matches!(open.last(), Some(Open::Call | Open::Placeable { in_text: false }));
+            match byte {
+                b'\\' if quoted => _ = bytes.next(),
+                b'"' if expression => quoted = !quoted,
+                _ if quoted => {}
+                b'{' => open.push(Open::Placeable { in_text: false }),
+                b'(' if expression => open.push(Open::Call),
+                b'}' | b')' if expression => _ = open.pop(),
+                b']' if expression => {
+                    if let Some(Open::Placeable { in_text }) = open.last_mut() {
+                        *in_text = true;
+                    }
+                }
+                _ => {}
+            }
+            if open.len() > MAX_NESTING {
+                return Some(line_start + at);
+            }
+        }
+    }
+    None
 }
 
 /// Lowers a locale's sources to its table. See the [module docs](self).
@@ -262,8 +334,8 @@ pub fn compile(
     let mut seen: HashMap<String, &Path> = HashMap::new();
     for (path, text) in sources {
         let resource = parse_ftl(text).map_err(|errors| {
-            let first = errors.first().map_or(0, |error| error.pos.start);
-            let message = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+            let first = errors.first().map_or(0, |error| error.at);
+            let message = errors.iter().map(|error| error.message.as_str()).collect::<Vec<_>>().join("; ");
             let before = &text[..first.min(text.len())];
             let line = before.matches('\n').count() + 1;
             let column = before.rsplit('\n').next().map_or(0, |line| line.chars().count()) + 1;

@@ -195,6 +195,16 @@ class ExportTest(AddonTest):
                     check.run(bpy.context, "//")
         self.assertEqual(list(self.folder.iterdir()), [])
 
+    def test_a_send_goes_by_the_file_systems_folders(self):
+        content = self.folder / "Content"
+        (content / "props").mkdir(parents=True)
+        self.assertTrue(export.inside(str(content / "props/new/cube.glb"), str(content)))
+        self.assertFalse(export.inside(str(self.folder / "Contents/cube.glb"), str(content)))
+        self.assertFalse(export.inside(str(self.folder / "cube.glb"), str(self.folder / "missing")))
+        # A drive's letter or a folder typed in another case is the same folder where names ignore case.
+        typed = self.folder / "content"
+        self.assertEqual(export.inside(str(typed / "props/cube.glb"), str(content)), typed.is_dir())
+
     def test_frame_restoration(self):
         scene = bpy.data.scenes.new("Other")
         self.addCleanup(bpy.data.scenes.remove, scene)
@@ -515,6 +525,25 @@ class BakeTest(AddonTest):
         warnings = bake.run(bake.parse_arguments([*words, "--material-ids", "Skni=3,Skin=2"]))
         self.assertEqual(len(warnings), 1)
         self.assertIn("'Skni'", warnings[0])
+
+    def test_the_panel_bakes_the_selected_mesh_not_another_of_its_name(self):
+        library = self.folder / "library.blend"
+        bpy.data.libraries.write(str(library), {self.obj})
+        with bpy.data.libraries.load(str(library), link=True) as (_, linked):
+            linked.objects = [self.obj.name]
+        twin = linked.objects[0]
+        bpy.context.scene.collection.objects.link(twin)
+        self.addCleanup(bpy.data.libraries.remove, twin.library)
+        self.assertEqual(twin.name, self.obj.name)
+        for picked in (self.obj, twin):
+            bpy.ops.object.select_all(action="DESELECT")
+            picked.select_set(True)
+            bpy.context.view_layer.objects.active = picked
+            for operator in (bpy.ops.sapphire.bake_face_masks, bpy.ops.sapphire.bake_body_masks):
+                with patch.object(bake, "bake", side_effect=bake.BakeError("seen")) as cycles:
+                    with self.assertRaisesRegex(RuntimeError, "seen"):
+                        operator(out=str(self.folder / "masks"), size=16)
+                self.assertEqual(cycles.call_args.args[1], picked)
 
     def test_sheet_is_per_document(self):
         self.face()

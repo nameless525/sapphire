@@ -5,6 +5,7 @@
 //! shot.
 
 use std::ffi::{OsStr, OsString};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -144,7 +145,13 @@ Usage:
       in the second ending there. Fails a sequence that doesn't pass.";
 
 fn main() -> ExitCode {
-    let args = std::env::args_os().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.iter().take(2).any(|arg| arg == "--help" || arg == "-h") {
+        return match writeln!(std::io::stdout().lock(), "{USAGE}") {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     match run(args) {
         Ok(failures) if failures.is_empty() => ExitCode::SUCCESS,
         Ok(failures) => {

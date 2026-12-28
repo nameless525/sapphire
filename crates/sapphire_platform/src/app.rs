@@ -167,11 +167,16 @@ pub struct RunOptions {
     /// For offscreen tools that only render with `sapphire_rhi` and read content. Ignored on
     /// mobile, where the app always has a window.
     pub headless: bool,
+    /// Let SIGINT (Ctrl-C) and SIGTERM end the process at once, as they end any program. SDL
+    /// otherwise turns them into [`Event::Quit`], which an app that does all its work in
+    /// [`App::init`] (a capture, a bench) hears only once that work is done.
+    pub signals_end: bool,
 }
 
 /// Set by [`run_with`] before SDL starts; read when the hints are applied and SDL initializes.
 static BACKGROUND: AtomicBool = AtomicBool::new(false);
 static HEADLESS: AtomicBool = AtomicBool::new(false);
+static SIGNALS_END: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn background_requested() -> bool {
     BACKGROUND.load(Ordering::Relaxed)
@@ -179,6 +184,10 @@ pub(crate) fn background_requested() -> bool {
 
 pub(crate) fn headless_requested() -> bool {
     HEADLESS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn signals_end_requested() -> bool {
+    SIGNALS_END.load(Ordering::Relaxed)
 }
 
 /// Counts the app runs that have ended. Each ends as its app quits, just before SDL shuts down
@@ -227,6 +236,7 @@ pub fn run<A: App>() -> ExitCode {
 pub fn run_with<A: App>(options: RunOptions) -> ExitCode {
     BACKGROUND.store(options.background, Ordering::Relaxed);
     HEADLESS.store(options.headless, Ordering::Relaxed);
+    SIGNALS_END.store(options.signals_end, Ordering::Relaxed);
     // Pass the real arguments: on Unix, SDL would otherwise substitute a placeholder.
     let args: Vec<CString> =
         std::env::args_os().map(|arg| sdl::c_string_lossy(&arg.to_string_lossy())).collect();

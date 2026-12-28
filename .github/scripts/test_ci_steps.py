@@ -9,6 +9,7 @@ holding a shell expansion (the exit day's tier) must match some test with the ex
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import unittest
 
 import flash_lanes
@@ -243,6 +244,19 @@ class CiStepsTests(unittest.TestCase):
             for tier in ("desktop_high", "mobile_low"):
                 self.assertEqual(selectors.count([f"{environment(text)[walk]}_on_{tier}"]), 1)
 
+    def test_a_push_never_cancels_a_waiting_nightly(self):
+        # GitHub keeps one waiting run a concurrency group: a newer one cancels it, whatever `cancel-in-progress` says.
+        group = re.search(r"^concurrency:\n(?: +#.*\n)*  group: (.+)$", WORKFLOW.read_text(), re.M).group(1)
+
+        def named(event, ref):
+            filled = group.replace("${{ github.event_name }}", event).replace("${{ github.ref }}", ref)
+            self.assertNotIn("${{", filled, "this test reads the event and the ref alone")
+            return filled
+
+        main = "refs/heads/main"
+        self.assertEqual(len({named(event, main) for event in ("push", "schedule", "workflow_dispatch")}), 3)
+        self.assertNotEqual(named("pull_request", "refs/pull/1/merge"), named("pull_request", "refs/pull/2/merge"))
+
     def test_each_app_bundle_carries_just_its_lanes_targets(self):
         text = WORKFLOW.read_text()
         built = {"shared": set(), "rest": set()}
@@ -282,6 +296,98 @@ class CiStepsTests(unittest.TestCase):
                          and "/app-tests-download" in step]
             self.assertEqual(len(downloads), 1, job)
             self.assertEqual(re.findall(r"^          name: (.+)$", downloads[0], re.M), [expected], job)
+
+    def test_a_failure_after_an_upload_leaves_the_jobs_that_read_it_running(self):
+        text = WORKFLOW.read_text()
+        jobs = {name: job_body(text, name) for name in re.findall(r"^  ([\w-]+):$", text, re.M)}
+        producers = set()
+        for name, body in jobs.items():
+            header, *steps = re.split(r"^      - ", body, flags=re.M)
+            uploads = [at for at, step in enumerate(steps) if "uses: actions/upload-artifact@" in step]
+            # Each leg of a matrix uploads its own part, which one output can't speak for.
+            if "matrix:" in header or not uploads or uploads[-1] + 1 == len(steps):
+                continue
+            readers = {
+                reader: re.search(r"^    if: (.+)$", other, re.M) for reader, other in jobs.items()
+                if re.search(rf"^    needs: .*(?<![\w-]){re.escape(name)}(?![\w-])", other, re.M)
+            }
+            if not readers:
+                continue
+            producers.add(name)
+            self.assertIn("uploaded: ${{ steps.upload.outcome == 'success' }}", header, name)
+            self.assertRegex(steps[uploads[-1]], r"(?m)^        id: upload$", name)
+            for reader, guard in readers.items():
+                self.assertIsNotNone(guard, f"{reader} is skipped when {name} fails after its upload")
+                if guard[1] != "always()":
+                    self.assertIn("!cancelled()", guard[1], reader)
+                    self.assertIn(f"needs.{name}.outputs.uploaded == 'true'", guard[1], reader)
+        self.assertEqual(producers, {"golden-build-windows", "gpu-tests-build", "mobile-build-android"})
+
+    def leg_uploads(self, text: str, name: str) -> set[str]:
+        """The matrix job `name`'s outputs, each the ID of one leg's artifact, whose step runs after a failure."""
+        header, *steps = re.split(r"^      - ", job_body(text, name), flags=re.M)
+        self.assertIn("matrix:", header, name)
+        found = set()
+        for output, step_id in re.findall(r"^      (\w+): \$\{\{.*?steps\.(\w+)\.outputs\.artifact-id\b.*\}\}$", header, re.M):
+            step = next((step for step in steps if re.search(rf"^        id: {step_id}$", step, re.M)), "")
+            self.assertIn("uses: actions/upload-artifact@", step, f"{name}: {output}")
+            self.assertRegex(step, r"(?m)^        if: \$\{\{ (always|!cancelled)\(\)", f"{name}: {output}")
+            found.add(output)
+        return found
+
+    def test_a_failed_metal_golden_leaves_the_cooks_compared(self):
+        text = WORKFLOW.read_text()
+        self.assertEqual(self.leg_uploads(text, "golden-metal"), {"desktop_cook", "mobile_cook"})
+        header, *steps = re.split(r"^      - ", job_body(text, "cooks-agree-architectures"), flags=re.M)
+        guard = re.search(r"^    if: (.+)$", header, re.M)
+        self.assertIsNotNone(guard, "any failed Metal golden or Android build skips it")
+        self.assertIn("!cancelled()", guard[1])
+        for cook, other in (("desktop", "needs.golden-build-linux.result == 'success'"),
+                            ("mobile", "needs.mobile-build-android.outputs.uploaded == 'true'")):
+            made = f"{other} && needs.golden-metal.outputs.{cook}_cook != ''"
+            self.assertIn(f"({made})", guard[1])
+            self.assertIn(f"{cook.upper()}: ${{{{ {made} }}}}", header)
+        # Each cook's downloads and comparison run whenever both its sides are there, whatever the other's did.
+        for folder, variable in (("linux", "DESKTOP"), ("macos", "DESKTOP"), ("mobile", "MOBILE")):
+            reading = [step for step in steps if f"/{folder}" in step]
+            self.assertEqual(len(reading), 2, folder)
+            for step in reading:
+                self.assertRegex(step, rf"(?m)^        if: \$\{{\{{ !cancelled\(\) && env\.{variable} == 'true' \}}\}}$")
+
+    def test_a_late_test_failure_leaves_the_digests_compared(self):
+        text = WORKFLOW.read_text()
+        outputs = {"linux_digests": "ubuntu-24.04", "macos_digests": "macos-26", "windows_digests": "windows-2025"}
+        self.assertEqual(self.leg_uploads(text, "test"), set(outputs))
+        header = job_body(text, "test").split("      - ", 1)[0]
+        systems = re.search(r"^        os: \[(.+)\]$", header, re.M)[1].split(", ")
+        self.assertCountEqual(outputs.values(), systems)
+        # Every leg uploads digests, so each output is its own leg's alone.
+        for output, system in outputs.items():
+            self.assertRegex(header, rf"(?m)^      {output}: \$\{{\{{ matrix\.os == '{system}' && .+ \|\| '' \}}\}}$")
+        guard = re.search(r"^    if: (.+)$", job_body(text, "test-digests"), re.M)
+        self.assertIsNotNone(guard, "any failed test skips it")
+        self.assertIn("!cancelled()", guard[1])
+        for output in outputs:
+            self.assertIn(f"needs.test.outputs.{output} != ''", guard[1])
+
+    def test_every_python_test_runs(self):
+        text = WORKFLOW.read_text()
+        self.assertIn("python3 .github/scripts/run_tests.py", text)
+        discovered = set(re.findall(r"unittest discover -s (\S+) -p 'test_\*\.py'", text))
+        files = subprocess.run(["git", "ls-files", "-z", "test_*.py", "*/test_*.py"], cwd=ROOT, capture_output=True,
+                               text=True, check=True).stdout.split("\0")[:-1]
+        self.assertIn(".github/scripts/test_ci_steps.py", files)
+        # `run_tests.py` discovers its own folder's; Blender runs its tests by name.
+        unrun = [name for name in files if str(Path(name).parent) not in discovered | {".github/scripts"}
+                 and not re.search(rf'"\$\{{blender\[@\]\}}" {re.escape(name)}(?!\S)', text)]
+        self.assertEqual(unrun, [])
+
+    def test_one_nightly_failure_hides_no_other_step(self):
+        steps = re.split(r"^      - ", job_body(WORKFLOW.read_text(), "nightly-metal"), flags=re.M)
+        cook = next(at for at, step in enumerate(steps) if re.search(r"^        id: cook$", step, re.M))
+        # The step after the cook runs only when it was made. Each one past that has a test step before it.
+        for step in steps[cook + 2:]:
+            self.assertRegex(step, r"(?m)^        if: \$\{\{ !cancelled\(\)", step.splitlines()[0])
 
     def test_every_step_runs_a_built_target_and_names_tests_that_exist(self):
         text = WORKFLOW.read_text()

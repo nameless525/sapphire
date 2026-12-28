@@ -402,7 +402,9 @@ impl Sample {
                     .args(["read", self.what.name()])
                     .stdout(fs::File::create(&stdout)?)
                     .stderr(fs::File::create(&stderr)?);
-                match crate::scenes::run_redirected(&mut command, Duration::from_secs(10), finished)? {
+                match crate::scenes::run_redirected(&mut command, Duration::from_secs(10), &finished)? {
+                    // The race with quit can also be lost once the read has started.
+                    None if self.final_mark && finished() => Ok(SKIPPED.to_owned()),
                     None => Ok(format!("{FAILED_READ}: timed out or window ended")),
                     Some(status) if status.success() => fs::read_to_string(&stdout),
                     Some(status) => {
@@ -608,7 +610,7 @@ fn run(
 pub enum Standing {
     /// Every step ran on a phone, and what this command reads of the device it read.
     Read,
-    /// The window ended before a final device read could start.
+    /// The window ended before a final device read was done.
     Skipped,
     /// Every step ran on a simulator or the emulator: the figures are its own and decide nothing.
     Ran,
@@ -1457,6 +1459,19 @@ mod tests {
         fs::write(out.join(&reads.last().unwrap().file), "thermal read").unwrap();
         assert_eq!(summary(), Standing::Read);
         assert!(reads[0].take("", &[], &file.join("missing"), || true).is_err());
+        // A window that ends while a read runs cuts it short. Only the final mark may lose that race.
+        #[cfg(unix)]
+        {
+            let slow = ["-c".to_owned(), "exec sleep 5".to_owned()];
+            for sample in [&reads[0], reads.last().unwrap()] {
+                let polls = std::cell::Cell::new(0);
+                let ended = || polls.replace(polls.get() + 1) > 0;
+                sample.take("sh", &slow, &out, ended).unwrap();
+                let expected = if sample.final_mark { Standing::Skipped } else { Standing::Failed };
+                assert_eq!(summary(), expected, "{}", sample.file);
+                fs::write(out.join(&sample.file), "device read").unwrap();
+            }
+        }
         fs::remove_dir_all(&out).unwrap();
     }
 

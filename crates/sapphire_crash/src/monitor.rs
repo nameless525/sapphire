@@ -295,7 +295,7 @@ impl MonitorCapture {
         }
         // Only the parent knows the name belongs to this run. A killed server never
         // runs its destructor, so remove its leftover socket once it has exited.
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         if let Some(socket) = &socket {
             socket.unlink();
         }
@@ -620,6 +620,12 @@ impl SocketId {
         if path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket()) {
             let _ = fs::remove_file(path);
         }
+    }
+
+    /// Windows has no file type for a socket, but the name is this run's alone.
+    #[cfg(target_os = "windows")]
+    fn unlink(&self) {
+        let _ = fs::remove_file(&self.address);
     }
 
     fn name(&self) -> SocketName<'_> {
@@ -1005,17 +1011,27 @@ mod tests {
         assert!(socket.as_str().contains("sapphire-crash-"));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn a_killed_monitor_leaves_no_socket() {
         let run = report::new_run_id(124, std::process::id());
-        let socket = SocketId::in_dir(Path::new("/tmp"), &run).unwrap();
+        #[cfg(target_os = "macos")]
+        let (dir, mut monitor) = (PathBuf::from("/tmp"), Command::new("/bin/sleep"));
+        #[cfg(target_os = "windows")]
+        let (dir, mut monitor) = (std::env::temp_dir(), Command::new("ping"));
+        let socket = SocketId::in_dir(&dir, &run).unwrap();
         let path = PathBuf::from(socket.as_str());
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        drop(listener);
+        #[cfg(target_os = "macos")]
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        // The standard library binds no socket there. The file a bound one leaves is removed the same way.
+        #[cfg(target_os = "windows")]
+        fs::write(&path, "").unwrap();
         assert!(path.exists());
-        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
-        MonitorCapture::shutdown(&mut child, Some(socket));
+        #[cfg(target_os = "macos")]
+        monitor.arg("30");
+        #[cfg(target_os = "windows")]
+        monitor.args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null());
+        MonitorCapture::shutdown(&mut monitor.spawn().unwrap(), Some(socket));
         assert!(!path.exists());
     }
 

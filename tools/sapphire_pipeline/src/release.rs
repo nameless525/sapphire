@@ -30,9 +30,10 @@
 //! signed by a key the earlier names, and unless it carries only what a patch may: every file the simulation
 //! reads as the earlier release has it, the first one that isn't named (m4-plan §3 "What a patch may carry").
 //! A protected record covers the stock arena's packed body inputs, independent of compression and pack
-//! layout. Changing those inputs requires an app release. A patch also counts
-//! what it moves, by kind, and is warned of when that's more than an edit moves or when the two releases were
-//! cooked on different architectures ([`PatchSize`], M4 S7).
+//! layout. Changing those inputs requires an app release. A move set or an enemy's mind that isn't the earlier
+//! release's is refused too: the app plays its compiled-in one, so the patch would do nothing. A patch also
+//! counts what it moves, by kind, and is warned of when that's more than an edit moves or when the two releases
+//! were cooked on different architectures ([`PatchSize`], M4 S7).
 //!
 //! **Key files** (M4 X4): the maintainer keeps the release key offline as a file holding its seed in hex, as
 //! [`KEY_VAR`] takes it. [`new_key_file`] writes a new one, never over a file that's there, and
@@ -55,6 +56,7 @@ use crate::cook::Cook;
 use crate::meta;
 use crate::pack::NOTICES;
 
+mod compiled;
 mod fixed;
 #[path = "../../os_litter.rs"]
 mod os_litter;
@@ -135,10 +137,19 @@ pub enum ReleaseError {
     #[error("{0:?} isn't a date as YYYY-MM-DD")]
     BadDate(String),
     #[error(
+        "release {version} would be expired already: no game takes it on or after its --expires day, in UTC"
+    )]
+    Expired { version: u64 },
+    #[error(
         "{path} isn't release {from}'s, and the simulation reads it: a patch can't add, change, drop or unmark it, \
          so only an app build may"
     )]
     NotPatchable { path: String, from: u64 },
+    #[error(
+        "the {kind} {id} in {pack} isn't release {from}'s, and a fight reads the one compiled into the app: a patch \
+         that changes it does nothing, so ship it as an app build"
+    )]
+    CompiledIn { kind: &'static str, id: sapphire_assets::AssetId, pack: String, from: u64 },
     #[error("release {version} isn't newer than release {from}, which it patches")]
     PatchNotNewer { from: u64, version: u64 },
     #[error("this is the {cook} cook, and release {from}, which it patches, is the {patched} cook")]
@@ -187,6 +198,17 @@ pub struct ReleaseOptions {
     /// install of that release takes as its successor, and carry only what a patch may (m4-plan §3 "What a
     /// patch may carry").
     pub patch_from: Option<PathBuf>,
+}
+
+impl ReleaseOptions {
+    /// Refuses a release no game would take at `now`, in seconds since the Unix epoch. [`publish`] reads no
+    /// clock, so its caller asks.
+    pub fn check_expiry(&self, now: u64) -> Result<(), ReleaseError> {
+        if now >= self.expires {
+            return Err(ReleaseError::Expired { version: self.version });
+        }
+        Ok(())
+    }
 }
 
 /// What the cook's directory `packs` ships, as an unsigned manifest of `cook` (see the module docs).
@@ -316,6 +338,7 @@ pub fn publish(
         Some(path) => {
             let from = read_manifest(path)?;
             check_patch(&from, &release, &signers)?;
+            compiled::check(path, &from, packs, &release)?;
             Some(PatchSize::measure(path, &from, packs, &release, signed.len() as u64)?)
         }
         None => None,

@@ -88,6 +88,25 @@ fn session_of(scratch: &Scratch, name: &str, marks: &[u64]) -> PathBuf {
     dir
 }
 
+/// The rows after those the document counts are a keep's that never ended, so whatever a power cut left there is no
+/// part of the session.
+#[test]
+fn a_session_reads_past_what_a_cut_keep_left_in_its_frames() {
+    let scratch = Scratch::new("cut");
+    let dir = session_of(&scratch, "dodge-counter", &[]);
+    let whole = sapphire_playtest::Kept::read(&dir).unwrap();
+    let path = dir.join(sapphire_playtest::FRAMES_FILE);
+    let kept = fs::read(&path).unwrap();
+    for cut in [&b"19.0,1,1000,\n"[..], b"\0\0\0\0\n\0", b"19.0,1,\xff\xfe\n"] {
+        fs::write(&path, [&kept[..], cut].concat()).unwrap();
+        let read = sapphire_playtest::Kept::read(&dir).unwrap_or_else(|error| panic!("{cut:?}: {error}"));
+        assert_eq!(read.frames, whole.frames, "{cut:?}");
+    }
+    // A row it counts still has to read.
+    fs::write(&path, [&kept[..kept.len() - 8], b"\xff\xff\xff\xff\xff\xff\xff\n"].concat()).unwrap();
+    assert!(sapphire_playtest::Kept::read(&dir).is_err());
+}
+
 /// `dodge-counter` on the duel: the player dodges five times, three of them perfect, two of those answered by
 /// the counter; the dodge that came too late is the one hit it takes, and nobody falls. Its file's presses
 /// are those nine, and its idle stretches the rests between its rounds that no press breaks for a second.
@@ -226,6 +245,66 @@ fn marks_offer_a_quoted_command_only_for_a_readable_run_and_tick() {
     assert!(report.marks[0].command.is_none());
     assert!(report.to_text().contains("cannot view this run"));
     assert!(!report.to_text().contains("--at-tick"));
+}
+
+/// A session's document comes off a tester's device: the files its runs name are read and written in the
+/// session's directory alone.
+#[test]
+fn a_run_that_names_a_file_outside_its_session_is_refused() {
+    let scratch = Scratch::new("outside");
+    let dir = session_of(&scratch, "dodge-counter", &[]);
+    let kept = sapphire_playtest::Kept::read(&dir).unwrap();
+    let run = &kept.document.runs[0];
+    let (file, journal) = (run.file.clone(), run.journal.clone().unwrap());
+    let outside = scratch.0.join("duel-1.sreplay");
+    fs::write(&outside, "someone's").unwrap();
+    fs::copy(dir.join(&journal), scratch.0.join("duel-1.journal")).unwrap();
+    fs::create_dir(dir.join("runs/1/checksums.x")).unwrap();
+    let absolute = |name: &str| scratch.0.join(name).to_str().unwrap().replace('\\', "/");
+    for (file, journal, architecture) in [
+        ("../../duel-1.sreplay", journal.as_str(), ARCHITECTURE),
+        (&absolute("duel-1.sreplay"), &journal, ARCHITECTURE),
+        ("", &journal, ARCHITECTURE),
+        (&file, "runs/../../../duel-1.journal", ARCHITECTURE),
+        (&file, &absolute("duel-1.journal"), ARCHITECTURE),
+        (&file, &journal, "x/../../../../../checksums"),
+    ] {
+        let mut document = kept.document.clone();
+        document.runs[0].file = file.to_owned();
+        document.runs[0].journal = Some(journal.to_owned());
+        document.device.architecture = architecture.to_owned();
+        fs::write(dir.join(DOCUMENT_FILE), sapphire_serialize::to_ron(&document).unwrap()).unwrap();
+        let read = sapphire_playtest::Kept::read(&dir).unwrap();
+        let settled = read.settle(&dir);
+        assert!(fs::read(&outside).unwrap() == b"someone's", "{file:?} was written");
+        assert!(!scratch.0.join("checksums.txt").exists(), "{architecture:?} was written");
+        settled.unwrap();
+        let error = read.runs[0].as_ref().expect_err(&format!("{file:?} from {journal:?} was read"));
+        assert!(error.contains("isn't a path inside the session"), "{error}");
+    }
+}
+
+/// A pull from a phone may bring links with the session: a run's folder that is one isn't in the session.
+#[cfg(unix)]
+#[test]
+fn a_run_whose_folder_is_a_link_is_refused() {
+    let scratch = Scratch::new("linked");
+    let dir = session_of(&scratch, "dodge-counter", &[]);
+    let (runs, outside) = (dir.join("runs"), scratch.0.join("outside"));
+    fs::rename(&runs, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &runs).unwrap();
+    let held = || {
+        let mut files: Vec<_> =
+            fs::read_dir(outside.join("1")).unwrap().map(|file| file.unwrap().file_name()).collect();
+        files.sort();
+        files
+    };
+    let before = held();
+    let read = sapphire_playtest::Kept::read(&dir).unwrap();
+    read.settle(&dir).unwrap();
+    assert_eq!(held(), before, "settling wrote through the link");
+    let error = read.runs[0].as_ref().unwrap_err();
+    assert!(error.contains("isn't a path inside the session"), "{error}");
 }
 
 #[test]

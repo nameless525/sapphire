@@ -5,9 +5,10 @@
 //! `release` command on a cook, which signs that manifest's body with the keys in `SAPPHIRE_RELEASE_KEY` and
 //! lays the release out under the output directory: `packs/` and `files/` named by their hashes,
 //! `manifests/<version>.smanifest`, and `release.smanifest`, written last (`sapphire_pipeline::release` has the
-//! layout). The key goes from this process's environment to the pipeline's and nowhere else: xtask never
-//! reads it, and nothing prints it. The signed `release.smanifest` is also what an app's own content carries
-//! in place of its cook's unsigned one, so `package` ships a copy of its cook with it in that place.
+//! layout). The key goes from this process's environment to that one pipeline's and nowhere else: xtask takes it
+//! out of its own before it starts anything ([`take_key`]), and nothing prints it. The signed
+//! `release.smanifest` is also what an app's own content carries in place of its cook's unsigned one, so
+//! `package` ships a copy of its cook with it in that place.
 //!
 //! `--patch-from <manifest>` makes the release a patch of an earlier one, whose signed manifest it names: the
 //! pipeline refuses, before anything is written, a patch that changes a file the simulation reads (naming it)
@@ -23,9 +24,10 @@
 //! release key to a file the maintainer names, refusing one that's there, and `public <file>` prints a key
 //! file's public half as `platform/patch.toml` takes it. Here too the seed stays in the pipeline.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use anyhow::bail;
 
@@ -70,14 +72,29 @@ impl Release {
     }
 }
 
+/// The signing keys xtask was started with, once [`take_key`] has them.
+static KEY: OnceLock<OsString> = OnceLock::new();
+
+/// Takes the signing keys out of this process's environment, which every program xtask starts is given a copy of:
+/// cargo and the build scripts it runs, Gradle, the stores' tools. Only [`publish`]'s pipeline gets them back.
+///
+/// # Safety
+///
+/// No other thread may be running, as [`std::env::remove_var`] asks.
+pub unsafe fn take_key() {
+    if let Some(key) = std::env::var_os(KEY_VAR) {
+        // SAFETY: no other thread is running, as this function asks of its caller.
+        unsafe { std::env::remove_var(KEY_VAR) };
+        let _ = KEY.set(key);
+    }
+}
+
 /// Signs `cooked`'s release and lays it out in `out`. Returns the signed manifest, `<out>/release.smanifest`,
 /// which an app's content carries too. Fails, with nothing published, unless `SAPPHIRE_RELEASE_KEY` holds the
 /// keys.
 pub fn publish(cooked: &Path, out: &Path, release: &Release) -> anyhow::Result<PathBuf> {
     let pipeline = content::pipeline()?;
-    let mut command = Command::new(pipeline);
-    command.args(arguments(cooked, out, release));
-    workspace::run(&mut command)?;
+    workspace::run(&mut signing(&pipeline, cooked, out, release, KEY.get().map(OsString::as_os_str)))?;
     Ok(out.join(MANIFEST))
 }
 
@@ -90,9 +107,7 @@ pub fn publish_with_test_seeds(
     seeds: &str,
 ) -> anyhow::Result<PathBuf> {
     let pipeline = content::pipeline()?;
-    let mut command = Command::new(pipeline);
-    command.args(arguments(packs, out, release)).env(KEY_VAR, seeds);
-    workspace::run(&mut command)?;
+    workspace::run(&mut signing(&pipeline, packs, out, release, Some(OsStr::new(seeds))))?;
     Ok(out.join(MANIFEST))
 }
 
@@ -136,8 +151,19 @@ fn key_arguments(action: KeyAction, file: &Path) -> [OsString; 3] {
 /// The manifest's file name: `sapphire_assets::manifest::FILE_NAME`, which xtask doesn't link.
 pub const MANIFEST: &str = "release.smanifest";
 
-/// The environment variable the pipeline reads the signing keys from, for messages: xtask never reads it.
+/// The environment variable the pipeline reads the signing keys from.
 pub const KEY_VAR: &str = "SAPPHIRE_RELEASE_KEY";
+
+/// The pipeline's run that signs a release of `packs` into `out` with `keys`, the one program given them. With
+/// none, the pipeline says what's missing.
+fn signing(pipeline: &Path, packs: &Path, out: &Path, release: &Release, keys: Option<&OsStr>) -> Command {
+    let mut command = Command::new(pipeline);
+    command.args(arguments(packs, out, release));
+    if let Some(keys) = keys {
+        command.env(KEY_VAR, keys);
+    }
+    command
+}
 
 /// The pipeline's command line for a release of `packs` into `out`.
 fn arguments(packs: &Path, out: &Path, release: &Release) -> Vec<OsString> {
@@ -212,6 +238,26 @@ mod tests {
         release.patch_from = Some("host/manifests/11.smanifest".into());
         assert_eq!(line(&release)[13..], ["--patch-from", "host/manifests/11.smanifest"]);
         assert!(!line(&release).iter().any(|argument| argument.contains("KEY")), "no key on a command line");
+    }
+
+    #[test]
+    fn the_pipeline_that_signs_a_release_is_given_the_keys() {
+        let release = Release {
+            version: 12,
+            expires: "2027-06-01".to_owned(),
+            min_build: 1300,
+            next_keys: None,
+            patch_from: None,
+        };
+        let given = |keys: Option<&str>| -> Vec<(OsString, Option<OsString>)> {
+            let (packs, out) = (Path::new("cook"), Path::new("host"));
+            signing(Path::new("pipeline"), packs, out, &release, keys.map(OsStr::new))
+                .get_envs()
+                .map(|(name, value)| (name.to_owned(), value.map(OsStr::to_owned)))
+                .collect()
+        };
+        assert_eq!(given(Some("ab,cd")), [(KEY_VAR.into(), Some("ab,cd".into()))]);
+        assert_eq!(given(None), []);
     }
 
     /// A package signs only when it's given a release's options, and then needs all three.

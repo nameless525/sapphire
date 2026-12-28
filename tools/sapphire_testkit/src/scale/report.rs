@@ -706,6 +706,8 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
         let _ = writeln!(out);
     }
 
+    // Whether any run found a round to stand beside, once one looked for it.
+    let mut stood = None;
     for (tier_index, tier) in manifest.tiers.iter().enumerate() {
         let _ = writeln!(out, "## {}\n", title(&tier.name));
         for (run_index, run) in manifest.runs.iter().enumerate() {
@@ -713,15 +715,28 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 continue;
             }
             let mut rounds = gather(inputs, &units, &statuses, run_index, tier_index, None);
-            // Only the detail tables read frame traces. Loading them in `gather` would read
-            // these large files again for each exit test and each reference figure.
-            for round in &mut rounds.rounds {
-                let name = super::manifest::unit_name(run, tier, None, None, round.round);
-                round.trace = std::fs::read_to_string(inputs.logs.join(format!("{name}.csv"))).ok();
+            read_traces(&mut rounds, inputs.logs, run, tier, None);
+            let before = failures.len();
+            let beside = run.beside.as_deref().and_then(|name| baseline(inputs, name, tier, &mut failures));
+            for why in &failures[before..] {
+                let _ = writeln!(out, "**Fail:** {why}\n");
             }
-            let beside = run.beside.as_deref().and_then(|name| baseline(inputs, name, tier));
+            if run.beside.is_some() {
+                *stood.get_or_insert(false) |= beside.is_some();
+            }
             section(&mut out, &mut failures, manifest, run, tier, &rounds, beside.as_ref());
         }
+    }
+
+    if let Some(folder) = inputs.baseline
+        && stood == Some(false)
+    {
+        let why = match std::fs::read_dir(folder) {
+            Ok(_) => format!("the baseline {} holds no round these runs stand beside", folder.display()),
+            Err(error) => format!("cannot read the baseline {}: {error}", folder.display()),
+        };
+        let _ = writeln!(out, "**Fail:** {why}\n");
+        failures.push(why);
     }
 
     let pairs: Vec<(usize, &Run)> =
@@ -2145,9 +2160,6 @@ fn memory_table(out: &mut String, tier: &Tier, rounds: &Rounds, beside: Option<&
 /// what the first raised. Exit test 2 reads the worse.
 const LAPS: [(&str, &str); 2] = [("first", "cold lap"), ("cpu", "warm lap")];
 
-/// Exit test 2's rows: a counting walk's one phase, or a timed walk's two laps side by side, the worse lap's
-/// figure over its budget named.
-#[allow(clippy::too_many_arguments, reason = "one table's inputs, each named")]
 /// Whether a run is paced at the tier's rate on this tier, and so whether exit test 2's 30 frames judge its waits
 /// (M5 Z2, the orchestrator's ruling).
 fn pace_note(run: &Run, tier: &Tier) -> String {
@@ -2164,6 +2176,8 @@ fn pace_note(run: &Run, tier: &Tier) -> String {
     }
 }
 
+/// Exit test 2's rows: a counting walk's one phase, or a timed walk's two laps side by side, the worse lap's
+/// figure over its budget named.
 fn streaming_table(
     out: &mut String,
     run: &Run,
@@ -2430,6 +2444,8 @@ fn pipelines(
     let _ = writeln!(out);
 }
 
+/// Holds each phase of a run under a running day to one starting hour. A counting run has one phase, whose
+/// `zone walk` line gives no hour, and nothing to hold it to.
 fn day_check(
     out: &mut String,
     failures: &mut Vec<String>,
@@ -2438,6 +2454,9 @@ fn day_check(
     rounds: &Rounds,
     label: &str,
 ) {
+    if pipeline_phases(run).len() < 2 {
+        return;
+    }
     let _ = writeln!(out, "{label}The running day (each phase must start the tour at one hour):\n");
     for round in &rounds.rounds {
         let hours: Vec<(String, f64)> = round
@@ -2639,8 +2658,19 @@ fn gather(
     Rounds { rounds }
 }
 
-/// The baseline's rounds of the run `name` on `tier`: its folder's `<name>.<tier>.r<n>.log`, every round there.
-fn baseline(inputs: &Inputs<'_>, name: &str, tier: &Tier) -> Option<Rounds> {
+/// Reads the frame traces of rounds [`gather`] made. Only the detail tables and the one-off labels read them:
+/// loading them in `gather` would read these large files again for each exit test and each reference figure.
+fn read_traces(rounds: &mut Rounds, logs: &Path, run: &Run, tier: &Tier, variant: Option<usize>) {
+    for round in &mut rounds.rounds {
+        let name = super::manifest::unit_name(run, tier, variant, None, round.round);
+        round.trace = std::fs::read_to_string(logs.join(format!("{name}.csv"))).ok();
+    }
+}
+
+/// The baseline's rounds of the run `name` on `tier`: its folder's `<name>.<tier>.r<n>.log`, every round there
+/// but one recorded as failed. A round that can't be read, or whose log changed after it completed, is a failure,
+/// named once however many runs stand beside it.
+fn baseline(inputs: &Inputs<'_>, name: &str, tier: &Tier, failures: &mut Vec<String>) -> Option<Rounds> {
     let folder = inputs.baseline?;
     let prefix = format!("{name}.{}.r", tier.name);
     let mut rounds = Vec::new();
@@ -2656,13 +2686,23 @@ fn baseline(inputs: &Inputs<'_>, name: &str, tier: &Tier) -> Option<Rounds> {
         }
         let text = match path.with_extension("status").try_exists() {
             Ok(false) => std::fs::read_to_string(&path), // legacy baselines
-            Ok(true) if Status::read(folder, stem).is_some_and(|status| status.complete()) => {
-                Status::checked_log(folder, stem)
-            }
-            _ => continue,
+            Ok(true) => match Status::read(folder, stem) {
+                Some(status) if status.complete() => Status::checked_log(folder, stem),
+                Some(_) => continue,
+                None => Err(std::io::Error::other("its status doesn't read")),
+            },
+            Err(error) => Err(error),
         };
-        if let Ok(text) = text {
-            rounds.push(Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None });
+        match text {
+            Ok(text) => {
+                rounds.push(Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None })
+            }
+            Err(error) => {
+                let why = format!("cannot read the baseline's {stem}: {error}");
+                if !failures.contains(&why) {
+                    failures.push(why);
+                }
+            }
         }
     }
     rounds.sort_by_key(|r| r.round);
@@ -2681,7 +2721,6 @@ fn ms(micros: f64) -> String {
     }
 }
 
-/// A number without trailing zeros: 4.9, 12, 0.5.
 /// [`MAIN_DEPTH_PREPASS`]'s cell: every frame, none, or a mix, which no arm should read as clean.
 fn main_depth_share(percent: f64) -> String {
     if percent >= 100.0 {
@@ -2693,6 +2732,7 @@ fn main_depth_share(percent: f64) -> String {
     }
 }
 
+/// A number without trailing zeros: 4.9, 12, 0.5.
 fn trim(value: f64) -> String {
     let text = format!("{value:.3}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -2800,7 +2840,9 @@ mod tests {
             commit: "test",
             smoke: false,
         };
-        let read = baseline(&inputs, "tour", &batch.tiers[0]).unwrap();
+        let mut failures = Vec::new();
+        let read = baseline(&inputs, "tour", &batch.tiers[0], &mut failures).unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
         assert_eq!(read.rounds.iter().map(|round| round.round).collect::<Vec<_>>(), [5, 9]);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2816,6 +2858,56 @@ mod tests {
             commit: "fixture",
             smoke: false,
         })
+    }
+
+    /// A baseline folder that isn't there, holds none of the runs' rounds, or holds one whose log changed after
+    /// it completed fails the report: its column would read "none" as if no baseline had been asked for.
+    #[test]
+    fn a_baseline_that_does_not_read_fails_the_report() {
+        let (manifest, logs) = (manifest(), fixtures());
+        let failures = |baseline: &Path| {
+            let inputs = Inputs {
+                manifest: &manifest,
+                logs: &logs,
+                baseline: Some(baseline),
+                reference: None,
+                commit: "fixture",
+                smoke: false,
+            };
+            report(&inputs).1.into_iter().filter(|why| why.contains("baseline")).collect::<Vec<_>>()
+        };
+        assert!(failures(&logs.join("baseline")).is_empty(), "the fixture's reads");
+
+        let dir = std::env::temp_dir().join(format!("sapphire_scale_unread_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let gone = failures(&dir);
+        assert!(matches!(&gone[..], [why] if why.starts_with("cannot read the baseline")), "{gone:?}");
+
+        std::fs::create_dir(&dir).unwrap();
+        let empty = failures(&dir);
+        assert!(matches!(&empty[..], [why] if why.contains("holds no round")), "{empty:?}");
+
+        // One round that reads, and one whose log isn't the one its status sealed.
+        let name = |round: u32| format!("tour.desktop-low.r{round}");
+        let log = std::fs::read(logs.join("baseline").join(format!("{}.log", name(1)))).unwrap();
+        for round in [1, 2] {
+            std::fs::write(dir.join(format!("{}.log", name(round))), &log).unwrap();
+        }
+        Status {
+            exit: Some(0),
+            timed_out: false,
+            seconds: 1.0,
+            load: None,
+            load_end: None,
+            opened: true,
+            command: String::new(),
+        }
+        .write_result(&dir, &name(2))
+        .unwrap();
+        std::fs::write(dir.join(format!("{}.log", name(2))), &log[..log.len() / 2]).unwrap();
+        let changed = failures(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(&changed[..], [why] if why.contains(&name(2))), "{changed:?}");
     }
 
     /// A run's rounds from each round's log text, the first round 1.
@@ -3162,6 +3254,42 @@ mod tests {
         // The fixture's warm lap reads 41 frames and its cold lap 90: the bound is the cold lap's (M5 Z3, F3).
         assert!(text.contains("90 frames**, over 30"), "the debt bound from the trace: {text}");
         assert!(text.contains("on the cold lap, the worse"), "the lap is named: {text}");
+    }
+
+    /// A counting walk is one phase, so a day running over it has no second start to hold to the first. A run of
+    /// three phases still fails when they start apart, or say no hour.
+    #[test]
+    fn a_running_day_holds_only_runs_of_more_than_one_phase() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let read = |name: &str, log: &str| {
+            let run = batch.run(name).unwrap();
+            let on = |tier: &&Tier| run.tiers.is_empty() || run.tiers.contains(&tier.name);
+            let tier = batch.tiers.iter().find(on).unwrap();
+            assert!(run.day_on(&tier.name, None), "{name}'s day runs");
+            let (mut out, mut failures) = (String::new(), Vec::new());
+            day_check(&mut out, &mut failures, run, tier, &rounds(&[log]), "");
+            failures
+        };
+        let walk = "x INFO sapphire::sandbox: zone walk frames=8300 requested=8300 laps=1 steps=8300 drawn=1186 \
+                    first_use=0 rebuilt=0 frame_thread=0 frame_waits=0\n";
+        assert_eq!(read("device-nature", walk), Vec::<String>::new());
+
+        let phases = |hours: [&str; 3]| -> String {
+            ["first", "cpu", "gpu"]
+                .into_iter()
+                .zip(hours)
+                .map(|(phase, hour)| {
+                    format!(
+                        "x INFO sapphire::sandbox: fight pipelines phase=\"{phase}\" first_use=0 rebuilt=0 \
+                         frame_thread=0 frame_waits=0{hour}\n"
+                    )
+                })
+                .collect()
+        };
+        let (dusk, night) = (" first_hour=19.7500", " first_hour=20.5000");
+        assert!(read("exit-walk", &phases([dusk; 3])).is_empty());
+        assert_eq!(read("exit-walk", &phases([dusk, dusk, night])).len(), 1);
+        assert_eq!(read("exit-walk", &phases([""; 3])).len(), 1);
     }
 
     /// A fight round's log (M6 B1): its CPU and GPU frames and its GPU reading, `lock` as the bench prints it

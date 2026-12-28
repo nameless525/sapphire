@@ -143,6 +143,12 @@ fn bring_back(pull: &Pull, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
                 None => desktop_user_dir()?,
             };
             let sessions = from.join(SESSIONS);
+            // The platform's own directory has none until someone plays; one named by hand was meant to.
+            ensure!(
+                pull.from.is_none() || sessions.is_dir(),
+                "--from {} holds no {SESSIONS}/: name the player's directory, as --save-dir did",
+                from.display()
+            );
             if sessions.is_dir() {
                 workspace::copy_dir(&sessions, &incoming)?;
             }
@@ -189,6 +195,7 @@ fn bring_back(pull: &Pull, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
                 )?;
                 fs::remove_file(&archive).ok();
                 let unpacked = incoming.join(SESSIONS);
+                ensure!(is_folder(&unpacked), "the device's {SESSIONS} is not a folder of its own");
                 for entry in read_dir_sorted(&unpacked)? {
                     let name = entry.file_name().context("a session has a name")?;
                     fs::rename(&entry, incoming.join(name))
@@ -214,10 +221,17 @@ fn bring_back(pull: &Pull, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
         }
     }
 
+    let pulled = move_over(&incoming, dest)?;
+    workspace::remove_dir_if_exists(&incoming)?;
+    Ok(pulled)
+}
+
+/// Moves each session in `incoming` over what `dest` holds of it, and gives their directories, oldest first.
+fn move_over(incoming: &Path, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
     fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
     let mut pulled = Vec::new();
-    for session in read_dir_sorted(&incoming)? {
-        if !session.is_dir() {
+    for session in read_dir_sorted(incoming)? {
+        if !is_folder(&session) {
             continue;
         }
         let name = session.file_name().context("a session has a name")?;
@@ -228,8 +242,13 @@ fn bring_back(pull: &Pull, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
         eprintln!("pulled {}", to.display());
         pulled.push(to);
     }
-    workspace::remove_dir_if_exists(&incoming)?;
     Ok(pulled)
+}
+
+/// Whether `path` is a folder itself. A device may hold a link where a session goes, and settling what it leads to
+/// would write there.
+fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
 }
 
 /// Settle and optionally check exactly the runs in each session's last keep. An interrupted
@@ -352,6 +371,42 @@ mod tests {
         assert!(parse("pull --platform android --from saves").is_err());
         assert!(parse("pull --platform desktop --device x").is_err());
         assert!(parse("pull --platform android -- --new-game").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_a_session_goes_is_left_behind() {
+        let root = std::env::temp_dir().join(format!("xtask-playtest-{}", std::process::id()));
+        workspace::remove_dir_if_exists(&root).unwrap();
+        let (incoming, dest, elsewhere) =
+            (root.join("incoming"), root.join("sessions"), root.join("elsewhere"));
+        fs::create_dir_all(incoming.join("a")).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, incoming.join("b")).unwrap();
+        let pulled = move_over(&incoming, &dest).unwrap();
+        let held: Vec<_> = fs::read_dir(&dest).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((pulled, held), (vec![dest.join("a")], vec!["a".into()]));
+    }
+
+    /// A player's directory named by hand that holds no `sessions/` is a mistake to say, not an empty device:
+    /// one that isn't there, or the `sessions/` directory itself.
+    #[test]
+    fn it_refuses_to_pull_from_a_directory_without_sessions() {
+        let dir = std::env::temp_dir().join(format!("xtask_playtest_from_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let session = dir.join("save").join(SESSIONS).join("one");
+        fs::create_dir_all(&session).unwrap();
+        let pulled = |from: PathBuf| {
+            let pull = Pull { platform: Platform::Desktop, from: Some(from), device: None, replay: false };
+            bring_back(&pull, &dir.join("pulled").join(SESSIONS))
+        };
+        for from in ["gone", "save/sessions"] {
+            let refused = pulled(dir.join(from)).unwrap_err().to_string();
+            assert!(refused.contains("--from"), "{from}: {refused}");
+        }
+        assert_eq!(pulled(dir.join("save")).unwrap(), [dir.join("pulled").join(SESSIONS).join("one")]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

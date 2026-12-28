@@ -60,13 +60,18 @@ impl FrameRow {
     /// Every row of a `frames.csv`'s text. A last line with no end is a write a power cut stopped, and is
     /// left out; any other line that doesn't read is an error.
     pub fn read_all(text: &str) -> Result<Vec<Self>, FramesError> {
+        Self::read_first(text, usize::MAX)
+    }
+
+    /// As [`Self::read_all`], but no more than `most` rows, and nothing past them is looked at.
+    pub(crate) fn read_first(text: &str, most: usize) -> Result<Vec<Self>, FramesError> {
         let mut lines = text.split_inclusive('\n').enumerate();
         match lines.next() {
             Some((_, header)) if header.trim_end() == FRAMES_HEADER => {}
             _ => return Err(FramesError { line: 1, reason: format!("the header isn't {FRAMES_HEADER:?}") }),
         }
         let mut rows = Vec::new();
-        for (index, line) in lines {
+        for (index, line) in lines.take(most) {
             let Some(line) = line.strip_suffix('\n') else { break };
             let row = Self::parse(line.strip_suffix('\r').unwrap_or(line))
                 .map_err(|reason| FramesError { line: index + 1, reason: reason.to_owned() })?;

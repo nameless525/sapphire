@@ -1117,3 +1117,13 @@ fn a_signed_zero_edit_merges_with_another_axis_on_the_same_line() {
     let post = &read_zone(&merged.text).placements[0];
     assert_eq!(post.at.map(f32::to_bits), [-5.0, -0.0, -6.0].map(f32::to_bits));
 }
+
+#[test]
+fn help_is_an_answer_not_an_error() {
+    for asked in [&["--help"][..], &["-h"], &["merge", "--help"]] {
+        let output =
+            std::process::Command::new(env!("CARGO_BIN_EXE_sapphire_document")).args(asked).output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty(), "{asked:?}: {output:?}");
+        assert!(output.stdout.starts_with(b"usage:"), "{asked:?}: {output:?}");
+    }
+}

@@ -245,8 +245,12 @@ fn levels_and_proxies_are_checked() {
         ..settings()
     };
     assert!(wood_rising.validate().is_err());
-    let too_many = FoliageSettings { levels: vec![FoliageLevel { cards: 0.5, wood: 1.0 }; 4], ..settings() };
-    assert!(too_many.validate().is_err());
+    // Each level fewer cards than the last, so only their number is wrong.
+    let falling = [0.8, 0.6, 0.4, 0.2].map(|cards| FoliageLevel { cards, wood: 1.0 });
+    let most = FoliageSettings { levels: falling[..3].to_vec(), ..settings() };
+    assert_eq!(most.validate(), Ok(()));
+    let too_many = FoliageSettings { levels: falling.to_vec(), ..settings() };
+    assert_eq!(too_many.validate(), Err("foliage levels are at most 3, after LOD0"));
     let sphere = FoliageSettings { normals: NormalTransfer::Sphere, ..settings() };
     assert!(sphere.validate().is_err(), "a proxy needs clumps");
     assert!(FoliageSettings { proxy: false, ..sphere }.validate().is_ok(), "levels alone don't");

@@ -66,7 +66,8 @@ def tests_from_messages(workspace: Path, messages: list[Path]) -> dict:
     target name: where it is and its package."""
     tests = {}
     for path in messages:
-        for line in path.read_text().splitlines():
+        # Cargo writes UTF-8, a message a line. A diagnostic may quote what `splitlines` takes for a line's end.
+        for line in path.read_text(encoding="utf-8").split("\n"):
             if not line.startswith("{"):
                 continue
             message = json.loads(line)

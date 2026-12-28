@@ -24,8 +24,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -54,8 +56,9 @@ public final class $(CLASS) extends SDLActivity {
     private static final String CRASH_DIR = "crashes";
 
     /**
-     * The newest exit whose tombstone was kept, as its time in milliseconds, so a tombstone the
-     * crate's cleanup deleted isn't copied again from the system's exit history.
+     * The newest exit whose tombstone was looked at, as its time in milliseconds, so a tombstone the
+     * crate's cleanup deleted isn't copied again from the system's exit history. After it, the times
+     * of those whose copy failed, which the next launch tries again.
      */
     private static final String TOMBSTONES_LAST = "tombstones.last";
 
@@ -91,10 +94,15 @@ public final class $(CLASS) extends SDLActivity {
         File dir = new File(getCacheDir(), CRASH_DIR);
         File marker = new File(dir, TOMBSTONES_LAST);
         long last = 0;
+        Set<Long> owed = new HashSet<>();
         try {
             if (marker.isFile()) {
                 String text = new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8);
-                last = Long.parseLong(text.trim());
+                String[] times = text.trim().split("\\s+");
+                for (int i = 1; i < times.length; i++) {
+                    owed.add(Long.parseLong(times[i]));
+                }
+                last = Long.parseLong(times[0]);
             }
         } catch (IOException | NumberFormatException e) {
             Log.w(TAG, "unreadable " + TOMBSTONES_LAST + "; keeping every tombstone the system has", e);
@@ -107,12 +115,14 @@ public final class $(CLASS) extends SDLActivity {
         }
         List<ApplicationExitInfo> exits = manager.getHistoricalProcessExitReasons(getPackageName(), 0, 0);
         long newest = last;
+        Set<Long> failed = new HashSet<>();
         for (ApplicationExitInfo exit : exits) {
-            if (exit.getReason() != ApplicationExitInfo.REASON_CRASH_NATIVE || exit.getTimestamp() <= last) {
+            long time = exit.getTimestamp();
+            if (exit.getReason() != ApplicationExitInfo.REASON_CRASH_NATIVE
+                    || (time <= last && !owed.contains(time))) {
                 continue;
             }
-            String run = tombstoneRun(
-                    dir.list(), exit.getProcessStateSummary(), exit.getTimestamp(), exit.getPid());
+            String run = tombstoneRun(dir.list(), exit.getProcessStateSummary(), time, exit.getPid());
             File out = new File(dir, run + ".tombstone.pb");
             File partial = new File(dir, out.getName() + ".partial");
             try (InputStream in = exit.getTraceInputStream()) {
@@ -131,16 +141,22 @@ public final class $(CLASS) extends SDLActivity {
                 if (!partial.renameTo(out)) {
                     throw new IOException("can't rename " + partial + " to " + out);
                 }
-                newest = Math.max(newest, exit.getTimestamp());
+                newest = Math.max(newest, time);
                 Log.i(TAG, "kept the tombstone of a native crash as " + out.getName());
             } catch (IOException e) {
                 partial.delete();
+                failed.add(time);
+                newest = Math.max(newest, time);
                 Log.w(TAG, "can't keep the tombstone of run " + run, e);
             }
         }
-        if (newest > last) {
+        if (newest > last || !failed.equals(owed)) {
+            StringBuilder times = new StringBuilder(Long.toString(newest));
+            for (long time : failed) {
+                times.append('\n').append(time);
+            }
             try {
-                Files.write(marker.toPath(), Long.toString(newest).getBytes(StandardCharsets.UTF_8));
+                Files.write(marker.toPath(), times.toString().getBytes(StandardCharsets.UTF_8));
             } catch (IOException e) {
                 Log.w(TAG, "can't write " + TOMBSTONES_LAST, e);
             }

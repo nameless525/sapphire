@@ -72,11 +72,15 @@ impl Target {
         }
     }
 
+    /// Refuses a host whose own architecture isn't the one the store's players have (spec §2): a desktop
+    /// builds for its host. The phones build for a named target on any.
     fn check_arch(self, arch: &str) -> anyhow::Result<()> {
-        ensure!(
-            self != Self::Linux || arch == "x86_64",
-            "the Linux Steam package needs an x86_64 host, found {arch}"
-        );
+        let needed = match self {
+            Self::Windows | Self::Linux => "x86_64",
+            Self::MacOs => "aarch64",
+            Self::Ios | Self::IosSim | Self::Android => return Ok(()),
+        };
+        ensure!(arch == needed, "the {self} Steam package needs an {needed} host, found {arch}");
         Ok(())
     }
 
@@ -588,6 +592,12 @@ mod tests {
         Target::Linux.check_arch("x86_64").unwrap();
         assert!(Target::Linux.check_arch("aarch64").is_err());
         Target::Android.check_arch("aarch64").unwrap();
+        // The other two desktops build for their host as well.
+        Target::Windows.check_arch("x86_64").unwrap();
+        assert!(Target::Windows.check_arch("aarch64").is_err());
+        Target::MacOs.check_arch("aarch64").unwrap();
+        assert!(Target::MacOs.check_arch("x86_64").is_err());
+        Target::Ios.check_arch("x86_64").unwrap();
         let relative = Path::new("target/exports with spaces");
         let absolute = std::env::current_dir().unwrap().join(relative);
         for out in [relative, absolute.as_path()] {

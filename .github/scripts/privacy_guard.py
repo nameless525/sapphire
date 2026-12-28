@@ -29,7 +29,12 @@ def oid(ref, kind="commit"):
 
 
 EMAIL = re.compile(rb"[A-Za-z0-9_.+%~-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}")
-HOME = re.compile(rb"(?:/Users/|/home/|%2FUsers%2F|%2Fhome%2F|[A-Za-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+"
+# An address whose name ends in a letter ASCII lacks. Searched for apart: its domain may be the next address's name.
+ACCENTED_EMAIL = re.compile(rb"[\x80-\xff]@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}")
+# A slash or an at sign as a URL, a string escape or XML writes it.
+ENCODED_SIGN = re.compile(rb"(?:%|\\+u00|\\+x)(2F|40)|&#0{0,8}(47|64);|&#x0{0,8}(2F|40);", re.I)
+# A slash may be escaped, as JSON allows, or doubled.
+HOME = re.compile(rb"(?:/(?:Users|home)(?:\\*/)+|%2FUsers%2F|%2Fhome%2F|[A-Za-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+"
                   rb"|\\\\[^\\/\s]+\\[^\\/\s]+\\(?:Users|home)\\)([A-Za-z0-9_.@\x80-\xff-]+)", re.I)
 # Claude Code names its directories after a working directory, with slashes and dots as dashes.
 ENCODED_HOME = re.compile(rb"-(?:Users|home)-([A-Za-z0-9_.]+)", re.I)
@@ -71,6 +76,7 @@ GENERIC_HOMES = {b"...", b"runner", b"runneradmin", b"public", b"shared", b"defa
 PUBLIC_URL_ROOT = re.compile(rb"(?:\A|[^A-Za-z0-9+.-])https?://(?:[A-Za-z0-9-]{1,63}\.)+([A-Za-z]{2,24})"
                              rb"(?::[0-9]{1,5})?\Z", re.I)
 LOCAL_SUFFIXES = {b"local", b"localhost", b"internal", b"lan", b"home", b"corp", b"test"}
+ESCAPED_SLASH = re.compile(rb"\\+/")
 API_ROOT = re.compile(rb"(?:\A|[^A-Za-z0-9_.-])api(?:/v[0-9]{1,3})?\Z")
 SIGNATURE_FIELDS = {b"gpgsig", b"gpgsig-sha256"}
 ARMORED_BODY = re.compile(rb"[A-Za-z0-9+/=]*")
@@ -106,10 +112,11 @@ def ordinary_address(buf, match):
 
 
 def site_path(buf, match):
-    """A lowercase /home/ or /users/ right after a public URL's host or an API root."""
-    if not match.group().startswith((b"/home/", b"/users/")):
+    """A lowercase /home/ or /users/ right after a public URL's host or an API root, slashes escaped or not."""
+    if not ESCAPED_SLASH.sub(b"/", match.group()).startswith((b"/home/", b"/users/")):
         return False
-    before = buf[max(0, match.start() - 280):match.start()]
+    # The match starts at its slash, so that slash's escape ends what's before it.
+    before = ESCAPED_SLASH.sub(b"/", buf[max(0, match.start() - 280):match.start() + 1])[:-1]
     host = PUBLIC_URL_ROOT.search(before)
     return bool(API_ROOT.search(before)) or bool(host and host.group(1).lower() not in LOCAL_SUFFIXES)
 
@@ -190,6 +197,10 @@ def markers(buf, binary):
     return home, domain
 
 
+def plain_sign(match):
+    return b"@" if match.group(match.lastindex) in (b"40", b"64") else b"/"
+
+
 def content_findings(data, path=b"", metadata=False):
     """Return rule/line only. Never return matching values or source snippets."""
     data = utf16_as_utf8(data)
@@ -223,9 +234,10 @@ def content_findings(data, path=b"", metadata=False):
         if notice or b"@" not in buf:
             return
         if text or metadata:
-            for match in EMAIL.finditer(buf):
-                if not ordinary_address(buf, match):
-                    add("non-public-email", buf, match)
+            for pattern in (EMAIL, ACCENTED_EMAIL):
+                for match in pattern.finditer(buf):
+                    if not ordinary_address(buf, match):
+                        add("non-public-email", buf, match)
         elif domain:
             # Binary payloads produce random email-shaped sequences; restrict these to
             # common personal-email providers. Text/commit messages check all domains.
@@ -237,6 +249,8 @@ def content_findings(data, path=b"", metadata=False):
     scan(data)
     if not text:
         scan(data.replace(b"\0", b""))
+    elif ENCODED_SIGN.search(data):
+        scan(ENCODED_SIGN.sub(plain_sign, data))
     return sorted(found)
 
 
@@ -424,7 +438,7 @@ class Guard:
 
 
 def tree_entries(revision):
-    for record in git("ls-tree", "-r", "-z", revision, "--").split(b"\0"):
+    for record in git("ls-tree", "-r", "-z", "--full-tree", revision, "--").split(b"\0"):
         if record:
             meta, path = record.split(b"\t", 1)
             mode, _, object_id = meta.split()

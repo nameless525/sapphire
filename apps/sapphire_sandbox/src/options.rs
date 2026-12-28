@@ -249,9 +249,40 @@ pub(crate) const CONTACT_SHEET_FLAG: &str = "--contact-sheet";
 /// listed: `--debug-overlay=stats,graph`.
 const DEBUG_OVERLAY_FLAG: &str = "--debug-overlay";
 
-/// Whether `arg` selects an offscreen mode, as `--capture`, `--bench`, `--offscreen`,
-/// `--contact-sheet` or their `--flag=value` forms. `main` checks this before SDL starts, so the windowed app never opens
-/// for one.
+/// What `--game` takes: its own flags, the capture's, the quality settings and overrides it hands on, and what
+/// bears on the process and not the frame. It refuses every other.
+const GAME_FLAGS: [&str; 29] = [
+    "--game",
+    "--progress",
+    "--game-forward",
+    "--game-language",
+    "--game-draw-from",
+    "--game-photo",
+    "--ui-version",
+    CAPTURE_FLAG,
+    "--capture-ticks",
+    "--size",
+    "--display-scale",
+    "--no-touch-controls",
+    "--tier",
+    "--render-scale",
+    "--dynamic-resolution",
+    "--shadows",
+    "--ao",
+    "--adaptation",
+    "--glare",
+    "--shed",
+    "--shadow-cache",
+    "--local-air",
+    "--spring-wind",
+    "--no-audio",
+    "--no-hot-reload",
+    "--live-link",
+    "--live-link-address",
+    COMPUTE_THREADS_FLAG,
+    WORKER_CLASS_FLAG,
+];
+
 /// The flag naming the job system's compute threads.
 const COMPUTE_THREADS_FLAG: &str = "--compute-threads";
 
@@ -307,6 +338,8 @@ pub(crate) struct Startup {
     pub help: bool,
     pub version: bool,
     pub offscreen: bool,
+    /// `--offscreen` itself, which draws until it's told to quit.
+    pub serves: bool,
 }
 
 impl Startup {
@@ -317,6 +350,9 @@ impl Startup {
     }
 }
 
+/// Whether `arg` selects an offscreen mode, as `--capture`, `--bench`, `--offscreen`,
+/// `--contact-sheet` or their `--flag=value` forms. `main` checks this before SDL starts, so the windowed app never opens
+/// for one.
 pub(crate) fn is_offscreen_flag(arg: &str) -> bool {
     let name = arg.split_once('=').map_or(arg, |(name, _)| name);
     name == CAPTURE_FLAG || name == BENCH_FLAG || name == OFFSCREEN_FLAG || name == CONTACT_SHEET_FLAG
@@ -385,8 +421,6 @@ impl DebugDraw {
     }
 }
 
-/// Options parsed from the process arguments. The default is no options: everything from the
-/// quality tier and the scene.
 /// How the town's zone streams (`--stream`, M3 W2). Nothing it says reaches a simulation, which is what
 /// `the_town_streaming_changes_nothing_the_checksums_see` holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -512,6 +546,8 @@ impl EffectFlags {
     }
 }
 
+/// Options parsed from the process arguments. The default is no options: everything from the
+/// quality tier and the scene.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Options {
     /// Exit after this many presented frames.
@@ -2396,12 +2432,15 @@ impl Options {
         let (mut arena_flag, mut arena_shot) = (false, None);
         let mut face_mouth_flag = false;
         let mut sheet = SheetArgs::default();
+        // The flags named, as `--game` asks.
+        let mut given: Vec<&str> = Vec::new();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             if let Some(early) = &mut startup {
                 early.help |= is_help_flag(arg);
                 early.version |= game_ui::version::is_version_flag(arg);
                 early.offscreen |= is_offscreen_flag(arg);
+                early.serves |= arg == OFFSCREEN_FLAG;
             }
             // `--name=value` or `--name value`.
             let (name, mut inline) = match arg.split_once('=') {
@@ -4299,6 +4338,7 @@ impl Options {
                         ));
                     }
                     let raw = value(name)?;
+                    options.tree_proxy_distance = None;
                     options.tree_proxies = Some(match raw.as_str() {
                         "on" => true,
                         "off" => false,
@@ -4825,6 +4865,7 @@ impl Options {
             if let Some(value) = inline {
                 return Err(format!("{name} takes no value, got {value:?}"));
             }
+            given.push(name);
         }
         if startup.is_some() {
             return Ok((options, unknown));
@@ -5127,6 +5168,20 @@ impl Options {
                  by their own frames"
             ));
         }
+        if options.frame_limit.is_some() && (sheet.is_some() || capture.is_some() || bench.is_some()) {
+            return Err(format!(
+                "--frames ends a window or {OFFSCREEN_FLAG}: {CAPTURE_FLAG}, {BENCH_FLAG} and {CONTACT_SHEET_FLAG} \
+                 count their own"
+            ));
+        }
+        if options.quit_on_stdin_eof && !serve {
+            return Err(format!(
+                "--quit-on-stdin-eof ends {OFFSCREEN_FLAG}'s serving: it needs {OFFSCREEN_FLAG}"
+            ));
+        }
+        if options.combat_input && (serve || sheet.is_some() || capture.is_some() || bench.is_some()) {
+            return Err("--combat-input binds a window's input: no one plays offscreen".to_owned());
+        }
         let mode = match (capture, bench) {
             _ if serve => Some(OffscreenMode::Serve),
             _ if sheet.is_some() => sheet,
@@ -5159,23 +5214,10 @@ impl Options {
             // The game's own scene, a frame a tick, on the command line's quality settings (`--tier` and
             // the rest, which a golden pins): what else would change the scene or the capture can't reach
             // it, so it's refused rather than dropped.
-            for (given, flag) in [
-                (capture_frames.is_some(), "--capture-frames"),
-                (capture_step.is_some(), "--capture-step"),
-                (capture_every.is_some(), "--capture-every"),
-                (options.draw_every.is_some(), "--draw-every"),
-                (options.aa.is_some(), "--aa"),
-                (options.msaa.is_some(), "--msaa"),
-                (options.in_town(), "--look-dev or --arena"),
-                (options.zone.is_some(), "--zone"),
-                (options.ui_screen.is_some(), "--ui-game"),
-                (options.max_encoders.is_some(), "--max-encoders"),
-            ] {
-                if given {
-                    return Err(format!(
-                        "--game draws the game's own scene a frame a tick, which {flag} doesn't reach"
-                    ));
-                }
+            if let Some(flag) = given.iter().find(|flag| !GAME_FLAGS.contains(flag)) {
+                return Err(format!(
+                    "--game draws the game's own scene a frame a tick, which {flag} doesn't reach"
+                ));
             }
         }
         if options.game_photo
@@ -5191,6 +5233,12 @@ impl Options {
         if options.game == Some(GameStart::Continue) && options.progress.is_none() {
             return Err(
                 "--game continue continues the save --progress names, and keeps none of its own".to_owned()
+            );
+        }
+        if options.ui_screen.is_some() && options.display_text.is_some() {
+            return Err(
+                "--ui-game and --display-text each fill the interface's glyph pages: draw one of them"
+                    .to_owned(),
             );
         }
         if options.ui_version.is_some() && options.game.is_none() && options.ui_screen.is_none() {
@@ -7094,6 +7142,7 @@ mod tests {
             assert_eq!(flags.version, label == "--version");
             assert_eq!(flags.help, label == "--help");
             assert_eq!(flags.offscreen, is_offscreen_flag(label));
+            assert_eq!(flags.serves, label == "--offscreen");
         }
     }
 
@@ -7366,6 +7415,21 @@ mod tests {
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
+    }
+
+    /// A screen and the display text would each number the interface's glyph pages from 0 and write over the
+    /// other's glyphs.
+    #[test]
+    fn a_screen_and_the_display_text_are_refused_together() {
+        let both = ["--ui-game", "title", "--display-text", "latin"];
+        assert!(parse(&both).unwrap_err().contains("--ui-game and --display-text"));
+        for alone in [&both[..2], &both[2..]] {
+            assert!(parse(alone).is_ok(), "{alone:?}");
+        }
+        assert!(
+            parse(&["--hud", "fixed", "--display-text", "latin"]).is_ok(),
+            "the HUD draws no glyph pages"
+        );
     }
 
     /// The title's version label is this build's, `v` and the workspace's version with no build number, as
@@ -8017,10 +8081,16 @@ mod tests {
             ("--look-dev", "hero"),
             ("--zone", "lantern_ward"),
             ("--ui-game", "title"),
+            ("--time-of-day", "18"),
+            ("--wind", "2"),
         ] {
-            refused(&["--game", "title", "--capture", "x", flag, value], "--game draws the game's own scene");
+            let args = ["--game", "title", "--capture", "x", flag, value];
+            refused(
+                &args,
+                &format!("--game draws the game's own scene a frame a tick, which {flag} doesn't reach"),
+            );
         }
-        refused(&["--game", "title", "--capture", "x", "--arena"], "--look-dev or --arena");
+        refused(&["--game", "title", "--capture", "x", "--arena"], "which --arena doesn't reach");
         // The quality settings reach it, as a golden pins its tier.
         let (pinned, _) = parse(&["--game", "title", "--capture", "x", "--tier", "desktop-high"]).unwrap();
         assert_eq!(pinned.quality_settings().tier, Some(TierId::DesktopHigh));
@@ -8374,7 +8444,10 @@ mod tests {
                 let refused = parse(&["--live-link", dials, "--live-link-address", "link.txt"]).unwrap_err();
                 assert!(refused.contains("listens"), "{refused}");
             }
-            assert!(parse(&["--quit-on-stdin-eof"]).unwrap().0.quit_on_stdin_eof);
+            assert!(parse(&["--offscreen", "--quit-on-stdin-eof"]).unwrap().0.quit_on_stdin_eof);
+            for elsewhere in [&["--quit-on-stdin-eof"][..], &["--bench", "1", "--quit-on-stdin-eof"]] {
+                assert!(parse(elsewhere).unwrap_err().contains("--offscreen"), "{elsewhere:?}");
+            }
             let (options, _) = parse(&["--offscreen", "--offline-audio", "--cue", "swing"]).unwrap();
             assert!(options.offline_audio && options.cue.is_some(), "an offscreen run mixes a cue offline");
             assert!(parse(&["--offline-audio"]).unwrap_err().contains("--offscreen"));
@@ -8492,6 +8565,17 @@ mod tests {
             options.offscreen,
             Some(Offscreen { mode: OffscreenMode::Serve, width: 1280, height: 720 })
         );
+        // These end by their own frames, and nobody plays them.
+        for mode in [&["--capture", "a.png"][..], &["--bench", "300"], &["--contact-sheet", "idle", "a.png"]]
+        {
+            for (extra, why) in
+                [(&["--frames", "5"][..], "--frames"), (&["--combat-input"], "--combat-input")]
+            {
+                let error = parse(&[mode, extra].concat()).unwrap_err();
+                assert!(error.starts_with(why), "{mode:?}: {error}");
+            }
+        }
+        assert!(parse(&["--offscreen", "--combat-input"]).unwrap_err().starts_with("--combat-input"));
         let (options, _) = parse(&["--offscreen", "--frames", "600"]).unwrap();
         assert_eq!(
             (options.offscreen, options.frame_limit),
@@ -9448,6 +9532,13 @@ mod tests {
             assert_eq!((field.proxies, field.proxy_distance), (true, 40));
             let field = plain.render_settings_quietly(RenderSettings::default()).foliage_field;
             assert_eq!(field.proxy_distance, sapphire_render::foliage_field::PROXY_DISTANCE, "the tier's");
+            // The last of two wins whole: `on` after a distance is the tier's distance again.
+            let (options, _) = parse(&["--tree-proxies", "40", "--tree-proxies", "on"]).expect("two arms");
+            let field = options.render_settings_quietly(RenderSettings::default()).foliage_field;
+            assert_eq!(
+                (field.proxies, field.proxy_distance),
+                (true, sapphire_render::foliage_field::PROXY_DISTANCE)
+            );
             assert!(parse(&["--tree-proxies", "near"]).unwrap_err().contains("whole metres"));
             // M6 W28b: `view`, the shipping skip, is the default; `rays` and `off` are its probe's arms.
             let skip = |flag: &[&str]| {

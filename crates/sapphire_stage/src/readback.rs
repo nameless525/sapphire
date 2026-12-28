@@ -29,7 +29,10 @@ impl Readback {
     pub fn try_new(gpu: &GpuContext, width: u32, height: u32) -> Result<Self, String> {
         let limits = gpu.device().limits();
         if width == 0 || height == 0 || width.max(height) > limits.max_texture_dimension_2d {
-            return Err(format!("unsupported readback dimensions {width} by {height}"));
+            return Err(format!(
+                "a {width}x{height} frame can't be read back: this device's largest target is {} a side",
+                limits.max_texture_dimension_2d
+            ));
         }
         let row_bytes = Self::padded_row_bytes(width);
         let padded_row_bytes = u32::try_from(row_bytes).map_err(|_| "readback row too wide")?;

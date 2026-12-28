@@ -16,14 +16,19 @@ fn main() -> ExitCode {
     // Must come first: when this process was relaunched as the crash monitor, it serves
     // minidump requests here and never returns.
     sapphire_crash::run_monitor_if_requested();
-    // `--version`: one line, before logging, crash capture or SDL.
-    if let Some(line) = game_app::version_requested() {
-        return print_line(&line);
+    // `--help` and `--version`: before logging, crash capture or SDL.
+    if let Some(answer) = game_app::help_requested().map(str::to_owned).or_else(game_app::version_requested) {
+        return print_line(&answer);
     }
     game_app::startup();
     let exit = if game_app::offscreen_requested() {
         // `--capture`: no window or display at all, and the process never comes to the foreground.
-        sapphire_platform::run_with::<OffscreenGame>(RunOptions { background: true, headless: true })
+        // It draws all its frames in `init`, so Ctrl-C has to end it rather than wait for the loop.
+        sapphire_platform::run_with::<OffscreenGame>(RunOptions {
+            background: true,
+            headless: true,
+            signals_end: true,
+        })
     } else {
         sapphire_platform::run::<GameApp>()
     };
@@ -41,7 +46,7 @@ fn print_line(line: &str) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(std::io::stderr().lock(), "could not write the version: {error}");
+            let _ = writeln!(std::io::stderr().lock(), "could not write the answer: {error}");
             ExitCode::FAILURE
         }
     }

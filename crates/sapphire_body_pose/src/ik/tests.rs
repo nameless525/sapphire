@@ -1274,7 +1274,8 @@ fn palm_of(pose: &CharacterPose, hand: usize) -> Affine3A {
 fn the_off_hand_goes_to_a_grip_on_what_the_main_hand_carries() {
     let (mut pose, mut ik) = character();
     let on_weapon = Transform {
-        translation: Vec3::new(0.0, 0.3, 0.05),
+        // Back across the chest from the socket, 0.36 m from the left shoulder.
+        translation: Vec3::new(0.0, -0.23, 0.3),
         rotation: Quat::from_rotation_x(0.4),
         scale: Vec3::ONE,
     };
@@ -1287,15 +1288,14 @@ fn the_off_hand_goes_to_a_grip_on_what_the_main_hand_carries() {
     holding(&mut pose, &mut ik, weapon);
     let wanted = pose.model()[SOCKET] * on_weapon.to_affine3a();
     let got = palm_of(&pose, LEFT_HAND);
-    // An arm's reach away.
     let shoulder = Vec3::from(pose.model()[LEFT_UPPER_ARM].translation);
     let reach = 0.5;
-    if shoulder.distance(Vec3::from(wanted.translation)) < reach * 0.95 {
-        assert!(
-            Vec3::from(got.translation).distance(Vec3::from(wanted.translation)) < 2e-3,
-            "{got:?} against {wanted:?}"
-        );
-    }
+    let away = shoulder.distance(Vec3::from(wanted.translation));
+    assert!(away < reach * 0.95, "the grip must be in the arm's reach: {away} m away");
+    assert!(
+        Vec3::from(got.translation).distance(Vec3::from(wanted.translation)) < 2e-3,
+        "{got:?} against {wanted:?}"
+    );
     let (_, got_rotation, _) = got.to_scale_rotation_translation();
     let (_, wanted_rotation, _) = wanted.to_scale_rotation_translation();
     assert!(got_rotation.angle_between(wanted_rotation) < 1e-3, "the hand turned to the grip");

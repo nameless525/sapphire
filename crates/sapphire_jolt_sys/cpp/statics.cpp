@@ -97,10 +97,10 @@ constexpr float cMaxSize = 1.0e6f;
 
 Vec3 Load(const float (&v)[3]) { return Vec3(v[0], v[1], v[2]); }
 
-template <size_t N>
-bool Finite(const float (&values)[N])
+template <class T, size_t N>
+bool Finite(const T (&values)[N])
 {
-    for (float value : values)
+    for (T value : values)
         if (!std::isfinite(value))
             return false;
     return true;
@@ -1567,6 +1567,8 @@ struct Memberships final : public ObjectLayerFilter
 // Where a shape that's `from` a place touches a pair's target, from a hit of the two.
 SjStatus PointOf(Pair &pair, const SjPlace &from, const SjHit &hit, float *out)
 {
+    if (!Finite(hit.at) || !Finite(hit.near) || !Finite(hit.across))
+        return SJ_INVALID_VALUE;
     auto load = [](const double (&at)[3]) { return DVec3(at[0], at[1], at[2]); };
     pair.turned = pair.turn.Conjugated() * Rotation(from);
     pair.start = Mat44::sRotation(pair.turned);
@@ -1574,7 +1576,12 @@ SjStatus PointOf(Pair &pair, const SjPlace &from, const SjHit &hit, float *out)
     if (!pair.IsConvex() && !(pair.found.has_corners = pair.held->CornersOf(hit.triangle, pair.found.corners)))
         return SJ_INVALID_VALUE;
     DVec3 point = WherePairTouches(pair, load(hit.at), load(hit.near), load(hit.across));
-    Vec3(pair.centre + Turned(pair.turn, point)).StoreFloat3(reinterpret_cast<Float3 *>(out));
+    // Numbers no cast gave can still go past what a float holds.
+    float found[3];
+    Vec3(pair.centre + Turned(pair.turn, point)).StoreFloat3(reinterpret_cast<Float3 *>(found));
+    if (!Finite(found))
+        return SJ_INVALID_VALUE;
+    std::copy(found, found + 3, out);
     return SJ_OK;
 }
 

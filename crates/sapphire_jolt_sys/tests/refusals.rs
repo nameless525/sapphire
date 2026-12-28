@@ -363,7 +363,7 @@ fn a_bad_set_or_cast_is_refused() {
     assert_eq!(found, 2);
 }
 
-/// A hit names an entry and a triangle, which a set may not have.
+/// A hit names an entry and a triangle, which a set may not have, and holds numbers that may not be any.
 #[test]
 fn the_point_of_a_hit_of_nothing_is_refused() {
     let here = Place { position: [0.0; 3], rotation: UPRIGHT };
@@ -401,6 +401,31 @@ fn the_point_of_a_hit_of_nothing_is_refused() {
         let status = unsafe { sj_convex_point(&BALL, &here, &shape, &from, &hit, point.as_mut_ptr()) };
         assert_eq!((status, point), refused, "{shape:?}");
     }
+    let sound = Hit { at: [0.2, 1.0, 0.2], across: [0.0, -1.0, 0.0], ..Hit::default() };
+    let both = |hit: &Hit| {
+        let mut points = [[7.0_f32; 3]; 2];
+        // SAFETY: the set is held, and every other pointer is to its type, valid for the call, the last to three floats.
+        let statuses = unsafe {
+            [
+                sj_set_point(set.0, &BALL, &here, &Hit { entry: 1, ..*hit }, points[0].as_mut_ptr()),
+                sj_convex_point(&BALL, &here, &BALL, &here, hit, points[1].as_mut_ptr()),
+            ]
+        };
+        (statuses, points)
+    };
+    assert_eq!(both(&sound).0, [Status::OK; 2]);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for hit in [
+            Hit { at: [0.2, bad, 0.2], ..sound },
+            Hit { near: [bad, 0.0, 0.0], ..sound },
+            Hit { across: [0.0, 0.0, bad], ..sound },
+        ] {
+            assert_eq!(both(&hit), ([Status::INVALID_VALUE; 2], [[7.0; 3]; 2]), "{hit:?}");
+        }
+    }
+    // Each a number, and the point further off than a float goes.
+    let far = Hit { near: [1e300, 0.0, 0.0], ..Hit::default() };
+    assert_eq!(both(&far), ([Status::INVALID_VALUE; 2], [[7.0; 3]; 2]));
 }
 
 #[test]

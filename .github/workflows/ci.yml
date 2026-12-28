@@ -1910,6 +1910,15 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"
           cargo --locked xtask --locked bundle --app game_app --platform android --features playtest
+          cargo --locked xtask --locked check-shipped target/android/SapphireGame.apk
+      # The QA build (M7 ED13): crash capture's native and Java halves, in an app of its own. The check that
+      # passes the APK above must refuse this one, by every rule Android can break.
+      - name: Bundle the QA game, with crash capture
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"
+          cargo --locked xtask --locked bundle --app game_app --platform android --features playtest,crash-capture
+          cargo --locked xtask --locked check-shipped target/android/SapphireGameQA.apk \
+            --must-leak crash-crates,crash-option,crash-property,tombstone-importer,exit-history
       # The development configuration as well (live link, and hot reload without the desktop file
       # watcher), which the M1 exit run's emulator and phone legs run (review BC-002). The cook is
       # cached by now, so this adds the dev library and a Gradle run, in a directory of its own

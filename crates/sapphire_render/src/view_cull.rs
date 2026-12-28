@@ -504,6 +504,8 @@ pub(crate) struct SlotCull {
     pub kept: bool,
     /// Its instance is new in this frame's slot: no hysteresis carries.
     pub fresh: bool,
+    /// In the draw list this frame. Only these slots can seed a group's culling history.
+    drawable: bool,
     /// Its ambient character's group, if it is one's part ([`NO_GROUP`] if not).
     group: u32,
     /// The views that drew it ([`DrawnBy`] as bits).
@@ -786,6 +788,7 @@ impl ViewCull {
         // this frame's insets.
         for (slot, cull) in (0..).zip(&mut self.slots) {
             (cull.kept, cull.group, cull.whole, cull.character) = (false, NO_GROUP, false, NO_GROUP);
+            cull.drawable = false;
             let part = slots.cell(slot);
             cull.cell = part.map_or(NO_CELL, |part| part.cell);
             (cull.proxy, cull.swapped) = (part.is_some_and(|part| part.proxy), false);
@@ -794,6 +797,7 @@ impl ViewCull {
         self.swap_cells(line, camera, list, slots, meshes);
         for candidate in &list.cullable {
             let cull = &mut self.slots[candidate.slot as usize];
+            cull.drawable = true;
             cull.kept |= candidate.fog_card;
             // What draws level 0 alone (the `levels` module), and the listed characters, below.
             cull.whole = candidate.whole;
@@ -830,7 +834,7 @@ impl ViewCull {
             match body.map(|group| (group, characters.bodies[group as usize].role)) {
                 Some((group, ShadowRole::Ambient)) => {
                     cull.group = group;
-                    let known = !cull.fresh;
+                    let known = cull.drawable && !cull.fresh;
                     let entry = &mut self.groups[group as usize];
                     if known && !entry.known {
                         (entry.far, entry.small, entry.known) = (cull.far, cull.small, true);
@@ -838,13 +842,18 @@ impl ViewCull {
                 }
                 _ => {
                     cull.kept = true;
-                    self.named.extend(sphere);
+                    if !characters.in_inset(slot) {
+                        self.named.extend(sphere);
+                    }
                 }
             }
         }
         // Distance: the main view's camera, every instance with draws.
         let distance = thresholds.distance;
-        let Some(camera) = camera.filter(|_| mode.thresholds() && distance > 0.0) else {
+        // The shadow planner reads `kept` before the main view's size test can protect a small
+        // held prop. Check named overlaps for cascades even when distance culling is off.
+        let protect_casters = thresholds.least_texels > 0.0 && !self.named.is_empty();
+        let Some(camera) = camera.filter(|_| mode.thresholds() && (distance > 0.0 || protect_casters)) else {
             for cull in &mut self.slots {
                 cull.far = false;
             }
@@ -852,7 +861,7 @@ impl ViewCull {
         };
         let past = |sphere: &Sphere, far: bool| {
             let gap = sphere.center.distance(camera.position) - sphere.radius;
-            if far { gap > distance * DISTANCE_RETURN } else { gap > distance }
+            distance > 0.0 && gap > if far { distance * DISTANCE_RETURN } else { distance }
         };
         for group in &mut self.groups {
             group.far = group.sphere.is_some_and(|sphere| past(&sphere, group.known && group.far));
@@ -873,7 +882,7 @@ impl ViewCull {
                 continue;
             };
             cull.far = past(&sphere, cull.far && !cull.fresh);
-            if cull.far && overlaps(named, &sphere) {
+            if (cull.far || protect_casters) && overlaps(named, &sphere) {
                 (cull.far, cull.kept) = (false, true);
             }
         }

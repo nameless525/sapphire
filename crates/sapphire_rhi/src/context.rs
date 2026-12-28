@@ -64,7 +64,7 @@ pub struct GpuContext {
     device: Device,
     queue: Queue,
     caps: GpuCaps,
-    pipeline_cache: Option<PersistentPipelineCache>,
+    pipeline_cache: Option<Arc<PersistentPipelineCache>>,
     lost: Arc<AtomicBool>,
     first_error: Arc<OnceLock<String>>,
     /// Uncaptured errors on the live device so far ([`Self::errors`]).
@@ -97,7 +97,9 @@ impl GpuContext {
             let errors = Arc::new(AtomicU32::new(0));
             install_error_handlers(&device, Arc::clone(&lost), held, Arc::clone(&errors));
             let pipeline_cache = match (&desc.pipeline_cache, caps.pipeline_cache) {
-                (Some(cache), true) => PersistentPipelineCache::open(&device, &caps.adapter, cache),
+                (Some(cache), true) => {
+                    PersistentPipelineCache::open(&device, &caps.adapter, cache).map(Arc::new)
+                }
                 _ => None,
             };
             return Ok(Self {
@@ -178,13 +180,31 @@ impl GpuContext {
 
     /// The cache to pass as `cache` in pipeline descriptors, when persistence is enabled.
     pub fn pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
-        self.pipeline_cache.as_ref().map(PersistentPipelineCache::cache)
+        self.pipeline_cache.as_deref().map(PersistentPipelineCache::cache)
     }
 
     /// Persists the pipeline cache. Call at shutdown and after load screens (spec §5.11).
     /// Does nothing when persistence is off or unsupported.
     pub fn save_pipeline_cache(&self) -> Result<(), RhiError> {
-        self.pipeline_cache.as_ref().map_or(Ok(()), PersistentPipelineCache::save)
+        self.pipeline_cache.as_deref().map_or(Ok(()), PersistentPipelineCache::save)
+    }
+
+    /// After confirming a presentation, schedule the returned job off the frame thread. Only a
+    /// changed count of prewarmed pipelines needs a save. A queued job never keeps the device alive.
+    pub fn save_warm_up(&self, prewarmed: u32) -> Option<impl FnOnce() + Send + use<>> {
+        let cache = self.pipeline_cache.as_ref()?;
+        if !cache.request_save(prewarmed) {
+            return None;
+        }
+        let cache = Arc::downgrade(cache);
+        let lost = self.lost_flag();
+        Some(move || {
+            if let Some(cache) = cache.upgrade()
+                && !lost.load(Ordering::Acquire)
+            {
+                cache.save_warmed(prewarmed);
+            }
+        })
     }
 
     /// Marks the pipeline cache as good. Call after the first frame has been presented: until

@@ -84,6 +84,36 @@ fn square_in(color: Vec3, quads: u32, format: PositionFormat) -> Mesh {
     Mesh::from_vertices(&vertices, indices, submeshes, slots, format)
 }
 
+#[test]
+fn ranges_sharing_a_slot_keep_their_own_indices_across_levels() {
+    let mut mesh = square(RED, 1);
+    let first = Submesh { first_index: 0, index_count: 3, material: 0 };
+    let second = Submesh { first_index: 3, index_count: 3, material: 0 };
+    mesh.lods[0].submeshes = vec![first, second];
+    mesh.lods.push(mesh.lods[0].clone());
+    mesh.lods[1].submeshes.reverse();
+    let bytes = mesh.to_cooked().expect("cook");
+    let material = super::SubmeshMaterial { handle: MaterialHandle::from_raw(0), slot: 0 };
+    let levels = super::aligned_lods(Mesh::read(&bytes).expect("read"), 6, &[material]);
+    let starts = |level: usize| levels[level].iter().map(|draw| draw.first_index).collect::<Vec<_>>();
+    assert_eq!(starts(0), [6, 9]);
+    assert_eq!(starts(1), [9, 6]);
+}
+
+#[test]
+fn an_empty_range_cannot_override_a_visible_draws_density() {
+    let mut mesh = square(RED, 1);
+    mesh.materials.push(MaterialSlot::embedded("unused", flat(GREEN)));
+    mesh.lods[0].submeshes.insert(0, Submesh { first_index: 0, index_count: 0, material: 1 });
+    let bytes = mesh.to_cooked().expect("cook");
+    let mesh = Mesh::read(&bytes).expect("read");
+    let mat = |slot| super::SubmeshMaterial { handle: MaterialHandle::from_raw(slot), slot };
+    let levels = super::aligned_lods(mesh, 0, &[mat(0), mat(1)]);
+    let density = crate::coverage::TexelDensity::of_mesh(mesh);
+    assert!(density.levels[0][1] > 0.0);
+    assert_eq!(density.of_draw(&levels, 0), density.levels[0][1]);
+}
+
 /// [`square`] skinned to one joint and morphed by one target, which moves nothing: it lives in the
 /// deformable buffer and draws from its skinning outputs.
 fn skinned(color: Vec3) -> Mesh {

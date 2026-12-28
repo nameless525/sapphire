@@ -2,7 +2,7 @@
 //! files, priorities, tickets and errors of its reads.
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -55,7 +55,9 @@ pub enum ReadError {
     Io(#[from] io::Error),
 }
 
-/// Called with a read's bytes, on the IO thread.
+/// Called once on the IO thread for a completed read or error. Queued cancellations
+/// run synchronously on the thread calling [`IoThread::cancel`] or dropping the last
+/// [`IoThread`] owner. Both can reenter the caller before returning.
 pub type ReadCallback = Box<dyn FnOnce(Result<Vec<u8>, ReadError>) + Send>;
 
 /// A content file opened for positioned reads ([`ContentFs::open_reader`]).
@@ -147,7 +149,7 @@ impl ContentFs {
         if cfg!(target_os = "android") || self.has_snapshot(path) {
             return ContentReader::stream(self.open(path)?).map_err(read_error);
         }
-        ContentReader::file(opened(File::open(format!("{}{path}", self.root())))?).map_err(read_error)
+        ContentReader::file(opened(File::open(self.root_path().join(path)))?).map_err(read_error)
     }
 
     /// Where the content file `path` is a plain file on the device's filesystem, if it is: the file a patch placed
@@ -158,8 +160,7 @@ impl ContentFs {
         if let Some(file) = self.file_over(path) {
             return Some(file.to_owned());
         }
-        (!cfg!(target_os = "android") && !self.has_snapshot(path))
-            .then(|| std::path::PathBuf::from(format!("{}{path}", self.root())))
+        (!cfg!(target_os = "android") && !self.has_snapshot(path)).then(|| self.root_path().join(path))
     }
 }
 
@@ -204,8 +205,10 @@ struct Shared {
 #[derive(Default)]
 struct State {
     queue: BinaryHeap<Request>,
-    /// Open files by number; `None` once closed. Each is locked only while it is read.
-    files: Vec<Option<Arc<Mutex<ContentReader>>>>,
+    /// Only open files occupy the table. A fresh number on every open keeps stale handles
+    /// from referring to a replacement, even while an old read is still queued.
+    files: HashMap<IoFile, Arc<Mutex<ContentReader>>>,
+    next_file: u64,
     next_ticket: u64,
     shutdown: bool,
 }
@@ -234,9 +237,10 @@ impl Shared {
 /// those reads anyway. Packs stored uncompressed in the APK (Gradle's `noCompress`) seek in
 /// constant time.
 ///
-/// Dropping it cancels queued reads (their callbacks run with [`ReadError::Cancelled`]) and joins
-/// the thread after the read in progress. If its last owner is dropped in an IO callback,
-/// shutdown finishes after that callback returns; the worker never joins itself.
+/// Dropping it cancels queued reads (their callbacks run synchronously on the dropping
+/// thread with [`ReadError::Cancelled`]) and joins the thread after the read in progress.
+/// If its last owner is dropped in an IO callback, shutdown finishes after that callback
+/// returns. The worker never joins itself.
 pub struct IoThread {
     /// What [`Self::open`] opens from: swapped by [`Self::follow`].
     content: Mutex<Arc<ContentFs>>,
@@ -248,7 +252,7 @@ impl std::fmt::Debug for IoThread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (queued, files) = {
             let state = self.shared.lock();
-            (state.queue.len(), state.files.iter().filter(|file| file.is_some()).count())
+            (state.queue.len(), state.files.len())
         };
         f.debug_struct("IoThread")
             .field("content", &*self.content.lock().unwrap_or_else(PoisonError::into_inner))
@@ -283,21 +287,27 @@ impl IoThread {
         let reader = content.open_reader(path)?;
         let len = reader.len();
         let mut state = self.shared.lock();
-        let number = u32::try_from(state.files.len()).expect("fewer than 2^32 files opened");
-        state.files.push(Some(Arc::new(Mutex::new(reader))));
-        Ok((IoFile(number), len))
+        let number = u32::try_from(state.next_file).map_err(|_| ContentError::Open {
+            path: path.to_owned(),
+            message: "IO file numbers exhausted".to_owned(),
+        })?;
+        state.next_file += 1;
+        let file = IoFile(number);
+        state.files.insert(file, Arc::new(Mutex::new(reader)));
+        Ok((file, len))
     }
 
     /// Closes `file`. Reads of it still queued fail with [`ReadError::Closed`]; a read in
     /// progress finishes.
     pub fn close(&self, file: IoFile) {
-        if let Some(slot) = self.shared.lock().files.get_mut(file.0 as usize) {
-            *slot = None;
-        }
+        let reader = self.shared.lock().files.remove(&file);
+        drop(reader);
     }
 
     /// Queues a read of `len` bytes of `file` from `offset`; `done` gets the bytes, or the error,
-    /// on the IO thread.
+    /// on the IO thread unless cancelled while queued. [`Self::cancel`] and shutdown
+    /// invoke the [`ReadCallback`] on the calling thread before returning. Avoid holding
+    /// locks the callback needs during cancellation or shutdown.
     pub fn read(
         &self,
         file: IoFile,
@@ -372,7 +382,7 @@ fn serve(shared: &Shared) {
                     return;
                 }
                 if let Some(request) = state.queue.pop() {
-                    let reader = state.files.get(request.file.0 as usize).cloned().flatten();
+                    let reader = state.files.get(&request.file).cloned();
                     break (request, reader);
                 }
                 state = shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -427,7 +437,7 @@ mod tests {
                 std::env::temp_dir().join(format!("sapphire_platform_io_{name}_{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("create temp content dir");
             std::fs::write(dir.join("data.bin"), Self::bytes()).expect("write temp content file");
-            let fs = ContentFs::new(dir.to_string_lossy().into_owned());
+            let fs = ContentFs::new(&dir);
             Self { dir, fs }
         }
 
@@ -486,6 +496,17 @@ mod tests {
         )
     }
 
+    /// A queued cancellation reports the thread that ran it. A wrong error closes
+    /// the channel even if the worker catches the assertion.
+    fn cancellation() -> (ReadCallback, mpsc::Receiver<std::thread::ThreadId>) {
+        let (send, recv) = mpsc::channel();
+        let done = Box::new(move |result| {
+            assert!(matches!(result, Err(ReadError::Cancelled)));
+            send.send(std::thread::current().id()).expect("test waits");
+        });
+        (done, recv)
+    }
+
     #[test]
     fn reads_complete_most_urgent_first_and_can_be_cancelled() {
         let content = Content::new("priority");
@@ -511,14 +532,15 @@ mod tests {
         let (sender, results) = mpsc::channel();
         read(&io, file, 1, 4, IoPriority::Prefetch, &sender);
         read(&io, file, 2, 4, IoPriority::Normal, &sender);
-        let cancelled = read(&io, file, 3, 4, IoPriority::Critical, &sender);
+        let (callback, thread) = cancellation();
+        let cancelled = io.read(file, 3, 4, IoPriority::Critical, callback);
         read(&io, file, 4, 4, IoPriority::Critical, &sender);
         read(&io, file, 5, 4, IoPriority::Normal, &sender);
         read(&io, file, 9_999, 4, IoPriority::High, &sender);
         assert_eq!(io.queued(), 6);
         assert!(io.cancel(cancelled));
         assert!(!io.cancel(cancelled), "already gone");
-        assert_eq!(results.recv().expect("cancelled at once"), (3, Err("the read was cancelled".into())));
+        assert_eq!(thread.try_recv().expect("cancelled at once"), std::thread::current().id());
         release.send(()).expect("the IO thread waits");
 
         let order: Vec<(u64, Result<Vec<u8>, String>)> =
@@ -591,27 +613,20 @@ mod tests {
                 IoPriority::Critical,
                 Box::new(move |result| {
                     assert_eq!(result.is_ok(), succeeds);
-                    started.send(()).expect("test waits");
+                    started.send(std::thread::current().id()).expect("test waits");
                     wait_release.recv_timeout(Duration::from_secs(10)).expect("release owner");
                     drop(owner);
                     // A caught self-join panic used to skip this remainder of the callback.
                     finished.send(()).expect("test waits for callback remainder");
                 }),
             );
-            wait_started.recv_timeout(Duration::from_secs(10)).expect("callback started");
-            let (cancelled, wait_cancelled) = mpsc::channel();
-            io.read(
-                file,
-                1,
-                1,
-                IoPriority::Normal,
-                Box::new(move |result| {
-                    cancelled.send(matches!(result, Err(ReadError::Cancelled))).expect("test waits");
-                }),
-            );
+            let worker = wait_started.recv_timeout(Duration::from_secs(10)).expect("callback started");
+            assert_ne!(worker, std::thread::current().id());
+            let (callback, cancelled) = cancellation();
+            io.read(file, 1, 1, IoPriority::Normal, callback);
             drop(io);
             release.send(()).expect("callback waits");
-            assert!(wait_cancelled.recv_timeout(Duration::from_secs(10)).expect("queued cancellation"));
+            assert_eq!(cancelled.recv_timeout(Duration::from_secs(10)).expect("queued cancellation"), worker);
             wait_finished.recv_timeout(Duration::from_secs(10)).expect("callback completed after drop");
         }
     }
@@ -652,14 +667,25 @@ mod tests {
         wait_started.recv_timeout(Duration::from_secs(10)).expect("the first read started");
         let (sender, results) = mpsc::channel();
         read(&io, file, 10, 4, IoPriority::Normal, &sender);
+        let capacity = io.shared.lock().files.capacity();
         io.close(file);
         read(&io, file, 20, 4, IoPriority::Normal, &sender);
+        for _ in 0..256 {
+            let (opened, _) = io.open("data.bin").expect("open again");
+            io.close(opened);
+        }
+        let (replacement, _) = io.open("data.bin").expect("replacement");
+        io.close(file);
+        assert_eq!(io.shared.lock().files.len(), 1);
+        assert_eq!(io.shared.lock().files.capacity(), capacity, "only one file at a time");
+        read(&io, replacement, 0, 1, IoPriority::Normal, &sender);
         release.send(()).expect("the IO thread waits");
         assert_eq!(results.recv().expect("served").1, Err("the file was closed".into()));
         assert_eq!(results.recv().expect("served").1, Err("the file was closed".into()));
+        assert_eq!(results.recv().expect("served").1, Ok(vec![0]));
 
         // Queued reads are cancelled when the thread stops.
-        let (file, _) = io.open("data.bin").expect("open again");
+        let file = replacement;
         let (release, held) = mpsc::channel::<()>();
         let (started, wait_started) = mpsc::channel();
         io.read(
@@ -673,9 +699,13 @@ mod tests {
             }),
         );
         wait_started.recv_timeout(Duration::from_secs(10)).expect("the first read started");
-        read(&io, file, 30, 4, IoPriority::Normal, &sender);
+        let (callback, cancelled) = cancellation();
+        io.read(file, 30, 4, IoPriority::Normal, callback);
         let stopper = std::thread::spawn(move || drop(io));
-        assert_eq!(results.recv().expect("cancelled").1, Err("the read was cancelled".into()));
+        assert_eq!(
+            cancelled.recv_timeout(Duration::from_secs(10)).expect("cancelled"),
+            stopper.thread().id()
+        );
         release.send(()).expect("the IO thread waits");
         stopper.join().expect("the IO thread stops");
     }

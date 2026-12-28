@@ -42,35 +42,12 @@ use std::time::Duration;
 
 use sdl3_sys::init::{
     SDL_APP_CONTINUE, SDL_APP_FAILURE, SDL_AppEvent_func, SDL_AppInit_func, SDL_AppIterate_func,
-    SDL_AppQuit_func, SDL_AppResult,
+    SDL_AppQuit_func,
 };
 use sdl3_sys::version::{SDL_VERSION, SDL_VERSIONNUM};
 
 use crate::LOG_TARGET;
-
-// SDL's main-callback machinery (`src/main/SDL_main_callbacks.h`): not public API, but SDL is
-// linked statically, so its definitions are part of this binary. These are the calls SDL's generic
-// entry (`src/main/generic/SDL_sysmain_callbacks.c`, which Android uses) makes, and the ones
-// `ios_loop.rs` makes for iOS. They aren't versioned like the public API, so any SDL upgrade,
-// patch releases included, must re-check them and this file's copy of the generic entry against
-// SDL's sources. The workspace pins `sdl3-sys` exactly, and the assertion below stops the build
-// until someone has.
-unsafe extern "C" {
-    /// Stores the callbacks, runs `appinit`, then installs SDL's event watch, which delivers
-    /// lifecycle events (backgrounding, memory warnings, termination) the moment they happen.
-    fn SDL_InitMainCallbacks(
-        argc: c_int,
-        argv: *mut *mut c_char,
-        appinit: SDL_AppInit_func,
-        appiter: SDL_AppIterate_func,
-        appevent: SDL_AppEvent_func,
-        appquit: SDL_AppQuit_func,
-    ) -> SDL_AppResult;
-    /// Pumps and dispatches queued events, then runs `appiter` unless the app is quitting.
-    fn SDL_IterateMainCallbacks(pump_events: bool) -> SDL_AppResult;
-    /// Removes the event watch, runs `appquit` and shuts SDL down.
-    fn SDL_QuitMainCallbacks(result: SDL_AppResult);
-}
+use crate::mobile::{SDL_InitMainCallbacks, SDL_IterateMainCallbacks, SDL_QuitMainCallbacks};
 
 const _: () = assert!(
     SDL_VERSION == SDL_VERSIONNUM(3, 4, 18),
@@ -170,19 +147,26 @@ pub(crate) unsafe fn enter_main_callbacks(
     // SAFETY: forwarded caller contract; this is what SDL's generic entry calls.
     let mut result = unsafe { SDL_InitMainCallbacks(argc, argv, init, iterate, event, quit) };
     if result == SDL_APP_CONTINUE {
-        let mut vsync = Vsync::new();
-        tracing::info!(
-            target: LOG_TARGET,
-            refresh_hint = api30().set_frame_rate.is_some(),
-            refresh_reports = api30().register_refresh_rate.is_some(),
-            "vsync loop started",
-        );
-        while result == SDL_APP_CONTINUE {
-            VSYNC.set(Some(vsync.wait()));
-            // SAFETY: initialization succeeded and quitting hasn't started (the loop ends at the
-            // first other result), so SDL's main callbacks are live; this is SDL's thread.
-            result = unsafe { SDL_IterateMainCallbacks(true) };
-            VSYNC.set(None);
+        match Vsync::new() {
+            Ok(mut vsync) => {
+                tracing::info!(
+                    target: LOG_TARGET,
+                    refresh_hint = api30().set_frame_rate.is_some(),
+                    refresh_reports = api30().register_refresh_rate.is_some(),
+                    "vsync loop started",
+                );
+                while result == SDL_APP_CONTINUE {
+                    VSYNC.set(Some(vsync.wait()));
+                    // SAFETY: initialization succeeded and quitting hasn't started (the loop ends at the
+                    // first other result), so SDL's main callbacks are live; this is SDL's thread.
+                    result = unsafe { SDL_IterateMainCallbacks(true) };
+                    VSYNC.set(None);
+                }
+            }
+            Err(error) => {
+                tracing::error!(target: LOG_TARGET, %error, "could not start the vsync loop");
+                result = SDL_APP_FAILURE;
+            }
         }
     }
     // SAFETY: called once, on SDL's thread, after SDL_InitMainCallbacks, as SDL's entry does.
@@ -318,18 +302,20 @@ struct Vsync {
 impl Vsync {
     /// Gives this thread a looper and takes its choreographer, registering for its refresh-rate
     /// reports where the device has them.
-    fn new() -> Self {
+    fn new() -> Result<Self, &'static str> {
         // SAFETY: no preconditions; 0 asks for a looper whose events all have callbacks.
-        unsafe { ALooper_prepare(0) };
+        if unsafe { ALooper_prepare(0) }.is_null() {
+            return Err("ALooper_prepare failed");
+        }
         // SAFETY: the thread has a looper now.
         let choreographer = NonNull::new(unsafe { AChoreographer_getInstance() })
-            .expect("a thread with a looper has a choreographer");
+            .ok_or("AChoreographer_getInstance failed")?;
         if let Some(register) = api30().register_refresh_rate {
             // SAFETY: the choreographer is this thread's, and `on_refresh_rate` matches the
             // callback type and ignores its data. It runs only inside this thread's polls.
             unsafe { register(choreographer.as_ptr(), on_refresh_rate, ptr::null_mut()) };
         }
-        Self { choreographer, last: None }
+        Ok(Self { choreographer, last: None })
     }
 
     /// Waits for the next vsync and returns its time, or after [`VSYNC_TIMEOUT`] without one, the

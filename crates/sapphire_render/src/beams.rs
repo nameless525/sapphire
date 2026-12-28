@@ -148,7 +148,7 @@ impl Beam {
                 .iter()
                 .all(|value| value.is_finite());
         finite
-            && self.direction.length_squared() > 0.0
+            && self.direction != Vec3::ZERO
             && self.half_angle > 0.0
             && self.half_angle <= MAX_HALF_ANGLE
             && self.radius >= 0.0
@@ -156,9 +156,17 @@ impl Beam {
             && luminance(self.light) > 0.0
     }
 
+    /// Keep the usual rounding for ordinary directions. Rescale when squaring a
+    /// finite nonzero direction would overflow or underflow.
+    fn axis(&self) -> Vec3 {
+        self.direction
+            .try_normalize()
+            .unwrap_or_else(|| (self.direction / self.direction.abs().max_element()).normalize())
+    }
+
     /// The sphere that holds its cone.
     fn bound(&self) -> Sphere {
-        let axis = self.direction.normalize();
+        let axis = self.axis();
         let far = self.radius + self.length * self.half_angle.tan();
         let half = 0.5 * self.length;
         Sphere { center: self.position + axis * half, radius: (half * half + far * far).sqrt() }
@@ -233,7 +241,7 @@ pub(crate) struct GpuBeam {
 impl GpuBeam {
     /// `beam`, with the fog volumes it walks, a bit each ([`named`]).
     fn new(beam: &Beam, volumes: u32) -> Self {
-        let axis = beam.direction.normalize();
+        let axis = beam.axis();
         let tan = beam.half_angle.tan();
         let radius = beam.radius.max(0.0);
         Self {
@@ -311,9 +319,11 @@ impl Kept {
 pub(crate) fn choose(beams: &[Beam], eye: Vec3, frustum: &Frustum, cap: usize, kept: &mut Vec<Kept>) -> u32 {
     kept.clear();
     kept.extend(beams.iter().enumerate().filter_map(|(index, beam)| {
+        if !beam.drawable() {
+            return None;
+        }
         let bound = beam.bound();
-        (beam.drawable() && !frustum.excludes(&bound))
-            .then(|| Kept::new(index, beam.weight(eye), frustum.inside_share(&bound)))
+        (!frustum.excludes(&bound)).then(|| Kept::new(index, beam.weight(eye), frustum.inside_share(&bound)))
     }));
     let offered = kept.len() as u32;
     share_out(kept, cap);
@@ -1340,6 +1350,17 @@ fn evaluate_rings(eye: vec4<f32>, beam: vec4<f32>, at: vec4<f32>) -> vec4<f32> {
         let mut kept = Vec::new();
         assert_eq!(choose(&beams, Vec3::ZERO, &frustum, 8, &mut kept), 1);
         assert_eq!(kept[0].index, 5);
+    }
+
+    #[test]
+    fn finite_direction_magnitude_does_not_change_a_beams_axis_or_bound() {
+        let unit = Beam { direction: Vec3::X, ..lamp(0.0, 1.0) };
+        for scale in [1e20, 1e-30] {
+            let beam = Beam { direction: scale * Vec3::X, ..unit };
+            assert!(beam.drawable());
+            assert_eq!(beam.bound().center, unit.bound().center);
+            assert_eq!(GpuBeam::new(&beam, 0).axis, GpuBeam::new(&unit, 0).axis);
+        }
     }
 
     #[test]

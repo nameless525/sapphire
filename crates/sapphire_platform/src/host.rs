@@ -22,10 +22,10 @@ impl Host {
 
     /// This device, with content read from the directory `root`. SDL opens the files and answers for the device,
     /// neither of which needs it initialized on a desktop. A phone's content is in its package, and comes
-    /// through `Platform`.
+    /// through `Platform`. An empty path selects the current directory.
     #[must_use]
     pub fn with_content_at(root: &Path) -> Self {
-        Self::new(ContentFs::new(root.to_string_lossy().into_owned()), SystemInfo::query())
+        Self::new(ContentFs::new(root), SystemInfo::query())
     }
 
     /// The read-only content root.
@@ -58,6 +58,46 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_content_path_is_the_current_directory() {
+        let host = Host::with_content_at(Path::new(""));
+        assert_eq!(host.content(), Host::with_content_at(Path::new(".")).content());
+        assert_eq!(host.content().root(), "./");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_content_paths_never_open_the_replacement_character_sibling() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = std::env::temp_dir().join(format!("sapphire_native_{}", std::process::id()));
+        let native = dir.join(OsStr::from_bytes(b"data_\xff"));
+        let other = dir.join("data_\u{fffd}");
+        std::fs::create_dir_all(&other).expect("sibling");
+        std::fs::write(other.join("data.bin"), b"other").expect("sibling's data");
+        let host = Host::with_content_at(&native);
+        assert_eq!(host.content().root_path(), native);
+        assert!(host.content().open_reader("data.bin").is_err());
+        assert!(host.content().read("data.bin").is_err());
+        assert_eq!(Host::with_content_at(&other).content().read("data.bin").expect("sibling"), b"other");
+        // Linux permits arbitrary non-NUL bytes, while some macOS volumes require Unicode.
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::create_dir(&native).expect("native directory");
+            std::fs::write(native.join("data.bin"), b"right").expect("native data");
+            assert_eq!(host.content().read("data.bin").expect("stream"), b"right");
+            let mut bytes = [0; 5];
+            host.content()
+                .open_reader("data.bin")
+                .expect("file")
+                .read_exact_at(0, &mut bytes)
+                .expect("positioned");
+            assert_eq!(&bytes, b"right");
+        }
+        std::fs::remove_dir_all(dir).expect("cleaned");
+    }
 
     /// With nothing initialized, as a test's own thread is: it reads a file, and knows the device.
     #[test]

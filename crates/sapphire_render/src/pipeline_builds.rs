@@ -785,9 +785,9 @@ impl PipelineBuilds {
             let positions = desc.vertex.buffers.iter().flatten().find(per_vertex);
             let format =
                 positions.and_then(|buffer| buffer.attributes.first()).map(|attribute| attribute.format);
-            name_of(desc.label, [desc.vertex.compilation_options.constants, fragment], format)
+            name_of(desc.label, desc.vertex.compilation_options.constants, Some(fragment), format)
         };
-        let keyed = KEY_LABELS.load(Ordering::Relaxed).then(|| format!("{} ({})", name(), state()));
+        let (pipeline, keyed) = self.count(family, state, name);
         let labelled;
         let desc = match &keyed {
             Some(label) => {
@@ -796,7 +796,6 @@ impl PipelineBuilds {
             }
             None => desc,
         };
-        let pipeline = self.count(family, state, name);
         let _building = self.building();
         let stopwatch = sapphire_time::Stopwatch::start();
         let built = device.create_render_pipeline(desc);
@@ -812,8 +811,8 @@ impl PipelineBuilds {
         desc: &wgpu::ComputePipelineDescriptor<'_>,
     ) -> wgpu::ComputePipeline {
         let state = || desc.entry_point.unwrap_or("-").to_owned();
-        let name = || name_of(desc.label, [desc.compilation_options.constants, &[]], None);
-        let keyed = KEY_LABELS.load(Ordering::Relaxed).then(|| format!("{} ({})", name(), state()));
+        let name = || name_of(desc.label, desc.compilation_options.constants, None, None);
+        let (pipeline, keyed) = self.count(family, state, name);
         let labelled;
         let desc = match &keyed {
             Some(label) => {
@@ -822,7 +821,6 @@ impl PipelineBuilds {
             }
             None => desc,
         };
-        let pipeline = self.count(family, state, name);
         let _building = self.building();
         let stopwatch = sapphire_time::Stopwatch::start();
         let built = device.create_compute_pipeline(desc);
@@ -839,13 +837,14 @@ impl PipelineBuilds {
         })
     }
 
-    /// Counts a build of the pipeline `name` names, which `state` sets apart from others so named: its name.
+    /// Counts a build and returns its name for timing and its optional GPU label from the same values.
     fn count(
         &self,
         family: PipelineFamily,
         state: impl FnOnce() -> String,
         name: impl FnOnce() -> String,
-    ) -> String {
+    ) -> (String, Option<String>) {
+        let label = KEY_LABELS.load(Ordering::Relaxed);
         let ledger = &self.ledger;
         // On the warm-up's threads, no frame waits.
         let off_frame = sapphire_jobs::on_warm_up_thread();
@@ -856,9 +855,11 @@ impl PipelineBuilds {
             if off_frame {
                 ledger.warmed_off_frame.fetch_add(1, Ordering::Relaxed);
             }
-            return pipeline;
+            let keyed = label.then(|| format!("{pipeline} ({})", state()));
+            return (pipeline, keyed);
         }
         let built = BuiltPipeline { family, pipeline: pipeline.clone(), state: state() };
+        let keyed = label.then(|| format!("{} ({})", built.pipeline, built.state));
         tracing::debug!(target: LOG_TARGET, %family, pipeline = %built.pipeline, state = %built.state, off_frame, "a pipeline builds");
         ledger.built.lock().unwrap_or_else(PoisonError::into_inner).push(built);
         if off_frame || ledger.warming.load(Ordering::Relaxed) > 0 {
@@ -885,7 +886,7 @@ impl PipelineBuilds {
             );
             self.report().on_frame.push(FirstUseBuild { family, pipeline: pipeline.clone() });
         }
-        pipeline
+        (pipeline, keyed)
     }
 
     /// The renderer starts preparing a frame: from the second on, a build a frame waits on is a hitch.
@@ -943,18 +944,22 @@ impl PipelineBuilds {
 /// attribute, which is a mesh pipeline's position format.
 fn name_of(
     label: Option<&str>,
-    constants: [&[(&str, f64)]; 2],
+    first: &[(&str, f64)],
+    fragment: Option<&[(&str, f64)]>,
     format: Option<wgpu::VertexFormat>,
 ) -> String {
     let mut name = label.unwrap_or("unlabeled").to_owned();
-    let mut seen: Vec<(&str, f64)> = Vec::new();
-    for &(constant, value) in constants.into_iter().flatten() {
-        if value != 0.0 && !seen.iter().any(|&(other, _)| other == constant) {
-            seen.push((constant, value));
-        }
+    // A compute descriptor has just one set. Only identical overrides in both render stages
+    // share a name. Preserve explicit zeroes, which may disable a nonzero shader default.
+    for &(constant, value) in first {
+        let stage =
+            if fragment.is_some_and(|other| !other.contains(&(constant, value))) { "@vs" } else { "" };
+        name.push_str(&format!(" {constant}={value}{stage}"));
     }
-    for (constant, value) in seen {
-        name.push_str(&format!(" {constant}={value}"));
+    for &(constant, value) in fragment.unwrap_or_default() {
+        if !first.contains(&(constant, value)) {
+            name.push_str(&format!(" {constant}={value}@fs"));
+        }
     }
     if let Some(format) = format {
         name.push_str(&format!(" {format:?}"));
@@ -977,7 +982,7 @@ mod tests {
     use super::*;
 
     /// Test code that makes a pipeline of its own, none of which a renderer ever draws through.
-    const OTHER_ROUTES: [&str; 13] = [
+    const OTHER_ROUTES: [&str; 14] = [
         // The route itself.
         "crates/sapphire_render/src/pipeline_builds.rs",
         // Writes and reads a probe array to prove what `GpuCaps` says of cube arrays, with no renderer.
@@ -1001,6 +1006,8 @@ mod tests {
         "crates/sapphire_render/tests/gpu/water.rs",
         // Reads the caustics' pattern's mean and spread on the GPU, with no renderer (M6 H4).
         "crates/sapphire_render/tests/gpu/water/caustics.rs",
+        // Evaluates screen-space reflection ray refinement in an isolated compute shader.
+        "crates/sapphire_render/tests/gpu/wet/ssr.rs",
         // Samples the wind field on the GPU to compare it with the CPU sampler, with no renderer.
         "crates/sapphire_render/tests/gpu/wind.rs",
         // Draws a ramp into a texture for a pane to show, with no renderer.
@@ -1009,7 +1016,7 @@ mod tests {
 
     /// Counts a build named `name`.
     fn count(builds: &PipelineBuilds, family: PipelineFamily, name: &str) {
-        builds.count(family, String::new, || name.to_owned());
+        let _ = builds.count(family, String::new, || name.to_owned());
     }
 
     fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -1053,11 +1060,15 @@ mod tests {
     fn a_name_says_the_label_the_constants_on_and_the_format() {
         let name = name_of(
             Some("surface"),
-            [&[("A", 1.0), ("B", 0.0)], &[("A", 1.0), ("C", 2.0)]],
+            &[("A", 1.0), ("B", 0.0)],
+            Some(&[("A", 1.0), ("C", 2.0)]),
             Some(wgpu::VertexFormat::Float32x3),
         );
-        assert_eq!(name, "surface A=1 C=2 Float32x3");
-        assert_eq!(name_of(None, [&[], &[]], None), "unlabeled");
+        assert_eq!(name, "surface A=1 B=0@vs C=2@fs Float32x3");
+        assert_eq!(name_of(None, &[], None, None), "unlabeled");
+        assert_eq!(name_of(None, &[("A", 0.0)], None, None), "unlabeled A=0");
+        let both = name_of(None, &[("A", 0.0)], Some(&[("A", 1.0)]), None);
+        assert_eq!(both, "unlabeled A=0@vs A=1@fs");
     }
 
     /// A pipeline built before a constant its load decides was known is the same but for that constant; a wet

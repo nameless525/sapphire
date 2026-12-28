@@ -65,7 +65,8 @@ use crate::view_cull::{Culled, Verdict};
 /// [`SurfaceVariant::ALL`].
 const SORTED: usize = SurfaceVariant::DEPTH_WRITING.len();
 const FORMATS: usize = PositionFormat::ALL.len();
-const KINDS: usize = ViewKind::ALL.len();
+/// The scene prepass shares the main order. The character prepass keeps record order.
+const ORDERS: [ViewKind; 2] = [ViewKind::Main, ViewKind::Casters];
 /// Static draws per format, then deformed ones.
 const SOURCES: usize = PositionFormat::ALL.len() + 1;
 const SETS: usize = 3;
@@ -120,7 +121,7 @@ pub(crate) struct Rank {
 /// that only moves instances sorts nothing.
 #[derive(Debug, Default)]
 pub(crate) struct Orders {
-    sorted: [[[Vec<u32>; SORTED]; FORMATS]; KINDS],
+    sorted: [[[Vec<u32>; SORTED]; FORMATS]; ORDERS.len()],
     /// Per format and depth-writing variant, each static command's [`Rank`], in the views that
     /// write colour's groups (empty elsewhere).
     ranks: [[Vec<Rank>; SORTED]; FORMATS],
@@ -154,7 +155,7 @@ impl Orders {
         if sorts_in_colour(variant) {
             rank(commands, ranks, firsts);
         }
-        for (kind, sorted) in ViewKind::ALL.into_iter().zip(sorted) {
+        for (kind, sorted) in ORDERS.into_iter().zip(sorted) {
             let sorted = &mut sorted[format][variant.index()];
             keys.clear();
             sorted.clear();
@@ -206,7 +207,12 @@ impl Orders {
         format: PositionFormat,
         variant: SurfaceVariant,
     ) -> Option<&[u32]> {
-        let sorted = self.sorted[kind_index(kind)][format_index(format)].get(variant.index())?;
+        let order = match kind {
+            ViewKind::Main | ViewKind::ScenePrepass => 0,
+            ViewKind::Casters => 1,
+            ViewKind::CharacterPrepass => return None,
+        };
+        let sorted = self.sorted[order][format_index(format)].get(variant.index())?;
         (!sorted.is_empty()).then_some(sorted.as_slice())
     }
 
@@ -1195,7 +1201,9 @@ fn compact_casters<P: Fn(u32) -> SlotCaster>(
                     list.draws.push(Entry { at: index, level });
                 }
             }
-            if drawn_maps == 0 {
+            // A cell's rejected representation does not enter character-map accounting.
+            // Keep an explicit map membership even if the cascade plan swapped this slot.
+            if drawn_maps == 0 || (caster.swapped && map.is_none()) {
                 return;
             }
             // Each map looks at every caster and draws its own character's.

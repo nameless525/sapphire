@@ -69,6 +69,21 @@ cargo xtask run --platform desktop --app game_app --release -- --new-game --capt
   - **ios-sim** boots a simulator headless; `--show` also opens Simulator.app.
   - **android** boots the AVD headless with `-gpu host` for hardware Vulkan, and returns when the app exits.
 
+## Visible platform check
+
+Run the windowed sandbox with `--platform-smoke --frames 1800` on each device. For example,
+`cargo xtask run --platform desktop -- --platform-smoke --frames 1800`. Mobile CI builds the same
+sandbox entry point. Use an attached display or the device screen for this check.
+
+1. Wait for blue. Tap or left-click once and check that the screen turns white.
+2. Send the app to the background and return to it. On desktop, minimize and restore its window.
+3. Wait for red. Tap or left-click once and check that the screen turns green.
+4. Let the frame limit finish the run. Require the four colors on screen in order, a
+   `platform smoke presented` log at `Finished`, and a successful native exit. On Android check
+   `main returned status=0`. A successful launch or a log alone can't rule out a frozen display.
+
+The separate `sapphire_platform` example logs raw events and window handles without drawing.
+
 ## Sandbox controls
 
 | Input | Action |

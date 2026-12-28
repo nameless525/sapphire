@@ -158,8 +158,19 @@ impl IceSurfaceSettings {
 pub fn ice_material(water: &WaterParams) -> EnvironmentMaterial {
     let [r, g, b, _] = water.middle;
     let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let lift = if luminance > 0.0 { (ICE_LEAST_LUMINANCE / luminance).max(1.0) } else { 1.0 };
-    let [r, g, b] = [r * lift, g * lift, b * lift];
+    let [r, g, b] = if luminance >= ICE_LEAST_LUMINANCE {
+        [r, g, b]
+    } else if luminance > 0.0 {
+        let lift = ICE_LEAST_LUMINANCE / luminance;
+        if lift.is_finite() {
+            [r * lift, g * lift, b * lift]
+        } else {
+            // A subnormal tint can overflow the lift.
+            [r, g, b].map(|channel| channel / luminance * ICE_LEAST_LUMINANCE)
+        }
+    } else {
+        [ICE_LEAST_LUMINANCE; 3]
+    };
     let roughness = (water.surface[2] + ROUGHENING).clamp(ROUGHNESS.0, ROUGHNESS.1);
     EnvironmentMaterial {
         base_color: [r, g, b, 1.0],
@@ -301,6 +312,8 @@ mod tests {
         let [r, g, b, _] = ice_material(&dark).base_color;
         assert!((0.2126 * r + 0.7152 * g + 0.0722 * b - ICE_LEAST_LUMINANCE).abs() < 1e-5);
         assert!((g / b - 0.26 / 0.27).abs() < 1e-5);
+        let black = WaterParams { middle: [0.0; 4], ..params };
+        assert_eq!(ice_material(&black).base_color[..3], [ICE_LEAST_LUMINANCE; 3]);
         let mirror = WaterParams { surface: [0.0; 4], ..params };
         assert_eq!(ice_material(&mirror).roughness, ROUGHNESS.0);
     }

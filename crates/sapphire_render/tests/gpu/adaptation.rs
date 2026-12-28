@@ -272,6 +272,37 @@ fn a_still_preview_settles_the_eye_at_once() {
     assert_eq!((stats.offset_milli_ev, stats.wanted_milli_ev), (750, 750), "{stats:?}");
 }
 
+/// A hidden window still prepares packets and flushes pending uploads, without advancing the eye.
+#[test]
+#[ignore = "needs a GPU"]
+fn skipped_frames_flush_uploads_before_the_next_draw() {
+    use sapphire_rhi::wgpu;
+
+    let mut harness = Harness::sized(settings(true), SIZE);
+    let mut time = 0.0;
+    let marker = harness.gpu.device().create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 4,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    for index in 1..=128u32 {
+        time += FRAME_SECONDS;
+        harness.lose(|packet| packet.time_seconds = time);
+        harness.gpu.queue().write_buffer(&marker, 0, &index.to_ne_bytes());
+        harness.renderer.finish_skipped_frame(&harness.gpu);
+    }
+    // Read the last write before submitting a graph or anything else that could flush it.
+    marker.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
+    harness.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    assert_eq!(&marker.get_mapped_range(..).expect("mapped")[..], &128u32.to_ne_bytes());
+    marker.unmap();
+    assert_eq!(harness.renderer.stats().adaptation.steps, 0);
+    let resumed = frame(&mut harness, 0.25, time + FRAME_SECONDS);
+    assert!((resumed.middle().x - 0.25).abs() < 0.01);
+    assert_eq!(harness.gpu.errors(), 0);
+}
+
 /// A frame lost before its passes run (RC-4) mid-ramp, outside the dead band: the next frame that runs steps the
 /// eye by the time since the last frame that ran, both frames' worth, as the CPU's model stepping the combined
 /// interval does; one that took the lost frame's clock would step one frame's, 17 milli-EV short.

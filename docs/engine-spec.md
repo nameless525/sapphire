@@ -1379,11 +1379,11 @@ Each module below follows the same template:
   - Apple: create a Metal view with `SDL_Metal_CreateView`, get its layer with `SDL_Metal_GetLayer`, and pass it to wgpu as `SurfaceTargetUnsafe::CoreAnimationLayer`.
 - **File system.** A virtual file system with two roots:
   - `pkg://` is read-only: pack files from the install directory, app bundle or downloaded-content directory.
-  - `user://` is writable: `SDL_GetPrefPath`, holding settings, saves, the pipeline cache and logs.
+  - `user://` holds settings and saves. Linux uses an absolute `XDG_DATA_HOME` or `$HOME/.local/share`, then the organization and app name. Other platforms use `SDL_GetPrefPath`. The platform checks directory creation before returning the path. Pipeline caches and logs use `cache_dir`.
   - Packs are opened with positioned reads (`read_at` on Unix, `seek_read` on Windows). On Android, ship only a small boot pack inside the APK and read it through `SDL_IOFromFile`, which handles APK assets. Main packs live as normal files in app storage.
   - **M5 (Decision, [m5-plan.md](m5-plan.md) §3, "No memory mapping"):** packs aren't memory-mapped, and stay so: a mount reads the header and table, and each asset is one ranged read of its blocks. Only assets stored raw would gain, and textures are zstd. This section first planned mapping where the OS allows.
 - **Async IO.** One IO thread with a priority queue (critical, high, normal, prefetch), cancellation, and completion callbacks into the job system. io_uring and DirectStorage are *later*, and only if profiling demands them.
-  - **As built (M1 A4, `sapphire_platform::IoThread`):** one `sapphire-io` thread serves queued reads most urgent first, oldest first within a priority. Files open on the caller's thread as positioned readers (`ContentFs::open_reader`): plain files read with `read_exact_at` (Unix) or `seek_read` (Windows) on desktop and iOS, SDL streams that seek then read inside the APK on Android. A read's callback runs on the IO thread and always runs, with `Cancelled` for a cancelled read or one queued when the thread stops, and `Closed` for a closed file; the asset server's starts a decode job and returns. The asset server reaches the thread through its `PackSource` trait, implemented by the app, so `sapphire_assets` and the tools that use it never link SDL (ADR 0001). The IO thread's priority comes later; memory-mapping packs doesn't (the decision above).
+  - **As built (M1 A4, `sapphire_platform::IoThread`):** one `sapphire-io` thread serves queued reads most urgent first, oldest first within a priority. Files open on the caller's thread as positioned readers (`ContentFs::open_reader`): plain files read with `read_exact_at` (Unix) or `seek_read` (Windows) on desktop and iOS, SDL streams that seek then read inside the APK on Android. Every read gets one callback. Completed reads and errors (including `Closed`) run on the IO thread. Cancelling a queued read or dropping the last thread owner calls the queued callbacks with `Cancelled` synchronously on the calling thread, so cancellation and shutdown can reenter caller code. The asset server's callback starts a decode job and returns. The asset server reaches the thread through its `PackSource` trait, implemented by the app, so `sapphire_assets` and the tools that use it never link SDL (ADR 0001). The IO thread's priority comes later; memory-mapping packs doesn't (the decision above).
 - **Lifecycle messages** go to the engine as `PlatformEvent`s:
   - `WillEnterBackground` and `DidEnterBackground`: stop GPU work, flush saves, suspend audio.
   - `WillEnterForeground`.
@@ -1415,7 +1415,7 @@ Each module below follows the same template:
 
 **Tests**
 
-- A `platform_smoke` example per platform, built in CI. It must boot, clear the screen, echo input and survive background → foreground on device.
+- The [sandbox's visible platform check](getting-started.md#visible-platform-check) runs on all five platforms. CI builds the sandbox, including the device and simulator builds. On device, require four visible clears, two input echoes and a background → foreground round trip. The platform-only `platform_smoke` example checks window creation and event delivery separately.
 
 ### 5.2 `sapphire_crash` (L1)
 

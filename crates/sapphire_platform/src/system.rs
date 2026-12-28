@@ -44,12 +44,10 @@ impl Os {
     }
 
     /// Whether [`LifecycleEvent::LowMemory`](crate::LifecycleEvent::LowMemory) means the system
-    /// is short of memory, so caches that can be rebuilt are worth dropping. True only on iOS,
-    /// where it is the system's memory warning. Android's SDL reports every `onTrimMemory` as
-    /// `LowMemory`, the one sent on every trip to the background included, so dropping caches
-    /// on it would make every return slower; desktops never send it.
+    /// is short of memory. iOS warns directly and Android's platform event has
+    /// already excluded routine background notifications.
     pub const fn memory_warnings_are_pressure(self) -> bool {
-        matches!(self, Self::Ios)
+        matches!(self, Self::Ios | Self::Android)
     }
 }
 
@@ -124,8 +122,10 @@ fn is_handheld() -> bool {
     false
 }
 
+/// Whether the process runs in the Android emulator or iOS Simulator. Like
+/// [`SystemInfo::is_emulator`], but available before creating a window or a host.
 #[cfg(target_os = "android")]
-fn is_emulator() -> bool {
+pub fn is_emulator() -> bool {
     use std::ffi::{CStr, c_char, c_int};
 
     /// PROP_VALUE_MAX from <sys/system_properties.h>.
@@ -144,8 +144,10 @@ fn is_emulator() -> bool {
     is_one(c"ro.boot.qemu") || is_one(c"ro.kernel.qemu")
 }
 
+/// Whether the process runs in the Android emulator or iOS Simulator. Like
+/// [`SystemInfo::is_emulator`], but available before creating a window or a host.
 #[cfg(not(target_os = "android"))]
-fn is_emulator() -> bool {
+pub fn is_emulator() -> bool {
     // The iOS Simulator is a compile-time target of its own.
     cfg!(all(target_os = "ios", target_env = "sim"))
 }
@@ -154,11 +156,10 @@ fn is_emulator() -> bool {
 mod tests {
     use super::*;
 
-    /// Review PA-004: only iOS's memory warnings are worth trimming caches for.
     #[test]
-    fn only_ios_memory_warnings_are_pressure() {
+    fn both_mobile_platforms_deliver_memory_pressure() {
         for os in [Os::Windows, Os::MacOs, Os::Linux, Os::Ios, Os::Android] {
-            assert_eq!(os.memory_warnings_are_pressure(), os == Os::Ios, "{os:?}");
+            assert_eq!(os.memory_warnings_are_pressure(), os.device_class() == DeviceClass::Mobile, "{os:?}");
         }
     }
 

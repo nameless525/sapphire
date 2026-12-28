@@ -394,7 +394,7 @@ struct Built {
 
 /// The held frame's pipeline and what it reads: one texture, its group 0 (`ui.wgsl`'s `ui_held`).
 #[derive(Debug)]
-struct HeldPipeline {
+pub(crate) struct HeldPipeline {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::PipelineLayout,
     group_layout: wgpu::BindGroupLayout,
@@ -537,6 +537,23 @@ impl Ui {
         }
     }
 
+    /// Only the held frame's pipeline changes with the tier. Keep the quads, pages and atlas live.
+    pub(crate) fn build_hold(&self, sources: &ShaderSources) -> HeldPipeline {
+        self.maker().make_held(sources)
+    }
+
+    /// A lazy UI learns the setting for its first build. One already drawn takes just the new pipeline.
+    pub(crate) fn change_hold(&mut self, holds: bool, pipeline: Option<HeldPipeline>) {
+        if self.holds != holds {
+            self.holds = holds;
+            if let Some(built) = &mut self.built {
+                debug_assert_eq!(pipeline.is_some(), holds);
+                built.held = pipeline;
+                self.stats.pipelines = 1 + u32::from(holds);
+            }
+        }
+    }
+
     fn maker(&self) -> UiMaker {
         UiMaker {
             device: self.device.clone(),
@@ -564,6 +581,30 @@ struct UiMaker {
 pub(crate) struct WarmedUi(Box<Built>);
 
 impl UiMaker {
+    fn make_held(&self, sources: &ShaderSources) -> HeldPipeline {
+        let device = &self.device;
+        let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: self.labels.then_some(HELD_LABEL),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: self.labels.then_some(HELD_LABEL),
+            bind_group_layouts: &[Some(&group_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = build_held_pipeline(device, &layout, self.color_format, &self.builds, sources);
+        HeldPipeline { pipeline, layout, group_layout }
+    }
+
     fn make(&self, sources: &ShaderSources) -> WarmedUi {
         let maker = self;
         let device = &maker.device;
@@ -617,28 +658,7 @@ impl UiMaker {
             immediate_size: 0,
         });
         let pipeline = build_pipeline(device, &pipeline_layout, maker.color_format, &maker.builds, sources);
-        let held = maker.holds.then(|| {
-            let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: maker.labels.then_some(HELD_LABEL),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                }],
-            });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: maker.labels.then_some(HELD_LABEL),
-                bind_group_layouts: &[Some(&group_layout)],
-                immediate_size: 0,
-            });
-            let pipeline = build_held_pipeline(device, &layout, maker.color_format, &maker.builds, sources);
-            HeldPipeline { pipeline, layout, group_layout }
-        });
+        let held = maker.holds.then(|| maker.make_held(sources));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: maker.labels.then_some("ui"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1349,6 +1369,16 @@ impl Masks<'_> {
     }
 }
 
+/// A nonempty atlas that fits the device and exactly describes its texels.
+fn atlas_row_bytes(atlas: &UiAtlas, side: u32) -> Option<u32> {
+    if !(1..=side).contains(&atlas.width) || !(1..=side).contains(&atlas.height) {
+        return None;
+    }
+    let row = atlas.width.checked_mul(atlas.format.bytes_per_texel())?;
+    // Both operands fit u32, so their product fits u64.
+    (u64::from(row) * u64::from(atlas.height) == atlas.texels.len() as u64).then_some(row)
+}
+
 /// `atlas` as a texture and the group that reads it, or `None` if its size doesn't describe its
 /// bytes or passes what the device holds: then nothing draws, rather than a validation error.
 fn upload_atlas(
@@ -1358,13 +1388,10 @@ fn upload_atlas(
     atlas: &Arc<UiAtlas>,
     labels: bool,
 ) -> Option<AtlasOnGpu> {
-    let row_bytes = atlas.width * atlas.format.bytes_per_texel();
-    let bytes = u64::from(row_bytes) * u64::from(atlas.height);
-    let side = device.limits().max_texture_dimension_2d;
-    if bytes == 0 || bytes != atlas.texels.len() as u64 || atlas.width > side || atlas.height > side {
+    let Some(row_bytes) = atlas_row_bytes(atlas, device.limits().max_texture_dimension_2d) else {
         tracing::warn!(target: crate::LOG_TARGET, ?atlas, "a UI atlas that can't be uploaded");
         return None;
-    }
+    };
     let size = wgpu::Extent3d { width: atlas.width, height: atlas.height, depth_or_array_layers: 1 };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: labels.then_some("ui atlas"),
@@ -1409,6 +1436,18 @@ mod tests {
     use sapphire_look::{UI_COVERAGE, UI_MULTI_FIELD, UI_PICTURE, UiInsetRun, UiMask, UiRun};
 
     use super::*;
+
+    #[test]
+    fn malformed_atlas_rows_are_rejected_before_upload() {
+        let mut atlas =
+            UiAtlas { width: 2, height: 1, spread: 6.0, format: UiFieldFormat::Multi, texels: vec![0; 8] };
+        assert_eq!(atlas_row_bytes(&atlas, 2048), Some(8));
+        atlas.texels.clear();
+        assert_eq!(atlas_row_bytes(&atlas, 2048), None);
+        atlas.width = 1 << 30;
+        assert_eq!(atlas_row_bytes(&atlas, 2048), None);
+        assert_eq!(atlas_row_bytes(&atlas, u32::MAX), None);
+    }
 
     #[test]
     fn a_gpu_quad_is_whole_rows_of_the_storage_array() {

@@ -143,11 +143,22 @@ impl SurfaceFrame<'_> {
 
 impl Drop for SurfaceFrame<'_> {
     fn drop(&mut self) {
-        if self.texture.is_some() && !std::thread::panicking() {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "SurfaceFrame dropped without being presented; on Vulkan its image stays acquired"
-            );
+        if let Some(texture) = self.texture.take() {
+            if !std::thread::panicking() {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    "SurfaceFrame dropped without being presented; on Vulkan its image stays acquired"
+                );
+            }
+            drop(texture);
+        }
+        // wgpu-core 30 can return from either discard or present on an invalid device
+        // before detaching the HAL texture. Its acquire semaphore then outlives Vulkan
+        // swapchain teardown, which panics. After normal discard/present destroy is a
+        // no-op. Otherwise it detaches the texture even through retained views. Don't
+        // gate this on the loss callback: it can arrive after the surface is dropped.
+        if self.state.vulkan {
+            self.view.texture().destroy();
         }
     }
 }
@@ -186,14 +197,15 @@ struct Configured {
     /// Shared with the [`GpuContext`]; see [`SkipReason::DeviceLost`].
     device_lost: Arc<AtomicBool>,
     labels: bool,
+    vulkan: bool,
     frames_since_configure: u32,
 }
 
 impl Configured {
-    /// Rebuilds the swapchain. Returns `false` and marks the surface lost if wgpu rejects the
+    /// Rebuilds the swapchain. Marks the surface lost if wgpu rejects the
     /// configuration, which happens when the native window is already gone. The error is
     /// captured here so it never reaches the device's uncaptured-error handler.
-    fn apply(&mut self, surface: &wgpu::Surface<'_>) -> bool {
+    fn apply(&mut self, surface: &wgpu::Surface<'_>) -> Result<(), SkipReason> {
         self.config.width = self.size.0.min(self.max_dimension);
         self.config.height = self.size.1.min(self.max_dimension);
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -206,7 +218,18 @@ impl Configured {
             tracing::warn!(target: LOG_TARGET, %error, "can't configure the surface; treating it as lost");
             self.lost = true;
         }
-        !self.lost
+        // A loss during configure need not produce a validation error.
+        self.check_loss()
+    }
+
+    fn check_loss(&self) -> Result<(), SkipReason> {
+        if self.device_lost() {
+            Err(SkipReason::DeviceLost)
+        } else if self.lost {
+            Err(SkipReason::Lost)
+        } else {
+            Ok(())
+        }
     }
 
     fn device_lost(&self) -> bool {
@@ -324,11 +347,12 @@ impl RenderSurface {
             lost: false,
             device_lost: gpu.lost_flag(),
             labels: gpu.label("").is_some(),
+            vulkan: gpu.caps().backend() == wgpu::Backend::Vulkan,
             frames_since_configure: 0,
         });
         if width > 0 && height > 0 {
             // A failure leaves the surface lost, which acquire reports.
-            state.apply(&self.surface);
+            let _ = state.apply(&self.surface);
         }
         Ok(())
     }
@@ -346,8 +370,9 @@ impl RenderSurface {
     /// Changes the present policy. Takes effect on the next acquire.
     pub fn set_present_policy(&mut self, policy: PresentPolicy) {
         if let Some(state) = &mut self.state {
-            state.config.present_mode = policy.resolve(&state.present_modes);
-            state.dirty = true;
+            let mode = policy.resolve(&state.present_modes);
+            state.dirty |= mode != state.config.present_mode;
+            state.config.present_mode = mode;
         }
     }
 
@@ -379,17 +404,16 @@ impl RenderSurface {
         let Some(state) = state else {
             return SurfaceAcquire::Skip(SkipReason::Unconfigured);
         };
-        if state.device_lost() {
-            return SurfaceAcquire::Skip(SkipReason::DeviceLost);
-        }
-        if state.lost {
-            return SurfaceAcquire::Skip(SkipReason::Lost);
+        if let Err(reason) = state.check_loss() {
+            return SurfaceAcquire::Skip(reason);
         }
         if state.size.0 == 0 || state.size.1 == 0 {
             return SurfaceAcquire::Skip(SkipReason::ZeroSize);
         }
-        if state.dirty && !state.apply(surface) {
-            return SurfaceAcquire::Skip(SkipReason::Lost);
+        if state.dirty
+            && let Err(reason) = state.apply(surface)
+        {
+            return SurfaceAcquire::Skip(reason);
         }
         state.frames_since_configure = state.frames_since_configure.saturating_add(1);
         for _ in 0..2 {
@@ -409,8 +433,8 @@ impl RenderSurface {
                     texture
                 }
                 CurrentSurfaceTexture::Outdated => {
-                    if !state.apply(surface) {
-                        return SurfaceAcquire::Skip(SkipReason::Lost);
+                    if let Err(reason) = state.apply(surface) {
+                        return SurfaceAcquire::Skip(reason);
                     }
                     continue;
                 }
@@ -532,8 +556,11 @@ mod tests {
         surface.configure(&gpu, 64, 32, PresentPolicy::Mailbox).expect("configure");
         assert!(surface.format().expect("configured").is_srgb());
 
+        surface.set_present_policy(PresentPolicy::Mailbox);
+        assert!(!surface.state.as_ref().unwrap().dirty);
         for size in [(64, 32), (48, 48), (48, 48)] {
             surface.resize(size.0, size.1);
+            surface.set_present_policy(PresentPolicy::Mailbox);
             let SurfaceAcquire::Frame(frame) = surface.acquire() else {
                 panic!("no frame at {size:?}");
             };

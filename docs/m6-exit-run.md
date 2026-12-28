@@ -754,6 +754,14 @@ Y9's rehearsal, in two rounds on 2026-12-10 and 2026-12-11: the first from about
 
 **Found:** a walk captured with `--capture-ticks` alone draws one frame, where the weather snaps to its hour's state and no strike falls, so clause 1 plays every frame (`--capture-frames` with `--capture-step 1`, about 20 s to the aurora); and the stage's zone tests compile only with `dev` (`zone_tests` is `#[cfg(all(test, feature = "dev"))]`). **Owed:** the timed rows, by the script above, in the orchestrator's quiet window; the re-taken goldens' lavapipe and WARP images, from the line's first CI run; the counts table's refresh at the hop, since each bench day's probe grid bakes one key more.
 
+## Vulkan surface recovery
+
+On a Vulkan desktop with a display, run
+`SAPPHIRE_GPU_BACKEND=vulkan cargo test -p sapphire_stage --locked --test surface_loss -- --ignored`.
+Lavapipe under Xvfb also works. The process must exit successfully after presenting and discarding
+acquired frames across device loss, each time drawing again on a replacement surface. Record the
+driver and any validation errors. Repeat on another backend as a control.
+
 ## The phone session
 
 Written by X3 (M6 X3); Z1 reads it. Every figure M6 has for a phone is this Mac's at the phone tiers' settings ([m6-plan.md](m6-plan.md) §1, "Phones by share"), and several decisions wait on a phone's own: whether its frame follows vertices or pixels, what its memory traffic says of the output passes and the colour target, pre-rotation, ASTC's allocation, the CPU's tails with the shipping pool. The session takes every one of those readings in one command, the day a phone is connected, and its report says what each decides.
@@ -1222,7 +1230,7 @@ The union of §1's "Owed" lines and each section's, by who owes it, as written b
   - a phone driver's cold compile (exit test 7) and a phone's warm-up on the device (15);
   - a phone's storage for exit test 8's hold;
   - a phone's speaker, wired headphones and Bluetooth, a real call (13);
-  - from M6's packages ([m6-handoff.md](m6-handoff.md), "Device checks still owed"): Android's memory pressure, which trims on iOS only (X2), and photo mode's pictures saved on a phone of each OS (W18);
+  - from M6's packages ([m6-handoff.md](m6-handoff.md), "Device checks still owed"): Android's filtered memory pressure notifications (X2), and photo mode's pictures saved on a phone of each OS (W18);
   - X3's phone session, its one command run on the day a phone is connected (exit test 5's last row), which decides what each reading settles by package; its reading 14 is `phone-nature` (M6 Z1), which this Mac doesn't time (`timed: false`; one round, run here among the counts alone, timed on the phone).
 - **A Vulkan or DX12 GPU, Windows and Linux:** exclusive pass times (exit tests 1 and 2: on Metal a pass overlaps the others, so a serial figure is a split of the frame); a discrete PC's frame (11); a desktop driver's cache (7); Blender on Windows and Linux (10); Windows and Linux windows (9).
 - **An M1 to M4 Mac and the MacBook:** the factors join two Apple GPUs, neither a reference device; a line read through a factor is a distance kept, never a device's budget met.

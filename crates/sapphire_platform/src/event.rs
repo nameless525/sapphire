@@ -138,10 +138,8 @@ pub enum LifecycleEvent {
     DidEnterForeground,
     /// A hint that memory is short: trim caches that are cheap to rebuild.
     ///
-    /// On Android it is not a reliable emergency signal: SDL reports every
-    /// `onTrimMemory` callback as `LowMemory`, including the one Android sends on every
-    /// trip to the background. Don't drop caches that are expensive to rebuild on every
-    /// pause. On iOS it is the system's memory warning, which is worth acting on.
+    /// The system's memory warning on iOS. On Android the activity supplies the trim
+    /// level SDL leaves out, so hiding the UI or entering the background alone sends none.
     LowMemory,
     /// The OS is terminating the app. [`App::quit`](crate::App::quit) may never run.
     Terminating,
@@ -526,9 +524,9 @@ pub struct TouchEvent {
     pub window: WindowId,
     pub finger: FingerId,
     pub phase: TouchPhase,
-    /// Position normalized to the window, `0.0..=1.0` left to right.
+    /// Window-relative x. Left is `0.0`, right is `1.0`. A finger can move beyond either edge.
     pub x: f32,
-    /// Position normalized to the window, `0.0..=1.0` top to bottom.
+    /// Window-relative y. Top is `0.0`, bottom is `1.0`. A finger can move beyond either edge.
     pub y: f32,
     /// Normalized pressure, `0.0..=1.0`; `1.0` on screens that don't sense pressure.
     pub pressure: f32,
@@ -1081,6 +1079,30 @@ mod tests {
         assert!(pen.finger.device().is_pen());
         assert_ne!(pen.finger, screen.finger);
         assert_eq!(touch(SDL_TouchID(3), 1).finger, screen.finger);
+    }
+
+    #[test]
+    fn a_drag_canceled_outside_the_window_keeps_its_finger_and_position() {
+        let finger = FingerId::new(TouchDeviceId(3), 1);
+        for (kind, phase, x, y) in [
+            (SDL_EventType::FINGER_DOWN, TouchPhase::Down, 0.5, 0.5),
+            (SDL_EventType::FINGER_MOTION, TouchPhase::Moved, -0.125, 1.25),
+            (SDL_EventType::FINGER_CANCELED, TouchPhase::Canceled, -0.125, 1.25),
+        ] {
+            let raw = event_with(|event| {
+                event.tfinger = SDL_TouchFingerEvent {
+                    r#type: kind,
+                    touchID: SDL_TouchID(3),
+                    fingerID: SDL_FingerID(1),
+                    x,
+                    y,
+                    ..Default::default()
+                };
+            });
+            let Some(Event::Touch(touch)) = translate(&raw) else { panic!("expected a touch") };
+            assert_eq!((touch.phase, touch.x, touch.y), (phase, x, y));
+            assert_eq!(touch.finger, finger);
+        }
     }
 
     #[test]

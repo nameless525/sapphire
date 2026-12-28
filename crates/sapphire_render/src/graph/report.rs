@@ -65,8 +65,8 @@ impl GraphReport {
     }
 
     /// Rewrites the report from a compiled graph whose running passes were recorded into the
-    /// command buffers `command_buffer` gives by their order.
-    pub(super) fn fill(&mut self, shape: &Shape, plan: &Plan, command_buffer: impl Fn(u32) -> u32) {
+    /// command buffers `command_buffer` gives, called once per running pass in submission order.
+    pub(super) fn fill(&mut self, shape: &Shape, plan: &Plan, mut command_buffer: impl FnMut(u32) -> u32) {
         self.passes.clear();
         self.textures.clear();
         self.accesses.clear();
@@ -93,7 +93,7 @@ impl GraphReport {
                 name: pass.name,
                 order: running,
                 side_effect: pass.side_effect,
-                command_buffer: running.map(&command_buffer),
+                command_buffer: running.map(&mut command_buffer),
                 accesses: (start, self.accesses.len() as u32),
             });
         }

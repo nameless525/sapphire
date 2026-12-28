@@ -151,7 +151,7 @@
 //! `precipitation` under temporal AA on a frame where it draws there alone, and the shared pass's otherwise
 //! (`after_resolve`, M6 Y5c); in the main pass its time is the main pass's.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
@@ -454,7 +454,7 @@ impl PrecipitationSettings {
 }
 
 /// A layer's density, 0 to 1, and none where it isn't finite.
-fn density(layer: &Layer) -> f32 {
+pub(crate) fn density(layer: &Layer) -> f32 {
     if layer.density.is_finite() { layer.density.clamp(0.0, 1.0) } else { 0.0 }
 }
 
@@ -496,6 +496,9 @@ impl ShelterMap {
     /// nothing stands or off the map.
     #[must_use]
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        if !self.is_valid() {
+            return None;
+        }
         let at = |value: f32, origin: f32| ((value - origin) * self.texels_per_meter).floor();
         let (column, row) = (at(x, self.origin[0]), at(z, self.origin[1]));
         let size = self.size as f32;
@@ -723,7 +726,7 @@ impl GpuLayer {
     fn new(layer: &Layer, look: &KindLook, (drops, sheets): (u32, u32), place: [f32; 4]) -> Self {
         let positive = |value: f32| if value.is_finite() { value.clamp(0.05, 8.0) } else { 1.0 };
         let (size, speed) = (positive(layer.size), positive(layer.speed));
-        let density = layer.density.clamp(0.0, 1.0);
+        let density = density(layer);
         let floor = look.opacity_floor;
         let fall = look.fall * speed;
         Self {
@@ -792,7 +795,10 @@ impl ShelterTexture {
                 upload(queue, &self.texture, map.size, &map.heights);
                 self.place = [map.origin[0], map.origin[1], map.texels_per_meter, map.size as f32];
             }
-            None => self.place = [0.0; 4],
+            None => {
+                *self = Self::new(device, queue);
+                return true;
+            }
         }
         self.map = map.cloned();
         replaced
@@ -814,8 +820,8 @@ impl ShelterTexture {
     }
 
     /// The map it holds, and where it lies: none while it holds none.
-    pub(crate) fn map(&self) -> Option<(&ShelterMap, [f32; 4])> {
-        self.map.as_deref().map(|map| (map, self.place))
+    pub(crate) fn map(&self) -> Option<(&Arc<ShelterMap>, [f32; 4])> {
+        self.map.as_ref().map(|map| (map, self.place))
     }
 }
 
@@ -862,6 +868,7 @@ pub(crate) struct PrecipitationDraw {
     draws: Vec<LayerDraw>,
     /// Each kind's far sheets' phases, summed from frame to frame (M6 Y5), by its kind (M6 Z3).
     phases: [SheetPhase; KIND_COUNT],
+    water: WaterShares,
     /// The group its draws last read and what it was made of, made again only when one of those changes.
     bound: Mutex<crate::bind_cache::DepthBindings<BindKey>>,
 }
@@ -918,7 +925,7 @@ struct LayerDraw {
     streaks: u32,
     drops: u32,
     sheets: u32,
-    /// Of its drops, those that end at the water's surface ([`drops_at_water`], M6 H6b).
+    /// Of its drops, those that end at the water's surface (`water_share`, M6 H6b).
     at_water: u32,
 }
 
@@ -1083,6 +1090,7 @@ impl PrecipitationDraw {
             streaks,
             draws: Vec::with_capacity(MAX_LAYERS),
             phases: [SheetPhase::default(); KIND_COUNT],
+            water: WaterShares::default(),
             bound: Mutex::default(),
         }
     }
@@ -1104,7 +1112,7 @@ impl PrecipitationDraw {
             // The water's map where its pipelines read it (M6 H6b), and the drops it ends.
             let water = frame.water.filter(|_| self.key.reads_water());
             gpu.water = water.map_or([0.0; 4], |(_, place)| place);
-            let at_water = water.map_or(0, |(map, _)| drops_at_water(map, frame.eye, &look, drops));
+            let at_water = water.map_or(0, |(map, _)| self.water.drops(map, frame.eye, &look, drops));
             let mut write = |gpu: &GpuLayer| {
                 let offset = slots.next().expect("two slots a layer") * LAYER_STRIDE;
                 queue.write_buffer(&self.uniforms, offset, bytemuck::bytes_of(gpu));
@@ -1529,17 +1537,38 @@ pub(crate) struct FrameLayers<'a> {
     /// The shelter's place ([`ShelterTexture::place`]).
     pub place: [f32; 4],
     /// The water's map and its place (M6 H6b), where the stage handed one.
-    pub water: Option<(&'a ShelterMap, [f32; 4])>,
+    pub water: Option<(&'a Arc<ShelterMap>, [f32; 4])>,
     /// The main view's eye, in the world.
     pub eye: [f32; 3],
 }
 
-/// The share of a box of `look`'s about `eye` under the water's rest surface on `map`, of its `drops` (M6 H6b): the
+/// Each kind has a fixed box and lift. Only the drop count varies with density.
+#[derive(Debug, Default)]
+struct WaterShares {
+    map: Weak<ShelterMap>,
+    eye: [f32; 3],
+    shares: [Option<f64>; KIND_COUNT],
+}
+
+impl WaterShares {
+    fn drops(&mut self, map: &Arc<ShelterMap>, eye: [f32; 3], look: &KindLook, drops: u32) -> u32 {
+        // A weak reference keeps this allocation's identity unique without retaining the grid.
+        if self.map.as_ptr() != Arc::as_ptr(map) || self.eye != eye {
+            self.map = Arc::downgrade(map);
+            self.eye = eye;
+            self.shares.fill(None);
+        }
+        let share = self.shares[look.kind as usize].get_or_insert_with(|| water_share(map, eye, look));
+        (*share * f64::from(drops)).round() as u32
+    }
+}
+
+/// The share of a box of `look`'s about `eye` under the water's rest surface on `map` (M6 H6b): the
 /// drops that end at the water, since the hash spreads a layer's drops evenly through its box. Read at its columns a
 /// metre apart, each column's share its height under the surface; a column off the map or over no water holds none.
 /// An estimate of what the vertex stage ends, which tests each drop's lowest point against the map's texel and any
 /// roof over it: it counts for the stats alone.
-fn drops_at_water(map: &ShelterMap, eye: [f32; 3], look: &KindLook, drops: u32) -> u32 {
+fn water_share(map: &ShelterMap, eye: [f32; 3], look: &KindLook) -> f64 {
     let [half, half_height] = look.half_box;
     let floor = eye[1] + look.lift - half_height;
     let columns = (2.0 * half).ceil() as i32;
@@ -1553,8 +1582,7 @@ fn drops_at_water(map: &ShelterMap, eye: [f32; 3], look: &KindLook, drops: u32) 
             }
         }
     }
-    let share = under / f64::from((columns * columns).max(1));
-    (share * f64::from(drops)).round() as u32
+    under / f64::from((columns * columns).max(1))
 }
 
 /// How far a far sheet's pattern scrolls before it repeats, meters: `precipitation.wgsl`'s streak length (7) and
@@ -1913,7 +1941,10 @@ mod tests {
         assert_eq!(map.height_at(-2.0, 12.0), None, "past its far edge");
         assert_eq!(map.bytes(), 32);
         assert!(!ShelterMap { size: 3, ..map.clone() }.is_valid(), "a texel short");
-        assert!(!ShelterMap { texels_per_meter: 0.0, ..map }.is_valid());
+        assert!(!ShelterMap { texels_per_meter: 0.0, ..map.clone() }.is_valid());
+        map.heights.pop();
+        assert_eq!(map.height_at(-3.25, 11.25), None);
+        assert_eq!(map.height_at(-2.25, 11.75), None, "missing last corner");
     }
 
     #[test]
@@ -2160,6 +2191,24 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn clearing_a_shelter_or_water_map_releases_the_grid() {
+        use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc};
+        let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+        let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let mut texture = ShelterTexture::new(device, queue);
+        let map = Arc::new(ShelterMap::open([-64.0; 2], 1.0, 128));
+        for _ in 0..2 {
+            assert!(texture.prepare(device, queue, Some(&map)));
+            assert_eq!(texture.texture.width(), 128);
+            assert!(texture.prepare(device, queue, None));
+            assert_eq!((texture.texture.width(), texture.bytes()), (1, 0));
+            assert!(!texture.prepare(device, queue, None));
+        }
+    }
+
     /// M6 H6b: a box's drops at the water are its share under the rest surface, column by column; none over open
     /// ground or off the map.
     #[test]
@@ -2168,20 +2217,22 @@ mod tests {
         let height = 2.0 * look.half_box[1];
         // The eye 1 m up: the rain's box from 3 + 1 - 9 = -5 m to 13 m.
         let eye = [0.0, 1.0, 0.0];
-        let mut map = ShelterMap::open([-64.0, -64.0], 1.0, 128);
-        assert_eq!(drops_at_water(&map, eye, &look, 8_000), 0, "no water");
-        map.heights.fill(encode_height(-5.0 + 0.25 * height));
-        assert_eq!(drops_at_water(&map, eye, &look, 8_000), 2_000, "a quarter of the box under it");
-        map.heights.fill(encode_height(40.0));
-        assert_eq!(drops_at_water(&map, eye, &look, 8_000), 8_000, "the whole box");
+        let mut cache = WaterShares::default();
+        let mut map = Arc::new(ShelterMap::open([-64.0, -64.0], 1.0, 128));
+        assert_eq!(cache.drops(&map, eye, &look, 8_000), 0, "no water");
+        Arc::make_mut(&mut map).heights.fill(encode_height(-5.0 + 0.25 * height));
+        assert_eq!(cache.drops(&map, eye, &look, 8_000), 2_000, "a quarter of the box under it");
+        Arc::make_mut(&mut map).heights.fill(encode_height(40.0));
+        assert_eq!(cache.drops(&map, eye, &look, 8_000), 8_000, "the whole box");
         // Water over the box's western half alone, its every column under it.
-        for (index, texel) in map.heights.iter_mut().enumerate() {
+        for (index, texel) in Arc::make_mut(&mut map).heights.iter_mut().enumerate() {
             if (index % 128) as f32 - 64.0 >= 0.0 {
                 *texel = SHELTER_OPEN;
             }
         }
-        assert_eq!(drops_at_water(&map, eye, &look, 8_000), 4_000);
-        assert_eq!(drops_at_water(&map, [500.0, 1.0, 0.0], &look, 8_000), 0, "off the map");
+        assert_eq!(cache.drops(&map, eye, &look, 8_000), 4_000);
+        assert_eq!(cache.drops(&map, eye, &look, 4_000), 2_000, "same share, fewer drops");
+        assert_eq!(cache.drops(&map, [500.0, 1.0, 0.0], &look, 8_000), 0, "off the map");
     }
 
     /// M6 H6b: the pipelines read the water's map where they take the water's fog and the tier's setting is on: so a

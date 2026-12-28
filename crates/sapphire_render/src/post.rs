@@ -350,9 +350,10 @@ use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{BuildOn, ShaderSources};
 use crate::{CameraData, RenderError, UpscalerFallback, bind_cache};
+pub(crate) use adaptation::AdaptationUniforms;
 use adaptation::{AdaptationBuilder, EyeAdaptation};
 #[cfg(test)]
-pub(crate) use adaptation::{AdaptationState, AdaptationUniforms, grid as adaptation_grid};
+pub(crate) use adaptation::{AdaptationState, grid as adaptation_grid};
 pub use adaptation::{
     AdaptationStats, BAND as ADAPTATION_BAND, CLOSING_RATE as ADAPTATION_CLOSING_RATE,
     DEAD_BAND as ADAPTATION_DEAD_BAND, KEY as ADAPTATION_KEY, MAX_STEP as ADAPTATION_MAX_STEP,
@@ -1826,7 +1827,7 @@ impl PostProcess {
         // Eye adaptation (M6 V4) from the authored exposure just settled.
         if let Some(adaptation) = &mut self.adaptation {
             let multiplier = uniforms.composite[0];
-            adaptation.prepare(queue, (multiplier.log2(), multiplier), (time, settle), ADAPTED_WORD);
+            adaptation.prepare((multiplier.log2(), multiplier), (time, settle), ADAPTED_WORD);
         }
         // The flares' step (M6 V10b), on a frame with a flare's body in front of the camera, through the layers.
         let stepping = self.variant.layers && (flare_sun.is_some() || flare_moon.is_some());
@@ -1905,7 +1906,13 @@ impl PostProcess {
         {
             metal_fx.ready(&self.builder.device, self.builder.output_format, input, output);
         }
-        self.upscales(input, output)
+        let active = self.upscales(input, output);
+        if !active {
+            // With no next cache miss, both views would outlive eviction from the transient pool.
+            self.bind_groups.upscale_edge = CachedBindGroup::default();
+            self.bind_groups.upscale_sharpen = CachedBindGroup::default();
+        }
+        active
     }
 
     /// A frame that never ran (M6 W17b): MetalFX's output it cleared is still to clear.
@@ -1914,6 +1921,11 @@ impl PostProcess {
             metal_fx.unclear |= metal_fx.clearing;
             metal_fx.clearing = false;
         }
+    }
+
+    /// Eye adaptation's constants and their destination on a frame that draws post.
+    pub(crate) fn adaptation_uniforms(&self) -> Option<(AdaptationUniforms, wgpu::Buffer)> {
+        self.adaptation.as_deref().map(EyeAdaptation::uniforms)
     }
 
     /// The upscaler's constants for a frame [`Self::upscales`] says draws it, and the buffer `record`'s caller

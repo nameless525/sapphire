@@ -498,6 +498,32 @@ fn foliage_the_wind_carries_into_view_is_drawn() {
     );
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn measurement_counters_follow_tier_changes_and_the_new_sample_count() {
+    let base = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    let mut harness = super::vfx::Harness::sized(base, (SIDE, SIDE));
+    harness.add_wall(-2.0, Vec3::ONE);
+    harness.render(|_| {});
+    for (msaa, measure_occlusion, measure_pixels) in [
+        (Msaa::Off, true, true),
+        (Msaa::X4, true, false),
+        (Msaa::Off, false, true),
+        (Msaa::Off, false, false),
+    ] {
+        harness.change_tier(RenderSettings { msaa, measure_occlusion, measure_pixels, ..base });
+        let stats = harness.renderer.stats();
+        assert_eq!((stats.unseen.frame, stats.measured.frame), (0, 0));
+        for _ in 0..6 {
+            harness.render(|_| {});
+        }
+        let stats = harness.renderer.stats();
+        assert_eq!(stats.unseen.tested > 0, measure_occlusion);
+        assert_eq!(stats.measured.frame > 0, measure_pixels);
+        assert_eq!(harness.gpu.errors(), 0);
+    }
+}
+
 /// M6 J7: the unseen draws' counter (`measure_occlusion`) tests each of the main view's depth-writing draws against
 /// the depth the main pass finished with. A camera at the origin looks down −z at a wall 2 m ahead: a box 70 m
 /// behind it is unseen, and one beside the wall and one 107 m off to the left aren't, under MSAA, under temporal

@@ -785,7 +785,7 @@ impl Lights {
     }
 
     /// Times the list buffer grew.
-    pub(crate) fn growths(&self) -> u32 {
+    pub(crate) fn growths(&self) -> buffer::GrowthStats {
         self.lists.growths()
     }
 

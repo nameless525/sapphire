@@ -37,8 +37,8 @@ use sapphire_platform::{
 };
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::{
-    GpuContext, GpuContextDesc, GpuDebug, GpuInstance, GpuInstanceDesc, PipelineCacheDesc, PresentPolicy,
-    RenderSurface, SkipReason, SurfaceAcquire, SurfaceTarget,
+    GpuContext, GpuContextDesc, PipelineCacheDesc, PresentPolicy, RenderSurface, SkipReason, SurfaceAcquire,
+    SurfaceTarget,
 };
 use sapphire_save::SettingsFile;
 use sapphire_stage::Stage;
@@ -405,7 +405,7 @@ impl App for GameApp {
             // Quality separately excludes frames without a world from its measurement history.
             self.steady = !stage.show.shows_photo_mode() && stage.quality.pinned_render_scale().is_none();
             // Rendering works with this pipeline cache, so the next boot may trust it.
-            stage.gpu.confirm_pipeline_cache();
+            stage.renderer.confirm_pipeline_cache(&stage.gpu);
             self.losses.presented();
             // And with this release, so what earlier ones left can go.
             if !self.launched {
@@ -634,7 +634,7 @@ impl GameApp {
         }
     }
 
-    /// A memory warning (iOS's; elsewhere it trims nothing): the stood stage's content unloads what nothing holds
+    /// On a memory pressure warning from iOS or Android, the stood stage's content unloads what nothing holds
     /// or pins, through the path the sandbox takes too (`Content::memory_warning`, review PA-004, M6 X2), and
     /// logs what that freed. A boot trims nothing: what it loads, it's about to hold, and dropping it would
     /// read it again under the boot screen.
@@ -902,15 +902,7 @@ fn boot_on_device(
 ) -> Result<OnDevice, Failed> {
     let info = *platform.system_info();
     let failed = |error: AppInitError| Failed { error, reason: Failure::Device };
-    // Narrow the build's defaults, never widen them: the Android emulator's Vulkan driver (gfxstream) crashes
-    // naming objects, so labels go off there and only there.
-    let base = GpuDebug::default();
-    let debug = GpuDebug {
-        object_labels: base.object_labels && !(info.is_emulator && info.os == Os::Android),
-        ..base
-    };
-    let instance = GpuInstance::new(&GpuInstanceDesc { debug, ..GpuInstanceDesc::default() })
-        .map_err(|error| failed(error.into()))?;
+    let instance = sapphire_stage::gpu_instance().map_err(failed)?;
     let handle = window.surface_handle().map_err(|error| failed(error.into()))?;
     let target = surface_target(&handle).map_err(|error| failed(error.into()))?;
     // SAFETY: this app owns the surface and drops it before SDL ends the run. The surface owns `handle`, which

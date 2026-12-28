@@ -402,6 +402,24 @@ impl FramePacket {
         self.insets.push(InsetView { instances, ..view });
     }
 
+    /// Size, camera, subjects and lighting all use the same first nonempty view of each number.
+    pub(crate) fn active_insets(&self) -> impl Iterator<Item = &InsetView> + Clone {
+        use crate::inset::MAX_INSETS;
+        let mut seen = [0; MAX_INSETS];
+        let mut count = 0;
+        self.insets
+            .iter()
+            .filter(move |view| {
+                if view.size.0 == 0 || view.size.1 == 0 || seen[..count].contains(&view.inset) {
+                    return false;
+                }
+                seen[count] = view.inset;
+                count += 1;
+                true
+            })
+            .take(MAX_INSETS)
+    }
+
     /// The instances `inset` draws, or `None` if its range is outside this packet's.
     pub fn inset_instances(&self, inset: &InsetView) -> Option<&[InstanceId]> {
         self.inset_instances.get(inset.instances.range())
@@ -539,12 +557,12 @@ impl ViewData {
 ///   It has no bloom, vignette or screen effects. The picture is opaque: [`Self::backdrop`] fills what
 ///   no character covers, since the scene's alpha carries glow and can't say where characters are.
 /// - **When it draws:** only when what it shows changed: its camera, size, exposure, ambient light or
-///   backdrop, its instances, their poses or character entries, or the grade. A still showcase
+///   backdrop, its instances, their poses or character entries, the world sun or the grade. A still showcase
 ///   costs nothing past its first frame, and time alone (breathing emission, eye highlights) doesn't
 ///   move it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InsetView {
-    /// What the interface's inset runs name it by. Two views of one number draw the first.
+    /// What the interface's inset runs name it by. The first nonempty view of a number wins.
     pub inset: u16,
     pub camera: CameraData,
     /// The picture's size in pixels, as the node showing it covers the target. The renderer's
@@ -1218,6 +1236,21 @@ mod tests {
         assert_eq!(packet.inset_instances(&second), Some(&[InstanceId(7)][..]));
         let past = InsetView { instances: PacketRange { start: 2, len: 9 }, ..second };
         assert_eq!(packet.inset_instances(&past), None);
+    }
+
+    #[test]
+    fn only_the_first_nonempty_view_of_each_inset_is_used() {
+        let mut packet = FramePacket::default();
+        fill(&mut packet, 2);
+        let valid = packet.insets[0];
+        packet.insets[0].size.0 = 0;
+        packet.push_inset(valid, [InstanceId(7)]);
+        packet.push_inset(valid, [InstanceId(8)]);
+        packet.push_inset(InsetView { inset: 3, ..valid }, [InstanceId(9)]);
+        packet.push_inset(InsetView { inset: 4, ..valid }, [InstanceId(10)]);
+        let subjects =
+            packet.active_insets().flat_map(|view| packet.inset_instances(view).expect("valid range"));
+        assert!(subjects.copied().eq([InstanceId(7), InstanceId(9)]));
     }
 
     #[test]

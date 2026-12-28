@@ -137,8 +137,12 @@ fn a_coarser_level_asks_for_the_same_texture_levels() {
     assert_eq!(levels, vec![vec![4.0, 1.5]; 3]);
     // The pool's aligned submeshes: every level in LOD0's order, a dropped slot empty at LOD0's start.
     let material = |slot| SubmeshMaterial { handle: MaterialHandle::from_raw(slot), slot };
-    let draw =
-        |first_index, index_count, slot| SubmeshDraw { first_index, index_count, material: material(slot) };
+    let draw = |first_index, index_count, slot| SubmeshDraw {
+        first_index,
+        index_count,
+        mesh_slot: slot,
+        material: material(slot),
+    };
     let lods = vec![
         vec![draw(0, 30, 0), draw(30, 60, 1)],
         vec![draw(0, 0, 0), draw(90, 12, 1)],

@@ -3507,8 +3507,15 @@ impl FoliageField {
         self.trail.press_mut().set_pipeline(theirs);
         next.trail.press_mut().set_pipeline(ours);
         std::mem::swap(&mut self.gpu.generation, &mut next.gpu.generation);
+        self.unbind();
+    }
+
+    fn unbind(&mut self) {
         self.gpu.group = None;
         self.gpu.bound = None;
+        if let Some(held) = &mut self.gpu.held {
+            held.group = None;
+        }
     }
 
     fn pipeline(&self, format: PositionFormat, piece: FieldPiece) -> Option<&wgpu::RenderPipeline> {
@@ -3557,6 +3564,12 @@ impl FoliageField {
             inputs.terrain,
         );
         self.trail.prepare_press(device, queue, &inputs.press, inputs.eye, bodies(), inputs.terrain);
+        // Release the previous textures even if the field draws nothing and skips its next upload.
+        if let Some((_, _, generation)) = &self.gpu.bound
+            && *generation != self.trail.bindings().generation
+        {
+            self.unbind();
+        }
     }
 
     /// Grass's interaction buffer (M6 W15b), which entity foliage reads too.
@@ -3868,16 +3881,11 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
     else {
         return;
     };
-    // A submesh's material's slot in the mesh, by the slot's record: the first slot past the palettes' 16 where
-    // none matches, so that it draws its first palette.
-    let mesh_slot = |matches: &dyn Fn(&crate::mesh_pool::SlotRecord) -> bool| {
-        record.slots.iter().position(matches).map_or(u32::MAX, |slot| slot as u32)
-    };
     into.levels.resize_with(record.lods.len().min(LEVELS), Vec::new);
     for (submeshes, level) in record.lods.iter().zip(&mut into.levels) {
         level.clear();
-        let enumerated = submeshes.iter().enumerate().filter(|(_, submesh)| submesh.index_count > 0);
-        level.extend(enumerated.filter_map(|(place, submesh)| {
+        let drawn = submeshes.iter().filter(|submesh| submesh.index_count > 0);
+        level.extend(drawn.filter_map(|submesh| {
             let material = materials.get(submesh.material.handle.index())?;
             if material.family != MaterialFamily::Foliage {
                 return None;
@@ -3887,9 +3895,7 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
                 indices: (submesh.first_index, submesh.index_count),
                 material: submesh.material.handle,
                 slot: submesh.material.slot,
-                mesh_slot: mesh_slot(&|slot: &crate::mesh_pool::SlotRecord| {
-                    slot.submesh.map(usize::from) == Some(place)
-                }),
+                mesh_slot: submesh.mesh_slot,
                 coverage: variant.coverage,
             })
         }));
@@ -3901,7 +3907,7 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
             indices: (proxy.first_index, proxy.index_count),
             material: proxy.material.handle,
             slot: proxy.material.slot,
-            mesh_slot: mesh_slot(&|slot: &crate::mesh_pool::SlotRecord| slot.material == proxy.material),
+            mesh_slot: proxy.mesh_slot,
             coverage: Coverage::Opaque,
         })
     });

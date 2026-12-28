@@ -703,7 +703,7 @@ impl Characters {
     }
 
     /// Times the buffer grew.
-    pub(crate) fn growths(&self) -> u32 {
+    pub(crate) fn growths(&self) -> buffer::GrowthStats {
         self.buffer.growths()
     }
 
@@ -754,6 +754,8 @@ pub(crate) struct CharacterTable<'a> {
     pub listed: &'a [u32],
     /// Per slot: its entry, 0 for none.
     entries: &'a [u32],
+    /// Per entry: its inset, or none for a world character.
+    insets: &'a [Option<u16>],
     /// Per entry: its body's index in `bodies`, or [`NO_GROUP`].
     groups: &'a [u32],
     /// The bodies that cast of the entries instances read, each once, in entry order: one per
@@ -799,6 +801,12 @@ impl CharacterTable<'_> {
             .get(slot as usize)
             .and_then(|&entry| self.gpu.get(entry as usize))
             .is_some_and(GpuCharacter::unseen)
+    }
+
+    /// Whether this slot stands in a separate inset scene.
+    pub(crate) fn in_inset(&self, slot: u32) -> bool {
+        let entry = self.entries.get(slot as usize).copied().unwrap_or(0);
+        self.insets.get(entry as usize).is_some_and(Option::is_some)
     }
 
     /// The index in [`Self::bodies`] of the body the instance in `slot` casts with: `None` if
@@ -869,6 +877,8 @@ pub(crate) struct CharacterList {
     /// packet), and the entry made before it with the same body that casts, 0 for none.
     sources: Vec<u32>,
     same_body: Vec<u32>,
+    /// Per entry, the inset whose light it takes, or none in the world.
+    insets: Vec<Option<u16>>,
     /// While the frame's entries are built, the last entry made with each body that casts; once
     /// they are, each such body's group.
     by_body: HashMap<BodyKey, u32>,
@@ -920,6 +930,8 @@ impl CharacterList {
         self.entries.clear();
         self.bodies.clear();
         self.sources.clear();
+        self.insets.clear();
+        self.insets.push(None);
         self.same_body.clear();
         self.by_body.clear();
         let fallback = CharacterLighting::unstyled(packet.sun);
@@ -961,8 +973,9 @@ impl CharacterList {
                 let slot = mesh?.slots.get(bound as usize)?;
                 (family(slot.material.handle) == MaterialFamily::AnimeCharacter).then_some(slot.material.slot)
             };
-            let inset = inset_ambient(packet, character.id);
-            let entry = match self.shared(character, packet, inset, &material) {
+            let inset = inset_of(packet, character.id);
+            let scene = inset.map(|view| view.inset);
+            let entry = match self.shared(character, packet, scene, &material) {
                 Some(entry) => entry,
                 // An entry past the character prepass's ID bits would alias an earlier
                 // character's (or none), so new characters stop there.
@@ -972,11 +985,12 @@ impl CharacterList {
                 }
                 // An inset's character takes its inset's ambient light (M3 U6), and no probe.
                 None => {
+                    self.insets.push(scene);
                     match inset {
                         Some(inset) => {
                             // And no head for the face pass (M6 V12): an inset stands where no shadow of the
                             // world reaches, the storm deck's included, so its faces stay lit.
-                            let entry = self.push(index, character, inset, None, &material);
+                            let entry = self.push(index, character, &inset.ambient, None, &material);
                             self.entries[entry as usize].shadow.probe = [0.0; 4];
                             entry
                         }
@@ -1005,6 +1019,9 @@ impl CharacterList {
                 self.visibility_bodies.clone_from(occluders);
             }
             for (entry, gpu) in self.entries.iter_mut().enumerate().skip(1) {
+                if self.insets[entry].is_some() {
+                    continue;
+                }
                 let visibility = match self.groups[entry] {
                     NO_GROUP => 1.0,
                     group => self.visibilities[group as usize],
@@ -1050,7 +1067,7 @@ impl CharacterList {
         &self,
         character: &CharacterInstance,
         packet: &FramePacket,
-        inset: Option<&AmbientLight>,
+        inset: Option<u16>,
         material: &dyn Fn(u32) -> Option<u32>,
     ) -> Option<u32> {
         if !character.body.casts() {
@@ -1061,7 +1078,7 @@ impl CharacterList {
             let other = &packet.characters[self.sources[entry as usize] as usize];
             let binds = &character.drive.binds;
             if one_character(other, character)
-                && inset_ambient(packet, other.id) == inset
+                && self.insets[entry as usize] == inset
                 && (binds.slots().is_empty()
                     || self.entries[entry as usize].drive.binds == GpuCharacterBind::pack(binds, material))
             {
@@ -1077,6 +1094,7 @@ impl CharacterList {
         CharacterTable {
             listed: &self.listed,
             entries: &self.next,
+            insets: &self.insets,
             groups: &self.groups,
             bodies: &self.occluders,
             count: u32::try_from(self.entries.len()).expect("fewer than 2³² characters"),
@@ -1093,7 +1111,9 @@ impl CharacterList {
         self.read.clear();
         self.read.resize(self.entries.len(), false);
         for &slot in &self.listing {
-            self.read[self.next[slot as usize] as usize] = true;
+            let entry = self.next[slot as usize] as usize;
+            // Only world entries can reserve a world shadow map or occlude another character.
+            self.read[entry] = self.insets[entry].is_none();
         }
         self.by_body.clear();
         self.occluders.clear();
@@ -1138,10 +1158,10 @@ impl CharacterList {
     }
 }
 
-/// The ambient light of the inset that names instance `id`, if one does (M3 U6, [`InsetView::ambient`]).
-fn inset_ambient(packet: &FramePacket, id: InstanceId) -> Option<&AmbientLight> {
+/// The inset that names instance `id`, if one does (M3 U6).
+fn inset_of(packet: &FramePacket, id: InstanceId) -> Option<&InsetView> {
     let names = |inset: &&InsetView| packet.inset_instances(inset).is_some_and(|ids| ids.contains(&id));
-    packet.insets.iter().find(names).map(|inset| &inset.ambient)
+    packet.active_insets().find(names)
 }
 
 #[cfg(test)]
@@ -1476,6 +1496,31 @@ mod tests {
             assert_eq!(probe(&list, &slots), [0.0; 4]);
             inset.characters.reverse();
         }
+    }
+
+    #[test]
+    fn a_body_in_a_portrait_casts_only_with_its_world_parts() {
+        let mut slots = slots(0..2);
+        let mut list = CharacterList::default();
+        let mut frame = packet(&[(0, 1.0), (1, 1.0)]);
+        let body = CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3);
+        for character in &mut frame.characters {
+            character.body = body;
+        }
+        let inset = InsetView::new(0, frame.views[0].camera, (64, 64), AmbientLight::default());
+        frame.push_inset(inset, [InstanceId(0)]);
+        for _ in 0..2 {
+            list.update(&frame, (&mut slots, &[], &anime_family), true, None);
+            assert_ne!(entry_of(&slots, 0), entry_of(&slots, 1));
+            let table = list.table();
+            assert_eq!(table.bodies, &[body]);
+            assert_eq!(table.body(slots.slot(InstanceId(0)).expect("portrait")), None);
+            assert_eq!(table.body(slots.slot(InstanceId(1)).expect("world")), Some(0));
+            frame.characters.reverse();
+        }
+        frame.characters.truncate(1);
+        list.update(&frame, (&mut slots, &[], &anime_family), true, None);
+        assert!(list.table().bodies.is_empty());
     }
 
     #[test]
@@ -1908,6 +1953,7 @@ mod tests {
         assert_eq!(list.table().uv_scale(0, 7), 0.25);
         list.entries[entry as usize].drive.binds[1] = swapped;
         let part = &frame.characters[0];
+        list.insets.resize(2, None);
         assert_eq!(list.shared(part, &frame, None, &material), Some(entry));
         assert_eq!(list.shared(part, &frame, None, &|_| Some(9)), None);
         assert_eq!(list.shared(part, &frame, None, &|_| None), None);

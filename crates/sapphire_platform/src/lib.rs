@@ -63,10 +63,6 @@
 //! - Memory-mapping pack files where the OS allows (desktop, iOS, and packs downloaded into
 //!   Android's internal storage, spec §6.4), so raw blocks are read in place; and the IO
 //!   thread's priority above normal (the job system's workers take their classes since M6 J3).
-//! - Desktop's player frame cap (spec §6.2) on the same pacer. Android's loop has the shape it
-//!   needs (the engine waits before each iteration and the pacer gates it), but a desktop has no
-//!   vsync to wait for through SDL: the cap would sleep to the time the pacer says the next frame
-//!   is due, on the clock, and let FIFO's present keep frames on vsyncs.
 //! - Timed presentation once wgpu can present at a chosen time (Metal's present time on iOS,
 //!   `VK_GOOGLE_display_timing` on Android), so frames that finish early on a panel faster than
 //!   the target are still shown at even intervals.
@@ -100,8 +96,9 @@
 //!   (`ANativeWindow_setFrameRate`, Android 11 and later), and the choreographer reports the
 //!   refresh as it changes. Event dispatch, lifecycle events and quitting stay SDL's.
 //!   [`Platform::frame_delta`] is the time between the vsyncs frames start on.
-//! - **Desktop:** SDL's loop runs frames back to back and presentation (FIFO) waits for vsync, as
-//!   before; the target is what the stats measure against.
+//! - **Desktop:** the target sets the rate the stats measure against. Separately,
+//!   [`Platform::set_frame_cap`] makes the loop sleep until each frame is due. With the cap
+//!   cleared (`None`), SDL starts frames back to back. FIFO presentation waits for vsync either way.
 //!
 //! [`Platform::frame_pacing`] reports the source, the target, the display's refresh and the
 //! counters (on time, missed, doubled, held back) for stats panels.
@@ -154,6 +151,8 @@ unsafe extern "C" {}
 const LOG_TARGET: &str = "sapphire::platform";
 
 #[cfg(target_os = "android")]
+mod android_activity;
+#[cfg(target_os = "android")]
 mod android_loop;
 mod app;
 mod audio_session;
@@ -173,6 +172,8 @@ mod io;
 mod ios_loop;
 mod log;
 mod memory;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile;
 mod pacing;
 mod pictures;
 mod platform;
@@ -210,7 +211,7 @@ pub use pacing::{PacingSource, PacingStats};
 pub use pictures::{pictures_dir, publish_picture, save_picture};
 pub use platform::{Platform, PlatformError};
 pub use raw_window_handle;
-pub use system::{DeviceClass, Os, SystemInfo};
+pub use system::{DeviceClass, Os, SystemInfo, is_emulator};
 pub use thermal::{
     CVARS, FORCE_HEADROOM, FORCE_LOW_POWER, FORCE_STATE, ForcedState, ForcedSwitch, ThermalReading,
     ThermalState,

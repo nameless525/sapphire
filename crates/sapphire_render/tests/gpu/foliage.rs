@@ -252,6 +252,8 @@ struct Harness {
     shadow_tint: Vec3,
     sky: SkyGradient,
     fog: Fog,
+    volume: Option<sapphire_look::fog::FogVolume>,
+    underwater: Option<sapphire_render::Underwater>,
     wind: WindField,
     time_seconds: f64,
     probe_keys: sapphire_render::ProbeKeys,
@@ -295,6 +297,8 @@ impl Harness {
             shadow_tint: Vec3::ZERO,
             sky: SkyGradient { zenith: Vec3::ZERO, horizon: Vec3::ZERO, ground: Vec3::ZERO },
             fog: Fog::default(),
+            volume: None,
+            underwater: None,
             wind: WindField::default(),
             time_seconds: 0.0,
             probe_keys: Default::default(),
@@ -361,6 +365,8 @@ impl Harness {
         packet.sun = self.sun;
         packet.sky = self.sky;
         packet.fog = self.fog;
+        packet.fog_volumes.extend(self.volume);
+        packet.underwater = self.underwater;
         packet.storm = self.storm;
         packet.ambient = AmbientLight { sky: Vec3::ZERO, ground: Vec3::ZERO, intensity: 0.0 };
         packet.shadow_tint = self.shadow_tint;
@@ -779,7 +785,7 @@ fn alpha_to_coverage_softens_card_edges_under_msaa_where_tiers_ask() {
 /// An upright card in the plane x = 0, from the ground to 1 m up and across z in -0.5..0.5, its
 /// map's `u` along +z, standing on ground that takes shadows, with the sun 45° up toward +x: the
 /// card's shadow falls on x in -1..0. Seen from above the shadow, the card edge-on beside it.
-fn card_shadow(alpha_cutoff: f32) -> Frame {
+fn card_shadow(alpha_cutoff: f32) -> Harness {
     let settings = RenderSettings {
         msaa: Msaa::Off,
         temporal: false,
@@ -817,7 +823,35 @@ fn card_shadow(alpha_cutoff: f32) -> Frame {
     let floor = mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None);
     let floor = harness.mesh(&floor, &[ground]);
     harness.add(floor, Mat4::IDENTITY);
-    harness.render()
+    harness
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_masked_card_can_switch_its_shadow_off_and_on() {
+    let mut harness = card_shadow(0.5);
+    let on = *harness.renderer.settings();
+    let shadow = |frame: Frame| {
+        let (x, y) = frame.pixel_of(Vec3::new(-0.5, 0.0, 0.25));
+        frame.linear(x, y).x
+    };
+    let shaded = shadow(harness.render());
+    for settings in [RenderSettings { shadows: None, ..on }, on] {
+        let mut build = harness.renderer.build_tier(&harness.gpu, settings).expect("builds");
+        for _ in 0..600 {
+            if build.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        harness.renderer.take_tier(build, None).expect("taken");
+        let light = shadow(harness.render());
+        if settings.shadows.is_none() {
+            assert!(light > shaded + 0.1, "without shadows the ground receives the sun");
+        } else {
+            assert!((light - shaded).abs() < 0.02, "the card casts again");
+        }
+    }
 }
 
 #[test]
@@ -831,12 +865,12 @@ fn shadow_casters_cut_cards_out() {
         (brightness(-0.25), brightness(0.25), brightness(0.9))
     };
     // Alpha-tested, the leaves' half casts and the clear half lets the sun through.
-    let (clear, leaves, beside) = lit_and_shaded(&card_shadow(0.5));
+    let (clear, leaves, beside) = lit_and_shaded(&card_shadow(0.5).render());
     assert!(beside > 0.3, "the ground beside the shadow is lit: {beside}");
     assert!((clear - beside).abs() < 0.02, "the sun through the clear half: {clear} against {beside}");
     assert!(leaves < 0.4 * beside, "the leaves' shadow: {leaves} against {beside}");
     // Opaque (a cutoff of 0, as bark), the whole card casts.
-    let (clear, leaves, beside) = lit_and_shaded(&card_shadow(0.0));
+    let (clear, leaves, beside) = lit_and_shaded(&card_shadow(0.0).render());
     assert!(clear < 0.4 * beside && leaves < 0.4 * beside, "{clear}, {leaves} against {beside}");
 }
 
@@ -2624,6 +2658,45 @@ fn a_load_that_may_storm_after_a_field_builds_nothing_at_its_first_deck() {
     assert!(after.foliage_field.chunks_drawn > 0, "and drawn");
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn switching_grass_off_releases_its_grid_and_switching_back_refills_it() {
+    let mut harness = Harness::new(RenderSettings::default());
+    let plant = plant(&mut harness);
+    let kind = FieldKind {
+        mesh: plant,
+        casts_shadows: false,
+        ring_grass: true,
+        impostor: None,
+        vine: false,
+        palettes: 0,
+    };
+    harness.renderer.set_field_kinds(&[kind]).expect("grass");
+    let plants = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
+    let chunk =
+        FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants, far: false };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    let initial = harness.renderer.stats().grass_trail;
+    assert!(initial.bytes > 0);
+    for (grass_trail, bytes, refills) in
+        [(GrassTrailSettings::OFF, 0, 0), (GrassTrailSettings::default(), initial.bytes, 1)]
+    {
+        let settings = RenderSettings { grass_trail, ..*harness.renderer.settings() };
+        let mut build = harness.renderer.build_tier(&harness.gpu, settings).expect("builds");
+        for _ in 0..600 {
+            if build.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        harness.renderer.take_tier(build, None).expect("taken");
+        harness.render();
+        let trail = harness.renderer.stats().grass_trail;
+        assert_eq!((trail.bytes, trail.refills), (bytes, refills));
+    }
+}
+
 /// A tier change builds the field's pipelines inside its own build, for the formats the live field held (M6 G2b),
 /// and keeps its plants: the new tier's first frame draws them and builds nothing.
 #[test]
@@ -2931,10 +3004,17 @@ fn far_tree_in(atlas: bool, tint: Option<[f32; 3]>) -> (Frame, sapphire_render::
 }
 
 fn draw_far_tree(
-    mut harness: Harness,
+    harness: Harness,
     atlas: bool,
     tint: Option<[f32; 3]>,
 ) -> (Frame, sapphire_render::FieldStats) {
+    let mut harness = far_tree_scene(harness, atlas, tint);
+    harness.render();
+    let frame = harness.render();
+    (frame, harness.renderer.stats().foliage_field)
+}
+
+fn far_tree_scene(mut harness: Harness, atlas: bool, tint: Option<[f32; 3]>) -> Harness {
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0), Vec3::Y, 0.02, 1.0, 0.05);
     let plant = match tint {
@@ -2951,9 +3031,41 @@ fn draw_far_tree(
     let at = Vec3::from(plants[0].position);
     let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
-    harness.render();
-    let frame = harness.render();
-    (frame, harness.renderer.stats().foliage_field)
+    harness
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_field_and_its_impostor_take_local_and_underwater_fog_declared_after_the_tree() {
+    use sapphire_look::fog::{FogVolume, FogVolumeShape};
+    use sapphire_render::{PipelineInventory, Underwater};
+    for atlas in [false, true] {
+        let mut harness = far_tree_scene(Harness::exact(), atlas, None);
+        let clear = harness.render();
+        let before = harness.renderer.stats().pipelines;
+        harness.renderer.prewarm(&PipelineInventory { fog_volumes: true, water: true, ..Default::default() });
+        let tint = Vec3::new(0.1, 0.2, 0.9);
+        harness.volume = Some(FogVolume {
+            shape: FogVolumeShape::Box { half_extents: Vec3::splat(256.0) },
+            density: 2.0,
+            color: Some(tint),
+            ..Default::default()
+        });
+        let local = harness.render();
+        harness.volume = None;
+        harness.underwater = Some(Underwater { surface_y: 3.0, density: 0.1, frozen: true, tint });
+        let submerged = harness.render();
+        for frame in [local, submerged] {
+            let blue = (0..SIDE * SIDE).filter(|&i| {
+                let (x, y) = (i % SIDE, i / SIDE);
+                clear.drawn(x, y) && frame.linear(x, y).z > clear.linear(x, y).z + 0.1
+            });
+            assert!(blue.count() > 10, "the tree takes the fog's blue, atlas {atlas}");
+        }
+        let after = harness.renderer.stats();
+        assert_eq!(after.foliage_field.impostors, u32::from(atlas));
+        assert_eq!(after.pipelines.first_use_builds, before.first_use_builds);
+    }
 }
 
 #[test]

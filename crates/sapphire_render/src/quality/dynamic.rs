@@ -85,7 +85,7 @@ pub enum Pressure {
     Over(f32),
     /// Within budget: the share of it the frame is predicted to take at the scale chosen.
     Within(f32),
-    /// Nothing measured: off, or no sample yet.
+    /// Nothing measured, or no usable time budget.
     #[default]
     Unknown,
 }
@@ -319,6 +319,9 @@ impl DynamicResolution {
     /// controller keeps its scale and estimate and starts counting frames again.
     pub fn update(&mut self, timing: &FrameTiming, base_pixels: f32) -> f32 {
         self.follow_executor(timing.frame);
+        if !base_pixels.is_finite() || base_pixels <= 0.0 {
+            return self.factor();
+        }
         if self.enabled
             && let Some((signal, time, pixels)) = self.sample(timing)
         {
@@ -365,9 +368,9 @@ impl DynamicResolution {
             ceiling: self.ceiling,
             pressure: self.pressure(),
             signal: self.signal,
-            estimate: estimate.map(Duration::from_secs_f32),
-            low: Duration::from_secs_f32(low),
-            high: Duration::from_secs_f32(high),
+            estimate: estimate.and_then(|time| Duration::try_from_secs_f32(time).ok()),
+            low: Duration::try_from_secs_f32(low).unwrap_or(Duration::MAX),
+            high: Duration::try_from_secs_f32(high).unwrap_or(Duration::MAX),
             changes: self.changes,
         }
     }
@@ -400,7 +403,7 @@ impl DynamicResolution {
         self.sampled = frame;
         // Frames older than the history are too old to say what they rendered at.
         let &(_, _, pixels) = self.history.iter().find(|(remembered, ..)| *remembered == frame)?;
-        (pixels > 0.0).then_some((signal, time, pixels))
+        (pixels > 0.0 && (time.as_secs_f32() / pixels).is_finite()).then_some((signal, time, pixels))
     }
 
     fn observe(&mut self, signal: ResolutionSignal, time: Duration, pixels: f32) {
@@ -422,6 +425,10 @@ impl DynamicResolution {
         }
         let (Some(signal), Some(load)) = (self.signal, self.load) else { return };
         let (low, high) = self.water_marks(signal);
+        if low == 0.0 || !(load * base_pixels).is_finite() {
+            self.pressure = Pressure::Unknown;
+            return;
+        }
         let time_at = |level: u32| load * base_pixels * self.factor_at(level).powi(2);
         let next = if time_at(self.level) > high {
             // The first step down whose predicted time is under the low-water mark.
@@ -445,7 +452,8 @@ impl DynamicResolution {
         self.pressure = if self.level == self.max_level && time > high {
             Pressure::Over(self.factor_at(self.level))
         } else {
-            Pressure::Within(time * LOW_WATER / low)
+            let share = time * LOW_WATER / low;
+            if share.is_finite() { Pressure::Within(share) } else { Pressure::Unknown }
         };
     }
 
@@ -529,6 +537,36 @@ mod tests {
 
     fn changes(factors: &[f32]) -> usize {
         factors.windows(2).filter(|pair| pair[0] != pair[1]).count()
+    }
+
+    #[test]
+    fn invalid_sizes_and_missing_budgets_leave_the_controller_usable() {
+        let timing = |frame| FrameTiming {
+            frame,
+            gpu: Some((frame - 1, Duration::from_millis(4))),
+            ..FrameTiming::default()
+        };
+        let mut controller =
+            DynamicResolution::new(ResolutionBudget { gpu_frame: Duration::ZERO, ..BUDGET }, true);
+        controller.set_enabled(true);
+        controller.update(&timing(1), BASE_PIXELS);
+        controller.update(&timing(2), BASE_PIXELS);
+        assert_eq!(controller.pressure(), Pressure::Unknown);
+        assert_eq!(controller.factor(), 1.0);
+        controller.set_budget(BUDGET);
+        controller.update(&timing(3), BASE_PIXELS);
+        let estimate = controller.stats().estimate.expect("measured");
+        assert!(matches!(controller.pressure(), Pressure::Within(share) if share.is_finite()));
+        for invalid in [f32::INFINITY, f32::NAN, 0.0, -1.0] {
+            controller.update(&timing(4), invalid);
+            assert_eq!(controller.stats().estimate, Some(estimate));
+        }
+        controller.update(&timing(5), f32::MAX);
+        assert_eq!(controller.stats().estimate, None, "larger than a Duration");
+        controller.update(&timing(6), BASE_PIXELS);
+        assert!(controller.stats().estimate.is_some());
+        controller.set_budget(ResolutionBudget { gpu_frame: Duration::MAX, ..BUDGET });
+        assert_eq!(controller.stats().high, Duration::MAX);
     }
 
     #[test]

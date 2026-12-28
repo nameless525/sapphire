@@ -5092,6 +5092,7 @@ name = "sapphire_script"
 version = "0.3.0"
 dependencies = [
  "bevy_ecs",
+ "blake3",
  "mlua",
  "sapphire_bytecode",
  "sapphire_core",

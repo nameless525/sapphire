@@ -68,7 +68,7 @@ pub const MAX_NAME: usize = 64;
 /// The longest key or voice cue, in bytes.
 pub const MAX_KEY: usize = 256;
 /// The longest conditions' source a cooked dialogue holds, in bytes: far past what [`MAX_NODES`] nodes'
-/// conditions could ask, and what a load compiles.
+/// conditions could ask, and what a bind takes the digest of.
 pub const MAX_SOURCE: usize = 1 << 20;
 /// What every key a dialogue shows starts with: what the panel's document reads by (`key_from`'s `prefix`
 /// in `content/ui/dialogue.ui.ron`), and so what a UI cook holds to the panel's fonts and variables.
@@ -426,7 +426,7 @@ impl DialogueDocument {
     /// Cooks it, checking everything first. `compile` is shown [`Self::conditions_source`]'s text, and
     /// isn't called for a dialogue with no conditions: the cooker passes `sapphire_bytecode::cook`, whose
     /// scan refuses what a replay can't survive, so a dialogue whose conditions won't load never cooks. The
-    /// cooked dialogue keeps the source, which a load compiles again (see [`crate::cooked`]).
+    /// cooked dialogue keeps the source, whose digest finds the bytecode a build holds (see [`crate::cooked`]).
     pub fn cook(
         &self,
         registry: &FlagRegistry,

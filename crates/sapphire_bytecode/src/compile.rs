@@ -3,12 +3,18 @@
 use mlua::chunk::Compiler;
 
 use crate::scan;
-pub use crate::{CookError, check};
+pub use crate::{CookError, CookedScript, check};
 
 /// The optimization level a chunk ships at. Level 1 is the first with `FORGPREP_NEXT` and `POWK`, without
 /// which a `pairs` can't be told from a bare table, nor `x ^ 2` from `x ^ y`. It's also the first that
 /// folds, so what it leaves can hold the host's arithmetic: [`cook`] reads level 0 for that.
 pub const SHIPPING_LEVEL: u8 = 1;
+
+/// The Luau this compiler is, whose VM runs what it makes.
+pub const LUAU_VERSION: &str = match mlua::ffi::luau_version() {
+    Some(version) => version,
+    None => panic!("mlua-sys says no Luau version"),
+};
 
 /// Library functions the compiler mustn't turn into `FASTCALL`, which would reach the C library or a
 /// removed function whatever the global now holds. They're the replaced ones, plus everything removed
@@ -54,48 +60,6 @@ pub fn compile_unchecked(source: &str, level: u8) -> Result<Vec<u8>, CookError> 
     compiler(level).compile(source).map_err(|error| CookError::Refused(error.to_string()))
 }
 
-/// Immutable bytecode produced by the pinned compiler. Safe execution (`sapphire_script::ScriptVm::load`)
-/// accepts this provenance-bearing type rather than arbitrary bytes: Luau's binary loader assumes
-/// structurally valid bytecode. Deterministic instruction/library rules are still checked whenever the
-/// script is loaded. A cooked file holds the bytes as a [`ScriptChunk`](crate::ScriptChunk).
-///
-/// ```compile_fail
-/// let script = sapphire_bytecode::cook("return {}").unwrap();
-/// script.as_ref()[0] = 0;
-/// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CookedScript {
-    bytes: Vec<u8>,
-}
-
-impl CookedScript {
-    /// Restores bytecode whose compiler provenance the caller has independently established.
-    /// Instruction/library policy is checked by `sapphire_script::ScriptVm::load`, not by this constructor.
-    ///
-    /// # Safety
-    ///
-    /// `bytes` must be complete, unmodified, structurally valid output of the exact pinned Luau
-    /// compiler linked into this crate. A version tag or a successful [`check`] alone does not prove
-    /// this: that scan enforces deterministic operations, not every bytecode reference/register
-    /// invariant. Untrusted, corrupted or edited bytes must not be admitted this way.
-    #[must_use]
-    pub unsafe fn from_trusted_bytes(bytes: Vec<u8>) -> Self {
-        Self { bytes }
-    }
-
-    /// The bytes, for a cooked file.
-    #[must_use]
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-}
-
-impl AsRef<[u8]> for CookedScript {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
 /// What a cook does: refuses a script that breaks a rule, and returns the bytes to run.
 ///
 /// Powers are read at level 0, where folding cannot hide them. Luau's compile directives and native
@@ -115,5 +79,5 @@ pub fn cook(source: &str) -> Result<CookedScript, CookError> {
         return Err(CookError::Refused(rule));
     }
     check(&bytes)?;
-    Ok(CookedScript { bytes })
+    Ok(CookedScript::compiled(bytes))
 }

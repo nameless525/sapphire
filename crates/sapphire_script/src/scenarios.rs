@@ -9,15 +9,16 @@
 use std::sync::LazyLock;
 
 use sapphire_dialogue::{Dialogue, DialogueDocument, FlagRegistry};
-use sapphire_gameplay::replay::document::{DocumentScript, ScenarioDocument, ScenarioReads};
+use sapphire_gameplay::replay::document::{ScenarioDocument, ScenarioReads};
 use sapphire_gameplay::replay::{SCENARIOS, Scenario, ScenarioError, ScenarioSetup, find_scenario};
 use sapphire_gameplay::script::ScriptEdits;
 use sapphire_gameplay::{ActorId, ScriptScope, Simulation};
 
-use crate::{CookedScript, Limits, ScriptHost, attach, cook};
+use crate::{CookedScript, Limits, ScriptHost, VmError, attach, baked};
 
 /// The chunk `arena-scripted` binds, in source. Its bytecode is in the replay's `tables_hash`, so changing
 /// what this cooks to refuses the replay until it's recorded again.
+#[cfg(feature = "compile")]
 pub const ARENA_SCRIPTED: &str = include_str!("../test_content/arena-scripted.luau");
 
 /// Its file's name: what an edit of it goes by.
@@ -30,6 +31,7 @@ pub const ARENA_SCRIPTED_PATH: &str = "crates/sapphire_script/test_content/arena
 const ARENA_SCRIPTED_BEAT: u64 = 60;
 
 /// The chunk `dialogue-flag` binds, in source: a fight that answers a story flag (M3 Q2).
+#[cfg(feature = "compile")]
 pub const DIALOGUE_FLAG: &str = include_str!("../test_content/dialogue-flag.luau");
 
 /// [`DIALOGUE_FLAG`]'s file name: what an edit of it goes by.
@@ -87,12 +89,6 @@ fn with_its_script(scenario: &Scenario) -> Scenario {
     }
 }
 
-/// The scripts `document`'s kinds of enemy name. One that can't say is a scenario that can't start, which
-/// its setup says.
-fn document_scripts(document: &ScenarioDocument) -> impl Iterator<Item = DocumentScript> {
-    document.scripts().unwrap_or_default().into_iter()
-}
-
 /// Binds the script each of `document`'s kinds of enemy names for that kind's fighters, or the newest edit
 /// of it if the fight is a live one's ([`ScriptEdits`]), all in one host.
 fn bind_its_scripts(document: &ScenarioDocument, sim: &mut Simulation) -> Result<(), ScenarioError> {
@@ -103,7 +99,7 @@ fn bind_its_scripts(document: &ScenarioDocument, sim: &mut Simulation) -> Result
     let first = scripts.first().map_or("", |script| script.file);
     let mut host = ScriptHost::new(Limits::default()).map_err(refused(first))?;
     for script in &scripts {
-        let cooked = newest(sim, script.path, script.source)?;
+        let cooked = newest(sim, script.path)?;
         let scope = ScriptScope::Kind(script.set);
         host.bind_for(scope, &cooked, &format!("={}", script.path)).map_err(refused(script.file))?;
     }
@@ -112,13 +108,8 @@ fn bind_its_scripts(document: &ScenarioDocument, sim: &mut Simulation) -> Result
 }
 
 /// Binds `file`, or the newest edit of it, in `sim`, as the fight's script, with `beat` if it's given one.
-fn bind_source(
-    sim: &mut Simulation,
-    file: &str,
-    source: &str,
-    beat: Option<u64>,
-) -> Result<(), ScenarioError> {
-    let cooked = newest(sim, file, source)?;
+fn bind_source(sim: &mut Simulation, file: &str, beat: Option<u64>) -> Result<(), ScenarioError> {
+    let cooked = newest(sim, file)?;
     let mut host = ScriptHost::new(Limits::default()).map_err(refused(file))?;
     host.bind(&cooked, &format!("={file}")).map_err(refused(file))?;
     if let Some(beat) = beat {
@@ -128,9 +119,10 @@ fn bind_source(
     Ok(())
 }
 
-/// `file`'s source cooked: the newest edit of it if the fight is a live one's ([`ScriptEdits`]), or
-/// `source`, what this build holds.
-fn newest(sim: &Simulation, file: &str, source: &str) -> Result<CookedScript, ScenarioError> {
+/// `file`, by its path from the repository's root: the newest edit of it, compiled, if the fight is a live
+/// one's ([`ScriptEdits`]), or the bytes this build was made with. A build with no compiler takes no edits, so
+/// it refuses one rather than play the script it isn't.
+fn newest(sim: &Simulation, file: &str) -> Result<CookedScript, ScenarioError> {
     let edit = sim.world().get_resource::<ScriptEdits>().and_then(|edits| {
         edits.source(file).or_else(|| {
             let name = sapphire_gameplay::replay::document_file_name(file);
@@ -138,7 +130,14 @@ fn newest(sim: &Simulation, file: &str, source: &str) -> Result<CookedScript, Sc
             (unique == file).then(|| edits.source(name)).flatten()
         })
     });
-    cook(edit.unwrap_or(source)).map_err(refused(file))
+    let cooked = match edit {
+        #[cfg(feature = "compile")]
+        Some(edit) => sapphire_bytecode::cook(edit).map_err(VmError::from),
+        #[cfg(not(feature = "compile"))]
+        Some(_) => Err(VmError::EditWithoutCompiler),
+        None => baked::script(file),
+    };
+    cooked.map_err(refused(file))
 }
 
 /// What a scenario says of a script of `file`'s that it couldn't bind.
@@ -180,7 +179,10 @@ pub const SCRIPTS: &[ScriptOf] = &[
 /// reload watches and live link's status lists. From [`SCRIPTS`], then from the scenario documents' kinds of
 /// enemy.
 pub static SOURCES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    let documents = SCENARIOS.iter().filter_map(Scenario::document).flat_map(document_scripts);
+    let documents = SCENARIOS
+        .iter()
+        .filter_map(Scenario::document)
+        .flat_map(|document| document.scripts().expect("each says its scripts: a test holds it"));
     let mut sources: Vec<&'static str> = Vec::with_capacity(SCRIPTS.len());
     for path in SCRIPTS.iter().map(|script| script.path).chain(documents.map(|script| script.path)) {
         if !sources.contains(&path) {
@@ -199,7 +201,8 @@ pub fn document_of(name: &str) -> Option<&'static ScenarioDocument> {
     find_scenario(&SCENARIOS, built_on)?.document()
 }
 
-/// The guide's dialogue, cooked as the pipeline cooks it, conditions and all.
+/// The guide's dialogue, cooked as the pipeline cooks it, conditions and all. Its cook compiles nothing here:
+/// what its conditions compile to is this build's already.
 ///
 /// # Panics
 ///
@@ -208,9 +211,7 @@ pub fn document_of(name: &str) -> Option<&'static ScenarioDocument> {
 pub fn ward_guide() -> Dialogue {
     let registry = FlagRegistry::from_ron(FLAGS).expect("the committed registry reads: a test holds it");
     DialogueDocument::from_ron(WARD_GUIDE)
-        .and_then(|document| {
-            document.cook(&registry, |source| cook(source).map(drop).map_err(|e| e.to_string()))
-        })
+        .and_then(|document| document.cook(&registry, |_| Ok(())))
         .expect("the committed dialogue cooks: a test holds it")
 }
 
@@ -224,7 +225,7 @@ fn skirmish() -> &'static Scenario {
 /// ([`ScriptEdits`]).
 fn arena_scripted(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
     let cast = skirmish().set_up(sim)?;
-    bind_source(sim, ARENA_SCRIPTED_PATH, ARENA_SCRIPTED, Some(ARENA_SCRIPTED_BEAT))?;
+    bind_source(sim, ARENA_SCRIPTED_PATH, Some(ARENA_SCRIPTED_BEAT))?;
     Ok(cast)
 }
 
@@ -235,7 +236,7 @@ fn dialogue_flag(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
     let asset = sapphire_gameplay::replay::document::id_of("content/dialogue/ward_guide.dialogue.ron")?;
     sim.add_dialogue_asset(ward_guide().simulation, Some(asset))
         .expect("the committed dialogue's effects are valid: a test holds it");
-    bind_source(sim, DIALOGUE_FLAG_PATH, DIALOGUE_FLAG, Some(DIALOGUE_FLAG_BEAT))?;
+    bind_source(sim, DIALOGUE_FLAG_PATH, Some(DIALOGUE_FLAG_BEAT))?;
     Ok(cast)
 }
 
@@ -285,7 +286,7 @@ mod tests {
     }
 
     /// Every scenario document whose kinds of enemy name a script binds it after its setup, with nothing
-    /// here naming it, and hot reload watches it: a file that's there, holding what this build has.
+    /// here naming it, and hot reload watches it: a file that's there, which this build has compiled.
     #[test]
     fn every_script_a_document_names_is_bound_and_watched() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -297,7 +298,8 @@ mod tests {
             for script in scripts {
                 assert!(SOURCES.contains(&script.path), "{}: {script:?}", scenario.name);
                 let on_disk = std::fs::read_to_string(root.join(script.path)).expect("it's there");
-                assert_eq!(on_disk, script.source, "{}", script.path);
+                let held = crate::baked::script(script.path).expect("this build has it");
+                assert_eq!(held, crate::cook(&on_disk).expect("it compiles"), "{}", script.path);
             }
         }
     }

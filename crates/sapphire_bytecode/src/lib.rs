@@ -5,8 +5,9 @@
 //!
 //! - [`ScriptChunk`]: the `.sscript` format, one chunk's bytes in the cooked envelope.
 //! - [`scan`]: what a chunk's bytes do that a replay can't survive, and [`check`], which refuses them.
+//! - [`CookedScript`]: the handle a VM loads, which only the compiler or an `unsafe` promise makes.
 //! - `compile`, with the `compile` feature: the one pinned way to make those bytes from source, at one
-//!   level with libm's builtins off, and the handle a VM loads. Luau's implicit arithmetic text coercion
+//!   level with libm's builtins off. Luau's implicit arithmetic text coercion
 //!   and compiler folding through constant locals remain documented portability limits; the pinned
 //!   cross-platform corpus checks samples rather than proving every source equivalent.
 //!
@@ -20,11 +21,13 @@ use sapphire_serialize::cooked::AlignedVec;
 
 #[cfg(feature = "compile")]
 pub mod compile;
+mod cooked;
 pub mod scan;
 
 #[cfg(feature = "compile")]
 pub use compile::cook;
-pub use scan::{Findings, MAX_STRING, ScanError};
+pub use cooked::CookedScript;
+pub use scan::{Findings, MAX_STRING, SCAN_VERSION, ScanError};
 
 /// Conventional file extension for a cooked script.
 pub const SCRIPT_EXTENSION: &str = "sscript";
@@ -49,9 +52,10 @@ pub fn check(bytes: &[u8]) -> Result<Findings, CookError> {
     }
 }
 
-/// One chunk's bytes, cooked once with a pinned compiler. Devices load these identical bytes directly,
-/// so a replay holds them in its one `tables_hash`. The VM still compiles its bundled prelude once per
-/// process and compiles dialogue conditions when binding a dialogue.
+/// One chunk's bytes as an asset, cooked once with the pinned compiler. No game loads one: a pack's hashes
+/// don't say who wrote its bytes, and Luau's loader trusts theirs. What a build runs is baked into the
+/// executable (`sapphire_script::baked`), the same bytes a cook makes, so a replay holds them in its one
+/// `tables_hash`; a pack's copy is for tools to read and compare.
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, TypePath, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
@@ -59,7 +63,7 @@ pub fn check(bytes: &[u8]) -> Result<Findings, CookError> {
 #[type_path = "sapphire::bytecode"]
 pub struct ScriptChunk {
     /// What `compile::cook` returned. Reading these back as something a VM runs takes the trust
-    /// `compile::CookedScript::from_trusted_bytes` asks for: the cooker made them.
+    /// [`CookedScript::from_trusted_bytes`] asks for: the cooker made them.
     pub bytecode: Vec<u8>,
 }
 

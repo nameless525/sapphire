@@ -17,6 +17,7 @@
 //! itself with `Simulation::add_combat_system`.
 
 mod api;
+mod baked;
 pub mod bindings;
 pub mod host;
 pub mod scenarios;
@@ -24,9 +25,11 @@ pub mod vm;
 
 pub use bindings::{API, Binding, Declared, HOOKS};
 pub use host::{
-    ConditionSet, ReloadError, Reloaded, ScriptHost, ScriptStats, ask, attach, host_of, host_of_mut, rebind,
-    reload,
+    ConditionSet, ReloadError, ScriptHost, ScriptStats, ask, attach, host_of, host_of_mut, rebind,
 };
-pub use sapphire_bytecode::compile::{self, CookedScript, cook};
-pub use sapphire_bytecode::{CookError, scan};
+#[cfg(feature = "compile")]
+pub use host::{Reloaded, reload};
+#[cfg(feature = "compile")]
+pub use sapphire_bytecode::compile::{self, cook};
+pub use sapphire_bytecode::{CookError, CookedScript, scan};
 pub use vm::{Hook, HookArgs, HookEnd, HookTable, Limits, ScriptVm, VmError};

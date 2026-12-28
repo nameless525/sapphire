@@ -105,8 +105,9 @@ sapphire_simulation = { kind = "runtime", layer = 4 }
 sapphire_gameplay = { kind = "runtime", layer = 4 }
 # Luau hooks (spec §5.24, M3 L0): a VM and bindings above the simulation, which adds itself with
 # `Simulation::add_combat_system`. Beside gameplay rather than above it because a replay runner links it
-# and spec §4 has it in the framework; gameplay names nothing of it.
-sapphire_script = { kind = "runtime", layer = 4 }
+# and spec §4 has it in the framework; gameplay names nothing of it. `compile`: Luau's compiler, for a build
+# that takes edits; without it a build runs the bytecode baked under content/baked (M7 ED12).
+sapphire_script = { kind = "runtime", layer = 4, features = ["compile", "default"] }
 # The camera director (M2 G5). Above the physics, whose casts it reads, and beside gameplay with no
 # edge to it: it takes plain positions, reads interpolated transforms and feeds nothing back, so it
 # stays outside the checksum and isn't in [simulation]. It reaches no renderer or window: the app

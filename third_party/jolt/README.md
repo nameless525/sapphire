@@ -37,11 +37,15 @@ The build copies `Jolt/` into Cargo's `OUT_DIR` and applies the patches there, s
 |---|---|---|
 | `broadphase-reserve` | `FixedSizeFreeList.{h,inl}`, `BroadPhaseQuadTree.{h,cpp}`, `QuadTree.{h,cpp}` | Under `JPH_BROADPHASE_RESERVE`, which the build defines, the broadphase takes its nodes and scratch memory at `Init`, so `PhysicsSystem::Update` never allocates |
 | `character-tie` | `CharacterVirtual.cpp` | Of two hits at the same fraction, the lower (body, sub-shape) wins, whatever order the broadphase gives them in |
-| `query-bounds` | `NarrowPhaseQuery.cpp` | A shape query tests each body's exact bounds again, so the tree's own boxes, which depend on its history, never decide what it returns |
+| `query-bounds` | `NarrowPhaseQuery.cpp` | Every query tests each reported body's own bounds again. A box in the tree can be wider than its body, by how the body moved before, and no body is found or missed for that |
 | `wheel-tie` | `VehicleCollisionTester.cpp` | `character-tie`'s rule for a wheel's casts |
 | `ccd-tie` | `PhysicsSystem.cpp` | `character-tie`'s rule for continuous collision |
 
-The four result patches change a result only at an exact tie, or where a box was cut too early. They make a state restored from a save go on as the original does.
+The four result patches change a result only at an exact tie, or where the tree's box and the body's own bounds disagree. They're there so that a state restored from a save, whose tree has another history, goes on as the original does.
+
+`query-bounds` doesn't settle ties. A query's hits come in the tree's order, and a closest-hit ray skips a body whose bounds start behind the hit it has. So of two bodies whose hits are close together, which one it returns can depend on the tree. For a box, a cylinder or a hull, close is within `f32`'s rounding there (millimetres at 40 km). It can be centimetres or more where a long ray grazes a round shape, or on a shape with no ray test of its own, such as a tapered capsule: up to 0.6 m in our tests. A caller that needs the same one every time takes every hit and settles it, as the other three patches do for a character, a wheel and continuous collision.
+
+`crates/sapphire_jolt_sys/tests/patches.rs` holds each of the four to its row above, and checks that upstream's own files fail.
 
 No two patches touch one file, so their order doesn't matter.
 

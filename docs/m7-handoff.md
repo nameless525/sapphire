@@ -196,7 +196,7 @@ Each was made to close M6, and each can be turned back.
 7. **Answer every row of the carryover:** accept its owner in M7, name another, or write "not in M7".
 8. **Then D0,** [the physics decision and contracts](m7/designs/m7-plan.md#pkg-d0), and the packages after it.
 
-**What's already decided:** Jolt becomes the core physics backend in M7, the maintainer's decision of 2026-12-27. It is package [D3](m7/designs/m7-plan.md#pkg-d3), designed in [D7](m7/designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md). The first of it, collision and ragdolls on Jolt, came right after the tag ([what the branches found](m7/designs/m7-optimization.md#jolt-branches)), and D1 to D4 stay open. Moving to it allows one controlled re-recording of the replays, after the old and new traces are kept.
+**What's already decided:** Jolt becomes the core physics backend in M7, the maintainer's decision of 2026-12-27. It is package [D3](m7/designs/m7-plan.md#pkg-d3), designed in [D7](m7/designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md). The first of it, collision and ragdolls on Jolt, came right after the tag ([what the branches found](m7/designs/m7-optimization.md#jolt-branches)), and D1 to D4 stay open. The replays are recorded again twice: with the collision, which is done, and once more with the rest of D3, after the old and new traces are kept ([replay compatibility](m7/designs/m7-plan.md#replay-compatibility)).
 
 ## Checks only a device, a store or a person can make
 

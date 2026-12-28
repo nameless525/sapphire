@@ -40,6 +40,8 @@ enum Since {
     Window(f32),
 }
 const LOOKAHEAD_TICKS: f32 = 2.0;
+/// A solve this long after the last says nothing of the motion now, so it forecasts none.
+const FORECAST_TICKS: f32 = 4.0;
 /// A solve's parts, in the order a frame takes them ([`Clearance::parts`]): the garment posed, its
 /// envelope's three axes, the forecast envelope's three, then each strand, the residual and the face's
 /// locks.
@@ -671,12 +673,14 @@ pub(super) struct Clearance {
     /// takes as its elapsed time when it next does: [`CUT`] and up since a cut it hasn't solved since, which
     /// it takes as no time at all, so it solves as across a cut ([`Self::enter`]).
     pending: Vec<f64>,
-    /// Per part, the presented ticks drawn since it last solved or the character last entered: a part held
-    /// two whole intervals is due whatever its tick ([`Self::due`]).
+    /// Per part, the presented ticks drawn at an interval since it last solved or the last cut
+    /// ([`Self::count_held`]): a part held two whole intervals is due whatever its tick ([`Self::due`]).
     held: Vec<f64>,
     /// The tick of the last update at an interval: `None` begins an interval at the next, or solves every
     /// part there after an entry settled by solving ([`Self::due`]).
     last: Option<i64>,
+    /// The ticks it has held since [`Self::last`], past the far band, which its interval stands still for.
+    paused: i64,
     /// The tick of its interval the next tick drawn is: the parts from here on haven't solved in it.
     phase: u32,
     /// The tick of its interval each part solves on.
@@ -1075,6 +1079,7 @@ impl Clearance {
             pending: vec![0.0; parts],
             held: vec![0.0; parts],
             last: None,
+            paused: 0,
             phase: 0,
             spread: Spread::new(parts),
             fitted: None,
@@ -1250,6 +1255,7 @@ impl Clearance {
         for strand in &mut self.strands {
             strand.relief = Relief::default();
             strand.before_window = None;
+            strand.previous_probes.clear();
         }
     }
 
@@ -1261,6 +1267,10 @@ impl Clearance {
         // A part that hasn't solved since a cut still lands as across it when it does.
         for pending in &mut self.pending {
             *pending = if *pending >= CUT { CUT } else { 0.0 };
+        }
+        // A forecast from where a strand last solved would take the gap for a tick's motion.
+        for strand in &mut self.strands {
+            strand.previous_probes.clear();
         }
         self.last = None;
         if let Some(residual) = &mut self.residual {
@@ -1303,7 +1313,11 @@ impl Clearance {
             // A wake keeps a part's cut since it slept.
             *pending = if *pending >= CUT { CUT } else { since };
         }
-        self.held.fill(0.0);
+        if reset {
+            self.held.fill(0.0);
+        } else {
+            self.count_held(interval, 1.0);
+        }
         self.last = None;
         // J1's chain solves beside the interval's first tick. The shipped schedule's entry spread puts the
         // whole chain on the entry's tick and the rest on the next ([`Self::begin`]); `SplitChain` the chain
@@ -1344,11 +1358,22 @@ impl Clearance {
         interval: Option<u32>,
         entry: SpringEntry,
     ) -> (u32, bool) {
-        for (pending, held) in self.pending.iter_mut().zip(&mut self.held) {
+        for pending in &mut self.pending {
             *pending += span;
-            *held += span;
         }
+        self.count_held(interval, span);
         self.solve(pose, ticks, span as f32, interval, entry, 0)
+    }
+
+    /// Counts `span` ticks drawn at `interval` toward what [`Self::due`] starves a part by. Ticks no interval runs
+    /// on (taking turns, past the far band, asleep) add nothing and forget nothing: a lead that comes back often
+    /// enough to begin its interval again every time still reaches the parts on its later ticks.
+    fn count_held(&mut self, interval: Option<u32>, span: f64) {
+        if interval.is_some() {
+            for held in &mut self.held {
+                *held += span;
+            }
+        }
     }
 
     /// [`Self::update`], solving `also` beside what is due where it solves at all.
@@ -1367,8 +1392,7 @@ impl Clearance {
                 for pending in self.pending.iter_mut().filter(|pending| **pending >= CUT) {
                     *pending = 0.0;
                 }
-                // Held counts only at an interval, so a return to the lead begins its interval as ever.
-                self.held.fill(0.0);
+                self.paused = self.last.map_or(0, |last| ticks.floor() as i64 - last);
                 0
             }
             Some(0 | 1) => {
@@ -1400,6 +1424,12 @@ impl Clearance {
                 self.begin(interval, entry);
             }
         }
+        // A hold past the far band isn't lateness, which would solve every part on the frame of the return. Back
+        // after a whole interval of it, a lead begins one, as on any return. Back sooner, it goes on where it
+        // left off: begun again each time, one straddling the band's edge would leave the parts on its later
+        // ticks to wait until they starve.
+        let paused = std::mem::take(&mut self.paused);
+        self.last = self.last.filter(|_| paused < i64::from(interval)).map(|last| last + paused);
         let ticks = match self.last {
             None if entry == SpringEntry::Settle => {
                 self.last = Some(tick);
@@ -1681,7 +1711,10 @@ impl Clearance {
                 self.probes.clear();
                 self.probes.extend_from_slice(&built.probes);
                 self.ahead_probes.clear();
-                if forecast > 0.0 {
+                // The garment's forecast is over its own ticks. A strand held longer, as past the far band, has
+                // no motion of its own to forecast from, as the garment hasn't once it's held as long.
+                let held = matches!(since, Since::Ticks(dt) if dt >= FORECAST_TICKS);
+                if forecast > 0.0 && !held {
                     self.ahead_probes.extend(self.probes.iter().zip(&strand.previous_probes).map(
                         |(now, before)| Probe {
                             fixed: predict(now.fixed, before.fixed),
@@ -1923,8 +1956,8 @@ impl Clearance {
             underarm.clear(pose);
         }
         let forecast = elapsed
-            .filter(|&dt| self.has_history && dt > 0.0 && dt < 4.0)
-            .map_or(0.0, |dt| LOOKAHEAD_TICKS / dt.max(0.125) * ((4.0 - dt) * 0.5).min(1.0));
+            .filter(|&dt| self.has_history && dt > 0.0 && dt < FORECAST_TICKS)
+            .map_or(0.0, |dt| LOOKAHEAD_TICKS / dt.max(0.125) * ((FORECAST_TICKS - dt) * 0.5).min(1.0));
         self.forecast = forecast;
         let predict = |now: Vec3, before: Vec3| now + ((now - before) * forecast).clamp_length_max(0.07);
         std::mem::swap(&mut self.previous_shirt, &mut self.posed_shirt);
@@ -2544,6 +2577,7 @@ fn choose(
 
 #[cfg(test)]
 mod tests {
+    use super::super::HeroineClearance;
     use super::*;
     use crate::{Joint, JointTransform, Skeleton, SpringBones, SpringFrame, SpringPace, SpringQuality};
     use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
@@ -3332,6 +3366,7 @@ mod tests {
             pending: vec![0.0; Clearance::parts(1)],
             held: vec![0.0; Clearance::parts(1)],
             last: None,
+            paused: 0,
             phase: 0,
             spread: Spread::new(Clearance::parts(1)),
             fitted: None,
@@ -3347,6 +3382,56 @@ mod tests {
             ahead_masks: Vec::new(),
         };
         (pose, springs, frame, clearance)
+    }
+
+    /// A character that came to rest past the far band, where its clearance holds, solves it once it's nearer,
+    /// though nothing about it moves; one that solved all along rests on.
+    #[test]
+    fn a_resting_character_coming_nearer_solves_its_clearance() {
+        for far in [true, false] {
+            let (mut pose, springs, mut frame, clearance) = turned_strand();
+            let mut springs = springs.with_clearance(Some(HeroineClearance(Box::new(clearance))));
+            springs.set_clearance_interval(if far { None } else { Some(4) });
+            let turned = |springs: &SpringBones| {
+                springs.clearance.as_ref().expect("its own").strands[0].relief.rotation.to_axis_angle().1
+            };
+            let start = turned(&springs);
+            while !springs.is_resting() {
+                frame.ticks += 1.0;
+                springs.update(&mut pose, &frame);
+            }
+            let rested = turned(&springs);
+            assert_eq!(rested == start, far, "it holds only past the far band");
+            springs.set_clearance_interval(Some(2));
+            frame.ticks += 1.0;
+            assert_eq!(springs.is_due(frame.ticks, &frame.world_from_model, frame.wind), far);
+            for _ in 0..12 {
+                springs.update(&mut pose, &frame);
+                frame.ticks += 1.0;
+            }
+            assert_eq!(turned(&springs) < rested, far, "from {rested} to {}", turned(&springs));
+        }
+    }
+
+    /// A joint the clearance turns that no spring swings, here a chain's last whose tip is a joint, takes the
+    /// turn once under a pose that holds still while the springs run, not again on every frame.
+    #[test]
+    fn a_held_pose_takes_an_unswung_joints_turn_once() {
+        let (mut pose, springs, mut frame, mut clearance) = turned_strand();
+        clearance.strands[0].joints = vec![2];
+        let animated = pose.locals()[2].rotation;
+        let relief = clearance.strands[0].relief.rotation;
+        let mut springs = springs.with_clearance(Some(HeroineClearance(Box::new(clearance))));
+        springs.set_clearance_interval(None);
+        frame.pose_moved = true;
+        for _ in 0..8 {
+            frame.ticks += 1.0;
+            springs.update(&mut pose, &frame);
+            frame.pose_moved = false;
+            let turned = degrees_between(pose.locals()[2].rotation, animated);
+            let once = degrees_between(relief, Quat::IDENTITY);
+            assert!((turned - once).abs() < 0.1, "at {}, turned {turned} degrees, not {once}", frame.ticks);
+        }
     }
 
     /// [`turned_strand`]'s clearance with twelve strands, as the heroine has, each turned alike.
@@ -3815,6 +3900,109 @@ mod tests {
         }
     }
 
+    /// A lead back from past the far band, where nothing solves, begins an interval: its parts solve on their
+    /// own ticks of it, not all on the frame of the return. One straddling that band's edge, there and back
+    /// every tick, goes on through its interval, so it still solves every strand in its turn.
+    #[test]
+    fn a_return_from_the_far_band_spreads_its_solve() {
+        let (pose, mut clearance) = twelve_strands();
+        let mut ticks = 0.0;
+        let mut next = |clearance: &mut Clearance, interval| {
+            ticks += 1.0;
+            clearance.update(&mut pose.clone(), ticks, 1.0, interval, SpringEntry::Seed)
+        };
+        for _ in 0..8 {
+            next(&mut clearance, Some(4));
+        }
+        for _ in 0..8 {
+            assert_eq!(next(&mut clearance, None), (0, false), "it holds past the far band");
+        }
+        let mut solved = 0;
+        for tick in 0..4 {
+            let (parts, whole) = next(&mut clearance, Some(4));
+            assert!(!whole, "every one of {parts} parts on tick {tick} of the return");
+            solved += parts;
+        }
+        assert_eq!(solved, clearance.every_part().count_ones(), "each part once in the interval");
+        for tick in 0..16 {
+            next(&mut clearance, (tick % 2 == 1).then_some(4));
+            for strand in 0..12 {
+                let waited = clearance.pending[Clearance::strand_part(strand)];
+                assert!(waited < 8.0, "strand {strand} waited {waited} ticks at the band's edge");
+            }
+        }
+    }
+
+    /// The return spreads its solve however many ticks a frame draws, after a hold of any length: back from one
+    /// frame past the far band at two ticks a frame, four have passed, a whole interval, and two of them were held.
+    #[test]
+    fn a_return_from_the_far_band_spreads_its_solve_at_any_frame_rate() {
+        for span in [0.5, 1.0, 2.0, 3.0] {
+            for held in 1..8 {
+                let (pose, mut clearance) = twelve_strands();
+                let mut ticks = 0.0;
+                let mut next = |clearance: &mut Clearance, interval| {
+                    ticks += span;
+                    clearance.update(&mut pose.clone(), ticks, span, interval, SpringEntry::Seed)
+                };
+                let what = format!("{span} ticks a frame, {held} frames held");
+                for _ in 0..8 {
+                    next(&mut clearance, Some(4));
+                }
+                // Held a whole interval, each return begins one, and what those never reach starves in the end.
+                for round in 0..if f64::from(held) * span < 4.0 { 12 } else { 1 } {
+                    for _ in 0..held {
+                        assert_eq!(next(&mut clearance, None), (0, false), "{what}: it holds");
+                    }
+                    for frame in 0..2 {
+                        let (parts, whole) = next(&mut clearance, Some(4));
+                        assert!(!whole, "{what}: every one of {parts} parts, return {round}, frame {frame}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A character in and out of the lead every tick, or in and out of sight, begins an interval at each return:
+    /// a strand on its last tick still solves within two whole intervals drawn at one.
+    #[test]
+    fn a_lead_that_comes_and_goes_starves_no_part() {
+        for (away, pace, active) in
+            [("taking turns", SpringPace::Step, true), ("out of sight", SpringPace::Lead, false)]
+        {
+            let (mut pose, mut springs, mut frame, clearance) = turned_strand();
+            let rest = pose.locals()[1].rotation;
+            springs.clearance = Some(Box::new(clearance));
+            springs.set_entry(SpringEntry::Seed);
+            springs.set_clearance_interval(Some(4));
+            frame.pose_moved = true;
+            let mut next = |springs: &mut SpringBones, pace: SpringPace, active: bool| {
+                springs.set_pace(pace);
+                frame.ticks += 1.0;
+                frame.active = active;
+                pose.locals_mut()[1].rotation = rest;
+                pose.finish();
+                springs.update(&mut pose, &frame);
+                springs.clearance.as_ref().expect("fitted").strands[0].relief
+            };
+            for _ in 0..8 {
+                next(&mut springs, SpringPace::Lead, true);
+            }
+            let mut drawn = next(&mut springs, pace, active);
+            let mut solved = Vec::new();
+            for turn in 1..=24 {
+                let relief = next(&mut springs, SpringPace::Lead, true);
+                if relief != drawn {
+                    solved.push(turn);
+                }
+                drawn = relief;
+                assert_eq!(next(&mut springs, pace, active), drawn, "{away}, it holds");
+            }
+            assert!(solved.first().is_some_and(|&first| first <= 8), "{away}: {solved:?}");
+            assert!(solved.windows(2).all(|pair| pair[1] - pair[0] <= 8), "{away}: {solved:?}");
+        }
+    }
+
     /// An interval begun again every frame (a lead straddling a band's edge, 2 and 4 by turns) still
     /// solves a strand on a later tick of the spread within two of the longer intervals (M6 J1).
     #[test]
@@ -3997,6 +4185,75 @@ mod tests {
         }
         swung.finish();
         swung
+    }
+
+    /// A cut or a sleep ends the motion the forecast reads: a strand first solved after it, on an update that
+    /// poses the garment again and so forecasts, has nothing of its own to forecast from yet, and turns as one
+    /// with no motion behind it does.
+    #[test]
+    fn a_gap_leaves_no_strand_motion_from_before_it() {
+        for asleep in [false, true] {
+            for (interval, from) in
+                [2, 4].into_iter().flat_map(|interval| (0..12).map(move |from| (interval, from)))
+            {
+                let (pose, mut clearance) = armed_slab();
+                clearance.solve_all(&mut swung(&pose, from), None);
+                if asleep {
+                    clearance.sleep();
+                } else {
+                    clearance.reset();
+                }
+                let mut without = clearance.clone();
+                for strand in &mut without.strands {
+                    strand.previous_probes.clear();
+                }
+                for frame in 0..2 * interval {
+                    let animated = swung(&pose, from + 8 + frame);
+                    // A frame a tick long, but for a slow one right after the gap.
+                    let span = if frame == 1 { f64::from(interval) } else { 1.0 };
+                    let ticks = 100.0 + if frame == 0 { 0.0 } else { f64::from(interval + frame - 1) };
+                    for clearance in [&mut clearance, &mut without] {
+                        let mut drawn = animated.clone();
+                        if frame == 0 {
+                            clearance.enter(&mut drawn, ticks, Some(interval), 3.0, false);
+                        } else {
+                            clearance.update(&mut drawn, ticks, span, Some(interval), SpringEntry::Seed);
+                        }
+                    }
+                    for (strand, without) in clearance.strands.iter().zip(&without.strands) {
+                        assert_eq!(
+                            strand.relief, without.relief,
+                            "asleep {asleep}, interval {interval}, from {from}, frame {frame}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A character back from past the far band, where nothing solves, forecasts a strand first solved after a slow
+    /// frame no motion from before it left: the garment has posed twice since, and the strand not once.
+    #[test]
+    fn a_return_from_the_far_band_leaves_no_strand_motion_from_before_it() {
+        let interval = 2;
+        for from in 0..12 {
+            let (pose, mut clearance) = armed_slab();
+            clearance.solve_all(&mut swung(&pose, from), None);
+            clearance.update(&mut swung(&pose, from + 7), 107.0, 7.0, None, SpringEntry::Seed);
+            let mut without = clearance.clone();
+            for strand in &mut without.strands {
+                strand.previous_probes.clear();
+            }
+            for (frame, (ticks, span)) in [(108.0, 1.0), (110.0, 2.0), (111.0, 1.0)].into_iter().enumerate() {
+                let animated = swung(&pose, from + 8 + frame as u32);
+                for clearance in [&mut clearance, &mut without] {
+                    clearance.update(&mut animated.clone(), ticks, span, Some(interval), SpringEntry::Seed);
+                }
+                for (strand, without) in clearance.strands.iter().zip(&without.strands) {
+                    assert_eq!(strand.relief, without.relief, "from {from}, frame {frame}");
+                }
+            }
+        }
     }
 
     /// The bounded search turns every strand bit for bit as the full search does (M6 J1d): on each tier's

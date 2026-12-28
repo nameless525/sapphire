@@ -942,6 +942,58 @@ fn base_replacement_refreshes_the_upper_layers_reordered_registers() {
     assert_eq!(upper_state(&player), Name::new("high"));
 }
 
+/// A whole-body move hides the layers below it, so what they start or end leaves its own decay alone.
+#[test]
+fn a_change_in_a_layer_a_move_hides_leaves_the_moves_decay_alone() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    let layers = format!(
+        r#"{OVER} (name: "reactions", plays: Reactions([(name: "nod", clip: "fall", weight: 1.0, restart: 9)])),
+        (name: "combat", plays: Combat((decay: 5, exit: 12, moves: [(move: "kick", clip: "run")]))),"#
+    );
+    let text = features(&layers).replace(
+        r#"(clip: "aim_high", at: 1.0)]))),
+            ]),"#,
+        r#"(clip: "aim_high", at: 1.0)]))),
+                (name: "high", plays: Clip(clip: "aim_high", looping: true)),
+            ], transitions: [(from: "aim", to: "high", when: "aim > 0.5", decay: 9)]),"#,
+    );
+    let binding = humanoid.bind(&feature_program(&text, Target::Presentation));
+    let start = 10;
+    let poses = |aims: Option<i32>, nods: Option<i32>| {
+        let mut player = GraphPlayer::new(Arc::clone(&binding), humanoid.pose(), 1);
+        let mut poses = Vec::new();
+        for frame in 0..start + 12 {
+            if aims == Some(frame) {
+                assert!(player.set_game_slot(Name::new("aim"), 1.0));
+            }
+            let count = u32::from(frame >= start) + u32::from(nods.is_some_and(|nod| frame >= nod));
+            let input = GraphInput {
+                combat: (frame >= start).then(|| CombatInput {
+                    name: Name::new("kick"),
+                    serial: 1,
+                    position: f64::from(frame - start),
+                }),
+                reaction: ReactionInput { name: Name::new("nod"), count },
+                ..walking(f64::from(frame), 1.5)
+            };
+            player.evaluate(&input, source.as_slice(), 0);
+            if frame >= start {
+                poses.push(transform_bits(player.pose().locals()));
+            }
+        }
+        (poses, upper_state(&player))
+    };
+    let (alone, aim) = poses(None, None);
+    assert_eq!(aim, Name::new("aim"));
+    for frame in start + 1..start + 5 {
+        let (aimed, high) = poses(Some(frame), None);
+        assert_eq!(high, Name::new("high"), "the hidden layer keeps its place");
+        assert!(aimed == alone, "a hidden layer's transition, frame {frame}");
+        assert!(poses(None, Some(frame)).0 == alone, "a hidden reaction's restart, frame {frame}");
+    }
+}
+
 #[test]
 fn move_events_follow_the_moves_actual_interval() {
     let humanoid = feature_humanoid();
@@ -974,6 +1026,28 @@ fn a_whole_lap_sends_each_named_event_once() {
             let held = player.drawn == Some(ticks);
             player.evaluate(&walking(ticks, 5.0), source.as_slice(), 0);
             let count = player.events().iter().filter(|event| event.name == Name::new("swish")).count();
+            assert_eq!(count, usize::from(ticks > 0.0 && !held), "tick {ticks}, synced {synced}");
+        }
+    }
+}
+
+/// A frame long enough for a whole cycle passes every plant in it, in a synced blend or not, wherever in the
+/// cycle it ends.
+#[test]
+fn a_whole_lap_sends_the_footstep_once() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    for synced in [false, true] {
+        let text = features(OVER).replace(
+            r#"(clip: "run", at: (0.0, 5.0))"#,
+            &format!(r#"(clip: "run", at: (0.0, 5.0), sync: {synced})"#),
+        );
+        let graph = humanoid.bind(&feature_program(&text, Target::Presentation));
+        let mut player = GraphPlayer::new(graph, humanoid.pose(), 1);
+        for ticks in [0.0, 30.0, 91.0, 91.0] {
+            let held = player.drawn == Some(ticks);
+            player.evaluate(&walking(ticks, 5.0), source.as_slice(), 0);
+            let count = player.events().iter().filter(|event| event.name == Name::new("footstep")).count();
             assert_eq!(count, usize::from(ticks > 0.0 && !held), "tick {ticks}, synced {synced}");
         }
     }
@@ -1071,6 +1145,44 @@ fn a_snapshot_says_each_layers_state_and_weights_and_every_parameter() {
     assert_eq!((label(layers[1].machine), label(layers[1].state)), (Some("upper"), Some("aim")));
     assert_eq!((label(Name::new("aim")), label(Name::new("speed"))), (Some("aim"), Some("speed")));
     assert_eq!(label(Name::new("height")), None);
+}
+
+/// A `Direction` parameter reads the same whichever way the character faces: across the yaw's seam, the
+/// controller's heading less its yaw is a whole turn off.
+#[test]
+fn a_direction_parameter_reads_the_same_across_the_yaw_seam() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    let text = features(OVER).replacen(r#"from: Game("aim")"#, "from: Locomotion(Direction)", 1);
+    let binding = humanoid.bind(&feature_program(&text, Target::Presentation));
+    // A little to the left of a character facing ahead, then of one facing just short of the seam.
+    for yaw in [0.0_f32, 3.0] {
+        let (sin, cos) = sapphire_math::det::sin_cos(yaw + 0.2);
+        let observed = body::MotionObservation {
+            velocity: Vec3::new(sin, 0.0, cos) * 1.5,
+            yaw,
+            grounded: true,
+            preparing_jump: false,
+            moving_jump_preparation: None,
+            jumped: false,
+            left_ground: false,
+            landed: false,
+            traversal: TraversalMode::None,
+            face: None,
+        };
+        let mut player = GraphPlayer::new(Arc::clone(&binding), humanoid.pose(), 1);
+        let input = GraphInput { locomotion: observed.legacy_input(), ..GraphInput::default() };
+        player.evaluate(&input, source.as_slice(), 0);
+        let mut snapshot = GraphSnapshot::new();
+        player.debug_snapshot(&mut snapshot);
+        // The graph's own parameter, and the controller's input under its own name.
+        for name in ["aim", "direction"] {
+            let read = snapshot.parameter(Name::new(name)).expect("it's listed").value;
+            assert!((read - 0.2).abs() < 1e-5, "{name} at yaw {yaw}: {read}");
+        }
+        let [low, high] = snapshot.layers()[1].weights() else { panic!("{snapshot:?}") };
+        assert!((low - 0.4).abs() < 1e-5 && (high - 0.6).abs() < 1e-5, "yaw {yaw}: {low}, {high}");
+    }
 }
 
 /// An override (M6 A9) is what the graph reads, from the next frame and on a frozen clock too, until it's

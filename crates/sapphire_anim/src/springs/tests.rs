@@ -125,9 +125,13 @@ struct Character {
 
 impl Character {
     fn new(rig: &CharacterRig, substeps: Substeps) -> Self {
+        Self::with_joints(rig, &joints(), substeps)
+    }
+
+    fn with_joints(rig: &CharacterRig, joints: &[Joint], substeps: Substeps) -> Self {
         let bytes = rig.to_cooked().expect("cooked");
         let rig = CharacterRig::read(&bytes).expect("a valid rig");
-        let skeleton_bytes = Skeleton::new(&joints()).to_cooked().expect("cooked");
+        let skeleton_bytes = Skeleton::new(joints).to_cooked().expect("cooked");
         let skeleton = Skeleton::read(&skeleton_bytes).expect("a valid skeleton");
         let pose = CharacterPose::new(skeleton, &[], &[], Vec::new());
         let mut springs = SpringBones::new(rig, &pose).expect("it has springs");
@@ -376,6 +380,28 @@ fn a_chain_with_no_gravity_rests_where_the_pose_puts_it() {
     }
     let tip = character.world_of(TIP);
     assert!(tip.abs_diff_eq(character.posed_tip(), 1e-5), "{tip} against {}", character.posed_tip());
+}
+
+/// A joint scaled to nothing at rest, as a file hides what hangs from it, has no space to point its tail
+/// in: it doesn't swing, and the rest of the character stays whole.
+#[test]
+fn a_joint_with_no_size_at_rest_does_not_swing() {
+    for scale in [[0.0; 3], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0]] {
+        // Under a first joint with no size nothing would be left to swing.
+        for &index in &STRAND[1..] {
+            let mut joints = joints();
+            joints[usize::from(index)].rest.scale = scale;
+            let mut character = Character::with_joints(&hair(), &joints, Substeps::Two);
+            for tick in 0..60 {
+                character.frame(sway, f64::from(tick));
+                let model = character.pose.model();
+                assert!(
+                    model.iter().all(|joint| joint.is_finite()),
+                    "joint {index} at {scale:?}, tick {tick}"
+                );
+            }
+        }
+    }
 }
 
 /// One sub-step a tick is VRM's own step at 60 Hz: checked against the specification's formula, written
@@ -1191,6 +1217,34 @@ fn grouped_sweeps_reject_misses_and_keep_boundary_contacts() {
     }
 }
 
+/// A group may be skipped only if every contact in it misses, however little of the path is left
+/// when it touches, and whether the collider moved this sub-step or already stands at its end.
+#[test]
+fn a_cleared_group_holds_no_contact_wherever_the_path_ends() {
+    let capsule = |x: f32| Placed { start: Vec3::new(x, -1.0, 0.0), axis: 2.0 * Vec3::Y, radius: 0.125 };
+    let now = capsule(0.0);
+    let from = Vec3::new(-1.0, 0.0, 0.05);
+    for (was, fixed) in [(now, false), (capsule(0.5), false), (capsule(0.5), true)] {
+        let sweep = Sweep {
+            ids: [0; 4],
+            was: Axes::of([was; 4]),
+            now: Axes::of([now; 4]),
+            radius: Vec4::splat(now.radius),
+        };
+        let start = if fixed { &now } else { &was };
+        let (mut cleared, mut touched) = (0, 0);
+        for step in 0..512 {
+            let to = Vec3::new(-1.0 + step as f32 / 256.0, 0.0, 0.05);
+            let clear = sweep.clear(from, to, 0.0, fixed);
+            let hit = contact(from, to, start, &now, 0.0).is_some();
+            assert!(!(clear && hit), "skipped a contact on the way to {to}, fixed {fixed}");
+            cleared += u32::from(clear);
+            touched += u32::from(hit);
+        }
+        assert!(cleared > 100 && touched > 100, "{cleared} cleared, {touched} touched");
+    }
+}
+
 /// A chain with a center doesn't swing when the center moves, as far as its tails are carried.
 #[test]
 fn a_center_carries_its_chain_along() {
@@ -1323,6 +1377,49 @@ fn a_new_version_with_another_collider_keeps_running() {
         new.frame(fast_pass, f64::from(tick));
     }
     assert!(new.world_of(TIP).is_finite());
+}
+
+/// A new version's tuning is its own, as its cloth and wind are: a party swap between kinds with one
+/// skeleton hands the motion over, not how the last kind's hair hangs.
+#[test]
+fn a_new_version_keeps_its_own_tuning() {
+    let mut old = Character::new(&hair(), Substeps::One);
+    for tick in 0..34 {
+        old.frame(strike, f64::from(tick));
+    }
+    let own = SpringTuning { root_inertia: 0.25, anchor_inertia: 0.5, swing_limit: 0.4, bend_limit: 0.2 };
+    let mut new = Character::new(&hair(), Substeps::One);
+    new.springs.set_tuning(own);
+    let (swing, bend, centers) = (new.springs.swing_cone, new.springs.bend_cone, new.springs.centers.clone());
+    new.springs.continue_from(&old.springs);
+    assert_eq!(new.springs.tails, old.springs.tails, "the motion carries over");
+    assert_eq!(new.springs.tuning, own);
+    assert!(new.springs.limited);
+    assert_eq!((new.springs.swing_cone, new.springs.bend_cone), (swing, bend));
+    assert_eq!(new.springs.centers, centers);
+}
+
+/// A new version whose chain is carried by another joint, or whose collider sits on another, settles: where the
+/// old one's was is no place to sweep the new one's from.
+#[test]
+fn a_new_version_carried_by_another_joint_settles() {
+    let sphere = ColliderShape::Sphere { offset: [0.0, 0.0, 5.0], radius: 0.01 };
+    let of = |joints: [u16; 3], center| CharacterRig {
+        colliders: joints.map(|joint| RigCollider { joint, shape: sphere }).into(),
+        ..rig(vec![Spring { center: Some(center), ..strand(0.5, 0.4, 0.1) }])
+    };
+    for (joints, center) in [([1, 2, 2], 2), ([1, 1, 2], 1)] {
+        let mut old = Character::new(&of([1, 2, 2], 1), Substeps::One);
+        for tick in 0..120 {
+            old.frame(still, f64::from(tick));
+        }
+        let mut new = Character::new(&of(joints, center), Substeps::One);
+        new.springs.continue_from(&old.springs);
+        assert_eq!(new.springs.anchors, old.springs.anchors, "the same joints, put to other uses");
+        assert!(new.frame(still, 120.0).entered, "colliders on {joints:?}, carried by {center}");
+        let moved = new.world_of(TIP).distance(old.world_of(TIP));
+        assert!(moved < 0.01, "a still character's hair moved {moved} m");
+    }
 }
 
 /// A tier change keeps a tail's place and its speed, so hair doesn't jump.
@@ -1595,6 +1692,34 @@ fn a_still_characters_hair_stirs_in_a_gust_and_rests_leaning_into_steady_air() {
     let work = character.springs.update(&mut character.pose, &frame);
     assert!(work.wrote_pose);
     assert_eq!(work.wind_chains, 0);
+}
+
+/// A joint in two chains swings for the first, so it leans by the first's response, and one that only ends a
+/// chain leans by the chain it swings for, whichever the rig lists first.
+#[test]
+fn a_joint_in_two_chains_leans_by_the_one_it_swings_for() {
+    let chain = |name: &str, joints: &[u16]| Spring {
+        name: name.into(),
+        joints: joints.iter().map(|&joint| spring_joint(joint, 0.5, 0.4, 0.0)).collect(),
+        ..strand(0.0, 0.0, 0.0)
+    };
+    let responses = [
+        WindResponse { chains: vec!["upper".into()], response: 0.6 },
+        WindResponse { chains: vec!["lower".into()], response: 0.2 },
+    ];
+    let leans = |chains: Vec<Spring>| {
+        let two = rig(chains);
+        let mut character = Character::new(&two, Substeps::Two);
+        leaning(&mut character, &two, &responses).expect("both are its chains");
+        character.springs.wind_responses.clone()
+    };
+    // The upper chain ends where the lower starts: 3 and 4 swing for the upper, 5 and 6 for the lower.
+    let (upper, lower) = (chain("upper", &[3, 4, 5]), chain("lower", &[5, 6, 7]));
+    assert_eq!(leans(vec![lower.clone(), upper.clone()]), [0.6, 0.6, 0.2, 0.2]);
+    assert_eq!(leans(vec![upper, lower]), [0.6, 0.6, 0.2, 0.2]);
+    // Both swing 5: the first listed has it.
+    let (upper, lower) = (chain("upper", &[3, 4, 5, 6]), chain("lower", &[5, 6, 7]));
+    assert_eq!(leans(vec![upper, lower]), [0.6, 0.6, 0.6, 0.2]);
 }
 
 /// Responses name chains: a name the rig gives several names all of them; a name it lacks, a chain named

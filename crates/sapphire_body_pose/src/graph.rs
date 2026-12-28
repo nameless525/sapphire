@@ -177,7 +177,8 @@ pub struct LocomotionInput {
     /// Metres a second over the ground.
     pub speed: f32,
     /// Which way, relative to where the character faces, in radians about +Y: 0 is straight ahead and
-    /// a quarter turn is toward +X, the character's left, as yaw turns.
+    /// a quarter turn is toward +X, the character's left, as yaw turns. It can be whole turns off: a
+    /// heading less a yaw isn't wrapped.
     pub direction: f32,
     /// Whether it's on the ground, not in the air.
     pub grounded: bool,
@@ -1834,6 +1835,9 @@ impl GraphPlayer {
                 shortest(&mut decay, change.decay);
             }
         }
+        // What a whole-body move hides changes with nothing to carry across, as the base does.
+        let first_shown =
+            self.graph.first_shown(self.layers.combat.map(|playing| playing.shown(&self.graph)));
         // Finish all upper transitions against the same program before adopting a pending edit.
         let mut changed_layer = false;
         for op in 0..self.graph.ops.len() {
@@ -1846,17 +1850,21 @@ impl GraphPlayer {
                 changed_layer = true;
                 let state = self.graph.leaf(change.to);
                 self.layers.layer_states[usize::from(layer.slot)] = LayerState { state, started: drawn };
-                shortest(&mut decay, change.decay);
+                if op >= first_shown {
+                    shortest(&mut decay, change.decay);
+                }
             }
         }
         if changed_layer && self.layers.combat.is_none() {
             self.adopt_replacement();
         }
         // Reactions: the first has nothing to fade in, but one starting over another jumps.
+        let reactions_shown =
+            self.graph.ops.iter().skip(first_shown).any(|op| matches!(op, LayerOp::Reactions));
         if input.reaction.count != self.layers.reaction_count {
             self.layers.reaction_count = input.reaction.count;
             if let Some(entry) = self.graph.reaction(input.reaction.name) {
-                if let Some(playing) = self.layers.reaction {
+                if let Some(playing) = self.layers.reaction.filter(|_| reactions_shown) {
                     shortest(&mut decay, self.graph.reactions[usize::from(playing.entry)].restart);
                 }
                 self.layers.reaction = Some(Reacting { entry, started: drawn });
@@ -1868,7 +1876,7 @@ impl GraphPlayer {
             let length = self.graph.clip(clips, entry.clip).map_or(0.0, clip_ticks);
             if input.ticks - playing.started >= length {
                 self.layers.reaction = None;
-                if entry.fade_out <= 0.0 {
+                if entry.fade_out <= 0.0 && reactions_shown {
                     shortest(&mut decay, entry.restart);
                 }
             }
@@ -2504,8 +2512,8 @@ impl GraphPlayer {
     /// began is judged up to and including its exit, so a plant on the hand-over tick fires once, and a plant still
     /// ahead in it that the state it went to already has behind it fires then, at the hand-over, if the state left
     /// would itself have passed it within the frame. **The limits:** a place the weights swing back past the clock,
-    /// faster than the clock moves, is passed again; a loop's place is passed only by a frame shorter than half its
-    /// cycle, so a hitch that long drops that plant (a landing's place doesn't wrap, and any frame passes it); only
+    /// faster than the clock moves, is passed again; a loop's place isn't passed by a frame from half its cycle to
+    /// a whole one, so such a hitch drops that plant (a landing's place doesn't wrap, and any frame passes it); only
     /// the base layer's exit is judged, so a machine layer's state left on a frame, or the base's left as a replaced
     /// graph comes in, judges nothing past its last frame; a state's first frame places its markers at its start by
     /// this frame's weights; and an unsynced heaviest sample keeps its clip's own window. A landing that gains speed
@@ -2616,6 +2624,8 @@ impl GraphPlayer {
                     }
                     continue;
                 }
+                // A whole cycle passes everything in it, wherever it ends.
+                let lap = reads == Reads::FullLoop;
                 // Deduplicate emission, never the next layer's or incoming state's history.
                 let passed = match &event.from {
                     EventFrom::Foot { foot, marker, .. } => {
@@ -2635,7 +2645,7 @@ impl GraphPlayer {
                             .peekable();
                         judged |= markers.peek().is_some();
                         match feet_at {
-                            None => markers.any(|tick| crossed(tick, from, to, reads.loops())),
+                            None => markers.any(|tick| lap || crossed(tick, from, to, reads.loops())),
                             Some(feet_at) => {
                                 let ahead = markers
                                     .map(|tick| (feet_at(*foot, *marker, tick), tick))
@@ -2648,7 +2658,7 @@ impl GraphPlayer {
                                 let before = std::mem::replace(&mut placed[layer][index], ahead);
                                 let was = std::mem::replace(&mut placed_in[layer][index], here);
                                 let before = place_before(before, was, here, (handed.get(), beyond[index]));
-                                passed_place(before, ahead, reads.loops())
+                                lap || passed_place(before, ahead, reads.loops())
                             }
                         }
                     }
@@ -2656,8 +2666,7 @@ impl GraphPlayer {
                         events.is_some_and(|weight| weight >= event.min_weight)
                             && clip.events.iter().any(|found| {
                                 let tick = f32::from(found.tick.to_native());
-                                found.name.as_str() == name
-                                    && (reads == Reads::FullLoop || crossed(tick, from, to, reads.loops()))
+                                found.name.as_str() == name && (lap || crossed(tick, from, to, reads.loops()))
                             })
                     }
                 };
@@ -3200,7 +3209,9 @@ impl Layers {
         for (register, value) in self.values.iter_mut().zip(&graph.parameters) {
             *register = match *value {
                 Value::Locomotion(L::Speed) => locomotion.speed,
-                Value::Locomotion(L::Direction) => locomotion.direction,
+                // Within half a turn, or a condition or blend on it would depend on where in the world
+                // the character faces.
+                Value::Locomotion(L::Direction) => sapphire_math::det::wrap_angle(locomotion.direction),
                 Value::Locomotion(L::Forward) => locomotion.speed * self.math.cos(locomotion.direction),
                 Value::Locomotion(L::SmoothedSpeed) => self.velocity.length(),
                 Value::Locomotion(L::SmoothedX) => self.velocity.x,
@@ -3545,8 +3556,8 @@ impl Layers {
     /// mid-cycle between gaits whose markers sit at different phases, and when the weights move the place forward or
     /// back, as long as the clock gains on it. A landing's foot that its shots start planted on reads a `Down` at
     /// tick 0, its touchdown. **The limits** are [`GraphPlayer::events`]': a place the weights swing back past the
-    /// clock, faster than the clock moves, is passed again; a loop's place is passed only by a frame shorter than
-    /// half its cycle, so a hitch that long drops that plant (a landing's place doesn't wrap, and any frame passes
+    /// clock, faster than the clock moves, is passed again; a loop's place isn't passed by a frame from half its
+    /// cycle to a whole one, so such a hitch drops that plant (a landing's place doesn't wrap, and any frame passes
     /// it); only the base layer's exit is judged, so a machine layer's state left on a frame, or the base's left as a
     /// replaced graph comes in, judges nothing past its last frame; a state's first frame places its markers at its
     /// start by this frame's weights; and an unsynced heaviest sample keeps its clip's own window. A landing that

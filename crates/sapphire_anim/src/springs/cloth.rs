@@ -320,7 +320,9 @@ impl SpringBones {
             scale: self.world.matrix3.x_axis.length(),
             fresh: true,
         }));
-        // Its rest lengths come from the pose at the next update.
+        // Its rest lengths come from the pose at the next update: the animation's, which one that hasn't moved
+        // since the last holds under what the chains drew.
+        self.rereads |= !self.targets_stale;
         self.targets_stale = true;
         Ok(())
     }

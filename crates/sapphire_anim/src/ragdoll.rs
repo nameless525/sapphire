@@ -390,8 +390,8 @@ struct Contact {
 /// only the room its pools had, so its first frame may grow them: make each character's with `new`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ragdoll {
-    /// The profile's bodies, for their joints and offsets, and its joints, with their anchors in the
-    /// model's units.
+    /// The profile's bodies, for their joints and offsets, their shapes in their joints' frames at rest, and
+    /// its joints, with their anchors in the bodies' own.
     profile: Vec<RagdollBody>,
     profile_joints: Vec<RagdollJoint>,
     bodies: Vec<Body>,
@@ -478,13 +478,21 @@ impl Ragdoll {
         let middle = |body: &RagdollBody| {
             model[usize::from(body.joint)].compose(&Frame::rigid(body.offset, body.turn)).position
         };
+        // A profile's shapes are in the model's units and a body's scale is its joint's, which a skeleton
+        // authored in centimetres scales: each shape goes into its joint's frame, where the scale undoes it.
+        // One within rounding of 1, as an exporter leaves, stays as it is, and so does the fall to the bit.
+        let in_joint = |body: &RagdollBody| {
+            let scale = model[usize::from(body.joint)].scale;
+            let undo = if scale.is_normal() && (scale - 1.0).abs() > 1e-5 { 1.0 / scale } else { 1.0 };
+            RagdollBody { shape: body.shape.scaled(undo), ..*body }
+        };
         let root = &profile.bodies[0];
         let (root_middle, half_width) = (
             middle(root),
             match root.shape {
                 BodyShape::Box { half_extents } => half_extents.x,
                 BodyShape::Capsule { radius, .. } => radius,
-            } * model[usize::from(root.joint)].scale,
+            },
         );
         let groups = profile
             .bodies
@@ -505,7 +513,7 @@ impl Ragdoll {
             .collect();
         let bodies = profile.bodies.len();
         Ok(Self {
-            profile: profile.bodies.clone(),
+            profile: profile.bodies.iter().map(in_joint).collect(),
             profile_joints: profile.joints.clone(),
             bodies: vec![rest_body; profile.bodies.len()],
             joints: profile
@@ -582,12 +590,7 @@ impl Ragdoll {
             let frame = self.place.compose(&self.model[joint]).compose(&offset);
             let was = placed_before.compose(&self.before[joint]).compose(&offset);
             let scale = frame.scale;
-            let shape = match profile.shape {
-                BodyShape::Capsule { half_height, radius } => {
-                    BodyShape::Capsule { half_height: half_height * scale, radius: radius * scale }
-                }
-                BodyShape::Box { half_extents } => BodyShape::Box { half_extents: half_extents * scale },
-            };
+            let shape = profile.shape.scaled(scale);
             let moving = seconds >= MIN_FRAME_SECONDS && seconds.is_finite();
             *body = Body {
                 position: frame.position,

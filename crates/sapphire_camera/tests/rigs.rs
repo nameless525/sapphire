@@ -248,6 +248,37 @@ fn a_spawn_heading_supersedes_a_pending_recenter_and_ignores_invalid_pairs() {
     }
 }
 
+/// A recentre asked for as a rig that owned the heading fades out still turns the view: only a rig that's on
+/// has a heading of its own to keep.
+#[test]
+fn a_recentre_asked_as_a_rig_fades_out_is_kept() {
+    let world = open_ground();
+    let facing = 2.0_f32;
+    let on_the_face = Moment { player_yaw: facing, ..Moment::climbing(Vec3::ZERO, Vec3::Z) };
+    let let_go = Moment { player_yaw: facing, ..Moment::alone(Vec3::ZERO) };
+    let locked = Moment { player_yaw: facing, ..Moment::against(Vec3::ZERO, Vec3::NEG_Z * 5.0) };
+    for (rig, on, off, stays_set) in [
+        (Rig::LockOn, locked, locked, false),
+        // One whose target or face went is as good as off, though it's still asked for.
+        (Rig::LockOn, locked, let_go, true),
+        (Rig::Climb, on_the_face, let_go, true),
+        (Rig::Glide, let_go, let_go, false),
+        (Rig::Swim, let_go, let_go, false),
+    ] {
+        let mut camera = director();
+        camera.set_rig(rig, true);
+        run(&mut camera, &world, 60, (0.0, 3.0), |_| on, |_, _, _| {});
+        camera.set_rig(rig, stays_set);
+        camera.look_from(-0.5, 0.2);
+        run(&mut camera, &world, 60, (3.0, 3.0 + 1.0 / 60.0), |_| off, |_, _, _| {});
+        assert!(camera.weight(rig) > 0.0, "{rig:?} is still fading out");
+        camera.recenter();
+        run(&mut camera, &world, 60, (3.1, 5.1), |_| off, |_, _, _| {});
+        let yaw = yaw_of(&camera.pose());
+        assert!(wrapped(yaw - facing).abs() < 0.05, "{rig:?}: {yaw} for {facing}");
+    }
+}
+
 /// Recentring turns the view behind the player and levels it, and any input ends it.
 #[test]
 fn recentring_turns_behind_the_player() {

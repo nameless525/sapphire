@@ -165,14 +165,14 @@ def sweep():
 def stomp():
     return Clip('stomp', 'Its right foot raised high and stamped down, the staff planted for balance.', 70, [
         at(0, GUARD),
-        at(26, GUARD, ease='Smooth', hips=(0.08, -0.04, -0.02), pelvis=(-6.0, -4.0, 6.0), spine=(-4.0, 0.0, -4.0),
+        at(23, GUARD, ease='Smooth', hips=(0.08, -0.04, -0.02), pelvis=(-6.0, -4.0, 6.0), spine=(-4.0, 0.0, -4.0),
            chest=(-4.0, 0.0, -2.0), head=(-14.0, 0.0, 0.0), right_foot=(-0.42, 0.2, 0.75, -14.0, -10.0),
            knees=(0.15, 0.3), grip=(-0.52, 1.8, 0.45), aim=norm((-0.08, 1.0, 0.04))),
-        at(30, ease='Out', right_foot=(-0.42, 0.24, 0.82, -14.0, -12.0), hips=(0.08, -0.02, -0.02)),
-        at(33, ease='In', dense=4, hips=(0.0, -0.3, 0.06), pelvis=(10.0, -8.0, 0.0), spine=(6.0, 0.0, 0.0),
+        at(27, ease='Out', dense=2, right_foot=(-0.42, 0.24, 0.82, -14.0, -12.0), hips=(0.08, -0.02, -0.02)),
+        at(30, ease='In', dense=4, hips=(0.0, -0.3, 0.06), pelvis=(10.0, -8.0, 0.0), spine=(6.0, 0.0, 0.0),
            chest=(6.0, 2.0, 0.0), head=(-14.0, 4.0, 0.0), right_foot=(-0.42, 0.3, 0.0, -14.0, 0.0),
            knees=(0.15, 0.15), grip=(-0.62, 1.5, 0.5)),
-        at(44, hips=(0.0, -0.32, 0.06)),
+        at(41, hips=(0.0, -0.32, 0.06)),
         at(70, GUARD, ease='Smooth', right_foot=(-0.42, 0.3, 0.0, -14.0, 0.0)),
     ])
 
@@ -189,6 +189,10 @@ def charge():
         at(0, GUARD),
         at(22, run, ease='Smooth', hips=(0.0, -0.32, 0.1), **feet(0.0)),
         at(28, run, ease='Out', hips=(0.0, -0.34, 0.06), **foot('left_foot', 0.0, forward=0.3)),
+        # The right foot picked up from behind for the first stride, the rest on its way to tick 31.
+        at(29, run, ease='Linear', root=(0.0, 0.05 * end), hips=(0.0, -0.2733, 0.1133),
+           **foot('left_foot', 0.0, forward=0.4833, lift=0.1167, pitch=-6.7),
+           **foot('right_foot', 0.0, forward=0.4333, lift=0.24, pitch=-14.0)),
     ]
     # Four long strides through the active ticks, a foot planted and the other in the air by turns.
     for i, tick in enumerate((31, 35, 39, 43)):

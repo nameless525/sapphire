@@ -6219,9 +6219,6 @@ pub struct MemoryTrim {
     pub resident_after: u64,
 }
 
-/// Review RC-1, through the asset server, the uploader and the scene: what a re-cook does to a
-/// posed character while the app runs. Hot reload and a live-link push land the same way, as a
-/// remount of the pack, and differ only in what tells the app to remount.
 /// The text of the last modified of `files`, if one reads.
 #[cfg(feature = "dev")]
 pub fn newest_text<'a>(files: impl Iterator<Item = &'a PathBuf>) -> Option<String> {
@@ -9703,6 +9700,49 @@ pub(crate) mod tests {
         let Stage { scene, content, renderer, gpu, .. } = &mut stage;
         scene.replace_graph_program(swing_graph(4), content, renderer, gpu).expect("nothing's landing");
         assert!(scene.graph_player().expect("playing").has_replacement());
+    }
+
+    /// The look-dev character's ragdoll is made for its skeleton's joints, so one of a version with a joint more
+    /// stands up without it, and its defeat plays as its graph has it.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_new_version_of_a_graph_character_lets_its_ragdoll_go() {
+        use sapphire_anim::ragdoll::{BodyShape, RagdollBody};
+        let mut stage = Stage::new();
+        stage.play_graph();
+        let driver = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
+        let hips = RagdollBody {
+            joint: 0,
+            shape: BodyShape::Box { half_extents: Vec3::splat(0.1) },
+            mass: 9.0,
+            offset: Vec3::ZERO,
+            turn: Quat::IDENTITY,
+        };
+        let profile = sapphire_anim::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
+        let ground = Arc::new(crate::ragdolls::RagdollBed::Floor.world());
+        let fall =
+            crate::ragdolls::RagdollDriver::new(&profile, driver.player.pose(), ground).expect("valid");
+        stage.scene.play_graph(driver, GraphShow::new(GraphScript::Defeat));
+        stage.scene.fall_on_defeat(fall);
+        stage.frame();
+        let joints = stage.joints();
+
+        // It lands before the script's defeat, which waits for a step.
+        stage.recook(0.0, 1);
+        for _ in 0..10_000 {
+            stage.content.update(&mut stage.renderer, &stage.gpu);
+            stage.scene.follow_content(&mut stage.content, &mut ());
+            if stage.joints() != joints {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(stage.joints(), joints + 1, "the new version landed");
+        for _ in 0..40 {
+            stage.frame();
+            assert_eq!(stage.scene.anim_stats().ragdolls, 0);
+        }
+        assert_eq!(stage.scene.ragdoll_slots_mut().held(), 0);
     }
 
     /// The pixels of `a` and `b` that differ by more than a little, and their center along x.

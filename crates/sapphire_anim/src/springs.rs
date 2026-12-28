@@ -776,6 +776,8 @@ struct Step {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Swing {
     joint: u16,
+    /// The rig's spring it swings for.
+    chain: u16,
     /// Toward its tail, in its own space at the pose: a unit vector.
     tail: Vec3,
     /// How far its tail is, at the scale of its own space.
@@ -1164,6 +1166,9 @@ pub struct SpringBones {
     torso_sides: Vec<f32>,
     /// Each swing's turn from its parent in the pose: what its stiffness pulls toward.
     targets: Vec<Quat>,
+    /// The joints the clearance turns that don't swing, as a chain's last whose tip is a joint, and their turns
+    /// in that pose, once it's read.
+    unswung: Vec<(usize, Option<Quat>)>,
     /// The anchors in the model's space, in the pose.
     model_anchors: Vec<Frame>,
     /// The anchors as the last frame had them, in the simulation's space, and as this frame does.
@@ -1200,6 +1205,8 @@ pub struct SpringBones {
     settling: bool,
     /// The pose moved while nothing was reading it.
     targets_stale: bool,
+    /// Whether that pose is the one it last wrote its chains into, for a sheet put on under a held pose.
+    rereads: bool,
     /// Sub-steps every tail has stayed still.
     still_for: u32,
     /// Everything has stopped, so an update has nothing to do.
@@ -1283,7 +1290,7 @@ impl SpringBones {
         let mut collider_lists: Vec<u16> = Vec::new();
         let mut centers: Vec<Center> = Vec::new();
         let mut center_joints: Vec<(u16, bool)> = Vec::new();
-        for spring in rig.springs.iter() {
+        for (chain, spring) in rig.springs.iter().enumerate() {
             let first = collider_lists.len();
             for group in spring.collider_groups.iter() {
                 let group = &rig.collider_groups[group.to_native() as usize];
@@ -1339,15 +1346,16 @@ impl SpringBones {
                 };
                 let Some(tail) = tail else { continue };
                 // In its own space, so the length carries its scale. A joint in two chains swings for
-                // the first, and one on top of its tail has nowhere to point.
+                // the first, and one on top of its tail, or with no size to undo, has nowhere to point.
                 let tail = own.inverse().transform_point3(tail);
                 let length = tail.length();
-                if length < 1e-6 || swings.iter().any(|swing| swing.joint == joint) {
+                if !length.is_finite() || length < 1e-6 || swings.iter().any(|swing| swing.joint == joint) {
                     continue;
                 }
                 let gravity = Vec3::from(entry.gravity_dir.map(|c| c.to_native()));
                 swings.push(Swing {
                     joint,
+                    chain: chain as u16,
                     tail: tail / length,
                     length,
                     hit_radius: entry.hit_radius.to_native(),
@@ -1490,6 +1498,7 @@ impl SpringBones {
             solved: vec![[Quat::IDENTITY; 2]; swing_count],
             torso_sides: vec![0.0; swing_count],
             targets: vec![Quat::IDENTITY; swing_count],
+            unswung: Vec::new(),
             model_anchors: vec![Frame::IDENTITY; anchor_count],
             anchors_was: vec![Frame::IDENTITY; anchor_count],
             anchors_now: vec![Frame::IDENTITY; anchor_count],
@@ -1513,6 +1522,7 @@ impl SpringBones {
             index: 0,
             settling: true,
             targets_stale: true,
+            rereads: false,
             still_for: 0,
             resting: false,
             clearance: None,
@@ -1553,6 +1563,15 @@ impl SpringBones {
     #[must_use]
     pub fn with_clearance(mut self, clearance: Option<HeroineClearance>) -> Self {
         self.clearance = clearance.map(|clearance| clearance.0);
+        self.unswung.clear();
+        if let Some(clearance) = &self.clearance {
+            let swings = |joint| self.swings.iter().any(|swing| usize::from(swing.joint) == joint);
+            while let Some((_, joint)) = clearance.protected_write(|joint| {
+                !swings(joint) && self.unswung.iter().all(|&(known, _)| known != joint)
+            }) {
+                self.unswung.push((joint, None));
+            }
+        }
         self.set_clearance_schedule(self.clearance_schedule);
         self.set_clearance_search(self.clearance_search);
         self
@@ -1628,8 +1647,12 @@ impl SpringBones {
 
     /// Solves the clothes' clearance every `interval` ticks from now on, on tick boundaries, holding
     /// what it last solved between; `Some(1)`, as it starts, solves on every update, and `None` holds
-    /// ([`ClearanceQuality::interval_at`]). A character with no clearance ignores it.
+    /// ([`ClearanceQuality::interval_at`]). A character with no clearance ignores it. One at rest that held
+    /// till now wakes, for its strands to solve on the pose it came to rest in.
     pub fn set_clearance_interval(&mut self, interval: Option<u32>) {
+        if self.clearance.is_some() && self.clearance_interval.is_none() && interval.is_some() {
+            self.wake();
+        }
         self.clearance_interval = interval;
     }
 
@@ -1746,7 +1769,8 @@ impl SpringBones {
 
     /// Takes over `other`'s motion for a new version of the character: its tails and clock, when it
     /// swings the same joints the same way. Otherwise this settles at its next update. Cloth carries
-    /// its iterations over; the sheets are this one's own ([`Self::set_cloth`]), set first.
+    /// its iterations over; the tuning and the sheets are this one's own ([`Self::set_tuning`],
+    /// [`Self::set_cloth`]), set first.
     pub fn continue_from(&mut self, other: &Self) {
         self.entry = other.entry;
         if let (Some(cloth), Some(old)) = (&mut self.cloth, &other.cloth) {
@@ -1755,8 +1779,9 @@ impl SpringBones {
         let same = self.layout == other.layout
             && self.steps == other.steps
             && self.anchors == other.anchors
-            && self.colliders.len() == other.colliders.len()
-            && self.centers.len() == other.centers.len();
+            // Where a collider or a center was is only a start for one on the same joint.
+            && self.colliders.iter().map(|c| c.anchor).eq(other.colliders.iter().map(|c| c.anchor))
+            && self.centers.iter().map(|c| (c.slot, c.whole)).eq(other.centers.iter().map(|c| (c.slot, c.whole)));
         if !same || other.settling {
             self.set_substeps(other.substeps);
             self.reset();
@@ -1780,7 +1805,6 @@ impl SpringBones {
         self.colliders_now.clone_from(&other.colliders_now);
         self.colliders_was.clone_from(&other.colliders_was);
         self.centers_was.clone_from(&other.centers_was);
-        self.set_tuning(other.tuning);
         self.world = other.world;
         if let Some(cloth) = &mut self.cloth {
             cloth.scale = Frame::of(&self.world).scale;
@@ -1892,15 +1916,18 @@ impl SpringBones {
         let torso_contact = torso_contact.clamp(0.0, 1.0);
         if !frame.active {
             self.sleep();
-            self.targets_stale |= frame.pose_moved;
+            self.leave_unread(frame);
             return SpringWork::default();
         }
         if !frame.world_from_model.is_finite() {
-            self.targets_stale |= frame.pose_moved;
+            self.leave_unread(frame);
             return SpringWork::default();
         }
         let read = frame.pose_moved || self.targets_stale;
         if read {
+            if self.rereads && !frame.pose_moved {
+                self.take_off(pose);
+            }
             self.read_pose(pose);
         }
         let world_moved = frame.world_from_model != self.world;
@@ -2055,10 +2082,31 @@ impl SpringBones {
         (ticks * f64::from(self.substeps.count())).floor() as i64
     }
 
+    /// Passes a frame by, its pose for the next update to read if it moved.
+    fn leave_unread(&mut self, frame: &SpringFrame) {
+        if frame.pose_moved {
+            self.targets_stale = true;
+            self.rereads = false;
+        }
+    }
+
+    /// Puts the chains in `pose` back as the animation had them, over what it drew.
+    fn take_off(&self, pose: &mut CharacterPose) {
+        let locals = pose.locals_mut();
+        for (swing, target) in self.swings.iter().zip(&self.targets) {
+            locals[usize::from(swing.joint)].rotation = *target;
+        }
+        self.lay_unswung(pose);
+        pose.finish();
+    }
+
     /// Takes what it reads from a pose nothing has written over.
     fn read_pose(&mut self, pose: &CharacterPose) {
         for (target, swing) in self.targets.iter_mut().zip(&self.swings) {
             *target = pose.locals()[usize::from(swing.joint)].rotation;
+        }
+        for (joint, turn) in &mut self.unswung {
+            *turn = Some(pose.locals()[*joint].rotation);
         }
         for (frame, &joint) in self.model_anchors.iter_mut().zip(&self.anchors) {
             *frame = if joint == NO_PARENT {
@@ -2072,6 +2120,7 @@ impl SpringBones {
             self.cloth = Some(cloth);
         }
         self.targets_stale = false;
+        self.rereads = false;
     }
 
     /// Where the pose and the character put the anchors this frame, moving the simulation's space
@@ -2164,10 +2213,7 @@ impl SpringBones {
             };
             self.slots[anchors + index] = Frame { rotation, position, scale };
         }
-        for (swing, target) in self.swings.iter().zip(&self.targets) {
-            pose.locals_mut()[usize::from(swing.joint)].rotation = *target;
-        }
-        pose.finish();
+        self.take_off(pose);
     }
 
     /// One sub-step, `between` of the way from the last frame's pose and place to this frame's.
@@ -2405,7 +2451,18 @@ impl SpringBones {
         for (swing, [before, last]) in self.swings.iter().zip(&self.solved) {
             locals[usize::from(swing.joint)].rotation = before.lerp(*last, along);
         }
+        self.lay_unswung(pose);
         pose.finish();
+    }
+
+    /// Puts the joints the clearance turns without a swing back as the animation had them, so that a held pose
+    /// takes each frame's turn and not every frame's.
+    fn lay_unswung(&self, pose: &mut CharacterPose) {
+        for &(joint, turn) in &self.unswung {
+            if let Some(turn) = turn {
+                pose.locals_mut()[joint].rotation = turn;
+            }
+        }
     }
 }
 

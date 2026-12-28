@@ -117,7 +117,7 @@ fn input_value(input: &GraphInput, read: LocomotionValue) -> f32 {
     let locomotion = &input.locomotion;
     match read {
         LocomotionValue::Speed => locomotion.speed,
-        LocomotionValue::Direction => locomotion.direction,
+        LocomotionValue::Direction => sapphire_math::det::wrap_angle(locomotion.direction),
         LocomotionValue::Grounded => f32::from(u8::from(locomotion.grounded)),
         LocomotionValue::Landed => f32::from(u8::from(locomotion.landed)),
         LocomotionValue::PreparingJump => f32::from(u8::from(locomotion.preparing_jump)),

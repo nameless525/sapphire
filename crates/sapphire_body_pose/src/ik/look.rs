@@ -393,7 +393,9 @@ impl LookAt {
                 let mut add = |targets: &[(u32, f32)], amount: f32| {
                     for &(target, weight) in targets {
                         if let Some(morph) = morphs.get_mut(target as usize) {
-                            *morph += amount * self.fade * weight;
+                            // The graph's eyes may be on the same morph. Together they stay within
+                            // full weight, as those do, or whatever past it a clip keyed.
+                            *morph = (*morph + amount * self.fade * weight).min(morph.max(1.0));
                         }
                     }
                 };

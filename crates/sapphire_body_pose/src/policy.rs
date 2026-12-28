@@ -79,7 +79,12 @@ impl AuthoredHeadLook {
         let [start, held, release, end] = self.source_ticks;
         let (serial, mut retained) = sample.map_or((None, 0.0), |(serial, position)| {
             let rise = smoothstep(start, held, position);
-            let fall = smoothstep(end, release, position);
+            // On one tick it's a hard step at it, and equal edges only rise.
+            let fall = if release == end {
+                1.0 - smoothstep(release, end, position)
+            } else {
+                smoothstep(end, release, position)
+            };
             (Some(serial), self.retained * rise * fall)
         });
         if let Some(last) = self.last.filter(|last| !cut && ticks >= last.ticks) {
@@ -274,6 +279,18 @@ mod tests {
         close(look.weight(13.0, Some((1, 16.0)), false), 0.18);
         close(look.weight(14.0, Some((1, 19.0)), false), 0.59);
         close(look.weight(15.0, Some((1, 22.0)), false), 1.0);
+    }
+
+    /// A release that starts and ends on one tick lets go at it, as a rise on one tick takes hold at it.
+    #[test]
+    fn a_head_look_released_on_one_tick_is_held_until_it() {
+        let mut look = AuthoredHeadLook { source_ticks: [7.0, 7.0, 16.0, 16.0], ..head_look() };
+        for (tick, (position, expected)) in
+            [(6.9, 1.0), (7.0, 0.18), (15.9, 0.18), (16.0, 1.0), (20.0, 1.0)].into_iter().enumerate()
+        {
+            let weight = look.weight(tick as f64, Some((1, position)), false);
+            assert!((weight - expected).abs() < 1e-5, "{weight} at {position}");
+        }
     }
 
     #[test]

@@ -423,9 +423,10 @@ pub(crate) struct TakeoverEye {
 }
 
 impl TakeoverEye {
-    /// Setting out from a clear eye, either the arm's or a checked exact shot's.
-    pub(crate) fn at(eye: Vec3) -> Self {
-        Self { eye, gap: Follow::new(Vec3::ZERO), last_place: eye, stuck_for: 0.0 }
+    /// Setting out from a clear eye, either the arm's or a checked exact shot's, whose place was `place`: an
+    /// exact shot's eye may still have been on its way.
+    pub(crate) fn at(eye: Vec3, place: Vec3) -> Self {
+        Self { eye, gap: Follow::new(Vec3::ZERO), last_place: place, stuck_for: 0.0 }
     }
 
     /// Whether the eye's on its place, which it needn't have been for a shot to be over.
@@ -612,7 +613,7 @@ mod tests {
         let anchor = Vec3::Z;
         let goal = Vec3::Z * 4.0;
         arm.resolve(&world, anchor, goal, &tuning, DT, true, &mut stats);
-        let mut shot = TakeoverEye::at(goal);
+        let mut shot = TakeoverEye::at(goal, goal);
         for _ in 0..10 {
             arm.resolve(&world, anchor, goal, &tuning, DT, false, &mut stats);
             shot.step(&arm, &world, goal, &tuning, DT, false, &mut stats);

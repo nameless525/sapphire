@@ -18,6 +18,8 @@ use crate::tuning::{CameraTuning, CameraTuningError, FollowTuning, FramingTuning
 const MAX_STEP: f32 = 3600.0;
 /// A weight this near its end is at its end, so a rig that's off costs nothing.
 const WEIGHT_SNAP: f32 = 1e-3;
+/// An exact shot's eye this near its place, in metres, is there.
+const EYE_OFF_SNAP: f32 = 1e-3;
 /// How far a goal may jump in a frame and still count as moving: past this, it changed hands, and
 /// ramping across the jump would add a lag that means nothing.
 const GOAL_JUMP: f32 = 0.5;
@@ -106,6 +108,61 @@ fn turned_toward(from: Vec3, to: Vec3, share: f32, turn: &mut f32) -> Vec3 {
     Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch)
 }
 
+/// The way round from a view to a shot, kept from frame to frame so that a blend between them never flips. The
+/// short way swaps sides as the two pass opposite each other, which part of the way over is a view flipping in a
+/// frame. So it goes on round the way it was going, any number of times, and takes the short way again at either
+/// end of the blend, as [`turned_toward`] does.
+#[derive(Clone, Copy, Debug, Default)]
+struct Way {
+    /// The last short turn from the view to the shot.
+    short: Option<Quat>,
+    /// The whole turns it makes on top of the short one, and what they go round.
+    laps: f32,
+    axis: Vec3,
+}
+
+impl Way {
+    /// `share` of the way from `from` to `to`.
+    fn between(&mut self, from: Quat, to: Quat, share: f32) -> Quat {
+        let turn = from.inverse() * to;
+        let short = if turn.w < 0.0 { -turn } else { turn };
+        let last = self.short.replace(short);
+        if !(SWAP_SHOWS..=1.0 - SWAP_SHOWS).contains(&share) {
+            self.laps = 0.0;
+        } else if last.is_some_and(|last| last.dot(short) < 0.0) {
+            // The short way swapped sides: a whole turn back the other way makes up for it.
+            let back = (-short.xyz()).normalize_or(Vec3::Y);
+            if self.laps > 0.0 && self.axis.dot(back) < 0.0 {
+                self.laps -= 1.0;
+            } else {
+                self.laps += 1.0;
+                self.axis = back;
+            }
+        }
+        if self.laps <= 0.0 {
+            return from.slerp(to, share);
+        }
+        // The laps' axis goes with the short turn's, so that the two agree when it next swaps. A short turn near
+        // nothing has an axis pointing anywhere, and hardly moves it.
+        let about = short.xyz();
+        let pull = about.length_squared().min(1.0);
+        let along = about * about.length() * about.dot(self.axis).signum();
+        self.axis = (self.axis * (1.0 - pull) + along).normalize_or(self.axis);
+        let laps = Quat::from_axis_angle(self.axis, std::f32::consts::TAU * self.laps * share);
+        (from * laps * Quat::IDENTITY.slerp(short, share)).normalize()
+    }
+}
+
+/// A takeover's shot coming in over the last one's, which still had some of the view.
+#[derive(Clone, Copy, Debug)]
+struct ShotFade {
+    from: CameraPose,
+    /// How far over to the new shot it is, 0 to 1, and how fast that's moving.
+    done: f32,
+    speed: f32,
+    way: Way,
+}
+
 /// How many besides its target a frame can ask the combat rig to keep in the shot.
 pub const MAX_BYSTANDERS: usize = 3;
 
@@ -168,7 +225,8 @@ const LEVEL_FACE: f32 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShotEye {
     /// The eye is exactly where the blend has it, walls or no walls: for a cutscene, whose author placed
-    /// each shot in a zone they can see. It casts nothing.
+    /// each shot in a zone they can see. It casts nothing. Taking over from a [`Self::Clear`] eye a wall holds
+    /// somewhere else, it comes from there over the blend's half-life.
     Exact,
     /// It keeps the collision's rule, stopping and sliding: for a cinematic, which plays wherever a fight
     /// happens to be.
@@ -293,10 +351,18 @@ pub struct CameraDirector {
     takeover: Option<CameraPose>,
     /// The takeover pose a fade-out blends from once the sequencer stops giving one.
     last_takeover: Option<CameraPose>,
+    /// The shot the view last blended with, and what a new takeover blends from while that has any of the view.
+    shown_takeover: Option<CameraPose>,
+    takeover_fade: Option<ShotFade>,
+    takeover_way: Way,
     /// The eye, from a takeover's first share of the view until it's back where the rigs have theirs.
     takeover_eye: Option<TakeoverEye>,
     /// Last unshaken exact eye. Switching to collision checks starts here if it fits.
     exact_eye: Option<Vec3>,
+    /// How far a takeover's eye is from where the blend has it, as a wall left it, and how fast that's changing
+    /// for an exact shot, which closes it.
+    eye_off: Vec3,
+    eye_off_speed: Vec3,
     /// This takeover's own terms, if it has any.
     takeover_terms: Option<TakeoverTerms>,
     /// Lands the takeover's eye at the next update, leaving the rigs where they are.
@@ -318,7 +384,7 @@ pub struct CameraDirector {
 struct Angle {
     /// Where it's heading, input and rigs together. A yaw isn't wrapped.
     heading: f32,
-    /// How much of that the rigs have turned.
+    /// How much of that the rigs have turned, since it was last [`rewrapped`](Self::rewrap).
     turned: f32,
     /// Where the rigs last asked it to go, while they ask.
     goal: Option<f32>,
@@ -385,15 +451,23 @@ impl Angle {
         self.goal = Some(goal);
     }
 
-    /// Keeps a yaw near zero by whole turns, which changes nothing it's used for.
+    /// Keeps a yaw near zero by whole turns, which changes nothing it's used for, and what the rigs have turned
+    /// of any angle near zero too.
     fn rewrap(&mut self) {
-        if self.heading.abs() < YAW_REWRAP {
-            return;
+        if self.heading.abs() >= YAW_REWRAP {
+            let by = wrap_angle(self.heading) - self.heading;
+            self.heading += by;
+            self.from_input.shift(by);
+            self.goal = self.goal.map(|goal| goal + by);
         }
-        let by = wrap_angle(self.heading) - self.heading;
-        self.heading += by;
-        self.from_input.shift(by);
-        self.goal = self.goal.map(|goal| goal + by);
+        // The rigs' part grows by itself, as they circle or as input holds an angle against them. Input's part
+        // takes up what it gives away, so the view stays where it is.
+        if self.turned.abs() >= YAW_REWRAP {
+            let by = -self.turned;
+            self.turned = 0.0;
+            self.from_rigs.shift(by);
+            self.from_input.shift(-by);
+        }
     }
 }
 
@@ -457,8 +531,13 @@ impl CameraDirector {
             shakes: ShakeStack::new(seed),
             takeover: None,
             last_takeover: None,
+            shown_takeover: None,
+            takeover_fade: None,
+            takeover_way: Way::default(),
             takeover_eye: None,
             exact_eye: None,
+            eye_off: Vec3::ZERO,
+            eye_off_speed: Vec3::ZERO,
             takeover_terms: None,
             takeover_cut_pending: false,
             last_frame: None,
@@ -517,12 +596,17 @@ impl CameraDirector {
     /// it, so the view they hand back to is current, but look and zoom input don't reach them: nobody's
     /// seeing what they'd turn, and it would turn the handing back. Shakes still apply on top. A shot
     /// requires a finite eye, a unit rotation and a field of view strictly between zero and pi.
-    /// An invalid shot leaves the current one in place.
+    /// An invalid shot leaves the current one in place. A shot given while the last takeover is still blending
+    /// out comes in over that one's, at the same half-life.
     ///
     /// [`Self::set_takeover_terms`] changes the half-life and takes the eye out of the collision's rule.
     pub fn set_takeover(&mut self, pose: Option<CameraPose>) {
         if pose.is_some_and(|pose| !pose.is_valid()) {
             return;
+        }
+        if pose.is_some() && self.takeover.is_none() {
+            self.takeover_fade =
+                self.shown_takeover.map(|from| ShotFade { from, done: 0.0, speed: 0.0, way: Way::default() });
         }
         self.wanted[Rig::Takeover as usize] = pose.is_some();
         self.takeover = pose;
@@ -547,7 +631,8 @@ impl CameraDirector {
         self.takeover_cut_pending = true;
     }
 
-    /// Asks the view to turn behind the player and level out: a stick click, say. Any look input ends it.
+    /// Asks the view to turn behind the player and level out: a stick click, say. Any look input ends it, and so
+    /// does a rig that turns the view itself coming on. One on its way out doesn't.
     pub fn recenter(&mut self) {
         self.recentering = true;
     }
@@ -728,6 +813,7 @@ impl CameraDirector {
         }
 
         self.yaw.rewrap();
+        self.pitch.rewrap();
         self.pose = pose;
         pose
     }
@@ -800,10 +886,19 @@ impl CameraDirector {
         Some(into.x.atan2(into.y))
     }
 
-    /// Moves each rig's weight toward on or off. Rigs that frame someone need someone to frame, and the climb's
-    /// rig a face.
+    /// Whether `rig` is on this frame: asked for, with what it frames there. Rigs that frame someone need someone
+    /// to frame, and the climb's rig a face. One that isn't may still be fading out.
+    fn is_on(&self, rig: Rig, frame: &Steady) -> bool {
+        let usable = match rig {
+            Rig::Takeover | Rig::Glide | Rig::Swim => true,
+            Rig::Climb => frame.face.is_some(),
+            Rig::Explore | Rig::Combat | Rig::LockOn => frame.target.is_some(),
+        };
+        self.wanted[rig as usize] && usable
+    }
+
+    /// Moves each rig's weight toward on or off ([`Self::is_on`]).
     fn step_weights(&mut self, frame: &Steady, dt: f32, snap: bool) {
-        let has_target = frame.target.is_some();
         if frame.face.is_some() {
             self.last_face = frame.face;
         }
@@ -814,16 +909,11 @@ impl CameraDirector {
             self.tuning.climb.blend_half_life,
             self.tuning.glide.blend_half_life,
             self.tuning.swim.blend_half_life,
-            self.takeover_terms.map_or(self.tuning.takeover.blend_half_life, |terms| terms.blend_half_life),
+            self.takeover_half_life(),
         ];
         for rig in [Rig::Combat, Rig::LockOn, Rig::Climb, Rig::Glide, Rig::Swim, Rig::Takeover] {
             let index = rig as usize;
-            let usable = match rig {
-                Rig::Takeover | Rig::Glide | Rig::Swim => true,
-                Rig::Climb => frame.face.is_some(),
-                Rig::Explore | Rig::Combat | Rig::LockOn => has_target,
-            };
-            let goal = if self.wanted[index] && usable { 1.0 } else { 0.0 };
+            let goal = if self.is_on(rig, frame) { 1.0 } else { 0.0 };
             if snap || half_lives[index] <= 0.0 {
                 self.weights[index] = goal;
                 self.weight_speeds[index] = 0.0;
@@ -844,13 +934,28 @@ impl CameraDirector {
     /// eye goes where the blend wants it by the collision's rule, until it's back where the rigs have theirs.
     fn step_takeover(&mut self, pose: &mut CameraPose, world: &PhysicsWorld, dt: f32, snap: bool) {
         let previous_exact = self.exact_eye.take();
+        if snap {
+            // A cut's new shot has no winding history with the last one.
+            self.takeover_way = Way::default();
+        }
+        let half_life = self.takeover_half_life();
+        if snap || half_life <= 0.0 {
+            self.eye_off = Vec3::ZERO;
+        }
         let takeover = self.weight(Rig::Takeover);
         let shot = self.takeover.or(self.last_takeover).filter(|_| takeover > 0.0);
+        let shot = shot.map(|shot| self.faded_shot(shot, dt, snap));
+        self.shown_takeover = shot;
         if takeover <= 0.0 && !self.wanted[Rig::Takeover as usize] && self.takeover_eye.is_none() {
             self.takeover_terms = None;
         }
-        if shot.is_none() && self.takeover_eye.is_none() {
-            return;
+        if shot.is_none() {
+            self.takeover_way = Way::default();
+            self.takeover_fade = None;
+            // An exact shot over before its eye arrived leaves the rest of the way to the collision's rule.
+            if self.takeover_eye.is_none() && self.eye_off == Vec3::ZERO {
+                return;
+            }
         }
         let mut goal = pose.eye;
         if let Some(shot) = shot {
@@ -858,15 +963,22 @@ impl CameraDirector {
                 goal = shot.eye;
                 pose.rotation = shot.rotation;
                 pose.fov_y = shot.fov_y;
+                self.takeover_way = Way::default();
             } else {
                 goal = goal.lerp(shot.eye, takeover);
-                pose.rotation = pose.rotation.slerp(shot.rotation, takeover);
+                pose.rotation = self.takeover_way.between(pose.rotation, shot.rotation, takeover);
                 pose.fov_y += (shot.fov_y - pose.fov_y) * takeover;
             }
         }
         if self.is_eye_exact() {
-            pose.eye = goal;
-            self.exact_eye = Some(goal);
+            if self.eye_off != Vec3::ZERO {
+                self.eye_off = damp(self.eye_off, Vec3::ZERO, &mut self.eye_off_speed, half_life, dt);
+                if self.eye_off.length() < EYE_OFF_SNAP {
+                    self.eye_off = Vec3::ZERO;
+                }
+            }
+            pose.eye = goal + self.eye_off;
+            self.exact_eye = Some(pose.eye);
             self.takeover_eye = None;
             return;
         }
@@ -875,13 +987,40 @@ impl CameraDirector {
                 .filter(|_| !snap)
                 .and_then(|at| self.arm.clear_of_everything(world, at, &mut self.stats))
                 .unwrap_or_else(|| self.arm.eye());
-            TakeoverEye::at(start)
+            TakeoverEye::at(start, start - self.eye_off)
         });
         pose.eye = eye.step(&self.arm, world, goal, &self.tuning.collision, dt, snap, &mut self.stats);
+        self.eye_off = pose.eye - goal;
+        self.eye_off_speed = Vec3::ZERO;
         if !self.wanted[Rig::Takeover as usize] && shot.is_none() && eye.is_there() {
             self.takeover_eye = None;
+            self.eye_off = Vec3::ZERO;
             self.takeover_terms = None;
         }
+    }
+
+    /// The takeover's `shot`, or the way to it from the last one's while that fades.
+    fn faded_shot(&mut self, shot: CameraPose, dt: f32, snap: bool) -> CameraPose {
+        let half_life = self.takeover_half_life();
+        let Some(fade) = self.takeover_fade.as_mut().filter(|_| !snap && half_life > 0.0) else {
+            self.takeover_fade = None;
+            return shot;
+        };
+        fade.done = damp(fade.done, 1.0, &mut fade.speed, half_life, dt).clamp(0.0, 1.0);
+        if 1.0 - fade.done < WEIGHT_SNAP {
+            self.takeover_fade = None;
+            return shot;
+        }
+        let share = fade.done * fade.done * (3.0 - 2.0 * fade.done);
+        CameraPose {
+            eye: fade.from.eye.lerp(shot.eye, share),
+            rotation: fade.way.between(fade.from.rotation, shot.rotation, share),
+            fov_y: fade.from.fov_y + (shot.fov_y - fade.from.fov_y) * share,
+        }
+    }
+
+    fn takeover_half_life(&self) -> f32 {
+        self.takeover_terms.map_or(self.tuning.takeover.blend_half_life, |terms| terms.blend_half_life)
     }
 
     /// Whether a takeover's share of the view has the eye out of the collision's rule.
@@ -1003,8 +1142,10 @@ impl CameraDirector {
         let limits = (look_tuning.pitch_min, look_tuning.pitch_max);
         self.pitch.heading = (self.pitch.heading + frame.look.y * (1.0 - lock_on)).clamp(limits.0, limits.1);
         self.step_lean(frame, lock_on, dt);
-        // A rig that owns the heading supersedes a manual recenter.
-        if frame.look != Vec2::ZERO || lock_on.max(climb).max(glide).max(swim) > 0.0 {
+        // A rig that owns the heading supersedes a manual recenter, and one fading out no longer does.
+        let owned =
+            [Rig::LockOn, Rig::Climb, Rig::Glide, Rig::Swim].iter().any(|&rig| self.is_on(rig, frame));
+        if frame.look != Vec2::ZERO || owned {
             self.recentering = false;
         }
         self.idle = if frame.look != Vec2::ZERO || explore < 1.0 { 0.0 } else { self.idle + dt };
@@ -1339,5 +1480,31 @@ mod tests {
         let forward = looking(Vec3::ZERO, Vec3::Z, Vec3::Z, Some(Vec3::Z), 0.5, &mut turn);
         assert!(forward.z > 0.99);
         assert_eq!(turn, 0.0);
+    }
+
+    /// The rigs turn a view one way for as long as a fight circles, with nothing from input: an hour of it is
+    /// thousands of radians, where a step of the view would no longer be the size it was.
+    #[test]
+    fn an_angle_the_rigs_turn_for_an_hour_moves_as_evenly_as_a_new_one() {
+        const DT: f32 = 1.0 / 60.0;
+        let look = CameraTuning::default_tuning().look;
+        let mut angle = Angle::new(0.0);
+        let mut last = 0.0;
+        let mut turn = |angle: &mut Angle| {
+            let pull = Pull { full_turn: 1.0, turn: 1.0, rate: 1.0, held: true };
+            angle.steer(pull, look.max_turn_rate, DT, false, (f32::NEG_INFINITY, f32::INFINITY));
+            let value = angle.follow(&look, DT, false);
+            let step = wrap_angle(value - last);
+            last = value;
+            angle.rewrap();
+            step
+        };
+        for _ in 0..216_000 {
+            turn(&mut angle);
+        }
+        for _ in 0..600 {
+            let step = turn(&mut angle);
+            assert!((step - DT).abs() < 5e-5, "{step} rad in a frame for {DT}: {angle:?}");
+        }
     }
 }

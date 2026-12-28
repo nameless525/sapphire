@@ -1283,6 +1283,16 @@ impl FightShow {
         self.slow_motion = handles;
     }
 
+    /// Takes the fight's scales off the scene's world clock and the world's sounds, until a step is next followed.
+    fn let_go_of_slow_motion(&mut self, scene: &mut Scene) {
+        for (_, handle) in std::mem::take(&mut self.slow_motion).into_iter().flatten() {
+            scene.world_clock_mut().0.pop_scale(handle);
+        }
+        if let Some(cues) = &mut self.cues {
+            cues.let_go_of_slow_motion();
+        }
+    }
+
     /// Gives the character each party member's mesh (`--party`): at startup, and after GPU device loss or
     /// a tier change, when whoever's on the field stays there.
     pub fn set_party_meshes(
@@ -1488,20 +1498,22 @@ impl FightShow {
     }
 
     fn show_timeline(&mut self, show: TimelineShow) {
-        if show.player().camera_terms().is_none()
-            && let Some(previous) = &self.timeline
+        // A camera of the new one's then comes in over the last one's shot, on its own blend.
+        if let Some(previous) = &self.timeline
             && let Some(director) = self.arena.as_mut().and_then(|arena| arena.director_mut())
         {
             previous.set_shot(director, None);
         }
         self.timeline_generation = self.timeline_generation.wrapping_add(1);
         self.draws_latest = show.holds_simulation() || self.trips.holds_simulation();
-        self.timeline = Some(show);
-        self.timeline_unready = None;
         // Its first shot lands on its own focus: the plane the last timeline held is no shot of this one's to
         // ease from. Not a cut of the player's, which would also snap the camera's blend in and drop temporal
-        // AA's history.
-        self.focus = FocusFollow::default();
+        // AA's history. With no camera it has no shot, and the last focus fades with the view's blend back.
+        if show.player().camera_terms().is_some() {
+            self.focus = FocusFollow::default();
+        }
+        self.timeline = Some(show);
+        self.timeline_unready = None;
     }
 
     /// Holds each timeline by asset and verifies its gameplay digest. From then on a run the simulation
@@ -1622,6 +1634,11 @@ impl FightShow {
     /// goes on by itself.
     fn present_timeline(&mut self, scene: &mut Scene, alpha: f32) {
         self.sample_timeline(alpha);
+        // No step comes to end a slow motion the cutscene began in, which would slow the wind and the sounds
+        // all through it.
+        if self.plays_cutscene() {
+            self.let_go_of_slow_motion(scene);
+        }
         let weight = self.arena.as_deref().map_or(0.0, ArenaActors::takeover_weight);
         let Some(show) = &mut self.timeline else {
             // A shot's focus fades with the blend back to the gameplay camera.
@@ -2778,6 +2795,11 @@ impl SceneShow for FightShow {
                 arena.present(scene.world_mut(), alpha, aspect);
             }
             self.camera_time = started.elapsed();
+            // The last shot's focus fades with the view, whose share for this frame the director has only now: one
+            // it cut home from would leave its blur a frame behind.
+            if self.timeline.as_ref().is_none_or(|show| show.player().shot().is_none()) {
+                self.frame_focus = self.focus.follow(None, arena.takeover_weight(), 0.0, |_| None);
+            }
             // What the swimmers did on the water since the last presented frame: rings, a wake, splashes (M6 W5).
             arena.mark_water(scene, alpha);
         }
@@ -3041,9 +3063,7 @@ impl Fight {
 
     fn retire_run(&mut self, scene: &mut Scene) {
         self.show.impact = None;
-        for (_, handle) in std::mem::take(&mut self.show.slow_motion).into_iter().flatten() {
-            scene.world_clock_mut().0.pop_scale(handle);
-        }
+        self.show.let_go_of_slow_motion(scene);
     }
 
     fn prepare_impact_presentation(
@@ -3682,6 +3702,10 @@ impl SceneShow for Fight {
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
+        // No step comes to end a slow motion a conversation opened in, which would last as long as the player reads.
+        if self.dialogue.is_open() {
+            self.show.let_go_of_slow_motion(scene);
+        }
         self.show.present(scene, alpha, aspect);
         if let Some(combat) = &self.combat {
             combat.draw_views_with(&DrawnBlades { show: &self.show, scene });

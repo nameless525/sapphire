@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Moment, director, eye_overlaps, ground_with, open_ground};
-use sapphire_camera::{CameraFrame, CameraPose, ShotEye, TakeoverTerms};
+use sapphire_camera::{CameraDirector, CameraFrame, CameraPose, ShotEye, TakeoverTerms};
 use sapphire_math::{Quat, Vec2, Vec3};
 use sapphire_physics::Shape;
 
@@ -360,4 +360,203 @@ fn enabling_collision_keeps_a_clear_shot_across_a_wall_and_frees_an_embedded_one
             assert_eq!(pose.eye, shot.eye);
         }
     }
+}
+
+/// A cinematic's eye held by a wall, short of its shot on the other side, as a cutscene that goes through walls
+/// takes over. With the cutscene over again while the eye's still on its way, the view goes home as smoothly.
+#[test]
+fn an_exact_shot_over_a_held_eye_eases_from_where_the_eye_was() {
+    let wall = (Shape::Box { half_extents: Vec3::new(0.5, 40.0, 60.0) }, Vec3::new(-1.5, 0.0, 0.0));
+    let world = ground_with(&[wall]);
+    // A cut in goes at once, and so does the way back from one.
+    for (blend_half_life, ends_after, most) in [(0.1, 200, 1.5), (0.1, 3, 1.5), (0.0, 200, f32::INFINITY)] {
+        let mut camera = director();
+        camera.update(&alone(), &world);
+        camera.set_takeover_terms(TakeoverTerms { eye: ShotEye::Clear, blend_half_life: 0.0 });
+        camera.set_takeover(Some(shot_at(Vec3::new(3.0, 2.0, 0.0))));
+        camera.cut_takeover();
+        camera.update(&alone(), &world);
+        let across = shot_at(Vec3::new(-8.0, 2.0, 0.0));
+        camera.set_takeover(Some(across));
+        let mut last = camera.update(&alone(), &world).eye;
+        assert!(last.distance(across.eye) > 7.0, "the wall holds it: {last}");
+
+        camera.set_takeover(None);
+        camera.set_takeover_terms(TakeoverTerms { eye: ShotEye::Exact, blend_half_life });
+        let next = shot_at(Vec3::new(-8.0, 3.0, 1.0));
+        camera.set_takeover(Some(next));
+        for frame in 0..400 {
+            if frame == ends_after {
+                assert!(ends_after < 100 || camera.pose().eye == next.eye, "it gets there: {last}");
+                camera.set_takeover(None);
+            }
+            let eye = camera.update(&alone(), &world).eye;
+            assert!(
+                eye.distance(last) < most,
+                "{} m at frame {frame} of {blend_half_life}",
+                eye.distance(last)
+            );
+            last = eye;
+            if frame == 0 && blend_half_life == 0.0 {
+                assert_eq!(eye, next.eye);
+            }
+        }
+        let mut plain = director();
+        let mut home = plain.update(&alone(), &world);
+        for _ in 0..400 {
+            home = plain.update(&alone(), &world);
+        }
+        assert!(last.distance(home.eye) < 0.02, "home: {last} for {}", home.eye);
+    }
+}
+
+/// A cutscene skipped a frame or two after it took over from a cinematic that was handing back, whose eye a wall
+/// had held far from its shot: none of the view is left to blend, and the eye still has most of the way to go.
+#[test]
+fn a_brief_exact_shot_over_a_held_eye_doesnt_drop_it_home() {
+    let wall = (Shape::Box { half_extents: Vec3::new(0.5, 40.0, 60.0) }, Vec3::new(-1.5, 0.0, 0.0));
+    let world = ground_with(&[wall]);
+    for shown in 1..4 {
+        let mut camera = director();
+        let home = camera.update(&alone(), &world).eye;
+        camera.set_takeover_terms(TakeoverTerms { eye: ShotEye::Clear, blend_half_life: 0.05 });
+        camera.set_takeover(Some(shot_at(Vec3::new(-8.0, 2.0, 0.0))));
+        camera.cut();
+        camera.update(&alone(), &world);
+        let across = shot_at(Vec3::new(8.0, 2.0, 6.0));
+        camera.set_takeover(Some(across));
+        let mut last = camera.update(&alone(), &world).eye;
+        assert!(last.x < -2.0, "the wall holds it: {last}");
+        camera.set_takeover(None);
+        for _ in 0..4 {
+            last = camera.update(&alone(), &world).eye;
+        }
+        camera.set_takeover_terms(TakeoverTerms { eye: ShotEye::Exact, blend_half_life: 0.3 });
+        camera.set_takeover(Some(across));
+        for frame in 0..400 {
+            if frame == shown {
+                camera.set_takeover(None);
+            }
+            let eye = camera.update(&alone(), &world).eye;
+            assert!(eye.distance(last) < 3.0, "{} m at frame {frame} of {shown}", eye.distance(last));
+            last = eye;
+        }
+        assert!(last.distance(home) < 0.02, "home: {last} for {home}");
+    }
+}
+
+/// Such an eye, still on its way when the next shot's a cinematic's again, goes on from there.
+#[test]
+fn a_clear_shot_after_an_exact_one_whose_eye_was_on_its_way_doesnt_jump() {
+    let wall = (Shape::Box { half_extents: Vec3::new(0.5, 40.0, 60.0) }, Vec3::new(-1.5, 0.0, 0.0));
+    let world = ground_with(&[wall]);
+    let mut camera = director();
+    let clear = TakeoverTerms { eye: ShotEye::Clear, ..EXACT };
+    camera.set_takeover_terms(clear);
+    camera.set_takeover(Some(shot_at(Vec3::new(3.0, 2.0, 0.0))));
+    camera.cut();
+    camera.update(&alone(), &world);
+    let across = shot_at(Vec3::new(-8.0, 2.0, 0.0));
+    camera.set_takeover(Some(across));
+    camera.update(&alone(), &world);
+    camera.set_takeover_terms(EXACT);
+    let mut last = camera.pose().eye;
+    while last.x > -3.0 {
+        last = camera.update(&alone(), &world).eye;
+    }
+    assert!(last.distance(across.eye) > 2.0, "past the wall, and not there yet: {last}");
+    camera.set_takeover_terms(clear);
+    for frame in 0..120 {
+        let eye = camera.update(&alone(), &world).eye;
+        assert!(eye.distance(last) < 1.5, "{} m at frame {frame}", eye.distance(last));
+        last = eye;
+    }
+    assert!(last.distance(across.eye) < 1e-3, "it gets there: {last}");
+}
+
+/// The most the view moves and turns in one frame of `frames`, each a look input to give it.
+fn most_moved(camera: &mut CameraDirector, frames: impl Iterator<Item = Vec2>) -> (f32, f32) {
+    let world = open_ground();
+    let mut last = camera.pose();
+    frames.fold((0.0, 0.0), |(moved, turned): (f32, f32), look| {
+        let pose = camera.update(&CameraFrame { look, ..alone() }, &world);
+        let most =
+            (moved.max(pose.eye.distance(last.eye)), turned.max(last.rotation.angle_between(pose.rotation)));
+        last = pose;
+        most
+    })
+}
+
+/// A second shot while the first is still blending out: an ultimate's cinematic right after another's.
+#[test]
+fn a_new_takeover_comes_in_over_the_one_blending_out() {
+    let mut camera = director();
+    camera.update(&alone(), &open_ground());
+    camera.set_takeover_terms(EXACT);
+    camera.set_takeover(Some(shot_at(Vec3::new(8.0, 2.0, 0.0))));
+    most_moved(&mut camera, [Vec2::ZERO; 120].into_iter());
+    camera.set_takeover(None);
+    most_moved(&mut camera, [Vec2::ZERO; 5].into_iter());
+    let next = CameraPose { rotation: Quat::from_rotation_y(-1.2), ..shot_at(Vec3::new(-8.0, 2.0, 0.0)) };
+    camera.set_takeover(Some(next));
+    let (moved, turned) = most_moved(&mut camera, [Vec2::ZERO; 120].into_iter());
+    assert!(moved < 2.0 && turned < 0.3, "{moved} m and {turned} rad in a frame");
+    assert_eq!(camera.pose(), next);
+}
+
+/// A shot that faces the player, handing back as a thumb turns the view past opposite to it.
+#[test]
+fn a_blend_out_past_opposite_keeps_going_round_the_same_way() {
+    let mut camera = director();
+    camera.look_from(-0.15, 0.2);
+    camera.update(&alone(), &open_ground());
+    camera.set_takeover_terms(EXACT);
+    let facing = Quat::from_rotation_y(std::f32::consts::PI);
+    camera.set_takeover(Some(CameraPose { rotation: facing, ..shot_at(Vec3::new(0.0, 1.5, 3.0)) }));
+    most_moved(&mut camera, [Vec2::ZERO; 120].into_iter());
+    camera.set_takeover(None);
+    let (_, turned) = most_moved(&mut camera, [Vec2::X * 0.03; 120].into_iter());
+    // A blend this quick turns half way round at up to 0.45 rad a frame.
+    assert!(turned < 0.6, "the view turned {turned} rad in a frame");
+}
+
+/// A shot that looks up a little, handing back as a flick takes the view right round and past it again: with the
+/// two alike once more, the way between them still has a whole turn in it.
+#[test]
+fn a_blend_out_past_a_whole_turn_keeps_going_round_the_same_way() {
+    let mut camera = director();
+    camera.look_from(2.8, 0.2);
+    camera.update(&alone(), &open_ground());
+    camera.set_takeover_terms(TakeoverTerms { blend_half_life: 0.4, ..EXACT });
+    let shot = CameraPose { rotation: Quat::from_rotation_x(0.3), ..shot_at(Vec3::new(0.0, 1.5, 3.0)) };
+    camera.set_takeover(Some(shot));
+    most_moved(&mut camera, [Vec2::ZERO; 240].into_iter());
+    camera.set_takeover(None);
+    let (_, turned) = most_moved(&mut camera, [Vec2::X * 0.15; 240].into_iter());
+    // The whole turn unwinds at up to 0.2 rad a frame, over the flick's own 0.15.
+    assert!(turned < 0.4, "the view turned {turned} rad in a frame");
+}
+
+/// A cut between shots while the blend in is still going, the first having turned past opposite the view.
+#[test]
+fn a_cut_during_the_blend_takes_the_short_way_to_the_new_shot() {
+    let world = open_ground();
+    let blended = |cut_from: Option<[f32; 2]>| {
+        let mut camera = director();
+        let home = camera.update(&alone(), &world).rotation;
+        let turned = |yaw: f32| CameraPose {
+            rotation: (home * Quat::from_rotation_y(yaw)).normalize(),
+            ..shot_at(Vec3::new(3.0, 2.0, 0.0))
+        };
+        camera.set_takeover_terms(EXACT);
+        for frame in 0..8 {
+            let yaw = cut_from.map_or(-1.7, |[first, then]| if frame < 4 { first } else { then });
+            camera.set_takeover(Some(turned(yaw)));
+            camera.update(&alone(), &world);
+        }
+        camera.set_takeover(Some(turned(-1.7)));
+        camera.cut_takeover();
+        camera.update(&alone(), &world)
+    };
+    assert_eq!(blended(Some([2.9, 3.4])), blended(None));
 }

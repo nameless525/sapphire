@@ -722,10 +722,10 @@ impl Root {
         self.previous_position.lerp(self.position, alpha)
     }
 
-    /// `alpha` of the way from the step before to the latest. The simulation's yaw is unwrapped, so
-    /// this never sweeps the long way round.
+    /// `alpha` of the way from the step before to the latest, the short way round: a yaw turns less than half
+    /// a circle a step, but climbing sets it to its face's own, whole turns from what it was.
     fn yaw(&self, alpha: f32) -> f32 {
-        self.previous_yaw + (self.yaw - self.previous_yaw) * alpha
+        self.previous_yaw + sapphire_math::det::wrap_angle(self.yaw - self.previous_yaw) * alpha
     }
 
     /// Where its entity draws, `alpha` of the way from the step before to the latest.
@@ -1026,7 +1026,8 @@ const TRAVERSAL_RIGS: [Rig; 3] = [Rig::Climb, Rig::Glide, Rig::Swim];
 /// `sapphire_camera`'s director as the arena runs it (M2 G5), and what the frame's clock and input
 /// have given it since its last frame.
 struct ArenaCamera {
-    /// The authored scene spawn, prepared with the arena and retained across fight worlds.
+    /// How the player faces where the run on the stage starts: at the authored spawn, until a run starts
+    /// elsewhere, as one from a save's checkpoint does.
     spawn_yaw: f32,
     director: CameraDirector,
     dt: f32,
@@ -1056,6 +1057,15 @@ impl ArenaCamera {
         self.director.cut();
         self.director.reset_shakes(CAMERA_SEED);
         self.discard_input();
+    }
+
+    /// Takes how the player faces as a run starts, `yaw`. Returns whether that's another way than the last did.
+    fn start_facing(&mut self, yaw: f32) -> bool {
+        let turned = sapphire_math::det::wrap_angle(yaw - self.spawn_yaw).abs() > 1e-3;
+        if turned {
+            self.spawn_yaw = yaw;
+        }
+        turned
     }
 
     fn discard_input(&mut self) {
@@ -1911,6 +1921,8 @@ impl ArenaActors {
         let started_over = self
             .followed_run
             .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
+        // The stage's first run or another's place taken, and nobody's turned yet.
+        let starts = (started_over || self.followed_run.is_none()) && run.2 == 0;
         // The latest step's cues, heard once: following again with no step between hears nothing new.
         let stepped = self.followed_run != Some(run);
         self.followed_run = Some(run);
@@ -2005,7 +2017,9 @@ impl ArenaActors {
             .and_then(|set| set.find(ULTIMATE))
             .map_or(0, |(_, ultimate)| ultimate.cost());
         if let Some(camera) = &mut self.camera {
-            if started_over {
+            let faces = self.seen[0].filter(|_| starts).map(|player| player.yaw);
+            let turned = faces.is_some_and(|yaw| camera.start_facing(yaw));
+            if started_over || turned {
                 camera.start_over();
             } else if player_teleported {
                 camera.director.cut();
@@ -2305,6 +2319,28 @@ mod tests {
         assert_eq!(traversal_rig(TraversalMode::Diving), Some(Rig::Swim), "a dive keeps the swim's rig");
     }
 
+    /// Climbing sets a yaw to its face's own, whole turns from what it was. Someone who ran on at three quarters of a
+    /// turn and grabs the face ahead already looks its way, so they're drawn still, not once round between the steps;
+    /// and a corner past south is drawn as the small turn it is.
+    #[test]
+    fn a_yaw_whole_turns_away_is_drawn_the_short_way() {
+        use std::f32::consts::PI;
+        let ahead = |root: &Root, alpha: f32| root.transform(alpha).transform_vector3(Vec3::Z);
+        let turned = |from: f32, to: f32| {
+            let mut root = Root::standing(Vec3::ZERO, from);
+            root.advance(Vec3::ZERO, to);
+            root
+        };
+        let grab = turned(1.5 * PI, -0.5 * PI);
+        let corner = turned(PI - 0.03, 0.03 - PI);
+        for alpha in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let way = ahead(&grab, alpha);
+            assert!(way.abs_diff_eq(Vec3::NEG_X, 1e-5), "the grab at {alpha}: {way}");
+            let way = ahead(&corner, alpha);
+            assert!(way.z < -0.999, "the corner at {alpha}: {way}");
+        }
+    }
+
     /// `course-swim` played headless on the runner's scenarios, the course's zone built by code (M6 A19).
     fn course_swim() -> sapphire_gameplay::replay::Player {
         use sapphire_gameplay::replay::{Player, Replay, Scenario};
@@ -2419,6 +2455,26 @@ mod tests {
             assert!(actors.swim_events().events().is_empty());
             actors.present(&mut world, 1.0, Some(16.0 / 9.0));
             assert!((actors.heading().unwrap() - yaw).cos() > 0.99);
+        }
+    }
+
+    /// A run from a save's checkpoint starts where the checkpoint is and as it faces, which needn't be as the
+    /// zone's own start does: the first run on the stage, and one that takes another's place.
+    #[test]
+    fn a_run_from_a_checkpoint_opens_behind_the_player_as_they_face() {
+        let run = |yaw: f32| {
+            let mut sim = Simulation::new(Default::default());
+            let player = sim.spawn(sapphire_gameplay::ActorSpawn { yaw, ..Default::default() }).unwrap();
+            (sim, player)
+        };
+        let (mut actors, mut world, ..) = fight();
+        for yaw in [0.5 * std::f32::consts::PI, -0.5 * std::f32::consts::PI, std::f32::consts::PI] {
+            let (sim, player) = run(yaw);
+            actors.follow(&sim, &[player]);
+            actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
+            actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+            let heading = actors.heading().unwrap();
+            assert!((heading - yaw).cos() > 0.99, "it looks along {heading}, and they face {yaw}");
         }
     }
 

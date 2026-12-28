@@ -51,6 +51,18 @@ pub enum BodyShape {
     },
 }
 
+impl BodyShape {
+    /// The shape, `scale` times the size.
+    pub(crate) fn scaled(self, scale: f32) -> Self {
+        match self {
+            Self::Capsule { half_height, radius } => {
+                Self::Capsule { half_height: half_height * scale, radius: radius * scale }
+            }
+            Self::Box { half_extents } => Self::Box { half_extents: half_extents * scale },
+        }
+    }
+}
+
 /// A rigid body on a bone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RagdollBody {

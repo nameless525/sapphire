@@ -761,6 +761,24 @@ fn a_party_of_kinds_names_each_member() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The character screen names who the HUD does, the member on the field, whose mesh its showcase draws: the
+/// heroine with a party of one kind.
+#[test]
+fn the_character_screen_names_the_member_on_the_field() {
+    let mut walk = Walk::new(assets(), "en", false, SIZES[0], Device::Keyboard);
+    walk.menus.open(CHARACTER);
+    for (on_field, said) in [(None, "Wanderer"), (Some("character-name-aster"), "Aster"), (None, "Wanderer")]
+    {
+        walk.menus.model_mut::<CharacterModel>(CHARACTER).unwrap().follow_name(on_field);
+        walk.settle();
+        walk.check(CHARACTER, false);
+        let tree = walk.tree(CHARACTER);
+        let name = tree.strings().find(|(node, _)| *node == "name").expect("text").1;
+        assert_eq!(name, said, "{on_field:?} on the field");
+    }
+    assert!(walk.wrong.is_empty(), "{}", walk.wrong.join("\n"));
+}
+
 /// A cutscene's every line shows on the HUD with its speaker, as the table says it, in both languages and under
 /// pseudo-localization, at every aspect (M3 Q4): low on the screen, clear of its edges, in at most two lines,
 /// and gone when nothing's said.

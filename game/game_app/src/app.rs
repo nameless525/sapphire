@@ -206,13 +206,7 @@ impl App for GameApp {
     }
 
     fn event(&mut self, platform: &mut Platform, event: &Event) -> AppControl {
-        // Keep device membership current while suspended, but never queue a background press
-        // for the first frame back. The app still handles window and lifecycle events below.
-        if (!self.suspended
-            || matches!(
-                event,
-                Event::Gamepad { event: GamepadEvent::Added { .. } | GamepadEvent::Removed, .. }
-            ))
+        if (!self.suspended || heard_suspended(event))
             && let Some(show) = self.show_mut()
         {
             show.handle_event(event);
@@ -833,6 +827,16 @@ enum Duty {
     TrimMemory,
 }
 
+/// Whether the show hears `event` while suspended: which pads there are, and the window's size, which Android sends
+/// on the way back before the app is in the foreground. Never a press, which would wait for the first frame back.
+fn heard_suspended(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Gamepad { event: GamepadEvent::Added { .. } | GamepadEvent::Removed, .. }
+            | Event::Window { event: WindowEvent::Resized { .. }, .. }
+    )
+}
+
 /// What `event` asks of the app, in order. Going down, the pause comes before the writes, so what's kept is
 /// what the player comes back to, and the writes before the audio falls silent and the window goes, so a
 /// process the OS kills there has lost nothing kept. Coming back, the pause's screen is what's drawn first:
@@ -1138,6 +1142,20 @@ mod tests {
         for between in [LifecycleEvent::DidEnterBackground, LifecycleEvent::WillEnterForeground] {
             assert_eq!(duties(between), [], "{between:?}");
         }
+    }
+
+    /// Android sends the window's new size on the way back, before the app is in the foreground: a phone folded
+    /// meanwhile. A finger's place is a share of that size, so the bindings need it.
+    #[test]
+    fn a_suspended_show_still_hears_of_pads_and_of_its_size() {
+        use sapphire_platform::{GamepadId, Timestamp, WindowId};
+        let timestamp = Timestamp::from_nanos(0);
+        let window = |event| Event::Window { timestamp, window: WindowId::from_raw(1), event };
+        let pad = |event| Event::Gamepad { timestamp, gamepad: GamepadId::from_raw(1), event };
+        assert!(heard_suspended(&pad(GamepadEvent::Removed)));
+        assert!(heard_suspended(&window(WindowEvent::Resized { width: 700, height: 840 })));
+        assert!(!heard_suspended(&window(WindowEvent::FocusLost)));
+        assert!(!heard_suspended(&Event::Quit { timestamp }));
     }
 
     /// A memory warning trims, and does nothing else: no pause, no write, nothing stops drawing (M6 X2). Whether

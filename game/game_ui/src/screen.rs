@@ -6,6 +6,8 @@
 //! Every screen on the stack draws, the bottom first, and only the top one takes input. What input means is
 //! the caller's: this reads no device and no clock.
 
+use std::ops::Range;
+
 use bevy_reflect::PartialReflect;
 use sapphire_assets::font::Font;
 use sapphire_assets::ui::{UiDocument, UiModel};
@@ -414,14 +416,15 @@ impl ScreenStack {
     /// [`Self::draw`], drawing none of the screens under the one at `from` (M6 W18: a screen shown alone),
     /// though every one is laid out, so their state goes on as if they were drawn.
     pub fn draw_from(&mut self, from: usize, size: (u32, u32), list: &mut UiDrawList) {
-        self.draw_layer(from, size, list, None);
+        self.draw_layer(from..usize::MAX, size, list, None);
     }
 
     /// Append a layer on its own clock and metrics. Where another stack already started this frame,
-    /// borrow its language and glyph allocator so the renderer gets one coherent page batch.
+    /// borrow its language and glyph allocator so the renderer gets one coherent page batch. Every screen is
+    /// laid out, and those in `range` are drawn: [`Self::draw_rest`] draws the ones past it.
     pub(crate) fn draw_layer(
         &mut self,
-        from: usize,
+        range: Range<usize>,
         size: (u32, u32),
         list: &mut UiDrawList,
         owner: Option<&mut Self>,
@@ -463,13 +466,23 @@ impl ScreenStack {
         }
         // What a screen's opaque backdrop covers shows nowhere (M6 F7): the screens under the topmost one whose
         // root covers the frame aren't drawn. Laid out all the same, so their state goes on as if they were.
-        let first = covered(&self.screens).max(from).min(self.screens.len());
-        for screen in &mut self.screens[..first] {
-            screen.drawn = false;
+        let first = covered(&self.screens).max(range.start);
+        for (index, screen) in self.screens.iter_mut().enumerate() {
+            screen.drawn = index >= first;
+            if screen.drawn && index < range.end {
+                screen.tree.draw(fonts, &self.atlas, list);
+            }
         }
-        for screen in &mut self.screens[first..] {
-            screen.drawn = true;
-            screen.tree.draw(fonts, &self.atlas, list);
+    }
+
+    /// Writes the screens from the one at `from`, which this frame's [`Self::draw_layer`] laid out and left, over
+    /// what's gone into `list` since.
+    pub(crate) fn draw_rest(&mut self, from: usize, size: (u32, u32), list: &mut UiDrawList) {
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
+        for screen in self.screens.iter_mut().skip(from).filter(|screen| screen.drawn) {
+            screen.tree.draw(&mut self.fonts, &self.atlas, list);
         }
     }
 

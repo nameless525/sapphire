@@ -70,6 +70,22 @@ pub fn sheet(side: u32, spacing: f32) -> Held {
     Held::mesh(&vertices, &triangles).unwrap()
 }
 
+/// A box as a mesh.
+pub fn mesh_box([x, y, z]: [f32; 3]) -> Held {
+    let corners: Vec<[f32; 3]> = (0..8)
+        .map(|i| {
+            [
+                if i & 1 == 0 { -x } else { x },
+                if i & 2 == 0 { -y } else { y },
+                if i & 4 == 0 { -z } else { z },
+            ]
+        })
+        .collect();
+    let sides = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+    let triangles: Vec<[u32; 3]> = sides.iter().flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]]).collect();
+    Held::mesh(&corners, &triangles).unwrap()
+}
+
 /// A flat height field at height 0 of its own space, from its corner at the origin.
 pub fn flat(side: u32, spacing: f32) -> Held {
     let field =

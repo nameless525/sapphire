@@ -194,8 +194,6 @@ size_t StepMemory(const SjWorldConfig &config, const PhysicsSettings &settings)
 
 // ---- Layers: what stands still and what moves
 
-enum : BroadPhaseLayer::Type { cTreeStatic = 0, cTreeMoving = 1, cTreeCount = 2 };
-
 struct Layers final : public BroadPhaseLayerInterface, public ObjectVsBroadPhaseLayerFilter, public ObjectLayerPairFilter
 {
     bool IsStatic(ObjectLayer layer) const { return groups == nullptr ? layer == cLayerStatic : layer >= groups->first_static; }

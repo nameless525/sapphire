@@ -9,13 +9,16 @@
 #include "solver.h"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/PhysicsUpdateContext.h>
 
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <tuple>
 #include <utility>
 
 using namespace JPH;
@@ -67,6 +70,8 @@ bool IsValid(const SjSolid &solid)
 constexpr uint32 cEveryGroup = ~uint32(0);
 // How near a body is to one that changes when it may lie on it: more than the 2 cm Jolt finds contacts over.
 constexpr float cNear = 0.05f;
+// How far off a static a body's middle is held.
+constexpr float cOff = 1.0e-3f;
 
 // A body that slides over a surface of triangles catches on the seams: the shortest way out of the next triangle may be
 // back over its edge. So a triangle that's met on its face goes first, and one met elsewhere counts only if the corners
@@ -88,10 +93,12 @@ struct Seams
 class Smooth final : public CollideShapeCollector
 {
 public:
-    Smooth(CollideShapeCollector &to, Seams &seams, const Shape &on, Mat44Arg at) :
+    Smooth(CollideShapeCollector &to, Seams &seams, const Shape &body, Mat44Arg body_at, const Shape &on, Mat44Arg at) :
         CollideShapeCollector(to),
         mTo(to),
         mSeams(seams),
+        mBody(static_cast<const ConvexShape &>(body)),
+        mBodyAt(body_at),
         mField(on.GetSubType() == EShapeSubType::User1 ? static_cast<const Field *>(&on) : nullptr),
         mToField(at.InversedRotationTranslation())
     {
@@ -101,16 +108,29 @@ public:
     {
         const CollideShapeResult::Face &face = hit.mShape2Face;
         Vec3 normal = face.size() < 3 ? Vec3::sZero() : (face[1] - face[0]).Cross(face[2] - face[0]);
-        // Within a degree of its face, or a sliver with none.
         float product = normal.Length() * hit.mPenetrationAxis.Length();
-        if (product < 1.0e-12f || -normal.Dot(hit.mPenetrationAxis) > 0.999848f * product)
-            Pass(hit);
-        else
+        // How far it pushes the body toward the front, as a cosine. A sliver has none.
+        float front = product < 1.0e-12f ? 1.0f : -normal.Dot(hit.mPenetrationAxis) / product;
+        if (front > 0.999848f) // within a degree of its face
         {
-            if (mLater == Seams::cMaxLater)
-                Flush();
-            mSeams.later[mLater++] = hit;
+            Pass(hit);
+            return;
         }
+        if (front < cSideways)
+        {
+            normal = normal.Normalized();
+            CollideShapeResult out = OutTheFront(hit, normal);
+            if (IsThrough(face, normal, out))
+            {
+                Pass(out);
+                return;
+            }
+        }
+        if (front < -cSideways)
+            return;
+        if (mLater == Seams::cMaxLater)
+            Flush();
+        mSeams.later[mLater++] = hit;
     }
 
     // What was met elsewhere than on its face.
@@ -149,7 +169,7 @@ public:
             return;
         }
         Deepest deepest(to);
-        Smooth smooth(deepest, *reinterpret_cast<Seams *>(uintptr_t(a.GetUserData())), *b.GetShape(), at_b);
+        Smooth smooth(deepest, *reinterpret_cast<Seams *>(uintptr_t(a.GetUserData())), *a.GetShape(), at_a, *b.GetShape(), at_b);
         settings.mActiveEdgeMode = EActiveEdgeMode::CollideWithAll;
         CollisionDispatch::sCollideShapeVsShape(a.GetShape(), b.GetShape(), Vec3::sOne(), Vec3::sOne(), at_a, at_b, SubShapeIDCreator(), SubShapeIDCreator(), settings, smooth, filter);
         smooth.Flush();
@@ -157,6 +177,38 @@ public:
 
 private:
     static constexpr float cSame = 1.0e-4f; // m between two corners that are one
+    static constexpr float cSideways = 0.1f;
+
+    // A body that's part way through a surface is still in front of it by its middle (Solids::HoldUp). Of one triangle
+    // the shortest way out may be past its edge, into the next, or back through it, and two triangles would hold the body
+    // between them. The one it went through, which is where the line from its middle to its deepest point crosses the
+    // surface, pushes it out the front, and none pushes it back. A body that only leans on a triangle's edge has gone
+    // through none.
+    bool IsThrough(const CollideShapeResult::Face &face, Vec3Arg normal, const CollideShapeResult &out) const
+    {
+        Vec3 middle = mBodyAt.GetTranslation();
+        float over = normal.Dot(middle - face[0]);
+        if (over < 0.0f || out.mPenetrationDepth <= 0.0f)
+            return false;
+        Vec3 crossing = middle + over / (over + out.mPenetrationDepth) * (out.mContactPointOn1 - middle);
+        for (uint i = 0; i < face.size(); ++i)
+            if (normal.Cross(face[(i + 1) % face.size()] - face[i]).Dot(crossing - face[i]) < 0.0f)
+                return false;
+        return true;
+    }
+
+    CollideShapeResult OutTheFront(const CollideShapeResult &hit, Vec3Arg normal) const
+    {
+        ConvexShape::SupportBuffer buffer;
+        const ConvexShape::Support *support = mBody.GetSupportFunction(ConvexShape::ESupportMode::IncludeConvexRadius, buffer, Vec3::sOne());
+        CollideShapeResult out = hit;
+        out.mPenetrationAxis = -normal;
+        out.mContactPointOn1 = mBodyAt * support->GetSupport(mBodyAt.Multiply3x3Transposed(-normal));
+        out.mPenetrationDepth = normal.Dot(hit.mShape2Face[0] - out.mContactPointOn1);
+        out.mContactPointOn2 = out.mContactPointOn1 + out.mPenetrationDepth * normal;
+        out.mShape1Face.clear(); // so that its deepest point is where they touch
+        return out;
+    }
 
     bool IsKnown(Vec3Arg corner) const
     {
@@ -206,10 +258,37 @@ private:
 
     CollideShapeCollector &mTo;
     Seams &mSeams;
+    const ConvexShape &mBody;
+    Mat44 mBodyAt;
     const Field *mField; // what it's met on, if that's one
     Mat44 mToField;
     uint mCorners = 0;
     uint mLater = 0;
+};
+
+// The first static that a ball meets on its way and doesn't already leave.
+class First final : public CastShapeCollector
+{
+public:
+    explicit First(Vec3Arg way) : mWay(way) { }
+
+    void AddHit(const ShapeCastResult &hit) override
+    {
+        if (hit.mPenetrationAxis.Dot(mWay) <= 0.0f)
+            return;
+        // In an order of its own, since the trees' isn't the same every time.
+        auto order = [](const ShapeCastResult &of) { return std::make_tuple(of.GetEarlyOutFraction(), of.mBodyID2, of.mSubShapeID2.GetValue()); };
+        if (!mFound || order(hit) < order(mHit))
+            mHit = hit;
+        mFound = true;
+    }
+
+    const ShapeCastResult *Get() const { return mFound ? &mHit : nullptr; }
+
+private:
+    Vec3 mWay;
+    ShapeCastResult mHit;
+    bool mFound = false;
 };
 
 struct Solid
@@ -218,6 +297,7 @@ struct Solid
 
     Body *body = nullptr;
     Placed shape;
+    RVec3 was = RVec3::sZero(); // where the last step left it
     SjSolid from = {}; // for the state's bytes, but for the pose, which is Jolt's
     bool in = false;
     bool taken = false; // out since the last step
@@ -338,6 +418,7 @@ public:
             mBodies.InvalidateContactCache(body.GetID());
         solid.from = from;
         solid.from.pose = {};
+        solid.was = RVec3(from.pose.position[0], from.pose.position[1], from.pose.position[2]);
         solid.in = true;
         solid.untold = true;
         Add(body, RVec3(from.pose.position[0], from.pose.position[1], from.pose.position[2]), Turn(from.pose.rotation),
@@ -421,7 +502,10 @@ public:
         for (Solid &solid : mSolids)
         {
             solid.taken = false;
+            if (!solid.in || !solid.body->IsDynamic())
+                continue;
             solid.untold |= solid.body->IsActive();
+            HoldUp(solid);
         }
     }
 
@@ -463,6 +547,37 @@ private:
         }
         mBodies.SetPositionAndRotation(body.GetID(), position, rotation, EActivation::DontActivate);
         mBodies.AddBody(body.GetID(), activation);
+    }
+
+    // Jolt turns a body and then sweeps it as it's turned. So one that lands on an end at speed may turn its other end
+    // through a mesh or a thin wall, and its middle follows, past which a triangle no longer pushes it back. So the middle,
+    // as a ball half as thick as the body, goes no further than the first static on the way.
+    void HoldUp(Solid &solid)
+    {
+        Body &body = *solid.body;
+        RVec3 now = body.GetPosition();
+        Vec3 way(now - solid.was);
+        if (way == Vec3::sZero())
+            return;
+        SphereShape ball(0.5f * body.GetShape()->GetInnerRadius());
+        ball.SetEmbedded();
+        ShapeCastSettings settings;
+        settings.mActiveEdgeMovementDirection = way;
+        settings.mReturnDeepestPoint = true; // for the way out of what it's in from the start
+        First first(way);
+        ObjectLayer layer = body.GetObjectLayer();
+        mSystem.GetNarrowPhaseQueryNoLock().CastShape(RShapeCast(&ball, Vec3::sOne(), RMat44::sTranslation(solid.was), way), settings, solid.was, first,
+            SpecifiedBroadPhaseLayerFilter(BroadPhaseLayer(cTreeStatic)), mSystem.GetDefaultLayerFilter(layer));
+        if (const ShapeCastResult *hit = first.Get())
+        {
+            Vec3 into = hit->mPenetrationAxis.NormalizedOr(Vec3::sZero());
+            // A little off it, or rounding could put it past the surface it begins the next step on. Back along its way,
+            // which is known to be clear: straight off the surface there may be another.
+            now = solid.was + max(0.0f, hit->mFraction - cOff / max(into.Dot(way), 1.0e-12f)) * way;
+            mBodies.SetPosition(body.GetID(), now, EActivation::DontActivate);
+            body.SetLinearVelocity(body.GetLinearVelocity() - max(0.0f, into.Dot(body.GetLinearVelocity())) * into);
+        }
+        solid.was = now;
     }
 
     // Jolt wakes nothing when a body goes or moves by hand, and its own search for what's in a box goes by its tree's

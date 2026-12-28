@@ -398,6 +398,63 @@ fn a_wide_solid_slides_over_a_fine_mesh() {
     }
 }
 
+/// A plank that leans on a kerb lies still, on a mesh as on a box.
+#[test]
+fn a_plank_on_a_kerb_lies_still() {
+    let (slab, under) = ground();
+    for (long, thick, high) in [(2.0, 0.05, 0.25), (3.0, 0.1, 0.3), (2.0, 0.03, 0.15), (1.0, 0.03, 0.12)] {
+        let size = [1.0, high as f32 / 2.0, 3.0];
+        for kerb in [Held::convex(SHAPE_BOX, size).unwrap(), mesh_box(size)] {
+            let beside = place([1.0, high as f32 / 2.0, 0.0]);
+            let solids = Solids::new(1, &[(&slab, under, GROUND), (&kerb, beside, GROUND)]);
+            for share in [0.05, 0.27, 0.54, 0.81] {
+                // Its lower end is on the ground, and it passes over the kerb's edge, which is over the origin.
+                let before = share * long;
+                let sine: f64 = high / (long + before);
+                let cosine = (1.0 - sine * sine).sqrt();
+                let half = ((1.0 + cosine) / 2.0).sqrt();
+                let over = thick + 0.005;
+                let mut pose = at(-before * cosine - over * sine, high - before * sine + over * cosine, 0.0);
+                pose.rotation = [0.0, 0.0, (sine / (2.0 * half)) as f32, half as f32];
+                let plank = falling(SHAPE_BOX, [long as f32, thick as f32, 0.4], pose);
+                assert_eq!(solids.put(0, &plank), Status::OK);
+                for step in 0..300 {
+                    solids.world.step();
+                    let Some(now) = solids.moved().first().copied() else { break };
+                    let off =
+                        (0..3).map(|i| (now.pose.position[i] - pose.position[i]).abs()).fold(0.0, f64::max);
+                    assert!(off < 0.03, "{long} m on {high} m, {before} before it: {off} off at {step}");
+                }
+                assert_eq!(solids.take(0), Status::OK);
+            }
+        }
+    }
+}
+
+/// Jolt turns a body before it sweeps it. A barrel or a plate that lands on one end at 60 m/s turns the other through a
+/// sheet in one step, and its middle would follow.
+#[test]
+fn what_lands_on_one_end_does_not_turn_through_a_sheet() {
+    let corner = place([-80.0, 0.0, -80.0]);
+    for (ground, under) in [(sheet(16, 10.0), place([0.0; 3])), (flat(32, 5.0), corner)] {
+        let solids = Solids::new(1, &[(&ground, under, GROUND)]);
+        let mut random = Random(5);
+        for turn in 0..400 {
+            let (shape, size) = [(SHAPE_CAPSULE, [0.2, 0.1, 0.0]), (SHAPE_BOX, [0.5, 0.05, 0.5])][turn % 2];
+            let mut pose = at(random.between(-6.0, 6.0), random.between(0.8, 2.8), random.between(-6.0, 6.0));
+            pose.rotation = random.rotation();
+            assert_eq!(solids.put(0, &falling(shape, size, pose)), Status::OK);
+            assert_eq!(solids.push(0, [0.0, -600.0, 0.0], pose.position), Status::OK);
+            for step in 0..120 {
+                solids.world.step();
+                let low = solids.moved().first().map_or(1.0, height);
+                assert!(low > 0.0, "{size:?} from {pose:?} is at {low} after {step} steps");
+            }
+            assert_eq!(solids.take(0), Status::OK);
+        }
+    }
+}
+
 /// Jolt's trees have room for a few bodies between two steps, and end the process past it.
 #[test]
 fn any_number_come_and_go_without_a_step() {

@@ -6,6 +6,7 @@
 #include "bridge.h"
 
 #include <Jolt/Core/StreamOut.h>
+#include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
@@ -33,6 +34,8 @@ constexpr float cMaxAngular = 0.25f * JPH::JPH_PI * 60.0f;
 
 // The layer of a body that stands still or moves, in a world whose bodies have no groups.
 enum : JPH::ObjectLayer { cLayerStatic = 0, cLayerMoving = 1 };
+// Jolt's trees, one for the bodies that stand still.
+enum : JPH::BroadPhaseLayer::Type { cTreeStatic = 0, cTreeMoving = 1, cTreeCount = 2 };
 
 // The groups of a world's bodies, where they have any. A body's place here is its layer.
 struct GroupTable

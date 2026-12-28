@@ -1,4 +1,4 @@
-// The forest recipe's zone (docs/m6-handoff.md "A forest", M6 G8): a small wood on its own terrain.
+// The forest recipe's zone (docs/how-to-add.md "A forest", M6 G8): a small wood on its own terrain.
 (
     type: "sapphire::zone::ZoneDocument",
     version: 2,

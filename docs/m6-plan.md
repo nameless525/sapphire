@@ -11,7 +11,7 @@
 
 ## How M6 ended
 
-M6 closed on 2026-12-28, on the maintainer's word, with its scope of 279 packages and the lines of fixes after them (up to pull request 896). Five packages end unbuilt or without the person or host they waited for, and their work is M7's now: F8, X5, T0, C10 and C15. So is every reading, device check, decision and person's session the other rows still say is owed: a row's "owed" means owed as of its note, and [what M6 left to M7](m7/designs/m7-m6-carryover.md) is the list that counts. The status below is line 55's, kept as it was.
+M6 closed on 2026-12-28, on the maintainer's word, with 342 packages in 341 rows and the lines of fixes after them (up to pull request 896). Five packages end unbuilt or without the person or host they waited for, and their work is M7's now: F8, X5, T0, C10 and C15. So is every reading, device check, decision and person's session the other rows still say is owed: a row's "owed" means owed as of its note, and [what M6 left to M7](m7/designs/m7-m6-carryover.md) is the list that counts. The status below is line 55's, kept as it was.
 
 ## M6 status at line 55
 

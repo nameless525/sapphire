@@ -1706,7 +1706,7 @@
             // M6 N11, the anime preset library: three sets an artist copies from (combat, magic and the world;
             // `sapphire_vfx::presets` lists them, `--vfx library-<set>` shows them and their goldens), each drawing on
             // the systems the reference games' effects are made of. Shapes are generated; a game lays painted sheets
-            // over them in its own library ("How to add an effect", m6-handoff.md). Combat's and magic's end by
+            // over them in its own library ("An effect", docs/how-to-add.md). Combat's and magic's end by
             // themselves, so a cue can play them; the world's play until they're stopped, as a zone's placed effects
             // loop. Each draws whole within Mobile-Low's caps alone (`every_preset_draws_whole_within_each_tiers_caps`).
             (

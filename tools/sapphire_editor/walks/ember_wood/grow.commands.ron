@@ -1,4 +1,4 @@
-// The forest recipe's first script (docs/m6-handoff.md "A forest", step 6, M6 G8): the terrain's tiles written flat, a
+// The forest recipe's first script (docs/how-to-add.md "A forest", step 6, M6 G8): the terrain's tiles written flat, a
 // bank raised, and the grass's cover painted over all of it, then saved, which cooks the zone. Paths are from this
 // script's folder; run with `--run`, never a window.
 (

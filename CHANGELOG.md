@@ -18,12 +18,12 @@ Milestone M6, performance and production. It asks two questions. Can the engine 
 - On Apple GPUs the desktop tiers' main pass reuses the prepass's depth. On every tier but Mobile-Low, characters draw once for both prepasses.
 - Shadows: the key light is latched between steps, a held cascade's redraw is split over two frames on Desktop-High, and casters are culled to the receivers in view.
 - A menu over the paused game holds the scene behind it instead of drawing it again.
-- A fight's restart no longer holds a frame: about 7.5 ms before, at most 0.02 now. Secondary motion's worst frames and texture streaming are under their rows on the Low tiers.
+- The benchmark's and the test arena's fights start over off the frame, as the game's already did: about 7.5 ms on one frame before, about 0.02 now. Secondary motion's worst frames and texture streaming are under their rows on the Low tiers.
 - A cold boot builds its pipelines in one batch, and was under 0.2.0's time on every tier when last timed.
 
 ### Cooking, packs and memory
 - A pack over 128 MiB is cut into parts, so a patch rewrites only the parts it touches. A small patch to the benchmark's district holds the boot screen 0.12 s, where 0.2.0 took 1.62.
-- Cooks report where their time goes (`--report`), cook on save (`--watch`), and skip what hasn't changed without opening it. With an empty cache, the repository's desktop content cooks in about 13 s on a Mac Studio.
+- Cooks report where their time goes (`--report`), cook on save (`--watch`), and skip what hasn't changed without opening it. With an empty cache, the repository's desktop content cooks in about 13 s on an Apple silicon Mac.
 - Texture levels are lowered only when the pool needs the room.
 - `cargo xtask test-parallel` runs the native test suites side by side.
 
@@ -76,6 +76,7 @@ Milestone M6, performance and production. It asks two questions. Can the engine 
 - Voice priorities and virtual voices, layered cues with parameters, rooms with reverb, muffling behind walls, and ambience by hour and weather.
 - Streamed sounds, and music in segments that change on the bar.
 - Voice languages of their own, fetched from Settings, with recording scripts and imports for the voice files.
+- An audio delay setting for Bluetooth, and captions that last as long as the line is heard.
 
 ### Platforms and patches
 - The game has run on a physical phone for the first time: a Galaxy S10e on Android 12. The shaders keep clear of five faults in its driver's compiler, and pipelines are created one at a time on Adreno 6xx GPUs.
@@ -95,20 +96,29 @@ The audit's repairs are in pull requests #859 to #896. Among them:
 - **Cooking and tools:** broken models are refused by name, caches are keyed by everything they're made from, and tests and CI jobs that couldn't fail now can.
 - **Speed:** draw preparation, streaming, cloth contacts and cooking do less work for the same result.
 
+### Upgrading from 0.2.0
+
+- Cook your content again (`cargo xtask content`): the pack format is 6, and this build reads no older one.
+- Ship a new app build. A 0.2.0 build refuses a 0.3.0 release's manifest, so no patch reaches it.
+- Saves and settings carry over. A settings file from 0.2.0 keeps its dynamic resolution setting, so a phone that had it off stays off, where a new install starts with it on.
+- Version 1 zone documents and older timelines are still read. Live link needs the same version at both ends.
+- The simulation, the pose formats and the scenarios have crates of their own: `sapphire_simulation`, `sapphire_pose_formats` and `sapphire_scenario`.
+
 ### Known at release
 - Three of M6's fifteen exit tests are not met in full, and the maintainer accepted that. [The exit run](docs/m6-exit-run.md) has every verdict, and [what M6 left to M7](docs/m7/designs/m7-m6-carryover.md) lists everything still open.
   - **Exit test 6, the look holds:** every golden image passes its limits. But 98 Metal scenes had moved a little inside them with no package naming the change when the final run read them. They were traced to nine packages afterwards; one later move has no name yet.
   - **Exit test 11, the world's look:** the nature zone's GPU frame is over its line on Desktop-High, by about 30% at the median of its units and 44% on the forest walk. The coast walk meets the line. So do the other three tiers at every unit judged, but for the cost of the lamps at night on Mobile-High. The cuts that are left would change the look.
   - **Exit test 15, a day of weather:** on Desktop-High the storm adds 0.235 and 0.238 ms over its two rounds against a line of 0.233, and the snowy night 0.352 and 0.261 against 0.279. The storm meets its line on the other tiers.
-- No timing was read on the code this release ships: the newest is from 23 December, before #859 to #896 changed the renderer, the tiers and streaming. The timing run on the release's code is M7's first measuring job.
+- No benchmark timing was read on the code this release ships: the newest is from 23 December, before #859 to #896 changed the renderer, the tiers and streaming. The timing run on the release's code is M7's first measuring job.
 - Nobody has playtested the game, and that includes the audit's changes to movement. The replays and tests hold how it behaves, not how it feels.
 - One phone has run the game, a Galaxy S10e, older than the slowest phone the Mobile tiers are meant for. It draws every golden scene, passes every GPU test and played for twenty minutes without a fault. But it misses 30 frames a second at full resolution, with 24 to 28. With dynamic resolution, on by default, it holds 27 to 30 at three quarters of the tier's scale. Its pipelines are built one at a time, so a first launch takes about half as long again to build them.
 - The full phone session hasn't run, so no phone tier's budget is proved. The game has not run on an iPhone, a newer Android phone, a Steam Deck, a discrete GPU, or a Windows or Linux PC. CI covers Windows and Linux with software rasterizers.
 - A player's recording from before this release may play differently or be refused. The repository's 52 replays reach their checksums.
 
 ### Known limitations
-- Every timed figure here is one Mac's. An artist's zone will cost more than the generated ones.
+- Every benchmark figure here is one Mac's. An artist's zone will cost more than the generated ones.
 - The Lantern Ward uses only part of this. The oceans, forests, terrain and storms are in the benchmark's generated zone, which never ships, and no level in the game has a wall to climb, an anchor or water to swim in.
+- Texture streaming runs in the sandbox and the benchmark only: the game still draws whole textures.
 - A lost graphics device can, rarely, freeze the game. wgpu 30.0.2 can deadlock when a texture is written on one thread while another frees a lost device's resources. It has been seen only with a test tool that destroys devices, and the fix belongs in wgpu.
 - Nobody has worked in the editor's window yet. Its panes are proved by scripts, captures and tests.
 - The figures, motion, voices and most sounds are generated or placeholders, and no Japanese reader has checked the text.

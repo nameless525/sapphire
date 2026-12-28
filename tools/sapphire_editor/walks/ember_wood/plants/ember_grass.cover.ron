@@ -1,4 +1,4 @@
-// Ember grass: the forest recipe's grass (docs/m6-handoff.md "A plant", M6 G8): short dry clumps of opaque
+// Ember grass: the forest recipe's grass (docs/how-to-add.md "A plant", M6 G8): short dry clumps of opaque
 // blades. `sapphire_pipeline gen-plant` writes its sources.
 (
     type: "sapphire::pipeline::CoverSpecies",

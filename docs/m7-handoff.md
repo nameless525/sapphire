@@ -33,7 +33,7 @@ By track, with where the design is and which rows of [m6-plan.md](m6-plan.md) §
 |---|---|---|---|
 | Measurement | A report that judges valid rounds only, reference factors between two Macs, a generated nature zone beside the district, probes that price one feature against another, a one-command phone session | §3.8, §3.9, §3.11 | B, X3 |
 | Frame and shadows | Depth reused by the main pass on Apple GPUs, one draw for both character prepasses, a held cascade's redraw split over two frames, casters culled to the receivers in view, a held picture behind menus | §5.12 | S, P, F, E |
-| CPU | A fight's restart off the frame, levels streaming staged on IO workers, steadier secondary motion | §3.2, §5.5 | J |
+| CPU | The benchmark's and the test arena's restarts off the frame, levels streaming staged on IO workers, steadier secondary motion | §3.2, §5.5 | J |
 | Cooking and patches | Packs in parts of at most 128 MiB, a cooked cache, cook on save, small patches that no longer hold the boot screen | §5.26, §5.27 | K |
 | Editor | Named commands and scripts, undo across documents, a crash journal, a zone made from nothing, panes for every document kind | §3.10, §5.28 | T |
 | Artist's pipeline | The Blender add-on, `check` and `new-character`, variants, authored levels, FBX and BVH motion | §5.27, [blender-addon.md](blender-addon.md) | C |
@@ -70,6 +70,7 @@ Read from the code on 2026-12-28. A raised version moves its kind's packs, so th
 | Animation graph | 8 cooked; the document is 2 | [program.rs](../crates/sapphire_pose_formats/src/graph/v2/program.rs), [v2.rs](../crates/sapphire_pose_formats/src/graph/v2.rs) |
 | Move set, enemy, playable kind | 12, 2, 4, all cooked | [set.rs](../crates/sapphire_moves/src/set.rs), [enemy.rs](../crates/sapphire_moves/src/enemy.rs), [playable.rs](../crates/sapphire_moves/src/playable.rs) |
 | Timeline, dialogue | 4 and 4 cooked; the documents are 4 and 2 | `cooked.rs` and `document.rs` in [sapphire_timeline](../crates/sapphire_timeline/src/) and [sapphire_dialogue](../crates/sapphire_dialogue/src/) |
+| Effects library, mix, sound cue | 5, 4, 4 | [document.rs](../crates/sapphire_vfx/src/document.rs), [mix.rs](../crates/sapphire_assets/src/mix.rs), [cue.rs](../crates/sapphire_assets/src/cue.rs) |
 | Pack (`PACK_VERSION`) | 6 | [pack/mod.rs](../crates/sapphire_assets/src/pack/mod.rs) |
 | Release manifest | 2 | [manifest/mod.rs](../crates/sapphire_assets/src/manifest/mod.rs) |
 | Live link (`PROTOCOL_VERSION`) | 10 | [protocol.rs](../crates/sapphire_livelink/src/protocol.rs) |
@@ -116,7 +117,7 @@ The repository holds 52 replays and 742 golden scenes.
 
 ## The exit tests
 
-The last verdict on each, with the commit it was read at. [m6-exit-run.md](m6-exit-run.md) has the procedure, the figures and the addendum. Milliseconds are the Mac Studio's at p95, against the line carried to it by its factor. **Nothing was timed after a2f33b9ec (2026-12-23), so no figure here is of the code 0.3.0 ships:** the bug audit's #859 to #896 came later. Four of the commits named, 60bb83213, 528f1b474, b15d1d324 and a2f33b9ec, were the timing machine's own and aren't in this repository: lines 77 and 78 landed as 08a724504 and 0d3897b42.
+The last verdict on each, with the commit it was read at. [m6-exit-run.md](m6-exit-run.md) has the procedure, the figures and the addendum. Milliseconds are the Mac Studio's at p95, against the line carried to it by its factor. **No exit test was timed after a2f33b9ec (2026-12-23), so no figure in this table is of the code 0.3.0 ships:** the bug audit's #859 to #896 came later. Four of the commits named, 60bb83213, 528f1b474, b15d1d324 and a2f33b9ec, were the timing machine's own and aren't in this repository: lines 77 and 78 landed as 08a724504 and 0d3897b42.
 
 | Test | Verdict | Read at |
 |---|---|---|
@@ -189,7 +190,7 @@ Each was made to close M6, and each can be turned back.
    - *W10* needs its Desktop-High timing (above). *W11's* mirror on Mobile-High is looked at on its own.
    - *N8b and N9* stand in for N14, which was killed unbuilt, and need qualifying on matching workloads.
    - *Exit tests 6, 11 and 15* are accepted as M6's debt, and the plan names who owns each.
-4. **Time the tag. This is M7's first measuring job,** since no timing was read on the code 0.3.0 ships. Run the exit tests' timed units on the Mac Studio by [m6-exit-run.md](m6-exit-run.md)'s procedure, exit tests 2, 3, 11 and 15 before the rest. Take W10's probes in the same sittings. Until then, don't compare a branch of M7 with a figure on this page.
+4. **Time the tag. This is M7's first measuring job,** since no benchmark timing was read on the code 0.3.0 ships. Run the exit tests' timed units on the Mac Studio by [m6-exit-run.md](m6-exit-run.md)'s procedure, exit tests 2, 3, 11 and 15 before the rest. Take W10's probes in the same sittings. Until then, don't compare a branch of M7 with a figure on this page.
 5. **Write down the kill lines nobody judged.** 37 M6 packages have a kill line in milliseconds with no written verdict. The final run's raw report should hold their figures: read it before you time them again. The carryover names them ([C101](m7/designs/m7-m6-carryover.md#c101)).
 6. **Build the verifier.** The M7 lead builds `m6_0_3_0_contract.lock` and `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`. **Neither exists yet, and no M6 package builds them.** Nothing of M7-A merges before it passes.
 7. **Answer every row of the carryover:** accept its owner in M7, name another, or write "not in M7".

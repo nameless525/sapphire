@@ -1,0 +1,157 @@
+//! `cpp/figure.h`: up to 32 bodies held together by joints and the ground they fall on, in a world of their own.
+//!
+//! A world made by [`sj_world_create`](crate::sj_world_create) holds one figure. All its room is taken by
+//! [`sj_figure_create`]; nothing after it touches the heap.
+
+use crate::{Place, Status};
+
+/// The most parts a figure has.
+pub const MAX_PARTS: usize = 32;
+/// The most pieces of ground.
+pub const MAX_PIECES: usize = 128;
+
+/// One rigid body, its centre of mass at its shape's middle.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Part {
+    /// As [`BodyDesc::size`](crate::BodyDesc::size), each from 0.1 mm to 100 m, but a capsule's half height may be 0.
+    pub size: [f32; 3],
+    /// [`SHAPE_BOX`](crate::SHAPE_BOX), [`SHAPE_SPHERE`](crate::SHAPE_SPHERE) or
+    /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE).
+    pub shape: u32,
+    /// kg, above 0.
+    pub mass: f32,
+    /// kg m² about the part's own axes, each above 0 and together over 1e-6, under which Jolt takes a body for a point.
+    pub inertia: [f32; 3],
+}
+
+/// [`Joint::limit`]: how far the child's axis may swing from the parent's, and its least and greatest turn about it.
+pub const JOINT_CONE: u32 = 0;
+/// [`Joint::limit`]: the least and greatest turn about the axis, and 0.
+pub const JOINT_HINGE: u32 = 1;
+
+/// Holds two parts together at a point. Anchors, axes and references are in each part's own space, the parent's first.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Joint {
+    pub parent: u32,
+    pub child: u32,
+    /// [`JOINT_CONE`] or [`JOINT_HINGE`].
+    pub kind: u32,
+    pub anchor: [[f32; 3]; 2],
+    /// Unit vectors.
+    pub axis: [[f32; 3]; 2],
+    /// Unit vectors at right angles to the axes.
+    pub reference: [[f32; 3]; 2],
+    /// Radians, within ±π.
+    pub limit: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Figure {
+    pub parts: *const Part,
+    pub joints: *const Joint,
+    /// 1 to [`MAX_PARTS`].
+    pub part_count: u32,
+    /// Less than [`MAX_PARTS`].
+    pub joint_count: u32,
+    /// At least 0.
+    pub friction: f32,
+    /// 0 to 1.
+    pub restitution: f32,
+    /// Metres two shapes may stay inside each other, at least 0.
+    pub overlap: f32,
+    /// m/s, above 0 and at most 500.
+    pub max_speed: f32,
+    /// rad/s, above 0 and at most 15π.
+    pub max_spin: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PartState {
+    /// Metres, each at most 10,000 either way.
+    pub position: [f32; 3],
+    /// x, y, z, w: a unit quaternion, its squared length within 1e-3 of 1.
+    pub rotation: [f32; 4],
+    pub linear: [f32; 3],
+    pub angular: [f32; 3],
+}
+
+/// [`Piece::values`]: a unit normal and an offset, solid where `normal · p < offset`.
+pub const SHAPE_PLANE: u32 = 3;
+/// [`Piece::values`]: its corners, counter-clockwise seen from outside. It holds nothing from behind.
+pub const SHAPE_TRIANGLE: u32 = 4;
+
+/// A piece of the ground, in the world's space.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Piece {
+    pub shape: u32,
+    /// A box's middle, rotation (x, y, z, w) and half extents, a sphere's middle and radius, or a capsule's two ends
+    /// and radius. [`SHAPE_PLANE`] and [`SHAPE_TRIANGLE`] have theirs.
+    pub values: [f32; 10],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FigureStep {
+    /// Above 0 and at most 0.1.
+    pub seconds: f32,
+    /// m/s².
+    pub gravity: [f32; 3],
+    /// 2 to 32.
+    pub velocity_passes: u32,
+    /// 0 to 32.
+    pub position_passes: u32,
+    /// 1 if the first part goes to `place` in this step, whatever pushes it, or 0 if it falls.
+    pub hold: u32,
+    pub place: Place,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FigureReport {
+    /// The parts that touch the ground, a bit each.
+    pub touching: u32,
+    /// Pairs of surfaces the solver took, the figure's own among them.
+    pub contacts: u32,
+    /// As [`StepReport::overflow`](crate::StepReport::overflow).
+    pub overflow: u32,
+    pub reserved: u32,
+    pub temp_peak: u64,
+    pub temp_capacity: u64,
+}
+
+// `cpp/figure.cpp` holds its own to the same sizes.
+const _: () = {
+    assert!(size_of::<Part>() == 32);
+    assert!(size_of::<Joint>() == 96);
+    assert!(size_of::<Figure>() == 48);
+    assert!(size_of::<PartState>() == 52);
+    assert!(size_of::<Piece>() == 44);
+    assert!(size_of::<FigureStep>() == 56);
+    assert!(size_of::<FigureReport>() == 32);
+};
+
+// The contract is the crate's: a pointer that isn't null points to its type for the call, as many as the counts say. A
+// figure's states are one for each part it has.
+unsafe extern "C" {
+    /// Puts a figure in a world that has none, with room left for its parts and one body more, the ground. Two parts
+    /// never meet if a joint holds them together, or if they overlap as they stand in `rest`.
+    pub fn sj_figure_create(world: u64, figure: *const Figure, rest: *const PartState) -> Status;
+    /// Starts it afresh from `states`, and nothing it did before changes what it does next. `figure` has the parts and
+    /// joints it was made with, though perhaps of other sizes.
+    pub fn sj_figure_start(world: u64, figure: *const Figure, states: *const PartState) -> Status;
+    /// The ground, in place of what it was. At most [`MAX_PIECES`].
+    pub fn sj_figure_ground(world: u64, pieces: *const Piece, count: u32) -> Status;
+    /// Moves the figure on. `states` holds each part's velocity to begin with, though a held part's isn't read, and gets
+    /// how each part stands and moves after it. [`Status::STEP_OVERFLOW`] as in [`sj_world_step`](crate::sj_world_step), with everything written.
+    pub fn sj_figure_step(
+        world: u64,
+        step: *const FigureStep,
+        states: *mut PartState,
+        out: *mut FigureReport,
+    ) -> Status;
+}

@@ -12,7 +12,8 @@
 //!   ([`sj_set_create`]), and what a shape meets on its way through it ([`sj_set_meet`]) or a ray may meet
 //!   ([`sj_set_cast`]). [`sj_convex_meet`] asks the same of one shape that's in no set. Where a shape touches what it met
 //!   is asked for the hits that are kept ([`sj_set_point`]).
-//! - **Worlds**, `cpp/bridge.cpp`: bodies that fall and push ([`sj_world_step`]).
+//! - **Worlds**, `cpp/bridge.cpp`: bodies that fall and push ([`sj_world_step`]), and `cpp/figure.cpp`: a figure of
+//!   bodies held together by joints, which is what a ragdoll is ([`sj_figure_step`]).
 //!
 //! # What's in the library
 //!
@@ -46,8 +47,12 @@
 //! - No C++ exception crosses the boundary, since the library is built without them. It calls back into Rust in two
 //!   places, [`sj_set_cast`]'s [`Visit`] and [`sj_set_meet`]'s [`Meet`], which can't unwind.
 
+mod figure;
+
 use std::ffi::c_void;
 use std::fmt;
+
+pub use figure::*;
 
 /// What a call came to. A newtype and not an `enum`, since C may return any number.
 #[repr(transparent)]
@@ -92,7 +97,7 @@ statuses! {
     BAD_WORLD = 9,
     /// No such body in this world.
     BAD_BODY = 10,
-    /// 64 are alive.
+    /// 256 are alive.
     TOO_MANY_WORLDS = 11,
     /// [`WorldConfig::max_bodies`] are in it.
     WORLD_FULL = 12,
@@ -105,6 +110,8 @@ statuses! {
     HELD = 16,
     /// Jolt won't build a shape from these triangles.
     BAD_SHAPE = 17,
+    /// No figure in this world.
+    NO_FIGURE = 18,
 }
 
 /// The version of the functions and types here.

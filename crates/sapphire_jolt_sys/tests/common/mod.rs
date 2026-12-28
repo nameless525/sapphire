@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 
 use sapphire_jolt_sys::*;
 
+pub mod figure;
+
 pub const GRAVITY: [f32; 3] = [0.0, -9.81, 0.0];
 pub const STEP: f32 = 1.0 / 60.0;
 

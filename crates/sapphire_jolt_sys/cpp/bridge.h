@@ -36,7 +36,8 @@ enum
     SJ_STEP_OVERFLOW = 14,     // the step ran, but dropped contacts that didn't fit: SjStepReport::overflow says which
     SJ_BUFFER_TOO_SMALL = 15,
     SJ_HELD = 16,              // sj_stop with a shape or a set not released
-    SJ_BAD_SHAPE = 17          // Jolt won't build a shape from these triangles
+    SJ_BAD_SHAPE = 17,         // Jolt won't build a shape from these triangles
+    SJ_NO_FIGURE = 18          // no figure in this world (figure.h)
 };
 
 // How the library was built. Every flag is 0 or 1.

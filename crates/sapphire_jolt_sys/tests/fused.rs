@@ -170,8 +170,8 @@ fn the_library_fuses_nothing() {
     let archive = env::var_os("SAPPHIRE_JOLT_SCAN")
         .map_or_else(|| PathBuf::from(env!("SAPPHIRE_JOLT_ARCHIVE")), PathBuf::from);
     let scan = scan(&archive);
-    // The bridge's three files and Jolt's 121, and as much code as they come to.
-    assert_eq!(scan.objects, 124, "{}", archive.display());
+    // The bridge's five files and Jolt's 121, and as much code as they come to.
+    assert_eq!(scan.objects, 126, "{}", archive.display());
     assert!(scan.words > 200_000, "{} instructions in {}", scan.words, archive.display());
     assert_eq!(scan.found, BTreeMap::new(), "in {}", archive.display());
 }

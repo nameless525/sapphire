@@ -111,6 +111,7 @@ fn a_step_and_a_cast_allocate_nothing() {
     drop(world);
 
     casts();
+    figures();
 }
 
 /// Every kind of shape against every kind of static, near and far, those that pass through many triangles included.
@@ -173,4 +174,25 @@ fn casts() {
     });
     assert!(parts > 100_000, "{parts} parts");
     assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in 5000 casts");
+}
+
+/// A figure's starts, new grounds and steps, from the first of each on.
+fn figures() {
+    use common::figure::{fall, floor, made, sheet, slab};
+    // 2 triangles a square: all the room there is.
+    let grounds = [vec![floor()], vec![slab(100.0)], sheet(8), Vec::new()];
+    let world = made(&[]);
+    let ((), counts) = counted(|| {
+        for ground in &grounds {
+            assert_eq!(world.ground(ground), Status::OK);
+        }
+    });
+    assert_eq!(counts, [0; 3], "allocations by Rust, Jolt and C++ in new grounds");
+    for ground in &grounds {
+        let (_, counts) = counted(|| assert_eq!(world.ground(ground), Status::OK));
+        assert_eq!(counts, [0; 3]);
+        // The states handed over are the test's own.
+        let (_, counts) = counted(|| fall(&world, 0.5, 240));
+        assert_eq!(counts[1..], [0; 2], "allocations by Jolt and C++ in a fall on {} pieces", ground.len());
+    }
 }

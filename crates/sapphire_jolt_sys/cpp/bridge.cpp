@@ -18,6 +18,7 @@
 
 #include "bridge.h"
 #include "field.h"
+#include "ground.h"
 #include "library.h"
 
 #include <cmath>
@@ -138,6 +139,15 @@ public:
             AlignedFree(block);
     }
 
+    // Between steps, when none of it is out.
+    void Reserve(size_t more)
+    {
+        AlignedFree(mBase);
+        mSize += more;
+        mBase = static_cast<uint8 *>(AlignedAllocate(mSize, JPH_RVECTOR_ALIGNMENT));
+        std::memset(mBase, 0, mSize);
+    }
+
     void ResetPeak() { mPeak = mTop; }
     size_t GetPeak() const { return mPeak; }
     size_t GetSize() const { return mSize; }
@@ -151,7 +161,7 @@ private:
 
 // Every temporary block one collision step of rigid bodies takes, at its largest. In the order of
 // PhysicsSystem::Update: ContactConstraintManager, IslandBuilder and LargeIslandSplitter. No constraints, soft bodies
-// or continuous collision, which the ABI can't make.
+// or continuous collision: a figure adds its own.
 size_t StepMemory(const SjWorldConfig &config, const PhysicsSettings &settings)
 {
     size_t bodies = config.max_bodies;
@@ -211,22 +221,48 @@ struct Made
     uint32 motion;
 };
 
-struct World
+// As Jolt's own, but no more pairs in flight than there can be: a small world's step would be mostly that.
+PhysicsSettings Settings(const SjWorldConfig &config)
+{
+    PhysicsSettings settings;
+    settings.mMaxInFlightBodyPairs = min(settings.mMaxInFlightBodyPairs, int(config.max_body_pairs));
+    return settings;
+}
+
+// A collision step on one thread makes about 25.
+constexpr uint cMaxJobs = 128;
+
+struct World final : public WorldView
 {
     JPH_OVERRIDE_NEW_DELETE
 
     explicit World(const SjWorldConfig &in_config) :
         config(in_config),
-        temp(StepMemory(in_config, PhysicsSettings())),
-        jobs(cMaxPhysicsJobs)
+        temp(StepMemory(in_config, Settings(in_config))),
+        jobs(cMaxJobs)
     {
         // The job list takes its page on the first job. Take it now rather than in the first step.
         jobs.CreateJob("Warm up", Color::sBlack, [] {});
 
         // One thread at a time is inside a world, so one mutex guards its bodies as well as 64 would.
         system.Init(config.max_bodies, 1, config.max_body_pairs, config.max_contact_constraints, layers, layers, layers);
+        system.SetPhysicsSettings(Settings(config));
         system.SetGravity(Vec3(config.gravity[0], config.gravity[1], config.gravity[2]));
         made.reserve(config.max_bodies);
+    }
+    ~World() { delete part; }
+
+    PhysicsSystem &System() override { return system; }
+    WorldPart *Part() override { return part; }
+    void SetPart(WorldPart *in_part) override { part = in_part; }
+    void Reserve(size_t bytes) override { temp.Reserve(bytes); }
+    void Step(float seconds, SjStepReport &out) override
+    {
+        temp.ResetPeak();
+        out.overflow = uint32(system.Update(seconds, 1, &temp, &jobs));
+        out.active_bodies = system.GetNumActiveBodies(EBodyType::RigidBody);
+        out.temp_peak = temp.GetPeak();
+        out.temp_capacity = temp.GetSize();
     }
 
     SjWorldConfig config;
@@ -235,12 +271,14 @@ struct World
     JobSystemSingleThreaded jobs;
     Array<Made> made; // in the order the bodies were added
     PhysicsSystem system;
+    WorldPart *part = nullptr;
 };
 
-// A world's handle is a serial number no other world in the process has. Its slot holds the handle, with the top bit
-// set while a thread is inside, so a dead handle is found dead and two threads never share a world.
+// A world's handle is a number no other world in the process has, and its remainder by cMaxWorlds is the world's slot.
+// The slot holds the handle, with the top bit set while a thread is inside, so a dead handle is found dead and two
+// threads never share a world.
 constexpr uint64 cInside = uint64(1) << 63;
-constexpr uint cMaxWorlds = 64;
+constexpr uint cMaxWorlds = 256;
 
 struct Slot
 {
@@ -263,23 +301,17 @@ public:
         status = SJ_BAD_WORLD;
         if (handle == 0 || (handle & cInside) != 0)
             return;
-        for (Slot &slot : gSlots)
+        Slot &slot = gSlots[handle % cMaxWorlds];
+        uint64 found = handle;
+        if (slot.key.compare_exchange_strong(found, handle | cInside))
         {
-            uint64 found = handle;
-            if (slot.key.compare_exchange_strong(found, handle | cInside))
-            {
-                mSlot = &slot;
-                mHandle = handle;
-                world = slot.world;
-                status = SJ_OK;
-                return;
-            }
-            if (found == (handle | cInside))
-            {
-                status = SJ_BUSY;
-                return;
-            }
+            mSlot = &slot;
+            mHandle = handle;
+            world = slot.world;
+            status = SJ_OK;
         }
+        else if (found == (handle | cInside))
+            status = SJ_BUSY;
     }
     ~Entered()
     {
@@ -431,6 +463,12 @@ SjStatus Running()
     }
 }
 
+SjStatus VisitWorld(uint64_t world, SjStatus (*visit)(WorldView &, void *), void *context)
+{
+    Entered in(world);
+    return in.status == SJ_OK ? visit(*in.world, context) : in.status;
+}
+
 extern "C" {
 
 SjStatus sj_build_info(SjBuildInfo *out) noexcept
@@ -530,6 +568,7 @@ SjStatus sj_start(uint64_t version_id, uint32_t abi_version) noexcept
     RegisterTypes();
     Field::Register();
     RegisterTriangles();
+    Ground::Register();
     gLife.store(cRunning);
     return SJ_OK;
 }
@@ -578,7 +617,7 @@ SjStatus sj_world_create(const SjWorldConfig *config, uint64_t *out_world) noexc
             return status;
         }
         slot.world = new World(*config);
-        uint64 handle = gNextWorld.fetch_add(1);
+        uint64 handle = gNextWorld.fetch_add(1) * cMaxWorlds + uint64(&slot - gSlots);
         slot.key.store(handle);
         *out_world = handle;
         return SJ_OK;
@@ -603,13 +642,8 @@ SjStatus sj_world_step(uint64_t world, float seconds, SjStepReport *out) noexcep
     Entered in(world);
     if (in.status != SJ_OK)
         return in.status;
-    in.world->temp.ResetPeak();
-    EPhysicsUpdateError error = in.world->system.Update(seconds, 1, &in.world->temp, &in.world->jobs);
-    out->overflow = uint32(error);
-    out->active_bodies = in.world->system.GetNumActiveBodies(EBodyType::RigidBody);
-    out->temp_peak = in.world->temp.GetPeak();
-    out->temp_capacity = in.world->temp.GetSize();
-    return error == EPhysicsUpdateError::None ? SJ_OK : SJ_STEP_OVERFLOW;
+    in.world->Step(seconds, *out);
+    return out->overflow == 0 ? SJ_OK : SJ_STEP_OVERFLOW;
 }
 
 SjStatus sj_world_state(uint64_t world, uint8_t *buffer, uint64_t capacity, uint64_t *out_size) noexcept
@@ -628,6 +662,8 @@ SjStatus sj_world_state(uint64_t world, uint8_t *buffer, uint64_t capacity, uint
         static_assert(sizeof(Made) == 20, "No padding, which would hold anything");
         bytes.Write(made);
     }
+    if (in.world->part != nullptr)
+        in.world->part->Write(bytes);
     in.world->system.SaveState(bytes, EStateRecorderState::All);
     *out_size = bytes.GetSize();
     return bytes.GetSize() <= capacity ? SJ_OK : SJ_BUFFER_TOO_SMALL;

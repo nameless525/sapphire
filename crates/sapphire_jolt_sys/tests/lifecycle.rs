@@ -117,7 +117,7 @@ fn the_library_starts_and_stops_once() {
     world.step();
 
     // Every slot, and one more.
-    let more: Vec<World> = (0..63).map(|_| create().unwrap()).collect();
+    let more: Vec<World> = (0..255).map(|_| create().unwrap()).collect();
     assert_eq!(create().err(), Some(Status::TOO_MANY_WORLDS));
     drop(more);
     let dead = world.0;

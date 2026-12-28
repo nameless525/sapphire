@@ -135,7 +135,8 @@ impl NativeShape {
 /// The static colliders under Jolt's own tree. Never changes once made.
 pub(crate) struct NativeSet(NonNull<sys::Set>);
 
-// SAFETY: a native set never changes once made, and a cast on it writes nothing shared.
+// SAFETY: a native set never changes once made. All a cast on it writes that others see is its hold on the lock of Jolt's
+// tree, as one of any number of readers, and that lock is atomic. Nothing asks for it as a writer after the set is made.
 unsafe impl Send for NativeSet {}
 // SAFETY: as above.
 unsafe impl Sync for NativeSet {}

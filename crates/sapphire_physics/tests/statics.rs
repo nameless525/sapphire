@@ -356,6 +356,40 @@ fn a_ray_meets_a_thin_capsule_from_far_off_where_it_is() {
     }
 }
 
+/// A cable is one capsule: what's cast at it stops within 0.1 mm of touching, however long it is.
+#[test]
+fn a_cast_at_a_long_capsule_stops_where_they_touch() {
+    let mut rng = Rng(99);
+    for case in 0..8_000 {
+        let half_height = [5.0, 60.0, 200.0, 1000.0][case % 4];
+        let cable = Shape::Capsule { half_height, radius: rng.range(0.1, 1.5) };
+        let mover = Shape::Capsule { half_height: rng.range(0.2, 0.9), radius: rng.range(0.2, 0.5) };
+        let (Shape::Capsule { radius: a, .. }, Shape::Capsule { radius: b, .. }) = (cable, mover) else {
+            unreachable!()
+        };
+        // Both upright, so from above they're two circles. No cast climbs 5 m, so none passes the cable's end.
+        let off = way(&mut rng).with_y(0.0).normalize_or_zero();
+        if off == Vec3::ZERO {
+            continue;
+        }
+        let from = off * (a + b + rng.range(1.0, 6.0)) + Vec3::Y * (half_height - 5.0) * rng.range(-1.0, 1.0);
+        let at = Vec3::new(rng.range(-20.0, 20.0), 1.0, rng.range(-20.0, 20.0));
+        let aside = Vec3::new(-off.z, 0.0, off.x) * rng.range(-0.3, 0.3);
+        let direction = (aside - off + Vec3::Y * rng.range(-0.6, 0.6)).normalize();
+        let level = direction.with_y(0.0).as_dvec3().normalize();
+        let beside = from.as_dvec3().cross(level).y.abs();
+        if beside > f64::from(a + b) - 0.05 {
+            continue;
+        }
+        let post = world(vec![collider(1, StaticShape::Convex(cable), Pose::at(at))]);
+        let hit = post.cast_shape(&mover, Pose::at(at + from), direction, 20.0, &ALL);
+        let hit = hit.unwrap_or_else(|| panic!("case {case}: {mover:?} from {from} missed {cable:?}"));
+        let stands = (at + from).as_dvec3() - at.as_dvec3() + direction.as_dvec3() * f64::from(hit.distance);
+        let gap = stands.with_y(0.0).length() - f64::from(a) - f64::from(b);
+        assert!(gap.abs() < 1.1e-4, "case {case}: {mover:?} stops {gap} m from {cable:?}: {hit:?}");
+    }
+}
+
 /// A box beside a cable or a pole, a centimetre or more off it or in it: it's told which, and the pole is told the same.
 #[test]
 fn a_box_beside_a_long_capsule_is_told_whether_they_overlap() {

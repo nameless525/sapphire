@@ -512,7 +512,9 @@ unsafe extern "C" {
     /// The same entries in the same order make the same set. At most 1,048,576.
     pub fn sj_set_create(entries: *const Entry, count: u32, out: *mut *const Set) -> Status;
     pub fn sj_set_release(set: *const Set) -> Status;
-    /// A ray's cast. It takes no lock, writes nothing shared and never touches the heap. `out_tested` gets how many
+    /// A ray's cast. It never touches the heap. Any number of threads may ask one set at once: all a query shares with
+    /// another is the lock on Jolt's tree, which each holds as a reader, and nothing takes it as a writer once the set
+    /// is made. `out_tested` gets how many
     /// entries it tested past their bounds and memberships. `context` is handed to `visit` and otherwise left alone.
     pub fn sj_set_cast(
         set: *const Set,

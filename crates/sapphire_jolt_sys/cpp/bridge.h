@@ -264,8 +264,9 @@ SjStatus sj_shape_release(const SjShape *shape) noexcept;
 // The same entries in the same order make the same set. At most 1,048,576.
 SjStatus sj_set_create(const SjEntry *entries, uint32_t count, const SjSet **out) noexcept;
 SjStatus sj_set_release(const SjSet *set) noexcept;
-// A ray's cast, and a shape's. Neither takes a lock, writes anything shared or touches the heap. `out_tested` gets how
-// many entries it tested past their bounds and memberships.
+// A ray's cast, and a shape's. Neither touches the heap, and any number of threads may ask one set at once. Jolt's tree has a
+// lock that each query holds as a reader. Only a change to the tree takes it as a writer, and a set that's made has none.
+// `out_tested` gets how many entries it tested past their bounds and memberships.
 SjStatus sj_set_cast(const SjSet *set, const SjCast *cast, SjVisit visit, void *context, uint32_t *out_tested) noexcept;
 SjStatus sj_set_meet(const SjSet *set, const SjCast *cast, SjMeet meet, void *context, uint32_t *out_tested) noexcept;
 // Either against one convex shape that's in no set, whatever the cast's memberships. `out_met` gets 1 if it met it.

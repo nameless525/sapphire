@@ -17,9 +17,14 @@
 //!
 //! - **A round shape's cast stops with the two within 0.1 mm of touching**, to either side. On a slope it closes on
 //!   at under about three degrees, that can be millimetres along the way, or metres where it all but runs beside it.
+//!   It's tested on capsules to 400 m long; 2 km ones stop within 0.35 mm.
+//! - **Whether a round shape overlaps something** is settled by how far apart the two are, whichever of them asks. A box on
+//!   a triangle or a box goes by Jolt's search, which misses one or two in ten thousand of the overlaps under a
+//!   centimetre deep, on triangles tens of metres wide and more.
 //! - **A core pushed through the ground leaves by the side it came from**, where Jolt's shortest way out can lead
 //!   down through it.
-//! - **A ray on a triangle is this crate's own** (`ray`): one of Jolt's can slip between two that share an edge.
+//! - **A ray on a triangle, a ball or a capsule is this crate's own** (`ray`): one of Jolt's can slip between two
+//!   triangles that share an edge, and meets a thin capsule millimetres off from across a room.
 //! - **Bodies aren't in Jolt's tree.** They're a short list sorted by ID, scanned by group and bounds, so nothing
 //!   about them depends on what came before. Each candidate is one call for the pair.
 //!

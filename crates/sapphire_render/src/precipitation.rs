@@ -580,8 +580,7 @@ pub struct PrecipitationStats {
     /// surface by the map about the camera (the module's "The water"); none where its pipelines don't read the water.
     pub at_water: u32,
     /// Bytes of the water's map the GPU holds for this frame (M6 H6b): none until a stage hands it one, and none
-    /// again once it hands none, though the texture stays resident until a larger map replaces it, as the
-    /// shelter's does.
+    /// again once it hands none, which frees the texture.
     pub water_bytes: u64,
 }
 
@@ -700,7 +699,7 @@ impl KindLook {
 /// How long a splash lasts, seconds past the occluder's top.
 const SPLASH_SECONDS: f32 = 0.08;
 
-/// One layer as its draw reads it (WGSL `PrecipitationLayer`, 128 bytes).
+/// One layer as its draw reads it (WGSL `PrecipitationLayer`, 144 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuLayer {

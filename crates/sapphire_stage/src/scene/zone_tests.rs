@@ -599,6 +599,9 @@ struct RoomLook {
     /// Its crowd's one mesh is in no pack.
     #[cfg(feature = "dev")]
     lost_cast: bool,
+    /// How many joints its crowd's one mesh and skeleton have besides their first ones.
+    #[cfg(feature = "dev")]
+    cast_joints: usize,
     /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
     reflections: Option<u32>,
     /// Its fog volumes (M6 V2).
@@ -827,7 +830,7 @@ impl RoomLook {
         #[cfg(feature = "dev")]
         if let Some(posts) = self.crowd {
             use sapphire_zone::ambient::{ANYONE, CookedCastMember, CookedPost};
-            let (mut cast, mesh, graph) = crate::content::tests::crowd();
+            let (mut cast, mesh, graph) = crate::content::tests::crowd(self.cast_joints);
             cast.retain(|asset| !self.lost_cast || asset.id != mesh);
             assets.extend(cast);
             let joint = |index: u32| format!("joint {index}");
@@ -4293,6 +4296,40 @@ fn a_trip_between_zones_without_a_field_starts_the_interaction_buffer_over() {
     assert_eq!((gone.bytes, gone.refills, gone.pipelines), (0, 0, 1), "{gone:?}");
 }
 
+/// A run started over in the zone it stands in starts the interaction buffer over as a trip does: the new run's first
+/// frame sets every texel at rest, so it shows none of the last run's trenches or cut grass, and the next goes on
+/// from it. A frame without a view in between, as a window whose surface gives no image prepares, doesn't lose it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_run_started_over_starts_the_interaction_buffer_over() {
+    let settings = small_settings();
+    let mut walk = Walk::rooms(SMALL, 2, no_limits(), Vec::new());
+    let inventory = PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() };
+    walk.renderer.prewarm(&inventory);
+    walk.scene.set_weather(Some(Weather { snow: 0.8, ..Weather::DRY }));
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.frame();
+    let starts = |walk: &Walk| {
+        let press = walk.renderer.stats().grass_trail.press;
+        (press.refills, press.started, press.texels_brought_in)
+    };
+    assert_eq!(starts(&walk), (1, 0, 0), "{:?}", walk.renderer.stats().grass_trail);
+    for skipped in [false, true] {
+        walk.scene.start_run_over();
+        if skipped {
+            let packet = walk.scene.frame_packet(1.0, None, &mut ());
+            walk.renderer.prepare(&walk.gpu, packet);
+            walk.renderer.finish_skipped_frame(&walk.gpu);
+            walk.scene.end_frame();
+        }
+        walk.frame();
+        assert_eq!(starts(&walk), (1, 1, 512 * 512), "the new run's first frame, one skipped: {skipped}");
+        walk.frame();
+        assert_eq!(starts(&walk), (1, 0, 0), "once, one skipped: {skipped}");
+    }
+}
+
 /// A memory warning between a trip's exit and its swap (M6 X2): on iOS the game trims on the frame's thread
 /// between frames, whatever is under way, so a trip's zone may be coming as it does. Trimmed every frame of the
 /// zone's coming and once more when it's ready, the trip still swaps, and it ends holding what a trip without
@@ -4897,6 +4934,24 @@ fn a_zones_far_trees_stand_in_for_each_cell_it_doesnt_hold_every_frame() {
         "every cell with trees, by its far trees"
     );
     assert_eq!(walk.renderer.stats().foliage_field.far_trees, trees);
+}
+
+/// An editor's preview of a zone's foliage declares its grass with its plants, as a zone's load does: the field's
+/// pipelines are built once, as its grass draws them, and not a second time as its kinds go in.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_previewed_field_builds_its_grass_pipelines_once() {
+    let look = RoomLook { foliage: true, ..RoomLook::default() };
+    let mut walk = Walk::dressed_rooms(SMALL, std::slice::from_ref(&look), no_limits());
+    let (server, _) = walk.content.streaming_parts();
+    server.mount_now(&room_pack(0)).expect("the room's pack");
+    assert!(!walk.renderer.field_draws_grass_edge());
+    let foliage = SyntheticZone::room_foliage_id(0);
+    walk.content.preview_zone_field(foliage, &[], &mut walk.renderer, &walk.gpu).expect("the preview");
+    assert!(walk.renderer.field_draws_grass_edge(), "the preview's own prewarm declares the grass");
+    // Its kinds go in at the next update.
+    walk.frame();
+    assert_eq!(walk.renderer.stats().foliage_field.kinds, 2);
 }
 
 /// A recook of a zone's foliage as the game runs sets its kinds again: a scatter set names a kind by its place in the
@@ -5607,5 +5662,42 @@ fn a_recooked_crowd_stands_its_new_people() {
             assert!(frames < 5_000, "{posts} posts: {:?}", walk.scene.ambient_stats());
             std::thread::sleep(Duration::from_micros(200));
         }
+    }
+}
+
+/// A zone's crowd standing takes a recook of what it's made of alone, its section as it was: its cast's mesh and
+/// skeleton with more joints pose with as many.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_crowd_poses_its_recooked_cast() {
+    let look = |cast_joints| RoomLook { crowd: Some(Some(2)), cast_joints, ..RoomLook::default() };
+    let joints = |walk: &mut Walk| {
+        let world = walk.scene.ecs.world_mut();
+        let mut people = world.query::<(&AmbientPerson, &RenderPose)>();
+        people.iter(world).map(|(_, pose)| pose.palette.len()).collect::<Vec<_>>()
+    };
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(0)], no_limits());
+    walk.trip(0, small_settings());
+    walk.look_from(Vec3::new(8.0, 0.0, 8.0));
+    let mut frames = 0;
+    while walk.scene.ambient_stats().spawned != 2 {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 5_000, "{:?}", walk.scene.ambient_stats());
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let before = joints(&mut walk);
+    assert_eq!(before.len(), 2);
+    let wanted: Vec<_> = before.iter().map(|joints| joints + 2).collect();
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look(2)));
+    walk.content.remount(&room_pack(0)).expect("a new cook");
+    let mut frames = 0;
+    while joints(&mut walk) != wanted {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 5_000, "the crowd kept its old cast: {:?} joints", joints(&mut walk));
+        std::thread::sleep(Duration::from_micros(200));
     }
 }

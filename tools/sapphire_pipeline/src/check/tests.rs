@@ -2003,3 +2003,71 @@ fn a_clamped_or_mirrored_texture_past_its_edge_is_a_warning() {
         assert!(!message.contains("in V"), "{source}: {message}");
     }
 }
+
+/// `unlit-emission`: a material with no emission of its own draws none, so an expression that sets one shows nothing
+/// there. A warning naming both, for the file's expressions and the sidecar's, by the document bound to the slot
+/// where there is one.
+#[test]
+fn an_expression_on_a_material_with_no_emission_is_a_warning() {
+    let vrm = |target: [f32; 4], own: [f32; 3]| {
+        let mut vrm = samples::vrm1();
+        vrm.document["extensions"]["VRMC_vrm"]["expressions"]["custom"]["sparkle"]["materialColorBinds"] =
+            json!([{ "material": samples::material::SKIN, "type": "emissionColor", "targetValue": target }]);
+        vrm.document["materials"][samples::material::SKIN]["emissiveFactor"] = json!(own);
+        vrm.to_glb()
+    };
+    let (white, black) = ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
+    let tree = Tree::new("unlit_emission");
+    let map = tree.texture("skin.png", 4, MaxSize::NONE, None);
+    let unlit = tree.material("unlit.material.ron", map);
+    let lit = {
+        let mut document =
+            AnimeCharacterMaterial { base_color_map: Some(map), ..AnimeCharacterMaterial::default() };
+        document.regions[0].emission = [0.001; 3];
+        let text = AnyMaterialDocument::AnimeCharacter(document).to_ron().unwrap();
+        let importer = ImportSettings::for_source(Path::new("lit.material.ron")).unwrap();
+        tree.source("lit.material.ron", text.as_bytes(), importer, None)
+    };
+    let bound = |document: Option<AssetId>| {
+        let mut settings = VrmSettings { version: Some(VrmVersion::V1), ..VrmSettings::default() };
+        settings.mesh.materials.extend(document.map(|id| ("Skin".to_owned(), id)));
+        settings
+    };
+    let sidecar = {
+        let blush = vrm::SidecarExpression {
+            name: "embers".to_owned(),
+            material_colors: vec![vrm::SidecarColorBind {
+                material: "Skin".to_owned(),
+                color: "emissionColor".to_owned(),
+                value: white,
+            }],
+            ..vrm::SidecarExpression::default()
+        };
+        VrmSettings { expressions: vec![blush], ..bound(None) }
+    };
+    for (path, bytes, settings) in [
+        ("file.vrm", vrm(white, [0.0; 3]), bound(None)),
+        ("file_lit.vrm", vrm(white, [0.01; 3]), bound(None)),
+        ("file_black.vrm", vrm(black, [0.0; 3]), bound(None)),
+        ("bound.vrm", vrm(white, [0.01; 3]), bound(Some(unlit))),
+        ("bound_lit.vrm", vrm(white, [0.0; 3]), bound(Some(lit))),
+        ("sidecar.vrm", vrm(black, [0.0; 3]), sidecar),
+    ] {
+        tree.source(path, &bytes, ImportSettings::Vrm(settings), None);
+    }
+    let report = tree.check();
+    let found: Vec<(&str, &str, bool)> = (report.findings.iter())
+        .filter(|finding| finding.rule.name() == "unlit-emission")
+        .map(|finding| (finding.source.as_str(), finding.message.as_str(), finding.fails()))
+        .collect();
+    let sources: Vec<&str> = found.iter().map(|&(source, ..)| source).collect();
+    assert_eq!(sources, ["bound.vrm", "file.vrm", "sidecar.vrm"], "{report}");
+    for (source, message, fails) in found {
+        let expression = if source == "sidecar.vrm" { "\"embers\"" } else { "\"sparkle\"" };
+        let whose = if source == "bound.vrm" { "the document" } else { "in the file" };
+        assert!(
+            !fails && [expression, "\"Skin\"", whose].iter().all(|part| message.contains(part)),
+            "{source}: {message}"
+        );
+    }
+}

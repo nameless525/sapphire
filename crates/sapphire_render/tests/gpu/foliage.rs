@@ -26,6 +26,7 @@ use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
 use sapphire_render::foliage::wind_offset;
 use sapphire_render::graph::{FrameGraph, GraphExecutor, TextureId};
 use sapphire_render::quality::TierTable;
+use sapphire_render::snow_press::PressTexel;
 use sapphire_render::terrain::{TerrainLook, TerrainSettings, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
@@ -1415,6 +1416,63 @@ fn grass_takes_the_grounds_colour_toward_the_rings_edge() {
         means.push(moved.iter().map(|(_, after)| redness(*after)).sum::<f32>() / moved.len() as f32);
     }
     assert!(means[1] > means[0], "redder nearer the edge: {means:?}");
+}
+
+/// A chunk of the ring's grass across ground whose colour over it depends on the coarse map's level, `coarse_level`.
+fn ring_on_striped_ground(coarse_level: u32) -> Harness {
+    let defaults = RenderSettings::default();
+    let mut harness = Harness::new(RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        shadows: None,
+        foliage_field: FieldSettings { grass_ring: 5, grass_edge: true, ..FieldSettings::default() },
+        terrain: TerrainSettings { coarse_level, ..defaults.terrain },
+        ..defaults
+    });
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    // Red, but for two columns 2 m each side of the middle, which every other sample falls on and every fourth misses.
+    let mut ground = red_ground();
+    let side = ground.shape.side() as usize;
+    for (index, tile) in ground.tiles.iter_mut().enumerate() {
+        let column = if index % 2 == 0 { side - 3 } else { 2 };
+        tile.tint.iter_mut().skip(column).step_by(side).for_each(|tint| *tint = [0, 0, 255, 255]);
+    }
+    harness.renderer.set_terrain(Some(ground)).expect("the ground");
+    let mesh = plant(&mut harness);
+    let kind =
+        FieldKind { mesh, casts_shadows: false, ring_grass: true, impostor: None, vine: false, palettes: 0 };
+    harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+    let plants = [-3.0, -0.5, 0.5, 3.0].map(|x| FieldInstance::new(Vec3::X * x, 0, 255, 0, 0));
+    let (roots_min, roots_max) = (Vec3::X * -3.0, Vec3::X * 3.0);
+    let chunk = FieldChunk { kind: 0, roots_min, roots_max, instances: &plants, far: false };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness
+}
+
+/// A live tier change lays the terrain out again, on another coarse map, so the ring's grass takes its ground's colour
+/// again: before, it kept the last tier's.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_rings_edge_takes_a_new_tiers_ground() {
+    let mut fresh = ring_on_striped_ground(2);
+    fresh.render();
+    let mut changed = ring_on_striped_ground(1);
+    changed.render();
+    assert_ne!(changed.render().pixels, fresh.render().pixels, "the levels read other ground");
+    let mut build = changed.renderer.build_tier(&changed.gpu, *fresh.renderer.settings()).expect("builds");
+    for _ in 0..600 {
+        if build.is_ready() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    changed.renderer.take_tier(build, None).expect("taken");
+    let first = changed.render();
+    let fresh = fresh.render();
+    let moved = first.pixels.iter().zip(&fresh.pixels).filter(|(first, fresh)| first != fresh).count();
+    assert_eq!(moved, 0, "of {} pixels", fresh.pixels.len());
+    assert_eq!(changed.renderer.stats().foliage_field.grounds_taken, 1);
 }
 
 #[test]
@@ -2973,10 +3031,74 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
     assert_eq!(wanted(None), None, "no plant, no read");
 }
 
+/// A held cascade's reads of the field stand as the mesh pool compacts: the plant's indices move while the maps that
+/// hold it aren't drawn again, and its card is read as finely as before, not asked for whole.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_held_cascades_field_reads_stand_as_the_mesh_pool_compacts() {
+    use sapphire_render::CascadeCache;
+    let shadows = ShadowSettings { cache: CascadeCache::Held, ..ShadowSettings::default() };
+    let mut harness = Harness::new(RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        shadows: Some(shadows),
+        ..RenderSettings::default()
+    });
+    harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    // A mesh before the plant's in the pool, of enough indices (8 MiB) to grow their buffer: freed, the pool packs
+    // the plant's into the room it leaves.
+    let map = card_map(&harness.gpu, |_, _| 1.0);
+    let leaf = harness.material(&flat(0.5, 0.0, STILL), &[(CARD, &map)]);
+    let (vertices, indices) = square(Vec3::ZERO, Vec3::Z, Vec3::X, 0.5);
+    let large = mesh(vec![(vertices, indices.repeat((2 << 20) / 6))], Some(FoliageVertex::default()));
+    let large = harness.mesh(&large, &[leaf]);
+    let standing = plant(&mut harness);
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind {
+            mesh: standing,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+            palettes: 0,
+        }])
+        .expect("kinds");
+    let root = Vec3::ZERO;
+    let plants = [FieldInstance::new(root, 0, 127, 0, 0)];
+    let chunk = FieldChunk { kind: 0, roots_min: root, roots_max: root, instances: &plants, far: false };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    let read = |harness: &mut Harness| {
+        harness.renderer.estimate_texture_coverage();
+        let coverage = harness.renderer.texture_coverage();
+        let card = coverage.textures.iter().find(|entry| entry.texture == id(CARD));
+        card.expect("the plant's card is read").uv_per_pixel
+    };
+    for _ in 0..8 {
+        harness.render();
+    }
+    assert_eq!(harness.renderer.stats().shadows.cascades_drawn, 0, "the maps are held");
+    let held = read(&mut harness);
+    assert!(held > 0.0, "a read of a known density");
+
+    let compactions = harness.renderer.stats().mesh_pool.compactions;
+    harness.renderer.free_mesh(large);
+    harness.renderer.compact_meshes();
+    for frame in 0..12 {
+        harness.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        harness.render();
+        assert_eq!(harness.renderer.stats().shadows.cascades_drawn, 0, "frame {frame}: still held");
+        assert_eq!(read(&mut harness), held, "frame {frame}: the same maps, read as finely");
+    }
+    assert!(harness.renderer.stats().mesh_pool.compactions > compactions, "the pool compacted");
+}
+
 /// An impostor atlas of 48² texels whose every view is a green, front-facing disc, its radius squared
 /// `radius_squared` of a cell's side squared (M6 W16): the surface's octahedral normal faces the view (0.5, 0.5 folds to +Z), with full occlusion, at the
 /// centre's depth.
-fn disc_atlas(gpu: &GpuContext, radius_squared: f32) -> FieldImpostor {
+pub(super) fn disc_atlas(gpu: &GpuContext, radius_squared: f32) -> FieldImpostor {
     let side = 48;
     let disc = |u: f32, v: f32| {
         // Each view's cell is a twelfth of the side: a disc in each.
@@ -4249,13 +4371,18 @@ fn an_impostor_writes_the_scene_prepass_s_depth_where_its_card_covers() {
     }
 }
 
-/// What the desktops' press holds: the trenches' buffer (M6 V8b), its header and then 512² texels of two bytes, where
-/// it lives (M6 V8c).
-const PRESS_BYTES: u64 = 2 * 512 * 512 + 512;
+/// What the desktops' press holds: the trenches' buffer (M6 V8b), its header and then 512² texels of two bytes and
+/// their heights of two, where it lives (M6 V8c).
+const PRESS_BYTES: u64 = 4 * 512 * 512 + 512;
+
+/// Whether two texels of the press part by more than the GPU's rounding: a unit, or another height under a press.
+fn parted((a, b): &(&PressTexel, &PressTexel)) -> bool {
+    a.units.abs_diff(b.units) > 1 || (a.height != b.height && a.units > 0 && b.units > 0)
+}
 
 /// What [`press_walk`] gives back: the GPU's press (its side and texels), none without one; the twin's texels; the
 /// last frame drawn; and the counters.
-type PressWalk = (Option<(u32, Vec<u16>)>, Vec<u16>, Frame, sapphire_render::RenderStats);
+type PressWalk = (Option<(u32, Vec<PressTexel>)>, Vec<PressTexel>, Frame, sapphire_render::RenderStats);
 
 /// M6 V8a: a body walking over a floor, frame `i` at `10 + i / 30` seconds (`None`: no body that frame), with deep
 /// snow's press made where `cover` declares a load whose weather may lay one; the frame at `lose` (an index into
@@ -4288,7 +4415,7 @@ fn press_walk(
     let floor = harness.mesh(&mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None), &[ground]);
     harness.add(floor, Mat4::IDENTITY);
     let mut twin = PressFrames::default();
-    let mut texels = vec![0u16; (grid.texels * grid.texels) as usize];
+    let mut texels = vec![PressTexel::default(); (grid.texels * grid.texels) as usize];
     let mut last = None;
     for (index, &(frame, place)) in walk.iter().enumerate() {
         if Some(index) == reset {
@@ -4348,9 +4475,9 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     // arm takes the lane's bounds alone (M6 V8d), which `the_press_refilled_over_its_rectangle_is_the_whole_squares_
     // bit_for_bit` holds to this, bit for bit.
     assert_eq!(made.texels, 512 * 512, "{made:?}");
-    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    let off = press.iter().zip(&twin).filter(parted).count();
     assert_eq!(off, 0, "texels more than a unit from the twin");
-    let pressed = press.iter().filter(|&&texel| texel > 0).count();
+    let pressed = press.iter().filter(|texel| texel.units > 0).count();
     // The lane: about 1.4 m long and 0.6 m wide, in 6.25 cm texels.
     assert!((150..600).contains(&pressed), "{pressed} texels pressed");
     // No grass, no trail: the trail's own counters are untouched.
@@ -4368,6 +4495,26 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     assert_eq!(walked.pixels, unpressed.pixels);
 }
 
+/// The press's heights on the GPU are the twin's: a body walks east over the floor, then north 3 m over it, each texel
+/// it crossed twice holding the second walk's height, the wrap of the heights below 0 among them.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_walk_over_another_holds_the_heights_its_twin_holds() {
+    let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    let mut walk: Vec<(u32, Option<Vec3>)> =
+        (0..8).map(|i| (i, Some(Vec3::new(-0.8 + 0.2 * i as f32, 0.0, 0.3)))).collect();
+    walk.push((8, None));
+    walk.extend((0..8).map(|i| (9 + i, Some(Vec3::new(0.0, 3.0, -0.5 + 0.2 * i as f32)))));
+    let (press, twin, _, _) = press_walk(settings, true, &walk, None, None, None);
+    let (_, press) = press.expect("a press");
+    assert_eq!(press.iter().zip(&twin).filter(parted).count(), 0, "texels parted from the twin");
+    let heights = [-0.3, 2.7].map(sapphire_render::snow_press::press_height);
+    let held =
+        heights.map(|height| press.iter().filter(|texel| texel.units > 0 && texel.height == height).count());
+    assert!(held.iter().all(|&held| held > 80), "both walks' texels: {held:?}");
+    assert!(press.iter().all(|texel| texel.units > 0 || texel.height == 0), "none at rest holds a height");
+}
+
 /// M6 V8b, a fix after its review: the trenches read the press the last refill that ran left, when the walk's last
 /// frame is the one lost: the buffer holds the frame before it (the twin's, which skipped it), not what the lost frame
 /// would have pressed (the same walk with that frame drawn).
@@ -4382,10 +4529,71 @@ fn a_lost_last_frame_leaves_the_trenches_the_refill_before_it() {
     let (press, twin, _, _) = press_walk(settings, true, &walk, Some(walk.len() - 1), None, None);
     let (_, press) = press.expect("a press");
     // The press the trenches read is the refill before the lost frame.
-    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    let off = press.iter().zip(&twin).filter(parted).count();
     assert_eq!(off, 0, "texels more than a unit from the refill before the lost frame");
-    let moved = press.iter().zip(&drawn).filter(|(lost, drawn)| lost.abs_diff(**drawn) > 1).count();
+    let moved = press.iter().zip(&drawn).filter(parted).count();
     assert!(moved > 10, "the lost frame would have pressed {moved} texels more");
+}
+
+/// A frame without a view, as a window whose surface gives no image prepares, leaves deep snow's trenches and grass's
+/// trail as they were: the frame after it starts neither over, and every texel a walk pressed is still pressed.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_frame_without_a_view_keeps_the_press_and_the_trail() {
+    use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+    let mut harness =
+        Harness::new(RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() });
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    // The trail's refill is built with the foliage that reads it, the press's with the cover.
+    let foliage = sapphire_assets::PipelineKey {
+        family: MaterialFamily::Foliage,
+        flags: MaterialFlags::empty(),
+        format: PositionFormat::Float32,
+        reflection: false,
+    };
+    harness.renderer.prewarm(&sapphire_render::PipelineInventory {
+        meshes: [foliage].into_iter().collect(),
+        foliage_field: true,
+        grass_trail: true,
+        cover_surfaces: true,
+        ..sapphire_render::PipelineInventory::default()
+    });
+    let ground = EnvironmentMaterial { base_color: [0.6, 0.6, 0.6, 1.0], ..EnvironmentMaterial::default() };
+    let ground = harness.material(&ground, &[]);
+    let floor = harness.mesh(&mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None), &[ground]);
+    harness.add(floor, Mat4::IDENTITY);
+    let mut time = 10.0;
+    let mut tick = |harness: &mut Harness| {
+        time += 1.0 / 30.0;
+        harness.time_seconds = time;
+    };
+    for step in 0..8 {
+        tick(&mut harness);
+        let place = Vec3::new(-1.2 + 0.2 * step as f32, 0.0, 0.3);
+        harness.bodies = vec![CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3)];
+        harness.render();
+    }
+    let (_, walked) = harness.renderer.snow_press_texels().expect("a press");
+    assert!(walked.iter().any(|&texel| texel.units > 0), "the walk pressed the snow");
+    harness.bodies.clear();
+    for skipped in 1..=2 {
+        for _ in 0..skipped {
+            tick(&mut harness);
+            harness.packets.begin().time_seconds = harness.time_seconds;
+            harness.renderer.prepare(&harness.gpu, harness.packets.current());
+            harness.renderer.finish_skipped_frame(&harness.gpu);
+        }
+        tick(&mut harness);
+        harness.render();
+        let trail = harness.renderer.stats().grass_trail;
+        assert_eq!(trail.refills, 1, "{trail:?}");
+        assert_eq!((trail.started, trail.texels_brought_in), (0, 0), "the trail goes on: {trail:?}");
+        let press = trail.press;
+        assert_eq!((press.started, press.texels_brought_in), (0, 0), "the press goes on: {press:?}");
+        let (_, press) = harness.renderer.snow_press_texels().expect("a press");
+        assert!(press == walked, "after {skipped} frames without a view, the trenches as the walk left them");
+    }
 }
 
 /// M6 V8a: a zone's change starts the press over: the walk's frames after the reset press only what they press,
@@ -4402,9 +4610,9 @@ fn a_zones_change_starts_the_press_over() {
     let (_, press) = press.expect("a press");
     let made = stats.grass_trail.press;
     assert_eq!((made.started, made.texels_brought_in), (0, 0), "the frame after the reset's: {made:?}");
-    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    let off = press.iter().zip(&twin).filter(parted).count();
     assert_eq!(off, 0, "texels more than a unit from the twin");
-    let pressed = |texels: &[u16]| texels.iter().filter(|&&texel| texel > 0).count();
+    let pressed = |texels: &[PressTexel]| texels.iter().filter(|texel| texel.units > 0).count();
     // Two frames' footprints against the whole lane.
     assert!(pressed(&press) * 2 < pressed(&whole), "{} of the lane's {}", pressed(&press), pressed(&whole));
     // The reset's own frame started the press over.
@@ -4427,11 +4635,12 @@ fn falling_snow_fills_the_press_back_as_its_twin_does() {
     walk.extend((8..38).map(|i| (i, None)));
     let (press, twin, _, stats) = press_walk(settings, true, &walk, None, None, Some((8, 0.5)));
     let (_, press) = press.expect("a press");
-    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    let off = press.iter().zip(&twin).filter(parted).count();
     assert_eq!(off, 0, "texels more than a unit from the twin");
     let made = stats.grass_trail.press;
     assert_eq!((made.bodies, made.refills), (0, 1), "snow falling refills with no body: {made:?}");
-    let deepest = |texels: &[u16]| i32::from(*texels.iter().max().expect("texels"));
+    let deepest =
+        |texels: &[PressTexel]| i32::from(texels.iter().map(|texel| texel.units).max().expect("texels"));
     let filled = deepest(&walked) - deepest(&press);
     assert!((filled - 2731).abs() <= 8, "the lane filled {filled} units in a second");
 }
@@ -4513,7 +4722,7 @@ fn the_press_refilled_over_its_rectangle_is_the_whole_squares_bit_for_bit() {
         let ((_, whole), (_, rect)) = (whole.expect("a press"), rect.expect("a press"));
         let apart = whole.iter().zip(&rect).filter(|(whole, rect)| whole != rect).count();
         assert_eq!(apart, 0, "frame {step}: texels apart from the whole square's refill");
-        assert!(gone || whole.iter().any(|&texel| texel > 0), "frame {step} holds a press");
+        assert!(gone || whole.iter().any(|texel| texel.units > 0), "frame {step} holds a press");
         assert!(made[0] == 0 || made[0] == 512 * 512, "frame {step}: the whole square or none");
         alone += u32::from(gone && made[1] > 0);
         empty += u32::from(made[0] > 0 && made[1] == 0);

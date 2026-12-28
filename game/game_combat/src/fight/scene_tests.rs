@@ -266,6 +266,7 @@ fn stage() -> Staged {
     let figure = Figure {
         head: Vec3::new(0.0, 1.6, 0.0),
         feet: Vec3::ZERO,
+        floor: 0.0,
         body_radius: 0.16,
         face: Quat::IDENTITY,
         expression: FaceExpression::default(),
@@ -1502,6 +1503,7 @@ fn the_enemy_stands_beside_the_character_in_a_shape_of_its_own() {
     let figure = Figure {
         head: Vec3::new(0.0, 1.45, 0.0),
         feet: Vec3::ZERO,
+        floor: 0.0,
         body_radius: 0.16,
         face: Quat::IDENTITY,
         expression: FaceExpression::default(),
@@ -1516,6 +1518,7 @@ fn the_enemy_stands_beside_the_character_in_a_shape_of_its_own() {
     let warrior_figure = Figure {
         head: Vec3::new(0.0, 2.0, 0.0),
         feet: Vec3::ZERO,
+        floor: 0.0,
         body_radius: 0.3,
         face: Quat::IDENTITY,
         expression: FaceExpression::default(),

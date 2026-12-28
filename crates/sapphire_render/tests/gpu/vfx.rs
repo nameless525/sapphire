@@ -492,6 +492,29 @@ fn a_streak_lies_along_its_axis_and_its_length() {
     }
 }
 
+/// A spark drag has all but stopped keeps lying along the way it went: an axis takes any length, so a streak along a
+/// tiny one draws as along a long one.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_streak_along_a_tiny_axis_still_draws() {
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        for length in [1.0, 1e-7, 1e-12] {
+            let streak = VfxSprite {
+                axis: Vec3::X * length,
+                half_width: 0.1,
+                half_length: 1.0,
+                shape: VfxShape::Streak,
+                color: Vec3::ONE * 0.6,
+                ..dot(Vec3::new(0.0, 0.0, -2.0), 0.0, Vec3::ZERO)
+            };
+            let frame = harness.render(|packet| packet.vfx.sprites.push(streak));
+            let shown = frame.linear(pixel_of(Vec3::new(0.5, 0.0, -2.0)));
+            assert!(shown.x > GREY + 0.4, "{path}, an axis of {length}: {shown}");
+        }
+    }
+}
+
 /// Fog over a particle at distance: it fades into the fog as the model says, as light keeping none
 /// of the fog's own, and as a surface taking all of it.
 #[test]

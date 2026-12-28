@@ -116,7 +116,7 @@ use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift,
+    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift, Footing,
     FramePacket, FroxelAir, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, MoonPhase,
     PipelineInventory, PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics, StormSky,
     Underwater, ViewData, Weather, Wind, WindField, WindVolume,
@@ -365,8 +365,10 @@ pub struct Figure {
     /// The middle of the head: face and hair GI turn toward a sphere around it, and the light
     /// rig's limits are judged around it.
     pub head: Vec3,
-    /// Where it stands.
+    /// Where its feet are: over [`Self::floor`] while its pose lifts both.
     pub feet: Vec3,
+    /// The height of the floor it stands on, under its feet.
+    pub floor: f32,
     /// The radius of its body capsule (M1 R4), from its feet to its head: its torso's, which its
     /// shadow is cast from.
     pub body_radius: f32,
@@ -390,6 +392,7 @@ impl Figure {
         Self {
             head: inverse.transform_point3(self.head),
             feet: inverse.transform_point3(self.feet),
+            floor: inverse.transform_point3(Vec3::new(self.feet.x, self.floor, self.feet.z)).y,
             body_radius: 0.0,
             face: Quat::IDENTITY,
             expression: self.expression,
@@ -402,6 +405,7 @@ impl Figure {
     pub const MANNEQUIN: Self = Self {
         head: Vec3::new(0.0, 1.67, 0.0),
         feet: Vec3::new(0.0, 0.2, 0.0),
+        floor: 0.2,
         body_radius: 0.24,
         face: Quat::IDENTITY,
         expression: FaceExpression { blush: 0.0, gloom: 0.0 },
@@ -909,6 +913,9 @@ pub struct Scene {
     breathing: breath::Breathing,
     /// The prints feet leave on ground that takes them (M6 V7), stepped every frame: `--footprints off` turns it off.
     footprints: footprints::Footprints,
+    /// A run started over ([`Self::start_run_over`]) since the last packet: the next one says so to the renderer,
+    /// which holds the grass's trail and the snow's trenches ([`FramePacket::ground_starts_over`]).
+    ground_starts_over: bool,
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
@@ -1183,6 +1190,7 @@ impl Scene {
             cold_characters_on: true,
             breathing: breath::Breathing::default(),
             footprints: footprints::Footprints::default(),
+            ground_starts_over: false,
             weather_audio: WeatherAudio::default(),
             lightning: Box::default(),
             bolts: Vec::with_capacity(world_budget(TierId::DesktopHigh).max_effects as usize),
@@ -4086,14 +4094,15 @@ impl Scene {
     }
 
     /// Lets the last run go as a game's run starts over in the same zone (M6 V7, after M6 Z3's review), whose ground
-    /// is the same but whose steps and story aren't. Clears prints, wakes, the carried light, soaking, frost, breath,
-    /// and the storm's flashes and thunders on their way. The weather arrives in the plan laid as a load's does, snapped
-    /// and its shares re-warmed ([`WeatherSystem::start_over`]), the new run's flags laying its beat, or none, before that
-    /// resolve ([`Self::follow_flags`]), so the new run's first frame is a freshly stood stage's. A zone's look taken
-    /// or its close clears the prints and lays its plan on its own. Allocates nothing: the sandbox's restarts reach it
-    /// inside a fixed step (rule R6).
+    /// is the same but whose steps and story aren't. Clears prints, trenches, bent and cut grass, wakes, the carried
+    /// light, soaking, frost, breath, and the storm's flashes and thunders on their way. The weather arrives in the
+    /// plan laid as a load's does, snapped and its shares re-warmed ([`WeatherSystem::start_over`]), the new run's
+    /// flags laying its beat, or none, before that resolve ([`Self::follow_flags`]), so the new run's first frame is a
+    /// freshly stood stage's. A zone's look taken or its close clears the prints and lays its plan on its own.
+    /// Allocates nothing: the sandbox's restarts reach it inside a fixed step (rule R6).
     pub fn start_run_over(&mut self) {
         self.footprints.clear();
+        self.ground_starts_over = true;
         self.wakes.start_over();
         self.dark.carried.on = 0.0;
         self.dark.carried.seconds = None;
@@ -4497,6 +4506,7 @@ impl Scene {
         let cold_characters_on = self.cold_characters_on;
         let mut fills = footprints::Fills::default();
         let view_cut = &mut self.view_cut;
+        let ground_starts_over = &mut self.ground_starts_over;
         let weather_system = &mut self.weather_system;
         let weather_audio = &mut self.weather_audio;
         let lightning = &mut self.lightning;
@@ -4526,6 +4536,7 @@ impl Scene {
                 let cut = std::mem::take(view_cut);
                 packet.views.push(ViewData { cut, ..ViewData::new(camera.camera_data(aspect)) });
             }
+            packet.ground_starts_over = std::mem::take(ground_starts_over);
             let probe = camera.eye();
             // Interpolated like everything else drawn this frame.
             packet.time_seconds = clock.0.presented_ticks(alpha) / f64::from(TICK_HZ);
@@ -4795,11 +4806,15 @@ impl Scene {
                     up: transform.0.transform_vector3(figure.face * Vec3::Y),
                 };
                 let face = CharacterFace { head: pose, expression: figure.expression };
+                // What it stands on presses its snow and lays its grass down: a character no graph poses never
+                // leaves its floor but by its pose.
+                let grounded = graph.is_none_or(GraphDriver::grounded);
                 let body = CharacterBody::capsule(
                     figure.feet + Vec3::new(0.0, figure.body_radius, 0.0),
                     figure.head,
                     figure.body_radius,
                 )
+                .with_footing(if grounded { Footing::On(figure.floor) } else { Footing::Air })
                 .transformed(transform.0);
                 // A zone's crowd casts its capsule alone and takes no other character's shadow (M5 C10).
                 let body = if ambient.is_some() { body.with_role(ShadowRole::Ambient) } else { body };
@@ -6186,6 +6201,7 @@ mod tests {
         let figure = Figure {
             head: Vec3::new(0.0, 1.45, 0.0),
             feet: Vec3::ZERO,
+            floor: 0.0,
             body_radius: 0.16,
             face: Quat::IDENTITY,
             expression: FaceExpression::default(),
@@ -6231,6 +6247,7 @@ mod tests {
         let figure = Figure {
             head: Vec3::new(0.0, 1.45, 0.0),
             feet: Vec3::ZERO,
+            floor: 0.0,
             body_radius: 0.16,
             face: Quat::IDENTITY,
             expression: FaceExpression::default(),
@@ -6376,6 +6393,7 @@ mod tests {
             let figure = Figure {
                 head: Vec3::new(0.0, 1.6, 0.0),
                 feet: Vec3::ZERO,
+                floor: 0.0,
                 body_radius: 0.16,
                 face: Quat::IDENTITY,
                 expression: FaceExpression::default(),
@@ -7057,6 +7075,38 @@ mod tests {
                 }
             }
             assert!(farthest < -0.5, "the dodge's travel: {farthest}");
+        }
+
+        /// What the snow and the grass are pressed by: the frame says the jumping character stands on the ground until
+        /// it leaves it, in the air at the jump's top too, and on it again once it lands.
+        #[test]
+        fn a_jump_leaves_the_packets_character_in_the_air() {
+            use sapphire_render::Footing;
+            let bytes = clip().to_cooked().expect("cooked");
+            let cooked = Clip::read(&bytes).expect("a valid clip");
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+            let mut scene = stage();
+            scene.play_graph(driver(&table), GraphShow::new(GraphScript::Jump));
+            let id = extract::instance_id(scene.character);
+            let (mut standing, mut highest) = (Vec::new(), (0.0_f32, None));
+            for _ in 0..120 {
+                scene.step();
+                let body = graph_frame(&mut scene, &table, 1.0, id).body;
+                let ground = match body.footing {
+                    Footing::On(height) => Some(height),
+                    Footing::Air => None,
+                    Footing::Unknown => panic!("the stage always says"),
+                };
+                if standing.last() != Some(&ground.is_some()) {
+                    standing.push(ground.is_some());
+                }
+                if body.base.y > highest.0 {
+                    highest = (body.base.y, Some(body.footing));
+                }
+            }
+            assert_eq!(standing, [true, false, true]);
+            assert_eq!(highest.1, Some(Footing::Air), "at the top");
+            assert!(highest.0 > 1.0, "{highest:?}");
         }
 
         /// M5 C5: a face asked for while the graph's clock stands still is drawn at once, over the pose's
@@ -8022,6 +8072,7 @@ mod tests {
             let figure = Figure {
                 head: Vec3::Y,
                 feet: Vec3::ZERO,
+                floor: 0.0,
                 body_radius: 0.16,
                 face: Quat::IDENTITY,
                 expression: FaceExpression::default(),
@@ -8507,6 +8558,24 @@ mod tests {
         scene.end_frame();
         scene.wakes.mark(WaterMark::Enter, Vec3::ZERO, 0.0, None);
         assert_eq!(scene.frame_packet(1.0, None, &mut ()).ring_events.len(), 1);
+    }
+
+    /// The renderer holds the trenches and the grass's trail, so the packet after a restart asks it to start them
+    /// over, and only that one.
+    #[test]
+    fn restarting_starts_the_ground_over_once() {
+        let mut scene = scene();
+        let asks = |scene: &mut Scene, size| {
+            let asks = scene.frame_packet(1.0, size, &mut ()).ground_starts_over;
+            scene.end_frame();
+            asks
+        };
+        assert!(!asks(&mut scene, Some((16, 9))));
+        for size in [Some((16, 9)), None] {
+            scene.start_run_over();
+            assert!(asks(&mut scene, size), "a skipped frame's packet reaches the renderer too");
+            assert!(!asks(&mut scene, Some((16, 9))));
+        }
     }
 
     /// A character's [`NearFade`] fades it from a wider capsule than its body, and what fades with a

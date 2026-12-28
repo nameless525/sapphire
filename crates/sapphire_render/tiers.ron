@@ -140,8 +140,8 @@
 //   grass-with-its-trail row on Desktop-High, probe `grass-trail`) shrinks the rings before the trail goes.
 // - `snow_press` (M6 V8a, `sapphire_render::snow_press`): deep snow's press, a channel of that buffer: a 16-bit
 //   square of `texels` a side over the trail's extent about the same eye (512 on the desktops, 6.25 cm a texel;
-//   256 on Mobile-High; none on Mobile-Low), in the buffer the cover reads and refilled there in place (M6 V8c;
-//   0.5, 0.5 and 0.125 MiB), which bodies press and falling snow fills back. The cover draws it as trenches (M6 V8b, `trenches`), over
+//   256 on Mobile-High; none on Mobile-Low) and as many 16-bit heights of what each texel was pressed on, in the
+//   buffer the cover reads and refilled there in place (M6 V8c; 1, 1 and 0.25 MiB), which bodies press and falling snow fills back. The cover draws it as trenches (M6 V8b, `trenches`), over
 //   `relief` further reads of it a pixel along the sight, so a trench hides its near wall. Made only where a load declares a cover. Its kill line (with V8b, over 0.12 ms on
 //   Desktop-High or 0.10 on Mobile-High, spec §3.3's deformation row, probe `snow-press`). `refill` (M6 V8d): `Whole`
 //   refills every texel of the square, as before V8d, on the three press tiers; `Rect`, the arm, only the texels that

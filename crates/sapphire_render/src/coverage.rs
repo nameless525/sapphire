@@ -356,14 +356,14 @@ pub(crate) struct CoverageViews {
     pub maps: usize,
 }
 
-/// A foliage field draw a view read textures through (M6 G2d): its material and its kind's mesh (their
-/// indices), its submesh's first index, and in the main view, the distance from the eye to its nearest
-/// chunk's box, its plants' reach about their roots included.
+/// A foliage field draw a view read textures through (M6 G2d): its material's index, its submesh's
+/// texel density ([`TexelDensity::levels`]), and in the main view, the distance from the eye to its nearest
+/// chunk's box, its plants' reach about their roots included. The density itself, not where the submesh's
+/// indices lie: a held cascade's reads outlast a compaction of the mesh pool, which moves them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FieldRead {
     pub material: u32,
-    pub mesh: u32,
-    pub first_index: u32,
+    pub density: f32,
     pub near: f32,
 }
 
@@ -523,23 +523,20 @@ impl CoverageEstimate {
         let eye = Sphere { center: footprint.eye, radius: 0.0 };
         for read in inputs.field.main {
             let meters = footprint.meters_per_pixel(eye, read.near);
-            self.take_field(inputs, read, meters, false);
+            self.take_field(read, meters, false);
         }
         for (cascade, reads) in inputs.field.cascades.iter().enumerate() {
             let Some(texel) = inputs.views.cascades[cascade] else { continue };
             for read in *reads {
-                self.take_field(inputs, read, texel, true);
+                self.take_field(read, texel, true);
             }
         }
     }
 
     /// Takes one field draw's bound, a pixel spanning `meters`, into its material's: its plants at the
     /// largest scale they take.
-    fn take_field(&mut self, inputs: &CoverageInputs<'_>, read: &FieldRead, meters: f32, shadow: bool) {
-        let record = inputs.meshes.get(read.mesh as usize);
-        let density =
-            record.map_or(0.0, |record| record.texel_density.of_draw(&record.lods, read.first_index));
-        let bound = density / MAX_SCALE * meters * std::f32::consts::FRAC_1_SQRT_2;
+    fn take_field(&mut self, read: &FieldRead, meters: f32, shadow: bool) {
+        let bound = read.density / MAX_SCALE * meters * std::f32::consts::FRAC_1_SQRT_2;
         let bound = if bound.is_finite() && bound > 0.0 { bound } else { 0.0 };
         self.fold(read.material as usize, bound, shadow);
     }

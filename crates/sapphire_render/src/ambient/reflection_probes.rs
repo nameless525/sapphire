@@ -263,8 +263,9 @@ impl CellTable {
     }
 }
 
-/// Picks a character's probe on the CPU, from where its body's centre stands: the probe that reaches it, the
-/// one baked nearest where several do, fading out past the box's faces as the environment's does.
+/// Picks a character's probe on the CPU, from where its body's centre stands: of the probes that reach it, the
+/// one weighing most there, the one baked nearest where they tie, fading out past the box's faces as the
+/// environment's does.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProbePicker {
     boxes: Vec<ProbeBox>,
@@ -274,16 +275,18 @@ impl ProbePicker {
     /// The probe a character centred at `centre` reflects, and how much of it: ([`NO_PROBE`], 0) beyond
     /// every probe's reach.
     pub(crate) fn pick(&self, centre: Vec3) -> (u32, f32) {
-        let nearest = self
+        // The weight first: one baked nearer can reach only its fade into the box the character stands in.
+        let picked = self
             .boxes
             .iter()
             .enumerate()
             .map(|(index, probe)| (index, probe, probe.weight(centre)))
             .filter(|&(_, _, weight)| weight > 0.0)
-            .min_by(|(_, a, _), (_, b, _)| {
-                a.position.distance_squared(centre).total_cmp(&b.position.distance_squared(centre))
+            .min_by(|(_, a, a_weight), (_, b, b_weight)| {
+                let distance = |probe: &ProbeBox| probe.position.distance_squared(centre);
+                b_weight.total_cmp(a_weight).then_with(|| distance(a).total_cmp(&distance(b)))
             });
-        nearest.map_or((NO_PROBE, 0.0), |(index, _, weight)| (index as u32, weight))
+        picked.map_or((NO_PROBE, 0.0), |(index, _, weight)| (index as u32, weight))
     }
 }
 
@@ -1033,6 +1036,27 @@ mod tests {
         let (_, weight) = picker.pick(Vec3::new(6.3, 1.0, 4.4));
         assert!(weight.abs() < 1e-5, "{weight}");
         assert_eq!(picker.pick(Vec3::new(6.6, 1.0, 2.0)), (NO_PROBE, 0.0));
+    }
+
+    /// Inside one box, by a wall it shares with a neighbour whose probe was baked nearer, a character takes its
+    /// own box's probe whole, as the floor under it does, never the neighbour's fade.
+    #[test]
+    fn a_character_inside_one_box_never_picks_a_neighbours_fade() {
+        // A hall from x = 0 to 10 baked at 2, and a yard beside it from 10 to 14 baked by the shared wall.
+        let hall = probe(Vec3::new(2.0, 1.5, 2.0), Vec3::ZERO, Vec3::new(10.0, 3.0, 4.0));
+        let yard = probe(Vec3::new(10.5, 1.5, 2.0), Vec3::new(10.0, 0.0, 0.0), Vec3::new(14.0, 3.0, 4.0));
+        for (boxes, in_hall, in_yard) in [(vec![hall, yard], 0, 1), (vec![yard, hall], 1, 0)] {
+            let picker = ProbePicker { boxes };
+            for x in [9.0, 9.55, 9.75, 9.95] {
+                assert_eq!(picker.pick(Vec3::new(x, 1.0, 2.0)), (in_hall, 1.0), "at {x}: the hall whole");
+                let x = 20.0 - x;
+                assert_eq!(picker.pick(Vec3::new(x, 1.0, 2.0)), (in_yard, 1.0), "at {x}: the yard whole");
+            }
+        }
+        // Where two boxes overlap both weigh 1: the probe baked nearer.
+        let porch = probe(Vec3::new(9.0, 1.5, 2.0), Vec3::new(8.0, 0.0, 0.0), Vec3::new(12.0, 3.0, 4.0));
+        let picker = ProbePicker { boxes: vec![hall, porch] };
+        assert_eq!(picker.pick(Vec3::new(9.0, 1.0, 2.0)), (1, 1.0));
     }
 
     #[test]

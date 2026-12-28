@@ -1362,8 +1362,9 @@ pub struct Renderer {
     water: Box<Water>,
     /// A zone's terrain (M6 W13a, [`Self::set_terrain`]): nothing, and no pipeline, without one.
     terrain: Option<Box<TerrainDraw>>,
-    /// The terrain's turn (M6 G4d): moved whenever it is given terrain or tiles again, so the field's ring grass takes
-    /// its chunks' ground again ([`FieldFrameInputs::ground`]). Never 0, which a chunk not yet taken holds.
+    /// The terrain's turn (M6 G4d): moved whenever it is given terrain or tiles again, or a tier change lays it out
+    /// again, so the field's ring grass takes its chunks' ground again ([`FieldFrameInputs::ground`]). Never 0, which a
+    /// chunk not yet taken holds.
     ground_turn: u32,
     /// Group 2 of every terrain pipeline (`TerrainGpu::group_layout`), made once, which a warm-up builds with.
     terrain_layout: wgpu::BindGroupLayout,
@@ -2477,11 +2478,11 @@ impl Renderer {
         self.press_declared = covers;
     }
 
-    /// Deep snow's press as the work submitted left it (M6 V8a): its side and its texels' units, row by row, read
+    /// Deep snow's press as the work submitted left it (M6 V8a): its side and its texels, row by row, read
     /// back once the GPU is done from the trenches' buffer the cover reads (M6 V8b, V8c); none without a press. For
     /// tests that compare it with the CPU's twin ([`snow_press::press_texel`](crate::snow_press::press_texel)).
     #[doc(hidden)]
-    pub fn snow_press_texels(&self) -> Option<(u32, Vec<u16>)> {
+    pub fn snow_press_texels(&self) -> Option<(u32, Vec<crate::snow_press::PressTexel>)> {
         self.field.trail().press().read(&self.device, &self.queue)
     }
 
@@ -4764,6 +4765,10 @@ impl Renderer {
         self.mip_streaming.submit(queue);
         self.pipeline_builds.frame_started();
         self.settle_last_frame();
+        // After the last frame's trail is settled, and before a held frame returns: no later packet says it again.
+        if packet.ground_starts_over {
+            self.field.trail_mut().reset();
+        }
         // The rung's bias one step nearer its target, for everything this frame chooses levels by.
         self.rung_lod_bias.step();
         self.device_lost = gpu.is_lost();
@@ -5411,6 +5416,9 @@ impl Renderer {
         if let Some(terrain) = &terrain {
             views.prepare_terrain(&self.pipelines, terrain);
         }
+        if let Some((_, depth_format)) = views.water_draws() {
+            self.water.build_debug(&self.shaders, depth_format);
+        }
     }
 
     /// Readies the frame's debug lines, making the pass's state with the first frame that has any.
@@ -5704,9 +5712,8 @@ impl Renderer {
         // And the dive's caustics (M6 H4), where the camera is under water by day.
         self.water.set_dive(dives);
         // And their surfaces a water debug view draws (M6 H7).
-        if let Some((draws, depth_format)) = self.debug_views.as_deref_mut().and_then(DebugViews::water_draws)
-        {
-            self.water.debug_draws(&self.shaders, depth_format, draws);
+        if let Some((draws, _)) = self.debug_views.as_deref_mut().and_then(DebugViews::water_draws) {
+            self.water.debug_draws(draws);
         }
         let before = self.previous_clip_from_world.replace(clip_from_world);
         self.recorded = Some(RecordedFrame { previous_clip_from_world: before });
@@ -5788,9 +5795,14 @@ impl Renderer {
         if let Some(mirror) = self.planar_reflection.as_deref() {
             self.water.set_mirror(&self.queue, mirror.plane());
         }
-        // Skinning poses only what some view draws this frame (M5 D3).
+        // Skinning poses only what some view draws this frame (M5 D3), a scale view's replay included: it draws what
+        // the main view culled too.
         let view_cull = &self.view_cull;
-        self.skinning.begin_record(&self.device, &self.queue, &self.meshes, |slot| view_cull.drawn(slot));
+        let unculled = self.debug_views.as_deref().is_some_and(DebugViews::walks_unculled);
+        let stands = self.insets.stands().stands;
+        self.skinning.begin_record(&self.device, &self.queue, &self.meshes, |slot| {
+            if unculled { view_cull.drawn_unculled(slot, stands) } else { view_cull.drawn(slot) }
+        });
         self.stats.skinning = self.skinning.stats();
         let draw_runs = self.settings.draw_runs;
         let wants_prepass_depth = self.settings.main_depth_from_prepass();
@@ -8959,7 +8971,8 @@ pub(crate) struct FrameBindings<'a> {
     pub shelter: &'a wgpu::TextureView,
     /// Deep snow's press as the cover's pipelines read it (M6 V8b, the [`trenches`](crate::trenches) module).
     pub snow_trenches: &'a wgpu::Buffer,
-    /// Whether an inset's view binds these (M6 V12): its receivers take no storm deck's shadow.
+    /// Whether an inset's view binds these (M6 V12): its receivers take no storm deck's shadow, nor the main view's
+    /// ambient occlusion.
     pub inset: bool,
     /// The traced reflections (M6 W10), which the world's wet surfaces read on a renderer that traces them: the
     /// transparent stand-in elsewhere.
@@ -9006,7 +9019,7 @@ pub(crate) fn create_frame_bind_groups(
         probe_cubes,
         probe_cells,
         probe_uniforms,
-    ] = ambient.frame_entries();
+    ] = ambient.frame_entries(inset);
     let entries = [
         wgpu::BindGroupEntry { binding: 0, resource: frame_uniforms.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 1, resource: lights.light_buffer().as_entire_binding() },

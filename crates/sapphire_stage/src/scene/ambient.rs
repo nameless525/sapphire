@@ -7,7 +7,8 @@
 //!   skeletons, the graph and its clips, so no frame waits on any of it; a capture or a bench waits for all of
 //!   it once, before its first frame ([`Scene::finish_ambient`]). A zone without the section has no crowd, and
 //!   nothing here costs it anything but a lookup as it opens. A later version of the section (its zone recooked
-//!   as the game runs) stands its crowd over again, as does a later pack that mends what didn't load.
+//!   as the game runs) or of anything its cast is made of stands its crowd over again, as does a later pack
+//!   that mends what didn't load.
 //! - **Who's there.** Each person belongs to the cell of the zone's grid their post stands in, or the middle
 //!   of their walk lies in. On every frame the cells within the tier's reach of the focus the zone streams
 //!   from are in ([`AmbientCap`]), and of their people the tier's count are drawn: by the ring of cells they're
@@ -46,7 +47,7 @@ use sapphire_anim::{
 };
 use sapphire_assets::graph::v2::program::{BlendAxes, PoseOp};
 use sapphire_assets::mesh::Mesh;
-use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState};
+use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState, UntypedHandle};
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Mat4, Vec3};
@@ -275,11 +276,10 @@ struct Gestures {
 
 /// A zone's crowd, loaded.
 struct Cast {
-    /// The section, and the version of it the crowd stands by.
     ambient: Handle<Ambient>,
-    version: u32,
-    _meshes: Vec<Handle<Mesh>>,
-    _skeletons: Vec<Handle<Skeleton>>,
+    /// Everything it's made of, and what that was then ([`state_of`]).
+    made_of: Vec<UntypedHandle>,
+    state: u64,
     graph: Handle<GraphProgram>,
     revision: SourceRevision,
     clips: Vec<(AssetId, Handle<Clip>)>,
@@ -340,6 +340,16 @@ fn ready<T: sapphire_assets::Asset>(content: &mut Content, handle: &Handle<T>) -
     }
 }
 
+/// A number that changes when one of `assets` fails, loads after all or is replaced.
+fn state_of<'a>(server: &AssetServer, assets: impl Iterator<Item = &'a UntypedHandle>) -> u64 {
+    assets
+        .map(|asset| {
+            let failed = matches!(server.untyped_state(asset), LoadState::Failed(_));
+            2 * u64::from(server.untyped_generation(asset)) + u64::from(!failed)
+        })
+        .sum()
+}
+
 impl Loading {
     fn start(content: &mut Content, id: AssetId, wait: &mut Wait<'_>) -> Result<Self, String> {
         Ok(Self::of(ask(content, id, wait)?))
@@ -358,17 +368,18 @@ impl Loading {
         }
     }
 
-    /// A number that changes when an asset it holds fails, loads after all or is replaced.
+    /// Every asset it holds.
+    fn assets(&self) -> impl Iterator<Item = &UntypedHandle> {
+        std::iter::once(self.ambient.untyped())
+            .chain(self.meshes.iter().map(|(_, mesh)| mesh.untyped()))
+            .chain(self.skeletons.iter().flatten().map(Handle::untyped))
+            .chain(self.graph.iter().map(Handle::untyped))
+            .chain(self.clips.iter().flatten().map(|(_, clip)| clip.untyped()))
+    }
+
+    /// What the assets it holds are now ([`state_of`]).
     fn state(&self, server: &AssetServer) -> u64 {
-        fn of<T: sapphire_assets::Asset>(server: &AssetServer, handle: &Handle<T>) -> u64 {
-            let failed = matches!(server.state(handle), LoadState::Failed(_));
-            2 * u64::from(server.generation(handle)) + u64::from(!failed)
-        }
-        of(server, &self.ambient)
-            + self.meshes.iter().map(|(_, mesh)| of(server, mesh)).sum::<u64>()
-            + self.skeletons.iter().flatten().map(|skeleton| of(server, skeleton)).sum::<u64>()
-            + self.graph.iter().map(|graph| of(server, graph)).sum::<u64>()
-            + self.clips.iter().flatten().map(|(_, clip)| of(server, clip)).sum::<u64>()
+        state_of(server, self.assets())
     }
 
     /// Takes the next steps that can be taken, and the cast once everything's in.
@@ -434,12 +445,13 @@ impl Loading {
         if !all {
             return Ok(None);
         }
-        Cast::new(self, content).map(Some)
+        let state = self.state(content.streaming_parts().0);
+        Cast::new(self, state, content).map(Some)
     }
 }
 
 impl Cast {
-    fn new(loading: &Loading, content: &Content) -> Result<Self, String> {
+    fn new(loading: &Loading, state: u64, content: &Content) -> Result<Self, String> {
         let section = content.read(&loading.ambient).ok_or("the section isn't resident")?;
         let graph_handle = loading.graph.clone().expect("loaded");
         let graph = content.read(&graph_handle).ok_or("the graph isn't resident")?;
@@ -549,9 +561,8 @@ impl Cast {
             .unwrap_or(0.0);
         Ok(Self {
             ambient: loading.ambient.clone(),
-            version: loading.version,
-            _meshes: loading.meshes.iter().map(|(_, mesh)| mesh.clone()).collect(),
-            _skeletons: loading.skeletons.iter().flatten().cloned().collect(),
+            made_of: loading.assets().cloned().collect(),
+            state,
             graph: graph_handle,
             revision,
             clips,
@@ -969,7 +980,8 @@ impl Scene {
                 }
             }
         }
-        // A later version of the section (its zone recooked as the game runs), or of what failed, starts it over.
+        // A later version of the section (its zone recooked as the game runs), of what failed, or of what the people
+        // standing are made of, whose binds and gestures are read once, starts it over.
         let (server, _) = content.streaming_parts();
         let again = match &self.ambient.load {
             Load::None => None,
@@ -981,7 +993,7 @@ impl Scene {
                 (pack_changed || loading.state(server) != *state).then(|| loading.ambient.clone())
             }
             Load::Ready(cast) => {
-                (server.generation(&cast.ambient) != cast.version).then(|| cast.ambient.clone())
+                (state_of(server, cast.made_of.iter()) != cast.state).then(|| cast.ambient.clone())
             }
         };
         if let Some(ambient) = again {

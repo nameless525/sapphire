@@ -4542,7 +4542,13 @@ impl Content {
                 tracing::warn!(target: LOG_TARGET, error, "an impostor atlas didn't load: its kind draws its coarsest level");
             }
         }
-        renderer.prewarm(&PipelineInventory { foliage_field: true, ..PipelineInventory::default() });
+        // With grass's read of its interaction buffer, as a zone's load declares it, or the kinds going in would
+        // build the field's pipelines again.
+        renderer.prewarm(&PipelineInventory {
+            foliage_field: true,
+            grass_trail: true,
+            ..PipelineInventory::default()
+        });
         for &(coord, set, grass) in cells {
             self.zone_field.cells.place(coord, set, [0.0; 3]);
             let mut chunks: std::collections::BTreeMap<[i32; 2], Vec<_>> = std::collections::BTreeMap::new();
@@ -6970,9 +6976,10 @@ pub(crate) mod tests {
         write_pack(pack_assets(x, extra, graph, clip, recovery)).expect("a pack")
     }
 
-    /// The test character's assets, its mesh and its graph, for a zone's crowd of it.
-    pub(crate) fn crowd() -> (Vec<PackAsset>, AssetId, AssetId) {
-        (pack_assets(0.0, 0, swing_graph(5), SWING, 0), MESH, GRAPH)
+    /// The test character's assets, with `extra` joints besides its own, its mesh and its graph, for a zone's
+    /// crowd of it.
+    pub(crate) fn crowd(extra: usize) -> (Vec<PackAsset>, AssetId, AssetId) {
+        (pack_assets(0.0, extra, swing_graph(5), SWING, 0), MESH, GRAPH)
     }
 
     /// What [`pack_of_graph`] packs.

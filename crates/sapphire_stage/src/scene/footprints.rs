@@ -8,7 +8,7 @@
 //!   contacts to), or the zone walk's character, which no graph poses: a step every [`STRIDE`] it covers, feet in
 //!   turn either side of its line, each on the zone's terrain as its field stands it, on the kind its layer there
 //!   names (M6 W13b's `GroundLayers`, as a fight's footsteps hear it; [`walk_footfalls`]). Ground with no print
-//!   lays nothing.
+//!   lays nothing, nor does a step on a bridge, whose kind the walk doesn't know.
 //! - **Which are kept:** a frame's footfalls within [`REACH`] of the camera, nearest first, at most the pool's cap
 //!   (`QualityTier::footprints`, 64, 48, 32 and 16); a print laid on a full pool replaces the oldest.
 //! - **How it goes:** a print starts as deep as it reads (1) and loses `1 / lifetime` of that a second, and its
@@ -35,6 +35,8 @@ pub const REFILL_SECONDS: f32 = 12.0;
 pub const STRIDE: f32 = 1.0;
 /// How far either side of its line the zone walk's character puts each foot, in metres.
 pub const STANCE: f32 = 0.11;
+/// How far over the terrain the zone walk's line runs before it's on something else, a bridge or a floor, in metres.
+const BRIDGE: f32 = 1.5;
 /// The step either side of a foot the terrain's normal there is read across, in metres.
 const NORMAL_STEP: f32 = 0.25;
 
@@ -277,9 +279,9 @@ fn stamp(footfall: &Footfall, depth: f32) -> VfxStamp {
 /// its line, each with how far along the walk it lies and the print `print_at` says the ground where it lands
 /// takes, none where it takes none (W13c's layers name a kind a layer, so a walk crosses kinds). On the ground
 /// `height_at` gives where it covers the step (a terrain's field, or pushed cells over it: M6 W14c), at its height
-/// there with its normal across [`NORMAL_STEP`]; else on the walk's line,
-/// facing up. Read once as a zone walk stands, and its steps to come again after a live push, so its steps read no
-/// field.
+/// there with its normal across [`NORMAL_STEP`]; none where the line passes more than [`BRIDGE`] over it; else on the
+/// walk's line, facing up. Read once as a zone walk stands, and its steps to come again after a live push, so its
+/// steps read no field.
 #[must_use]
 pub fn walk_footfalls(
     points: &[Vec3],
@@ -302,7 +304,8 @@ pub fn walk_footfalls(
             let foot = on_line + side * if left { STANCE } else { -STANCE };
             let terrain = on_terrain(foot, &height_at);
             let (at, normal) = terrain.unwrap_or((foot, Vec3::Y));
-            if let Some(print) = print_at(at) {
+            let over = foot.y - at.y > BRIDGE;
+            if let Some(print) = print_at(at).filter(|_| !over) {
                 footfalls.push((next, Footfall { at, yaw, normal, terrain: terrain.is_some(), print }));
             }
             next += STRIDE;

@@ -1074,6 +1074,47 @@ fn the_sky_cube_draws_no_face_while_the_sky_stands_still() {
     assert!(rewritten != still, "the faces show the new map");
 }
 
+/// What a sky doesn't draw redraws no face of its cube: without a storm nothing in it stands in the world, so the
+/// camera moves under it freely, and clouds with no coverage drift unseen. Under a deck, which does stand in the
+/// world, the camera's move is a change.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_sky_cube_draws_no_face_for_a_layer_that_is_not_there() {
+    let settings = RenderSettings {
+        sky: SkySettings { cube_size: 32, ..SkySettings::default() },
+        ..RenderSettings::default()
+    };
+    let mut harness = Harness::new(settings, (64, 64));
+    harness.sky = tricolor();
+    let cirrus = harness.texture((16, 16), |u, v| [u, 0.0, v, 1.0]);
+    let clouds = harness.texture((16, 16), |u, v| [v, 0.0, u, u]);
+    let mut material = cloud_material([0.01, 0.02]);
+    material.clouds.scroll = [0.01, 0.0];
+    let handle = harness.upload_clouds(&material, &clouds, &cirrus);
+    let frame = |harness: &mut Harness, metres: f32, seconds: f64, cover: f32| {
+        let eye = Vec3::new(metres, 0.0, -metres);
+        harness.camera = CameraData::look_at(eye, eye + Vec3::NEG_Z, Vec3::Y, 0.9, 1.0, 0.05);
+        harness.render(|packet| {
+            packet.time_seconds = seconds;
+            packet.sky_material = Some(handle);
+            packet.storm = storm(cover, 7);
+        });
+        harness.renderer.stats().sky.last_face
+    };
+    assert_eq!(frame(&mut harness, 0.0, 0.0, 0.0), Some(5), "the first frame fills the cube");
+    for metres in [1.0, 2.0, 40.0] {
+        assert_eq!(frame(&mut harness, metres, 0.0, 0.0), None, "the camera {metres} m on under a clear sky");
+    }
+    for seconds in [1.0, 2.0] {
+        assert_eq!(frame(&mut harness, 40.0, seconds, 0.0), None, "clouds with no coverage, {seconds} s on");
+    }
+    for face in 0..CUBE_FACES as u8 {
+        assert_eq!(frame(&mut harness, 40.0, 2.0, 1.0), Some(face), "the deck came in");
+    }
+    assert_eq!(frame(&mut harness, 40.0, 2.0, 1.0), None, "and stands still");
+    assert_eq!(frame(&mut harness, 41.0, 2.0, 1.0), Some(0), "the camera moved under the deck");
+}
+
 /// Samples `cube` the way its readers will, through a cube view: a `width` × `height`
 /// equirectangular panorama (u around +Y from +X toward +Z, v down from +Y), in `Rgba16Float`.
 fn panorama(gpu: &GpuContext, cube: &wgpu::TextureView, (width, height): (u32, u32)) -> Vec<Vec3> {

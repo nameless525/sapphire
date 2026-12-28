@@ -33,11 +33,10 @@
 //! - **Bodies:** each character's capsule ([`CharacterBody`]) near the ground, nearest the camera first, at most
 //!   [`MAX_TRAIL_BODIES`]: its footprint, swept from last frame's place to this one's (so a dash's lane is whole at
 //!   any frame rate), flattens the plants under it and bends those about it away from it and along its way. Its
-//!   speed is read from last frame's place, so the stage adds nothing for it: a body in the
-//!   air (rising or falling past [`AIRBORNE_SPEED`] or away from the terrain under its feet) writes
-//!   nothing, a dash (past [`DASH_SPEED`] across the
-//!   ground) cuts a lane, and a body that was falling past [`LANDING_SPEED`] and isn't any more has just landed,
-//!   and cuts a patch [`LANDING_SPREAD`] times its radius.
+//!   speed is read from last frame's place, so the stage adds nothing for it: a body in the air (as the stage says,
+//!   or, where it doesn't, rising or falling past [`AIRBORNE_SPEED`]) or away from the terrain under its feet writes
+//!   nothing, a dash (past [`DASH_SPEED`] across the ground) cuts a lane, and a body that was falling past
+//!   [`LANDING_SPEED`] and isn't any more has just landed, and cuts a patch [`LANDING_SPREAD`] times its radius.
 //! - **Blasts:** each of the frame's wind volumes that blows outward ([`WindVolume::burst`]'s, `radial` above 0)
 //!   writes a ring flattening and bending the plants away from its centre while it lives, the stronger the faster
 //!   it blows (a full push at [`BLAST_FULL_SPEED`]), on top of the local air that already sways them.
@@ -94,12 +93,12 @@ use sapphire_look::{WindField, WindVolume};
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
-use crate::CharacterBody;
 use crate::bounds::Sphere;
 use crate::characters::{BodyKey, body_key};
 use crate::mesh_pool::MeshRecord;
 use crate::snow_press::{PressInputs, SnowPress, SnowPressStats};
 use crate::terrain::TerrainFrame;
+use crate::{CharacterBody, Footing};
 
 /// The foliage shader's constant: 0 off, 1 the buffer, 2 the nearest bodies alone ([`TrailRead`]).
 pub(crate) const TRAIL_CONSTANT: &str = "FOLIAGE_TRAIL";
@@ -119,7 +118,7 @@ pub const BEND_SECONDS: f64 = 1.0;
 pub const FLATTEN_SECONDS: f64 = 1.5;
 /// Seconds cut grass takes to regrow (m6-plan §3, "Foliage as a field").
 pub const CUT_SECONDS: f64 = 20.0;
-/// Metres a second up or down past which a body is in the air and writes nothing.
+/// Metres a second up or down past which a body nobody says stands on anything is in the air and writes nothing.
 pub const AIRBORNE_SPEED: f32 = 2.5;
 /// Metres a second down past which a body that then stops falling has just landed.
 pub const LANDING_SPEED: f32 = 4.0;
@@ -549,7 +548,8 @@ impl Default for TrailUniforms {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Seen {
     base: Vec3,
-    velocity: Vec3,
+    /// Whether it was falling past [`LANDING_SPEED`] and hasn't landed yet.
+    falling: bool,
 }
 
 /// One node in a balanced k-d tree over the last frame's positions. Keep the
@@ -665,10 +665,11 @@ impl Left {
 /// The trail's frames on the CPU: what each writes, from the packet's bodies, wind and clock alone.
 ///
 /// Each frame reads what the last frame that ran left (`ran`), and leaves its own aside (`made`), taken as the
-/// one that ran when the next frame is made, unless [`Self::frame_lost`] said it never ran: a frame prepared and
-/// dropped (a lost surface, `--draw-every`, a capture streaming textures) leaves no trace, and the next one
-/// carries on from the buffer as the last frame that ran left it. Allocation-free once the bodies' lists have
-/// grown to the frame's bodies, and the bent ground's rectangles to the most kept over `BEND_SECONDS`.
+/// one that ran once [`Self::frame_ran`] says so or the next frame is made, unless [`Self::frame_lost`] said it
+/// never ran: a frame prepared and dropped (a lost surface, `--draw-every`, a capture streaming textures) leaves
+/// no trace, and the next one carries on from the buffer as the last frame that ran left it. Allocation-free once
+/// the bodies' lists have grown to the frame's bodies, and the bent ground's rectangles to the most kept over
+/// `BEND_SECONDS`.
 ///
 /// **Where the buffer is bent (M6 W28e, `TrailFrames::area`).** Each frame also leaves the ground its buffer holds a bend
 /// on, which the field's listing boxes grow by the trail's push over (`TrailArea`): what the last frame that ran
@@ -707,6 +708,44 @@ pub struct TrailFrame {
     pub brought_in: u32,
     /// The time of the last frame that ran, which this one relaxes from: none on a first frame.
     pub then: Option<f64>,
+    /// The height of what each written body stands on, in the uniforms' order.
+    pub grounds: [f32; MAX_TRAIL_BODIES],
+}
+
+/// How far a body's feet may be from what it stands on and still touch it, in metres: a step's clearance, for
+/// animation and sampled slopes.
+const CONTACT: f32 = 0.25;
+
+/// The lowest point of `body`'s capsule: the stage places the lower sphere's centre one radius over the feet.
+fn foot(body: &CharacterBody) -> f32 {
+    body.base.y - body.radius
+}
+
+/// Whether `body` stands on the terrain as it's drawn, or there is none to say.
+fn on_terrain(body: &CharacterBody, terrain: Option<&TerrainFrame>) -> bool {
+    terrain.is_none_or(|terrain| {
+        let ground = terrain.ground_at(body.base.x, body.base.z);
+        ground.is_some_and(|height| (foot(body) - height).abs() <= CONTACT)
+    })
+}
+
+/// Whether `body` lies the plants down under it: it stands on the ground they grow from, the terrain where there is
+/// one, not on a bridge over it.
+fn presses_grass(body: &CharacterBody, terrain: Option<&TerrainFrame>) -> bool {
+    match body.footing {
+        Footing::Air => false,
+        Footing::On(height) => (foot(body) - height).abs() <= CONTACT && on_terrain(body, terrain),
+        Footing::Unknown => on_terrain(body, terrain),
+    }
+}
+
+/// Whether `body` presses the snow it stands in, whatever that lies on.
+pub(crate) fn presses_snow(body: &CharacterBody, terrain: Option<&TerrainFrame>) -> bool {
+    match body.footing {
+        Footing::Air => false,
+        Footing::On(height) => (foot(body) - height).abs() <= CONTACT,
+        Footing::Unknown => on_terrain(body, terrain),
+    }
 }
 
 impl TrailFrames {
@@ -735,9 +774,20 @@ impl TrailFrames {
         wind: &WindField,
         terrain: Option<&TerrainFrame>,
     ) -> TrailFrame {
-        if std::mem::take(&mut self.pending) {
-            std::mem::swap(&mut self.ran, &mut self.made);
-        }
+        self.frame_where(settings, time, eye, bodies, wind, |body| presses_grass(body, terrain))
+    }
+
+    /// As [`Self::frame`], writing the bodies `presses` says touch what the square is of.
+    pub(crate) fn frame_where<'b>(
+        &mut self,
+        settings: &GrassTrailSettings,
+        time: f64,
+        eye: Vec3,
+        bodies: impl IntoIterator<Item = &'b CharacterBody>,
+        wind: &WindField,
+        presses: impl Fn(&CharacterBody) -> bool,
+    ) -> TrailFrame {
+        self.frame_ran();
         let mut uniforms = TrailUniforms::default();
         let now = origin(eye, settings);
         let (last_time, last_origin) = (self.ran.time, self.ran.origin);
@@ -799,29 +849,35 @@ impl TrailFrames {
         }
         made.seen.clear();
         let mut written = 0;
+        let mut grounds = [0.0; MAX_TRAIL_BODIES];
         for body in distinct.iter() {
             let mut nearest = Nearest::new(body.base);
             nearest.search(&self.prior, &ran.seen);
             let last = ran.seen.get(nearest.best.1);
             let velocity = last.map_or(Vec3::ZERO, |last| (body.base - last.base) / step as f32);
-            let falling = last.is_some_and(|last| last.velocity.y < -LANDING_SPEED);
-            made.seen.push(Seen { base: body.base, velocity });
-            if written == cap || velocity.y.abs() > AIRBORNE_SPEED {
+            let falling = last.is_some_and(|last| last.falling);
+            // One said to stand on something walks up or down it, however fast: its fall is over, but for the frames
+            // it's still drawn coming down.
+            let grounded = matches!(body.footing, Footing::On(_));
+            let rate = velocity.y;
+            made.seen.push(Seen {
+                base: body.base,
+                falling: if grounded { falling && rate < -AIRBORNE_SPEED } else { rate < -LANDING_SPEED },
+            });
+            if written == cap || (rate.abs() > AIRBORNE_SPEED && !grounded) {
                 continue;
             }
-            // Stage places the lower sphere's centre one radius above the feet. Allow
-            // a step's clearance for animation and sampled slopes. Keep airborne bodies
-            // in motion history above so the first contact after a fall still lands.
-            if let Some(terrain) = terrain {
-                let foot = body.base.y - body.radius;
-                let ground = terrain.ground_at(body.base.x, body.base.z);
-                if ground.is_none_or(|height| (foot - height).abs() > 0.25) {
-                    continue;
-                }
+            // Airborne bodies stay in the motion history above, so the first contact after a fall still lands.
+            // A figure standing for a picture far below the world isn't on this ground.
+            if !presses(body) || (body.base.y - eye.y).abs() > settings.extent as f32 {
+                continue;
             }
             let across = Vec2::new(velocity.x, velocity.z);
             let speed = across.length();
             let landed = falling && moving;
+            if let Some(seen) = made.seen.last_mut().filter(|_| landed) {
+                seen.falling = false;
+            }
             let dash = speed >= DASH_SPEED;
             let push = if landed || dash {
                 1.0
@@ -833,6 +889,10 @@ impl TrailFrames {
             uniforms.bodies[written] = TrailBody {
                 base: [body.base.x, body.base.y, body.base.z, radius],
                 motion: [across.x, across.y, push, cut],
+            };
+            grounds[written] = match body.footing {
+                Footing::On(height) => height,
+                Footing::Unknown | Footing::Air => foot(body),
             };
             written += 1;
         }
@@ -897,10 +957,18 @@ impl TrailFrames {
         made.time = Some(time);
         made.origin = Some(now);
         self.pending = true;
-        TrailFrame { uniforms, brought_in, then: last_time.filter(|_| !first) }
+        TrailFrame { uniforms, brought_in, then: last_time.filter(|_| !first), grounds }
     }
 
-    /// The last frame made never ran: the next carries on from the one before it.
+    /// The last frame made ran: the next carries on from it, though a later frame that makes none (a held one) is
+    /// lost.
+    pub fn frame_ran(&mut self) {
+        if std::mem::take(&mut self.pending) {
+            std::mem::swap(&mut self.ran, &mut self.made);
+        }
+    }
+
+    /// The last frame made never ran: the next carries on from the one before it. Nothing if it's known to have run.
     pub fn frame_lost(&mut self) {
         self.pending = false;
     }
@@ -1142,7 +1210,8 @@ impl GrassTrail {
     /// The frame's trail, for a tier's `settings` read as `read` (what the field's pipelines were built with):
     /// with a buffer and its pipeline, the textures fitted and the writes laid out for [`Self::record`]; with
     /// the nearest bodies alone, their writes for the vertex stage; otherwise nothing, and the next frame that
-    /// draws starts over.
+    /// draws starts over. With no main view (`eye` none, a skipped frame) nothing is written either, but the next
+    /// frame that draws carries on from the last one that ran.
     #[expect(clippy::too_many_arguments, reason = "the packet's parts the trail reads")]
     pub(crate) fn prepare<'b>(
         &mut self,
@@ -1171,7 +1240,9 @@ impl GrassTrail {
             self.fit(device, queue);
         }
         let Some(eye) = eye.filter(|_| buffer || bodies_only) else {
-            self.frames.reset();
+            if !(buffer || bodies_only) {
+                self.frames.reset();
+            }
             self.area.clear();
             self.stirred_made.clear();
             self.stirred.join(&self.stirred_ran, &self.stirred_made);
@@ -1233,8 +1304,8 @@ impl GrassTrail {
 
     /// Where the trail moves a plant rooted there at all (M6 S1g, [`TrailFrames::stirred`]), this frame or as the last
     /// frame that ran left it, after [`Self::prepare`]: outside it, the plants stand this frame as that frame drew
-    /// them, at rest. Whatever starts the buffer over (a zone's change, new textures, a frame that couldn't draw it)
-    /// keeps what the last frame that ran left, which its texels held until this frame.
+    /// them, at rest. Whatever starts the buffer over (a zone's change, new textures) or draws none of it (a skipped
+    /// frame) keeps what the last frame that ran left, which its texels held until this frame.
     pub(crate) fn stirred(&self) -> &TrailArea {
         &self.stirred
     }
@@ -1271,10 +1342,11 @@ impl GrassTrail {
         }
     }
 
-    /// The last frame prepared ran: deep snow's trenches keep what it pressed (M6 V8b), its refill's texture is the
-    /// trail, whatever a later frame that prepares none does, and where it moves a plant is the last frame that ran's
-    /// (M6 S1g, [`Self::stirred`]).
+    /// The last frame prepared ran: the next carries on from it, deep snow's trenches keep what it pressed (M6 V8b),
+    /// its refill's texture is the trail, whatever a later frame that prepares none does, and where it moves a plant is
+    /// the last frame that ran's (M6 S1g, [`Self::stirred`]).
     pub(crate) fn frame_ran(&mut self) {
+        self.frames.frame_ran();
         self.press.frame_ran();
         self.turned = false;
         if std::mem::take(&mut self.stirred_pending) {
@@ -1577,7 +1649,7 @@ mod tests {
             let seen: Vec<_> = (0..count)
                 .map(|i| Seen {
                     base: Vec3::new((i % 32) as f32, (i % 3) as f32, (i / 32) as f32),
-                    velocity: Vec3::X * i as f32,
+                    falling: false,
                 })
                 .collect();
             let mut prior: Vec<_> = (0..count).map(|index| Prior { index, axis: 0 }).collect();
@@ -1684,6 +1756,62 @@ mod tests {
         // A hitch past a quarter second reads everyone as standing.
         let hitched = frame(&mut frames, 1.4, body(5.0, 2.4, 0.0));
         assert_eq!(hitched.bodies[0].motion, [0.0, 0.0, STANDING_PUSH, 0.0]);
+    }
+
+    /// Someone the stage says stands on something is on it however fast a slope takes them up or down: running a steep
+    /// one lays the plants down all the way and lands nowhere, and a fall onto one lands once.
+    #[test]
+    fn a_run_up_or_down_a_steep_slope_is_not_a_jump_or_a_fall() {
+        let on = |x: f32, foot: f32| body(x, foot + 0.3, 0.0).with_footing(Footing::On(foot));
+        let write = |frames: &mut TrailFrames, step: u32, at: CharacterBody| {
+            let eye = Vec3::new(0.0, 2.0, -4.0);
+            let made = frames.frame(&DESKTOP, f64::from(step) / 60.0, eye, &[at], &WindField::CALM).uniforms;
+            (made.counts[1] == 1).then_some(made.bodies[0].base[3])
+        };
+        // 6 m/s across the ground, up and down 30 and 45 degrees: 3.5 and 6 m/s of climb.
+        for rise in [0.58, -0.58, 1.0, -1.0] {
+            let mut frames = TrailFrames::default();
+            for step in 0..20 {
+                let x = 0.1 * step as f32;
+                assert_eq!(write(&mut frames, step, on(x, rise * x)), Some(0.3), "{rise}, step {step}");
+            }
+        }
+        // Falling at 9 m/s, drawn a little over the ground on the first frame it stands there, then down the slope.
+        let mut frames = TrailFrames::default();
+        for (step, y) in [0.45, 0.3, 0.15].into_iter().enumerate() {
+            let fall = body(0.0, y + 0.3, 0.0).with_footing(Footing::Air);
+            assert_eq!(write(&mut frames, step as u32, fall), None, "step {step}");
+        }
+        let landing = write(&mut frames, 3, body(0.0, 0.35, 0.0).with_footing(Footing::On(0.0)));
+        assert_eq!(landing, Some(0.3 * LANDING_SPREAD));
+        for step in 4..12 {
+            let x = 0.1 * (step - 3) as f32;
+            assert_eq!(write(&mut frames, step, on(x, -x)), Some(0.3), "step {step}");
+        }
+    }
+
+    /// A held frame makes none, so its loss leaves the frame before it, known to have run, as what the next carries
+    /// on from.
+    #[test]
+    fn a_held_frame_lost_keeps_the_frame_before_it() {
+        let run = |held: u32| {
+            let mut frames = TrailFrames::default();
+            let frame = |frames: &mut TrailFrames, step: u32| {
+                let x = 0.5 * step as f32;
+                let (time, eye) = (f64::from(step) / 30.0, Vec3::new(x, 1.6, -3.0));
+                frames.frame(&DESKTOP, time, eye, &[body(x, 0.0, 0.0)], &WindField::CALM)
+            };
+            for step in 0..2 {
+                frame(&mut frames, step);
+                frames.frame_ran();
+            }
+            for _ in 0..held {
+                frames.frame_lost();
+            }
+            frame(&mut frames, 2)
+        };
+        assert_eq!(run(0).then, Some(1.0 / 30.0));
+        assert_eq!(run(2), run(0));
     }
 
     #[test]

@@ -161,6 +161,77 @@ mod tests {
 
     #[test]
     #[ignore = "needs a GPU"]
+    fn a_round_walls_streaks_stand_as_wide_as_a_flat_ones() {
+        // `wall_streak` once round a pillar and along flat walls, at half millimetre steps.
+        let text = crate::shaders::ShaderFile::Environment.compiled_in();
+        let frame = crate::shaders::ShaderFile::Frame.compiled_in();
+        let slice = |text: &'static str, from: &str, to: &str| {
+            let start = text.find(from).unwrap_or_else(|| panic!("{from}"));
+            let end = start + text[start..].find(to).unwrap_or_else(|| panic!("{to}"));
+            &text[start..end]
+        };
+        let wgsl = [
+            slice(text, "const STREAK_SPACING", "// Static permutation bits"),
+            slice(frame, "fn safe_normalize2(", "// The sky gradient"),
+            slice(text, "fn wall_streak(", "// A surface's porosity"),
+            slice(text, "fn puddle_hash(", "// Value noise"),
+            "fn streak(input: vec4<f32>) -> vec4<f32> {
+                 let facing = vec3<f32>(cos(input.w), 0.0, sin(input.w));
+                 return vec4<f32>(wall_streak(input.xyz, facing, 0.0, 0.0), 0.0, 0.0, 0.0);
+             }",
+        ]
+        .join("\n");
+        let (step, radius) = (5e-4f32, 0.5f32);
+        let turn = std::f32::consts::TAU;
+        let count = (turn * radius / step) as usize;
+        let evaluator = crate::shaders::GpuEvaluator::new(&wgsl, None, "streak(input)", count);
+        // The tracks met along `points`, each `[x, y, z, the facing's angle]`, and the widest, in metres.
+        let tracks = |points: &[[f32; 4]]| {
+            let wet = evaluator.evaluate(None, points);
+            let runs = wet.chunk_by(|a, b| (a[0] > 0.0) == (b[0] > 0.0)).filter(|run| run[0][0] > 0.0);
+            runs.fold((0, 0.0f32), |(count, widest), run| (count + 1, widest.max(run.len() as f32 * step)))
+        };
+        let along = |index: usize| index as f32 * step;
+        // At most a track a column, and one more at each eighth's edge.
+        let most = (turn * radius / constant("STREAK_SPACING")) as u32 + 8;
+        for [x, z] in [[0.0, 0.0], [5.0, 3.0], [80.0, 60.0], [-240.0, 330.0]] {
+            let pillar: Vec<[f32; 4]> = (0..count)
+                .map(|index| {
+                    let angle = along(index) / radius;
+                    [x + radius * angle.cos(), 1.0, z + radius * angle.sin(), angle]
+                })
+                .collect();
+            let (round, widest) = tracks(&pillar);
+            assert!((4..=most).contains(&round), "{round} tracks round a pillar at {x}, {z}");
+            assert!(widest > constant("STREAK_HALF_WIDTH"), "{widest} m wide at most at {x}, {z}");
+            for facing in [0.0, 0.7, turn / 8.0, 2.0] {
+                let (sin, cos) = f32::sin_cos(facing);
+                let wall: Vec<[f32; 4]> =
+                    (0..count).map(|i| [x - sin * along(i), 1.0, z + cos * along(i), facing]).collect();
+                let (flat, _) = tracks(&wall);
+                assert!((4..=most).contains(&flat), "{flat} tracks on a wall facing {facing}");
+            }
+        }
+        // Walls are often built at a sixteenth of a turn, or on a grid two metres across in five: the rounding of a
+        // normal must not mix two ways there.
+        for facing in [turn / 16.0, f32::atan2(2.0, 5.0)] {
+            let (sin, cos) = f32::sin_cos(facing);
+            let wall: Vec<[f32; 4]> = (0..count)
+                .map(|i| {
+                    let rounded = facing + if i % 2 == 0 { 1e-5 } else { -1e-5 };
+                    [5.0 - sin * along(i), 1.0, 3.0 + cos * along(i), rounded]
+                })
+                .collect();
+            let (flat, _) = tracks(&wall);
+            assert!(
+                (4..=most).contains(&flat),
+                "{flat} tracks on a wall facing {facing}, its normal rounded"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
     fn the_puddle_mask_is_0_where_a_face_skips_it() {
         // `puddle_cover` with nothing to fill, at the mask's level across pixels whose sides are
         // PUDDLE_DRY_FOOTPRINT long, in every direction over the ground: 0 to the bit, so skipping the mask there

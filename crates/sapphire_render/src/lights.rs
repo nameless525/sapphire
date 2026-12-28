@@ -420,6 +420,12 @@ impl ListRoom {
             if !std::mem::take(&mut tenant.unsent) {
                 continue;
             }
+            // Left by a frame that was prepared and never recorded, with no room for them in this one (a zone without
+            // foliage since): written, they would go over the next tenant's or past the buffer's end.
+            if tenant.lists.len() > tenant.room as usize {
+                tenant.sent_at = None;
+                continue;
+            }
             tenant.sent_at = Some(tenant.base);
             // Fewer lists than last time at the same base leave the old tail in the buffer: still the tenant's, for
             // slots that grow over it to take back. `place` keeps `written.start` at or past the room's start, which
@@ -1165,6 +1171,29 @@ mod tests {
         assert_eq!(frame(2, false), [(0, field.to_vec())]);
         assert_eq!(frame(1, true), [(0, field[..1].to_vec()), (LIST_BYTES, terrain.to_vec())]);
         assert!(frame(1, true).is_empty());
+    }
+
+    #[test]
+    fn lists_left_by_a_frame_never_recorded_are_dropped_without_room() {
+        // A minimized window prepares a frame and records none: the field's lists stay to be sent. The next frame
+        // recorded is in a zone without foliage, so the field has no room and terrain's lists go where its did.
+        let field = [ObjectLightList::new(&[1]), ObjectLightList::new(&[2]), ObjectLightList::new(&[3])];
+        let terrain = [ObjectLightList::new(&[4])];
+        let mut room = ListRoom::default();
+        field_at(&mut room, 10, 3);
+        room.set(Tenant::Field, &field);
+
+        field_at(&mut room, 10, 0);
+        room.set(Tenant::Field, &[]);
+        room.give(Tenant::Terrain, 1);
+        room.set(Tenant::Terrain, &terrain);
+        assert_eq!(room.end(), 11, "the buffer holds the slots and terrain's one list");
+        assert_eq!(sent(&mut room), [(10 * LIST_BYTES, terrain.to_vec())]);
+
+        // Back in the first zone, the same lists go to the buffer, which never held them.
+        field_at(&mut room, 10, 3);
+        room.set(Tenant::Field, &field);
+        assert_eq!(sent(&mut room), [(10 * LIST_BYTES, field.to_vec())]);
     }
 
     #[test]

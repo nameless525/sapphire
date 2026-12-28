@@ -1772,8 +1772,9 @@ impl Ambient {
 
     /// The frame group's bindings 11–19: the uniforms, the atlas and brick table, the reflection
     /// cube, GTAO's output, the sampler and the reflection probes' cubes, cells and uniforms, or
-    /// stand-ins for those there are none of.
-    pub(crate) fn frame_entries(&self) -> [wgpu::BindGroupEntry<'_>; 9] {
+    /// stand-ins for those there are none of. An `inset` always takes GTAO's open stand-in: the output is the main
+    /// view's, read by pixel, so it would darken the picture by what stands behind it.
+    pub(crate) fn frame_entries(&self, inset: bool) -> [wgpu::BindGroupEntry<'_>; 9] {
         fn view(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) }
         }
@@ -1784,6 +1785,7 @@ impl Ambient {
         let occlusion = self
             .gtao
             .as_ref()
+            .filter(|_| !inset)
             .and_then(|gtao| gtao.textures.as_ref())
             .map_or(&placeholders.occlusion, |textures| &textures.output);
         [

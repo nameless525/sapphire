@@ -96,12 +96,14 @@ fn reflects(material: &ArchivedMaterial) -> bool {
 /// material with the reflection add whose regions hold a metal the add reflects (above
 /// [`layer_mask::REFLECTS`]) under the roughness the trace's read takes any of
 /// ([`screen_reflections::ROUGHNESS`]); prepass.wgsl's `character_reflection_ask`, which asks on the GPU, by
-/// the same rule.
+/// the same rule. A transparent one is in no prepass, so asks nothing.
 ///
 /// [`screen_reflections::ROUGHNESS`]: crate::screen_reflections::ROUGHNESS
 fn traced(material: &ArchivedMaterial) -> bool {
     let Some(modes) = character_modes(material) else { return false };
-    if modes[0] & AnimeCharacterParams::FLAG_REFLECTION == 0 {
+    if modes[0] & AnimeCharacterParams::FLAG_REFLECTION == 0
+        || material.flags().contains(MaterialFlags::TRANSPARENT)
+    {
         return false;
     }
     // A validated material holds a whole block.

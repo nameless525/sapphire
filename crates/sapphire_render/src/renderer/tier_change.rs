@@ -282,10 +282,15 @@ impl Renderer {
         }
         // The new reflection pass learns which live metals request a trace.
         self.find_metals();
+        // And the new ambient pass that a reflective character is drawn, which otherwise only a changed draw list
+        // says: its pipelines are built, and its cube is made here.
+        self.ambient.set_reflective(next.ambient.reflective(), &self.shaders);
         // The sky's default material was uploaded to the materials `next` made, which go with it.
         self.sky.take_live_state(&next.sky);
         // The foliage field keeps its plants and takes the pipelines built for the new tier (M6 G2b).
         self.field.take_pipelines(&mut next.field);
+        // Its ring grass takes the ground's colour again, which the new tier's terrain reads from its own coarse map.
+        self.next_ground_turn();
         self.characters.set_capsule_ao(self.settings.ambient_occlusion.capsules);
         self.shadows.set_character_buffer(&self.device, self.characters.buffer());
         self.ambient.set_character_buffer(self.characters.buffer());

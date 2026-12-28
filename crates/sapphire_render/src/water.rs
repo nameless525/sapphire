@@ -2784,24 +2784,17 @@ impl Water {
         Some(IcePrepassDraw { bodies })
     }
 
-    /// What the debug views draw this prepared frame with (M6 H7), into `into`: the surface of each cooked body
-    /// whose surface the main pass draws, through the views' pipeline, built from `sources` for a replay depth in
-    /// `depth_format` with the first frame that asks. Only a sea with a coast has a map to inspect.
-    pub(crate) fn debug_draws(
-        &mut self,
-        sources: &ShaderSources,
-        depth_format: wgpu::TextureFormat,
-        into: &mut WaterDebugDraws,
-    ) {
-        into.clear();
+    /// Builds the pipelines the debug views draw the shown bodies through (M6 H7), from `sources` for a replay depth
+    /// in `depth_format`, unless they're built. The renderer calls it as it prepares a frame that shows a water view,
+    /// where edited sources are checked: a reload drops these pipelines without building them again.
+    pub(crate) fn build_debug(&mut self, sources: &ShaderSources, depth_format: wgpu::TextureFormat) {
         let builder = &self.builder;
         let mut module = None;
-        for drawn in self.drawn.iter().filter(|drawn| drawn.surface) {
-            let Some(body) = self.bodies[drawn.slot as usize].as_mut() else { continue };
+        for body in self.bodies.iter().flatten().filter(|body| body.look.shown && !body.iced()) {
             let sea = match body.surface {
-                Surface::Sea { coast: false, .. } => continue,
-                Surface::Sea { .. } => true,
-                Surface::Mesh { .. } => false,
+                Surface::Mesh { .. } if self.pipelines.bodies.is_some() => false,
+                Surface::Sea { coast: true, .. } if self.pipelines.sea.is_some() => true,
+                _ => continue,
             };
             let pipeline = if sea { &mut self.debug.sea } else { &mut self.debug.mesh };
             pipeline.get_or_insert_with(|| {
@@ -2809,6 +2802,20 @@ impl Water {
                     module.get_or_insert_with(|| shaders::module(&builder.device, Program::Water, sources));
                 builder.debug_pipeline(module, depth_format, sea)
             });
+        }
+    }
+
+    /// What the debug views draw this prepared frame with (M6 H7), into `into`: the surface of each cooked body
+    /// whose surface the main pass draws, through the pipelines [`Self::build_debug`] built. Only a sea with a coast
+    /// has a map to inspect.
+    pub(crate) fn debug_draws(&mut self, into: &mut WaterDebugDraws) {
+        into.clear();
+        let builder = &self.builder;
+        for drawn in self.drawn.iter().filter(|drawn| drawn.surface) {
+            let Some(body) = self.bodies[drawn.slot as usize].as_mut() else { continue };
+            if matches!(body.surface, Surface::Sea { coast: false, .. }) {
+                continue;
+            }
             let group = body.debug_group.get_or_insert_with(|| {
                 builder.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("water body debug view"),

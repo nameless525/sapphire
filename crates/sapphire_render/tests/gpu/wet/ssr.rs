@@ -7,6 +7,7 @@
 //! `water::a_lake_mirrors_the_wall_standing_in_it`, the character's `layers::a_metal_mirrors_the_floor_under_it`.
 //! Run with `cargo test -p sapphire_render --test gpu ssr:: -- --ignored --test-threads=1`.
 
+use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial, CharacterRegion, Outline, Rim};
 use sapphire_render::ScreenReflections;
 
 use super::*;
@@ -28,6 +29,11 @@ fn tracing(resolution: ScreenReflections) -> RenderSettings {
 
 /// A wall 2 m wide and 1.5 m tall standing on the floor 1.5 m behind its middle, facing the camera.
 fn wall() -> Mesh {
+    upright(-1.5, 0.0, 1.5)
+}
+
+/// An upright sheet 2 m wide from `low` to `high` at depth `z`, facing the camera.
+fn upright(z: f32, low: f32, high: f32) -> Mesh {
     let vertex = |position: Vec3| Vertex {
         position: position.to_array(),
         normal: Vec3::Z.to_array(),
@@ -36,12 +42,8 @@ fn wall() -> Mesh {
         color: VERTEX_COLOR_NEUTRAL,
         flags: VertexFlags::NONE,
     };
-    let corners = [
-        Vec3::new(-1.0, 0.0, -1.5),
-        Vec3::new(1.0, 0.0, -1.5),
-        Vec3::new(1.0, 1.5, -1.5),
-        Vec3::new(-1.0, 1.5, -1.5),
-    ];
+    let corners =
+        [Vec3::new(-1.0, low, z), Vec3::new(1.0, low, z), Vec3::new(1.0, high, z), Vec3::new(-1.0, high, z)];
     let vertices: Vec<Vertex> = corners.into_iter().map(vertex).collect();
     let document = EnvironmentMaterial::default();
     let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
@@ -104,6 +106,64 @@ fn a_ray_that_leaves_the_screen_reads_the_probe() {
     }
 }
 
+/// [`walled`]'s flooded floor behind a pane of `polished` that hides [`UNDER_THE_WALL`], once it settles.
+fn paned(resolution: ScreenReflections, polished: &impl MaterialDocument) -> Frame {
+    let mut harness = walled(resolution);
+    let polished = upload_material(&mut harness.renderer, polished);
+    let bytes = upright(0.0, 0.3, 0.9).to_cooked().expect("cook");
+    let mesh = harness.renderer.upload_mesh(Mesh::read(&bytes).expect("valid"), &[polished]).expect("upload");
+    harness.added.push(MeshInstance { id: InstanceId(2), mesh, transform: Mat4::IDENTITY });
+    harness.settle(FLOODED, 8)
+}
+
+/// Where the looks at [`UNDER_THE_WALL`] cross [`paned`]'s pane, at depth 0.
+fn on_the_pane(eye: Vec3) -> [Vec3; 2] {
+    UNDER_THE_WALL.map(|behind| eye.lerp(behind, eye.z / (eye.z - behind.z)))
+}
+
+/// A transparent surface isn't in the prepass, so the trace at its pixels is the puddle's behind it: a polished pane
+/// over the puddle that mirrors the wall keeps its own probe's reflection, as where nothing traces.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_transparent_pane_leaves_the_puddles_trace_behind_it() {
+    let polished = EnvironmentMaterial { alpha: AlphaMode::Blend, ..surface(0.9, 0.1, 1.0, None) };
+    let traced = paned(ScreenReflections::Half, &polished);
+    let probed = paned(ScreenReflections::Off, &polished);
+    assert!(traced.stats.screen_reflections.ran, "the puddle behind the pane asks");
+    for point in on_the_pane(traced.camera.position) {
+        let (pane, probe) = (traced.at(point), probed.at(point));
+        assert!(probe.x > 3.0 * probe.y, "the pane reflects its probe: {probe}");
+        assert!(
+            (pane - probe).abs().max_element() < 0.01,
+            "the pane's own reflection: {pane} against {probe}"
+        );
+    }
+}
+
+/// The same of a character's transparent metal: its reflection add keeps the sky's (black here), so the pane shows its
+/// own light alone, as where nothing traces.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_transparent_character_metal_leaves_the_puddles_trace_behind_it() {
+    let region = CharacterRegion { metallic: 1.0, roughness: 0.1, ..CharacterRegion::default() };
+    let polished = AnimeCharacterMaterial {
+        base_color: [0.3, 0.3, 0.3, 1.0],
+        alpha: AlphaMode::Blend,
+        regions: vec![region],
+        rim: Rim { strength: 0.0, ..Rim::default() },
+        outline: Outline { width: 0.0, ..Outline::default() },
+        ..AnimeCharacterMaterial::default()
+    };
+    let traced = paned(ScreenReflections::Half, &polished);
+    let probed = paned(ScreenReflections::Off, &polished);
+    assert!(traced.stats.screen_reflections.ran, "the puddle behind the pane asks");
+    for point in on_the_pane(traced.camera.position) {
+        let (pane, plain) = (traced.at(point), probed.at(point));
+        assert!(plain.max_element() < 0.9, "room for the wall's light: {plain}");
+        assert!((pane - plain).abs().max_element() < 0.01, "the pane's own light: {pane} against {plain}");
+    }
+}
+
 /// The scene prepass's asks read back (M6 W10): the counted march marches exactly the traced pixels whose scene
 /// pixel is the flooded floor's (its mask's G above 0), within the rasterizer's edges, none of the wall's (its
 /// normal faces the camera, not up) and none of the sky's; each march is a hit or a fallback; and a dry frame asks
@@ -162,6 +222,33 @@ fn the_masks_asks_are_the_flooded_floors_pixels_alone() {
     // Dry, nothing asks: the pass doesn't run.
     let dry = harness.settle(Weather::DRY, 2).stats.screen_reflections;
     assert!(!dry.ran && dry.pixels == 0, "{dry:?}");
+}
+
+/// A listed character's part with an environment material asks as the world's surfaces do: its material isn't in the
+/// characters' table, which the prepass binds. So too where the characters have a prepass of their own.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_characters_environment_part_asks_as_the_worlds_does() {
+    let marched = |listed: bool, separate: bool| {
+        let counted = RenderSettings {
+            measure_pixels: true,
+            measure_separate_prepasses: separate,
+            ..tracing(ScreenReflections::Half)
+        };
+        let mut harness = Harness::new(counted, &surface(0.0, 0.9, 0.0, None), 3.0, SLANT);
+        if listed {
+            // The floor's instance is the harness's first body.
+            harness.added[0].id = InstanceId(1_000_000);
+            harness.bodies.push(CharacterBody::default());
+        }
+        harness.settle(FLOODED, 8);
+        harness.settle(FLOODED, 2).stats.screen_reflections.counted.marched
+    };
+    let world = marched(false, false);
+    assert!(world > 0, "the flooded floor asks");
+    for separate in [false, true] {
+        assert_eq!(marched(true, separate), world, "a listed character's floor, separate: {separate}");
+    }
 }
 
 #[test]

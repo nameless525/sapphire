@@ -2844,6 +2844,22 @@ mod tests {
         assert_eq!(passed, [2.0, 3.0], "each offered once");
     }
 
+    /// A walk over a bridge lays no print on the ground under it; where its line runs a little over the ground, or under
+    /// it, its steps are still the ground's.
+    #[test]
+    fn a_walk_over_a_bridge_prints_nothing_under_it() {
+        let points = vec![Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.0, 0.5, 6.0)];
+        let snow = Print { shape: 0, shade: [0.5; 3], lifetime: 60.0, refill: sapphire_zone::Refill::Snow };
+        let ground = |_: f32, z: f32| match z {
+            1.5..3.5 => Some(-4.0),
+            4.5.. => Some(1.0),
+            _ => Some(0.0),
+        };
+        let footfalls = footprints::walk_footfalls(&points, ground, |_| Some(snow));
+        let laid: Vec<(f32, f32)> = footfalls.iter().map(|(along, step)| (*along, step.at.y)).collect();
+        assert_eq!(laid, [(0.0, 0.0), (1.0, 0.0), (4.0, 0.0), (5.0, 1.0), (6.0, 1.0)]);
+    }
+
     #[test]
     fn a_place_to_stand_is_four_numbers() {
         let (place, yaw) = standing_place("-24, 0, 30.5,90").expect("a place");

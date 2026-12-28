@@ -428,6 +428,8 @@ pub struct GraphDriver {
     kind: Option<AssetId>,
     /// Its animation level and what it remembers of it (M5 C1): full unless a crowd's frame thins it.
     level: LevelState,
+    /// Whether it stood on anything the last frame it was posed.
+    grounded: bool,
     /// What its owner's clock presented this frame, in ticks, and whether it's out of the fight, as the fight
     /// says ([`Self::set_owner`], M6 Y7): `None` until a fight says, and never cleared after: the fight's last word
     /// stands until it speaks again, so a flow that kept a fighter drawn but stopped posing it would leave it stale.
@@ -462,6 +464,7 @@ impl GraphDriver {
             posed: false,
             kind: None,
             level: LevelState::default(),
+            grounded: true,
             owner: None,
         }
     }
@@ -476,6 +479,12 @@ impl GraphDriver {
     #[must_use]
     pub fn owner(&self) -> Option<(f64, bool)> {
         self.owner
+    }
+
+    /// Whether it stands on anything, as what drives it last said: false in a jump, a fall, a climb or the water.
+    #[must_use]
+    pub fn grounded(&self) -> bool {
+        self.grounded
     }
 
     /// Its animation level, for the frame that decides it (M5 C1): what its springs and IK keep to.
@@ -686,6 +695,7 @@ impl GraphDriver {
     pub fn continue_from(&mut self, other: &Self) {
         self.player.continue_from(&other.player);
         self.base = other.base;
+        self.grounded = other.grounded;
         self.teleports = other.teleports;
         self.springs_on = other.springs_on;
         self.authored_head_look = other.authored_head_look;
@@ -924,6 +934,7 @@ impl<'a> GraphEvaluation<'a> {
     /// Allocates nothing.
     pub fn run(&mut self, clips: &ClipTable<'_>) {
         let driver = &mut *self.driver;
+        driver.grounded = self.input.locomotion.grounded;
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
             ragdoll.keep_before(driver.player.pose());
         }

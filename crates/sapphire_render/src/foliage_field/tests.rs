@@ -6,6 +6,7 @@ use glam::{Mat4, Vec3};
 use super::*;
 use crate::frame::CameraData;
 
+mod gpu_tests;
 mod uploads;
 
 /// `foliage.wgsl`'s `field_plant`, operation for operation: the plant buffer's index of a draw's
@@ -81,6 +82,7 @@ fn kind(levels: usize) -> KindDraws {
         slot: 7,
         mesh_slot: 0,
         coverage: Coverage::Opaque,
+        density: 1.0,
     };
     KindDraws {
         format: Some(PositionFormat::Unorm16),
@@ -1082,6 +1084,7 @@ fn tree(levels: usize) -> KindDraws {
         slot: 9,
         mesh_slot: 0,
         coverage: Coverage::AlphaTest,
+        density: 1.0,
     };
     let frame = Sphere { center: Vec3::new(0.0, 4.0, 0.0), radius: 6.0 };
     KindDraws { impostor: Some((cards, frame)), ..kind(levels) }
@@ -1648,6 +1651,7 @@ fn proxied_tree() -> KindDraws {
         slot: 7,
         mesh_slot: 0,
         coverage,
+        density: 1.0,
     };
     KindDraws {
         levels: (0..4)
@@ -2553,6 +2557,7 @@ fn a_balanced_refits_halves_share_the_chunks_a_whole_draw_lists() {
     let first = drawn(&lists);
     assert!(lists.kept_share && lists.held_cascade.is_none());
     assert_eq!(plants(&first), 9, "1 + 2 + 3 + 1 + 2: past half of 15, the chunk crossing the line taken");
+    assert_eq!(lists.stats.card_casters, 9, "the plants it draws, not those it keeps");
     let kept: Vec<u32> = lists.share().expect("a share").rest.iter().map(|listed| listed.order).collect();
     assert_eq!(kept, [5, 6, 7]);
     cull(&mut lists, &second_frame(&far));
@@ -2560,6 +2565,7 @@ fn a_balanced_refits_halves_share_the_chunks_a_whole_draw_lists() {
     assert!(!lists.kept_share && lists.share().is_none());
     let second = drawn(&lists);
     assert_eq!(plants(&first) + plants(&second), plants(&whole));
+    assert_eq!(lists.stats.card_casters, 6);
     let by_level = |drawn: &[(u8, u32)]| {
         let mut sums = [0u32; 4];
         drawn.iter().for_each(|&(level, plants)| sums[usize::from(level)] += plants);

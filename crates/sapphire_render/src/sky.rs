@@ -1539,9 +1539,11 @@ impl Sky {
         self.build_for(features.bit() | first, on);
         let drift = self.deck_drift.advance(packet.time_seconds, packet.storm.drift, storm);
         let camera = packet.main_view().map_or(Vec3::ZERO, |view| view.camera.position);
-        uniforms.storm_drift[..2].copy_from_slice(&anchored(drift, camera));
-        // The deck's base is the world's (M6 V12 r2): painted that far over the camera less its height.
+        // Only a deck stands in the world: without one the camera's place is no input, or its every move would redraw
+        // the cube's faces. The deck's base is the world's too (M6 V12 r2): painted that far over the camera less its
+        // height.
         if storm {
+            uniforms.storm_drift[..2].copy_from_slice(&anchored(drift, camera));
             uniforms.storm[2] = storm::over_camera(uniforms.storm[2], camera.y);
         }
         let layers = Layers::of(&uniforms, features, self.settings);
@@ -1900,6 +1902,9 @@ impl SkyUniforms {
         let clouds = &layers.clouds;
         let coverage = if bound(SkyMaterial::CLOUDS) { unit(clouds.coverage) } else { 0.0 };
         let cirrus = if bound(SkyMaterial::CIRRUS) { unit(clouds.cirrus) } else { 0.0 };
+        // A layer with no coverage stands still: its drift would redraw the cube's faces for nothing drawn.
+        let card_speed = if coverage > 0.0 { params.clouds[2] } else { 0.0 };
+        let [cirrus_x, cirrus_z] = if cirrus > 0.0 { [params.cirrus[2], params.cirrus[3]] } else { [0.0; 2] };
         let color = |rgb: Vec3, w: f32| {
             let rgb = rgb.max(Vec3::ZERO);
             (if rgb.is_finite() { rgb } else { Vec3::ZERO }).extend(w).to_array()
@@ -1927,13 +1932,8 @@ impl SkyUniforms {
             cloud_lit: color(clouds.lit, coverage),
             cloud_shade: color(clouds.shade, cirrus),
             cloud_rim: color(clouds.rim, 0.0),
-            clouds: [band_repeats(params.clouds[0]), params.clouds[1], drift(params.clouds[2], seconds), 0.0],
-            cirrus: [
-                params.cirrus[0],
-                params.cirrus[1],
-                drift(params.cirrus[2], seconds),
-                drift(params.cirrus[3], seconds),
-            ],
+            clouds: [band_repeats(params.clouds[0]), params.clouds[1], drift(card_speed, seconds), 0.0],
+            cirrus: [params.cirrus[0], params.cirrus[1], drift(cirrus_x, seconds), drift(cirrus_z, seconds)],
             modes: [params.modes[0], identity_swizzles(&params.swizzles), 0, 0],
             swizzles: params.swizzles,
             glow_shape: [sun_inverse, sun_stretch, moon_inverse, moon_stretch],

@@ -30,12 +30,15 @@
 //!
 //! An inset draws only in a frame where what it shows changed: its view (camera, size, exposure,
 //! ambient, backdrop), its instances' deltas, the poses sent for them, their character entries,
-//! the world's sun or the grade. Otherwise its picture holds, costing the interface's one draw.
+//! what its surfaces take of the world's light and weather (the sun, the shadow tint, the emission's scale,
+//! the night's share, wetness, cover and rain) or the grade. Otherwise its picture holds, costing the
+//! interface's one draw.
 //! A frame that never ran leaves every picture it would have drawn to draw again, and so does replacing what drew one
 //! (M3 Z5c): a shader reload's pipelines (or the fallback to the compiled-in shaders), a mesh or
 //! material reloaded in place or adopted, or a probe grid set. Each is caught where the renderer
 //! replaces it, not compared each frame. Time alone doesn't move a held picture, so a breathing
-//! emission or an eye highlight's drift stops while nothing else moves.
+//! emission or an eye highlight's drift stops while nothing else moves. Nor does the sky cube, whose faces
+//! follow the clouds and the sky's colors: metal and glass in a held picture keep the sky they last reflected.
 //!
 //! # Memory
 //!
@@ -691,8 +694,7 @@ impl InsetTarget {
                     || self.instances != instances
                     || drawn_grade != grade
                     || self.instances != instances
-                    || self.constants.sun_direction != world.sun_direction
-                    || self.constants.sun_radiance != world.sun_radiance
+                    || steady(&self.constants) != steady(world)
                     || moved
                     || (posed && hasher.finish() != pose)
                     || self.characters != self.scratch
@@ -726,6 +728,14 @@ impl InsetTarget {
             None => post.inset_uniforms(view.exposure, view.soft_backdrop, picture, read),
         };
     }
+}
+
+/// What an inset's surfaces shade by of the world's constants, but for the clock and the lists, which move while the
+/// world holds still.
+fn steady(frame: &FrameUniforms) -> ([[f32; 4]; 6], [f32; 2]) {
+    let vectors =
+        [frame.sun_direction, frame.sun_radiance, frame.shadow_tint, frame.weather, frame.cover, frame.rain];
+    (vectors, [frame.emission_scale, frame.day_night])
 }
 
 fn write_floats(hasher: &mut DefaultHasher, floats: &[f32]) {

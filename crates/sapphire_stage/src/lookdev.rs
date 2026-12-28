@@ -1182,6 +1182,7 @@ impl FigureJoints {
         Figure {
             head: head + face * self.shape.head_center,
             feet,
+            floor: self.floor,
             body_radius: self.shape.body_radius,
             face,
             expression: self.shape.expression,

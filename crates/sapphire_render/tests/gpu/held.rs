@@ -7,16 +7,18 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3};
-use sapphire_assets::AssetId;
+use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+use sapphire_assets::mesh::PositionFormat;
 use sapphire_assets::texture::{Texture, TextureDesc, TextureFormat, TextureTail};
 use sapphire_assets::texture_level::TextureLevel;
+use sapphire_assets::{AssetId, PipelineKey};
 use sapphire_render::graph::{FrameGraph, GraphExecutor, PassReport};
 use sapphire_render::quality::TierTable;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     CameraData, DirectionalLight, FramePacket, FramePacketRing, HELD_CLEAR_PASS, HELD_UPLOADS_PASS,
     HistoryReset, InstanceId, LightKind, LightPath, LocalLight, MAIN_PASS, MeshHandle, PREPASSES,
-    RenderSettings, Renderer, SkyGradient, UI_PASS, UiDrawList, ViewData,
+    PipelineInventory, RenderSettings, Renderer, SkyGradient, UI_PASS, UiDrawList, ViewData,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 use sapphire_ui::{Atlas, Paint, Painter};
@@ -564,6 +566,44 @@ fn a_cut_under_a_hold_waits_for_the_next_frame_that_draws() {
     assert_eq!((temporal.resets, temporal.reset), (before + 1, Some(HistoryReset::Cut)));
     held.draw(0.5, Some(&ui), false);
     assert_eq!(held.renderer.stats().temporal.reset, None, "and once");
+}
+
+/// Grass's interaction buffer and deep snow's press go on after a hold from the hold's first frame, the last that
+/// wrote them: the ground that frame's move brought in isn't brought in again by the frame that ends the hold.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_trail_and_the_press_go_on_after_a_hold_from_the_holds_first_frame() {
+    let ui = screen();
+    let mut held = Harness::new(RenderSettings::default());
+    // The trail's refill is built with the foliage that reads it.
+    let foliage = PipelineKey {
+        family: MaterialFamily::Foliage,
+        flags: MaterialFlags::empty(),
+        format: PositionFormat::Float32,
+        reflection: false,
+    };
+    held.renderer.prewarm(&PipelineInventory {
+        meshes: [foliage].into_iter().collect(),
+        foliage_field: true,
+        grass_trail: true,
+        cover_surfaces: true,
+        ..PipelineInventory::default()
+    });
+    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let mut frame = |x: f32, hold: bool| {
+        let eye = Vec3::new(x, 1.0, 5.0);
+        let camera = CameraData::look_at(eye, Vec3::ZERO, Vec3::Y, 60.0 * PI / 180.0, aspect, 0.1);
+        held.draw_with(0.5, Some(&ui), hold, &|packet| packet.views[0] = ViewData::new(camera));
+        let (hold, trail) = (held.renderer.stats().hold, held.renderer.stats().grass_trail);
+        (hold.unprepared, trail.texels_brought_in, trail.press.texels_brought_in)
+    };
+    frame(0.0, false);
+    // Half a metre: four columns of the trail's 256 texels over 32 m, eight of the press's 512.
+    assert_eq!(frame(0.5, true), (false, 4 * 256, 8 * 512), "the hold's first frame, drawn whole");
+    for _ in 0..3 {
+        assert!(frame(0.5, true).0, "held, nothing of the world prepared");
+    }
+    assert_eq!(frame(0.5, false), (false, 0, 0), "the eye stood still since");
 }
 
 /// A held frame is a frame for what isn't drawn (a pause's trip still arrives): each starts the budget for raising

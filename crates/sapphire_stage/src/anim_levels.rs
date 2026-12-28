@@ -317,7 +317,13 @@ mod tests {
     }
 
     fn figure() -> Figure {
-        Figure { head: Vec3::new(0.0, 1.6, 0.0), feet: Vec3::ZERO, face: Quat::IDENTITY, ..Figure::MANNEQUIN }
+        Figure {
+            head: Vec3::new(0.0, 1.6, 0.0),
+            feet: Vec3::ZERO,
+            floor: 0.0,
+            face: Quat::IDENTITY,
+            ..Figure::MANNEQUIN
+        }
     }
 
     /// Standing `distance` ahead of the camera, its middle on the camera's line.

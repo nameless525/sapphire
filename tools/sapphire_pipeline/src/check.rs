@@ -53,6 +53,7 @@
 //! | `fbx-srgb-ids` | warning | An FBX mesh whose material IDs are all among 0, 4, 6 and 7, with a 4 or a 6: what IDs 2 and 5 read as when `_MATERIAL_ID` was exported as sRGB, which no tolerance can tell from the real ones. If 2 or 5 were painted, export the set linear (M6 C13). |
 //! | `fbx-transparency-texture` | warning | An FBX material with a texture on its transparency (`TransparentColor`, `TransparencyFactor`), such as hair or leaf cards: the importer doesn't read it, so nothing is cut out or see-through where the texture says ([`fbx::warnings`]). |
 //! | `texture-wrap` | warning | A glTF, VRM or FBX material with a texture its file clamps or mirrors on an axis where the mesh's UVs leave 0 to 1: every material map repeats, so the image tiles there ([`gltf::lost_wraps`], [`vrm::lost_wraps`], [`fbx::warnings`]). UVs that stay inside aren't warned of. |
+//! | `unlit-emission` | warning | A VRM's expression, the file's or its sidecar's, that sets the emission of a material whose own is black in every region, its bound document's or else its file's: the shader draws no emission for such a material, so the expression shows nothing ([`vrm::emission_binds`]). |
 //! | `lod-names` | warning | A glTF or FBX source with mesh nodes at LOD0 and at an authored level, named `<mesh>_LOD<n>` (`n` from 1) or a level group's later children, whose sidecar doesn't ask for authored LODs (`lods: (authored: true)`, [`crate::authored_levels`], M6 C14): every level imports into LOD0, drawn together, and the simplifier makes the levels. A lone far level (only `Rock_LOD1`) draws alone and isn't warned of. Also an FBX whose level groups don't read (a child named for another level, a group inside a group), which cooks every level together, and, asked or not, a node named near a level (`_lod1`, `_Lod1`), which is read as LOD0. |
 //! | `sheet` | error | An effect sheet whose document names a wrong field ([`EffectSheetDocument::problem`]) or doesn't read, whose painting is missing or isn't its grid's size, an effects library that doesn't read (so its sheets can't be checked), or one whose emitter names an ID that's no sheet of the tree (M6 N4a). |
 //! | `atlas-budget` | error | An effects library whose sheets' frames take more than its atlas holds on a cook: [`ATLAS_BUDGET_DESKTOP`] or [`ATLAS_BUDGET_MOBILE`], each layer at its whole chain, or more than [`ATLAS_MAX_LAYERS`] layers, the most a device's texture array holds. |
@@ -114,14 +115,14 @@
 //!
 //! [`CHECKER`] is the check as cache keys know it: bump its version with any change to a rule or a message,
 //! since the asset index that records the check's findings ([`crate::index`]) keys by it, and with any change
-//! to what it keeps of a source (the records `MeshFacts` and `Generated`, a VRM's spring names) or how it
+//! to what it keeps of a source (the records `MeshFacts`, `Generated` and `RigFacts`) or how it
 //! measures them, since what it keeps is keyed by it too. A row of [`ROWS`] needs no bump: the index's key
 //! holds the rows themselves. Beside a cook ([`check_resolved`] given [`Kept`]), the check keeps
 //! what it measures of a source in the content cache, under that source's cook key: a mesh on each cook (its
 //! LOD0's triangles, its joints and its slots, cooked to memory, keyed too by its merge groups' inputs on that
-//! cook, which the other cook's key may not hold), a VRM's spring chains, and a generated map's size. So a
-//! cook with one source changed measures that one again and takes the rest from the cache, as [`Work`]
-//! counts. A check of its own ([`check()`]) keeps nothing.
+//! cook, which the other cook's key may not hold), a VRM's spring chains and emission binds, and a generated
+//! map's size. So a cook with one source changed measures that one again and takes the rest from the cache, as
+//! [`Work`] counts. A check of its own ([`check()`]) keeps nothing.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -184,7 +185,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// 15: the `gltf-instancing` rule.
 /// 16: the `fbx-transparency-texture` rule.
 /// 17: the `texture-wrap` rule.
-pub const CHECKER: Stage = Stage { name: "content check", version: 17 };
+/// 18: the `unlit-emission` rule.
+pub const CHECKER: Stage = Stage { name: "content check", version: 18 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -392,6 +394,7 @@ pub enum Rule {
     GltfInstancing,
     FbxTransparencyTexture,
     TextureWrap,
+    UnlitEmission,
 }
 
 impl Rule {
@@ -434,6 +437,7 @@ impl Rule {
             Self::GltfInstancing => "gltf-instancing",
             Self::FbxTransparencyTexture => "fbx-transparency-texture",
             Self::TextureWrap => "texture-wrap",
+            Self::UnlitEmission => "unlit-emission",
         }
     }
 
@@ -456,7 +460,8 @@ impl Rule {
             | Self::OrphanedSidecar
             | Self::GltfInstancing
             | Self::FbxTransparencyTexture
-            | Self::TextureWrap => Severity::Warning,
+            | Self::TextureWrap
+            | Self::UnlitEmission => Severity::Warning,
             Self::Triangles
             | Self::Joints
             | Self::Slots
@@ -759,7 +764,7 @@ fn check_with_facts(
             continue;
         };
         let vrm = match &asset.meta.importer {
-            ImportSettings::Vrm(settings) => Some(settings.version),
+            ImportSettings::Vrm(settings) => Some(settings),
             _ => None,
         };
         if matches!(asset.meta.importer, ImportSettings::Gltf(_)) {
@@ -792,9 +797,9 @@ fn check_with_facts(
             }
             None => None,
         };
-        if let Some(version) = vrm {
+        if let Some(settings) = vrm {
             check.vroid_names(asset, &desktop);
-            check.spring_names(asset, version)?;
+            check.vrm_rig(asset, settings)?;
         }
         if let Some((mobile, judged)) = judged
             && bases.contains(&asset.meta.id)
@@ -895,6 +900,16 @@ impl MeshFacts {
 struct MaterialFacts {
     maps: Vec<AssetId>,
     foliage: bool,
+    /// An anime character material whose every region's emission is black.
+    unlit: bool,
+}
+
+/// What the check reads of a VRM's rig, as the cache keeps it.
+#[derive(Serialize, Deserialize)]
+struct RigFacts {
+    /// Each name more than one spring chain has, with how many have it.
+    shared_springs: Vec<(String, u32)>,
+    emission: Vec<vrm::EmissionBind>,
 }
 
 /// A generated map's size and class, as the cache keeps it.
@@ -1151,6 +1166,10 @@ impl<'a> Checker<'a> {
             let facts = MaterialFacts {
                 maps: document.textures().into_iter().flatten().collect(),
                 foliage: matches!(document, AnyMaterialDocument::Foliage(_)),
+                unlit: match &document {
+                    AnyMaterialDocument::AnimeCharacter(material) => !vrm::draws_emission(material),
+                    _ => false,
+                },
             };
             if let AnyMaterialDocument::AnimeCharacter(_) = document {
                 for &id in &facts.maps {
@@ -1756,26 +1775,43 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `duplicate-spring-name`, over a VRM's rig.
-    fn spring_names(
-        &mut self,
-        asset: &SourceAsset,
-        version: Option<vrm::VrmVersion>,
-    ) -> Result<(), CheckError> {
+    /// `duplicate-spring-name` and `unlit-emission`, over a VRM's rig.
+    fn vrm_rig(&mut self, asset: &SourceAsset, settings: &vrm::VrmSettings) -> Result<(), CheckError> {
         let path = &asset.path;
-        // Each name more than one chain has, with how many have it.
         let files = self.files;
-        let shared: Vec<(String, u32)> = kept(self.key(asset, "springs", &()), &mut self.work.rigs, || {
+        let facts: RigFacts = kept(self.key(asset, "rig", &()), &mut self.work.rigs, || {
             let bytes = read(asset, files)?;
-            let rig = vrm::import_rig(&bytes, version)
+            let import = vrm::import_rig_with_slots(&bytes, settings.version)
                 .map_err(|error| CheckError::Invalid { path: path.clone(), why: error.to_string() })?;
             let mut chains: BTreeMap<String, u32> = BTreeMap::new();
-            for spring in &rig.springs {
+            for spring in &import.rig.springs {
                 *chains.entry(spring.name.clone()).or_default() += 1;
             }
-            Ok(chains.into_iter().filter(|&(_, count)| count > 1).collect())
+            Ok(RigFacts {
+                shared_springs: chains.into_iter().filter(|&(_, count)| count > 1).collect(),
+                // A sidecar's expression that doesn't read is the cook's to refuse, with the reason.
+                emission: vrm::emission_binds(&bytes, settings, import).unwrap_or_default(),
+            })
         })?;
-        for (name, count) in shared {
+        for vrm::EmissionBind { expression, slot, lit } in facts.emission {
+            let (unlit, whose) = match settings.mesh.materials.get(&slot) {
+                // One that's missing or doesn't read is judged by other rules.
+                Some(id) => {
+                    let document = self.materials.get(id).and_then(Option::as_ref);
+                    (document.is_some_and(|material| material.unlit), "the document bound to it")
+                }
+                None => (!lit, "its material in the file"),
+            };
+            if unlit {
+                let message = format!(
+                    "expression \"{expression}\" sets the emission of slot \"{slot}\", but {whose} has none of its \
+                     own, and such a material draws no emission: the expression shows nothing there. Give it a \
+                     faint one, such as 0.001"
+                );
+                self.find(asset, Rule::UnlitEmission, None, message);
+            }
+        }
+        for (name, count) in facts.shared_springs {
             self.find(
                 asset,
                 Rule::DuplicateSpringName,

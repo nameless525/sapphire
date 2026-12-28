@@ -266,6 +266,11 @@ pub struct FramePacket {
     /// drawn (M6 Z3), and one with none, as a paused fight's, only its interface. False, the default, draws every
     /// frame.
     pub hold_scene: bool,
+    /// The ground starts over from this frame, as a run started again in the same place asks: grass's interaction
+    /// buffer and deep snow's press at rest, whatever bodies did before it (as
+    /// [`Renderer::reset_interaction_buffer`](crate::Renderer::reset_interaction_buffer) does for a zone's change).
+    /// Said once: a frame that is skipped, held or lost doesn't lose it.
+    pub ground_starts_over: bool,
 }
 
 impl FramePacket {
@@ -346,6 +351,7 @@ impl FramePacket {
             insets,
             inset_instances,
             hold_scene,
+            ground_starts_over,
         } = self;
         *number = frame;
         views.clear();
@@ -392,6 +398,7 @@ impl FramePacket {
         insets.clear();
         inset_instances.clear();
         *hold_scene = false;
+        *ground_starts_over = false;
     }
 
     /// Adds inset view `view`, drawing `instances`, which draw nowhere else this frame: appends them to
@@ -476,6 +483,7 @@ impl Default for FramePacket {
             insets: Vec::new(),
             inset_instances: Vec::new(),
             hold_scene: false,
+            ground_starts_over: false,
         }
     }
 }
@@ -1031,12 +1039,26 @@ impl CharacterWeather {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CharacterBody {
     /// Place this one radius above the feet of an upright character. Grass and snow
-    /// check the bottom of the capsule against the terrain.
+    /// check the bottom of the capsule against what it stands on.
     pub base: Vec3,
     pub top: Vec3,
     pub radius: f32,
     pub role: ShadowRole,
     pub detail: CharacterDetail,
+    pub footing: Footing,
+}
+
+/// Whether a character stands on anything, as the stage knows it: the renderer has only the terrain to tell by, and a
+/// character may stand on a bridge over it, or hang still over either at a jump's top.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Footing {
+    /// Nobody said: it stands where the terrain lies right under its feet, and anywhere in a world without one.
+    #[default]
+    Unknown,
+    /// On whatever surface lies at this world height under it: the ground, a bridge, a floor.
+    On(f32),
+    /// On nothing: it jumps, falls, climbs or swims.
+    Air,
 }
 
 /// Whether a character may draw at a coarser level of detail (M5 D5, spec §5.12 "Scene and
@@ -1076,7 +1098,19 @@ pub enum ShadowRole {
 impl CharacterBody {
     /// A named character's capsule from `base` to `top`, `radius` thick.
     pub fn capsule(base: Vec3, top: Vec3, radius: f32) -> Self {
-        Self { base, top, radius, role: ShadowRole::Named, detail: CharacterDetail::Whole }
+        Self {
+            base,
+            top,
+            radius,
+            role: ShadowRole::Named,
+            detail: CharacterDetail::Whole,
+            footing: Footing::Unknown,
+        }
+    }
+
+    /// The same body with `footing`.
+    pub fn with_footing(self, footing: Footing) -> Self {
+        Self { footing, ..self }
     }
 
     /// The same body with `role`.
@@ -1103,10 +1137,17 @@ impl CharacterBody {
     /// largest stretch, so it still holds the body it held. For rotation and scale that's the
     /// largest scale; a sheared transform grows it by a bound that never falls short.
     pub fn transformed(&self, transform: Mat4) -> Self {
+        let footing = match self.footing {
+            Footing::On(height) => {
+                Footing::On(transform.transform_point3(Vec3::new(self.base.x, height, self.base.z)).y)
+            }
+            footing => footing,
+        };
         Self {
             base: transform.transform_point3(self.base),
             top: transform.transform_point3(self.top),
             radius: self.radius * crate::bounds::max_stretch(transform),
+            footing,
             ..*self
         }
     }

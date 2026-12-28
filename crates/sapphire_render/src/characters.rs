@@ -837,11 +837,11 @@ impl CharacterUpload<'_> {
 const NO_GROUP: u32 = u32::MAX;
 
 /// A body's bits, −0 taken as 0, its role and its detail: bodies that compare equal (valid ones
-/// are finite) have the same key.
+/// are finite) have the same key. What it stands on says nothing of the capsule.
 pub(crate) type BodyKey = ([u32; 7], ShadowRole, CharacterDetail);
 
 pub(crate) fn body_key(body: &CharacterBody) -> BodyKey {
-    let CharacterBody { base, top, radius, role, detail } = *body;
+    let CharacterBody { base, top, radius, role, detail, footing: _ } = *body;
     let bits = [base.x, base.y, base.z, top.x, top.y, top.z, radius].map(|value| (value + 0.0).to_bits());
     (bits, role, detail)
 }

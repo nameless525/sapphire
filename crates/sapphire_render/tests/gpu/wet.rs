@@ -408,7 +408,7 @@ impl Harness {
     }
 }
 
-fn upload_material(renderer: &mut Renderer, document: &EnvironmentMaterial) -> MaterialHandle {
+fn upload_material(renderer: &mut Renderer, document: &impl MaterialDocument) -> MaterialHandle {
     let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
     let bytes = Material::from_document(document, &swizzles).expect("valid").to_cooked().expect("cook");
     renderer.upload_material(Material::read(&bytes).expect("read"), |_| None).expect("upload")

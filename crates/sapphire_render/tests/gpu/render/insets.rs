@@ -5,18 +5,22 @@
 //! of each picture pixel's footprint. And an inset takes no storm deck's shadow (M6 V12).
 
 use glam::Vec2;
-use sapphire_assets::material::Material;
+use sapphire_assets::material::{EnvironmentMaterial, Material};
 use sapphire_assets::texture::Swizzle;
 use sapphire_render::{
-    CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, DepthOfFieldSettings, InsetCutIn,
-    InsetSettings, InsetView, MaterialDrive, ShaderFile, ShaderSources, ShadowSettings, SpeedLines,
-    StormDeck, StormSky, Supersample, UiDrawList, UiQuad,
+    AmbientOcclusion, CharacterBody, CharacterFace, CharacterInstance, CharacterLighting,
+    DepthOfFieldSettings, FramePacket, GtaoSettings, InsetCutIn, InsetSettings, InsetView, MaterialDrive,
+    ShaderFile, ShaderSources, ShadowSettings, SpeedLines, StormDeck, StormSky, Supersample, UiDrawList,
+    UiQuad,
 };
 
 use super::*;
 
 const SIZE: (u32, u32) = (64, 64);
 const SPHERE: u64 = 1;
+
+/// Writes a packet's world.
+type SetWorld = fn(&mut FramePacket);
 
 /// A renderer showing one inset of a unit sphere across its whole target.
 struct Showcase {
@@ -30,6 +34,8 @@ struct Showcase {
     mesh: MeshHandle,
     /// The sphere's delta, sent with the first frame only.
     first: bool,
+    /// What each packet says of the world past the sun, sky and ambient light.
+    world: SetWorld,
 }
 
 impl Showcase {
@@ -44,7 +50,7 @@ impl Showcase {
         let mut ui = UiDrawList { viewport: [SIZE.0 as f32, SIZE.1 as f32], ..UiDrawList::default() };
         ui.push_inset_quad(1, UiQuad::picture([0.0, 0.0], [SIZE.0 as f32, 0.0], [0.0, SIZE.1 as f32], 255));
         let camera = framing_camera(38.0, SIZE, 0.6);
-        Self { frames, texture, view, camera, ui, material, mesh, first: true }
+        Self { frames, texture, view, camera, ui, material, mesh, first: true, world: |_| {} }
     }
 
     /// Draws a frame, returning how many insets it drew and the linear color at the sphere's center.
@@ -61,6 +67,7 @@ impl Showcase {
         packet.sky = frames.sky;
         packet.ambient = frames.ambient;
         packet.post = frames.post;
+        (self.world)(packet);
         if std::mem::take(&mut self.first) {
             packet.instances.changed.push(instance(SPHERE, self.mesh, Mat4::IDENTITY));
         }
@@ -169,6 +176,109 @@ fn a_held_inset_follows_the_sun_but_not_the_clock() {
     assert_eq!(showcase.frame(&gpu).0, 0);
     showcase.frames.sun.direction = -showcase.frames.sun.direction;
     assert_eq!(showcase.frame(&gpu).0, 1);
+}
+
+/// A held picture takes the rest of the world's light and its weather as it takes the sun: before, one drawn under
+/// one shadow tint kept it under the next.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_held_inset_follows_the_worlds_shadow_tint_emission_and_weather() {
+    let gpu = gpu();
+    let mut showcase = Showcase::new(&gpu);
+    // A surface of the world's, lit from behind, so its shadowed side shows.
+    let swizzles = [Swizzle::IDENTITY; EnvironmentMaterial::TEXTURE_SLOTS.len()];
+    let material = Material::from_document(&EnvironmentMaterial::default(), &swizzles).expect("valid");
+    let bytes = material.to_cooked().expect("cook");
+    let renderer = &mut showcase.frames.renderer;
+    let material =
+        renderer.upload_material(Material::read(&bytes).expect("valid"), |_| None).expect("upload");
+    showcase.mesh = upload_with(renderer, material);
+    showcase.frames.sun.direction = -showcase.frames.sun.direction;
+    showcase.world = |packet| packet.shadow_tint = Vec3::ZERO;
+    let (drawn, dark) = showcase.frame(&gpu);
+    assert_eq!(drawn, 1);
+    assert_eq!(showcase.frame(&gpu).0, 0, "a still world holds the picture");
+    showcase.world = |packet| packet.shadow_tint = Vec3::ONE;
+    let (drawn, tinted) = showcase.frame(&gpu);
+    assert!(drawn == 1 && tinted[0] > dark[0], "{tinted:?} versus {dark:?}");
+    let worlds: [(&str, SetWorld); 6] = [
+        ("emission", |packet| packet.emission_scale = 0.5),
+        ("night", |packet| packet.day_night = 1.0),
+        ("damp", |packet| packet.weather.wetness = 0.4),
+        ("wet", |packet| packet.weather.wetness = 0.8),
+        ("frost", |packet| packet.frost = 0.4),
+        ("hard frost", |packet| packet.frost = 0.8),
+    ];
+    for (name, world) in worlds {
+        showcase.world = world;
+        assert_eq!(showcase.frame(&gpu).0, 1, "{name}");
+        assert_eq!(showcase.frame(&gpu).0, 0, "{name} holds");
+    }
+}
+
+/// An inset of a sphere of the world's surfaces, with two spheres meeting behind it in the main view where `crowded`,
+/// at the same view depth.
+fn occluded_picture(gpu: &GpuContext, crowded: bool) -> Vec<[u8; 4]> {
+    // Past GTAO's smallest side.
+    let size = (256, 256);
+    let ambient_occlusion = AmbientOcclusion { capsules: false, gtao: Some(GtaoSettings::DESKTOP) };
+    // At the main view's size, so that a pixel of one is the same pixel of the other.
+    let inset = InsetSettings { supersample: Supersample::One, ..InsetSettings::default() };
+    let settings = RenderSettings { ambient_occlusion, inset, shadows: None, ..RenderSettings::default() };
+    let mut frames = Frames::with_settings(gpu, FORMAT, settings).expect("renderer");
+    let swizzles = [Swizzle::IDENTITY; EnvironmentMaterial::TEXTURE_SLOTS.len()];
+    let white = EnvironmentMaterial { base_color: [1.0; 4], ..EnvironmentMaterial::default() };
+    let bytes = Material::from_document(&white, &swizzles).expect("valid").to_cooked().expect("cook");
+    let material =
+        frames.renderer.upload_material(Material::read(&bytes).expect("valid"), |_| None).expect("upload");
+    let mesh = upload_with(&mut frames.renderer, material);
+    let texture = target(gpu, FORMAT, size);
+    let view = texture.create_view(&Default::default());
+    let mut ui = UiDrawList { viewport: [size.0 as f32, size.1 as f32], ..UiDrawList::default() };
+    ui.push_inset_quad(1, UiQuad::picture([0.0, 0.0], [size.0 as f32, 0.0], [0.0, size.1 as f32], 255));
+    let camera = framing_camera(38.0, size, 0.4);
+    // Occlusion darkens ambient light alone.
+    let ambient = AmbientLight { sky: Vec3::ONE, ground: Vec3::ONE, intensity: 0.5 };
+    // The second frame's: the first makes the occlusion's textures as it records.
+    for first in [true, false] {
+        let packet = frames.packets.begin();
+        packet.views.push(ViewData::new(camera));
+        packet.ambient = ambient;
+        packet.sun = DirectionalLight { intensity: 0.0, ..frames.sun };
+        packet.post = frames.post;
+        if first {
+            packet.instances.changed.push(instance(1, mesh, Mat4::IDENTITY));
+            let places = [-0.6, 0.6].map(|x| Mat4::from_translation(Vec3::X * x));
+            for (index, place) in places.into_iter().enumerate().filter(|_| crowded) {
+                packet.instances.changed.push(instance(2 + index as u64, mesh, place));
+            }
+        }
+        // The same picture asked for at another exposure, so the second frame draws it again.
+        let exposure = if first { 0.5 } else { 1.0 };
+        let inset = InsetView { exposure, ..InsetView::new(1, camera, size, ambient) };
+        packet.push_inset(inset, [InstanceId(1)]);
+        packet.ui.clone_from(&ui);
+        frames.renderer.prepare(gpu, frames.packets.current());
+        assert_eq!(frames.renderer.stats().insets.drawn, 1);
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &view);
+        frames.renderer.record(&mut graph, target).expect("a view and a target");
+        frames.graph.execute(gpu, graph).expect("a valid graph");
+        assert_ne!(frames.renderer.stats().ambient.gtao_size, (0, 0), "the main view has its occlusion");
+    }
+    read_back(gpu, &texture)
+}
+
+/// The main view's ambient occlusion is read by pixel, so it isn't an inset's: before, the crease between two spheres
+/// of the world darkened the picture drawn over them.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_inset_takes_none_of_the_main_views_occlusion() {
+    let gpu = gpu();
+    let (alone, crowded) = (occluded_picture(&gpu, false), occluded_picture(&gpu, true));
+    assert!(alone.iter().any(|pixel| pixel[0] > 20), "the sphere shows");
+    let moved = alone.iter().zip(&crowded).filter(|(alone, crowded)| alone != crowded).count();
+    assert_eq!(moved, 0, "of {} pixels", alone.len());
 }
 
 /// Each replacement draws the held picture again on the next frame, showing the new result, and the

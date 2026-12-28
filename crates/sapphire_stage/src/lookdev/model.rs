@@ -234,6 +234,7 @@ impl ModelAssets {
         let figure = Figure {
             head: center,
             feet: Vec3::new(joint.x, 0.0, joint.z),
+            floor: 0.0,
             body_radius: BODY_RADIUS_SHARE * height,
             face,
             expression: FaceExpression { blush: 0.0, gloom: 0.0 },

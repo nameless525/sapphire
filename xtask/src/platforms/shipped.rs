@@ -87,6 +87,16 @@ const EXIT_HISTORY: &[&str] = &[
     "setProcessStateSummary",
 ];
 
+/// Whether native code holds any of [`CRASH_CAPTURE`].
+pub fn captures_natively(code: &[u8]) -> bool {
+    CRASH_CAPTURE.iter().any(|rule| find(code, rule.native).is_some())
+}
+
+/// Whether DEX files hold any of [`CRASH_CAPTURE`].
+pub fn captures_in_dex(code: &[u8]) -> bool {
+    CRASH_CAPTURE.iter().any(|rule| find(code, rule.managed).is_some())
+}
+
 fn find(bytes: &[u8], marks: &[&'static str]) -> Option<&'static str> {
     marks.iter().copied().find(|mark| memmem::find(bytes, mark.as_bytes()).is_some())
 }
@@ -404,9 +414,15 @@ mod tests {
         let classes = dir.write("app/classes.dex", DEX);
         let app = dir.0.join("app");
         assert_eq!(refusals(&app), ["crash-monitor"]);
+        assert!(
+            captures_natively(&fs::read(&library).unwrap()) && !captures_in_dex(&fs::read(&classes).unwrap())
+        );
         fs::write(&library, ELF).unwrap();
         fs::write(&classes, with(DEX, "getHistoricalProcessExitReasons")).unwrap();
         assert_eq!(refusals(&app), ["exit-history"]);
+        assert!(
+            !captures_natively(&fs::read(&library).unwrap()) && captures_in_dex(&fs::read(&classes).unwrap())
+        );
     }
 
     #[test]

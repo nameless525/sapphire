@@ -311,18 +311,23 @@ Commands:
       --addr <host:port> is the device (default 127.0.0.1:7811: desktop, the iOS Simulator,
       `iproxy` and `adb forward`); --listen <host:port> waits for a device that dials, behind
       `adb reverse` (the app's `--live-link connect=<addr>`).
-  playtest --platform <platform> [--features <list>] [--dry-run]
+  playtest --platform <platform> [--features <list>] [--crash-capture] [--dry-run]
       [--identity <name> --profile <file> --device <name>] [-- <app args>]
       Build the game (game_app) for release with its `playtest` feature, which keeps a session of
       each time someone plays under the player's directory (`sessions/`), then install and launch
       it as `run` does. No store build has the feature (xtask/layers.toml).
+      --crash-capture makes the QA build that also catches its own crashes (minidumps, signal
+      records, tombstones, `--crash`), as a playtest's otherwise doesn't. On Android it installs
+      beside the game, under the bundle ID with `.qa` added.
   playtest pull --platform <platform> [--from <dir>] [--device <id>] [--no-replay]
+      [--crash-capture]
       Copy every session from the device to target/playtest/<platform>/sessions/, and replay each
       run in it to the device's checksums; a failure names the first tick that differs.
         desktop, macos  the player's directory here, or --from (a --save-dir)
         ios-sim         the booted simulator, or --device <UDID>
         android         ANDROID_SERIAL's device or the one connected, or --device <serial>,
-                        through `run-as` (a playtest build is debuggable)
+                        through `run-as` (a playtest build is debuggable); --crash-capture
+                        for the QA build's
         ios             --device <name or UDID>, through devicectl
   playtest report <session dir>
       Replay a session's runs here and read them out per encounter: time, damage taken and falls,

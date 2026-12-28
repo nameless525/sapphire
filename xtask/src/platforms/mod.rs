@@ -53,7 +53,7 @@ use serde::Deserialize;
 use crate::content;
 use crate::workspace::{self, BuildProfile, CargoBuild};
 
-pub use android::{adb, take_upload_passwords};
+pub use android::{adb, installed as installed_on_android, take_upload_passwords};
 pub use host::HostExecutable;
 pub use ios_store::executable_uuids;
 pub use package::{Target as PackageTarget, default_out as default_package_dir, package};
@@ -262,6 +262,19 @@ impl App {
             "version `{version}` must be MAJOR.MINOR.PATCH numbers for Apple's CFBundleShortVersionString"
         );
         Ok(Self { package: package.to_owned(), version, bundle_id, bundle_name, display_name, placeholder })
+    }
+
+    /// This app as a named QA build of it, which a device keeps beside the player's own.
+    fn qa(&self) -> Self {
+        Self {
+            bundle_id: format!("{}.qa", self.bundle_id),
+            bundle_name: format!("{}QA", self.bundle_name),
+            display_name: DisplayName {
+                en: format!("{} QA", self.display_name.en),
+                ja: format!("{} QA", self.display_name.ja),
+            },
+            ..self.clone()
+        }
     }
 }
 

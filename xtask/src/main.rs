@@ -20,6 +20,7 @@ mod counts;
 mod editor;
 mod golden;
 mod golden_android;
+mod handoff;
 mod layers;
 mod link;
 #[path = "../../tools/os_litter.rs"]
@@ -33,6 +34,8 @@ mod replay;
 mod script_api;
 mod store_shots;
 mod test_parallel;
+#[cfg(test)]
+mod test_repo;
 mod version;
 mod workspace;
 
@@ -57,6 +60,12 @@ Commands:
       limits, `f16` only in a program built in half. Runs those tests of sapphire_render, as CI's Test job does.
   check-wgsl-const
       Check that no program built in half leaves an `fma` for naga to fold, which rounds an `f16` one twice.
+  verify-m6-handoff --tag v0.3.0
+      Hold this checkout to what M7 takes from M6 (docs/m7/designs/m7-plan.md#m6-handoff): the release
+      tag and what stood in it, read from Git's objects against xtask/m6_0_3_0_contract.lock, and the
+      versions here of the formats it lists, which are M6's or the ones M7 reserved. Run it as
+      `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`. It prints a receipt, or every
+      problem at once.
   test-parallel
       Build test-fast and run native test binaries in parallel across packages, serially within
       each package. Runs executables directly. Use test-fast for target runners or test filters.
@@ -410,6 +419,11 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
         "check-wgsl-const" => {
             args.finish(false)?;
             check_wgsl::run(check_wgsl::CONST)
+        }
+        "verify-m6-handoff" => {
+            let tag = args.required::<String>("--tag")?;
+            args.finish(false)?;
+            handoff::run(&tag)
         }
         "test-parallel" => {
             args.finish(false)?;

@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 if __package__:
     from . import m7, m7_frozen_graphs as graph
@@ -43,6 +44,17 @@ class FrozenGraphTests(unittest.TestCase):
                             (source.replace(self.rows[1]["presentation"], self.rows[1]["stock_release"]), script)):
             with self.assertRaises(ValueError):
                 graph.check_sources(text, names, self.rows)
+
+    def test_only_the_two_known_sessions_are_taken(self):
+        old, new = b"use old;", b"use new;"
+        with mock.patch.multiple(graph, SCRIPT=sha256(old).hexdigest(), FIXED_SCRIPT=sha256(new).hexdigest()):
+            graph.check_session(old, graph.TREE, "pin")
+            for script in (old, new):
+                graph.check_session(script, graph.TREE, "tag", expect_fixed=True)
+            for script, tree, fixed in ((new, graph.TREE, False), (b"other", graph.TREE, True),
+                                        (new, "0" * 40, True)):
+                with self.assertRaisesRegex(ValueError, "session or inputs changed at tag"):
+                    graph.check_session(script, tree, "tag", expect_fixed=fixed)
 
     def test_a_different_failure_cannot_qualify_as_the_reproduction(self):
         def numbers(key):

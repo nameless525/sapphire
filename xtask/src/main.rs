@@ -29,6 +29,7 @@ mod release;
 mod replay;
 mod script_api;
 mod store_shots;
+mod test_parallel;
 mod version;
 mod workspace;
 
@@ -46,6 +47,9 @@ Usage: cargo xtask [--locked] <command> [options]
 Commands:
   check-layers
       Check crate layering against xtask/layers.toml (spec §4.1, rules R1 and R8).
+  test-parallel
+      Build test-fast and run native test binaries in parallel across packages, serially within
+      each package. Runs executables directly. Use test-fast for target runners or test filters.
   content [--cook desktop|mobile|editor] [--report] [--cache-max <size>] [--watch]
       Generate missing sample sources under content/, then cook content/ into
       target/content/loose/<cook>/ and pack it into target/content/<cook>/ (default cook:
@@ -384,6 +388,10 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
         "check-layers" => {
             args.finish(false)?;
             layers::run()
+        }
+        "test-parallel" => {
+            args.finish(false)?;
+            test_parallel::run()
         }
         "content" => {
             let cook = args.value::<Cook>("--cook")?.unwrap_or(Cook::Desktop);

@@ -2,8 +2,6 @@
 //! unsaved of its own file, and a set step over them is undone and redone whole or not at all. A zone's
 //! placement moves with the colliders it names.
 
-mod support;
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{env, fs, process};
@@ -16,7 +14,8 @@ use sapphire_document::{
 };
 use sapphire_math::{Vec3, det};
 use sapphire_zone::ZoneDocument;
-use support::read;
+
+use crate::support::read;
 
 const PLAYER: &str = "content/combat/player/player.moves.ron";
 const CUE: &str = "content/audio/hit_heavy.cue.ron";

@@ -35,11 +35,28 @@ pub fn locked() -> bool {
     LOCKED.load(Ordering::Relaxed)
 }
 
+// Cargo run exports xtask's own package identity. Build scripts that track these
+// variables (notably ring) otherwise rebuild when switching between xtask and Cargo.
+// The inner Cargo still supplies the actual package's identity to each build script.
+const OUTER_PACKAGE: &[&str] = &[
+    "CARGO_MANIFEST_DIR",
+    "CARGO_MANIFEST_PATH",
+    "CARGO_PKG_NAME",
+    "CARGO_PKG_VERSION",
+    "CARGO_PKG_VERSION_MAJOR",
+    "CARGO_PKG_VERSION_MINOR",
+    "CARGO_PKG_VERSION_PATCH",
+    "CARGO_PKG_VERSION_PRE",
+];
+
 /// `cargo <subcommand>` run from the workspace root with the cargo that runs xtask, plus
 /// `--locked` when xtask was given it.
 pub fn cargo(subcommand: &str) -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command.current_dir(root()).arg(subcommand);
+    for key in OUTER_PACKAGE {
+        command.env_remove(key);
+    }
     if locked() {
         command.arg("--locked");
     }
@@ -349,10 +366,19 @@ mod tests {
             assert!(args.windows(2).any(|pair| pair == ["--features", "dev"]));
             assert_eq!(command.get_current_dir(), Some(root().as_path()));
             assert_eq!(
-                command.get_envs().collect::<Vec<_>>(),
+                command.get_envs().filter(|(_, value)| value.is_some()).collect::<Vec<_>>(),
                 [(OsStr::new("SDKROOT"), Some(OsStr::new("/sdk with spaces")))]
             );
         }
+    }
+
+    #[test]
+    fn nested_cargo_does_not_export_xtasks_package_identity() {
+        let command = cargo("build");
+        let mut removed: Vec<_> =
+            command.get_envs().filter_map(|(key, value)| value.is_none().then_some(key)).collect();
+        removed.sort_unstable();
+        assert_eq!(removed, OUTER_PACKAGE);
     }
 
     #[test]

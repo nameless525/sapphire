@@ -28,7 +28,8 @@ fn scratch_repository(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("content/zones")).unwrap();
     fs::create_dir_all(root.join(".github/scripts")).unwrap();
-    git(&root, &["init", "-q"]);
+    git(&root, &["init", "-q", "--template="]);
+    fs::create_dir_all(root.join(".git/hooks")).unwrap();
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     // Copies keep the hooks' modes.
     for hook in ["pre-commit", "content-check"] {
@@ -39,10 +40,21 @@ fn scratch_repository(name: &str) -> PathBuf {
     root
 }
 
-/// Git in `root`, its hooks the repository's own whatever the user's global `core.hooksPath` says.
+/// A parent hook may export its own index, work tree and configuration. Keep Git inside this fixture.
 fn git_command(root: &Path) -> Command {
     let mut command = Command::new("git");
-    command.current_dir(root).args([
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(key);
+        }
+    }
+    command
+        .current_dir(root)
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    command.args([
         "-c",
         "core.hooksPath=.git/hooks",
         "-c",
@@ -56,7 +68,9 @@ fn git_command(root: &Path) -> Command {
 }
 
 fn git(root: &Path, args: &[&str]) -> Output {
-    git_command(root).args(args).output().expect("git runs")
+    let output = git_command(root).args(args).output().expect("git runs");
+    assert!(output.status.success(), "git {args:?}: {}", said(&output));
+    output
 }
 
 /// Commits what's staged with the hook running `check` (the pipeline built for these tests, by default).
@@ -68,18 +82,13 @@ fn commit_with(root: &Path, message: &str, check: &str) -> Output {
         .expect("git runs")
 }
 
-fn pipeline_check(root: &Path) -> String {
-    format!(
-        "{} content-check --source content --out {}",
-        env!("CARGO_BIN_EXE_sapphire_pipeline"),
-        root.join("scratch").display()
-    )
-}
+// The hook splits a command with shlex. Keep the checkout and temporary paths out of that string.
+const PIPELINE_CHECK: &str = "'./test pipeline' content-check --source content --out scratch";
 
 /// Stages `content/` and commits it.
 fn commit(root: &Path, message: &str) -> Output {
     git(root, &["add", "-A", "content"]);
-    commit_with(root, message, &pipeline_check(root))
+    commit_with(root, message, PIPELINE_CHECK)
 }
 
 fn said(output: &Output) -> String {
@@ -92,7 +101,8 @@ fn commits(root: &Path) -> usize {
 
 #[test]
 fn the_hook_refuses_a_commit_while_the_content_has_a_problem() {
-    let root = scratch_repository("refuses");
+    let root = scratch_repository("hook refuses");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sapphire_pipeline"), root.join("test pipeline")).unwrap();
     let zone = root.join("content/zones/yard.zone.ron");
     let broken = ZONE.replace("intensity: 2.0", "intensity: -2.0");
 
@@ -130,7 +140,7 @@ fn the_hook_refuses_a_commit_while_the_content_has_a_problem() {
     let other = root.join("content/zones/other.zone.ron");
     fs::write(&other, &broken).unwrap();
     git(&root, &["add", "content/zones/yard.zone.ron"]);
-    let elsewhere = commit_with(&root, "a good change beside a broken document", &pipeline_check(&root));
+    let elsewhere = commit_with(&root, "a good change beside a broken document", PIPELINE_CHECK);
     assert!(!elsewhere.status.success(), "{}", said(&elsewhere));
     let other_document = Path::new("content").join("zones").join("other.zone.ron");
     assert!(said(&elsewhere).contains(&other_document.display().to_string()), "{}", said(&elsewhere));

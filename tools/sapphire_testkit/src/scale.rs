@@ -41,6 +41,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use sapphire_core::log::{DEFAULT_FILTER, FILTER_ENV};
 use sapphire_time::Stopwatch;
 
 use self::manifest::{Cook, ScaleBench, Sitting, Smoke, Unit};
@@ -293,6 +294,14 @@ fn done(out: &Path, unit: &Unit) -> bool {
         && Status::checked_log(out, &unit.name).is_ok()
 }
 
+/// Count walks and timed host runs read the sandbox's log as data. A quiet
+/// parent filter would hide the readings even when every frame was drawn.
+pub(crate) fn bench_command(sandbox: &Path, content: &Path) -> Command {
+    let mut command = Command::new(sandbox);
+    command.env(CONTENT_DIR_ENV, content).env(FILTER_ENV, DEFAULT_FILTER);
+    command
+}
+
 /// Runs one unit, a timed one with whether it opened its sitting and the load its start is held to; returns why it
 /// failed, if it did.
 fn run_unit(
@@ -324,8 +333,8 @@ fn run_unit(
     } else {
         Duration::from_secs((stated * 2 + 60).min(u64::from(manifest.sitting_seconds)).max(stated + 30))
     };
-    let mut command = Command::new(&paths.sandbox);
-    command.env(CONTENT_DIR_ENV, &content).args(&args);
+    let mut command = bench_command(&paths.sandbox, &content);
+    command.args(&args);
     let line = format!(
         "{stamp}{CONTENT_DIR_ENV}={} {} {}",
         content.display(),
@@ -518,6 +527,12 @@ mod tests {
         let paths = paths(out.clone());
         let first = manifest.sittings(None).remove(0);
         let stamp = preparation::bind(&manifest, &paths, None).unwrap();
+        let command = bench_command(&paths.sandbox, &paths.desktop);
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == FILTER_ENV && value == Some(DEFAULT_FILTER.as_ref()))
+        );
         for unit in &first.units {
             let status = Status {
                 exit: Some(0),
@@ -549,6 +564,11 @@ mod tests {
         );
         let unit = &first.units[0];
         let log = paths.out.join(format!("{}.log", unit.name));
+        let mut quiet = Status::read(&paths.out, &unit.name).unwrap();
+        quiet.command = stamp.replace(DEFAULT_FILTER, "warn");
+        quiet.write_result(&paths.out, &unit.name).unwrap();
+        assert!(preparation::verify(&manifest, &paths.out, None).is_err(), "different log filter");
+        assert!(done(&paths.out, unit), "the log itself is intact");
         fs::write(&log, "lo").unwrap();
         assert!(!done(&paths.out, unit), "truncated log");
         fs::remove_file(&log).unwrap();

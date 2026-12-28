@@ -1126,6 +1126,7 @@ impl Run<'_> {
         stage.laps = FrameLaps::default();
         let cues_before =
             stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::stats).unwrap_or_default();
+        let uploaded_before = stage.content.uploaded_total();
         let before = alloc::stats();
         let mut stopwatch = Stopwatch::start();
         let cpu = Stopwatch::start();
@@ -1244,8 +1245,8 @@ impl Run<'_> {
         let script = stage.show.fight.combat.as_ref().and_then(Combat::script_time);
         let script = script.map(|after| after.saturating_sub(script_before.unwrap_or(Duration::ZERO)));
         let audio = self.audio.as_ref().map(OfflineAudio::stats);
-        let memory = zone::Held::of(stage, audio.as_ref(), after.live_bytes);
         let assets = stage.content.stats();
+        let memory = zone::Held::of(stage, &stats, &assets, audio.as_ref(), after.live_bytes);
         let streaming = stage.content.texture_streaming_stats();
         // Under `--draw-every` only drawn frames' counts are logged ([`counts::report_drawn`]): one takes the loads
         // since the last, so none on a frame that wasn't drawn goes uncounted.
@@ -1253,7 +1254,8 @@ impl Run<'_> {
         let loads = sapphire_core::frame_loads::loads().total();
         let mut counted = counts::Counted {
             frame_thread_loads: if drawn { loads - std::mem::replace(&mut self.loads, loads) } else { 0 },
-            ..counts::Counted::of(&stats, &assets, &self.assets, &streaming).with_stage(stage)
+            ..counts::Counted::of(&stats, &assets, &self.assets, &streaming)
+                .with_stage(stage, stage.content.uploaded_total() - uploaded_before)
         };
         carry_ragdoll_events(&mut counted, &mut self.ragdoll_events, drawn);
         self.assets = assets;
@@ -1318,7 +1320,7 @@ impl Run<'_> {
             walked: stage.scene.zone_walked(),
             core,
             counted,
-            timed: counts::Timed::of(&streaming, stage),
+            timed: counts::Timed::of(&streaming, stage, &stats),
         })
     }
 

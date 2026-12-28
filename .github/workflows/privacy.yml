@@ -34,6 +34,9 @@ jobs:
           PRIVACY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           PRIVACY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          # Keep a full-history scan from mapping the whole pack in this hosted checkout.
+          git config --local core.packedGitWindowSize 16m
+          git config --local core.packedGitLimit 64m
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             # A tag can reach commits no branch has, and a moved tag's old object may be gone: read it all.
             python3 .github/scripts/privacy_guard.py --head "$GITHUB_REF"

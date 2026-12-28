@@ -165,7 +165,12 @@ impl<D: Draw> Driver<D> {
             let menus = self.stage.show.menus().expect("the menus stand");
             let tree = menus.tree(MenuScreen::named(screen)).expect("the screen's open");
             if tree.focus_name() == Some(node) {
-                return Ok(());
+                // Confirm only reveals a clipped row. Let the arrow's scroll bring it into view first.
+                if tree.focus_in_view() {
+                    return Ok(());
+                }
+                self.held()?;
+                continue;
             }
             let target = tree.screen_rect(tree.find(node).expect("the document's node"));
             let from = tree.screen_rect(tree.focus().expect("something has focus")).center();

@@ -28,7 +28,7 @@ mod common;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -335,7 +335,9 @@ fn kill(scratch: &Scratch, aim: Option<(Place, usize)>, after: Duration, what: &
     if let Some((place, time)) = aim {
         helper.arg(format!("{place:?}")).arg(time.to_string());
     }
-    let mut helper = helper.spawn().expect("starts the helper");
+    // The marker is the entire protocol. A parked helper must not keep the harness's
+    // output pipe open if the harness exits before it can reap the helper.
+    let mut helper = helper.stdout(Stdio::null()).spawn().expect("starts the helper");
     for _ in 0..POLLS {
         if marker.exists() {
             break;

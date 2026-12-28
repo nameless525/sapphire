@@ -192,7 +192,8 @@ mod tests {
                 .output()
                 .expect("run isolated formatter test");
             assert!(
-                output.status.success(),
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
                 "formatter child failed ({}):\n{}\n{}",
                 output.status,
                 String::from_utf8_lossy(&output.stdout),

@@ -4,8 +4,6 @@
 
 #![allow(clippy::print_stdout, reason = "the fuzz reports what it did")]
 
-mod support;
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -19,7 +17,8 @@ use sapphire_document::{
 };
 use sapphire_moves::MoveSetDocument;
 use sapphire_vfx::EffectLibrary;
-use support::{Random, another_value, read};
+
+use crate::support::{self, Random, another_value, read};
 
 const PLAYER: &str = "content/combat/player/player.moves.ron";
 const CUE: &str = "content/audio/hit_heavy.cue.ron";

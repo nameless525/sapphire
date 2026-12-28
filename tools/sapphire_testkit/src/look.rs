@@ -64,9 +64,14 @@ pub fn linear(code: u8) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
+/// All possible 8-bit inputs, shared by the look and flash measurements.
+pub(crate) static CODES: std::sync::LazyLock<[f32; 256]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(|code| linear(code as u8)));
+
 /// A pixel's linear luminance (Rec. 709).
 pub fn luminance([r, g, b, _]: [u8; 4]) -> f32 {
-    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    let codes = &*CODES;
+    0.2126 * codes[usize::from(r)] + 0.7152 * codes[usize::from(g)] + 0.0722 * codes[usize::from(b)]
 }
 
 /// How much light a line takes from what lies under it, from 0 (none) to 1 (black): `1 −
@@ -220,6 +225,15 @@ fn check(a: &Image, b: &Image, region: Region) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn luminance_uses_the_exact_linear_light_of_every_code() {
+        for r in 0..=255_u8 {
+            let (g, b) = (255 - r, r.rotate_left(3));
+            let expected = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+            assert_eq!(luminance([r, g, b, 0]).to_bits(), expected.to_bits());
+        }
+    }
 
     /// An image `width` × `height` whose grey code at each pixel is `code(x, y)`.
     fn grey(width: u32, height: u32, code: impl Fn(u32, u32) -> u8) -> Image {

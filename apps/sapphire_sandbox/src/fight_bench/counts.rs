@@ -606,10 +606,11 @@ impl Counted {
     /// These counts with the stage's own in its last frame: what animation did (`Scene::anim_stats`) and
     /// which of a zone's ambient characters stood (`Scene::ambient_stats`), and the pipelines its renderer's
     /// mesh passes set, by pass.
-    pub(super) fn with_stage(self, stage: &Stage) -> Self {
+    pub(super) fn with_stage(self, stage: &Stage, uploaded: u64) -> Self {
         // A lost frame's graph never ran, so the executor still holds the last one's.
         let graph = if stage.lose_frames { GraphStats::default() } else { stage.graph.stats() };
         Self {
+            uploaded,
             pipelines_by_pass: stage.renderer.pipelines_by_pass(),
             graph_passes: graph.passes,
             graph_culled: graph.culled,
@@ -762,7 +763,6 @@ impl Counted {
             texture_pool: pool(AssetKind::Texture),
             mesh_pool: pool(AssetKind::Mesh),
             over_budget: assets.over_budget.iter().sum(),
-            uploaded: assets.last_upload.bytes,
             mesh_pool_capacity: render.mesh_pool_capacity,
             mesh_pool_floor: render.mesh_pool.floor,
             raised: render.mip_streaming.bytes_written,
@@ -987,7 +987,7 @@ pub(crate) struct Timed {
 
 impl Timed {
     /// A frame's readings: the texture streamer's `streaming`, and the stage's renderer's spans in its last frame.
-    pub(crate) fn of(streaming: &TextureStreamingStats, stage: &Stage) -> Self {
+    pub(crate) fn of(streaming: &TextureStreamingStats, stage: &Stage, render: &RenderStats) -> Self {
         let timings = stage.renderer.timings(&stage.graph);
         let grass = stage.content.zone_field_stats();
         Self {
@@ -998,8 +998,8 @@ impl Timed {
             graph_compile: (!stage.lose_frames).then_some(timings.graph_compile),
             draw_list: timings.draw_list,
             draw_list_change: timings.draw_list_change,
-            terrain_quadtree: Duration::from_micros(u64::from(stage.renderer.stats().terrain.quadtree_us)),
-            field_cull: stage.renderer.stats().foliage_field.cull_time,
+            terrain_quadtree: Duration::from_micros(u64::from(render.terrain.quadtree_us)),
+            field_cull: render.foliage_field.cull_time,
             grass_placing: Duration::from_micros(u64::from(grass.grass_place_micros)),
             grass_wait: Duration::from_micros(u64::from(grass.grass_wait_micros)),
             water_twin: {
@@ -2048,40 +2048,35 @@ impl DrawnCounts {
             assets: stage.content.stats(),
             loads,
             pipelines: [0; PIPELINE_PASSES.len()],
-            trace: trace.then(String::new),
+            trace: trace.then(|| format!("{WALK_TRACE_HEADER}{TRACE_COLUMNS}\n")),
         }
     }
 
-    /// Traces frame `frame`, measured, which ran its graph if `drawn`; called before [`Self::frame`], which
-    /// moves the asset server's reading on. Nothing without a trace.
-    pub(crate) fn trace(&mut self, stage: &Stage, frame: u64, drawn: bool) {
+    /// Advance the asset snapshot every frame. The trace includes skipped frames,
+    /// while only measured draws collect counts and the loads since the previous draw.
+    pub(crate) fn frame(&mut self, stage: &Stage, frame: u64, measured: bool, uploaded: u64) {
         use std::fmt::Write as _;
-        let Some(trace) = &mut self.trace else {
+        let before = std::mem::replace(&mut self.assets, stage.content.stats());
+        let drawn = !stage.lose_frames;
+        if !measured || (!drawn && self.trace.is_none()) {
             return;
-        };
-        let assets = stage.content.stats();
+        }
         let streaming = stage.content.texture_streaming_stats();
-        let counted =
-            Counted::of(&stage.renderer.stats(), &assets, &self.assets, &streaming).with_stage(stage);
-        let _ = write!(trace, "{frame},{}", u8::from(drawn));
-        counted_into(stage.scene.zone_walked(), None, &counted, &Timed::of(&streaming, stage), trace);
-        trace.push('\n');
-    }
-
-    /// After frame `frame`, which ran its graph if `drawn`.
-    pub(crate) fn frame(&mut self, stage: &Stage, frame: u64, drawn: bool) {
-        let assets = stage.content.stats();
+        let render = stage.renderer.stats();
+        let mut counted = Counted::of(&render, &self.assets, &before, &streaming).with_stage(stage, uploaded);
+        let walked = stage.scene.zone_walked();
+        if let Some(trace) = &mut self.trace {
+            let _ = write!(trace, "{frame},{}", u8::from(drawn));
+            counted_into(walked, None, &counted, &Timed::of(&streaming, stage, &render), trace);
+            trace.push('\n');
+        }
         if drawn {
-            let streaming = stage.content.texture_streaming_stats();
-            let mut counted =
-                Counted::of(&stage.renderer.stats(), &assets, &self.assets, &streaming).with_stage(stage);
             counted.collect_loads(&mut self.loads);
             for (total, pass) in self.pipelines.iter_mut().zip(counted.pipelines_by_pass) {
                 *total += u64::from(pass);
             }
-            self.frames.push((counted, frame, stage.scene.zone_walked()));
+            self.frames.push((counted, frame, walked));
         }
-        self.assets = assets;
     }
 
     /// Measured draws, excluding warm-up and skipped frames.
@@ -2092,7 +2087,7 @@ impl DrawnCounts {
     /// Writes the trace, if there is one, to `path`.
     pub(crate) fn write_trace(&self, path: &std::path::Path) -> std::io::Result<()> {
         match &self.trace {
-            Some(trace) => std::fs::write(path, format!("{WALK_TRACE_HEADER}{TRACE_COLUMNS}\n{trace}")),
+            Some(trace) => std::fs::write(path, trace),
             None => Ok(()),
         }
     }
@@ -2322,11 +2317,19 @@ mod tests {
     #[test]
     fn a_walk_trace_line_ends_with_the_pipelines_by_pass() {
         let header = format!("{WALK_TRACE_HEADER}{TRACE_COLUMNS}");
-        let counted = Counted { pipelines_by_pass: [1, 2, 3, 4, 5, 6, 7, 8, 9], ..Counted::default() };
+        let counted = Counted {
+            uploaded: 196_824,
+            raised: 196_608,
+            pipelines_by_pass: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+            ..Counted::default()
+        };
         let mut line = String::from("40,1");
         counted_into(Some(1.5), None, &counted, &Timed::default(), &mut line);
         assert_eq!(line.split(',').count(), header.split(',').count(), "{line}");
         assert!(line.starts_with("40,1,1.50,,"), "{line}");
+        let column = |name| header.split(',').zip(line.split(',')).find(|(key, _)| *key == name).unwrap().1;
+        assert_eq!(column("uploaded"), "196824");
+        assert_eq!(column("raised"), "196608");
         let names: Vec<&str> = header.split(',').rev().take(PIPELINE_PASSES.len()).collect();
         let column = |pass: &&str| format!("pipelines_{}", pass.replace(' ', "_"));
         let passes: Vec<String> = PIPELINE_PASSES.iter().rev().map(column).collect();

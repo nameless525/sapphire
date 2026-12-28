@@ -243,6 +243,46 @@ class CiStepsTests(unittest.TestCase):
             for tier in ("desktop_high", "mobile_low"):
                 self.assertEqual(selectors.count([f"{environment(text)[walk]}_on_{tier}"]), 1)
 
+    def test_each_app_bundle_carries_just_its_lanes_targets(self):
+        text = WORKFLOW.read_text()
+        built = {"shared": set(), "rest": set()}
+        archives = {}
+        log = None
+        for line in commands(job_body(text, "app-tests-build")):
+            if line.startswith("messages="):
+                log = Path(shlex.split(line)[0]).stem
+            elif line.startswith("tests "):
+                built[log].update(re.findall(r"--test (\w+)", line))
+            elif "app_tests_bundle.py create" in line:
+                args = shlex.split(line)
+                folder = Path(args[args.index("--archive") + 1]).parent.name
+                archives[folder] = args[args.index("--messages") + 1:]
+        self.assertEqual(archives, {name: [f"$RUNNER_TEMP/{name}.jsonl"] for name in built})
+
+        needed = {"shared": {target for target, _ in runs(job_body(text, "app-tests-flashes"))}, "rest": set()}
+        for step in re.split(r"^      - ", job_body(text, "app-tests"), flags=re.M):
+            group = "rest" if "matrix.lane == 'the-rest'" in step else "shared"
+            needed[group].update(target for target, _ in runs(step))
+        self.assertEqual(built, needed)
+        self.assertFalse(built["shared"] & built["rest"])
+
+    def test_app_lanes_download_their_own_bundles(self):
+        text = WORKFLOW.read_text()
+        steps = re.split(r"^      - ", job_body(text, "app-tests-build"), flags=re.M)
+        uploads = [dict(re.findall(r"^          (name|path): (.+)$", step, re.M))
+                   for step in steps if "uses: actions/upload-artifact@" in step]
+        self.assertCountEqual(uploads, [
+            {"name": f"app-test-inputs-{group}", "path": "${{ runner.temp }}/" + group + "/app-tests.tar.gz"}
+            for group in ("rest", "shared")
+        ])
+        matrix = "${{ matrix.lane != 'the-rest' && 'app-test-inputs-shared' || 'app-test-inputs-rest' }}"
+        for job, expected in (("app-tests", matrix), ("app-tests-flashes", "app-test-inputs-shared")):
+            steps = re.split(r"^      - ", job_body(text, job), flags=re.M)
+            downloads = [step for step in steps if "uses: actions/download-artifact@" in step
+                         and "/app-tests-download" in step]
+            self.assertEqual(len(downloads), 1, job)
+            self.assertEqual(re.findall(r"^          name: (.+)$", downloads[0], re.M), [expected], job)
+
     def test_every_step_runs_a_built_target_and_names_tests_that_exist(self):
         text = WORKFLOW.read_text()
         # What the App tests' producer builds, not what another job's `cargo test` names.

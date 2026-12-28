@@ -301,6 +301,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Checkout fetches blobs on demand with sparse patterns. Omit golden PNGs where unused.
+        # Capture jobs keep their family and all other files (including scenes.ron and the dev
+        # sandbox's watched sources). Workspace tests still check every family's inventory.
+        with: &without-golden-pngs
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/golden/*.png
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -335,6 +343,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install SDL3 build dependencies
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -399,6 +408,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -474,6 +484,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: golden-inputs-vulkan-lavapipe
@@ -499,6 +511,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: golden-inputs-vulkan-lavapipe
@@ -548,6 +562,12 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/golden/*.png
+            /tests/golden/*.vulkan-lavapipe.png
       # No compiler/SDK/header install is needed to execute the verified binaries. The app links
       # ALSA's library, though no golden run opens a device.
       - name: Install the Vulkan runtime loader and ALSA's library
@@ -651,6 +671,11 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # The executable and cook come from the golden producer.
+        with:
+          sparse-checkout: |
+            .github
+            tests/counts
       - name: Install the Vulkan runtime loader and ALSA's library
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -718,6 +743,12 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/golden/*.png
+            /tests/golden/*.dx12-warp.png
       - name: Golden images
         uses: ./.github/actions/golden-capture
         with:
@@ -777,6 +808,12 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/golden/*.png
+            /tests/golden/*.metal.png
       - name: Select the macOS SDK
         run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - name: Install Rust (job targets)
@@ -876,6 +913,7 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install SDL3 build dependencies
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -946,6 +984,7 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       # No compiler: the shards run the build's executables, which link SDL statically. Those that take
       # audio link ALSA's library, as the App tests' lanes say.
       - name: Install the Vulkan runtime loader and ALSA's library
@@ -1001,7 +1040,7 @@ jobs:
   # GPU tests job's last steps, and took 21 of its 37 minutes, which made it the last job of every run
   # by 12 to 19 minutes.
   #
-  # One job builds and cooks once and four lanes run the tests (M4 I1). As one job it took 107.5 minutes
+  # One job builds and cooks once for all lanes (M4 I1). As one job it took 107.5 minutes
   # on M3's last run (2026-11-10): 19 to build cold, 7 to cook, then the whole walk 36 (its two tiers
   # 16 and 20) and the sandbox's replays 31, a wave's bench 23 of them. The lanes are the walk's two
   # tiers, the bench, and the rest, each 12 to 23 minutes of tests on the runners of M3's last runs.
@@ -1009,6 +1048,8 @@ jobs:
   # the pipeline and the cook, each put back where Cargo built it, so the paths the tests were compiled with hold, and
   # the benchmark's `ci` district beside the cook, which the district's play mounts (M5 B5): the bundle
   # carries the district's pack and its folder's manifest, and the lanes lay the cook out beside them.
+  # Split the executables between the-rest and the walk, replay and flash lanes. Both bundles
+  # carry the same tools and cook and go through the same verification.
   app-tests-build:
     name: Prepare app tests (vulkan-lavapipe)
     runs-on: ubuntu-24.04
@@ -1018,6 +1059,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install SDL3 build dependencies
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -1041,25 +1083,17 @@ jobs:
         run: cargo test --locked --package game_app --features playtest --lib
       - name: Build the app tests
         run: |
-          messages="$RUNNER_TEMP/app-tests.jsonl"
           tests() { cargo test --locked --no-run --message-format=json-render-diagnostics "$@" >> "$messages"; }
+          # Batch targets only within one package and feature graph.
+          messages="$RUNNER_TEMP/shared.jsonl"
+          tests --package game_app --features dev --test declares_every_setting --test zero_hitches --test flashes_in_the_ward
+          tests --package sapphire_sandbox --features dev --test replays --test flashes
+          messages="$RUNNER_TEMP/rest.jsonl"
           tests --package sapphire_stage --features dev --test outside_caller
-          tests --package game_app --features dev --test reaches_the_fight
-          tests --package game_app --features dev --test zone_trip
-          tests --package game_app --features dev --test opens_the_guide
-          tests --package game_app --features dev --test plays_the_ward
-          tests --package game_app --features dev --test comes_back
-          tests --package game_app --features dev --test declares_every_setting
-          tests --package game_app --features dev --test follows_the_ladder
-          tests --package game_app --features dev --test draws_a_marked_tick
-          tests --package game_app --features dev --test zero_hitches
-          tests --package game_app --features dev --test flashes_in_the_ward
+          tests --package game_app --features dev --test reaches_the_fight --test zone_trip --test opens_the_guide \
+            --test plays_the_ward --test comes_back --test follows_the_ladder --test draws_a_marked_tick
           tests --package game_app --test voice_packs
-          tests --package sapphire_sandbox --features dev --test replays
-          tests --package sapphire_sandbox --features dev --test live_tuning
-          tests --package sapphire_sandbox --features dev --test flashes
-          tests --package sapphire_sandbox --features dev --test terrain_link
-          tests --package sapphire_sandbox --features dev --test capture_sequence
+          tests --package sapphire_sandbox --features dev --test live_tuning --test terrain_link --test capture_sequence
           tests --package sapphire_editor --test preview --test sandbox_push --test play_in_game --test viewport_stage
           cargo build --package sapphire_sandbox --package sapphire_livelink_cli --features sapphire_sandbox/dev --locked
       # The desktop cook (`target/content/desktop`) and the `ci` district beside it, as the golden producers
@@ -1068,13 +1102,23 @@ jobs:
         run: cargo --locked xtask --locked bench-content --with-content
       - name: Package exact-commit app test inputs
         run: |
-          python3 .github/scripts/app_tests_bundle.py create --archive "$RUNNER_TEMP/app-tests.tar.gz" \
-            --commit "$GITHUB_SHA" --messages "$RUNNER_TEMP/app-tests.jsonl"
-      - name: Upload app test inputs
+          python3 .github/scripts/app_tests_bundle.py create --archive "$RUNNER_TEMP/rest/app-tests.tar.gz" \
+            --commit "$GITHUB_SHA" --messages "$RUNNER_TEMP/rest.jsonl"
+          python3 .github/scripts/app_tests_bundle.py create --archive "$RUNNER_TEMP/shared/app-tests.tar.gz" \
+            --commit "$GITHUB_SHA" --messages "$RUNNER_TEMP/shared.jsonl"
+      - name: Upload app test inputs for the-rest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-test-inputs
-          path: ${{ runner.temp }}/app-tests.tar.gz
+          name: app-test-inputs-rest
+          path: ${{ runner.temp }}/rest/app-tests.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload app test inputs for the walk, replay and flash lanes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-test-inputs-shared
+          path: ${{ runner.temp }}/shared/app-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
@@ -1114,6 +1158,7 @@ jobs:
       EXIT_RUNS_DAY: the_exit_runs_day_plays_with_no_hitch_cold_and_warm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       # No compiler: the lanes run the producer's executables. The app links ALSA's library.
       - name: Install the Vulkan runtime loader and ALSA's library
         run: |
@@ -1126,7 +1171,7 @@ jobs:
       - name: Download app test inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: app-test-inputs
+          name: ${{ matrix.lane != 'the-rest' && 'app-test-inputs-shared' || 'app-test-inputs-rest' }}
           path: ${{ runner.temp }}/app-tests-download
       - name: Verify and unpack app test inputs
         id: unpack
@@ -1527,6 +1572,7 @@ jobs:
       SAPPHIRE_GPU_DEBUG: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install the Vulkan runtime loader and ALSA's library
         run: |
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
@@ -1538,7 +1584,7 @@ jobs:
       - name: Download app test inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: app-test-inputs
+          name: app-test-inputs-shared
           path: ${{ runner.temp }}/app-tests-download
       - name: Verify and unpack app test inputs
         run: |
@@ -1700,6 +1746,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
         with:
@@ -1731,6 +1778,7 @@ jobs:
       SAPPHIRE_GRADLE_ONLINE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *without-golden-pngs
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
         with:

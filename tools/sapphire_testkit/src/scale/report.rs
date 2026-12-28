@@ -45,7 +45,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use super::limits::{self, LoadLimits};
-use super::log::{Counted, Entry, Log, MAIN_DEPTH_PREPASS, NoUpload, Timed, percentile, trace_column};
+use super::log::{
+    Counted, Entry, Log, MAIN_DEPTH_PREPASS, NoUpload, Timed, percentile, trace_column, trace_samples,
+};
 use super::manifest::{Device, Kind, Read, Run, ScaleBench, Seen, SeenAt, Tier, Unit};
 use super::reference::Reference;
 use super::status::Status;
@@ -710,7 +712,13 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
             if !run.on(&tier.name) || !run.variants.is_empty() || !run.devices.is_empty() {
                 continue;
             }
-            let rounds = gather(inputs, &units, &statuses, run_index, tier_index, None);
+            let mut rounds = gather(inputs, &units, &statuses, run_index, tier_index, None);
+            // Only the detail tables read frame traces. Loading them in `gather` would read
+            // these large files again for each exit test and each reference figure.
+            for round in &mut rounds.rounds {
+                let name = super::manifest::unit_name(run, tier, None, None, round.round);
+                round.trace = std::fs::read_to_string(inputs.logs.join(format!("{name}.csv"))).ok();
+            }
             let beside = run.beside.as_deref().and_then(|name| baseline(inputs, name, tier));
             section(&mut out, &mut failures, manifest, run, tier, &rounds, beside.as_ref());
         }
@@ -2222,12 +2230,15 @@ fn copies_note(out: &mut String, rounds: &Rounds) {
         let Some(phase) = column("phase") else { continue };
         let indices = ["wait", "gpu_span", "levels_raised"].map(column);
         for line in lines {
-            let cells: Vec<_> = line.split(',').collect();
-            if cells.get(phase) != Some(&"gpu") {
+            if line.split(',').nth(phase) != Some("gpu") {
                 continue;
             }
             let values = indices.map(|index| {
-                cells.get(index?)?.parse::<f64>().ok().filter(|value| value.is_finite() && *value >= 0.0)
+                line.split(',')
+                    .nth(index?)?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
             });
             let [Some(wait), Some(span), Some(levels)] = values else {
                 omitted += 1;
@@ -2351,9 +2362,9 @@ fn trips(out: &mut String, rounds: &Rounds) {
                 );
             }
             let floor = round.trace.as_deref().and_then(|trace| {
-                let capacity = trace_column(trace, phase, "mesh_pool_capacity")?;
-                let floor = trace_column(trace, phase, "mesh_pool_floor")?;
-                Some((*capacity.last()?, *floor.last()?))
+                let capacity = trace_samples(trace, phase, "mesh_pool_capacity")?.next_back()?;
+                let floor = trace_samples(trace, phase, "mesh_pool_floor")?.next_back()?;
+                Some((capacity, floor))
             });
             match floor {
                 Some((capacity, floor)) => {
@@ -2601,7 +2612,6 @@ fn gather(
         }
         let text =
             std::fs::read_to_string(inputs.logs.join(format!("{}.log", unit.name))).unwrap_or_default();
-        let trace = std::fs::read_to_string(inputs.logs.join(format!("{}.csv", unit.name))).ok();
         // Paced counting walks time streaming waits, but other counts and device runs are
         // independent of this machine's load. A sitting's first unit's start is held to the
         // manifest's bound; a later one's, and every end, to its kind's limit, which the window's calibrating
@@ -2623,7 +2633,7 @@ fn gather(
             let frames = manifest.frames(run, tier, inputs.smoke.then_some(super::manifest::SMOKE));
             bursts::check(&mut log, run, tier, frames);
         }
-        rounds.push(Round { round: unit.round, log, busy, end_load, trace });
+        rounds.push(Round { round: unit.round, log, busy, end_load, trace: None });
     }
     rounds.sort_by_key(|round| round.round);
     Rounds { rounds }

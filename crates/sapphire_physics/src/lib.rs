@@ -11,18 +11,21 @@
 //!
 //! # Jolt answers, this crate chooses
 //!
-//! Distances, normals, contact points, overlaps and depths are Jolt's, for statics and for bodies. Where one would
+//! Distances, normals, overlaps and depths are Jolt's, for statics and for bodies. Where one would
 //! break a rule the game rests on, `sapphire_jolt_sys`' bridge puts it right from Jolt's answer on. The rules
 //! themselves are this crate's (`narrow` and `query`): what stops a body, and which of two equal answers is first.
 //!
 //! - **A round shape's cast stops with the two within 0.1 mm of touching**, to either side. On a slope it closes on
 //!   at under about three degrees, that can be millimetres along the way, or metres where it all but runs beside it.
-//!   It's tested on capsules to 400 m long; 2 km ones stop within 0.35 mm.
+//!   It's tested on capsules to 400 m long and balls to 100 m in radius. 2 km capsules stop within 0.35 mm, and balls of
+//!   3 to 7 km within 0.84 mm.
+//! - **Two shapes that touch along a line or over a face touch at the middle of it**, so the point stays where it is when
+//!   a rotation is off by a little. On a mesh or a height field it's the middle of one triangle's part.
 //! - **Whether a round shape overlaps something** is settled by how far apart the two are, whichever of them asks. A box on
 //!   a triangle or a box goes by Jolt's search, which misses one or two in ten thousand of the overlaps under a
 //!   centimetre deep, on triangles tens of metres wide and more.
 //! - **A core pushed through the ground leaves by the side it came from**, where Jolt's shortest way out can lead
-//!   down through it.
+//!   down through it. The way out always clears the shape, and needn't be the shortest.
 //! - **A ray on a triangle, a ball or a capsule is this crate's own** (`ray`): one of Jolt's can slip between two
 //!   triangles that share an edge, and meets a thin capsule millimetres off from across a room.
 //! - **Bodies aren't in Jolt's tree.** They're a short list sorted by ID, scanned by group and bounds, so nothing

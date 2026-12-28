@@ -22,7 +22,11 @@ use sapphire_physics::{ColliderId, Group, HeightField, PhysicsWorld, Pose, Stati
 use xxhash_rust::xxh3::Xxh3;
 
 /// arm64: an Apple M5, in both the test and release profiles. CI's macOS runners must agree.
-/// It moved with Jolt, whose distances, normals and points differ from `parry3d`'s in their last digits.
+/// It moved with Jolt. From one pose, most distances and normals differ from `parry3d`'s in their last digits. A contact along
+/// a line or a face is at its middle, tens of centimetres from where `parry3d` had one, a shallow cast can stop millimetres
+/// elsewhere, and about one move in a hundred here ends 1 mm to 9 cm elsewhere. A step starts where the last one ended, so
+/// the runs grow apart, to metres in a thousand steps. So a new value here says that the numbers changed, and not by how
+/// much: ADR 0005 has the two compared step by step from the same poses.
 const CHECKSUM_AARCH64: u64 = 0x37d3_865c_28dc_1e2b;
 
 /// x86-64: what CI's Linux and Windows runners both print. They must reach one value.

@@ -326,8 +326,9 @@ jobs:
   # architecture, with no heap allocation in the fixed step. Linux and Windows compare against one
   # x86-64 file, which is what proves they agree, and macOS against the arm64 file.
   #
-  # No SDL dependencies and no SDK: the runner links no C and no GPU (`[simulation]` in
-  # xtask/layers.toml), and a build that needed them would mean that had stopped being true.
+  # No SDL dependencies and no SDK: the runner links no platform layer and no GPU (`[simulation]` in
+  # xtask/layers.toml), and a build that needed them would mean that had stopped being true. The C and
+  # C++ it builds are Luau's, zstd's, BLAKE3's and Jolt's.
   #
   # target/replays/ always holds this architecture's file as it should be. When a change moves a
   # checksum, or a file is missing, that's the file to commit, from the artifact: x86-64 has no

@@ -1676,6 +1676,15 @@ mod tests {
         assert_eq!(check_with(&config, &[]), [Violation::PrivateUnplaced { krate: "sapphire_gone".into() }]);
     }
 
+    /// Jolt's raw bindings stay behind `sapphire_physics`, and out of a cook.
+    #[test]
+    fn the_shipped_config_keeps_jolt_to_the_physics_crate() {
+        let config = Config::parse(include_str!("../layers.toml")).unwrap();
+        assert_eq!(config.placement("sapphire_jolt_sys"), Some(Placement::Runtime { layer: 2 }));
+        assert_eq!(config.private["sapphire_jolt_sys"], ["sapphire_physics"]);
+        assert!(config.cooker.forbidden.iter().any(|krate| krate == "sapphire_jolt_sys"));
+    }
+
     #[test]
     fn the_simulations_crates_must_be_placed() {
         let config = Config::parse(

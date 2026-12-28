@@ -1,0 +1,28 @@
+[package]
+name = "sapphire_jolt_sys"
+description = "Jolt Physics 5.7.0, built from third_party/jolt with one set of deterministic flags, behind a small private C ABI. FFI only: sapphire_physics is the one crate that may depend on it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+links = "sapphire_jolt"
+
+[build-dependencies]
+cc.workspace = true
+# Holds each patch to `third_party/jolt/patches/patches.lock`.
+sha2.workspace = true
+
+[dev-dependencies]
+# The scan for fused operations compiles its control with the build's own compiler.
+cc.workspace = true
+# Reads the built archive in that scan. Its `Object` is there only with every format on, `te` included.
+goblin = { workspace = true, features = ["archive", "te"] }
+# Counts Rust's allocations beside Jolt's.
+sapphire_core.workspace = true
+# Holds the vendored files to `third_party/jolt/SHA256SUMS`.
+sha2.workspace = true
+xxhash-rust.workspace = true
+
+[lints]
+workspace = true

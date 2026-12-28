@@ -39,6 +39,10 @@ NO_FRAME = (
     # `identity.toml`, but only the bundle's id, name and patch host, which reach no judged frame. The graph test
     # sees crates only, so this one is held by that reading.
     "platform/*",
+    # Jolt Physics, which no build reaches yet (ADR 0005). The graph test sees the crate alone, so the day it's
+    # linked and that test asks for its line to go, the source's goes with it.
+    "crates/sapphire_jolt_sys/*",
+    "third_party/jolt/*",
     "tests/golden/*",
     "tests/counts/*",
     ".github/*",

@@ -211,6 +211,14 @@ jobs:
         env:
           SAPPHIRE_TEST_DIGEST_DIR: ${{ runner.temp }}/test-digests
         run: cargo test --workspace --locked --no-fail-fast
+      # The workspace's tests turn every feature a tool asks for on, Luau's compiler among them. A shipping game
+      # has none (M7 ED12), so its fights and conversations play here in a build without it. One leg is enough:
+      # the Replays job's runner has none either, on every architecture, and `check-layers` holds every target.
+      - name: Scripts in a build with no script compiler
+        if: runner.os == 'Linux'
+        env:
+          SAPPHIRE_NO_COMPILER: 1
+        run: cargo test --package game_combat --locked --test shipping_scripts
       # After a failed test too: a digest is written before it's held to its pinned value, and the comparison
       # below then says whether the platforms still agree.
       - name: Retain determinism checksums

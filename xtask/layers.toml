@@ -107,7 +107,7 @@ sapphire_gameplay = { kind = "runtime", layer = 4 }
 # `Simulation::add_combat_system`. Beside gameplay rather than above it because a replay runner links it
 # and spec §4 has it in the framework; gameplay names nothing of it. `compile`: Luau's compiler, for a build
 # that takes edits; without it a build runs the bytecode baked under content/baked (M7 ED12).
-sapphire_script = { kind = "runtime", layer = 4, features = ["compile", "default"] }
+sapphire_script = { kind = "runtime", layer = 4, features = ["compile"] }
 # The camera director (M2 G5). Above the physics, whose casts it reads, and beside gameplay with no
 # edge to it: it takes plain positions, reads interpolated transforms and feeds nothing back, so it
 # stays outside the checksum and isn't in [simulation]. It reaches no renderer or window: the app
@@ -333,3 +333,6 @@ crates = ["gltf", "image", "ctt-astcenc", "ctt-bc7enc-rdo", "ctt-intel-texture-c
 # other than through a dev-only crate would link it into builds without `dev`.
 [dev_only_dependencies]
 crates = ["egui", "egui-wgpu", "notify"]
+# `crate/feature`s no app turns on without `dev`: Luau's compiler. A game runs what `content/baked` holds, and
+# takes no script's text (M7 ED12).
+features = ["sapphire_bytecode/compile", "sapphire_script/compile"]

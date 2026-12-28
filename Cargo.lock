@@ -1631,6 +1631,7 @@ dependencies = [
  "game_ui",
  "png",
  "sapphire_assets",
+ "sapphire_bytecode",
  "sapphire_controls",
  "sapphire_core",
  "sapphire_dialogue",
@@ -4588,6 +4589,7 @@ dependencies = [
  "sapphire_reflect",
  "sapphire_render",
  "sapphire_rhi",
+ "sapphire_script",
  "sapphire_sequencer",
  "sapphire_serialize",
  "sapphire_stage",
@@ -5101,6 +5103,7 @@ dependencies = [
  "sapphire_gameplay",
  "sapphire_math",
  "sapphire_save",
+ "sapphire_script",
  "sapphire_time",
  "thiserror 2.0.21",
 ]
@@ -6955,6 +6958,7 @@ name = "xtask"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "sapphire_time",
  "sapphire_watch",
  "serde",

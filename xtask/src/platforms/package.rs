@@ -154,6 +154,8 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         target.hosts().join(" or ")
     );
     target.check_arch(std::env::consts::ARCH)?;
+    // A package is a shipping build, `--dev` too, and what's wrong with it is best known before it cooks.
+    super::check_scripts(&[])?;
     let app = App::load(GAME)?;
     let build = Build::for_package(dev)?;
     let out = prepare(out, build.number, release)?;

@@ -34,10 +34,10 @@ const ARENA_SCRIPTED_BEAT: u64 = 60;
 #[cfg(feature = "compile")]
 pub const DIALOGUE_FLAG: &str = include_str!("../test_content/dialogue-flag.luau");
 
-/// [`DIALOGUE_FLAG`]'s file name: what an edit of it goes by.
+/// `DIALOGUE_FLAG`'s file name: what an edit of it goes by.
 pub const DIALOGUE_FLAG_FILE: &str = "dialogue-flag.luau";
 
-/// [`DIALOGUE_FLAG`]'s path from the repository's root, for hot reload to watch.
+/// `DIALOGUE_FLAG`'s path from the repository's root, for hot reload to watch.
 pub const DIALOGUE_FLAG_PATH: &str = "crates/sapphire_script/test_content/dialogue-flag.luau";
 
 /// The dialogue `dialogue-flag` loads, the game's own: the guide at the Lantern Ward, whose first effect

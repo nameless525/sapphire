@@ -1213,6 +1213,7 @@ fn build_library(
     features: &[String],
     extra: &[(&str, OsString)],
 ) -> anyhow::Result<PathBuf> {
+    super::check_scripts(features)?;
     eprintln!("using NDK {} at {}", ndk.revision, ndk.root.display());
     let mut env = ndk.cargo_env()?;
     env.extend(extra.iter().map(|(name, value)| (*name, value.clone())));

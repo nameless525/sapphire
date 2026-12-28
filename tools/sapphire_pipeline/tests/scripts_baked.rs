@@ -81,8 +81,8 @@ fn bake() -> BTreeMap<String, Vec<u8>> {
     writeln!(index, "pub(super) const SCAN: u32 = {SCAN_VERSION};").expect("a string");
     let row = |path: &str, text: &str, file: &str| {
         format!(
-            "Baked {{\n    path: {path:?},\n    source: {:?},\n    chunk: include_bytes!({file:?}),\n    \
-             #[cfg(feature = \"compile\")]\n    text: include_str!(\"../../{path}\"),\n}}",
+            "Baked {{\n    path: {path:?},\n    #[cfg(feature = \"compile\")]\n    source: {:?},\n    chunk: \
+             include_bytes!({file:?}),\n    #[cfg(feature = \"compile\")]\n    text: include_str!(\"../../{path}\"),\n}}",
             digest(text)
         )
     };

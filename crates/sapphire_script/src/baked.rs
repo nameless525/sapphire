@@ -38,6 +38,7 @@ struct Baked {
     /// The source's path from the repository's root.
     path: &'static str,
     /// The BLAKE3 of the text it was compiled from, in hex.
+    #[cfg(feature = "compile")]
     source: &'static str,
     chunk: &'static [u8],
     /// The source as it stands, for a build that can compile one changed since.

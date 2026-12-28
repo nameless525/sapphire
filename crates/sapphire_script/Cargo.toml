@@ -8,9 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["compile"]
-# The compiler, for a build that takes edits: hot reload's, live link's and a dialogue's changed conditions.
-# Without it, a build runs the Luau baked into it (`src/baked.rs`) and holds no source.
+# The compiler, for a build that takes edits: hot reload's, live link's and a dialogue's changed conditions. An
+# app's `dev`, the editor and tests turn it on. Without it, a build runs the Luau baked into it (`src/baked.rs`)
+# and holds no source.
 compile = ["sapphire_bytecode/compile"]
 
 [dependencies]
@@ -30,6 +30,9 @@ sapphire_time.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# Itself with the compiler, for the tests and examples, whose scripts are written in them. What a build without it
+# does is `game_combat`'s `shipping_scripts` test.
+sapphire_script = { workspace = true, features = ["compile"] }
 # Q2's proof that a save's flags start a later run where the first left off goes through the real store.
 sapphire_save.workspace = true
 

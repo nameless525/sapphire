@@ -14,6 +14,13 @@
 //! fight holds its steps while a conversation's open (`Fight::holds_step`), so a choice lands between the
 //! same two ticks it was made between.
 //!
+//! **Conditions that don't bind:** a shipping build asks only those it was made with
+//! (`ScriptHost::bind_conditions`), so a dialogue whose conditions it doesn't hold, which the release tool lets
+//! no patch bring, doesn't open. The runner says so by the dialogue as the run attaches, and
+//! [`DialogueRunner::open`] returns [`DialogueRunError::Conditions`]. The game logs it and goes on: a beat that
+//! would have opened the conversation ends as if it had been had, and a trigger's stays unopened. So a player
+//! loses that conversation at worst, never the run.
+//!
 //! **What ends one:** [`DialogueRunner::take_ended`] says once that the conversation closed, with a
 //! [`DialogueEnded`]: what a game's flow listens for to go on (G1).
 //!
@@ -144,7 +151,7 @@ pub struct DialogueRunner {
     /// By [`DialogueId`], for those with an `opens_on`.
     watched: Vec<Watched>,
     /// By [`DialogueId`]: each one's conditions, bound in the run's VM by [`Self::bind`] before its first
-    /// step, so an open compiles nothing. Empty for one with none, or not bound yet.
+    /// step, so an open loads nothing. Empty for one with none, or not bound yet.
     conditions: Vec<ConditionSet>,
     open: Option<Open>,
     ended: Option<DialogueEnded>,
@@ -191,16 +198,17 @@ impl DialogueRunner {
     }
 
     /// Binds every dialogue's conditions in `host`'s VM, once a run's attached and before its first step, so
-    /// a conversation that opens later, a game's beat's included, binds and compiles nothing and takes
+    /// a conversation that opens later, a game's beat's included, binds nothing and takes
     /// nothing from the heap. A replay, which opens none, binds none. A dialogue whose conditions don't bind
     /// is left to [`Self::open`], which tries again and says why.
     pub fn bind(&mut self, host: &(impl DialogueHost + ?Sized)) {
         if !host.takes_dialogue() {
             return;
         }
-        for (raw, (dialogue, conditions)) in self.dialogues.iter().zip(&mut self.conditions).enumerate() {
+        let dialogues = self.dialogues.iter().zip(&self.assets).zip(&mut self.conditions);
+        for (raw, ((dialogue, &asset), conditions)) in dialogues.enumerate() {
             let id = DialogueId::from_raw(raw as u16);
-            match bind(dialogue, id, host) {
+            match bind(dialogue, id, asset, host) {
                 Ok(bound) => *conditions = bound,
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "a dialogue's conditions didn't bind")
@@ -342,7 +350,7 @@ impl DialogueRunner {
     /// Opens dialogue `id` between steps: runs its branches to the first line and applies what showing that
     /// sets. Whatever was open closes first, as it would have ended. Its conditions are those [`Self::bind`]
     /// bound in the run's VM; if that VM didn't bind them, as when nothing called it, it binds them here,
-    /// compiling them, which allocates.
+    /// which allocates.
     ///
     /// # Errors
     ///
@@ -363,7 +371,7 @@ impl DialogueRunner {
         let bound_here =
             host.simulation().world().get_resource::<ScriptHost>().is_some_and(|vm| vm.holds(conditions));
         if dialogue.needs_scripts() && (conditions.is_empty() || !bound_here) {
-            *conditions = bind(&dialogue, id, host)?;
+            *conditions = bind(&dialogue, id, self.assets[index], host)?;
         }
         let mut world = Asking { host, conditions, id, failed: None };
         let walk = DialogueWalk::begin(&dialogue, &mut world);
@@ -446,17 +454,23 @@ impl DialogueRunner {
     }
 }
 
-/// Binds dialogue `id`'s conditions in the VM of `host`'s run: nothing for one with none.
+/// Binds dialogue `id`'s conditions in the VM of `host`'s run: nothing for one with none. An error names the
+/// dialogue by its place in the run and, for one from a pack, its `asset`, which its document's sidecar has.
 fn bind(
     dialogue: &Dialogue,
     id: DialogueId,
+    asset: Option<AssetId>,
     host: &(impl DialogueHost + ?Sized),
 ) -> Result<ConditionSet, DialogueRunError> {
     if !dialogue.needs_scripts() {
         return Ok(ConditionSet::default());
     }
     let vm = host.simulation().world().get_resource::<ScriptHost>().ok_or(DialogueRunError::NoScripts(id))?;
-    vm.bind_conditions(dialogue, &format!("=dialogue {}", id.raw()))
+    let name = match asset {
+        Some(asset) => format!("=dialogue {} ({asset})", id.raw()),
+        None => format!("=dialogue {}", id.raw()),
+    };
+    vm.bind_conditions(dialogue, &name)
         .map_err(|error| DialogueRunError::Conditions { dialogue: id, problem: error.to_string() })
 }
 

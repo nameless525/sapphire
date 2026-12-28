@@ -12,7 +12,7 @@
 //! - [`scenarios`]: replay scenarios with a script in them.
 //!
 //! Doesn't own: compiling and scanning, which are `sapphire_bytecode`'s, for the cooker to link without a
-//! simulation (re-exported here as [`cook`] and [`scan`]); or what a script reads and asks for, which is
+//! simulation (re-exported here as `cook` and [`scan`]); or what a script reads and asks for, which is
 //! `sapphire_gameplay::script`'s. It depends on `sapphire_gameplay` and not the other way round, and adds
 //! itself with `Simulation::add_combat_system`.
 
@@ -32,4 +32,8 @@ pub use host::{Reloaded, reload};
 #[cfg(feature = "compile")]
 pub use sapphire_bytecode::compile::{self, cook};
 pub use sapphire_bytecode::{CookError, CookedScript, scan};
+
+/// Whether this build has Luau's compiler, and so can take an edit of a script or of a dialogue's conditions.
+pub const COMPILES: bool = cfg!(feature = "compile");
+
 pub use vm::{Hook, HookArgs, HookEnd, HookTable, Limits, ScriptVm, VmError};

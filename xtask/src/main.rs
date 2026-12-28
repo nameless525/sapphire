@@ -11,6 +11,7 @@
 //! machine and runs Exit test 2's lane (M4 P4), `bench-scale` runs the benches at scale (M5 Z1), and
 //! `phone-session` takes every reading M6 owes a phone on one device (M6 X3).
 
+mod baked;
 mod bench;
 mod bench_scale;
 mod cli;

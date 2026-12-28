@@ -20,7 +20,7 @@
 //!   they are not followed.
 //! - No `dev_only_dependencies` crate (the overlay's egui, hot reload's file watching) is
 //!   reachable from a runtime or app package except through a dev-only crate, so a build
-//!   without the app's `dev` feature never links one.
+//!   without the app's `dev` feature never links one. Nor does such a build turn on one of its `features`.
 //! - Every feature a local package declares is listed in its placement, and every listed
 //!   feature exists (R8: runtime features select platform or backend; dev tooling enters
 //!   through apps and dev-only crates).
@@ -163,6 +163,9 @@ struct ToolOnlyDependencies {
 struct DevOnlyDependencies {
     #[serde(default)]
     crates: Vec<String>,
+    /// `crate/feature`s that no app turns on in a distribution build.
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 /// `[simulation]`: the crates a replay job links, and what they must never reach.
@@ -541,6 +544,12 @@ fn check_app_tree(config: &Config, app: &str, tree: &str, playtest: bool) -> any
         {
             bail!("development dependency in a distribution build (R8): {}", path.join(" -> "));
         }
+        for held in &config.dev_only_dependencies.features {
+            let (krate, feature) = held.split_once('/').context("a dev-only feature is `crate/feature`")?;
+            if krate == name && features.trim_end_matches(" (*)").split(',').any(|on| on == feature) {
+                bail!("development feature {held} in a distribution build (R8): {}", path.join(" -> "));
+            }
+        }
     }
     if path.is_empty() {
         bail!("no cargo tree for {app}");
@@ -819,6 +828,15 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
         for feature in entry.features.iter().filter(|f| !package.features.contains_key(*f)) {
             violations
                 .push(Violation::MissingFeature { krate: package.name.clone(), feature: feature.clone() });
+        }
+    }
+
+    // A dev-only feature that's gone, or renamed, would hold nothing.
+    for held in &config.dev_only_dependencies.features {
+        let (krate, feature) = held.split_once('/').context("a dev-only feature is `crate/feature`")?;
+        if !local.iter().any(|package| package.name == krate && package.features.contains_key(feature)) {
+            violations
+                .push(Violation::MissingFeature { krate: krate.to_owned(), feature: feature.to_owned() });
         }
     }
 
@@ -1233,6 +1251,39 @@ mod tests {
             assert!(error.to_string().contains("game_ui[dev] -> game_combat[dev]"));
             assert!(check_app_tree(&config, "game_app", &leaked, true).is_err());
         }
+    }
+
+    /// A game's build holds no script compiler, whoever asks for it: a `dev` build's tree is refused as a store's.
+    #[test]
+    fn no_distribution_build_compiles_scripts() {
+        let config = Config::parse(include_str!("../layers.toml")).unwrap();
+        for (bytecode, script) in [("", "compile"), ("compile", ""), ("other,compile", "compile (*)")] {
+            let tree = |bytecode: &str, script: &str| {
+                format!("0|game_app v1|\n1|sapphire_script v1|{script}\n2|sapphire_bytecode v1|{bytecode}\n")
+            };
+            check_app_tree(&config, "game_app", &tree("", ""), false).unwrap();
+            for playtest in [false, true] {
+                let refused = check_app_tree(&config, "game_app", &tree(bytecode, script), playtest);
+                assert!(refused.unwrap_err().to_string().contains("/compile in a distribution build"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_dev_only_feature_that_is_gone_is_a_violation() {
+        let mut config = config();
+        config.dev_only_dependencies.features =
+            ["sapphire_core/mimalloc", "sapphire_core/gone", "nobody/x"].map(str::to_owned).to_vec();
+        let members = [("sapphire_core", &["mimalloc"][..])];
+        let missing: Vec<String> = check(&config, &metadata(&members, &[]))
+            .unwrap()
+            .into_iter()
+            .filter_map(|violation| match violation {
+                Violation::MissingFeature { krate, feature } => Some(format!("{krate}/{feature}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(missing, ["nobody/x", "sapphire_core/gone"]);
     }
 
     #[test]

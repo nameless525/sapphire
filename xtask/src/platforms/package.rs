@@ -478,11 +478,10 @@ fn shipping_executable(
 }
 
 /// Fails if the game's `binary` trusts the test key (`patch::refuse_test_key`), which `platform/patch.toml` then
-/// lists, or holds Luau's compiler or a script's source ([`crate::script_free`], M7 ED12).
+/// lists. The rest that can't ship is looked for in the whole package ([`shipped`]).
 fn check_binary(binary: &Path) -> anyhow::Result<()> {
     let bytes = fs::read(binary).with_context(|| format!("failed to read {}", binary.display()))?;
-    crate::patch::refuse_test_key(&format!("the game's binary, {},", binary.display()), &bytes)?;
-    crate::script_free::check(&binary.display().to_string(), &bytes)
+    crate::patch::refuse_test_key(&format!("the game's binary, {},", binary.display()), &bytes)
 }
 
 fn apple_app(

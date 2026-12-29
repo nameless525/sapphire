@@ -20,7 +20,7 @@ A shipping game runs bytecode compiled before it was built, and must hold no com
 - `src/luau/luarequire.rs`: without it, `luarequire_pushproxyrequire` pushes a `require` that raises the same.
 - `LICENSE` and this file are added. `Cargo.lock`, `Cargo.toml.orig` and Cargo's own records of the package are left out.
 
-Nothing else differs, and the build script still builds and names every one of Luau's libraries: a linker takes from a static library only what something refers to. `cargo xtask check-script-free <executable>` reads a linked game for what the compiler would leave in it, and `cargo xtask package` runs that on every game it packages.
+Nothing else differs, and the build script still builds and names every one of Luau's libraries: a linker takes from a static library only what something refers to. `cargo xtask check-shipped <artifact>` reads a linked game for what the compiler would leave in it, and `cargo xtask package` runs that on every game it packages.
 
 `diff -r` against the unpacked crates.io package shows all of it.
 

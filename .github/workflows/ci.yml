@@ -227,8 +227,8 @@ jobs:
       # has the compiler, so the check has to find it there. The tests above built it.
       - name: The check for a script compiler finds one
         run: >-
-          cargo --locked xtask --locked check-script-free --control
-          target/debug/sapphire_pipeline${{ runner.os == 'Windows' && '.exe' || '' }}
+          cargo --locked xtask --locked check-shipped
+          target/debug/sapphire_pipeline${{ runner.os == 'Windows' && '.exe' || '' }} --must-leak script-compiler
       # After a failed test too: a digest is written before it's held to its pinned value, and the comparison
       # below then says whether the platforms still agree.
       - name: Retain determinism checksums

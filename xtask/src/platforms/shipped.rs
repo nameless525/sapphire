@@ -12,6 +12,7 @@
 //! the tests here, and `--must-leak <rules>` turns the check round for a real one: it passes only if every rule
 //! named refuses the artifact, which CI asks of a QA build.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use anyhow::{Context as _, bail, ensure};
 use memchr::memmem;
 
-use crate::workspace;
+use crate::{baked, script_free, workspace};
 
 /// One thing that must not ship, and how it shows.
 pub struct Rule {
@@ -132,8 +133,18 @@ const PHONES: &[Rule] = &[
     },
 ];
 
+/// What compiles a script (M7 ED12): a store build runs bytecode baked before it was built.
+const SCRIPTS: &[Rule] = &[Rule {
+    name: "script-compiler",
+    what: "has Luau's compiler",
+    native: script_free::COMPILER,
+    managed: &[],
+}];
+/// What [`Reading::look_for_scripts`] refuses: a script as it was written, by marks the scripts themselves give.
+const SCRIPT_SOURCE: &str = "script-source";
+
 fn rules() -> impl Iterator<Item = &'static Rule> {
-    CRASH_CAPTURE.iter().chain(PHONES)
+    CRASH_CAPTURE.iter().chain(SCRIPTS).chain(PHONES)
 }
 
 const EXIT_HISTORY: &[&str] = &[
@@ -173,9 +184,8 @@ enum Content {
 
 impl Content {
     fn of(bytes: &[u8]) -> Self {
-        const NATIVE: [&[u8]; 9] = [
+        const NATIVE: [&[u8]; 8] = [
             b"\x7fELF",
-            b"MZ",
             b"Microsoft C/C++ MSF 7.00",
             b"!<arch>\n",
             // Mach-O: 32 and 64 bits, each byte order, and 64-bit universal.
@@ -206,7 +216,18 @@ impl Content {
         // the other's version, 45 at the least.
         if let Some(rest) = bytes.strip_prefix(b"\xca\xfe\xba\xbe") {
             let word = rest.first_chunk().map_or(0, |word| u32::from_be_bytes(*word));
-            return if word < 45 { Self::Native } else { Self::Managed };
+            return match word {
+                0 => Self::Other,
+                1..45 => Self::Native,
+                _ => Self::Managed,
+            };
+        }
+        // Windows' own header is where the word at 0x3c says. Two letters alone are no executable.
+        if bytes.starts_with(b"MZ") {
+            let at = bytes.get(0x3c..).and_then(|rest| rest.first_chunk()).map(|at| u32::from_le_bytes(*at));
+            let header = at.and_then(|at| bytes.get(at as usize..));
+            let portable = header.is_some_and(|header| header.starts_with(b"PE\0\0"));
+            return if portable { Self::Native } else { Self::Other };
         }
         if NATIVE.iter().any(|magic| bytes.starts_with(magic)) { Self::Native } else { Self::Other }
     }
@@ -278,10 +299,27 @@ fn is_phones(bytes: &[u8]) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 struct Leak {
     rule: &'static str,
-    what: &'static str,
-    mark: &'static str,
+    what: String,
+    mark: String,
     /// The file, a `!` before each step into an archive.
     file: String,
+}
+
+/// Every script a build could hold the text of, and what each is known by ([`script_free::markers`]).
+struct Scripts(Vec<(String, Vec<memmem::Finder<'static>>)>);
+
+impl Scripts {
+    fn of(sources: &BTreeMap<String, String>) -> Self {
+        let finders = |text| {
+            script_free::markers(text).iter().map(|mark| memmem::Finder::new(mark).into_owned()).collect()
+        };
+        Self(sources.iter().map(|(name, text)| (name.clone(), finders(text))).collect())
+    }
+
+    /// The checkout's.
+    fn all() -> anyhow::Result<Self> {
+        Ok(Self::of(&baked::sources(&workspace::root())?))
+    }
 }
 
 /// What reading an artifact found.
@@ -312,7 +350,7 @@ pub fn hash(bytes: &[u8]) -> u64 {
 }
 
 impl Reading {
-    fn of(artifact: &Path) -> anyhow::Result<Self> {
+    fn of(artifact: &Path, scripts: &Scripts) -> anyhow::Result<Self> {
         let mut reading = Self::default();
         // A link given as the artifact stands for what it names. Those inside one are left alone.
         let artifact =
@@ -320,7 +358,7 @@ impl Reading {
         let name = artifact
             .file_name()
             .map_or_else(|| artifact.display().to_string(), |n| n.to_string_lossy().into());
-        reading.visit(artifact, &name)?;
+        reading.visit(artifact, &name, scripts)?;
         // One that was built, but holds none of what's looked for in, was read wrong.
         ensure!(reading.native > 0, "{} holds no native code: it isn't a built artifact", artifact.display());
         let apk = artifact.extension().is_some_and(|e| e == "apk" || e == "apks");
@@ -328,7 +366,7 @@ impl Reading {
         Ok(reading)
     }
 
-    fn visit(&mut self, path: &Path, shown: &str) -> anyhow::Result<()> {
+    fn visit(&mut self, path: &Path, shown: &str, scripts: &Scripts) -> anyhow::Result<()> {
         let reading = || format!("failed to read {}", path.display());
         let kind = fs::symlink_metadata(path).with_context(reading)?.file_type();
         let base = shown.rsplit(['/', '!']).next().unwrap_or(shown).to_lowercase();
@@ -337,7 +375,11 @@ impl Reading {
                 fs::read_dir(path).and_then(Iterator::collect::<Result<_, _>>).with_context(reading)?;
             entries.sort_by_key(fs::DirEntry::file_name);
             for entry in entries {
-                self.visit(&entry.path(), &format!("{shown}/{}", entry.file_name().to_string_lossy()))?;
+                self.visit(
+                    &entry.path(),
+                    &format!("{shown}/{}", entry.file_name().to_string_lossy()),
+                    scripts,
+                )?;
             }
             return Ok(());
         }
@@ -351,7 +393,7 @@ impl Reading {
                 drop(bytes);
                 let unpacked = Unpacked::new(path)?;
                 let before = self.managed;
-                self.visit_unpacked(&unpacked.0, &format!("{shown}!"))?;
+                self.visit_unpacked(&unpacked.0, &format!("{shown}!"), scripts)?;
                 // Wherever it is: a package's folder has one. A split APK may hold a library alone.
                 ensure!(self.managed > before || !base.ends_with(".aab"), "{shown} holds no DEX file");
                 Ok(())
@@ -364,6 +406,7 @@ impl Reading {
                 // Nothing else here runs Java's.
                 self.phones = true;
                 self.look(shown, |rule| find(&bytes, rule.managed));
+                self.look_for_scripts(shown, &bytes, scripts);
                 Ok(())
             }
             content => {
@@ -373,19 +416,20 @@ impl Reading {
                     self.code.push(Code { file: shown.to_owned(), hash: hash(&bytes) });
                 }
                 self.look(shown, |rule| find(&bytes, rule.native));
+                self.look_for_scripts(shown, &bytes, scripts);
                 Ok(())
             }
         }
     }
 
-    fn visit_unpacked(&mut self, dir: &Path, shown: &str) -> anyhow::Result<()> {
+    fn visit_unpacked(&mut self, dir: &Path, shown: &str, scripts: &Scripts) -> anyhow::Result<()> {
         let mut entries: Vec<PathBuf> = fs::read_dir(dir)
             .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
             .with_context(|| format!("failed to list {}", dir.display()))?;
         entries.sort();
         for entry in entries {
             let name = entry.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            self.visit(&entry, &format!("{shown}{name}"))?;
+            self.visit(&entry, &format!("{shown}{name}"), scripts)?;
         }
         Ok(())
     }
@@ -393,7 +437,24 @@ impl Reading {
     fn look(&mut self, file: &str, marked: impl Fn(&Rule) -> Option<&'static str>) {
         self.leaks.extend(rules().filter_map(|rule| {
             let mark = marked(rule)?;
-            Some(Leak { rule: rule.name, what: rule.what, mark, file: file.to_owned() })
+            Some(Leak {
+                rule: rule.name,
+                what: rule.what.to_owned(),
+                mark: mark.to_owned(),
+                file: file.to_owned(),
+            })
+        }));
+    }
+
+    fn look_for_scripts(&mut self, file: &str, bytes: &[u8], scripts: &Scripts) {
+        self.leaks.extend(scripts.0.iter().filter_map(|(name, marks)| {
+            let mark = marks.iter().find(|mark| mark.find(bytes).is_some())?;
+            Some(Leak {
+                rule: SCRIPT_SOURCE,
+                what: format!("has {name} as it was written"),
+                mark: String::from_utf8_lossy(mark.needle()).into_owned(),
+                file: file.to_owned(),
+            })
         }));
     }
 }
@@ -431,8 +492,9 @@ fn read_all(artifacts: &[&Path]) -> anyhow::Result<(Vec<Leak>, Vec<Vec<Code>>)> 
     let mut leaks = Vec::new();
     let mut code = Vec::new();
     let mut phones = false;
+    let scripts = Scripts::all()?;
     for artifact in artifacts {
-        let reading = Reading::of(artifact)?;
+        let reading = Reading::of(artifact, &scripts)?;
         eprintln!(
             "read {}: {} native and {} DEX or class files",
             artifact.display(),
@@ -469,8 +531,8 @@ pub fn check_refused(artifacts: &[&Path], names: &[String]) -> anyhow::Result<()
         "a control names an artifact and the rules that refuse it"
     );
     for name in names {
-        if !rules().any(|rule| rule.name == name) {
-            let known: Vec<_> = rules().map(|rule| rule.name).collect();
+        let known: Vec<_> = rules().map(|rule| rule.name).chain([SCRIPT_SOURCE]).collect();
+        if !known.contains(&name.as_str()) {
             bail!("no rule `{name}`; the rules are: {}", known.join(", "));
         }
     }
@@ -521,6 +583,16 @@ mod tests {
         words.iter().flat_map(|word| word.to_le_bytes()).collect()
     }
 
+    /// A Windows executable's headers.
+    fn pe() -> Vec<u8> {
+        let mut pe = b"MZ".to_vec();
+        pe.resize(0x3c, 0);
+        pe.extend(0x48_u32.to_le_bytes());
+        pe.resize(0x48, 0);
+        pe.extend(b"PE\0\0");
+        pe
+    }
+
     /// A universal Mach-O of one architecture.
     fn universal(file: &[u8]) -> Vec<u8> {
         let words = [0xcafe_babe_u32, 1, 0x0100_000c, 0, 28, u32::try_from(file.len()).unwrap(), 0];
@@ -558,7 +630,12 @@ mod tests {
 
     /// The rules that refuse `artifact`, in the list's order, each once.
     fn refusals(artifact: &Path) -> Vec<&'static str> {
-        let mut names: Vec<_> = Reading::of(artifact).unwrap().leaks.iter().map(|leak| leak.rule).collect();
+        let mut names: Vec<_> = Reading::of(artifact, &Scripts::all().unwrap())
+            .unwrap()
+            .leaks
+            .iter()
+            .map(|leak| leak.rule)
+            .collect();
         names.dedup();
         names
     }
@@ -570,7 +647,7 @@ mod tests {
         let library = dir.write("app/lib/libgame_app.so", ELF);
         let classes = dir.write("app/dex/classes.dex", DEX);
         let app = dir.0.join("app");
-        let clean = Reading::of(&app).unwrap();
+        let clean = Reading::of(&app, &Scripts::all().unwrap()).unwrap();
         let code = vec![Code { file: "app/lib/libgame_app.so".into(), hash: hash(ELF) }];
         assert_eq!(clean, Reading { leaks: Vec::new(), native: 1, managed: 1, phones: true, code });
         check(&[&app]).unwrap();
@@ -588,6 +665,31 @@ mod tests {
                 fs::write(file, code).unwrap();
             }
             assert_eq!(refusals(&app), [""; 0]);
+        }
+    }
+
+    /// A link's symbols hold its code's names and none of its code.
+    #[test]
+    fn symbols_alone_dont_run() {
+        // One segment, loaded, by its flags and how much of it the file has.
+        let elf = |flags: u32, held: u64| {
+            let mut elf = vec![0; 0x40 + 0x38];
+            elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+            elf[0x20..0x28].copy_from_slice(&0x40_u64.to_le_bytes());
+            (elf[0x36], elf[0x38], elf[0x40]) = (0x38, 1, 1);
+            elf[0x44..0x48].copy_from_slice(&flags.to_le_bytes());
+            elf[0x60..0x68].copy_from_slice(&held.to_le_bytes());
+            elf
+        };
+        let dsym = [&macho(1)[..12], &[0xa, 0, 0, 0]].concat();
+        for symbols in [elf(4, 8), elf(5, 0), dsym, b"Microsoft C/C++ MSF 7.00\r\n".to_vec()] {
+            assert_eq!(Content::of(&symbols), Content::Native);
+            assert!(!runs(&symbols), "{symbols:x?}");
+        }
+        for code in
+            [elf(5, 8), elf(5, 8)[..0x50].to_vec(), macho(1), universal(&macho(1)), pe(), ELF.to_vec()]
+        {
+            assert!(runs(&code), "{code:x?}");
         }
     }
 
@@ -633,36 +735,6 @@ mod tests {
         }
     }
 
-    /// A link's symbols hold its code's names and none of its code.
-    #[test]
-    fn symbols_alone_dont_run() {
-        // One segment, loaded, by its flags and how much of it the file has.
-        let elf = |flags: u32, held: u64| {
-            let mut elf = vec![0; 0x40 + 0x38];
-            elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
-            elf[0x20..0x28].copy_from_slice(&0x40_u64.to_le_bytes());
-            (elf[0x36], elf[0x38], elf[0x40]) = (0x38, 1, 1);
-            elf[0x44..0x48].copy_from_slice(&flags.to_le_bytes());
-            elf[0x60..0x68].copy_from_slice(&held.to_le_bytes());
-            elf
-        };
-        let dsym = [&macho(1)[..12], &[0xa, 0, 0, 0]].concat();
-        for symbols in [elf(4, 8), elf(5, 0), dsym, b"Microsoft C/C++ MSF 7.00\r\n".to_vec()] {
-            assert_eq!(Content::of(&symbols), Content::Native);
-            assert!(!runs(&symbols), "{symbols:x?}");
-        }
-        for code in [
-            elf(5, 8),
-            elf(5, 8)[..0x50].to_vec(),
-            macho(1),
-            universal(&macho(1)),
-            b"MZ".to_vec(),
-            ELF.to_vec(),
-        ] {
-            assert!(runs(&code), "{code:x?}");
-        }
-    }
-
     /// A library with the native half beside clean Java, and the reverse: neither hides behind the other.
     #[test]
     fn either_half_alone_is_refused() {
@@ -686,11 +758,14 @@ mod tests {
     fn a_file_is_what_its_first_bytes_say() {
         for (bytes, content) in [
             (ELF, Content::Native),
-            (b"MZ\x90", Content::Native),
+            (&pe(), Content::Native),
+            (&pe()[..0x48], Content::Other),
+            (b"MZ\x90", Content::Other),
             (b"Microsoft C/C++ MSF 7.00\r\n\x1aDS", Content::Native),
             (b"!<arch>\nx", Content::Native),
             (b"\xcf\xfa\xed\xfe", Content::Native),
             (b"\xca\xfe\xba\xbe\0\0\0\x02", Content::Native),
+            (b"\xca\xfe\xba\xbe\0\0\0\0", Content::Other),
             (b"\xca\xfe\xba\xbe\0\0\0\x3d", Content::Managed),
             (DEX, Content::Managed),
             (b"PK\x03\x04", Content::Archive),
@@ -704,6 +779,43 @@ mod tests {
         ] {
             assert_eq!(Content::of(bytes), content, "{bytes:?}");
         }
+    }
+
+    /// Every script, wherever it is in a file and whatever kind of file that is; a script too short to know a line of is
+    /// known whole, and the shortest not at all.
+    #[test]
+    fn a_scripts_source_is_refused_in_any_file() {
+        let sources = baked::sources(&workspace::root()).unwrap();
+        assert!(sources.keys().any(|name| name.starts_with("content/")), "{:?}", sources.keys());
+        assert!(sources.keys().any(|name| name.ends_with("prelude.luau")));
+        let dir = Dir::new("scripts");
+        let noise: Vec<u8> = (0..20_000u32).map(|index| (index * 7 % 251) as u8).collect();
+        let app = dir.0.join("app");
+        for (file, code) in
+            [("game_app", ELF), ("game.exe", &pe()), ("classes.dex", DEX), ("data/readme.txt", b"text")]
+        {
+            dir.write("app/clean", ELF);
+            let file = dir.write(&format!("app/{file}"), &[code, &noise].concat());
+            check(&[&app]).unwrap();
+            for (name, text) in &sources {
+                for at in [0, 9_999, noise.len()] {
+                    fs::write(&file, [code, &noise[..at], text.as_bytes(), &noise[at..]].concat()).unwrap();
+                    let error = check(&[&app]).unwrap_err().to_string();
+                    assert!(error.contains("script-source") && error.contains(name.as_str()), "{error}");
+                }
+            }
+            check_refused(&[&app], &[SCRIPT_SOURCE.to_owned()]).unwrap();
+            fs::remove_file(&file).unwrap();
+        }
+
+        let found = |text: &str| {
+            let scripts = Scripts::of(&BTreeMap::from([("content/a.luau".to_owned(), text.to_owned())]));
+            let file = dir.write("short/game_app", &with(ELF, "return { names = {} }\0return {}"));
+            Reading::of(&file, &scripts).unwrap().leaks.len()
+        };
+        assert_eq!(found("return { names = {} }\n"), 1);
+        assert_eq!(found("return { names = { 'a' } }\n"), 0);
+        assert_eq!(found("return {}\n"), 0);
     }
 
     /// An empty folder, a script and an APK with no classes are each something other than what was built.
@@ -754,6 +866,26 @@ mod tests {
         let leaking = dir.write("leaking", &with(ELF, "--crash"));
         assert!(check_refused(&[&leaking], &named(&["crash-option", "crash-crates"])).is_err(), "one of two");
         check_refused(&[&leaking], &named(&["crash-option"])).unwrap();
+    }
+
+    /// A package's files are compressed, so what's in one shows only once it's opened: the compiler in a zipped game,
+    /// and one compressed as nothing here opens.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_compiler_shows_through_an_archive() {
+        let dir = Dir::new("zipped-compiler");
+        for mark in script_free::COMPILER {
+            let game = dir.write("in/game_app", &with(ELF, mark));
+            assert_eq!(refusals(&game), ["script-compiler"], "{mark}");
+            let zipped = dir.0.join("Game.zip");
+            workspace::output(Command::new("zip").args(["-q", "-9", "-j", "-FS"]).arg(&zipped).arg(&game))
+                .unwrap();
+            assert!(memmem::find(&fs::read(&zipped).unwrap(), b"PK\x03\x04").is_some());
+            let error = check(&[&zipped]).unwrap_err().to_string();
+            assert!(error.contains("script-compiler: Game.zip!game_app has Luau's compiler"), "{error}");
+        }
+        let closed = dir.write("Game.gz", b"\x1f\x8b\x08 a compiler, for all anyone knows");
+        assert!(check(&[&closed]).unwrap_err().to_string().contains("Game.gz is compressed"));
     }
 
     /// Packages with archives are made on macOS and Linux, which have `unzip`.

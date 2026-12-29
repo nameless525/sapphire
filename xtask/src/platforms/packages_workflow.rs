@@ -118,6 +118,7 @@ fn grouped_imports_name_each_module() {
         crate_modules("use crate::{content::{self, Cook}, release};\nuse crate::workspace;"),
         ["content", "release", "workspace"]
     );
+    assert_eq!(crate_modules("use crate::{baked, content, release, workspace};").len(), 4);
 }
 
 /// The repository's own files `workflow` runs: each local action it uses (`./.github/actions/<name>`, as its
@@ -193,7 +194,10 @@ fn crate_modules(text: &str) -> Vec<String> {
             match c {
                 '{' => depth += 1,
                 '}' => depth -= 1,
-                ',' if depth == 1 => item_start = true,
+                ',' if depth == 1 => {
+                    found.push(std::mem::take(&mut name));
+                    item_start = true;
+                }
                 c if depth == 1 && item_start && ident(c) => name.push(c),
                 _ if !name.is_empty() => {
                     found.push(std::mem::take(&mut name));

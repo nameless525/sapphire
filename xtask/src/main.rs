@@ -198,7 +198,7 @@ Commands:
       Read built artifacts (an executable, an .app or a package's folder, an APK or AAB, symbols),
       archives inside them included, and fail if one holds what no store build may: today the
       engine's own crash capture (crates, monitor, --crash, debug.sapphire.crash, the tombstone
-      importer, exit history), and in a phone's build code made at run time, io_uring and a console's
+      importer, exit history), Luau's compiler or a script's source (spec §5.24), and in a phone's build code made at run time, io_uring and a console's
       SDK. `package` checks what it makes this way. --must-leak is the
       check's control: it passes only if every rule named refuses the artifacts.
   check-fused <executable or library> --symbols <its .sym, dSYM, unstripped ELF or PDB>
@@ -368,10 +368,6 @@ Commands:
   script-api [--check]
       Make crates/sapphire_script's wrappers and sapphire.d.luau from its api.toml, or fail if what's
       checked in isn't what it makes (spec §5.24).
-  check-script-free [--control] <executable>
-      Check that a shipping executable holds no Luau compiler and no script's source (spec §5.24).
-      --control checks the check instead: it fails unless the executable, one that compiles
-      scripts such as target/debug/sapphire_pipeline, holds a compiler.
   replay --list
       List the scenarios, scripts and replays.
   help
@@ -658,13 +654,6 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
             let check = args.flag("--check");
             args.finish(false)?;
             script_api::run(check)
-        }
-        "check-script-free" => {
-            let control = args.flag("--control");
-            match &args.files()?[..] {
-                [executable] => script_free::run(executable, control),
-                _ => bail!("check-script-free takes one executable"),
-            }
         }
         "playtest" => playtest::run(&playtest::Command::parse(args)?),
         "replay" => {

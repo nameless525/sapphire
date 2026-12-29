@@ -55,7 +55,8 @@ pub trait SceneShow {
     fn pose(&mut self, _scene: &mut Scene, _listed: &mut Posing, _content: &Content, _alpha: f32) {}
 
     /// Reads what its characters' poses came to, once everyone on the stage is posed and finished: steps, strokes, a
-    /// blade in a hand, counts. Nothing about a pose can be read before, as reading takes a [`Finished`].
+    /// blade in a hand, counts. What's drawn of them is read from the [`Finished`] frame, which there's none of
+    /// before. Their components are in the world all along, and what those say earlier is part of the last frame.
     fn posed(&mut self, _scene: &mut Scene, _frame: &Finished) {}
 
     /// What the renderer's glyph pages hold, before a frame that draws: what a glyph atlas starts its frame with,

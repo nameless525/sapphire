@@ -53,15 +53,21 @@
 //! Only this module. What plays on a character is private to it, and so is the inside of a [`RenderPose`]: others
 //! ask by a method that says what for ([`GraphDriver::set_hits`], [`GraphDriver::replace_graph`]).
 //!
-//! And within a frame only the [`List`] writes a listed character's
-//! [`RenderTransform`](crate::extract::RenderTransform). The one place a pose moves a listed root is a clip whose
-//! ragdoll was lost in the air, which is handed back within the frame to where its clip has got to.
+//! And a listed character's [`RenderTransform`](crate::extract::RenderTransform) is written off its line. The one
+//! place a pose moves a listed root is a clip whose ragdoll was lost in the air, which is handed back within the
+//! frame to where its clip has got to.
+//!
+//! The types don't stop everything. Both are components, so whoever has the [`World`](sapphire_ecs::prelude::World)
+//! can put a whole [`RenderPose`] or another transform in their place, as what spawns a character does, and
+//! whoever has a [`GraphDriver`] can run a second [`GraphEvaluation`] on it. Neither is for a listed character: the
+//! first is drawn over by its next pose, or draws it away from its feet, and the second plays its time twice.
 
 mod clip;
 mod drawn;
 mod finish;
 mod graph;
 mod list;
+mod midway;
 mod pose;
 mod read;
 
@@ -69,6 +75,7 @@ pub use clip::ClipPlayer;
 pub use drawn::{Drawn, RenderPose};
 pub use graph::GraphDriver;
 pub use list::{List, Listed, Posing, SpringTurn};
+pub(crate) use midway::Midway;
 pub(crate) use pose::{ClipEvaluation, Posed, StandFrame};
 pub use pose::{FixedBodyRenderer, GraphEvaluation};
 pub use read::{Finished, Outcome};

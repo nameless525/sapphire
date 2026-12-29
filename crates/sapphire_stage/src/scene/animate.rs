@@ -7,7 +7,7 @@ use sapphire_time::TICK_HZ;
 
 use super::Scene;
 use crate::animate::SpringAir;
-use crate::bodies::{Finished, List, Posed, Posing};
+use crate::bodies::{Finished, List, Midway, Posed, Posing};
 use crate::content::Content;
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::show::SceneShow;
@@ -70,9 +70,11 @@ impl Scene {
         let mut everyone = std::mem::take(self.kept_list());
         self.finished = None;
         everyone.clear();
+        let midway = Midway::start();
         list(self, with, &mut everyone);
         let mut listed = Posing::new(everyone);
         pose(self, with, &mut listed);
+        drop(midway);
         let posed = Posed::everyone(listed);
         let frame = posed.finish(self.ecs.world_mut());
         read(self, with, &frame);

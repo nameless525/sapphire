@@ -7078,10 +7078,7 @@ mod tests {
                 scene.step();
                 weights = graph_frame(&mut scene, &table, 1.0, id).weights.or(weights);
             }
-            let pose = {
-                let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-                driver.pose_to_fit().weights().to_vec()
-            };
+            let pose = scene.graph_drawn(character).expect("it plays").pose().weights().to_vec();
             assert_eq!(weights, Some(pose.clone()), "an idle face is the pose's to the bit");
             let drawn = graph_frame(&mut scene, &table, 1.0, id);
             assert_eq!((drawn.weights, scene.anim_stats().evaluated), (None, 0), "nothing to do");
@@ -7100,8 +7097,8 @@ mod tests {
             assert_eq!(scene.anim_stats().evaluated, 0, "the graph still has nothing to do");
             assert_eq!(drawn.binds.slots().len(), 1, "the face changed the material on a held pose");
             assert_eq!(drawn.weights, Some(vec![pose[0], (pose[1] + 0.5).min(1.0)]), "but the face did");
-            let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-            assert_eq!(driver.pose_to_fit().weights(), pose, "the pose's own are the pose's");
+            let own = scene.graph_drawn(character).expect("it plays").pose().weights();
+            assert_eq!(own, pose, "the pose's own are the pose's");
             assert_eq!(
                 graph_frame(&mut scene, &table, 1.0, id).weights,
                 None,
@@ -7270,10 +7267,7 @@ mod tests {
                 face_clip(&mut scene, Some(("wince", at))).expect("it plays");
                 let drawn = graph_frame(&mut scene, &table, 1.0, id);
                 let weights = drawn.weights.expect("the face moves every frame");
-                let pose = {
-                    let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-                    driver.pose_to_fit().weights().to_vec()
-                };
+                let pose = scene.graph_drawn(character).expect("it plays").pose().weights().to_vec();
                 assert!(
                     (weights[0] - at).abs() < 1e-3,
                     "frame {frame}: the clip's {at}, not the pose's: {weights:?}"
@@ -7672,8 +7666,9 @@ mod tests {
 
         /// The character's head joint's rotation, as its pose last had it.
         fn head_turn(scene: &Scene) -> Quat {
-            let player = scene.ecs.world().get::<ClipPlayer>(scene.character).expect("it plays");
-            let (_, rotation, _) = player.pose_to_fit().model()[2].to_scale_rotation_translation();
+            let frame = scene.finished().expect("posed");
+            let head = frame.joint(scene.ecs.world(), scene.character, 2).expect("it plays");
+            let (_, rotation, _) = head.to_scale_rotation_translation();
             rotation
         }
 

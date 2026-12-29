@@ -11,7 +11,8 @@ use crate::scene::Figure;
 /// [`sapphire_render::SkinnedInstance`]). Written in place, and only when it changes, so its vectors never
 /// reallocate and a pose that holds still isn't extracted again.
 ///
-/// Anyone may make one, for something that holds it. Only [`finish()`](super::finish::finish) moves a character's.
+/// Anyone may make one, for something that holds it. A character's is written by [`finish()`](super::finish::finish).
+/// Nothing stops one being put whole in its place, which is for what spawns or replaces a character, between frames.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct RenderPose {
     palette: Vec<Affine3A>,

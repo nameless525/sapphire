@@ -175,9 +175,13 @@ impl ClipPlayer {
         self.ragdoll.as_ref().is_some_and(RagdollDriver::is_active)
     }
 
-    /// Its pose, for fitting what goes with it (IK, springs, a ragdoll) while that's being made.
+    /// Its pose, for fitting what goes with it (IK, springs, a ragdoll) while that's being made, between frames.
+    /// What it has drawn is a [`Finished`](super::Finished) frame's to say: a debug build panics if this is asked
+    /// while a frame is listed or posed.
     #[must_use]
+    #[track_caller]
     pub fn pose_to_fit(&self) -> &CharacterPose {
+        super::midway::assert_settled();
         &self.pose
     }
 

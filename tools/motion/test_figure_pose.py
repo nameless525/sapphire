@@ -104,6 +104,31 @@ class FigureClipTests(unittest.TestCase):
                     if clip.name == 'guard':
                         self.assertLess(pose.pos[side + 'LowerArm'][1], pose.pos[side + 'UpperArm'][1], where)
 
+    def test_leaning_a_wrist_is_not_bending_it_and_an_elbow_counts(self):
+        for bent, over, share in (((75, 0, 0, 90), -5, 75 / 80), ((-75, 0, 0, 90), 5, 75 / 70),
+                                  ((0, 40, 0, 90), 20, 2), ((0, -40, 0, 90), 10, 4 / 3),
+                                  ((0, 0, -90, 90), 10, 90 / 80), ((0, 0, 0, 165), 15, 1.1)):
+            self.assertAlmostEqual(fp.past(bent), over)
+            self.assertAlmostEqual(fp.strain(bent), share)
+
+    def test_the_forearm_takes_two_thirds_of_a_hands_turn(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        for side, twist, slant in (('Right', 'twist', 'slant'), ('Left', 'twist_l', 'slant_l')):
+            along = fp.norm(fp.sub(rig.rest[side + 'Hand'], rig.rest[side + 'LowerArm']))
+            seen = []
+            for turned in range(0, 360, 20):
+                key = fp.keys_of(rig, [dict(lancer.STANCE, tick=0, **{twist: float(turned), slant: 20.0})])[0]
+                pose, _ = fp.solve(rig, key)
+                # The bone the forearm's skin follows, about its own length from where the elbow's hinge has it.
+                bone = pose.turns[side + 'LowerArm']
+                own = math.degrees(2 * math.atan2(fp.dot(bone[:3], along), bone[3]))
+                whole = fp.wrist(pose, side)[2]
+                self.assertAlmostEqual((own + 180) % 360 - 180, whole * 2 / 3, places=4, msg=f'{side} {turned}')
+                seen.append(whole)
+            self.assertLess(min(seen), -120)
+            self.assertGreater(max(seen), 120)
+
     def test_hands_turned_on_the_shaft_leave_the_weapon_and_its_path(self):
         for figure in struck():
             with self.subTest(figure[0]):
@@ -165,23 +190,23 @@ class FigureClipTests(unittest.TestCase):
         clip = fp.Clip('test', '', 10, [
             lancer.at(0, lancer.STANCE, twist=180.0, elbow=(-0.85, -0.5, 0.15)), lancer.at(10)])
         key = fp.keys_of(rig, clip.keys)[0]
-        for side, now in (('Right', 1.5), ('Left', 0.0)):
+        for side in ('Right', 'Left'):
             chosen = fp.grips(rig, clip, side)
             self.assertEqual([tick for tick, _, _ in chosen], [0, 10])
-            for _, (strain, twist, pole, seen), others in chosen:
-                self.assertLess(strain, 0.95)
+            for _, (strain, twist, slant, pole, _), others in chosen:
+                self.assertLess(strain, 0.96)
                 self.assertTrue(others)
-                fields = dict(twist=twist, elbow=pole) if side == 'Right' else dict(twist_l=twist, elbow_l=pole)
+                fields = (dict(twist=twist, slant=slant, elbow=pole) if side == 'Right' else
+                          dict(twist_l=twist, slant_l=slant, elbow_l=pole))
                 pose, _ = fp.solve(rig, dict(key, **fields))
-                bend_turn = fp.wrist(pose, side)
-                self.assertAlmostEqual(strain, max(math.hypot(*bend_turn[:2]) / 80, abs(bend_turn[2]) / 80), places=1)
+                self.assertAlmostEqual(strain, fp.strain(fp.arm(pose, side)), places=6)
                 elbow = fp.sub(pose.pos[side + 'LowerArm'], pose.pos['Chest'])
                 self.assertLess(pose.pos[side + 'LowerArm'][1], pose.pos[side + 'UpperArm'][1])
                 self.assertGreater(math.hypot(elbow[0], elbow[2]), 0.1)
             # Neither key pulls the other away: both are the same key.
-            self.assertEqual(chosen[0][1][:2], chosen[1][1][:2])
-            pose, _ = fp.solve(rig, key)
-            self.assertGreaterEqual(abs(fp.wrist(pose, side)[2]) / 80, now)
+            self.assertEqual(chosen[0][1][:3], chosen[1][1][:3])
+        pose, _ = fp.solve(rig, key)
+        self.assertGreater(fp.strain(fp.arm(pose, 'Right')), 1.5)
 
     def test_only_a_half_turn_can_change_sign(self):
         self.assertEqual(fp.angle(180), fp.angle(-180))
@@ -252,13 +277,18 @@ class FigureClipTests(unittest.TestCase):
             for a, b in ((0, 24), (6, 12)):
                 self.assertLess(fp.length(fp.sub(places[a], places[b])), 1e-6)
 
-    def test_a_grasp_longer_than_the_way_to_the_next_key_ends_with_it(self):
+    def test_a_grasp_longer_than_the_way_it_fills_is_an_error(self):
         import lancer
         rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
-        keys = fp.keys_of(rig, [lancer.at(0, lancer.STANCE, grasp=10), lancer.at(4, hold=None, reach=(0.36, 1.0, 0.16))])
-        places = [fp.solve(rig, fp.at_tick(keys, tick))[0].pos['LeftHand'] for tick in range(5)]
-        steps = [fp.length(fp.sub(b, a)) for a, b in zip(places, places[1:])]
-        self.assertLess(steps[3], steps[1])
+        free = dict(hold=None, reach=(0.36, 1.0, 0.16))
+        for keys in ([lancer.at(0, lancer.STANCE), lancer.at(4, grasp=5, **free)],
+                     [lancer.at(0, lancer.STANCE), lancer.at(10, **free), lancer.at(14, lancer.STANCE, grasp=5)]):
+            with self.assertRaisesRegex(ValueError, 'a grasp of 5 ticks has 4'):
+                fp.keys_of(rig, keys)
+            keys[-1]['grasp'] = 4
+            fp.keys_of(rig, keys)
+        # A hand that stays as it is takes no ticks, whatever the grasp says.
+        fp.keys_of(rig, [lancer.at(0, lancer.STANCE, grasp=10), lancer.at(4), lancer.at(6)])
 
     def test_a_key_off_the_path_leads_the_pose_alone(self):
         import lancer

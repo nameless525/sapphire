@@ -20,6 +20,7 @@ import math
 import re
 import struct
 import uuid
+from itertools import product
 from pathlib import Path
 
 from pose import (
@@ -184,7 +185,8 @@ DEFAULTS = {
     # The left hand: on the weapon this far from the right's slot, or free at `reach` in model space.
     'hold': None,
     'reach': None,
-    # How many ticks the left hand takes to let go of the weapon, or to take hold of it: at once if none.
+    # How many ticks the left hand takes to let go of the weapon on its way to this key, or to take hold of it:
+    # at once if none, and never more than there are.
     'grasp': 0,
     'elbow_l': (0.4, -1.0, -0.4),
 }
@@ -206,6 +208,9 @@ def keys_of(rig, keys):
         now['ease'] = key.get('ease', 'Smooth')
         filled.append(now)
         before = now
+    for a, b in zip(filled, filled[1:]):
+        if (a['hold'] is None) != (b['hold'] is None) and b['grasp'] > b['tick'] - a['tick'] > 0:
+            raise ValueError(f"the key at {b['tick']}: a grasp of {b['grasp']} ticks has {b['tick'] - a['tick']}")
     if filled[0]['tick'] != 0:
         raise ValueError('the first key is at tick 0')
     if any(b['tick'] <= a['tick'] for a, b in zip(filled, filled[1:])):
@@ -255,10 +260,8 @@ def at_tick(keys, tick):
             if key['hold'] is None and a['hold'] is not b['hold']:
                 # Between a key that holds the weapon and one that doesn't.
                 shaft, since = (b['hold'], b['tick'] - tick) if a['hold'] is None else (a['hold'], tick - a['tick'])
-                # All the way there by the key at the other end, however near it is.
-                grasp = min(b['grasp'], b['tick'] - a['tick'])
-                if since < grasp:
-                    key['leaves'] = (shaft, weight('Smooth', since / grasp))
+                if since < b['grasp']:
+                    key['leaves'] = (shaft, weight('Smooth', since / b['grasp']))
             return key
     return dict(keys[-1])
 
@@ -375,21 +378,39 @@ def wrist(pose, side):
     return toward[1], -toward[2], (twist + 180) % 360 - 180
 
 
+def arm(pose, side):
+    """How an arm that holds something is bent, in degrees: [`wrist`]'s three, and its elbow from straight."""
+    upper, lower, hand = (pose.pos[side + bone] for bone in ('UpperArm', 'LowerArm', 'Hand'))
+    return *wrist(pose, side), angle_between(sub(lower, upper), sub(hand, lower))
+
+
+# How far a person's arm goes, in degrees: the wrist toward the palm and the back of the hand, and toward the
+# thumb and the little finger, which is far less; the forearm turned each way from its middle; the elbow.
+PALM, BACK, THUMB, LITTLE, TURNED, FOLDED = 80.0, 70.0, 20.0, 30.0, 80.0, 150.0
+
+
+def past(bent):
+    """How many degrees the worst joint of [`arm`]'s four is past what a person's does, under 0 if none is."""
+    flex, lean, turned, fold = bent
+    return max(flex - PALM, -flex - BACK, lean - THUMB, -lean - LITTLE, abs(turned) - TURNED, fold - FOLDED)
+
+
+def strain(bent):
+    """[`arm`]'s worst joint, as a share of how far a person's goes."""
+    flex, lean, turned, fold = bent
+    return max(flex / PALM, -flex / BACK, lean / THUMB, -lean / LITTLE, abs(turned) / TURNED, fold / FOLDED)
+
+
 # ---------------------------------------------------------------- a search for the grips
 
-# What a wrist bends and a forearm turns, each way from its middle, in degrees.
-WRIST, FOREARM = 80.0, 80.0
-
-
 def grips_at(rig, key, side):
-    """Every way a hand could hold the weapon at a key: `(strain, twist, elbow, seen)`, for hands turned about
-    the shaft by 15 degrees and elbows swung about the line from shoulder to grip by 10. `strain` is the worse
-    of the wrist's bend and the forearm's turn as a share of its limit, and `seen` is [`wrist`]'s and where the
-    elbow is from the shoulder. Ways that put the elbow or the forearm in the body, or the elbow past
-    the middle or over both the shoulder and the grip, are left out."""
+    """Every way a hand could hold the weapon at a key: `(strain, twist, slant, elbow, seen)`, for hands turned
+    about the shaft by 15 degrees and laid across it by 20, and elbows swung about the line from shoulder to
+    grip by 20. `strain` is [`strain`]'s, and `seen` is [`arm`]'s four and where the elbow is from the
+    shoulder. Ways that put the elbow or the forearm in the body, or the elbow past the middle or over both the
+    shoulder and the grip, are left out."""
     pose, _ = solve(rig, key)
     out = 1.0 if side == 'Left' else -1.0
-    slant = key['slant_l' if side == 'Left' else 'slant']
     point = left_grip(pose, key) if side == 'Left' else key['grip']
     shoulder, chest = pose.pos[side + 'UpperArm'], pose.pos['Chest']
     from_chest = qinv(pose.rot['Chest'])
@@ -401,29 +422,26 @@ def grips_at(rig, key, side):
     if dot(outward, qrot(pose.rot['Chest'], (out, 0.0, 0.0))) < 0:
         outward = mul(outward, -1.0)
     found = []
-    for twist in range(0, 360, 15):
-        for swing in range(-60, 181, 10):
-            turned = math.radians(swing)
-            pole = add(mul(down, math.cos(turned)), mul(outward, math.sin(turned)))
-            miss = hold(pose, side, point, key['aim'], top(key), pole, float(twist), slant)
-            elbow, hand = pose.pos[side + 'LowerArm'], pose.pos[side + 'Hand']
-            if miss > .01 or elbow[1] > max(shoulder[1], point[1]) - .02:
-                continue
-            inside = False
-            for place in (elbow, lerp(elbow, hand, .5)):
-                x, _, z = qrot(from_chest, sub(place, chest))
-                inside |= (x / half)**2 + (z / (half * 2 / 3))**2 < 1 or (place == elbow and x * out < 0)
-            if inside:
-                continue
-            flex, lean, turn_ = wrist(pose, side)
-            strain = max(math.hypot(flex, lean) / WRIST, abs(turn_) / FOREARM)
-            found.append((strain, float(twist), pole, (flex, lean, turn_, sub(elbow, shoulder))))
+    for twist, slant, swing in product(range(0, 360, 15), range(-10, 71, 20), range(-60, 181, 20)):
+        turned = math.radians(swing)
+        pole = add(mul(down, math.cos(turned)), mul(outward, math.sin(turned)))
+        miss = hold(pose, side, point, key['aim'], top(key), pole, float(twist), float(slant))
+        elbow, hand = pose.pos[side + 'LowerArm'], pose.pos[side + 'Hand']
+        if miss > .01 or elbow[1] > max(shoulder[1], point[1]) - .02:
+            continue
+        inside = False
+        for place in (elbow, lerp(elbow, hand, .5)):
+            x, _, z = qrot(from_chest, sub(place, chest))
+            inside |= (x / half)**2 + (z / (half * 2 / 3))**2 < 1 or (place == elbow and x * out < 0)
+        if not inside:
+            bent = arm(pose, side)
+            found.append((strain(bent), float(twist), float(slant), pole, (*bent, sub(elbow, shoulder))))
     return found
 
 
 def apart(a, b):
     """How different two ways of [`grips_at`] are: 1 for a hand turned a quarter, or an elbow moved 25 cm."""
-    return abs((a[1] - b[1] + 180) % 360 - 180) / 90 + length(sub(a[3][3], b[3][3])) / .25
+    return (abs((a[1] - b[1] + 180) % 360 - 180) + abs(a[2] - b[2])) / 90 + length(sub(a[4][4], b[4][4])) / .25
 
 
 def grips(rig, clip, side, near=.25, kept=160):
@@ -435,7 +453,7 @@ def grips(rig, clip, side, near=.25, kept=160):
             runs, run = runs + [run], []
             continue
         # An elbow by the ribs before one held out.
-        ways = [(way[0] + .3 * max(0.0, 1 + way[3][3][1] / rig.length(side + 'UpperArm', side + 'LowerArm')), way)
+        ways = [(way[0] + .3 * max(0.0, 1 + way[4][4][1] / rig.length(side + 'UpperArm', side + 'LowerArm')), way)
                 for way in grips_at(rig, key, side)]
         ways.sort(key=lambda way: way[0])
         if ways:
@@ -463,21 +481,21 @@ def grips(rig, clip, side, near=.25, kept=160):
 
 def print_grips(rig, clip):
     """Prints what each key's hands do now, and what [`grips`] would choose, for a person to choose from."""
-    for side, twist, elbow in (('Right', 'twist', 'elbow'), ('Left', 'twist_l', 'elbow_l')):
+    for side, twist, slant, elbow in (('Right', 'twist', 'slant', 'elbow'), ('Left', 'twist_l', 'slant_l', 'elbow_l')):
         keys = {key['tick']: key for key in keys_of(rig, clip.keys)}
         for tick, chosen, others in grips(rig, clip, side):
-            pose, _ = solve(rig, keys[tick])
-            flex, lean, turn_ = wrist(pose, side)
-            strain = max(math.hypot(flex, lean) / WRIST, abs(turn_) / FOREARM)
-            now = (strain, keys[tick][twist] or 0.0, keys[tick][elbow],
-                   (flex, lean, turn_, sub(pose.pos[side + 'LowerArm'], pose.pos[side + 'UpperArm'])))
+            key = keys[tick]
+            pose, _ = solve(rig, key)
+            bent = arm(pose, side)
+            now = (strain(bent), key[twist] or 0.0, key[slant], key[elbow],
+                   (*bent, sub(pose.pos[side + 'LowerArm'], pose.pos[side + 'UpperArm'])))
             print(f'{clip.name} {tick}, {side.lower()} hand')
-            ways = (('now', now), ('choose', chosen), *(('or', way) for way in others))
-            for label, (strain, turned, pole, seen) in ways:
+            for label, way in (('now', now), ('choose', chosen), *(('or', way) for way in others)):
+                worst, turned, across, pole, (flex, lean, forearm, fold, place) = way
                 pole = ', '.join(f'{v:.2f}' for v in norm(pole))
-                place = ', '.join(f'{v * 100:.0f}' for v in seen[3])
-                print(f'  {label:6} {strain:.2f}: {twist}={turned:.0f}, {elbow}=({pole}): '
-                      f'bend {math.hypot(*seen[:2]):.0f} (lean {seen[1]:.0f}), forearm {seen[2]:.0f}, elbow at ({place}) cm')
+                place = ', '.join(f'{v * 100:.0f}' for v in place)
+                print(f'  {label:6} {worst:.2f}: {twist}={turned:.0f}, {slant}={across:.0f}, {elbow}=({pole}): bend '
+                      f'{flex:.0f}, lean {lean:.0f}, forearm {forearm:.0f}, elbow {fold:.0f} at ({place}) cm')
 
 
 # ---------------------------------------------------------------- a clip

@@ -32,13 +32,9 @@ game_app = ["android-arm64", "ios-arm64", "ios-sim-arm64", "macos-arm64"]
 sapphire_replay = ["macos-arm64"]
 
 [[simulation]]
-reason = "glam's ASIMD `Vec3A::cross`, `Quat * Vec3`, `Quat * Quat` and `slerp`, which its SSE2 works out with two roundings; all of them go with the physics core's one re-recording (M7 D3)"
+reason = "glam's ASIMD `Vec3A::cross`, `Quat * Vec3` and `Quat * Quat`, which its SSE2 works out with two roundings; all of them go with the physics core's one re-recording (M7 D3)"
 by = "glam"
 functions = [
-    "sapphire_body_pose::character::rest_rotations",
-    "sapphire_body_pose::pose_math::PoseMath::multiply",
-    "sapphire_body_pose::pose_math::PoseMath::rotate",
-    "sapphire_body_pose::pose_math::PoseMath::slerp",
     "sapphire_physics::field::Field::aabb",
     "sapphire_physics::field::Field::cast_ray",
     "sapphire_physics::field::Field::deepest",

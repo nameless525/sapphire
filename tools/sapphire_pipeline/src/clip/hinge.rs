@@ -38,7 +38,8 @@
 //! **A [gain](super::retarget::RetargetSettings::gain) `g` on the shin** leaves `g` of its own motion, so the
 //! turns bend the knee by `r + g (s - q)`, for rests `q` on the source and `r` on the target. That's the line
 //! above for a source that bends by `g s` and rests at `g q`, so the rule takes those: a knee is straight where
-//! the source's is, rests as the target does, and turns `g` times as fast as the source's at most.
+//! the source's is, rests as the target does, and turns `g` times as fast as the source's at most. Where `g q`
+//! is under `r` the turns never reach straight, and leave it bent by `r - g q` there.
 //!
 //! What changes is the difference from the turns' line, added to the bend the turns made, so an
 //! [adjustment](super::retarget::RetargetSettings::adjust) still adds what it does.
@@ -49,9 +50,9 @@
 //! as it will be.
 //!
 //! A limb that rests bent backward on either rig (hips swapped in a map, a creature's leg) says nothing
-//! about forward, so it's left as the turns carry it, and [`foot_lock`](super::foot_lock) bends it only in its
-//! own plane. `Limb::rests_backward` is where both ask. [`HingeReport`] says which were left, and how far
-//! the rest were changed.
+//! about forward, so it's left as the turns carry it. [`foot_lock`](super::foot_lock) poses the target, so only
+//! a target's leg that rests backward is bent in its own plane there. `Limb::rests_backward` is where both ask.
+//! [`HingeReport`] says which were left, and how far the rest were changed.
 
 use std::collections::BTreeMap;
 

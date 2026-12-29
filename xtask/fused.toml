@@ -13,7 +13,8 @@
 #
 # - A function of the simulation's that isn't listed: write it with a multiply and an add apart. On AArch64 glam fuses
 #   in `Quat * Vec3`, `Quat * Quat`, `slerp` and `Vec3A::cross`: use `sapphire_math::det`'s `quat_rotate`, `quat_mul`
-#   and `quat_slerp`, and `Vec3`, whose `cross` doesn't.
+#   and `quat_slerp`, and `Vec3`, whose `cross` doesn't. The inverses of `Mat3A` and `Affine3A` are made of that
+#   `cross`: use `det`'s `mat3a_inverse` and `affine3a_inverse`.
 # - One that's listed under the name it had: rename its entry. One that no longer fuses: take its entry out.
 #   One that only presentation calls, in a crate both link, may be listed with `presentation = true` and banned in
 #   the simulation crates' clippy.toml.

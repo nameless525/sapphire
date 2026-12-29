@@ -464,7 +464,7 @@ impl Flags<'_> {
                 if let Some(ik) = &options.ik {
                     let look = ik.look.map(|look| (look, 0.0));
                     let solver = scene
-                        .ik_on(world.clone(), look, content, player.pose())
+                        .ik_on(world.clone(), look, content, player.pose_to_fit())
                         .map_err(AppInitError::msg)?;
                     player = player.with_ik(solver);
                 }
@@ -662,13 +662,14 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                 .with_springs_on(options.springs != Some(false));
             if let Some(ik) = &options.ik {
                 let block = sapphire_stage::studio::upload_block(renderer)?;
-                let solver = scene.start_ik(ik, block, content, player.pose()).map_err(AppInitError::msg)?;
+                let solver =
+                    scene.start_ik(ik, block, content, player.pose_to_fit()).map_err(AppInitError::msg)?;
                 player = player.with_ik(solver);
             }
             if let Some(bed) = options.ragdoll_drop {
                 let block = sapphire_stage::studio::upload_block(renderer)?;
                 let mut ragdoll = scene
-                    .start_ragdoll_drop(bed, block, content, player.pose())
+                    .start_ragdoll_drop(bed, block, content, player.pose_to_fit())
                     .map_err(AppInitError::msg)?;
                 ragdoll.ask(bed.throw());
                 player = player.with_ragdoll(ragdoll);

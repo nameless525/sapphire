@@ -57,6 +57,7 @@ impl FightShow {
             self,
             |scene, show| show.list_fighters(scene, player, enemies, alpha, None),
             |scene, show| show.pose_fighters(scene, player, enemies, alpha, None),
+            |scene, show, frame| show.read_fighters(scene, frame),
         );
     }
 }
@@ -825,12 +826,12 @@ fn a_graphs_hand_says_nothing_until_it_has_a_pose() {
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
     let (mut scene, mut sim, cast) = fighting(&table);
     let character = scene.character();
-    let hand = |scene: &Staged| scene.world().get::<GraphDriver>(character).expect("on").right_hand();
+    let hand = |scene: &Staged| scene.finished()?.right_hand(scene.world(), character);
     assert_eq!(hand(&scene), None, "no pose yet");
     sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
     scene.follow_simulation(&sim, &cast);
     scene.animate_fighters(&table, &table, 1.0);
-    let held = scene.world().get::<GraphDriver>(character).expect("on").played().pose().model()[1];
+    let held = scene.graph_drawn(character).expect("on").pose().model()[1];
     assert_eq!(hand(&scene), Some(Mat4::from(held)));
 }
 
@@ -893,8 +894,7 @@ fn both_fighters_play_their_graphs_and_the_blade_stays_in_hand() {
     scene.end_frame();
     let world = scene.world();
     let drawn = |entity| world.get::<RenderTransform>(entity).expect("placed").0;
-    let driver = world.get::<GraphDriver>(warrior).expect("playing");
-    let hand = Mat4::from(driver.played().pose().model()[2]);
+    let hand = Mat4::from(scene.graph_drawn(warrior).expect("playing").pose().model()[2]);
     let expected = drawn(warrior) * hand;
     assert!(drawn(blade).abs_diff_eq(expected, 1e-5), "{} against {expected}", drawn(blade));
 
@@ -998,7 +998,7 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
     let refused = override_among(WARRIOR, ENEMY_GRAPH, Some(("speed", 3.0)), &posed, stage)
         .expect_err("presentation's");
     assert!(refused.contains("the fixed step poses"), "{refused}");
-    let held = scene.world().get::<GraphDriver>(warrior).expect("playing").played().overrides().count();
+    let held = scene.world().get::<GraphDriver>(warrior).expect("playing").overrides().count();
     assert_eq!(held, 0, "it keeps none");
 }
 
@@ -1063,8 +1063,8 @@ fn the_blade_follows_the_hand_and_adds_no_body() {
     for _ in 0..30 {
         scene.step();
         frame(&mut scene, clip, 1.0, id);
-        let holder = scene.world().get::<ClipPlayer>(scene.character()).expect("playing");
-        let expected = transform(&scene, scene.character()) * holder.right_hand().expect("found") * socket();
+        let hand = scene.finished().expect("posed").right_hand(scene.world(), scene.character());
+        let expected = transform(&scene, scene.character()) * hand.expect("found") * socket();
         let place = transform(&scene, entity);
         assert!(place.abs_diff_eq(expected, 1e-4), "{place:?} against {expected:?}");
         places.push(place.transform_point3(Vec3::ZERO));
@@ -2608,8 +2608,7 @@ fn a_timelines_face_lane_reaches_the_players_face_and_a_body_clip_is_refused() {
         assert!((scene.show.timeline_player().unwrap().playhead() - FRAME * frame as f32).abs() < 1e-5);
         let clip = cue.expect("the hero's track").face_clip.expect("a span the whole while");
         let refused = scene.anim_stats().face_clips_refused;
-        let pose =
-            scene.world().get::<GraphDriver>(character).expect("playing").played().pose().weights().to_vec();
+        let pose = scene.graph_drawn(character).expect("playing").pose().weights().to_vec();
         let weights = drawn(&mut scene, 1.0, id).weights;
         scene.end_frame();
         if clip.clip == Name::new("wince") {
@@ -2686,8 +2685,7 @@ fn photo_modes_face_holds_lets_go_and_ends_through_the_fight() {
     // One frame posed: the pose's own weights, and the drawn ones.
     let posed = |scene: &mut Staged| {
         scene.animate_fighters(&table, &table, 1.0);
-        let pose =
-            scene.world().get::<GraphDriver>(character).expect("playing").played().pose().weights().to_vec();
+        let pose = scene.graph_drawn(character).expect("playing").pose().weights().to_vec();
         let weights = drawn(scene, 1.0, id).weights.expect("a face");
         scene.end_frame();
         (pose, weights)

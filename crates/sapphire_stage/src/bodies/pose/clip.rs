@@ -14,7 +14,6 @@ use crate::bodies::clip::ClipPlayer;
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::list::Listed;
-use crate::bodies::read::Outcome;
 use crate::extract::RenderTransform;
 use crate::ragdolls::RagdollSlots;
 
@@ -45,11 +44,6 @@ impl<'a> ClipEvaluation<'a> {
         (ragdoll_quality, ragdoll_slots): (RagdollQuality, &'a mut RagdollSlots),
     ) -> Self {
         Self { player, drawn, transform, listed, position, ticks, ragdoll_quality, ragdoll_slots }
-    }
-
-    /// What its frame did, once it has run.
-    pub(crate) fn outcome(&self) -> Outcome {
-        self.listed.outcome
     }
 
     /// Samples `clip`, or steps the ragdoll that holds the pose instead, and finishes the frame

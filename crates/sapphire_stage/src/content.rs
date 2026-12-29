@@ -7871,7 +7871,7 @@ pub(crate) mod tests {
         let player = lookdev::player(&stage.content, KIND).expect("a player");
         assert!(stage.scene.water_floor().0.is_none(), "no ground yet");
         let ground = Arc::new(crate::ik::IkGround::Flat.world());
-        stage.scene.ik_on(Arc::clone(&ground), None, &stage.content, player.pose()).expect("IK");
+        stage.scene.ik_on(Arc::clone(&ground), None, &stage.content, player.pose_to_fit()).expect("IK");
         let floor = stage.scene.water_floor().0.expect("the twin's floor");
         assert!(std::ptr::eq(floor, &*ground), "the ground IK casts in");
     }
@@ -8624,10 +8624,9 @@ pub(crate) mod tests {
         for _ in 0..SWING_TICKS {
             stage.frame();
             let (_, character, part) = drawn(&stage);
-            let world = stage.scene.world();
-            let player = world.get::<crate::bodies::ClipPlayer>(stage.scene.character()).expect("playing");
-            let posed = player.joint(joint).expect("the joint");
-            let root = player.joint(0).expect("the root");
+            let (world, frame) = (stage.scene.world(), stage.scene.finished().expect("a frame posed"));
+            let at = |joint| frame.joint(world, stage.scene.character(), joint);
+            let (posed, root) = (at(joint).expect("the joint"), at(0).expect("the root"));
             assert!(posed.abs_diff_eq(root * Mat4::from_translation(Vec3::X * 0.2), 1e-5), "its own joint");
             assert!(part.abs_diff_eq(character * posed * socket, 1e-5), "{part:?} {posed:?}");
             let x = part.w_axis.x;
@@ -8951,13 +8950,7 @@ pub(crate) mod tests {
             let joints = if graph {
                 stage.scene.graph_player().expect("driver").pose().joint_count()
             } else {
-                stage
-                    .scene
-                    .world()
-                    .get::<crate::bodies::ClipPlayer>(entity)
-                    .expect("driver")
-                    .pose()
-                    .joint_count()
+                stage.scene.world().get::<crate::bodies::ClipPlayer>(entity).expect("driver").joint_count()
             };
             assert_eq!(joints, HumanBone::REQUIRED.len(), "failed preparation keeps the prior driver");
         }
@@ -10171,7 +10164,7 @@ pub(crate) mod tests {
             let input = GraphInput { ticks: 5.0, ..GraphInput::default() };
             let before_revision = cpu.content.character_clips().version();
             assert!(driver.pose_frame(&input, &cpu.content.character_clips(), Mat4::IDENTITY));
-            let before = driver.played().pose().model()[1].translation.x;
+            let before = driver.pose_to_fit().model()[1].translation.x;
             cpu.remount(4.0);
             cpu.content.graphs[0].1.clips.retain(|(id, _)| *id == SWING);
             assert_eq!(cpu.content.server.generation(&cpu.content.graphs[0].1.clips[0].1), 2);
@@ -10189,7 +10182,7 @@ pub(crate) mod tests {
                 ));
             }
             assert!(
-                driver.played().pose().model()[1].translation.x > before + 0.5,
+                driver.pose_to_fit().model()[1].translation.x > before + 0.5,
                 "forward frames must sample the changed clip through the same driver"
             );
         }

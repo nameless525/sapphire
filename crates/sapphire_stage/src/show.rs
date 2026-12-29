@@ -12,6 +12,7 @@ use sapphire_render::quality::TierId;
 use sapphire_render::{PipelineInventory, PostParams, UiDrawList, UiPageState, VfxFrame};
 use sapphire_world::streaming::StreamSettings;
 
+use crate::bodies::Finished;
 use crate::content::Content;
 use crate::frame::FrameLaps;
 use crate::scene::Scene;
@@ -52,6 +53,10 @@ pub trait SceneShow {
 
     /// Poses the characters it listed, in the same frame.
     fn pose(&mut self, _scene: &mut Scene, _content: &Content, _alpha: f32) {}
+
+    /// Reads what its characters' poses came to, once everyone on the stage is posed and finished: steps, strokes, a
+    /// blade in a hand, counts. Nothing about a pose can be read before, as reading takes a [`Finished`].
+    fn posed(&mut self, _scene: &mut Scene, _frame: &Finished) {}
 
     /// What the renderer's glyph pages hold, before a frame that draws: what a glyph atlas starts its frame with,
     /// since a new renderer holds none of what it placed. The scene can't say: it never sees the renderer.

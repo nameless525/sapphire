@@ -11,7 +11,7 @@ use sapphire_time::Stopwatch;
 use super::{Scene, look_dev_key};
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::AnimPace;
-use crate::bodies::{ClipEvaluation, Drawn, GraphEvaluation, Listed};
+use crate::bodies::{ClipEvaluation, Drawn, Finished, GraphDriver, GraphEvaluation, Listed};
 use crate::ik::IkControls;
 use crate::ragdolls::{PoweredReaction, ragdoll_quality};
 
@@ -73,6 +73,7 @@ impl Scene {
             &mut (),
             |scene, ()| scene.list_own(clip, graphs.is_some(), alpha),
             |scene, ()| scene.pose_own(clip.map(|(clip, _)| clip), graphs),
+            |scene, (), frame| scene.count_own(frame),
         );
     }
 
@@ -96,7 +97,7 @@ impl Scene {
         }
     }
 
-    /// Poses whoever [`Self::list_own`] found work for, and says what both did ([`Self::anim_stats`]).
+    /// Poses whoever [`Self::list_own`] found work for.
     pub(super) fn pose_own(&mut self, clip: Option<&ArchivedClip>, graphs: Option<&ClipTable<'_>>) {
         let started = Stopwatch::start();
         if let Some(clip) = clip {
@@ -107,7 +108,7 @@ impl Scene {
         }
         // A secondary character may still play a clip while the main one plays a graph, so what they share is read
         // once, after both.
-        let mut stats = self.own.stats;
+        let stats = &mut self.own.stats;
         stats.ragdolls = self.ragdoll_slots.held();
         stats.ragdolls_refused += self.ragdoll_slots.take_refused();
         stats.ragdolls_lost = self.ragdoll_slots.take_lost();
@@ -115,7 +116,29 @@ impl Scene {
         if stats.characters > 0 {
             stats.time += started.elapsed();
         }
-        self.anim_stats = stats;
+    }
+
+    /// Says what the stage's own characters' `frame` came to ([`Self::anim_stats`]).
+    pub(super) fn count_own(&mut self, frame: &Finished) {
+        let stats = &mut self.own.stats;
+        let world = self.ecs.world();
+        if self.own.graph.is_some()
+            && let Some(player) = frame.graph(world, self.character)
+        {
+            let did = frame.outcome(self.character);
+            did.count_in(stats);
+            stats.teleports += player.teleports();
+            if did.evaluated {
+                stats.evaluated += 1;
+                stats.joints += player.pose().joint_count() as u32;
+                stats.ik +=
+                    u32::from(world.get::<GraphDriver>(self.character).is_some_and(GraphDriver::has_ik));
+            }
+        }
+        for clip in &self.own.clips {
+            frame.outcome(clip.entity).count_in(stats);
+        }
+        self.anim_stats = *stats;
     }
 
     /// Where the script's simulation has its character, what it plays there, and the falls and reactions it asks for.
@@ -176,7 +199,7 @@ impl Scene {
         profiling::scope!("animate graph");
         let stats = &mut self.own.stats;
         let world = self.ecs.world_mut();
-        if let Some(GraphFrame { input, travel }) = self.own.graph.take()
+        if let Some(GraphFrame { input, travel }) = self.own.graph
             && let Some(listed) = self.list.of(self.character)
             && let Ok((driver, render, figure, rig, _)) = self.graph_players.get_mut(world, self.character)
         {
@@ -185,14 +208,7 @@ impl Scene {
                 .on_treadmill(travel)
                 .with_ragdoll(self.graph_fall.as_deref_mut(), ragdoll_quality(self.tier));
             job.run(clips);
-            stats.teleports += job.driver.played().teleports();
             let outcome = job.outcome();
-            if outcome.evaluated {
-                stats.evaluated += 1;
-                stats.joints += job.driver.played().pose().joint_count() as u32;
-                stats.ik += u32::from(job.driver.has_ik());
-            }
-            outcome.count_in(stats);
             self.list.note(self.character, outcome);
         }
         if let Some(fall) = &mut self.graph_fall {
@@ -251,9 +267,8 @@ impl Scene {
     /// Samples `clip` on each character with work this frame. Allocates nothing.
     fn pose_clips(&mut self, clip: &ArchivedClip) {
         profiling::scope!("animate");
-        let stats = &mut self.own.stats;
         let world = self.ecs.world_mut();
-        for ClipFrame { entity, position, ticks } in self.own.clips.drain(..) {
+        for &ClipFrame { entity, position, ticks } in &self.own.clips {
             let Some(listed) = self.list.of_mut(entity) else { continue };
             let Ok((_, player, _, render, figure, rig, transform)) = self.players.get_mut(world, entity)
             else {
@@ -263,7 +278,6 @@ impl Scene {
             let drawn = Drawn::new(render, figure, rig);
             let mut job = ClipEvaluation::new(player, drawn, transform, listed, (position, ticks), ragdolls);
             job.run(clip);
-            job.outcome().count_in(stats);
         }
     }
 }

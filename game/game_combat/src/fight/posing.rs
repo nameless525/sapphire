@@ -2,9 +2,9 @@
 //!
 //! - **A retained list.** A frame gathers its fighters' components from the world into a list it keeps from
 //!   one frame to the next, empty ([`reuse_list`]), prepares each one's work on the frame's thread in the
-//!   roster's order (what reads the arena, the simulation and the timeline), runs the work, then hands what it
-//!   made back in the roster's order: blades to hands, counts to the frame's stats. Once the list has held a
-//!   frame's fighters, none of this allocates.
+//!   roster's order (what reads the arena, the simulation and the timeline), runs the work, then notes what each
+//!   frame did on the stage's list, which [`super::reading`] reads once everyone's finished. Once the lists have
+//!   held a frame's fighters, none of this allocates.
 //! - **Jobs.** A frame with [`JOBS_FROM`] fighters to pose or more runs their work through `evaluate_all`, in
 //!   jobs on the compute pool; fewer run one after another on the frame's thread, where they cost less than
 //!   handing them out and allocate nothing. Each fighter's work writes only its own components, so the poses
@@ -17,11 +17,10 @@
 use sapphire_anim::{FootContact, Mouth, evaluate_all, reuse_list};
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::MoveLibrary;
-use sapphire_math::{Affine3A, Mat4};
+use sapphire_math::Mat4;
 use sapphire_stage::anim_graph::ClipTable;
 use sapphire_stage::animate::{SpringKey, SpringView};
 use sapphire_stage::bodies::{Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation, Outcome};
-use sapphire_stage::ik::IkDriver;
 use sapphire_stage::ragdolls::RagdollDriver;
 use sapphire_stage::scene::Scene;
 use sapphire_time::Stopwatch;
@@ -88,8 +87,7 @@ impl FighterJob<'_> {
 impl FightShow {
     /// Poses each fighter as it's listed (see the [module docs](self)): plays its graph from what the last
     /// step said of it, solves its feet and its look at who it's fighting, or publishes the body the
-    /// simulation solved for it, and moves each warrior's blade to its hand. A fighter whose mesh is
-    /// changing keeps the pose it has until it fits.
+    /// simulation solved for it. A fighter whose mesh is changing keeps the pose it has until it fits.
     pub(super) fn pose_fighters(
         &mut self,
         scene: &mut Scene,
@@ -118,7 +116,6 @@ impl FightShow {
             posing,
             fighter_jobs,
             falls,
-            cues,
             ..
         } = self
         else {
@@ -151,9 +148,6 @@ impl FightShow {
             .is_some_and(|actor| actor.controls.current.stick == sapphire_gameplay::Stick::CENTER);
         let mut fixed_slots = fixed_fighters.each_mut().map(Option::as_mut);
         let mut work: Vec<FighterJob<'_>> = reuse_list(std::mem::take(fighter_jobs));
-        if let Some(cues) = cues.as_mut() {
-            cues.forget_footed();
-        }
         for fighter in gathered.drain(..) {
             let Gathered { index, mut driver, drawn, fall } = fighter;
             let Some(&Fighter { plays, cue }) = roster.get(index) else { continue };
@@ -265,70 +259,13 @@ impl FightShow {
             work.iter_mut().for_each(FighterJob::run);
         }
 
-        // Footsteps' rays (M6 A6), on the ground's statics-only copy.
-        let mut rays = sapphire_physics::RayTally::default();
         for job in work.drain(..) {
-            match job {
-                FighterJob::Graph { index, evaluation, .. } => {
-                    stats.teleports += evaluation.driver.played().teleports();
-                    let outcome = evaluation.outcome();
-                    outcome.count_in(&mut stats);
-                    let entity = arena.entity(index);
-                    list.note(entity, outcome);
-                    let root = list.of(entity).map_or(Mat4::IDENTITY, |listed| listed.root);
-                    // A fighter whose graph presentation plays, on a frame its pose judged a foot's markers, hears
-                    // its plants from those (M6 A6), not from its moves' `step`: a move clip with no markers keeps
-                    // its `step`, and so does a fixed body, whose graph isn't played. While a ragdoll holds the
-                    // pose the graph isn't shown, so its last frame's mark is ignored.
-                    if !outcome.ragdoll_holds
-                        && evaluation.driver.played().judged_feet()
-                        && let (Some(cues), Some(actor)) = (cues.as_mut(), arena.actor_of(index))
-                    {
-                        cues.foot(actor);
-                    }
-                    if outcome.evaluated
-                        && let Some(cues) = cues.as_mut()
-                    {
-                        // What its pose passed this frame (M6 A6): its footsteps, at its feet.
-                        let (player, at) = (evaluation.driver.played(), Affine3A::from_mat4(root));
-                        cues.fire_contacts(player, at, arena.actor_of(index), arena.underfoot(), &mut rays);
-                    }
-                    // A stroke her pose passed (M6 A19), at her rendered root, for W5's rings.
-                    if outcome.evaluated && evaluation.driver.played().sent(crate::swim::SWIM_STROKE) {
-                        arena.stroke(index, root.w_axis.truncate());
-                    }
-                    if outcome.evaluated {
-                        stats.evaluated += 1;
-                        stats.joints += evaluation.driver.played().pose().joint_count() as u32;
-                        stats.ik += u32::from(evaluation.driver.has_ik());
-                        stats.limb_rays += evaluation.driver.ik().map_or(0, IkDriver::limb_rays);
-                    }
-                    // A fallen warrior's blade stays in its hand as the ragdoll lies.
-                    if (outcome.evaluated || outcome.ragdoll_wrote)
-                        && let Some(hand) = arena.blade_hand(index)
-                    {
-                        let hand = evaluation.driver.played().pose().model()[hand];
-                        arena.hold_blade(index, Mat4::from(hand));
-                    }
-                }
-                FighterJob::Fixed { index, driver, made, .. } => {
-                    list.note(arena.entity(index), made);
-                    made.count_in(&mut stats);
-                    if made.evaluated {
-                        stats.evaluated += 1;
-                        stats.joints += driver.played().pose().joint_count() as u32;
-                        if index == 1
-                            && let Some(hand) = arena.blade_hand(index)
-                        {
-                            let hand = driver.played().pose().model()[hand];
-                            arena.hold_blade(index, Mat4::from(hand));
-                        }
-                    }
-                }
-            }
+            let (index, outcome) = match job {
+                FighterJob::Graph { index, evaluation, .. } => (index, evaluation.outcome()),
+                FighterJob::Fixed { index, made, .. } => (index, made),
+            };
+            list.note(arena.entity(index), outcome);
         }
-        // Footsteps' own count, apart from IK's `limb_rays`, which the bench reads for climbing alone.
-        stats.footstep_rays += rays.rays;
         *posing = reuse_list(gathered);
         *fighter_jobs = reuse_list(work);
         let slots = scene.ragdoll_slots_mut();
@@ -338,6 +275,6 @@ impl FightShow {
         stats.ragdolls_refused += slots.take_refused();
         stats.ragdolls_lost = slots.take_lost();
         stats.time += started.elapsed();
-        scene.set_anim_stats(stats);
+        *posing_stats = stats;
     }
 }

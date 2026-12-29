@@ -160,10 +160,20 @@ impl GraphDriver {
         Self { joints: self.joints.with_right_hand(joint), ..self }
     }
 
-    /// What its graph played, as of its last pose, to read.
-    #[must_use]
-    pub fn played(&self) -> &GraphPlayer {
+    /// What its graph played, whether or not a frame's finished, for tests that pose it alone.
+    #[cfg(test)]
+    pub(crate) fn graph_player(&self) -> &GraphPlayer {
         &self.player
+    }
+
+    /// The clips its graph may still read.
+    pub(crate) fn clips_in_use(&self) -> impl Iterator<Item = AssetId> + '_ {
+        self.player.clips_in_use()
+    }
+
+    /// Each parameter of its graph that's pinned, with its value.
+    pub fn overrides(&self) -> impl Iterator<Item = (Name, f32)> + '_ {
+        self.player.overrides()
     }
 
     /// Its pose, for fitting what goes with it (IK, springs, a ragdoll) while that's being made.
@@ -210,13 +220,13 @@ impl GraphDriver {
 
     /// The right hand's joint in the character's space, as its pose has it now. `None` for a rig without
     /// one, and before its graph has made a pose: until then the character holds what it has.
-    pub fn right_hand(&self) -> Option<Mat4> {
+    pub(super) fn right_hand(&self) -> Option<Mat4> {
         self.joint(self.joints.right_hand()?)
     }
 
     /// The joint `joint` in the character's space, as its pose has it now: where a part worn on it sits
     /// (M6 W19b). `None` for a joint its skeleton lacks, and before its graph has made a pose.
-    pub fn joint(&self, joint: usize) -> Option<Mat4> {
+    pub(super) fn joint(&self, joint: usize) -> Option<Mat4> {
         let model = self.player.pose().model().get(joint).filter(|_| self.posed)?;
         Some(Mat4::from(*model))
     }

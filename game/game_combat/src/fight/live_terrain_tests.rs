@@ -137,7 +137,7 @@ fn a_push_hands_the_arenas_new_world_to_everything_that_read_the_old() {
     let before = Arc::strong_count(&old);
     let enemy = show.arena.as_ref().expect("built").entity(1);
     let posed = scene.world_mut().entity_mut(enemy).take::<GraphDriver>().expect("posed");
-    let pose = posed.played().pose().clone();
+    let pose = posed.pose_to_fit().clone();
     scene.world_mut().entity_mut(enemy).insert(posed.with_ik(ik_on(&pose, &old)));
     let stocked = show.stocks[0].driver.take().expect("a stocked driver");
     show.stocks[0].driver = Some(stocked.with_ik(ik_on(&pose, &old)));

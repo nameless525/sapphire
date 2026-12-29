@@ -175,8 +175,9 @@ impl ClipPlayer {
         self.ragdoll.as_ref().is_some_and(RagdollDriver::is_active)
     }
 
-    /// Its pose, as of its last evaluation.
-    pub fn pose(&self) -> &CharacterPose {
+    /// Its pose, for fitting what goes with it (IK, springs, a ragdoll) while that's being made.
+    #[must_use]
+    pub fn pose_to_fit(&self) -> &CharacterPose {
         &self.pose
     }
 
@@ -215,13 +216,13 @@ impl ClipPlayer {
 
     /// The right hand's joint in the character's space, as its pose has it now. `None` for a rig
     /// without one.
-    pub fn right_hand(&self) -> Option<Mat4> {
+    pub(super) fn right_hand(&self) -> Option<Mat4> {
         self.joints.right_hand().and_then(|joint| self.joint(joint))
     }
 
     /// The joint `joint` in the character's space, as its pose has it now: where a part worn on it sits
     /// (M6 W19b). `None` for a joint its skeleton lacks.
-    pub fn joint(&self, joint: usize) -> Option<Mat4> {
+    pub(super) fn joint(&self, joint: usize) -> Option<Mat4> {
         self.pose.model().get(joint).copied().map(Mat4::from)
     }
 

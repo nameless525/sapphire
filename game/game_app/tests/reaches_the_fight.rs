@@ -23,7 +23,6 @@ use sapphire_platform::{
 };
 use sapphire_render::quality::QualitySettings;
 use sapphire_rhi::wgpu;
-use sapphire_stage::bodies::GraphDriver;
 use sapphire_stage::{FrameLaps, Readback, SceneShow, Stage, headless_gpu};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -83,12 +82,8 @@ impl App for OutsideCaller {
             stage.step();
         }
         let guard_joints = |stage: &Stage<GameShow>| {
-            let driver = stage
-                .scene
-                .world()
-                .get::<GraphDriver>(stage.scene.character())
-                .expect("the heroine has a graph");
-            let pose = driver.played().pose();
+            let player = stage.scene.graph_drawn(stage.scene.character()).expect("the heroine has a graph");
+            let pose = player.pose();
             // Hair and clothing have their own secondary motion. Check the guard's body and sword.
             ["J_Bip_C_Hips", "J_Bip_L_Foot", "J_Bip_R_Foot", "J_Bip_R_Hand"].map(|name| {
                 let joint = pose.joint_names().iter().position(|candidate| candidate == name).unwrap();

@@ -1,6 +1,7 @@
 //! A frame's poses: everyone's, in the one order [`crate::bodies`] gives, for the stage's own characters, the
 //! show's and the crowd.
 
+use sapphire_anim::GraphPlayer;
 use sapphire_ecs::prelude::*;
 use sapphire_time::TICK_HZ;
 
@@ -46,16 +47,24 @@ impl Scene {
                 show.pose(scene, content, alpha);
                 scene.pose_ambient(content);
             },
+            |scene, show, frame| {
+                if plays_clip || plays_graph {
+                    scene.count_own(frame);
+                }
+                scene.count_ambient(frame);
+                show.posed(scene, frame);
+            },
         );
     }
 
-    /// One frame of everyone `list` lists, whom `pose` then poses, each given `with`. What the order of a
-    /// frame is, for [`Self::animate`] and for whoever poses their characters with nobody else about.
+    /// One frame of everyone `list` lists, whom `pose` then poses and `read` reads, each given `with`: the order of
+    /// a frame, for [`Self::animate`] and for whoever poses their characters with nobody else about.
     pub fn pose_frame<W: ?Sized>(
         &mut self,
         with: &mut W,
         list: impl FnOnce(&mut Self, &mut W),
         pose: impl FnOnce(&mut Self, &mut W),
+        read: impl FnOnce(&mut Self, &mut W, &Finished),
     ) {
         // The last frame ends here: nobody's pose can be read until it's what's drawn again.
         if let Some(mut last) = self.finished.take() {
@@ -66,6 +75,7 @@ impl Scene {
         pose(self, with);
         let posed = Posed::everyone(std::mem::take(&mut self.list));
         let frame = posed.finish(self.ecs.world_mut());
+        read(self, with, &frame);
         self.finished = Some(frame);
     }
 
@@ -73,6 +83,12 @@ impl Scene {
     #[must_use]
     pub fn finished(&self) -> Option<&Finished> {
         self.finished.as_ref()
+    }
+
+    /// What `entity`'s graph played in the last frame posed, with the pose drawn: `None` before the first.
+    #[must_use]
+    pub fn graph_drawn(&self, entity: Entity) -> Option<&GraphPlayer> {
+        self.finished()?.graph(self.ecs.world(), entity)
     }
 
     /// The world, with who's in this frame: what a [`SceneShow`] adds its characters to in

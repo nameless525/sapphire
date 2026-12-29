@@ -2485,7 +2485,7 @@ impl Scene {
                 if let (Some(ground), Some(controls), Ok(kind)) =
                     (ground, playing.ik_mut().map(|ik| ik.controls()), kind)
                 {
-                    match lookdev::ik_rig(content, kind, player.pose()) {
+                    match lookdev::ik_rig(content, kind, player.pose_to_fit()) {
                         Ok(rig) => {
                             let (motion, body) = (content.character_motion_of(kind), content.body_tuning());
                             player = player.with_ik(IkDriver::new(rig, ground, controls, motion, body));
@@ -2569,8 +2569,8 @@ impl Scene {
     /// [`GraphPlayer::debug_snapshot`]: sapphire_anim::GraphPlayer::debug_snapshot
     pub fn graph_snapshot(&self, out: &mut sapphire_anim::GraphSnapshot) -> bool {
         let Some(character) = self.graph_character() else { return false };
-        let Some(driver) = self.ecs.world().get::<GraphDriver>(character) else { return false };
-        driver.played().debug_snapshot(out);
+        let Some(player) = self.graph_drawn(character) else { return false };
+        player.debug_snapshot(out);
         true
     }
 
@@ -2618,7 +2618,7 @@ impl Scene {
     /// The clips `entity`'s graph player may still read, which whatever replaces its graph has to keep.
     pub fn clips_in_use(&self, entity: Option<Entity>) -> Vec<sapphire_assets::AssetId> {
         let playing = entity.and_then(|entity| self.ecs.world().get::<GraphDriver>(entity));
-        playing.map_or_else(Vec::new, |driver| driver.played().clips_in_use().collect())
+        playing.map_or_else(Vec::new, |driver| driver.clips_in_use().collect())
     }
 
     /// Takes in a new version of the character, the graph or a clip it names. A new character's joints
@@ -2698,7 +2698,7 @@ impl Scene {
     /// The character's graph player, for hot reload's tests.
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn graph_player(&self) -> Option<&sapphire_anim::GraphPlayer> {
-        self.ecs.world().get::<GraphDriver>(self.character).map(GraphDriver::played)
+        self.graph_drawn(self.character)
     }
 
     /// What animation did in the last frame, the zone's crowd (M5 C10) with everyone else.
@@ -3100,7 +3100,7 @@ impl Scene {
     /// a show's weapon and the worn look's parts share (M6 W19b). Call it after whatever poses and places the
     /// character, and before extraction. Allocates nothing.
     pub fn place_held(&mut self, item: &HeldItem) {
-        held::place(self.ecs.world_mut(), self.character, self.figure, item);
+        held::place(self.ecs.world_mut(), self.finished.as_ref(), self.character, self.figure, item);
     }
 
     /// The scene's world, for what a show keeps there.
@@ -4273,7 +4273,7 @@ impl Scene {
         // The worn look's parts on their joints (M6 W19b), once the show has placed the character, as a fight's
         // blade follows its hand in the show's present.
         for (_, item) in &self.worn_parts.0 {
-            held::place(self.ecs.world_mut(), self.character, self.figure, item);
+            held::place(self.ecs.world_mut(), self.finished.as_ref(), self.character, self.figure, item);
         }
         // The stage's own character wading, if the show didn't follow it (M6 H6b): the zone stage's.
         self.follow_own_wader();
@@ -6813,7 +6813,7 @@ mod tests {
                 .world()
                 .get::<GraphDriver>(scene.character)
                 .expect("the driver")
-                .played()
+                .graph_player()
                 .debug_snapshot(&mut own);
             assert_eq!(out, own);
             assert!(!out.layers().is_empty(), "a layer plays");
@@ -6984,7 +6984,7 @@ mod tests {
             }
             let pose = {
                 let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-                driver.played().pose().weights().to_vec()
+                driver.pose_to_fit().weights().to_vec()
             };
             assert_eq!(weights, Some(pose.clone()), "an idle face is the pose's to the bit");
             let drawn = graph_frame(&mut scene, &table, 1.0, id);
@@ -7005,7 +7005,7 @@ mod tests {
             assert_eq!(drawn.binds.slots().len(), 1, "the face changed the material on a held pose");
             assert_eq!(drawn.weights, Some(vec![pose[0], (pose[1] + 0.5).min(1.0)]), "but the face did");
             let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-            assert_eq!(driver.played().pose().weights(), pose, "the pose's own are the pose's");
+            assert_eq!(driver.pose_to_fit().weights(), pose, "the pose's own are the pose's");
             assert_eq!(
                 graph_frame(&mut scene, &table, 1.0, id).weights,
                 None,
@@ -7176,7 +7176,7 @@ mod tests {
                 let weights = drawn.weights.expect("the face moves every frame");
                 let pose = {
                     let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-                    driver.played().pose().weights().to_vec()
+                    driver.pose_to_fit().weights().to_vec()
                 };
                 assert!(
                     (weights[0] - at).abs() < 1e-3,
@@ -7533,7 +7533,7 @@ mod tests {
                 (sapphire_assets::rig::HumanBone::Neck, 1),
                 (sapphire_assets::rig::HumanBone::Head, 2),
             ];
-            let rig = sapphire_anim::IkRig::new(plain.pose(), &bones, Vec3::ZERO, None, 0.0);
+            let rig = sapphire_anim::IkRig::new(plain.pose_to_fit(), &bones, Vec3::ZERO, None, 0.0);
             let ground = Arc::new(IkGround::Flat.world());
             let controls = IkControls { look_target: Some(target), ..IkControls::default() };
             let (motion, body) =
@@ -7577,7 +7577,7 @@ mod tests {
         /// The character's head joint's rotation, as its pose last had it.
         fn head_turn(scene: &Scene) -> Quat {
             let player = scene.ecs.world().get::<ClipPlayer>(scene.character).expect("it plays");
-            let (_, rotation, _) = player.pose().model()[2].to_scale_rotation_translation();
+            let (_, rotation, _) = player.pose_to_fit().model()[2].to_scale_rotation_translation();
             rotation
         }
 

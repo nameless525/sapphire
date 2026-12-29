@@ -639,7 +639,7 @@ impl Stage {
 
     /// What plays the graph on `entity`.
     fn player_of(&self, entity: Entity) -> &sapphire_anim::GraphPlayer {
-        self.scene.world().get::<GraphDriver>(entity).expect("playing").played()
+        self.scene.graph_drawn(entity).expect("playing")
     }
 
     /// Stands the enemy in `pose`, whatever its graph last played.
@@ -960,7 +960,7 @@ fn an_edited_enemy_graph_stays_until_a_pack_replaces_it() {
         .expect_err("another skeleton's clip");
     assert!(error.contains("swing"), "{error}");
     let player = |scene: &Scene, show: &FightShow| {
-        scene.world().get::<GraphDriver>(show.warriors[0].body).expect("playing").played().has_replacement()
+        scene.graph_drawn(show.warriors[0].body).expect("playing").has_replacement()
     };
     assert!(!player(scene, show));
 

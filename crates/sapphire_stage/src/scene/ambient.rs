@@ -61,7 +61,7 @@ use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient};
 use super::{Figure, LOG_TARGET, Scene};
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::{AnimLevels, AnimPace, LevelClock, LevelView, anim_levels};
-use crate::bodies::{Drawn, GraphDriver, GraphEvaluation, Listed, RenderPose};
+use crate::bodies::{Drawn, Finished, GraphDriver, GraphEvaluation, Listed, RenderPose};
 use crate::content::{Content, MeshCopyRead, SourceRevision};
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::lookdev::FigureJoints;
@@ -909,6 +909,7 @@ struct Gathered<'w> {
 
 /// One person's frame: its graph's, after a first pose that starts it where its phase is its distance.
 struct AmbientJob<'w> {
+    entity: Entity,
     evaluation: GraphEvaluation<'w>,
     first: Option<GraphInput>,
     clips: &'w ClipTable<'w>,
@@ -1212,7 +1213,7 @@ impl Scene {
             person.posed = true;
             // People never fall as ragdolls.
             let evaluation = GraphEvaluation::new(driver, drawn, input, listed);
-            work.push(AmbientJob { evaluation, first, clips: table });
+            work.push(AmbientJob { entity, evaluation, first, clips: table });
         }
         let stats = &mut crowd.anim;
         if jobs_on && work.len() >= JOBS_FROM {
@@ -1220,15 +1221,26 @@ impl Scene {
         } else {
             work.iter_mut().for_each(AmbientJob::run);
         }
-        for job in work.drain(..) {
-            if job.evaluation.outcome().evaluated {
-                stats.evaluated += 1;
-                stats.joints += job.evaluation.driver.played().pose().joint_count() as u32;
-            }
+        for AmbientJob { entity, evaluation, .. } in work.drain(..) {
+            self.list.note(entity, evaluation.outcome());
         }
         stats.time += started.elapsed();
         crowd.gathered = reuse_list(gathered);
         crowd.jobs = reuse_list(work);
+    }
+
+    /// Counts what the crowd's `frame` came to ([`Self::anim_stats`]).
+    pub(super) fn count_ambient(&mut self, frame: &Finished) {
+        let world = self.ecs.world();
+        let crowd = &mut *self.ambient;
+        for &(_, entity) in &crowd.shown {
+            if frame.outcome(entity).evaluated
+                && let Some(player) = frame.graph(world, entity)
+            {
+                crowd.anim.evaluated += 1;
+                crowd.anim.joints += player.pose().joint_count() as u32;
+            }
+        }
     }
 
     /// Draws the crowd with its cast's meshes on a new renderer: after device loss or for a new tier.

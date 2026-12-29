@@ -16,6 +16,7 @@ mod live_terrain;
 pub use live_terrain::LiveTerrainStats;
 mod overhead_profile;
 mod posing;
+mod reading;
 mod stock_arena;
 
 use crate::dialogue::DialogueRunner;
@@ -83,7 +84,7 @@ use sapphire_gameplay::replay::document_file_name;
 use sapphire_stage::anim_graph::ClipTable;
 use sapphire_stage::animate::{SpringKey, SpringRole, SpringView};
 use sapphire_stage::audio::{CueSounds, Heard, Said};
-use sapphire_stage::bodies::{FixedBodyRenderer, GraphDriver};
+use sapphire_stage::bodies::{Finished, FixedBodyRenderer, GraphDriver};
 use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::{FrameLaps, HeldWeapon, PlayableLook, StageDesc, lookdev, vfx};
 use sapphire_stage::{RenderMesh, RenderPose, RenderTransform};
@@ -618,6 +619,8 @@ pub struct FightShow {
     roster: Vec<listing::Fighter>,
     posing_stats: AnimStats,
     spring_view: Option<SpringView>,
+    /// The sound of a cut-in stood as this frame was posed, to play once it's read.
+    cutin_sound: Option<AssetId>,
     /// The frame's fighters as it poses them, and their work, kept empty between frames so a frame's lists
     /// allocate nothing (M5 C1, [`posing`]).
     posing: Vec<posing::Gathered<'static>>,
@@ -2318,14 +2321,11 @@ impl FightShow {
             let (player, enemies) = (content.character_clips(), self.enemy_clips(content));
             let moves = simulation.map(Simulation::move_library);
             self.pose_fighters(scene, &player, &enemies, alpha, moves);
-            // Its feet's prints (M6 V7), for the stage's footprints, which keep the nearest.
-            if let Some(cues) = &self.cues {
-                for footfall in footfalls(cues.contacts()) {
-                    scene.offer_footfall(footfall);
-                }
-            }
         }
-        self.animate_cutin(scene, content);
+        if let Some(cutins) = &mut self.cutins {
+            cutins.set_still(self.effect_scale.flash_swing < 1.0);
+            self.cutin_sound = cutins.animate(scene, content);
+        }
     }
 
     /// The clips of each graph a kind of enemy plays, by its slot (M3 B3b): the first kind's always.
@@ -2338,17 +2338,6 @@ impl FightShow {
                 false => ClipTable::new(0, std::iter::empty()),
             }
         })
-    }
-
-    /// Stands, poses or ends a fight's cut-in (M5 L10, [`crate::cutin`]), queuing the sound of one it stood.
-    fn animate_cutin(&mut self, scene: &mut Scene, content: &Content) {
-        let Some(cutins) = &mut self.cutins else { return };
-        cutins.set_still(self.effect_scale.flash_swing < 1.0);
-        if let Some(sound) = cutins.animate(scene, content)
-            && let Some(cues) = &mut self.cues
-        {
-            cues.queue_flat_sound(sound);
-        }
     }
 
     /// Draws a playing cut-in's panel for a target of `size` pixels into `list`, under its quads from `under` on:
@@ -2839,6 +2828,16 @@ impl SceneShow for FightShow {
 
     fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
         self.pose_with_simulation(scene, content, alpha, None);
+    }
+
+    fn posed(&mut self, scene: &mut Scene, frame: &Finished) {
+        if self.fighters_posed {
+            self.read_fighters(scene, frame);
+        }
+        // The sound of a cut-in stood this frame (M5 L10, [`crate::cutin`]), after the footsteps'.
+        if let (Some(sound), Some(cues)) = (self.cutin_sound.take(), &mut self.cues) {
+            cues.queue_flat_sound(sound);
+        }
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
@@ -3768,6 +3767,10 @@ impl SceneShow for Fight {
     fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
         let simulation = self.combat.as_ref().map(Combat::simulation);
         self.show.pose_with_simulation(scene, content, alpha, simulation);
+    }
+
+    fn posed(&mut self, scene: &mut Scene, frame: &Finished) {
+        self.show.posed(scene, frame);
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {

@@ -52,6 +52,7 @@ use sapphire_render::{PipelineInventory, Renderer, UiPageState, VfxFrame};
 use sapphire_rhi::GpuContext;
 use sapphire_serialize::AssetId;
 use sapphire_stage::audio::{CueSounds, Heard};
+use sapphire_stage::bodies::Finished;
 use sapphire_stage::content::{Content, LaidWeather};
 use sapphire_stage::scene::{Scene, StreamSettings};
 use sapphire_stage::{ContentChanges, FrameLaps, SceneShow};
@@ -1554,6 +1555,10 @@ impl SceneShow for GameShow {
 
     fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
         self.shown.pose(scene, content, alpha);
+    }
+
+    fn posed(&mut self, scene: &mut Scene, frame: &Finished) {
+        self.shown.posed(scene, frame);
     }
 
     fn begin_interface(&mut self, pages: UiPageState) {

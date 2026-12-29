@@ -994,8 +994,8 @@ pub(crate) fn trace_among(
     scene: &Scene,
 ) -> Result<GraphTrace, String> {
     let (shown, _) = characters.iter().find(|(_, fixed)| !fixed).ok_or_else(|| fixed_step(owner))?;
-    let driver = scene.world().get::<GraphDriver>(*shown).ok_or("its graph has gone")?;
-    Ok(GraphTrace::of(driver.played(), document_file_name(origin), &owner.to_string(), characters.len()))
+    let player = scene.graph_drawn(*shown).ok_or("its graph has gone, or no frame has played it yet")?;
+    Ok(GraphTrace::of(player, document_file_name(origin), &owner.to_string(), characters.len()))
 }
 
 /// Pins `parameter` of the graph of file name `origin` to `value` (`Some`) on every character playing it, or

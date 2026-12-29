@@ -97,6 +97,7 @@ use sapphire_render::{
 use sapphire_rhi::GpuContext;
 use sapphire_rhi::wgpu;
 use sapphire_sequencer::Origin;
+use sapphire_stage::bodies::Finished;
 use sapphire_stage::lookdev;
 use sapphire_stage::scene::{LaidOut, Scene, TownLook};
 use sapphire_stage::vfx::EffectAt;
@@ -632,6 +633,10 @@ impl SceneShow for ViewShow {
 
     fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
         self.fight.pose(scene, content, alpha);
+    }
+
+    fn posed(&mut self, scene: &mut Scene, frame: &Finished) {
+        self.fight.posed(scene, frame);
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {

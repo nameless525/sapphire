@@ -173,7 +173,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 - **What happens in a group isn't here.** A group's clock runs on drawn time, and this queue is hashed. Its events are `GroupEvent`s, in the group's own list ([section 3](#3-a-group)).
 - **Script hooks stay apart.** They decide, in an order recordings depend on. Cues report. Both name the same moments, for two jobs.
 - `sapphire_cues::CODE_CUES` lists the cues that code publishes, and the test that wants a row for every cue reads it. Another reads the two files that name such cues, and wants each of them in the list.
-- `Simulation::run()` gives a `RunKey`, the world and which run of it this is. The seven places that worked out that a new run began compare that. It holds no tick: within a run the tick only goes up, so a step is a key and a tick.
+- `Simulation::run()` gives a `RunKey`, the world and which run of it this is. The eight places that worked out that a new run began compare that. It holds no tick: within a run the tick only goes up, so a step is a key and a tick.
 
 ### 6. Props
 
@@ -190,7 +190,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 |---|---|
 | A solver | `check-layers`: those in `[solvers]` may not reach each other, by any path, build dependencies included. A crate that's placed nowhere is refused, and told about the list. The ragdoll is in it now, and the others join as they arrive |
 | A dependency to a crate with many | `check-layers`: `[names]`, which lists them for each crate that names 12 or more of the workspace's. It counts normal dependencies that aren't optional |
-| A stage that reads or changes the pose | It takes `Posed`, `Solved` or `&Finished` |
+| A stage that reads or changes the pose | It takes `Posing`, `Posed`, `Solved` or `&Finished` ([section 2](#2-the-frame-list-pose-solve-finish)) |
 | A field in the frame packet | `Scene::frame_packet` and `Renderer::prepare` destructure it with no `..` |
 | A resource of the simulation | Three tests on a fight with everything switched on (`crates/sapphire_simulation/src/fight/restart_tests.rs`). Each resource has a row that says whether a restart resets it or keeps it, and why. The reset has to touch the first kind and none of the second. It has to leave a fight that was played as it leaves one that wasn't, actors and all, before the new cast hides what's left. And once that's in, the fight has to match one that never started over. The checksum is held by tests of its own, which change each thing it should notice |
 | A field of something a restart resets in place | Its `restart` or `reset` takes it apart with no `..`, so a field that's kept is named there, with why |

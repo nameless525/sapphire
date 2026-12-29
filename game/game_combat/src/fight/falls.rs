@@ -49,6 +49,7 @@ use std::sync::Arc;
 
 use sapphire_anim::{AnimStats, CharacterPose, DeathFall, RagdollProfile, RagdollReactions, RagdollThrow};
 use sapphire_ecs::prelude::Entity;
+use sapphire_gameplay::RunKey;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_physics::PhysicsWorld;
 use sapphire_stage::ragdolls::{PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
@@ -122,8 +123,8 @@ pub(crate) struct Falls {
     /// `--defeat-burst`'s ticks, and how many of them this run's have gone.
     bursts: Vec<u64>,
     gone: usize,
-    /// The last tick seen, which a restart goes back from.
-    last_tick: u64,
+    /// The run `gone` counts in: another has them all to come.
+    run: Option<RunKey>,
     /// Frames asked for, which order the powered reactions held (M6 A12).
     frames: u64,
     /// `--powered-reactions off`: no powered reaction is asked for.
@@ -234,14 +235,13 @@ impl Falls {
         self.gone = 0;
     }
 
-    /// Whether this frame, at the simulation's `tick`, is a burst's: true once a run for each (once for
-    /// several a frame passes).
-    pub(crate) fn take_burst(&mut self, tick: Option<u64>) -> bool {
-        let Some(tick) = tick else { return false };
-        if tick < self.last_tick {
+    /// Whether this frame, with the simulation at the run and tick `followed`, is a burst's: true once a run for
+    /// each (once for several a frame passes).
+    pub(crate) fn take_burst(&mut self, followed: Option<(RunKey, u64)>) -> bool {
+        let Some((run, tick)) = followed else { return false };
+        if self.run.replace(run) != Some(run) {
             self.gone = 0;
         }
-        self.last_tick = tick;
         let due =
             self.bursts[self.gone.min(self.bursts.len())..].iter().take_while(|&&at| at <= tick).count();
         self.gone += due;

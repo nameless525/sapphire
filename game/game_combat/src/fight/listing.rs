@@ -214,7 +214,7 @@ impl FightShow {
 
         // What stood anew or left gives its ragdoll back, then each enemy whose defeat landed asks for one, thrown
         // by the blow that felled it.
-        let burst = falls.take_burst(arena.followed_tick());
+        let burst = falls.take_burst(arena.followed_run());
         let fixed = fixed_fighters.each_ref().map(Option::is_some);
         let slots = scene.ragdoll_slots_mut();
         let burst_starts = falls.ask_all(arena, fixed, (burst, alpha, held_ticks), slots);

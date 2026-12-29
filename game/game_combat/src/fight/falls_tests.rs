@@ -234,6 +234,56 @@ fn a_burst_drops_the_tiers_cap_and_refuses_the_rest() {
     }
 }
 
+/// A fight that starts over has its bursts to come, though its first frame is no earlier in it than the last run's last.
+#[test]
+fn a_burst_comes_again_in_a_run_drawn_no_earlier_than_the_last() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, mut sim, cast) = crowd(&table, "crowd-15");
+    scene.show.set_defeat_burst(&[2]);
+    step(&mut scene, &mut sim, &cast, &table);
+    let first = scene.anim_stats().burst_starts;
+    assert!(first > 0);
+    scene.animate_fighters(&table, &table, 1.0);
+    assert_eq!(scene.anim_stats().burst_starts, 0, "once a run");
+
+    let scenario = find_scenario(&SCENARIOS, "crowd-15").expect("listed");
+    let (mut again, cast) = scenario.start(scenario.config).expect("it starts");
+    again.step(&TickActions::NEUTRAL);
+    again.step(&TickActions::NEUTRAL);
+    assert_eq!(again.tick(), sim.tick());
+    scene.follow_simulation(&again, &cast);
+    scene.animate_fighters(&table, &table, 1.0);
+    assert_eq!(scene.anim_stats().burst_starts, first, "the next run's");
+}
+
+/// The blow that fells a warrior is heard before the frame that draws its step lists anyone, so its fall is asked for
+/// on that frame, thrown by that blow.
+#[test]
+fn a_felled_warrior_falls_on_its_steps_frame_from_the_blow_that_felled_it() {
+    use sapphire_gameplay::replay::find_script;
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+    let script = find_script("fight-back").expect("listed");
+    let felled = (0..4000).find_map(|_| {
+        let actions = script.actions(sim.tick(), &cast);
+        sim.step(&actions);
+        scene.follow_simulation(&sim, &cast);
+        sim.actor(cast[1]).filter(|warrior| warrior.fighter.is_defeated())
+    });
+    let felled = felled.expect("the script beats it");
+    let arena = scene.show.arena.as_ref().expect("built");
+    let warrior = arena.entity(1);
+    let now = sapphire_stage::anim_graph::time_ticks(felled.clock_now);
+    assert_eq!(arena.hits(1)[0].map(|hit| hit.tick), Some(now), "the step's own blow, and heard already");
+    assert!(!scene.show.falls.holds(warrior));
+    scene.animate_fighters(&table, &table, 1.0);
+    assert!(scene.show.falls.holds(warrior), "on the step's own frame");
+}
+
 /// Neither of the simulation's own pair falls, whatever asks: they show the body the fixed step solved.
 /// The same warrior falls once it is posed by its graph.
 #[test]

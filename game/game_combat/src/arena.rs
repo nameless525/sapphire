@@ -1348,6 +1348,11 @@ impl ArenaActors {
         Some(time_ticks(view.clock_now) - (1.0 - alpha) * duration_ticks(view.clock_delta))
     }
 
+    /// The run last followed and its tick then, if one was.
+    pub(crate) fn followed_run(&self) -> Option<(RunKey, u64)> {
+        self.followed_run
+    }
+
     /// The simulation's tick at the last step followed, if one was.
     pub(crate) fn followed_tick(&self) -> Option<u64> {
         self.followed_run.map(|(_, tick)| tick)

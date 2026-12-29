@@ -83,7 +83,11 @@ fn user_home() -> Option<PathBuf> {
 /// The Rust target triple a package for `target` builds for: the host's, for a desktop, which builds
 /// natively.
 pub(super) fn triple(target: Target) -> String {
-    let arch = std::env::consts::ARCH;
+    triple_on(target, std::env::consts::ARCH)
+}
+
+/// [`triple`] on a host of `arch`.
+pub(super) fn triple_on(target: Target, arch: &str) -> String {
     match target {
         Target::Ios => "aarch64-apple-ios".into(),
         Target::IosSim => "aarch64-apple-ios-sim".into(),
@@ -107,6 +111,15 @@ pub(super) fn triple(target: Target) -> String {
 /// macOS' keeps Clang from fusing C's arithmetic, which `.cargo/config.toml` says for every other AArch64 target:
 /// there it would also reach the libvorbis that made the committed sounds, and move their bytes.
 pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String, OsString)>> {
+    link_env_for(target, &triple(target), remaps)
+}
+
+/// [`link_env`] for `triple`, which a desktop's host needn't be.
+pub(super) fn link_env_for(
+    target: Target,
+    triple: &str,
+    remaps: &[Remap],
+) -> anyhow::Result<Vec<(String, OsString)>> {
     let mut env: Vec<(String, OsString)> = match target {
         Target::Ios | Target::IosSim | Target::MacOs => {
             vec![("CARGO_PROFILE_SHIPPING_STRIP".into(), "symbols".into())]
@@ -119,10 +132,9 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
     let mut rustflags = Vec::new();
     let mut cflags = Vec::new();
     let msvc = target == Target::Windows;
-    let triple = triple(target);
     if msvc {
         rustflags.push("-Ctarget-feature=+crt-static".to_owned());
-        cflags.extend(jump_tables(&triple).map(str::to_owned));
+        cflags.extend(jump_tables(triple).map(str::to_owned));
     }
     for remap in remaps {
         let local = remap.local.to_str().with_context(|| format!("{} isn't UTF-8", remap.local.display()))?;

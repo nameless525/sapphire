@@ -148,3 +148,24 @@ impl Posing {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use super::*;
+
+    /// Nobody has two lines. A second is caught in a debug build and refused in any, and the first stands as it was.
+    #[test]
+    fn a_character_listed_twice_keeps_its_first_line() {
+        let entity = World::new().spawn_empty().id();
+        let first = Listed { pace: AnimPace::FULL, ..Listed::standing(entity, Mat4::IDENTITY) };
+        let second = Listed::standing(entity, Mat4::from_translation(Vec3::X));
+        let mut list = List::default();
+        list.add(first);
+        let caught = catch_unwind(AssertUnwindSafe(|| list.add(second))).is_err();
+        assert_eq!(caught, cfg!(debug_assertions));
+        let lines: Vec<_> = list.0.iter().map(|line| (line.entity, line.root, line.pace)).collect();
+        assert_eq!(lines, [(entity, first.root, first.pace)]);
+    }
+}

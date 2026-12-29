@@ -246,6 +246,7 @@ cargo test-fast                                           # unit and integration
 cargo test --workspace --locked                           # what CI runs
 cargo clippy --workspace --all-targets -- -D warnings
 cargo xtask check-layers                                  # crate layering, xtask/layers.toml
+cargo xtask check-wgsl                                    # M7's shader rules; check-wgsl-const for a half fma naga folds
 cargo deny check
 cargo xtask content --cook desktop                        # cook content/ into target/content/
 cargo xtask content-check                                 # what's wrong with content/, by document and field

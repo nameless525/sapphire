@@ -23,8 +23,8 @@ import uuid
 from pathlib import Path
 
 from pose import (
-    QI, add, between_frames, cross, dot, forearm_twist, frame, from_basis, length, lerp, mul, norm, qaxis,
-    qinv, qmul, qnorm, qrot, reach_chain, reject, sub, to_euler, turn, weight,
+    QI, add, angle_between, between_frames, cross, dot, forearm_twist, frame, from_basis, length, lerp, mul, norm, qaxis,
+    qinv, qmul, qnorm, qrot, reach_chain, reject, slerp, sub, to_euler, turn, weight,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -180,6 +180,8 @@ DEFAULTS = {
     # The left hand: on the weapon this far from the right's slot, or free at `reach` in model space.
     'hold': None,
     'reach': None,
+    # How many ticks the left hand takes to let go of the weapon, or to take hold of it: at once if none.
+    'grasp': 0,
     'elbow_l': (0.4, -1.0, -0.4),
 }
 VECTORS = {'aim', 'roll', 'elbow', 'elbow_l'}
@@ -245,7 +247,13 @@ def at_tick(keys, tick):
     for a, b in zip(keys, keys[1:]):
         if a['tick'] <= tick <= b['tick']:
             u = (tick - a['tick']) / (b['tick'] - a['tick'])
-            return blend(a, b, weight(b['ease'], u))
+            key = blend(a, b, weight(b['ease'], u))
+            if key['hold'] is None and a['hold'] is not b['hold']:
+                # Between a key that holds the weapon and one that doesn't.
+                shaft, since = (b['hold'], b['tick'] - tick) if a['hold'] is None else (a['hold'], tick - a['tick'])
+                if since < b['grasp']:
+                    key['leaves'] = (shaft, weight('Smooth', since / b['grasp']))
+            return key
     return dict(keys[-1])
 
 
@@ -277,8 +285,25 @@ def solve(rig, key):
             miss = max(miss, hold(pose, 'Left', left_grip(pose, key), key['aim'], key['roll'], key['elbow_l'],
                                   key['twist_l'], key['slant_l']))
     if key['reach'] is not None and key['hold'] is None:
-        miss = max(miss, pose.chain('Arm', 'Left', key['reach'], key['elbow_l'], qrot(pose.rot['Chest'], (0, -.8, -.4))))
-        pose.set_world('LeftHand', pose.rot['LeftLowerArm'])
+        elbow, fallback = key['elbow_l'], qrot(pose.rot['Chest'], (0, -.8, -.4))
+        if 'leaves' in key:
+            shaft, share = key['leaves']
+            grip = left_grip(pose, dict(key, hold=shaft))
+            hold(pose, 'Left', grip, key['aim'], key['roll'], elbow, key['twist_l'], key['slant_l'])
+            place, hand = pose.pos['LeftHand'], pose.rot['LeftHand']
+            pose.chain('Arm', 'Left', place, elbow, fallback)
+            turned = slerp(qmul(qinv(pose.rot['LeftLowerArm']), hand), QI, share)
+            # The hand swings about the shoulder, as a straight way could take it through the chest.
+            shoulder = pose.pos['LeftUpperArm']
+            start, end = sub(place, shoulder), sub(key['reach'], shoulder)
+            swing = qaxis(norm(cross(start, end)), angle_between(start, end) * share)
+            out = length(start) + (length(end) - length(start)) * share
+            reach = add(shoulder, mul(qrot(swing, norm(start)), out))
+            miss = max(miss, pose.chain('Arm', 'Left', reach, elbow, fallback))
+            turn_forearm(pose, 'Left', qnorm(qmul(pose.rot['LeftLowerArm'], turned)))
+        else:
+            miss = max(miss, pose.chain('Arm', 'Left', key['reach'], elbow, fallback))
+            pose.set_world('LeftHand', pose.rot['LeftLowerArm'])
     return pose, miss
 
 
@@ -469,9 +494,11 @@ def authored_ticks(clip):
 
 def sample(rig, clip):
     keys = keys_of(rig, clip.keys)
-    ticks = sorted(authored_ticks(clip) | set(range(0, keys[-1]['tick'] + 1, clip.step)))
+    ticks = authored_ticks(clip) | set(range(0, keys[-1]['tick'] + 1, clip.step))
+    # Every tick a hand takes to let go or take hold.
+    ticks |= {tick for tick in range(keys[-1]['tick']) if 'leaves' in at_tick(keys, tick)}
     samples = []
-    for tick in ticks:
+    for tick in sorted(ticks):
         key = at_tick(keys, tick)
         pose, miss = solve(rig, key)
         samples.append((tick, key, pose, miss))

@@ -192,6 +192,25 @@ class FigureClipTests(unittest.TestCase):
         self.assertEqual((taking['hold'], taking['reach']), (None, (0.4, 1.0, 0.1)))
         self.assertEqual(fp.blend(free, holding, 1.0)['hold'], 0.3)
 
+    def test_a_hand_takes_the_ticks_its_grasp_asks_to_let_go_and_to_take_hold(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        free = dict(hold=None, reach=(0.36, 1.0, 0.16))
+        for grasp, quickest in ((0, 0.4), (4, 0.2)):
+            keys = fp.keys_of(rig, [lancer.at(0, lancer.STANCE, grasp=grasp), lancer.at(12, **free),
+                                    lancer.at(24, lancer.STANCE, grasp=grasp)])
+            places = [fp.solve(rig, fp.at_tick(keys, tick))[0].pos['LeftHand'] for tick in range(25)]
+            steps = [fp.length(fp.sub(b, a)) for a, b in zip(places, places[1:])]
+            if grasp:
+                self.assertLess(max(steps), quickest)
+                # In and out: slower as it leaves and as it arrives.
+                self.assertLess(max(steps[0], steps[3]), min(steps[1:3]))
+                self.assertLess(max(steps[20], steps[23]), min(steps[21:23]))
+            else:
+                self.assertGreater(max(steps), quickest)
+            for a, b in ((0, 24), (6, 12)):
+                self.assertLess(fp.length(fp.sub(places[a], places[b])), 1e-6)
+
 
 if __name__ == '__main__':
     unittest.main()

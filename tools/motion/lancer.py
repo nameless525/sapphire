@@ -29,6 +29,7 @@ STANCE = dict(
     grip=(-0.08, 0.95, 0.06), aim=norm((0.02, -0.14, 1.0)), roll=(0.0, 1.0, 0.0),
     twist=135.0, twist_l=230.0, slant=35.0, slant_l=35.0,
     elbow=(-0.4, -0.6, -0.7), hold=0.37, elbow_l=(0.35, -0.83, -0.4),
+    grasp=4,
 )
 
 
@@ -170,7 +171,7 @@ LYING = dict(
     hips=(0.0, -0.66, -0.55), pelvis=(-82.0, 0.0, 0.0), spine=(-4.0, 0.0, 0.0), chest=(-4.0, 0.0, 0.0),
     head=(18.0, 10.0, 0.0), knees=(0.0, 0.0),
     grip=(-0.36, 0.09, -0.62), aim=norm((0.1, 0.0, 1.0)), roll=(0.0, 1.0, 0.0),
-    twist=60.0, slant=0.0, elbow=(-0.8, 0.4, 0.45), twist_l=180.0, slant_l=35.0,
+    twist=60.0, slant=0.0, elbow=(-0.8, 0.4, 0.45), twist_l=180.0, slant_l=35.0, grasp=4,
     hold=None, reach=(0.36, 0.09, -0.62), elbow_l=(1.0, 0.0, 0.0),
 )
 # Where a lying figure's feet are, from its root: its legs out straight from the hips, toes up.

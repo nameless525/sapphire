@@ -592,6 +592,7 @@ impl PhysicsWorld {
     /// solver is given the fields that differ, and what sleeps near them wakes. Refused, changing nothing, if it's another
     /// world's copy.
     pub fn retake_statics(&mut self, copy: &Self) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         let (now, then) = (&self.statics.entries, &copy.statics.entries);
         let same = |(a, b): (&StaticEntry, &StaticEntry)| a.id == b.id && a.memberships == b.memberships;
         if now.len() != then.len() || !now.iter().zip(then).all(same) {
@@ -630,6 +631,7 @@ impl PhysicsWorld {
         &mut self,
         fields: Vec<(ColliderId, HeightField)>,
     ) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         if fields.is_empty() {
             return Ok(());
         }

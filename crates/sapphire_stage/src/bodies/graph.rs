@@ -34,7 +34,15 @@ use crate::anim_levels::{AnimPace, LevelState};
 use crate::animate::{SpringKey, SpringView};
 use crate::ik::IkDriver;
 use crate::lookdev::FigureJoints;
+use crate::ragdolls::PosedAt;
 use crate::scene::Figure;
+
+/// A pose a character no longer has, with its time and its place: `None` for none since it last jumped.
+#[derive(Clone, Debug)]
+pub(super) struct PoseBefore {
+    pub(super) locals: Vec<sapphire_anim::Transform>,
+    pub(super) at: Option<PosedAt>,
+}
 
 /// A character playing a graph, with its springs, IK and face. Its player is private to [`bodies`](super): what
 /// moves it goes through a method that says what for.
@@ -60,8 +68,10 @@ pub struct GraphDriver {
     /// Its expressions, over the morph weights its pose makes (M5 C5): `None` for a character with no
     /// presets. What owns the character drives it ([`Self::face_mut`]); idle, it changes nothing.
     pub(super) face: Option<FaceLayer>,
-    /// Whether its graph has made a pose yet.
-    pub(super) posed: bool,
+    /// When its graph last made a pose, and where it stood: `None` until it has.
+    pub(super) posed: Option<PosedAt>,
+    /// The pose before that one: what a drop takes the character's motion from.
+    pub(super) before: PoseBefore,
     /// The playable kind it poses, when it was made for one ([`Self::for_kind`]).
     kind: Option<AssetId>,
     /// Its animation level and what it remembers of it (M5 C1): full unless a crowd's frame thins it.
@@ -86,6 +96,7 @@ impl GraphDriver {
     }
 
     pub fn new(player: GraphPlayer, joints: FigureJoints) -> Self {
+        let locals = player.pose().rest().to_vec();
         Self {
             player,
             joints,
@@ -99,7 +110,8 @@ impl GraphDriver {
             suspended_defeat: None,
             authored_head_look: None,
             face: None,
-            posed: false,
+            posed: None,
+            before: PoseBefore { locals, at: None },
             kind: None,
             level: LevelState::default(),
             grounded: true,
@@ -231,7 +243,7 @@ impl GraphDriver {
     /// The joint `joint` in the character's space, as its pose has it now: where a part worn on it sits
     /// (M6 W19b). `None` for a joint its skeleton lacks, and before its graph has made a pose.
     pub(super) fn joint(&self, joint: usize) -> Option<Mat4> {
-        let model = self.player.pose().model().get(joint).filter(|_| self.posed)?;
+        let model = self.player.pose().model().get(joint).filter(|_| self.posed.is_some())?;
         Some(Mat4::from(*model))
     }
 

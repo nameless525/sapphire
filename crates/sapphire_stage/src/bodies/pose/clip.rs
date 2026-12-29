@@ -16,7 +16,7 @@ use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::list::{Listed, SpringTurn};
 use crate::bodies::read::Outcome;
 use crate::extract::RenderTransform;
-use crate::ragdolls::RagdollDriver;
+use crate::ragdolls::{PosedAt, RagdollDriver};
 
 /// The frame of one character that plays a clip: its player and everything that follows the skeleton.
 pub(crate) struct ClipEvaluation<'a> {
@@ -81,13 +81,23 @@ impl<'a> ClipEvaluation<'a> {
         let was_held = player.ragdoll_holds();
         let mut position = self.position;
         let drawn = player.drawn.map(|(position, _)| f32::from_bits(position));
+        // A drop asked for waits for somewhere to fall from.
+        let falls = player.ragdoll.as_ref().is_some_and(RagdollDriver::waits);
+        let fall_from = position.or(drawn).filter(|_| falls);
+        if let Some(at) = fall_from {
+            player.pose.sample(clip, at);
+            player.keep_motion(clip, at, (self.ticks, &self.listed.root));
+        }
         // A new drop inherits this sample's travel, which the list has already. Once it starts, the fall's in control.
-        if let Some(ragdoll) = player.ragdoll.as_mut().filter(|ragdoll| ragdoll.is_due(&self.listed.root)) {
+        let due = |ragdoll: &&mut RagdollDriver| {
+            ragdoll.is_due(&self.listed.root) && (fall_from.is_some() || !falls)
+        };
+        if let Some(ragdoll) = player.ragdoll.as_mut().filter(due) {
             let started = Stopwatch::start();
-            let (wrote, work) = ragdoll.frame(
+            let posed = (fall_from.is_some(), None);
+            let (wrote, work) = ragdoll.frame_posed(
                 &mut player.pose,
-                clip,
-                self.position.or(drawn),
+                posed,
                 self.ticks,
                 &self.listed.root,
                 self.ragdoll_quality,
@@ -109,9 +119,7 @@ impl<'a> ClipEvaluation<'a> {
             }
         }
         let root = self.listed.root;
-        if let Some(ragdoll) = player.ragdoll.as_mut() {
-            ragdoll.note_place(self.ticks, &root);
-        }
+        player.stood = Some(PosedAt { ticks: self.ticks, root });
         if let Some(position) = position.filter(|_| !held) {
             pose = PoseChange::Joints;
             player.pose.sample(clip, position);

@@ -217,7 +217,7 @@ impl FightShow {
         let burst = falls.take_burst(arena.followed_tick());
         let fixed = fixed_fighters.each_ref().map(Option::is_some);
         let slots = scene.ragdoll_slots_mut();
-        let burst_starts = falls.ask_all(arena, fixed, (burst, alpha, held_ticks), slots);
+        let burst_starts = falls.ask_all(arena, fixed, (burst, alpha), slots);
         // Here as well as after the poses, or the stage's own pass would count these as its own.
         let mut stats =
             AnimStats { burst_starts, ragdolls_refused: slots.take_refused(), ..AnimStats::default() };

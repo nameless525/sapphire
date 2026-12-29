@@ -88,7 +88,7 @@ None arrives empty. `sapphire_contact` comes before its first user, because I2, 
   - somewhere to keep each member's `FinishInput` between its pose and its finish, and the jobs that run them, kept from one frame to the next so that they allocate nothing;
   - a word to a fighter's level when settle poses it at another's, or its own next turn is counted from the wrong tick;
   - the body of an impact's pair, which the simulation solves, posed and finished in two calls as well, once such bodies may join (CB2);
-  - a clip's fall that starts from the poses it's given, as a graph's does. Today `RagdollDriver::frame` samples the clip itself, so somebody who left a group and fell would lose what it was drawn with.
+  - the pose a member that leaves and falls was last drawn with, and the one before that, handed to `RagdollDriver::keep_motion`: a clip's own fall moves as its clip did a key before.
 - **Bodies the simulation poses** join no group in M7-A (`JoinError::Fixed`). Only the scenario `arena-fight` has any. CB2 lifts this.
 
 ### 3. A group
@@ -225,7 +225,7 @@ Each step is a pull request of its own. The first four move no picture and no ch
 3. **Frame:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
 4. **Cues:** `from`, `about`, `RunKey`, the tables and tests.
 5. **Props** (D3b's part C): `PropId`, two states, `Ground`, drawn and heard.
-6. **The ragdoll from the body** (D4), and the cook's checks. Falls look different, so their pictures are judged by eye. First comes a fault of today's: a fight's fall takes its joints' speed from the last drawn pose but the time since the step began, so limbs start about twice too fast at 60 frames a second. `keep_before` is to note that frame's time and place too. Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
+6. **The ragdoll from the body** (D4), and the cook's checks. Falls look different, so their pictures are judged by eye. A fall already takes its first speeds from a pose kept with its time and place (`PosedAt`). Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
 7. **The group's three crates,** in the order the plan's edges give:
    1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone.
    2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`.

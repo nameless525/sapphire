@@ -6398,6 +6398,22 @@ mod tests {
             assert_eq!(scene.ecs.world().get::<RenderTransform>(character).expect("transform").0, base);
         }
 
+        /// A frame of `driver`'s ragdoll under a clip: from the start of `starts`, still, for a drop that waits to begin.
+        fn drop_frame(
+            driver: &mut RagdollDriver,
+            pose: &mut CharacterPose,
+            starts: Option<&sapphire_anim::ArchivedClip>,
+            ticks: f64,
+            place: &Mat4,
+            quality: sapphire_ragdoll::RagdollQuality,
+        ) -> (bool, sapphire_ragdoll::RagdollWork) {
+            if let Some(clip) = starts {
+                pose.sample(clip, 0.0);
+                driver.keep_motion(None, |_, _| ());
+            }
+            driver.frame_posed(pose, (starts.is_some(), None), ticks, place, quality)
+        }
+
         /// The test skeleton's hips and spine as a ragdoll of two bodies (M6 A10).
         fn ragdoll(world: Arc<PhysicsWorld>) -> RagdollDriver {
             use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
@@ -6491,13 +6507,13 @@ mod tests {
                 let place = Mat4::from_translation(Vec3::new(-2.0, 0.6 + up, 0.0));
                 driver.ask(throw);
                 assert!(driver.take_slot(&mut slots));
-                driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality);
+                drop_frame(&mut driver, &mut pose, Some(clip), 0.0, &place, quality);
                 assert!(driver.is_active(), "{height}: started");
                 let mut frames = 0_u32;
                 while driver.is_due(&place) {
                     frames += 1;
                     let ticks = f64::from(frames) * frame_ticks;
-                    driver.frame(&mut pose, clip, None, ticks, &place, quality);
+                    drop_frame(&mut driver, &mut pose, None, ticks, &place, quality);
                     assert!(frames < 15 * 8, "{height}: never slept");
                     let above = driver.ragdoll().clearance(&surface);
                     assert!(above > -0.035, "{height}: {above} m under the terrain at frame {frames}");
@@ -6534,6 +6550,97 @@ mod tests {
             let [still, after] = launch(false);
             assert!((at - still - 0.45).abs() < 0.001, "nine ticks of root travel");
             assert!((next - after - (at - still) - 0.05).abs() < 0.005, "another tick in flight");
+        }
+
+        /// Poses a clip's character `ticks` in, where its owner stands it and not its clip.
+        fn run_owned(
+            scene: &mut Scene,
+            entity: Entity,
+            clip: &sapphire_anim::ArchivedClip,
+            ticks: f64,
+            root: Mat4,
+        ) {
+            use crate::bodies::{ClipEvaluation, Drawn, Listed, SpringTurn};
+            let world = scene.ecs.world_mut();
+            let mut query = world.query::<(
+                &mut ClipPlayer,
+                &mut RenderPose,
+                &mut Figure,
+                &mut CharacterLightRig,
+                &mut RenderTransform,
+            )>();
+            let (mut player, render, figure, rig, transform) = query.get_mut(world, entity).unwrap();
+            if let Some(fall) = player.ragdoll_mut() {
+                fall.take_slot(&mut scene.ragdoll_slots);
+            }
+            let turn = SpringTurn { run: false, floor: false, wind: Vec3::ZERO };
+            let frame = (Some((ticks % 60.0) as f32), ticks, turn);
+            let (drawn, listed) = (Drawn::new(render, figure, rig), Listed::standing(entity, root));
+            let quality = sapphire_ragdoll::RagdollQuality::MOBILE_LOW;
+            ClipEvaluation::new(player, drawn, transform, listed, frame, quality).run(clip);
+        }
+
+        /// A clip's drop sets off as fast at any frame rate, turning and travelling as its clip did: a key's motion over
+        /// a key's time. So does one its owner moves, by that travel alone, whatever root its clip has.
+        #[test]
+        fn a_drop_sets_off_as_fast_at_any_frame_rate() {
+            use crate::ragdolls::RagdollThrow;
+            let bytes = clip().to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            let sets_off = |lengths: &[f64], moved: Option<bool>| {
+                let mut scene = stage();
+                let driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                scene.play_clip(player().with_root_motion(moved != Some(false)).with_ragdoll(driver));
+                let entity = scene.character;
+                let (mut at, mut steps, mut asked) = (0.0_f64, 0, false);
+                let (mut first, mut last) = (None, None);
+                for length in lengths.iter().cycle() {
+                    at += length;
+                    while f64::from(steps) < at.floor() + 1.0 {
+                        scene.step();
+                        steps += 1;
+                    }
+                    let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
+                    if at >= 20.0 && !std::mem::replace(&mut asked, true) {
+                        player.ragdoll_mut().unwrap().ask(RagdollThrow::default());
+                    }
+                    if moved.is_some() {
+                        // Its owner has it at 4 m/s the other way.
+                        let place = Mat4::from_translation(Vec3::Z * (at / -15.0) as f32);
+                        run_owned(&mut scene, entity, clip, at, place);
+                    } else {
+                        scene.animate_clip(Some((clip, 0)), at.fract() as f32);
+                    }
+                    let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
+                    let fall = player.ragdoll_mut().unwrap();
+                    if !fall.is_active() {
+                        continue;
+                    }
+                    let bodies: Vec<Vec3> = fall.ragdoll().bodies().map(|(place, _)| place).collect();
+                    let (from, _) = first.get_or_insert_with(|| (at, bodies.clone()));
+                    if at - *from > 8.5 {
+                        break;
+                    }
+                    last = Some((at, bodies));
+                }
+                let ((from, first), (to, last)) = (first.unwrap(), last.unwrap());
+                let seconds = ((to - from) / 60.0) as f32;
+                let along = Vec3::new(1.0, 0.0, 1.0);
+                let speeds = first.iter().zip(&last).map(|(from, to)| (*to - *from) / seconds * along);
+                speeds.collect::<Vec<Vec3>>()
+            };
+            for moved in [None, Some(false), Some(true)] {
+                let even = sets_off(&[1.0], moved);
+                let goes_on =
+                    |speed: &Vec3| if moved.is_some() { (speed.z + 4.0).abs() < 0.3 } else { speed.z > 2.0 };
+                assert!(even.iter().all(goes_on), "moved {moved:?}, it goes on: {even:?}");
+                for lengths in [&[4.0][..], &[2.0], &[60.0 / 144.0], &[0.4, 1.3, 2.1, 0.7, 3.2]] {
+                    for (speed, even) in sets_off(lengths, moved).iter().zip(&even) {
+                        let off = speed.distance(*even) / even.length();
+                        assert!(off < 0.03, "{lengths:?}, moved {moved:?}: {speed} for {even}");
+                    }
+                }
+            }
         }
 
         #[test]
@@ -6619,13 +6726,13 @@ mod tests {
                 (ragdoll(empty.clone()), RagdollSlots::new(1), skeleton_pose_rest());
             driver.ask(RagdollThrow::default());
             assert!(driver.take_slot(&mut slots));
-            driver.frame(&mut pose, clip, Some(0.0), 0.0, &Mat4::IDENTITY, quality);
+            drop_frame(&mut driver, &mut pose, Some(clip), 0.0, &Mat4::IDENTITY, quality);
             assert_eq!((driver.is_active(), slots.held()), (true, 1));
             let mut frames = 0_u32;
             while driver.is_active() {
                 frames += 1;
                 let ticks = f64::from(frames) * frame_ticks;
-                driver.frame(&mut pose, clip, None, ticks, &Mat4::IDENTITY, quality);
+                drop_frame(&mut driver, &mut pose, None, ticks, &Mat4::IDENTITY, quality);
                 assert!(frames <= 30 * 4, "never ended");
             }
             let seconds = frames as f32 / 30.0;
@@ -6637,9 +6744,10 @@ mod tests {
             let nowhere = Mat4::from_translation(Vec3::NAN);
             driver.ask(RagdollThrow::default());
             assert!(driver.take_slot(&mut slots));
-            driver.frame(&mut pose, clip, Some(0.0), 0.0, &nowhere, quality);
+            drop_frame(&mut driver, &mut pose, Some(clip), 0.0, &nowhere, quality);
             assert!(driver.is_active());
-            let (wrote, work) = driver.frame(&mut pose, clip, None, frame_ticks, &Mat4::IDENTITY, quality);
+            let (wrote, work) =
+                drop_frame(&mut driver, &mut pose, None, frame_ticks, &Mat4::IDENTITY, quality);
             assert!(!wrote && !work.stepped, "{work:?}");
             assert_eq!((driver.is_active(), slots.held(), driver.take_lost()), (false, 0, true));
         }
@@ -6659,12 +6767,12 @@ mod tests {
             let place = Mat4::IDENTITY;
             driver.ask(RagdollThrow::default());
             assert!(driver.take_slot(&mut slots));
-            driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality);
+            drop_frame(&mut driver, &mut pose, Some(clip), 0.0, &place, quality);
             let mut frames = 0_u32;
             while driver.is_due(&place) {
                 frames += 1;
                 let ticks = f64::from(frames) * frame_ticks;
-                driver.frame(&mut pose, clip, None, ticks, &place, quality);
+                drop_frame(&mut driver, &mut pose, None, ticks, &place, quality);
                 assert!(frames < 30 * 8, "never slept");
             }
             assert!(driver.is_active() && driver.ragdoll().is_asleep());
@@ -6672,7 +6780,7 @@ mod tests {
             assert!(driver.is_due(&moved), "due once the character moved");
             let root = pose.locals()[0].translation;
             let ticks = f64::from(frames + 1) * frame_ticks;
-            let (wrote, work) = driver.frame(&mut pose, clip, None, ticks, &moved, quality);
+            let (wrote, work) = drop_frame(&mut driver, &mut pose, None, ticks, &moved, quality);
             assert!(wrote && !work.stepped, "{work:?}");
             assert!((pose.locals()[0].translation - root).length() > 0.5, "placed against the new transform");
             assert!(!driver.is_due(&moved), "then not again");

@@ -1,0 +1,21 @@
+(
+    type: "sapphire::assets::PhysiqueOverride",
+    version: 1,
+    data: (
+        skin: (
+            // The tabard and its tails hang off the hips and thighs, the collar and pauldrons stand off the neck and
+            // arms, the hat stands off the head, and region 5 is what glows on it.
+            regions: [5],
+            within: {
+                Pelvis: 0.14,
+                Chest: 0.17,
+                Neck: 0.07,
+                Head: 0.1,
+                LeftUpperArm: 0.085,
+                LeftForearm: 0.08,
+                LeftThigh: 0.1,
+                LeftShin: 0.08,
+            },
+        ),
+    ),
+)

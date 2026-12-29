@@ -8,8 +8,12 @@
 //!
 //! The directions are for a body that rests in a T-pose or an A-pose facing +Z, as every humanoid here does.
 
+use std::collections::BTreeMap;
+
 use glam::DVec3;
-use sapphire_assets::physique::{ANCHORS, ProxyId, SegmentId, anchor_named};
+use sapphire_assets::physique::{
+    ANCHORS, AnchorOverride, PhysiqueOverride, ProxyId, SegmentId, anchor_named, on_either_side,
+};
 
 use super::fit::{Capsule, PROXIES, fitted_to, mirror, nearest};
 use super::rig::{Body, along};
@@ -24,6 +28,8 @@ pub enum Found {
     Nearest,
     /// Its segments have no skin, so it's on its capsule.
     Capsule,
+    /// The document says where it is.
+    Set,
 }
 
 /// A place on the skin, in the model's space at rest.
@@ -123,6 +129,40 @@ pub fn aimed(
         .collect();
     all.retain(|(at, ..)| at.is_finite());
     all
+}
+
+/// Sets what the document says of its anchors in `places`.
+pub fn set(places: &mut [Place], document: &PhysiqueOverride, capsules: &[Capsule; PROXIES], middle: f64) {
+    let named = |(name, anchor): (&String, &AnchorOverride)| Some((anchor_named(name)?, *anchor));
+    let wanted: BTreeMap<u8, AnchorOverride> = document.anchors.iter().filter_map(named).collect();
+    for (number, place) in (0..).zip(places) {
+        let name = ANCHORS[usize::from(number)];
+        let other = if name.ends_with("_l") {
+            number + 1
+        } else if name.ends_with("_r") {
+            number - 1
+        } else {
+            number
+        };
+        let Some((anchor, mirrored)) = on_either_side(&wanted, number, other, document.asymmetric) else {
+            continue;
+        };
+        let vector = |v: [f32; 3], x: f64| {
+            let v = glam::Vec3::from(v).as_dvec3();
+            if mirrored { mirror(v, x) } else { v }
+        };
+        if let Some(point) = anchor.point {
+            place.point = vector(point, middle);
+            place.offset = capsules[place.proxy.index()].distance(place.point);
+            (place.found, place.apart) = (Found::Set, 0.0);
+        }
+        if let Some(normal) = anchor.normal {
+            place.normal = vector(normal, 0.0).normalize();
+        }
+        let tangent = anchor.tangent.map_or(place.tangent, |tangent| vector(tangent, 0.0));
+        place.tangent = across(tangent, place.normal);
+        place.radius = anchor.radius.map_or(place.radius, f64::from);
+    }
 }
 
 /// `v` made a unit vector at right angles to the unit `normal`, or any such vector where `v` runs along it.

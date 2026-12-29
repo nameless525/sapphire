@@ -3,7 +3,7 @@
 use glam::{DMat4, DVec3};
 use sapphire_assets::clip::ArchivedClip;
 use sapphire_assets::mesh::{Lod, SkinBind, Submesh, Vertex};
-use sapphire_assets::physique::{ProxyId, SegmentId};
+use sapphire_assets::physique::{PhysiqueOverride, ProxyId, SegmentId};
 use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::Skeleton;
@@ -12,7 +12,7 @@ use sapphire_serialize::cooked::AlignedVec;
 
 use super::fit::{Capsule, PROXIES, ratios};
 use super::rig::{Body, Frame, Moves, rest_frames, tests};
-use super::{Made, Source, make};
+use super::{Made, MakeError, Source, make};
 use crate::mesh::{ImportedMesh, ImportedSkin, SkinWeights};
 use crate::test_util::material;
 
@@ -129,6 +129,16 @@ pub(super) fn figure_of(shape: Shape) -> Figure {
 impl Figure {
     /// Its body profile with the clips `clips`, the segments `locked` set by its ragdoll's document.
     pub fn make(&self, locked: &[SegmentId], clips: &[&ArchivedClip]) -> Made {
+        self.try_make(locked, clips, &PhysiqueOverride::default()).expect("a body")
+    }
+
+    /// [`Self::make`] with a body document.
+    pub fn try_make(
+        &self,
+        locked: &[SegmentId],
+        clips: &[&ArchivedClip],
+        document: &PhysiqueOverride,
+    ) -> Result<Made, MakeError> {
         make(&Source {
             rig: RIG,
             skeleton: Skeleton::read(&self.skeleton).expect("reads"),
@@ -137,8 +147,8 @@ impl Figure {
             locked,
             mesh: &self.mesh,
             clips,
+            document,
         })
-        .expect("a body")
     }
 
     /// Adds the surface of `capsule` in slot `slot`, all on `segment`.

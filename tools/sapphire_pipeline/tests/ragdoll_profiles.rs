@@ -718,7 +718,7 @@ fn a_document_beside_a_source_with_no_profile_of_its_own_is_refused() {
 }
 
 /// A cached cook rewrites the warrior's profile when its document changes (cooked, or from the cache when it is
-/// one cooked before), and nothing else; and when its sidecar's humanoid map changes, along with what that
+/// one cooked before), the body profile that takes its masses from it (M7 I2), and nothing else; and when its sidecar's humanoid map changes, along with what that
 /// sidecar's settings key (printed).
 #[test]
 fn a_cached_cook_recooks_the_profile_when_its_document_or_map_changes() {
@@ -749,10 +749,11 @@ fn a_cached_cook_recooks_the_profile_when_its_document_or_map_changes() {
         "(type: \"sapphire::assets::RagdollOverride\", version: 1, data: (bodies: { Head: (mass: 6.0) }))",
     )
     .unwrap();
-    assert_eq!(cooked("a document"), ["warrior.sragdoll"], "its document is the profile's alone");
+    let both = ["warrior.sphysique", "warrior.sragdoll"];
+    assert_eq!(cooked("a document"), both, "its document is the profile's alone, and the body's through it");
     assert_ne!(profile(), plain);
     fs::remove_file(&document).unwrap();
-    assert_eq!(cooked("no document"), ["warrior.sragdoll"]);
+    assert_eq!(cooked("no document"), both);
     assert_eq!(profile(), plain, "back to the generator's");
 
     let sidecar = sidecar_path(&tree.0.join("warrior.glb"));
@@ -804,8 +805,14 @@ fn a_none_warns_on_every_cook_cached_or_not() {
         assert!(warning.contains("maps leftFoot and leftToes to joint "), "{status:?}: {warning}");
         let bytes = aligned(&fs::read(&profile.output).unwrap());
         assert!(CookedRagdoll::read(&bytes).unwrap().bodies.is_empty(), "{status:?}: the cook's none");
-        let others: Vec<_> = report.assets.iter().filter(|asset| asset.warning.is_some()).collect();
-        assert_eq!(others.len(), 1, "{status:?}: the profile's alone");
+        let warned: Vec<_> = report
+            .assets
+            .iter()
+            .filter(|asset| asset.warning.is_some())
+            .map(|asset| asset.output.extension().unwrap().to_str().unwrap())
+            .collect();
+        // The map makes no body profile either (M7 I2).
+        assert_eq!(warned, ["sragdoll", "sphysique"], "{status:?}: no other");
     }
 }
 

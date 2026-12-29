@@ -21,13 +21,31 @@
 //! the skeleton rests, or its fixed frame, and every point, axis and turn here is in its segment's unless it
 //! says otherwise. Quaternions are `[x, y, z, w]`.
 //!
+//! **A body document** ([`PhysiqueOverride`], `<name>.body.ron` beside the mesh's source) says what the cook can't
+//! see: which of the mesh is a skirt or a pack, and what of the result to set by hand.
+//!
+//! ```ron
+//! (
+//!     type: "sapphire::assets::PhysiqueOverride",
+//!     version: 1,
+//!     data: (
+//!         // Her skirt hangs off her hips and thighs, and region 3 is its frill.
+//!         skin: (within: {Pelvis: 0.15, LeftThigh: 0.09}, regions: [3]),
+//!         soft: {Abdomen: 0.02},
+//!         limits: {Head: SwingTwist(swing: (-30.0, 40.0, -30.0, 30.0), twist: (-60.0, 60.0))},
+//!     ),
+//! )
+//! ```
+//!
 //! A profile with no segments is the cook's "none", as an empty ragdoll is: the skeleton's map can't make one,
 //! and a cook warning says why. Nothing at run time reads a profile yet.
 
+use std::collections::BTreeMap;
+
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
-use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::{self, AlignedVec, CookedError};
+use sapphire_serialize::{AssetId, DocumentError};
 use serde::{Deserialize, Serialize};
 
 use crate::skeleton::{ArchivedSkeleton, NO_PARENT};
@@ -36,6 +54,8 @@ use crate::skeleton::{ArchivedSkeleton, NO_PARENT};
 pub const PHYSIQUE_EXTENSION: &str = "sphysique";
 /// The sub-asset of a mesh a body profile is, whose ID derives from this and the mesh's.
 pub const PHYSIQUE_SUB_ASSET: &str = "physique";
+/// What a mesh's body document's file name ends with, after the source's own up to its first dot.
+pub const PHYSIQUE_DOCUMENT_EXTENSION: &str = "body.ron";
 /// The most [`Physique::soft`] regions.
 pub const MAX_SOFT_REGIONS: usize = 16;
 /// The most [`Physique::self_pairs`]. The cook's list is this long already.
@@ -482,6 +502,12 @@ pub enum PhysiqueAssetError {
     /// A good profile, worn by a skeleton it wasn't cooked on.
     #[error("the body profile isn't this skeleton's: {0}")]
     OtherRig(String),
+    /// Boxed: RON's errors are large.
+    #[error(transparent)]
+    Document(Box<DocumentError>),
+    /// What's wrong with a body document, and where in it: `skin.within.LeftThigh`.
+    #[error("`{field}`: {problem}")]
+    Invalid { field: String, problem: String },
 }
 
 impl Physique {
@@ -809,6 +835,210 @@ impl Physique {
     }
 }
 
+/// A mesh's body document, `<name>.body.ron` beside its source: what its author says of its body that the cook
+/// can't see. It changes that mesh's profile alone. Lengths are in metres, and points and directions in the model's
+/// space as its skeleton rests.
+///
+/// What it says of one side stands for both, unless it says something of the other side too or the body is
+/// [`asymmetric`](Self::asymmetric). Limits aren't mirrored: a joint's are its own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TypePath)]
+#[type_path = "sapphire::assets"]
+#[serde(deny_unknown_fields, default)]
+pub struct PhysiqueOverride {
+    /// Its left and right differ: each is fitted to its own skin, where otherwise the two mirror each other.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asymmetric: bool,
+    /// What of the mesh isn't the body.
+    #[serde(skip_serializing_if = "is_default")]
+    pub skin: SkinOverride,
+    /// Capsules to take as they stand here, not fitted.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub proxies: BTreeMap<ProxyId, ProxyOverride>,
+    /// Standard anchors, by the names in [`ANCHORS`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub anchors: BTreeMap<String, AnchorOverride>,
+    /// How far a proxy's flesh can be pressed in: 0 for not at all.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub soft: BTreeMap<ProxyId, f32>,
+    /// Joint limits, which no clip then widens.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub limits: BTreeMap<SegmentId, LimitOverride>,
+}
+
+impl Versioned for PhysiqueOverride {
+    /// 1: M7 I2.
+    const VERSION: u32 = 1;
+}
+
+/// What a fit leaves out besides hair, eyes and the inside of a mouth: a skirt, a cape, a pack.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SkinOverride {
+    /// Material slots, by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<String>,
+    /// Material regions, by number.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<u8>,
+    /// How far from the bone a segment's own skin reaches. What it moves past that hangs on it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub within: BTreeMap<SegmentId, f32>,
+}
+
+/// A capsule by hand.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyOverride {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub radius_a: f32,
+    pub radius_b: f32,
+}
+
+/// What a document sets of an anchor. What it leaves out stays where the cook found it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AnchorOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f32; 3]>,
+    /// Of any length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normal: Option<[f32; 3]>,
+    /// Of any length. The part of it along the normal is dropped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tangent: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+}
+
+/// A joint's bounds in degrees from its [`JointLimit`]'s `reference`, as that has them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum LimitOverride {
+    SwingTwist { swing: [f32; 4], twist: [f32; 2] },
+    Hinge { range: [f32; 2] },
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+impl PhysiqueOverride {
+    /// Reads a document and checks what it can say by itself.
+    pub fn parse(text: &str) -> Result<Self, PhysiqueAssetError> {
+        let document: Self = sapphire_serialize::from_ron(text)
+            .map_err(|error| PhysiqueAssetError::Document(Box::new(error)))?;
+        document.check()?;
+        Ok(document)
+    }
+
+    /// Checks everything that needs nothing outside the document, naming the field.
+    pub fn check(&self) -> Result<(), PhysiqueAssetError> {
+        let above_zero = |field: String, value: f32| {
+            if positive(value) {
+                Ok(())
+            } else {
+                Err(invalid(field, format!("{value} isn't a length above zero")))
+            }
+        };
+        for (segment, within) in &self.skin.within {
+            above_zero(format!("skin.within.{segment:?}"), *within)?;
+        }
+        for (id, proxy) in &self.proxies {
+            let field = format!("proxies.{id:?}");
+            if !(finite(&proxy.a) && finite(&proxy.b)) {
+                return Err(invalid(field, "an end isn't a point"));
+            }
+            for (name, radius) in [("radius_a", proxy.radius_a), ("radius_b", proxy.radius_b)] {
+                if !(radius.is_finite() && radius >= LEAST_RADIUS) {
+                    let problem = format!("{radius} is under the {LEAST_RADIUS} m a body is thick at least");
+                    return Err(invalid(format!("{field}.{name}"), problem));
+                }
+            }
+        }
+        let mut named: BTreeMap<u8, &str> = BTreeMap::new();
+        for (name, anchor) in &self.anchors {
+            let field = format!("anchors.{name}");
+            let Some(number) = anchor_named(name) else {
+                return Err(invalid(field, "a body has no anchor of that name"));
+            };
+            if let Some(other) = named.insert(number, name) {
+                return Err(invalid(field, format!("it is the anchor that {other:?} already sets")));
+            }
+            if *anchor == AnchorOverride::default() {
+                return Err(invalid(field, "it sets nothing: leave the anchor out to keep the cook's"));
+            }
+            if !anchor.point.is_none_or(|point| finite(&point)) {
+                return Err(invalid(format!("{field}.point"), "it isn't a point"));
+            }
+            for (part, way) in [("normal", anchor.normal), ("tangent", anchor.tangent)] {
+                let length = way.map(|way| way.iter().map(|part| part * part).sum::<f32>());
+                if !length.is_none_or(|length| length.is_finite() && length > 1e-6) {
+                    return Err(invalid(format!("{field}.{part}"), "it isn't a direction"));
+                }
+            }
+            if let Some(radius) = anchor.radius {
+                above_zero(format!("{field}.radius"), radius)?;
+            }
+        }
+        for (id, compression) in &self.soft {
+            if !(compression.is_finite() && *compression >= 0.0) {
+                let problem = format!("{compression} isn't a depth, or 0 for none");
+                return Err(invalid(format!("soft.{id:?}"), problem));
+            }
+        }
+        for (id, limit) in &self.limits {
+            let field = format!("limits.{id:?}");
+            if *id == SegmentId::Pelvis {
+                return Err(invalid(field, "the pelvis hangs from nothing"));
+            }
+            let around =
+                |[least, most]: [f32; 2]| (-180.0..=0.0).contains(&least) && (0.0..=180.0).contains(&most);
+            match *limit {
+                LimitOverride::SwingTwist { swing: [a, b, c, d], twist } => {
+                    if !(around([a, b]) && around([c, d])) {
+                        return Err(invalid(
+                            format!("{field}.swing"),
+                            "a swing's two bounds about each axis are -180° to 0° and 0° to 180°",
+                        ));
+                    }
+                    if !around(twist) {
+                        return Err(invalid(
+                            format!("{field}.twist"),
+                            "a twist's bounds are -180° to 0° and 0° to 180°",
+                        ));
+                    }
+                }
+                LimitOverride::Hinge { range: [least, most] } => {
+                    let turn = -180.0..=180.0;
+                    if !(turn.contains(&least) && turn.contains(&most) && least <= most) {
+                        return Err(invalid(
+                            format!("{field}.range"),
+                            "a hinge turns from its first bound to its second, in order, within ±180°",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `document`'s entry for `part`, or the one its other side stands for, and whether it is mirrored.
+pub fn on_either_side<K: Copy + Ord, V>(
+    entries: &BTreeMap<K, V>,
+    part: K,
+    mirror: K,
+    asymmetric: bool,
+) -> Option<(&V, bool)> {
+    let own = entries.get(&part).map(|entry| (entry, false));
+    own.or_else(|| if asymmetric { None } else { entries.get(&mirror).map(|entry| (entry, true)) })
+}
+
+fn invalid(field: impl Into<String>, problem: impl Into<String>) -> PhysiqueAssetError {
+    PhysiqueAssetError::Invalid { field: field.into(), problem: problem.into() }
+}
+
 impl ArchivedPhysique {
     /// It, out of the archive, which bytecheck passed when it was read ([`Physique::read`]).
     #[must_use]
@@ -816,6 +1046,10 @@ impl ArchivedPhysique {
         rkyv::deserialize::<Physique, rkyv::rancor::Error>(self)
             .expect("a checked body profile deserializes: nothing in it can fail")
     }
+}
+
+fn finite(values: &[f32]) -> bool {
+    values.iter().all(|value| value.is_finite())
 }
 
 fn positive(value: f32) -> bool {
@@ -882,6 +1116,85 @@ mod tests {
     use crate::skeleton::{Joint, JointTransform, Skeleton};
 
     const RIG: AssetId = mesh(7);
+
+    const DOCUMENT: &str = r#"(
+        type: "sapphire::assets::PhysiqueOverride",
+        version: 1,
+        data: (
+            asymmetric: true,
+            skin: (slots: ["Cape"], regions: [3], within: {LeftThigh: 0.09}),
+            proxies: {Head: (a: (0.0, 1.5, 0.0), b: (0.0, 1.6, 0.0), radius_a: 0.1, radius_b: 0.09)},
+            anchors: {"palm_l": (normal: (0.0, -2.0, 0.0), radius: 0.03)},
+            soft: {Abdomen: 0.02, UpperChest: 0.0},
+            limits: {
+                Head: SwingTwist(swing: (-30.0, 40.0, -30.0, 30.0), twist: (-60.0, 60.0)),
+                LeftShin: Hinge(range: (0.0, 140.0)),
+            },
+        ),
+    )"#;
+
+    #[test]
+    fn a_document_reads_and_writes() {
+        let document = PhysiqueOverride::parse(DOCUMENT).expect("parses");
+        assert_eq!(document.skin.within[&SegmentId::LeftThigh], 0.09);
+        assert_eq!(document.limits[&SegmentId::LeftShin], LimitOverride::Hinge { range: [0.0, 140.0] });
+        assert_eq!(document.anchors["palm_l"].point, None);
+        let text = sapphire_serialize::to_ron(&document).expect("writes");
+        assert_eq!(PhysiqueOverride::parse(&text).expect("reads what it wrote"), document);
+        let empty = sapphire_serialize::to_ron(&PhysiqueOverride::default()).expect("writes");
+        assert_eq!(PhysiqueOverride::parse(&empty).expect("reads"), PhysiqueOverride::default());
+    }
+
+    #[test]
+    fn a_field_nobody_knows_is_refused() {
+        for (known, unknown) in [
+            ("asymmetric:", "symmetric:"),
+            ("slots:", "materials:"),
+            ("radius_a:", "radius:"),
+            ("normal:", "facing:"),
+            ("LeftThigh:", "LeftTail:"),
+            ("range:", "bounds:"),
+        ] {
+            let text = DOCUMENT.replacen(known, unknown, 1);
+            assert!(PhysiqueOverride::parse(&text).is_err(), "{unknown}");
+        }
+    }
+
+    /// One bad document per check: the message names the field.
+    #[test]
+    fn a_bad_document_names_the_field() {
+        for (good, bad, field) in [
+            ("LeftThigh: 0.09", "LeftThigh: 0.0", "skin.within.LeftThigh"),
+            ("radius_b: 0.09", "radius_b: 0.01", "proxies.Head.radius_b"),
+            ("palm_l", "palm_m", "anchors.palm_m"),
+            ("{\"palm_l", "{\"mouth\": (radius: 0.02), \"mouth_centre", "anchors.mouth_centre"),
+            ("normal: (0.0, -2.0, 0.0), radius: 0.03", "", "anchors.palm_l"),
+            ("-2.0", "0.0", "anchors.palm_l.normal"),
+            ("radius: 0.03", "radius: -0.03", "anchors.palm_l.radius"),
+            ("Abdomen: 0.02", "Abdomen: -0.02", "soft.Abdomen"),
+            ("(-30.0, 40.0", "(30.0, 40.0", "limits.Head.swing"),
+            ("(-60.0, 60.0)", "(-60.0, 190.0)", "limits.Head.twist"),
+            ("(0.0, 140.0)", "(150.0, 140.0)", "limits.LeftShin.range"),
+            ("Head: SwingTwist", "Pelvis: SwingTwist", "limits.Pelvis"),
+        ] {
+            let text = DOCUMENT.replacen(good, bad, 1);
+            match PhysiqueOverride::parse(&text) {
+                Err(PhysiqueAssetError::Invalid { field: named, .. }) => assert_eq!(named, field),
+                other => panic!("{field}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn one_side_stands_for_both_until_the_other_has_its_own() {
+        let (left, right) = (SegmentId::LeftThigh, SegmentId::RightThigh);
+        let one = BTreeMap::from([(left, 1)]);
+        assert_eq!(on_either_side(&one, left, right, false), Some((&1, false)));
+        assert_eq!(on_either_side(&one, right, left, false), Some((&1, true)));
+        assert_eq!(on_either_side(&one, right, left, true), None);
+        let both = BTreeMap::from([(left, 1), (right, 2)]);
+        assert_eq!(on_either_side(&both, right, left, false), Some((&2, false)));
+    }
 
     const fn mesh(number: u8) -> AssetId {
         AssetId::from_bytes([number; 16])

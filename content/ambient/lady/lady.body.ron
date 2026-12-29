@@ -1,0 +1,11 @@
+(
+    type: "sapphire::assets::PhysiqueOverride",
+    version: 1,
+    data: (
+        skin: (
+            // Her skirt hangs off the hips, thighs and shins, and region 3 is its trim.
+            regions: [3],
+            within: {Pelvis: 0.15, LeftUpperArm: 0.07, LeftThigh: 0.09, LeftShin: 0.07},
+        ),
+    ),
+)

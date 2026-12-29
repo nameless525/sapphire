@@ -14,8 +14,9 @@ use std::f64::consts::PI;
 
 use glam::{DQuat, DVec3};
 use sapphire_assets::clip::ArchivedClip;
-use sapphire_assets::physique::{JointLimit, SegmentId};
-use sapphire_assets::ragdoll::{CookedLimit, CookedRagdoll};
+use sapphire_assets::physique::{JointLimit, LimitOverride, SegmentId};
+use sapphire_assets::ragdoll::{CookedLimit, CookedRagdoll, RagdollOverride};
+use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
 
 use super::anchors::across;
@@ -366,10 +367,54 @@ fn least_or_most(side: usize, value: f64) -> f64 {
     0.0 + if side.is_multiple_of(2) { value.min(0.0) } else { value.max(0.0) }
 }
 
+/// The segments whose limits a ragdoll's document sets.
+pub fn locked_by(document: &RagdollOverride) -> Vec<SegmentId> {
+    let segment = |bone: &HumanBone| {
+        Some(match bone {
+            HumanBone::Spine => SegmentId::Abdomen,
+            HumanBone::Chest | HumanBone::UpperChest => SegmentId::Chest,
+            HumanBone::Head => SegmentId::Head,
+            HumanBone::LeftUpperArm => SegmentId::LeftUpperArm,
+            HumanBone::RightUpperArm => SegmentId::RightUpperArm,
+            HumanBone::LeftLowerArm => SegmentId::LeftForearm,
+            HumanBone::RightLowerArm => SegmentId::RightForearm,
+            HumanBone::LeftUpperLeg => SegmentId::LeftThigh,
+            HumanBone::RightUpperLeg => SegmentId::RightThigh,
+            HumanBone::LeftLowerLeg => SegmentId::LeftShin,
+            HumanBone::RightLowerLeg => SegmentId::RightShin,
+            HumanBone::LeftFoot => SegmentId::LeftFoot,
+            HumanBone::RightFoot => SegmentId::RightFoot,
+            _ => return None,
+        })
+    };
+    document.joints.keys().filter_map(segment).collect()
+}
+
 impl Bound {
     /// It, where a limit that a document set takes in no clip.
     fn held(self) -> Self {
         Self { most: if self.locked { self.limit } else { self.most }, ..self }
+    }
+
+    /// Sets its bounds to a document's, which no clip then widens. The error is what is wrong with them.
+    pub fn set(&mut self, wanted: &LimitOverride) -> Result<(), &'static str> {
+        let radians = |degrees: f32| self::degrees(f64::from(degrees));
+        if self.rides {
+            return Err("the skeleton has no such joint, so it can't turn");
+        }
+        match (&mut self.limit, *wanted) {
+            (Limit::Swing { swing, twist, .. }, LimitOverride::SwingTwist { swing: a, twist: b }) => {
+                (*swing, *twist) = (a.map(radians), b.map(radians));
+            }
+            (Limit::Hinge { range, .. }, LimitOverride::Hinge { range: wanted }) => {
+                *range = wanted.map(radians);
+            }
+            (Limit::Swing { .. }, _) => return Err("this joint swings and twists: it takes a `SwingTwist`"),
+            _ => return Err("this joint is a hinge: it takes a `Hinge`"),
+        }
+        self.locked = true;
+        *self = self.held();
+        Ok(())
     }
 }
 
@@ -673,7 +718,6 @@ impl Bound {
 #[cfg(test)]
 mod tests {
     use sapphire_assets::clip::{Clip, PackedRotation, RotationTrack};
-    use sapphire_assets::rig::HumanBone;
     use sapphire_assets::skeleton::Skeleton;
     use sapphire_serialize::cooked::AlignedVec;
 

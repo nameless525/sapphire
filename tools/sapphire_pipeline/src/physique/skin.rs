@@ -338,6 +338,15 @@ impl Body {
         (to - from).normalize()
     }
 
+    /// How tall it stands, by its bones alone.
+    pub fn height(&self) -> f64 {
+        let soles = [SegmentId::LeftFoot, SegmentId::RightFoot].map(|id| {
+            let (ankle, tip) = self.bone(id);
+            ankle.y.min(tip.y)
+        });
+        self.bone(SegmentId::Head).1.y - soles[0].min(soles[1])
+    }
+
     /// The segment a point moved by `segment`'s joint is on, where that joint moves a neck or a chest the
     /// skeleton has none for: the point's own height along them says which. A clavicle's sleeve is the arm's.
     fn beside(&self, segment: SegmentId, at: DVec3) -> SegmentId {

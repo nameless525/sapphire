@@ -94,6 +94,7 @@ const TILE_CONTEXT: &str = "sapphire_pipeline 2026-11-03 navigation tile key";
 const AUDIT_CONTEXT: &str = "sapphire_pipeline 2026-11-17 cook audit key";
 const INDEX_CONTEXT: &str = "sapphire_pipeline 2026-11-17 asset index key v2";
 const CHECK_CONTEXT: &str = "sapphire_pipeline 2026-11-28 content check key";
+const REPORT_CONTEXT: &str = "sapphire_pipeline 2026-12-28 cook report key";
 const TABLE_CONTEXT: &str = "sapphire_pipeline 2026-12-20 table key";
 
 /// Sidecars and their importers omit default fields. Postcard has no field names, so omitting
@@ -235,6 +236,12 @@ impl CacheKey {
             PACKED_CONTEXT,
             &(cooked.as_bytes(), kind, (packer.name, packer.version), codec, zstd_level),
         )
+    }
+
+    /// The key the report a cook writes beside its output is kept under, by that output's own key: a body
+    /// profile's ([`crate::physique::report`]).
+    pub fn report(cooked: &CacheKey) -> Self {
+        Self::derive(REPORT_CONTEXT, &cooked.0)
     }
 
     /// The key what a cooked asset reaches is cached under ([`crate::pack`]): its bytes' hash and the

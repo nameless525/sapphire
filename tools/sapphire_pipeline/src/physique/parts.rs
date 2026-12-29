@@ -3,7 +3,8 @@
 
 use glam::{DMat3, DQuat, DVec3};
 use sapphire_assets::physique::{
-    BodyMeasures, LEAST_RADIUS, ProxyId, SegmentId, SegmentStrength, SelfPair, SoftRegion, anchor_named,
+    BodyMeasures, LEAST_RADIUS, PhysiqueOverride, ProxyId, SegmentId, SegmentStrength, SelfPair, SoftRegion,
+    anchor_named, on_either_side,
 };
 
 use super::anchors::{Place, across};
@@ -175,15 +176,15 @@ const fn flesh(id: ProxyId) -> f32 {
     }
 }
 
-/// Where the body gives: a region over the whole of each proxy that has `flesh` to give, down to the thickness that
-/// always stays. One with none has no region, which tells a reader that it is hard.
-pub fn soft(body: &Body, capsules: &[Capsule; PROXIES]) -> Vec<SoftRegion> {
+/// Where the body gives: a region over the whole of each proxy that has `flesh` to give, or that the document says
+/// has, down to the thickness that always stays. One with none has no region, which tells a reader that it is hard.
+pub fn soft(body: &Body, capsules: &[Capsule; PROXIES], document: &PhysiqueOverride) -> Vec<SoftRegion> {
     ProxyId::ALL
         .iter()
         .filter_map(|&id| {
             let capsule = capsules[id.index()];
-            let core = capsule.radius_a.min(capsule.radius_b) as f32 - LEAST_RADIUS;
-            let compression_m = flesh(id).min(core);
+            let wanted = on_either_side(&document.soft, id, id.mirror(), document.asymmetric);
+            let compression_m = wanted.map_or(flesh(id).min(core(&capsule)), |(&wanted, _)| wanted);
             let frame = body.segment(id.segment()).frame;
             let size = DVec3::AXES.map(|axis| {
                 let [least, most] = extent(&[capsule], frame.rotation * axis);
@@ -201,6 +202,11 @@ pub fn soft(body: &Body, capsules: &[Capsule; PROXIES]) -> Vec<SoftRegion> {
             })
         })
         .collect()
+}
+
+/// How deep a capsule can be pressed in, down to the thickness that always stays.
+pub fn core(capsule: &Capsule) -> f32 {
+    capsule.radius_a.min(capsule.radius_b) as f32 - LEAST_RADIUS
 }
 
 /// The body's own parts that most often meet, in order: the list that [`Physique::self_pairs`] speaks of, and all it has

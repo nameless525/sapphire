@@ -61,6 +61,7 @@ use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient};
 use super::{Figure, LOG_TARGET, Scene};
 use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation};
 use crate::anim_levels::{AnimLevels, AnimPace, LevelClock, LevelView, anim_levels};
+use crate::bodies::Drawn;
 use crate::content::{Content, MeshCopyRead, SourceRevision};
 use crate::extract::{RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev::FigureJoints;
@@ -1195,9 +1196,7 @@ impl Scene {
             person.person.posed = true;
             let evaluation = GraphEvaluation {
                 driver: person.driver,
-                render: person.render,
-                figure: person.figure,
-                rig: person.rig,
+                drawn: Drawn { render: person.render, figure: person.figure, rig: person.rig },
                 input,
                 world_from_model: Affine3A::from_mat4(transform),
                 place: transform,

@@ -3,16 +3,16 @@
 use std::time::Duration;
 
 use sapphire_anim::graph::BodyReadSpan;
-use sapphire_anim::{BodySample, ClipSource, FaceLayer, SpringFrame, SpringWork};
+use sapphire_anim::{BodySample, ClipSource, FaceLayer, SpringWork};
 use sapphire_gameplay::{ActorId, Simulation};
 use sapphire_math::{Affine3A, Mat4, Vec3};
 use sapphire_time::SUBTICKS_PER_TICK;
-use sapphire_world::light_rig::CharacterLightRig;
 
 use super::{ClipTable, GraphDriver};
+use crate::RenderTransform;
 use crate::animate::{SpringKey, SpringView};
-use crate::scene::Figure;
-use crate::{RenderPose, RenderTransform};
+use crate::bodies::{self, Drawn, FinishInput, PoseChange};
+
 /// A render consumer of an authoritative simulation body.
 pub struct FixedBodyRenderer {
     sample: BodySample,
@@ -152,9 +152,7 @@ impl FixedBodyRenderer {
     pub fn publish(
         &mut self,
         driver: &mut GraphDriver,
-        render: &mut RenderPose,
-        figure: &mut Figure,
-        rig: &mut CharacterLightRig,
+        drawn: &mut Drawn<'_>,
         view: &SpringView,
         key: SpringKey,
     ) -> (bool, SpringWork, Duration) {
@@ -182,40 +180,35 @@ impl FixedBodyRenderer {
         };
         driver.player.set_eyes_share(share);
         let eyes = driver.player.published_eyes(body_now);
-        let face_moved = driver.take_face_moved();
         let pose_moved = pose_key != self.last_pose || eyes != self.last_eyes;
         if pose_moved {
             assert!(self.sample.publish_to(driver.player.pose_mut()), "fixed body rig binding changed");
             driver.player.turn_published_eyes(body_now);
-            *figure = driver.render_figure();
-            rig.head = figure.head;
-        } else if face_moved {
-            figure.binds = driver.face_binds();
         }
         self.last_pose = pose_key;
         self.last_eyes = eyes;
         let ticks = self.impact_release.map_or_else(|| body_now, |(_, ticks)| ticks);
-        // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
-        let active = driver.springs_run(view, &RenderTransform(root), figure, key);
-        let wind = if active { driver.springs_air(view, &root, figure) } else { Vec3::ZERO };
-        let frame =
-            SpringFrame { world_from_model: Affine3A::from_mat4(root), ticks, pose_moved, active, wind };
-        let (springs, elapsed) =
-            driver.run_springs(&frame, self.sample.grounded(), figure, view.floor().then_some(root));
-        let pose = driver.player.pose();
+        // Judged by the body as presented this frame, which is solved already.
+        let figure = if pose_moved { driver.render_figure() } else { *drawn.figure };
+        let springs_run = driver.springs_run(view, &RenderTransform(root), &figure, key);
+        let grounded = self.sample.grounded();
+        let input = FinishInput {
+            pose: if pose_moved { PoseChange::Whole } else { PoseChange::None },
+            springs_root: Affine3A::from_mat4(root),
+            springs_ticks: ticks,
+            springs_run,
+            // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
+            wind: if springs_run { driver.springs_air(view, &root, &figure) } else { Vec3::ZERO },
+            floor: (view.floor() && grounded).then_some(root),
+            torso_contact: grounded,
+        };
+        let done = bodies::finish(driver.body(), drawn, &input);
         assert!(
-            self.sample.protected_matches_with_morph(pose, self.cosmetic_morph),
+            self.sample.protected_matches_with_morph(driver.player.pose(), self.cosmetic_morph),
             "cosmetics changed the authoritative contact body"
         );
-        if pose_moved || springs.wrote_pose {
-            pose.write_palette(&mut render.palette);
-        }
-        // The face goes over what's drawn, never into the pose the simulation solved (M5 C5).
-        if face_moved || pose_moved || springs.wrote_pose {
-            driver.write_morphs(&mut render.morph_weights);
-        }
         driver.posed = true;
-        (pose_moved, springs, elapsed)
+        (pose_moved, done.springs, done.spring_time)
     }
 }
 

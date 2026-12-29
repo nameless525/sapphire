@@ -18,7 +18,7 @@
 //!   arrives as any move does, and when the move ends the graph keeps the character down, with no more
 //!   to do. A script has no fighter to fell, so [`GraphScript::Defeat`] says so itself.
 //! - **IK** (`--ik on`, [`crate::ik`]) runs between the graph and [`GraphPlayer::finish`], feet off in
-//!   the air, and its time comes from the same frame ([`GraphDriver::pose_frame`]).
+//!   the air, and its time comes from the same frame ([`GraphDriver::pose_joints`]).
 //! - **Spring bones** run beside the pose as they do under a clip (`--springs`, [`GraphDriver`]), after
 //!   the graph has finished it, and start over when the player reports a teleport.
 //! - **Levels** (M5 C1, [`crate::anim_levels`]): whoever poses a crowd decides each character's level
@@ -41,8 +41,8 @@ use std::time::Duration;
 
 use sapphire_anim::{
     ArchivedClip, AuthoredHeadLook, ClipSource, CombatInput, FaceClipError, FaceLayer, GraphInput,
-    GraphPlayer, GroundTurn, HitTaken, LocomotionInput, MAX_HITS, ReactionInput, SpringBones, SpringFrame,
-    SpringPace, SpringWork, graph_foot_contact,
+    GraphPlayer, GroundTurn, HitTaken, LocomotionInput, MAX_HITS, ReactionInput, SpringBones, SpringWork,
+    graph_foot_contact,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::graph::MAX_GRAPH_CLIPS;
@@ -58,10 +58,10 @@ use sapphire_moves::MoveSetDocument;
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_ragdoll::{RagdollQuality, RagdollWork};
 use sapphire_time::{SUBTICKS_PER_TICK, SimDuration, SimTime, Stopwatch};
-use sapphire_world::light_rig::CharacterLightRig;
 
 use crate::anim_levels::LevelState;
 use crate::animate::{SpringKey, SpringView};
+use crate::bodies::{self, BodyParts, Drawn, FinishInput, PoseChange};
 use crate::extract::{RenderPose, RenderTransform};
 use crate::ik::{IkControls, IkDriver};
 use crate::lookdev::FigureJoints;
@@ -612,20 +612,6 @@ impl GraphDriver {
         }
     }
 
-    /// Whether its face changed what it draws since this was last asked.
-    pub(crate) fn take_face_moved(&mut self) -> bool {
-        self.face.as_mut().is_some_and(FaceLayer::take_moved)
-    }
-
-    /// What it draws of its morphs: its pose's weights, with its face over them. The pose's own are left
-    /// as they are, since a fighter's are the simulation's (`SolvedBody::morphs`). Allocates nothing.
-    pub(crate) fn write_morphs(&self, weights: &mut [f32]) {
-        weights.copy_from_slice(self.player.pose().weights());
-        if let Some(face) = &self.face {
-            face.apply(weights);
-        }
-    }
-
     /// Coordinates the hero's solved foot and chest response to fast grounded steering.
     #[must_use]
     pub fn with_ground_turn(self) -> Self {
@@ -676,11 +662,18 @@ impl GraphDriver {
     /// The lighting/capsule shape of the same pose published with `render_pose`.
     pub(crate) fn render_figure(&self) -> Figure {
         let figure = self.joints.moving(self.player.pose());
-        Figure { binds: self.face_binds(), ..figure }
+        Figure { binds: self.face.as_ref().map_or(ExpressionBinds::NONE, FaceLayer::binds), ..figure }
     }
 
-    fn face_binds(&self) -> ExpressionBinds {
-        self.face.as_ref().map_or(ExpressionBinds::NONE, FaceLayer::binds)
+    /// The parts of it that [`bodies::finish`] works on.
+    fn body(&mut self) -> BodyParts<'_> {
+        BodyParts {
+            pose: self.player.pose_mut(),
+            joints: &self.joints,
+            springs: self.springs.as_mut(),
+            ik: self.ik.as_ref(),
+            face: self.face.as_mut(),
+        }
     }
 
     /// What the character's pose looks like now, in the shape its [`RenderPose`] takes.
@@ -755,38 +748,26 @@ impl GraphDriver {
         self.springs.as_ref()
     }
 
-    /// Runs its springs for `frame`, on the floor under its feet at `floor` (where the ground sees it)
-    /// when the view lays springs on the floor and it's grounded (M5 C2).
-    fn run_springs(
-        &mut self,
-        frame: &SpringFrame,
-        grounded: bool,
-        figure: &Figure,
-        floor: Option<Mat4>,
-    ) -> (SpringWork, Duration) {
-        let Some(springs) = &mut self.springs else { return (SpringWork::default(), Duration::ZERO) };
-        let started = Stopwatch::start();
-        // A waiting frame steps nothing, and a resting one does nothing, so they need no ground.
-        let due = frame.pose_moved || springs.is_due(frame.ticks, &frame.world_from_model, frame.wind);
-        if frame.active && due && springs.pace() != SpringPace::Wait {
-            let ground = floor.filter(|_| grounded).zip(self.ik.as_ref());
-            springs.set_floor(ground.and_then(|(place, ik)| ik.spring_floor(self.player.pose_mut(), place)));
+    /// [`Self::pose_joints`], with the rig's constraints and the model pose after it, for whatever reads the pose
+    /// before the frame is finished.
+    pub(crate) fn pose_frame(&mut self, input: &GraphInput, clips: &ClipTable<'_>, place: Mat4) -> bool {
+        let posed = self.pose_joints(input, clips, place);
+        if posed {
+            self.player.finish();
         }
-        // Ease in torso contact as a grounded fall lowers the head into the body's reach.
-        let torso_contact = if grounded { ((0.70 - figure.head.y) / 0.36).clamp(0.0, 1.0) } else { 0.0 };
-        let work = springs.update_with_torso_contact(self.player.pose_mut(), frame, torso_contact);
-        (work, started.elapsed())
+        posed
     }
 
-    /// The frame's pose, with the character standing at `place` as the ground sees it: the graph, then
-    /// IK over what it made, then the rig's constraints and the model pose. Says whether the pose moved.
+    /// The frame's joints, with the character standing at `place` as the ground sees it: the graph, then
+    /// IK over what it made. Says whether the pose moved: if so, it's still to be finished
+    /// ([`PoseChange::Joints`]).
     ///
     /// When it didn't, the pose already in the character is solved, so nothing's solved again: that
     /// would be a solve over a solve. So a grip moved under a frozen graph waits for the thaw, where
     /// under a clip it shows at once (`IkDriver::wants_evaluation`, which resamples). A freeze is a
     /// few frames, nothing changes grip inside one yet, and hands aren't what a hit's freeze shows.
     /// A game that needs it can ask the player to hand over again. Allocates nothing.
-    pub(crate) fn pose_frame(&mut self, input: &GraphInput, clips: &ClipTable<'_>, place: Mat4) -> bool {
+    pub(crate) fn pose_joints(&mut self, input: &GraphInput, clips: &ClipTable<'_>, place: Mat4) -> bool {
         let mut turning = None;
         let mut receiving = None;
         if let Some(ik) = &mut self.ik {
@@ -835,7 +816,6 @@ impl GraphDriver {
                 ik.set_moving_takeoff(input.locomotion.moving_jump_preparation);
                 ik.solve_with_contact(self.player.pose_mut(), place, contact, head_look_weight);
             }
-            self.player.finish();
             self.posed = true;
         }
         evaluated
@@ -845,9 +825,7 @@ impl GraphDriver {
 /// One character's frame: its driver and everything that follows the skeleton.
 pub struct GraphEvaluation<'a> {
     pub driver: Mut<'a, GraphDriver>,
-    pub(crate) render: Mut<'a, RenderPose>,
-    pub(crate) figure: Mut<'a, Figure>,
-    pub(crate) rig: Mut<'a, CharacterLightRig>,
+    pub(crate) drawn: Drawn<'a>,
     pub(crate) input: GraphInput,
     /// Where the character is this frame.
     pub(crate) world_from_model: Affine3A,
@@ -874,24 +852,19 @@ pub struct GraphEvaluation<'a> {
 impl<'a> GraphEvaluation<'a> {
     /// `driver`'s frame, for the character `key` names, drawn at `place` and playing `input`, where
     /// `view` sees it.
-    #[expect(clippy::too_many_arguments, reason = "one character's components and its frame")]
     pub fn new(
         mut driver: Mut<'a, GraphDriver>,
-        render: Mut<'a, RenderPose>,
-        figure: Mut<'a, Figure>,
-        rig: Mut<'a, CharacterLightRig>,
+        drawn: Drawn<'a>,
         input: GraphInput,
         place: Mat4,
         view: &SpringView,
         key: SpringKey,
     ) -> Self {
-        let springs_run = driver.springs_run(view, &RenderTransform(place), &figure, key);
-        let wind = if springs_run { driver.springs_air(view, &place, &figure) } else { Vec3::ZERO };
+        let springs_run = driver.springs_run(view, &RenderTransform(place), &drawn.figure, key);
+        let wind = if springs_run { driver.springs_air(view, &place, &drawn.figure) } else { Vec3::ZERO };
         Self {
             driver,
-            render,
-            figure,
-            rig,
+            drawn,
             input,
             world_from_model: Affine3A::from_mat4(place),
             place,
@@ -929,11 +902,19 @@ impl<'a> GraphEvaluation<'a> {
         self.ragdoll.as_deref().is_some_and(RagdollDriver::is_active)
     }
 
-    /// Evaluates the graph, or steps the ragdoll that holds the pose instead, runs the springs and hands over
-    /// what changed. A drop lost hands the pose back to the graph on the same frame, posed afresh as after a
+    /// The character's whole frame: its pose, then what's drawn of it ([`bodies`]). Allocates
+    /// nothing.
+    pub fn run(&mut self, clips: &ClipTable<'_>) {
+        let input = self.pose(clips);
+        let done = bodies::finish(self.driver.body(), &mut self.drawn, &input);
+        (self.spring_work, self.spring_time) = (done.springs, done.spring_time);
+    }
+
+    /// Evaluates the graph, or steps the ragdoll that holds the pose instead, and says what the frame is
+    /// finished with. A drop lost hands the pose back to the graph on the same frame, posed afresh as after a
     /// cut, where its defeat has got to. A powered reaction steps after the graph, toward its pose (M6 A12).
     /// Allocates nothing.
-    pub fn run(&mut self, clips: &ClipTable<'_>) {
+    fn pose(&mut self, clips: &ClipTable<'_>) -> FinishInput {
         let driver = &mut *self.driver;
         driver.grounded = self.input.locomotion.grounded;
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
@@ -950,15 +931,21 @@ impl<'a> GraphEvaluation<'a> {
         {
             driver.suspended_defeat = Some((movement, self.input.ticks - movement.position));
         }
-        self.evaluated = !held && driver.pose_frame(&self.input, clips, self.place);
+        self.evaluated = !held && driver.pose_joints(&self.input, clips, self.place);
+        let mut pose = if self.evaluated { PoseChange::Joints } else { PoseChange::None };
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
+            // It starts from the finished pose, and is driven toward it.
+            if self.evaluated {
+                driver.player.finish();
+                pose = PoseChange::Whole;
+            }
             let started = Stopwatch::start();
             // Where it's drawn: a treadmill's travel is the springs', not the ground's.
-            let (pose, ticks) = (driver.player.pose_mut(), self.input.ticks);
+            let (joints, ticks) = (driver.player.pose_mut(), self.input.ticks);
             let posed = (self.evaluated, self.input.combat);
-            let (wrote, work) = ragdoll.frame_posed(pose, posed, ticks, &self.place, self.ragdoll_quality);
+            let (wrote, work) = ragdoll.frame_posed(joints, posed, ticks, &self.place, self.ragdoll_quality);
             if wrote {
-                driver.player.finish();
+                pose = PoseChange::Joints;
             }
             (self.ragdoll_wrote, self.ragdoll_work, self.ragdoll_time) = (wrote, work, started.elapsed());
             if held && !ragdoll.is_active() {
@@ -967,35 +954,21 @@ impl<'a> GraphEvaluation<'a> {
                         Some(CombatInput { position: self.input.ticks - started, ..movement });
                 }
                 self.input.cut = true;
-                self.evaluated = driver.pose_frame(&self.input, clips, self.place);
+                self.evaluated = driver.pose_joints(&self.input, clips, self.place);
+                if self.evaluated {
+                    pose = PoseChange::Joints;
+                }
             }
         }
-        let posed = self.evaluated || self.ragdoll_wrote;
-        let face_moved = driver.take_face_moved();
-        if posed {
-            *self.figure = driver.render_figure();
-            self.rig.head = self.figure.head;
-        } else if face_moved {
-            self.figure.binds = driver.face_binds();
-        }
-        let frame = SpringFrame {
-            world_from_model: self.world_from_model,
-            ticks: self.input.ticks,
-            pose_moved: posed,
-            active: self.springs_run,
+        let grounded = self.input.locomotion.grounded;
+        FinishInput {
+            pose,
+            springs_root: self.world_from_model,
+            springs_ticks: self.input.ticks,
+            springs_run: self.springs_run,
             wind: self.wind,
-        };
-        let floor = self.floor.then_some(self.place);
-        (self.spring_work, self.spring_time) =
-            driver.run_springs(&frame, self.input.locomotion.grounded, &self.figure, floor);
-        // `Extract` watches the pose: a frame with nothing to do must not touch it. A face that moved on
-        // its own clock is something to do (M5 C5).
-        if posed || self.spring_work.wrote_pose || face_moved {
-            let render = &mut *self.render;
-            if posed || self.spring_work.wrote_pose {
-                driver.player.pose().write_palette(&mut render.palette);
-            }
-            driver.write_morphs(&mut render.morph_weights);
+            floor: (self.floor && grounded).then_some(self.place),
+            torso_contact: grounded,
         }
     }
 }

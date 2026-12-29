@@ -36,8 +36,8 @@
 use std::time::Duration;
 
 use sapphire_anim::{
-    ArchivedClip, CharacterPose, SPRING_TICK_HZ, SpringBones, SpringFrame, SpringPace, SpringWork,
-    StaggerQuality, Substeps, root_motion,
+    ArchivedClip, CharacterPose, SPRING_TICK_HZ, SpringBones, SpringPace, SpringWork, StaggerQuality,
+    Substeps, root_motion,
 };
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Frustum, Mat4, Sphere, Vec3};
@@ -45,8 +45,8 @@ use sapphire_ragdoll::{RagdollQuality, RagdollWork};
 use sapphire_render::quality::TierId;
 use sapphire_render::{CameraData, WindField};
 use sapphire_time::{Stopwatch, TICK_HZ};
-use sapphire_world::light_rig::CharacterLightRig;
 
+use crate::bodies::{self, BodyParts, Drawn, FinishInput, PoseChange};
 use crate::extract::{RenderPose, RenderTransform};
 use crate::ik::IkDriver;
 use crate::lookdev::FigureJoints;
@@ -122,7 +122,7 @@ pub(crate) struct StandFrame {
     pub(crate) search: ClearanceSearch,
     /// How its springs enter ([`SpringBones::set_entry`], M6 J1).
     pub(crate) entry: SpringEntry,
-    /// The air it stands in (M6 Y3, [`SpringFrame::wind`]).
+    /// The air it stands in (M6 Y3, [`SpringFrame::wind`](sapphire_anim::SpringFrame::wind)).
     pub(crate) wind: Vec3,
 }
 
@@ -539,7 +539,7 @@ impl ClipPlayer {
         self.pose.model().get(joint).copied().map(Mat4::from)
     }
 
-    /// Poses it at `position` of `clip`, in the clip's own ticks, as `stand` says, into `render` and `figure`: for
+    /// Poses it at `position` of `clip`, in the clip's own ticks, as `stand` says, into `drawn`: for
     /// a stand that plays apart from any entity's clock, as a cut-in's does (M5 L10). Its springs run each call.
     /// Nothing happens unless it [`Self::fits`]. Allocates nothing.
     pub(crate) fn pose_at(
@@ -547,34 +547,42 @@ impl ClipPlayer {
         clip: &ArchivedClip,
         position: f32,
         stand: StandFrame,
-        render: &mut RenderPose,
-        figure: &mut Figure,
+        drawn: &mut Drawn<'_>,
     ) {
         let StandFrame { ticks, world_from_model, substeps, clearance, schedule, search, entry, wind } =
             stand;
-        if !self.fits(clip, render) {
+        if !self.fits(clip, &drawn.render) {
             return;
         }
         self.pose.sample(clip, position);
-        self.pose.finish();
-        *figure = self.joints.moving(&self.pose);
         if let Some(springs) = &mut self.springs {
             springs.set_substeps(substeps);
             springs.set_clearance_interval(clearance);
             springs.set_clearance_schedule(schedule);
             springs.set_clearance_search(search);
             springs.set_entry(entry);
-            let frame = SpringFrame {
-                world_from_model: Affine3A::from_mat4(world_from_model),
-                ticks,
-                pose_moved: true,
-                active: true,
-                wind,
-            };
-            springs.update(&mut self.pose, &frame);
         }
-        self.pose.write_palette(&mut render.palette);
-        render.morph_weights.copy_from_slice(self.pose.weights());
+        let input = FinishInput {
+            pose: PoseChange::Joints,
+            springs_root: Affine3A::from_mat4(world_from_model),
+            springs_ticks: ticks,
+            springs_run: true,
+            wind,
+            floor: None,
+            torso_contact: false,
+        };
+        bodies::finish(self.body(), drawn, &input);
+    }
+
+    /// The parts of it that [`bodies::finish`] works on.
+    fn body(&mut self) -> BodyParts<'_> {
+        BodyParts {
+            pose: &mut self.pose,
+            joints: &self.joints,
+            springs: self.springs.as_mut(),
+            ik: self.ik.as_ref(),
+            face: None,
+        }
     }
 
     /// Where joint `joint` is in the character's space, as its pose has it now.
@@ -707,9 +715,7 @@ impl ClipPlayer {
 /// One character's work this frame: its player and everything that follows the skeleton.
 pub(crate) struct Evaluation<'a> {
     pub(crate) player: Mut<'a, ClipPlayer>,
-    pub(crate) render: Mut<'a, RenderPose>,
-    pub(crate) figure: Mut<'a, Figure>,
-    pub(crate) rig: Mut<'a, CharacterLightRig>,
+    pub(crate) drawn: Drawn<'a>,
     pub(crate) transform: Mut<'a, RenderTransform>,
     /// Where to evaluate the clip: `None` on a frame only the springs have work in.
     pub(crate) position: Option<f32>,
@@ -733,11 +739,11 @@ pub(crate) struct Evaluation<'a> {
 }
 
 impl Evaluation<'_> {
-    /// Samples `clip`, or steps the ragdoll that holds the pose instead, finishes the pose, runs the
-    /// springs and hands it over. Allocates nothing.
+    /// Samples `clip`, or steps the ragdoll that holds the pose instead, and finishes the frame
+    /// ([`bodies`]). Allocates nothing.
     pub(crate) fn run(&mut self, clip: &ArchivedClip) {
         let player = &mut *self.player;
-        let mut moved = false;
+        let mut pose = PoseChange::None;
         let was_held = player.ragdoll_holds();
         let mut position = self.position;
         let drawn = player.drawn.map(|(position, _)| f32::from_bits(position));
@@ -766,11 +772,7 @@ impl Evaluation<'_> {
             self.ragdoll_work = work;
             self.ragdoll_time = started.elapsed();
             if wrote {
-                player.pose.finish();
-                let figure = player.joints.moving(&player.pose);
-                *self.figure = figure;
-                self.rig.head = figure.head;
-                moved = true;
+                pose = PoseChange::Joints;
             }
         }
         let held = player.ragdoll_holds();
@@ -787,39 +789,25 @@ impl Evaluation<'_> {
             ragdoll.note_place(self.ticks, &self.transform.0);
         }
         if let Some(position) = position.filter(|_| !held) {
-            moved = true;
+            pose = PoseChange::Joints;
             player.pose.sample(clip, position);
             if let Some(ik) = &mut player.ik {
                 ik.solve(&mut player.pose, self.transform.0);
             }
-            player.pose.finish();
-            let figure = player.joints.moving(&player.pose);
-            *self.figure = figure;
-            self.rig.head = figure.head;
         }
-        if let Some(springs) = &mut player.springs {
-            let started = Stopwatch::start();
-            // On the ground its IK's feet stand on, while they show at all (M5 C2).
-            let due = moved || springs.is_due(self.ticks, &Affine3A::from_mat4(self.transform.0), self.wind);
-            if self.springs_run && due && springs.pace() != SpringPace::Wait {
-                let ik = player.ik.as_ref().filter(|ik| self.floor && ik.feet_weight() > 0.0);
-                springs.set_floor(ik.and_then(|ik| ik.spring_floor(&mut player.pose, self.transform.0)));
-            }
-            let frame = SpringFrame {
-                world_from_model: Affine3A::from_mat4(self.transform.0),
-                ticks: self.ticks,
-                pose_moved: moved,
-                active: self.springs_run,
-                wind: self.wind,
-            };
-            self.spring_work = springs.update(&mut player.pose, &frame);
-            self.spring_time = started.elapsed();
-        }
-        if moved || self.spring_work.wrote_pose {
-            let render = &mut *self.render;
-            player.pose.write_palette(&mut render.palette);
-            render.morph_weights.copy_from_slice(player.pose.weights());
-        }
+        // On the ground its IK's feet stand on, while they show at all (M5 C2).
+        let on_ground = self.floor && player.ik.as_ref().is_some_and(|ik| ik.feet_weight() > 0.0);
+        let input = FinishInput {
+            pose,
+            springs_root: Affine3A::from_mat4(self.transform.0),
+            springs_ticks: self.ticks,
+            springs_run: self.springs_run,
+            wind: self.wind,
+            floor: on_ground.then_some(self.transform.0),
+            torso_contact: false,
+        };
+        let done = bodies::finish(player.body(), &mut self.drawn, &input);
+        (self.spring_work, self.spring_time) = (done.springs, done.spring_time);
     }
 }
 

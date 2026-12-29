@@ -16,7 +16,7 @@
 //!   a target moves a frozen character costs nothing and holds its bytes (`IkInput::frozen_key`).
 //!   A graph has its own key, which covers all of that but a grip, since nothing's solved until it
 //!   hands over a new pose: a grip moved under a frozen graph waits for the thaw
-//!   ([`GraphDriver::pose_frame`](crate::anim_graph::GraphDriver::pose_frame)).
+//!   ([`GraphDriver::pose_joints`](crate::anim_graph::GraphDriver::pose_joints)).
 //! - **[`IkGround`]** is the test bed, `--ik-ground flat|step|slope`: colliders and stone blocks that
 //!   match, in the look-dev square, with the character standing where the controller's capsule would
 //!   ([`IkGround::stand`]), so a slope's round-foot gap is there to close.

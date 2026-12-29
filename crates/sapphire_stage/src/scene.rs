@@ -151,6 +151,7 @@ use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation, GraphShow};
 use crate::anim_levels::{AnimLevels, LevelView, anim_levels};
 use crate::animate::{ClipPlayer, Evaluation, SpringAir, SpringKey, SpringRole, SpringView, spring_quality};
 use crate::audio::SceneSound;
+use crate::bodies::Drawn;
 use crate::content::Content;
 use crate::content::GraphKey;
 use crate::cutin::{self, CutInShot, CutInStand};
@@ -2805,9 +2806,7 @@ impl Scene {
                     if springs_run { driver.springs_air(&view, &transform.0, &figure) } else { Vec3::ZERO };
                 let mut job = GraphEvaluation {
                     driver,
-                    render,
-                    figure,
-                    rig,
+                    drawn: Drawn { render, figure, rig },
                     input,
                     world_from_model: Affine3A::from_translation(travel) * Affine3A::from_mat4(transform.0),
                     place: transform.0,
@@ -2906,9 +2905,7 @@ impl Scene {
                 }
                 let mut job = Evaluation {
                     player,
-                    render,
-                    figure,
-                    rig,
+                    drawn: Drawn { render, figure, rig },
                     transform,
                     position,
                     ticks,
@@ -3208,9 +3205,7 @@ impl Scene {
     pub fn pose_cutin(&mut self, content: &Content, seconds: f32) {
         let Some(entity) = self.cutin else { return };
         let world = self.ecs.world_mut();
-        let Ok((mut stand, mut render, mut figure, mut rig, transform)) =
-            self.cutin_stands.get_mut(world, entity)
-        else {
+        let Ok((mut stand, render, figure, rig, transform)) = self.cutin_stands.get_mut(world, entity) else {
             return;
         };
         let clips = content.graph_clips_of(GraphKey::playable(stand.kind));
@@ -3224,8 +3219,7 @@ impl Scene {
         let wind = stand.player.springs_air_at(&self.spring_air, &place, &figure);
         let frame =
             crate::animate::StandFrame::new(ticks, place, &self.spring_quality, stand.reach).in_air(wind);
-        stand.player.pose_at(clip, position, frame, &mut render, &mut figure);
-        rig.head = figure.head;
+        stand.player.pose_at(clip, position, frame, &mut Drawn { render, figure, rig });
         let framed = stand.framed_joint().and_then(|joint| stand.player.joint_position(joint));
         stand.framed = framed.map_or(place.w_axis.truncate(), |joint| place.transform_point3(joint));
     }

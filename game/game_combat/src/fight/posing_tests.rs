@@ -7,6 +7,7 @@ use sapphire_gameplay::{ActorId, TickActions};
 use sapphire_math::Vec3;
 use sapphire_stage::anim_levels::{AnimBand, AnimLevels};
 
+use super::posing::JOBS_FROM;
 use super::scene_tests::{GRAPH_CLIP, Staged, clip, fighting};
 use super::*;
 
@@ -87,10 +88,21 @@ fn a_crowd_poses_the_same_in_jobs_as_one_after_another() {
     }
 }
 
+/// How many jobs a frame poses `fighters` in: one job takes a fighter from its graph to what's drawn of it, and
+/// each thread has two at most.
+fn jobs_of(fighters: usize) -> usize {
+    if fighters < JOBS_FROM {
+        return 0;
+    }
+    let threads = sapphire_jobs::system().compute_pool().thread_num() + 1;
+    fighters.div_ceil(fighters.div_ceil(fighters.min(2 * threads)))
+}
+
 /// The retained lists cost the heap nothing: one after another, a crowd of 15 or 60 allocates nothing at
 /// all, and in jobs no more than the job system's few blocks a call and one a job, which the pool's threads
-/// bound, not the crowd. A patrol of warriors knocked down inside the counted frames, their reactions powered
-/// from start to hand-back (M6 A12), then felled, allocates nothing either.
+/// bound, not the crowd. With everyone standing, a frame runs in as many jobs as [`jobs_of`] says. A patrol
+/// of warriors knocked down inside the counted frames, their reactions powered from start to hand-back
+/// (M6 A12), then felled, allocates nothing either.
 #[test]
 fn a_crowd_allocates_nothing_but_the_job_systems() {
     let bytes = clip().to_cooked().expect("cooked");
@@ -110,6 +122,10 @@ fn a_crowd_allocates_nothing_but_the_job_systems() {
             // Levels off, so every frame poses every fighter: the most work a frame's lists hold.
             scene.scene.set_anim_levels_on(false);
             scene.animate_fighters(&table, &table, 1.0);
+            let count =
+                scenario.strip_prefix("crowd-").map_or(cast.len(), |count| count.parse().expect("a count"));
+            let standing = scene.anim_stats().jobs as usize;
+            assert_eq!(standing, if jobs { jobs_of(count) } else { 0 }, "{scenario}");
             // The job system's bound, each frame by its own jobs.
             let (mut bound, mut most_jobs, mut powered) = (0, 0, 0);
             let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
@@ -127,8 +143,6 @@ fn a_crowd_allocates_nothing_but_the_job_systems() {
                 }
             });
             let stats = scene.anim_stats();
-            let count =
-                scenario.strip_prefix("crowd-").map_or(cast.len(), |count| count.parse().expect("a count"));
             assert_eq!(stats.characters as usize, count, "{scenario}");
             assert_eq!(powered > 0, heavies, "{scenario}: {powered} powered reactions started");
             let arena = scene.show.arena.as_ref().expect("built");

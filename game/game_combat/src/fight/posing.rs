@@ -33,6 +33,7 @@ use sapphire_stage::RenderPose;
 use sapphire_stage::anim_graph::{ClipTable, FixedBodyRenderer, GraphDriver, GraphEvaluation};
 use sapphire_stage::anim_levels::{AnimPace, LevelClock};
 use sapphire_stage::animate::{SpringKey, SpringView};
+use sapphire_stage::bodies::Drawn;
 use sapphire_stage::content::Content;
 use sapphire_stage::ik::IkDriver;
 use sapphire_stage::ragdolls::RagdollDriver;
@@ -80,9 +81,7 @@ pub(super) enum FighterJob<'f> {
         index: usize,
         renderer: &'f mut FixedBodyRenderer,
         driver: Mut<'f, GraphDriver>,
-        render: Mut<'f, RenderPose>,
-        figure: Mut<'f, Figure>,
-        rig: Mut<'f, CharacterLightRig>,
+        drawn: Drawn<'f>,
         view: &'f SpringView,
         key: SpringKey,
         made: (bool, SpringWork, Duration),
@@ -99,8 +98,8 @@ impl FighterJob<'_> {
     fn run(&mut self) {
         match self {
             Self::Graph { evaluation, clips, .. } => evaluation.run(clips),
-            Self::Fixed { renderer, driver, render, figure, rig, view, key, made, .. } => {
-                *made = renderer.publish(driver, render, figure, rig, view, *key);
+            Self::Fixed { renderer, driver, drawn, view, key, made, .. } => {
+                *made = renderer.publish(driver, drawn, view, *key);
             }
         }
     }
@@ -356,9 +355,7 @@ impl FightShow {
                         index,
                         renderer,
                         driver,
-                        render,
-                        figure,
-                        rig,
+                        drawn: Drawn::new(render, figure, rig),
                         view,
                         key,
                         made,
@@ -423,8 +420,9 @@ impl FightShow {
                 });
             }
             let key = spring_key(index, drawn);
-            let evaluation = GraphEvaluation::new(driver, render, figure, rig, input, place, view, key)
-                .with_ragdoll(fall, ragdoll_quality);
+            let evaluation =
+                GraphEvaluation::new(driver, Drawn::new(render, figure, rig), input, place, view, key)
+                    .with_ragdoll(fall, ragdoll_quality);
             work.push(FighterJob::Graph { index, evaluation, clips });
         }
 

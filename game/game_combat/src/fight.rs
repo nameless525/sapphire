@@ -38,7 +38,6 @@ use sapphire_gameplay::replay::{KindOfEnemy, LiveMoves};
 use sapphire_gameplay::{RunKey, Simulation};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Enemy;
-use sapphire_physics::PhysicsWorld;
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
@@ -185,10 +184,6 @@ pub struct FightStand {
     tier: TierId,
     /// Whether the clearance is fitted off the frame, as a boot's is: a stand in one go fits it in place.
     off_frame: bool,
-    /// The arena's world, held across the stand's parts. Nothing hands it a copy if a live terrain push copies the
-    /// arena's world between parts (M6 W14d, `FightShow::edit_arena_ground`): only a boot stands over frames, and
-    /// it follows no content, so none can land between them.
-    world: Option<Arc<PhysicsWorld>>,
     fit: Option<lookdev::ClearanceFit>,
     part: StandPart,
 }
@@ -196,15 +191,7 @@ pub struct FightStand {
 impl FightStand {
     /// `combat`, prepared, to stand as `plan` says on `tier`, in one go.
     fn new(combat: Combat, plan: StandPlan, tier: TierId) -> Self {
-        Self {
-            combat: Some(combat),
-            plan,
-            tier,
-            off_frame: false,
-            world: None,
-            fit: None,
-            part: StandPart::Place,
-        }
+        Self { combat: Some(combat), plan, tier, off_frame: false, fit: None, part: StandPart::Place }
     }
 
     /// `combat`, prepared, to stand as `plan` says on `tier`, a part a frame, its fit off the frame.
@@ -1108,7 +1095,8 @@ impl FightShow {
         self.spawn_enemy(scene, enemy, held);
         let enemy = arena_enemy(self.warriors[0], &stock);
         self.stocks = vec![stock];
-        self.arena = Some(Box::new(ArenaActors::new(character, enemy, shot, ground)));
+        let place = ground.stand(scene);
+        self.arena = Some(Box::new(ArenaActors::new(character, enemy, shot, place)));
     }
 
     /// Poses the arena's fighters by these graphs from now on, from what the simulation says of them
@@ -2816,8 +2804,7 @@ impl SceneShow for FightShow {
         let alpha = self.alpha_of_fighters(alpha);
         if let Some(arena) = &mut self.arena {
             let started = Stopwatch::start();
-            let (world, frame) = scene.world_and_finished();
-            arena.present(world, frame, alpha, aspect);
+            arena.present(scene.to_present(), alpha, aspect);
             self.camera_time = started.elapsed();
             // The last shot's focus fades with the view, whose share for this frame the director has only now: one
             // it cut home from would leave its blur a frame behind.
@@ -2874,11 +2861,11 @@ impl SceneShow for FightShow {
         }
     }
 
-    fn draw_debug(&mut self) {
+    fn draw_debug(&mut self, scene: &Scene) {
         if let Some(arena) = &self.arena
             && CombatViews::current().colliders
         {
-            arena.draw_colliders(&mut Facade);
+            arena.draw_colliders(scene.ground(), &mut Facade);
         }
     }
 
@@ -3207,21 +3194,15 @@ impl Fight {
 
     /// What the fight asks of an app's audio this frame: its cues' sounds ([`FightShow::cue_sounds`]), the
     /// open conversation's voice (M5 C6), `held` while a pause holds it, as the mix's pause snapshot then holds
-    /// the world's sounds (M6 U2), and the simulation's collision world for occlusion's rays (M6 U6).
+    /// the world's sounds (M6 U2), and `scene`'s ground for occlusion's rays (M6 U6), none with no fight.
     #[must_use]
-    pub fn cue_sounds(&self, held: bool) -> CueSounds<'_> {
+    pub fn cue_sounds<'a>(&'a self, held: bool, scene: &'a Scene) -> CueSounds<'a> {
         CueSounds {
             speech: self.dialogue.speech(held),
             paused: held,
-            scenery: self.scenery(),
+            ground: self.combat.is_some().then(|| scene.ground()),
             ..self.show.cue_sounds()
         }
-    }
-
-    /// The simulation's collision world, which occlusion's rays read between steps (M6 U6): none with no fight.
-    #[must_use]
-    pub fn scenery(&self) -> Option<&PhysicsWorld> {
-        self.combat.as_ref().map(|combat| combat.simulation().physics())
     }
 
     /// Tells the fight what the audio heard this frame, after the audio took [`Self::cue_sounds`]: the voice's
@@ -3354,7 +3335,6 @@ impl Fight {
                     stand.fit = Some(lookdev::ClearanceFit::start(content, kind).map_err(AppInitError::msg)?);
                 }
                 let ground = show.load_fight_ground(place, content, renderer, gpu)?;
-                stand.world = Some(ground.share());
                 let enemy = show.load_enemy(content, renderer, gpu)?;
                 let held = show.held_enemy(content)?;
                 let arena = ZoneArena { shot: ArenaShot::Director, ground, enemy, held };
@@ -3451,12 +3431,10 @@ impl Fight {
                     return Ok(None);
                 }
                 let combat = stand.combat.take().expect("a stand has its combat until it's attached");
-                let world = stand.world.take().expect("the ground stood in the first part");
                 let show = &mut self.show;
                 let kind = stand.plan.playable.kind;
                 let player = lookdev::graph_driver_fitted(content, kind, stand.fit.take())
                     .map_err(AppInitError::msg)?;
-                scene.stand_on(&world);
                 let solver = scene.ik_on(None, content, player.pose_to_fit()).map_err(AppInitError::msg)?;
                 let enemy = show.enemy_driver(content)?;
                 show.play_fighters(scene, player.with_ik(solver), enemy);
@@ -3774,8 +3752,8 @@ impl SceneShow for Fight {
         self.show.cutin_shot()
     }
 
-    fn draw_debug(&mut self) {
-        self.show.draw_debug();
+    fn draw_debug(&mut self, scene: &Scene) {
+        self.show.draw_debug(scene);
     }
 }
 

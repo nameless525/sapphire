@@ -37,7 +37,7 @@ use sapphire_math::Vec3;
 use sapphire_navmesh::NavMeshError;
 use sapphire_physics::{
     ColliderId, ColliderSet, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticGeometryView,
-    StaticShape, WorldError,
+    StaticShape, StaticView, WorldError,
 };
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
@@ -257,18 +257,17 @@ pub struct TerrainCellEdit {
     pub holes: Vec<u32>,
 }
 
-/// Takes `cells` into `physics`' terrain (M6 W14b): each cell's collider, the height field standing at its −X −Z
-/// corner as [`terrain_colliders`] posed it, takes the cell's new heights and holes, its spacing, size and range
-/// kept, all in one rebuild of the statics' tree ([`PhysicsWorld::replace_height_fields`]). A cell no field stands
-/// on (a world without terrain, or a cell past it) is passed over. All or none: a refusal changes nothing. Returns
-/// how many colliders it replaced. Allocates: between steps only.
-pub fn replace_terrain_cells(
-    physics: &mut PhysicsWorld,
+/// What `cells` change among the colliders `statics` gives each time it's asked, a world's in ID order (M6 W14b): each
+/// cell's collider, the height field standing at its −X −Z corner as [`terrain_colliders`] posed it, with the cell's
+/// new heights and holes, its spacing, size and range kept. A cell no field stands on (a world without terrain, or a
+/// cell past it) is passed over. Allocates.
+pub fn terrain_edits<'a, I: Iterator<Item = StaticView<'a>>>(
+    statics: impl Fn() -> I,
     cells: &[TerrainCellEdit],
-) -> Result<u32, WorldError> {
+) -> Result<Vec<(ColliderId, HeightField)>, WorldError> {
     let mut found = Vec::with_capacity(cells.len());
     for edit in cells {
-        let Some((id, field, _)) = cell_field(physics, edit.cell) else { continue };
+        let Some((id, field, _)) = cell_field(statics(), edit.cell) else { continue };
         let words = HeightField::hole_words(field.columns, field.rows);
         if edit.heights.len() != (field.columns * field.rows) as usize || edit.holes.len() != words {
             let problem = format!(
@@ -288,18 +287,29 @@ pub fn replace_terrain_cells(
         };
         found.push((id, field));
     }
+    Ok(found)
+}
+
+/// Takes `cells` into `physics`' terrain ([`terrain_edits`]), all in one rebuild of the statics' tree
+/// ([`PhysicsWorld::replace_height_fields`]). All or none: a refusal changes nothing. Returns how many colliders it
+/// replaced. Allocates: between steps only.
+fn replace_terrain_cells(physics: &mut PhysicsWorld, cells: &[TerrainCellEdit]) -> Result<u32, WorldError> {
+    let found = terrain_edits(|| physics.statics(), cells)?;
     let replaced = found.len() as u32;
     physics.replace_height_fields(found)?;
     Ok(replaced)
 }
 
 /// The height field standing at cell `cell`'s −X −Z corner, as [`terrain_colliders`] posed it, with that corner.
-fn cell_field(physics: &PhysicsWorld, cell: [i32; 2]) -> Option<(ColliderId, &HeightField, Vec3)> {
+fn cell_field<'a>(
+    mut statics: impl Iterator<Item = StaticView<'a>>,
+    cell: [i32; 2],
+) -> Option<(ColliderId, &'a HeightField, Vec3)> {
     let at = |field: &HeightField| {
         let size = (field.columns - 1) as f32 * field.spacing;
         Vec3::new(cell[0] as f32 * size, 0.0, cell[1] as f32 * size)
     };
-    physics.statics().find_map(|view| match view.geometry {
+    statics.find_map(|view| match view.geometry {
         StaticGeometryView::HeightField(field) if view.pose == Pose::at(at(field)) => {
             Some((view.id, field, at(field)))
         }
@@ -307,19 +317,12 @@ fn cell_field(physics: &PhysicsWorld, cell: [i32; 2]) -> Option<(ColliderId, &He
     })
 }
 
-/// Whether a height field stands at any of `cells` in `physics`, as [`replace_terrain_cells`] finds them (M6 W14d):
-/// what a shared world checks before it copies itself to take them. Allocates nothing.
-#[must_use]
-pub fn has_terrain_cell(physics: &PhysicsWorld, cells: &[TerrainCellEdit]) -> bool {
-    cells.iter().any(|edit| cell_field(physics, edit.cell).is_some())
-}
-
 /// The ground of the cells `cells` name at `x`, `z`, as `physics` holds them: `None` off every one of them, over
 /// a hole, or where no field stands. Read under one point, an actor's capsule's centre: a rim within its radius
 /// beside its feet isn't read.
 fn cells_ground(physics: &PhysicsWorld, cells: &[[i32; 2]], x: f32, z: f32) -> Option<f32> {
     cells.iter().find_map(|&cell| {
-        let (_, field, corner) = cell_field(physics, cell)?;
+        let (_, field, corner) = cell_field(physics.statics(), cell)?;
         let size = (field.columns - 1) as f32 * field.spacing;
         let (u, v) = (x - corner.x, z - corner.z);
         let inside = (0.0..=size).contains(&u) && (0.0..=size).contains(&v);
@@ -359,7 +362,7 @@ pub(crate) fn on_edited_ground(characters: &CharacterWorld, feet: Vec3) -> Vec3 
         if !((0.0..=size).contains(&u) && (0.0..=size).contains(&v)) {
             continue;
         }
-        let Some((_, field, _)) = cell_field(characters.physics(), edited.cell) else { continue };
+        let Some((_, field, _)) = cell_field(characters.physics().statics(), edited.cell) else { continue };
         if !Arc::ptr_eq(&field.heights, &edited.now) {
             continue;
         }
@@ -461,7 +464,7 @@ pub(crate) fn edit_terrain(world: &mut World, cells: &[TerrainCellEdit]) -> Resu
     // Each cell's field as cooked, from before its first edit: a field an earlier edit made keeps its record.
     let mut records = Vec::with_capacity(coords.len());
     for &cell in &coords {
-        let Some((_, field, _)) = cell_field(characters.physics(), cell) else { continue };
+        let Some((_, field, _)) = cell_field(characters.physics().statics(), cell) else { continue };
         let earlier = characters.edited.iter().position(|edited| Arc::ptr_eq(&edited.now, &field.heights));
         records.push((cell, earlier, field.clone()));
     }
@@ -475,7 +478,7 @@ pub(crate) fn edit_terrain(world: &mut World, cells: &[TerrainCellEdit]) -> Resu
         characters.before_edits = original;
     }
     for (cell, earlier, cooked) in records {
-        let Some((_, field, _)) = cell_field(characters.physics(), cell) else { continue };
+        let Some((_, field, _)) = cell_field(characters.physics().statics(), cell) else { continue };
         let now = Arc::clone(&field.heights);
         match earlier {
             Some(index) => characters.edited[index].now = now,

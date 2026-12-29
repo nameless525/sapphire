@@ -416,7 +416,6 @@ impl Flags<'_> {
             } else {
                 fight.load_fight_ground(&place, content, renderer, gpu)?
             };
-            let world = ground.share();
             let enemy = fight.load_enemy(content, renderer, gpu)?;
             let held = fight.held_enemy(content)?;
             let in_zone = place.zone.filter(|_| !options.zone_blocks || options.zone_open);
@@ -462,7 +461,6 @@ impl Flags<'_> {
                     .with_root_motion(false)
                     .with_springs_on(options.springs != Some(false));
                 if let Some(ik) = &options.ik {
-                    scene.stand_on(&world);
                     let look = ik.look.map(|look| (look, 0.0));
                     let solver =
                         scene.ik_on(look, content, player.pose_to_fit()).map_err(AppInitError::msg)?;
@@ -476,7 +474,6 @@ impl Flags<'_> {
                 fight.load_enemy_graph(content, renderer, gpu)?;
                 let player = sapphire_stage::lookdev::graph_driver(content, playable.kind)
                     .map_err(AppInitError::msg)?;
-                scene.stand_on(&world);
                 let solver = scene.ik_on(None, content, player.pose_to_fit()).map_err(AppInitError::msg)?;
                 let enemy = fight.enemy_driver(content)?;
                 fight.set_defeat_burst(&options.defeat_burst);

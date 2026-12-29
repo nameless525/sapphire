@@ -126,7 +126,7 @@ sapphire_script = { kind = "runtime", layer = 4, features = ["compile"] }
 # which answers, and below whatever asks. The simulation asks its own world and never names this one, so no filter or
 # prop of presentation's can reach a checksum.
 sapphire_ground = { kind = "runtime", layer = 4 }
-# The camera director (M2 G5). Above the physics, whose casts it reads, and beside gameplay with no
+# The camera director (M2 G5). It asks the ground, by an edge in [allow], and stands beside gameplay with no
 # edge to it: it takes plain positions, reads interpolated transforms and feeds nothing back, so it
 # stays outside the checksum and isn't in [simulation]. It reaches no renderer or window: the app
 # turns its plain pose into a view.
@@ -227,6 +227,8 @@ edges = [
     ["sapphire_anim", "sapphire_body_pose"],
     # Hooks read gameplay's resources and write its queues; gameplay names nothing of Luau.
     ["sapphire_script", "sapphire_gameplay"],
+    # The camera asks what's in its way, and names no physics to ask past it.
+    ["sapphire_camera", "sapphire_ground"],
     # Project replay and arena setup compose the headless simulation.
     ["sapphire_gameplay", "sapphire_simulation"],
     # Formats store reflection's stable names and schema versions.
@@ -387,9 +389,11 @@ sapphire_gameplay = [
 ]
 sapphire_cues = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core", "sapphire_ecs",
-    "sapphire_gameplay", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_render",
+    "sapphire_gameplay", "sapphire_ground", "sapphire_math", "sapphire_moves", "sapphire_render",
     "sapphire_vfx", "sapphire_world", "sapphire_zone",
 ]
+# Few, but listed: with physics on it a camera could be stopped by something no foot stands on.
+sapphire_camera = ["sapphire_ground", "sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 sapphire_stage = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core",
     "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground", "sapphire_jobs", "sapphire_loc",

@@ -4085,7 +4085,7 @@ impl Content {
 
     /// Each cell brushes pushed live onto the zone on stage's terrain, as the last push left it, as the collision
     /// world takes it (M6 W14d): the held tiles a fight that starts, restarts or enters the zone stands on, through
-    /// `Combat::edit_terrain` and the arena's own world. Empty with nothing pushed.
+    /// `Combat::edit_terrain` and the scene's ground. Empty with nothing pushed.
     #[cfg(feature = "dev")]
     pub fn live_terrain_cells(&self) -> Vec<sapphire_gameplay::TerrainCellEdit> {
         self.zone_terrain.as_ref().map_or_else(Vec::new, |terrain| terrain.pushed().cell_edits())

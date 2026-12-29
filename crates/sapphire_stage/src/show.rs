@@ -63,7 +63,7 @@ pub trait SceneShow {
     /// since a new renderer holds none of what it placed. The scene can't say: it never sees the renderer.
     fn begin_interface(&mut self, _pages: UiPageState) {}
 
-    /// Places what it plays, where the frame it posed has it ([`Scene::world_and_finished`]), and aims the camera, at
+    /// Places what it plays, where the frame it posed has it ([`Scene::to_present`]), and aims the camera, at
     /// the head of [`Scene::frame_packet`]. With no `aspect` this frame draws nothing.
     fn present(&mut self, _scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {}
 
@@ -110,7 +110,7 @@ pub trait SceneShow {
     }
 
     /// Its debug draws, last in the frame, which go out with the packet.
-    fn draw_debug(&mut self) {}
+    fn draw_debug(&mut self, _scene: &Scene) {}
 
     /// The renderer changed to `tier`'s, at a pause or a wipe (M4 T3, [`crate::Stage::take_tier_change`]): what
     /// it sizes by the tier follows, presentation only (springs' quality, effects' budget), never the

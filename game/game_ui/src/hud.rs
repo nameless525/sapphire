@@ -839,8 +839,8 @@ impl SceneShow for ShownFight {
         }
     }
 
-    fn draw_debug(&mut self) {
-        self.fight.draw_debug();
+    fn draw_debug(&mut self, scene: &Scene) {
+        self.fight.draw_debug(scene);
     }
 }
 

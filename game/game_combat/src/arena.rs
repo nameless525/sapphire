@@ -6,7 +6,8 @@
 //! - **Collision:** `content/arena/square.colliders.ron`. A replay's simulation compiles it in
 //!   (`sapphire_gameplay::arena`), so a headless runner needs no assets. The stage loads the same
 //!   document as a game would, cooked into its pack ([`COLLIDERS`]), and builds a `PhysicsWorld` from
-//!   it ([`ArenaGround`]), which the camera reads. It refuses a pack whose colliders aren't this
+//!   it ([`ArenaGround`]), which the scene stands on: feet, falls, footsteps, the camera and sound all ask the
+//!   scene's ground (`Scene::ground`), and the arena keeps no world. It refuses a pack whose colliders aren't this
 //!   build's, and spawn points that don't stand where they should. `--debug-draw colliders` draws the
 //!   set over the town, fight or no fight. `tools/sapphire_pipeline/tests/arena.rs` holds the
 //!   document to the town's assembly, and this module's tests hold its trees to the stage's plantings.
@@ -60,9 +61,9 @@
 //!   its move at the move's own ticks, its feet from its controller, on its own clock. No root motion comes
 //!   from a clip: [`ArenaActors::present`] keeps the transform, and the blade with it, through
 //!   [`ArenaActors::hold_blade`].
-//! - **IK (N4, in):** each fighter's graph driver casts for its feet in this world
-//!   ([`ArenaGround::share`]), the same `Arc` the camera reads, and looks at who it's fighting
-//!   ([`ArenaActors::look_target`]). `--clip <name> --ik on` casts here too.
+//! - **IK (N4, in):** each fighter's graph driver casts for its feet on the scene's
+//!   ground, and looks at who it's fighting ([`ArenaActors::look_target`]). `--clip <name> --ik on` casts there
+//!   too.
 //! - **The enemy (O4 and G6, in):** `crate::enemy`'s model and blade, in `spawn_arena`, and its brain in
 //!   the `arena-fight` scenario. The `arena` scenario's opponent draws as the same warrior and has no
 //!   brain: it just stands there.
@@ -95,13 +96,12 @@ use sapphire_ecs::prelude::*;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
 use sapphire_gameplay::replay::{ScenarioError, ZoneFight, find_scenario};
 use sapphire_gameplay::zone::{has_ice, is_ice, zone_statics};
-#[cfg(feature = "dev")]
-use sapphire_gameplay::zone::{has_terrain_cell, replace_terrain_cells};
 use sapphire_gameplay::{
     ActorId, ActorTable, ActorView, Buttons, CharacterController, CueEvent, CueFrom, Faction, HitCue,
     HitOutcome, MoveLibrary, MoveRunner, MoveSetId, PARTY_SLOTS, RunKey, SceneryFloor, SimZone, Simulation,
     TraversalMode, reaction_strength,
 };
+use sapphire_ground::Ground;
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{PER_MILLE, RootSample, Weight};
 use sapphire_physics::{ColliderId, ColliderSet, HitTarget, PhysicsWorld, Pose, QueryFilter, WorldError};
@@ -413,17 +413,22 @@ pub enum ArenaError {
     Overlapping { who: &'static str, collider: String },
 }
 
-/// The arena's collision as the stage loaded it: the statics a replay's simulation has too, for the
-/// camera to read, and for `--debug-draw colliders` to draw while no fight has them.
+/// The arena's collision as the stage loaded it, the statics a replay's simulation has too, with what the arena knows
+/// of the place. The arena's fighters stand there by handing it to their scene, which has the world from then on.
 pub struct ArenaGround {
-    world: Arc<PhysicsWorld>,
+    world: PhysicsWorld,
+    place: ArenaPlace,
+}
+
+/// What the arena knows of the ground its scene is on.
+pub(crate) struct ArenaPlace {
     /// Where the fight stands its two fighters.
     spawns: ArenaSpawns,
     /// The kinds of ground its colliders are, by the zone's `surfaces` (M6 A6): empty for ground no zone names,
     /// where every footstep plays its cue's default.
     surfaces: SurfaceMap,
     /// The layers its terrain's tiles paint (M6 W13b), read only where its surfaces name a layer's kind.
-    layers: Option<Arc<GroundLayers>>,
+    pub(crate) layers: Option<Arc<GroundLayers>>,
     /// It has been offered the stage's live terrain (M6 W14d): the cells brushes pushed before it was built, or a
     /// push since. Built from the cook, it hasn't.
     #[cfg(feature = "dev")]
@@ -486,44 +491,46 @@ impl ArenaGround {
         if place.statics != world.statics_digest() {
             return Err(ArenaError::StaleCook);
         }
-        Ok(Self::of_zone(Arc::new(world), spawns))
+        Ok(Self { world, place: ArenaPlace::at(spawns) })
     }
 
     /// The ground, with its colliders' kinds of ground (M6 A6): a zone's `surfaces` resolved against the set it
     /// was built from.
     #[must_use]
-    pub fn with_surfaces(self, surfaces: SurfaceMap) -> Self {
-        Self { surfaces, ..self }
+    pub fn with_surfaces(mut self, surfaces: SurfaceMap) -> Self {
+        self.place.surfaces = surfaces;
+        self
     }
 
     /// The ground, with the layers its terrain's tiles paint (M6 W13b, [`ground_layers`]), which a footstep on
     /// the terrain reads its kind by where the surfaces name a layer's kind.
     #[must_use]
-    pub fn with_layers(self, layers: Option<Arc<GroundLayers>>) -> Self {
-        Self { layers, ..self }
+    pub fn with_layers(mut self, layers: Option<Arc<GroundLayers>>) -> Self {
+        self.place.layers = layers;
+        self
     }
 
     /// The layers its terrain's tiles paint ([`Self::with_layers`]), for the stage to hold and count (M6 W13c).
     pub(crate) fn layers(&self) -> Option<Arc<GroundLayers>> {
-        self.layers.clone()
+        self.place.layers.clone()
     }
 
-    /// What a footstep's ray is cast on and names the ground by (M6 A6): the statics-only world, so it never
-    /// reaches the simulation's counters, and the terrain's layers (M6 W13b).
-    pub(crate) fn underfoot(&self) -> Underfoot<'_> {
-        Underfoot { world: &self.world, surfaces: &self.surfaces, layers: self.layers.as_deref() }
+    /// Stands `scene` on it, and gives what the arena keeps.
+    pub(crate) fn stand(self, scene: &mut Scene) -> ArenaPlace {
+        scene.stand_on(&self.world);
+        self.place
     }
 
     /// Where the fight stands its two fighters.
     pub fn spawns(&self) -> ArenaSpawns {
-        self.spawns.clone()
+        self.place.spawns.clone()
     }
+}
 
-    /// A zone's collision, as a trip arrives in it (M3 W4), with the fighters standing at `spawns`: its
-    /// spawners are the zone's to check.
-    pub(crate) fn of_zone(world: Arc<PhysicsWorld>, spawns: ArenaSpawns) -> Self {
+impl ArenaPlace {
+    /// With the fighters standing at `spawns`, on ground no zone names.
+    pub(crate) fn at(spawns: ArenaSpawns) -> Self {
         Self {
-            world,
             spawns,
             surfaces: SurfaceMap::default(),
             layers: None,
@@ -532,61 +539,12 @@ impl ArenaGround {
         }
     }
 
-    /// Takes a brush's edit of the terrain under it (M6 W14d: a `dev` build's terrain push, or the cells pushed
-    /// before it was built), as the fight's simulation does ([`replace_terrain_cells`]): each cell's field, its pose
-    /// and groups kept, so the fighters' feet casts, the camera director, footsteps and the ragdoll falls meet the
-    /// new ground from their next read. Unshared, its world takes them in place; shared (the camera's director reads
-    /// it through this, but IK, the falls and the stocked drivers hold it too), a copy of its statics takes them and
-    /// becomes its world, and the world it let go of comes back, for the caller to hand every holder the new one
-    /// ([`crate::fight::FightShow`]). All or none: a refusal changes nothing. Returns the colliders it replaced; none
-    /// found (a cell past its terrain, or no terrain) changes nothing, and is found before anything is copied. The
-    /// copy's statics and its time are logged at debug.
-    #[cfg(feature = "dev")]
-    pub(crate) fn edit_terrain(
-        &mut self,
-        cells: &[sapphire_gameplay::TerrainCellEdit],
-    ) -> Result<(u32, Option<Arc<PhysicsWorld>>), String> {
-        // Offered, taken or not: a refusal isn't offered again each frame.
-        self.took_live = true;
-        if cells.is_empty() {
-            return Ok((0, None));
-        }
-        if let Some(world) = Arc::get_mut(&mut self.world) {
-            let replaced = replace_terrain_cells(world, cells).map_err(|error| error.to_string())?;
-            return Ok((replaced, None));
-        }
-        if !has_terrain_cell(&self.world, cells) {
-            return Ok((0, None));
-        }
-        let stopwatch = sapphire_time::Stopwatch::start();
-        let mut copy = self.world.statics_copy();
-        let replaced = replace_terrain_cells(&mut copy, cells).map_err(|error| error.to_string())?;
-        tracing::debug!(
-            target: crate::LOG_TARGET,
-            statics = copy.statics().count(),
-            micros = stopwatch.elapsed().as_micros() as u64,
-            "the arena's world copied to take a terrain push"
-        );
-        Ok((replaced, Some(std::mem::replace(&mut self.world, Arc::new(copy)))))
-    }
-
-    /// Whether it has been offered the stage's live terrain since it was built ([`Self::edit_terrain`]).
-    #[cfg(feature = "dev")]
-    pub(crate) fn took_live(&self) -> bool {
-        self.took_live
-    }
-
-    /// The world, for what else reads it: IK's casts for a character's feet ([`sapphire_stage::ik::IkDriver`]).
-    pub fn share(&self) -> Arc<PhysicsWorld> {
-        Arc::clone(&self.world)
-    }
-
-    /// Draws the spawn points, each a character's capsule and an arrow for which way it faces, and with
-    /// `statics` every collider, as the combat views do.
-    pub(crate) fn draw(&self, statics: bool, canvas: &mut impl Canvas) {
+    /// Draws the spawn points, each a character's capsule and an arrow for which way it faces, and every
+    /// collider of `ground`'s, if given, as the combat views do.
+    fn draw(&self, ground: Option<&Ground>, canvas: &mut impl Canvas) {
         let spawns = &self.spawns;
-        if statics {
-            combat_views::statics(&self.world, spawns.player.position(), canvas);
+        if let Some(ground) = ground {
+            combat_views::statics(ground.scenery(), spawns.player.position(), canvas);
         }
         let profile = profile();
         let crowd = spawns.crowd.iter().map(|&spawn| (spawn, Color::YELLOW));
@@ -1195,7 +1153,7 @@ pub struct ArenaActors {
     follows: bool,
     /// The director, on its own shot.
     camera: Option<ArenaCamera>,
-    ground: ArenaGround,
+    place: ArenaPlace,
     /// Whether a fight has stepped, which draws the colliders itself.
     fighting: bool,
     /// The foe shown is a boss, as of the last step.
@@ -1215,9 +1173,9 @@ pub struct ArenaActors {
 }
 
 impl ArenaActors {
-    /// The two at their spawn points, drawn by `player` and `enemy`.
-    pub(crate) fn new(player: Entity, enemy: ArenaEnemy, shot: ArenaShot, ground: ArenaGround) -> Self {
-        let spawns = ground.spawns();
+    /// The two at their spawn points in `place`, drawn by `player` and `enemy`.
+    pub(crate) fn new(player: Entity, enemy: ArenaEnemy, shot: ArenaShot, place: ArenaPlace) -> Self {
+        let spawns = &place.spawns;
         let character = StageFighter {
             entity: player,
             root: Root::at(spawns.player),
@@ -1244,7 +1202,7 @@ impl ArenaActors {
             held: 0.0,
             follows: shot == ArenaShot::Follow,
             camera: (shot == ArenaShot::Director).then(|| ArenaCamera::new(spawns.player.yaw())),
-            ground,
+            place,
             fighting: false,
             boss: None,
             party: None,
@@ -1821,15 +1779,10 @@ impl ArenaActors {
         }
     }
 
-    /// What the fighters stand on, for whatever casts for their feet.
-    #[cfg(any(test, feature = "dev"))]
-    pub(crate) fn ground(&self) -> Arc<PhysicsWorld> {
-        self.ground.share()
-    }
-
-    /// What a footstep stands on (M6 A6): the ground, and the kinds its zone names.
-    pub(crate) fn underfoot(&self) -> Underfoot<'_> {
-        self.ground.underfoot()
+    /// What a footstep on `ground`, the scene's, stands on (M6 A6): it, with the kinds its zone names and the terrain's
+    /// layers (M6 W13b).
+    pub(crate) fn underfoot<'a>(&'a self, ground: &'a Ground) -> Underfoot<'a> {
+        Underfoot { ground, surfaces: &self.place.surfaces, layers: self.place.layers.as_deref() }
     }
 
     /// The actor `fighter` draws, as of the last step: `None` for one no simulation stands.
@@ -2103,39 +2056,44 @@ impl ArenaActors {
     }
 
     /// Takes `layers` as the layers its footsteps hear the terrain's kinds by (M6 W14c: the stage's, as a live
-    /// terrain push left them, `Scene::follow_terrain_push`). The ground its footsteps' rays meet is its own world's,
-    /// which takes the push too (M6 W14d, [`ArenaGround::edit_terrain`]). Gives back the layers it held, so a caller
+    /// terrain push left them, `Scene::follow_terrain_push`). The scene's ground takes the push too (M6 W14d). Gives
+    /// back the layers it held, so a caller
     /// can hand them to the stage unshared and lay a push in place.
     #[cfg(feature = "dev")]
     pub fn take_ground_layers(&mut self, layers: Option<Arc<GroundLayers>>) -> Option<Arc<GroundLayers>> {
-        std::mem::replace(&mut self.ground.layers, layers)
+        std::mem::replace(&mut self.place.layers, layers)
     }
 
-    /// Its ground, for a `dev` build's terrain push to change (M6 W14d, [`ArenaGround::edit_terrain`]).
-    #[cfg(feature = "dev")]
-    pub(crate) fn ground_mut(&mut self) -> &mut ArenaGround {
-        &mut self.ground
+    /// What it knows of the place it's in.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn place_mut(&mut self) -> &mut ArenaPlace {
+        &mut self.place
     }
 
-    /// Whether its ground has been offered the stage's live terrain since it was built ([`ArenaGround::took_live`]).
+    /// Whether the ground has been offered the stage's live terrain since its fighters came to stand there.
     #[cfg(feature = "dev")]
     pub(crate) fn ground_took_live(&self) -> bool {
-        self.ground.took_live()
+        self.place.took_live
     }
 
-    /// Stands the fighters where `simulation` has them after a zone entry, on `ground`, the camera cut there
-    /// (M3 W4): as a new fight does, though the tick goes on. Whoever didn't come has left the roster first
-    /// ([`Self::next_change`]), so everyone here is drawn where they stand.
+    /// The ground is offered the stage's live terrain: taken or refused, it isn't offered that again.
+    #[cfg(feature = "dev")]
+    pub(crate) fn offer_live_ground(&mut self) {
+        self.place.took_live = true;
+    }
+
+    /// Stands the fighters where `simulation` has them after a zone entry, the camera cut there (M3 W4): as a new fight
+    /// does, though the tick goes on. Whoever didn't come has left the roster first ([`Self::next_change`]), so
+    /// everyone here is drawn where they stand.
     pub(crate) fn arrive(
         &mut self,
         simulation: &Simulation,
         cast: &[ActorId],
-        ground: Arc<PhysicsWorld>,
         surfaces: SurfaceMap,
         layers: Option<Arc<GroundLayers>>,
     ) {
         self.swim_events.clear();
-        let mut spawns = self.ground.spawns();
+        let mut spawns = self.place.spawns.clone();
         self.followed_run = Some((simulation.run(), simulation.tick()));
         for (place, fighter) in self.fighters.iter_mut().enumerate() {
             let id = match place {
@@ -2156,11 +2114,11 @@ impl ArenaActors {
                 _ => {}
             }
         }
-        self.ground = ArenaGround::of_zone(ground, spawns).with_surfaces(surfaces).with_layers(layers);
+        self.place = ArenaPlace { surfaces, layers, ..ArenaPlace::at(spawns) };
         self.follow_encounters(simulation, cast);
         self.shown = None;
         if let Some(camera) = &mut self.camera {
-            camera.spawn_yaw = self.ground.spawns.player.yaw();
+            camera.spawn_yaw = self.place.spawns.player.yaw();
             camera.start_over();
         }
     }
@@ -2253,17 +2211,16 @@ impl ArenaActors {
             world.entity_mut(self.entity(index)).insert(RenderTransform(root));
             self.fighters[index].hold_blade_at(world, root);
         }
-        self.aim(world, alpha, aspect);
+        world.resource_scope(|world, on: Mut<'_, AloneOn>| self.aim(world, &on.0, alpha, aspect));
     }
 
-    /// Draws the fighters where `frame` has them, and aims the camera `alpha` of the way between the last two steps:
-    /// at the head of a packet, as the turntable poses its own entity in `Extract`. Not a system, which would
-    /// cost an allocation a frame (see [`sapphire_stage::scene`]). With no `aspect` nothing draws, so the
-    /// director waits.
+    /// Draws the fighters where `frame` has them, and aims the camera `alpha` of the way between the last two steps
+    /// with `ground` round it: at the head of a packet, as the turntable poses its own entity in `Extract`. Not a
+    /// system, which would cost an allocation a frame (see [`sapphire_stage::scene`]). With no `aspect` nothing draws,
+    /// so the director waits.
     pub(crate) fn present(
         &mut self,
-        world: &mut World,
-        frame: Option<&Finished>,
+        (world, frame, ground): (&mut World, Option<&Finished>, &Ground),
         alpha: f32,
         aspect: Option<f32>,
     ) {
@@ -2272,11 +2229,11 @@ impl ArenaActors {
                 fighter.hold_blade_at(world, root);
             }
         }
-        self.aim(world, alpha, aspect);
+        self.aim(world, ground, alpha, aspect);
     }
 
-    /// Aims the camera at the fighters, `alpha` of the way between their last two steps.
-    fn aim(&mut self, world: &mut World, alpha: f32, aspect: Option<f32>) {
+    /// Aims the camera at the fighters, `alpha` of the way between their last two steps, with `ground` round it.
+    fn aim(&mut self, world: &mut World, ground: &Ground, alpha: f32, aspect: Option<f32>) {
         let feet = self.fighters[0].root.position(alpha);
         if self.follows {
             world.resource_mut::<OrbitCamera>().set_target(follow_target(feet));
@@ -2319,7 +2276,7 @@ impl ArenaActors {
                 aspect,
                 face: face.map(|hold| hold.normal),
             };
-            let pose = camera.director.update(&frame, &self.ground.world);
+            let pose = camera.director.update(&frame, ground);
             let mut view = world.resource_mut::<OrbitCamera>();
             view.set_pose(pose.eye, pose.rotation, pose.fov_y);
             view.set_shake(Vec3::ZERO, Vec3::ZERO);
@@ -2327,12 +2284,17 @@ impl ArenaActors {
     }
 
     /// The collider view's share of the arena (`combat.view_colliders`, which `--debug-draw colliders`
-    /// turns on): the spawn points, and the colliders until a fight's own view draws those
+    /// turns on): the spawn points, and `ground`'s colliders until a fight's own view draws those
     /// ([`crate::combat::Combat::draw_views`]), so the view works with no fight and draws nothing twice.
-    pub(crate) fn draw_colliders(&self, canvas: &mut impl Canvas) {
-        self.ground.draw(!self.fighting, canvas);
+    pub(crate) fn draw_colliders(&self, ground: &Ground, canvas: &mut impl Canvas) {
+        self.place.draw((!self.fighting).then_some(ground), canvas);
     }
 }
+
+/// What [`ArenaActors::present_alone`]'s world, with no scene, has for a ground.
+#[cfg(test)]
+#[derive(Resource)]
+pub(crate) struct AloneOn(pub(crate) Ground);
 
 #[cfg(test)]
 mod framing;
@@ -2489,7 +2451,7 @@ mod tests {
             let mut dry = Simulation::new(Default::default());
             let player = dry.spawn(sapphire_gameplay::ActorSpawn { yaw, ..Default::default() }).unwrap();
             actors.drive_camera(1.0 / 60.0, Vec2::X, 0.0);
-            actors.arrive(&dry, &[player], built().world, SurfaceMap::default(), None);
+            actors.arrive(&dry, &[player], SurfaceMap::default(), None);
             assert!(actors.fighters.iter().all(|fighter| fighter.surface.is_none()));
             assert!(actors.swim_events().events().is_empty());
             actors.present_alone(&mut world, 1.0, Some(16.0 / 9.0));
@@ -2986,9 +2948,10 @@ mod tests {
     /// Actors with entities of a world of their own, and that world.
     fn actors_on(ground: ArenaGround, shot: ArenaShot) -> (ArenaActors, World) {
         let mut world = World::new();
+        world.insert_resource(AloneOn(Ground::on(&ground.world)));
         let mut placed = || world.spawn(RenderTransform::default()).id();
         let (player, warrior, blade) = (placed(), placed(), placed());
-        (ArenaActors::new(player, warrior_parts(warrior, blade), shot, ground), world)
+        (ArenaActors::new(player, warrior_parts(warrior, blade), shot, ground.place), world)
     }
 
     /// A warrior drawn by these, with its blade in its hand at its model's origin.
@@ -3840,7 +3803,8 @@ mod tests {
         let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
         let saved = sapphire_gameplay::Place { position: Vec3::new(9.0, 0.0, 10.0), yaw: 1.0 };
         sim.teleport(cast[0], saved).expect("the player is alive");
-        let ground = ArenaGround::of_zone(built().share(), spawns);
+        let mut ground = built();
+        ground.place.spawns = spawns;
         let (mut actors, mut world) = actors_on(ground, ArenaShot::Director);
         follow_all(&mut actors, &mut world, &sim, &cast);
 
@@ -3866,7 +3830,8 @@ mod tests {
         let spawns = scenario.zone_fight().expect("a zone of its own").expect("it stands").spawns;
         let stood = spawns.enemy.position();
         let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
-        let ground = ArenaGround::of_zone(built().share(), spawns);
+        let mut ground = built();
+        ground.place.spawns = spawns;
         let (mut actors, mut world) = actors_on(ground, ArenaShot::Director);
         follow_all(&mut actors, &mut world, &sim, &cast);
         assert!(actors.seen[1].is_none(), "nobody's come yet");
@@ -3999,17 +3964,18 @@ mod tests {
         let cooked = cooked_colliders().expect("it cooks");
         let ground = ArenaGround::new(ColliderSet::read(&cooked).expect("it reads")).expect("it stands");
         let colliders = ground.world.statics().len();
-        let mut actors = actors_on(ground, ArenaShot::Follow).0;
+        let (mut actors, world) = actors_on(ground, ArenaShot::Follow);
+        let ground = &world.resource::<AloneOn>().0;
 
         let mut alone = Drawn::default();
-        actors.draw_colliders(&mut alone);
+        actors.draw_colliders(ground, &mut alone);
         assert_eq!(alone.0, colliders + SPAWN_SHAPES);
 
         let scenario = find_scenario(&SCENARIOS, SCENARIO).expect("listed");
         let (sim, cast) = scenario.start(scenario.config).expect("it starts");
         actors.follow(&sim, &cast);
         let mut beside = Drawn::default();
-        actors.draw_colliders(&mut beside);
+        actors.draw_colliders(ground, &mut beside);
         assert_eq!(beside.0, SPAWN_SHAPES);
 
         let mut fight = Drawn::default();

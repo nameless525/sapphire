@@ -109,7 +109,7 @@ use sapphire_core::debug_draw::{self, Collector};
 use sapphire_ecs::bevy_ecs::system::SystemState;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::Flags;
-use sapphire_ground::Ground;
+use sapphire_ground::{ColliderId, Ground, HeightField, WorldError};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
@@ -3406,6 +3406,16 @@ impl Scene {
         self.ground_to_change().stand_on(place);
     }
 
+    /// Gives each of the ground's colliders the height field beside it, between frames as [`Self::stand_on`]: a terrain
+    /// edited as a game runs. All of them or none ([`Ground::edit`]). Feet start over there. With none to give, nothing
+    /// changed. Allocates.
+    pub fn edit_ground(&mut self, cells: Vec<(ColliderId, HeightField)>) -> Result<(), WorldError> {
+        if cells.is_empty() {
+            return Ok(());
+        }
+        self.ground_to_change().edit(cells)
+    }
+
     /// The ground, for a change to it. No frame has it between two.
     fn ground_to_change(&mut self) -> &mut Ground {
         assert_settled("the ground changed while others are listed or posed on it: change it between frames");
@@ -4790,7 +4800,7 @@ impl Scene {
         if let Some(demo) = self.debug_draw_demo {
             demo.draw_in_frame();
         }
-        show.draw_debug();
+        show.draw_debug(self);
         let now = self.ecs.world().resource::<WorldClock>().0.now().as_secs_f64();
         let mut extract = self.ecs.world_mut().resource_mut::<RenderExtract>();
         self.debug_draw.collect(now, &mut extract.packet_mut().debug);

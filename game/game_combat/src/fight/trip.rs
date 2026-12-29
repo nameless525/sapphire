@@ -34,7 +34,6 @@
 //! [`Combat::due_zone_entry`]: crate::combat::Combat::due_zone_entry
 //! [`Combat::enter_zone`]: crate::combat::Combat::enter_zone
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_assets::{AssetId, UnmountReport};
@@ -497,7 +496,7 @@ impl Fight {
             // where they came in.
             show.follow_roster(scene, combat.simulation(), combat.cast());
             if let Some(arena) = &mut show.arena {
-                arena.arrive(combat.simulation(), combat.cast(), Arc::clone(&ground), surfaces, layers);
+                arena.arrive(combat.simulation(), combat.cast(), surfaces, layers);
             }
         }
         // Every ragdoll stands up (M6 A11).
@@ -513,7 +512,7 @@ impl Fight {
 }
 
 /// What [`zone_ground`] finds: the world and its surfaces.
-type Arrived = (Arc<PhysicsWorld>, SurfaceMap);
+type Arrived = (PhysicsWorld, SurfaceMap);
 
 /// What the stage stands on in zone `zone`: its colliders, its terrain and its ice, as the simulation's are, or none.
 /// The zone's collision as presentation stands on it, and the kinds of ground its `surfaces` name there (M6 A6),
@@ -546,7 +545,7 @@ fn zone_ground(content: &Content, zone: AssetId) -> Result<Arrived, String> {
     let statics = zone_statics(set, simulation.terrain.as_ref(), &simulation.water)
         .map_err(|error| error.to_string())?;
     let world = PhysicsWorld::new(statics, 0).map_err(|error| error.to_string())?;
-    Ok((Arc::new(world), surfaces))
+    Ok((world, surfaces))
 }
 
 #[cfg(test)]
@@ -698,7 +697,9 @@ mod tests {
             if held {
                 let text = include_str!("../../../../content/sequences/square_look.timeline.ron");
                 let timeline = sapphire_timeline::TimelineDocument::from_ron(text).unwrap().cook().unwrap();
-                fight.show.play_timeline(Arc::new(timeline), sapphire_sequencer::Origin::default());
+                fight
+                    .show
+                    .play_timeline(std::sync::Arc::new(timeline), sapphire_sequencer::Origin::default());
             }
             fight.advance_trip(&mut scene, &mut content);
             assert_eq!(fight.show.holds_simulation(), held);

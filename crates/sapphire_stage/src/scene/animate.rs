@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use sapphire_anim::GraphPlayer;
 use sapphire_ecs::prelude::*;
+use sapphire_ground::Ground;
 use sapphire_time::TICK_HZ;
 
 use super::Scene;
@@ -95,10 +96,10 @@ impl Scene {
         self.finished()?.graph(self.ecs.world(), entity)
     }
 
-    /// The world, with the last frame posed: what a [`SceneShow`] places its characters by in
-    /// [`SceneShow::present`]. `None` as [`Self::finished`] is.
-    pub fn world_and_finished(&mut self) -> (&mut World, Option<&Finished>) {
-        (self.ecs.world_mut(), self.finished.as_ref())
+    /// The world, with the last frame posed and the ground it's on: what a [`SceneShow`] places its characters and aims
+    /// its camera by in [`SceneShow::present`]. The frame is `None` as [`Self::finished`] is.
+    pub fn to_present(&mut self) -> (&mut World, Option<&Finished>, &Ground) {
+        (self.ecs.world_mut(), self.finished.as_ref(), &self.ground)
     }
 
     /// The list's lines between frames, with the room they've made.

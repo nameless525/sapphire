@@ -681,7 +681,7 @@ impl SceneShow for ViewShow {
         }
     }
 
-    fn draw_debug(&mut self) {
+    fn draw_debug(&mut self, scene: &Scene) {
         self.drawn = draw_zone(
             self.marks.as_ref(),
             self.gizmo.as_ref(),
@@ -692,7 +692,7 @@ impl SceneShow for ViewShow {
         if let Some(shot) = &self.shot {
             shot.draw();
         }
-        self.fight.draw_debug();
+        self.fight.draw_debug(scene);
     }
 }
 

@@ -1194,8 +1194,8 @@ impl Run<'_> {
         stopwatch.lap();
         if let Some(audio) = &mut self.audio {
             audio.follow_zone(&stage.scene, &mut stage.content, &mut stage.renderer, &stage.gpu)?;
-            let sounds =
-                CueSounds { scenery: stage.show.fight.scenery(), ..stage.show.fight.show.cue_sounds() };
+            let ground = stage.show.fight.combat.is_some().then(|| stage.scene.ground());
+            let sounds = CueSounds { ground, ..stage.show.fight.show.cue_sounds() };
             audio.update(frame_dt, stage.scene.sound(), sounds);
         }
         let audio_time = stopwatch.lap();

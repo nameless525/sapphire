@@ -18,6 +18,7 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, Rig, Subject};
+use sapphire_ground::Ground;
 use sapphire_math::{Vec2, Vec3};
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_time::Stopwatch;
@@ -197,7 +198,7 @@ impl Summary {
 }
 
 /// Runs a round, adding its frames' times to `all`.
-fn round(world: &PhysicsWorld, load: Load, frames: u32, all: &mut Vec<Duration>) -> Round {
+fn round(world: &Ground, load: Load, frames: u32, all: &mut Vec<Duration>) -> Round {
     let mut camera = camera(load);
     let shake = camera.tuning().shake_id("hit_light").expect("a shipped preset");
     for index in 0..WARM_UP {
@@ -228,6 +229,7 @@ fn round(world: &PhysicsWorld, load: Load, frames: u32, all: &mut Vec<Duration>)
 fn main() {
     let frames: u32 = std::env::args().nth(1).and_then(|text| text.parse().ok()).unwrap_or(4000);
     let world = world();
+    let ground = Ground::on(&world);
     println!(
         "{} colliders, {frames} frames a round after {WARM_UP} to warm up, {ROUNDS} alternating rounds, in µs",
         world.static_count()
@@ -238,7 +240,7 @@ fn main() {
     let mut all: [Vec<Duration>; 4] = std::array::from_fn(|_| Vec::with_capacity((ROUNDS * frames) as usize));
     for _ in 0..ROUNDS {
         for (index, &load) in loads.iter().enumerate() {
-            rounds[index].push(round(&world, load, frames, &mut all[index]));
+            rounds[index].push(round(&ground, load, frames, &mut all[index]));
         }
     }
     for (index, load) in loads.iter().enumerate() {
@@ -301,7 +303,7 @@ mod tests {
     /// A round's percentile is of that round's frames, and adding them to the whole set loses none.
     #[test]
     fn rounds_keep_their_frames() {
-        let world = world();
+        let world = Ground::on(&world());
         let mut all = vec![Duration::from_secs(1)];
         let done = round(&world, Load::Explore, 8, &mut all);
         assert_eq!(all.len(), 9);

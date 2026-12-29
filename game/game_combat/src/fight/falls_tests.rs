@@ -50,9 +50,7 @@ fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
 /// The warriors' falls stocked on `scene`, as many as its tier holds, with the arena's ground under everyone.
 pub(super) fn stock(scene: &mut Staged) {
     let arena = scene.show.arena.as_ref().expect("built");
-    let ground = arena.ground();
     let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").pose_to_fit().clone();
-    scene.scene.stand_on(&ground);
     scene.show.falls.hold(ragdoll_cap(scene.scene.motion_tier()) as usize);
     scene.show.falls.stock(0, Some(test_mold(pose)), None).expect("a valid ragdoll");
 }

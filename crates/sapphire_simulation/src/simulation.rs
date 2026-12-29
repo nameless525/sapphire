@@ -1025,7 +1025,7 @@ impl Simulation {
 
     /// Takes a brush's edit of the terrain the characters stand on, between steps (M6 W14b: a `dev` build's live
     /// link): each cell's collider in the world they move in takes its new heights and holes
-    /// ([`zone::replace_terrain_cells`]), the next step meeting them; a cell with no collider here is passed over.
+    /// ([`zone::terrain_edits`]), the next step meeting them; a cell with no collider here is passed over.
     /// It moves the statics' digest, so [`Self::tables_hash`] and every checksum after it: a recording ends its
     /// file at it and no replay matches it; one that finds no collider moves nothing. Zones on the shelf and the
     /// navmesh's ground keep the cook's heights. Every actor on the field that stood on an edited cell's old

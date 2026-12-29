@@ -549,7 +549,6 @@ impl Stage {
         let shot = ArenaShot::Follow;
         let look = LookDev { town, fog_cards: None, pose, figure };
         let mut scene = Scene::with_character(mesh, bounds, false);
-        scene.stand_on(&ground.share());
         self.show.spawn_arena(&mut scene, Arena { enemy, held, shot, look, ground });
         let player = lookdev::graph_driver(&self.content, playable::KIND).expect("the player's driver");
         let enemy = self.show.enemy_driver(&self.content).expect("the enemy's driver");
@@ -730,7 +729,7 @@ fn a_recooked_grounds_layers_reach_the_arena() {
         let changes = ContentChanges { ground, ..ContentChanges::default() };
         stage.show.follow_content(&mut stage.scene, &mut stage.content, changes);
         let arena = stage.show.arena_mut().expect("an arena");
-        assert_eq!(arena.ground_mut().layers().is_some(), ground);
+        assert_eq!(arena.place_mut().layers.is_some(), ground);
     }
 }
 

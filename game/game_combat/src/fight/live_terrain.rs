@@ -1,33 +1,28 @@
 //! A fight on terrain a `dev` build's brushes change as it runs (M6 W14d): the fight's half of a terrain push on
 //! the live link, after the stage's (M6 W14b and W14c, `Content::edit_terrain`).
 //!
-//! - **A push** reaches both worlds a fight stands on ([`Fight::edit_terrain`]): the simulation's, whose colliders
-//!   the fighters' bodies meet from the next step (`Combat::edit_terrain`), and the arena's own
-//!   ([`ArenaGround::edit_terrain`]), which the fighters' feet casts, the camera director, footsteps' rays and the
-//!   ragdoll falls read. The arena's world is an `Arc` the camera reads through the arena and IK, the falls and the
-//!   stocked warriors' drivers hold too, so it's never unique while a fight is posed: a copy of its statics takes
-//!   the push (`PhysicsWorld::statics_copy`: its entries and tree, each field's samples shared), and every holder of
-//!   the old one is handed the copy ([`FightShow::edit_arena_ground`]): the scene's IK, each stocked driver's and
-//!   each fall's, a fall under way going on where it is. Unshared (an arena with no fighters posed), it takes the
-//!   push in place.
+//! - **A push** reaches both grounds of a fight ([`Fight::edit_terrain`]): the simulation's, whose colliders the
+//!   fighters' bodies meet from the next step (`Combat::edit_terrain`), and the scene's
+//!   ([`FightShow::edit_ground`]), which presentation asks: feet, falls, footsteps, the camera and sound. A fall
+//!   under way goes on where it is, on the new ground.
 //! - **Held tiles** ([`Fight::follow_live_terrain`], each frame after the content's update and the trip's): a fight
 //!   that starts (a new simulation) or enters a zone while the stage holds cells brushes pushed there takes them,
-//!   and so does an arena's world built from the cook (a fight's stand, a trip's arrival), so neither drops back to
-//!   the cook's ground. A restart keeps its simulation's statics and the arena's world, so it stands on them
+//!   and so does the scene's ground, built from the cook (a fight's stand, a trip's arrival), so neither drops back to
+//!   the cook's ground. A restart keeps its simulation's statics and the scene's ground, so it stands on them
 //!   already. A recording that takes them ends its file at once (W14b's rule: the statics' digest is in its
-//!   tables' hash); a replay takes none, its world and the arena's the cook's, as it recorded. The simulation and
+//!   tables' hash); a replay takes none, its world and the scene's ground the cook's, as it recorded. The simulation
+//!   and
 //!   the arena take them only standing in the zone on stage, or in a zone no shelf names (a scenario's own, which
 //!   is the stage's when the fight stood there, logged, since a scenario's terrain at the same cells would take
 //!   another zone's ground); the cells are found by their fields' corners, so a world without terrain there passes
 //!   them over.
-//! - **Counters (R9):** the arena world's colliders swapped and the times a fight or an arena took held tiles
+//! - **Counters (R9):** the scene's colliders swapped and the times a fight or an arena took held tiles
 //!   ([`LiveTerrainStats`]), which the dev sandbox reads each frame into the overlay's live-link terrain row,
 //!   beside W14b's counts.
-//!
-//! [`ArenaGround::edit_terrain`]: crate::arena::ArenaGround::edit_terrain
 
 use sapphire_assets::AssetId;
 use sapphire_ecs::bevy_ecs::world::WorldId;
+use sapphire_gameplay::zone::terrain_edits;
 use sapphire_gameplay::{Simulation, TerrainCellEdit};
 use sapphire_stage::content::Content;
 use sapphire_stage::scene::Scene;
@@ -47,7 +42,7 @@ pub(crate) struct LiveTerrain {
 /// The fight's counters of live terrain edits (R9), for the dev overlay.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LiveTerrainStats {
-    /// Colliders the arena's own world swapped, by pushes and by held tiles taken.
+    /// Colliders the arena's ground swapped, by pushes and by held tiles taken.
     pub arena_colliders: u32,
     /// Times a fight's simulation or an arena's world took the stage's held tiles as it started, entered a zone or
     /// was built.
@@ -63,9 +58,9 @@ fn followed(simulation: &Simulation) -> (WorldId, Option<AssetId>) {
 
 impl Fight {
     /// Gives this fight a brush's edit of the terrain under it, between steps (a terrain push on the live link,
-    /// which the stage took first): the simulation's colliders ([`Combat::edit_terrain`]) and the arena's own world
-    /// ([`FightShow::edit_arena_ground`]). Returns the colliders each swapped, the simulation's first. A replay
-    /// refuses before either changes.
+    /// which the stage took first): the simulation's colliders ([`Combat::edit_terrain`]) and, with an arena
+    /// there, the scene's ground ([`FightShow::edit_ground`]). Returns the colliders each swapped, the simulation's
+    /// first. A replay refuses before either changes.
     pub fn edit_terrain(
         &mut self,
         scene: &mut Scene,
@@ -75,7 +70,7 @@ impl Fight {
             Some(combat) => combat.edit_terrain(cells)?,
             None => 0,
         };
-        let arena = self.show.edit_arena_ground(scene, cells)?;
+        let arena = self.show.edit_ground(scene, cells)?;
         self.live_terrain.stats.arena_colliders += arena;
         Ok((simulation, arena))
     }
@@ -137,7 +132,7 @@ impl Fight {
         }
         if arena_due {
             // Offered none, the arena marks them offered, and isn't offered them again until it's built anew.
-            match self.show.edit_arena_ground(scene, &cells) {
+            match self.show.edit_ground(scene, &cells) {
                 Ok(_) if !there => {}
                 Ok(colliders) => {
                     stats.held_taken += 1;
@@ -165,21 +160,18 @@ impl Fight {
 }
 
 impl FightShow {
-    /// Gives the arena's own world a brush's edit ([`ArenaGround::edit_terrain`]), and, if it took a copy, hands the
-    /// copy to the scene (`Scene::stand_on`), whose ground everyone's feet and falls are on. Returns the
-    /// colliders it swapped; with no arena, none.
-    ///
-    /// [`ArenaGround::edit_terrain`]: crate::arena::ArenaGround::edit_terrain
-    pub(crate) fn edit_arena_ground(
+    /// Gives `scene`'s ground a brush's edit, if the arena is there: each cell's field, its pose and groups kept. All
+    /// or none. Returns the colliders it changed: none for cells past its terrain.
+    pub(crate) fn edit_ground(
         &mut self,
         scene: &mut Scene,
         cells: &[TerrainCellEdit],
     ) -> Result<u32, String> {
         let Some(arena) = &mut self.arena else { return Ok(0) };
-        let (swapped, _) = arena.ground_mut().edit_terrain(cells)?;
-        if swapped > 0 {
-            scene.stand_on(&arena.ground());
-        }
-        Ok(swapped)
+        arena.offer_live_ground();
+        let found = terrain_edits(|| scene.ground().scenery(), cells).map_err(|error| error.to_string())?;
+        let changed = found.len() as u32;
+        scene.edit_ground(found).map_err(|error| error.to_string())?;
+        Ok(changed)
     }
 }

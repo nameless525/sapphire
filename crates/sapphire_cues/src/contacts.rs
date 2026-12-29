@@ -12,15 +12,15 @@
 //! the frame ([`CueDispatcher::contacts`](crate::CueDispatcher::contacts)), where V7's footprints read its place,
 //! yaw, normal and the ground's print.
 //!
-//! **Presentation only.** Nothing here reaches the simulation's `CueQueue` or a checksum: the rays are cast with
-//! [`PhysicsWorld::cast_ray_tallied`] into the caller's tally, on scenery alone, never into the step's counters.
+//! **Presentation only.** Nothing here reaches the simulation's `CueQueue` or a checksum: the rays are cast
+//! into the caller's tally, against presentation's own ground.
 
 use sapphire_anim::{FiredEvent, GraphPlayer};
 use sapphire_assets::graph::v2::Foot;
 use sapphire_core::Name;
 use sapphire_gameplay::ActorId;
+use sapphire_ground::{Ground, Purpose, RayTally};
 use sapphire_math::{Affine3A, Vec3};
-use sapphire_physics::{Group, GroupMask, HitTarget, PhysicsWorld, QueryFilter, RayTally};
 use sapphire_zone::{GroundKind, GroundLayers, SurfaceMap};
 
 /// How far over a foot's joint its ray starts, in metres: past an ankle's height over its sole on a slope, so a foot
@@ -28,9 +28,6 @@ use sapphire_zone::{GroundKind, GroundLayers, SurfaceMap};
 pub const RAY_ABOVE: f32 = 0.5;
 /// How far a ray looks, in metres: a metre under the joint, as far as a planted foot can be from its ground.
 pub const RAY_REACH: f32 = 1.5;
-
-/// What a footstep's ray may meet: scenery alone, every body left out.
-const SCENERY: QueryFilter = QueryFilter::new(Group::World.mask()).excluding_groups(GroupMask::ALL);
 
 /// A clip event where it happened, from [`contacts_of`]: plain data of a fixed size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,13 +51,13 @@ pub struct Contact {
     pub ground: Option<GroundKind>,
 }
 
-/// The world a footstep's ray is cast in and the kinds of its ground: a zone's collision as presentation holds it, and
-/// its surfaces resolved against the same colliders, and the layers its terrain's tiles paint (M6 W13b), where the
+/// What a footstep's ray is cast against and the kinds of its ground: the scene's ground, and the zone's
+/// surfaces resolved against the same colliders, and the layers its terrain's tiles paint (M6 W13b), where the
 /// surfaces name a layer's kind: a ray that meets the terrain takes the kind of the layer that weighs most where
 /// it met it.
 #[derive(Clone, Copy)]
 pub struct Underfoot<'a> {
-    pub world: &'a PhysicsWorld,
+    pub ground: &'a Ground,
     pub surfaces: &'a SurfaceMap,
     /// `None` without terrain, or where its surfaces name no layer's kind: all of it is then the terrain's kind.
     pub layers: Option<&'a GroundLayers>,
@@ -75,33 +72,23 @@ pub struct Footing {
 }
 
 impl Underfoot<'_> {
-    /// The ground under `from`: one ray down from [`RAY_ABOVE`] over it, [`RAY_REACH`] long, onto scenery alone,
-    /// counted into `tally`. `None` where it meets nothing, or starts inside a collider (distance 0, which isn't
-    /// ground, as IK's rays hold). Allocates nothing.
+    /// The ground under `from`: one ray down from [`RAY_ABOVE`] over it, [`RAY_REACH`] long
+    /// ([`Purpose::Step`]), counted into `tally`. `None` where it meets nothing, or starts inside a collider (distance
+    /// 0, which isn't ground, as IK's rays hold). Allocates nothing.
     pub fn footing(&self, from: Vec3, tally: &mut RayTally) -> Option<Footing> {
-        let hit = self.world.cast_ray_tallied(
-            from + Vec3::Y * RAY_ABOVE,
-            Vec3::NEG_Y,
-            RAY_REACH,
-            &SCENERY,
-            tally,
-        )?;
-        if hit.distance <= 0.0 {
+        let above = from + Vec3::Y * RAY_ABOVE;
+        let hit = self.ground.ray(Purpose::Step, above, Vec3::NEG_Y, RAY_REACH, tally)?;
+        if hit.starts_inside {
             return None;
         }
-        let ground = match hit.target {
-            HitTarget::Static(id) => {
-                let layer = || self.layers.and_then(|layers| layers.layer_at(hit.point.x, hit.point.z));
-                self.surfaces.ground_on(id.0, layer)
-            }
-            HitTarget::Body(_) => None,
-        };
+        let layer = || self.layers.and_then(|layers| layers.layer_at(hit.point.x, hit.point.z));
+        let ground = self.surfaces.ground_on(hit.collider.0, layer);
         Some(Footing { at: hit.point, normal: hit.normal, ground })
     }
 }
 
 /// Each event `player`'s last evaluation sent, as a [`Contact`], for a character drawn at `world_from_model` whose
-/// actor is `actor`: one ray each down onto `underfoot`'s world, counted into `tally`. With no world, each stands
+/// actor is `actor`: one ray each down onto `underfoot`'s ground, counted into `tally`. With none, each stands
 /// where its foot is, on no ground. Call it after the frame's pose is finished. Allocates nothing.
 pub fn contacts_of(
     player: &GraphPlayer,

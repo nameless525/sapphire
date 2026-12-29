@@ -343,11 +343,11 @@ impl GameShow {
     }
 
     /// What the fight's cues ask of an app's audio this frame, with the score's phase the flow's where it has a
-    /// say ([`Self::music_phase`]) and the open conversation's voice, held by a pause (M5 C6): what the app's
-    /// audio takes after the frame's steps.
+    /// say ([`Self::music_phase`]) and the open conversation's voice, held by a pause (M5 C6), with `scene`'s ground:
+    /// what the app's audio takes after the frame's steps.
     #[must_use]
-    pub fn cue_sounds(&self) -> CueSounds<'_> {
-        let mut sounds = self.shown.fight.cue_sounds(self.controls.is_paused());
+    pub fn cue_sounds<'a>(&'a self, scene: &'a Scene) -> CueSounds<'a> {
+        let mut sounds = self.shown.fight.cue_sounds(self.controls.is_paused(), scene);
         if let Some(phase) = self.music_phase() {
             sounds.music_phase = Some(phase);
         }
@@ -1693,8 +1693,8 @@ impl SceneShow for GameShow {
         }
     }
 
-    fn draw_debug(&mut self) {
-        self.shown.draw_debug();
+    fn draw_debug(&mut self, scene: &Scene) {
+        self.shown.draw_debug(scene);
     }
 }
 

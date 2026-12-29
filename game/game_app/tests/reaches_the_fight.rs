@@ -146,7 +146,7 @@ impl App for OutsideCaller {
             let sound = STEP_SOUND.parse::<sapphire_serialize::AssetId>().expect("an asset id");
             let heard = stage
                 .show
-                .cue_sounds()
+                .cue_sounds(&stage.scene)
                 .requests
                 .iter()
                 .filter(|request| request.cue == sound && request.target == on_her)

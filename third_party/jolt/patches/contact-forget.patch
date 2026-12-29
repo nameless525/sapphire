@@ -1,0 +1,33 @@
+diff --git a/Jolt/Physics/Body/BodyManager.cpp b/Jolt/Physics/Body/BodyManager.cpp
+index 1c93df2..ed61da3 100644
+--- a/Jolt/Physics/Body/BodyManager.cpp
++++ b/Jolt/Physics/Body/BodyManager.cpp
+@@ -129,6 +129,9 @@ void BodyManager::Init(uint inMaxBodies, uint inNumBodyMutexes, const BroadPhase
+ 	// Allocate space for sequence numbers
+ 	mBodySequenceNumbers.resize(inMaxBodies, 0);
+ 
++	// Allocate space for the bodies whose contact cache is invalid, each of which is listed once, so that InvalidateContactCacheForBody never allocates
++	mBodiesCacheInvalid.reserve(inMaxBodies);
++
+ 	// Keep layer interface
+ 	mBroadPhaseLayerInterface = &inLayerInterface;
+ }
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.cpp b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+index 7bc0140..5f06645 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -1191,6 +1191,14 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
+ 		ccp_end = nullptr;
+ 	}
+ 
++	// If the contact cache of either body is invalid the old manifold can be another body's or another shape's, so its impulses are not used
++	if (inBody1.IsCollisionCacheInvalid() || inBody2.IsCollisionCacheInvalid())
++	{
++		old_manifold_kv = nullptr;
++		ccp_start = nullptr;
++		ccp_end = nullptr;
++	}
++
+ 	// Get inverse transform for body 1 relative to the base offset of this manifold
+ 	Vec3 body1_com_minus_base = Vec3(inBody1.GetCenterOfMassPosition() - inManifold.mBaseOffset);
+ 	Mat44 inverse_transform_body1 = Mat44::sInverseRotationTranslation(inBody1.GetRotation(), body1_com_minus_base);

@@ -358,11 +358,12 @@
         ],
         triggers: [
             // Each ground-level box reaches a quarter metre under the paving: a trigger holds a character by its
-            // feet, which settle a hair under the ground, and a box that starts at the paving never holds them.
+            // feet, which rest at the paving give or take a hair, and that hair alone would decide for a box that
+            // starts there whether it holds them.
             (name: "market_threshold", position: (43.0, 1.25, 0.0), volume: Box(half_extents: (1.0, 1.5, 4.5)), event: "market_entered"),
             (name: "garden_threshold", position: (-43.0, 1.25, 0.0), volume: Box(half_extents: (1.0, 1.5, 4.5)), event: "garden_entered"),
             (name: "court_threshold", position: (0.0, 1.25, -61.0), volume: Box(half_extents: (4.5, 1.5, 1.0)), event: "court_entered"),
-            (name: "terrace_steps", position: (0.0, 2.0, -99.0), volume: Box(half_extents: (5.0, 2.0, 2.5)), event: "terrace_reached"),
+            (name: "terrace_steps", position: (0.0, 1.875, -99.0), volume: Box(half_extents: (5.0, 2.125, 2.5)), event: "terrace_reached"),
         ],
         // Where a game comes back to (M3 B4): the start, each room's arrival and inside the court's gate. Someone
         // playing reaches one by standing in it outside a fight, and a save names the latest.

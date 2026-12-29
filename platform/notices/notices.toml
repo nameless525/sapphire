@@ -22,6 +22,16 @@ prefer = [
 luau0-src = "Luau, and the Lua it derives from, compiled into mlua-sys: the game's scripting"
 sdl3-src = "SDL, compiled into sdl3-sys: the platform layer"
 
+# Third-party source kept in this repository and built by one of our own crates, which cargo names no licence
+# for. It's in the notices of every build that links `crate`. `file` is its licence, from the repository's root.
+[[in-workspace]]
+crate = "sapphire_jolt_sys"
+name = "Jolt Physics"
+version = "5.7.0"
+license = "MIT"
+file = "third_party/jolt/LICENSE"
+why = "the physics library's C++, with our patches (ADR 0005)"
+
 # Licence files below a crate's root, for code vendored in it. Each one there is shipped or skipped, so a new
 # one fails the bundle until someone reads it; `ship` may name any file below the root. `covers` maps each
 # of the crate's own licences with text below the root to its specific path in `ship`.
@@ -173,17 +183,7 @@ holders = "the authors its manifest names, those of the objc2 project it is part
 why = "MIT alone, and its package has no licence file; its manifest names no author, so the project's is named"
 
 [[unfiled]]
-crate = "parry3d"
-license = "Apache-2.0"
-why = "Apache-2.0 alone, and its package has no licence file"
-
-[[unfiled]]
 crate = "profiling"
-license = "Apache-2.0"
-why = "MIT OR Apache-2.0, and its package has no licence file"
-
-[[unfiled]]
-crate = "rstar"
 license = "Apache-2.0"
 why = "MIT OR Apache-2.0, and its package has no licence file"
 

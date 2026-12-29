@@ -309,12 +309,29 @@ No package, gate, estimate or date changes because of this run. The [raw reports
 **Decided by the owner on 27 December 2026.** Jolt becomes Sapphire's physics backend for collision as well as dynamics. This confirms D3 and D4 as planned. It closes the question that the [query run](#jolt-query) left open.
 
 - **Order.** The native library comes first, then the collision backend behind the unchanged `sapphire_physics` API ([D3](m7-plan.md#pkg-d3)), then ragdolls ([D4](m7-plan.md#pkg-d4)).
-- **What leaves.** `parry3d` leaves the shipping build when D3 passes and the XPBD ragdoll solver when D4 passes. Until then both stay as the test reference.
+- **What leaves.** `parry3d` is already gone on the engine's branches, where the M6 build is the reference for collision. The XPBD ragdoll solver has left the game there and stays in `sapphire_anim` as the tests' reference. When it goes is the owner's decision, after D4 passes. This came before D1 and D2 passed, and their stop lines still hold.
 - **What does not change.** D1 and D2 stay open with the same stop lines. A failed line now holds the migration until it is fixed. It does not reopen the choice.
 - **Early start.** Work may start on unmerged branches before the `v0.3.0` tag. Merging still waits for the [M6 handoff](m7-plan.md#m6-handoff).
 - **Targets.** On 27 December 2026 all 137 CPU source files of Jolt 5.7.0 compiled with the D7 definitions for macOS 14, iOS 17.0, the iOS 17.0 simulator and Android API 29 on arm64 and x86-64. None of the five sets of objects held a fused operation. Nothing was linked or run on a device. Windows and Linux were not tried.
 
 **Queries, decided the same day.** The inherited queries use Jolt's own narrow phase under the M6 mover. Tiny differences are accepted and the replays are recorded again. An exact copy of M6's tests in front of Jolt was the other choice. The [query run](#jolt-query) measured the chosen way at 7 to 13% faster than `parry3d`. The [marks](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#native-marks) say how far answers may move. D3's estimate is unchanged until the collision branch gives evidence for another.
+
+<a id="jolt-branches"></a>
+### What the engine's own branches found
+
+**28 December 2026, on an Apple M5.** [ADR 0005](../../adr/0005-jolt-physics-core.md) is the record of how Jolt is built, called and corrected. Its figures and engine-spec §§5.13 and 5.14 are the current ones. No package closes with this: D1 to D4 keep their gates and estimates, and no phone has run it. On x86-64 only CI's Linux and Windows runners have, for results and not for time.
+
+- **Collision (`D3a`).** The [marks](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#native-marks) for moves hold on rounds set aside before anyone ran them. The worst of six scenes is terrain with holes, at 1.33 times M6's own rate over 1 mm and 1.43 over 1 cm, against a limit of 1.5.
+- **Its cost.** The [query run](#jolt-query) promised 7 to 13% under `parry3d`. That was before the answers were put right where a game rule rests on them. The finished step costs about 10% more than M6's at the median and 4 to 5% more at p95, taking the fastest of 30 runs of each step. On a mesh 12 km wide it's 22% more at the median and 5% less at p95. Rays cost four times as much. Read it again on a quiet machine before D3 closes.
+- **Replays.** All 52 checksums moved. On the build we compared, every actor of 46 ended within 5 cm of where M6 left it. Three were recorded again to reach the outcome they were authored for: `district-encounter`, `party-three-kinds` and `ward-whole-walk`. Three more end elsewhere and keep their files: `nav-chase` by up to 5.3 m, `nature-encounter` by up to 0.74 m with one more hit landed, and `district-ultimate` by up to 0.2 m. The ward's six others were too, since a trigger's box in that zone changed. Nothing in those six falls on another tick.
+- **Ragdolls (`D4`).** One world a character, not one shared world. Drives are the engine's own rule, not `DriveToPoseUsingMotors`: motors by frequency never came back to the pose, and by stiffness only did with two steps. In 240 falls a tier of the comparison's humanoid none rests over 2 cm in the ground or in another limb, and all sleep within 3.1 s. Of 2,400 on Desktop-High, 1 at 60 frames a second and 7 at 15 rest 2 to 2.5 cm in the ground, where the old solver had 67 and 82.
+- **What D4 still owes.**
+  - Its time, read again on a quiet machine, since the figures here are older than the last fixes to the solver. In frames of 1/15 s the quietest reading was 92 µs at p95 on Desktop-High, where the old solver took 79, and the best whole round was 100. The engine's line of 80 µs was set for 60 Hz drops on Desktop-Low, which took 32.
+  - The widest joint gap, which is larger than the old solver's on Desktop-High and the phones, in falls against a wall. Limbs also lie deeper: the enemies that ship rest up to 19 mm in the ground and land up to 44 mm in, where the old solver had 4 and 33. A big body with light feet does worse, so the Knell Colossus got heavier ones, and a floor on a foot's share of the weight would cover the next boss.
+  - Its memory. A ragdoll holds about 280 kB against 40, so a fight makes its tier's cap for each kind of enemy and lends them out.
+  - D4's caps of 16, 8, 4 and 2 (today's are 4, 2, 2 and 1), rows [C047](m7-m6-carryover.md#c047) and [C048](m7-m6-carryover.md#c048) of what M6 left, and a person's look at the falls.
+- **What D3 still owes.** `D3b` is untouched: layers, rigid bodies in the simulation, layout 12, the floor data and the player's body. This recording isn't the [re-baseline of the rest of D3](m7-plan.md#replay-compatibility) either. That waits for layout 12 and agreement between hosts, and the held change of [C044](m7-m6-carryover.md#c044) goes in with it.
+- **Both owe** the timed runs on x86-64, and the runs on devices.
 
 <a id="jolt-build"></a>
 ### Jolt flag order

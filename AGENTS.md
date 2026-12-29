@@ -38,6 +38,7 @@ A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Wav
 | `tests/` | `golden/` (scenes.ron and reference PNGs per backend), `replays/` (`.sreplay` files and per-architecture checksums), `saves/` (save fixtures) |
 | `third_party/` | crates.io packages with a change of ours, each with a `SOURCE.md` saying what and why |
 | `platform/` | Per-platform packaging: `android/` (Gradle), `ios/`, `macos/`, `windows/`, the icon, `identity.toml`, `patch.toml`, `steam.toml` |
+| `third_party/` | Third-party source the engine builds: `jolt/`, upstream's bytes with our patches beside them. Never edit it in place ([its README](third_party/jolt/README.md)) |
 | `docs/` | Spec, plans, runbooks, handoffs, ADRs, store checklists ([index](docs/README.md)) |
 | `research_notes/`, `reports/` | Background reading behind the packages (web research, marked unverified where it is) |
 | `.github/` | CI workflows, composite actions, CI scripts (the privacy guard among them) |
@@ -79,19 +80,21 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_timeline` | Timelines (cutscenes, cinematics) as plain data |
 | L2 | `sapphire_dialogue` | Dialogue graphs as plain data |
 | L2 | `sapphire_bytecode` | Cooked Luau bytecode |
+| L2 | `sapphire_jolt_sys` | Jolt Physics' C++ and its raw bindings, for `sapphire_physics` alone ([ADR 0005](docs/adr/0005-jolt-physics-core.md)) |
 | L2 | `sapphire_strings` | Cooked localized string tables |
 | L2 | `sapphire_loc` | Evaluates string tables: plurals and numbers through ICU4X, the live language switch |
 | L3 | `sapphire_render` | The renderer: anime character shading, environment, shadows, post, the frame graph, quality tiers |
 | L3 | `sapphire_tod` | Time of day's keys, timelines and how they blend into the look |
 | L3 | `sapphire_body_pose` | CPU pose evaluation (sampling, blending, IK) shared by simulation and presentation |
-| L3 | `sapphire_anim` | Presentation animation: jobs and secondary motion |
-| L3 | `sapphire_physics` | The collision world on `parry3d`: kinematic bodies, move-and-collide, queries |
+| L3 | `sapphire_anim` | Presentation animation: jobs, secondary motion, and what ragdolls are made from |
+| L3 | `sapphire_physics` | The collision world, its statics in Jolt: kinematic bodies, move-and-collide, queries. And jointed figures, each in a Jolt world of its own |
 | L3 | `sapphire_nav` | Path search over a navmesh inside the fixed step |
 | L3 | `sapphire_input` | Action mapping (contexts, triggers, modifiers) |
 | L3 | `sapphire_audio` | Cue playback and clock-aware mixing on `kira` |
 | L3 | `sapphire_vfx` | Effects documents and CPU simulation (sparks, trails, dust) |
 | L3 | `sapphire_ui` | The retained UI tree, touch zones, the HUD's quads |
 | L3 | `sapphire_text` | Fonts, shaping, the glyph atlas |
+| L4 | `sapphire_ragdoll` | Ragdolls: death falls and powered reactions, on the physics crate's solver (presentation, outside the checksum) |
 | L4 | `sapphire_world` | Time of day at runtime, light rigs, screen effects, zone streaming |
 | L4 | `sapphire_simulation` | The headless simulation: moves, controller, hits, brains, party, checksums |
 | L4 | `sapphire_gameplay` | The simulation re-exported, with the project's arena, named scenarios and replays |

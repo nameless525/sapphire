@@ -50,7 +50,7 @@ By track, with where the design is and which rows of [m6-plan.md](m6-plan.md) §
 
 ### Crates
 
-66 packages in the workspace: 51 in `crates/`, four in `game/`, nine in `tools/`, the sandbox and `xtask`. [xtask/layers.toml](../xtask/layers.toml) places each, and `cargo xtask check-layers` enforces it. Formats that used to sit in `sapphire_assets` for skeletons, clips, rigs and graphs are in `sapphire_pose_formats`, and what plays them on a body is in `sapphire_body_pose`.
+At v0.3.0, 66 packages in the workspace: 51 in `crates/`, four in `game/`, nine in `tools/`, the sandbox and `xtask`. [xtask/layers.toml](../xtask/layers.toml) places each, and `cargo xtask check-layers` enforces it. Formats that used to sit in `sapphire_assets` for skeletons, clips, rigs and graphs are in `sapphire_pose_formats`, and what plays them on a body is in `sapphire_body_pose`.
 
 ### Versions
 
@@ -107,7 +107,7 @@ The repository holds 52 replays and 742 golden scenes.
 
 - Three playable kinds (the heroine, Aster and Wren), found by ID as documents, and enemies the same way.
 - Graphs run twice: for the picture, and for the few bodies the fixed step binds. The cook compiles every graph for the fixed step (spec §5.13).
-- Collision and character movement run on `parry3d` through `sapphire_physics`, and ragdolls and cloth on our own solvers. M7 puts Jolt in place of `parry3d` and the ragdolls' solver ([How M7 starts](#how-m7-starts)).
+- At v0.3.0 collision and character movement ran on `parry3d` through `sapphire_physics`, and ragdolls and cloth on our own solvers. Collision and ragdolls run on Jolt since ([ADR 0005](adr/0005-jolt-physics-core.md)).
 
 ### Tools and CI
 
@@ -196,7 +196,7 @@ Each was made to close M6, and each can be turned back.
 7. **Answer every row of the carryover:** accept its owner in M7, name another, or write "not in M7".
 8. **Then D0,** [the physics decision and contracts](m7/designs/m7-plan.md#pkg-d0), and the packages after it.
 
-**What's already decided:** Jolt becomes the core physics backend in M7, the maintainer's decision of 2026-12-27. It is package [D3](m7/designs/m7-plan.md#pkg-d3), designed in [D7](m7/designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md). Early work exists on branches that aren't merged. Moving to it allows one controlled re-recording of the replays, after the old and new traces are kept.
+**What's already decided:** Jolt becomes the core physics backend in M7, the maintainer's decision of 2026-12-27. It is package [D3](m7/designs/m7-plan.md#pkg-d3), designed in [D7](m7/designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md). The first of it, collision and ragdolls on Jolt, came right after the tag ([what the branches found](m7/designs/m7-optimization.md#jolt-branches)), and D1 to D4 stay open. The replays are recorded again twice: with the collision, which is done, and once more with the rest of D3, after the old and new traces are kept ([replay compatibility](m7/designs/m7-plan.md#replay-compatibility)).
 
 ## Checks only a device, a store or a person can make
 

@@ -1,0 +1,25 @@
+[package]
+name = "sapphire_ragdoll"
+description = "Ragdolls: a character's bodies, stepped by the physics crate against the ground near it. Presentation only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# Profiles, poses, the ground's plain data and the rules every ragdoll solver shares.
+sapphire_anim.workspace = true
+sapphire_math.workspace = true
+# The bodies and joints, in a world of the ragdoll's own.
+sapphire_physics.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The test humanoid's bones and skeleton.
+sapphire_assets.workspace = true
+# Counts allocations under R6's test.
+sapphire_core.workspace = true
+
+[lints]
+workspace = true

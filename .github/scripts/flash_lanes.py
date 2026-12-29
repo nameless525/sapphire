@@ -68,16 +68,19 @@ FRAME_KEEP = (
 ARENA = "flashes"
 WARD = "flashes_in_the_ward"
 # The ward's walk, in frames (`flashes_in_the_ward.rs`'s `WALK_FRAMES`); the last part's end is past it.
-WALK_FRAMES = 14_823
+WALK_FRAMES = 14_917
 PAST_THE_WALK = 99_999
 # Each setting's parts, the walk's frames each judges, from the nightlies 48919462010 and 49102044873: each part's
 # drawn ticks timed from its log in 500-tick bins, the slower run's for each bin, plus about 5 minutes to set up and
 # what the frames before a part cost unread (under a minute until frame 8,893, 16 to 21 from 11,117). Split so each
 # part's estimate is under 75 minutes at the default setting (their sums 37 to 72) and 100 reduced (79 to 95), where
-# the even parts' worst took 165 of 180 (the default's 2/4) and 175 (the reduced setting's 3/5).
+# the even parts' worst took 165 of 180 (the default's 2/4) and 175 (the reduced setting's 3/5). Those nightlies
+# played the walk as it was before Jolt, 14,823 frames. For the one recorded since, 14,917, each boundary was moved to
+# about the same place in the same fight, or in the walk between two. With a fight's frame at four of the walk's, no
+# part comes to over 1.12 times what it was estimated at: 81 minutes and 107. No nightly has timed the new walk yet.
 WARD_PARTS = {
-    "default": (0, 4500, 6000, 7000, 8000, 10000, 11500, 13500),
-    "reduced": (0, 5000, 6500, 7500, 10000),
+    "default": (0, 4500, 6100, 7200, 8200, 10200, 11500, 13600),
+    "reduced": (0, 5000, 6600, 7600, 10200),
 }
 
 

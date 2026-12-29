@@ -1,0 +1,431 @@
+//! Rigid bodies: crates and barrels that fall, stack, are pushed and come to rest, solved by Jolt.
+//!
+//! A world has none until [`PhysicsWorld::with_rigid_bodies`] makes room for them, and until then has no solver.
+//! [`PhysicsWorld::step`] moves them all by one step. Between steps, and for every query and move, each is a body of the
+//! world like a character or a hurtbox: [`RigidId::body`] is its [`BodyId`]. The solver's statics are the world's own.
+//!
+//! # Groups
+//!
+//! A rigid body is in [`Group::Prop`], and not in [`Group::World`], so that only a query or a character that takes props
+//! meets it. Its filter says what may stop on it:
+//!
+//! - **A heavy one**'s takes [`Group::Character`]: a character stands on it and is stopped by it.
+//! - **A light one**'s doesn't: a character walks through it, as far as its own move goes, and kicks it aside.
+//!
+//! In the solver a character pushes both, if its own filter takes [`Group::Prop`], and nothing pushes a character: it's
+//! where [`PhysicsWorld::move_and_collide`] left it. What it does to a heavy one it walks into is the caller's, as a
+//! [`PhysicsWorld::push_rigid`].
+//!
+//! # What a step depends on
+//!
+//! The world's contents, and the steps these bodies have been through together: a stack stands on what held it in the step
+//! before. What was in the world before them changes nothing, nor does the order they or the characters came in. The
+//! exception is a step past [`RigidLimits::pairs`] or [`RigidLimits::contacts`]: which it drops does depend on that.
+//!
+//! A body added, removed or pushed changes only what it touches or lies near. A character that comes or goes may also wake
+//! what's near those of a higher [`BodyId`], and restarts the contacts of awake bodies that touch them.
+//!
+//! [`PhysicsWorld::write_canonical`] has each body as it stands, and not those contacts, how long a body has been still,
+//! or the velocity a character was given for the next step. So two worlds with equal bytes can still part later.
+//!
+//! # Limits of the solver
+//!
+//! - A body's middle never passes a static collider it meets, at any speed, but for one it starts in. An end of it may,
+//!   where a fast one lands on the other, and is pushed out again in the steps after.
+//! - A mesh and a height field hold a body on the front of their triangles alone: up, for ground. Queries meet both sides.
+//!   A body whose middle is put in under the ground falls.
+//! - A body slides over a mesh, a height field and from one field to the next as over one surface. Over boxes and meshes
+//!   that lie flush it does so on a level floor and a gentle ramp. Of 60 kicked down a ramp of flush boxes at 5 m/s, a
+//!   crate of 0.5 m hopped over 2 cm in none at 10 degrees, 3 at 20 and 10 at 30, and a ball of 0.6 m in 8, 15 and none.
+//! - It still catches on a wall of flush boxes. It can catch where a height field meets a box or a mesh, and on a mesh so
+//!   fine that over 40 of its squares lie under the body side by side.
+//! - A body a few centimetres thick, or one that lands on its very edge, can sink into a crack of under 2 mm between two
+//!   boxes.
+//!
+//! [`Group::Prop`]: crate::Group::Prop
+//! [`Group::World`]: crate::Group::World
+//! [`Group::Character`]: crate::Group::Character
+
+use glam::{DVec3, Quat, Vec3};
+use sapphire_colliders::{CollisionGroups, GroupMask};
+use sapphire_jolt_sys::Status;
+
+use crate::native::rigid::{NativeSolids, takes_character};
+use crate::shape::{Pose, Shape};
+use crate::stats::Counters;
+use crate::world::{BodyEntry, BodyId, PhysicsWorld, WorldError, write_f64s, write_floats, write_shape};
+
+/// m/s², down.
+pub const GRAVITY: f32 = 9.81;
+
+/// Every static collider's friction. Of two that touch it's the geometric mean.
+pub const STATIC_FRICTION: f32 = 0.5;
+
+/// m: the most for a radius or a half extent of a rigid body, or of a character among them.
+pub const MAX_RIGID_SIZE: f32 = 100.0;
+
+/// The first of the rigid bodies' [`BodyId`]s, which go up to twice this: over any actor's, and under the hurtboxes'.
+const FIRST_BODY: u32 = 1 << 30;
+
+/// A rigid body's number, chosen by whoever adds it, from 0 to [`RigidLimits::bodies`] less one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RigidId(pub u32);
+
+impl RigidId {
+    /// What a query that hits it says it hit.
+    #[must_use]
+    pub const fn body(self) -> BodyId {
+        BodyId(FIRST_BODY | self.0)
+    }
+
+    /// The rigid body a hit is on, if it's one.
+    #[must_use]
+    pub const fn from_body(body: BodyId) -> Option<Self> {
+        if body.0 >> 30 == 1 { Some(Self(body.0 & (FIRST_BODY - 1))) } else { None }
+    }
+}
+
+/// The room a world has for rigid bodies. It's all taken when the world is made, so a step takes none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RigidLimits {
+    /// At least 1. With [`Self::characters`] and the static colliders, at most 65,536.
+    pub bodies: u32,
+    /// Pairs of bodies near enough to touch in one step, 4 to 262,144.
+    pub pairs: u32,
+    /// Pairs that do touch, 4 to 131,072.
+    pub contacts: u32,
+    /// Characters that push them.
+    pub characters: u32,
+}
+
+/// A rigid body to add.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigidDesc {
+    /// None of its sizes over [`MAX_RIGID_SIZE`].
+    pub shape: Shape,
+    /// Where it goes in, at rest and awake.
+    pub pose: Pose,
+    /// See the [module docs](self#groups).
+    pub groups: CollisionGroups,
+    /// kg, 0.1 to 1,000,000, spread evenly through the shape.
+    pub mass: f32,
+    /// 0 to 100. Of two that touch it's the geometric mean.
+    pub friction: f32,
+    /// How much of its speed a bounce gives back, 0 to 1. Of two that touch it's the larger, and a static's is 0.
+    pub restitution: f32,
+    /// The share of its velocity it loses in a second, 0 to 100.
+    pub damping: f32,
+    /// The same of its spin.
+    pub spin_damping: f32,
+}
+
+/// Where a rigid body is and how it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigidState {
+    pub position: DVec3,
+    pub rotation: Quat,
+    /// m/s, of its centre.
+    pub velocity: Vec3,
+    /// rad/s, about each axis of the world.
+    pub spin: Vec3,
+    /// Not yet come to rest. One that has doesn't move until something wakes it.
+    pub awake: bool,
+}
+
+/// A rigid body in a world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigidBody {
+    pub id: RigidId,
+    /// As it was added.
+    pub desc: RigidDesc,
+    pub state: RigidState,
+}
+
+struct Character {
+    id: BodyId,
+    /// For the next step.
+    velocity: Vec3,
+}
+
+/// A world's rigid bodies and their solver.
+pub(crate) struct Rigid {
+    solver: NativeSolids,
+    limits: RigidLimits,
+    /// Sorted by ID, within their reserved space.
+    bodies: Vec<RigidBody>,
+    /// The same as queries see them.
+    entries: Vec<BodyEntry>,
+    /// Every group one of them is in, and some that one was.
+    groups: GroupMask,
+    /// Sorted by ID, within their reserved space.
+    characters: Vec<Character>,
+    /// What each character is in the solver, by its place there: the one of that place among [`Self::characters`], as of
+    /// the last step. So the solver's numbers don't tell who came first.
+    placed: Vec<Option<(BodyId, Shape, CollisionGroups)>>,
+}
+
+impl Rigid {
+    pub(crate) fn entries(&self) -> &[BodyEntry] {
+        &self.entries
+    }
+
+    pub(crate) fn groups(&self) -> GroupMask {
+        self.groups
+    }
+
+    fn slot(&self, id: RigidId) -> Result<usize, usize> {
+        self.bodies.binary_search_by_key(&id, |body| body.id)
+    }
+
+    /// A body that's gone is no character. The solver lets go of it at the next step.
+    pub(crate) fn forget_character(&mut self, id: BodyId) {
+        self.characters.retain(|character| character.id != id);
+    }
+
+    /// Takes every character out of the solver.
+    pub(crate) fn forget_characters(&mut self) {
+        self.characters.clear();
+        for (slot, placed) in self.placed.iter_mut().enumerate() {
+            if placed.take().is_some() {
+                self.solver.remove_character(slot);
+            }
+        }
+    }
+
+    pub(crate) fn set_static(&mut self, number: usize, with: &crate::world::StaticEntry) {
+        self.solver
+            .set_static(number, with.native(), &with.pose, with.memberships)
+            .expect("the shape and place were checked as the entry was built");
+        self.read_back();
+    }
+
+    /// Brings what has moved since the last time up to date.
+    fn read_back(&mut self) {
+        let Self { solver, bodies, entries, .. } = self;
+        solver.read_moved(|number, state| {
+            let slot = bodies.binary_search_by_key(&RigidId(number), |body| body.id).expect("a body put in");
+            bodies[slot].state = state;
+            let entry = &mut entries[slot];
+            let pose = Pose::new(state.position.as_vec3(), state.rotation);
+            entry.set_pose(pose).expect("the solver keeps a body's place finite");
+        });
+    }
+
+    /// Puts the characters where their bodies are now, and says whether each was one the solver takes. If not, nothing
+    /// has changed.
+    fn place_characters(&mut self, world: &[BodyEntry]) -> Result<(), WorldError> {
+        let find = |id: BodyId| {
+            let slot =
+                world.binary_search_by_key(&id, |body| body.id).expect("a character goes with its body");
+            &world[slot]
+        };
+        for character in &self.characters {
+            let body = find(character.id);
+            if !takes_character(&body.shape, &body.pose(), character.velocity) {
+                return Err(WorldError::InvalidBody(character.id));
+            }
+        }
+        for (slot, placed) in self.placed.iter_mut().enumerate() {
+            let next = self.characters.get(slot).map(|character| (find(character.id), character.velocity));
+            let stays = |&(id, shape, _): &(BodyId, Shape, CollisionGroups)| {
+                next.is_some_and(|(body, _)| id == body.id && shape == body.shape)
+            };
+            if placed.as_ref().is_some_and(|placed| !stays(placed)) {
+                *placed = None;
+                self.solver.remove_character(slot);
+            }
+            let Some((body, velocity)) = next else { continue };
+            match placed {
+                None => self.solver.add_character(slot, body).expect("checked above"),
+                Some((_, _, groups)) if *groups != body.groups => {
+                    self.solver.set_character_groups(slot, body.groups);
+                }
+                Some(_) => {}
+            }
+            *placed = Some((body.id, body.shape, body.groups));
+            self.solver.drive_character(slot, body, velocity).expect("checked above");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_canonical(&self, sink: &mut impl FnMut(&[u8])) {
+        sink(&(self.bodies.len() as u32).to_le_bytes());
+        for RigidBody { id, desc, state } in &self.bodies {
+            // `pose` is where it went in, which says nothing of it now.
+            let RigidDesc { shape, pose: _, groups, mass, friction, restitution, damping, spin_damping } =
+                desc;
+            sink(&id.0.to_le_bytes());
+            write_shape(shape, sink);
+            sink(&groups.memberships.bits().to_le_bytes());
+            sink(&groups.filter.bits().to_le_bytes());
+            write_floats(&[*mass, *friction, *restitution, *damping, *spin_damping], sink);
+            write_f64s(&state.position.to_array(), sink);
+            write_floats(&state.rotation.to_array(), sink);
+            write_floats(&state.velocity.to_array(), sink);
+            write_floats(&state.spin.to_array(), sink);
+            sink(&u32::from(state.awake).to_le_bytes());
+        }
+    }
+
+    pub(crate) fn has_bodies(&self) -> bool {
+        !self.bodies.is_empty()
+    }
+
+    /// How many bodies there are, and how many are awake.
+    pub(crate) fn count(&self) -> (u32, u32) {
+        let awake = self.bodies.iter().filter(|body| body.state.awake).count();
+        (self.bodies.len() as u32, awake as u32)
+    }
+}
+
+impl PhysicsWorld {
+    /// Makes room for rigid bodies in a world that has no such room yet, on the static colliders it has now. Allocates
+    /// all they'll ever take.
+    pub fn with_rigid_bodies(mut self, limits: &RigidLimits) -> Result<Self, WorldError> {
+        if self.rigid.is_some() {
+            return Err(WorldError::HasRigidBodies);
+        }
+        if limits.bodies == 0 {
+            return Err(WorldError::InvalidRigidLimits(*limits));
+        }
+        let statics = self.statics.entries.iter();
+        let statics = statics.map(|entry| (entry.native(), &entry.pose, entry.memberships));
+        let solver = NativeSolids::new(limits, statics).map_err(|status| match status {
+            Status::TOO_MANY_WORLDS => {
+                WorldError::Unsupported("the physics library has no room for another solver")
+            }
+            _ => WorldError::InvalidRigidLimits(*limits),
+        })?;
+        let mut placed = Vec::new();
+        placed.resize_with(limits.characters as usize, || None);
+        self.rigid = Some(Box::new(Rigid {
+            solver,
+            limits: *limits,
+            bodies: Vec::with_capacity(limits.bodies as usize),
+            entries: Vec::with_capacity(limits.bodies as usize),
+            groups: GroupMask::NONE,
+            characters: Vec::with_capacity(limits.characters as usize),
+            placed,
+        }));
+        Ok(self)
+    }
+
+    fn rigid(&mut self) -> Result<&mut Rigid, WorldError> {
+        self.rigid.as_deref_mut().ok_or(WorldError::NoRigidBodies)
+    }
+
+    /// Adds a rigid body, at rest. What sleeps near it wakes.
+    pub fn add_rigid(&mut self, id: RigidId, desc: &RigidDesc) -> Result<(), WorldError> {
+        let rigid = self.rigid()?;
+        if id.0 >= rigid.limits.bodies {
+            return Err(WorldError::TooManyRigidBodies { capacity: rigid.limits.bodies });
+        }
+        let Err(slot) = rigid.slot(id) else { return Err(WorldError::DuplicateBody(id.body())) };
+        let invalid = || WorldError::InvalidRigidBody(id);
+        if !desc.shape.is_valid() || !desc.pose.is_valid() {
+            return Err(invalid());
+        }
+        let aabb = desc.shape.bounds(&desc.pose).ok_or_else(invalid)?;
+        rigid.solver.add(id.0, desc).map_err(|_| invalid())?;
+        let Pose { position, rotation } = desc.pose;
+        let state = RigidState {
+            position: position.into(),
+            rotation,
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            awake: true,
+        };
+        rigid.bodies.insert(slot, RigidBody { id, desc: *desc, state });
+        let entry =
+            BodyEntry { id: id.body(), shape: desc.shape, position, rotation, groups: desc.groups, aabb };
+        rigid.entries.insert(slot, entry);
+        rigid.groups |= desc.groups.memberships;
+        rigid.read_back();
+        Ok(())
+    }
+
+    /// Removes a rigid body, returning whether it was there. What slept on it wakes.
+    pub fn remove_rigid(&mut self, id: RigidId) -> bool {
+        let Some(rigid) = self.rigid.as_deref_mut() else { return false };
+        let Ok(slot) = rigid.slot(id) else { return false };
+        rigid.solver.remove(id.0);
+        rigid.bodies.remove(slot);
+        rigid.entries.remove(slot);
+        if rigid.bodies.is_empty() {
+            rigid.groups = GroupMask::NONE;
+        }
+        rigid.read_back();
+        true
+    }
+
+    /// Changes a rigid body's velocity and spin at once, as a blow of `impulse` N s at `point` does, and wakes it.
+    pub fn push_rigid(&mut self, id: RigidId, impulse: Vec3, point: Vec3) -> Result<(), WorldError> {
+        let rigid = self.rigid()?;
+        rigid.slot(id).map_err(|_| WorldError::UnknownBody(id.body()))?;
+        rigid.solver.push(id.0, impulse, point.into()).map_err(|_| WorldError::InvalidPush(id))?;
+        rigid.read_back();
+        Ok(())
+    }
+
+    /// Says that a body of the world is a character, or anything else that pushes rigid bodies, and how fast it's moving,
+    /// in m/s and at most 500. At the next step it's where the body is by then, and pushes the rigid bodies it meets at
+    /// that velocity. At every step after that it stands still, wherever its body is, unless it's said again. It's a
+    /// character until its body is removed or the statics are swapped.
+    ///
+    /// Give it what's left of its velocity once it has moved, without what stopped it, and not how far it went in the
+    /// step. One that ran into a crate would hit it with all its speed otherwise, and one that landed on it would throw
+    /// it off.
+    pub fn set_character(&mut self, id: BodyId, velocity: Vec3) -> Result<(), WorldError> {
+        let slot = self.body_slot(id).map_err(|_| WorldError::UnknownBody(id))?;
+        let body = self.bodies[slot];
+        let rigid = self.rigid()?;
+        if !takes_character(&body.shape, &body.pose(), velocity) {
+            return Err(WorldError::InvalidBody(id));
+        }
+        match rigid.characters.binary_search_by_key(&id, |character| character.id) {
+            Ok(slot) => rigid.characters[slot].velocity = velocity,
+            Err(_) if rigid.characters.len() >= rigid.limits.characters as usize => {
+                return Err(WorldError::TooManyCharacters { capacity: rigid.limits.characters });
+            }
+            Err(slot) => rigid.characters.insert(slot, Character { id, velocity }),
+        }
+        Ok(())
+    }
+
+    /// Moves the rigid bodies on by `seconds`, 0.0001 to 0.1. 0 does nothing. Allocates nothing. One that falls
+    /// past the ground falls until it's removed.
+    ///
+    /// Contacts past [`RigidLimits::pairs`] or [`RigidLimits::contacts`] are dropped, so bodies may sink into each other,
+    /// and [`PhysicsStats::rigid_steps_overflowed`](crate::PhysicsStats::rigid_steps_overflowed) counts the step.
+    pub fn step(&mut self, seconds: f32) -> Result<(), WorldError> {
+        profiling::scope!("PhysicsWorld::step");
+        if seconds == 0.0 {
+            return Ok(());
+        }
+        if !(1.0e-4..=0.1).contains(&seconds) {
+            return Err(WorldError::InvalidStep(seconds));
+        }
+        let Some(rigid) = self.rigid.as_deref_mut() else { return Ok(()) };
+        if rigid.has_bodies() {
+            rigid.place_characters(&self.bodies)?;
+            let fitted =
+                rigid.solver.step(seconds).expect("the time was checked, and nothing else uses the solver");
+            Counters::add(&self.counters.rigid_steps_overflowed, u32::from(!fitted));
+            rigid.read_back();
+        }
+        for character in &mut rigid.characters {
+            character.velocity = Vec3::ZERO;
+        }
+        Ok(())
+    }
+
+    pub fn rigid_body(&self, id: RigidId) -> Option<&RigidBody> {
+        let rigid = self.rigid.as_deref()?;
+        Some(&rigid.bodies[rigid.slot(id).ok()?])
+    }
+
+    /// Every rigid body, in ID order.
+    pub fn rigid_bodies(&self) -> &[RigidBody] {
+        self.rigid.as_deref().map_or(&[], |rigid| &rigid.bodies)
+    }
+}

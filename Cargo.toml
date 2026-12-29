@@ -34,6 +34,7 @@ members = [
     "crates/sapphire_navmesh",
     "crates/sapphire_timeline",
     "crates/sapphire_dialogue",
+    "crates/sapphire_jolt_sys",
     # L3 subsystems
     "crates/sapphire_anim",
     "crates/sapphire_body_pose",
@@ -46,6 +47,7 @@ members = [
     "crates/sapphire_text",
     "crates/sapphire_ui",
     # L4 framework
+    "crates/sapphire_ragdoll",
     "crates/sapphire_world",
     "crates/sapphire_gameplay",
     "crates/sapphire_simulation",
@@ -143,7 +145,9 @@ sapphire_nav = { path = "crates/sapphire_nav" }
 sapphire_navmesh = { path = "crates/sapphire_navmesh" }
 sapphire_timeline = { path = "crates/sapphire_timeline" }
 sapphire_dialogue = { path = "crates/sapphire_dialogue" }
+sapphire_jolt_sys = { path = "crates/sapphire_jolt_sys" }
 sapphire_physics = { path = "crates/sapphire_physics" }
+sapphire_ragdoll = { path = "crates/sapphire_ragdoll" }
 sapphire_audio = { path = "crates/sapphire_audio" }
 sapphire_vfx = { path = "crates/sapphire_vfx" }
 sapphire_text = { path = "crates/sapphire_text" }
@@ -275,11 +279,11 @@ lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "s
 ktx2 = "0.5.0"
 
 # --- Physics (spec §5.14) ---
-# Geometry only, and never with `enhanced-determinism`: that feature turns on glam's `scalar-math`
-# and `libm`, and Cargo unifies features on the workspace's one glam, so `Vec4`, `Quat` and `Mat4`
-# would lose their alignment and the renderer its goldens (M2 D3). These features leave glam's
-# behavior alone: `nostd-libm` does nothing beside `std`, and `approx` only adds trait impls.
-parry3d = { version = "0.31.1", default-features = false, features = ["required-features", "std", "alloc"] }
+# Compiles Jolt's C++ in `sapphire_jolt_sys`' build script, on Cargo's own job slots (ADR 0005). The version every
+# other C and C++ dependency's build script already brings.
+cc = { version = "1.10.0", features = ["parallel"] }
+# Checks the vendored Jolt's files and patches against their committed checksums, in that build script and its tests.
+sha2 = { version = "0.11.1", default-features = false }
 
 # --- Navigation (spec §5.19) ---
 # Bakes tiles in the cooker. Never with its `libm` or `nostd-libm` feature: each names glam's own, and

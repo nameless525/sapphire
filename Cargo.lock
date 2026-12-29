@@ -4898,6 +4898,7 @@ version = "0.3.0"
 dependencies = [
  "sapphire_anim",
  "sapphire_assets",
+ "sapphire_body",
  "sapphire_core",
  "sapphire_math",
  "sapphire_physics",

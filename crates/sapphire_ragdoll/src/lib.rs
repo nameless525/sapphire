@@ -19,6 +19,14 @@
 //! Limbs meet the ground and each other, but not a body they're jointed to, nor one they overlap in the pose the
 //! character was made in.
 //!
+//! # Elbows and knees
+//!
+//! A profile's joints are its own, but for the elbows and knees of a character whose [`Body`] is known: those are held
+//! as the body's file says ([`Ragdoll::held_to`]), which clips are read against too. They bend, stray a little off the
+//! plane they bend in, and turn about the forearm's or the shin's own length, where the profile's bend and no more. A
+//! limit opens as far as the pose a start is given, so nothing snaps back as it starts, and keeps to that until the next
+//! start.
+//!
 //! # Time and sleep
 //!
 //! The clock is the owner's: a frame of 0 seconds (a frozen clock, hitstop) steps nothing and the pose holds to the
@@ -38,6 +46,7 @@
 //! The one drop that is pinned comes to rest the same on arm64 and x86-64 too. Not every fall has to, since only
 //! presentation sees it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_anim::ragdoll::{
@@ -50,6 +59,7 @@ pub use sapphire_anim::ragdoll::{
     RagdollShape,
 };
 use sapphire_anim::{AnimStats, CharacterPose, Transform};
+use sapphire_body::{Body, JointLimit as BodyLimit, SegmentId};
 use sapphire_math::det::{max, min, quat_angle_between, quat_conjugate, quat_nlerp, quat_rotate};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::Shape;
@@ -76,6 +86,10 @@ pub const MAX_STEPS: u32 = 6;
 /// the upper arm about its own length, where it has next to no inertia: the solver holds a joint between two such bodies
 /// badly. The profile's own share is less.
 const LEAST_INERTIA: f32 = 0.7;
+
+/// The solver's bounds for how far an elbow strays, in radians: some, and under a quarter turn.
+const LEAST_SLACK: f32 = 1e-3;
+const MOST_SLACK: f32 = 1.5;
 
 /// How closely each step is solved: a tier's. The passes over what's still apart are what hold the joints to their
 /// limits, more than those over the velocities.
@@ -141,6 +155,9 @@ pub enum RagdollMakeError {
     /// A body too small or too light for the solver, or a processor it can't run on.
     #[error(transparent)]
     Figure(#[from] FigureError),
+    /// A body on another skeleton than the character's.
+    #[error("its body is on a skeleton of other joints")]
+    OtherSkeleton,
 }
 
 /// One character's ragdoll: see the [module docs](self).
@@ -187,6 +204,18 @@ impl Ragdoll {
             carried: vec![0.0; limbs.joints.len()],
             limbs,
         })
+    }
+
+    /// Holds its elbows and knees to `body`'s limits, the character's own, from its next start on, in place of its
+    /// profile's: see the [module docs](self). A joint whose two bodies aren't on that body's own two joints keeps the
+    /// profile's.
+    pub fn held_to(mut self, body: Arc<Body>) -> Result<Self, RagdollMakeError> {
+        let joints = self.rig.joint_count() as u16;
+        if body.segment_of_joint(joints).is_some() || body.segment_of_joint(joints - 1).is_none() {
+            return Err(RagdollMakeError::OtherSkeleton);
+        }
+        self.limbs.hold_to(body, &self.rig);
+        Ok(self)
     }
 
     /// Starts it from a pose, `now`, the locals of a pose of the character it was made for, placed in the
@@ -528,6 +557,15 @@ struct Limbs {
     /// How easily each body moves, and turns about its own axes. A powered one's root does neither.
     gives: Vec<(f32, Vec3)>,
     states: Vec<PartState>,
+    /// What the character's body holds, if it's known.
+    held: Option<HeldJoints>,
+}
+
+/// The joints that a character's body holds in place of its profile, by the segment that each moves.
+#[derive(Debug)]
+struct HeldJoints {
+    body: Arc<Body>,
+    joints: Vec<(usize, SegmentId)>,
 }
 
 impl Limbs {
@@ -560,9 +598,37 @@ impl Limbs {
             shapes: vec![BodyShape::Box { half_extents: Vec3::ONE }; count],
             gives: vec![(1.0, Vec3::ONE); count],
             states: vec![PartState::default(); count],
+            held: None,
         };
         limbs.start(rig, (rest, rest, 0.0), &Mat4::IDENTITY, &Mat4::IDENTITY);
         limbs
+    }
+
+    /// Takes the elbows and knees of `body` for the joints between the same two bones.
+    fn hold_to(&mut self, body: Arc<Body>, rig: &RagdollRig) {
+        // The joint that moves a segment, if it's the segment's own: its frame is the segment's.
+        let own = |id: SegmentId| Some(body.ride(id)).filter(|ride| ride.on == id).map(|ride| ride.joint);
+        let mut joints = Vec::new();
+        for (index, joint) in self.joints.iter_mut().enumerate() {
+            let [parent, child] = [joint.parent, joint.child].map(|body| &rig.bodies()[body]);
+            let bends = SegmentId::ALL.iter().find_map(|&id| {
+                let BodyLimit::Hinge { axis, along, reference, .. } = body.segment(id).limit else {
+                    return None;
+                };
+                let between = own(id) == Some(child.joint) && own(id.parent()?) == Some(parent.joint);
+                between.then_some((id, axis, along, Quat::from_array(reference)))
+            });
+            let Some((id, axis, along, reference)) = bends else { continue };
+            // As the parent has it and as the child does, which lie together where the joint rests.
+            let of_both = |v: [f32; 3]| {
+                let v = Vec3::from(v);
+                [(parent, quat_rotate(reference, v)), (child, v)]
+                    .map(|(body, v)| quat_rotate(quat_conjugate(body.turn), v).normalize())
+            };
+            (joint.axis, joint.reference) = (of_both(axis), of_both(along));
+            joints.push((index, id));
+        }
+        self.held = Some(HeldJoints { body, joints });
     }
 
     fn start(
@@ -594,6 +660,14 @@ impl Limbs {
         });
         for (index, joint) in self.joints.iter_mut().enumerate() {
             joint.anchor = rig.anchors(index);
+        }
+        let Some(HeldJoints { body, joints }) = &self.held else { return };
+        let limits = body.limits_widened_to(&body.segments_from_joints(moving.0));
+        for &(joint, id) in joints {
+            if let BodyLimit::Hinge { range: [min, max], slack, turn, .. } = limits[id.index()] {
+                let slack = slack.clamp(LEAST_SLACK, MOST_SLACK);
+                self.joints[joint].limit = Limit::LooseHinge { min, max, slack, turn };
+            }
         }
     }
 

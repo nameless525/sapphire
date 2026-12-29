@@ -14,7 +14,9 @@ pub fn force_header() {
     }
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("build").join("msvc");
     let given = env::var_os("LUAU_INCLUDE_DIRS").unwrap_or_default();
-    let folders = env::join_paths([folder].into_iter().chain(env::split_paths(&given)))
+    // An empty list splits into one empty folder, and MSVC stops at a `/I` with nothing after it.
+    let given = env::split_paths(&given).filter(|folder| !folder.as_os_str().is_empty());
+    let folders = env::join_paths([folder].into_iter().chain(given))
         .expect("the workspace's path has no semicolon");
     let flags = format!("{} /FI{HEADER}", env::var("LUAU_CXXFLAGS").unwrap_or_default());
     // SAFETY: a build script's main thread, before anything has started another.

@@ -68,6 +68,8 @@ public:
     explicit WorldPart(EKind kind) : mKind(kind) { }
     virtual ~WorldPart() = default;
     EKind GetKind() const { return mKind; }
+    // The world is about to go on a step of so many seconds.
+    virtual void OnStep(float) { }
     // The world has moved on a step.
     virtual void OnStepped() { }
     // What it's made of, for the state's bytes.

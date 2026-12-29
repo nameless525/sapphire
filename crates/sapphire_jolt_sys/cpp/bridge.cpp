@@ -264,6 +264,8 @@ struct World final : public WorldView
     void Step(float seconds, SjStepReport &out) override
     {
         temp.ResetPeak();
+        if (part != nullptr)
+            part->OnStep(seconds);
         out.overflow = uint32(system.Update(seconds, 1, &temp, &jobs));
         out.active_bodies = system.GetNumActiveBodies(EBodyType::RigidBody);
         out.temp_peak = temp.GetPeak();

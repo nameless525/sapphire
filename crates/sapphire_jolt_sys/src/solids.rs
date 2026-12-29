@@ -10,6 +10,10 @@ use crate::{Entry, Pose, Status, Velocity};
 /// [`Solid::motion`]: it goes where [`sj_solids_drive`] says, whatever is in its way.
 pub const MOTION_KINEMATIC: u32 = 2;
 
+/// [`Solid::shape`]: `size` is half its height, along y, then its radius and 0. A kinematic one pushes level. What's under it
+/// goes aside, and so does what's against something that it doesn't push itself.
+pub const SHAPE_CYLINDER: u32 = 5;
+
 /// The friction of every static, whose restitution is 0.
 pub const STATIC_FRICTION: f32 = 0.5;
 
@@ -24,8 +28,8 @@ pub struct Solid {
     pub pose: Pose,
     /// As [`BodyDesc::size`](crate::BodyDesc::size), and none over [`MAX_SOLID_SIZE`].
     pub size: [f32; 3],
-    /// [`SHAPE_BOX`](crate::SHAPE_BOX), [`SHAPE_SPHERE`](crate::SHAPE_SPHERE) or
-    /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE).
+    /// [`SHAPE_BOX`](crate::SHAPE_BOX), [`SHAPE_SPHERE`](crate::SHAPE_SPHERE),
+    /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE) or [`SHAPE_CYLINDER`].
     pub shape: u32,
     /// [`MOTION_DYNAMIC`](crate::MOTION_DYNAMIC) or [`MOTION_KINEMATIC`].
     pub motion: u32,

@@ -64,7 +64,9 @@ bool IsValid(const SjSolid &solid)
     if ((solid.motion != SJ_DYNAMIC && solid.motion != SJ_KINEMATIC) || !Within(solid.size, SJ_MAX_SOLID_SIZE))
         return false;
     bool mass = solid.motion == SJ_DYNAMIC ? IsFrom(solid.mass, 0.1f, 1.0e6f) : solid.mass == 0.0f;
-    return mass && IsPose(solid.pose) && IsSize(solid.shape, solid.size) && IsFrom(solid.friction, 0.0f, 100.0f)
+    // A cylinder has as many sizes as a capsule.
+    bool size = IsSize(solid.shape == SJ_CYLINDER ? SJ_CAPSULE : solid.shape, solid.size);
+    return mass && size && IsPose(solid.pose) && IsFrom(solid.friction, 0.0f, 100.0f)
         && IsFrom(solid.restitution, 0.0f, 1.0f) && IsFrom(solid.linear_damping, 0.0f, 100.0f)
         && IsFrom(solid.angular_damping, 0.0f, 100.0f);
 }
@@ -92,6 +94,217 @@ struct Seams
 
     Vec3 corners[cMaxCorners];
     CollideShapeResult later[cMaxLater];
+};
+
+// What a collision has of its world, by a body's user data.
+struct Around
+{
+    const PhysicsSystem &system;
+    float step; // s, that the world is going on
+    Seams seams;
+};
+
+// The first thing that a shape meets on its way and doesn't already leave. With `against`, a cosine, only what's too steep
+// to go up and that much against the way.
+class First final : public CastShapeCollector
+{
+public:
+    explicit First(Vec3Arg way, float against = 0.0f) : mWay(way), mAgainst(against) { }
+
+    void AddHit(const ShapeCastResult &hit) override
+    {
+        Vec3 into = hit.mPenetrationAxis.NormalizedOr(Vec3::sZero());
+        if (into.Dot(mWay) <= mAgainst || (mAgainst > 0.0f && std::abs(into.GetY()) > cSteep))
+            return;
+        // In an order of its own, since the trees' isn't the same every time.
+        auto order = [](const ShapeCastResult &of) { return std::make_tuple(of.GetEarlyOutFraction(), of.mBodyID2, of.mSubShapeID2.GetValue()); };
+        if (!mFound || order(hit) < order(mHit))
+            mHit = hit;
+        mFound = true;
+    }
+
+    const ShapeCastResult *Get() const { return mFound ? &mHit : nullptr; }
+
+private:
+    static constexpr float cSteep = 0.7f; // about 45 degrees. No steeper, since a crate leans on the kerb it tips over
+    Vec3 mWay;
+    float mAgainst;
+    ShapeCastResult mHit;
+    bool mFound = false;
+};
+
+// What a driven cylinder touches with its side or comes down on. Where two edges meet Jolt may give one point of them, high
+// up or low down. Pushed there a body turns into the ground, which throws it up, so it's pushed level.
+//
+// Nor is it pushed where it can't go: the cylinder and what holds it would each undo what the other did until the solver
+// stops, and what's left throws it. So one under the cylinder goes aside, as does one that's against a wall or a heavy
+// body, and one in a corner stays.
+class Kicked final : public CollideShapeCollector
+{
+public:
+    Kicked(CollideShapeCollector &to, const Around &around, const Body &body, Mat44Arg body_at, const Body &cylinder, Mat44Arg at) :
+        CollideShapeCollector(to),
+        mTo(to),
+        mSystem(around.system),
+        mStep(around.step),
+        mBody(body),
+        mCylinder(cylinder),
+        mShape(static_cast<const ConvexShape &>(*body.GetShape())),
+        mBodyAt(body_at),
+        mRadius(static_cast<const CylinderShape &>(*cylinder.GetShape()).GetRadius()),
+        mHalfHeight(static_cast<const CylinderShape &>(*cylinder.GetShape()).GetHalfHeight()),
+        mAt(at)
+    {
+    }
+
+    void AddHit(const CollideShapeResult &hit) override
+    {
+        Vec3 up = mAt.GetAxisY(), axis = hit.mPenetrationAxis.NormalizedOr(Vec3::sZero());
+        float down = up.Dot(axis);
+        Vec3 off = mBodyAt.GetTranslation() - mAt.GetTranslation();
+        // Touched by its top alone it would be tipped into the ground.
+        bool under = down >= cLevel || up.Dot(off) < -mHalfHeight;
+        if (!under && down <= -cLevel)
+            mTo.AddHit(hit); // it's on the cylinder
+        else
+        {
+            off -= up.Dot(off) * up;
+            // What it's hardly to one side of doesn't say which side is the nearest.
+            Vec3 way = (down < cUnder ? down * up - axis : off).NormalizedOr(mAt.GetAxisX()), wall;
+            bool held = IsPressed(hit, way) && IsHeld(way, up, wall);
+            if (held)
+            {
+                way = (off - off.Dot(wall) * wall).NormalizedOr(up.Cross(wall));
+                if (IsHeld(way, up, wall))
+                    return;
+            }
+            if (under || held)
+                mTo.AddHit(Aside(hit, way));
+            else
+                mTo.AddHit(Level(hit, up, axis));
+        }
+        if (mTo.ShouldEarlyOut())
+            ForceEarlyOut();
+    }
+
+private:
+    // How far the way out is down, as a cosine.
+    static constexpr float cLevel = 0.05f;
+    static constexpr float cUnder = 0.7f;
+    static constexpr float cAgainst = 0.4f; // as a cosine: off a wall that's met more askew it slides
+    static constexpr float cLip = 0.02f; // m. A lower one is slid over, as LevelGround has it
+    static constexpr float cStrip = 0.01f; // m
+    // As a cosine. By less, a cylinder as wide as a character goes past having clipped a corner by under 2 cm, which is what
+    // the solver leaves bodies in each other.
+    static constexpr float cGlance = 0.3f;
+    // Light bodies in a row that are looked through for what holds the last. A longer row is pushed as if it could go, and
+    // what can't is thrown: with 4, a fifth crate at a wall sent them up to 16 m up.
+    static constexpr int cRow = 8;
+
+    // Whether the cylinder drives the body along `way` in this step, or is in it already. Jolt also tells of one that's near.
+    // One that's only brushed past needs no way out, and would be taken along.
+    bool IsPressed(const CollideShapeResult &hit, Vec3Arg way) const
+    {
+        Vec3 velocity = mCylinder.GetLinearVelocity();
+        float into = velocity.Dot(way);
+        return hit.mPenetrationDepth > mSystem.GetPhysicsSettings().mPenetrationSlop
+            || (into > cGlance * velocity.Length() && hit.mPenetrationDepth + into * mStep > 0.0f);
+    }
+
+    // What else is about `body`: what the cylinder pushes itself, or what it doesn't, which is a static, a body whose groups
+    // don't meet its own and another cylinder.
+    class Others final : public BodyFilter
+    {
+    public:
+        Others(const Kicked &of, const Body &body, bool pushed) : mOf(of), mBody(body), mPushed(pushed) { }
+
+        bool ShouldCollide(const BodyID &id) const override { return id != mBody.GetID() && id != mOf.mBody.GetID() && id != mOf.mCylinder.GetID(); }
+
+        bool ShouldCollideLocked(const Body &on) const override
+        {
+            bool pushed = !on.IsStatic() && mOf.mSystem.GetDefaultLayerFilter(mOf.mCylinder.GetObjectLayer()).ShouldCollide(on.GetObjectLayer());
+            return pushed == mPushed;
+        }
+
+    private:
+        const Kicked &mOf;
+        const Body &mBody;
+        bool mPushed;
+    };
+
+    // Whether what the cylinder doesn't push is in the body's way, or in that of the light ones before it, and which way is
+    // off it.
+    bool IsHeld(Vec3Arg way, Vec3Arg up, Vec3 &wall) const
+    {
+        const Body *body = &mBody;
+        for (int i = 0; i < cRow && body != nullptr; ++i)
+        {
+            if (Next(*body, way, up, false, wall) != nullptr)
+                return true;
+            Vec3 between;
+            body = Next(*body, way, up, true, between);
+        }
+        return false;
+    }
+
+    // What's in the body's way and too steep to go up, of what the cylinder pushes or doesn't, and which way is off it.
+    const Body *Next(const Body &body, Vec3Arg way, Vec3Arg up, bool pushed, Vec3 &wall) const
+    {
+        ShapeCastSettings settings;
+        settings.mReturnDeepestPoint = true; // for the way out of what it's in from the start
+        First first(way, cAgainst);
+        RVec3 from = body.GetCenterOfMassPosition() + cLip * up;
+        mSystem.GetNarrowPhaseQueryNoLock().CastShape(RShapeCast(body.GetShape(), Vec3::sOne(), RMat44::sRotationTranslation(body.GetRotation(), from), cNear * way), settings, from, first,
+            {}, mSystem.GetDefaultLayerFilter(body.GetObjectLayer()), Others(*this, body, pushed));
+        if (first.Get() == nullptr)
+            return nullptr;
+        Vec3 into = first.Get()->mPenetrationAxis;
+        wall = (up.Dot(into) * up - into).Normalized();
+        return mSystem.GetBodyLockInterfaceNoLock().TryGetBody(first.Get()->mBodyID2);
+    }
+
+    // As far over the body's middle as under it, all along its side, so that it isn't tipped. A round one has no side, and
+    // is touched at its middle.
+    CollideShapeResult Level(const CollideShapeResult &hit, Vec3Arg up, Vec3Arg axis) const
+    {
+        ConvexShape::SupportBuffer buffer;
+        const ConvexShape::Support *support = mShape.GetSupportFunction(ConvexShape::ESupportMode::ExcludeConvexRadius, buffer, Vec3::sOne());
+        Vec3 side = up.Dot(mBodyAt.Multiply3x3(support->GetSupport(mBodyAt.Multiply3x3Transposed(up)))) * up;
+        Vec3 by = up.Dot(mBodyAt.GetTranslation() - hit.mContactPointOn1) * up;
+        CollideShapeResult out = hit;
+        out.mContactPointOn1 += by;
+        out.mContactPointOn2 += by;
+        out.mShape1Face = CollideShapeResult::Face({ out.mContactPointOn1 - side, out.mContactPointOn1 + side });
+        // Jolt makes nothing of two edges, so the cylinder's is a strip.
+        Vec3 wide = cStrip * axis.Cross(up);
+        out.mShape2Face = CollideShapeResult::Face({ out.mContactPointOn2 - wide - side, out.mContactPointOn2 + wide - side, out.mContactPointOn2 + wide + side, out.mContactPointOn2 - wide + side });
+        return out;
+    }
+
+    // Level with its middle, so that it isn't turned.
+    CollideShapeResult Aside(const CollideShapeResult &hit, Vec3Arg way) const
+    {
+        ConvexShape::SupportBuffer buffer;
+        const ConvexShape::Support *support = mShape.GetSupportFunction(ConvexShape::ESupportMode::IncludeConvexRadius, buffer, Vec3::sOne());
+        Vec3 nearest = mBodyAt * support->GetSupport(mBodyAt.Multiply3x3Transposed(-way));
+        CollideShapeResult out = hit;
+        out.mPenetrationAxis = -way;
+        out.mPenetrationDepth = mRadius - way.Dot(nearest - mAt.GetTranslation());
+        out.mContactPointOn1 = mBodyAt.GetTranslation() - way.Dot(mBodyAt.GetTranslation() - nearest) * way;
+        out.mContactPointOn2 = out.mContactPointOn1 + out.mPenetrationDepth * way;
+        out.mShape1Face.clear();
+        out.mShape2Face.clear();
+        return out;
+    }
+
+    CollideShapeCollector &mTo;
+    const PhysicsSystem &mSystem;
+    float mStep;
+    const Body &mBody, &mCylinder;
+    const ConvexShape &mShape;
+    Mat44 mBodyAt;
+    float mRadius, mHalfHeight;
+    Mat44 mAt;
 };
 
 class Smooth final : public CollideShapeCollector
@@ -167,13 +380,20 @@ public:
     static void sCollide(const Body &a, const Body &b, Mat44Arg at_a, Mat44Arg at_b, CollideShapeSettings &settings, CollideShapeCollector &to, const ShapeFilter &filter)
     {
         // `a` is one that falls, and so convex: Jolt hands over the one that moves more freely first.
+        Around &around = *reinterpret_cast<Around *>(uintptr_t(a.GetUserData()));
+        if (b.IsKinematic() && b.GetShape()->GetSubType() == EShapeSubType::Cylinder)
+        {
+            Kicked kicked(to, around, a, at_a, b, at_b);
+            Deepest::sCollide(a, b, at_a, at_b, settings, kicked, filter);
+            return;
+        }
         if (b.GetShape()->GetType() == EShapeType::Convex)
         {
             Deepest::sCollide(a, b, at_a, at_b, settings, to, filter);
             return;
         }
         Deepest deepest(to);
-        Smooth smooth(deepest, *reinterpret_cast<Seams *>(uintptr_t(a.GetUserData())), *a.GetShape(), at_a, *b.GetShape(), at_b);
+        Smooth smooth(deepest, around.seams, *a.GetShape(), at_a, *b.GetShape(), at_b);
         settings.mActiveEdgeMode = EActiveEdgeMode::CollideWithAll;
         CollisionDispatch::sCollideShapeVsShape(a.GetShape(), b.GetShape(), Vec3::sOne(), Vec3::sOne(), at_a, at_b, SubShapeIDCreator(), SubShapeIDCreator(), settings, smooth, filter);
         smooth.Flush();
@@ -268,31 +488,6 @@ private:
     Mat44 mToField;
     uint mCorners = 0;
     uint mLater = 0;
-};
-
-// The first static that a ball meets on its way and doesn't already leave.
-class First final : public CastShapeCollector
-{
-public:
-    explicit First(Vec3Arg way) : mWay(way) { }
-
-    void AddHit(const ShapeCastResult &hit) override
-    {
-        if (hit.mPenetrationAxis.Dot(mWay) <= 0.0f)
-            return;
-        // In an order of its own, since the trees' isn't the same every time.
-        auto order = [](const ShapeCastResult &of) { return std::make_tuple(of.GetEarlyOutFraction(), of.mBodyID2, of.mSubShapeID2.GetValue()); };
-        if (!mFound || order(hit) < order(mHit))
-            mHit = hit;
-        mFound = true;
-    }
-
-    const ShapeCastResult *Get() const { return mFound ? &mHit : nullptr; }
-
-private:
-    Vec3 mWay;
-    ShapeCastResult mHit;
-    bool mFound = false;
 };
 
 // The first thing on a ray.
@@ -437,7 +632,7 @@ public:
             empty.mMotionQuality = EMotionQuality::LinearCast;
             empty.mMaxLinearVelocity = cMaxLinear;
             empty.mMaxAngularVelocity = cMaxAngular;
-            empty.mUserData = uint64(reinterpret_cast<uintptr_t>(&mSeams));
+            empty.mUserData = uint64(reinterpret_cast<uintptr_t>(&mAround));
             mSolids[i].body = mBodies.CreateBody(empty);
             JPH_ASSERT(mSolids[i].body->GetID().GetIndex() == i);
         }
@@ -493,7 +688,8 @@ public:
         Vec3 size = Load(from.size);
         const Shape *shape = from.shape == SJ_BOX ? solid.shape.Make<BoxShape>(size, min(cDefaultConvexRadius, 0.5f * size.ReduceMin()))
             : from.shape == SJ_SPHERE             ? solid.shape.Make<SphereShape>(size.GetX())
-                                                  : solid.shape.Make<CapsuleShape>(size.GetX(), size.GetY());
+            : from.shape == SJ_CAPSULE            ? solid.shape.Make<CapsuleShape>(size.GetX(), size.GetY())
+                                                  : solid.shape.Make<CylinderShape>(size.GetX(), size.GetY(), min(cDefaultConvexRadius, 0.5f * min(size.GetX(), size.GetY())));
         bool falls = from.motion == SJ_DYNAMIC;
         Body &body = *solid.body;
         MotionProperties &motion = *body.GetMotionProperties();
@@ -602,6 +798,8 @@ public:
         return count;
     }
 
+    void OnStep(float seconds) override { mAround.step = seconds; }
+
     void OnStepped() override
     {
         for (Solid &solid : mSolids)
@@ -708,7 +906,7 @@ private:
     PhysicsSystem &mSystem;
     BodyInterface &mBodies;
     SphereShape mStandIn { 1.0f };
-    Seams mSeams;
+    Around mAround { mSystem, 0.0f, {} };
     LevelGround mLevel { mSystem };
     GroupTable mTable; // a solid's by its number, then a static's
     Row<Solid> mSolids;

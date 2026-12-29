@@ -18,11 +18,15 @@
 extern "C" {
 #endif
 
+// A solid's alone, along y. Its size is half its height, its radius and 0. A kinematic one pushes level. What's under it goes
+// aside, and so does what's against something that it doesn't push itself.
+enum { SJ_CYLINDER = 5 };
+
 typedef struct SjSolid
 {
     SjPose pose;     // as sj_solids_drive takes it
     float size[3];   // as SjBodyDesc::size, and none over SJ_MAX_SOLID_SIZE
-    uint32_t shape;  // SJ_BOX...
+    uint32_t shape;  // SJ_BOX... or SJ_CYLINDER
     uint32_t motion; // SJ_DYNAMIC or SJ_KINEMATIC
     // Two solids meet if each has a membership in the other's filter. A static has every group in its filter.
     uint32_t memberships;

@@ -82,7 +82,8 @@ struct Held {
 /// turn's, or a hinge's bend, how far it strays sideways, and its turn.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Passed {
-    /// The document or the ragdoll's set it, so it stays.
+    /// The document or the ragdoll's set it, so it stays. The ragdoll's sets a hinge's bend alone, and its turn may
+    /// still widen.
     locked: bool,
     from: Vec<f64>,
     reached: Vec<f64>,

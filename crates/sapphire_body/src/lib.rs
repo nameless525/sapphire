@@ -53,6 +53,10 @@
 //!   bodies. The hand's row adds it to its own twist, and brings the sum back within a half turn ([`Turn::of_wrist`]).
 //!   Bringing back the two parts by themselves isn't enough: where one passes a half turn the sum would jump.
 //!
+//! The two kinds that swing are taken apart in opposite orders: a [`JointLimit::SwingTwist`] is a swing after a twist,
+//! a [`JointLimit::Wrist`] a twist after a swing. How the room to a bound is reckoned stands with [`LimitReading`]. A
+//! lane's own test holds it to [`Body::read_limits`] on the same poses.
+//!
 //! No other row needs anything of another's. What the hand's row then pushes back, of the whole turn, is the solver's
 //! to share between the two joints: the forearm's row holds the part of it that an elbow gives.
 //!

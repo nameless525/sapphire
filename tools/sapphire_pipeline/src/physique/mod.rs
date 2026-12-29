@@ -650,6 +650,26 @@ mod tests {
         assert!(!warning.contains("damaged"), "no file is: {warning}");
     }
 
+    /// A hand that rests bent on its wrist is told, by the report and by the cook's own word on the body, and one that
+    /// rests a little bent, as every hand's skin does, isn't.
+    #[test]
+    fn a_hand_that_rests_bent_is_told() {
+        for (bent, told) in [(0.0, false), (15.0, false), (40.0, true)] {
+            let bare = &[ProxyId::LeftHand];
+            let mut figure = figure_of(Shape { bare, ..Shape::T_POSE });
+            let (wrist, straight) = figure.body.bone(SegmentId::LeftHand);
+            let turn = glam::DQuat::from_rotation_z(-f64::to_radians(bent));
+            let hand = figure.capsules[ProxyId::LeftHand.index()];
+            let [a, b] = [hand.a, hand.b].map(|end| wrist + turn * (end - wrist));
+            assert!((straight - wrist).normalize().x > 0.99, "it rests straight out");
+            figure.cover("Body_00_SKIN", SegmentId::LeftHand, &Capsule { a, b, ..hand });
+            let report = cooked(&figure, None).expect("cooks").report.expect("a report");
+            let named = report.to_json().contains("\"hands_bent\": {\n    \"LeftHand\": ");
+            let note = report.note().is_some_and(|note| note.contains("LeftHand rests"));
+            assert_eq!((named, note), (told, told), "{bent}: {:?}\n{}", report.note(), report.to_json());
+        }
+    }
+
     /// The report names the parts of an arm whose palm is a guess, as an arm that rests pointing ahead has.
     #[test]
     fn a_guessed_palm_is_told() {

@@ -11,7 +11,7 @@ use serde::Serialize;
 use super::Made;
 use super::anchors::{Found, touches};
 use super::fit::{Coverage, Fitted};
-use super::limits::{Limit, Part, Widened};
+use super::limits::{ACROBAT, Limit, Part, Widened};
 
 /// The share of the skin's vertices a body's capsules are to hold, but for its hands: one round capsule can't be
 /// both as wide and as thin as a palm.
@@ -23,6 +23,10 @@ pub const MOST_MEDIAN: f64 = 0.005;
 const FAR: [f64; 2] = [0.01, 0.014];
 /// How far apart a left and a right anchor lay before the report names them.
 const APART: f64 = 0.01;
+/// How far off its forearm's line a hand may rest before the report names it. A wrist's limits start where it rests,
+/// and widen to `ACROBAT` past what a healthy one does from straight. Where it rests further off than that, a healthy
+/// wrist can go past the widest its limit gets. The arm's roll is right all the same: it's about the forearm's length.
+const BENT: f64 = ACROBAT;
 /// The segments that have a palm's side.
 const ARMS: [SegmentId; 6] = [
     SegmentId::LeftUpperArm,
@@ -54,6 +58,8 @@ pub struct Report {
     /// The parts of an arm that rest pointing ahead or back, so that their palm was taken to be underneath: a hand's
     /// capsule and anchors and its wrist's limits go by it.
     palms_guessed: Vec<SegmentId>,
+    /// Hands that rest further off their forearm's line than [`BENT`], in degrees.
+    hands_bent: BTreeMap<String, f64>,
     clips: usize,
     /// Limits that a clip goes past, by segment.
     limits: BTreeMap<String, Passed>,
@@ -151,6 +157,12 @@ impl Report {
                 .map(|(name, place)| (name, round(place.apart * 1e3)))
                 .collect(),
             palms_guessed: ARMS.into_iter().filter(|&id| made.body.palm_is_guessed(id)).collect(),
+            hands_bent: [SegmentId::LeftHand, SegmentId::RightHand]
+                .into_iter()
+                .filter_map(|id| Some((id, made.skin.hand_bends(&made.body, id)?)))
+                .filter(|&(_, bends)| bends > BENT)
+                .map(|(id, bends)| (format!("{id:?}"), round(bends.to_degrees())))
+                .collect(),
             clips: clips.len(),
             limits: SegmentId::ALL
                 .iter()
@@ -188,20 +200,28 @@ impl Report {
         text
     }
 
-    /// What the cook says of a body whose capsules hold too little of its skin, if they do. How near they lie to it
-    /// is the report's alone: on a mesh of clothes and armour a round capsule seldom gets that near.
+    /// What the cook says of a body whose capsules hold too little of its skin, or whose hands rest bent, if it is
+    /// one. How near its capsules lie to its skin is the report's alone: on a mesh of clothes and armour a round
+    /// capsule seldom gets that near.
     pub fn note(&self) -> Option<String> {
         if self.fit == FitSource::RigOnly {
             return Some(
                 "its body profile has the skeleton's proportions alone: its mesh has too little skin".into(),
             );
         }
-        (!self.holds_skin).then(|| {
-            format!(
+        let mut notes = Vec::new();
+        if !self.holds_skin {
+            notes.push(format!(
                 "its body profile's capsules hold {} % of its skin's vertices but for the hands', where a body aims at 90 %",
                 self.skin_without_hands.inside_percent
-            )
-        })
+            ));
+        }
+        for (hand, bends) in &self.hands_bent {
+            notes.push(format!(
+                "its {hand} rests {bends}° off its forearm's line, where its wrist's limits start: they want one that rests straight"
+            ));
+        }
+        (!notes.is_empty()).then(|| notes.join("; "))
     }
 }
 

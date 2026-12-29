@@ -30,7 +30,7 @@ const ROOM: f64 = degrees(3.0);
 /// How far before a bound a segment starts to resist.
 const MARGIN: f64 = degrees(5.0);
 /// How far past `human` a clip may take a joint that turns every way: an acrobat's split, a wrist on a hilt.
-const ACROBAT: f64 = degrees(25.0);
+pub const ACROBAT: f64 = degrees(25.0);
 /// The same of an elbow or a knee, which ends on bone or on flesh.
 const HINGE: f64 = degrees(10.0);
 /// The furthest a swing may be from its middle.

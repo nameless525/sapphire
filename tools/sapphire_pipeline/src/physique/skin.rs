@@ -228,6 +228,17 @@ impl Skin {
         let segments = segments.to_vec();
         self.points.iter().filter(move |point| point.near && segments.contains(&point.segment))
     }
+
+    /// How far the hand `id` of `body` rests off the way its forearm goes, in radians, by the middle of its skin past
+    /// the wrist: none for one with no skin there. A skeleton's joints don't say it, since many have no finger.
+    pub fn hand_bends(&self, body: &Body, id: SegmentId) -> Option<f64> {
+        let along = body.along(id);
+        let ways =
+            self.samples.iter().filter(|(_, segment)| *segment == id).map(|(at, _)| *at - body.pivot(id));
+        let past: Vec<DVec3> = ways.filter(|way| way.dot(along) > 0.0).collect();
+        let middle: DVec3 = past.iter().sum();
+        (middle.length() > 1e-9).then(|| middle.angle_between(along))
+    }
 }
 
 /// Whether what covers `segment` hangs off it: a sleeve or a skirt, where a torso's clothes lie on it.

@@ -17,7 +17,7 @@ fn ruled_with(gain: f32, source: f32, rests: [f32; 2]) -> f32 {
     ruled(gain * source, [gain * rests[0], rests[1]])
 }
 
-/// KayKit's rig against the character's, the lancer's and a boss's: one that joins the line at the
+/// KayKit's rig against the character's, the lancer's and the boss's: one that joins the line at the
 /// source's rest twice, and one that joins it at twice the difference.
 const RESTS: [[f32; 2]; 3] = [[12.2, 2.24], [12.2, 4.86], [12.2, 7.04]];
 

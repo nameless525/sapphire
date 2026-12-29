@@ -1809,9 +1809,9 @@ fn least_of(ticks: impl Iterator<Item = [f32; 4]>) -> [(f32, usize); 4] {
 
 /// No knee or elbow of a shipped retarget folds backward, posed from the clip's cooked bytes as the game
 /// poses it. The source's never do, but its rig rests with its knees bent 5 to 10° more than the targets
-/// do, and its elbows 6° more than the character, the lancer and a boss do, so the turns alone take a
+/// do, and its elbows 6° more than the character, the lancer and the boss do, so the turns alone take a
 /// limb the source straightens that far past straight. The foot lock once folded a knee on from there (53°
-/// on that boss's `Walking_A`, 35° on the lancer's `Walking_Backwards`). `--nocapture` prints each
+/// on the boss's `Walking_A`, 35° on the lancer's `Walking_Backwards`). `--nocapture` prints each
 /// clip's least bends.
 #[test]
 fn every_shipped_retarget_bends_its_knees_and_elbows_forward() {

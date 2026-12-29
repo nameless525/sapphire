@@ -166,6 +166,9 @@ pub fn read(image: &Path, symbols: &Path, disassembler: &Path) -> anyhow::Result
         let after = if frames.is_empty() { symbols.before(address) } else { None };
         Site { address, opcode, frames, after }
     };
+    // A PDB may not name an import's thunk. A function that only jumps through the slot looks the same and is named, and
+    // the call in it is its own.
+    listing.thunks.retain(|address, _| symbols.is_unnamed(address - code.base));
     // A helper's own code isn't somebody's call of it.
     let calls = listing.calls().into_iter().map(site);
     let calls =
@@ -473,8 +476,14 @@ struct Listing<'a> {
     /// Each helper's name by the address it's called at or its slot is.
     helpers: HashMap<u64, String>,
     stubs: &'a [Stubs],
-    /// What names a helper's address, or a stub's, and that address.
+    /// What names a helper's address, or a stub's, and that address. All that names any in a PE, whose thunks no
+    /// section tells apart.
     named: Vec<(u64, u64)>,
+    /// Whether it's a PE's.
+    pe: bool,
+    /// Where a PE jumps through a helper's slot, and the helper's name: an import's thunk, if no function of
+    /// somebody's is there.
+    thunks: HashMap<u64, String>,
 }
 
 /// The longest instruction x86-64 has, in bytes.
@@ -498,6 +507,8 @@ impl<'a> Listing<'a> {
             helpers: code.slots.iter().cloned().collect(),
             stubs: &code.stubs,
             named: Vec::new(),
+            pe: code.system == "windows",
+            thunks: HashMap::new(),
         }
     }
 
@@ -523,10 +534,12 @@ impl<'a> Listing<'a> {
         self.fused.retain(|(address, _)| kept(*address));
         self.undecoded.retain(|(address, _)| kept(*address));
         self.named.retain(|(address, _)| kept(*address));
+        self.thunks.retain(|address, _| kept(*address));
         self.instructions += again.instructions;
         self.fused.extend(again.fused);
         self.undecoded.extend(again.undecoded);
         self.named.extend(again.named);
+        self.thunks.extend(again.thunks);
     }
 
     fn line(&mut self, line: &str) -> anyhow::Result<()> {
@@ -564,10 +577,19 @@ impl<'a> Listing<'a> {
         match opcode(text) {
             Some(opcode) if fuses(opcode, self.x86) => self.fused.push((address, opcode.to_owned())),
             Some(opcode) => {
-                if let Some(target) = target(opcode, text)
-                    && (self.helpers.contains_key(&target) || self.stub(target).is_some())
-                {
-                    self.named.push((address, target));
+                if let Some(target) = target(opcode, text) {
+                    let helper = self.helpers.get(&target);
+                    // Only through a slot is there a comment that works the address out.
+                    if self.pe
+                        && opcode.starts_with("jmp")
+                        && text.contains('#')
+                        && let Some(name) = helper
+                    {
+                        self.thunks.insert(address, name.clone());
+                    }
+                    if self.pe || helper.is_some() || self.stub(target).is_some() {
+                        self.named.push((address, target));
+                    }
                 }
             }
             None => self.undecoded.push((address, text.trim().to_owned())),
@@ -590,7 +612,8 @@ impl<'a> Listing<'a> {
             .collect();
         code.into_iter()
             .filter_map(|(address, target)| {
-                let name = self.helpers.get(&target).or_else(|| stubs.get(&self.stub(target)?).copied())?;
+                let known = self.helpers.get(&target).or_else(|| self.thunks.get(&target));
+                let name = known.or_else(|| stubs.get(&self.stub(target)?).copied())?;
                 Some((address, name.clone()))
             })
             .collect()
@@ -775,6 +798,13 @@ impl Symbols {
             self.file.functions.ranges_values().map(|(_, function)| (function.address, &function.name));
         let publics = self.file.publics.iter().map(|public| (public.address, &public.name));
         functions.chain(publics).filter_map(|(address, name)| Some((address, helper(name)?))).collect()
+    }
+
+    /// Whether `address` is in no function with a length and no other symbol is at it, but for a helper's.
+    fn is_unnamed(&self, address: u64) -> bool {
+        let function = self.file.functions.get(address).map(|function| &function.name);
+        let publics = self.file.publics.iter().filter(|public| public.address == address);
+        function.into_iter().chain(publics.map(|public| &public.name)).all(|name| helper(name).is_some())
     }
 
     /// The function that starts last before `address`.
@@ -1225,6 +1255,27 @@ mod tests {
     /// Reads `tests/fixtures/desync.bin` by a `.sym` of `record` and of the ID that `id` makes of its own.
     fn read_desync(record: &str, id: impl Fn(String) -> String) -> anyhow::Result<Report> {
         read_by("desync.bin", &format!("FUNC 117d 1 0 blob_end\n{record}"), id)
+    }
+
+    /// Microsoft's linker needn't name an import's thunk, so what calls one is found by where the thunk jumps.
+    #[test]
+    fn a_call_through_an_imports_thunk_is_found_whether_its_named_or_not() {
+        let program = "FUNC 1000 b 0 entry\nFUNC 1010 5 0 calls_it\nFUNC 1020 6 0 forwards";
+        let calls = |records: &str| -> Vec<(u64, String)> {
+            let report = read_by("thunk.exe", records, |id| id).unwrap();
+            assert!(report.fused.iter().all(|site| site.opcode == "fmaf"), "{:?}", report.fused);
+            let name = |site: &Site| site.frames.first().map_or("", |frame| &frame.function).to_owned();
+            report.fused.iter().map(|site| (site.address, name(site))).collect()
+        };
+        let (calls_it, forwards) = ((0x1010, "calls_it".to_owned()), (0x1020, "forwards".to_owned()));
+        // With no name it's nobody's, and is said rather than hidden.
+        let thunk = (0x1030, String::new());
+        assert_eq!(calls(program), [calls_it.clone(), forwards.clone(), thunk]);
+        let named = format!("{program}\nPUBLIC 1030 0 fmaf");
+        assert_eq!(calls(&named), [calls_it.clone(), forwards.clone()]);
+        // `entry` calls `forwards`, which is a function and no thunk whether or not its length is known.
+        let public = named.replace("FUNC 1020 6 0", "PUBLIC 1020 0");
+        assert_eq!(calls(&public), [calls_it, forwards]);
     }
 
     fn read_by(image: &str, records: &str, id: impl Fn(String) -> String) -> anyhow::Result<Report> {

@@ -27,7 +27,7 @@
 # By image, the systems whose whole table was read to make these lists. On any other the check fails with its table
 # printed. To record one, read its table, list what may stay, and add the system.
 [recorded]
-game_app = ["macos-arm64"]
+game_app = ["android-arm64", "ios-arm64", "ios-sim-arm64", "macos-arm64"]
 sapphire_replay = ["macos-arm64"]
 
 [[simulation]]

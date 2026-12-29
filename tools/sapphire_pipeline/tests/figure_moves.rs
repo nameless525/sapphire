@@ -275,9 +275,7 @@ fn a_weapon_is_drawn_where_it_hits() {
                         let off = |along: f32| {
                             let way = way * along.signum();
                             [-0.5 * length, 0.0, 0.5 * length]
-                                .map(|end| {
-                                    on(end).distance((slot + way * along.abs()) * scale + way * end)
-                                })
+                                .map(|end| on(end).distance((slot + way * along.abs()) * scale + way * end))
                                 .into_iter()
                                 .fold(0.0, f32::max)
                         };

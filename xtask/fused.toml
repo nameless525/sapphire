@@ -28,7 +28,7 @@
 # printed. To record one, read its table, list what may stay, and add the system.
 [recorded]
 game_app = ["android-arm64", "ios-arm64", "ios-sim-arm64", "macos-arm64"]
-sapphire_replay = ["macos-arm64"]
+sapphire_replay = ["linux-x86_64", "macos-arm64"]
 
 [[simulation]]
 reason = "glam's ASIMD `Vec3A::cross`, `Quat * Vec3`, `Quat * Quat` and `slerp`, which its SSE2 works out with two roundings; what a fight's own bodies ask for goes through `sapphire_math::det` next (M7 ED12)"

@@ -6,23 +6,24 @@
 //!
 //! # The order
 //!
-//! 1. **List** ([`List`]). Where each character stands, whether it's posed and in how much detail, whether its
-//!    springs run, and the ragdolls asked for. The stage's own characters, the show's and the crowd each list, and
-//!    only then does any of them pose, so no one's root, level or turn hangs on what was already posed this frame.
-//!    The camera's place of the frame before is what levels see from, and the crowd steps aside from where the
-//!    player was drawn then, since both are placed once everyone's posed.
-//! 2. **Pose.** The source moves the joints: it plays or samples, then solves IK over that, and a ragdoll that
-//!    holds the character writes over both. IK comes first because a ragdoll starts from, and is driven toward,
-//!    the pose that would have been drawn.
+//! 1. **List** ([`List`]). Where each character stands, whether it's posed and in how much detail, and the
+//!    ragdolls asked for. The stage's own characters, the show's and the crowd each list, and only then does any of
+//!    them pose, so no one's root or level hangs on what was already posed this frame. The camera's place of the
+//!    frame before is what levels see from, and the crowd steps aside from where the player was drawn then, since
+//!    both are placed once everyone's posed.
+//! 2. **Pose.** Whoever poses a character first asks whether its springs run ([`SpringTurn`]), since that hangs on
+//!    where and how it's listed in the end. Then the source moves the joints: it plays or samples, then solves IK
+//!    over that, and a ragdoll that holds the character writes over both. IK comes first because a ragdoll starts
+//!    from, and is driven toward, the pose that would have been drawn.
 //! 3. **Finish** ([`finish()`](finish::finish)). The rig's constraints and the model pose, which turn helper
 //!    joints after whatever moved the joints they follow. Then the [`Figure`](crate::scene::Figure) and the light
 //!    rig's head, read off the body before anything hangs from it. Then the springs, which hang from the finished
 //!    body and lie on the ground under its feet. The palette and the morphs come last, since springs move joints.
 //! 4. **Read** ([`Finished`]). Footsteps, a blade in a hand, the frame's counts.
 //!
-//! One character's pose, ragdoll and finish run in one job. The types hold the rest of the order: when every pass
-//! has posed, the list becomes a [`Posed`], finishing that gives the [`Finished`], and what reads a drawn pose
-//! asks for one.
+//! One character's pose, ragdoll and finish run in one job. The types hold the rest of the order: the list is a
+//! [`List`] while passes list, a [`Posing`] while they pose, a [`Posed`] once every pass has, and finishing that gives
+//! the [`Finished`], which what reads a drawn pose asks for.
 //!
 //! A source never draws. It moves joints and fills a [`FinishInput`](finish::FinishInput): what
 //! [`finish()`](finish::finish) can't see for itself, as plain values. So a finish can run in the job that posed
@@ -53,22 +54,29 @@
 //! Only this module. What plays on a character is private to it, and so is the inside of a [`RenderPose`]: others
 //! ask by a method that says what for ([`GraphDriver::set_hits`], [`GraphDriver::replace_graph`]).
 //!
-//! And within a frame only the [`List`] writes a listed character's
-//! [`RenderTransform`](crate::extract::RenderTransform). The one place a pose moves a listed root is a clip whose
-//! ragdoll was lost in the air, which is handed back within the frame to where its clip has got to.
+//! And a listed character's [`RenderTransform`](crate::extract::RenderTransform) is written off its line. The one
+//! place a pose moves a listed root is a clip whose ragdoll was lost in the air, which is handed back within the
+//! frame to where its clip has got to.
+//!
+//! The types don't stop everything. Both are components, so whoever has the [`World`](sapphire_ecs::prelude::World)
+//! can put a whole [`RenderPose`] or another transform in their place, as what spawns a character does, and
+//! whoever has a [`GraphDriver`] can run a second [`GraphEvaluation`] on it. Neither is for a listed character: the
+//! first is drawn over by its next pose, or draws it away from its feet, and the second plays its time twice.
 
 mod clip;
 mod drawn;
 mod finish;
 mod graph;
 mod list;
+mod midway;
 mod pose;
 mod read;
 
 pub use clip::ClipPlayer;
 pub use drawn::{Drawn, RenderPose};
 pub use graph::GraphDriver;
-pub use list::{List, Listed, SpringTurn};
+pub use list::{List, Listed, Posing, SpringTurn};
+pub(crate) use midway::Midway;
 pub(crate) use pose::{ClipEvaluation, Posed, StandFrame};
 pub use pose::{FixedBodyRenderer, GraphEvaluation};
 pub use read::{Finished, Outcome};

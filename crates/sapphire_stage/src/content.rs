@@ -9947,7 +9947,10 @@ pub(crate) mod tests {
     }
     mod owner_exposure {
         use super::*;
+        use crate::bodies::{Finished, List, RenderPose};
+        use crate::show::SceneShow;
         use sapphire_anim::GraphInput;
+        use sapphire_ecs::prelude::Entity;
 
         struct Cpu {
             content: Content,
@@ -10070,6 +10073,57 @@ pub(crate) mod tests {
                 }
                 panic!("clip replacements never became resident");
             }
+        }
+
+        /// A show that only looks at the stage's own character, posed as `before` until everyone's listed.
+        struct Watching {
+            character: Entity,
+            before: RenderPose,
+            listed: bool,
+        }
+
+        impl Watching {
+            fn has_moved(&self, scene: &Scene) -> bool {
+                scene.world().get::<RenderPose>(self.character) != Some(&self.before)
+            }
+        }
+
+        impl SceneShow for Watching {
+            fn list(&mut self, scene: &mut Scene, list: &mut List, _: &Content, _: f32) {
+                assert!(list.of(self.character).is_some(), "the stage lists its own first");
+                assert!(!self.has_moved(scene), "posed before everyone was listed");
+                self.listed = true;
+            }
+
+            fn posed(&mut self, scene: &mut Scene, _: &Finished) {
+                assert!(self.has_moved(scene), "it stood still, so this proves nothing");
+            }
+        }
+
+        /// Nobody on the stage has been posed when a show lists, the stage's own character included: whatever comes
+        /// of everyone being listed, all their poses can still follow.
+        #[test]
+        fn nobody_is_posed_before_everyone_is_listed() {
+            let cpu = Cpu::new(false);
+            let driver = lookdev::graph_driver(&cpu.content, KIND).expect("driver");
+            let (pose, figure) = (driver.render_pose(), driver.render_figure());
+            let plain = MeshHandle::from_raw(2);
+            let town = TownMeshes {
+                plants: Plant::ALL.map(|_| plain),
+                mountains: lookdev::MOUNTAINS.map(|_| plain),
+            };
+            let bounds = [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]];
+            let mut scene = Scene::with_character(MeshHandle::from_raw(0), bounds, false);
+            scene.spawn_look_dev(Shot::Hero, LookDev { town, fog_cards: None, pose, figure });
+            scene.play_graph(driver, GraphShow::new(GraphScript::Stand));
+            for _ in 0..10 {
+                scene.step();
+            }
+            let character = scene.character();
+            let before = scene.world().get::<RenderPose>(character).expect("drawn").clone();
+            let mut show = Watching { character, before, listed: false };
+            scene.animate(&cpu.content, 1.0, &mut show);
+            assert!(show.listed);
         }
 
         #[test]

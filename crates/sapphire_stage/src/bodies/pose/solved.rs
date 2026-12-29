@@ -5,14 +5,14 @@
 use sapphire_anim::graph::BodyReadSpan;
 use sapphire_anim::{BodySample, ClipSource, FaceLayer};
 use sapphire_gameplay::{ActorId, Simulation};
-use sapphire_math::{Affine3A, Mat4};
+use sapphire_math::{Mat4, Vec3};
 use sapphire_time::SUBTICKS_PER_TICK;
 
 use crate::anim_graph::ClipTable;
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::graph::GraphDriver;
-use crate::bodies::list::Listed;
+use crate::bodies::list::{Listed, SpringTurn};
 use crate::bodies::read::Outcome;
 
 /// A render consumer of an authoritative simulation body.
@@ -151,9 +151,14 @@ impl FixedBodyRenderer {
         assert_eq!(versions, self.character_versions, "fixed body rig binding changed");
     }
 
-    /// Shows the body read for this frame as it's `listed`, with its springs over it.
-    pub fn publish(&mut self, driver: &mut GraphDriver, drawn: &mut Drawn<'_>, listed: &Listed) -> Outcome {
-        let Listed { root, springs, .. } = *listed;
+    /// Shows the body read for this frame where it's `listed`, with its `springs` over it.
+    pub fn publish(
+        &mut self,
+        driver: &mut GraphDriver,
+        drawn: &mut Drawn<'_>,
+        listed: &Listed,
+        springs: SpringTurn,
+    ) -> Outcome {
         assert!(self.ready, "presenting requires a body read");
         driver.grounded = self.sample.grounded();
         let span = self.sample.span().expect("read a stamped body");
@@ -188,26 +193,22 @@ impl FixedBodyRenderer {
         let grounded = self.sample.grounded();
         let input = FinishInput {
             pose: if pose_moved { PoseChange::Whole } else { PoseChange::None },
-            springs_root: Affine3A::from_mat4(root),
+            travel: Vec3::ZERO,
             springs_ticks: ticks,
             springs_run: springs.run,
             // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
             wind: springs.wind,
-            floor: (springs.floor && grounded).then_some(root),
+            on_ground: springs.floor && grounded,
             torso_contact: grounded,
         };
-        let done = finish(driver.body(), drawn, &input);
+        let mut outcome = Outcome { evaluated: pose_moved, ..Outcome::default() };
+        outcome.finished(finish(driver.body(), drawn, &listed.root, &input));
         assert!(
             self.sample.protected_matches_with_morph(driver.player.pose(), self.cosmetic_morph),
             "cosmetics changed the authoritative contact body"
         );
         driver.posed = true;
-        Outcome {
-            evaluated: pose_moved,
-            springs: done.springs,
-            spring_time: done.spring_time,
-            ..Outcome::default()
-        }
+        outcome
     }
 }
 

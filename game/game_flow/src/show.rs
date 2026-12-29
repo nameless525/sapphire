@@ -52,7 +52,7 @@ use sapphire_render::{PipelineInventory, Renderer, UiPageState, VfxFrame};
 use sapphire_rhi::GpuContext;
 use sapphire_serialize::AssetId;
 use sapphire_stage::audio::{CueSounds, Heard};
-use sapphire_stage::bodies::Finished;
+use sapphire_stage::bodies::{Finished, List, Posing};
 use sapphire_stage::content::{Content, LaidWeather};
 use sapphire_stage::scene::{Scene, StreamSettings};
 use sapphire_stage::{ContentChanges, FrameLaps, SceneShow};
@@ -1549,12 +1549,12 @@ impl SceneShow for GameShow {
         self.shown.follow_content(scene, content, changes);
     }
 
-    fn list(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.shown.list(scene, content, alpha);
+    fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
+        self.shown.list(scene, list, content, alpha);
     }
 
-    fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.shown.pose(scene, content, alpha);
+    fn pose(&mut self, scene: &mut Scene, listed: &mut Posing, content: &Content, alpha: f32) {
+        self.shown.pose(scene, listed, content, alpha);
     }
 
     fn posed(&mut self, scene: &mut Scene, frame: &Finished) {

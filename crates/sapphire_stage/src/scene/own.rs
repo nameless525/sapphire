@@ -11,7 +11,9 @@ use sapphire_time::Stopwatch;
 use super::{Scene, look_dev_key};
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::AnimPace;
-use crate::bodies::{ClipEvaluation, Drawn, Finished, GraphDriver, GraphEvaluation, Listed};
+use crate::bodies::{
+    ClipEvaluation, ClipPlayer, Drawn, Finished, GraphDriver, GraphEvaluation, List, Listed, Posing,
+};
 use crate::ik::IkControls;
 use crate::ragdolls::{PoweredReaction, ragdoll_quality};
 
@@ -32,7 +34,7 @@ struct GraphFrame {
     travel: Vec3,
 }
 
-/// One character with a clip to sample, or springs or a ragdoll with work, this frame.
+/// One character whose clip plays this frame.
 #[derive(Clone, Copy, Debug)]
 struct ClipFrame {
     entity: Entity,
@@ -71,24 +73,30 @@ impl Scene {
     ) {
         self.pose_frame(
             &mut (),
-            |scene, ()| scene.list_own(clip, graphs.is_some(), alpha),
-            |scene, ()| scene.pose_own(clip.map(|(clip, _)| clip), graphs),
+            |scene, (), list| scene.list_own(list, clip, graphs.is_some(), alpha),
+            |scene, (), listed| scene.pose_own(listed, clip.map(|(clip, _)| clip), graphs),
             |scene, (), frame| scene.count_own(frame),
         );
     }
 
     /// Lists the stage's own characters: `clip` with its version, if any plays one, and the script's character if
     /// `graph`.
-    pub(super) fn list_own(&mut self, clip: Option<(&ArchivedClip, u32)>, graph: bool, alpha: f32) {
+    pub(super) fn list_own(
+        &mut self,
+        list: &mut List,
+        clip: Option<(&ArchivedClip, u32)>,
+        graph: bool,
+        alpha: f32,
+    ) {
         self.own.stats = AnimStats::default();
         self.own.graph = None;
         self.own.clips.clear();
         let started = Stopwatch::start();
         if let Some(clip) = clip {
-            self.list_clips(clip, alpha);
+            self.list_clips(list, clip, alpha);
         }
         if graph {
-            self.list_graph(alpha);
+            self.list_graph(list, alpha);
         }
         // Here as well as after the poses, or the pass listed next would count these as its own.
         self.own.stats.ragdolls_refused = self.ragdoll_slots.take_refused();
@@ -98,13 +106,18 @@ impl Scene {
     }
 
     /// Poses whoever [`Self::list_own`] found work for.
-    pub(super) fn pose_own(&mut self, clip: Option<&ArchivedClip>, graphs: Option<&ClipTable<'_>>) {
+    pub(super) fn pose_own(
+        &mut self,
+        everyone: &mut Posing,
+        clip: Option<&ArchivedClip>,
+        graphs: Option<&ClipTable<'_>>,
+    ) {
         let started = Stopwatch::start();
         if let Some(clip) = clip {
-            self.pose_clips(clip);
+            self.pose_clips(everyone, clip);
         }
         if let Some(graphs) = graphs.filter(|_| self.graph_show.is_some()) {
-            self.pose_graph(graphs);
+            self.pose_graph(everyone, graphs);
         }
         // A secondary character may still play a clip while the main one plays a graph, so what they share is read
         // once, after both.
@@ -136,22 +149,27 @@ impl Scene {
             }
         }
         for clip in &self.own.clips {
-            frame.outcome(clip.entity).count_in(stats);
+            let did = frame.outcome(clip.entity);
+            did.count_in(stats);
+            if did.evaluated
+                && let Some(player) = world.get::<ClipPlayer>(clip.entity)
+            {
+                stats.evaluated += 1;
+                stats.joints += player.joint_count() as u32;
+                stats.ik += u32::from(player.has_ik());
+            }
         }
         self.anim_stats = *stats;
     }
 
     /// Where the script's simulation has its character, what it plays there, and the falls and reactions it asks for.
-    fn list_graph(&mut self, alpha: f32) {
-        let mut view = self.spring_view();
-        let key = look_dev_key(&mut view, self.spring_turns);
+    fn list_graph(&mut self, list: &mut List, alpha: f32) {
         let Some(show) = &mut self.graph_show else { return };
         let input = show.frame(alpha);
         let (hits, powered) = (show.hits(), show.powered());
         let (place, travel) = (show.transform(alpha), show.travel(alpha));
         let world = self.ecs.world_mut();
-        let Ok((mut driver, render, figure, _, mut transform)) =
-            self.graph_players.get_mut(world, self.character)
+        let Ok((mut driver, render, _, _, mut transform)) = self.graph_players.get_mut(world, self.character)
         else {
             return;
         };
@@ -165,7 +183,6 @@ impl Scene {
                 ik.set_controls(IkControls { look_target: target, ..ik.controls() });
             }
             listed.pace = AnimPace::FULL;
-            listed.springs = driver.spring_turn(&view, &listed.root, &figure, key);
             self.own.graph = Some(GraphFrame { input, travel });
             // Its defeat falls, with `--ragdoll-drop` (M6 A11): thrown as a heavy blow from in front throws a
             // fighter, the script having no blow of its own.
@@ -191,25 +208,30 @@ impl Scene {
                 }
             }
         }
-        self.list.add(listed);
+        list.add(listed);
     }
 
     /// Plays the script's frame on its character. Allocates nothing.
-    fn pose_graph(&mut self, clips: &ClipTable<'_>) {
+    fn pose_graph(&mut self, everyone: &mut Posing, clips: &ClipTable<'_>) {
         profiling::scope!("animate graph");
+        let mut view = self.spring_view();
+        let key = look_dev_key(&mut view, self.spring_turns);
         let stats = &mut self.own.stats;
         let world = self.ecs.world_mut();
         if let Some(GraphFrame { input, travel }) = self.own.graph
-            && let Some(listed) = self.list.of(self.character)
-            && let Ok((driver, render, figure, rig, _)) = self.graph_players.get_mut(world, self.character)
+            && let Some(listed) = everyone.of(self.character).filter(|listed| listed.pace.updates())
+            && let Ok((mut driver, render, figure, rig, _)) =
+                self.graph_players.get_mut(world, self.character)
         {
+            let springs = driver.spring_turn(&view, listed, &figure, key);
             let drawn = Drawn::new(render, figure, rig);
             let mut job = GraphEvaluation::new(driver, drawn, input, listed)
+                .with_springs(springs)
                 .on_treadmill(travel)
                 .with_ragdoll(self.graph_fall.as_deref_mut(), ragdoll_quality(self.tier));
             job.run(clips);
             let outcome = job.outcome();
-            self.list.note(self.character, outcome);
+            everyone.note(self.character, outcome);
         }
         if let Some(fall) = &mut self.graph_fall {
             if fall.take_lost() {
@@ -223,13 +245,11 @@ impl Scene {
         }
     }
 
-    /// Where `clip`, at `version`, has each character that plays it, and who has anything to do there.
-    fn list_clips(&mut self, (clip, version): (&ArchivedClip, u32), alpha: f32) {
-        let mut view = self.spring_view();
-        let key = look_dev_key(&mut view, self.spring_turns);
+    /// Where `clip`, at `version`, has each character that plays it.
+    fn list_clips(&mut self, list: &mut List, (clip, version): (&ArchivedClip, u32), alpha: f32) {
         let stats = &mut self.own.stats;
         let world = self.ecs.world_mut();
-        for (entity, mut player, clock, render, figure, _, mut transform) in self.players.iter_mut(world) {
+        for (entity, mut player, clock, render, _, _, mut transform) in self.players.iter_mut(world) {
             stats.characters += 1;
             stats.teleports += player.teleports();
             let mut listed = Listed::standing(entity, transform.0);
@@ -239,45 +259,61 @@ impl Scene {
                     let target = Some(look.at(ticks, height));
                     ik.set_controls(IkControls { look_target: target, ..ik.controls() });
                 }
-                // All of this is asked of where it last stood, since the clip moves it only if it's sampled.
+                // Asked of where it last stood: only a sample moves it on.
                 let position = player.next_position(clip, version, ticks, listed.root);
-                listed.springs = player.spring_turn(&view, &listed.root, &figure, key);
-                let due = position.is_some()
-                    || player.ragdoll_due(&listed.root)
-                    || player.springs_due(ticks, &listed.root, &listed.springs);
-                if due {
-                    // What the clip poses: nothing while a ragdoll holds the pose, which also keeps its place.
-                    if let Some(position) = position.filter(|_| !player.ragdoll_holds()) {
-                        stats.evaluated += 1;
-                        stats.joints += player.joint_count() as u32;
-                        stats.ik += u32::from(player.has_ik());
-                        if let Some(root) = player.root_at(clip, position) {
-                            listed.root = root;
-                            listed.draw_at_root(&mut transform);
-                        }
-                    }
-                    listed.pace = AnimPace::FULL;
-                    self.own.clips.push(ClipFrame { entity, position, ticks });
+                // A ragdoll that holds the pose also keeps its place.
+                if let Some(position) = position.filter(|_| !player.ragdoll_holds())
+                    && let Some(root) = player.root_at(clip, position)
+                {
+                    listed.root = root;
+                    listed.draw_at_root(&mut transform);
                 }
+                if let Some(ragdoll) = player.ragdoll_mut() {
+                    ragdoll.take_slot_under_a_clip(&mut self.ragdoll_slots);
+                }
+                listed.pace = AnimPace::FULL;
+                self.own.clips.push(ClipFrame { entity, position, ticks });
             }
-            self.list.add(listed);
+            list.add(listed);
         }
     }
 
-    /// Samples `clip` on each character with work this frame. Allocates nothing.
-    fn pose_clips(&mut self, clip: &ArchivedClip) {
+    /// Samples `clip` on each character that's to be posed and has anything to do: a new position, or springs or a
+    /// ragdoll with work. Allocates nothing.
+    fn pose_clips(&mut self, everyone: &mut Posing, clip: &ArchivedClip) {
         profiling::scope!("animate");
+        let mut view = self.spring_view();
+        let key = look_dev_key(&mut view, self.spring_turns);
         let world = self.ecs.world_mut();
         for &ClipFrame { entity, position, ticks } in &self.own.clips {
-            let Some(listed) = self.list.of_mut(entity) else { continue };
-            let Ok((_, player, _, render, figure, rig, transform)) = self.players.get_mut(world, entity)
+            let Some(&listed) = everyone.of(entity) else { continue };
+            let Ok((_, mut player, _, render, figure, rig, transform)) = self.players.get_mut(world, entity)
             else {
                 continue;
             };
-            let ragdolls = (ragdoll_quality(self.tier), &mut self.ragdoll_slots);
+            if !listed.pace.updates() {
+                player.hold();
+                continue;
+            }
+            let springs = player.spring_turn(&view, &listed.root, &figure, key);
+            let due = position.is_some()
+                || player.ragdoll_due(&listed.root)
+                || player.springs_due(ticks, &listed.root, &springs);
+            if !due {
+                continue;
+            }
+            let quality = ragdoll_quality(self.tier);
             let drawn = Drawn::new(render, figure, rig);
-            let mut job = ClipEvaluation::new(player, drawn, transform, listed, (position, ticks), ragdolls);
-            job.run(clip);
+            let frame = (position, ticks, springs);
+            let mut job = ClipEvaluation::new(player, drawn, transform, listed, frame, quality);
+            let (outcome, moved) = job.run(clip);
+            if job.take_lost() {
+                self.ragdoll_slots.note_lost();
+            }
+            if let Some(root) = moved {
+                everyone.hand_back(entity, root);
+            }
+            everyone.note(entity, outcome);
         }
     }
 }

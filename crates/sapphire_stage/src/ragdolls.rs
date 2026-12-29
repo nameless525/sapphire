@@ -531,6 +531,16 @@ impl RagdollDriver {
         self.release(slots);
     }
 
+    /// [`Self::take_slot`] for a character that plays a clip. A powered reaction is the graph path's alone, driven
+    /// toward its pose: a clip's frame never holds one, nor its slot.
+    pub(crate) fn take_slot_under_a_clip(&mut self, slots: &mut RagdollSlots) {
+        if self.is_powered() {
+            self.release(slots);
+        } else {
+            self.take_slot(slots);
+        }
+    }
+
     /// Takes a slot from `slots` for the drop asked for, on the thread that owns them, before the frame
     /// that starts it: whether it holds one. Past the cap the request is refused, counted and forgotten,
     /// and the character keeps its authored motion. Allocates nothing.
@@ -603,10 +613,10 @@ impl RagdollDriver {
     }
 
     /// A frame of the character's pose, `ticks` on its clock, standing at `world_from_model`: starts an
-    /// asked-for drop when `position` (where `clip` plays) is given and `slots` has room, steps the
-    /// ragdoll it holds at `quality` and writes `pose`'s locals as its bodies lie. Returns whether it
-    /// wrote the pose, which then needs finishing, and what the ragdoll did. Allocates nothing.
-    #[expect(clippy::too_many_arguments, reason = "a frame's pose, clip, clock, place, tier and cap")]
+    /// asked-for drop that holds its slot ([`Self::take_slot`]) when `position` (where `clip` plays) is given,
+    /// steps the ragdoll it holds at `quality` and writes `pose`'s locals as its bodies lie. Returns whether it
+    /// wrote the pose, which then needs finishing, and what the ragdoll did. A lost drop gives its slot back and
+    /// says so ([`Self::take_lost`]). Allocates nothing.
     pub fn frame(
         &mut self,
         pose: &mut CharacterPose,
@@ -615,17 +625,10 @@ impl RagdollDriver {
         ticks: f64,
         world_from_model: &Mat4,
         quality: RagdollQuality,
-        slots: &mut RagdollSlots,
     ) -> (bool, RagdollWork) {
-        if matches!(self.asked, Some(Ask::Powered(_))) {
-            // A powered reaction is the graph path's alone: a clip's frame never holds one, nor its slot.
-            self.release(slots);
-            return (false, RagdollWork::default());
-        }
-        if let (Some(Ask::Fall(throw)), Some(position)) = (self.asked, position) {
-            if !self.take_slot(slots) {
-                return (false, RagdollWork::default());
-            }
+        if let (Some(Ask::Fall(throw)), Some(position)) =
+            (self.asked.filter(|_| self.slot.is_some()), position)
+        {
             self.asked = None;
             // The pose now and a key before (or as far back as the clip goes), as the clip plays them.
             let back = position.clamp(0.0, 1.0);
@@ -645,11 +648,7 @@ impl RagdollDriver {
             self.start(pose, throw, seconds, ticks, world_from_model, &placed_before);
             return (true, RagdollWork::default());
         }
-        let stepped = self.step(pose, ticks, world_from_model, quality);
-        if self.take_lost() {
-            slots.note_lost();
-        }
-        stepped
+        self.step(pose, ticks, world_from_model, quality)
     }
 
     /// Before a graph poses the character's frame (M6 A11): keeps the pose it has, the last the graph made,

@@ -76,11 +76,19 @@ None arrives empty. `sapphire_contact` comes before its first user, because I2, 
 | **Read** | Footsteps, strokes, blades, trails, sounds | The frame's thread |
 
 - **Three passes, two calls each.** The stage's own characters, the game's and the crowd keep their own levels and turns for springs. Each first **lists** who it has, where, how detailed, and who leaves. After settling, each **poses** its own. All are posed before the one `solve`, so any two characters can share a group.
-- **The types hold the order.** Submitting gives `Posed`, `solve` takes that and gives `Solved`, and `finish` gives `Finished`. What needs the final pose takes `&Finished`, which the game gets in one callback, `SceneShow::posed`. For that to be true, `GraphDriver::player` and the writes to `RenderPose` become private to `bodies`.
-- **One `finish`, and each source says what differs** in a small record: whether the pose moved, the springs' root and ticks, whether they run, wind, floor, contact with the torso, and who writes the morphs. `RenderPose` is touched only when something moved. The cut-in's stand (`ClipPlayer::pose_at`) is a fourth source.
+- **The types hold the order.** Passes list into a `List`. While they pose it's a `Posing`, which can't be added to and whose roots only `bodies` moves. Once all have posed it's `Posed`, `solve` takes that and gives `Solved`, and `finish` gives `Finished`. What needs the final pose takes `&Finished`, which the game gets in one callback, `SceneShow::posed`. For that to be true, `GraphDriver::player` and the writes to `RenderPose` become private to `bodies`.
+- **One `finish`, and each source says what differs** in a small record: whether the pose moved, how far it ran on a treadmill, its springs' ticks, whether they run, wind, whether it's on the ground, and contact with the torso. Where it stands is read off the list. `RenderPose` is touched only when something moved. The cut-in's stand (`ClipPlayer::pose_at`) is a fourth source.
 - **A frame with no group does what it does now:** the same jobs and the same allocations. A test holds both.
 - **A group is paced as one,** at the level of its most detailed member.
 - **Roots:** a solver may move a member's, and `bodies` alone writes `RenderTransform`. The camera follows a point of its own, without bobbing or staging, as today. The crowd steps aside for where the player stood last frame, which it's handed by name instead of reading whatever was written last.
+- **What the frame leaves to I5.** The step that made `bodies` (step 3 [below](#how-we-get-there)) left room for groups: everyone's pace is on the list and read from there alone, a graph's and a clip's finish can run later than their pose, a finish takes the root as it's listed by then, and it says whether the pose moved. I5 adds the rest:
+  - on a member's line, its own clock and the ticks its group is owed;
+  - who leaves this frame and why, known at settle, before anyone is posed;
+  - the target each member was last drawn with, since a tick's targets lie between the last frame's and this one's;
+  - somewhere to keep each member's `FinishInput` between its pose and its finish, and the jobs that run them, kept from one frame to the next so that they allocate nothing;
+  - a word to a fighter's level when settle poses it at another's, or its own next turn is counted from the wrong tick;
+  - the body of an impact's pair, which the simulation solves, posed and finished in two calls as well, once such bodies may join (CB2);
+  - a clip's fall that starts from the poses it's given, as a graph's does. Today `RagdollDriver::frame` samples the clip itself, so somebody who left a group and fell would lose what it was drawn with.
 - **Bodies the simulation poses** join no group in M7-A (`JoinError::Fixed`). Only the scenario `arena-fight` has any. CB2 lifts this.
 
 ### 3. A group

@@ -8,8 +8,9 @@
 //!   simulation steps.
 //! - **Falls (M6 A11).** They're asked for first: a defeated enemy asks for its fall and takes a slot
 //!   ([`super::falls`]), and one with a fall is pinned while it lies there.
-//! - **Springs.** Everyone whose springs may step takes their place in the frame's rotation before anyone's turn is
-//!   asked, or who steps would hang on the roster's order.
+//! - **Who's posed is the list's to say.** What's kept here of a fighter is only what would pose it
+//!   ([`Plays`]). Whether it does, and at what level, is its line's pace, read once the list is settled
+//!   ([`super::posing`]).
 
 use sapphire_anim::AnimStats;
 use sapphire_core::Name;
@@ -19,34 +20,36 @@ use sapphire_math::Mat4;
 use sapphire_render::CharacterDetail;
 use sapphire_sequencer::CharacterCue;
 use sapphire_stage::anim_graph::ClipTable;
-use sapphire_stage::anim_levels::{AnimLevel, AnimPace, LevelClock};
-use sapphire_stage::bodies::{List, Listed};
+use sapphire_stage::anim_levels::{AnimPace, LevelClock, LevelView};
+use sapphire_stage::bodies::{GraphDriver, List, Listed};
 use sapphire_stage::content::Content;
-use sapphire_stage::scene::{CharacterLevels, Scene};
+use sapphire_stage::scene::{CharacterLevels, Figure, Scene};
 use sapphire_time::Stopwatch;
 
 use super::posing::clips_of;
-use super::{FightShow, FixedFighter, ImpactPair, spring_key};
+use super::{FightShow, FixedFighter, ImpactPair};
 use crate::arena::{ArenaActors, FighterKind};
 use crate::timeline;
 
-/// What poses a fighter this frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// What poses a fighter, on a frame its pace on the list lets it be posed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Plays {
     /// Nothing can: it has no graph, or a new version of its mesh is landing and it keeps the pose it has until
     /// all of it fits.
     #[default]
     Nothing,
-    /// Nothing does: it holds the pose it has, its face still on its own clock.
+    /// Its graph, which no simulation has said anything to yet. Its face runs on its own clock.
+    Waits,
+    /// Nothing does: it lies as its fall came to rest, or its body isn't solved yet. Its face runs on.
     Holds,
     /// The body the simulation solved for it.
     Solved,
-    /// Its graph, at this level.
-    Graph(AnimLevel),
+    /// Its graph.
+    Graph,
 }
 
-/// What a frame's poses need of one fighter, by its place in the roster. Where it stands and what its springs do
-/// are on the stage's own list ([`List`]).
+/// What a frame's poses need of one fighter, by its place in the roster. Where it stands and how much of it is
+/// posed are on the stage's own list ([`List`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Fighter {
     pub(super) plays: Plays,
@@ -93,13 +96,86 @@ fn read_body(
     ready
 }
 
+/// What poses one whose body the simulation solves: that body, once it can be read. `presentation` is what the
+/// simulation is read with, absent where a frame has only clips.
+fn plays_solved(
+    fixed: &mut FixedFighter,
+    driver: &mut GraphDriver,
+    impact: Option<&mut ImpactPair>,
+    presentation: Option<SolvedFrom<'_>>,
+    index: usize,
+    alpha: f32,
+) -> Plays {
+    // A restart can render between detaching a simulation and attaching its replacement. Keep the last fixed pose
+    // rather than handing its graph body authority for a frame.
+    let Some(SolvedFrom { simulation, clips, versions }) = presentation else { return Plays::Holds };
+    fixed.renderer.check_source(clips, versions);
+    if read_body(fixed, impact, simulation, index, alpha) {
+        Plays::Solved
+    } else if simulation.tick() == 0 {
+        // The title and a freshly reset arena can draw before the first body step. At tick zero the ordinary graph
+        // poses the idle fighters without advancing combat.
+        driver.leave_solved_body();
+        Plays::Graph
+    } else {
+        Plays::Holds
+    }
+}
+
+/// What a solved body is read with: its simulation, and what it's checked against.
+struct SolvedFrom<'a> {
+    simulation: &'a Simulation,
+    clips: &'a ClipTable<'a>,
+    versions: Option<(u32, u32, u32)>,
+}
+
+/// How much a frame thins a fighter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Thinning {
+    /// It lies as its fall came to rest, and holds that pose.
+    Lies,
+    /// Never: it's posed every frame, at full.
+    Pinned,
+    /// By its level.
+    ByLevel,
+}
+
+impl Thinning {
+    /// The pace of the fighter at `index` standing at `root`, `held_ticks` ahead of the simulation's clock.
+    fn pace(
+        self,
+        levels: &LevelView,
+        driver: &mut GraphDriver,
+        (root, figure): (Mat4, &Figure),
+        (arena, index): (&ArenaActors, usize),
+        held_ticks: f64,
+    ) -> AnimPace {
+        match (self, arena.clock_ticks(index)) {
+            (Self::Lies, _) => AnimPace::Hold { off_screen: false },
+            (Self::ByLevel, Some(ticks)) => {
+                let clock = LevelClock {
+                    tick: (ticks + held_ticks).max(0.0) as u64,
+                    place: u32::try_from(index).unwrap_or(u32::MAX),
+                    cut: arena.is_cut(index),
+                };
+                levels.pace(driver.level_mut(), root, figure, clock)
+            }
+            _ => {
+                driver.level_mut().pose_full();
+                AnimPace::FULL
+            }
+        }
+    }
+}
+
 impl FightShow {
-    /// Lists where each fighter stands and nothing more, on a frame that poses none of them.
+    /// Lists where each fighter stands and nothing more, on a frame where the fight poses none of them. The stage's
+    /// own clip may still pose the one on field, and has listed it.
     pub(super) fn list_roots(&self, list: &mut List, alpha: f32) {
         let Some(arena) = &self.arena else { return };
         for index in 0..arena.fighter_count() {
             let root = root_of(arena, &self.fixed_fighters, index, alpha);
-            list.add(Listed::standing(arena.entity(index), root));
+            list.stand(arena.entity(index), root);
         }
     }
 
@@ -108,24 +184,16 @@ impl FightShow {
     pub(super) fn list_fighters(
         &mut self,
         scene: &mut Scene,
-        player: &ClipTable<'_>,
-        enemies: &[ClipTable<'_>],
+        list: &mut List,
+        (player, enemies): (&ClipTable<'_>, &[ClipTable<'_>]),
         alpha: f32,
         presentation: Option<(&Content, Option<&Simulation>)>,
     ) {
         profiling::scope!("list fighters");
-        self.sample_timeline(alpha);
-        let warrior_versions = if self.fixed_fighters[1].is_some() {
-            presentation
-                .and_then(|(content, _)| self.enemy_versions(content))
-                .map(|(mesh, skeleton)| (mesh, 0, skeleton))
-        } else {
-            None
-        };
         let started = Stopwatch::start();
-        let mut stats = AnimStats::default();
+        let versions = self.solved_versions(presentation.map(|(content, _)| content));
         let mouth = self.dialogue_faces.mouth(self.said);
-        let (levels, mut view) = (scene.level_view(), scene.spring_view());
+        let levels = scene.level_view();
         let Self {
             arena: Some(arena),
             graph_players: Some(graph_players),
@@ -148,130 +216,80 @@ impl FightShow {
         // by the blow that felled it.
         let burst = falls.take_burst(arena.followed_tick());
         let fixed = fixed_fighters.each_ref().map(Option::is_some);
-        stats.burst_starts =
-            falls.ask_all(arena, fixed, (burst, alpha, held_ticks), scene.ragdoll_slots_mut());
+        let slots = scene.ragdoll_slots_mut();
+        let burst_starts = falls.ask_all(arena, fixed, (burst, alpha, held_ticks), slots);
         // Here as well as after the poses, or the stage's own pass would count these as its own.
-        stats.ragdolls_refused = scene.ragdoll_slots_mut().take_refused();
+        let mut stats =
+            AnimStats { burst_starts, ragdolls_refused: slots.take_refused(), ..AnimStats::default() };
 
-        let (world, list) = scene.world_and_list();
+        let world = scene.world_mut();
         roster.clear();
         for index in 0..arena.fighter_count() {
             let (entity, kind) = (arena.entity(index), arena.kind(index));
             let cue = timeline.and_then(|show| show.cue_of_fighter(index, arena));
-            let mut listed = Listed::standing(entity, arena.drawn(index, alpha));
-            let mut plays = Plays::Nothing;
-            if let Ok((_, mut driver, render, figure, _, _, detail)) = graph_players.get_mut(world, entity) {
-                let speaks = mouth.is_some_and(|(role, _)| names(arena, role, index))
-                    || dialogue_faces.held().any(|(role, _)| names(arena, role, index));
-                let fixed = fixed_fighters.get_mut(index).and_then(Option::as_mut);
-                // One falling is posed every frame, its ragdoll stepped on its whole clock; one lying as it fell
-                // holds its pose, at the detail its size on screen gives.
-                let falling = falls.holds(entity);
-                let lies = arena.lies(index) && !falling;
-                let pinned = !lies && (index == 0 || fixed.is_some() || cue.is_some() || speaks || falling);
-                // Whoever is never thinned also never draws coarser (M5 D5); the others by their size on
-                // screen. Written only on a change, so a still fight marks nothing changed.
-                if let Some(mut own) = detail {
-                    let detail = if pinned { CharacterDetail::Whole } else { CharacterDetail::ByError };
-                    own.set_if_neq(CharacterLevels(detail));
-                }
-                listed.pace = match arena.clock_ticks(index) {
-                    _ if lies => AnimPace::Hold { off_screen: false },
-                    Some(ticks) if !pinned => {
-                        let clock = LevelClock {
-                            tick: (ticks + held_ticks).max(0.0) as u64,
-                            place: u32::try_from(index).unwrap_or(u32::MAX),
-                            cut: arena.is_cut(index),
-                        };
-                        levels.pace(driver.level_mut(), listed.root, &figure, clock)
-                    }
-                    _ => {
-                        driver.level_mut().pose_full();
-                        AnimPace::FULL
-                    }
-                };
-                let fits = driver.fits(&render);
-                let steps = !fits || matches!(listed.pace, AnimPace::Update(level) if level.springs);
-                if steps && driver.has_springs() {
-                    view.enter(spring_key(index, kind));
-                }
-                // Its own clock and whether it's down, for its breath in the cold (M6 Y7).
-                if let Some((ticks, defeated)) = arena.presented(index, alpha) {
-                    driver.bypass_change_detection().set_owner(ticks, defeated);
-                }
-                plays = match listed.pace {
-                    _ if !fits => Plays::Nothing,
-                    // One lying as its fall came to rest: nothing runs, so its pose stays as the ragdoll left it.
-                    AnimPace::Hold { .. } if lies => {
-                        stats.characters += 1;
-                        stats.held += 1;
-                        Plays::Holds
-                    }
-                    AnimPace::Hold { off_screen } => {
-                        stats.characters += 1;
-                        stats.held += 1;
-                        stats.thinned += 1;
-                        stats.off_screen += u32::from(off_screen);
-                        if off_screen {
-                            driver.rest_off_screen();
-                        }
-                        Plays::Holds
-                    }
-                    AnimPace::Update(level) => {
-                        // The title and a freshly reset arena can draw before the first body step. At tick zero the
-                        // ordinary graph poses the idle fighters without advancing combat.
-                        let mut plays = Plays::Graph(level);
-                        if let Some(fixed) = fixed {
-                            plays = Plays::Holds;
-                            // A restart can render between detaching a simulation and attaching its replacement.
-                            // Keep the last fixed pose rather than handing its graph body authority for a frame.
-                            if let Some((content, Some(simulation))) = presentation {
-                                let versions = match kind {
-                                    FighterKind::Playable => content
-                                        .character_kind()
-                                        .and_then(|kind| content.playable_versions(kind)),
-                                    FighterKind::Enemy(_) => warrior_versions,
-                                };
-                                let clips = clips_of(kind, &assets.kinds, player, enemies);
-                                fixed.renderer.check_source(clips, versions);
-                                if read_body(fixed, impact.as_mut(), simulation, index, alpha) {
-                                    plays = Plays::Solved;
-                                } else if simulation.tick() == 0 {
-                                    driver.leave_solved_body();
-                                    plays = Plays::Graph(level);
-                                }
-                            } else {
-                                stats.held += 1;
-                            }
-                        }
-                        if matches!(plays, Plays::Graph(_)) && arena.clock_ticks(index).is_none() {
-                            // Nothing has been said of it yet.
-                            plays = Plays::Holds;
-                        } else {
-                            stats.characters += 1;
-                        }
-                        if matches!(plays, Plays::Graph(_)) {
-                            stats.thinned += u32::from(level.is_thinned());
-                        }
-                        plays
-                    }
-                };
-                listed.root = root_of(arena, fixed_fighters, index, alpha);
+            let Ok((_, mut driver, render, figure, _, _, detail)) = graph_players.get_mut(world, entity)
+            else {
+                list.stand(entity, arena.drawn(index, alpha));
+                roster.push(Fighter { plays: Plays::Nothing, cue });
+                continue;
+            };
+            let speaks = mouth.is_some_and(|(role, _)| names(arena, role, index))
+                || dialogue_faces.held().any(|(role, _)| names(arena, role, index));
+            let fixed = fixed_fighters.get_mut(index).and_then(Option::as_mut);
+            // One falling is posed every frame, its ragdoll stepped on its whole clock; one lying as it fell
+            // holds its pose, at the detail its size on screen gives.
+            let falling = falls.holds(entity);
+            let thinning = if arena.lies(index) && !falling {
+                Thinning::Lies
+            } else if index == 0 || fixed.is_some() || cue.is_some() || speaks || falling {
+                Thinning::Pinned
+            } else {
+                Thinning::ByLevel
+            };
+            // Whoever is never thinned also never draws coarser (M5 D5); the others by their size on
+            // screen. Written only on a change, so a still fight marks nothing changed.
+            if let Some(mut own) = detail {
+                let pinned = thinning == Thinning::Pinned;
+                let detail = if pinned { CharacterDetail::Whole } else { CharacterDetail::ByError };
+                own.set_if_neq(CharacterLevels(detail));
             }
+            let stood = (arena.drawn(index, alpha), &*figure);
+            let pace = thinning.pace(&levels, &mut driver, stood, (arena, index), held_ticks);
+            // Its own clock and whether it's down, for its breath in the cold (M6 Y7).
+            if let Some((ticks, defeated)) = arena.presented(index, alpha) {
+                driver.bypass_change_detection().set_owner(ticks, defeated);
+            }
+            let mut plays = match fixed {
+                _ if !driver.fits(&render) => Plays::Nothing,
+                _ if thinning == Thinning::Lies => Plays::Holds,
+                Some(fixed) => {
+                    let from = presentation.and_then(|(_, simulation)| simulation).map(|simulation| {
+                        let clips = clips_of(kind, &assets.kinds, player, enemies);
+                        let versions = versions[usize::from(kind != FighterKind::Playable)];
+                        SolvedFrom { simulation, clips, versions }
+                    });
+                    plays_solved(fixed, &mut driver, impact.as_mut(), from, index, alpha)
+                }
+                None => Plays::Graph,
+            };
+            if plays == Plays::Graph && arena.clock_ticks(index).is_none() {
+                plays = Plays::Waits;
+            }
+            let mut listed = Listed::standing(entity, root_of(arena, fixed_fighters, index, alpha));
+            listed.pace = pace;
             list.add(listed);
             roster.push(Fighter { plays, cue });
         }
-        for (index, fighter) in roster.iter().enumerate() {
-            let entity = arena.entity(index);
-            if matches!(fighter.plays, Plays::Graph(_) | Plays::Solved)
-                && let Some(listed) = list.of_mut(entity)
-                && let Ok((_, mut driver, _, figure, ..)) = graph_players.get_mut(world, entity)
-            {
-                let key = spring_key(index, arena.kind(index));
-                listed.springs = driver.spring_turn(&view, &listed.root, &figure, key);
-            }
-        }
         stats.time = started.elapsed();
         self.posing_stats = stats;
+    }
+
+    /// The versions of what a solved body is bound to that are loaded now, the player's and the enemy's.
+    fn solved_versions(&self, content: Option<&Content>) -> [Option<(u32, u32, u32)>; 2] {
+        let Some(content) = content else { return [None; 2] };
+        let of = |index: usize| self.fixed_fighters[index].is_some();
+        let player = || content.playable_versions(content.character_kind()?);
+        let enemy = || self.enemy_versions(content).map(|(mesh, skeleton)| (mesh, 0, skeleton));
+        [of(0).then(player).flatten(), of(1).then(enemy).flatten()]
     }
 }

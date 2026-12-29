@@ -83,7 +83,7 @@ use sapphire_gameplay::replay::document_file_name;
 use sapphire_stage::anim_graph::ClipTable;
 use sapphire_stage::animate::{SpringKey, SpringRole};
 use sapphire_stage::audio::{CueSounds, Heard, Said};
-use sapphire_stage::bodies::{Finished, FixedBodyRenderer, GraphDriver};
+use sapphire_stage::bodies::{Finished, FixedBodyRenderer, GraphDriver, List, Posing};
 use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::{FrameLaps, HeldWeapon, PlayableLook, StageDesc, lookdev, vfx};
 use sapphire_stage::{RenderMesh, RenderPose, RenderTransform};
@@ -1631,7 +1631,8 @@ impl FightShow {
         self.timeline.as_ref().is_some_and(TimelineShow::holds_simulation) || self.trips.holds_simulation()
     }
 
-    /// Sample before animation, or at packet extraction when the frame has no animation pass.
+    /// Moves the timeline to `alpha`, and the fighters its tracks place: as a frame lists them, and again as it's
+    /// presented, for a stage's steps that draw nothing.
     fn sample_timeline(&mut self, alpha: f32) {
         if let Some(show) = &mut self.timeline {
             show.sample(alpha);
@@ -2279,9 +2280,9 @@ impl FightShow {
     fn list_with_simulation(
         &mut self,
         scene: &mut Scene,
-        content: &Content,
+        list: &mut List,
+        (content, simulation): (&Content, Option<&Simulation>),
         alpha: f32,
-        simulation: Option<&Simulation>,
     ) {
         // The waves' time for the whole frame, before posing or the timeline's focus reads a swimmer's place (M6 A19).
         // On the zone's water as the renderer draws it (M6 H1a).
@@ -2289,12 +2290,14 @@ impl FightShow {
             arena.read_wave_clock(scene.world(), alpha);
             arena.follow_water(scene.water_twin());
         }
+        let alpha = self.alpha_of_fighters(alpha);
+        // Before anyone's listed: a timeline says where some of them stand.
+        self.sample_timeline(alpha);
         if self.fighters_posed {
-            let alpha = self.alpha_of_fighters(alpha);
             let (player, enemies) = (content.character_clips(), self.enemy_clips(content));
-            self.list_fighters(scene, &player, &enemies, alpha, Some((content, simulation)));
+            self.list_fighters(scene, list, (&player, &enemies), alpha, Some((content, simulation)));
         } else {
-            self.list_roots(scene.world_and_list().1, self.alpha_of_fighters(alpha));
+            self.list_roots(list, alpha);
         }
     }
 
@@ -2302,15 +2305,15 @@ impl FightShow {
     fn pose_with_simulation(
         &mut self,
         scene: &mut Scene,
-        content: &Content,
+        listed: &mut Posing,
+        (content, simulation): (&Content, Option<&Simulation>),
         alpha: f32,
-        simulation: Option<&Simulation>,
     ) {
         if self.fighters_posed {
             let alpha = self.alpha_of_fighters(alpha);
             let (player, enemies) = (content.character_clips(), self.enemy_clips(content));
             let moves = simulation.map(Simulation::move_library);
-            self.pose_fighters(scene, &player, &enemies, alpha, moves);
+            self.pose_fighters(scene, listed, (&player, &enemies), alpha, moves);
         }
         if let Some(cutins) = &mut self.cutins {
             cutins.set_still(self.effect_scale.flash_swing < 1.0);
@@ -2812,12 +2815,12 @@ impl SceneShow for FightShow {
         }
     }
 
-    fn list(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.list_with_simulation(scene, content, alpha, None);
+    fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
+        self.list_with_simulation(scene, list, (content, None), alpha);
     }
 
-    fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.pose_with_simulation(scene, content, alpha, None);
+    fn pose(&mut self, scene: &mut Scene, listed: &mut Posing, content: &Content, alpha: f32) {
+        self.pose_with_simulation(scene, listed, (content, None), alpha);
     }
 
     fn posed(&mut self, scene: &mut Scene, frame: &Finished) {
@@ -2833,14 +2836,10 @@ impl SceneShow for FightShow {
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
         self.present_timeline(scene, alpha);
         let alpha = self.alpha_of_fighters(alpha);
-        let (_, list) = scene.world_and_list();
-        if list.is_empty() {
-            self.list_roots(list, alpha);
-        }
         if let Some(arena) = &mut self.arena {
             let started = Stopwatch::start();
-            let (world, list) = scene.world_and_list();
-            arena.present(world, list, alpha, aspect);
+            let (world, frame) = scene.world_and_finished();
+            arena.present(world, frame, alpha, aspect);
             self.camera_time = started.elapsed();
             // The last shot's focus fades with the view, whose share for this frame the director has only now: one
             // it cut home from would leave its blur a frame behind.
@@ -3747,16 +3746,16 @@ impl SceneShow for Fight {
         }
     }
 
-    fn list(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+    fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
         self.show.dialogue_faces.begin(self.dialogue.first_line());
         self.show.follow_dialogue(self.dialogue.view().as_ref(), self.dialogue.lines_shown());
         let simulation = self.combat.as_ref().map(Combat::simulation);
-        self.show.list_with_simulation(scene, content, alpha, simulation);
+        self.show.list_with_simulation(scene, list, (content, simulation), alpha);
     }
 
-    fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+    fn pose(&mut self, scene: &mut Scene, listed: &mut Posing, content: &Content, alpha: f32) {
         let simulation = self.combat.as_ref().map(Combat::simulation);
-        self.show.pose_with_simulation(scene, content, alpha, simulation);
+        self.show.pose_with_simulation(scene, listed, (content, simulation), alpha);
     }
 
     fn posed(&mut self, scene: &mut Scene, frame: &Finished) {

@@ -40,7 +40,7 @@ use crate::touch::TouchControls;
 use crate::wipe::{WipeAsk, ZoneWipe};
 use game_combat::fight::{Fight, Followed};
 use sapphire_stage::FrameLaps;
-use sapphire_stage::bodies::Finished;
+use sapphire_stage::bodies::{Finished, List, Posing};
 use sapphire_stage::content::Content;
 use sapphire_stage::scene::Scene;
 use sapphire_stage::{ContentChanges, SceneShow};
@@ -767,12 +767,12 @@ impl SceneShow for ShownFight {
         self.fight.follow_content(scene, content, changes);
     }
 
-    fn list(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.fight.list(scene, content, alpha);
+    fn list(&mut self, scene: &mut Scene, list: &mut List, content: &Content, alpha: f32) {
+        self.fight.list(scene, list, content, alpha);
     }
 
-    fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.fight.pose(scene, content, alpha);
+    fn pose(&mut self, scene: &mut Scene, listed: &mut Posing, content: &Content, alpha: f32) {
+        self.fight.pose(scene, listed, content, alpha);
     }
 
     fn posed(&mut self, scene: &mut Scene, frame: &Finished) {

@@ -30,8 +30,8 @@ impl FightShow {
         let mut rays = sapphire_physics::RayTally::default();
         for (index, fighter) in roster.iter().enumerate() {
             let entity = arena.entity(index);
-            let by_graph = matches!(fighter.plays, Plays::Graph(_));
-            if !by_graph && fighter.plays != Plays::Solved {
+            let by_graph = fighter.plays == Plays::Graph;
+            if !(by_graph || fighter.plays == Plays::Solved) || !frame.paced(entity) {
                 continue;
             }
             let (Some(player), Some(root)) = (frame.graph(world, entity), frame.root_of(entity)) else {
@@ -43,8 +43,8 @@ impl FightShow {
                 stats.evaluated += 1;
                 stats.joints += player.pose().joint_count() as u32;
             }
-            // A fallen warrior's blade stays in its hand as the ragdoll lies.
-            if (did.evaluated || did.ragdoll_wrote)
+            // Whatever moved the hand: its graph, its fall, or whoever holds it.
+            if did.moved
                 && let Some(hand) = arena.blade_hand(index)
             {
                 arena.hold_blade(index, Mat4::from(player.pose().model()[hand]));

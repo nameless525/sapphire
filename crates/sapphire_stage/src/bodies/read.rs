@@ -11,14 +11,19 @@ use sapphire_math::Mat4;
 use sapphire_ragdoll::RagdollWork;
 
 use super::clip::ClipPlayer;
+use super::finish::FinishWork;
 use super::graph::GraphDriver;
 use super::list::List;
+use crate::extract::RenderTransform;
 
 /// What one character's frame did, for the frame's statistics and for what follows its pose.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Outcome {
     /// Whether its source moved its pose.
     pub evaluated: bool,
+    /// Whether anything did: its source, its ragdoll, or whatever came between its pose and its finish. What's held
+    /// by a joint follows this.
+    pub moved: bool,
     pub springs: SpringWork,
     pub spring_time: Duration,
     pub ragdoll: RagdollWork,
@@ -29,6 +34,11 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// Adds what finishing it did.
+    pub(super) fn finished(&mut self, done: FinishWork) {
+        (self.moved, self.springs, self.spring_time) = (done.moved, done.springs, done.spring_time);
+    }
+
     /// Counts its springs and its ragdoll into `stats`.
     pub fn count_in(&self, stats: &mut AnimStats) {
         stats.count_springs(self.springs, self.spring_time);
@@ -46,9 +56,25 @@ impl Finished {
         Self(everyone)
     }
 
-    /// The list back, for its places as they're drawn and for the next frame.
+    /// The list back, for the next frame.
     pub(crate) fn list_mut(&mut self) -> &mut List {
         &mut self.0
+    }
+
+    /// Draws `entity` where it stands, for a pass whose characters are placed after everyone is posed, and says
+    /// where that is.
+    pub fn draw_at_root(&self, world: &mut World, entity: Entity) -> Option<Mat4> {
+        let listed = self.0.of(entity)?;
+        if let Some(mut transform) = world.get_mut::<RenderTransform>(entity) {
+            listed.draw_at_root(&mut transform);
+        }
+        Some(listed.root)
+    }
+
+    /// Whether `entity` was to be posed at all, rather than to hold the pose it has.
+    #[must_use]
+    pub fn paced(&self, entity: Entity) -> bool {
+        self.0.of(entity).is_some_and(|listed| listed.pace.updates())
     }
 
     /// Where `entity` stands: `None` for whoever wasn't in the frame.

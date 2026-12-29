@@ -4269,7 +4269,6 @@ impl Scene {
         let now = self.ecs.world().resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ);
         self.wakes.begin(now);
         show.present(self, alpha, drawable_aspect(target_size));
-        self.world_and_list().1.clear();
         // The worn look's parts on their joints (M6 W19b), once the show has placed the character, as a fight's
         // blade follows its hand in the show's present.
         for (_, item) in &self.worn_parts.0 {
@@ -6491,13 +6490,14 @@ mod tests {
                 let (mut slots, mut pose) = (RagdollSlots::new(1), skeleton_pose_rest());
                 let place = Mat4::from_translation(Vec3::new(-2.0, 0.6 + up, 0.0));
                 driver.ask(throw);
-                driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality, &mut slots);
+                assert!(driver.take_slot(&mut slots));
+                driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality);
                 assert!(driver.is_active(), "{height}: started");
                 let mut frames = 0_u32;
                 while driver.is_due(&place) {
                     frames += 1;
                     let ticks = f64::from(frames) * frame_ticks;
-                    driver.frame(&mut pose, clip, None, ticks, &place, quality, &mut slots);
+                    driver.frame(&mut pose, clip, None, ticks, &place, quality);
                     assert!(frames < 15 * 8, "{height}: never slept");
                     let above = driver.ragdoll().clearance(&surface);
                     assert!(above > -0.035, "{height}: {above} m under the terrain at frame {frames}");
@@ -6565,6 +6565,44 @@ mod tests {
             assert!((pose[0].translation.y - HIPS[1]).abs() < 0.001);
         }
 
+        /// The one root a pose moves: a clip that gets its character back from a lost fall draws it that same frame
+        /// where the clip has got to, and everyone who reads the frame is told so.
+        #[test]
+        fn a_lost_fall_leaves_its_character_where_the_clip_has_it() {
+            use crate::ragdolls::RagdollThrow;
+            let bytes = clip().to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            let [mut falling, mut walking] = [true, false].map(|falls| {
+                let mut scene = stage();
+                let mut driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                if falls {
+                    driver.ask(RagdollThrow::default());
+                }
+                scene.play_clip(player().with_ragdoll(driver));
+                scene
+            });
+            let place = |scene: &Scene| {
+                let listed = scene.finished().unwrap().root_of(scene.character).unwrap();
+                let drawn = scene.world().get::<RenderTransform>(scene.character).unwrap().0;
+                assert_eq!(listed, drawn);
+                listed
+            };
+            let mut apart = false;
+            for _ in 0..500 {
+                for scene in [&mut falling, &mut walking] {
+                    scene.step();
+                    scene.animate_clip(Some((clip, 0)), 1.0);
+                }
+                if falling.anim_stats().ragdolls_lost == 1 {
+                    assert!(apart, "a fall keeps its place while the clip walks on");
+                    assert_eq!(place(&falling), place(&walking));
+                    return;
+                }
+                apart |= place(&falling) != place(&walking);
+            }
+            panic!("it never fell past everything");
+        }
+
         /// A drop falling past everything (a world with nothing in it) is ended after `LOST_AFTER` in
         /// the air: its slot goes back and it is counted once; a pose gone to NaN is ended at once, the
         /// same way, stepping nothing (M6 A10).
@@ -6580,29 +6618,30 @@ mod tests {
             let (mut driver, mut slots, mut pose) =
                 (ragdoll(empty.clone()), RagdollSlots::new(1), skeleton_pose_rest());
             driver.ask(RagdollThrow::default());
-            driver.frame(&mut pose, clip, Some(0.0), 0.0, &Mat4::IDENTITY, quality, &mut slots);
+            assert!(driver.take_slot(&mut slots));
+            driver.frame(&mut pose, clip, Some(0.0), 0.0, &Mat4::IDENTITY, quality);
             assert_eq!((driver.is_active(), slots.held()), (true, 1));
             let mut frames = 0_u32;
             while driver.is_active() {
                 frames += 1;
                 let ticks = f64::from(frames) * frame_ticks;
-                driver.frame(&mut pose, clip, None, ticks, &Mat4::IDENTITY, quality, &mut slots);
+                driver.frame(&mut pose, clip, None, ticks, &Mat4::IDENTITY, quality);
                 assert!(frames <= 30 * 4, "never ended");
             }
             let seconds = frames as f32 / 30.0;
             assert!((LOST_AFTER..LOST_AFTER + 0.05).contains(&seconds), "ended after {seconds} s");
-            assert_eq!((slots.held(), slots.take_lost(), slots.take_lost()), (0, 1, 0));
+            assert_eq!((slots.held(), driver.take_lost(), driver.take_lost()), (0, true, false));
             assert!(!driver.is_due(&Mat4::IDENTITY), "nothing waits");
 
             // Started where nothing is finite: the next frame steps nothing and ends it.
             let nowhere = Mat4::from_translation(Vec3::NAN);
             driver.ask(RagdollThrow::default());
-            driver.frame(&mut pose, clip, Some(0.0), 0.0, &nowhere, quality, &mut slots);
+            assert!(driver.take_slot(&mut slots));
+            driver.frame(&mut pose, clip, Some(0.0), 0.0, &nowhere, quality);
             assert!(driver.is_active());
-            let (wrote, work) =
-                driver.frame(&mut pose, clip, None, frame_ticks, &Mat4::IDENTITY, quality, &mut slots);
+            let (wrote, work) = driver.frame(&mut pose, clip, None, frame_ticks, &Mat4::IDENTITY, quality);
             assert!(!wrote && !work.stepped, "{work:?}");
-            assert_eq!((driver.is_active(), slots.held(), slots.take_lost()), (false, 0, 1));
+            assert_eq!((driver.is_active(), slots.held(), driver.take_lost()), (false, 0, true));
         }
 
         /// A sleeping ragdoll whose character's transform moves is placed again once, its pose written
@@ -6619,12 +6658,13 @@ mod tests {
                 (ragdoll(Arc::new(RagdollBed::Floor.world())), RagdollSlots::new(1), skeleton_pose_rest());
             let place = Mat4::IDENTITY;
             driver.ask(RagdollThrow::default());
-            driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality, &mut slots);
+            assert!(driver.take_slot(&mut slots));
+            driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality);
             let mut frames = 0_u32;
             while driver.is_due(&place) {
                 frames += 1;
                 let ticks = f64::from(frames) * frame_ticks;
-                driver.frame(&mut pose, clip, None, ticks, &place, quality, &mut slots);
+                driver.frame(&mut pose, clip, None, ticks, &place, quality);
                 assert!(frames < 30 * 8, "never slept");
             }
             assert!(driver.is_active() && driver.ragdoll().is_asleep());
@@ -6632,7 +6672,7 @@ mod tests {
             assert!(driver.is_due(&moved), "due once the character moved");
             let root = pose.locals()[0].translation;
             let ticks = f64::from(frames + 1) * frame_ticks;
-            let (wrote, work) = driver.frame(&mut pose, clip, None, ticks, &moved, quality, &mut slots);
+            let (wrote, work) = driver.frame(&mut pose, clip, None, ticks, &moved, quality);
             assert!(wrote && !work.stepped, "{work:?}");
             assert!((pose.locals()[0].translation - root).length() > 0.5, "placed against the new transform");
             assert!(!driver.is_due(&moved), "then not again");
@@ -7038,10 +7078,7 @@ mod tests {
                 scene.step();
                 weights = graph_frame(&mut scene, &table, 1.0, id).weights.or(weights);
             }
-            let pose = {
-                let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-                driver.pose_to_fit().weights().to_vec()
-            };
+            let pose = scene.graph_drawn(character).expect("it plays").pose().weights().to_vec();
             assert_eq!(weights, Some(pose.clone()), "an idle face is the pose's to the bit");
             let drawn = graph_frame(&mut scene, &table, 1.0, id);
             assert_eq!((drawn.weights, scene.anim_stats().evaluated), (None, 0), "nothing to do");
@@ -7060,8 +7097,8 @@ mod tests {
             assert_eq!(scene.anim_stats().evaluated, 0, "the graph still has nothing to do");
             assert_eq!(drawn.binds.slots().len(), 1, "the face changed the material on a held pose");
             assert_eq!(drawn.weights, Some(vec![pose[0], (pose[1] + 0.5).min(1.0)]), "but the face did");
-            let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-            assert_eq!(driver.pose_to_fit().weights(), pose, "the pose's own are the pose's");
+            let own = scene.graph_drawn(character).expect("it plays").pose().weights();
+            assert_eq!(own, pose, "the pose's own are the pose's");
             assert_eq!(
                 graph_frame(&mut scene, &table, 1.0, id).weights,
                 None,
@@ -7230,10 +7267,7 @@ mod tests {
                 face_clip(&mut scene, Some(("wince", at))).expect("it plays");
                 let drawn = graph_frame(&mut scene, &table, 1.0, id);
                 let weights = drawn.weights.expect("the face moves every frame");
-                let pose = {
-                    let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-                    driver.pose_to_fit().weights().to_vec()
-                };
+                let pose = scene.graph_drawn(character).expect("it plays").pose().weights().to_vec();
                 assert!(
                     (weights[0] - at).abs() < 1e-3,
                     "frame {frame}: the clip's {at}, not the pose's: {weights:?}"
@@ -7632,8 +7666,9 @@ mod tests {
 
         /// The character's head joint's rotation, as its pose last had it.
         fn head_turn(scene: &Scene) -> Quat {
-            let player = scene.ecs.world().get::<ClipPlayer>(scene.character).expect("it plays");
-            let (_, rotation, _) = player.pose_to_fit().model()[2].to_scale_rotation_translation();
+            let frame = scene.finished().expect("posed");
+            let head = frame.joint(scene.ecs.world(), scene.character, 2).expect("it plays");
+            let (_, rotation, _) = head.to_scale_rotation_translation();
             rotation
         }
 

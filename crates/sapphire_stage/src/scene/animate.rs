@@ -7,7 +7,7 @@ use sapphire_time::TICK_HZ;
 
 use super::Scene;
 use crate::animate::SpringAir;
-use crate::bodies::{Finished, List, Posed};
+use crate::bodies::{Finished, List, Midway, Posed, Posing};
 use crate::content::Content;
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::show::SceneShow;
@@ -33,19 +33,19 @@ impl Scene {
         let graphs = plays_graph.then(|| content.character_clips());
         self.pose_frame(
             show,
-            |scene, show| {
+            |scene, show, list| {
                 if plays_clip || plays_graph {
-                    scene.list_own(clip, plays_graph, alpha);
+                    scene.list_own(list, clip, plays_graph, alpha);
                 }
-                show.list(scene, content, alpha);
-                scene.list_ambient(alpha, player_stood);
+                show.list(scene, list, content, alpha);
+                scene.list_ambient(list, alpha, player_stood);
             },
-            |scene, show| {
+            |scene, show, listed| {
                 if plays_clip || plays_graph {
-                    scene.pose_own(clip.map(|(clip, _)| clip), graphs.as_ref());
+                    scene.pose_own(listed, clip.map(|(clip, _)| clip), graphs.as_ref());
                 }
-                show.pose(scene, content, alpha);
-                scene.pose_ambient(content);
+                show.pose(scene, listed, content, alpha);
+                scene.pose_ambient(listed, content);
             },
             |scene, show, frame| {
                 if plays_clip || plays_graph {
@@ -62,19 +62,21 @@ impl Scene {
     pub fn pose_frame<W: ?Sized>(
         &mut self,
         with: &mut W,
-        list: impl FnOnce(&mut Self, &mut W),
-        pose: impl FnOnce(&mut Self, &mut W),
+        list: impl FnOnce(&mut Self, &mut W, &mut List),
+        pose: impl FnOnce(&mut Self, &mut W, &mut Posing),
         read: impl FnOnce(&mut Self, &mut W, &Finished),
     ) {
-        // The last frame ends here: nobody's pose can be read until it's what's drawn again.
-        if let Some(mut last) = self.finished.take() {
-            self.list = std::mem::take(last.list_mut());
-        }
-        self.list.clear();
-        list(self, with);
-        pose(self, with);
-        let posed = Posed::everyone(std::mem::take(&mut self.list));
+        // The last frame ends here: nobody's pose can be read until it's what's drawn again, once it's finished.
+        let mut everyone = std::mem::take(self.kept_list());
+        self.finished = None;
+        everyone.clear();
+        let midway = Midway::start();
+        list(self, with, &mut everyone);
+        let mut listed = Posing::new(everyone);
+        pose(self, with, &mut listed);
+        let posed = Posed::everyone(listed);
         let frame = posed.finish(self.ecs.world_mut());
+        drop(midway);
         read(self, with, &frame);
         self.finished = Some(frame);
     }
@@ -91,18 +93,22 @@ impl Scene {
         self.finished()?.graph(self.ecs.world(), entity)
     }
 
-    /// The world, with who's in this frame: what a [`SceneShow`] adds its characters to in
-    /// [`SceneShow::list`], and places them by in [`SceneShow::present`].
-    pub fn world_and_list(&mut self) -> (&mut World, &mut List) {
-        let list = self.finished.as_mut().map_or(&mut self.list, Finished::list_mut);
-        (self.ecs.world_mut(), list)
+    /// The world, with the last frame posed: what a [`SceneShow`] places its characters by in
+    /// [`SceneShow::present`]. `None` as [`Self::finished`] is.
+    pub fn world_and_finished(&mut self) -> (&mut World, Option<&Finished>) {
+        (self.ecs.world_mut(), self.finished.as_ref())
+    }
+
+    /// The list between frames, with the room it has made.
+    fn kept_list(&mut self) -> &mut List {
+        self.finished.as_mut().map_or(&mut self.list, Finished::list_mut)
     }
 
     /// Makes room to list `fighters` of a show's own besides the most of a crowd a zone may stand, before they're
     /// here, so whoever comes on in play takes nothing from the heap.
     pub fn make_room_to_list(&mut self, fighters: usize) {
         let crowd = self.ambient.most();
-        self.world_and_list().1.reserve(1 + fighters + crowd);
+        self.kept_list().reserve(1 + fighters + crowd);
     }
 
     /// Takes the air the springs lean into this frame (M6 Y3): the last packet's wind field, which the packet

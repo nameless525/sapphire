@@ -42,6 +42,8 @@ const BOUNDS: [[f32; 3]; 2] = [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]];
 pub(super) struct Staged {
     pub(super) scene: Scene,
     pub(super) show: FightShow,
+    /// Whether the next packet's fighters are posed already: a frame that poses nobody stands them itself.
+    posed: bool,
 }
 
 impl FightShow {
@@ -53,10 +55,11 @@ impl FightShow {
         enemies: &[ClipTable<'_>],
         alpha: f32,
     ) {
+        self.sample_timeline(alpha);
         scene.pose_frame(
             self,
-            |scene, show| show.list_fighters(scene, player, enemies, alpha, None),
-            |scene, show| show.pose_fighters(scene, player, enemies, alpha, None),
+            |scene, show, list| show.list_fighters(scene, list, (player, enemies), alpha, None),
+            |scene, show, listed| show.pose_fighters(scene, listed, (player, enemies), alpha, None),
             |scene, show, frame| show.read_fighters(scene, frame),
         );
     }
@@ -78,10 +81,22 @@ impl DerefMut for Staged {
 
 impl Staged {
     pub(super) fn of(scene: Scene) -> Self {
-        Self { scene, show: FightShow::default() }
+        Self { scene, show: FightShow::default(), posed: false }
     }
 
+    /// A frame's packet, `alpha` of the way between the last two steps, everyone stood where the fight has them if
+    /// nobody has posed them since the last.
     pub(super) fn frame_packet(&mut self, alpha: f32, size: Option<(u32, u32)>) -> &FramePacket {
+        if !std::mem::take(&mut self.posed) {
+            let at = self.show.alpha_of_fighters(alpha);
+            self.show.sample_timeline(at);
+            self.scene.pose_frame(
+                &mut self.show,
+                |_, show, list| show.list_roots(list, at),
+                |_, _, _| {},
+                |_, _, _| {},
+            );
+        }
         self.scene.frame_packet(alpha, size, &mut self.show)
     }
 
@@ -139,6 +154,7 @@ impl Staged {
 
     pub(super) fn animate_fighters(&mut self, player: &ClipTable<'_>, enemy: &ClipTable<'_>, alpha: f32) {
         self.show.animate_fighters(&mut self.scene, player, std::slice::from_ref(enemy), alpha);
+        self.posed = true;
     }
 
     pub(super) fn cue_show(&self) -> Option<&CueShow> {
@@ -372,17 +388,28 @@ pub(super) fn fighting_on(
 
 /// The scene's two graphs bound to simulation-owned poses like the stock arena's.
 fn fixed_duel(table: &ClipTable<'_>, cooked: &ArchivedClip) -> (Fight, Scene) {
+    let (fight, scene, _) = fixed_duel_at(table, cooked, [Vec3::ZERO; 2]);
+    (fight, scene)
+}
+
+/// [`fixed_duel`], with a body solved for each of them a step in, standing at `roots`.
+fn fixed_duel_at(
+    table: &ClipTable<'_>,
+    cooked: &ArchivedClip,
+    roots: [Vec3; 2],
+) -> (Fight, Scene, Vec<BodySample>) {
     use sapphire_anim::{
-        CharacterIk, FixedBody, FixedBodyPolicy, FixedGraphHistory, FootSettings, GraphBinding, IkRig,
-        LookSettings,
+        BodyRoot, BodyStep, CharacterIk, FixedBody, FixedBodyPolicy, FixedGraphHistory, FootSettings,
+        GraphBinding, GraphInput, GraphStepStamp, IkRig, LookInput, LookSettings,
     };
     let (mut staged, _, _) = fighting(table);
     let mut combat = Combat::new(&CombatOption::Fight { script: None, party: false }).unwrap();
     combat.step(&mut no_bindings);
     staged.follow_simulation(combat.simulation(), combat.cast());
-    let Staged { mut scene, mut show } = staged;
+    let Staged { mut scene, mut show, .. } = staged;
     let bytes = skeleton().to_cooked().unwrap();
     let skeleton = Skeleton::read(&bytes).unwrap();
+    let mut solved = Vec::new();
     for (index, &actor) in combat.cast().iter().enumerate() {
         let entity = show.arena.as_ref().unwrap().entity(index);
         let binding = GraphBinding::from_program(&graph(), skeleton, None, 2, table).unwrap();
@@ -392,12 +419,126 @@ fn fixed_duel(table: &ClipTable<'_>, cooked: &ArchivedClip) -> (Fight, Scene) {
         let rig = IkRig::new(history.pose(), &[], Vec3::ZERO, None, 0.);
         let ik = CharacterIk::new(rig, FootSettings::default(), LookSettings::default());
         let policy = FixedBodyPolicy { ground_turn: false, spine: None, head_look: None };
-        let body = FixedBody::new(history, ik, policy, &[]);
+        let mut body = FixedBody::new(history, ik, policy, &[]);
         let mut driver = scene.world_mut().get_mut::<GraphDriver>(entity).unwrap();
         let renderer = driver.simulation_body_renderer(table, None, body.sample_buffer()).unwrap();
         show.fixed_fighters[index] = Some(FixedFighter { renderer, actor });
+        let step = BodyStep {
+            stamp: GraphStepStamp { step: 1, owner_now: sapphire_time::SimTime::ZERO, generation: 0 },
+            graph: GraphInput::default(),
+            root: BodyRoot { translation: roots[index], yaw: 0.0, scale: 1.0 },
+            movement_released: false,
+            fallback_contact: sapphire_anim::FootContact::Sole,
+            look: LookInput { target: None, weight: 0.0 },
+            weapon: None,
+        };
+        body.advance(step, |_, _| None).unwrap();
+        let mut sample = body.sample_buffer();
+        assert!(body.read(1.0, &mut sample));
+        solved.push(sample);
     }
-    (Fight { combat: Some(combat), show, ..Fight::default() }, scene)
+    (Fight { combat: Some(combat), show, ..Fight::default() }, scene, solved)
+}
+
+/// Hair on the test skeleton's head, which nothing the simulation reads hangs from.
+fn hair(pose: &CharacterPose) -> sapphire_anim::SpringBones {
+    use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
+    let joint = SpringJoint {
+        joint: 2,
+        hit_radius: 0.0,
+        stiffness: 0.5,
+        gravity_power: 0.0,
+        gravity_dir: [0.0, -1.0, 0.0],
+        drag_force: 0.4,
+    };
+    let rig = CharacterRig {
+        joint_count: 5,
+        springs: vec![Spring {
+            name: "hair".into(),
+            joints: vec![joint],
+            tip: SpringTip::Extended { length: 0.2 },
+            collider_groups: Vec::new(),
+            center: None,
+        }],
+        ..CharacterRig::default()
+    };
+    let bytes = rig.to_cooked().unwrap();
+    sapphire_anim::SpringBones::new(CharacterRig::read(&bytes).unwrap(), pose).expect("a chain")
+}
+
+/// One who shows the body the simulation solved stands on the stage's list where that body is, not where its last two
+/// steps have the fighter, and its hair takes a turn like everyone else's.
+#[test]
+fn a_solved_body_is_listed_where_it_stands_and_wears_its_springs() {
+    let bytes = clip().to_cooked().unwrap();
+    let cooked = Clip::read(&bytes).unwrap();
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let roots = [Vec3::new(4.0, 0.0, 1.0), Vec3::new(-3.0, 0.0, 2.0)];
+    let (mut fight, mut scene, solved) = fixed_duel_at(&table, cooked, roots);
+    let show = &mut fight.show;
+    let fighters = [0, 1].map(|index| show.arena.as_ref().unwrap().entity(index));
+    for (&entity, (fixed, sample)) in fighters.iter().zip(show.fixed_fighters.iter_mut().zip(&solved)) {
+        assert!(fixed.as_mut().unwrap().renderer.read_impact(sample));
+        let mut driver = scene.world_mut().get_mut::<GraphDriver>(entity).unwrap();
+        let worn = driver.clone();
+        let springs = hair(worn.pose_to_fit());
+        *driver = worn.with_springs(Some(springs));
+    }
+    *scene.camera_mut() = sapphire_stage::orbit::OrbitCamera::framing([[-5.0, 0.0, -5.0], [5.0, 2.0, 5.0]]);
+    let _ = scene.frame_packet(1.0, Some((640, 360)), &mut ());
+    let clips = (&table, std::slice::from_ref(&table));
+    scene.pose_frame(
+        show,
+        |scene, show, list| {
+            show.list_fighters(scene, list, clips, 1.0, None);
+            // The body's read already, with no simulation to read it from.
+            show.roster.iter_mut().for_each(|fighter| fighter.plays = listing::Plays::Solved);
+        },
+        |scene, show, listed| show.pose_fighters(scene, listed, clips, 1.0, None),
+        |scene, show, frame| show.read_fighters(scene, frame),
+    );
+    let frame = scene.finished().unwrap();
+    for (entity, root) in fighters.into_iter().zip(roots) {
+        assert_eq!(frame.root_of(entity), Some(Mat4::from_translation(root)));
+    }
+    let stats = scene.anim_stats();
+    assert_eq!((stats.evaluated, stats.springs), (2, 2), "{stats:?}");
+    fight.finish().unwrap();
+}
+
+/// A fighter is posed when the list says so, at the level it says, whatever its own distance made of it. That's what
+/// lets fighters be paced together after they're all listed.
+#[test]
+fn a_fighter_is_posed_at_the_pace_on_the_list() {
+    use sapphire_stage::anim_levels::{AnimLevel, AnimPace};
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut stage, mut sim, cast) = fighting(&table);
+    let mut frame = |pace: Option<AnimPace>| {
+        sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+        stage.follow_simulation(&sim, &cast);
+        let Staged { scene, show, .. } = &mut stage;
+        let clips = (&table, std::slice::from_ref(&table));
+        scene.pose_frame(
+            show,
+            |scene, show, list| {
+                show.list_fighters(scene, list, clips, 1.0, None);
+                if let Some(pace) = pace {
+                    let arena = show.arena.as_ref().expect("built");
+                    (0..arena.fighter_count()).for_each(|index| list.set_pace(arena.entity(index), pace));
+                }
+            },
+            |scene, show, listed| show.pose_fighters(scene, listed, clips, 1.0, None),
+            |scene, show, frame| show.read_fighters(scene, frame),
+        );
+        let stats = scene.anim_stats();
+        (stats.characters, stats.evaluated, stats.held, stats.thinned)
+    };
+    assert_eq!(frame(None), (2, 2, 0, 0));
+    assert_eq!(frame(Some(AnimPace::Hold { off_screen: false })), (2, 0, 2, 2), "held");
+    let coarse = AnimLevel { ik: false, ..AnimLevel::FULL };
+    assert_eq!(frame(Some(AnimPace::Update(coarse))), (2, 2, 0, 2), "thinned");
 }
 
 #[test]
@@ -964,7 +1105,7 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
     assert_eq!(traced.layers.first().map(|layer| layer.state.as_str()), Some("ground"), "{traced:?}");
     assert_eq!(speed(&traced).map(|(_, overridden)| overridden), Some(false));
 
-    let Staged { scene: stage, show } = &mut scene;
+    let Staged { scene: stage, show, .. } = &mut scene;
     assert_eq!(override_graph(WARRIOR, Some(("speed", 2.5)), show, stage, kind), Ok(1));
     let refused =
         override_graph(WARRIOR, Some(("height", 1.0)), show, stage, kind).expect_err("neither has it");
@@ -976,7 +1117,7 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
     step(&mut scene);
     assert_eq!(speed(&trace(&scene, WARRIOR).expect("a trace")), Some((2.5, true)));
     assert_eq!(speed(&trace(&scene, HEROINE).expect("a trace")), Some((1.0, true)));
-    let Staged { scene: stage, show } = &mut scene;
+    let Staged { scene: stage, show, .. } = &mut scene;
     assert_eq!(override_graph(WARRIOR, None, show, stage, kind), Ok(1));
     step(&mut scene);
     assert_eq!(
@@ -1005,7 +1146,7 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
 #[test]
 fn a_party_can_start_unarmed_and_reuse_one_attachment_for_different_weapons() {
     let mut stage = stage();
-    let Staged { scene, show } = &mut stage;
+    let Staged { scene, show, .. } = &mut stage;
     let first = MeshHandle::from_raw(9);
     show.reserve_blade(scene, first);
     let entity = show.blade.expect("shared attachment").entity;
@@ -1180,6 +1321,30 @@ fn placed_tracks_move_render_roots_through_the_origin_and_release_on_skip() {
     assert_eq!(scene.show.skip_timeline(), Some(1000));
     timeline_frame(&mut scene, 0.0);
     assert!(root(&scene).abs_diff_eq(before, 1e-4));
+}
+
+/// A role a timeline places is drawn where its track has it on the same frame, whether or not anyone plays a graph.
+#[cfg(feature = "dev")]
+#[test]
+fn a_placed_track_is_drawn_on_its_own_frame_without_graphs() {
+    let content = content_tests::mounted();
+    let (mut stage, _) = arena_stage(ArenaShot::Director);
+    let text = r#"(type:"sapphire::timeline::TimelineDocument",version:4,data:(
+        length:3.0, clock:Real,
+        characters:[(role:"hero", places:[
+          (at:0.0, position:(1.0,0.0,0.0), yaw_degrees:0.0),
+          (at:2.0, position:(3.0,0.0,0.0), yaw_degrees:0.0)])]))"#;
+    let timeline = sapphire_timeline::TimelineDocument::from_ron(text).unwrap().cook().unwrap();
+    stage.show.play_timeline(Arc::new(timeline), Origin::default());
+    let drawn = [0.5; 3].map(|dt| {
+        stage.drive_arena_camera(dt, Vec2::ZERO, 0.0);
+        let Staged { scene, show, .. } = &mut stage;
+        scene.animate(&content, 1.0, show);
+        scene.frame_packet(1.0, Some((640, 360)), show);
+        scene.end_frame();
+        scene.world().get::<RenderTransform>(scene.character()).expect("drawn").0.w_axis.x
+    });
+    assert_eq!(drawn, [1.5, 2.0, 2.5]);
 }
 
 #[test]
@@ -2937,7 +3102,7 @@ fn a_kind_that_doesnt_breathe_stands_breathless() {
 fn a_cue_reload_changes_cut_ins_and_their_warm_up_together() {
     let mut staged = scene();
     staged.play_cues(VfxBudget::DESKTOP_LOW).expect("the shipped table");
-    let Staged { scene, show } = &mut staged;
+    let Staged { scene, show, .. } = &mut staged;
     let insets = |show: &FightShow| {
         let mut inventory = PipelineInventory::default();
         show.declare_pipelines(&mut inventory);

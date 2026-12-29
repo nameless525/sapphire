@@ -2,7 +2,7 @@
 
 use sapphire_ecs::prelude::*;
 
-use super::list::List;
+use super::list::{List, Posing};
 use super::read::Finished;
 
 mod clip;
@@ -15,16 +15,16 @@ pub use graph::GraphEvaluation;
 pub use solved::FixedBodyRenderer;
 pub(crate) use stand::StandFrame;
 
-/// Everyone listed is posed. The one thing a frame can be finished from, so nobody's pose is read, nor anybody
-/// listed, between the first pose and the last.
+/// Everyone listed is posed. The one thing a frame can be finished from, so nobody's pose is read between the first
+/// pose and the last.
 #[derive(Debug)]
 #[must_use = "a posed frame is drawn once it's finished"]
 pub(crate) struct Posed(List);
 
 impl Posed {
-    /// Every pass has posed whom it listed in `everyone`.
-    pub(crate) fn everyone(everyone: List) -> Self {
-        Self(everyone)
+    /// Every pass has posed whom it listed.
+    pub(crate) fn everyone(everyone: Posing) -> Self {
+        Self(everyone.into_list())
     }
 
     /// Finishes whoever's own pose didn't (the [module above](super) says who that will be), then hands the frame

@@ -66,8 +66,9 @@ sapphire_synthetic_zone.workspace = true
 sapphire_core = { workspace = true, features = ["mimalloc"] }
 
 [features]
-# Development builds: live tuning, and the zones code builds. An app's `dev` forwards it.
-dev = ["dep:sapphire_hot_reload", "dep:sapphire_livelink", "dep:sapphire_reflect", "dep:sapphire_synthetic_zone", "sapphire_stage/dev"]
+# Development builds: live tuning, with the compiler a script's edit takes, and the zones code builds. An app's
+# `dev` forwards it.
+dev = ["dep:sapphire_hot_reload", "dep:sapphire_livelink", "dep:sapphire_reflect", "dep:sapphire_synthetic_zone", "sapphire_script/compile", "sapphire_stage/dev"]
 
 [lints]
 workspace = true

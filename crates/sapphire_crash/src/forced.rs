@@ -1,9 +1,8 @@
-//! Crashes on purpose (M4 C2): what proves that a shipping build's crashes are captured and read back to
-//! their function, file and line (the M4 plan's exit test 5). Every build has it, the store's included, since
-//! that's the build whose crashes have to be read; nothing reaches it without a developer's tools.
+//! Crashes on purpose (M4 C2): what proves that crashes are captured and read back to their function, file and
+//! line (the M4 plan's exit test 5). Every build with crash capture has it, and so no store build (M7 ED13).
 //!
-//! A run asks with `--crash <kind>` on its command line. An Android store build takes no launch arguments
-//! (its activity drops them), so there the system property `debug.sapphire.crash` asks instead, which only
+//! A run asks with `--crash <kind>` on its command line. An Android build that isn't debuggable takes no launch
+//! arguments (its activity drops them), so there the system property `debug.sapphire.crash` asks instead, which only
 //! `adb shell setprop` can set, never another app.
 
 /// A crash a run can ask for.

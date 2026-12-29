@@ -50,7 +50,7 @@ _SOURCES = (
 
     # Schemas, content and cooks
     _rule("zone-schema", "ED3", "S38", 27,
-          "Upgrade Zone v8 to v32 inputs. Preserve far dressing (v32) and far trees (v33) in the I9 v34 writer.",
+          "Upgrade Zone v8 to v32 inputs. Preserve far dressing (v32) and far trees (v33) in the D3b v34 writer and I9's v35.",
           r"crates/sapphire_zone/src/(cooked|cooked/.*|document)\.rs|crates/sapphire_zone/tests/.*"),
     _rule("mesh-schema", "L1", "S16", 2,
           "Read Mesh v19 with embedded Material v20 blocks, then write v20 at L1. Retain the hang byte.",

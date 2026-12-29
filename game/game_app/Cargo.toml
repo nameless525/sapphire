@@ -25,7 +25,8 @@ game_combat.workspace = true
 game_flow.workspace = true
 game_ui.workspace = true
 sapphire_core = { workspace = true, features = ["mimalloc"] }
-sapphire_crash.workspace = true
+# Through `crash-capture` alone.
+sapphire_crash = { workspace = true, optional = true }
 sapphire_jobs.workspace = true
 # The test key a dev build trusts to sign a patch (M4 P4).
 sapphire_patch.workspace = true
@@ -67,7 +68,10 @@ sapphire_assets.workspace = true
 
 [features]
 # What the crates under it have for development builds. The game adds no tools of its own.
-dev = ["sapphire_stage/dev", "game_combat/dev", "game_ui/dev"]
+dev = ["crash-capture", "sapphire_stage/dev", "game_combat/dev", "game_ui/dev"]
+# The game's own crash capture (M7 ED13): the monitor or signal handler, the panic report and `--crash`. A named QA
+# build asks for it (`cargo xtask playtest --crash-capture`); `playtest` alone has none, and a store build never does.
+crash-capture = ["dep:sapphire_crash"]
 # A playtest build (M4 F1): the shipping game, keeping each session under the player's files and putting a mark
 # on the pause. `cargo xtask playtest` builds with it, and a store build never does.
 playtest = ["dep:sapphire_playtest"]

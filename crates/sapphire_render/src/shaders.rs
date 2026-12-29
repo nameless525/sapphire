@@ -453,9 +453,22 @@ impl fmt::Display for ShaderFile {
     }
 }
 
-/// A shader module the renderer builds: its files, concatenated.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Program {
+/// Declares [`Program`] and lists its programs, so that a new one can't miss the checks that go through them all.
+macro_rules! programs {
+    ($($(#[$doc:meta])* $program:ident,)+) => {
+        /// A shader module the renderer builds: its files, concatenated.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub(crate) enum Program {
+            $($(#[$doc])* $program,)+
+        }
+
+        impl Program {
+            pub(crate) const ALL: [Self; [$(Self::$program),+].len()] = [$(Self::$program),+];
+        }
+    };
+}
+
+programs! {
     Sky,
     AnimeCharacter,
     Environment,
@@ -506,38 +519,6 @@ pub(crate) enum Program {
 }
 
 impl Program {
-    pub(crate) const ALL: [Self; 29] = [
-        Self::Sky,
-        Self::AnimeCharacter,
-        Self::Environment,
-        Self::FogCard,
-        Self::Outline,
-        Self::Clusters,
-        Self::Prepass,
-        Self::Skinning,
-        Self::Post,
-        Self::Temporal,
-        Self::Shadows,
-        Self::Foliage,
-        Self::Ambient,
-        Self::DebugView,
-        Self::DebugDraw,
-        Self::Vfx,
-        Self::VfxMesh,
-        Self::VfxDecal,
-        Self::VfxDistortion,
-        Self::Ui,
-        Self::Measure,
-        Self::Precipitation,
-        Self::Beams,
-        Self::Froxels,
-        Self::Water,
-        Self::Terrain,
-        Self::VfxStateless,
-        Self::ScreenReflections,
-        Self::SnowPress,
-    ];
-
     /// Its files as it lists them: [`Self::files_reading`] adds what `frame.wgsl` needs after it.
     const fn listed(self) -> &'static [ShaderFile] {
         use ShaderFile as F;
@@ -974,16 +955,21 @@ pub(crate) fn validate_at(
     sources: &ShaderSources,
     precision: Precision,
 ) -> Result<naga::Module, ShaderError> {
+    analysed(program, sources, precision).map(|(module, _)| module)
+}
+
+/// [`validate_at`], with what naga's validation learned of the module.
+fn analysed(
+    program: Program,
+    sources: &ShaderSources,
+    precision: Precision,
+) -> Result<(naga::Module, naga::valid::ModuleInfo), ShaderError> {
     let source = sources.program_at(program, precision);
     let invalid = |location: Option<naga::SourceLocation>, message: String, report: String| {
         let (line, column) = location.map_or((1, 1), |at| (at.line_number, at.line_position));
         let (file, line) = sources.locate(program, precision, line);
         ShaderError::Invalid { file, line, column, message, report }
     };
-    let module = naga::front::wgsl::parse_str(&source).map_err(|error| {
-        let report = error.emit_to_string_with_path(&source, program.name());
-        invalid(error.location(&source), error.message().to_owned(), report)
-    })?;
     let mut capabilities = match sources.read {
         ProbeRead::Faces => naga::valid::Capabilities::empty(),
         ProbeRead::CubeArray => naga::valid::Capabilities::CUBE_ARRAY_TEXTURES,
@@ -994,13 +980,21 @@ pub(crate) fn validate_at(
     if precision == Precision::Half {
         capabilities |= naga::valid::Capabilities::SHADER_FLOAT16;
     }
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
+    // naga checks `enable` as it parses, and by default takes every extension it knows. wgpu parses with what the
+    // device has, so give it no more than this program's variant needs.
+    let mut options = naga::front::wgsl::Options::new();
+    options.capabilities = capabilities;
+    let module = naga::front::wgsl::Frontend::new_with_options(options).parse(&source).map_err(|error| {
+        let report = error.emit_to_string_with_path(&source, program.name());
+        invalid(error.location(&source), error.message().to_owned(), report)
+    })?;
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
         .validate(&module)
         .map_err(|error| {
             let report = error.emit_to_string_with_path(&source, program.name());
             invalid(error.location(&source), error.as_inner().to_string(), report)
         })?;
-    Ok(module)
+    Ok((module, info))
 }
 
 /// `program`'s shader module, from `sources`.
@@ -1027,6 +1021,10 @@ pub(crate) fn module_at(
     debug_assert!(
         precision == Precision::Full || device.features().contains(wgpu::Features::SHADER_F16),
         "a half program on a device without shader_f16"
+    );
+    debug_assert!(
+        precision == Precision::Full || Program::HALF.contains(&program),
+        "{program:?} isn't in Program::HALF, so nothing checks it in half"
     );
     let label = match precision {
         Precision::Full => program.name(),
@@ -1440,6 +1438,9 @@ pub(crate) fn evaluate_on_gpu(
 ) -> Vec<[f32; 4]> {
     GpuEvaluator::new(wgsl, uniforms.map(<[u8]>::len), expression, inputs.len()).evaluate(uniforms, inputs)
 }
+
+#[cfg(test)]
+mod rules;
 
 #[cfg(test)]
 mod tests {
@@ -2203,18 +2204,8 @@ mod tests {
         }
     }
 
-    /// Every program's module as a device builds it, by how it reads reflection probes and at each precision.
     fn shipped_modules() -> impl Iterator<Item = (Program, naga::Module)> {
-        [ProbeRead::Faces, ProbeRead::CubeArray].into_iter().flat_map(|read| {
-            let sources = ShaderSources::compiled_in().reading(read);
-            Program::ALL.into_iter().flat_map(move |program| {
-                let half = Program::HALF.contains(&program).then_some(Precision::Half);
-                let sources = sources.clone();
-                [Some(Precision::Full), half].into_iter().flatten().map(move |precision| {
-                    (program, validate_at(program, &sources, precision).expect("a valid program"))
-                })
-            })
-        })
+        rules::shipped().map(|shipped| (shipped.program, shipped.checked.module))
     }
 
     /// A matrix a function takes is read from memory, built or returned right where it is passed: `instances[i].m`,

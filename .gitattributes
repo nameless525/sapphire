@@ -32,6 +32,7 @@
 *.[fF][oO][lL][iI][aA][gG][eE][tT][iI][lL][eE] binary
 # Cooked or GPU-ready formats.
 *.ktx2 binary
+*.luauc binary
 *.smoves binary
 *.snav binary
 *.szone binary

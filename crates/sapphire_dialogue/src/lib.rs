@@ -22,8 +22,9 @@
 //!
 //! - Flags themselves, and applying an effect: `sapphire_gameplay`'s `Flags`, in the simulation, hashed
 //!   and saved, and an effect is a replay command there.
-//! - Asking a condition: `sapphire_script`, which compiles the conditions' source, loads the chunk into a
-//!   simulation's VM and runs a function between steps on a frame that can't write.
+//! - Asking a condition: `sapphire_script`, which finds the bytecode baked for the conditions' source (a
+//!   development build compiles an edit), loads it into a VM of its own and runs a function between steps on
+//!   a frame that can't write.
 //! - Reading sources, checking keys against the tables and packs: `sapphire_pipeline`'s `dialogue` module.
 //! - Drawing: a game's panel (`game_ui`'s dialogue screen) reads a [`DialogueView`].
 //!

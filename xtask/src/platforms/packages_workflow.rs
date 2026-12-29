@@ -20,13 +20,15 @@ const WORKFLOW: &str = ".github/workflows/packages.yml";
 /// (deny.toml's licences among them), and what compiles in the build number,
 /// Windows' resources and the symbols' checker. The repository's own actions and scripts the workflow
 /// runs are found in it ([`run_by_the_workflow`]).
-const READ: [&str; 28] = [
+const READ: &[&str] = &[
     ".github/scripts/package_inputs.txt",
     ".github/scripts/flash_lanes.py",
     "tools/sapphire_pipeline/compat/gcc10_avx2.h",
     "crates/sapphire_jolt_sys/cpp/gcc10.h",
     WORKFLOW,
     IDENTITY_FILE,
+    super::fused::ALLOWED,
+    "xtask/layers.toml",
     ICON_FILE,
     ios_store::ENTITLEMENTS_FILE,
     privacy_manifest::MANIFEST_FILE,
@@ -65,7 +67,7 @@ fn the_packages_workflow_runs_on_what_packaging_reads() {
         })
     };
 
-    for path in READ.into_iter().chain(super::privacy::STRINGS.map(|(_, path)| path)) {
+    for path in READ.iter().copied().chain(super::privacy::STRINGS.map(|(_, path)| path)) {
         assert!(root.join(path).is_file(), "{path} is gone: update this list");
         assert!(runs(path), "{WORKFLOW} doesn't run on {path}, which packaging reads");
     }
@@ -118,6 +120,7 @@ fn grouped_imports_name_each_module() {
         crate_modules("use crate::{content::{self, Cook}, release};\nuse crate::workspace;"),
         ["content", "release", "workspace"]
     );
+    assert_eq!(crate_modules("use crate::{baked, content, release, workspace};").len(), 4);
 }
 
 /// The repository's own files `workflow` runs: each local action it uses (`./.github/actions/<name>`, as its
@@ -193,7 +196,10 @@ fn crate_modules(text: &str) -> Vec<String> {
             match c {
                 '{' => depth += 1,
                 '}' => depth -= 1,
-                ',' if depth == 1 => item_start = true,
+                ',' if depth == 1 => {
+                    found.push(std::mem::take(&mut name));
+                    item_start = true;
+                }
                 c if depth == 1 && item_start && ident(c) => name.push(c),
                 _ if !name.is_empty() => {
                     found.push(std::mem::take(&mut name));

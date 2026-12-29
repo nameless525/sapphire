@@ -208,9 +208,9 @@ pub fn development_number() -> u32 {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
 
     use super::*;
+    use crate::test_repo::Repo;
 
     fn checkout(on_main: bool, changes: &str) -> Checkout {
         Checkout {
@@ -264,56 +264,9 @@ mod tests {
         assert_eq!(Build::of(&most, false).unwrap().number, MAX_BUILD);
     }
 
-    /// A repository of a test's own, removed afterwards.
-    struct Repo(PathBuf);
-
     impl Repo {
-        fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "xtask-version-{}-{:?}",
-                std::process::id(),
-                std::thread::current().id()
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            let repo = Self(dir);
-            repo.git(&["init", "-q", "-b", "main"]);
-            repo
-        }
-
-        fn git(&self, args: &[&str]) -> String {
-            let output = Command::new("git")
-                .arg("-C")
-                .arg(&self.0)
-                .args([
-                    "-c",
-                    "user.name=Test",
-                    "-c",
-                    "user.email=test@example.com",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        }
-
-        fn commit(&self, name: &str) {
-            fs::write(self.0.join(name), name).unwrap();
-            self.git(&["add", name]);
-            self.git(&["commit", "-q", "--no-verify", "-m", name]);
-        }
-
         fn build(&self, dev: bool) -> anyhow::Result<Build> {
             Build::of(&Checkout::read(&self.0)?, dev)
-        }
-    }
-
-    impl Drop for Repo {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

@@ -20,7 +20,9 @@
 //!   they are not followed.
 //! - No `dev_only_dependencies` crate (the overlay's egui, hot reload's file watching) is
 //!   reachable from a runtime or app package except through a dev-only crate, so a build
-//!   without the app's `dev` feature never links one.
+//!   without the app's `dev` feature never links one. Nor does such a build turn on one of its `features`.
+//! - No crate `[distribution_without]` names for an app is in the tree of its store build or its playtest
+//!   build, on any platform we ship (M7 ED13). `cargo xtask check-shipped` holds what was built to the same.
 //! - Every feature a local package declares is listed in its placement, and every listed
 //!   feature exists (R8: runtime features select platform or backend; dev tooling enters
 //!   through apps and dev-only crates).
@@ -36,6 +38,12 @@
 //! - Only the crates `[private]` names for a crate may declare a dependency on it, of any kind: the raw
 //!   bindings to a C++ library belong to the one crate that wraps them (ADR 0005), and a test that called
 //!   past the wrapper would pin what the wrapper is free to change.
+//! - No crate in `[solvers]` reaches another through normal or build dependencies, by any path, an `[allow]` edge
+//!   or not.
+//!   A solver takes plain data and gives plain data, and what needs two of them sits above both (ADR 0006).
+//! - A crate that names 12 or more local crates (normal dependencies, not optional ones) has them all listed in
+//!   `[names]`. Any crate may have a list, and then it names every one that's on it.
+//! - Each file in `[lines]` is no longer than its ceiling, without its tests, and not far under it.
 //!
 //! Dev-dependencies are exempt from every other rule: tests never ship, and test-support tool
 //! crates (`en_testkit` in the spec) exist to be dev-depended on. The resolve graph is
@@ -50,6 +58,11 @@ use anyhow::{Context as _, bail};
 use serde::Deserialize;
 
 use crate::workspace;
+
+mod lines;
+
+/// From how many local crates named a crate needs them listed in `[names]`.
+const MANY: usize = 12;
 
 /// Where a crate sits, from `layers.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +153,9 @@ pub struct Config {
     tool_only_dependencies: ToolOnlyDependencies,
     #[serde(default)]
     dev_only_dependencies: DevOnlyDependencies,
+    /// By app, the crates its distribution builds must not link.
+    #[serde(default)]
+    distribution_without: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     simulation: Simulation,
     #[serde(default)]
@@ -147,6 +163,14 @@ pub struct Config {
     /// `[private]`: a crate, and the only crates that may depend on it.
     #[serde(default)]
     private: BTreeMap<String, Vec<String>>,
+    /// Required, though it may be empty: a merge that loses the table would lose the rule with it.
+    solvers: Solvers,
+    /// `[names]`: which local crates each crate with many names.
+    #[serde(default)]
+    names: BTreeMap<String, BTreeSet<String>>,
+    /// `[lines]`: how long a source file may be, by its path from the root.
+    #[serde(default)]
+    lines: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -169,6 +193,9 @@ struct ToolOnlyDependencies {
 struct DevOnlyDependencies {
     #[serde(default)]
     crates: Vec<String>,
+    /// `crate/feature`s that no app turns on in a distribution build.
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 /// `[simulation]`: the crates a replay job links, and what they must never reach.
@@ -194,6 +221,13 @@ struct Cooker {
     forbidden: Vec<String>,
 }
 
+/// `[solvers]`: the crates that solve one thing each and never see each other.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Solvers {
+    crates: Vec<String>,
+}
+
 impl Config {
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         Ok(toml::from_str(text)?)
@@ -202,6 +236,60 @@ impl Config {
     fn placement(&self, name: &str) -> Option<Placement> {
         self.crates.get(name).map(|entry| entry.placement)
     }
+}
+
+/// The workspace's crates, by what `layers.toml` says of them.
+pub struct Crates {
+    pub ours: BTreeSet<String>,
+    /// `[simulation]`'s.
+    pub steps: BTreeSet<String>,
+    /// Those, and every other crate of ours that one of them links.
+    pub simulation: BTreeSet<String>,
+    /// What runs the simulation with nothing that draws.
+    pub runners: BTreeSet<String>,
+}
+
+pub fn crates() -> anyhow::Result<Crates> {
+    let path = workspace::root().join("xtask/layers.toml");
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let config = Config::parse(&text).with_context(|| format!("invalid {}", path.display()))?;
+    let simulation = simulation_links(&config, &metadata()?)?;
+    Ok(Crates {
+        ours: config.crates.into_keys().collect(),
+        steps: config.simulation.crates.into_iter().collect(),
+        simulation,
+        runners: config.simulation.runners.into_iter().collect(),
+    })
+}
+
+/// `[simulation]`'s crates and all of ours they link through normal dependencies: what those work out, `sapphire_math`
+/// say, may reach a checksum too.
+fn simulation_links(config: &Config, metadata: &Metadata) -> anyhow::Result<BTreeSet<String>> {
+    let graph = Graph::of(metadata)?;
+    let mut links = BTreeSet::new();
+    for name in &config.simulation.crates {
+        links.insert(name.clone());
+        let package = metadata.packages.iter().find(|package| package.is_local() && package.name == *name);
+        let package = package.with_context(|| format!("[simulation] lists `{name}`, which isn't here"))?;
+        graph.search(
+            &package.id,
+            |dep| !dep.is_normal(),
+            |id, _| {
+                links.extend(
+                    graph.packages.get(id).filter(|package| package.is_local()).map(|p| p.name.clone()),
+                );
+                true
+            },
+        );
+    }
+    Ok(links)
+}
+
+fn metadata() -> anyhow::Result<Metadata> {
+    let json =
+        workspace::output(workspace::cargo("metadata").args(["--format-version", "1", "--all-features"]))?;
+    serde_json::from_str(&json).context("unexpected `cargo metadata` output")
 }
 
 /// The subset of `cargo metadata --format-version 1` output the check reads.
@@ -353,6 +441,48 @@ pub enum Violation {
         dependency: String,
         owners: Vec<String>,
     },
+    SolverUnplaced {
+        krate: String,
+    },
+    SolverReachable {
+        krate: String,
+        dependency: String,
+        path: Vec<String>,
+    },
+    NamesUnplaced {
+        krate: String,
+    },
+    NamesMissing {
+        krate: String,
+        names: Vec<String>,
+    },
+    NamesNew {
+        krate: String,
+        dependency: String,
+    },
+    NamesGone {
+        krate: String,
+        dependency: String,
+    },
+    LinesFileMissing {
+        file: String,
+    },
+    LinesOffStep {
+        file: String,
+        ceiling: usize,
+        step: usize,
+    },
+    LinesOver {
+        file: String,
+        lines: usize,
+        ceiling: usize,
+    },
+    LinesUnder {
+        file: String,
+        lines: usize,
+        ceiling: usize,
+        lower: usize,
+    },
 }
 
 // Sorting violations groups them by kind, then by crate.
@@ -378,7 +508,11 @@ impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unplaced { krate, member: true } => {
-                write!(f, "`{krate}` is a workspace member but has no placement in [crates]")
+                write!(
+                    f,
+                    "`{krate}` is a workspace member but has no placement in [crates]. If it solves one thing from \
+                     plain data, list it in [solvers] too"
+                )
             }
             Self::Unplaced { krate, member: false } => write!(
                 f,
@@ -450,6 +584,53 @@ impl fmt::Display for Violation {
                 "`{krate}` depends on `{dependency}`, which [private] keeps to `{}`",
                 owners.join("`, `")
             ),
+            Self::SolverUnplaced { krate } => {
+                write!(f, "[solvers] lists `{krate}`, which [crates] doesn't place")
+            }
+            Self::SolverReachable { krate, dependency, path } => write!(
+                f,
+                "the solver `{krate}` reaches the solver `{dependency}`: {}. Solvers never see each other: move \
+                 what both need into a data crate below them, or join them in the crate above",
+                path.join(" -> ")
+            ),
+            Self::NamesUnplaced { krate } => {
+                write!(f, "[names] has a list for `{krate}`, which [crates] doesn't place")
+            }
+            Self::NamesMissing { krate, names } => write!(
+                f,
+                "`{krate}` now names {} workspace crates, and from {MANY} on they're listed in [names]. Does the \
+                 newest belong behind one that's already there? If not, list them: {}",
+                names.len(),
+                names.join(", ")
+            ),
+            Self::NamesNew { krate, dependency } => write!(
+                f,
+                "`{krate}` names `{dependency}`, which isn't in its list in [names]. Does it belong behind a crate \
+                 that's already there? If not, add it and say why in the change"
+            ),
+            Self::NamesGone { krate, dependency } => write!(
+                f,
+                "[names] lists `{dependency}` for `{krate}`, which doesn't name it: take it out, so that it can't \
+                 come back unseen"
+            ),
+            Self::LinesFileMissing { file } => write!(
+                f,
+                "[lines] lists `{file}`, which can't be read. If it moved, give its new place. If it was split, give each \
+                 part an entry"
+            ),
+            Self::LinesOffStep { file, ceiling, step } => {
+                write!(f, "[lines] gives `{file}` {ceiling}, which isn't a multiple of {step}")
+            }
+            Self::LinesOver { file, lines, ceiling } => write!(
+                f,
+                "`{file}` has {lines} lines without its tests, over its {ceiling} in [lines]. Put what the new \
+                 lines do in a module of its own, and leave the call here"
+            ),
+            Self::LinesUnder { file, lines, ceiling, lower } => write!(
+                f,
+                "`{file}` has {lines} lines without its tests, well under its {ceiling} in [lines]: lower it to \
+                 {lower}"
+            ),
         }
     }
 }
@@ -480,13 +661,12 @@ pub fn run() -> anyhow::Result<()> {
         .with_context(|| format!("failed to read {}", config_path.display()))?;
     let config = Config::parse(&config).with_context(|| format!("invalid {}", config_path.display()))?;
 
-    let json =
-        workspace::output(workspace::cargo("metadata").args(["--format-version", "1", "--all-features"]))?;
-    let metadata: Metadata = serde_json::from_str(&json).context("unexpected `cargo metadata` output")?;
+    let metadata = metadata()?;
 
     let mut violations = check(&config, &metadata)?;
     violations.extend(check_simulation_clippy_files(&config, &workspace::root())?);
     violations.extend(check_cooker_clippy_files(&config, &workspace::root())?);
+    violations.extend(lines::check_files(&config, &workspace::root())?);
     if violations.is_empty() {
         check_app_trees(&config)?;
         eprintln!("check-layers: {} crates placed, no violations", config.crates.len());
@@ -496,7 +676,8 @@ pub fn run() -> anyhow::Result<()> {
         eprintln!("error: {violation}");
     }
     bail!(
-        "{} layering violation(s); see xtask/layers.toml and docs/adr/0001-crate-layering.md",
+        "{} layering violation(s); see xtask/layers.toml, docs/adr/0001-crate-layering.md and \
+         docs/adr/0006-how-subsystems-join.md",
         violations.len()
     )
 }
@@ -504,6 +685,11 @@ pub fn run() -> anyhow::Result<()> {
 /// The all-features resolve tells which edges exist, but only Cargo's scoped resolve
 /// tells whether an app's normal dependencies enable them in a distribution build.
 fn check_app_trees(config: &Config) -> anyhow::Result<()> {
+    for app in config.distribution_without.keys() {
+        if config.placement(app) != Some(Placement::App) {
+            bail!("[distribution_without] names `{app}`, which isn't an app");
+        }
+    }
     for (app, entry) in &config.crates {
         if entry.placement != Placement::App {
             continue;
@@ -562,6 +748,19 @@ fn check_app_tree(config: &Config, app: &str, tree: &str, playtest: bool) -> any
             || config.dev_only_dependencies.crates.iter().any(|excluded| excluded == name)
         {
             bail!("development dependency in a distribution build (R8): {}", path.join(" -> "));
+        }
+        for held in &config.dev_only_dependencies.features {
+            let (krate, feature) = held.split_once('/').context("a dev-only feature is `crate/feature`")?;
+            if krate == name && features.trim_end_matches(" (*)").split(',').any(|on| on == feature) {
+                bail!("development feature {held} in a distribution build (R8): {}", path.join(" -> "));
+            }
+        }
+        if config
+            .distribution_without
+            .get(app)
+            .is_some_and(|refused| refused.iter().any(|other| other == name))
+        {
+            bail!("a distribution build of {app} goes without {name}: {}", path.join(" -> "));
         }
     }
     if path.is_empty() {
@@ -727,9 +926,8 @@ fn check_cooker_clippy(workspace: &str, crates: &[(&str, Option<String>)]) -> an
 
 /// Checks `metadata` against `config`, returning violations sorted and deduplicated.
 pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violation>> {
-    let packages: HashMap<&str, &Package> = metadata.packages.iter().map(|p| (p.id.as_str(), p)).collect();
     let resolve = metadata.resolve.as_ref().context("`cargo metadata` output has no resolve graph")?;
-    let graph = Graph { packages, nodes: resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect() };
+    let graph = Graph::of(metadata)?;
 
     let members: BTreeSet<&str> = metadata.workspace_members.iter().map(String::as_str).collect();
     // Only packages in the resolve graph count; `packages` may list more.
@@ -778,6 +976,14 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
         }
     }
 
+    for krate in config.solvers.crates.iter().filter(|krate| !config.crates.contains_key(*krate)) {
+        violations.push(Violation::SolverUnplaced { krate: krate.clone() });
+    }
+    for krate in config.names.keys().filter(|krate| !config.crates.contains_key(*krate)) {
+        violations.push(Violation::NamesUnplaced { krate: krate.clone() });
+    }
+
+    let solvers: BTreeSet<&str> = config.solvers.crates.iter().map(String::as_str).collect();
     let simulation_forbidden: BTreeSet<&str> =
         config.simulation.forbidden.iter().map(String::as_str).collect();
     let cooker_forbidden: BTreeSet<&str> = config.cooker.forbidden.iter().map(String::as_str).collect();
@@ -834,6 +1040,12 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
                 violations.push(Violation::CookerReachable { krate: package.name.clone(), dependency, path });
             }
         }
+        if solvers.contains(package.name.as_str()) {
+            for (dependency, path) in graph.reachable_past(&package.id, &solvers, NodeDep::is_dev_only) {
+                violations.push(Violation::SolverReachable { krate: package.name.clone(), dependency, path });
+            }
+        }
+        violations.extend(check_names(config, package, &local_names));
         if from_placement.ships() {
             for (dependency, path) in graph.reachable_named(&package.id, &tool_only) {
                 violations.push(Violation::ToolOnlyReachable {
@@ -863,9 +1075,46 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
         }
     }
 
+    // A dev-only feature that's gone, or renamed, would hold nothing.
+    for held in &config.dev_only_dependencies.features {
+        let (krate, feature) = held.split_once('/').context("a dev-only feature is `crate/feature`")?;
+        if !local.iter().any(|package| package.name == krate && package.features.contains_key(feature)) {
+            violations
+                .push(Violation::MissingFeature { krate: krate.to_owned(), feature: feature.to_owned() });
+        }
+    }
+
     violations.sort();
     violations.dedup();
     Ok(violations)
+}
+
+/// Holds the local crates `package` names, if they're many, to its list in `[names]`.
+fn check_names(config: &Config, package: &Package, local: &BTreeSet<&str>) -> Vec<Violation> {
+    let names: BTreeSet<&str> = package
+        .dependencies
+        .iter()
+        .filter(|d| d.kind.is_none() && !d.optional && local.contains(d.name.as_str()))
+        .map(|d| d.name.as_str())
+        .collect();
+    let krate = || package.name.clone();
+    let owned = |names: &BTreeSet<&str>| names.iter().map(|name| (*name).to_owned()).collect();
+    match config.names.get(&package.name) {
+        None if names.len() >= MANY => vec![Violation::NamesMissing { krate: krate(), names: owned(&names) }],
+        None => Vec::new(),
+        // A short list is held too, and never refused for being short: two changes that each take a name away would
+        // pass alone and fail once merged.
+        Some(listed) => {
+            let listed: BTreeSet<&str> = listed.iter().map(String::as_str).collect();
+            let new = names
+                .difference(&listed)
+                .map(|name| Violation::NamesNew { krate: krate(), dependency: (*name).to_owned() });
+            let gone = listed
+                .difference(&names)
+                .map(|name| Violation::NamesGone { krate: krate(), dependency: (*name).to_owned() });
+            new.chain(gone).collect()
+        }
+    }
 }
 
 fn dependency_allowed(from: Placement, to: Placement, allowed_edge: bool, direct_optional: bool) -> bool {
@@ -890,6 +1139,14 @@ struct Graph<'a> {
 }
 
 impl<'a> Graph<'a> {
+    fn of(metadata: &'a Metadata) -> anyhow::Result<Self> {
+        let resolve = metadata.resolve.as_ref().context("`cargo metadata` output has no resolve graph")?;
+        Ok(Self {
+            packages: metadata.packages.iter().map(|p| (p.id.as_str(), p)).collect(),
+            nodes: resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect(),
+        })
+    }
+
     fn package(&self, id: &str) -> anyhow::Result<&'a Package> {
         self.packages.get(id).copied().with_context(|| format!("unknown package id {id}"))
     }
@@ -935,19 +1192,25 @@ impl<'a> Graph<'a> {
     /// shortest path to it (as package names, `root` first). The search passes through
     /// everything, tools included, but not into a named crate's own subtree.
     fn reachable_named(&self, root: &'a str, names: &BTreeSet<&str>) -> Vec<(String, Vec<String>)> {
+        self.reachable_past(root, names, |dep| !dep.is_normal())
+    }
+
+    /// [`Self::reachable_named`] through every dependency that `skip` doesn't reject.
+    fn reachable_past(
+        &self,
+        root: &'a str,
+        names: &BTreeSet<&str>,
+        skip: impl Fn(&NodeDep) -> bool,
+    ) -> Vec<(String, Vec<String>)> {
         let mut found = Vec::new();
-        self.search(
-            root,
-            |dep| !dep.is_normal(),
-            |id, path| {
-                let name = self.name(id);
-                if names.contains(name.as_str()) {
-                    found.push((name, path.iter().map(|id| self.name(id)).collect()));
-                    return false;
-                }
-                true
-            },
-        );
+        self.search(root, skip, |id, path| {
+            let name = self.name(id);
+            if names.contains(name.as_str()) {
+                found.push((name, path.iter().map(|id| self.name(id)).collect()));
+                return false;
+            }
+            true
+        });
         found
     }
 
@@ -1207,6 +1470,8 @@ mod tests {
             [cooker]
             crates = ["sapphire_pipeline"]
             forbidden = ["parry3d", "sapphire_render"]
+            [solvers]
+            crates = []
             "#,
         )
         .unwrap()
@@ -1276,6 +1541,59 @@ mod tests {
         }
     }
 
+    /// A game's build holds no script compiler, whoever asks for it: a `dev` build's tree is refused as a store's.
+    #[test]
+    fn no_distribution_build_compiles_scripts() {
+        let config = Config::parse(include_str!("../layers.toml")).unwrap();
+        for (bytecode, script) in [("", "compile"), ("compile", ""), ("other,compile", "compile (*)")] {
+            let tree = |bytecode: &str, script: &str| {
+                format!("0|game_app v1|\n1|sapphire_script v1|{script}\n2|sapphire_bytecode v1|{bytecode}\n")
+            };
+            check_app_tree(&config, "game_app", &tree("", ""), false).unwrap();
+            for playtest in [false, true] {
+                let refused = check_app_tree(&config, "game_app", &tree(bytecode, script), playtest);
+                assert!(refused.unwrap_err().to_string().contains("/compile in a distribution build"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_dev_only_feature_that_is_gone_is_a_violation() {
+        let mut config = config();
+        config.dev_only_dependencies.features =
+            ["sapphire_core/mimalloc", "sapphire_core/gone", "nobody/x"].map(str::to_owned).to_vec();
+        let members = [("sapphire_core", &["mimalloc"][..])];
+        let missing: Vec<String> = check(&config, &metadata(&members, &[]))
+            .unwrap()
+            .into_iter()
+            .filter_map(|violation| match violation {
+                Violation::MissingFeature { krate, feature } => Some(format!("{krate}/{feature}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(missing, ["nobody/x", "sapphire_core/gone"]);
+    }
+
+    #[test]
+    fn the_games_distribution_builds_reach_no_crash_capture() {
+        let config = Config::parse(include_str!("../layers.toml")).unwrap();
+        for dependency in ["sapphire_crash", "crash-handler", "minidumper", "minidump-writer"] {
+            for playtest in [false, true] {
+                let tree = |app: &str| format!("0|{app} v1|\n1|sapphire_stage v1|\n2|{dependency} v1|\n");
+                let error = check_app_tree(&config, "game_app", &tree("game_app"), playtest).unwrap_err();
+                assert!(
+                    error.to_string().contains(&format!("sapphire_stage[] -> {dependency}[]")),
+                    "{error}"
+                );
+                // The sandbox is a development app and keeps its own.
+                check_app_tree(&config, "sapphire_sandbox", &tree("sapphire_sandbox"), false).unwrap();
+            }
+        }
+        let mistaken =
+            Config::parse("[crates]\n[solvers]\ncrates = []\n[distribution_without]\ngame = []").unwrap();
+        assert!(check_app_trees(&mistaken).unwrap_err().to_string().contains("`game`"));
+    }
+
     #[test]
     fn shipped_config_parses() {
         let config = Config::parse(include_str!("../layers.toml")).unwrap();
@@ -1286,13 +1604,16 @@ mod tests {
 
     #[test]
     fn config_rejects_malformed_placements() {
-        let err = Config::parse("[crates]\na = { kind = \"runtime\" }").unwrap_err();
+        // With the one table every file needs, so that each is refused for its own fault.
+        let parse = |text: &str| Config::parse(&format!("{text}\n[solvers]\ncrates = []\n"));
+        assert!(parse("[crates]\na = { kind = \"tool\" }").is_ok());
+        let err = parse("[crates]\na = { kind = \"runtime\" }").unwrap_err();
         assert!(err.to_string().contains("runtime crates need a `layer`"), "{err}");
-        assert!(Config::parse("[crates]\na = { kind = \"plugin\" }").is_err());
-        assert!(Config::parse("[crates]\na = { kind = \"tool\", layer = 2 }").is_err());
-        assert!(Config::parse("[crates]\na = { kind = \"dev_only\", layer = 2 }").is_err());
-        assert!(Config::parse("[crates]\na = { kind = \"app\", feature = [] }").is_err());
-        assert!(Config::parse("[crates]\n[extra]").is_err());
+        assert!(parse("[crates]\na = { kind = \"plugin\" }").is_err());
+        assert!(parse("[crates]\na = { kind = \"tool\", layer = 2 }").is_err());
+        assert!(parse("[crates]\na = { kind = \"dev_only\", layer = 2 }").is_err());
+        assert!(parse("[crates]\na = { kind = \"app\", feature = [] }").is_err());
+        assert!(parse("[crates]\n[extra]").is_err());
     }
 
     #[test]
@@ -1645,6 +1966,32 @@ mod tests {
         assert_eq!(check_with(&[("sapphire_render", "parry3d", Normal)]), []);
     }
 
+    /// What the simulation links of ours is held as its own, however far down; what links it isn't, nor what only its
+    /// build or its tests use.
+    #[test]
+    fn the_simulation_is_all_it_links() {
+        let deps: Vec<_> = CLEAN
+            .iter()
+            .copied()
+            .chain([
+                ("sapphire_core", "bridge", Normal),
+                ("bridge", "shim", Normal),
+                ("sapphire_math", "sapphire_platform", Dev),
+                ("sapphire_math", "sapphire_pipeline", Build),
+            ])
+            .collect();
+        let links = simulation_links(&config(), &metadata(MEMBERS, &deps)).unwrap();
+        assert_eq!(links.into_iter().collect::<Vec<_>>(), ["sapphire_core", "sapphire_math", "shim"]);
+        // The shipped ones.
+        let crates = crates().unwrap();
+        for name in ["sapphire_physics", "sapphire_jolt_sys", "sapphire_math", "sapphire_core"] {
+            assert!(crates.simulation.contains(name), "{name}");
+        }
+        for name in ["sapphire_stage", "sapphire_render", "sapphire_replay"] {
+            assert!(crates.ours.contains(name) && !crates.simulation.contains(name), "{name}");
+        }
+    }
+
     #[test]
     fn a_private_crate_is_its_owners_alone() {
         let mut config = config();
@@ -1693,6 +2040,8 @@ mod tests {
             a = { kind = "runtime", layer = 0 }
             [simulation]
             crates = ["a", "gone"]
+            [solvers]
+            crates = []
             "#,
         )
         .unwrap();
@@ -1712,6 +2061,8 @@ mod tests {
             [simulation]
             runners = ["runner", "gone"]
             forbidden = ["wgpu"]
+            [solvers]
+            crates = []
             "#,
         )
         .unwrap();
@@ -1824,6 +2175,170 @@ mod tests {
         let config = Config::parse(include_str!("../layers.toml")).unwrap();
         assert!(config.cooker.crates.iter().any(|krate| krate == "sapphire_pipeline"));
         assert_eq!(check_cooker_clippy_files(&config, &workspace::root()).unwrap(), []);
+    }
+
+    /// Two solvers never meet, whichever way the one reaches the other. What sits above may use both.
+    #[test]
+    fn a_solver_reaches_no_other_solver() {
+        let config = Config::parse(
+            r#"
+            [crates]
+            sapphire_data = { kind = "runtime", layer = 2 }
+            sapphire_posing = { kind = "runtime", layer = 3 }
+            sapphire_between = { kind = "runtime", layer = 4 }
+            sapphire_falling = { kind = "runtime", layer = 4 }
+            sapphire_group = { kind = "runtime", layer = 5 }
+            [allow]
+            edges = [["sapphire_falling", "sapphire_between"]]
+            [solvers]
+            crates = ["sapphire_posing", "sapphire_falling", "sapphire_gone"]
+            "#,
+        )
+        .unwrap();
+        let members = ["data", "posing", "between", "falling", "group"]
+            .map(|name| (format!("sapphire_{name}"), &[][..]));
+        let members = members.each_ref().map(|(name, features)| (name.as_str(), *features));
+        let gone = Violation::SolverUnplaced { krate: "sapphire_gone".into() };
+        let clean = [
+            ("sapphire_posing", "sapphire_data", Normal),
+            ("sapphire_falling", "sapphire_data", Normal),
+            ("sapphire_falling", "sapphire_between", Normal),
+            ("sapphire_group", "sapphire_posing", Normal),
+            ("sapphire_group", "sapphire_falling", Normal),
+            ("sapphire_falling", "sapphire_posing", Dev), // Tests may join two.
+        ];
+        assert_eq!(check(&config, &metadata(&members, &clean)).unwrap(), std::slice::from_ref(&gone));
+
+        for (extra, path) in [
+            (("sapphire_falling", "sapphire_posing", Normal), &["sapphire_falling", "sapphire_posing"][..]),
+            (("sapphire_falling", "sapphire_posing", Optional), &["sapphire_falling", "sapphire_posing"]),
+            (("sapphire_falling", "sapphire_posing", Build), &["sapphire_falling", "sapphire_posing"]),
+            (
+                ("sapphire_between", "sapphire_posing", Normal),
+                &["sapphire_falling", "sapphire_between", "sapphire_posing"],
+            ),
+            (
+                ("sapphire_between", "sapphire_posing", Build),
+                &["sapphire_falling", "sapphire_between", "sapphire_posing"],
+            ),
+        ] {
+            let violations = check(&config, &metadata(&members, &[&clean[..5], &[extra]].concat())).unwrap();
+            let reached = Violation::SolverReachable {
+                krate: "sapphire_falling".into(),
+                dependency: "sapphire_posing".into(),
+                path: path.iter().map(|name| (*name).to_owned()).collect(),
+            };
+            assert_eq!(violations, [gone.clone(), reached.clone()]);
+            assert!(reached.to_string().contains(&path.join(" -> ")), "{reached}");
+        }
+    }
+
+    /// A merge resolved without the table would drop the rule and say nothing.
+    #[test]
+    fn the_solvers_table_is_required() {
+        let text = include_str!("../layers.toml");
+        let config = Config::parse(text).unwrap();
+        assert!(config.solvers.crates.iter().any(|krate| krate == "sapphire_ragdoll"));
+        let (before, rest) = text.split_once("\n[solvers]\n").unwrap();
+        let (_, after) = rest.split_once("\n[names]\n").unwrap();
+        let said = Config::parse(&format!("{before}\n[names]\n{after}")).unwrap_err().to_string();
+        assert!(said.contains("missing field `solvers`"), "{said}");
+        let said = Config::parse(&format!("{before}\n[solvers]\n[names]\n{after}")).unwrap_err().to_string();
+        assert!(said.contains("missing field `crates`"), "{said}");
+    }
+
+    /// Thirteen crates to name, `sapphire_n10` to `n22`, and what's wrong when a crate names the first `count`
+    /// of them under `lists`.
+    fn with_names(count: usize, lists: &str) -> Vec<Violation> {
+        naming(&(10..10 + count as u32).collect::<Vec<_>>(), lists)
+    }
+
+    /// As [`with_names`], for a crate that names `numbers`.
+    fn naming(numbers: &[u32], lists: &str) -> Vec<Violation> {
+        let mut text = String::from("[crates]\nsapphire_top = { kind = \"runtime\", layer = 1 }\n");
+        let names: Vec<String> = (10..23).map(|i| format!("sapphire_n{i}")).collect();
+        for name in &names {
+            text += &format!("{name} = {{ kind = \"runtime\", layer = 0 }}\n");
+        }
+        let config = Config::parse(&format!("{text}[solvers]\ncrates = []\n[names]\n{lists}")).unwrap();
+        let members: Vec<(&str, &[&str])> =
+            names.iter().map(String::as_str).chain(["sapphire_top"]).map(|name| (name, &[][..])).collect();
+        let mut deps: Vec<_> =
+            numbers.iter().map(|&i| ("sapphire_top", names[i as usize - 10].as_str(), Normal)).collect();
+        // None of these counts.
+        deps.extend([("sapphire_top", "serde", Normal), ("sapphire_top", "sapphire_n22", Dev)]);
+        if !numbers.contains(&21) {
+            deps.push(("sapphire_top", "sapphire_n21", Optional));
+        }
+        check(&config, &metadata(&members, &deps)).unwrap()
+    }
+
+    fn list(numbers: &[u32]) -> String {
+        let names: Vec<String> = numbers.iter().map(|i| format!("\"sapphire_n{i}\"")).collect();
+        format!("sapphire_top = [{}]", names.join(", "))
+    }
+
+    #[test]
+    fn a_crate_that_names_many_has_each_one_listed() {
+        let first: Vec<u32> = (10..22).collect();
+        let twelve = list(&first);
+        assert_eq!(with_names(11, ""), []);
+        assert_eq!(with_names(12, &twelve), []);
+
+        let said = |count, lists: &str| {
+            let violations = with_names(count, lists);
+            assert_eq!(violations.len(), 1, "{violations:?}");
+            violations[0].to_string()
+        };
+        let missing = said(12, "");
+        assert!(missing.contains("now names 12 workspace crates"), "{missing}");
+        assert!(missing.contains("sapphire_n10, sapphire_n11"), "{missing}");
+        let new = said(13, &twelve);
+        assert!(new.contains("names `sapphire_n22`, which isn't in its list"), "{new}");
+        let gone = said(12, &list(&(10..23).collect::<Vec<_>>()));
+        assert!(gone.contains("lists `sapphire_n22` for `sapphire_top`"), "{gone}");
+        // A crate may have its list before it needs one, and is held to it.
+        assert_eq!(with_names(3, &list(&first[..3])), []);
+        let new = said(4, &list(&first[..3]));
+        assert!(new.contains("names `sapphire_n13`, which isn't in its list"), "{new}");
+        // One in and one out leaves the count alone, and both are named.
+        let swapped = with_names(12, &list(&[&first[1..], &[22]].concat()));
+        let (krate, dependency) = ("sapphire_top".to_owned(), |name: &str| name.to_owned());
+        assert_eq!(
+            swapped,
+            [
+                Violation::NamesNew { krate: krate.clone(), dependency: dependency("sapphire_n10") },
+                Violation::NamesGone { krate, dependency: dependency("sapphire_n22") },
+            ]
+        );
+        assert_eq!(
+            with_names(1, "sapphire_gone = []"),
+            [Violation::NamesUnplaced { krate: "sapphire_gone".into() }]
+        );
+    }
+
+    /// Two changes that each pass and merge without a conflict pass together, also where a crate crosses the
+    /// count that asks for a list. Each takes out or puts in one name, in the code and on the list.
+    #[test]
+    fn two_changes_to_a_crates_names_pass_once_merged() {
+        let passes = |numbers: &[u32]| assert_eq!(naming(numbers, &list(numbers)), [], "{numbers:?}");
+        let without = |gone: &[u32]| (10..23).filter(|i| !gone.contains(i)).collect::<Vec<_>>();
+        // From 13 names to 11.
+        for gone in [&[][..], &[12], &[20], &[12, 20]] {
+            passes(&without(gone));
+        }
+        // From 11 to 9.
+        for gone in [&[11, 22][..], &[11, 14, 22], &[11, 18, 22], &[11, 14, 18, 22]] {
+            passes(&without(gone));
+        }
+        // From 10 to 12.
+        for gone in [&[11, 14, 22][..], &[14, 22], &[11, 22], &[22]] {
+            passes(&without(gone));
+        }
+        // Without its list at 10 the last pair would fail: 11 may do without one, and 12 may not.
+        assert_eq!(naming(&without(&[14, 22]), ""), []);
+        assert_eq!(naming(&without(&[11, 22]), ""), []);
+        assert!(matches!(naming(&without(&[22]), "")[..], [Violation::NamesMissing { .. }]));
     }
 
     #[test]

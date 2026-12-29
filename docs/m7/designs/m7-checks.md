@@ -179,7 +179,13 @@ For the underlying review at [line 77](m7-line77.md#reproduce-the-review), inclu
 
 **Exit codes.** By default, zero means the report ran. With `--check`, drift from `b04f89ad8` returns 1, including unwatched files. With `--since-line47`, `--since-line77` or `--since-line78`, drift against any selected comparison also returns 1 when `--check` is set. Input errors such as an unavailable tag or required Git object return 2. Omit `--json` for a summary and a ready-to-run impact command.
 
-**All 46 dispositions remain open even after a clean inventory.** Rerun A5c on the tag in dev and release. Run the [D0 handoff verifier](m7-plan.md#m6-handoff) in the engine checkout once the M7 lead has built the verifier and lockfile. That task runs between the `v0.3.0` tag and D0.
+**A clean inventory decides nothing.** The 46 decisions, the A5c runs on the tag and the state of each gate are in [`xtask/m6_0_3_0_contract.lock`](../../../xtask/m6_0_3_0_contract.lock). The [handoff verifier](m7-plan.md#m6-handoff) checks them, from the repository's root and on every pull request:
+
+```sh
+cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0
+```
+
+It needs the tag and the history back to it. The part that needs neither runs with `cargo test -p xtask --locked handoff`: the version of each format the contract lists is the last one written, M6's or one that the contract reserves and marks, and the contract agrees with `m7.py` and this tool's `WRITERS`. It lists the 42 cooked kinds and the 18 others of [the handoff page's table](../../m7-handoff.md#versions), and no other document. Its header says what to change with a reservation.
 
 ## Targeted checks
 

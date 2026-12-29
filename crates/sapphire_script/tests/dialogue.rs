@@ -60,15 +60,14 @@ fn the_guides_dialogue_cooks_against_the_registry_and_binds() {
     let recording = Recording::new(scenario(), scenario().config).expect("starts");
     assert_eq!(conditions(&recording).len(), 2);
 
-    // Source a cooked file says that makes a different number than the graph asks is refused, naming the
-    // dialogue, and so is source that doesn't compile or that the scan refuses: a pack's text is compiled
-    // here, and its bytes are never run.
+    // An edit's source, which this build compiles, is refused by the dialogue's name if it makes a different
+    // number than the graph asks, and so is source that doesn't compile or that the scan refuses.
     let host = host_of(recording.simulation());
     let mut short = dialogue.clone();
     short.presentation.source =
         "return { names = {}, conditions = { function() return true end } }".to_owned();
     match host.bind_conditions(&short, "=short") {
-        Err(VmError::ConditionCount { name, expected: 2, found: 1 }) => assert_eq!(name, "=short"),
+        Err(VmError::ConditionCount { name, expected: 2, found: 1 }) => assert_eq!(name, "short"),
         other => panic!("bound {:?}", other.map(|set| set.len())),
     }
     for source in ["return { names = {}, conditions = {", "x = 1 return { names = {}, conditions = {} }"] {

@@ -73,7 +73,8 @@ pub struct AppMetadata {
     /// Developer or publisher; the parent of the user directory on desktop.
     pub organization: &'static str,
     /// Reverse-DNS identifier, for example `"dev.sapphire.sandbox"`. Must match the
-    /// iOS bundle identifier and Android application id.
+    /// iOS bundle identifier and Android application id, but for the game's Android build with crash
+    /// capture, which installs under this and `.qa`.
     pub identifier: &'static str,
     pub version: &'static str,
 }

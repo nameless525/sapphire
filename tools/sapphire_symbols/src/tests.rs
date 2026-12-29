@@ -8,13 +8,13 @@ use std::process::Command;
 use super::*;
 
 /// What a link left: the binary a package ships, and its symbols.
-struct Linked {
-    shipped: PathBuf,
-    symbols: PathBuf,
+pub(crate) struct Linked {
+    pub(crate) shipped: PathBuf,
+    pub(crate) symbols: PathBuf,
 }
 
 /// A directory of its own for a test, emptied first.
-fn scratch(test: &str) -> PathBuf {
+pub(crate) fn scratch(test: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sapphire_symbols-{}-{test}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -28,17 +28,18 @@ fn run(command: &mut Command) {
 
 /// Links `source` as `name` in `dir`, as a shipping package does on this host, stripped unless `strip`
 /// is false.
-fn link(dir: &Path, name: &str, source: &str, strip: bool) -> Linked {
-    link_with(dir, name, source, strip, "2")
+pub(crate) fn link(dir: &Path, name: &str, source: &str, strip: bool) -> Linked {
+    link_with(dir, name, source, strip, &["debuginfo=2"])
 }
 
-/// [`link`], keeping `debuginfo` (rustc's `-C debuginfo`) rather than all of it.
-fn link_with(dir: &Path, name: &str, source: &str, strip: bool, debuginfo: &str) -> Linked {
+/// [`link`], with rustc's `-C` given each of `codegen`.
+pub(crate) fn link_with(dir: &Path, name: &str, source: &str, strip: bool, codegen: &[&str]) -> Linked {
     let source_path = dir.join(format!("{name}.rs"));
     fs::create_dir_all(dir).unwrap();
     fs::write(&source_path, source).unwrap();
     let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
-    rustc.arg(&source_path).args(["--edition", "2024", "-C", &format!("debuginfo={debuginfo}")]);
+    rustc.arg(&source_path).args(["--edition", "2024"]);
+    rustc.args(codegen.iter().flat_map(|option| ["-C", option]));
     rustc.args(["--crate-name", name]);
     // The workspace's cargo `[env]` sets it for every process cargo runs, tests too.
     rustc.env_remove("IPHONEOS_DEPLOYMENT_TARGET");
@@ -174,7 +175,7 @@ fn a_leaf_with_line_tables_only_names_its_line() {
     const LEAF: &str = "#[inline(never)]\nfn leaf(n: usize) -> usize {\n    n.wrapping_mul(31) ^ (n >> 3)\n}\n\n\
                         fn main() { println!(\"{}\", leaf(std::env::args().count())); }\n";
     let dir = scratch("leaf");
-    let linked = link_with(&dir, "leaf", LEAF, true, "line-tables-only");
+    let linked = link_with(&dir, "leaf", LEAF, true, &["debuginfo=line-tables-only"]);
     let module = check(&linked.shipped, &linked.symbols).unwrap();
     let mut out = Vec::new();
     sym::write(&module, &linked.symbols, &mut out).unwrap();
@@ -188,6 +189,120 @@ fn a_leaf_with_line_tables_only_names_its_line() {
         .filter_map(|record| record.split(' ').nth(2)?.parse().ok())
         .collect();
     assert!(lines.contains(&3), "leaf::leaf's lines are {lines:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A call the compiler inlined is written with its own name and file and the line it was made from, whichever format
+/// held it: a crash there, or a rounding, is the callee's.
+#[test]
+fn an_inlined_call_is_written_on_every_system() {
+    const INLINED: &str = "mod inner {
+    #[inline(always)]
+    pub fn mix(x: f32) -> f32 {
+        x.sqrt() * 3.0
+    }
+}
+#[inline(never)]
+fn outer(x: f32) -> f32 {
+    inner::mix(x) - 1.0
+}
+fn main() {
+    println!(\"{}\", outer(std::env::args().count() as f32));
+}
+";
+    let dir = scratch("inline-records");
+    let linked = link_with(&dir, "inlined", INLINED, true, &["opt-level=3", "debuginfo=limited"]);
+    let module = check(&linked.shipped, &linked.symbols).unwrap();
+    let mut out = Vec::new();
+    sym::write(&module, &linked.symbols, &mut out).unwrap();
+    let sym = String::from_utf8(out).unwrap();
+    let field = |line: &str, at: usize| line.split(' ').nth(at).unwrap().to_owned();
+    let origin = sym.lines().find(|line| line.starts_with("INLINE_ORIGIN ") && line.ends_with("inner::mix"));
+    let origin = field(origin.unwrap_or_else(|| panic!("no inner::mix in:\n{sym}")), 1);
+    let mut outer = sym.lines().skip_while(|line| !(line.starts_with("FUNC ") && line.ends_with("::outer")));
+    let inline = outer
+        .find(|line| line.starts_with("INLINE ") && field(line, 4) == origin)
+        .expect("it's inlined into `outer`");
+    assert_eq!((field(inline, 1), field(inline, 2)), ("0".into(), "9".into()), "{inline}");
+    let file = format!("FILE {} ", field(inline, 3));
+    let file = sym.lines().find(|line| line.starts_with(&file)).unwrap();
+    assert!(file.ends_with("inlined.rs"), "{file}");
+    // Its own line, where its code is.
+    let lines = outer.take_while(|line| !line.starts_with("FUNC ") && !line.starts_with("PUBLIC "));
+    assert!(lines.filter(|line| !line.starts_with("INLINE ")).any(|line| field(line, 2) == "4"), "{sym}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+pub(crate) fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+}
+
+/// The `.sym` of `tests/fixtures/inlined.exe` by `pdb`, from its first function on, and what was left out of it.
+fn inlined_sym(pdb: &Path) -> (String, Option<String>) {
+    let module = check(&fixture("inlined.exe"), pdb).unwrap();
+    let mut out = Vec::new();
+    let unread = sym::write(&module, pdb, &mut out).unwrap();
+    let sym = String::from_utf8(out).unwrap();
+    (sym[sym.find("FUNC ").unwrap()..].to_owned(), unread)
+}
+
+/// Windows' own case, read on every system. A call inside another is one deeper and names the line it was made from
+/// there, the next one beside them isn't inside either, and one that left no code (`fence`) claims nobody's.
+#[test]
+fn a_pdbs_inlined_calls_nest_and_take_only_their_own_code() {
+    let (sym, unread) = inlined_sym(&fixture("inlined.pdb"));
+    // `mix` at line 29, `root` in it at line 19, `last` at line 30.
+    let expected = "FUNC 1000 2d 0 outer
+INLINE 0 29 0 0 1000 14
+INLINE 1 19 0 1 1000 c
+INLINE 0 30 0 2 101c 8
+1000 c 11 0
+100c 8 21 0
+1014 8 29 0
+101c 8 25 0
+1024 9 32 0
+FUNC 1030 d 0 start
+1030 d 38 0
+";
+    assert_eq!((sym.as_str(), unread), (expected, None));
+}
+
+/// `tests/fixtures/inlined.pdb` in `dir` with `from`, which it holds once, made `to`.
+pub(crate) fn damaged_pdb(dir: &Path, from: &[u8], to: &[u8]) -> PathBuf {
+    let mut bytes = fs::read(fixture("inlined.pdb")).unwrap();
+    let found: Vec<usize> =
+        bytes.windows(from.len()).enumerate().filter(|(_, held)| *held == from).map(|(at, _)| at).collect();
+    let [at] = found[..] else { panic!("{from:x?} is at {found:x?}") };
+    bytes[at..at + to.len()].copy_from_slice(to);
+    let path = dir.join("inlined.pdb");
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// `root`'s lines, as `inlined.pdb` writes them, with an operation there's none of.
+pub(crate) const BAD_ANNOTATION: (&[u8], &[u8]) = (&[0x0b, 0x20, 0x04, 0x0c], &[0x7f]);
+
+/// One function's inlined calls that can't be read cost a crash's report those alone, and it says so.
+#[test]
+fn an_inlined_call_that_cant_be_read_costs_its_function_alone() {
+    let dir = scratch("damaged-pdb");
+    // The first of `mix`'s lines, in a file there's none of.
+    let bad_file: (&[u8], &[u8]) = (&[0x0b, 0x20, 0x0b, 0x2c, 0x0b, 0x20, 0x04, 0x08], &[0x05, 0x7f]);
+    for (from, to) in [BAD_ANNOTATION, bad_file] {
+        let (sym, unread) = inlined_sym(&damaged_pdb(&dir, from, to));
+        let expected = "FUNC 1000 2d 0 outer
+1000 14 29 0
+1014 8 29 0
+101c 8 30 0
+1024 9 32 0
+FUNC 1030 d 0 start
+1030 d 38 0
+";
+        assert_eq!(sym, expected);
+        let unread = unread.unwrap();
+        let said = "functions of inlined.pdb whose inlined calls can't be read: 1, the first `outer`: ";
+        assert!(unread.starts_with(said), "{unread}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

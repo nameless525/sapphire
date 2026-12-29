@@ -84,6 +84,8 @@ jobs:
         run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
+        with:
+          llvm-tools: 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -139,6 +141,7 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           group: ios
+          llvm-tools: 'true'
       - name: Package the archive
         run: cargo --locked xtask --locked package --platform ios $PACKAGE_KIND
       - name: Package the Simulator app
@@ -189,6 +192,7 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           group: android
+          llvm-tools: 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -240,6 +244,8 @@ jobs:
           fetch-depth: 0
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
+        with:
+          llvm-tools: 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -330,7 +336,7 @@ jobs:
         shell: bash
         run: |
           channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$channel"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component llvm-tools --default-toolchain "$channel"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       # Jolt asks for GCC 12, and GCC 10 takes it with a header of ours (crates/sapphire_jolt_sys/cpp/gcc10.h). CI's
       # other Linux jobs compile it with a newer GCC, so its tests run here too, with the compiler that builds the

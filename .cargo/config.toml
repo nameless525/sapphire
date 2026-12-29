@@ -8,10 +8,10 @@ test-fast = "test --workspace --lib --bins --tests"
 # build (SDL). They must match LSMinimumSystemVersion / MinimumOSVersion in
 # platform/{macos,ios}/Info.plist, which `cargo xtask bundle` verifies. Forced so every
 # cargo invocation agrees: sdl3-sys doesn't rerun when these change, so a mismatch would
-# leave a stale SDL build (`cargo clean -p sdl3-sys` recovers).
+# leave a stale SDL build (docs/getting-started.md, "a minimum OS that doesn't match", cleans it).
 [env]
 MACOSX_DEPLOYMENT_TARGET = { value = "14.0", force = true }
-IPHONEOS_DEPLOYMENT_TARGET = { value = "17.0", force = true }
+IPHONEOS_DEPLOYMENT_TARGET = { value = "26.0", force = true }
 
 # Profiling builds (the sandbox's `tracy` feature): keep Tracy's own crash handler out, so it
 # can't take crashes ahead of sapphire_crash (on Windows, its vectored exception handler would
@@ -35,6 +35,17 @@ LUAU_CXXFLAGS = "-ffp-contract=off"
 # and after a crate's own flags: astcenc's `-ffp-contract=fast` loses too, so ASTC moved once on AArch64.
 CXXFLAGS_aarch64_apple_darwin = "-ffp-contract=off"
 CXXFLAGS_aarch64_unknown_linux_gnu = "-ffp-contract=off"
+# Nor does C, nor a phone's C++, so what an image does fuse was asked for by someone (M7 ED14): SDL alone had
+# 818 fused instructions on a Mac, which `cargo xtask check-fused` would have to take on trust. A Mac's C isn't here,
+# because libvorbis is C, and the committed sounds are held to the bytes it made fused. No package links libvorbis,
+# so a Mac's shipping build says it for itself (`link_env` in xtask/src/platforms/symbols.rs).
+CFLAGS_aarch64_unknown_linux_gnu = "-ffp-contract=off"
+CFLAGS_aarch64_apple_ios = "-ffp-contract=off"
+CXXFLAGS_aarch64_apple_ios = "-ffp-contract=off"
+CFLAGS_aarch64_apple_ios_sim = "-ffp-contract=off"
+CXXFLAGS_aarch64_apple_ios_sim = "-ffp-contract=off"
+CFLAGS_aarch64_linux_android = "-ffp-contract=off"
+CXXFLAGS_aarch64_linux_android = "-ffp-contract=off"
 
 # Windows gives a main thread a 1 MiB stack, and d3dcompiler_47, which wgpu compiles HLSL with on
 # D3D12, needs more than that on the anime character shader once the app's own frames are counted.

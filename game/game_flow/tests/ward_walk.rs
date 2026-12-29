@@ -79,7 +79,7 @@ fn tour(run: &ScenarioDocument) -> Vec<[f32; 2]> {
 fn conversations(run: &ScenarioDocument) -> Vec<Arc<Dialogue>> {
     let Some(flags) = run.flags.as_deref() else { return Vec::new() };
     let registry = FlagRegistry::from_ron(&text(flags)).expect("the registry reads");
-    let cook = |source: &str| sapphire_script::cook(source).map(drop).map_err(|error| error.to_string());
+    let cook = |source: &str| sapphire_bytecode::cook(source).map(drop).map_err(|error| error.to_string());
     let cooked = run.dialogues.iter().map(|path| {
         let document =
             DialogueDocument::from_ron(&text(path)).unwrap_or_else(|error| panic!("{path}: {error}"));

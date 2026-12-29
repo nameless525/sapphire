@@ -14,7 +14,7 @@ D2	Q8	For cook and replay with a fixed	-
 D2	Q5 Q8	**Two carriers.** A test that reaches	-
 D2	Q8	For 32 rows, six words and 32 in-place	-
 D2	Q2 Q4	- **Coordinator cadence:** `Q4` uses	-
-D2	Q5 Q7	<a id="inn-transfer"></a>	**The interrupted handoff (Q5, AK6,
+D2	Q5 Q7	<a id="inn-transfer"></a>	**The interrupted handoff (AK6, AK15,
 D2	Q5 Q7 Q12	**During the pause.** [Compare a	-
 D2	Q4 Q5 Q7	| Owed tick in the synthetic take	| 97 | Both grips reach 65,532 under
 D2	Q5 Q7	| 97 | Both grips reach 65,532 under	-
@@ -26,7 +26,7 @@ D2	Q4 Q5 Q9	**Capacity and replay.** Four feet,	-
 D2	Q5 Q9	The two-sample history cuts sample	-
 D3	R0 R3 R11 R13	- **L3 (`sapphire_anim`)** executes	-
 D3	R3	3. Advance the 12 R3 spring bones	-
-D3	R0	- Stage submits **`(K_repaired_prev,	-
+D3	R0	- `sapphire_interaction` submits	-
 D3	R1	- **R1 swept gather.** The planned	-
 D3	R11 R13	<a id="cloth-controls"></a>	**Two measurable pieces of R13.**
 D3	R1 R11 R13	* [P9](../../tools/physics_v2/capsules.rs)	* Compare updates against rebuild

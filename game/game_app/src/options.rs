@@ -19,8 +19,22 @@ use crate::build_info;
 
 const CAPTURE_FLAG: &str = "--capture";
 
+#[cfg(feature = "crash-capture")]
+macro_rules! crash_usage {
+    () => {
+        "\n  --crash panic|fault       Crash once crash capture is installed"
+    };
+}
+#[cfg(not(feature = "crash-capture"))]
+macro_rules! crash_usage {
+    () => {
+        ""
+    };
+}
+
 /// `--help`'s text. The crate's docs say more of each.
-pub(crate) const USAGE: &str = "\
+pub(crate) const USAGE: &str = concat!(
+    "\
 Usage: game_app [options]
 
   --help, -h                Print this and exit
@@ -35,12 +49,14 @@ Usage: game_app [options]
     --size <w>x<h>          The frame's size (1280x720)
     --ticks <n>             How many steps to draw (180)
     --at-tick <n>           Draw this tick of --replay's run
-    --photo                 Take photo mode's picture over the run
-  --crash panic|fault       Crash once crash capture is installed
+    --photo                 Take photo mode's picture over the run",
+    crash_usage!(),
+    "
 
 Only dev builds take these:
   --update-host <url>       Look for an update here
-  --lose-device <frames>    Destroy the window's GPU device after this many frames";
+  --lose-device <frames>    Destroy the window's GPU device after this many frames"
+);
 
 /// How many more frames than ticks `--at-tick` may take: ten minutes of a cutscene's held steps.
 const HELD_FRAMES: u32 = 10 * 60 * 60;
@@ -111,16 +127,10 @@ pub(crate) fn arguments(args: &[String]) -> impl Iterator<Item = (&str, Option<&
             return Some((CAPTURE_FLAG, Some(path)));
         }
         let value = match flag {
-            "--script"
-            | "--save-dir"
-            | "--patch-dir"
-            | "--record"
-            | "--replay"
-            | "--at-tick"
-            | CAPTURE_FLAG
-            | "--size"
-            | "--ticks"
-            | sapphire_crash::CRASH_FLAG => args.next(),
+            "--script" | "--save-dir" | "--patch-dir" | "--record" | "--replay" | "--at-tick"
+            | CAPTURE_FLAG | "--size" | "--ticks" => args.next(),
+            #[cfg(feature = "crash-capture")]
+            sapphire_crash::CRASH_FLAG => args.next(),
             #[cfg(feature = "dev")]
             "--update-host" | "--lose-device" => args.next(),
             _ => None,
@@ -131,18 +141,6 @@ pub(crate) fn arguments(args: &[String]) -> impl Iterator<Item = (&str, Option<&
 
 pub(crate) fn asks_offscreen(args: &[String]) -> bool {
     arguments(args).any(|(flag, _)| flag == CAPTURE_FLAG)
-}
-
-#[cfg(not(target_os = "android"))]
-pub(crate) fn crash_requested(args: &[String]) -> Result<Option<sapphire_crash::ForcedCrash>, String> {
-    let mut crash = None;
-    for (flag, value) in arguments(args) {
-        if flag == sapphire_crash::CRASH_FLAG {
-            let name = value.ok_or_else(|| format!("{flag} needs a value"))?;
-            crash = Some(sapphire_crash::ForcedCrash::from_name(name)?);
-        }
-    }
-    Ok(crash)
 }
 
 impl Options {
@@ -196,6 +194,7 @@ impl Options {
                 }
                 // `startup` crashes first where the process's own arguments ask (desktop and iOS); a debuggable
                 // Android build's arrive here, from the launching intent.
+                #[cfg(feature = "crash-capture")]
                 sapphire_crash::CRASH_FLAG => sapphire_crash::ForcedCrash::from_name(value()?)?.now(),
                 #[cfg(feature = "dev")]
                 "--lose-device" => {
@@ -561,9 +560,25 @@ mod tests {
         let refused = parse(&["--capture", "a.png", "--continue"]).expect_err("nothing to continue");
         assert!(refused.contains("--save-dir"), "{refused}");
         assert!(parse(&["--continue"]).is_ok(), "a window's game keeps its save");
-        // A kind that isn't one is refused, rather than crashing some other way.
+    }
+
+    /// A kind that isn't one is refused, rather than crashing some other way.
+    #[cfg(feature = "crash-capture")]
+    #[test]
+    fn a_build_with_crash_capture_crashes_only_as_it_knows_how() {
         let refused = parse(&["--crash", "soon"]).expect_err("no such crash");
         assert!(refused.contains("panic, fault"), "{refused}");
+        assert!(parse(&["--crash"]).unwrap_err().contains("needs a value"));
+        assert!(USAGE.contains("\n  --crash panic|fault "), "{USAGE}");
+    }
+
+    #[cfg(not(feature = "crash-capture"))]
+    #[test]
+    fn a_build_without_crash_capture_has_no_such_option() {
+        for args in [&["--crash", "panic"][..], &["--crash", "fault"], &["--crash"]] {
+            assert_eq!(parse(args).unwrap_err(), "unknown argument \"--crash\"");
+        }
+        assert!(!USAGE.contains("--crash"), "{USAGE}");
     }
 
     #[cfg(feature = "dev")]

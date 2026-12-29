@@ -54,7 +54,7 @@ fn the_source_is_upstreams_byte_for_byte() {
     }
 }
 
-/// The six patches, applied as the build applies them, to a copy of the files they name.
+/// The locked patches, applied as the build applies them, to a copy of the files they name.
 #[test]
 fn the_locked_patches_apply_and_change_what_they_name() {
     let tree = scratch("locked");

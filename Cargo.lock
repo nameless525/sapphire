@@ -1622,6 +1622,7 @@ dependencies = [
  "game_ui",
  "png",
  "sapphire_assets",
+ "sapphire_bytecode",
  "sapphire_controls",
  "sapphire_core",
  "sapphire_dialogue",
@@ -2840,8 +2841,6 @@ dependencies = [
 [[package]]
 name = "mlua-sys"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1631cda17bd6486410ab751d91f5fd4484f441589278cdad879eb3afc721a285"
 dependencies = [
  "cc",
  "cfg-if",
@@ -4279,6 +4278,7 @@ version = "0.3.0"
 dependencies = [
  "bevy_reflect",
  "mlua",
+ "mlua-sys",
  "rkyv",
  "sapphire_reflect",
  "sapphire_serialize",
@@ -4313,6 +4313,15 @@ dependencies = [
  "sapphire_reflect",
  "sapphire_serialize",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sapphire_contact"
+version = "0.3.0"
+dependencies = [
+ "sapphire_core",
+ "sapphire_math",
  "thiserror 2.0.21",
 ]
 
@@ -4501,6 +4510,7 @@ dependencies = [
  "sapphire_reflect",
  "sapphire_render",
  "sapphire_rhi",
+ "sapphire_script",
  "sapphire_sequencer",
  "sapphire_serialize",
  "sapphire_stage",
@@ -4522,6 +4532,7 @@ name = "sapphire_editor_script"
 version = "0.3.0"
 dependencies = [
  "mlua",
+ "mlua-sys",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -4764,6 +4775,7 @@ dependencies = [
  "lewton",
  "libm",
  "meshopt",
+ "mlua",
  "read-fonts 0.46.0",
  "rerecast",
  "sapphire_anim",
@@ -5029,6 +5041,7 @@ name = "sapphire_script"
 version = "0.3.0"
 dependencies = [
  "bevy_ecs",
+ "blake3",
  "mlua",
  "sapphire_bytecode",
  "sapphire_core",
@@ -5037,6 +5050,7 @@ dependencies = [
  "sapphire_gameplay",
  "sapphire_math",
  "sapphire_save",
+ "sapphire_script",
  "sapphire_time",
  "thiserror 2.0.21",
 ]
@@ -6858,6 +6872,8 @@ name = "xtask"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "blake3",
+ "memchr",
  "sapphire_time",
  "sapphire_watch",
  "serde",

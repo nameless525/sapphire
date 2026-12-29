@@ -212,6 +212,11 @@ disallowed-methods = [
     { path = "glam::Vec3A::distance", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
     { path = "glam::Vec3A::distance_squared", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
     { path = "glam::Vec3A::mul_add", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    # Presentation's, though the simulation links their crates.
+    { path = "sapphire_math::Transform::forward", reason = "fuses on AArch64, and xtask/fused.toml lists it for presentation alone: use sapphire_math::det" },
+    { path = "sapphire_math::Transform::up", reason = "fuses on AArch64, and xtask/fused.toml lists it for presentation alone: use sapphire_math::det" },
+    { path = "sapphire_math::projection::view_from_transform", reason = "fuses on AArch64, and xtask/fused.toml lists it for presentation alone: use sapphire_math::det" },
+    { path = "sapphire_look::WindState::new", reason = "fuses on AArch64, and xtask/fused.toml lists it for presentation alone: use sapphire_math::det" },
 ]
 disallowed-types = [
     # Randomly seeded per process, so their iteration order differs between runs of a replay.

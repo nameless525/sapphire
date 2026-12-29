@@ -23,6 +23,7 @@ Every doc in `docs/`, grouped by what you'd read it for. New here? Start with [A
 | [adr/0003-ios-frame-pacing.md](adr/0003-ios-frame-pacing.md) | The engine's display link driving SDL's callbacks on iOS | Touching iOS pacing or frame timing |
 | [adr/0004-android-frame-pacing.md](adr/0004-android-frame-pacing.md) | The choreographer on SDL's thread for Android pacing | Touching Android pacing or frame timing |
 | [adr/0005-jolt-physics-core.md](adr/0005-jolt-physics-core.md) | Jolt Physics as the core physics backend: how it's kept, patched, built and called | Touching `third_party/jolt`, `sapphire_jolt_sys` or a physics backend |
+| [adr/0006-how-subsystems-join.md](adr/0006-how-subsystems-join.md) | How M7's subsystems join without knowing each other: solvers, groups, one order for a frame, one description of a body, props, cues | Adding a subsystem, a solver or a stage of the frame, or changing a list or a ceiling in `xtask/layers.toml` |
 
 ## Working in the code
 

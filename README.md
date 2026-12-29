@@ -106,7 +106,7 @@ cargo xtask run --platform desktop --release -- --look-dev hero  # the look-dev 
 
 ## Architecture
 
-Sixty-eight crates in strict layers, which `cargo xtask check-layers` enforces: a crate depends only on the layers below it, and the shipping game never links the development tools.
+Sixty-nine crates in strict layers, which `cargo xtask check-layers` enforces: a crate depends only on the layers below it, and the shipping game never links the development tools.
 
 <p align="center"><img src="docs/media/architecture.svg" alt="The crate layers: L6 the game and its apps, L5 the stage, L4 the framework, L3 the subsystems, L2 the services, L1 the platform and L0 the foundation, with the tools and the development-only crates beside them" width="100%"></p>
 
@@ -141,4 +141,4 @@ The spec's [milestones](docs/engine-spec.md#10-milestones) have each one's exit 
 
 ## License
 
-Sapphire is licensed under the [MIT License](LICENSE). Third-party content in [content/third_party/](content/third_party/) keeps its own licenses (CC0, the SIL Open Font License and the VRM Public License 1.0); each folder's `SOURCE.md` gives its author, source and terms.
+Sapphire is licensed under the [MIT License](LICENSE). Third-party content in [content/third_party/](content/third_party/) keeps its own licenses (CC0, the SIL Open Font License and the VRM Public License 1.0); each folder's `SOURCE.md` gives its author, source and terms. So does [third_party/](third_party/), which holds MIT-licensed code with changes.

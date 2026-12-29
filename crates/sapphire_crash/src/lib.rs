@@ -2,6 +2,11 @@
 //! minidumps on desktop and an in-process signal record on Android, kept on disk for the next
 //! launch to find. Uploading them to a service such as Sentry is deferred (see below).
 //!
+//! No store build of the game links this crate (M7 ED13): `game_app`'s `crash-capture` feature does, for
+//! development and named QA builds, and `cargo xtask check-shipped` refuses a package that holds any of it. A
+//! name or string added here that a build can't do without belongs in that check's marks
+//! (`xtask/src/platforms/shipped.rs`).
+//!
 //! # What this crate owns
 //!
 //! - **The process-wide panic hook.** It writes a panic report (message, location, thread,
@@ -33,7 +38,7 @@
 //!   consumes reports yet, so [`install`] keeps the newest 8 runs' and deletes the rest. On Android 12
 //!   and later the app's activity also keeps the tombstone of each native crash, which the next launch
 //!   reads from `ApplicationExitInfo` (`<time>-<pid>.tombstone.pb`, [`ReportKind::Tombstone`]).
-//! - **Crashing on purpose** ([`ForcedCrash`]), for proving all of this on a shipping build. Every
+//! - **Crashing on purpose** ([`ForcedCrash`]), for proving all of this on an optimized build. Every
 //!   report is read offline, to its function, file and line, by `cargo xtask symbolicate` (M4 C2).
 //!
 //! # What it deliberately does not do

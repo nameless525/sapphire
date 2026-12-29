@@ -1,19 +1,24 @@
 //! A body made of known capsules, for tests: a skeleton in a T-pose and a skin around it.
 
 use glam::{DMat4, DVec3};
+use sapphire_assets::clip::ArchivedClip;
 use sapphire_assets::mesh::{Lod, SkinBind, Submesh, Vertex};
 use sapphire_assets::physique::{ProxyId, SegmentId};
 use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::Skeleton;
+use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 
 use super::fit::{Capsule, PROXIES, ratios};
 use super::rig::{Body, Frame, Moves, rest_frames, tests};
+use super::{Made, Source, make};
 use crate::mesh::{ImportedMesh, ImportedSkin, SkinWeights};
 use crate::test_util::material;
 
-#[allow(dead_code, reason = "the later parts of a profile read the rest")]
+/// Its skeleton's ID.
+pub(super) const RIG: AssetId = AssetId::from_bytes([7; 16]);
+
 pub(super) struct Figure {
     pub skeleton: AlignedVec,
     pub bones: Vec<(HumanBone, usize)>,
@@ -122,6 +127,20 @@ pub(super) fn figure_of(shape: Shape) -> Figure {
 }
 
 impl Figure {
+    /// Its body profile with the clips `clips`, the segments `locked` set by its ragdoll's document.
+    pub fn make(&self, locked: &[SegmentId], clips: &[&ArchivedClip]) -> Made {
+        make(&Source {
+            rig: RIG,
+            skeleton: Skeleton::read(&self.skeleton).expect("reads"),
+            bones: &self.bones,
+            ragdoll: &self.ragdoll,
+            locked,
+            mesh: &self.mesh,
+            clips,
+        })
+        .expect("a body")
+    }
+
     /// Adds the surface of `capsule` in slot `slot`, all on `segment`.
     pub fn cover(&mut self, slot: &str, segment: SegmentId, capsule: &Capsule) {
         const AROUND: u32 = 20;

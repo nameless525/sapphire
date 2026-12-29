@@ -254,9 +254,9 @@ pub enum FitSource {
 )]
 #[rkyv(derive(Debug))]
 pub struct BodyMeasures {
-    /// From the lowest of its skin to the crown.
+    /// From its soles to its crown.
     pub stature: f32,
-    /// Of the hip sockets' middle.
+    /// Of the hip sockets' middle, over its soles.
     pub hip_height: f32,
     /// Front to back.
     pub chest_depth: f32,

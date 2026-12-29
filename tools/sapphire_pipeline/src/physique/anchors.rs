@@ -379,13 +379,9 @@ mod tests {
     /// On a body made of capsules every anchor is on the skin, faces out of it, and mirrors its other side.
     #[test]
     fn every_anchor_lands_on_the_skin_and_mirrors_its_pair() {
-        let figure = figure();
-        let choice = crate::physique::skin::Choice::default();
-        let skin = Skin::new(&figure.mesh, &figure.body, &figure.rest, &choice);
-        let capsules = crate::physique::fit::fit(&figure.body, &skin, true, &[None; PROXIES]);
-        let places = place(&figure.body, &skin, &capsules, true);
-        assert_eq!(places.len(), ANCHORS.len());
-        for (name, place) in ANCHORS.iter().zip(&places) {
+        let made = figure().make(&[], &[]);
+        assert_eq!(made.places.len(), ANCHORS.len());
+        for (name, place) in ANCHORS.iter().zip(&made.places) {
             assert_eq!(place.found, Found::Aimed, "{name}");
             // Its own skin's sagitta: the figure's balls have twenty sides.
             assert!(place.offset.abs() < 0.01, "{name} is {} off its capsule", place.offset);
@@ -396,13 +392,13 @@ mod tests {
             assert!((0.008..=0.06).contains(&place.radius), "{name}");
         }
         for (left, name) in ANCHORS.iter().enumerate().filter(|(_, name)| name.ends_with("_l")) {
-            let [one, other] = [places[left], places[left + 1]];
+            let [one, other] = [made.places[left], made.places[left + 1]];
             assert_eq!(ANCHORS[left + 1], name.replace("_l", "_r"));
             assert_eq!(other.proxy, one.proxy.mirror(), "{name}");
             assert!((mirror(one.point, 0.0) - other.point).length() < 1e-9 && one.point.x > 0.0, "{name}");
             assert!(one.apart < 0.01, "{name} lay {} apart", one.apart);
         }
-        let place = |name: &str| places[usize::from(anchor_named(name).expect("known"))];
+        let place = |name: &str| made.places[usize::from(anchor_named(name).expect("known"))];
         let faces = |name: &str, way: DVec3| assert!(place(name).normal.dot(way) > 0.8, "{name}");
         for (name, way) in [
             ("crown", DVec3::Y),

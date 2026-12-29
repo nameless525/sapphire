@@ -71,6 +71,12 @@ impl Body {
         if parents.len() != usize::from(profile.joint_count) || rest.len() != parents.len() {
             return other(format!("it has {} joints, not {}", parents.len(), profile.joint_count));
         }
+        // On the paths the profile says who is whose parent. Off them only the skeleton does.
+        for (joint, parent) in parents.iter().enumerate() {
+            if parent.is_some_and(|parent| usize::from(parent) >= joint) {
+                return other(format!("joint {joint} comes before its parent"));
+            }
+        }
 
         let still = Ride { on: SegmentId::Pelvis, joint: 0, offset: Frame::IDENTITY };
         let mut rides = [still; SegmentId::COUNT];
@@ -267,7 +273,8 @@ impl Body {
 }
 
 /// Which segment each joint of a skeleton goes with ([`Body::segment_of_joint`]), where `moving` gives the joint a
-/// segment has of its own. For the cook, which has to know before there is a body.
+/// segment has of its own. For the cook, which has to know before there is a body. A joint comes after its parent, as
+/// in every skeleton.
 #[must_use]
 pub fn segments_by_joint(
     moving: impl Fn(SegmentId) -> Option<u16>,
@@ -358,6 +365,17 @@ mod tests {
         moved.segments[thigh].binding = profile.segments[shin].binding;
         moved.segments[shin].binding = profile.segments[thigh].binding;
         refused(moved, RIG, joints, "path");
+        // A hair's joint, which is on no segment's path, before the one it hangs from, and one that hangs from none.
+        let (mut loose, mut rest) = (parents.clone(), rest.clone());
+        loose.extend([Some(0), Some(0)]);
+        rest.extend(pose(2, 0));
+        let hairy = Physique { joint_count: loose.len() as u16, ..profile.clone() };
+        assert!(Body::new(hairy.clone(), RIG, Joints { parents: &loose, rest: &rest }).is_ok());
+        let last = loose.len() as u16 - 1;
+        for parent in [last, last + 1, u16::MAX] {
+            loose[usize::from(last) - 1] = Some(parent);
+            refused(hairy.clone(), RIG, Joints { parents: &loose, rest: &rest }, "before its parent");
+        }
         // A record that no reader of its bytes would have passed is no body either.
         let mut cut = profile;
         cut.proxies.pop();

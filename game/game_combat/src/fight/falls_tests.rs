@@ -51,7 +51,7 @@ fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
 pub(super) fn stock(scene: &mut Staged) {
     let arena = scene.show.arena.as_ref().expect("built");
     let ground = arena.ground();
-    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").player.pose().clone();
+    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").played().pose().clone();
     scene.show.falls.hold(ragdoll_cap(scene.scene.motion_tier()) as usize, None);
     scene.show.falls.stock(0, Some((test_mold(pose), ground)), None).expect("a valid ragdoll");
 }
@@ -133,7 +133,7 @@ fn a_kind_keeps_the_falls_there_is_room_for() {
     let (mut scene, _, _) = crowd_on(TierId::MobileLow, &table, "crowd-15");
     let arena = scene.show.arena.as_ref().expect("built");
     let ground = arena.ground();
-    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").player.pose().clone();
+    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").played().pose().clone();
     let mold = || Some((test_mold(pose.clone()), Arc::clone(&ground)));
 
     // Every world there is, then two given back.
@@ -324,7 +324,7 @@ fn a_fall_come_to_rest_lies_there_and_frees_its_slot_for_the_next() {
     // Lying, its pose is the ragdoll's last: a frame more writes nothing to it.
     let entity = arena.entity(lies);
     let pose = |scene: &Staged| {
-        scene.world().get::<GraphDriver>(entity).expect("posed").player.pose().model().to_vec()
+        scene.world().get::<GraphDriver>(entity).expect("posed").played().pose().model().to_vec()
     };
     let before = pose(&scene);
     sim.step(&TickActions::NEUTRAL);
@@ -484,7 +484,7 @@ fn pose_bits(scene: &Staged, index: usize) -> Vec<[u32; 10]> {
     let arena = scene.show.arena.as_ref().expect("built");
     let driver = scene.world().get::<GraphDriver>(arena.entity(index)).expect("posed");
     driver
-        .player
+        .played()
         .pose()
         .locals()
         .iter()

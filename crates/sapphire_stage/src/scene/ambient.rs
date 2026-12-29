@@ -59,11 +59,11 @@ use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient};
 
 use super::{Figure, LOG_TARGET, Scene};
-use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation};
+use crate::anim_graph::ClipTable;
 use crate::anim_levels::{AnimLevels, AnimPace, LevelClock, LevelView, anim_levels};
-use crate::bodies::Drawn;
+use crate::bodies::{Drawn, GraphDriver, GraphEvaluation, RenderPose};
 use crate::content::{Content, MeshCopyRead, SourceRevision};
-use crate::extract::{RenderMesh, RenderPose, RenderTransform};
+use crate::extract::{RenderMesh, RenderTransform};
 use crate::lookdev::FigureJoints;
 
 /// How many people a frame poses before it hands them to jobs, as a fight's frame does (M5 C1).
@@ -496,7 +496,7 @@ impl Cast {
                 binding: Arc::new(binding),
                 pose,
                 joints,
-                render: RenderPose { palette, morph_weights: Vec::new() },
+                render: RenderPose::new(palette, Vec::new()),
                 figure,
             });
         }
@@ -1196,7 +1196,7 @@ impl Scene {
             person.person.posed = true;
             let evaluation = GraphEvaluation {
                 driver: person.driver,
-                drawn: Drawn { render: person.render, figure: person.figure, rig: person.rig },
+                drawn: Drawn::new(person.render, person.figure, person.rig),
                 input,
                 world_from_model: Affine3A::from_mat4(transform),
                 place: transform,
@@ -1224,7 +1224,7 @@ impl Scene {
         for job in work.drain(..) {
             if job.evaluation.evaluated {
                 stats.evaluated += 1;
-                stats.joints += job.evaluation.driver.player.pose().joint_count() as u32;
+                stats.joints += job.evaluation.driver.played().pose().joint_count() as u32;
             }
         }
         crowd.gathered = reuse_list(gathered);

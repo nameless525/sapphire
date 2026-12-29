@@ -6878,7 +6878,8 @@ pub(crate) mod tests {
     use sapphire_rhi::{GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
     use super::*;
-    use crate::anim_graph::{GraphDriver, GraphScript, GraphShow};
+    use crate::anim_graph::{GraphScript, GraphShow};
+    use crate::bodies::GraphDriver;
     use crate::lookdev::Shot;
     use crate::scene::{LookDev, Scene};
     use crate::studio::StudioLayout;
@@ -7437,7 +7438,8 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn a_model_shares_the_mesh_but_samples_its_own_clip_and_expression() {
-        use crate::extract::{RenderMesh, RenderPose};
+        use crate::bodies::RenderPose;
+        use crate::extract::RenderMesh;
         use crate::lookdev::model::{self, Model};
         use sapphire_assets::rig::ExpressionPreset;
 
@@ -7447,20 +7449,20 @@ pub(crate) mod tests {
         let request = Model { mesh: MESH, clip: Some(SWING), tick: 9, face: None };
         let clip = model::hold(&mut stage.content, &mut stage.renderer, &stage.gpu, request).unwrap();
         assert_eq!(Some(clip.mesh), stage.content.mesh_on_renderer(MESH));
-        assert!((clip.pose.morph_weights[0] - 0.3).abs() < 1e-4);
-        assert_eq!(clip.pose.morph_weights[1], 0.0);
+        assert!((clip.pose.morph_weights()[0] - 0.3).abs() < 1e-4);
+        assert_eq!(clip.pose.morph_weights()[1], 0.0);
         assert!(clip.figure.face.angle_between(Quat::from_rotation_y(0.3)) < 0.001);
         let request = Model { face: Some(ExpressionPreset::Happy), ..request };
         let happy = model::hold(&mut stage.content, &mut stage.renderer, &stage.gpu, request).unwrap();
-        assert_eq!(happy.pose.morph_weights, [clip.pose.morph_weights[0], 1.0]);
+        assert_eq!(happy.pose.morph_weights(), [clip.pose.morph_weights()[0], 1.0]);
         assert_eq!(happy.figure.binds.slots().len(), 1);
-        assert_eq!(happy.pose.palette, clip.pose.palette);
+        assert_eq!(happy.pose.palette(), clip.pose.palette());
         model::spawn(&mut stage.scene, happy);
         let entity = stage.scene.preview_models[0];
         stage.source.insert(PACK, model_pack(0.25));
         assert_eq!(stage.content.remount(PACK).unwrap().changed, 1);
         stage.frames_until(|stage| {
-            stage.scene.world().get::<RenderPose>(entity).unwrap().morph_weights[1] == 0.25
+            stage.scene.world().get::<RenderPose>(entity).unwrap().morph_weights()[1] == 0.25
         });
         let fresh = model::hold(&mut stage.content, &mut stage.renderer, &stage.gpu, request).unwrap();
         assert_eq!(stage.scene.world().get::<RenderPose>(entity), Some(&fresh.pose));
@@ -7893,7 +7895,7 @@ pub(crate) mod tests {
         let driver = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
         assert!(driver.has_springs(), "the first kind has springs");
         let ground = Arc::new(crate::ik::IkGround::Flat.world());
-        let ik = stage.scene.ik_on(ground, None, &stage.content, driver.player.pose()).expect("IK");
+        let ik = stage.scene.ik_on(ground, None, &stage.content, driver.pose_to_fit()).expect("IK");
         stage.scene.play_graph(driver.with_ik(ik), GraphShow::new(GraphScript::Stand));
         stage.frame_on_character();
         let swung = |stage: &mut Stage, frames: usize| {
@@ -8623,7 +8625,7 @@ pub(crate) mod tests {
             stage.frame();
             let (_, character, part) = drawn(&stage);
             let world = stage.scene.world();
-            let player = world.get::<crate::animate::ClipPlayer>(stage.scene.character()).expect("playing");
+            let player = world.get::<crate::bodies::ClipPlayer>(stage.scene.character()).expect("playing");
             let posed = player.joint(joint).expect("the joint");
             let root = player.joint(0).expect("the root");
             assert!(posed.abs_diff_eq(root * Mat4::from_translation(Vec3::X * 0.2), 1e-5), "its own joint");
@@ -8824,7 +8826,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn animation_reload_publishes_matching_joint_and_morph_buffers() {
-        use crate::extract::RenderPose;
+        use crate::bodies::RenderPose;
         for graph in [false, true] {
             for (extra, morphs) in [(1, 0), (0, 1)] {
                 let mut stage = Stage::new();
@@ -8867,17 +8869,21 @@ pub(crate) mod tests {
                 let entity = stage.scene.character();
                 let mut previous =
                     stage.scene.world().get::<RenderPose>(entity).expect("render pose").clone();
-                assert_eq!((previous.palette.len(), previous.morph_weights.len()), (joints, morphs));
+                assert_eq!((previous.palette().len(), previous.morph_weights().len()), (joints, morphs));
                 for _ in 0..4 {
                     let stats = stage.frame();
                     assert_eq!(stats.ignored_poses, 0);
                     assert_eq!(stats.palette_bytes as usize, joints * 48);
                     assert_eq!(stage.scene.anim_stats().evaluated, 1);
                     let pose = stage.scene.world().get::<RenderPose>(entity).expect("render pose");
-                    assert_ne!(pose.palette, previous.palette, "the clip continues moving after reload");
-                    assert_eq!(pose.morph_weights.len(), morphs);
+                    assert_ne!(pose.palette(), previous.palette(), "the clip continues moving after reload");
+                    assert_eq!(pose.morph_weights().len(), morphs);
                     if morphs > 0 {
-                        assert_ne!(pose.morph_weights, previous.morph_weights, "morph motion continues too");
+                        assert_ne!(
+                            pose.morph_weights(),
+                            previous.morph_weights(),
+                            "morph motion continues too"
+                        );
                     }
                     previous = pose.clone();
                     let figure = stage.scene.world().get::<scene::Figure>(entity).expect("figure");
@@ -8895,7 +8901,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn incomplete_animation_reload_keeps_the_published_pose_and_figure() {
-        use crate::extract::RenderPose;
+        use crate::bodies::RenderPose;
         for graph in [false, true] {
             let mut stage = Stage::new();
             if graph {
@@ -8948,7 +8954,7 @@ pub(crate) mod tests {
                 stage
                     .scene
                     .world()
-                    .get::<crate::animate::ClipPlayer>(entity)
+                    .get::<crate::bodies::ClipPlayer>(entity)
                     .expect("driver")
                     .pose()
                     .joint_count()
@@ -9841,7 +9847,7 @@ pub(crate) mod tests {
         let profile = sapphire_anim::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
         let ground = Arc::new(crate::ragdolls::RagdollBed::Floor.world());
         let fall =
-            crate::ragdolls::RagdollDriver::new(&profile, driver.player.pose(), ground).expect("valid");
+            crate::ragdolls::RagdollDriver::new(&profile, driver.pose_to_fit(), ground).expect("valid");
         stage.scene.play_graph(driver, GraphShow::new(GraphScript::Defeat));
         stage.scene.fall_on_defeat(fall);
         stage.frame();
@@ -10165,7 +10171,7 @@ pub(crate) mod tests {
             let input = GraphInput { ticks: 5.0, ..GraphInput::default() };
             let before_revision = cpu.content.character_clips().version();
             assert!(driver.pose_frame(&input, &cpu.content.character_clips(), Mat4::IDENTITY));
-            let before = driver.player.pose().model()[1].translation.x;
+            let before = driver.played().pose().model()[1].translation.x;
             cpu.remount(4.0);
             cpu.content.graphs[0].1.clips.retain(|(id, _)| *id == SWING);
             assert_eq!(cpu.content.server.generation(&cpu.content.graphs[0].1.clips[0].1), 2);
@@ -10183,7 +10189,7 @@ pub(crate) mod tests {
                 ));
             }
             assert!(
-                driver.player.pose().model()[1].translation.x > before + 0.5,
+                driver.played().pose().model()[1].translation.x > before + 0.5,
                 "forward frames must sample the changed clip through the same driver"
             );
         }

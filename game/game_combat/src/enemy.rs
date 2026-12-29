@@ -43,7 +43,7 @@ use sapphire_physics::PhysicsWorld;
 use sapphire_render::{FaceExpression, MeshHandle};
 
 use sapphire_stage::RenderPose;
-use sapphire_stage::anim_graph::GraphDriver;
+use sapphire_stage::bodies::GraphDriver;
 use sapphire_stage::ik::{IkControls, IkDriver};
 use sapphire_stage::lookdev::{FigureJoints, FigureShape};
 use sapphire_stage::pose::{self, RigJoints};
@@ -289,7 +289,7 @@ pub(crate) fn held(skin: &Skin, skeleton: &ArchivedSkeleton, look: &Look) -> Res
     let grip = hand_slot.map(|hand| Grip { hand, at: Mat4::from(pose.model()[hand]) });
     let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];
     pose.write_palette(&mut palette);
-    let pose = RenderPose { palette, morph_weights: Vec::new() };
+    let pose = RenderPose::new(palette, Vec::new());
     Ok(Held { pose, figure, grip, sizes: look.sizes(), breathes: look.breathes })
 }
 
@@ -465,7 +465,7 @@ mod tests {
         let skeleton = sapphire_anim::Skeleton::read(&bytes).expect("a valid skeleton");
         let held =
             held(&skin_over(skeleton.len()), skeleton, &Look::warrior()).expect("every joint is there");
-        assert_eq!(held.pose.palette.len(), skeleton.len());
+        assert_eq!(held.pose.palette().len(), skeleton.len());
         assert_eq!(held.figure.feet.y, 0.0);
         assert!(held.figure.head.y > 0.0);
         // The blade's figure names the warrior's head from the blade's own space.

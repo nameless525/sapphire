@@ -79,9 +79,10 @@ use crate::enemy::{self, EnemyMeshes, Look};
 use crate::playable::{self, PartyKinds};
 #[cfg(feature = "dev")]
 use sapphire_gameplay::replay::document_file_name;
-use sapphire_stage::anim_graph::{ClipTable, FixedBodyRenderer, GraphDriver};
+use sapphire_stage::anim_graph::ClipTable;
 use sapphire_stage::animate::{SpringKey, SpringRole};
 use sapphire_stage::audio::{CueSounds, Heard, Said};
+use sapphire_stage::bodies::{FixedBodyRenderer, GraphDriver};
 use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::{FrameLaps, HeldWeapon, PlayableLook, StageDesc, lookdev, vfx};
 use sapphire_stage::{RenderMesh, RenderPose, RenderTransform};
@@ -2268,7 +2269,7 @@ impl FightShow {
                 continue;
             }
             if let Some(mut playing) = world.get_mut::<GraphDriver>(warrior.body) {
-                playing.player.replace(Arc::clone(binding));
+                playing.replace_graph(Arc::clone(binding));
             }
         }
     }
@@ -3082,7 +3083,7 @@ impl Fight {
         if let Some(arena) = &self.show.arena {
             for fighter in 0..arena.fighter_count() {
                 if let Some(mut driver) = scene.world_mut().get_mut::<GraphDriver>(arena.entity(fighter)) {
-                    driver.player.pose_mut().clear_body_presentation();
+                    driver.leave_solved_body();
                 }
             }
         }
@@ -3466,7 +3467,7 @@ impl Fight {
                 let player = lookdev::graph_driver_fitted(content, kind, stand.fit.take())
                     .map_err(AppInitError::msg)?;
                 let solver = scene
-                    .ik_on(world.clone(), None, content, player.player.pose())
+                    .ik_on(world.clone(), None, content, player.pose_to_fit())
                     .map_err(AppInitError::msg)?;
                 let enemy = show.enemy_driver(content, world)?;
                 show.play_fighters(scene, player.with_ik(solver), enemy);

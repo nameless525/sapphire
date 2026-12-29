@@ -19,7 +19,7 @@ use sapphire_vfx::VfxBudget;
 use super::*;
 use crate::arena::{ArenaGround, ArenaShot};
 use crate::timeline;
-use sapphire_stage::animate::ClipPlayer;
+use sapphire_stage::bodies::ClipPlayer;
 use sapphire_stage::lookdev::{self, FigureJoints, Shot, TownMeshes};
 use sapphire_stage::scene::{Figure, LookDev};
 use sapphire_stage::turntable::Turntable;
@@ -262,7 +262,7 @@ struct Drawn {
 /// The look-dev stage holding the character still.
 fn stage() -> Staged {
     let mut scene = Staged::of(Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false));
-    let pose = RenderPose { palette: vec![Affine3A::IDENTITY; 5], morph_weights: vec![0.25, 0.0] };
+    let pose = RenderPose::new(vec![Affine3A::IDENTITY; 5], vec![0.25, 0.0]);
     let figure = Figure {
         head: Vec3::new(0.0, 1.6, 0.0),
         feet: Vec3::ZERO,
@@ -328,7 +328,7 @@ pub(super) fn fighting_on(
     use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 
     let mut scene = Staged::of(Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false));
-    let pose = RenderPose { palette: vec![Affine3A::IDENTITY; 5], morph_weights: vec![0.25, 0.0] };
+    let pose = RenderPose::new(vec![Affine3A::IDENTITY; 5], vec![0.25, 0.0]);
     let figure = Figure { head: Vec3::new(0.0, 1.6, 0.0), ..Figure::MANNEQUIN };
     let town = TownMeshes {
         plants: [MeshHandle::from_raw(2); lookdev::Plant::ALL.len()],
@@ -397,7 +397,7 @@ fn a_frame_between_fixed_runs_holds_the_last_pose_and_releases_slow_motion() {
             .as_ref()
             .unwrap()
             .fighters()
-            .map(|(entity, _)| scene.world().get::<RenderPose>(entity).unwrap().palette.clone())
+            .map(|(entity, _)| scene.world().get::<RenderPose>(entity).unwrap().palette().to_vec())
             .collect::<Vec<_>>()
     };
     let before = poses(&scene, &fight.show);
@@ -813,7 +813,7 @@ fn a_graphs_hand_says_nothing_until_it_has_a_pose() {
     sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
     scene.follow_simulation(&sim, &cast);
     scene.animate_fighters(&table, &table, 1.0);
-    let held = scene.world().get::<GraphDriver>(character).expect("on").player.pose().model()[1];
+    let held = scene.world().get::<GraphDriver>(character).expect("on").played().pose().model()[1];
     assert_eq!(hand(&scene), Some(Mat4::from(held)));
 }
 
@@ -856,7 +856,7 @@ fn both_fighters_play_their_graphs_and_the_blade_stays_in_hand() {
     let (mut scene, mut sim, cast) = fighting(&table);
     let (warrior, blade) = pair(&scene.show.warriors[0]);
     let palette =
-        |scene: &Staged, entity| scene.world().get::<RenderPose>(entity).expect("posed").palette.clone();
+        |scene: &Staged, entity| scene.world().get::<RenderPose>(entity).expect("posed").palette().to_vec();
     let held = palette(&scene, warrior);
 
     scene.animate_fighters(&table, &table, 1.0);
@@ -877,7 +877,7 @@ fn both_fighters_play_their_graphs_and_the_blade_stays_in_hand() {
     let world = scene.world();
     let drawn = |entity| world.get::<RenderTransform>(entity).expect("placed").0;
     let driver = world.get::<GraphDriver>(warrior).expect("playing");
-    let hand = Mat4::from(driver.player.pose().model()[2]);
+    let hand = Mat4::from(driver.played().pose().model()[2]);
     let expected = drawn(warrior) * hand;
     assert!(drawn(blade).abs_diff_eq(expected, 1e-5), "{} against {expected}", drawn(blade));
 
@@ -981,7 +981,7 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
     let refused = override_among(WARRIOR, ENEMY_GRAPH, Some(("speed", 3.0)), &posed, stage)
         .expect_err("presentation's");
     assert!(refused.contains("the fixed step poses"), "{refused}");
-    let held = scene.world().get::<GraphDriver>(warrior).expect("playing").player.overrides().count();
+    let held = scene.world().get::<GraphDriver>(warrior).expect("playing").played().overrides().count();
     assert_eq!(held, 0, "it keeps none");
 }
 
@@ -1071,7 +1071,7 @@ pub(super) fn arena_stage(shot: ArenaShot) -> (Staged, Figure) {
         mountains: [plain; lookdev::MOUNTAINS.len()],
     };
     let figure = Figure { head: Vec3::new(0.0, 1.45, 0.0), ..Figure::MANNEQUIN };
-    let pose = RenderPose { palette: vec![Default::default(); 2], morph_weights: vec![] };
+    let pose = RenderPose::new(vec![Default::default(); 2], vec![]);
     let look = LookDev { town, fog_cards: None, pose, figure };
     let cooked = sapphire_gameplay::arena::cooked_colliders().expect("it cooks");
     let set = ColliderSet::read(&cooked).expect("it reads");
@@ -1080,7 +1080,7 @@ pub(super) fn arena_stage(shot: ArenaShot) -> (Staged, Figure) {
     let enemy = EnemyMeshes { warrior: MeshHandle::from_raw(2), blade: Some(MeshHandle::from_raw(3)) };
     let blade_in_model = Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0));
     let held = enemy::Held {
-        pose: RenderPose { palette: vec![Default::default(); 2], morph_weights: vec![] },
+        pose: RenderPose::new(vec![Default::default(); 2], vec![]),
         figure: Figure { head: Vec3::new(0.0, 2.2, 0.0), ..Figure::MANNEQUIN },
         grip: Some(enemy::Grip { hand: 0, at: blade_in_model }),
         sizes: Look::warrior().sizes(),
@@ -1695,7 +1695,7 @@ fn the_enemy_stands_beside_the_character_in_a_shape_of_its_own() {
         plants: [MeshHandle::from_raw(2); 8],
         mountains: [MeshHandle::from_raw(3); lookdev::MOUNTAINS.len()],
     };
-    let pose = RenderPose { palette: vec![Affine3A::IDENTITY; 2], morph_weights: Vec::new() };
+    let pose = RenderPose::new(vec![Affine3A::IDENTITY; 2], Vec::new());
     scene.spawn_look_dev(Shot::Enemy, LookDev { town, fog_cards: None, pose: pose.clone(), figure });
     let warrior_figure = Figure {
         head: Vec3::new(0.0, 2.0, 0.0),
@@ -2167,7 +2167,7 @@ fn ward_stage() -> Staged {
     let mut scene = Staged::of(Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false));
     let enemy = EnemyMeshes { warrior: MeshHandle::from_raw(2), blade: Some(MeshHandle::from_raw(3)) };
     let held = enemy::Held {
-        pose: RenderPose { palette: vec![Default::default(); 2], morph_weights: vec![] },
+        pose: RenderPose::new(vec![Default::default(); 2], vec![]),
         figure: Figure { head: Vec3::new(0.0, 2.2, 0.0), ..Figure::MANNEQUIN },
         grip: Some(enemy::Grip { hand: 0, at: Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)) }),
         sizes: Look::warrior().sizes(),
@@ -2592,7 +2592,7 @@ fn a_timelines_face_lane_reaches_the_players_face_and_a_body_clip_is_refused() {
         let clip = cue.expect("the hero's track").face_clip.expect("a span the whole while");
         let refused = scene.anim_stats().face_clips_refused;
         let pose =
-            scene.world().get::<GraphDriver>(character).expect("playing").player.pose().weights().to_vec();
+            scene.world().get::<GraphDriver>(character).expect("playing").played().pose().weights().to_vec();
         let weights = drawn(&mut scene, 1.0, id).weights;
         scene.end_frame();
         if clip.clip == Name::new("wince") {
@@ -2670,7 +2670,7 @@ fn photo_modes_face_holds_lets_go_and_ends_through_the_fight() {
     let posed = |scene: &mut Staged| {
         scene.animate_fighters(&table, &table, 1.0);
         let pose =
-            scene.world().get::<GraphDriver>(character).expect("playing").player.pose().weights().to_vec();
+            scene.world().get::<GraphDriver>(character).expect("playing").played().pose().weights().to_vec();
         let weights = drawn(scene, 1.0, id).weights.expect("a face");
         scene.end_frame();
         (pose, weights)
@@ -2902,7 +2902,7 @@ fn a_run_started_over_arrives_in_its_zones_weather() {
 /// (`NearFade::With`) and never breathes either way, so it needs none.
 #[test]
 fn a_kind_that_doesnt_breathe_stands_breathless() {
-    let pose = RenderPose { palette: vec![Affine3A::IDENTITY; 5], morph_weights: vec![0.25, 0.0] };
+    let pose = RenderPose::new(vec![Affine3A::IDENTITY; 5], vec![0.25, 0.0]);
     let figure = Figure { head: Vec3::new(0.0, 1.6, 0.0), ..Figure::MANNEQUIN };
     let sizes = Look::warrior().sizes();
     let grip = Some(enemy::Grip { hand: 2, at: Mat4::IDENTITY });

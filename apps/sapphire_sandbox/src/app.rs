@@ -338,7 +338,7 @@ impl App for SandboxApp {
                 let mut driver = lookdev::graph_driver(&content, playable.kind).map_err(AppInitError::msg)?;
                 if let (Some(ik), Some(block)) = (&options.ik, renderer.ik_block) {
                     let solver = scene
-                        .start_ik(ik, block, &content, driver.player.pose())
+                        .start_ik(ik, block, &content, driver.pose_to_fit())
                         .map_err(AppInitError::msg)?;
                     driver = driver.with_ik(solver);
                 }
@@ -347,7 +347,7 @@ impl App for SandboxApp {
                 let fall = match (bed, renderer.ik_block) {
                     (Some(bed), Some(block)) => Some(
                         scene
-                            .start_ragdoll_drop(bed, block, &content, driver.player.pose())
+                            .start_ragdoll_drop(bed, block, &content, driver.pose_to_fit())
                             .map_err(AppInitError::msg)?,
                     ),
                     _ => None,
@@ -430,7 +430,7 @@ impl App for SandboxApp {
                 show.fight.show.load_enemy_graph(&mut content, &mut renderer.renderer, &device.gpu)?;
                 let player = lookdev::graph_driver(&content, playable.kind).map_err(AppInitError::msg)?;
                 let solver = scene
-                    .ik_on(world.clone(), None, &content, player.player.pose())
+                    .ik_on(world.clone(), None, &content, player.pose_to_fit())
                     .map_err(AppInitError::msg)?;
                 let enemy = show.fight.show.enemy_driver(&content, world)?;
                 show.fight.show.set_defeat_burst(&options.defeat_burst);

@@ -5689,7 +5689,7 @@ fn a_crowd_poses_its_recooked_cast() {
     let joints = |walk: &mut Walk| {
         let world = walk.scene.ecs.world_mut();
         let mut people = world.query::<(&AmbientPerson, &RenderPose)>();
-        people.iter(world).map(|(_, pose)| pose.palette.len()).collect::<Vec<_>>()
+        people.iter(world).map(|(_, pose)| pose.palette().len()).collect::<Vec<_>>()
     };
     let source = Arc::new(MemoryPackSource::new());
     let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(0)], no_limits());

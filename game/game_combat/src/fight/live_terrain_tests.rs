@@ -101,7 +101,7 @@ fn replacing_the_ground_reaches_a_hidden_spare_and_the_next_warrior_before_eithe
     let ground = destination.share();
     let stock = &mut show.stocks[0];
     let driver = stock.driver.take().expect("stock");
-    let ik = ik_on(driver.player.pose(), &old);
+    let ik = ik_on(driver.pose_to_fit(), &old);
     stock.driver = Some(driver.with_ik(ik));
     let spare = stand_warrior(scene.world_mut(), stock, 0);
     undraw(scene.world_mut(), spare);
@@ -137,7 +137,7 @@ fn a_push_hands_the_arenas_new_world_to_everything_that_read_the_old() {
     let before = Arc::strong_count(&old);
     let enemy = show.arena.as_ref().expect("built").entity(1);
     let posed = scene.world_mut().entity_mut(enemy).take::<GraphDriver>().expect("posed");
-    let pose = posed.player.pose().clone();
+    let pose = posed.played().pose().clone();
     scene.world_mut().entity_mut(enemy).insert(posed.with_ik(ik_on(&pose, &old)));
     let stocked = show.stocks[0].driver.take().expect("a stocked driver");
     show.stocks[0].driver = Some(stocked.with_ik(ik_on(&pose, &old)));

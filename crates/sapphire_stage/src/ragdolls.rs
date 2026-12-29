@@ -15,7 +15,7 @@
 //!   or whose pose went to NaN, is ended: its slot goes back, the clip has the pose again at once, and
 //!   it is counted ([`RagdollSlots::take_lost`]).
 //! - **Under a graph (M6 A11),** [`RagdollDriver::frame_posed`] is the same frame for a character a graph
-//!   poses ([`GraphEvaluation::with_ragdoll`](crate::anim_graph::GraphEvaluation::with_ragdoll)): the drop
+//!   poses ([`GraphEvaluation::with_ragdoll`](crate::bodies::GraphEvaluation::with_ragdoll)): the drop
 //!   starts from this frame's graph pose and the last one ([`RagdollDriver::keep_before`]) and where the
 //!   character stood when it was last evaluated, and the graph poses nothing while the ragdoll holds it. A
 //!   slot is taken on the frame's thread before any job runs ([`RagdollDriver::take_slot`]), so a job steps

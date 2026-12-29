@@ -3,19 +3,16 @@
 use std::time::Duration;
 
 use sapphire_anim::{CharacterPose, FaceLayer, SpringBones, SpringFrame, SpringPace, SpringWork};
-use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Mat4, Vec3};
 use sapphire_time::Stopwatch;
-use sapphire_world::light_rig::CharacterLightRig;
 
-use crate::extract::RenderPose;
+use super::drawn::Drawn;
 use crate::ik::IkDriver;
 use crate::lookdev::FigureJoints;
-use crate::scene::Figure;
 
 /// What a source did to a character's pose this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PoseChange {
+pub(super) enum PoseChange {
     /// Nothing: the pose is the last frame's, springs and all.
     None,
     /// Its joints moved. The rig's constraints and the model pose are still to follow them.
@@ -28,67 +25,47 @@ pub(crate) enum PoseChange {
 /// What one source says of a character's frame, for [`finish()`]: only what differs between sources and can't be
 /// read off the character itself. Plain values, so it can be kept while the pose is borrowed elsewhere.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct FinishInput {
-    pub(crate) pose: PoseChange,
+pub(super) struct FinishInput {
+    pub(super) pose: PoseChange,
     /// Where its springs' motion is measured from. Where it's drawn, except on a treadmill, where hair must feel
     /// the distance run.
-    pub(crate) springs_root: Affine3A,
+    pub(super) springs_root: Affine3A,
     /// Its springs' clock, in ticks. Its owner's, except for a body let go after an impact, whose springs
     /// catch up over the release.
-    pub(crate) springs_ticks: f64,
+    pub(super) springs_ticks: f64,
     /// Whether its springs run this frame. Each pass shares the frame's spring work out in turns, so a source
     /// asks its own view, once a frame.
-    pub(crate) springs_run: bool,
+    pub(super) springs_run: bool,
     /// The air its springs lean into: zero while they don't run.
-    pub(crate) wind: Vec3,
+    pub(super) wind: Vec3,
     /// Where the ground sees it stand, if its springs lie on that ground: `None` in the air, where the view lays
     /// springs on no floor, and for a cut-in's stand.
-    pub(crate) floor: Option<Mat4>,
+    pub(super) floor: Option<Mat4>,
     /// Whether hair is kept off the torso as the head comes down to the ground: a grounded fighter's fall. A
     /// clip and a cut-in's stand don't ask for it.
-    pub(crate) torso_contact: bool,
+    pub(super) torso_contact: bool,
 }
 
 /// The parts of a character that [`finish()`] works on, lent by whichever component holds its pose.
-pub(crate) struct BodyParts<'a> {
-    pub(crate) pose: &'a mut CharacterPose,
-    pub(crate) joints: &'a FigureJoints,
-    pub(crate) springs: Option<&'a mut SpringBones>,
+pub(super) struct BodyParts<'a> {
+    pub(super) pose: &'a mut CharacterPose,
+    pub(super) joints: &'a FigureJoints,
+    pub(super) springs: Option<&'a mut SpringBones>,
     /// Finds the ground its springs lie on. Without it they have no floor.
-    pub(crate) ik: Option<&'a IkDriver>,
+    pub(super) ik: Option<&'a IkDriver>,
     /// Drawn over the pose's morphs, on a clock of its own. A clip's character has none.
-    pub(crate) face: Option<&'a mut FaceLayer>,
-}
-
-/// What a character is drawn with. Extraction watches the pose for changes, so [`finish()`] borrows it mutably
-/// only when it has something to write.
-pub struct Drawn<'a> {
-    pub(crate) render: Mut<'a, RenderPose>,
-    pub(crate) figure: Mut<'a, Figure>,
-    pub(crate) rig: Mut<'a, CharacterLightRig>,
-}
-
-impl<'a> Drawn<'a> {
-    /// One character's components.
-    #[must_use]
-    pub fn new(
-        render: Mut<'a, RenderPose>,
-        figure: Mut<'a, Figure>,
-        rig: Mut<'a, CharacterLightRig>,
-    ) -> Self {
-        Self { render, figure, rig }
-    }
+    pub(super) face: Option<&'a mut FaceLayer>,
 }
 
 /// What a character's springs did in [`finish()`], for the frame's statistics.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct FinishWork {
-    pub(crate) springs: SpringWork,
-    pub(crate) spring_time: Duration,
+pub(super) struct FinishWork {
+    pub(super) springs: SpringWork,
+    pub(super) spring_time: Duration,
 }
 
 /// Turns a character's final pose into what's drawn of it. Allocates nothing.
-pub(crate) fn finish(body: BodyParts<'_>, drawn: &mut Drawn<'_>, input: &FinishInput) -> FinishWork {
+pub(super) fn finish(body: BodyParts<'_>, drawn: &mut Drawn<'_>, input: &FinishInput) -> FinishWork {
     let BodyParts { pose, joints, springs, ik, mut face } = body;
     if input.pose == PoseChange::Joints {
         pose.finish();
@@ -110,14 +87,14 @@ pub(crate) fn finish(body: BodyParts<'_>, drawn: &mut Drawn<'_>, input: &FinishI
     // A face that moved on its own clock changes the morphs of a pose that stands still.
     let wrote_pose = posed || work.springs.wrote_pose;
     if wrote_pose || face_moved {
-        let render = &mut *drawn.render;
+        let (palette, morph_weights) = drawn.render.parts_mut();
         if wrote_pose {
-            pose.write_palette(&mut render.palette);
+            pose.write_palette(palette);
         }
         // The face goes over what's drawn, never into the pose: a fighter's weights are the simulation's.
-        render.morph_weights.copy_from_slice(pose.weights());
+        morph_weights.copy_from_slice(pose.weights());
         if let Some(face) = &face {
-            face.apply(&mut render.morph_weights);
+            face.apply(morph_weights);
         }
     }
     work
@@ -155,8 +132,12 @@ fn run_springs(
 mod tests {
     use sapphire_anim::Skeleton;
     use sapphire_assets::skeleton::{Joint, JointTransform};
+    use sapphire_ecs::prelude::*;
+    use sapphire_world::light_rig::CharacterLightRig;
 
     use super::*;
+    use crate::bodies::RenderPose;
+    use crate::scene::Figure;
 
     /// A character of three joints, a hip with two feet, drawn as it rests.
     struct Body {
@@ -187,7 +168,7 @@ mod tests {
             pose.write_palette(&mut palette);
             let rig = CharacterLightRig { rig: sapphire_world::light_rig::LightRigId(0), head: figure.head };
             let mut world = World::new();
-            let entity = world.spawn((RenderPose { palette, morph_weights: Vec::new() }, figure, rig)).id();
+            let entity = world.spawn((RenderPose::new(palette, Vec::new()), figure, rig)).id();
             Self { world, entity, pose, joints }
         }
 

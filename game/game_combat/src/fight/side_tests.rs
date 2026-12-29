@@ -91,8 +91,8 @@ fn struck_from(ahead: f32) -> (Option<AssetId>, sapphire_core::Name) {
     let warrior = sim.actor(cast[1]).expect("alive");
     let reaction = warrior.moves.current.expect("it reacts").name;
     let warrior = scene.show.warriors[0].body;
-    let driver = scene.world().get::<sapphire_stage::anim_graph::GraphDriver>(warrior).expect("playing");
-    (driver.player.move_clip(), reaction)
+    let driver = scene.world().get::<sapphire_stage::bodies::GraphDriver>(warrior).expect("playing");
+    (driver.played().move_clip(), reaction)
 }
 
 #[test]

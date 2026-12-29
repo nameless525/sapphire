@@ -639,7 +639,7 @@ impl Stage {
 
     /// What plays the graph on `entity`.
     fn player_of(&self, entity: Entity) -> &sapphire_anim::GraphPlayer {
-        &self.scene.world().get::<GraphDriver>(entity).expect("playing").player
+        self.scene.world().get::<GraphDriver>(entity).expect("playing").played()
     }
 
     /// Stands the enemy in `pose`, whatever its graph last played.
@@ -754,8 +754,8 @@ fn a_skeleton_reloaded_before_warming_reaches_the_first_arrival() {
     stage.recook(0.0, 1);
     stage.frames_until(|stage| {
         let stock = &stage.show.stocks[0];
-        stock.driver.as_ref().expect("driver").player.pose().joint_count() == joints + 1
-            && stock.held.pose.palette.len() == joints + 1
+        stock.driver.as_ref().expect("driver").pose_to_fit().joint_count() == joints + 1
+            && stock.held.pose.palette().len() == joints + 1
     });
     stage.start_fight();
     assert_eq!(stage.enemy_joints(), joints + 1);
@@ -932,8 +932,7 @@ fn a_cut_waits_for_a_frame_the_fighter_plays() {
     stage.play_fighters();
     let _fight = stage.start_fight();
     let fits = stage.enemy_player().pose().palette_len();
-    let pose =
-        |joints: usize| RenderPose { palette: vec![Affine3A::IDENTITY; joints], morph_weights: Vec::new() };
+    let pose = |joints: usize| RenderPose::new(vec![Affine3A::IDENTITY; joints], Vec::new());
 
     stage.set_enemy_pose(pose(fits + 1));
     stage.show.arena.as_deref_mut().expect("an arena").cut_next(1);
@@ -961,7 +960,7 @@ fn an_edited_enemy_graph_stays_until_a_pack_replaces_it() {
         .expect_err("another skeleton's clip");
     assert!(error.contains("swing"), "{error}");
     let player = |scene: &Scene, show: &FightShow| {
-        scene.world().get::<GraphDriver>(show.warriors[0].body).expect("playing").player.has_replacement()
+        scene.world().get::<GraphDriver>(show.warriors[0].body).expect("playing").played().has_replacement()
     };
     assert!(!player(scene, show));
 

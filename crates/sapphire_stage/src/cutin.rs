@@ -27,7 +27,7 @@ use sapphire_render::{
 };
 use sapphire_world::cutin::{CutIn, CutInJoint, CutInLines};
 
-use crate::animate::ClipPlayer;
+use crate::bodies::ClipPlayer;
 
 /// The inset number a cut-in's view and its quads take: past any a screen's document names.
 pub const CUTIN_INSET: u16 = u16::MAX;

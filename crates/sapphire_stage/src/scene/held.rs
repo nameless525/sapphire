@@ -9,8 +9,7 @@ use sapphire_math::Mat4;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 
 use super::{Figure, NearFade};
-use crate::anim_graph::GraphDriver;
-use crate::animate::ClipPlayer;
+use crate::bodies::{ClipPlayer, GraphDriver};
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::playable::WornPart;
 

@@ -29,7 +29,7 @@ use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
 use sapphire_render::{MeshHandle, RenderError, Renderer};
 
-use crate::extract::RenderPose;
+use crate::bodies::RenderPose;
 
 /// The stalk's height and radius in its own space, in meters.
 const HEIGHT: f32 = 1.5;
@@ -93,17 +93,15 @@ pub(crate) fn pose(
 ) {
     for (sway, mut pose) in &mut stalks {
         let (palette, weights) = stalk_pose(sway.phase(interpolation.alpha));
-        if pose.palette != palette || pose.morph_weights != weights {
-            let pose = &mut *pose;
-            pose.palette.copy_from_slice(&palette);
-            pose.morph_weights.copy_from_slice(&weights);
+        if pose.palette() != palette || pose.morph_weights() != weights {
+            pose.copy_from(&palette, &weights);
         }
     }
 }
 
 /// A stalk's rest pose, the shape [`pose`] writes into: identity palette, weights 0.
 pub(crate) fn rest_pose() -> RenderPose {
-    RenderPose { palette: vec![Affine3A::IDENTITY; BONES], morph_weights: vec![0.0; TARGETS.len()] }
+    RenderPose::new(vec![Affine3A::IDENTITY; BONES], vec![0.0; TARGETS.len()])
 }
 
 /// The stalk's pose at `phase`: each bone turns about Z and X, out of phase along the chain,

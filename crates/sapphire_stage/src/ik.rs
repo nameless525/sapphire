@@ -1,8 +1,8 @@
 //! IK in the sandbox (`--ik on`, M2 N4): the seam between `sapphire_anim`'s solvers, which take the
 //! ground as plain data, and whoever knows the ground, here `sapphire_physics`.
 //!
-//! - **[`IkDriver`]** is what a [`ClipPlayer`](crate::animate::ClipPlayer) or a
-//!   [`GraphDriver`](crate::anim_graph::GraphDriver) keeps beside its pose: a character's
+//! - **[`IkDriver`]** is what a [`ClipPlayer`](crate::bodies::ClipPlayer) or a
+//!   [`GraphDriver`](crate::bodies::GraphDriver) keeps beside its pose: a character's
 //!   [`CharacterIk`], the world it casts for ground in, and its [`IkControls`], the plain inputs a graph
 //!   or a game drives: how grounded the feet are, what to look at and how hard, what the hands hold.
 //! - **Casts run in the character's job,** after sampling, which is the only place a foot's place is
@@ -16,7 +16,7 @@
 //!   a target moves a frozen character costs nothing and holds its bytes (`IkInput::frozen_key`).
 //!   A graph has its own key, which covers all of that but a grip, since nothing's solved until it
 //!   hands over a new pose: a grip moved under a frozen graph waits for the thaw
-//!   ([`GraphDriver::pose_joints`](crate::anim_graph::GraphDriver::pose_joints)).
+//!   ([`GraphDriver::pose_joints`](crate::bodies::GraphDriver::pose_joints)).
 //! - **[`IkGround`]** is the test bed, `--ik-ground flat|step|slope`: colliders and stone blocks that
 //!   match, in the look-dev square, with the character standing where the controller's capsule would
 //!   ([`IkGround::stand`]), so a slope's round-foot gap is there to close.
@@ -523,7 +523,8 @@ mod tests {
     use sapphire_assets::rig::HumanBone;
 
     use super::*;
-    use crate::anim_graph::{ClipTable, GraphDriver};
+    use crate::anim_graph::ClipTable;
+    use crate::bodies::GraphDriver;
     use crate::lookdev::FigureJoints;
 
     /// A humanoid facing +Z with its hips 0.9 m up and its ankles 0.1 m up, on a floor at 0.
@@ -713,12 +714,12 @@ mod tests {
         for tick in 0..120 {
             assert!(driver.pose_frame(&frame(f64::from(tick)), &table, place));
         }
-        let gaps = sole_gaps(driver.player.pose(), &world, place);
+        let gaps = sole_gaps(driver.played().pose(), &world, place);
         assert!(gaps.iter().all(|gap| gap.abs() < 3e-3), "on the curb and the floor: {gaps:?}");
         // A second run's solve on the same clip lands where the first did: nothing compounds.
-        let settled = driver.player.pose().locals().to_vec();
+        let settled = driver.played().pose().locals().to_vec();
         assert!(driver.pose_frame(&frame(120.0), &table, place));
-        assert_eq!(driver.player.pose().locals(), settled);
+        assert_eq!(driver.played().pose().locals(), settled);
 
         // Frozen, with everything that could tempt it moved.
         let ik = driver.ik_mut().expect("it has IK");
@@ -733,11 +734,11 @@ mod tests {
             ..ik.controls()
         });
         assert!(!driver.pose_frame(&frame(120.0), &table, place));
-        assert_eq!(driver.player.pose().locals(), settled);
+        assert_eq!(driver.played().pose().locals(), settled);
 
         // With the thaw, the look takes it up.
         assert!(driver.pose_frame(&frame(150.0), &table, place));
-        assert_ne!(driver.player.pose().locals(), settled);
+        assert_ne!(driver.played().pose().locals(), settled);
     }
 
     /// In the air the feet go as animated, and a cut starts the ground over as it does the springs.
@@ -761,7 +762,7 @@ mod tests {
             ClipTable::new(0, [(id, Some(Clip::read(&clip_bytes).expect("a valid clip")))].into_iter());
         let mut driver = on_a_graph(&world, skeleton, &table, id);
         let place = Mat4::IDENTITY;
-        let foot = |driver: &GraphDriver| driver.player.pose().model()[FEET[0]].translation.y;
+        let foot = |driver: &GraphDriver| driver.played().pose().model()[FEET[0]].translation.y;
         for tick in 0..120 {
             driver.pose_frame(&GraphInput { ticks: f64::from(tick), ..GraphInput::default() }, &table, place);
         }
@@ -785,10 +786,10 @@ mod tests {
             driver.pose_frame(&GraphInput { ticks: f64::from(tick), ..GraphInput::default() }, &table, place);
         }
         assert!((foot(&driver) - 0.3).abs() < 3e-3);
-        let teleports = driver.player.teleports();
+        let teleports = driver.played().teleports();
         let cut = GraphInput { ticks: 360.0, cut: true, ..GraphInput::default() };
         assert!(driver.pose_frame(&cut, &table, place));
-        assert_eq!(driver.player.teleports(), teleports + 1);
+        assert_eq!(driver.played().teleports(), teleports + 1);
         assert_eq!(driver.springs_saw(), teleports + 1);
     }
 
@@ -820,7 +821,7 @@ mod tests {
         let mut driver = on_a_graph(&world, skeleton, &table, id);
         let place = Mat4::IDENTITY;
         let frame = |ticks: u32| GraphInput { ticks: f64::from(ticks), ..GraphInput::default() };
-        let foot = |driver: &GraphDriver| driver.player.pose().model()[FEET[0]].translation.y;
+        let foot = |driver: &GraphDriver| driver.played().pose().model()[FEET[0]].translation.y;
         for tick in 0..120 {
             driver.pose_frame(&frame(tick), &table, place);
         }

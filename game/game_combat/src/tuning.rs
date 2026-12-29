@@ -84,7 +84,8 @@ use crate::combat::Combat;
 pub use crate::documents::error_chain;
 use crate::fight::{ENEMY_GRAPH, Fight, FightShow};
 use sapphire_stage::SceneShow;
-use sapphire_stage::anim_graph::{GraphDriver, SHOW_MOVES_PATH};
+use sapphire_stage::anim_graph::SHOW_MOVES_PATH;
+use sapphire_stage::bodies::GraphDriver;
 use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::scene::Scene;
 
@@ -994,7 +995,7 @@ pub(crate) fn trace_among(
 ) -> Result<GraphTrace, String> {
     let (shown, _) = characters.iter().find(|(_, fixed)| !fixed).ok_or_else(|| fixed_step(owner))?;
     let driver = scene.world().get::<GraphDriver>(*shown).ok_or("its graph has gone")?;
-    Ok(GraphTrace::of(&driver.player, document_file_name(origin), &owner.to_string(), characters.len()))
+    Ok(GraphTrace::of(driver.played(), document_file_name(origin), &owner.to_string(), characters.len()))
 }
 
 /// Pins `parameter` of the graph of file name `origin` to `value` (`Some`) on every character playing it, or
@@ -1036,7 +1037,7 @@ pub(crate) fn override_among(
         let name = Name::intern(parameter);
         for &entity in &playing {
             let driver = scene.world().get::<GraphDriver>(entity).ok_or("its graph has gone")?;
-            driver.player.check_override(name, value).map_err(|error| match error {
+            driver.check_override(name, value).map_err(|error| match error {
                 OverrideError::NoSuchParameter(_) => {
                     format!("the graph `{graph}` has no parameter `{parameter}`, and the controller no input of that name")
                 }
@@ -1050,11 +1051,10 @@ pub(crate) fn override_among(
         match set {
             Some((parameter, value)) => {
                 driver
-                    .player
-                    .set_override(Name::intern(parameter), value)
+                    .override_parameter(Name::intern(parameter), value)
                     .map_err(|error| error.to_string())?;
             }
-            None => driver.player.clear_overrides(),
+            None => driver.clear_overrides(),
         }
     }
     Ok(u32::try_from(playing.len()).unwrap_or(u32::MAX))

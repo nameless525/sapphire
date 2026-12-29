@@ -16,8 +16,7 @@ use sapphire_render::MeshHandle;
 use sapphire_time::ScaleSource;
 
 use super::*;
-use crate::animate::ClipPlayer;
-use crate::extract::RenderPose;
+use crate::bodies::{ClipPlayer, RenderPose};
 use crate::lookdev::FigureJoints;
 use crate::orbit::OrbitCamera;
 
@@ -134,7 +133,7 @@ fn player_leaning(springs: bool, response: f32) -> ClipPlayer {
 /// The look-dev stage, with the character playing `player`.
 fn stage_playing(player: ClipPlayer) -> Scene {
     let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
-    let pose = RenderPose { palette: vec![Affine3A::IDENTITY; JOINTS], morph_weights: Vec::new() };
+    let pose = RenderPose::new(vec![Affine3A::IDENTITY; JOINTS], Vec::new());
     let figure = Figure {
         head: Vec3::new(0.0, 1.6, 0.0),
         feet: Vec3::ZERO,

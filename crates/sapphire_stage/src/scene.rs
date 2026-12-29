@@ -147,11 +147,11 @@ use sapphire_world::weather::{
 };
 
 use crate::LOG_TARGET;
-use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation, GraphShow};
+use crate::anim_graph::{ClipTable, GraphShow};
 use crate::anim_levels::{AnimLevels, LevelView, anim_levels};
-use crate::animate::{ClipPlayer, Evaluation, SpringAir, SpringKey, SpringRole, SpringView, spring_quality};
+use crate::animate::{SpringAir, SpringKey, SpringRole, SpringView, spring_quality};
 use crate::audio::SceneSound;
-use crate::bodies::Drawn;
+use crate::bodies::{ClipEvaluation, ClipPlayer, Drawn, GraphDriver, GraphEvaluation, RenderPose};
 use crate::content::Content;
 use crate::content::GraphKey;
 use crate::cutin::{self, CutInShot, CutInStand};
@@ -169,9 +169,7 @@ use crate::darkness::{CARRIED_AT, CarriedLight, Flickering, LitCircle, lit_radiu
 #[cfg(feature = "samples")]
 use crate::debug_shapes::DebugDrawDemo;
 use crate::environment;
-use crate::extract::{
-    self, PriorityLight, RenderExtract, RenderLight, RenderMesh, RenderPose, RenderTransform,
-};
+use crate::extract::{self, PriorityLight, RenderExtract, RenderLight, RenderMesh, RenderTransform};
 #[cfg(feature = "samples")]
 use crate::faces::{self, FaceLayout, FaceRig};
 use crate::floaters::{FloaterStats, Floaters};
@@ -2567,7 +2565,7 @@ impl Scene {
     pub fn graph_snapshot(&self, out: &mut sapphire_anim::GraphSnapshot) -> bool {
         let Some(character) = self.graph_character() else { return false };
         let Some(driver) = self.ecs.world().get::<GraphDriver>(character) else { return false };
-        driver.player.debug_snapshot(out);
+        driver.played().debug_snapshot(out);
         true
     }
 
@@ -2607,7 +2605,7 @@ impl Scene {
         let binding = binding?;
         content.set_live_graph(owner, Some(graph));
         if let Some(mut playing) = self.ecs.world_mut().get_mut::<GraphDriver>(self.character) {
-            playing.player.replace(Arc::new(binding));
+            playing.replace_graph(Arc::new(binding));
         }
         Ok(())
     }
@@ -2615,7 +2613,7 @@ impl Scene {
     /// The clips `entity`'s graph player may still read, which whatever replaces its graph has to keep.
     pub fn clips_in_use(&self, entity: Option<Entity>) -> Vec<sapphire_assets::AssetId> {
         let playing = entity.and_then(|entity| self.ecs.world().get::<GraphDriver>(entity));
-        playing.map_or_else(Vec::new, |driver| driver.player.clips_in_use().collect())
+        playing.map_or_else(Vec::new, |driver| driver.played().clips_in_use().collect())
     }
 
     /// Takes in a new version of the character, the graph or a clip it names. A new character's joints
@@ -2657,7 +2655,7 @@ impl Scene {
                     driver.continue_from(&playing);
                     if let (Some(ground), Some(controls)) = (ground, playing.ik_mut().map(|ik| ik.controls()))
                     {
-                        match lookdev::ik_rig(content, kind, driver.player.pose()) {
+                        match lookdev::ik_rig(content, kind, driver.pose_to_fit()) {
                             Ok(rig) => {
                                 let (motion, body) =
                                     (content.character_motion_of(kind), content.body_tuning());
@@ -2684,7 +2682,7 @@ impl Scene {
             }
         } else {
             match lookdev::graph_binding(content, kind) {
-                Ok(binding) => playing.player.replace(Arc::new(binding)),
+                Ok(binding) => playing.replace_graph(Arc::new(binding)),
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, error, "the character keeps the graph it has")
                 }
@@ -2772,7 +2770,7 @@ impl Scene {
         {
             stats.characters = 1;
             transform.set_if_neq(RenderTransform(driver.base() * place));
-            driver.player.set_hits(hits);
+            driver.set_hits(hits);
             if driver.fits(&render) {
                 if let (Some(ik), Some((look, height))) = (driver.ik_mut(), self.ik_look) {
                     let target = Some(look.at(input.ticks, height));
@@ -2806,7 +2804,7 @@ impl Scene {
                     if springs_run { driver.springs_air(&view, &transform.0, &figure) } else { Vec3::ZERO };
                 let mut job = GraphEvaluation {
                     driver,
-                    drawn: Drawn { render, figure, rig },
+                    drawn: Drawn::new(render, figure, rig),
                     input,
                     world_from_model: Affine3A::from_translation(travel) * Affine3A::from_mat4(transform.0),
                     place: transform.0,
@@ -2823,10 +2821,10 @@ impl Scene {
                     ragdoll_wrote: false,
                 };
                 job.run(clips);
-                stats.teleports = job.driver.player.teleports();
+                stats.teleports = job.driver.played().teleports();
                 if job.evaluated {
                     stats.evaluated = 1;
-                    stats.joints = job.driver.player.pose().joint_count() as u32;
+                    stats.joints = job.driver.played().pose().joint_count() as u32;
                     stats.ik = u32::from(job.driver.has_ik());
                 }
                 stats.count_springs(job.spring_work, job.spring_time);
@@ -2903,9 +2901,9 @@ impl Scene {
                     stats.joints += player.joint_count() as u32;
                     stats.ik += u32::from(player.has_ik());
                 }
-                let mut job = Evaluation {
+                let mut job = ClipEvaluation {
                     player,
-                    drawn: Drawn { render, figure, rig },
+                    drawn: Drawn::new(render, figure, rig),
                     transform,
                     position,
                     ticks,
@@ -2931,7 +2929,7 @@ impl Scene {
     /// The character's graph player, for hot reload's tests.
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn graph_player(&self) -> Option<&sapphire_anim::GraphPlayer> {
-        self.ecs.world().get::<GraphDriver>(self.character).map(|driver| &driver.player)
+        self.ecs.world().get::<GraphDriver>(self.character).map(GraphDriver::played)
     }
 
     /// What animation did in the last frame, the zone's crowd (M5 C10) with everyone else.
@@ -3218,8 +3216,8 @@ impl Scene {
         let stand = &mut *stand;
         let wind = stand.player.springs_air_at(&self.spring_air, &place, &figure);
         let frame =
-            crate::animate::StandFrame::new(ticks, place, &self.spring_quality, stand.reach).in_air(wind);
-        stand.player.pose_at(clip, position, frame, &mut Drawn { render, figure, rig });
+            crate::bodies::StandFrame::new(ticks, place, &self.spring_quality, stand.reach).in_air(wind);
+        stand.player.pose_at(clip, position, frame, &mut Drawn::new(render, figure, rig));
         let framed = stand.framed_joint().and_then(|joint| stand.player.joint_position(joint));
         stand.framed = framed.map_or(place.w_axis.truncate(), |joint| place.transform_point3(joint));
     }
@@ -6253,7 +6251,7 @@ mod tests {
     fn the_look_dev_stage_holds_the_pose_and_lights_its_lamps_by_night() {
         let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
         let lifted = Affine3A::from_translation(Vec3::Y);
-        let pose = RenderPose { palette: vec![lifted; 2], morph_weights: vec![0.5] };
+        let pose = RenderPose::new(vec![lifted; 2], vec![0.5]);
         let figure = Figure {
             head: Vec3::new(0.0, 1.45, 0.0),
             feet: Vec3::ZERO,
@@ -6299,7 +6297,7 @@ mod tests {
     fn a_character_held_anew_sends_a_new_pose_once_and_takes_its_figure() {
         let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
         let lifted = Affine3A::from_translation(Vec3::Y);
-        let pose = RenderPose { palette: vec![lifted; 2], morph_weights: vec![0.5] };
+        let pose = RenderPose::new(vec![lifted; 2], vec![0.5]);
         let figure = Figure {
             head: Vec3::new(0.0, 1.45, 0.0),
             feet: Vec3::ZERO,
@@ -6338,7 +6336,7 @@ mod tests {
 
         // Another skeleton's pose and figure go out in the next frame, once.
         let taller = Figure { head: Vec3::new(0.0, 1.6, 0.0), ..figure };
-        scene.hold_character(RenderPose { palette: vec![lifted; 3], morph_weights: vec![0.5] }, taller);
+        scene.hold_character(RenderPose::new(vec![lifted; 3], vec![0.5]), taller);
         assert_eq!(frame(&mut scene), (vec![3], Some(taller.head)), "the rig finds the new head");
         assert_eq!(frame(&mut scene).0, Vec::<usize>::new());
     }
@@ -6359,8 +6357,9 @@ mod tests {
 
         use super::*;
         use crate::anim_graph::GraphScript;
-        use crate::animate::ClipPlayer;
-        use crate::extract::{RenderMesh, RenderPose};
+        use crate::bodies::ClipPlayer;
+        use crate::bodies::RenderPose;
+        use crate::extract::RenderMesh;
         use crate::lookdev::FigureJoints;
 
         const HIPS: [f32; 3] = [0.0, 0.8, 0.0];
@@ -6445,7 +6444,7 @@ mod tests {
         /// The look-dev stage holding the character still.
         fn stage() -> Scene {
             let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
-            let pose = RenderPose { palette: vec![Affine3A::IDENTITY; 5], morph_weights: vec![0.25, 0.0] };
+            let pose = RenderPose::new(vec![Affine3A::IDENTITY; 5], vec![0.25, 0.0]);
             let figure = Figure {
                 head: Vec3::new(0.0, 1.6, 0.0),
                 feet: Vec3::ZERO,
@@ -6732,7 +6731,7 @@ mod tests {
                 }
             }
             assert_eq!(scene.anim_stats().ragdolls_lost, 1);
-            let pose = &scene.world().get::<RenderPose>(scene.character).unwrap().palette;
+            let pose = scene.world().get::<RenderPose>(scene.character).unwrap().palette();
             assert!((pose[0].translation.y - HIPS[1]).abs() < 0.001);
         }
 
@@ -6891,7 +6890,7 @@ mod tests {
 
                 // A frozen clock: no step, nothing moves.
                 let palette = |scene: &Scene| {
-                    scene.ecs.world().get::<RenderPose>(character).expect("a pose").palette.clone()
+                    scene.ecs.world().get::<RenderPose>(character).expect("a pose").palette().to_vec()
                 };
                 let held = palette(&scene);
                 for _ in 0..5 {
@@ -7040,7 +7039,7 @@ mod tests {
                 .world()
                 .get::<GraphDriver>(scene.character)
                 .expect("the driver")
-                .player
+                .played()
                 .debug_snapshot(&mut own);
             assert_eq!(out, own);
             assert!(!out.layers().is_empty(), "a layer plays");
@@ -7211,7 +7210,7 @@ mod tests {
             }
             let pose = {
                 let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-                driver.player.pose().weights().to_vec()
+                driver.played().pose().weights().to_vec()
             };
             assert_eq!(weights, Some(pose.clone()), "an idle face is the pose's to the bit");
             let drawn = graph_frame(&mut scene, &table, 1.0, id);
@@ -7232,7 +7231,7 @@ mod tests {
             assert_eq!(drawn.binds.slots().len(), 1, "the face changed the material on a held pose");
             assert_eq!(drawn.weights, Some(vec![pose[0], (pose[1] + 0.5).min(1.0)]), "but the face did");
             let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-            assert_eq!(driver.player.pose().weights(), pose, "the pose's own are the pose's");
+            assert_eq!(driver.played().pose().weights(), pose, "the pose's own are the pose's");
             assert_eq!(
                 graph_frame(&mut scene, &table, 1.0, id).weights,
                 None,
@@ -7403,7 +7402,7 @@ mod tests {
                 let weights = drawn.weights.expect("the face moves every frame");
                 let pose = {
                     let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
-                    driver.player.pose().weights().to_vec()
+                    driver.played().pose().weights().to_vec()
                 };
                 assert!(
                     (weights[0] - at).abs() < 1e-3,
@@ -7592,7 +7591,7 @@ mod tests {
             let rig = CharacterRig::read(&rig_bytes).expect("a valid rig");
             let sprung = || {
                 let driver = driver(&table);
-                let springs = SpringBones::new(rig, driver.player.pose());
+                let springs = SpringBones::new(rig, driver.pose_to_fit());
                 assert!(springs.is_some(), "the rig has a chain");
                 driver.with_springs(springs)
             };
@@ -7971,7 +7970,7 @@ mod tests {
             }
 
             // Another character beside this one holds a pose of its own.
-            let still = RenderPose { palette: vec![Affine3A::IDENTITY; 2], morph_weights: Vec::new() };
+            let still = RenderPose::new(vec![Affine3A::IDENTITY; 2], Vec::new());
             let rig = CharacterLightRig { rig: LightRigId::DEFAULT, head: Vec3::Y };
             let beside = scene.ecs.world_mut().spawn((RenderMesh(MeshHandle::from_raw(0)), still, rig)).id();
             let beside = extract::instance_id(beside);
@@ -8127,7 +8126,7 @@ mod tests {
                 plants: [MeshHandle::from_raw(2); 8],
                 mountains: [MeshHandle::from_raw(3); lookdev::MOUNTAINS.len()],
             };
-            let pose = RenderPose { palette: Vec::new(), morph_weights: Vec::new() };
+            let pose = RenderPose::new(Vec::new(), Vec::new());
             let figure = Figure {
                 head: Vec3::Y,
                 feet: Vec3::ZERO,

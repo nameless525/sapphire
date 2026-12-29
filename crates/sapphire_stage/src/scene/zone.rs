@@ -79,11 +79,12 @@ use sapphire_zone::{CookedZoneSounds, Floats};
 use super::breath;
 use super::footprints::{self, Footfall};
 use super::{Figure, LOG_TARGET, Lamp, Scene};
+use crate::bodies::RenderPose;
 use crate::content::{
     ComingWater, Content, DrawnWater, SeaDraw, TwinWater, ZoneSea, drawn_water, twin_water, zone_sea,
 };
 use crate::darkness::Flickering;
-use crate::extract::{RenderBeam, RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
+use crate::extract::{RenderBeam, RenderCell, RenderLight, RenderMesh, RenderTransform};
 use crate::floaters::Floater;
 use crate::lookdev;
 use crate::orbit::OrbitCamera;

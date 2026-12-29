@@ -28,8 +28,9 @@ fn poses(scene: &Staged) -> Vec<(Vec<[u32; 12]>, Vec<u32>)> {
     (0..arena.fighter_count())
         .map(|index| {
             let pose = scene.world().get::<RenderPose>(arena.entity(index)).expect("posed");
-            let palette = pose.palette.iter().map(|joint| joint.to_cols_array().map(f32::to_bits)).collect();
-            (palette, pose.morph_weights.iter().map(|weight| weight.to_bits()).collect())
+            let palette =
+                pose.palette().iter().map(|joint| joint.to_cols_array().map(f32::to_bits)).collect();
+            (palette, pose.morph_weights().iter().map(|weight| weight.to_bits()).collect())
         })
         .collect()
 }

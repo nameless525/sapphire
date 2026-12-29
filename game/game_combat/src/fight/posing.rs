@@ -30,10 +30,10 @@ use sapphire_math::{Mat4, Vec3};
 use sapphire_render::CharacterDetail;
 use sapphire_sequencer::CharacterCue;
 use sapphire_stage::RenderPose;
-use sapphire_stage::anim_graph::{ClipTable, FixedBodyRenderer, GraphDriver, GraphEvaluation};
+use sapphire_stage::anim_graph::ClipTable;
 use sapphire_stage::anim_levels::{AnimPace, LevelClock};
 use sapphire_stage::animate::{SpringKey, SpringView};
-use sapphire_stage::bodies::Drawn;
+use sapphire_stage::bodies::{Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation};
 use sapphire_stage::content::Content;
 use sapphire_stage::ik::IkDriver;
 use sapphire_stage::ragdolls::RagdollDriver;
@@ -368,10 +368,10 @@ impl FightShow {
                 }
                 // The title and a freshly reset arena can draw before the first body step.
                 // At tick zero the ordinary graph poses the idle fighters without advancing combat.
-                driver.player.pose_mut().clear_body_presentation();
+                driver.leave_solved_body();
             }
             let gather = index == 0 && stick_released && driver.has_ik();
-            driver.player.request_grounded_gather(gather);
+            driver.request_grounded_gather(gather);
             // Levels decide when to pose. Sample on the same clock even across a promotion
             // inside this tick, so a newly full-rate fighter cannot seek backwards.
             // After that, since it spends a cut and a landing, which wait for a frame the graph plays.
@@ -381,7 +381,7 @@ impl FightShow {
             input.ticks += held_ticks;
             // The hits it took, on the same clock, for its moves' side variants and its impact (M6 A8):
             // presentation's alone, so they reach the player beside its input, never in it.
-            driver.player.set_hits(arena.hits(index));
+            driver.set_hits(arena.hits(index));
             // Only a fighter a role names has a track: `hero`, `foe`, or the first of a kind of enemy by its
             // name (M5 C5). A crowd's others play what the simulation says (the whole walk's ultimate among
             // three found this, M3 G1c).
@@ -437,14 +437,14 @@ impl FightShow {
         for job in work.drain(..) {
             match job {
                 FighterJob::Graph { index, evaluation, .. } => {
-                    stats.teleports += evaluation.driver.player.teleports();
+                    stats.teleports += evaluation.driver.played().teleports();
                     evaluation.ragdoll_work.count_in(&mut stats, evaluation.ragdoll_time);
                     // A fighter whose graph presentation plays, on a frame its pose judged a foot's markers, hears
                     // its plants from those (M6 A6), not from its moves' `step`: a move clip with no markers keeps
                     // its `step`, and so does a fixed body, whose graph isn't played. While a ragdoll holds the
                     // pose the graph isn't shown, so its last frame's mark is ignored.
                     if !evaluation.ragdoll_holds()
-                        && evaluation.driver.player.judged_feet()
+                        && evaluation.driver.played().judged_feet()
                         && let (Some(cues), Some(actor)) = (cues.as_mut(), arena.actor_of(index))
                     {
                         cues.foot(actor);
@@ -453,16 +453,16 @@ impl FightShow {
                         && let Some(cues) = cues.as_mut()
                     {
                         // What its pose passed this frame (M6 A6): its footsteps, at its feet.
-                        let (player, at) = (&evaluation.driver.player, evaluation.world_from_model());
+                        let (player, at) = (evaluation.driver.played(), evaluation.world_from_model());
                         cues.fire_contacts(player, at, arena.actor_of(index), arena.underfoot(), &mut rays);
                     }
                     // A stroke her pose passed (M6 A19), at her rendered root, for W5's rings.
-                    if evaluation.evaluated && evaluation.driver.player.sent(crate::swim::SWIM_STROKE) {
+                    if evaluation.evaluated && evaluation.driver.played().sent(crate::swim::SWIM_STROKE) {
                         arena.stroke(index, Vec3::from(evaluation.world_from_model().translation));
                     }
                     if evaluation.evaluated {
                         stats.evaluated += 1;
-                        stats.joints += evaluation.driver.player.pose().joint_count() as u32;
+                        stats.joints += evaluation.driver.played().pose().joint_count() as u32;
                         stats.ik += u32::from(evaluation.driver.has_ik());
                         stats.limb_rays += evaluation.driver.ik().map_or(0, IkDriver::limb_rays);
                     }
@@ -470,7 +470,7 @@ impl FightShow {
                     if (evaluation.evaluated || evaluation.ragdoll_wrote)
                         && let Some(hand) = arena.blade_hand(index)
                     {
-                        let hand = evaluation.driver.player.pose().model()[hand];
+                        let hand = evaluation.driver.played().pose().model()[hand];
                         arena.hold_blade(index, Mat4::from(hand));
                     }
                     stats.count_springs(evaluation.spring_work, evaluation.spring_time);
@@ -478,11 +478,11 @@ impl FightShow {
                 FighterJob::Fixed { index, driver, made: (evaluated, springs, elapsed), .. } => {
                     if evaluated {
                         stats.evaluated += 1;
-                        stats.joints += driver.player.pose().joint_count() as u32;
+                        stats.joints += driver.played().pose().joint_count() as u32;
                         if index == 1
                             && let Some(hand) = arena.blade_hand(index)
                         {
-                            let hand = driver.player.pose().model()[hand];
+                            let hand = driver.played().pose().model()[hand];
                             arena.hold_blade(index, Mat4::from(hand));
                         }
                     }

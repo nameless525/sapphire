@@ -1,4 +1,6 @@
-//! Presents the simulation’s constrained body and layers cosmetic springs over it.
+//! The pose of a body the simulation solved: it presents the simulation's constrained body and layers cosmetic
+//! springs over it. No graph, IK or ragdoll moves it, and what the simulation reads its hits from may not be
+//! moved here either, which [`FixedBodyRenderer::publish`] asserts.
 
 use std::time::Duration;
 
@@ -8,10 +10,12 @@ use sapphire_gameplay::{ActorId, Simulation};
 use sapphire_math::{Affine3A, Mat4, Vec3};
 use sapphire_time::SUBTICKS_PER_TICK;
 
-use super::{ClipTable, GraphDriver};
-use crate::RenderTransform;
+use crate::anim_graph::ClipTable;
 use crate::animate::{SpringKey, SpringView};
-use crate::bodies::{self, Drawn, FinishInput, PoseChange};
+use crate::bodies::drawn::Drawn;
+use crate::bodies::finish::{FinishInput, PoseChange, finish};
+use crate::bodies::graph::GraphDriver;
+use crate::extract::RenderTransform;
 
 /// A render consumer of an authoritative simulation body.
 pub struct FixedBodyRenderer {
@@ -33,7 +37,7 @@ impl FixedBodyRenderer {
     /// Duration of the impact release on each actor's own clock.
     pub const IMPACT_RELEASE_TICKS: u64 = 2;
 
-    pub(super) fn bind_simulation(
+    pub(in crate::bodies) fn bind_simulation(
         driver: &mut GraphDriver,
         clips: &ClipTable<'_>,
         versions: Option<(u32, u32, u32)>,
@@ -202,7 +206,7 @@ impl FixedBodyRenderer {
             floor: (view.floor() && grounded).then_some(root),
             torso_contact: grounded,
         };
-        let done = bodies::finish(driver.body(), drawn, &input);
+        let done = finish(driver.body(), drawn, &input);
         assert!(
             self.sample.protected_matches_with_morph(driver.player.pose(), self.cosmetic_morph),
             "cosmetics changed the authoritative contact body"

@@ -94,7 +94,7 @@ fn replacing_the_ground_reaches_a_hidden_spare_and_the_next_warrior_before_eithe
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
     let (mut staged, _, _) = fighting(&table);
-    let Staged { scene, show } = &mut staged;
+    let Staged { scene, show, .. } = &mut staged;
     let old = flat_terrain_ground().share();
     let mut destination = flat_terrain_ground();
     destination.edit_terrain(&[raised([20, 20], 3, None)]).expect("raised");
@@ -128,7 +128,7 @@ fn a_push_hands_the_arenas_new_world_to_everything_that_read_the_old() {
     let (mut staged, _, _) = fighting(&table);
     *staged.show.arena.as_deref_mut().expect("built").ground_mut() = flat_terrain_ground();
     stock(&mut staged);
-    let Staged { scene, show } = &mut staged;
+    let Staged { scene, show, .. } = &mut staged;
     let old = show.arena.as_ref().expect("built").ground();
     scene.stand_on(Arc::clone(&old));
     assert!(show.falls.worlds().count() > 0);
@@ -411,7 +411,7 @@ fn a_fight_started_over_held_tiles_stands_on_them() {
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
     let (staged, _, _) = fighting(&table);
-    let Staged { mut scene, show } = staged;
+    let Staged { mut scene, show, .. } = staged;
     fight.show = show;
     *fight.show.arena.as_deref_mut().expect("built").ground_mut() = flat_terrain_ground();
     fight.take_live_terrain(&mut scene, Some(zone), || vec![raised([20, 20], 3, None)]);

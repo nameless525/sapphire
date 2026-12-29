@@ -1635,7 +1635,8 @@ impl FightShow {
         self.timeline.as_ref().is_some_and(TimelineShow::holds_simulation) || self.trips.holds_simulation()
     }
 
-    /// Sample before animation, or at packet extraction when the frame has no animation pass.
+    /// Moves the timeline to `alpha`, and the fighters its tracks place: as a frame lists them, and again as it's
+    /// presented, for a stage's steps that draw nothing.
     fn sample_timeline(&mut self, alpha: f32) {
         if let Some(show) = &mut self.timeline {
             show.sample(alpha);
@@ -2297,12 +2298,14 @@ impl FightShow {
             arena.read_wave_clock(scene.world(), alpha);
             arena.follow_water(scene.water_twin());
         }
+        let alpha = self.alpha_of_fighters(alpha);
+        // Before anyone's listed: a timeline says where some of them stand.
+        self.sample_timeline(alpha);
         if self.fighters_posed {
-            let alpha = self.alpha_of_fighters(alpha);
             let (player, enemies) = (content.character_clips(), self.enemy_clips(content));
             self.list_fighters(scene, &player, &enemies, alpha, Some((content, simulation)));
         } else {
-            self.list_roots(scene.world_and_list().1, self.alpha_of_fighters(alpha));
+            self.list_roots(scene.world_and_list().1, alpha);
         }
     }
 
@@ -2841,10 +2844,6 @@ impl SceneShow for FightShow {
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
         self.present_timeline(scene, alpha);
         let alpha = self.alpha_of_fighters(alpha);
-        let (_, list) = scene.world_and_list();
-        if list.is_empty() {
-            self.list_roots(list, alpha);
-        }
         if let Some(arena) = &mut self.arena {
             let started = Stopwatch::start();
             let (world, list) = scene.world_and_list();

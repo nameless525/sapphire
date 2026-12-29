@@ -42,6 +42,8 @@ const BOUNDS: [[f32; 3]; 2] = [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]];
 pub(super) struct Staged {
     pub(super) scene: Scene,
     pub(super) show: FightShow,
+    /// Whether the next packet's fighters are posed already: a frame that poses nobody stands them itself.
+    posed: bool,
 }
 
 impl FightShow {
@@ -53,6 +55,7 @@ impl FightShow {
         enemies: &[ClipTable<'_>],
         alpha: f32,
     ) {
+        self.sample_timeline(alpha);
         scene.pose_frame(
             self,
             |scene, show| show.list_fighters(scene, player, enemies, alpha, None),
@@ -78,10 +81,19 @@ impl DerefMut for Staged {
 
 impl Staged {
     pub(super) fn of(scene: Scene) -> Self {
-        Self { scene, show: FightShow::default() }
+        Self { scene, show: FightShow::default(), posed: false }
     }
 
+    /// A frame's packet, `alpha` of the way between the last two steps, everyone stood where the fight has them if
+    /// nobody has posed them since the last.
     pub(super) fn frame_packet(&mut self, alpha: f32, size: Option<(u32, u32)>) -> &FramePacket {
+        if !std::mem::take(&mut self.posed) {
+            let at = self.show.alpha_of_fighters(alpha);
+            self.show.sample_timeline(at);
+            let stand =
+                |scene: &mut Scene, show: &mut FightShow| show.list_roots(scene.world_and_list().1, at);
+            self.scene.pose_frame(&mut self.show, stand, |_, _| {}, |_, _, _| {});
+        }
         self.scene.frame_packet(alpha, size, &mut self.show)
     }
 
@@ -139,6 +151,7 @@ impl Staged {
 
     pub(super) fn animate_fighters(&mut self, player: &ClipTable<'_>, enemy: &ClipTable<'_>, alpha: f32) {
         self.show.animate_fighters(&mut self.scene, player, std::slice::from_ref(enemy), alpha);
+        self.posed = true;
     }
 
     pub(super) fn cue_show(&self) -> Option<&CueShow> {
@@ -380,7 +393,7 @@ fn fixed_duel(table: &ClipTable<'_>, cooked: &ArchivedClip) -> (Fight, Scene) {
     let mut combat = Combat::new(&CombatOption::Fight { script: None, party: false }).unwrap();
     combat.step(&mut no_bindings);
     staged.follow_simulation(combat.simulation(), combat.cast());
-    let Staged { mut scene, mut show } = staged;
+    let Staged { mut scene, mut show, .. } = staged;
     let bytes = skeleton().to_cooked().unwrap();
     let skeleton = Skeleton::read(&bytes).unwrap();
     for (index, &actor) in combat.cast().iter().enumerate() {
@@ -964,7 +977,7 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
     assert_eq!(traced.layers.first().map(|layer| layer.state.as_str()), Some("ground"), "{traced:?}");
     assert_eq!(speed(&traced).map(|(_, overridden)| overridden), Some(false));
 
-    let Staged { scene: stage, show } = &mut scene;
+    let Staged { scene: stage, show, .. } = &mut scene;
     assert_eq!(override_graph(WARRIOR, Some(("speed", 2.5)), show, stage, kind), Ok(1));
     let refused =
         override_graph(WARRIOR, Some(("height", 1.0)), show, stage, kind).expect_err("neither has it");
@@ -976,7 +989,7 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
     step(&mut scene);
     assert_eq!(speed(&trace(&scene, WARRIOR).expect("a trace")), Some((2.5, true)));
     assert_eq!(speed(&trace(&scene, HEROINE).expect("a trace")), Some((1.0, true)));
-    let Staged { scene: stage, show } = &mut scene;
+    let Staged { scene: stage, show, .. } = &mut scene;
     assert_eq!(override_graph(WARRIOR, None, show, stage, kind), Ok(1));
     step(&mut scene);
     assert_eq!(
@@ -1005,7 +1018,7 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
 #[test]
 fn a_party_can_start_unarmed_and_reuse_one_attachment_for_different_weapons() {
     let mut stage = stage();
-    let Staged { scene, show } = &mut stage;
+    let Staged { scene, show, .. } = &mut stage;
     let first = MeshHandle::from_raw(9);
     show.reserve_blade(scene, first);
     let entity = show.blade.expect("shared attachment").entity;
@@ -1180,6 +1193,30 @@ fn placed_tracks_move_render_roots_through_the_origin_and_release_on_skip() {
     assert_eq!(scene.show.skip_timeline(), Some(1000));
     timeline_frame(&mut scene, 0.0);
     assert!(root(&scene).abs_diff_eq(before, 1e-4));
+}
+
+/// A role a timeline places is drawn where its track has it on the same frame, whether or not anyone plays a graph.
+#[cfg(feature = "dev")]
+#[test]
+fn a_placed_track_is_drawn_on_its_own_frame_without_graphs() {
+    let content = content_tests::mounted();
+    let (mut stage, _) = arena_stage(ArenaShot::Director);
+    let text = r#"(type:"sapphire::timeline::TimelineDocument",version:4,data:(
+        length:3.0, clock:Real,
+        characters:[(role:"hero", places:[
+          (at:0.0, position:(1.0,0.0,0.0), yaw_degrees:0.0),
+          (at:2.0, position:(3.0,0.0,0.0), yaw_degrees:0.0)])]))"#;
+    let timeline = sapphire_timeline::TimelineDocument::from_ron(text).unwrap().cook().unwrap();
+    stage.show.play_timeline(Arc::new(timeline), Origin::default());
+    let drawn = [0.5; 3].map(|dt| {
+        stage.drive_arena_camera(dt, Vec2::ZERO, 0.0);
+        let Staged { scene, show, .. } = &mut stage;
+        scene.animate(&content, 1.0, show);
+        scene.frame_packet(1.0, Some((640, 360)), show);
+        scene.end_frame();
+        scene.world().get::<RenderTransform>(scene.character()).expect("drawn").0.w_axis.x
+    });
+    assert_eq!(drawn, [1.5, 2.0, 2.5]);
 }
 
 #[test]
@@ -2937,7 +2974,7 @@ fn a_kind_that_doesnt_breathe_stands_breathless() {
 fn a_cue_reload_changes_cut_ins_and_their_warm_up_together() {
     let mut staged = scene();
     staged.play_cues(VfxBudget::DESKTOP_LOW).expect("the shipped table");
-    let Staged { scene, show } = &mut staged;
+    let Staged { scene, show, .. } = &mut staged;
     let insets = |show: &FightShow| {
         let mut inventory = PipelineInventory::default();
         show.declare_pipelines(&mut inventory);

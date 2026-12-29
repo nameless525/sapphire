@@ -4269,7 +4269,6 @@ impl Scene {
         let now = self.ecs.world().resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ);
         self.wakes.begin(now);
         show.present(self, alpha, drawable_aspect(target_size));
-        self.world_and_list().1.clear();
         // The worn look's parts on their joints (M6 W19b), once the show has placed the character, as a fight's
         // blade follows its hand in the show's present.
         for (_, item) in &self.worn_parts.0 {

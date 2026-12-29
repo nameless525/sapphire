@@ -77,12 +77,6 @@ impl List {
         self.0.reserve(more);
     }
 
-    /// Whether nobody's listed, as on a frame drawn without an animation pass.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// Lists a character, by the pass that poses it. Nobody has two: the first stands, since a second would drop
     /// what the first said of it. A pass that only knows where a character is says so with [`Self::stand`].
     pub fn add(&mut self, listed: Listed) {

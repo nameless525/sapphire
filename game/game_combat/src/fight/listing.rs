@@ -115,7 +115,6 @@ impl FightShow {
         presentation: Option<(&Content, Option<&Simulation>)>,
     ) {
         profiling::scope!("list fighters");
-        self.sample_timeline(alpha);
         let warrior_versions = if self.fixed_fighters[1].is_some() {
             presentation
                 .and_then(|(content, _)| self.enemy_versions(content))

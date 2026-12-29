@@ -135,7 +135,7 @@ Open the ID for the plan, the base price for added checks and the planned price 
 |---|---|---:|---:|---:|---:|---:|---:|---|---:|---|
 | <a id="estimate-q0"></a>[Q0](m7-plan.md#pkg-q0) | A | 0.5 | 0.0 | 0.0 | 0.5 | 0.0 | [0.5](m7-delivery.md#job-q0) | A04 | 8.5 | — |
 | <a id="estimate-q1"></a>[Q1](m7-plan.md#pkg-q1) | A | 3.5 | 0.0 | 0.0 | 3.5 | 0.0 | [3.5](m7-delivery.md#job-q1) | A02 | 9.5 | — |
-| <a id="estimate-q2"></a>[Q2](m7-plan.md#pkg-q2) | A | 3.0 | 0.5 | 1.0 | [4.5](m7-integration.md#work-q2) | 0.0 | [4.5](m7-delivery.md#job-q2) | A08 | 8.5 | Separate carrier movement from crossing updates and compare phase, commands and random state across split receipts and empty redraws. |
+| <a id="estimate-q2"></a>[Q2](m7-plan.md#pkg-q2) | A | 3.0 | 0.5 | 1.0 | [4.5](m7-integration.md#work-q2) | 0.0 | [4.5](m7-delivery.md#job-q2) | A08 | 8.5 | Separate carrier movement from crossing updates and compare phase, commands and random state across split frames and empty redraws. |
 | <a id="estimate-q3"></a>[Q3](m7-plan.md#pkg-q3) | A | 3.0 | 0.0 | 0.0 | 3.0 | 0.0 | [3.0](m7-delivery.md#job-q3) | A04 | 8.5 | — |
 | <a id="estimate-q4"></a>[Q4](m7-plan.md#pkg-q4) | A | 3.0 | 3.5 | 2.5 | [9.0](m7-integration.md#work-q4) | 0.0 | [9.0](m7-delivery.md#job-q4) | A02 | 0.5 | Bound writer storage, order event retirement and isolate display work, then replay custody changes and grant loss across every restore cut. |
 | <a id="estimate-q5"></a>[Q5](m7-plan.md#pkg-q5) | A | 3.0 | 3.0 | 2.5 | [8.5](m7-integration.md#work-q5) | 0.5 | [9.0](m7-delivery.md#job-q5) | A01 + A03 | 0.0 | Track zero-share dependencies and pressure reuse separately, then compare live contested replay with direct checks around the friction threshold. |

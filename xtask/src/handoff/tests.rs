@@ -67,7 +67,7 @@ fn the_contract_keeps_its_rows() {
     ]));
 }
 
-/// The plan's tools keep the same inputs, first reservations and kinds. A change to one needs both.
+/// The plan's tools keep the same inputs, reservations and kinds. A change to one needs both.
 #[test]
 fn the_contract_agrees_with_the_plans_tools() {
     let contract = contract();
@@ -77,20 +77,33 @@ fn the_contract_agrees_with_the_plans_tools() {
     assert_eq!(ids.len(), 46);
 
     let source = read(&format!("{M7}/m7_release_review.py"));
-    let from = source.find("\nWRITERS = {").unwrap() + "\nWRITERS = {".len();
-    let writers: BTreeMap<u32, u32> = source[from..source[from..].find('}').unwrap() + from]
-        .split(',')
-        .filter_map(|pair| pair.split_once(':'))
-        .map(|(kind, version)| (kind.trim().parse().unwrap(), version.trim().parse().unwrap()))
-        .collect();
-    let reserved =
-        contract.versions.values().filter_map(|format| Some((format.kind?, format.next.first()?.version)));
-    assert_eq!(
-        reserved.collect::<BTreeMap<_, _>>(),
-        writers,
-        "the first reservations of {CONTRACT} and m7_release_review.py's WRITERS, by kind: the contract's header \
-         lists what to change together"
-    );
+    for (place, table) in [(0, "WRITERS"), (1, "LATER_WRITERS")] {
+        let opening = format!("\n{table} = {{");
+        let from = source.find(&opening).unwrap() + opening.len();
+        let writers: BTreeMap<u32, u32> = source[from..source[from..].find('}').unwrap() + from]
+            .split(',')
+            .filter_map(|pair| pair.split_once(':'))
+            .map(|(kind, version)| (kind.trim().parse().unwrap(), version.trim().parse().unwrap()))
+            .collect();
+        let reserved = contract
+            .versions
+            .values()
+            .filter_map(|format| Some((format.kind?, format.next.get(place)?.version)));
+        assert_eq!(
+            reserved.collect::<BTreeMap<_, _>>(),
+            writers,
+            "reservation {place} of each kind in {CONTRACT} and m7_release_review.py's {table}: the contract's \
+             header lists what to change together"
+        );
+    }
+
+    // The plan's tools have the numbers and not whose they are, and a zone's go to two packages: its props come
+    // before what can be done with them.
+    let reserved = |format: &str| -> Vec<(u32, &str)> {
+        contract.versions[format].next.iter().map(|next| (next.version, next.package.as_str())).collect()
+    };
+    assert_eq!(reserved("Zone"), [(34, "D3"), (35, "I9")]);
+    assert_eq!(reserved("Zone document"), [(3, "D3")]);
 
     let source = read(&format!("{M7}/test_m7_registry.py"));
     assert_eq!(contract.kinds.new, words(&source, "\nNEW_NAMES = (", ")"));

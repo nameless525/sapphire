@@ -23,15 +23,15 @@ use sapphire_assets::AssetId;
 use sapphire_assets::rig::ExpressionBinds;
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
-use sapphire_math::{Affine3A, Mat4, Vec3};
+use sapphire_math::{Affine3A, Mat4};
 
 use super::drawn::RenderPose;
 use super::finish::BodyParts;
+use super::list::SpringTurn;
 use super::pose::FixedBodyRenderer;
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::LevelState;
 use crate::animate::{SpringKey, SpringView};
-use crate::extract::RenderTransform;
 use crate::ik::IkDriver;
 use crate::lookdev::FigureJoints;
 use crate::scene::Figure;
@@ -404,22 +404,17 @@ impl GraphDriver {
         self.teleports
     }
 
-    /// Whether its springs run this frame, for a character `view` sees or doesn't.
-    pub(crate) fn springs_run(
+    /// What its springs do this frame where `view` sees it, standing at `root`: see [`SpringView::turn`].
+    pub fn spring_turn(
         &mut self,
         view: &SpringView,
-        transform: &RenderTransform,
+        root: &Mat4,
         figure: &Figure,
         key: SpringKey,
-    ) -> bool {
+    ) -> SpringTurn {
         let level = self.level.current().springs;
-        self.springs.as_mut().is_some_and(|springs| view.decide(springs, transform, figure, key, level))
-    }
-
-    /// The air its springs lean into this frame where `view` sees it (M6 Y3, [`SpringView::air`]): zero
-    /// without springs.
-    pub(crate) fn springs_air(&self, view: &SpringView, transform: &Mat4, figure: &Figure) -> Vec3 {
-        self.springs.as_ref().map_or(Vec3::ZERO, |springs| view.air(springs, transform, figure))
+        let springs = self.springs.as_mut();
+        springs.map_or(SpringTurn::REST, |springs| view.turn(springs, root, figure, key, level))
     }
 
     /// Whether it has springs, which a frame enters in its rotation ([`SpringView::enter`]).

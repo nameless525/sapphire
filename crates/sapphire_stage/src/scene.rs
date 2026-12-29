@@ -101,9 +101,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sapphire_anim::{
-    AnimStats, ArchivedClip, DeathFall, HitTaken, RagdollReactions, SpringQuality, SpringWork,
-};
+use sapphire_anim::{AnimStats, DeathFall, RagdollReactions, SpringQuality};
 use sapphire_assets::material::shader_time;
 use sapphire_assets::mesh::ArchivedMesh;
 use sapphire_assets::rig::ExpressionBinds;
@@ -111,9 +109,8 @@ use sapphire_core::debug_draw::{self, Collector};
 use sapphire_ecs::bevy_ecs::system::SystemState;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::Flags;
-use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
+use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::PhysicsWorld;
-use sapphire_ragdoll::RagdollWork;
 use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
@@ -124,7 +121,7 @@ use sapphire_render::{
 };
 #[cfg(feature = "samples")]
 use sapphire_render::{LightKind, LocalLight};
-use sapphire_time::{ScaleHandle, ScaleSource, Stopwatch, TICK_HZ};
+use sapphire_time::{ScaleHandle, ScaleSource, TICK_HZ};
 use sapphire_vfx::VfxBudget;
 use sapphire_world::ambience::{AmbienceAir, AmbienceArm, AmbienceStats, AmbientLife};
 use sapphire_world::effects::{WorldEffectStats, WorldEffects, world_budget};
@@ -147,17 +144,15 @@ use sapphire_world::weather::{
 };
 
 use crate::LOG_TARGET;
-use crate::anim_graph::{ClipTable, GraphShow};
+use crate::anim_graph::GraphShow;
 use crate::anim_levels::{AnimLevels, LevelView, anim_levels};
 use crate::animate::{SpringAir, SpringKey, SpringRole, SpringView, spring_quality};
 use crate::audio::SceneSound;
-use crate::bodies::{ClipEvaluation, ClipPlayer, Drawn, GraphDriver, GraphEvaluation, RenderPose};
+use crate::bodies::{ClipPlayer, Drawn, GraphDriver, List, RenderPose};
 use crate::content::Content;
 use crate::content::GraphKey;
 use crate::cutin::{self, CutInShot, CutInStand};
-use crate::ragdolls::{
-    PoweredReaction, RagdollBed, RagdollDriver, RagdollSlots, ragdoll_cap, ragdoll_quality,
-};
+use crate::ragdolls::{RagdollBed, RagdollDriver, RagdollSlots, ragdoll_cap, ragdoll_quality};
 
 /// A cut-in stand's springs, being readied off the frame ([`Scene::prepare_cutin`]).
 enum CutInSprings {
@@ -234,6 +229,7 @@ type Characters = Query<
 
 /// The characters playing a clip, with everything that follows their skeletons.
 type Players = QueryState<(
+    Entity,
     &'static mut ClipPlayer,
     &'static EntityClock,
     &'static mut RenderPose,
@@ -732,6 +728,10 @@ pub struct Scene {
     graph_players: GraphPlayers,
     /// What animation did in the last frame (rule R9), but for the zone's crowd.
     anim_stats: AnimStats,
+    /// Everyone in the frame, from when [`Self::animate`] lists them until they're placed.
+    list: List,
+    /// The stage's own characters' share of a frame.
+    own: own::OwnPass,
     /// The zone's ambient characters (M5 C10), boxed: a scene moves on the main thread.
     ambient: Box<ambient::Crowd>,
     /// How the tier runs spring bones ([`Self::set_spring_quality`]).
@@ -1102,6 +1102,8 @@ impl Scene {
             graph_show: None,
             graph_players,
             anim_stats: AnimStats::default(),
+            list: List::default(),
+            own: own::OwnPass::default(),
             ambient: Box::default(),
             spring_quality: SpringQuality::DESKTOP_HIGH,
             tier: TierId::DesktopHigh,
@@ -2700,13 +2702,28 @@ impl Scene {
     pub fn animate(&mut self, content: &Content, alpha: f32, show: &mut impl SceneShow) {
         self.spring_turn = self.spring_turn.wrapping_add(1);
         self.take_spring_air(alpha);
-        if self.animating || self.graph_show.is_some() {
-            let clip = if self.animating { content.clip() } else { None };
-            let graphs = self.graph_show.is_some().then(|| content.character_clips());
-            self.animate_players(clip, graphs.as_ref(), alpha);
+        // Where the player was drawn last frame, which is where a crowd makes way for it: a fight places it only
+        // once everyone's posed.
+        let world = self.ecs.world();
+        let player = world.entity(self.character);
+        let player_stood = player.get::<RenderTransform>().filter(|_| player.contains::<RenderMesh>());
+        let player_stood = player_stood.map(|transform| transform.0.w_axis.truncate());
+
+        let (plays_clip, plays_graph) = (self.animating, self.graph_show.is_some());
+        let clip = if plays_clip { content.clip() } else { None };
+        let graphs = plays_graph.then(|| content.character_clips());
+        self.list.clear();
+        if plays_clip || plays_graph {
+            self.list_own(clip, plays_graph, alpha);
         }
-        show.animate(self, content, alpha);
-        self.animate_ambient(content, alpha);
+        show.list(self, content, alpha);
+        self.list_ambient(alpha, player_stood);
+
+        if plays_clip || plays_graph {
+            self.pose_own(clip.map(|(clip, _)| clip), graphs.as_ref());
+        }
+        show.pose(self, content, alpha);
+        self.pose_ambient(content);
     }
 
     /// Takes the air the springs lean into this frame (M6 Y3): the last packet's wind field, which the packet
@@ -2718,212 +2735,6 @@ impl Scene {
         } else {
             SpringAir::CALM
         };
-    }
-
-    // A secondary character may still play a clip while the main one plays a graph.
-    // Sample shared slot occupancy and drain events once, after both passes.
-    fn animate_players(
-        &mut self,
-        clip: Option<(&ArchivedClip, u32)>,
-        graphs: Option<&ClipTable<'_>>,
-        alpha: f32,
-    ) {
-        let mut stats = self.evaluate_clips(clip, alpha);
-        if let Some(graphs) = graphs {
-            stats = ambient::sum(stats, self.evaluate_graph(graphs, alpha));
-        }
-        stats.ragdolls = self.ragdoll_slots.held();
-        stats.ragdolls_refused = self.ragdoll_slots.take_refused();
-        stats.ragdolls_lost = self.ragdoll_slots.take_lost();
-        self.anim_stats = stats;
-    }
-
-    #[cfg(test)]
-    fn animate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) {
-        self.animate_players(None, Some(clips), alpha);
-    }
-
-    /// Plays the show's frame on the character. Allocates nothing: the show has one character, so
-    /// this frame has no list of jobs to make.
-    fn evaluate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) -> AnimStats {
-        profiling::scope!("animate graph");
-        let started = Stopwatch::start();
-        let mut stats = AnimStats::default();
-        let Some(show) = &mut self.graph_show else { return stats };
-        let input = show.frame(alpha);
-        let hits = show.hits();
-        let powered = show.powered();
-        let place = show.transform(alpha);
-        let travel = show.travel(alpha);
-        let world = self.ecs.world_mut();
-        let camera = world.resource::<OrbitCamera>().camera_data(self.aspect);
-        let mut view = SpringView::new(
-            &camera,
-            self.spring_quality,
-            self.spring_turn,
-            self.spring_floor,
-            self.spring_air,
-        );
-        let key = look_dev_key(&mut view, self.spring_turns);
-        if let Ok((mut driver, render, figure, rig, mut transform)) =
-            self.graph_players.get_mut(world, self.character)
-        {
-            stats.characters = 1;
-            transform.set_if_neq(RenderTransform(driver.base() * place));
-            driver.set_hits(hits);
-            if driver.fits(&render) {
-                if let (Some(ik), Some((look, height))) = (driver.ik_mut(), self.ik_look) {
-                    let target = Some(look.at(input.ticks, height));
-                    ik.set_controls(IkControls { look_target: target, ..ik.controls() });
-                }
-                let springs_run = driver.springs_run(&view, &transform, &figure, key);
-                // Its defeat falls, with `--ragdoll-drop` (M6 A11): thrown as a heavy blow from in front
-                // throws a fighter, the script having no blow of its own.
-                if let Some(fall) = &mut self.graph_fall
-                    && input.defeated
-                    && !std::mem::replace(&mut self.graph_fell, true)
-                {
-                    let blow = HitTaken::new(Vec2::Y, None, 2, input.ticks);
-                    fall.ask(DeathFall::shipped().throw(blow.as_ref(), &transform.0));
-                    fall.take_slot(&mut self.ragdoll_slots);
-                }
-                // Its script's heavy hit, held powered (M6 A12), once a playing, as a fight's enemy's is.
-                if let (Some(fall), Some((hit, serial, lands))) = (&mut self.graph_fall, powered)
-                    && !self.powered_off
-                    && self.graph_powered != Some(serial)
-                {
-                    self.graph_powered = Some(serial);
-                    let reactions = RagdollReactions::shipped();
-                    let strike = reactions.strike(&hit, &transform.0);
-                    fall.ask_powered(PoweredReaction { serial, lands, strike, reactions: *reactions });
-                    if !fall.take_slot(&mut self.ragdoll_slots) {
-                        stats.ragdolls_powered_refused = 1;
-                    }
-                }
-                let wind =
-                    if springs_run { driver.springs_air(&view, &transform.0, &figure) } else { Vec3::ZERO };
-                let mut job = GraphEvaluation {
-                    driver,
-                    drawn: Drawn::new(render, figure, rig),
-                    input,
-                    world_from_model: Affine3A::from_translation(travel) * Affine3A::from_mat4(transform.0),
-                    place: transform.0,
-                    springs_run,
-                    floor: view.floor(),
-                    wind,
-                    evaluated: false,
-                    spring_work: SpringWork::default(),
-                    spring_time: Duration::ZERO,
-                    ragdoll: self.graph_fall.as_deref_mut(),
-                    ragdoll_quality: ragdoll_quality(self.tier),
-                    ragdoll_work: RagdollWork::default(),
-                    ragdoll_time: Duration::ZERO,
-                    ragdoll_wrote: false,
-                };
-                job.run(clips);
-                stats.teleports = job.driver.played().teleports();
-                if job.evaluated {
-                    stats.evaluated = 1;
-                    stats.joints = job.driver.played().pose().joint_count() as u32;
-                    stats.ik = u32::from(job.driver.has_ik());
-                }
-                stats.count_springs(job.spring_work, job.spring_time);
-                job.ragdoll_work.count_in(&mut stats, job.ragdoll_time);
-            }
-        }
-        if let Some(fall) = &mut self.graph_fall {
-            if fall.take_lost() {
-                self.ragdoll_slots.note_lost();
-            }
-            let events = fall.take_powered();
-            stats.ragdolls_powered = u32::from(fall.is_powered() && fall.is_active());
-            stats.ragdolls_powered_started = u32::from(events.started);
-            stats.ragdolls_powered_late = u32::from(events.late);
-            stats.ragdolls_powered_forced = u32::from(events.forced);
-        }
-        stats.time = started.elapsed();
-        stats
-    }
-
-    /// [`Self::animate`], given the clip.
-    #[cfg(test)]
-    fn animate_if_playing(&mut self, clip: Option<(&ArchivedClip, u32)>, alpha: f32) {
-        if self.animating {
-            self.animate_clip(clip, alpha);
-        }
-    }
-
-    /// [`Self::animate`], with its clip and the clip's version. Only the character plays one
-    /// ([`Self::play_clip`]), on this thread, so this frame has no list of jobs to make.
-    pub fn animate_clip(&mut self, clip: Option<(&ArchivedClip, u32)>, alpha: f32) {
-        self.animate_players(clip, None, alpha);
-    }
-
-    fn evaluate_clips(&mut self, clip: Option<(&ArchivedClip, u32)>, alpha: f32) -> AnimStats {
-        let mut stats = AnimStats::default();
-        if let Some((clip, version)) = clip {
-            profiling::scope!("animate");
-            let started = Stopwatch::start();
-            let world = self.ecs.world_mut();
-            let camera = world.resource::<OrbitCamera>().camera_data(self.aspect);
-            let mut view = SpringView::new(
-                &camera,
-                self.spring_quality,
-                self.spring_turn,
-                self.spring_floor,
-                self.spring_air,
-            );
-            let key = look_dev_key(&mut view, self.spring_turns);
-            for (mut player, clock, render, figure, rig, transform) in self.players.iter_mut(world) {
-                stats.characters += 1;
-                stats.teleports += player.teleports();
-                if !player.fits(clip, &render) {
-                    continue;
-                }
-                let ticks = clock.0.presented_ticks(alpha);
-                if let (Some(ik), Some((look, height))) = (player.ik_mut(), self.ik_look) {
-                    let target = Some(look.at(ticks, height));
-                    ik.set_controls(IkControls { look_target: target, ..ik.controls() });
-                }
-                let position = player.next_position(clip, version, ticks, transform.0);
-                let springs_run = player.springs_run(&view, &transform, &figure, key);
-                let wind =
-                    if springs_run { player.springs_air(&view, &transform, &figure) } else { Vec3::ZERO };
-                if position.is_none()
-                    && !player.ragdoll_due(&transform.0)
-                    && !(springs_run && player.springs_due(ticks, &transform, wind))
-                {
-                    continue;
-                }
-                // What the clip poses: nothing while a ragdoll holds the pose.
-                if position.is_some() && !player.ragdoll_holds() {
-                    stats.evaluated += 1;
-                    stats.joints += player.joint_count() as u32;
-                    stats.ik += u32::from(player.has_ik());
-                }
-                let mut job = ClipEvaluation {
-                    player,
-                    drawn: Drawn::new(render, figure, rig),
-                    transform,
-                    position,
-                    ticks,
-                    springs_run,
-                    floor: view.floor(),
-                    wind,
-                    spring_work: SpringWork::default(),
-                    spring_time: Duration::ZERO,
-                    ragdoll_quality: ragdoll_quality(self.tier),
-                    ragdoll_slots: &mut self.ragdoll_slots,
-                    ragdoll_work: RagdollWork::default(),
-                    ragdoll_time: Duration::ZERO,
-                };
-                job.run(clip);
-                stats.count_springs(job.spring_work, job.spring_time);
-                job.ragdoll_work.count_in(&mut stats, job.ragdoll_time);
-            }
-            stats.time = started.elapsed();
-        }
-        stats
     }
 
     /// The character's graph player, for hot reload's tests.
@@ -3349,6 +3160,19 @@ impl Scene {
     pub fn spring_view(&self) -> SpringView {
         let camera = self.camera().camera_data(self.aspect);
         SpringView::new(&camera, self.spring_quality, self.spring_turn, self.spring_floor, self.spring_air)
+    }
+
+    /// The world, with who's in this frame: what a [`SceneShow`] adds its characters to in
+    /// [`SceneShow::list`], and places them by in [`SceneShow::present`].
+    pub fn world_and_list(&mut self) -> (&mut World, &mut List) {
+        (self.ecs.world_mut(), &mut self.list)
+    }
+
+    /// Makes room to list `fighters` of a show's own besides the most of a crowd a zone may stand, before they're
+    /// here, so whoever comes on in play takes nothing from the heap.
+    pub fn make_room_to_list(&mut self, fighters: usize) {
+        let crowd = self.ambient.most();
+        self.world_and_list().1.reserve(1 + fighters + crowd);
     }
 
     /// Says what animation did in this frame, for a show that evaluates its own (rule R9).
@@ -4500,6 +4324,7 @@ impl Scene {
         let now = self.ecs.world().resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ);
         self.wakes.begin(now);
         show.present(self, alpha, drawable_aspect(target_size));
+        self.list.clear();
         // The worn look's parts on their joints (M6 W19b), once the show has placed the character, as a fight's
         // blade follows its hand in the show's present.
         for (_, item) in &self.worn_parts.0 {
@@ -5244,6 +5069,8 @@ pub use ambient::{AmbientCap, AmbientPerson, AmbientStats, ambient_cap};
 mod footprints;
 pub use footprints::{Footfall, FootprintStats};
 mod layout;
+// The stage's own characters' frame.
+mod own;
 // The characters' breath in the cold (M6 Y7).
 mod breath;
 mod under_water;
@@ -5395,6 +5222,7 @@ impl FogVolumeCount {
 
 #[cfg(test)]
 mod tests {
+    use crate::anim_graph::ClipTable;
     use sapphire_render::InstanceId;
 
     use super::*;
@@ -6250,7 +6078,7 @@ mod tests {
     #[test]
     fn the_look_dev_stage_holds_the_pose_and_lights_its_lamps_by_night() {
         let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
-        let lifted = Affine3A::from_translation(Vec3::Y);
+        let lifted = sapphire_math::Affine3A::from_translation(Vec3::Y);
         let pose = RenderPose::new(vec![lifted; 2], vec![0.5]);
         let figure = Figure {
             head: Vec3::new(0.0, 1.45, 0.0),
@@ -6296,7 +6124,7 @@ mod tests {
     #[test]
     fn a_character_held_anew_sends_a_new_pose_once_and_takes_its_figure() {
         let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
-        let lifted = Affine3A::from_translation(Vec3::Y);
+        let lifted = sapphire_math::Affine3A::from_translation(Vec3::Y);
         let pose = RenderPose::new(vec![lifted; 2], vec![0.5]);
         let figure = Figure {
             head: Vec3::new(0.0, 1.45, 0.0),
@@ -6475,7 +6303,7 @@ mod tests {
             removed: bool,
         }
 
-        fn frame(scene: &mut Scene, clip: &ArchivedClip, alpha: f32, id: InstanceId) -> Drawn {
+        fn frame(scene: &mut Scene, clip: &sapphire_anim::ArchivedClip, alpha: f32, id: InstanceId) -> Drawn {
             scene.animate_clip(Some((clip, 0)), alpha);
             let drawn = drawn(scene, alpha, id);
             scene.end_frame();
@@ -7094,7 +6922,8 @@ mod tests {
             scene.ragdoll_slots.note_lost();
             for lost in [1, 0] {
                 scene.step();
-                scene.animate_players(Some((cooked, 0)), Some(&table), 1.0);
+                scene.list_own(Some((cooked, 0)), true, 1.0);
+                scene.pose_own(Some(cooked), Some(&table));
                 let stats = scene.anim_stats();
                 assert_eq!((stats.characters, stats.evaluated, stats.ragdolls_lost), (2, 2, lost));
             }

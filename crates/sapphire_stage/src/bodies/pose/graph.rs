@@ -12,11 +12,10 @@ use sapphire_ragdoll::{RagdollQuality, RagdollWork};
 use sapphire_time::Stopwatch;
 
 use crate::anim_graph::ClipTable;
-use crate::animate::{SpringKey, SpringView};
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::graph::GraphDriver;
-use crate::extract::RenderTransform;
+use crate::bodies::list::{Listed, SpringTurn};
 use crate::ik::{IkControls, IkDriver};
 use crate::ragdolls::RagdollDriver;
 
@@ -98,24 +97,19 @@ impl GraphDriver {
 /// The frame of one character that plays a graph: its driver and everything that follows the skeleton.
 pub struct GraphEvaluation<'a> {
     pub driver: Mut<'a, GraphDriver>,
-    pub(crate) drawn: Drawn<'a>,
-    pub(crate) input: GraphInput,
-    /// Where the character is this frame.
-    pub(crate) world_from_model: Affine3A,
-    /// Where it stands as the ground sees it: on a treadmill, what's drawn rather than how far it's run.
-    pub(crate) place: Mat4,
-    /// Whether its springs run this frame ([`GraphDriver::springs_run`]).
-    pub(crate) springs_run: bool,
-    /// Whether its springs lie on the ground under its feet ([`SpringView::floor`]).
-    pub(crate) floor: bool,
-    /// The air its springs lean into ([`GraphDriver::springs_air`], M6 Y3).
-    pub(crate) wind: Vec3,
+    drawn: Drawn<'a>,
+    input: GraphInput,
+    /// Where it's drawn, and stands as the ground sees it.
+    root: Mat4,
+    /// Where it is as its springs feel it: its root, but on a treadmill ([`Self::on_treadmill`]).
+    world_from_model: Affine3A,
+    springs: SpringTurn,
     pub evaluated: bool,
     pub spring_work: SpringWork,
     pub spring_time: Duration,
     /// Its ragdoll, for a character that can fall as one (M6 A11, [`Self::with_ragdoll`]), and how it steps.
-    pub(crate) ragdoll: Option<&'a mut RagdollDriver>,
-    pub(crate) ragdoll_quality: RagdollQuality,
+    ragdoll: Option<&'a mut RagdollDriver>,
+    ragdoll_quality: RagdollQuality,
     /// What its ragdoll did, and whether it wrote the pose.
     pub ragdoll_work: RagdollWork,
     pub ragdoll_time: Duration,
@@ -123,27 +117,16 @@ pub struct GraphEvaluation<'a> {
 }
 
 impl<'a> GraphEvaluation<'a> {
-    /// `driver`'s frame, for the character `key` names, drawn at `place` and playing `input`, where
-    /// `view` sees it.
-    pub fn new(
-        mut driver: Mut<'a, GraphDriver>,
-        drawn: Drawn<'a>,
-        input: GraphInput,
-        place: Mat4,
-        view: &SpringView,
-        key: SpringKey,
-    ) -> Self {
-        let springs_run = driver.springs_run(view, &RenderTransform(place), &drawn.figure, key);
-        let wind = if springs_run { driver.springs_air(view, &place, &drawn.figure) } else { Vec3::ZERO };
+    /// The frame of the character `listed` lists, playing `input`.
+    #[must_use]
+    pub fn new(driver: Mut<'a, GraphDriver>, drawn: Drawn<'a>, input: GraphInput, listed: &Listed) -> Self {
         Self {
             driver,
             drawn,
             input,
-            world_from_model: Affine3A::from_mat4(place),
-            place,
-            springs_run,
-            floor: view.floor(),
-            wind,
+            root: listed.root,
+            world_from_model: Affine3A::from_mat4(listed.root),
+            springs: listed.springs,
             evaluated: false,
             spring_work: SpringWork::default(),
             spring_time: Duration::ZERO,
@@ -153,6 +136,13 @@ impl<'a> GraphEvaluation<'a> {
             ragdoll_time: Duration::ZERO,
             ragdoll_wrote: false,
         }
+    }
+
+    /// This frame, `travel` run on a treadmill: drawn in place, with its springs feeling the distance.
+    #[must_use]
+    pub(crate) fn on_treadmill(self, travel: Vec3) -> Self {
+        let world_from_model = Affine3A::from_translation(travel) * self.world_from_model;
+        Self { world_from_model, ..self }
     }
 
     /// This frame, with the character's ragdoll stepped at `quality` (M6 A11): a drop asked for, holding its
@@ -173,6 +163,11 @@ impl<'a> GraphEvaluation<'a> {
     #[must_use]
     pub fn ragdoll_holds(&self) -> bool {
         self.ragdoll.as_deref().is_some_and(RagdollDriver::is_active)
+    }
+
+    /// Plays `input` before this frame, for a character whose first pose starts part of the way through a stride.
+    pub(crate) fn start_from(&mut self, input: &GraphInput, clips: &ClipTable<'_>) {
+        self.driver.pose_frame(input, clips, self.root);
     }
 
     /// The character's whole frame: its pose, then what's drawn of it ([`super::super`]). Allocates
@@ -204,7 +199,7 @@ impl<'a> GraphEvaluation<'a> {
         {
             driver.suspended_defeat = Some((movement, self.input.ticks - movement.position));
         }
-        self.evaluated = !held && driver.pose_joints(&self.input, clips, self.place);
+        self.evaluated = !held && driver.pose_joints(&self.input, clips, self.root);
         let mut pose = if self.evaluated { PoseChange::Joints } else { PoseChange::None };
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
             // It starts from the finished pose, and is driven toward it.
@@ -216,7 +211,7 @@ impl<'a> GraphEvaluation<'a> {
             // Where it's drawn: a treadmill's travel is the springs', not the ground's.
             let (joints, ticks) = (driver.player.pose_mut(), self.input.ticks);
             let posed = (self.evaluated, self.input.combat);
-            let (wrote, work) = ragdoll.frame_posed(joints, posed, ticks, &self.place, self.ragdoll_quality);
+            let (wrote, work) = ragdoll.frame_posed(joints, posed, ticks, &self.root, self.ragdoll_quality);
             if wrote {
                 pose = PoseChange::Joints;
             }
@@ -227,7 +222,7 @@ impl<'a> GraphEvaluation<'a> {
                         Some(CombatInput { position: self.input.ticks - started, ..movement });
                 }
                 self.input.cut = true;
-                self.evaluated = driver.pose_joints(&self.input, clips, self.place);
+                self.evaluated = driver.pose_joints(&self.input, clips, self.root);
                 if self.evaluated {
                     pose = PoseChange::Joints;
                 }
@@ -238,9 +233,9 @@ impl<'a> GraphEvaluation<'a> {
             pose,
             springs_root: self.world_from_model,
             springs_ticks: self.input.ticks,
-            springs_run: self.springs_run,
-            wind: self.wind,
-            floor: (self.floor && grounded).then_some(self.place),
+            springs_run: self.springs.run,
+            wind: self.springs.wind,
+            floor: (self.springs.floor && grounded).then_some(self.root),
             torso_contact: grounded,
         }
     }

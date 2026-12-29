@@ -456,7 +456,7 @@ sapphire_editor = [
 [lines]
 "crates/sapphire_render/src/renderer.rs" = 9500
 "crates/sapphire_stage/src/content.rs" = 7000
-"crates/sapphire_stage/src/scene.rs" = 5750
+"crates/sapphire_stage/src/scene.rs" = 5500
 
 # Third-party crates that must never reach a runtime, app or dev-only crate's dependency
 # tree.

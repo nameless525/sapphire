@@ -119,6 +119,7 @@ use crate::enemy;
 use crate::swim::{self, FlatWater, SwimEvent, SwimEventKind, SwimEvents, WaveHeight};
 use sapphire_stage::RenderTransform;
 use sapphire_stage::anim_graph::{LocomotionSamples, combat_input, duration_ticks, time_ticks};
+use sapphire_stage::bodies::List;
 use sapphire_stage::orbit::OrbitCamera;
 use sapphire_stage::scene::Scene;
 use sapphire_stage::wakes::WaterMark;
@@ -2222,38 +2223,28 @@ impl ArenaActors {
         self.camera.as_ref().map(|camera| camera.director.heading())
     }
 
-    /// Poses the entities `alpha` of the way between their last two steps, and aims the camera: at the
+    /// [`Self::present`], with everyone where their last two steps have them.
+    #[cfg(test)]
+    pub(crate) fn present_alone(&mut self, world: &mut World, alpha: f32, aspect: Option<f32>) {
+        let mut list = List::default();
+        for index in 0..self.fighter_count() {
+            list.add(sapphire_stage::bodies::Listed::standing(self.entity(index), self.drawn(index, alpha)));
+        }
+        self.present(world, &list, alpha, aspect);
+    }
+
+    /// Draws the fighters where they're listed, and aims the camera `alpha` of the way between the last two steps: at the
     /// head of a frame, as the turntable poses its own entity in `Extract`. Not a system, which would
     /// cost an allocation a frame (see [`sapphire_stage::scene`]). With no `aspect` nothing draws, so the
     /// director waits.
-    pub(crate) fn present(&mut self, world: &mut World, alpha: f32, aspect: Option<f32>) {
-        self.present_roots(world, alpha, aspect, None);
-    }
-
-    /// [`Self::present`], with the first warrior and its held blade drawn from `warrior`, an authoritative
-    /// root sample from the simulation's body.
-    pub(crate) fn present_with_warrior_root(
-        &mut self,
-        world: &mut World,
-        alpha: f32,
-        aspect: Option<f32>,
-        warrior: Mat4,
-    ) {
-        self.present_roots(world, alpha, aspect, Some(warrior));
-    }
-
-    fn present_roots(&mut self, world: &mut World, alpha: f32, aspect: Option<f32>, warrior: Option<Mat4>) {
-        for place in 0..self.fighters.len() {
-            let fighter = self.fighters[place];
-            let drawn = match warrior {
-                Some(root) if place == 1 => root,
-                _ => self.drawn(place, alpha),
-            };
-            let blade = fighter.blade.map(|(blade, grip)| (blade, drawn * grip.at));
-            for (entity, drawn) in [(fighter.entity, drawn)].into_iter().chain(blade) {
-                if let Some(mut transform) = world.get_mut::<RenderTransform>(entity) {
-                    transform.set_if_neq(RenderTransform(drawn));
-                }
+    pub(crate) fn present(&mut self, world: &mut World, list: &List, alpha: f32, aspect: Option<f32>) {
+        for fighter in &self.fighters {
+            let Some(root) = list.draw_at_root(world, fighter.entity) else { continue };
+            // In its hand, as its last pose has it.
+            if let Some((blade, grip)) = fighter.blade
+                && let Some(mut transform) = world.get_mut::<RenderTransform>(blade)
+            {
+                transform.set_if_neq(RenderTransform(root * grip.at));
             }
         }
         let feet = self.fighters[0].root.position(alpha);
@@ -2471,7 +2462,7 @@ mod tests {
             actors.arrive(&dry, &[player], built().world, SurfaceMap::default(), None);
             assert!(actors.fighters.iter().all(|fighter| fighter.surface.is_none()));
             assert!(actors.swim_events().events().is_empty());
-            actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+            actors.present_alone(&mut world, 1.0, Some(16.0 / 9.0));
             assert!((actors.heading().unwrap() - yaw).cos() > 0.99);
         }
     }
@@ -2490,7 +2481,7 @@ mod tests {
             let (sim, player) = run(yaw);
             actors.follow(&sim, &[player]);
             actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
-            actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+            actors.present_alone(&mut world, 1.0, Some(16.0 / 9.0));
             let heading = actors.heading().unwrap();
             assert!((heading - yaw).cos() > 0.99, "it looks along {heading}, and they face {yaw}");
         }
@@ -2634,7 +2625,7 @@ mod tests {
             "posing's place: {posed} against {wanted}"
         );
         actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
-        actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+        actors.present_alone(&mut world, 1.0, Some(16.0 / 9.0));
         let (drawn, wanted) = bob_at(&actors, 1.0);
         assert!(
             (drawn - wanted).abs() < 1e-5,
@@ -2804,7 +2795,7 @@ mod tests {
         assert!(actors.graph_input(0, 1.0).expect("a fight").cut);
 
         actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
-        actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+        actors.present_alone(&mut world, 1.0, Some(16.0 / 9.0));
         let eye = world.resource::<OrbitCamera>().eye();
         assert!(eye.distance(landed) < 8.0, "{eye} from {landed}");
     }
@@ -3013,7 +3004,7 @@ mod tests {
         let (mut actors, mut world) = actors_on(built(), ArenaShot::Director);
         world.insert_resource(ArenaShot::Director.camera(spawns().player.position()));
         actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
-        actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+        actors.present_alone(&mut world, 1.0, Some(16.0 / 9.0));
         (actors, world, sim, cast)
     }
 
@@ -3022,7 +3013,7 @@ mod tests {
         let (mut actors, mut world, ..) = fight();
         for _ in 0..15 {
             actors.drive_camera(0.016, Vec2::ONE, 1.0);
-            actors.present(&mut world, 1.0, None);
+            actors.present_alone(&mut world, 1.0, None);
         }
         for _ in 0..2 {
             actors.drive_camera(0.008, Vec2::X, 0.5);
@@ -3665,14 +3656,14 @@ mod tests {
         let (mut actors, mut world, mut sim, cast) = fight();
         sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
         follow_all(&mut actors, &mut world, &sim, &cast);
-        actors.present(&mut world, 1.0, None);
+        actors.present_alone(&mut world, 1.0, None);
         assert_eq!(actors.framed(), Some(1));
 
         let mut fallen = actors.seen[1].expect("it's there");
         assert!(!fallen.fighter.is_defeated());
         fallen.fighter = fallen_fighter(&mut sim, &cast);
         actors.seen[1] = Some(fallen);
-        actors.present(&mut world, 1.0, None);
+        actors.present_alone(&mut world, 1.0, None);
         assert_eq!(actors.framed(), None);
     }
 
@@ -3724,7 +3715,7 @@ mod tests {
 
         // The cut lands the view behind the player, at once, however far off it was.
         actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
-        actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+        actors.present_alone(&mut world, 1.0, Some(16.0 / 9.0));
         let eye = world.resource::<OrbitCamera>().eye();
         assert!(eye.distance(start) < 8.0, "{eye} from {start}");
     }
@@ -3752,7 +3743,7 @@ mod tests {
         assert!(!actors.graph_input(0, 1.0).expect("a fight").cut, "once");
 
         actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
-        actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+        actors.present_alone(&mut world, 1.0, Some(16.0 / 9.0));
         let eye = world.resource::<OrbitCamera>().eye();
         assert!(eye.distance(landed) < 8.0, "{eye} from {landed}");
 
@@ -3783,7 +3774,7 @@ mod tests {
         }
         world.insert_resource(ArenaShot::Director.camera(start));
         actors.drive_camera(0.001, Vec2::ZERO, 0.0);
-        actors.present(&mut world, 0.0, Some(16.0 / 9.0));
+        actors.present_alone(&mut world, 0.0, Some(16.0 / 9.0));
         let eye = world.resource::<OrbitCamera>().eye();
         assert!(eye.distance(player.position) < 8.0, "{eye} from {}", player.position);
     }
@@ -3821,7 +3812,7 @@ mod tests {
         let (mut actors, mut world, _, _) = fight();
         for _ in 0..15 {
             actors.drive_camera(1.0 / 60.0, Vec2::X * 0.04, 0.1);
-            actors.present(&mut world, 1.0, None);
+            actors.present_alone(&mut world, 1.0, None);
         }
         for _ in 0..2 {
             actors.drive_camera(1.0 / 120.0, Vec2::Y * 0.02, 0.05);
@@ -3830,7 +3821,7 @@ mod tests {
         assert_eq!(camera.dt, 1.0 / 60.0);
         assert_eq!(camera.look, Vec2::Y * 0.04);
         assert_eq!(camera.zoom, 0.1);
-        actors.present(&mut world, 1.0, Some(1.5));
+        actors.present_alone(&mut world, 1.0, Some(1.5));
         assert_eq!(actors.camera.as_ref().unwrap().dt, 0.0);
     }
 
@@ -3851,7 +3842,7 @@ mod tests {
         let wanted = |actors: &mut ArenaActors, world: &mut World| {
             for _ in 0..240 {
                 actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
-                actors.present(world, 1.0, Some(16.0 / 9.0));
+                actors.present_alone(world, 1.0, Some(16.0 / 9.0));
             }
             actors.camera.as_ref().expect("a director").director.weight(Rig::LockOn)
         };

@@ -9,6 +9,7 @@
 //! order.
 
 mod falls;
+mod listing;
 #[cfg(feature = "dev")]
 mod live_terrain;
 #[cfg(feature = "dev")]
@@ -22,7 +23,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use sapphire_anim::ragdoll::CookedRagdoll;
-use sapphire_anim::{FaceOrder, Skeleton};
+use sapphire_anim::{AnimStats, FaceOrder, Skeleton};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{AssetId, Handle};
 #[cfg(feature = "dev")]
@@ -80,7 +81,7 @@ use crate::playable::{self, PartyKinds};
 #[cfg(feature = "dev")]
 use sapphire_gameplay::replay::document_file_name;
 use sapphire_stage::anim_graph::ClipTable;
-use sapphire_stage::animate::{SpringKey, SpringRole};
+use sapphire_stage::animate::{SpringKey, SpringRole, SpringView};
 use sapphire_stage::audio::{CueSounds, Heard, Said};
 use sapphire_stage::bodies::{FixedBodyRenderer, GraphDriver};
 use sapphire_stage::content::{Content, GraphKey};
@@ -612,6 +613,11 @@ pub struct FightShow {
     draws_latest: bool,
     /// Made once: a query made each frame would allocate.
     graph_players: Option<GraphPlayers>,
+    /// What poses each fighter this frame, by its place in the roster ([`listing`]), what listing them came to, and
+    /// what decides whose springs run.
+    roster: Vec<listing::Fighter>,
+    posing_stats: AnimStats,
+    spring_view: Option<SpringView>,
     /// The frame's fighters as it poses them, and their work, kept empty between frames so a frame's lists
     /// allocate nothing (M5 C1, [`posing`]).
     posing: Vec<posing::Gathered<'static>>,
@@ -1253,14 +1259,16 @@ impl FightShow {
         if self.volumes.unseen(simulation) {
             self.warm_volumes(scene, simulation, cast, volumes::Pace::AtOnce);
         }
-        self.room_to_pose(stood_before);
+        self.room_to_pose(scene, stood_before);
     }
 
     /// Room in the posing lists for everyone who's here or standing by, when more stand than
     /// `stood_before`, so a wave that comes on from the spares allocates nothing there either (M5 C1).
-    fn room_to_pose(&mut self, stood_before: usize) {
+    fn room_to_pose(&mut self, scene: &mut Scene, stood_before: usize) {
         let stood = self.warriors.len() + self.spares.len();
         if stood > stood_before {
+            scene.make_room_to_list(1 + stood);
+            self.roster.reserve(1 + stood);
             self.posing.reserve(1 + stood);
             self.fighter_jobs.reserve(1 + stood);
         }
@@ -2274,7 +2282,8 @@ impl FightShow {
         }
     }
 
-    fn animate_with_simulation(
+    /// [`SceneShow::list`], with what the fight's `simulation` solved for its own pair, if one runs.
+    fn list_with_simulation(
         &mut self,
         scene: &mut Scene,
         content: &Content,
@@ -2289,22 +2298,26 @@ impl FightShow {
         }
         if self.fighters_posed {
             let alpha = self.alpha_of_fighters(alpha);
-            // Each graph a kind of enemy plays, by its slot (M3 B3b): the first kind's always.
-            let kinds = &self.assets.kinds;
-            let enemies: [ClipTable<'_>; MAX_KINDS] = std::array::from_fn(|slot| {
-                let played = slot == 0 || kinds.get(slot).is_some_and(|kind| kind.graph_slot == slot);
-                match played {
-                    true => content.graph_clips_of(ENEMY_GRAPH.numbered(slot as u16)),
-                    false => ClipTable::new(0, std::iter::empty()),
-                }
-            });
-            self.animate_fighters(
-                scene,
-                &content.character_clips(),
-                &enemies,
-                alpha,
-                Some((content, simulation)),
-            );
+            let (player, enemies) = (content.character_clips(), self.enemy_clips(content));
+            self.list_fighters(scene, &player, &enemies, alpha, Some((content, simulation)));
+        } else {
+            self.list_roots(scene.world_and_list().1, self.alpha_of_fighters(alpha));
+        }
+    }
+
+    /// [`SceneShow::pose`], with the fight's `simulation`, whose moves say where feet are planted.
+    fn pose_with_simulation(
+        &mut self,
+        scene: &mut Scene,
+        content: &Content,
+        alpha: f32,
+        simulation: Option<&Simulation>,
+    ) {
+        if self.fighters_posed {
+            let alpha = self.alpha_of_fighters(alpha);
+            let (player, enemies) = (content.character_clips(), self.enemy_clips(content));
+            let moves = simulation.map(Simulation::move_library);
+            self.pose_fighters(scene, &player, &enemies, alpha, moves);
             // Its feet's prints (M6 V7), for the stage's footprints, which keep the nearest.
             if let Some(cues) = &self.cues {
                 for footfall in footfalls(cues.contacts()) {
@@ -2313,6 +2326,18 @@ impl FightShow {
             }
         }
         self.animate_cutin(scene, content);
+    }
+
+    /// The clips of each graph a kind of enemy plays, by its slot (M3 B3b): the first kind's always.
+    fn enemy_clips<'c>(&self, content: &'c Content) -> [ClipTable<'c>; MAX_KINDS] {
+        let kinds = &self.assets.kinds;
+        std::array::from_fn(|slot| {
+            let played = slot == 0 || kinds.get(slot).is_some_and(|kind| kind.graph_slot == slot);
+            match played {
+                true => content.graph_clips_of(ENEMY_GRAPH.numbered(slot as u16)),
+                false => ClipTable::new(0, std::iter::empty()),
+            }
+        })
     }
 
     /// Stands, poses or ends a fight's cut-in (M5 L10, [`crate::cutin`]), queuing the sound of one it stood.
@@ -2808,20 +2833,25 @@ impl SceneShow for FightShow {
         }
     }
 
-    fn animate(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.animate_with_simulation(scene, content, alpha, None);
+    fn list(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+        self.list_with_simulation(scene, content, alpha, None);
+    }
+
+    fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+        self.pose_with_simulation(scene, content, alpha, None);
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
         self.present_timeline(scene, alpha);
         let alpha = self.alpha_of_fighters(alpha);
+        let (_, list) = scene.world_and_list();
+        if list.is_empty() {
+            self.list_roots(list, alpha);
+        }
         if let Some(arena) = &mut self.arena {
             let started = Stopwatch::start();
-            if let Some(root) = self.fixed_fighters[1].as_ref().and_then(|fixed| fixed.renderer.root()) {
-                arena.present_with_warrior_root(scene.world_mut(), alpha, aspect, root);
-            } else {
-                arena.present(scene.world_mut(), alpha, aspect);
-            }
+            let (world, list) = scene.world_and_list();
+            arena.present(world, list, alpha, aspect);
             self.camera_time = started.elapsed();
             // The last shot's focus fades with the view, whose share for this frame the director has only now: one
             // it cut home from would leave its blur a frame behind.
@@ -2830,12 +2860,6 @@ impl SceneShow for FightShow {
             }
             // What the swimmers did on the water since the last presented frame: rings, a wake, splashes (M6 W5).
             arena.mark_water(scene, alpha);
-        }
-        if let Some(root) = self.fixed_fighters[0].as_ref().and_then(|fixed| fixed.renderer.root()) {
-            let entity = scene.character();
-            if let Some(mut transform) = scene.world_mut().get_mut::<RenderTransform>(entity) {
-                transform.set_if_neq(RenderTransform(root));
-            }
         }
         self.follow_hand(scene);
         self.follow_blades(scene, alpha);
@@ -3734,11 +3758,16 @@ impl SceneShow for Fight {
         }
     }
 
-    fn animate(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+    fn list(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
         self.show.dialogue_faces.begin(self.dialogue.first_line());
         self.show.follow_dialogue(self.dialogue.view().as_ref(), self.dialogue.lines_shown());
         let simulation = self.combat.as_ref().map(Combat::simulation);
-        self.show.animate_with_simulation(scene, content, alpha, simulation);
+        self.show.list_with_simulation(scene, content, alpha, simulation);
+    }
+
+    fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+        let simulation = self.combat.as_ref().map(Combat::simulation);
+        self.show.pose_with_simulation(scene, content, alpha, simulation);
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {

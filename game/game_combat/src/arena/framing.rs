@@ -1032,7 +1032,7 @@ fn run_fight(
 
     // Its first frame, as the app's: before anything's stepped.
     actors.drive_camera(dt, Vec2::ZERO, 0.0);
-    actors.present(&mut world, 1.0, Some(condition.aspect));
+    actors.present_alone(&mut world, 1.0, Some(condition.aspect));
     actors.director().expect("this shot has one").take_stats();
 
     'fight: loop {
@@ -1051,7 +1051,7 @@ fn run_fight(
         let tick = stepper.simulation().tick();
         let look = if looks { thumb(played, dt) } else { Vec2::ZERO };
         actors.drive_camera(dt, look, 0.0);
-        actors.present(&mut world, 1.0, Some(condition.aspect));
+        actors.present_alone(&mut world, 1.0, Some(condition.aspect));
 
         let framed = actors.framed().is_some();
         let (player_feet, enemy_feet) =

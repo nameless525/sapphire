@@ -1,0 +1,105 @@
+//! Who's in this frame, where each of them stands, and how much of each is posed.
+//!
+//! Every pass lists everyone it has before any pass poses anyone. So a root is worked out once, for a character
+//! held this frame as for one posed, and its pose, its springs and what's drawn of it can't disagree about where
+//! it stands. And whatever is to join characters together finds all of them here, whichever pass they're from,
+//! before the first of them moves.
+
+use sapphire_ecs::prelude::*;
+use sapphire_math::{Mat4, Vec3};
+
+use crate::anim_levels::AnimPace;
+use crate::extract::RenderTransform;
+
+/// One character's line in a frame's [`List`].
+#[derive(Clone, Copy, Debug)]
+pub struct Listed {
+    pub entity: Entity,
+    /// Where it stands this frame, whether or not it's posed.
+    pub root: Mat4,
+    /// Whether it's posed this frame, and at what level.
+    pub pace: AnimPace,
+    /// What its springs do, once its pass has asked for it.
+    pub springs: SpringTurn,
+}
+
+impl Listed {
+    /// `entity` standing at `root`, holding the pose it has until its pass says more of it.
+    #[must_use]
+    pub fn standing(entity: Entity, root: Mat4) -> Self {
+        Self { entity, root, pace: AnimPace::Hold { off_screen: false }, springs: SpringTurn::REST }
+    }
+
+    /// Draws it where it stands, by its own `transform`: touched only when it moved, since extraction watches it.
+    pub(crate) fn draw_at_root(&self, transform: &mut Mut<'_, RenderTransform>) {
+        transform.set_if_neq(RenderTransform(self.root));
+    }
+}
+
+/// What a character's springs do in one frame. Asked once for each character
+/// ([`SpringView::turn`](crate::animate::SpringView::turn)), since asking takes its place in the frame's rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpringTurn {
+    /// Whether they run.
+    pub(crate) run: bool,
+    /// Whether they lie on the ground under its feet.
+    pub(crate) floor: bool,
+    /// The air they lean into: zero while they don't run.
+    pub(crate) wind: Vec3,
+}
+
+impl SpringTurn {
+    /// Springs that don't run, or none at all.
+    pub const REST: Self = Self { run: false, floor: false, wind: Vec3::ZERO };
+}
+
+/// Everyone in a frame. Kept from one frame to the next, so listing allocates nothing once it has held them.
+#[derive(Debug, Default)]
+pub struct List(Vec<Listed>);
+
+impl List {
+    /// Starts a frame, or ends one: nobody's listed.
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Room for `more` without the heap.
+    pub(crate) fn reserve(&mut self, more: usize) {
+        self.0.reserve(more);
+    }
+
+    /// Whether nobody's listed, as on a frame drawn without an animation pass.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Lists a character. It has one line: listed again, the later one stands.
+    pub fn add(&mut self, listed: Listed) {
+        match self.of_mut(listed.entity) {
+            Some(line) => *line = listed,
+            None => self.0.push(listed),
+        }
+    }
+
+    /// `entity`'s line: `None` for whoever isn't in the frame.
+    #[must_use]
+    pub fn of(&self, entity: Entity) -> Option<&Listed> {
+        self.0.iter().find(|listed| listed.entity == entity)
+    }
+
+    /// `entity`'s line, for its own pass to say more of it.
+    pub fn of_mut(&mut self, entity: Entity) -> Option<&mut Listed> {
+        self.0.iter_mut().find(|listed| listed.entity == entity)
+    }
+
+    /// Draws `entity` where it stands, for a pass whose characters are placed after everyone is posed, and says
+    /// where that is.
+    pub fn draw_at_root(&self, world: &mut World, entity: Entity) -> Option<Mat4> {
+        let listed = self.of(entity)?;
+        if let Some(mut transform) = world.get_mut::<RenderTransform>(entity) {
+            listed.draw_at_root(&mut transform);
+        }
+        Some(listed.root)
+    }
+}

@@ -626,8 +626,12 @@ impl SceneShow for ViewShow {
         self.fight.follow_content(scene, content, changes);
     }
 
-    fn animate(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
-        self.fight.animate(scene, content, alpha);
+    fn list(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+        self.fight.list(scene, content, alpha);
+    }
+
+    fn pose(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+        self.fight.pose(scene, content, alpha);
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {

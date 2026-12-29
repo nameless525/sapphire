@@ -7,7 +7,7 @@ use std::time::Duration;
 use sapphire_anim::graph::BodyReadSpan;
 use sapphire_anim::{BodySample, ClipSource, FaceLayer, SpringWork};
 use sapphire_gameplay::{ActorId, Simulation};
-use sapphire_math::{Affine3A, Mat4, Vec3};
+use sapphire_math::{Affine3A, Mat4};
 use sapphire_time::SUBTICKS_PER_TICK;
 
 use crate::anim_graph::ClipTable;
@@ -15,7 +15,6 @@ use crate::animate::{SpringKey, SpringView};
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::graph::GraphDriver;
-use crate::extract::RenderTransform;
 
 /// A render consumer of an authoritative simulation body.
 pub struct FixedBodyRenderer {
@@ -153,10 +152,12 @@ impl FixedBodyRenderer {
         assert_eq!(versions, self.character_versions, "fixed body rig binding changed");
     }
 
+    /// Shows the body read for this frame, standing at `root`, with its springs over it.
     pub fn publish(
         &mut self,
         driver: &mut GraphDriver,
         drawn: &mut Drawn<'_>,
+        root: Mat4,
         view: &SpringView,
         key: SpringKey,
     ) -> (bool, SpringWork, Duration) {
@@ -172,7 +173,6 @@ impl FixedBodyRenderer {
             }
         }
         self.last_generation = Some(span.after.generation);
-        let root = self.root().expect("the sampled body is ready");
         let retained = self.impact_release.map_or(0.0, |(retained, _)| retained);
         let pose_key = self.sample.pose_key().map(|key| (key, retained));
         // The eyes go over the published body on its owner's clock (M6 A22), as the face does.
@@ -194,16 +194,16 @@ impl FixedBodyRenderer {
         let ticks = self.impact_release.map_or_else(|| body_now, |(_, ticks)| ticks);
         // Judged by the body as presented this frame, which is solved already.
         let figure = if pose_moved { driver.render_figure() } else { *drawn.figure };
-        let springs_run = driver.springs_run(view, &RenderTransform(root), &figure, key);
+        let springs = driver.spring_turn(view, &root, &figure, key);
         let grounded = self.sample.grounded();
         let input = FinishInput {
             pose: if pose_moved { PoseChange::Whole } else { PoseChange::None },
             springs_root: Affine3A::from_mat4(root),
             springs_ticks: ticks,
-            springs_run,
+            springs_run: springs.run,
             // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
-            wind: if springs_run { driver.springs_air(view, &root, &figure) } else { Vec3::ZERO },
-            floor: (view.floor() && grounded).then_some(root),
+            wind: springs.wind,
+            floor: (springs.floor && grounded).then_some(root),
             torso_contact: grounded,
         };
         let done = finish(driver.body(), drawn, &input);

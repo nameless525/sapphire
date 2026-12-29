@@ -28,8 +28,8 @@ use sapphire_time::TICK_HZ;
 
 use super::drawn::RenderPose;
 use super::finish::BodyParts;
+use super::list::SpringTurn;
 use crate::animate::{SpringAir, SpringKey, SpringView};
-use crate::extract::RenderTransform;
 use crate::ik::IkDriver;
 use crate::lookdev::FigureJoints;
 use crate::ragdolls::RagdollDriver;
@@ -314,38 +314,32 @@ impl ClipPlayer {
         Some(position)
     }
 
-    /// Whether its springs run this frame, for a character `view` sees or doesn't.
-    pub(crate) fn springs_run(
+    /// What its springs do this frame where `view` sees it, standing at `root`: see [`SpringView::turn`].
+    pub(crate) fn spring_turn(
         &mut self,
         view: &SpringView,
-        transform: &RenderTransform,
+        root: &Mat4,
         figure: &Figure,
         key: SpringKey,
-    ) -> bool {
+    ) -> SpringTurn {
         // A clip plays on a look-dev scene's character, which is never thinned.
-        self.springs.as_mut().is_some_and(|springs| view.decide(springs, transform, figure, key, true))
+        let springs = self.springs.as_mut();
+        springs.map_or(SpringTurn::REST, |springs| view.turn(springs, root, figure, key, true))
     }
 
-    /// Whether running springs have anything to do at `ticks` in air `wind` on a frame whose pose didn't
-    /// move.
-    pub(crate) fn springs_due(&mut self, ticks: f64, transform: &RenderTransform, wind: Vec3) -> bool {
-        self.springs
-            .as_mut()
-            .is_some_and(|springs| springs.schedule(ticks, &Affine3A::from_mat4(transform.0), wind))
+    /// Whether its springs, on their `turn`, have anything to do at `ticks` on a frame whose pose didn't move.
+    pub(crate) fn springs_due(&mut self, ticks: f64, root: &Mat4, turn: &SpringTurn) -> bool {
+        let springs = self.springs.as_mut().filter(|_| turn.run);
+        springs.is_some_and(|springs| springs.schedule(ticks, &Affine3A::from_mat4(*root), turn.wind))
     }
 
-    /// The air its springs lean into this frame where `view` sees it (M6 Y3, [`SpringView::air`]): zero
-    /// without springs.
-    pub(crate) fn springs_air(
-        &self,
-        view: &SpringView,
-        transform: &RenderTransform,
-        figure: &Figure,
-    ) -> Vec3 {
-        self.springs.as_ref().map_or(Vec3::ZERO, |springs| view.air(springs, &transform.0, figure))
+    /// Where `clip`'s root motion has it at `position`: `None` for a character it doesn't move.
+    pub(crate) fn root_at(&self, clip: &ArchivedClip, position: f32) -> Option<Mat4> {
+        let root = || root_motion(clip, position).map_or(Mat4::IDENTITY, |root| root.to_mat4());
+        self.root_motion.then(|| self.base * root())
     }
 
-    /// The same in `air`, for a stand no view decides (a cut-in's).
+    /// The air its springs lean into, of `air`, for a stand no view decides (a cut-in's): zero without springs.
     pub(crate) fn springs_air_at(&self, air: &SpringAir, transform: &Mat4, figure: &Figure) -> Vec3 {
         self.springs.as_ref().map_or(Vec3::ZERO, |springs| air.on(springs, transform, figure))
     }

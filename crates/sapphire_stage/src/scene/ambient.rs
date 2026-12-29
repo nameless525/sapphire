@@ -31,7 +31,7 @@
 //!   distance since its stride last began, and the walk plays at a rate its speed sets, so a phase is a
 //!   distance along the path (what C11 can bucket by). A post's person stands and breathes on a clock its rank
 //!   shifts, and plays its gestures, the graph's moves, on a schedule that's a function of the tick. No one
-//!   holds spring bones (`GraphDriver::new` without them, `springs_run` false), at any distance (M5 C11), and
+//!   holds spring bones (`GraphDriver::new` without them), at any distance (M5 C11), and
 //!   each draws and skins at the level its error gives ([`CharacterLevels`](super::CharacterLevels), M5 D5).
 //! - **Making way.** A walker steps aside, to its right, from the character and from the other people ahead of
 //!   it within a couple of metres, by how close they are, without slowing, so its phase stays its distance. It
@@ -61,7 +61,7 @@ use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient};
 use super::{Figure, LOG_TARGET, Scene};
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::{AnimLevels, AnimPace, LevelClock, LevelView, anim_levels};
-use crate::bodies::{Drawn, GraphDriver, GraphEvaluation, RenderPose};
+use crate::bodies::{Drawn, GraphDriver, GraphEvaluation, Listed, RenderPose};
 use crate::content::{Content, MeshCopyRead, SourceRevision};
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::lookdev::FigureJoints;
@@ -763,6 +763,8 @@ pub(super) struct Crowd {
     /// This frame's choice, by index: kept from frame to frame.
     chosen: Vec<u32>,
     candidates: Vec<(i32, u64, u32)>,
+    /// This frame's time on the world's clock, and where it has each of them.
+    ticks: f64,
     places: Vec<Place>,
     /// How far each walker steps aside this frame.
     asides: Vec<f32>,
@@ -791,6 +793,7 @@ impl Default for Crowd {
             own_held: None,
             chosen: Vec::new(),
             candidates: Vec::new(),
+            ticks: 0.0,
             places: Vec::new(),
             asides: Vec::new(),
             query: None,
@@ -828,6 +831,11 @@ impl Crowd {
         ];
         self.own = Some(own);
         own
+    }
+
+    /// The most people it stands at once.
+    pub(super) fn most(&self) -> usize {
+        usize::from(self.cap.count)
     }
 
     /// Takes everyone away and lets go of what they're made of.
@@ -893,12 +901,10 @@ fn spawn(world: &mut World, cast: &Cast, people: &[Person], index: u32, to_world
 /// One person's components for a frame.
 struct Gathered<'w> {
     index: u32,
+    entity: Entity,
     person: Mut<'w, AmbientPerson>,
     driver: Mut<'w, GraphDriver>,
-    render: Mut<'w, RenderPose>,
-    figure: Mut<'w, Figure>,
-    rig: Mut<'w, CharacterLightRig>,
-    transform: Mut<'w, RenderTransform>,
+    drawn: Drawn<'w>,
 }
 
 /// One person's frame: its graph's, after a first pose that starts it where its phase is its distance.
@@ -911,7 +917,7 @@ struct AmbientJob<'w> {
 impl AmbientJob<'_> {
     fn run(&mut self) {
         if let Some(first) = &self.first {
-            self.evaluation.driver.pose_frame(first, self.clips, self.evaluation.place);
+            self.evaluation.start_from(first, self.clips);
         }
         self.evaluation.run(self.clips);
     }
@@ -1056,8 +1062,9 @@ impl Scene {
         crowd.stats.activation = stopwatch.elapsed();
     }
 
-    /// Poses the crowd for this frame, after everyone else (see the [module docs](self)).
-    pub(super) fn animate_ambient(&mut self, content: &Content, alpha: f32) {
+    /// Lists the crowd for this frame, after everyone else (see the [module docs](self)): where each person is and
+    /// steps aside to, from the player where it stood last frame (`player_stood`), and at what level they're posed.
+    pub(super) fn list_ambient(&mut self, alpha: f32, player_stood: Option<Vec3>) {
         self.ambient.anim = AnimStats::default();
         let ambient = &mut self.ambient.stats;
         (ambient.in_view, ambient.middle_band, ambient.far_band, ambient.springs) = (0, 0, 0, 0);
@@ -1065,24 +1072,18 @@ impl Scene {
             return;
         }
         let Some(stand) = self.zone.as_ref().map(|zone| zone.stand) else { return };
-        profiling::scope!("animate ambient");
+        profiling::scope!("list ambient");
         let started = Stopwatch::start();
         let camera = self.camera().camera_data(self.aspect);
         let levels =
             LevelView::new(&camera, self.packet().sun.direction, self.ambient.levels, self.anim_levels_on);
-        let jobs_on = self.anim_jobs;
         let world = self.ecs.world_mut();
         let ticks = world.resource::<WorldClock>().0.presented_ticks(alpha);
-        let character = world
-            .get::<RenderTransform>(self.character)
-            .filter(|_| world.get::<RenderMesh>(self.character).is_some())
-            .map(|transform| transform.0.w_axis.truncate() + stand);
+        let player = player_stood.map(|player| player + stand);
         let to_world = Mat4::from_translation(-stand);
         let crowd = &mut *self.ambient;
-        let Load::Ready(cast) = &mut crowd.load else { return };
-        let table = content.cast_clips(&mut cast.revision, &cast.graph, &cast.clips);
-        let cast = &**cast;
-        let seed = crowd.seed;
+        let Load::Ready(cast) = &crowd.load else { return };
+        crowd.ticks = ticks;
 
         // Where everyone is, then who steps aside for whom, from where they'd be.
         crowd.places.clear();
@@ -1099,7 +1100,7 @@ impl Scene {
             let others =
                 crowd.places.iter().enumerate().filter(|&(other, _)| other != at).map(|(_, other)| other.at);
             let mut aside = 0.0f32;
-            for other in others.chain(character) {
+            for other in others.chain(player) {
                 let to = other - place.at;
                 let ahead = to.dot(place.forward);
                 let side = to.dot(right);
@@ -1122,100 +1123,98 @@ impl Scene {
             place.at += right_of(place.forward) * *aside;
         }
 
-        let table = &table;
         let query = crowd.query.get_or_insert_with(|| world.query());
-        let mut gathered: Vec<Gathered<'_>> = reuse_list(std::mem::take(&mut crowd.gathered));
-        for (_, person, driver, render, figure, rig, transform) in query.iter_mut(world) {
-            let index = person.index;
-            gathered.push(Gathered { index, person, driver, render, figure, rig, transform });
-        }
-        gathered.sort_unstable_by_key(|person| person.index);
-
         let mut stats = AnimStats::default();
         let (mut in_view, mut bands, mut springs) = (0, [0u32; 3], 0);
-        let mut work: Vec<AmbientJob<'_>> = reuse_list(std::mem::take(&mut crowd.jobs));
-        for mut person in gathered.drain(..) {
+        for (entity, person, mut driver, _, figure, _, mut transform) in query.iter_mut(world) {
             let Ok(at) = crowd.shown.binary_search_by_key(&person.index, |&(index, _)| index) else {
                 continue;
             };
-            let who = &crowd.people[person.index as usize];
             let place = crowd.places[at];
             let yaw = place.forward.x.atan2(place.forward.z);
-            let transform = to_world * Mat4::from_translation(place.at) * Mat4::from_rotation_y(yaw);
-            person.transform.set_if_neq(RenderTransform(transform));
+            let root = to_world * Mat4::from_translation(place.at) * Mat4::from_rotation_y(yaw);
+            // A crowd holds no springs (M5 C11), so nobody's asks for a turn.
+            let mut listed = Listed::standing(entity, root);
+            listed.draw_at_root(&mut transform);
             stats.characters += 1;
-            let clock =
-                LevelClock { tick: ticks.max(0.0) as u64, place: person.index, cut: !person.person.posed };
-            let pace = levels.pace(person.driver.level_mut(), transform, &person.figure, clock);
-            springs += u32::from(person.driver.has_springs());
-            if !matches!(pace, AnimPace::Hold { off_screen: true }) {
+            let clock = LevelClock { tick: ticks.max(0.0) as u64, place: person.index, cut: !person.posed };
+            listed.pace = levels.pace(driver.level_mut(), root, &figure, clock);
+            springs += u32::from(driver.has_springs());
+            if !matches!(listed.pace, AnimPace::Hold { off_screen: true }) {
                 in_view += 1;
-                bands[usize::from(person.driver.level_mut().band()).min(2)] += 1;
+                bands[usize::from(driver.level_mut().band()).min(2)] += 1;
             }
-            let level = match pace {
-                AnimPace::Update(level) => level,
+            match listed.pace {
+                AnimPace::Update(level) => stats.thinned += u32::from(level.is_thinned()),
                 AnimPace::Hold { off_screen } => {
                     stats.held += 1;
                     stats.thinned += 1;
                     stats.off_screen += u32::from(off_screen);
-                    continue;
                 }
-            };
-            stats.thinned += u32::from(level.is_thinned());
+            }
+            self.list.add(listed);
+        }
+        stats.time = started.elapsed();
+        crowd.anim = stats;
+        crowd.stats.in_view = in_view;
+        (crowd.stats.middle_band, crowd.stats.far_band, crowd.stats.springs) = (bands[1], bands[2], springs);
+    }
+
+    /// Poses whoever of the crowd [`Self::list_ambient`] found due this frame.
+    pub(super) fn pose_ambient(&mut self, content: &Content) {
+        if self.ambient.shown.is_empty() || self.zone.is_none() {
+            return;
+        }
+        profiling::scope!("animate ambient");
+        let started = Stopwatch::start();
+        let jobs_on = self.anim_jobs;
+        let world = self.ecs.world_mut();
+        let crowd = &mut *self.ambient;
+        let Load::Ready(cast) = &mut crowd.load else { return };
+        let table = content.cast_clips(&mut cast.revision, &cast.graph, &cast.clips);
+        let (cast, table, seed, ticks) = (&**cast, &table, crowd.seed, crowd.ticks);
+        let query = crowd.query.get_or_insert_with(|| world.query());
+        let mut gathered: Vec<Gathered<'_>> = reuse_list(std::mem::take(&mut crowd.gathered));
+        for (entity, person, driver, render, figure, rig, _) in query.iter_mut(world) {
+            let drawn = Drawn::new(render, figure, rig);
+            gathered.push(Gathered { index: person.index, entity, person, driver, drawn });
+        }
+        gathered.sort_unstable_by_key(|person| person.index);
+
+        let mut work: Vec<AmbientJob<'_>> = reuse_list(std::mem::take(&mut crowd.jobs));
+        for Gathered { index, entity, mut person, driver, drawn } in gathered.drain(..) {
+            let Some(listed) = self.list.of(entity) else { continue };
+            let AnimPace::Update(level) = listed.pace else { continue };
+            let Ok(at) = crowd.shown.binary_search_by_key(&index, |&(index, _)| index) else { continue };
+            let (who, place) = (&crowd.people[index as usize], crowd.places[at]);
             // A level past the nearest poses on a whole tick; the nearest between ticks, where transforms draw.
             let at_ticks = if level.interval <= 1 { ticks } else { ticks.floor() };
-            let combat = match who.what {
+            let gesture = |ticks| match who.what {
                 What::Post { post, .. } => {
-                    gesture_at(&cast.gestures[usize::from(post)], seed, u64::from(person.index), at_ticks)
+                    gesture_at(&cast.gestures[usize::from(post)], seed, u64::from(index), ticks)
                 }
                 What::Walk { .. } => None,
             };
             let locomotion = LocomotionInput { speed: place.speed, ..LocomotionInput::default() };
+            let combat = gesture(at_ticks);
             let input =
                 GraphInput { ticks: at_ticks + who.clock, locomotion, combat, ..GraphInput::default() };
             // Its first pose starts it as far back as it has walked since its stride last began, cut.
-            let first = (!person.person.posed).then(|| {
+            let first = (!person.posed).then(|| {
                 let back = if place.speed > 0.0 && cast.stride > 0.0 {
                     let walked = place_of(who, cast, at_ticks).walked;
                     walked.rem_euclid(f64::from(cast.stride)) / f64::from(place.speed) * f64::from(TICK_HZ)
                 } else {
                     1.0
                 };
-                let earlier = input.ticks - back;
-                let combat = match who.what {
-                    What::Post { post, .. } => gesture_at(
-                        &cast.gestures[usize::from(post)],
-                        seed,
-                        u64::from(person.index),
-                        at_ticks - back,
-                    ),
-                    What::Walk { .. } => None,
-                };
-                GraphInput { ticks: earlier, combat, cut: true, ..input }
+                GraphInput { ticks: input.ticks - back, combat: gesture(at_ticks - back), cut: true, ..input }
             });
-            person.person.posed = true;
-            let evaluation = GraphEvaluation {
-                driver: person.driver,
-                drawn: Drawn::new(person.render, person.figure, person.rig),
-                input,
-                world_from_model: Affine3A::from_mat4(transform),
-                place: transform,
-                springs_run: false,
-                floor: false,
-                // A crowd holds no springs (M5 C11), so no air.
-                wind: Vec3::ZERO,
-                evaluated: false,
-                spring_work: sapphire_anim::SpringWork::default(),
-                spring_time: Duration::ZERO,
-                // People never fall as ragdolls.
-                ragdoll: None,
-                ragdoll_quality: sapphire_ragdoll::RagdollQuality::DESKTOP_HIGH,
-                ragdoll_work: sapphire_ragdoll::RagdollWork::default(),
-                ragdoll_time: Duration::ZERO,
-                ragdoll_wrote: false,
-            };
+            person.posed = true;
+            // People never fall as ragdolls.
+            let evaluation = GraphEvaluation::new(driver, drawn, input, listed);
             work.push(AmbientJob { evaluation, first, clips: table });
         }
+        let stats = &mut crowd.anim;
         if jobs_on && work.len() >= JOBS_FROM {
             stats.jobs = u32::try_from(evaluate_all(&mut work, AmbientJob::run)).unwrap_or(u32::MAX);
         } else {
@@ -1227,12 +1226,9 @@ impl Scene {
                 stats.joints += job.evaluation.driver.played().pose().joint_count() as u32;
             }
         }
+        stats.time += started.elapsed();
         crowd.gathered = reuse_list(gathered);
         crowd.jobs = reuse_list(work);
-        stats.time = started.elapsed();
-        crowd.anim = stats;
-        crowd.stats.in_view = in_view;
-        (crowd.stats.middle_band, crowd.stats.far_band, crowd.stats.springs) = (bands[1], bands[2], springs);
     }
 
     /// Draws the crowd with its cast's meshes on a new renderer: after device loss or for a new tier.

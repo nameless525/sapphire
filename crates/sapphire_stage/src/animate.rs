@@ -16,7 +16,7 @@ use sapphire_render::quality::TierId;
 use sapphire_render::{CameraData, WindField};
 use sapphire_time::TICK_HZ;
 
-use crate::extract::RenderTransform;
+use crate::bodies::SpringTurn;
 use crate::scene::Figure;
 
 /// How a fight's springs run and enter, for the sandbox's `--spring-interval`, `--spring-close` and
@@ -199,26 +199,31 @@ impl SpringView {
         Self { frustum, eye: camera.position, quality, schedule, floor, air }
     }
 
-    /// The air `springs` lean into this frame, for a character standing as `transform` and `figure` say:
-    /// the frame's air at the middle of its body ([`SpringAir`]), sampled only for springs with a chain that
-    /// leans into it, and zero for the rest (M6 Y3).
-    pub(crate) fn air(&self, springs: &SpringBones, transform: &Mat4, figure: &Figure) -> Vec3 {
-        self.air.on(springs, transform, figure)
-    }
-
     /// Puts the character `key` names into this frame's rotation. Enter every character with springs
     /// before deciding any; the order doesn't matter.
     pub fn enter(&mut self, key: SpringKey) {
         self.schedule.enter(key);
     }
 
-    /// Whether springs lie on the ground under the feet this frame.
-    pub(crate) fn floor(&self) -> bool {
-        self.floor
+    /// What `springs` do this frame, for the character `key` names, standing at `root` as `figure` says, whose
+    /// animation level lets them run or not (`level`). Asked once a character a frame: asking takes its turn.
+    /// The air is the frame's at the middle of its body ([`SpringAir`]), sampled only for springs with a chain
+    /// that leans into it (M6 Y3).
+    pub(crate) fn turn(
+        &self,
+        springs: &mut SpringBones,
+        root: &Mat4,
+        figure: &Figure,
+        key: SpringKey,
+        level: bool,
+    ) -> SpringTurn {
+        let run = self.decide(springs, root, figure, key, level);
+        let wind = if run { self.air.on(springs, root, figure) } else { Vec3::ZERO };
+        SpringTurn { run, floor: self.floor, wind }
     }
 
-    /// Whether `springs` run this frame, for the character `key` names standing as `transform` and
-    /// `figure` say, at the tier's substeps and entry and, by its distance, the tier's clearance interval
+    /// Whether `springs` run this frame, for the character `key` names standing at `root` as
+    /// `figure` says, at the tier's substeps and entry and, by its distance, the tier's clearance interval
     /// (every frame in a close-up on Desktop-High, M6 J1), and with
     /// its pace in the frame's rotation: the on-field character leads, stepping every frame; the others
     /// step or wait their turn. Those that don't run go to sleep at once, at no further cost. After the
@@ -232,17 +237,17 @@ impl SpringView {
     ///
     /// Everything that decides a character's springs by its role or distance belongs here, beside these:
     /// cloth's iterations, a crowd's cut-off, characters sharing a graph.
-    pub(crate) fn decide(
+    fn decide(
         &self,
         springs: &mut SpringBones,
-        transform: &RenderTransform,
+        root: &Mat4,
         figure: &Figure,
         key: SpringKey,
         level: bool,
     ) -> bool {
         springs.set_substeps(self.substeps());
         springs.set_entry(self.quality.entry);
-        let center = transform.0.transform_point3((figure.head + figure.feet) * 0.5);
+        let center = root.transform_point3((figure.head + figure.feet) * 0.5);
         let distance = self.eye.distance(center);
         springs.set_clearance_interval(self.quality.clearance.interval_at(distance));
         springs.set_clearance_schedule(self.quality.clearance.schedule);

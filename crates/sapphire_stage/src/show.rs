@@ -45,9 +45,13 @@ pub trait SceneShow {
     /// Takes in what this frame's loading changed, from inside [`Scene::follow_content`].
     fn follow_content(&mut self, _scene: &mut Scene, _content: &mut Content, _changes: ContentChanges) {}
 
-    /// Poses what it plays for a frame `alpha` of the way from the previous fixed step to the latest: last in
-    /// [`Scene::animate`].
-    fn animate(&mut self, _scene: &mut Scene, _content: &Content, _alpha: f32) {}
+    /// Lists the characters it plays for a frame `alpha` of the way from the previous fixed step to the latest
+    /// ([`Scene::world_and_list`]): where each stands, posed this frame or not, and how much of it is. Everyone on
+    /// the stage is listed before anyone is posed ([`crate::bodies`]), so nothing may move a pose here.
+    fn list(&mut self, _scene: &mut Scene, _content: &Content, _alpha: f32) {}
+
+    /// Poses the characters it listed, in the same frame.
+    fn pose(&mut self, _scene: &mut Scene, _content: &Content, _alpha: f32) {}
 
     /// What the renderer's glyph pages hold, before a frame that draws: what a glyph atlas starts its frame with,
     /// since a new renderer holds none of what it placed. The scene can't say: it never sees the renderer.

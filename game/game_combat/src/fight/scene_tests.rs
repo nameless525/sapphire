@@ -44,6 +44,20 @@ pub(super) struct Staged {
     pub(super) show: FightShow,
 }
 
+impl FightShow {
+    /// Lists and poses the fighters alone, with no simulation behind them.
+    pub(super) fn animate_fighters(
+        &mut self,
+        scene: &mut Scene,
+        player: &ClipTable<'_>,
+        enemies: &[ClipTable<'_>],
+        alpha: f32,
+    ) {
+        self.list_fighters(scene, player, enemies, alpha, None);
+        self.pose_fighters(scene, player, enemies, alpha, None);
+    }
+}
+
 impl Deref for Staged {
     type Target = Scene;
 
@@ -120,7 +134,7 @@ impl Staged {
     }
 
     pub(super) fn animate_fighters(&mut self, player: &ClipTable<'_>, enemy: &ClipTable<'_>, alpha: f32) {
-        self.show.animate_fighters(&mut self.scene, player, std::slice::from_ref(enemy), alpha, None);
+        self.show.animate_fighters(&mut self.scene, player, std::slice::from_ref(enemy), alpha);
     }
 
     pub(super) fn cue_show(&self) -> Option<&CueShow> {
@@ -402,7 +416,7 @@ fn a_frame_between_fixed_runs_holds_the_last_pose_and_releases_slow_motion() {
     };
     let before = poses(&scene, &fight.show);
     fight.end_run(&mut scene);
-    fight.show.animate_fighters(&mut scene, &table, std::slice::from_ref(&table), 1.0, None);
+    fight.show.animate_fighters(&mut scene, &table, std::slice::from_ref(&table), 1.0);
     assert_eq!(poses(&scene, &fight.show), before);
     assert!(fight.show.fixed_fighters.iter().all(Option::is_some));
     assert_eq!(scene.world_clock_mut().0.scales().count(), 0);

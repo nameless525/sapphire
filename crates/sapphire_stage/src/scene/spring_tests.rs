@@ -157,7 +157,7 @@ fn stage(springs: bool) -> Scene {
 }
 
 /// One frame: the palette its packet sends, if it sends one.
-fn frame(scene: &mut Scene, clip: &ArchivedClip, alpha: f32) -> Option<Vec<[f32; 12]>> {
+fn frame(scene: &mut Scene, clip: &sapphire_anim::ArchivedClip, alpha: f32) -> Option<Vec<[f32; 12]>> {
     scene.take_spring_air(alpha);
     scene.animate_clip(Some((clip, 0)), alpha);
     let id = extract::instance_id(scene.character);
@@ -171,7 +171,7 @@ fn frame(scene: &mut Scene, clip: &ArchivedClip, alpha: f32) -> Option<Vec<[f32;
 }
 
 /// A step and a frame.
-fn tick(scene: &mut Scene, clip: &ArchivedClip) -> Option<Vec<[f32; 12]>> {
+fn tick(scene: &mut Scene, clip: &sapphire_anim::ArchivedClip) -> Option<Vec<[f32; 12]>> {
     scene.step();
     frame(scene, clip, 1.0)
 }

@@ -5741,7 +5741,7 @@ fn a_walker_makes_way_for_where_the_player_was_drawn_last_frame() {
     struct Puts(Vec3);
 
     impl SceneShow for Puts {
-        fn list(&mut self, scene: &mut Scene, _list: &mut List, _content: &Content, _alpha: f32) {
+        fn list(&mut self, scene: &mut Scene, _list: &mut crate::bodies::List, _content: &Content, _alpha: f32) {
             let player = scene.character;
             let world = scene.world_mut();
             world.get_mut::<RenderTransform>(player).expect("on stage").0 = Mat4::from_translation(self.0);

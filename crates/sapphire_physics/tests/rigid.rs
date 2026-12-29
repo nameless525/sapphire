@@ -1076,6 +1076,26 @@ fn a_velocity_said_before_there_was_a_prop_is_gone() {
     assert!(kicked(Vec3::X * 6.0) == kicked(Vec3::ZERO));
 }
 
+/// Nor is it kept from before the last prop went, by a world that isn't stepped while it has none.
+#[test]
+fn a_velocity_said_goes_with_the_last_prop() {
+    let kicked = |said: Vec3, fell: bool| {
+        let mut world = on_the_slab();
+        add_player(&mut world, Vec3::ZERO);
+        world.add_rigid(RigidId(1), &a_crate(Vec3::new(9.0, 0.5, 0.0))).unwrap();
+        world.step(DT).unwrap();
+        world.set_character(PLAYER, said).unwrap();
+        assert!(if fell { world.remove_rigid_under(9.0) == 1 } else { world.remove_rigid(RigidId(1)) });
+        // A centimetre from the capsule's side.
+        world.add_rigid(RigidId(0), &prop(HALF, Vec3::new(0.81, 0.5, 0.0), light(), 20.0)).unwrap();
+        run(&mut world, 30);
+        bytes(&world)
+    };
+    for fell in [false, true] {
+        assert!(kicked(Vec3::X * 6.0, fell) == kicked(Vec3::ZERO, fell));
+    }
+}
+
 #[test]
 fn a_step_that_drops_contacts_says_so() {
     let limits = RigidLimits { bodies: 64, pairs: 64, contacts: 8, characters: 0 };

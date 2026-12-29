@@ -292,6 +292,8 @@ impl Rigid {
         self.entries.remove(slot);
         if self.bodies.is_empty() {
             self.groups = GroupMask::NONE;
+            // What each was told is of a world that's gone, and whoever moves them may say nothing while there's no body.
+            self.forget_characters();
         }
         self.read_back();
     }
@@ -438,7 +440,8 @@ impl PhysicsWorld {
     /// Says that a body of the world is a character, or anything else that pushes rigid bodies, and how fast it's moving,
     /// in m/s and at most 500. At the next step it's where the body is by then, and pushes the light ones it meets at
     /// that velocity. At every step after that it stands still, wherever its body is, unless it's said again. It's a
-    /// character until its body is removed, the statics are swapped or [`Self::unset_character`].
+    /// character until its body is removed, the last rigid body goes, the statics are swapped or
+    /// [`Self::unset_character`].
     ///
     /// To a heavy one it always stands still. Its own move will stop at it, and the step, which doesn't know that, would
     /// run it into a crate it had only come near.

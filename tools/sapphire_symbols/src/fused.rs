@@ -315,7 +315,22 @@ struct Code {
     /// Each slot the loader writes an address of the image's own into, and that address (ELF's only).
     own: Vec<(u64, u64)>,
     /// ELF's stubs, each of which jumps through a slot.
-    stubs: Vec<(u64, u64)>,
+    stubs: Vec<Stubs>,
+}
+
+/// A section of stubs of one size, one after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stubs {
+    start: u64,
+    end: u64,
+    each: u64,
+}
+
+impl Stubs {
+    /// Where the stub at `address` starts, if it's in one of these.
+    fn stub(&self, address: u64) -> Option<u64> {
+        (self.start..self.end).contains(&address).then(|| address - (address - self.start) % self.each)
+    }
 }
 
 impl Code {
@@ -397,7 +412,12 @@ impl Code {
                                 .get_at(section.sh_name)
                                 .is_some_and(|name| name.starts_with(".plt"))
                         })
-                        .map(|section| (section.sh_addr, section.sh_addr.saturating_add(section.sh_size))),
+                        // 16 bytes each, but in GNU ld's `.plt.got`, which says so.
+                        .map(|section| Stubs {
+                            start: section.sh_addr,
+                            end: section.sh_addr.saturating_add(section.sh_size),
+                            each: if section.sh_entsize == 8 { 8 } else { 16 },
+                        }),
                 );
             }
             Binary::Pe(pe) => {
@@ -452,7 +472,7 @@ struct Listing<'a> {
     undecoded: Vec<(u64, String)>,
     /// Each helper's name by the address it's called at or its slot is.
     helpers: HashMap<u64, String>,
-    stubs: &'a [(u64, u64)],
+    stubs: &'a [Stubs],
     /// What names a helper's address, or a stub's, and that address.
     named: Vec<(u64, u64)>,
 }
@@ -536,7 +556,7 @@ impl<'a> Listing<'a> {
             Some(opcode) if fuses(opcode, self.x86) => self.fused.push((address, opcode.to_owned())),
             Some(opcode) => {
                 if let Some(target) = target(opcode, text)
-                    && (self.helpers.contains_key(&target) || self.in_stubs(target))
+                    && (self.helpers.contains_key(&target) || self.stub(target).is_some())
                 {
                     self.named.push((address, target));
                 }
@@ -546,23 +566,22 @@ impl<'a> Listing<'a> {
         Ok(())
     }
 
-    fn in_stubs(&self, address: u64) -> bool {
-        self.stubs.iter().any(|&(start, end)| (start..end).contains(&address))
+    /// Where the stub that holds `address` starts, if one does.
+    fn stub(&self, address: u64) -> Option<u64> {
+        self.stubs.iter().find_map(|stubs| stubs.stub(address))
     }
 
     /// Every instruction that calls, jumps to or loads a helper, and the helper's name.
     fn calls(&self) -> Vec<(u64, String)> {
-        // Every ABI's stubs are 16 bytes each, 16 bytes apart.
-        let stub = |address: u64| address & !15;
         let (stubs, code): (Vec<_>, Vec<_>) =
-            self.named.iter().copied().partition(|&(address, _)| self.in_stubs(address));
+            self.named.iter().copied().partition(|&(address, _)| self.stub(address).is_some());
         let stubs: HashMap<u64, &String> = stubs
             .into_iter()
-            .filter_map(|(address, target)| Some((stub(address), self.helpers.get(&target)?)))
+            .filter_map(|(address, target)| Some((self.stub(address)?, self.helpers.get(&target)?)))
             .collect();
         code.into_iter()
             .filter_map(|(address, target)| {
-                let name = self.helpers.get(&target).or_else(|| stubs.get(&stub(target)).copied())?;
+                let name = self.helpers.get(&target).or_else(|| stubs.get(&self.stub(target)?).copied())?;
                 Some((address, name.clone()))
             })
             .collect()
@@ -994,7 +1013,7 @@ mod tests {
             imports: Vec::new(),
             slots: vec![(0x3000, "fmaf".to_owned())],
             own: Vec::new(),
-            stubs: vec![(0x2000, 0x2020)],
+            stubs: vec![Stubs { start: 0x2000, end: 0x2020, each: 16 }],
         }
     }
 
@@ -1224,6 +1243,19 @@ mod tests {
         ];
         let fmaf = |address| (address, "fmaf".to_owned());
         assert_eq!(list(&code, &lines).unwrap().0, [fmaf(0x1000), fmaf(0x1005), fmaf(0x100a)]);
+
+        // GNU ld's `.plt.got`, whose stubs are 8 bytes: neither of two is the other.
+        let mut code = self::code("x86_64", &[(0x1000, 0x100a), (0x2000, 0x2010)]);
+        code.stubs = vec![Stubs { start: 0x2000, end: 0x2010, each: 8 }];
+        let lines = [
+            "1000:\tcallq\t0x2000 <sinf@plt>",
+            "1005:\tcallq\t0x2008 <fmaf@plt>",
+            "2000:\tjmpq\t*0x2000(%rip)            # 0x3008 <sinf>",
+            "2006:\tnop",
+            "2008:\tjmpq\t*0x2000(%rip)            # 0x3000 <fmaf>",
+            "200e:\tnop",
+        ];
+        assert_eq!(list(&code, &lines).unwrap().0, [fmaf(0x1005)]);
     }
 
     /// What multiplies and adds with two roundings, or with whole numbers, is no finding.

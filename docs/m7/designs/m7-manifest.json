@@ -23079,8 +23079,8 @@
         "I0"
       ],
       "record": "m7-plan.md#pkg-i2",
-      "specification": "**Body profiles from rig & mesh.** Cook unified `Physique` (`.sphysique` Kind 83 v1) (`D5` modes, `28 mm` abdomen compression, `I18` `finger_capsules`, `I19` `detail_chains`, `L37` `penetration_drivers`, `O16` emitters, `L31` `bone_sdfs`, `L33` `tet_cage`, `R4`/`R5` `motion_sheets`, empty defaults for later extensions) with constrained fit, 6 dual proxy IDs, the [19-link map](m7-architecture.md#humanoid-conversion), fixed-parent fallbacks for optional joints and post-override mass and rest first-moment checks. [Active 3.0 owner-days](m7-delivery.md#job-i2).",
-      "done_when": "all shipped kinds + `>=3` raw VRMs cook (`>=90%` skin inside proxies, 67 anchors, `<=5 mm` median fit, deterministic digest).",
+      "specification": "**Body profiles from rig & mesh.** Cook `Physique` (`.sphysique` Kind 83 v1), one per humanoid mesh, with only the fields this package fills in ([D1 §2.1](subsystems/01-character-and-physics/m7-d1-contact-posing.md)). `I17`, `I18`, `I19`, `L31`, `L33`, `L37`, `O16` and `R4`/`R5` add theirs with a version bump. Constrained fit, the [19-link map](m7-architecture.md#humanoid-conversion), fixed-parent fallbacks for optional joints and post-override mass and rest first-moment checks. [Active 3.0 owner-days](m7-delivery.md#job-i2).",
+      "done_when": "all shipped kinds + `>=3` raw VRMs cook (`>=90%` skin inside proxies without the hands, since one round capsule can't be both as wide and as thin as a palm, 67 anchors, `<=5 mm` median fit, deterministic digest). **As built** 10 kinds and one raw VRM hold `>=90%`. Two of the 11 meet the median ([figures](subsystems/01-character-and-physics/m7-d1-contact-posing.md)), and two raw VRMs are owed.",
       "verification_and_fallback": "Audit coverage, median fit, anchors, clip limits, and digests across shipped kinds and 3 raw VRMs. Fallback: per-kind override table & safe defaults.",
       "original_days": 3.0,
       "build_days": 0.0,
@@ -38954,9 +38954,9 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L153",
-        "L296",
-        "L351"
+        "L147",
+        "L294",
+        "L349"
       ],
       "scenarios": {
         "S9": [
@@ -38985,10 +38985,10 @@
       ],
       "groups": [],
       "passages": [
-        "L146",
-        "L153",
-        "L155",
-        "L351"
+        "L140",
+        "L147",
+        "L149",
+        "L349"
       ],
       "scenarios": {
         "S1": [
@@ -39016,7 +39016,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L296"
+        "L294"
       ],
       "scenarios": {
         "S10": [
@@ -39047,7 +39047,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L129"
+        "L123"
       ],
       "scenarios": {
         "S11": [
@@ -39083,8 +39083,8 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L130",
-        "L155"
+        "L124",
+        "L149"
       ],
       "scenarios": {
         "S1": [
@@ -39108,7 +39108,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L172"
+        "L166"
       ],
       "scenarios": {
         "S5": [
@@ -39134,11 +39134,11 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L146",
-        "L153",
-        "L155",
-        "L296",
-        "L339"
+        "L140",
+        "L147",
+        "L149",
+        "L294",
+        "L337"
       ],
       "scenarios": {
         "S1": [
@@ -39164,10 +39164,10 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L146",
-        "L181",
-        "L183-L185",
-        "L296"
+        "L140",
+        "L175",
+        "L177-L179",
+        "L294"
       ],
       "scenarios": {
         "S4": [
@@ -39197,7 +39197,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L146"
+        "L140"
       ],
       "scenarios": {
         "S14": [

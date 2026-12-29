@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::Made;
 use super::anchors::{Found, touches};
-use super::fit::{Coverage, Fitted, is_hand};
+use super::fit::{Coverage, Fitted};
 use super::limits::{Limit, Part, Widened};
 
 /// The share of the skin's vertices a body's capsules are to hold, but for its hands: one round capsule can't be
@@ -118,7 +118,7 @@ impl Report {
     /// Of `made`, whose limits the clips named `clips` widened.
     pub fn of(made: &Made, clips: &[&str]) -> Self {
         let whole = Fitted::of(&made.skin, SegmentId::ALL, &made.capsules);
-        let handless: Vec<SegmentId> = SegmentId::ALL.iter().copied().filter(|&id| !is_hand(id)).collect();
+        let handless: Vec<SegmentId> = SegmentId::ALL.iter().copied().filter(|&id| !id.is_hand()).collect();
         let handless = Fitted::of(&made.skin, &handless, &made.capsules);
         let anchors = || ANCHORS.into_iter().zip(&made.places);
         let far = |anchor: usize, value: f64| {

@@ -107,6 +107,12 @@ impl SegmentId {
         matches!(self, Self::LeftForearm | Self::RightForearm | Self::LeftShin | Self::RightShin)
     }
 
+    /// Whether it is a hand.
+    #[must_use]
+    pub const fn is_hand(self) -> bool {
+        matches!(self, Self::LeftHand | Self::RightHand)
+    }
+
     /// Whether a skeleton may lack it, so that it rides its parent.
     #[must_use]
     pub const fn may_ride_parent(self) -> bool {

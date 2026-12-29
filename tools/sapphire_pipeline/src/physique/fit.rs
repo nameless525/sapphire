@@ -216,7 +216,7 @@ pub fn fit(body: &Body, skin: &Skin, alike: bool, set: &[Option<Capsule>; PROXIE
         }
     }
     let side = |at: DVec3| if alike && at.x < middle { mirror(at, middle) } else { at };
-    let own = |segment: SegmentId| !is_hand(segment);
+    let own = |segment: SegmentId| !segment.is_hand();
     let vertices: Vec<DVec3> = skin
         .points
         .iter()
@@ -283,7 +283,7 @@ pub fn fit(body: &Body, skin: &Skin, alike: bool, set: &[Option<Capsule>; PROXIE
         price: FIRST_PRICE,
         far: f64::INFINITY,
         points,
-        held: parts.iter().map(|id| set[id.index()].is_some() || is_hand(id.segment())).collect(),
+        held: parts.iter().map(|id| set[id.index()].is_some() || id.segment().is_hand()).collect(),
         parts,
         start,
         shoes,
@@ -574,7 +574,7 @@ struct Search<'a> {
 impl Search<'_> {
     /// The segments whose skin counts.
     fn own(&self) -> Vec<SegmentId> {
-        SegmentId::ALL.iter().copied().filter(|&id| !is_hand(id)).collect()
+        SegmentId::ALL.iter().copied().filter(|&id| !id.is_hand()).collect()
     }
 
     fn capsules(&self, shapes: &[Shape]) -> [Capsule; PROXIES] {

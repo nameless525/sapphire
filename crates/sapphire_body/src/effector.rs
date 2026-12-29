@@ -97,6 +97,7 @@ pub enum EffectorMapError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anchor::ANCHORS;
 
     fn anchor(number: u8) -> AnchorId {
         AnchorId::new(number).expect("an anchor")
@@ -116,6 +117,25 @@ mod tests {
         let alone = (0..=66).filter(|number| part(&map, *number) == Some(*number)).count();
         assert_eq!(alone, 67 - 8);
         assert!((72..=103).all(|number| part(&map, number).is_none()));
+    }
+
+    /// The numbers above are these names', so a name that moved in the list would show here.
+    #[test]
+    fn a_hands_and_a_foots_anchors_are_its_own_by_name() {
+        let part =
+            |name: &str| EffectorId::standard(AnchorId::named(name).expect(name)).map(EffectorId::anchor);
+        for [stands_for, second, third] in [
+            ["palm_l", "hand_back_l", "fingertips_l"],
+            ["palm_r", "hand_back_r", "fingertips_r"],
+            ["heel_l", "ball_l", "instep_l"],
+            ["heel_r", "ball_r", "instep_r"],
+        ] {
+            for name in [stands_for, second, third] {
+                assert_eq!(part(name), AnchorId::named(stands_for), "{name}");
+            }
+        }
+        let grouped = |name: &&&str| part(name) != AnchorId::named(name);
+        assert_eq!(ANCHORS.iter().filter(grouped).count(), 8, "every other anchor is a part by itself");
     }
 
     #[test]

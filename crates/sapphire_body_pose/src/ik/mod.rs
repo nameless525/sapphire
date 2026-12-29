@@ -353,6 +353,7 @@ impl CharacterIk {
             feet.solve(&mut solving, &self.reads, &wanted, &input.world_from_model, input.dt);
         }
         if let Some(look) = &mut self.look {
+            #[allow(clippy::disallowed_methods, reason = "until sapphire_math::det has an inverse (M7 ED12)")]
             let target =
                 input.look.target.map(|target| input.world_from_model.inverse().transform_point3(target));
             look.solve_with_head_weight(

@@ -95,6 +95,7 @@ fn reach(pose: &mut SolvePose<'_>, arm: &ArmBones, place: &Affine3A, grip: &Grip
         return;
     }
     let math = pose.math();
+    #[allow(clippy::disallowed_methods, reason = "until sapphire_math::det has an inverse (M7 ED12)")]
     let hand = *place * grip.on_weapon.to_affine3a() * grip.in_hand.to_affine3a().inverse();
     let rotation = pose.rotation(arm.chain.end);
     let frame = math.multiply(pose.rotation(usize::from(arm.frame)), arm.rest_frame.inverse());

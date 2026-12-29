@@ -508,6 +508,10 @@ fn to_unorm16(value: f32, min: f32, step: f32) -> u16 {
 }
 
 #[inline]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "one rounding, and the same bits everywhere, where two overflow"
+)]
 fn from_unorm16(key: u16, min: f32, step: f32) -> f32 {
     let key = f32::from(key);
     let value = min + key * step;

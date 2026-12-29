@@ -917,17 +917,18 @@ fn the_checksums_say_what_they_are() {
 
     // Whether this build's VM and compiler fused a multiply and an add: `%` is a - floor(a / b) * b in one
     // C expression, and clang's default contracts that on aarch64, where a fused multiply-add exists.
+    #[allow(clippy::disallowed_methods, reason = "one rounding is what's being looked for")]
+    let fused = |a: f64, b: f64| (-(a / b).floor()).mul_add(b, a);
     let pair = (1..100_000)
         .map(|i| (f64::from(i) * 0.37, 1.1 + f64::from(i) * 0.001))
         .find(|(a, b)| {
             let plain = a - (a / b).floor() * b;
-            let fused = (-(a / b).floor()).mul_add(*b, *a);
-            plain.to_bits() != fused.to_bits()
+            plain.to_bits() != fused(*a, *b).to_bits()
         })
         .expect("some numbers round differently fused");
     let (a, b) = pair;
     let plain = a - (a / b).floor() * b;
-    let fused = (-(a / b).floor()).mul_add(b, a);
+    let fused = fused(a, b);
     let vm = marked(&format!(
         "local a, b = sapphire.board(0) + {a:?}, sapphire.board(0) + {b:?} sapphire.mark(a % b)"
     ))[0];

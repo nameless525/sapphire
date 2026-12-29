@@ -173,6 +173,7 @@ impl FaceHold {
             return;
         }
         let math = pose.math();
+        #[allow(clippy::disallowed_methods, reason = "until sapphire_math::det has an inverse (M7 ED12)")]
         let model_from_world = world_from_model.inverse();
         let origin = Vec3::from(world_from_model.translation);
         let scale = math.length_3a(world_from_model.matrix3.z_axis);
@@ -263,6 +264,7 @@ impl HandsOn {
             return;
         }
         let math = pose.math();
+        #[allow(clippy::disallowed_methods, reason = "until sapphire_math::det has an inverse (M7 ED12)")]
         let model_from_world = world_from_model.inverse();
         let dt = dt.max(0.0);
         for index in 0..2 {

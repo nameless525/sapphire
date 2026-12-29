@@ -141,6 +141,7 @@ impl<'a> SolvePose<'a> {
     /// is kept up to date.
     pub fn translate(&mut self, joint: usize, by: Vec3) {
         let parent = self.parents[joint];
+        #[allow(clippy::disallowed_methods, reason = "until sapphire_math::det has an inverse (M7 ED12)")]
         let local =
             if parent == NO_PARENT { by } else { self.model[usize::from(parent)].matrix3.inverse() * by };
         self.locals[joint].translation += local;

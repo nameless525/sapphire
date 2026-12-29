@@ -158,6 +158,10 @@ impl Footwork {
                 // The controller supplies metres, the available reach and local targets use model units.
                 let remaining = remaining / scale;
                 let speed = speed / scale;
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "until sapphire_math::det has an inverse (M7 ED12)"
+                )]
                 let from_world = frame.inverse();
                 let retained = initial[support].sole;
                 let anchor = from_world.transform_point3(retained.point(retained.low_pivot()));
@@ -271,6 +275,7 @@ impl Footwork {
         };
         // The front heel already bears weight. Let the hips travel toward it after the rear shoe
         // has lifted, then finish the authored move into guard.
+        #[allow(clippy::disallowed_methods, reason = "until sapphire_math::det has an inverse (M7 ED12)")]
         let ahead = frame.inverse().transform_point3(heel).z - hips.z;
         let room = (ahead - 0.14).clamp(0.0, 0.066);
         let over_heel = smoothstep(transfer + 1.4, transfer + 3.3, self.elapsed);

@@ -97,7 +97,7 @@ impl Default for SimConfig {
 
 /// Which run of which simulation this is ([`Simulation::run`]): a fight that starts over in place has another, and so
 /// has another simulation in its place, at whatever tick. Within one the tick only goes up, so a step is a key and a
-/// tick. It isn't hashed.
+/// tick: whatever puts an earlier state back in place has to take a new generation. It isn't hashed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RunKey {
     world: WorldId,
@@ -177,8 +177,7 @@ pub struct Simulation {
     resolve: SystemState<ResolveParams>,
     stats: SimStats,
     physics_budget: Duration,
-    /// Presentation identity for a fresh run over retained storage; never simulation state.
-    /// How often its fight has started over: [`RunKey`]'s. Not hashed.
+    /// How often its fight has started over, for [`RunKey`]. Not hashed.
     run_generation: u64,
     /// Setup opt-ins, kept in actor ID order even after an opted-in actor despawns.
     standing_jump_actors: Vec<ActorId>,

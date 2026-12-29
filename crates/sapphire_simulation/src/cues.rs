@@ -44,7 +44,8 @@ pub const PARTY_DEFEATED: Name = Name::new("party_defeated");
 /// Who published a cue.
 ///
 /// Only actors do so far. Read it with `let CueFrom::Actor(actor) = cue.from;`, which stops compiling when something
-/// else gets a cue of its own, so each reader has to say what it does with one.
+/// else gets a cue of its own, so that reader has to say what it does with one. A reader that only compares, as in
+/// `cue.from == CueFrom::Actor(player)`, goes on compiling and passes the others by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CueFrom {
     /// The mover, attacker, dodger, or target whose phase changed at the end of this step.

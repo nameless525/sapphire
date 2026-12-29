@@ -467,7 +467,10 @@ fn write_cues(hasher: &mut StateHasher, cues: &CueQueue) {
         hasher.u64(event.move_time.as_subticks());
         match event.about {
             About::Nothing => hasher.u8(0),
-            // One tag for both, as before they were told apart: the name does that, and recordings hold these bytes.
+            // One tag for both, as before they were told apart, since recordings hold these bytes. A name needn't tell
+            // them apart, as an attack's own cue may be called `defeated`: the order does. Each hit is followed at once
+            // by what it broke or ended, which its outcome below says it did. A full queue can drop that and keep the
+            // hit, never the other way round, and the length above shows it.
             About::Hit(hit) | About::Outcome(hit) => {
                 hasher.u8(1);
                 hasher.u32(hit.target.raw());
@@ -1360,6 +1363,6 @@ mod tests {
         };
         assert_eq!(hash_of(About::Nothing), 0x9ba0_1b86_e4c5_930e);
         assert_eq!(hash_of(About::Hit(hit)), 0xe276_1579_a85b_412c);
-        assert_eq!(hash_of(About::Outcome(hit)), 0xe276_1579_a85b_412c, "its name tells it apart");
+        assert_eq!(hash_of(About::Outcome(hit)), 0xe276_1579_a85b_412c, "the order tells it apart");
     }
 }

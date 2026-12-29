@@ -3745,8 +3745,8 @@ mod tests {
         panic!("the script doesn't beat it any more");
     }
 
-    /// A simulation whose tick went back is a new fight: everyone stands where it says, with nothing to
-    /// draw between, and the camera cuts. A replay past its end, whose tick stays, isn't.
+    /// Another run ([`RunKey`]) is a new fight: everyone stands where it says, with
+    /// nothing to draw between, and the camera cuts. A replay past its end is still the same run.
     #[test]
     fn a_new_fight_stands_where_it_stands() {
         let (mut actors, mut world, mut sim, cast) = fight();

@@ -1427,6 +1427,34 @@ mod tests {
         }
     }
 
+    /// A joint goes on turning about its parent's axes, whichever way the blow's clip has turned it on this frame.
+    #[test]
+    fn a_drops_joint_turns_on_about_its_parents_axes() {
+        use sapphire_math::det::quat_from_axis_angle;
+        let (mut pose, mut driver) = two_bodies();
+        let mut slots = RagdollSlots::new(1);
+        let rest = pose.rest().to_vec();
+        driver.ask(RagdollThrow::default());
+        assert!(driver.take_slot(&mut slots));
+        let posed = |ticks| PosedAt { ticks, root: Mat4::IDENTITY };
+        // It leant forward a radian a second; the clip twists its spine round.
+        driver.keep_motion(0.0, Some((posed(-2.0), posed(-1.0))), |before, last| {
+            before.copy_from_slice(&rest);
+            last.copy_from_slice(&rest);
+            last[1].rotation = quat_from_axis_angle(Vec3::X, 1.0 / 60.0);
+        });
+        pose.locals_mut().copy_from_slice(&rest);
+        pose.locals_mut()[1].rotation = quat_from_axis_angle(Vec3::Y, 0.35);
+        let quality = RagdollQuality::MOBILE_LOW;
+        let spine = |driver: &RagdollDriver| driver.ragdoll().bodies().nth(1).expect("its spine").1;
+        driver.frame_posed(&mut pose, (true, None), 0.0, &Mat4::IDENTITY, quality);
+        let start = spine(&driver);
+        driver.frame_posed(&mut pose, (false, None), 1.0, &Mat4::IDENTITY, quality);
+        let turned = quat_mul(spine(&driver), quat_conjugate(start));
+        let axis = Vec3::new(turned.x, turned.y, turned.z).normalize() * turned.w.signum();
+        assert!(axis.dot(Vec3::X) > 0.99, "it turns about {axis}");
+    }
+
     /// The seam a graph's frame meets a powered reaction at (M6 A12): asked and given a slot, it starts on
     /// the graph's own pose of that frame; it reels off the graph's pose, comes back within the count and
     /// hands the pose back over the document's `hand_back` ticks, ending on the graph's pose to the bit with

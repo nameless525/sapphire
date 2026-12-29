@@ -344,6 +344,16 @@ fn falls(frames: &[Frame], asked: usize) -> (usize, f32) {
     panic!("it never fell")
 }
 
+/// A fall goes on at the speed the character ran at, however close together its frames were, or as far apart as those
+/// of anyone who's posed at all.
+#[test]
+fn a_fall_goes_on_from_a_run() {
+    for (then, last) in [(1.0, 2.0), (1.0, 1.1), (1.0, 1.01), (1.0, 1.001), (1.0, 1.0001), (-9.0, -3.0)] {
+        let (_, speed) = falls(&[running(60.0 + then), running(60.0 + last), running(63.0)], 2);
+        assert!((speed - 4.0).abs() < 0.4, "drawn at {then} and {last}: {speed} m/s");
+    }
+}
+
 /// A character held for three seconds, off screen, doesn't fall as it moved before them. Nor on the frame after it's
 /// back, as it moved over them.
 #[test]
@@ -355,6 +365,32 @@ fn a_fall_carries_nothing_from_before_a_long_hold() {
         let (start, speed) = falls(&frames[..=asked], asked);
         assert_eq!(start, asked);
         assert!(speed.abs() < 0.1, "it stands still, and falls from frame {asked} at {speed} m/s");
+    }
+}
+
+/// A cut is no motion: a fall on it starts still, and one on the frame after it. The next goes on from the two drawn
+/// since.
+#[test]
+fn a_fall_carries_nothing_over_a_cut() {
+    let there = |ticks| (ticks, 20.0 + ticks as f32 / 15.0, ticks == 2.0);
+    let frames = [running(0.0), running(1.0), there(2.0), there(3.0), there(4.0)];
+    for (asked, wanted) in [(2, 0.0), (3, 0.0), (4, 4.0)] {
+        let (start, speed) = falls(&frames[..=asked], asked);
+        assert_eq!(start, asked);
+        assert!((speed - wanted).abs() < 0.1, "from frame {asked}: {speed} m/s");
+    }
+}
+
+/// On a clock that has stopped, as a hit's freeze stops it, a fall waits for it to go on, and then moves as the
+/// character did before it stopped, however long that was.
+#[test]
+fn a_fall_waits_out_a_frozen_clock_and_goes_on_from_before_it() {
+    let still = running(3.0);
+    let frames = [running(1.0), running(2.0), still, still, still, still, running(4.0)];
+    for asked in 3..6 {
+        let (start, speed) = falls(&frames, asked);
+        assert_eq!(start, 6, "asked on frame {asked}");
+        assert!((speed - 4.0).abs() < 0.1, "asked on frame {asked}: {speed} m/s");
     }
 }
 

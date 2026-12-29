@@ -1083,3 +1083,80 @@ fn the_bytes_have_every_rigid_body_and_nothing_without_one() {
         assert_ne!(of(0, good), of(id, other), "{other:?}");
     }
 }
+
+/// A copy of the statics from before an edit is taken back under the bodies that lie on them.
+#[test]
+fn an_edit_is_undone_under_what_lies_on_it() {
+    let mut world = world(vec![field(0.0)]);
+    let before = world.statics_copy();
+    world.add_rigid(RigidId(0), &a_crate(Vec3::Y * 0.5)).unwrap();
+    settle(&mut world);
+    world.replace_height_field(ColliderId(0), plain(-2.0)).unwrap();
+    settle(&mut world);
+    assert_near(at(&world, 0).y, -1.5, 0.05);
+    world.remove_rigid(RigidId(0));
+
+    world.retake_statics(&before).unwrap();
+    assert_eq!(world.statics_digest(), before.statics_digest());
+    world.add_rigid(RigidId(1), &a_crate(Vec3::Y * 0.5)).unwrap();
+    settle(&mut world);
+    assert_near(at(&world, 1).y, 0.5, 0.02);
+
+    let other =
+        PhysicsWorld::new(vec![slab(), fixed(1, StaticShape::Convex(HALF), Vec3::Y, Group::World.mask())], 0);
+    assert!(world.retake_statics(&other.unwrap()).is_err());
+    assert_eq!(world.statics_digest(), before.statics_digest());
+}
+
+#[test]
+fn what_falls_out_goes_in_the_order_of_its_id() {
+    let mut world = on_the_slab();
+    assert_eq!(PhysicsWorld::new(Vec::new(), 0).unwrap().lowest_static(), None);
+    assert_near(world.lowest_static().unwrap(), -1.0, 0.01);
+    for (id, height) in [(3, -60.0), (1, -52.0), (2, 0.5), (0, -50.0)] {
+        world.add_rigid(RigidId(id), &a_crate(Vec3::new(id as f32 * 3.0, height, 0.0))).unwrap();
+    }
+    assert_eq!(world.remove_rigid_under(-51.0), 2);
+    let left: Vec<_> = world.rigid_bodies().iter().map(|body| body.id.0).collect();
+    assert_eq!(left, [0, 2]);
+    assert_eq!(world.remove_rigid_under(-51.0), 0);
+}
+
+/// Started over, a world goes on as it did the first time, with what fell out of it, and without what was taken out.
+#[test]
+fn a_world_started_over_goes_the_same_way() {
+    let mut world = on_the_slab();
+    add_player(&mut world, Vec3::new(0.0, 0.0, -3.0));
+    stack(&mut world);
+    world.add_rigid(RigidId(40), &a_crate(Vec3::new(60.0, 0.0, 0.0))).unwrap();
+    world.add_rigid(RigidId(41), &a_crate(Vec3::new(10.0, 3.0, 0.0))).unwrap();
+    world.remove_rigid(RigidId(41));
+    let start = bytes(&world);
+    let go = |world: &mut PhysicsWorld| {
+        world.push_rigid(RigidId(2), Vec3::X * 300.0, at(world, 2)).unwrap();
+        for _ in 0..240 {
+            world.set_character(PLAYER, Vec3::Z).unwrap();
+            world.step(DT).unwrap();
+            world.remove_rigid_under(-20.0);
+        }
+        assert!(world.rigid_body(RigidId(40)).is_none(), "it fell out");
+        bytes(world)
+    };
+    let first = go(&mut world);
+    world.restart_rigid_bodies();
+    assert_eq!(bytes(&world), start);
+    assert_eq!(go(&mut world), first);
+}
+
+#[test]
+fn what_is_no_character_any_more_stops_nothing() {
+    let mut world = on_the_slab();
+    add_player(&mut world, Vec3::ZERO);
+    world.set_character(PLAYER, Vec3::ZERO).unwrap();
+    world.add_rigid(RigidId(0), &prop(HALF, Vec3::Y * 3.0, light(), 5.0)).unwrap();
+    run(&mut world, 60);
+    assert!(at(&world, 0).y > 1.0, "it's on the character");
+    world.unset_character(PLAYER);
+    run(&mut world, 90);
+    assert_near(at(&world, 0).y, 0.5, 0.02);
+}

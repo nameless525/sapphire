@@ -233,6 +233,8 @@ pub(crate) struct Statics {
     pub(crate) entries: Vec<StaticEntry>,
     /// Every group one of them is in.
     pub(crate) groups: GroupMask,
+    /// The least height of their bounds.
+    lowest: Option<f32>,
     /// Over their bounds, for the views of them. Queries go through [`Self::set`].
     pub(crate) tree: Tree,
     /// The same colliders in Jolt, each by its place in [`Self::entries`].
@@ -250,6 +252,7 @@ impl Statics {
         }
         let set = NativeSet::new(entries.iter().map(|entry| (&entry.native, &entry.pose, entry.memberships)));
         Ok(Self {
+            lowest: boxes.iter().map(|bounds| bounds.mins.y).min_by(f32::total_cmp),
             groups: entries.iter().fold(GroupMask::NONE, |all, entry| all | entry.memberships),
             tree,
             set: set.expect("each shape and place was checked as its entry was built"),
@@ -572,6 +575,32 @@ impl PhysicsWorld {
         }
     }
 
+    /// Goes back to the static colliders of `copy`, a [`Self::statics_copy`] made before [`Self::replace_height_fields`]
+    /// edited some of them, and keeps the rigid bodies, which [`Self::swap_statics`] would trade for the copy's none. The
+    /// solver is given the fields that differ, and what sleeps near them wakes. Refused, changing nothing, if it's another
+    /// world's copy.
+    pub fn retake_statics(&mut self, copy: &Self) -> Result<(), WorldError> {
+        let (now, then) = (&self.statics.entries, &copy.statics.entries);
+        let same = |(a, b): (&StaticEntry, &StaticEntry)| a.id == b.id && a.memberships == b.memberships;
+        if now.len() != then.len() || !now.iter().zip(then).all(same) {
+            return Err(WorldError::Unsupported("these are another world's static colliders"));
+        }
+        let now = std::mem::replace(&mut self.statics, Arc::clone(&copy.statics));
+        if let Some(rigid) = &mut self.rigid {
+            for (slot, (was, entry)) in now.entries.iter().zip(&self.statics.entries).enumerate() {
+                let (StaticGeometry::Field(was), StaticGeometry::Field(field)) =
+                    (&was.geometry, &entry.geometry)
+                else {
+                    continue;
+                };
+                if was != field {
+                    rigid.set_static(slot, entry);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Takes `field` for the height field static collider `id` is, its pose and groups kept (M6 W14b: a terrain's
     /// cell edited as a game runs, in a `dev` build, between steps), as [`Self::replace_height_fields`] takes one.
     pub fn replace_height_field(&mut self, id: ColliderId, field: HeightField) -> Result<(), WorldError> {
@@ -625,6 +654,11 @@ impl PhysicsWorld {
             }
         }
         Ok(())
+    }
+
+    /// The height of the lowest point of any static collider, or a little under it, if there's one.
+    pub fn lowest_static(&self) -> Option<f32> {
+        self.statics.lowest
     }
 
     /// A digest of every static collider, in ID order.

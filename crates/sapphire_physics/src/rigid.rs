@@ -173,6 +173,9 @@ pub(crate) struct Rigid {
     entries: Vec<BodyEntry>,
     /// Every group one of them is in, and some that one was.
     groups: GroupMask,
+    /// Each as it was added, but for those [`PhysicsWorld::remove_rigid`] took out: what
+    /// [`PhysicsWorld::restart_rigid_bodies`] puts back. Sorted by ID, within their reserved space.
+    given: Vec<(RigidId, RigidDesc)>,
     /// Sorted by ID, within their reserved space.
     characters: Vec<Character>,
     /// What each character is in the solver, by its place there: the one of that place among [`Self::characters`], as of
@@ -283,6 +286,16 @@ impl Rigid {
         }
     }
 
+    fn take_out(&mut self, slot: usize) {
+        self.solver.remove(self.bodies[slot].id.0);
+        self.bodies.remove(slot);
+        self.entries.remove(slot);
+        if self.bodies.is_empty() {
+            self.groups = GroupMask::NONE;
+        }
+        self.read_back();
+    }
+
     pub(crate) fn has_bodies(&self) -> bool {
         !self.bodies.is_empty()
     }
@@ -320,6 +333,7 @@ impl PhysicsWorld {
             bodies: Vec::with_capacity(limits.bodies as usize),
             entries: Vec::with_capacity(limits.bodies as usize),
             groups: GroupMask::NONE,
+            given: Vec::with_capacity(limits.bodies as usize),
             characters: Vec::with_capacity(limits.characters as usize),
             placed,
         }));
@@ -356,6 +370,10 @@ impl PhysicsWorld {
             BodyEntry { id: id.body(), shape: desc.shape, position, rotation, groups: desc.groups, aabb };
         rigid.entries.insert(slot, entry);
         rigid.groups |= desc.groups.memberships;
+        match rigid.given.binary_search_by_key(&id, |&(given, _)| given) {
+            Ok(slot) => rigid.given[slot].1 = *desc,
+            Err(slot) => rigid.given.insert(slot, (id, *desc)),
+        }
         rigid.read_back();
         Ok(())
     }
@@ -364,14 +382,37 @@ impl PhysicsWorld {
     pub fn remove_rigid(&mut self, id: RigidId) -> bool {
         let Some(rigid) = self.rigid.as_deref_mut() else { return false };
         let Ok(slot) = rigid.slot(id) else { return false };
-        rigid.solver.remove(id.0);
-        rigid.bodies.remove(slot);
-        rigid.entries.remove(slot);
-        if rigid.bodies.is_empty() {
-            rigid.groups = GroupMask::NONE;
-        }
-        rigid.read_back();
+        rigid.take_out(slot);
+        rigid.given.retain(|&(given, _)| given != id);
         true
+    }
+
+    /// Removes every rigid body whose middle is lower than `height`, in ID order, and says how many: what has fallen out
+    /// of the world. Allocates nothing.
+    pub fn remove_rigid_under(&mut self, height: f32) -> u32 {
+        let Some(rigid) = self.rigid.as_deref_mut() else { return 0 };
+        let mut removed = 0;
+        while let Some(slot) = rigid.bodies.iter().position(|body| body.state.position.y < f64::from(height))
+        {
+            rigid.take_out(slot);
+            removed += 1;
+        }
+        removed
+    }
+
+    /// Puts every rigid body back as it was added, at rest and awake, those [`Self::remove_rigid_under`] removed too, and
+    /// leaves no trace of the steps since: a fight that starts over. One that [`Self::remove_rigid`] took out stays out.
+    /// No body is a character until [`Self::set_character`] says so again.
+    pub fn restart_rigid_bodies(&mut self) {
+        let Some(rigid) = self.rigid.as_deref_mut() else { return };
+        rigid.forget_characters();
+        while let Some(last) = rigid.bodies.len().checked_sub(1) {
+            rigid.take_out(last);
+        }
+        for at in 0..rigid.given.len() {
+            let (id, desc) = self.rigid.as_deref().expect("it has room for them").given[at];
+            self.add_rigid(id, &desc).expect("it went in before");
+        }
     }
 
     /// Changes a rigid body's velocity and spin at once, as a blow of `impulse` N s at `point` does, and wakes it.
@@ -386,7 +427,7 @@ impl PhysicsWorld {
     /// Says that a body of the world is a character, or anything else that pushes rigid bodies, and how fast it's moving,
     /// in m/s and at most 500. At the next step it's where the body is by then, and pushes the rigid bodies it meets at
     /// that velocity. At every step after that it stands still, wherever its body is, unless it's said again. It's a
-    /// character until its body is removed or the statics are swapped.
+    /// character until its body is removed, the statics are swapped or [`Self::unset_character`].
     ///
     /// Give it what's left of its velocity once it has moved, without what stopped it, and not how far it went in the
     /// step. One that ran into a crate would hit it with all its speed otherwise, and one that landed on it would throw
@@ -406,6 +447,14 @@ impl PhysicsWorld {
             Err(slot) => rigid.characters.insert(slot, Character { id, velocity }),
         }
         Ok(())
+    }
+
+    /// Says that a body is no character any more, though it's still in the world: rigid bodies pass through it from the
+    /// next step on. Nothing changes for one that isn't.
+    pub fn unset_character(&mut self, id: BodyId) {
+        if let Some(rigid) = &mut self.rigid {
+            rigid.forget_character(id);
+        }
     }
 
     /// Moves the rigid bodies on by `seconds`, 0.0001 to 0.1. 0 does nothing. Allocates nothing. One that falls

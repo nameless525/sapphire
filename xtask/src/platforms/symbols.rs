@@ -82,7 +82,7 @@ fn user_home() -> Option<PathBuf> {
 
 /// The Rust target triple a package for `target` builds for: the host's, for a desktop, which builds
 /// natively.
-fn triple(target: Target) -> String {
+pub(super) fn triple(target: Target) -> String {
     let arch = std::env::consts::ARCH;
     match target {
         Target::Ios => "aarch64-apple-ios".into(),
@@ -408,27 +408,6 @@ mod tests {
         assert_eq!(first(Target::Android), "CARGO_PROFILE_SHIPPING_SPLIT_DEBUGINFO=off");
         assert_eq!(first(Target::Linux), first(Target::Android));
         assert!(first(Target::Windows).starts_with("CARGO_TARGET_"), "{}", first(Target::Windows));
-    }
-
-    /// Every AArch64 package's C and C++ is built unfused, whichever of the two places says so. MSVC doesn't fuse
-    /// unless asked, and x86-64 has nothing to fuse with.
-    #[test]
-    fn no_shipping_build_fuses_c() {
-        for target in Target::ALL {
-            let triple = triple(target);
-            if !triple.starts_with("aarch64") || target == Target::Windows {
-                continue;
-            }
-            let env = link_env(target, &[]).unwrap();
-            for compiler in ["CFLAGS", "CXXFLAGS"] {
-                let key = format!("{compiler}_{}", triple.replace('-', "_"));
-                let flags = &env.iter().find(|(name, _)| *name == key).expect("it's given").1;
-                assert!(flags.to_str().unwrap().contains("-ffp-contract=off"), "{key}={}", flags.display());
-            }
-        }
-        // A Mac's tools, which make the committed sounds, aren't told: there the C would move their bytes.
-        let config: toml::Table = toml::from_str(include_str!("../../../.cargo/config.toml")).unwrap();
-        assert!(config["env"].get("CFLAGS_aarch64_apple_darwin").is_none());
     }
 
     /// Each target's own variables carry the remaps, so `.cargo/config.toml`'s flags for it still apply.

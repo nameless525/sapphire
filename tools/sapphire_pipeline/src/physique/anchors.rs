@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use glam::DVec3;
 use sapphire_assets::physique::{AnchorOverride, PhysiqueOverride, on_either_side};
-use sapphire_body::{ANCHORS, AnchorId, Capsule, ProxyId, SegmentId, line_share};
+use sapphire_body::{ANCHORS, AnchorId, Capsule, ProxyId, SegmentId, across, line_share};
 
 use super::fit::{PROXIES, fitted_to, mirror, nearest};
 use super::rig::Body;
@@ -162,17 +162,6 @@ pub fn set(places: &mut [Place], document: &PhysiqueOverride, capsules: &[Capsul
         place.tangent = across(tangent, place.normal);
         place.radius = anchor.radius.map_or(place.radius, f64::from);
     }
-}
-
-/// `v` made a unit vector at right angles to the unit `normal`, or any such vector where `v` runs along it.
-pub fn across(v: DVec3, normal: DVec3) -> DVec3 {
-    let flat = |v: DVec3| v - normal * normal.dot(v);
-    [v, DVec3::Y, DVec3::Z]
-        .into_iter()
-        .map(flat)
-        .find(|flat| flat.length_squared() > 1e-6)
-        .unwrap_or(DVec3::X)
-        .normalize()
 }
 
 fn aims(body: &Body, capsules: &[Capsule; PROXIES]) -> Vec<Aim> {

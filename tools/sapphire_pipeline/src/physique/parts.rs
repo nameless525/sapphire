@@ -5,9 +5,10 @@ use glam::{DMat3, DQuat, DVec3};
 use sapphire_assets::physique::{PhysiqueOverride, on_either_side};
 use sapphire_body::{
     AnchorId, BodyMeasures, Capsule, LEAST_RADIUS, ProxyId, SegmentId, SegmentStrength, SelfPair, SoftRegion,
+    across,
 };
 
-use super::anchors::{Place, across};
+use super::anchors::Place;
 use super::fit::PROXIES;
 use super::rig::Body;
 use super::skin::Skin;

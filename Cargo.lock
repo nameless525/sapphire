@@ -4262,6 +4262,7 @@ name = "sapphire_body"
 version = "0.3.0"
 dependencies = [
  "bevy_reflect",
+ "libm",
  "rkyv",
  "sapphire_math",
  "sapphire_reflect",

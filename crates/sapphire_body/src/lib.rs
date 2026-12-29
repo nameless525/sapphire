@@ -6,6 +6,8 @@
 //! - **The ids** ([`SegmentId`], [`ProxyId`], [`AnchorId`]) and the standard anchors' names ([`ANCHORS`]).
 //! - **Which part of a body an anchor moves** ([`EffectorId`], [`EffectorMap`]): a hand's three anchors are one hand.
 //! - **How far a point is from a body's skin** ([`BodyProxy::distance`]), the one the cook fits its capsules by.
+//! - **How far a joint may turn, and how a turn is read against that** ([`JointLimit`]): the cook reads its clips by
+//!   it and a solver its poses.
 //! - **The profile** ([`Physique`]): the cooked record of one mesh's body, its bounds and its checks.
 //!
 //! # Does not own
@@ -25,14 +27,16 @@ mod anchor;
 mod capsule;
 mod effector;
 mod id;
+mod limit;
 mod profile;
 
 pub use anchor::{ANCHORS, AnchorId};
 pub use capsule::{Capsule, line_distance, line_share};
 pub use effector::{EffectorId, EffectorMap, EffectorMapError};
 pub use id::{ProxyId, SegmentId};
+pub use limit::{JointLimit, LimitReading, Turn, across, swing_excess, swing_sides};
 pub use profile::{
-    ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, JointLimit, LEAST_RADIUS,
-    MAX_SELF_PAIRS, MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, MOST_TORQUE, PHYSIQUE_SUB_ASSET,
-    Physique, PhysiqueError, Segment, SegmentBinding, SegmentStrength, SelfPair, SoftRegion, Span,
+    ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, LEAST_RADIUS, MAX_SELF_PAIRS,
+    MAX_SOFT_REGIONS, MOST_FACTOR, MOST_LENGTH, MOST_MASS, MOST_TORQUE, PHYSIQUE_SUB_ASSET, Physique,
+    PhysiqueError, Segment, SegmentBinding, SegmentStrength, SelfPair, SoftRegion, Span,
 };

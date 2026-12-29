@@ -17,7 +17,7 @@
 //! the body isn't alike on both. The torso's lie across it, so their ends mirror each other.
 
 use glam::DVec3;
-use sapphire_body::{Capsule, LEAST_RADIUS, ProxyId, SegmentId, line_distance};
+use sapphire_body::{Capsule, LEAST_RADIUS, ProxyId, SegmentId, across, line_distance};
 
 use super::rig::Body;
 use super::skin::Skin;
@@ -190,7 +190,7 @@ pub fn fit(body: &Body, skin: &Skin, alike: bool, set: &[Option<Capsule>; PROXIE
     for (at, [id, _], touch) in super::anchors::aimed(body, skin, &start, false) {
         if touch && hands.iter().flatten().any(|(hand, _)| *hand == id) {
             let hand = &mut start[id.index()];
-            let toward = super::anchors::across(at - hand.a, (hand.b - hand.a).normalize());
+            let toward = across(at - hand.a, (hand.b - hand.a).normalize());
             let half = hand.distance(at) * 0.5;
             hand.a += toward * half;
             hand.b += toward * half;

@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 # Cooked data derives `TypePath`, whose derive finds the crate by this name.
 bevy_reflect.workspace = true
+libm.workspace = true
 rkyv.workspace = true
 sapphire_math.workspace = true
 sapphire_reflect.workspace = true

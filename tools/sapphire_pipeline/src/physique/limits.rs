@@ -18,9 +18,8 @@ use sapphire_assets::physique::LimitOverride;
 use sapphire_assets::ragdoll::{CookedLimit, CookedRagdoll, RagdollOverride};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
-use sapphire_body::{JointLimit, SegmentId};
+use sapphire_body::{JointLimit, SegmentId, Turn, across, swing_excess, swing_sides};
 
-use super::anchors::across;
 use super::rig::{Body, Frame, Moves, SEGMENTS};
 
 /// How far past what a clip reaches a widened bound goes.
@@ -315,8 +314,8 @@ impl Ball {
         let (twist_axis, swing_axis) = (local(self.twist), local(self.swing[0]));
         let reference = (parent * self.rotation).normalize();
         // Where the joint rests, from the middle: the cone around it becomes the ellipse that reaches as far each way.
-        let (rest_swing, rest_twist) =
-            parts((reference.conjugate() * resting).normalize(), twist_axis, swing_axis);
+        let Turn { swing: rest_swing, twist: rest_twist } =
+            Turn::new((reference.conjugate() * resting).normalize(), twist_axis, swing_axis);
         let swing: [f64; 4] = std::array::from_fn(|side| {
             least_or_most(side, swing[side] + rest_swing[side / 2]).clamp(-FARTHEST, FARTHEST)
         });
@@ -425,34 +424,6 @@ pub struct Reach {
     /// As [`JointLimit::SwingTwist`]'s swing, or a hinge's range and, twice, how far off its axis it strays.
     pub swing: [f64; 4],
     pub twist: [f64; 2],
-}
-
-/// A turn as a swing's two parts and a twist about `axis`, in radians. `r` is the swing after the twist.
-fn parts(r: DQuat, axis: DVec3, swing_axis: DVec3) -> ([f64; 2], f64) {
-    let r = if r.w < 0.0 { -r } else { r };
-    let v = r.xyz();
-    let along = v.dot(axis);
-    let twist = 2.0 * libm::atan2(along, r.w);
-    // r = swing · twist, so the swing is r turned back by the twist.
-    let length = (along * along + r.w * r.w).sqrt();
-    let back = if length > 1e-12 {
-        DQuat::from_xyzw(
-            -axis.x * along / length,
-            -axis.y * along / length,
-            -axis.z * along / length,
-            r.w / length,
-        )
-    } else {
-        DQuat::IDENTITY
-    };
-    let swing = r * back;
-    let swing = if swing.w < 0.0 { -swing } else { swing };
-    let about = swing.xyz();
-    let sine = about.length();
-    let angle = 2.0 * libm::atan2(sine, swing.w);
-    let rate = if sine > 1e-12 { angle / sine } else { 2.0 };
-    let twist = if twist > PI { twist - 2.0 * PI } else { twist };
-    ([about.dot(swing_axis) * rate, about.dot(axis.cross(swing_axis)) * rate], twist)
 }
 
 /// A pose's turns against the parents, segment by segment, as `Widening::add` takes them.
@@ -587,21 +558,22 @@ impl Widening {
                     Limit::Swing { twist_axis, swing_axis, swing, .. },
                     Limit::Swing { swing: most, twist: rolls, .. },
                 ) => {
-                    let (turned, twist) = parts(r, twist_axis, swing_axis);
+                    let turn = Turn::new(r, twist_axis, swing_axis);
+                    let Turn { swing: turned, twist } = turn;
                     take(0, turned[0]);
                     take(2, turned[1]);
                     reach.twist = [reach.twist[0].min(twist), reach.twist[1].max(twist)];
                     past(Part::Twist, twist, rolls[usize::from(twist > 0.0)]);
-                    let over = excess(turned, most).max(1.0);
-                    let angle = (turned[0] * turned[0] + turned[1] * turned[1]).sqrt();
+                    let over = swing_excess(turned, most).max(1.0);
+                    let angle = turn.swung();
                     past(Part::Swing, angle, angle / over);
-                    if excess(turned, swing) > 1.0 {
+                    if swing_excess(turned, swing) > 1.0 {
                         self.swings[index].push(turned.map(|part| part / over));
                     }
                 }
                 (Limit::Hinge { axis, .. }, Limit::Hinge { range: most, slack: strays, .. }) => {
-                    let ([one, other], turn) = parts(r, axis, across(DVec3::X, axis));
-                    let off = (one * one + other * other).sqrt();
+                    let turn = Turn::of_hinge(r, axis);
+                    let (off, turn) = (turn.swung(), turn.twist);
                     take(0, turn);
                     take(2, off);
                     past(Part::Bend, turn, most[usize::from(turn > 0.0)]);
@@ -634,9 +606,9 @@ impl Widening {
                         // Two axes at once can still leave the ellipse: both its bounds there grow alike.
                         let mut grow = [1.0_f64; 4];
                         for &swing in &swings {
-                            let over = excess(swing, wider);
+                            let over = swing_excess(swing, wider);
                             if over > 1.0 {
-                                for side in sides(swing) {
+                                for side in swing_sides(swing) {
                                     grow[side] = grow[side].max(over);
                                 }
                             }
@@ -648,8 +620,8 @@ impl Widening {
                         }
                         // Where one of the two could go no further, the other has to.
                         for swing in swings {
-                            if excess(swing, wider) > 1.0 {
-                                for side in sides(swing) {
+                            if swing_excess(swing, wider) > 1.0 {
+                                for side in swing_sides(swing) {
                                     wider[side] = most[side];
                                 }
                             }
@@ -673,21 +645,6 @@ impl Widening {
             })
             .collect()
     }
-}
-
-/// Which of a swing's four bounds hold it.
-fn sides([one, other]: [f64; 2]) -> [usize; 2] {
-    [usize::from(one > 0.0), 2 + usize::from(other > 0.0)]
-}
-
-/// How far out of the ellipse of `bounds` a swing is: 1 on its edge.
-fn excess(swing: [f64; 2], bounds: [f64; 4]) -> f64 {
-    let [one, other] = sides(swing).map(|side| bounds[side]);
-    let share = |value: f64, bound: f64| {
-        if value.abs() < 1e-9 { 0.0 } else { value / if bound.abs() < 1e-9 { 1e-9 } else { bound } }
-    };
-    let (one, other) = (share(swing[0], one), share(swing[1], other));
-    (one * one + other * other).sqrt()
 }
 
 impl Bound {
@@ -785,7 +742,10 @@ mod tests {
                         assert_eq!(twist, twisted);
                         let reach = now.reach.swing;
                         let pose = [reach[0] + reach[1], reach[2] + reach[3]];
-                        assert!(excess(pose, was) > 1.0 && excess(pose, swing) < 1.0, "{pose:?} {swing:?}");
+                        assert!(
+                            swing_excess(pose, was) > 1.0 && swing_excess(pose, swing) < 1.0,
+                            "{pose:?} {swing:?}"
+                        );
                         assert_eq!(swing.iter().zip(was).filter(|(now, was)| **now != *was).count(), 2);
                     }
                     limits => panic!("{id:?} {limits:?}"),
@@ -883,7 +843,8 @@ mod tests {
             let twist = |toward: DVec3| {
                 let turn = DQuat::from_rotation_arc(DVec3::X * sign, toward.normalize());
                 let q = parent.conjugate() * turn * parent * rest[id.index()];
-                let ([one, other], twist) = parts(bound.reference.conjugate() * q, twist_axis, swing_axis);
+                let Turn { swing: [one, other], twist } =
+                    Turn::new(bound.reference.conjugate() * q, twist_axis, swing_axis);
                 ((one * one + other * other).sqrt(), twist)
             };
             for (name, toward) in [
@@ -1009,8 +970,8 @@ mod tests {
                 ] {
                     let turn = DQuat::from_axis_angle(along.cross(toward), degrees(30.0));
                     let q = parent.conjugate() * turn * parent * rest[id.index()];
-                    let (bent, _) =
-                        parts((bound.reference.conjugate() * q).normalize(), twist_axis, swing_axis);
+                    let Turn { swing: bent, .. } =
+                        Turn::new((bound.reference.conjugate() * q).normalize(), twist_axis, swing_axis);
                     let one = usize::from(bent[1].abs() > bent[0].abs());
                     assert!(
                         (bent[one].abs() - degrees(30.0)).abs() < 1e-6,
@@ -1021,19 +982,6 @@ mod tests {
                     let near = (found[0] - now).abs() < 1e-6 && (found[1] - widest).abs() < 1e-6;
                     assert!(near, "{arms_down} {arms_ahead} {id:?} {way}: {found:?}");
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn a_turn_splits_into_its_swing_and_its_twist() {
-        let (axis, swing_axis) = (DVec3::Y, DVec3::X);
-        for (one, other, twist) in [(0.3, -0.7, 1.1), (-1.2, 0.0, -2.9), (0.0, 0.0, 0.4), (0.0, 1.5, 0.0)] {
-            let swing = DQuat::from_scaled_axis(swing_axis * one + axis.cross(swing_axis) * other);
-            let whole = swing * DQuat::from_axis_angle(axis, twist);
-            for whole in [whole, -whole] {
-                let ([a, b], c) = parts(whole, axis, swing_axis);
-                assert!((a - one).abs() < 1e-9 && (b - other).abs() < 1e-9 && (c - twist).abs() < 1e-9);
             }
         }
     }

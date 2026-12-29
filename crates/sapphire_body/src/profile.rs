@@ -30,6 +30,7 @@ use serde::Serialize;
 use crate::anchor::{ANCHORS, AnchorId};
 use crate::effector::{EffectorId, EffectorMap};
 use crate::id::{ProxyId, SegmentId};
+use crate::limit::JointLimit;
 
 /// The sub-asset of a mesh a body profile is, whose ID derives from this and the mesh's.
 pub const PHYSIQUE_SUB_ASSET: &str = "physique";
@@ -114,49 +115,6 @@ pub struct SegmentStrength {
     pub damping_ratio: f32,
     /// In newton metres.
     pub max_torque: f32,
-}
-
-/// How far a segment turns against its parent, in radians.
-///
-/// The turn is `r = reference⁻¹ · q`, where `q` is the segment's rotation in its parent's frame. `reference` is how
-/// the segment rests, but for a shoulder and a hip: theirs is the middle of where they go, the arm out to its side
-/// and 15° forward and the thigh 20° forward, so that no swing they are allowed comes near a half turn, where a
-/// twist means nothing.
-///
-/// A joint's own clip can hold it past its limit: the cook widens a limit only as far as a body goes. So whoever
-/// keeps a limit never pulls a joint back that its clip holds past it, and only stops it going further.
-#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-#[rkyv(derive(Debug))]
-pub enum JointLimit {
-    /// `r` is a swing after a twist about `twist_axis`. The swing's rotation vector has one part about
-    /// `swing_axis` and one about `twist_axis × swing_axis`. Each has its own bounds, which `swing` holds as
-    /// least and most of the first, then of the second. Between two axes the bound is the ellipse through theirs,
-    /// so four equal bounds are a cone.
-    SwingTwist {
-        twist_axis: [f32; 3],
-        swing_axis: [f32; 3],
-        reference: [f32; 4],
-        swing: [f32; 4],
-        twist: [f32; 2],
-        /// How far before a bound it starts to resist.
-        margin: f32,
-    },
-    /// `r` turns about `axis` alone, from `range`'s first to its last, and strays off it by `slack` at most.
-    ///
-    /// **A positive turn bends the joint,** from how it rests, and a negative one straightens it and then goes past.
-    /// The far end sets off along `axis` × (the way from the joint to it): a hand forward, a foot back. Read each
-    /// joint's own axis: how the two sides' compare depends on how the arms rest (opposite in a T-pose, the same
-    /// where they hang).
-    Hinge {
-        axis: [f32; 3],
-        reference: [f32; 4],
-        range: [f32; 2],
-        slack: f32,
-        /// How far before a bound it starts to resist.
-        margin: f32,
-    },
-    /// It turns freely: the pelvis.
-    Free,
 }
 
 /// One segment of the body.

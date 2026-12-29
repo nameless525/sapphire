@@ -1,9 +1,10 @@
 //! A group's own time: whole ticks owed, counted exactly.
 //!
 //! A group may run slower or faster than the game (hitstop, slow motion, a sped-up scene), so what moves it is
-//! how much of its own time each of the game's ticks gave it, in subticks. This turns a run of those into zero
-//! to four whole ticks to run now, and keeps the rest for later. Nothing here reads a clock or knows what
-//! drives one: the caller says how far each span moved the group.
+//! how much of its own time each of the caller's spans gave it, in subticks. In the engine a span is a frame, by
+//! the time it draws (`docs/adr/0006-how-subsystems-join.md`, section 3). This turns a run of those into zero to
+//! four whole ticks to run now, and keeps the rest for later. Nothing here reads a clock or knows what drives
+//! one: the caller says how far each span moved the group.
 
 use thiserror::Error;
 
@@ -11,9 +12,10 @@ use crate::keys::GroupKey;
 
 /// Where a group's time stands: how many whole ticks it has been owed since it began, and what it has of the
 /// next. It never changes: [`Self::advance`] gives an interval, and the clock after it is
-/// [`GroupInterval::end`], which the caller keeps once every tick of the interval has run. If one fails, keep the
-/// old clock and advance it again over the same spans, with any that have come since after them: the same ticks
-/// come first, by the same numbers, so skip those that had already run.
+/// [`GroupInterval::end`], which the caller keeps once every tick of the interval is committed. A tick whose
+/// solve failed is committed too, since its contacts follow from time. If one can't be, because its requests were
+/// refused, keep the old clock and advance it again over the same spans, with any that have come since after them:
+/// the same ticks come first, by the same numbers, so skip those that had already run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupClock {
     group: GroupKey,
@@ -70,9 +72,9 @@ impl GroupClock {
 
     /// Takes as many of `spans`, in order from the first, as fit in one interval: at most
     /// [`Self::MAX_SPANS`] of them, owing at most [`Self::MAX_OWED`] ticks together. Each is how many subticks
-    /// the group moved during one tick of the game, and zero while it's held. What doesn't fit is for the next
-    /// interval ([`GroupInterval::spans_taken`]). A span that could owe more than four ticks alone would never
-    /// fit, so it's refused, wherever it is in the list.
+    /// the group moved during it, and zero while it's held. What doesn't fit is for the next interval
+    /// ([`GroupInterval::spans_taken`]). A span that could owe more than four ticks alone would never fit, so it's
+    /// refused, wherever it is in the list: a caller that may be that late cuts it first.
     pub fn advance(&self, spans: &[u64]) -> Result<GroupInterval, ClockError> {
         let subticks = u64::from(Self::SUBTICKS);
         if let Some(&span) = spans.iter().find(|&&span| span > Self::MAX_OWED as u64 * subticks) {

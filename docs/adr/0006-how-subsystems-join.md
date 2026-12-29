@@ -60,7 +60,7 @@ The new crates, and what each takes away:
 | `sapphire_response` | 4 | D5 and D6, over `sapphire_physics`' general bodies and joints | Physics stays ignorant of characters |
 | `sapphire_interaction` | 5 | Groups: members, clock, order, events. The only crate that knows both solvers | Groups run in tests with no renderer, and the stage gains two dependencies (this and `sapphire_body`) rather than five |
 
-Each arrives with its first real user, never empty. The new edges within a layer, each named in `[allow]`: `sapphire_body` to `sapphire_serialize` and `sapphire_reflect`, `sapphire_contact` and `sapphire_assets` to `sapphire_body`, and `sapphire_stage` to `sapphire_interaction`.
+None arrives empty. `sapphire_contact` comes before its first user, because I2, I4 and I5 are written against it; the others come with theirs. The new edges within a layer, each named in `[allow]`: `sapphire_body` to `sapphire_serialize` and `sapphire_reflect`, `sapphire_contact` and `sapphire_assets` to `sapphire_body`, and `sapphire_stage` to `sapphire_interaction`.
 
 ### 2. The frame: list, pose, solve, finish
 

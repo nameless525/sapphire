@@ -12,13 +12,21 @@
 //! - **A heavy one**'s takes [`Group::Character`]: a character stands on it and is stopped by it.
 //! - **A light one**'s doesn't: a character walks through it, as far as its own move goes, and kicks it aside.
 //!
-//! In the solver a character pushes both, if its own filter takes [`Group::Prop`], and nothing pushes a character: it's
-//! where [`PhysicsWorld::move_and_collide`] left it. What it does to a heavy one it walks into is the caller's, as a
-//! [`PhysicsWorld::push_rigid`].
+//! In the solver a character that is in [`Group::Character`] pushes both, if its own filter takes [`Group::Prop`], and
+//! nothing pushes a character: it's where [`PhysicsWorld::move_and_collide`] left it. What it does to a heavy one it walks
+//! into is the caller's, as a [`PhysicsWorld::push_rigid`].
+//!
+//! A light one meets the upright cylinder around a character's capsule, which pushes it level, all along its side, so that
+//! it slides. One that the character comes down on goes aside, and so does one with a wall, a heavy body or another
+//! character behind it, since neither side would give way. One in a corner stays, and the character covers it.
+//!
+//! The last of the marks a game may tell bodies apart by ([`GroupMask::mark`]) means nothing in the solver, which has it for
+//! itself.
 //!
 //! # What a step depends on
 //!
-//! The world's contents, and the steps these bodies have been through together: a stack stands on what held it in the step
+//! The world's contents and the room it was made with, since that numbers the solver's bodies and it solves them in an order
+//! of their numbers, and the steps these bodies have been through together: a stack stands on what held it in the step
 //! before. What was in the world before them changes nothing, nor does the order they or the characters came in. The
 //! exception is a step past [`RigidLimits::pairs`] or [`RigidLimits::contacts`]: which it drops does depend on that.
 //!
@@ -39,6 +47,14 @@
 //!   crate of 0.5 m hopped over 2 cm in none at 10 degrees, 3 at 20 and 10 at 30, and a ball of 0.6 m in 8, 15 and none.
 //! - It still catches on a wall of flush boxes. It can catch where a height field meets a box or a mesh, and on a mesh so
 //!   fine that over 40 of its squares lie under the body side by side.
+//! - A light box kicked at up to 8 m/s rises no more than 5 cm off level ground, against a wall too, and a barrel, which
+//!   tumbles, 20 cm. It trips over a kerb: over one of 10 cm a box went 10 cm up at 2 m/s and 2.6 m at 8, and a barrel 63 cm
+//!   and 4.6 m.
+//! - Of two light boxes in a row at a wall one is squeezed up, by 11 cm at 4 m/s and 46 at 8, and by over a metre if it's a
+//!   fifth as high as it's wide. Of eight one went 16 cm up at 2 m/s and 6.2 m at 8, and a longer row is thrown.
+//! - A light one at a wall that's clipped by more than about 2 cm is carried along the wall at the walker's pace. One that
+//!   goes aside begins with a jump, of 8 cm as a rule and up to 18 at 8 m/s. A barrel that leans in a corner may sink
+//!   slowly, to be put back 10 cm at once.
 //! - A body a few centimetres thick, or one that lands on its very edge, can sink into a crack of under 2 mm between two
 //!   boxes.
 //!
@@ -88,7 +104,7 @@ impl RigidId {
 /// The room a world has for rigid bodies. It's all taken when the world is made, so a step takes none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RigidLimits {
-    /// At least 1. With [`Self::characters`] and the static colliders, at most 65,536.
+    /// At least 1. With twice [`Self::characters`] and the static colliders, at most 65,536.
     pub bodies: u32,
     /// Pairs of bodies near enough to touch in one step, 4 to 262,144.
     pub pairs: u32,

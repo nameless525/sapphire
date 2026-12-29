@@ -13,11 +13,27 @@ use crate::world::BodyEntry;
 const _: () = assert!(sys::STATIC_FRICTION == crate::rigid::STATIC_FRICTION);
 const _: () = assert!(sys::MAX_SOLID_SIZE == MAX_RIGID_SIZE);
 
-/// The bodies come first, then the characters: a solid's number is its place among them. The handle isn't a pointer, so
-/// this moves between threads as it is.
+/// What a light body meets of a character. No other solid may be in it.
+const KICKS: GroupMask = GroupMask::mark(GroupMask::MARKS - 1);
+
+fn without_kicks(groups: GroupMask) -> u32 {
+    groups.bits() & !KICKS.bits()
+}
+
+/// The bodies come first, then the characters twice: a solid's number is its place among them. The handle isn't a
+/// pointer, so this moves between threads as it is.
+///
+/// # A character is two solids
+///
+/// Its own shape is what a heavy body meets, since that's what moves over the body's edges. A capsule is no good for a light
+/// one: its round foot touches a crate of 40 cm no lower than 30 cm up, over the crate's middle, so at a run the crate
+/// turned right over and hopped 27 cm, and one of 20 cm was pressed 2 cm into the ground. An upright cylinder around it
+/// pushes a crate all along its side, and the crate slides. But a cylinder's foot is in a heavy crate whose edge the capsule
+/// comes down beside, and throws 300 kg aside at 3 m/s.
 pub(crate) struct NativeSolids {
     world: u64,
     bodies: u32,
+    characters: u32,
     /// Room for every solid, for [`Self::read_moved`].
     moved: Vec<sys::Moved>,
 }
@@ -45,7 +61,7 @@ impl NativeSolids {
         statics: impl Iterator<Item = (&'a NativeShape, &'a Pose, GroupMask)>,
     ) -> Result<Self, Status> {
         let entries: Vec<sys::Entry> = statics.map(entry).collect();
-        let count = limits.bodies.saturating_add(limits.characters);
+        let count = limits.characters.saturating_mul(2).saturating_add(limits.bodies);
         let config = sys::WorldConfig {
             max_bodies: count.saturating_add(entries.len() as u32),
             max_body_pairs: limits.pairs,
@@ -55,7 +71,12 @@ impl NativeSolids {
         let mut world = 0;
         // SAFETY: both pointers are to their types, valid for the call.
         checked(unsafe { sys::sj_world_create(&config, &mut world) })?;
-        let made = Self { world, bodies: limits.bodies, moved: vec![sys::Moved::default(); count as usize] };
+        let made = Self {
+            world,
+            bodies: limits.bodies,
+            characters: limits.characters,
+            moved: vec![sys::Moved::default(); count as usize],
+        };
         // SAFETY: as many entries as the count says, each with a shape its borrow keeps alive for the call.
         checked(unsafe { sys::sj_solids_create(world, count, entries.as_ptr(), entries.len() as u32) })?;
         Ok(made)
@@ -76,6 +97,8 @@ impl NativeSolids {
 
     pub(crate) fn add(&mut self, number: u32, desc: &RigidDesc) -> Result<(), Status> {
         let sys::Convex { size, shape } = convex(&desc.shape);
+        let filter = without_kicks(desc.groups.filter);
+        let heavy = desc.groups.filter.intersects(Group::Character.mask());
         self.put(
             number,
             &sys::Solid {
@@ -83,10 +106,8 @@ impl NativeSolids {
                 size,
                 shape,
                 motion: sys::MOTION_DYNAMIC,
-                memberships: desc.groups.memberships.bits(),
-                // Its own filter says whether it stops a character's move. Here it's the character that moves it, which
-                // its character's filter says.
-                filter: (desc.groups.filter | Group::Character).bits(),
+                memberships: without_kicks(desc.groups.memberships),
+                filter: if heavy { filter } else { filter | KICKS.bits() },
                 mass: desc.mass,
                 friction: desc.friction,
                 restitution: desc.restitution,
@@ -96,21 +117,32 @@ impl NativeSolids {
         )
     }
 
+    /// The numbers of the solids a character is: its own shape, and the one that kicks.
+    fn character(&self, slot: usize) -> [u32; 2] {
+        let first = self.bodies + slot as u32;
+        [first, first + self.characters]
+    }
+
     /// Without friction: a character's velocity isn't that of its feet, so it would drag what it stands on.
     pub(crate) fn add_character(&mut self, slot: usize, body: &BodyEntry) -> Result<(), Status> {
-        let sys::Convex { size, shape } = convex(&body.shape);
-        self.put(
-            self.bodies + slot as u32,
-            &sys::Solid {
-                pose: pose(body.position.into(), body.rotation),
-                size,
-                shape,
-                motion: sys::MOTION_KINEMATIC,
-                memberships: body.groups.memberships.bits(),
-                filter: body.groups.filter.bits(),
-                ..sys::Solid::default()
-            },
-        )
+        let own = convex(&body.shape);
+        for ((number, (memberships, filter)), sys::Convex { size, shape }) in
+            self.character(slot).into_iter().zip(character_groups(body.groups)).zip([own, kicker(own)])
+        {
+            self.put(
+                number,
+                &sys::Solid {
+                    pose: pose(body.position.into(), body.rotation),
+                    size,
+                    shape,
+                    motion: sys::MOTION_KINEMATIC,
+                    memberships,
+                    filter,
+                    ..sys::Solid::default()
+                },
+            )?;
+        }
+        Ok(())
     }
 
     fn put(&mut self, number: u32, solid: &sys::Solid) -> Result<(), Status> {
@@ -125,15 +157,18 @@ impl NativeSolids {
     }
 
     pub(crate) fn remove_character(&mut self, slot: usize) {
-        self.remove(self.bodies + slot as u32);
+        for number in self.character(slot) {
+            self.remove(number);
+        }
     }
 
     pub(crate) fn set_character_groups(&mut self, slot: usize, groups: CollisionGroups) {
-        let (memberships, filter) = (groups.memberships.bits(), groups.filter.bits());
-        // SAFETY: takes no pointer.
-        let status =
-            unsafe { sys::sj_solids_groups(self.world, self.bodies + slot as u32, memberships, filter) };
-        debug_assert_eq!(status, Status::OK);
+        for (number, (memberships, filter)) in self.character(slot).into_iter().zip(character_groups(groups))
+        {
+            // SAFETY: takes no pointer.
+            let status = unsafe { sys::sj_solids_groups(self.world, number, memberships, filter) };
+            debug_assert_eq!(status, Status::OK);
+        }
     }
 
     pub(crate) fn push(&mut self, number: u32, impulse: Vec3, point: DVec3) -> Result<(), Status> {
@@ -149,9 +184,12 @@ impl NativeSolids {
         velocity: Vec3,
     ) -> Result<(), Status> {
         let velocity = sys::Velocity { linear: velocity.to_array(), angular: [0.0; 3] };
-        let (number, pose) = (self.bodies + slot as u32, pose(body.position.into(), body.rotation));
-        // SAFETY: both pointers are to their types, valid for the call.
-        checked(unsafe { sys::sj_solids_drive(self.world, number, &pose, &velocity) })
+        let pose = pose(body.position.into(), body.rotation);
+        for number in self.character(slot) {
+            // SAFETY: both pointers are to their types, valid for the call.
+            checked(unsafe { sys::sj_solids_drive(self.world, number, &pose, &velocity) })?;
+        }
+        Ok(())
     }
 
     /// Whether every contact fitted.
@@ -188,9 +226,28 @@ impl NativeSolids {
     }
 }
 
+/// The memberships and the filter of each solid of a character.
+fn character_groups(groups: CollisionGroups) -> [(u32, u32); 2] {
+    let character = groups.memberships.intersects(Group::Character.mask());
+    let kicks = if character { KICKS } else { GroupMask::NONE };
+    let filter = groups.filter.bits();
+    [(without_kicks(groups.memberships), filter), (kicks.bits(), filter)]
+}
+
+/// The upright cylinder around a capsule, and any other shape itself.
+fn kicker(own: sys::Convex) -> sys::Convex {
+    let [half_height, radius, _] = own.size;
+    match own.shape {
+        sys::SHAPE_CAPSULE => {
+            sys::Convex { size: [half_height + radius, radius, 0.0], shape: sys::SHAPE_CYLINDER }
+        }
+        _ => own,
+    }
+}
+
 /// Whether the solver takes a body like this one, moving like this, for a character.
 pub(crate) fn takes_character(shape: &Shape, pose: &Pose, velocity: Vec3) -> bool {
-    let size = Vec3::from_array(convex(shape).size);
+    let size = Vec3::from_array(kicker(convex(shape)).size);
     shape.is_valid()
         && pose.is_valid()
         && size.max_element() <= MAX_RIGID_SIZE

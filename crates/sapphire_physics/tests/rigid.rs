@@ -7,8 +7,8 @@ use common::Rng;
 use glam::{Quat, Vec3, Vec4};
 use sapphire_physics::{
     BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, MoveOptions,
-    PhysicsWorld, Pose, QueryFilter, RigidBody, RigidDesc, RigidId, RigidLimits, Shape, StaticCollider,
-    StaticShape, WorldError,
+    PhysicsWorld, Pose, QueryFilter, RigidBody, RigidDesc, RigidId, RigidLimits, RigidState, Shape,
+    StaticCollider, StaticShape, WorldError,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -194,12 +194,14 @@ fn stack(world: &mut PhysicsWorld) {
     }
 }
 
-/// As the solver leaves them on arm64, and what x86-64 is held to too: Jolt promises one value for every system.
+/// As the solver leaves them on arm64 in a world with room for 68 solids, two of them for each character, and what x86-64
+/// is held to too: Jolt promises one value for every system.
 const STACK: u64 = 0x8058_2c8c_2086_602d;
 
 #[test]
 fn a_stack_settles_sleeps_and_gives_the_same_bytes() {
-    let mut world = on_the_slab();
+    let limits = RigidLimits { characters: 2, ..LIMITS };
+    let mut world = PhysicsWorld::new(vec![slab()], 8).unwrap().with_rigid_bodies(&limits).unwrap();
     stack(&mut world);
     settle(&mut world);
     for level in 0..10_u8 {
@@ -473,6 +475,244 @@ fn a_character_kicks_a_light_one_aside_and_is_never_moved_by_it() {
         assert!(at(&world, 0).x > player.position.x + 0.5, "it doesn't pass: {}", at(&world, 0));
     }
     assert_eq!(world.body_pose(PLAYER), Some(player));
+}
+
+/// How far a body's lowest point is over 0.
+fn bottom(body: &RigidBody) -> f32 {
+    let RigidState { position, rotation, .. } = body.state;
+    lowest(&body.desc.shape, Pose::new(position.as_vec3(), rotation))
+}
+
+/// Walked and run into for 5 m, square on and askew, a light crate slides. Against a capsule, whose round foot touches it
+/// over its middle, it turned over and hopped up to 27 cm.
+#[test]
+fn a_light_crate_is_kicked_along_the_ground() {
+    let boxes = [Vec3::splat(0.15), Vec3::splat(0.2), Vec3::splat(0.25), Vec3::new(0.2, 0.1, 0.2)];
+    for half_extents in boxes {
+        for speed in [2.0, 6.0_f32] {
+            for (aside, turn) in [(0.0, 0.0), (0.03, 0.0), (0.05, 0.15), (0.15, 0.3)] {
+                let mut world = on_the_slab();
+                let mut desc =
+                    prop(Shape::Box { half_extents }, Vec3::new(1.5, half_extents.y, aside), light(), 3.0);
+                desc.pose.rotation = turned(Vec4::new(0.0, turn, 0.0, 1.0));
+                world.add_rigid(RigidId(0), &desc).unwrap();
+                settle(&mut world);
+                add_player(&mut world, Vec3::ZERO);
+                for _ in 0..(6.0 / speed / DT) as u32 {
+                    walk(&mut world, Vec3::new(speed, 0.0, 0.0));
+                    let body = world.rigid_body(RigidId(0)).unwrap();
+                    let (up, lean) = (bottom(body), (body.state.rotation * Vec3::Y).y);
+                    assert!(up.abs() < 0.02, "{half_extents} at {speed}, {aside}: {up} m up");
+                    assert!(lean > 0.998, "{half_extents} at {speed}, {aside}: it leans to {lean}");
+                }
+                let player = world.body_pose(PLAYER).unwrap().position;
+                let gap = (at(&world, 0) - player).with_y(0.0).length();
+                assert!(gap > 0.35 + half_extents.x - 0.02, "{half_extents} at {speed}: {gap} m from it");
+            }
+        }
+    }
+}
+
+/// A light cube of 3 kg on the slab. `turn` is the tangent of half its angle about the vertical.
+fn add_cube(world: &mut PhysicsWorld, half: f32, position: Vec3, turn: f32) {
+    let mut desc = prop(Shape::Box { half_extents: Vec3::splat(half) }, position.with_y(half), light(), 3.0);
+    desc.pose.rotation = turned(Vec4::new(0.0, turn, 0.0, 1.0));
+    world.add_rigid(RigidId(0), &desc).unwrap();
+}
+
+/// How high the crate gets while a character walks 5 m along X.
+fn hop(world: &mut PhysicsWorld, speed: f32) -> f32 {
+    settle(world);
+    add_player(world, Vec3::ZERO);
+    let steps = (5.0 / speed / DT) as u32;
+    (0..steps).fold(0.0, |up, _| {
+        walk(world, Vec3::new(speed, 0.0, 0.0));
+        up.max(bottom(world.rigid_body(RigidId(0)).unwrap()))
+    })
+}
+
+/// Edge to edge the solver has one point to push at, at any height: it threw a crate of 40 cm 1.2 m up.
+#[test]
+fn a_light_crate_met_by_the_corner_stays_on_the_ground() {
+    for half in [0.2, 0.4] {
+        for speed in [2.0, 6.0, 8.0] {
+            let up = |start: u8| {
+                let mut world = on_the_slab();
+                let there = Vec3::X * (1.5 + 0.01 * f32::from(start));
+                add_cube(&mut world, half, there, std::f32::consts::SQRT_2 - 1.0);
+                hop(&mut world, speed)
+            };
+            let most = (0..40).map(up).fold(0.0, f32::max);
+            assert!(most < 0.01, "{half} at {speed} m/s: {most} m up");
+        }
+    }
+}
+
+/// A character and a wall both stand fast, and a crate between them was thrown up or left inside the character. It goes
+/// along the wall.
+#[test]
+fn a_light_crate_against_a_wall_goes_along_it() {
+    let mut rng = Rng(5);
+    for speed in [2.0, 8.0] {
+        let mut most = 0.0_f32;
+        for run in 0..200 {
+            let half = rng.range(0.1, 0.4);
+            let from = 1.5 + rng.range(1.5, 2.5) * half;
+            let wall = Shape::Box { half_extents: Vec3::new(0.5, 2.0, 20.0) };
+            let wall =
+                fixed(1, StaticShape::Convex(wall), Vec3::new(from + 0.5, 2.0, 0.0), Group::World.mask());
+            let mut world = world(vec![slab(), wall]);
+            let across = rng.range(-0.9, 0.9) * (half + 0.35);
+            add_cube(&mut world, half, Vec3::new(1.5, 0.0, across), rng.range(-1.0, 1.0));
+            most = most.max(hop(&mut world, speed));
+            let player = world.body_pose(PLAYER).unwrap().position;
+            let gap = (at(&world, 0) - player).with_y(0.0).length();
+            assert!(gap > 0.35, "run {run} at {speed} m/s: {gap} m from it");
+        }
+        assert!(most < 0.05, "at {speed} m/s: {most} m up");
+    }
+}
+
+/// A crate in a corner has nowhere to go. It stays, and the character covers it.
+#[test]
+fn a_light_crate_in_a_corner_stays_there() {
+    let mut rng = Rng(5);
+    for speed in [2.0, 8.0] {
+        for run in 0..100 {
+            let half = rng.range(0.1, 0.4);
+            let side = |id, half_extents: Vec3, middle| {
+                fixed(id, StaticShape::Convex(Shape::Box { half_extents }), middle, Group::World.mask())
+            };
+            let ahead = side(1, Vec3::new(0.5, 2.0, 20.0), Vec3::new(2.0 + half, 2.0, 0.0));
+            let beside = side(2, Vec3::new(20.0, 2.0, 0.5), Vec3::new(0.0, 2.0, 0.9));
+            let mut world = world(vec![slab(), ahead, beside]);
+            let there = Vec3::new(1.5, 0.0, 0.4 - half);
+            add_cube(&mut world, half, there, 0.0);
+            let up = hop(&mut world, speed);
+            let gone = (at(&world, 0) - there).with_y(0.0).length();
+            assert!(up < 0.01 && gone < 0.05, "run {run}, {half} at {speed} m/s: {up} m up, {gone} m off");
+        }
+    }
+}
+
+/// Jolt tells of a crate up to 2 cm before it's touched. One at a wall that was only walked past was taken 1.8 m along.
+#[test]
+fn a_light_crate_at_a_wall_is_left_by_who_walks_past_it() {
+    for speed in [2.0, 4.0, 8.0] {
+        for gap in [0.019, 0.001] {
+            let half = 0.3;
+            let wall = Shape::Box { half_extents: Vec3::new(0.5, 2.0, 20.0) };
+            let wall = fixed(1, StaticShape::Convex(wall), Vec3::new(1.5, 2.0, 0.0), Group::World.mask());
+            let mut world = world(vec![slab(), wall]);
+            add_cube(&mut world, half, Vec3::X * (0.999 - half), 0.0);
+            settle(&mut world);
+            let was = at(&world, 0);
+            add_player(&mut world, Vec3::new(0.999 - 2.0 * half - 0.35 - gap, 0.0, -1.5));
+            for _ in 0..(3.0 / speed / DT) as u32 {
+                walk(&mut world, Vec3::Z * speed);
+            }
+            let went = (at(&world, 0) - was).length();
+            assert!(went < 0.02, "{went} m, passed at {speed} m/s and {gap} m off");
+        }
+    }
+}
+
+/// The first of two gives way until the other can't, and was thrown up to 1.7 m up between them and the character.
+#[test]
+fn light_crates_in_a_row_at_a_wall_go_along_it() {
+    let mut rng = Rng(5);
+    for speed in [2.0, 4.0] {
+        let mut most = 0.0_f32;
+        for _ in 0..200 {
+            let wall = Shape::Box { half_extents: Vec3::new(0.5, 2.0, 20.0) };
+            let wall = fixed(1, StaticShape::Convex(wall), Vec3::new(4.5, 2.0, 0.0), Group::World.mask());
+            let mut world = world(vec![slab(), wall]);
+            let mut from = 4.0;
+            for id in [1, 0] {
+                let half = rng.range(0.1, 0.4);
+                from -= 1.45 * half + rng.range(0.0, 0.2);
+                let shape = Shape::Box { half_extents: Vec3::new(half, 0.4 * half, half) };
+                let place = Vec3::new(from, 0.4 * half, rng.range(-0.1, 0.1));
+                let mut desc = prop(shape, place, light(), 3.0);
+                desc.pose.rotation = turned(Vec4::new(0.0, rng.range(-0.4, 0.4), 0.0, 1.0));
+                world.add_rigid(RigidId(id), &desc).unwrap();
+                from -= 1.45 * half;
+            }
+            settle(&mut world);
+            add_player(&mut world, Vec3::X * (from - 0.6));
+            for _ in 0..(5.0 / speed / DT) as u32 {
+                walk(&mut world, Vec3::X * speed);
+                most = world.rigid_bodies().iter().map(bottom).fold(most, f32::max);
+            }
+        }
+        assert!(most < 0.1, "at {speed} m/s: {most} m up");
+    }
+}
+
+/// Neither of two characters gives way to the other's crate. It goes aside from between them, where it was pressed right into
+/// the one behind it.
+#[test]
+fn a_light_crate_between_two_characters_goes_aside() {
+    let other = BodyId(2);
+    let mut rng = Rng(5);
+    for speed in [2.0, 8.0] {
+        for run in 0..100 {
+            let half = rng.range(0.1, 0.4);
+            let mut world = on_the_slab();
+            add_cube(&mut world, half, Vec3::X * 1.5, rng.range(-0.05, 0.05));
+            let behind = Vec3::X * (1.5 + 1.03 * half + 0.36);
+            world.add_body(BodyDesc { id: other, ..walker(behind) }).unwrap();
+            world.set_character(other, Vec3::ZERO).unwrap();
+            settle(&mut world);
+            add_player(&mut world, Vec3::ZERO);
+            for _ in 0..(3.0 / speed / DT) as u32 {
+                walk(&mut world, Vec3::X * speed);
+                let gap = (at(&world, 0) - world.body_pose(other).unwrap().position).with_y(0.0).length();
+                assert!(gap > half + 0.33, "run {run} at {speed} m/s: {half} is {gap} m from them");
+            }
+        }
+    }
+}
+
+/// Come down on, a light crate goes aside, and neither into the ground nor off at speed.
+#[test]
+fn a_light_crate_underfoot_goes_aside() {
+    for fall in [2.0, 10.0_f32] {
+        for aside in [0.0, 0.1, 0.2, 0.35] {
+            let mut world = on_the_slab();
+            let shape = Shape::Box { half_extents: Vec3::splat(0.2) };
+            world.add_rigid(RigidId(0), &prop(shape, Vec3::new(0.0, 0.2, 0.0), light(), 3.0)).unwrap();
+            settle(&mut world);
+            add_player(&mut world, Vec3::new(aside, 1.4, 0.0));
+            for _ in 0..120 {
+                walk(&mut world, Vec3::NEG_Y * fall);
+                let body = world.rigid_body(RigidId(0)).unwrap();
+                assert!(bottom(body).abs() < 0.02, "at {fall}, {aside}: {} m up", bottom(body));
+                assert!(body.state.velocity.length() < 2.0, "at {fall}, {aside}: {}", body.state.velocity);
+            }
+            let player = world.body_pose(PLAYER).unwrap().position;
+            let gap = (at(&world, 0) - player).with_y(0.0).length();
+            assert!(gap > 0.5, "at {fall}, {aside}: {gap} m from it");
+        }
+    }
+}
+
+/// Come down on by its edge, a heavy one stays: a cylinder's foot would be in it, and threw it aside at 3 m/s.
+#[test]
+fn a_character_slides_off_the_edge_of_a_heavy_crate_and_leaves_it() {
+    for fall in [2.0, 10.0_f32] {
+        for past in [0.0, 0.1, 0.15, 0.25, 0.3] {
+            let mut world = on_the_slab();
+            world.add_rigid(RigidId(0), &prop(HALF, Vec3::new(0.0, 0.5, 0.0), heavy(), 60.0)).unwrap();
+            settle(&mut world);
+            let before = at(&world, 0);
+            add_player(&mut world, Vec3::new(0.5 + past, 2.0, 0.05));
+            for _ in 0..120 {
+                walk(&mut world, Vec3::NEG_Y * fall);
+            }
+            assert!(at(&world, 0).distance(before) < 0.002, "at {fall}, {past}: {}", at(&world, 0));
+        }
+    }
 }
 
 #[test]

@@ -426,6 +426,13 @@ evidence = [
     { ran = "Looked at the picture: the mirrored legs show, faintly, in a scene that faces the water steeply", where = "tests/golden/water-lake-character-mobile-high.metal.png", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
 ]
 
+[gates.met.jolt-x86-64]
+what = "Jolt's digest on x86-64 equals the one recorded on ARM64 (C155)."
+evidence = [
+    { ran = "crates/sapphire_jolt_sys/tests/determinism.rs on Linux and Windows x86-64, in CI", where = "https://github.com/nameless525/sapphire/actions/runs/52390099834", at = "439473c6c", note = "Pull request 898, which brings Jolt in. At a Jolt upgrade, repeat the kit's jolt_v2 suite on x86-64." },
+    { ran = "The kit's J1 to J6 on macOS ARM64, against Jolt cf16769bb0ed", where = "docs/m7/designs/tools/jolt_v2/README.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
+]
+
 [gates.accepted.exit-test-6]
 what = "98 Metal scenes moved with no row naming the change. Each is inside its limits, and nine packages were named afterwards."
 by = "the maintainer"
@@ -479,14 +486,4 @@ stops = ["VX0", "VX3"]
 evidence = [
     { ran = "`stateless` on Mobile-Low at Z2: 3,000 particles add 0.010 ms at p95 against 0.4 (0.144 through the factor)", where = "docs/engine-spec.md#39-measured-for-m6-m6-b9", at = "3c48a7fb6" },
     { ran = "Exit test 14, met on its timed rows", where = "docs/m7-handoff.md#the-exit-tests", at = "3731a8f1a" },
-]
-
-[gates.deferred.jolt-x86-64]
-what = "Jolt's digest on x86-64 equal to the one recorded on ARM64 (C155)."
-why = "Jolt isn't in this tree. Pull request 898, which brings it in, has passed the test that settles this, and it moves this gate to [gates.met]."
-settled_by = "crates/sapphire_jolt_sys/tests/determinism.rs passing in CI on Linux and Windows x86-64, with ARM64's digest, in the pull request that brings Jolt in. The kit's jolt_v2 suite on x86-64 is the check to repeat when Jolt is upgraded"
-stops = ["D0"]
-evidence = [
-    { ran = "That test on Linux and Windows x86-64, in CI", where = "https://github.com/nameless525/sapphire/actions/runs/52351646055", at = "f63913fea", note = "Pull request 898's, not merged when this was written." },
-    { ran = "The kit's J1 to J6 on macOS ARM64, against Jolt cf16769bb0ed", where = "docs/m7/designs/tools/jolt_v2/README.md", at = "d9cc22781655dfe904a2d585c67b2d18e9d0a630" },
 ]

@@ -15,7 +15,7 @@ Deliver a deterministic desktop and mobile engine and a playable anime game. Pre
 
 </details>
 
-**M6 handoff.** M6 closed with release 0.3.0. The [contract and its check](#m6-handoff) exist, and five gates are deferred. Review [D0](#pkg-d0) and the [register of what M6 left](m7-m6-carryover.md). The check must pass before M7-A implementation. Reserve the [8/30/4 engineering teams](m7-delivery.md) and separate production staff. Confirm individual skills, device access and independent reviewers before committing dates.
+**M6 handoff.** M6 closed with release 0.3.0. The [contract and its check](#m6-handoff) exist, and four gates are deferred. Review [D0](#pkg-d0) and the [register of what M6 left](m7-m6-carryover.md). The check must pass before M7-A implementation. Reserve the [8/30/4 engineering teams](m7-delivery.md) and separate production staff. Confirm individual skills, device access and independent reviewers before committing dates.
 
 ## Delivery sequence
 
@@ -137,7 +137,7 @@ The handoff is a contract, [`xtask/m6_0_3_0_contract.lock`](../../../xtask/m6_0_
 - **Accepted:** a miss the maintainer took on, with the packages that own it. Exit tests 6, 11 and 15.
 - **Deferred:** why, what settles it, and the packages that can't close until then. A deferred gate stops those packages and the work it names. It does not stop M7-A's code from merging.
 
-**What is deferred.** On 2026-12-28 the maintainer put long timing work off until they are back at the timing machine, and the first four gates wait for that. The last closes with the pull request that brings Jolt in, once CI's Linux and Windows runners pass the digest test of the engine's Jolt crate there:
+**What is deferred.** On 2026-12-28 the maintainer put long timing work off until they are back at the timing machine, and these four gates wait for that. The fifth, Jolt's digest on x86-64, is met: CI's Linux and Windows runners pass the digest test of the engine's Jolt crate:
 
 | Gate | Can't close until it's settled | Until then |
 |---|---|---|
@@ -145,7 +145,6 @@ The handoff is a contract, [`xtask/m6_0_3_0_contract.lock`](../../../xtask/m6_0_
 | Timing the release ([C100](m7-m6-carryover.md#c100)) | `BI0`, `BI2`, `BI3`, `BI6`, `FM4`, `HI6`, `O1` | No timing of M7's is compared with one of M6's |
 | 36 kill lines without a verdict ([C101](m7-m6-carryover.md#c101)) | `AN0`, `BI0` | No cost of those 36 is called inside its line |
 | N8b and N9 in N14's place | `VX0`, `VX3` | |
-| Jolt's digest on x86-64 ([C155](m7-m6-carryover.md#c155)) | `D0` | |
 
 **Write a version.** The package that writes a reserved version sets `written` on it in the same change. A package that needs a version nobody has reserved reserves one after the others first, there and in this plan. A repair that belongs to no package reserves its number for `repair`. The contract's header has the rules. It covers the 42 cooked kinds and the 18 others of the [handoff page's table](../../m7-handoff.md#versions), and no other document. The check refuses a number nobody reserved, and one that isn't marked as written. It can't see two branches of one package that both write its number with different layouts, so their review must.
 

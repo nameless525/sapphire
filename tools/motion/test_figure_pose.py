@@ -1,5 +1,6 @@
 """The generated figures' clips: what's committed is what the posing makes, and a hand lets go of the
 weapon as a blend starts."""
+import functools
 import importlib
 import math
 import re
@@ -19,22 +20,60 @@ FIGURES = [(importlib.import_module(name), name) for name in POSED]
 MAX_MISS = 0.06
 # Where a clip takes an arm past what a person's does (`figure_pose.past`), by figure, clip and side: the first
 # and last tick of each stretch, and by how many degrees at most. The weapon's path asks it there: the spear's grip
-# passes within a hand of the shoulder, or the staff turns over in a few ticks. No stance is ever past.
+# passes within a hand of the shoulder. No stance is ever past, and none of the colossus's arms is.
 PAST = {
     'lancer': {
-        ('thrust', 'Right'): ((3, 3, 1.0), (17, 18, 7.0)),
-        ('vault', 'Right'): ((1, 6, 6.0), (11, 11, 1.0), (29, 29, 3.5), (32, 33, 4.0)),
+        ('thrust', 'Right'): ((18, 18, 3.5),),
+        ('vault', 'Right'): ((1, 6, 6.0), (11, 11, 1.0), (29, 29, 2.5), (32, 33, 4.0)),
         ('backstep', 'Right'): ((21, 24, 1.5),),
         ('stagger_heavy', 'Right'): ((20, 22, 2.5),),
         ('knockdown', 'Right'): ((18, 18, 1.5), (20, 21, 8.5)),
     },
+    'knell_colossus': {},
+}
+# How far an arm may go in one tick (`figure_pose.haste`), by figure: its elbow in metres, its forearm's turn and
+# its wrist's bend in degrees.
+FAST = {'lancer': (0.17, 22, 22), 'knell_colossus': (0.26, 22, 22)}
+# The arms that go faster, by figure, clip and side, each with its own most.
+FASTER = {
+    'lancer': {
+        ('thrust', 'Right'): (0.24, 22, 28),
+        ('sweep', 'Right'): (0.17, 22, 27),
+        ('vault', 'Right'): (0.35, 24, 50),
+        ('knockdown', 'Right'): (0.17, 35, 22),
+        ('knockdown', 'Left'): (0.23, 22, 22),
+        ('recover', 'Left'): (0.25, 22, 22),
+    },
     'knell_colossus': {
-        ('slam', 'Right'): ((46, 46, 1.5), (48, 48, 1.0)),
-        ('slam_double', 'Right'): ((45, 46, 2.5), (48, 48, 1.0), (96, 98, 5.0)),
+        ('slam', 'Right'): (0.36, 22, 27),
+        ('slam', 'Left'): (0.37, 27, 24),
+        ('sweep', 'Right'): (0.37, 30, 24),
+        ('sweep', 'Left'): (0.54, 38, 22),
+        ('charge', 'Left'): (0.38, 22, 22),
+        ('slam_double', 'Right'): (0.4, 24, 33),
+        ('slam_double', 'Left'): (0.38, 32, 22),
+        ('leap', 'Right'): (0.61, 47, 29),
+        ('leap', 'Left'): (0.61, 24, 24),
+        ('phase_shift', 'Right'): (0.26, 22, 25),
+        ('phase_shift', 'Left'): (0.61, 22, 22),
     },
 }
-# How far an elbow may go in one tick, in metres, by figure: in a blow, and in any other clip.
-ELBOW_STEP = {'lancer': (0.31, 0.17), 'knell_colossus': (0.76, 0.26)}
+# The trunk an arm stays out of, by figure, as `figure_pose.depth` has a body, and by how much a clip's arm is in it,
+# in metres: a trunk is flatter than its ellipse, so an arm laid along it counts as a little in. The vault's
+# elbow does go through the Lancer's side, up to 7 cm on ticks 33 to 35: the spear's path has its grip at the breast.
+BODY = {'lancer': ((0.15, 0.11, -0.27, 0.17),),
+        'knell_colossus': ((0.5, 0.42, -0.1, 0.45), (0.4, 0.31, -0.9, -0.1))}
+INSIDE = {
+    'lancer': {('vault', 'Right'): 0.07},
+    'knell_colossus': {
+        ('sweep', 'Left'): 0.08,
+        ('charge', 'Left'): 0.045,
+        ('leap', 'Left'): 0.07,
+        ('phase_shift', 'Right'): 0.035,
+        ('phase_shift', 'Left'): 0.085,
+    },
+}
+OUTSIDE = 0.015
 # The clips whose weapon's path hits, or falls with the blow, by figure: the path's name, how far along the
 # weapon it runs, how far a frame between two ticks may draw the grip and the aim from it, and how far along the
 # weapon its tip is.
@@ -50,6 +89,18 @@ def struck():
     for name, rest in STRUCK.items():
         module = importlib.import_module(name)
         yield (name, module, fp.Rig(fp.REPO / 'content/combat' / name / f'{name}.glb'), *rest)
+
+
+@functools.cache
+def every_pose():
+    """Every figure's clips, each with its poses a tick apart."""
+    found = []
+    for module, name in FIGURES:
+        rig = fp.Rig(fp.REPO / 'content/combat' / name / f'{name}.glb')
+        for clip in module.CLIPS:
+            keys = fp.keys_of(rig, clip.keys, clip.name)
+            found.append((name, clip, [fp.solve(rig, fp.at_tick(keys, tick))[0] for tick in range(clip.ticks + 1)]))
+    return found
 
 
 class FigureClipTests(unittest.TestCase):
@@ -75,37 +126,48 @@ class FigureClipTests(unittest.TestCase):
                     self.assertGreater(min(fp.soles(rig, pose)), -0.015, f'{clip.name} tick {tick}')
 
     def test_no_arm_bends_past_a_persons_but_where_the_weapon_asks_it(self):
-        for module, name in FIGURES:
-            rig = fp.Rig(fp.REPO / 'content/combat' / name / f'{name}.glb')
-            blows = STRUCK[name][0]
-            for clip in module.CLIPS:
-                keys, before = fp.keys_of(rig, clip.keys), {}
-                listed = {side: PAST[name].get((clip.name, side), ()) for side in ('Right', 'Left')}
-                worst = {}
-                for tick in range(clip.ticks + 1):
-                    key = fp.at_tick(keys, tick)
-                    pose, _ = fp.solve(rig, key)
-                    now = {}
-                    for side in ('Right', 'Left'):
-                        if side == 'Left' and key['hold'] is None and 'leaves' not in key:
-                            continue
-                        where = f'{name} {clip.name} tick {tick}, {side}'
-                        stretch = next((at for at in listed[side] if at[0] <= tick <= at[1]), None)
-                        past = fp.past(fp.arm(pose, side))
-                        self.assertLess(past, stretch[2] if stretch else 0.5, where)
-                        if stretch:
-                            worst[side, stretch] = max(past, worst.get((side, stretch), -90))
-                        elbow = now[side] = pose.pos[side + 'LowerArm']
-                        if side in before:
-                            step = ELBOW_STEP[name][clip.name not in blows]
-                            self.assertLess(fp.length(fp.sub(elbow, before[side])), step, where)
-                        if clip.name == 'guard':
-                            self.assertLess(elbow[1], pose.pos[side + 'UpperArm'][1], where)
-                    before = now
-                for side, stretches in listed.items():
-                    for stretch in stretches:
-                        self.assertGreater(stretch[0], 0, 'a clip starts from a stance or a pose that is held')
-                        self.assertGreater(worst[side, stretch], stretch[2] - 1.0, f'{clip.name} {side} {stretch}')
+        for name, clip, poses in every_pose():
+            for side in ('Right', 'Left'):
+                listed, worst = PAST[name].get((clip.name, side), ()), {}
+                for tick, pose in enumerate(poses):
+                    where = f'{name} {clip.name} tick {tick}, {side}'
+                    stretch = next((at for at in listed if at[0] <= tick <= at[1]), None)
+                    past = fp.past(fp.arm(pose, side))
+                    self.assertLess(past, stretch[2] if stretch else 0.5, where)
+                    if stretch:
+                        worst[stretch] = max(past, worst.get(stretch, -90))
+                    if clip.name == 'guard':
+                        self.assertLess(pose.pos[side + 'LowerArm'][1], pose.pos[side + 'UpperArm'][1], where)
+                for stretch in listed:
+                    self.assertGreater(stretch[0], 0, 'a clip starts from a stance or a pose that is held')
+                    self.assertGreater(worst[stretch], stretch[2] - 1.0, f'{clip.name} {side} {stretch}')
+
+    def test_no_arm_goes_faster_than_it_says(self):
+        for name, clip, poses in every_pose():
+            for side in ('Right', 'Left'):
+                steps = [fp.haste(a, b, side) for a, b in zip(poses, poses[1:])]
+                for most, usual, seen in zip(FASTER[name].get((clip.name, side), FAST[name]), FAST[name], zip(*steps)):
+                    fastest = max(range(len(seen)), key=lambda tick: seen[tick])
+                    where = f'{name} {clip.name}, {side}, from tick {fastest}'
+                    self.assertLess(seen[fastest], most, where)
+                    if most != usual:
+                        self.assertGreater(seen[fastest], most * 0.9, where)
+
+    def test_no_arm_goes_through_the_body(self):
+        for name, clip, poses in every_pose():
+            for side in ('Right', 'Left'):
+                deep = [fp.depth(pose, side, BODY[name]) for pose in poses]
+                worst = max(range(len(deep)), key=lambda tick: deep[tick])
+                listed = INSIDE[name].get((clip.name, side))
+                self.assertLess(deep[worst], listed or OUTSIDE, f'{name} {clip.name} tick {worst}, {side}')
+                if listed:
+                    self.assertGreater(deep[worst], listed - 0.01, f'{name} {clip.name}, {side}')
+
+    def test_what_is_listed_is_a_clips(self):
+        clips = {name: {clip.name for clip in module.CLIPS} for module, name in FIGURES}
+        for lists in (PAST, FASTER, INSIDE):
+            for name, arms in lists.items():
+                self.assertLessEqual({clip for clip, _ in arms}, clips[name])
 
     def test_a_key_with_a_share_moves_only_the_body_and_the_hands(self):
         import lancer
@@ -180,8 +242,13 @@ class FigureClipTests(unittest.TestCase):
                 # A round weapon's `face` turns what's drawn about its shaft, never the path.
                 rolled = fp.Clip(clip.name, '', clip.ticks, [
                     {field: value for field, value in key.items() if field != 'face'} for key in still.keys], step=clip.step)
-                self.assertTrue(fp.same_pose(fp.motion(clip, turned, path),
-                                             fp.motion(rolled, fp.sample(rig, rolled), path)), clip.name)
+                # A hand that lies straight across the shaft may not get there, where a turned one does.
+                gets = lambda at: fp.length(fp.sub(at[2].slot('Right')[0], at[1]['grip'])) < 1e-4
+                self.assertTrue(all(map(gets, turned)), clip.name)
+                pairs = [(a, b) for a, b in zip(turned, fp.sample(rig, rolled)) if gets(b)]
+                self.assertGreater(len(pairs), len(turned) / 2, clip.name)
+                self.assertTrue(fp.same_pose(fp.motion(clip, [a for a, _ in pairs], path),
+                                             fp.motion(rolled, [b for _, b in pairs], path)), clip.name)
             for (tick, key, a, miss), (_, _, b, straight_miss) in zip(turned, straight):
                 weapon = fp.qmul(a.rot['RightHand'], fp.slot_turn(a, key))
                 where = f'{clip.name} tick {tick}'

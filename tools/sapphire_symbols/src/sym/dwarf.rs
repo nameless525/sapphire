@@ -118,13 +118,7 @@ impl<'a> Object<'a> {
             sections.insert(name.to_owned(), section);
         }
         // Breakpad's addresses are relative to the lowest loaded address, 0 for a library or a PIE.
-        let base = elf
-            .program_headers
-            .iter()
-            .filter(|header| header.p_type == goblin::elf::program_header::PT_LOAD)
-            .map(|header| header.p_vaddr)
-            .min()
-            .context("no loaded segment")?;
+        let base = crate::elf_base(elf)?;
         let mut publics = Vec::new();
         let mut sized = Vec::new();
         for symbol in elf.syms.iter() {

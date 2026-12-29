@@ -98,7 +98,7 @@ Check the full [M6 license policy and named exceptions](https://github.com/namel
 
 **Native dependencies (G10).** The M6 planning ledger lists six native libraries (`sdl3-src`, `mimalloc`, `zstd 0.14.3` [`libzstd 1.5.7`], `blake3`, `ring`, `luau0-src 0.22.0+luau740`) plus two `MPL-2.0` exceptions (`triple_buffer`, `audio_thread_priority`).
 
-The only new shipping C++ library is `libJolt.a` (pinned MIT Jolt `5.7.0` `cf16769bb0ede9c45d57d06068ff0689e9702f5c`, three audited bridge patch points in `third_party/jolt/patches.lock`, with the four J6 replay changes reviewed separately) inside private C++17 bridge `sapphire_jolt_sys`, accessed solely by `sapphire_physics`.
+The only new shipping C++ library is `libJolt.a` (pinned MIT Jolt `5.7.0` `cf16769bb0ede9c45d57d06068ff0689e9702f5c`, three audited bridge patch points in `third_party/jolt/patches/patches.lock`, with the four J6 replay changes reviewed separately) inside private C++17 bridge `sapphire_jolt_sys`, accessed solely by `sapphire_physics`.
 
 At D0 freeze the shipping boundary. For the first integration, apply the deterministic MSVC pragma change in [ED12](#pkg-ed12) to the inherited M7 build and check both Luau fast-math macros in preprocessed output. Keep the original G1 runner frozen. ED12 builds and tests `luau0-src/vm-only` against the pinned Luau sources. `SC0` rechecks that split for `SapphireHostApi v5.9` / `WorldHostAbi v5.9` (compat `v5.8`/`v5.7`/`v5.6`/`v5.5`/`v5.4`/`v5.3`/`v5.2`/`v5.1`/`v5.0`/`v4.0`).
 

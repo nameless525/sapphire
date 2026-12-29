@@ -90,7 +90,11 @@ fn our_own_command_lines_pass() {
         (Compiler::Clang, "x86_64", &[&gnu, &["-m64", "--target=x86_64-unknown-linux-gnu"]]),
         (Compiler::Gnu, "x86_64", &[&gnu, &["-m64", frames], &remap]),
         (Compiler::Gnu, "aarch64", &[&gnu, &["-arch", "arm64"], &remap]),
-        (Compiler::Msvc, "x86_64", &[&["-nologo", "-MT", "-O2", "-Z7", "-Brepro", "/d1trimfile:C:\\work"]]),
+        (
+            Compiler::Msvc,
+            "x86_64",
+            &[&["-nologo", "-MT", "-O2", "-Z7", "-Brepro", "/jumptablerdata", "/d1trimfile:C:\\work"]],
+        ),
         (Compiler::Msvc, "aarch64", &[&["-nologo", "-MD", "-O2", "-Brepro"]]),
         (
             Compiler::ClangCl,

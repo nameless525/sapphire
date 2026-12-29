@@ -1984,7 +1984,7 @@ mod tests {
         assert_eq!(links.into_iter().collect::<Vec<_>>(), ["sapphire_core", "sapphire_math", "shim"]);
         // The shipped ones.
         let crates = crates().unwrap();
-        for name in ["sapphire_physics", "sapphire_math", "sapphire_core"] {
+        for name in ["sapphire_physics", "sapphire_jolt_sys", "sapphire_math", "sapphire_core"] {
             assert!(crates.simulation.contains(name), "{name}");
         }
         for name in ["sapphire_stage", "sapphire_render", "sapphire_replay"] {

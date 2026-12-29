@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(value_of(&plist, "CFBundleIdentifier"), "dev.sapphire.sandbox");
         assert_eq!(value_of(&plist, "CFBundleDisplayName"), "Sapphire Sandbox");
         assert_eq!(value_of(&plist, "CFBundleName"), "SapphireSandbox");
-        assert_eq!(value_of(&plist, "MinimumOSVersion"), "17.0");
+        assert_eq!(value_of(&plist, "MinimumOSVersion"), "26.0");
         assert_eq!(value_of(&plist, "CFBundleShortVersionString"), app.version);
         assert_eq!(value_of(&plist, "CFBundleVersion"), "4123");
         assert!(plist.contains(

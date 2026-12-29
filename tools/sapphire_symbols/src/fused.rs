@@ -16,6 +16,7 @@
 //!   helper's name. x86-64's Rust calls them for `mul_add`, which AArch64 has an instruction for: a Mach-O image's
 //!   stubs aren't followed, so there a helper is only listed.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -139,7 +140,7 @@ pub fn read(image: &Path, symbols: &Path, disassembler: &Path) -> anyhow::Result
             listing.helpers.insert(*slot, name);
         }
     }
-    let alone = Alone::new(&bytes)?;
+    let alone = Alone::new(&without_symbols(&binary, &bytes))?;
     let version = version(disassembler)?;
     listing
         .fill(disassembler, &alone.image, None)
@@ -182,6 +183,22 @@ pub fn read(image: &Path, symbols: &Path, disassembler: &Path) -> anyhow::Result
         helpers: helpers.into_iter().collect(),
         functions: symbols.functions(),
     })
+}
+
+/// `image`'s bytes, an ELF's with no symbol table. `llvm-objdump` prints what a symbol there calls data as bytes and not
+/// as code, wherever it lies, so an image not stripped yet would read as another than the one that ships.
+fn without_symbols<'a>(binary: &Binary<'_>, image: &'a [u8]) -> Cow<'a, [u8]> {
+    use goblin::elf::section_header::{SHT_NULL, SHT_SYMTAB};
+    let mut image = Cow::Borrowed(image);
+    let Binary::Elf(elf) = binary else { return image };
+    for (index, _) in
+        elf.section_headers.iter().enumerate().filter(|(_, header)| header.sh_type == SHT_SYMTAB)
+    {
+        // A header's second word is its kind.
+        let at = elf.header.e_shoff as usize + index * usize::from(elf.header.e_shentsize) + 4;
+        image.to_mut()[at..at + 4].copy_from_slice(&SHT_NULL.to_le_bytes());
+    }
+    image
 }
 
 /// A copy of an image in a folder of its own, removed when dropped. `llvm-objdump` reads a dSYM it finds beside an
@@ -1122,14 +1139,30 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// An image reads the same whether or not it's stripped: a table its symbols call data is read as code is.
+    #[test]
+    fn a_table_among_an_unstripped_images_code_is_read_too() {
+        let report = read_by("table.bin", "FUNC 117c 1 0 _start\nFUNC 1185 6 0 sim_step", |id| id).unwrap();
+        let [site] = &report.fused[..] else { panic!("{:?}", report.fused) };
+        assert_eq!(
+            (site.opcode.as_str(), &site.frames[..]),
+            ("vfmadd231ss", &[Frame::named("sim_step")][..])
+        );
+        assert_eq!((report.undecoded.len(), report.instructions), (8, 11));
+    }
+
     /// Reads `tests/fixtures/desync.bin` by a `.sym` of `record` and of the ID that `id` makes of its own.
     fn read_desync(record: &str, id: impl Fn(String) -> String) -> anyhow::Result<Report> {
-        let image = fixture("desync.bin");
+        read_by("desync.bin", &format!("FUNC 117d 1 0 blob_end\n{record}"), id)
+    }
+
+    fn read_by(image: &str, records: &str, id: impl Fn(String) -> String) -> anyhow::Result<Report> {
+        let image = fixture(image);
         let bytes = crate::read(&image)?;
         let own = crate::identity(&Binary::parse(&bytes, &image)?, &bytes, &image)?.to_string();
-        let dir = scratch(&format!("desync-{:?}", std::thread::current().id()));
-        let symbols = dir.join("desync.sym");
-        let text = format!("MODULE Linux x86_64 {} desync\nFUNC 117d 1 0 blob_end\n{record}\n", id(own));
+        let dir = scratch(&format!("fixture-{:?}", std::thread::current().id()));
+        let symbols = dir.join("fixture.sym");
+        let text = format!("MODULE Linux x86_64 {} fixture\n{records}\n", id(own));
         fs::write(&symbols, text)?;
         let report = read(&image, &symbols, &tool());
         fs::remove_dir_all(dir)?;

@@ -575,7 +575,7 @@ fn unit(values: &[f32]) -> bool {
     (values.iter().map(|value| value * value).sum::<f32>() - 1.0).abs() < 1e-3
 }
 
-fn limit_holds(limit: &JointLimit) -> bool {
+pub(crate) fn limit_holds(limit: &JointLimit) -> bool {
     // Bounds each side of the rest pose, which is 0.
     let around = |least: f32, most: f32| {
         (-std::f32::consts::PI..=0.0).contains(&least) && (0.0..=std::f32::consts::PI).contains(&most)

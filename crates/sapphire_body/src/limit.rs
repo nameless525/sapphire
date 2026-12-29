@@ -134,13 +134,73 @@ fn shares(swing: [f64; 2], bounds: [f64; 4]) -> [(f64, f64); 2] {
 /// How far inside the ellipse of the four `bounds` a swing is, below zero outside: the shortest way to its edge, to
 /// the first order. A reader wants that and not how far the swing would have to shrink: where one bound is 0, the
 /// least noise about its axis would have the whole swing undone.
+///
+/// From far outside, the first order falls well short past the tip of a narrow ellipse. The way to the box around
+/// the ellipse doesn't there. Neither is ever longer than the way to the ellipse, so the longer of the two counts.
 fn swing_room(swing: [f64; 2], bounds: [f64; 4]) -> f64 {
     let excess = swing_excess(swing, bounds);
     if excess == 0.0 {
         return bounds.map(f64::abs).into_iter().fold(f64::INFINITY, f64::min);
     }
-    let [one, other] = shares(swing, bounds).map(|(share, bound)| share / bound);
-    (1.0 - excess) * excess / (one * one + other * other).sqrt()
+    let shares = shares(swing, bounds);
+    let [one, other] = shares.map(|(share, bound)| share / bound);
+    let room = (1.0 - excess) * excess / (one * one + other * other).sqrt();
+    if excess <= 1.0 {
+        return room;
+    }
+    let sides = swing_sides(swing);
+    (0..2).map(|part| bounds[sides[part]].abs() - swing[part].abs()).fold(room, f64::min)
+}
+
+/// How far inside its two bounds a twist is, below zero outside: past one it's the nearer way back, which can be on
+/// round through a half turn.
+fn twist_room(twist: f64, [least, most]: [f64; 2]) -> f64 {
+    if most - least >= 2.0 * PI {
+        // The two bounds are one place, and nothing stops there.
+        return PI;
+    }
+    let past = [least - twist, twist - most];
+    if past[0].max(past[1]) <= 0.0 {
+        return -past[0].max(past[1]);
+    }
+    let [below, above] = past.map(|past| if past < 0.0 { past + 2.0 * PI } else { past });
+    -below.min(above)
+}
+
+/// The bounds `range` of a twist, reaching to `twist`. A range can't run through a half turn, so where that's the
+/// nearer way out it is all the way round: one that left some of that way out would bar the joint's way back.
+fn twist_to(twist: f64, range: [f32; 2]) -> [f32; 2] {
+    let [least, most] = range.map(f64::from);
+    let straight = (least - twist).max(twist - most);
+    if straight > 0.0 && -twist_room(twist, [least, most]) < straight {
+        return [-std::f32::consts::PI, std::f32::consts::PI];
+    }
+    [range[0].min(twist as f32), range[1].max(twist as f32)]
+}
+
+/// The four `bounds` of a swing, reaching to `swing`: the two on its side grow, by one factor once each holds its own
+/// part, until the ellipse runs through it. Neither passes a half turn, as no swing does and the format takes none.
+fn swing_to(swing: [f64; 2], mut bounds: [f64; 4]) -> [f64; 4] {
+    let sides = swing_sides(swing);
+    // Each bound to its own part first, since one of 0 grows by no factor.
+    for (side, part) in sides.into_iter().zip(swing) {
+        if part.abs() > bounds[side].abs() {
+            bounds[side] = part;
+        }
+    }
+    let excess = swing_excess(swing, bounds).max(1.0);
+    for side in sides {
+        bounds[side] *= excess;
+    }
+    for (this, that) in [(0, 1), (1, 0)] {
+        if bounds[sides[this]].abs() > PI {
+            // What this one lacks the other makes up. It has no need to pass a half turn too: the whole swing doesn't.
+            bounds[sides[this]] = PI.copysign(swing[this]);
+            let [this, share] = [swing[this] / PI, swing[that] / PI];
+            bounds[sides[that]] = swing[that] / (1.0 - this * this).max(share * share).sqrt();
+        }
+    }
+    bounds
 }
 
 /// `v` made a unit vector at right angles to the unit `normal`, or any such vector where `v` runs along it.
@@ -158,14 +218,22 @@ pub fn across(v: DVec3, normal: DVec3) -> DVec3 {
 /// Where a joint stands against its limit, in radians.
 ///
 /// A hinge's twist is its bend, and its swing how it strays off its axis.
+///
+/// **Near a half turn a swing can't be told from a twist,** so both change faster than the joint turns, the more the
+/// nearer it comes. Of a limit widened to one tick of a shipped clip, the next tick is past by at most 1.4 times what
+/// the joint turned while the swing is under 90°, 1.8 times under 120° and 4.7 times beyond: over 20° for a turn of 5°.
+/// Wrists go there, since a hand that holds a spear can lie along its forearm. Whoever holds joints to a reading has
+/// to live with that.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LimitReading {
     /// The swing's part about the limit's swing axis, then the one about the twist axis × that.
     pub swing: [f32; 2],
     pub twist: f32,
-    /// How far its swing is from its bound, below zero past it. At no swing at all, the least of the four bounds.
+    /// How far its swing is from its bound, below zero past it: from the ellipse of the two bounds on the side it
+    /// swings to, whatever the other two are. At no swing at all, the least of the four.
     pub swing_room: f32,
-    /// How far its twist is from the nearer of its two bounds, below zero past one.
+    /// How far its twist is from the nearer of its two bounds, below zero past one: by the nearer way back, which can
+    /// be on through a half turn. A half turn where it may twist all the way round.
     pub twist_room: f32,
 }
 
@@ -229,43 +297,32 @@ impl JointLimit {
     pub fn read(&self, q: Quat) -> Option<LimitReading> {
         let bounds = self.bounds()?;
         let turn = bounds.turn(q);
-        let twist_room = (turn.twist - bounds.twist[0]).min(bounds.twist[1] - turn.twist);
         Some(LimitReading {
             swing: turn.swing.map(|part| part as f32),
             twist: turn.twist as f32,
             swing_room: swing_room(turn.swing, bounds.swing) as f32,
-            twist_room: twist_room as f32,
+            twist_room: twist_room(turn.twist, bounds.twist) as f32,
         })
     }
 
     /// It, reaching to where the unit `q` turns the segment, if that is past it. This is what to keep a joint to
-    /// that its clip, or the pose a fall begins from, holds further than a body goes: no solver pulls it back, and
-    /// none lets it go further.
+    /// that its clip, or the pose a fall begins from, holds further than a body goes: no solver pulls it back.
+    ///
+    /// It gives more than the pose alone. The swing's two bounds on the pose's side grow together, so the joint can
+    /// go no further the way it swings, but further than it was the ways beside that. A twist whose nearer way back
+    /// is on through a half turn is let go all the way round, since no two bounds hold just that.
     #[must_use]
     pub fn widened_to(&self, q: Quat) -> Self {
         let Some(bounds) = self.bounds() else { return *self };
         let turn = bounds.turn(q);
-        let twist_to = |[least, most]: [f32; 2]| [least.min(turn.twist as f32), most.max(turn.twist as f32)];
         let mut wider = *self;
         match &mut wider {
             Self::SwingTwist { swing, twist, .. } => {
-                *twist = twist_to(*twist);
-                let mut bounds = bounds.swing;
-                let sides = swing_sides(turn.swing);
-                // Each bound to its own part first, since one of 0 grows by no factor.
-                for (side, part) in sides.into_iter().zip(turn.swing) {
-                    if part.abs() > bounds[side].abs() {
-                        bounds[side] = part;
-                    }
-                }
-                let excess = swing_excess(turn.swing, bounds).max(1.0);
-                for side in sides {
-                    bounds[side] *= excess;
-                }
-                *swing = bounds.map(|bound| bound as f32);
+                *twist = twist_to(turn.twist, *twist);
+                *swing = swing_to(turn.swing, bounds.swing).map(|bound| bound as f32);
             }
             Self::Hinge { range, slack, .. } => {
-                *range = twist_to(*range);
+                *range = twist_to(turn.twist, *range);
                 *slack = slack.max(turn.swung() as f32);
             }
             Self::Free => {}
@@ -279,6 +336,7 @@ mod tests {
     use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize};
 
     use super::*;
+    use crate::profile::limit_holds;
 
     const REFERENCE: [f32; 4] = [0.0, 0.6, 0.0, 0.8];
 
@@ -365,6 +423,61 @@ mod tests {
         }
     }
 
+    /// Past an ellipse a reading never says further than it is, nor less than to the box around it, however narrow.
+    #[test]
+    fn a_swing_far_past_a_narrow_limit_reads_far_past() {
+        let degrees = |degrees: f64| degrees * PI / 180.0;
+        for (wide, thin) in [(75.0, 15.0), (75.0, 0.0), (60.0, 60.0), (20.0, 90.0)] {
+            let (wide, thin) = (degrees(wide), degrees(thin));
+            let bounds = [-wide, wide, -thin, thin];
+            for step in 0..400_u16 {
+                let swing =
+                    [degrees(f64::from(step % 20) * 8.0 - 76.0), degrees(f64::from(step / 20) * 8.0 - 76.0)];
+                if swing_excess(swing, bounds) <= 1.0 {
+                    continue;
+                }
+                let past = -swing_room(swing, bounds);
+                let to_edge = (0..3600_u16)
+                    .map(|at| degrees(f64::from(at) / 10.0))
+                    .map(|at| [wide * libm::cos(at) - swing[0], thin * libm::sin(at) - swing[1]])
+                    .map(|[one, other]| (one * one + other * other).sqrt())
+                    .fold(f64::INFINITY, f64::min);
+                let to_box = (swing[0].abs() - wide).max(swing[1].abs() - thin);
+                assert!(past <= to_edge + 1e-9 && past >= to_box, "{swing:?}: {past}, not {to_edge}");
+            }
+        }
+    }
+
+    /// Two poses a little apart on each side of a half turn's twist read a little apart, and what one of them widens
+    /// a limit to leaves the other little past it.
+    #[test]
+    fn a_twist_past_a_half_turn_is_as_far_as_its_nearer_way_back() {
+        let twisted = |twist: f32| turned((Vec3::X, 0.3), (Vec3::Y, twist));
+        let read = |limit: &JointLimit, twist: f32| limit.read(twisted(twist)).expect("it has a limit");
+        let (before, after) = (3.12, -3.12);
+        assert!(near(read(&BALL, before).twist_room, -2.82) && near(read(&BALL, after).twist_room, -2.82));
+        let (turned_on, half_turn) = (std::f32::consts::TAU - 6.24, std::f32::consts::PI);
+        for (held, next) in [(before, after), (after, before)] {
+            assert!(near(read(&BALL.widened_to(twisted(held)), next).twist_room, -turned_on), "{held}");
+        }
+
+        // Most of the way back to one bound, a twist past the other is nearer the first, through the half turn.
+        let JointLimit::SwingTwist { twist_axis, swing_axis, reference, swing, margin, .. } = BALL else {
+            unreachable!("it swings")
+        };
+        for (twist, held, past) in [([-2.9, 0.3], 3.0, 0.383_185), ([-0.3, 2.9], -3.0, 0.383_185)] {
+            let limit = JointLimit::SwingTwist { twist_axis, swing_axis, reference, swing, twist, margin };
+            assert!(near(read(&limit, held).twist_room, -past), "{:?}", read(&limit, held));
+            let wider = limit.widened_to(twisted(held));
+            let JointLimit::SwingTwist { twist, .. } = wider else { unreachable!("it swings") };
+            assert_eq!(twist, [-half_turn, half_turn]);
+            // All the way round there's nothing to be near.
+            for twist in [held, half_turn, -3.1, 0.0] {
+                assert!(near(read(&wider, twist).twist_room, half_turn), "{twist}");
+            }
+        }
+    }
+
     #[test]
     fn a_hinges_twist_is_its_bend_and_its_swing_how_it_strays() {
         for (stray, bend, swing_room, twist_room) in
@@ -387,15 +500,25 @@ mod tests {
             twist: [0.0; 2],
             margin: 0.1,
         };
-        for limit in [BALL, KNEE, still] {
-            for step in 0..200_u8 {
-                let share = |of: u8| f32::from(step % of) / f32::from(of) - 0.5;
+        let ankle = JointLimit::SwingTwist {
+            twist_axis: [0.0, 1.0, 0.0],
+            swing_axis: [1.0, 0.0, 0.0],
+            reference: REFERENCE,
+            swing: [-1.3, 1.3, -0.26, 0.26],
+            twist: [-2.9, 0.4],
+            margin: 0.1,
+        };
+        for limit in [BALL, KNEE, still, ankle] {
+            for step in 0..2000_u16 {
+                let share = |of: u16| f32::from(step % of) / f32::from(of) - 0.5;
                 let axis = Vec3::new(share(7), share(5), share(11) + 0.01).normalize();
-                let q = turned((axis, share(13) * 4.0), (Vec3::Y, share(17) * 4.0));
+                // Every way there is to turn, a half turn's swing and twist among them.
+                let q = turned((axis, share(13) * 6.8), (Vec3::Y, share(17) * 6.6));
                 let past = limit.read(q).expect("it has a limit").past();
                 let wider = limit.widened_to(q);
                 let after = wider.read(q).expect("it has a limit").past();
                 assert!(after < 1e-5, "{limit:?}: {after} past {wider:?}");
+                assert!(limit_holds(&wider), "the format refuses {wider:?}");
                 if past == 0.0 {
                     assert_eq!(wider, limit, "a pose within it changes nothing");
                 }

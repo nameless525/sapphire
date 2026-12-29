@@ -89,7 +89,10 @@ fn run(args: Vec<String>) -> anyhow::Result<()> {
             if command == "check" {
                 writeln!(out, "{}", module.to_json())?;
             } else {
-                sapphire_symbols::sym::write(&module, &symbols, &mut out)?;
+                let unread = sapphire_symbols::sym::write(&module, &symbols, &mut out)?;
+                if let Some(unread) = unread {
+                    eprintln!("warning: {unread}");
+                }
             }
             out.flush()?;
         }

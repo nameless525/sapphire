@@ -13,7 +13,7 @@ from guard_clearance import (
 import struct
 import uuid
 
-from figure_pose import turn_forearm
+from figure_pose import same_pose, turn_forearm
 from frames import move_keys, move_set, ron_fields, ron_items
 from pose import (
     QI, add, cross, dot, forearm_twist, length, lerp, limb_vectors, mul, norm, qaxis,
@@ -103,8 +103,8 @@ class Pose:
             self.turns[bone] = turn(*angles)
         self.pos, self.rot = {}, {}
         self.sword_target = None
-        self.offhand = None
-        self.release_pose = None
+        # How far the left hand has gone from its own way to the hilt.
+        self.offhand = 0
         self.free_target = None
         self.free_orientation = None
         self.roll_preference = .08
@@ -275,47 +275,12 @@ class Pose:
 
     def solve_free_hand(self, previous):
         target, pole = self.free_target
-        weight = 0
-        if self.offhand:
-            weight = self.offhand
-            grip, blade = self.blade()
-            contact = add(grip, qrot(blade, (.01, -.22, 0)))
-            wrist_turn = qmul(qmul(blade, qaxis(Y, 180)), qinv(SLOTS['Left'][1]))
-            wrist = sub(contact, qrot(wrist_turn, SLOT_OFFSET['Left']))
-            target = lerp(target, wrist, weight)
         bend = self.elbow_pole('Left', target, pole, previous, 13)
         self.arm('Left', target, bend)
-        if weight == 0:
-            if self.free_orientation is not None:
-                contact_turn, contact_weight = self.free_orientation
-                rotation = slerp(self.rot['LeftHand'], contact_turn, contact_weight)
-                self.arm('Left', target, bend, rotation)
-            return
-        forearm = norm(sub(self.pos['LeftHand'], self.pos['LeftLowerArm']))
-        release = previous is not None and weight < (previous.offhand or 0)
-        if release:
-            # Keep the twist and wrist bend from the last held frame as the hand
-            # peels away. Re-aiming at the rolling blade can flip the wrist branch.
-            self.release_pose = previous.release_pose
-            if self.release_pose is None:
-                upper = sub(previous.pos['LeftLowerArm'], previous.pos['LeftUpperArm'])
-                lower = sub(previous.pos['LeftHand'], previous.pos['LeftLowerArm'])
-                bind_hinge = norm(cross(sub(REST['LeftLowerArm'], REST['LeftUpperArm']),
-                                        sub(REST['LeftHand'], REST['LeftLowerArm'])))
-                hinge = qrot(previous.rot['LeftLowerArm'], bind_hinge)
-                twist = angle_about(norm(lower), norm(cross(upper, lower)), hinge)
-                self.release_pose = twist, previous.turns['LeftHand']
-            twist, relative = self.release_pose
-            lower_turn = qmul(qaxis(forearm, twist * weight), self.rot['LeftLowerArm'])
-            self.set_world('LeftLowerArm', lower_turn)
-            self.set_world('LeftHand', qmul(lower_turn, slerp(turn(0, 6, -11), relative, weight)))
-            return
-
-        free_turn = self.rot['LeftHand']
-        hand_axis = qrot(wrist_turn, norm(SLOT_OFFSET['Left']))
-        eased_axis = norm(lerp(forearm, hand_axis, weight))
-        wrist_turn = qmul(aim_rotation(hand_axis, eased_axis), wrist_turn)
-        self.arm('Left', target, bend, slerp(free_turn, wrist_turn, weight))
+        if self.free_orientation is not None:
+            contact_turn, contact_weight = self.free_orientation
+            rotation = slerp(self.rot['LeftHand'], contact_turn, contact_weight)
+            self.arm('Left', target, bend, rotation)
 
     def blade(self):
         rotation = self.rot['RightHand']
@@ -336,6 +301,18 @@ class Pose:
         self.arm('Right', sub(grip, qrot(hand, SLOT_OFFSET['Right'])), pole, hand, reach=.9999)
         turn_forearm(self, 'Right', hand)
         self.slot_turn = qnorm(qmul(qinv(hand), held))
+
+    def join_left_hand(self, twist, slant, pole):
+        """Takes the left hand `offhand` of the way to the hilt below the right one, its elbow toward `pole`. There
+        it is turned `twist` degrees about the hilt, which lies `slant` aslant across its palm."""
+        grip, blade = self.blade()
+        held = qnorm(qmul(qmul(qmul(blade, qaxis(Y, 180 + twist)), qinv(SLOTS['Left'][1])), qaxis(Y, -slant)))
+        wrist = sub(add(grip, qrot(blade, (.01, -.22, 0))), qrot(held, SLOT_OFFSET['Left']))
+        wrist = lerp(self.pos['LeftHand'], wrist, self.offhand)
+        self.arm('Left', wrist, pole)
+        hand = slerp(self.rot['LeftHand'], held, self.offhand)
+        self.arm('Left', wrist, pole, hand, reach=.9999)
+        turn_forearm(self, 'Left', hand)
 
 
 def curve(tick, keys):
@@ -465,9 +442,7 @@ def attacking(name, body, left, right, sword, free, right_elbow=None, left_elbow
         if name == 'lunge':
             pose.roll_preference = .9
         if two_hand:
-            weight = curve(tick, two_hand)[0]
-            if weight > 0:
-                pose.offhand = weight
+            pose.offhand, = curve(tick, two_hand)
         return pose
 
     return ticks, build
@@ -925,7 +900,7 @@ def recover():
         wrist, pole = pose.free_target
         plant = curve(tick, [(0,(1,)), (15,(1,)), (23,(0,))])[0]
         pose.free_hand(sub(wrist, (0, 0, travel_at * plant)), pole)
-        brace_weight, = curve(tick, [(0,(0,)), (5,(1,)), (15,(1,)), (23,(0,))])
+        brace_weight, = curve(tick, [(0,(0,)), (5,(1,)), (14,(1,)), (20,(0,))])
         if brace_weight > 0:
             pose.free_orientation = brace, brace_weight
         # Roll the guard out of the folded knee's path before the weapon rises.
@@ -1656,6 +1631,20 @@ def hold_sword(name, poses):
         pose.turn_sword_hand(twist, slant, norm(pole), X if name in FACED else None)
 
 
+# How the hilt lies in the left hand that helps it up in the overhead, and where that elbow points on the way.
+LEFT_HAND = (-50, 34)
+LEFT_JOINS = [
+    (13, (.39, -.88, -.27)), (16, (.55, -.83, -.09)), (19, (.55, -.49, .68)), (21, (.27, -.49, .83)),
+    (24, (.14, -.47, .87)), (27, (.14, -.42, .90)), (31, (.14, -.39, .91)), (37, (.22, -.35, .91)),
+    (40, (.16, -.48, .86)), (43, (.28, -.89, .36)), (47, (.52, -.72, -.45)),
+]
+
+
+def join_hands(poses):
+    for tick in range(LEFT_JOINS[0][0], LEFT_JOINS[-1][0] + 1):
+        poses[tick].join_left_hand(*LEFT_HAND, norm(curve(tick, LEFT_JOINS)))
+
+
 def solved_guard():
     pose = guard(0)
     pose.solve_sword(None)
@@ -1985,6 +1974,8 @@ def samples(name, make, shared_carry=True):
         meet_attack_guard(poses, first, 66, (.46, .35, .40))
         selected.update(keys(first, ticks))
     hold_sword(name, poses)
+    if name == 'overhead':
+        join_hands(poses)
     held = sorted(pinned | selected)
     return ticks, poses, sorted({*held, *(tick for first, last in zip(held, held[1:]) for tick in keys(first, last))})
 
@@ -2055,8 +2046,10 @@ def main():
         path = FOLDER / f'{name}.keypose.ron'
         files = ((path, ron(name, make, description)), (path.with_suffix('.ron.meta'), meta(name)))
         for file, contents in files:
-            if file.exists() and file.read_text() == contents:
-                continue
+            if file.exists():
+                held = file.read_text()
+                if held == contents or (file == path and same_pose(contents, held)):
+                    continue
             if not args.write:
                 parser.exit(1, f'{file.name} differs; run warrior.py --write\n')
             pending.append((file, contents))

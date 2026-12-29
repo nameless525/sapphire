@@ -101,7 +101,7 @@ arm = [pose.turns['Right' + part] for part in ('UpperArm', 'LowerArm', 'Hand')]
 
 `hold_sword` comes last: it turns the right hand on the hilt and swings its elbow as `SWORD_HAND` says, by
 clip and tick, and turns `handslot.r` back by as much, so the sword stays where the solver put it. Capture
-the tracks above before it. `test_warrior.py` holds the wrist, forearm and elbow to what a person's do, and lists where a blow asks more.
+the tracks above before it. `test_warrior.py` holds both arms to what a person's do, out of the armour, and to a speed, and lists where a blow asks more.
 
 For an intentional geometry change, review the candidate, then replace `guard-cuff-sdf.npz` and update
 the warrior GLB SHA-256 in `read_rig` after confirming the rig and tracks still match. Run

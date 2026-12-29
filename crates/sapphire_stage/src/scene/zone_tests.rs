@@ -1433,7 +1433,7 @@ fn closing_a_zone_clears_its_prints() {
     let mut content = content_over_room(&RoomLook::default());
     let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
     scene.zone_air.prints = true;
-    let grass = sapphire_zone::Ground {
+    let grass = sapphire_zone::GroundKind {
         terrain: false,
         name: sapphire_core::Name::new("grass"),
         print: Some(GRASS_PRINT),

@@ -200,7 +200,7 @@ pub use sounds::{
 };
 pub use surfaces::{
     ArchivedCookedSurfaces, ArchivedPrint, ArchivedRefill, ColliderSurface, CookedColliderSurface,
-    CookedLayerSurface, CookedSurfaceKind, CookedSurfaces, Ground, LayerSurface, MAX_PRINT_LIFETIME,
+    CookedLayerSurface, CookedSurfaceKind, CookedSurfaces, GroundKind, LayerSurface, MAX_PRINT_LIFETIME,
     MAX_SURFACE_KINDS, PRINT_SHAPES, Print, Refill, SurfaceKind, SurfaceMap, ZoneSurfaces,
 };
 pub use terrain::{

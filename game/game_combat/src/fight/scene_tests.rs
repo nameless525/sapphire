@@ -2910,18 +2910,18 @@ fn the_players_effect_settings_reach_the_worlds_effects() {
 }
 
 /// A boot's print that the snow fills, on ground called `grass` (M6 V7).
-fn grass() -> sapphire_zone::Ground {
+fn grass() -> sapphire_zone::GroundKind {
     let print = sapphire_zone::Print {
         shape: 0,
         shade: [0.8, 0.82, 0.76],
         lifetime: 90.0,
         refill: sapphire_zone::Refill::Snow,
     };
-    sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("grass"), print: Some(print) }
+    sapphire_zone::GroundKind { terrain: false, name: sapphire_core::Name::new("grass"), print: Some(print) }
 }
 
 /// A contact at `at`: a foot's where `foot`, else a clip's own event, on `ground`.
-fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::Ground>) -> sapphire_cues::Contact {
+fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::GroundKind>) -> sapphire_cues::Contact {
     sapphire_cues::Contact {
         event: sapphire_core::Name::new("step"),
         actor: None,
@@ -2940,7 +2940,7 @@ fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::Ground>) -> sapph
 #[test]
 fn a_foots_contact_on_ground_that_takes_a_print_lays_one() {
     let stone =
-        sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("stone"), print: None };
+        sapphire_zone::GroundKind { terrain: false, name: sapphire_core::Name::new("stone"), print: None };
     let printed = Vec3::new(0.5, 0.0, -1.0);
     let contacts = [
         contact(printed, true, Some(grass())),

@@ -21,7 +21,7 @@ use sapphire_core::Name;
 use sapphire_gameplay::ActorId;
 use sapphire_math::{Affine3A, Vec3};
 use sapphire_physics::{Group, GroupMask, HitTarget, PhysicsWorld, QueryFilter, RayTally};
-use sapphire_zone::{Ground, GroundLayers, SurfaceMap};
+use sapphire_zone::{GroundKind, GroundLayers, SurfaceMap};
 
 /// How far over a foot's joint its ray starts, in metres: past an ankle's height over its sole on a slope, so a foot
 /// planted on a step's edge still finds the step.
@@ -51,7 +51,7 @@ pub struct Contact {
     pub normal: Vec3,
     /// The kind of ground there, by the zone's surfaces: `None` for ground no row names, or none met, which plays
     /// the step cue's default.
-    pub ground: Option<Ground>,
+    pub ground: Option<GroundKind>,
 }
 
 /// The world a footstep's ray is cast in and the kinds of its ground: a zone's collision as presentation holds it, and
@@ -71,7 +71,7 @@ pub struct Underfoot<'a> {
 pub struct Footing {
     pub at: Vec3,
     pub normal: Vec3,
-    pub ground: Option<Ground>,
+    pub ground: Option<GroundKind>,
 }
 
 impl Underfoot<'_> {

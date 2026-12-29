@@ -369,10 +369,11 @@ crates = ["sapphire_ragdoll"]
 # keeps it if it falls under that. Give it one at 10: two changes that each add a name then both write theirs
 # here, where without a list each would leave 11, and their merge 12 and nothing listed.
 #
-# `sapphire_body` has one for another reason: whatever solves a body reads it, and must link no asset server, no
-# skeleton's format and no other solver by it (ADR 0006).
+# `sapphire_body` and `sapphire_contact` have one for another reason: whatever solves a body or a contact reads them,
+# and must link no asset server, no skeleton's format and no other solver by them (ADR 0006).
 [names]
 sapphire_body = ["sapphire_math", "sapphire_reflect", "sapphire_serialize"]
+sapphire_contact = ["sapphire_body", "sapphire_math"]
 sapphire_assets = [
     "sapphire_body",
     "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",
@@ -465,6 +466,16 @@ sapphire_editor = [
     "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_timeline", "sapphire_tod",
     "sapphire_ui", "sapphire_vfx", "sapphire_world", "sapphire_zone",
 ]
+
+# Types that one crate defines for all: no other may define one of the same name. With a second copy, two crates could
+# number one body two ways, and no dependency would show it (ADR 0006).
+[types]
+AnchorId = "sapphire_body"
+EffectorId = "sapphire_body"
+EffectorMap = "sapphire_body"
+Physique = "sapphire_body"
+ProxyId = "sapphire_body"
+SegmentId = "sapphire_body"
 
 # The longest a file may be without its tests, in steps of 250 lines, so that two changes in flight seldom both
 # touch a number. These three run what other modules do, and what a new feature does belongs in its own. A

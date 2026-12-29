@@ -2,6 +2,9 @@
 //!
 //! A solver that needs a body's segments can number them itself in a minute, and nothing would say so until two
 //! numberings differ. The layers can't: a second copy is no dependency at all.
+//!
+//! It reads lines and not Rust, so it can't see a type declared on the line of the macro call it's in, or a copy
+//! that goes by another name.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -63,20 +66,40 @@ fn check(config: &Config, found: &BTreeSet<(String, String)>) -> Vec<Violation> 
     violations
 }
 
-/// The names of the types that `text` defines, one a line as `cargo fmt` leaves them, in a macro's call or out.
+/// The names of the types that `text` defines, one a line as `cargo fmt` leaves them, in a macro's call or out, and
+/// those it gives to others: `use hands::Finger as HandId;`.
 fn defined(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter_map(|line| {
-        let mut words = line.split_whitespace();
-        let mut word = words.next()?;
-        if word.starts_with("pub") {
-            // `pub(in a::b)` is two words.
-            word = words.find(|word| !word.ends_with(')'))?;
-        }
-        if !["struct", "enum", "union", "type"].contains(&word) {
-            return None;
-        }
-        words.next()?.split(|c: char| !c.is_alphanumeric() && c != '_').next()
+    text.lines().flat_map(|line| {
+        let code = line.split_once("//").map_or(line, |(code, _)| code);
+        declared(code).into_iter().chain(renamed(code))
     })
+}
+
+/// The type that the line `code` declares.
+fn declared(code: &str) -> Option<&str> {
+    let mut words = code.split_whitespace();
+    let mut word = words.next()?;
+    if word.starts_with("pub") {
+        // `pub(in a::b)` is two words.
+        word = words.find(|word| !word.ends_with(')'))?;
+    }
+    if !["struct", "enum", "union", "type"].contains(&word) {
+        return None;
+    }
+    words.next().and_then(name)
+}
+
+/// Every name after an `as` in `code`. A `use` gives it to something else, on one line or in a group of many. What
+/// else follows an `as` is a cast's number or a trait, and `[types]` lists neither.
+fn renamed(code: &str) -> impl Iterator<Item = &str> {
+    code.split_whitespace()
+        .zip(code.split_whitespace().skip(1))
+        .filter_map(|(word, next)| if word == "as" { name(next) } else { None })
+}
+
+/// The name that `word` starts with.
+fn name(word: &str) -> Option<&str> {
+    word.split(|c: char| !c.is_alphanumeric() && c != '_').next()
 }
 
 #[cfg(test)]
@@ -100,6 +123,23 @@ fn of(id: HandId) {}
 ";
         let names: Vec<_> = defined(text).collect();
         assert_eq!(names, ["HandId", "Limit", "Alias", "Plain", "Either"]);
+    }
+
+    /// A type under a name that isn't its own is one more of that name.
+    #[test]
+    fn a_name_given_by_a_use_is_found() {
+        let text = "
+use hands::Finger as HandId;
+pub use hands::{Palm as PalmId, Wrist};
+use hands::{
+    // Known as SaidId.
+    nails::Nail as NailId,
+    HandId as Hand,
+};
+fn of(id: &HandId) -> u8 { <HandId as Numbered>::number(id) as u8 }
+";
+        let names: Vec<_> = defined(text).collect();
+        assert_eq!(names, ["HandId", "PalmId", "NailId", "Hand", "Numbered", "u8"]);
     }
 
     #[test]

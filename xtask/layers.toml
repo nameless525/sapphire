@@ -468,7 +468,9 @@ sapphire_editor = [
 ]
 
 # Types that one crate defines for all: no other may define one of the same name. With a second copy, two crates could
-# number one body two ways, and no dependency would show it (ADR 0006).
+# number one body two ways, and no dependency would show it (ADR 0006). A `use … as` one of these names counts as a
+# definition. The check reads lines, so it can't see a type declared on the line of the macro call it's in, or a copy
+# under another name.
 [types]
 AnchorId = "sapphire_body"
 EffectorId = "sapphire_body"

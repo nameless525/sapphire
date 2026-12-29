@@ -20,7 +20,7 @@ use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
 use sapphire_math::float_state::DefaultFloats;
 use sapphire_moves::{Enemy, EnemyDocument, EnemyMind, MoveSet, MoveSetDocument, MoveSetError};
-use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, RigidId, Shape, StaticCollider, StaticShape};
+use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 use sapphire_time::ScaleSource;
@@ -319,7 +319,6 @@ const CODE_SCENARIOS: &[Scenario] = &[
             max_actors: 16,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
-            max_props: 0,
         },
         documents: &[TEST_MOVES_PATH],
         setup: ScenarioSetup::Code(melee),
@@ -334,7 +333,6 @@ const CODE_SCENARIOS: &[Scenario] = &[
             max_actors: 2,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
-            max_props: 0,
         },
         documents: &[TEST_MOVES_PATH],
         setup: ScenarioSetup::Code(duel),
@@ -349,7 +347,6 @@ const CODE_SCENARIOS: &[Scenario] = &[
             max_actors: 1 + super::chase::CHASERS as u32,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
-            max_props: 0,
         },
         documents: &[TEST_MOVES_PATH, CHASER_MOVES_PATH],
         setup: ScenarioSetup::Code(super::chase::nav_chase),
@@ -364,7 +361,6 @@ const CODE_SCENARIOS: &[Scenario] = &[
             max_actors: super::chase::CROWDS[0] as u32,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
-            max_props: 0,
         },
         documents: &[TEST_MOVES_PATH, CHASER_MOVES_PATH],
         setup: ScenarioSetup::Code(super::chase::crowd_15),
@@ -379,7 +375,6 @@ const CODE_SCENARIOS: &[Scenario] = &[
             max_actors: super::chase::CROWDS[1] as u32,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
-            max_props: 0,
         },
         documents: &[TEST_MOVES_PATH, CHASER_MOVES_PATH],
         setup: ScenarioSetup::Code(super::chase::crowd_60),
@@ -394,7 +389,6 @@ const CODE_SCENARIOS: &[Scenario] = &[
             max_actors: 1 + super::chase::GUARDS as u32,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
-            max_props: 0,
         },
         documents: &[PLAYER_MOVES_PATH, WARRIOR_MOVES_PATH],
         setup: ScenarioSetup::Code(super::chase::nav_patrol),
@@ -409,7 +403,6 @@ const CODE_SCENARIOS: &[Scenario] = &[
             max_actors: 2,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
-            max_props: 0,
         },
         documents: &[TEST_MOVES_PATH],
         setup: ScenarioSetup::Code(timelines),
@@ -424,7 +417,6 @@ const CODE_SCENARIOS: &[Scenario] = &[
             max_actors: 8,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
-            max_props: 0,
         },
         documents: &[PLAYER_MOVES_PATH, WARRIOR_MOVES_PATH],
         setup: ScenarioSetup::Code(zone_trip),
@@ -440,7 +432,6 @@ const CODE_SCENARIOS: &[Scenario] = &[
             max_actors: 8,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
-            max_props: 32,
         },
         documents: &[TEST_MOVES_PATH],
         setup: ScenarioSetup::Code(prop_yard),
@@ -812,15 +803,16 @@ fn slow_the_yard(actors: Query<'_, '_, &Controls>, mut slow: ResMut<'_, SlowMoti
     }
 }
 
-/// The props of [`prop_yard`]'s hub: crates and barrels of 3 kg that are kicked aside.
-pub const YARD_LIGHT: std::ops::Range<u32> = 0..6;
+/// Which of [`prop_yard`]'s props are what, by their place in [`Simulation::props`] in the hub, where none ever goes:
+/// crates and barrels of 3 kg that are kicked aside.
+pub const YARD_LIGHT: std::ops::Range<usize> = 0..6;
 /// A stack of four crates of 15 kg, the lowest first.
-pub const YARD_STACK: std::ops::Range<u32> = 6..10;
+pub const YARD_STACK: std::ops::Range<usize> = 6..10;
 /// A crate of 60 kg, the one of 20 kg it's pushed into, one of 300 kg, and a step up beside it.
-pub const YARD_PUSHED: u32 = 10;
-pub const YARD_BESIDE: u32 = 11;
-pub const YARD_BLOCK: u32 = 12;
-pub const YARD_STEP: u32 = 13;
+pub const YARD_PUSHED: usize = 10;
+pub const YARD_BESIDE: usize = 11;
+pub const YARD_BLOCK: usize = 12;
+pub const YARD_STEP: usize = 13;
 
 /// A player in the proving hub among props (M7 D3b), and the proving ground on the shelf with one of its own.
 /// `content/inputs/prop-yard.inputs.ron` walks it.
@@ -836,29 +828,32 @@ pub fn prop_yard(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
 
     let cube = |size: f32| Shape::Box { half_extents: Vec3::splat(size * 0.5) };
     let barrel = Shape::Capsule { half_height: 0.15, radius: 0.2 };
-    let mut hub = |id: u32, shape: Shape, at: Vec3, mass: f32, light: bool| {
-        sim.add_prop_in(PROVING_HUB, RigidId(id), &PropDesc { light, ..PropDesc::new(shape, at, mass) })
+    let mut added = 0;
+    let mut hub = |place: usize, shape: Shape, at: Vec3, mass: f32, light: bool| {
+        debug_assert_eq!(place, added, "they go in in order");
+        added += 1;
+        sim.add_prop_in(PROVING_HUB, &PropDesc { light, ..PropDesc::new(shape, at, mass) })
     };
     // Two abreast, a barrel in each pair, on the way north from the hub's start.
-    for id in YARD_LIGHT {
-        let (row, side) = (id / 2, id % 2);
+    for place in YARD_LIGHT {
+        let (row, side) = (place / 2, place % 2);
         let (shape, middle) = if (row + side) % 2 == 0 { (cube(0.4), 0.2) } else { (barrel, 0.35) };
-        hub(id, shape, Vec3::new(side as f32 * 0.5 - 0.2, middle, 2.0 + row as f32), 3.0, true)?;
+        hub(place, shape, Vec3::new(side as f32 * 0.5 - 0.2, middle, 2.0 + row as f32), 3.0, true)?;
     }
-    for id in YARD_STACK {
-        let level = (id - YARD_STACK.start) as f32;
-        hub(id, cube(0.5), Vec3::new(4.0, 0.25 + 0.5 * level, 9.0), 15.0, false)?;
+    for place in YARD_STACK {
+        let level = (place - YARD_STACK.start) as f32;
+        hub(place, cube(0.5), Vec3::new(4.0, 0.25 + 0.5 * level, 9.0), 15.0, false)?;
     }
     hub(YARD_PUSHED, cube(0.8), Vec3::new(-2.0, 0.4, 9.0), 60.0, false)?;
     hub(YARD_BESIDE, cube(0.8), Vec3::new(-3.5, 0.4, 9.0), 20.0, false)?;
+    let block = Shape::Box { half_extents: Vec3::new(0.5, 0.25, 0.5) };
+    hub(YARD_BLOCK, block, Vec3::new(0.0, 0.25, 14.0), 300.0, false)?;
     // A profile steps up 0.3 m.
     let step = Shape::Box { half_extents: Vec3::new(0.5, 0.125, 0.5) };
     hub(YARD_STEP, step, Vec3::new(0.0, 0.125, 13.0), 300.0, false)?;
-    let block = Shape::Box { half_extents: Vec3::new(0.5, 0.25, 0.5) };
-    hub(YARD_BLOCK, block, Vec3::new(0.0, 0.25, 14.0), 300.0, false)?;
     // North of where the player comes in, `GROUND_START`.
     let there = PropDesc::new(cube(0.8), Vec3::new(1.0, 0.4, 2.6), 60.0);
-    sim.add_prop_in(PROVING_GROUND, RigidId(0), &there)?;
+    sim.add_prop_in(PROVING_GROUND, &there)?;
 
     let player = sim.spawn(ActorSpawn { moves: Some(moves), controller, ..ActorSpawn::default() })?;
     sim.enter_zone(HUB_START, player).expect("the hub is on the shelf, and the player just spawned");

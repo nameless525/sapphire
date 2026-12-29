@@ -24,7 +24,7 @@ use sapphire_gameplay::{
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{BakedPath, MoveSet, MoveSetDocument, PathSample};
 use sapphire_physics::{
-    ColliderId, Group, GroupMask, PhysicsWorld, Pose, RigidId, Shape, StaticCollider, StaticShape,
+    ColliderId, Group, GroupMask, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape,
 };
 use sapphire_serialize::cooked::AlignedVec;
 use sapphire_time::{ScaleSource, SimDuration};
@@ -138,7 +138,7 @@ fn a_step_among_props_does_not_allocate_from_the_first_tick() {
     if !PER_THREAD_COUNTS {
         return;
     }
-    let mut sim = Simulation::new(SimConfig { max_actors: 8, max_props: 64, ..SimConfig::default() });
+    let mut sim = Simulation::new(SimConfig { max_actors: 8, ..SimConfig::default() });
     let floor = StaticCollider {
         id: ColliderId(0),
         shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(20.0, 0.5, 20.0) }),
@@ -166,7 +166,7 @@ fn a_step_among_props_does_not_allocate_from_the_first_tick() {
         let shape = Shape::Box { half_extents: Vec3::splat(0.2) };
         let (light, mass) = if light { (true, 3.0) } else { (false, 20.0) };
         let desc = PropDesc { light, ..PropDesc::new(shape, at, mass) };
-        sim.add_prop(RigidId(id), &desc).expect("room");
+        sim.add_prop(&desc).expect("room");
     }
     let ticks: Vec<TickActions> = (0..600)
         .map(|tick: usize| {

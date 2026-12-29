@@ -400,13 +400,14 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// Removes a rigid body, returning whether it was there. What slept on it wakes.
+    /// Removes a rigid body, returning whether it was there. What slept on it wakes. One that [`Self::remove_rigid_under`]
+    /// took out before stays out of a restart from here on.
     pub fn remove_rigid(&mut self, id: RigidId) -> bool {
         let _floats = DefaultFloats::hold();
         let Some(rigid) = self.rigid.as_deref_mut() else { return false };
+        rigid.given.retain(|&(given, _)| given != id);
         let Ok(slot) = rigid.slot(id) else { return false };
         rigid.take_out(slot);
-        rigid.given.retain(|&(given, _)| given != id);
         true
     }
 

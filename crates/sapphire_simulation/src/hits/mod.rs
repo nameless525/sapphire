@@ -23,7 +23,7 @@ use std::cmp::Ordering;
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec3, det};
-use sapphire_physics::{Group, GroupMask, HitTarget, PhysicsWorld, Pose, QueryFilter, RigidId, ShapeHit};
+use sapphire_physics::{Group, GroupMask, HitTarget, PhysicsWorld, Pose, QueryFilter, ShapeHit};
 use sapphire_time::SimDuration;
 
 use self::book::Book;
@@ -34,7 +34,7 @@ pub use self::published::{PublishedMoves, hit_shape, published_hurtbox};
 pub use self::volume::{MAX_SAG, MAX_SUB_STEPS, MIN_TURN_STEP, OwnerStep, SubStep, VolumeSweep, volume_pose};
 use crate::actors::ActorId;
 use crate::checksum::StateHasher;
-use crate::props::prop_of;
+use crate::props::{PropId, Props, prop_of};
 
 /// The most hits one step queues.
 pub const MAX_HIT_EVENTS: usize = 64;
@@ -129,7 +129,7 @@ pub struct PropHit {
     pub attacker: ActorId,
     /// Which playing of the attacker's move.
     pub instance: u32,
-    pub prop: RigidId,
+    pub prop: PropId,
     pub group: Name,
     /// How many times the group had re-armed when it touched.
     pub volley: u32,
@@ -253,6 +253,7 @@ pub struct HitStats {
 /// In a world with props (M7 D3b), a volume that does something finds those too, by casts of its own, so that a pile of
 /// crates takes no room from the fighters among them. A prop is hit once per group and volley as a target is, on a record
 /// of its own, and the hits are [`Self::prop_hits`], apart from [`Self::events`]: a prop has no hurtbox, faction or dodge.
+/// Only a simulation's own sweeps find them, since it's the one that knows whose each is.
 ///
 /// # Overflow
 ///
@@ -320,7 +321,7 @@ pub struct HitQuery {
     /// place in a step's list moves as other windows open and close, and these two don't.
     stopped: Book<(Name, Name)>,
     /// Which props each live instance has hit: `(group, prop)`, with the latest volley.
-    knocked: Book<(Name, RigidId)>,
+    knocked: Book<(Name, PropId)>,
     /// This step's touches of props, each prop's nearest per group and volley, emptied by [`Self::finish_step`].
     prop_contacts: Vec<PropHit>,
     /// The latest step's hits on props, in order.
@@ -398,12 +399,12 @@ impl HitQuery {
     /// Sweeps one volume through this step's span and notes what it touches. See the
     /// [type's docs](Self) for the order to call this in.
     pub fn sweep(&mut self, world: &PhysicsWorld, volume: &VolumeSweep<'_>) {
-        self.sweep_excluding(world, volume, None, false);
+        self.sweep_excluding((world, &Props::default()), volume, None, false);
     }
 
     fn sweep_excluding(
         &mut self,
-        world: &PhysicsWorld,
+        world: (&PhysicsWorld, &Props),
         volume: &VolumeSweep<'_>,
         omit: Option<ActorId>,
         legacy: bool,
@@ -443,7 +444,7 @@ impl HitQuery {
     /// One sub-step's casts: what stops the volume, then what it touches on the way there.
     fn cast(
         &mut self,
-        world: &PhysicsWorld,
+        (world, props): (&PhysicsWorld, &Props),
         volume: &VolumeSweep<'_>,
         (filter, omit, legacy): (&QueryFilter, Option<ActorId>, bool),
         sub: &SubStep,
@@ -515,14 +516,14 @@ impl HitQuery {
             self.note_contact(volume, hurtbox, &hit, touch(share));
         }
 
-        if volume.dodgeable && !world.rigid_bodies().is_empty() {
-            let props = QueryFilter::new(Group::Prop.mask());
+        if volume.dodgeable && !props.there().is_empty() {
+            let filter = QueryFilter::new(Group::Prop.mask());
             let found =
-                world.cast_shape_all(&volume.shape, pose, direction, distance, &props, &mut *self.results);
+                world.cast_shape_all(&volume.shape, pose, direction, distance, &filter, &mut *self.results);
             self.stats.results_dropped += (found.found - found.written) as u64;
             for index in 0..found.written {
                 let hit = self.results[index];
-                let Some(prop) = prop_of(hit.target) else { continue };
+                let Some(prop) = prop_of(hit.target).and_then(|slot| props.holder(slot)) else { continue };
                 let share = if still { 0.0 } else { (hit.distance / length).min(1.0) };
                 self.note_prop(volume, prop, hit.point, touch(share));
             }
@@ -533,7 +534,7 @@ impl HitQuery {
     fn note_prop(
         &mut self,
         volume: &VolumeSweep<'_>,
-        prop: RigidId,
+        prop: PropId,
         point: Vec3,
         Touch { at, travel }: Touch,
     ) {
@@ -727,8 +728,8 @@ impl HitQuery {
         &self.prop_hits
     }
 
-    /// Forgets what hit a prop, whose number may go to another.
-    pub(crate) fn forget_prop(&mut self, prop: RigidId) {
+    /// Forgets what hit a prop that's been taken out, as [`Self::forget_actor`] does for an actor.
+    pub(crate) fn forget_prop(&mut self, prop: PropId) {
         self.knocked.forget(|entry| entry.key.1 == prop);
     }
 
@@ -822,7 +823,7 @@ impl HitQuery {
             hasher.bytes(b"props");
             self.knocked.write_canonical(hasher, |hasher, (group, prop)| {
                 hasher.u64(group.as_u64());
-                hasher.u32(prop.0);
+                hasher.u32(prop.slot().0);
             });
             hasher.u32(self.prop_contacts.len() as u32);
             for hit in self.prop_contacts.iter().chain(&self.prop_hits) {
@@ -850,7 +851,8 @@ fn write_event(hasher: &mut StateHasher, event: &HitEvent) {
 fn write_prop_hit(hasher: &mut StateHasher, hit: &PropHit) {
     hasher.u32(hit.attacker.raw());
     hasher.u32(hit.instance);
-    hasher.u32(hit.prop.0);
+    // Its number says which it is among those there now. How many were ever made before it is nobody's state.
+    hasher.u32(hit.prop.slot().0);
     hasher.u64(hit.group.as_u64());
     hasher.u32(hit.volley);
     hasher.u16(hit.volume);

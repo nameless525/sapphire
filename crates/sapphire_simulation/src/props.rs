@@ -1,9 +1,12 @@
 //! Props (M7 D3b): crates and barrels that fall, stack, are pushed by characters and knocked by hits, as rigid bodies of
 //! the world the characters move in ([`sapphire_physics::rigid`]).
 //!
-//! A simulation has room for none unless [`SimConfig::max_props`](crate::SimConfig::max_props) asks for some, and one
-//! without a prop in it goes on, step by step, as if there were no such thing. They're added and removed between steps,
-//! like actors: [`Simulation::add_prop`](crate::Simulation::add_prop). They go with the zone they're in, as its statics do.
+//! They're added and removed between steps, like actors: [`Simulation::add_prop`](crate::Simulation::add_prop). They go
+//! with the zone they're in, as its statics do. A world has room for [`MAX_PROPS`](sapphire_zone::props::MAX_PROPS),
+//! which it's given with its first. Until then it has no solver, and goes on as if there were no such thing as a prop.
+//!
+//! A [`PropId`] says which prop, for as long as it's part of its zone, and never another. Where each was after the last
+//! two steps is in [`Simulation::props`](crate::Simulation::props), for drawing. The `props::table` module keeps both.
 //!
 //! # In a step
 //!
@@ -48,8 +51,8 @@
 //! [`Simulation::checksum`](crate::Simulation::checksum) has every prop's place, speed and whether it's awake, in every zone
 //! on the shelf too. The solver knows more, which the checksum doesn't say and nothing can read out yet: the forces its
 //! contacts held last, how long each prop has been still, and the velocity each character was given for the next step. A
-//! simulation put back from a save in the middle of a run would need those as well to go on to the bit, along with the room
-//! it was made with, and no simulation does that today: a save holds a place to start from.
+//! simulation put back from a save in the middle of a run would need those as well to go on to the bit, and no simulation
+//! does that today: a save holds a place to start from.
 
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Quat, Vec3, det};
@@ -60,8 +63,14 @@ use sapphire_physics::{
     Shape,
 };
 use sapphire_time::SimDuration;
+use sapphire_zone::props::{FRICTION, MAX_PROPS};
 
 use crate::controller::CharacterWorld;
+
+mod table;
+
+pub use table::{Prop, PropError, PropId};
+pub(crate) use table::{PropMaker, Props, note_props};
 
 /// How far under the lowest static collider a prop's middle is when it's out of the world, in metres.
 pub const LOST_UNDER: f32 = 50.0;
@@ -111,7 +120,7 @@ impl PropDesc {
             pose: Pose::at(position),
             light: false,
             mass,
-            friction: 0.5,
+            friction: FRICTION,
             restitution: 0.0,
             damping: 0.05,
             spin_damping: 0.05,
@@ -130,18 +139,14 @@ impl PropDesc {
     }
 }
 
-/// The room a world is made with for `props` of them, among `actors` characters. A crate in a pile touches some ten
-/// others, and each character may stand among a few.
-pub(crate) fn room(props: u32, actors: u32) -> Option<RigidLimits> {
+/// The room a world has for its props, among `actors` characters. A crate in a pile touches some ten others, and each
+/// character may stand among a few.
+fn room(actors: u32) -> RigidLimits {
+    let bodies = MAX_PROPS as u32;
     let of = |each: u32, character: u32, most: u32| {
-        (props.saturating_mul(each)).saturating_add(actors.saturating_mul(character)).clamp(64, most)
+        actors.saturating_mul(character).saturating_add(bodies * each).min(most)
     };
-    (props > 0).then(|| RigidLimits {
-        bodies: props,
-        pairs: of(32, 16, 262_144),
-        contacts: of(16, 8, 131_072),
-        characters: actors,
-    })
+    RigidLimits { bodies, pairs: of(32, 16, 262_144), contacts: of(16, 8, 131_072), characters: actors }
 }
 
 /// Whether these are the groups of a character's capsule, and not of a defeated one's.

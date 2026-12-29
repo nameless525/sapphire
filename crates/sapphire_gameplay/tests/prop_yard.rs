@@ -5,16 +5,9 @@ use sapphire_gameplay::replay::{
     LiveMoves, PreparedFight, Recording, SCENARIOS, YARD_BESIDE, YARD_BLOCK, YARD_LIGHT, YARD_PUSHED,
     YARD_STACK, YARD_STEP, find_scenario, find_script,
 };
-use sapphire_gameplay::{
-    ActorActions, ActorId, Buttons, PropDesc, SimConfig, Simulation, Stick, TickActions,
-};
+use sapphire_gameplay::{ActorActions, ActorId, Buttons, PropDesc, Simulation, Stick, TickActions};
 use sapphire_math::Vec3;
-use sapphire_physics::{RigidId, Shape};
-
-fn at(sim: &Simulation, prop: u32) -> Vec3 {
-    let found = sim.props().iter().find(|body| body.id == RigidId(prop)).expect("in this zone");
-    found.state.position.as_vec3()
-}
+use sapphire_physics::Shape;
 
 fn feet(sim: &Simulation) -> Vec3 {
     sim.actors().next().expect("the player").position
@@ -29,11 +22,11 @@ fn the_yard_plays_what_it_says() {
         run.run_script(script, tick).expect("runs");
         let sim = run.simulation();
         let mut places = vec![feet(sim)];
-        places.extend(sim.props().iter().map(|body| body.state.position.as_vec3()));
+        places.extend(sim.props().iter().map(|prop| prop.now.position));
         assert_eq!((sim.stats().prop_steps_overflowed, sim.stats().props_lost), (0, 0));
         places
     };
-    let prop = |places: &[Vec3], id: u32| places[id as usize + 1];
+    let prop = |places: &[Vec3], place: usize| places[place + 1];
 
     let start = to(0);
     let run_through = to(90);
@@ -81,12 +74,10 @@ fn the_yard_plays_what_it_says() {
 fn add_props(sim: &mut Simulation, player: ActorId) {
     let place = sim.actor(player).expect("standing").position;
     let cube = |size: f32| Shape::Box { half_extents: Vec3::splat(size * 0.5) };
-    for (id, x, z, light) in
-        [(0, 1.5, 0.0, false), (1, -1.5, 0.5, false), (2, 0.7, -0.3, true), (5, 0.4, -1.5, false)]
-    {
+    for (x, z, light) in [(1.5, 0.0, false), (-1.5, 0.5, false), (0.7, -0.3, true), (0.4, -1.5, false)] {
         let (size, mass) = if light { (0.4, 3.0) } else { (0.8, 60.0) };
         let desc = PropDesc::new(cube(size), place + Vec3::new(x, size * 0.5 + 0.01, z), mass);
-        sim.add_prop(RigidId(id), &PropDesc { light, ..desc }).expect("room");
+        sim.add_prop(&PropDesc { light, ..desc }).expect("room");
     }
 }
 
@@ -94,11 +85,10 @@ fn add_props(sim: &mut Simulation, player: ActorId) {
 #[test]
 fn a_fight_among_props_starts_over_the_same() {
     let arena = find_scenario(&SCENARIOS, "arena-fight").expect("listed");
-    let config = SimConfig { max_props: 16, ..arena.config };
     let start = || {
         PreparedFight::new(false)
             .expect("prepares")
-            .start_resettable_with_setup(config, &LiveMoves::default(), |sim, cast| {
+            .start_resettable_with_setup(arena.config, &LiveMoves::default(), |sim, cast| {
                 add_props(sim, cast[0]);
                 Ok(())
             })
@@ -121,12 +111,12 @@ fn a_fight_among_props_starts_over_the_same() {
     };
     let begun = fight.checksum();
     let first = trail(&mut fight, 0);
-    let places = |sim: &Simulation| [0, 1, 2, 5].map(|id| at(sim, id));
+    let places = |sim: &Simulation| sim.props().iter().map(|prop| prop.now.position).collect::<Vec<_>>();
     let moved = places(&fight);
     for turn in [1, 2] {
         fight.restart().expect("it starts over");
         assert_eq!(fight.checksum(), begun);
-        let back = places(&fight).into_iter().zip(moved).map(|(back, moved)| (back - moved).length());
+        let back = places(&fight).into_iter().zip(&moved).map(|(back, &moved)| (back - moved).length());
         assert!(back.fold(0.0, f32::max) > 1.0, "what was kicked is back");
         // Another fight in between, which leaves the props all over.
         trail(&mut fight, turn);

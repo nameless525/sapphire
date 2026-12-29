@@ -376,7 +376,8 @@ pub(crate) fn restart_pool(
     }
     characters.refused = 0;
     characters.props_lost = 0;
-    characters.physics_mut().restart_rigid_bodies();
+    let (physics, props) = characters.physics_and_props();
+    props.restart(physics);
     characters.last_time = std::time::Duration::ZERO;
     let _ = characters.physics().take_stats();
     debug_assert_eq!(characters.physics().body_count(), 0);

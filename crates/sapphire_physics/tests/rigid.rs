@@ -1212,6 +1212,19 @@ fn a_velocity_said_goes_with_the_last_prop() {
     }
 }
 
+/// One that fell out of the world is back after a restart, unless it was taken out for good meanwhile.
+#[test]
+fn one_taken_out_after_it_fell_stays_out() {
+    let mut world = on_the_slab();
+    for (id, x) in [(0, 0.0), (1, 3.0)] {
+        world.add_rigid(RigidId(id), &a_crate(Vec3::new(x, 0.5, 0.0))).unwrap();
+    }
+    assert_eq!(world.remove_rigid_under(9.0), 2);
+    assert!(!world.remove_rigid(RigidId(1)), "it isn't there to take");
+    world.restart_rigid_bodies();
+    assert_eq!(world.rigid_bodies().iter().map(|body| body.id).collect::<Vec<_>>(), [RigidId(0)]);
+}
+
 /// Each body is asked for in order, the rigid ones aren't, and what's answered is what queries go by.
 #[test]
 fn every_body_changes_its_groups_at_once() {

@@ -131,7 +131,7 @@ use std::time::Duration;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec2, Vec3};
 use sapphire_moves::MoveSet;
-use sapphire_physics::{BodyDesc, BodyId, PhysicsWorld, RigidId, RigidLimits, WorldError};
+use sapphire_physics::{BodyDesc, BodyId, PhysicsWorld, RigidId};
 use sapphire_time::{SimDuration, Stopwatch};
 use sapphire_zone::{WaterSample, WaterVolumes};
 
@@ -156,7 +156,7 @@ use crate::hits::remove_hurtboxes;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveOutput, MoveRunner};
 use crate::party::Party;
-use crate::props::{self, Push};
+use crate::props::{self, Props, Push};
 use crate::resolve::Fighter;
 
 pub(crate) const STANDING_JUMP_PREPARATION: SimDuration = SimDuration::from_ticks(5);
@@ -635,17 +635,17 @@ pub struct CharacterWorld {
     /// The untouched statics while the current zone has live terrain. A departure shelves these
     /// with the zone, matching the renderer which drops unsaved brush strokes on departure.
     pub(crate) before_edits: Option<Box<PhysicsWorld>>,
-    /// The room every world this simulation runs on is made with for props, if it asked for any.
-    pub(crate) room: Option<RigidLimits>,
+    /// Whose each of [`Self::physics`]' props is, which goes wherever that world's props go.
+    props: Props,
     /// Props that fell out of the world so far: see [`crate::SimStats::props_lost`].
     pub(crate) props_lost: u64,
 }
 
 impl CharacterWorld {
-    pub(crate) fn new(physics: PhysicsWorld, room: Option<RigidLimits>) -> Self {
+    pub(crate) fn new(physics: PhysicsWorld) -> Self {
         Self {
             physics,
-            room,
+            props: Props::default(),
             props_lost: 0,
             profiles: Vec::new(),
             refused: 0,
@@ -671,6 +671,15 @@ impl CharacterWorld {
         &mut self.physics
     }
 
+    /// The world's props, whose each is and where the last steps left them.
+    pub(crate) const fn props(&self) -> &Props {
+        &self.props
+    }
+
+    pub(crate) const fn physics_and_props(&mut self) -> (&mut PhysicsWorld, &mut Props) {
+        (&mut self.physics, &mut self.props)
+    }
+
     pub(crate) fn add_profile(&mut self, profile: &ControllerProfile) -> Result<ProfileId, ProfileError> {
         let resolved = ResolvedProfile::new(profile)?;
         let id = ProfileId(u32::try_from(self.profiles.len()).expect("fewer than 2³² profiles"));
@@ -694,11 +703,12 @@ impl CharacterWorld {
         hasher.finish()
     }
 
-    /// Replaces the collision world, keeping the profiles. Bodies live in it, so this can only come
+    /// Replaces the collision world and its props, keeping the profiles. Bodies live in it, so this can only come
     /// before any has been added.
     pub(crate) fn replace_physics(
         &mut self,
-        mut physics: PhysicsWorld,
+        physics: PhysicsWorld,
+        props: Props,
         needed: usize,
     ) -> Result<(), PhysicsWorldError> {
         if self.physics.body_count() != 0 {
@@ -707,23 +717,25 @@ impl CharacterWorld {
         if physics.body_capacity() < needed {
             return Err(PhysicsWorldError::TooSmall { capacity: physics.body_capacity(), needed });
         }
-        make_prop_room(&mut physics, self.room)?;
         self.physics = physics;
+        self.props = props;
         self.before_edits = None;
         self.edited.clear();
         Ok(())
     }
 
-    /// Trades the world's statics and props for those of `zone`, its bodies staying.
-    pub(crate) fn swap_statics(&mut self, zone: &mut PhysicsWorld) {
+    /// Trades the world's statics and props for those of a zone, its bodies staying.
+    pub(crate) fn swap_statics(&mut self, zone: &mut PhysicsWorld, props: &mut Props) {
         if let Some(original) = self.before_edits.take() {
             let taken = self.physics.retake_statics(&original);
             debug_assert!(taken.is_ok(), "{taken:?}");
             // They lie on ground that's going, and one in a hole that's filled in would fall out of the world.
-            self.physics.restart_rigid_bodies();
+            self.props.restart(&mut self.physics);
             self.edited.clear();
         }
         self.physics.swap_statics(zone);
+        std::mem::swap(&mut self.props, props);
+        self.props.arrive(&self.physics);
         self.meet_props();
     }
 
@@ -813,31 +825,12 @@ pub enum PhysicsWorldError {
     BodiesExist,
     #[error("the world holds {capacity} bodies, and the actor pool needs {needed}")]
     TooSmall { capacity: usize, needed: usize },
-    /// The room is [`crate::SimConfig::max_props`]' to ask for.
-    #[error("the world has room for props of its own already")]
-    HasPropRoom,
-    #[error("the world has no room for {props} props: {problem}")]
-    NoPropRoom { props: u32, problem: String },
-}
-
-/// Gives a world its simulation is about to run on, or to keep on its shelf, the room for props that it asked for.
-pub(crate) fn make_prop_room(
-    physics: &mut PhysicsWorld,
-    room: Option<RigidLimits>,
-) -> Result<(), PhysicsWorldError> {
-    if physics.rigid_limits().is_some() {
-        return Err(PhysicsWorldError::HasPropRoom);
-    }
-    match room {
-        Some(room) => {
-            let refused = |error: WorldError| PhysicsWorldError::NoPropRoom {
-                props: room.bodies,
-                problem: error.to_string(),
-            };
-            physics.make_rigid_room(&room).map_err(refused)
-        }
-        None => Ok(()),
-    }
+    /// A prop goes in by [`crate::Simulation::add_prop`], which gives it its ID.
+    #[error("the world has rigid bodies of its own, or room for them")]
+    HasRigidBodies,
+    /// They'd be lost with the world they're in.
+    #[error("the current world has {0} props")]
+    PropsExist(usize),
 }
 
 /// A vector's horizontal part as a unit vector, if it has one.

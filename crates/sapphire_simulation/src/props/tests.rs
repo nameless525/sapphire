@@ -16,7 +16,6 @@ const CONFIG: SimConfig = SimConfig {
     max_actors: 8,
     step_budget: crate::BUDGET_DESKTOP_LOW,
     physics_budget: crate::PHYSICS_BUDGET_DESKTOP_LOW,
-    max_props: 64,
 };
 const HZ: f32 = 60.0;
 
@@ -102,20 +101,25 @@ fn tilt(body: &RigidBody) -> f32 {
     det::acos((body.state.rotation * Vec3::Y).y.clamp(-1.0, 1.0)).to_degrees()
 }
 
+/// Whose the slot is.
+fn at(sim: &Simulation, slot: u32) -> PropId {
+    sim.world().resource::<CharacterWorld>().props().holder(RigidId(slot)).unwrap()
+}
+
 fn entity(sim: &Simulation, id: ActorId) -> Entity {
     sim.world().resource::<ActorTable>().entity(id).unwrap()
 }
 
-/// A run with room for props, and with one that came and went, is the run without, to the bit.
+/// A run in which one came and went is the run without, to the bit, and a world without one has no solver.
 #[test]
 fn without_props_nothing_changes() {
-    let run = |config: SimConfig, visited: bool| {
-        let (mut sim, actors) =
-            with_config(config, &ControllerProfile::default(), &[Vec3::ZERO, Vec3::X * 2.0]);
+    let run = |visited: bool| {
+        let (mut sim, actors) = on_the_floor(&[Vec3::ZERO, Vec3::X * 2.0]);
         if visited {
-            sim.add_prop(RigidId(3), &crate_at(1.0, 60.0, 9.0, 9.0)).unwrap();
-            assert!(sim.remove_prop(RigidId(3)));
+            let id = sim.add_prop(&crate_at(1.0, 60.0, 9.0, 9.0)).unwrap();
+            assert!(sim.remove_prop(id));
         }
+        assert_eq!(sim.physics().rigid_limits().is_some(), visited);
         (0..240)
             .map(|tick| {
                 let buttons = if tick % 50 == 0 { Buttons::JUMP } else { Buttons::NONE };
@@ -124,38 +128,52 @@ fn without_props_nothing_changes() {
             })
             .collect::<Vec<_>>()
     };
-    let before = run(SimConfig { max_props: 0, ..CONFIG }, false);
-    assert_eq!(run(CONFIG, false), before);
-    assert_eq!(run(CONFIG, true), before);
+    assert_eq!(run(true), run(false));
 }
 
-/// The room changes how a pile settles, so a recording made with another is another run.
+/// The room changes how a pile settles, so a recording made with another is another run. It's told wherever the simulation
+/// is, and not by one that has no prop anywhere.
 #[test]
-fn the_room_is_in_the_tables() {
-    let tables = |max_props| Simulation::new(SimConfig { max_props, ..CONFIG }).tables_hash();
-    assert_eq!(tables(0), Simulation::new(SimConfig { max_props: 0, ..CONFIG }).tables_hash());
-    assert_ne!(tables(0), tables(64));
-    assert_ne!(tables(63), tables(64));
+fn the_room_is_in_the_tables_once_a_world_has_one() {
+    let tables = |here: bool, away: bool| {
+        let (mut sim, _) = on_the_floor(&[]);
+        let zone = sim.add_zone(ZoneGround::bare(1, floor(), Vec3::ZERO)).unwrap();
+        if here {
+            sim.add_prop(&crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
+        }
+        if away {
+            sim.add_prop_in(zone, &crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
+        }
+        sim.tables_hash()
+    };
+    assert_ne!(tables(false, false), tables(true, false));
+    assert_eq!(tables(true, false), tables(false, true));
+    assert_eq!(tables(true, false), tables(true, true));
 }
 
 #[test]
 fn what_there_is_no_room_for_is_refused() {
     let prop = crate_at(1.0, 60.0, 3.0, 0.0);
-    let (mut none, _) = with_config(SimConfig { max_props: 0, ..CONFIG }, &ControllerProfile::default(), &[]);
-    assert!(matches!(none.add_prop(RigidId(0), &prop), Err(WorldError::NoRigidBodies)));
-    assert!(!none.remove_prop(RigidId(0)));
-
     let (mut sim, _) = on_the_floor(&[]);
-    assert!(sim.add_prop(RigidId(64), &prop).is_err());
-    sim.add_prop(RigidId(63), &prop).unwrap();
-    assert!(sim.add_prop(RigidId(63), &prop).is_err());
-    assert!(sim.add_prop(RigidId(2), &PropDesc { mass: f32::NAN, ..prop }).is_err());
-    assert_eq!(sim.props().len(), 1);
+    for at in 0..MAX_PROPS {
+        sim.add_prop(&crate_at(0.4, 5.0, (at % 16) as f32 - 8.0, (at / 16) as f32)).unwrap();
+    }
+    let full = sim.add_prop(&prop).unwrap_err();
+    assert!(matches!(full, PropError::NoRoom { adding: 1, held: MAX_PROPS, room: MAX_PROPS }));
+    assert_eq!(full.to_string(), "a world has room for 128 props, and this one has 128, so 1 more don't fit");
+    let one = sim.props()[17].id;
+    assert!(sim.remove_prop(one));
+    let bad = sim.add_prop(&PropDesc { mass: f32::NAN, ..prop });
+    assert!(matches!(bad, Err(PropError::Refused(WorldError::InvalidRigidBody(_)))), "{bad:?}");
+    assert_eq!(sim.props().len(), MAX_PROPS - 1);
+    assert_eq!(sim.add_prop(&prop).unwrap().slot(), one.slot(), "the slot that's free");
 
+    // A world that comes with rigid bodies has none of a simulation's IDs, and one that goes would take its props along.
+    assert_eq!(sim.set_physics_world(floor()), Err(PhysicsWorldError::PropsExist(MAX_PROPS)));
     let mut own = floor();
-    own.make_rigid_room(&room(4, 4).unwrap()).unwrap();
+    own.make_rigid_room(&room(4)).unwrap();
     let mut sim = Simulation::new(CONFIG);
-    assert!(matches!(sim.set_physics_world(own), Err(PhysicsWorldError::HasPropRoom)));
+    assert_eq!(sim.set_physics_world(own), Err(PhysicsWorldError::HasRigidBodies));
 }
 
 /// By the speed a run settles to behind it, over crates of three sizes: none tips, and the character keeps its place
@@ -167,7 +185,7 @@ fn a_crate_of_60_kg_slows_its_pusher_and_one_of_300_kg_stops_them() {
             let speed = |mass: Option<f32>| {
                 let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
                 if let Some(mass) = mass {
-                    sim.add_prop(RigidId(0), &crate_at(size, mass, 2.0, 0.05)).unwrap();
+                    sim.add_prop(&crate_at(size, mass, 2.0, 0.05)).unwrap();
                 }
                 wait(&mut sim, 60);
                 let start = mass.map(|_| middle(&sim, 0));
@@ -207,7 +225,7 @@ fn a_profile_says_how_hard_it_pushes() {
     let slid = |push_force: f32, mass: f32| {
         let profile = ControllerProfile { push_force: Some(push_force), ..ControllerProfile::default() };
         let (mut sim, actors) = with_config(CONFIG, &profile, &[Vec3::ZERO]);
-        sim.add_prop(RigidId(0), &crate_at(1.0, mass, 1.5, 0.0)).unwrap();
+        sim.add_prop(&crate_at(1.0, mass, 1.5, 0.0)).unwrap();
         for _ in 0..180 {
             sim.step(&stick(actors[0], 1.0, 0.0));
         }
@@ -221,7 +239,7 @@ fn a_profile_says_how_hard_it_pushes() {
 fn stack(sim: &mut Simulation, x: f32) {
     for level in 0..3 {
         let at = Vec3::new(x, 0.4 + 0.8 * level as f32, 0.0);
-        sim.add_prop(RigidId(level), &PropDesc::new(cube(0.8), at, 60.0)).unwrap();
+        sim.add_prop(&PropDesc::new(cube(0.8), at, 60.0)).unwrap();
     }
 }
 
@@ -231,7 +249,7 @@ fn fastest(sim: &mut Simulation, ticks: u32, mut actions: impl FnMut(&Simulation
     for _ in 0..ticks {
         let tick = actions(sim);
         sim.step(&tick);
-        most = sim.props().iter().map(|prop| prop.state.velocity.length()).fold(most, f32::max);
+        most = sim.props().iter().map(|prop| prop.velocity.length()).fold(most, f32::max);
     }
     most
 }
@@ -272,7 +290,7 @@ fn a_heavy_crate_is_left_where_it_is_by_who_comes_down_beside_it() {
     for x in [0.3, 0.5, 0.6, 0.75, 0.85] {
         for z in [0.0, 0.45] {
             let (mut sim, _) = on_the_floor(&[Vec3::new(x, 4.0, z)]);
-            sim.add_prop(RigidId(0), &crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
+            sim.add_prop(&crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
             let most = fastest(&mut sim, 180, |_| TickActions::NEUTRAL);
             assert!(most < 0.5, "from {x}, {z}: {most} m/s");
         }
@@ -282,10 +300,10 @@ fn a_heavy_crate_is_left_where_it_is_by_who_comes_down_beside_it() {
 #[test]
 fn what_someone_stands_on_can_go() {
     let (mut sim, actors) = on_the_floor(&[Vec3::new(0.0, 1.0, 0.0)]);
-    sim.add_prop(RigidId(0), &crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
+    sim.add_prop(&crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
     wait(&mut sim, 60);
     assert!((feet(&sim, actors[0]).y - 1.0).abs() < 0.02);
-    assert!(sim.remove_prop(RigidId(0)));
+    assert!(sim.remove_prop(at(&sim, 0)));
     wait(&mut sim, 60);
     assert!(feet(&sim, actors[0]).y.abs() < 0.02, "{}", feet(&sim, actors[0]));
 }
@@ -295,8 +313,8 @@ fn what_someone_stands_on_can_go() {
 fn heavy_crates_are_climbed_on() {
     let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
     let low = Shape::Box { half_extents: Vec3::new(1.0, 0.15, 1.0) };
-    sim.add_prop(RigidId(0), &PropDesc::new(low, Vec3::new(2.0, 0.15, 0.0), 300.0)).unwrap();
-    sim.add_prop(RigidId(1), &crate_at(0.8, 300.0, 3.5, 0.0)).unwrap();
+    sim.add_prop(&PropDesc::new(low, Vec3::new(2.0, 0.15, 0.0), 300.0)).unwrap();
+    sim.add_prop(&crate_at(0.8, 300.0, 3.5, 0.0)).unwrap();
     for _ in 0..40 {
         sim.step(&stick(actors[0], 0.5, 0.0));
     }
@@ -323,7 +341,7 @@ fn a_light_crate_is_kicked_along_the_ground() {
         for size in [0.3, 0.4, 0.5] {
             let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
             let light = PropDesc { light: true, ..crate_at(size, 3.0, 1.5, across) };
-            sim.add_prop(RigidId(0), &light).unwrap();
+            sim.add_prop(&light).unwrap();
             wait(&mut sim, 30);
             let start = feet(&sim, actors[0]).x;
             let mut ticks = 0;
@@ -342,7 +360,7 @@ fn a_light_crate_is_kicked_along_the_ground() {
 /// How far a crate given a push slides in `ticks`, with the world's clock at `per_mille`.
 fn slides(per_mille: u32, ticks: u32) -> f32 {
     let (mut sim, _) = on_the_floor(&[]);
-    sim.add_prop(RigidId(0), &crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
+    sim.add_prop(&crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
     wait(&mut sim, 30);
     sim.ecs_mut()
         .world_mut()
@@ -382,7 +400,7 @@ fn slow_motion_kicks_no_harder() {
     let kicked = |per_mille: u32, light: bool| {
         let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
         let mass = if light { 3.0 } else { 60.0 };
-        sim.add_prop(RigidId(0), &PropDesc { light, ..crate_at(0.5, mass, 1.5, 0.0) }).unwrap();
+        sim.add_prop(&PropDesc { light, ..crate_at(0.5, mass, 1.5, 0.0) }).unwrap();
         wait(&mut sim, 30);
         dodged(&mut sim, actors[0], per_mille);
         // As long for a heavy one by the world's clock, for its pace to settle.
@@ -399,7 +417,7 @@ fn slow_motion_kicks_no_harder() {
 #[test]
 fn a_pusher_in_slow_motion_goes_as_fast_as_it_says() {
     let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
-    sim.add_prop(RigidId(0), &crate_at(1.0, 60.0, 1.5, 0.0)).unwrap();
+    sim.add_prop(&crate_at(1.0, 60.0, 1.5, 0.0)).unwrap();
     for _ in 0..120 {
         sim.step(&stick(actors[0], 1.0, 0.0));
     }
@@ -426,7 +444,7 @@ fn swung_at(mass: f32, light: bool, knockback: Knockback) -> (f32, u64) {
     let (mut sim, actor) = swordsman(hits_with(knockback), Vec3::ZERO);
     let shape = Shape::Box { half_extents: Vec3::new(0.5, 0.9, 0.5) };
     let desc = PropDesc { light, ..PropDesc::new(shape, Vec3::new(0.0, 0.9, 1.6), mass) };
-    sim.add_prop(RigidId(0), &desc).unwrap();
+    sim.add_prop(&desc).unwrap();
     wait(&mut sim, 60);
     let mut pressed = false;
     let mut hit = 0.0_f32;
@@ -463,7 +481,7 @@ fn a_swing_knocks_each_prop_once_and_a_heavy_one_less() {
 fn a_spin_knocks_a_prop_each_time_it_comes_round() {
     let (mut sim, actor) = swordsman(slice(), Vec3::ZERO);
     let shape = Shape::Box { half_extents: Vec3::new(0.5, 0.9, 0.5) };
-    sim.add_prop(RigidId(0), &PropDesc::new(shape, Vec3::new(0.0, 0.9, 1.3), 2000.0)).unwrap();
+    sim.add_prop(&PropDesc::new(shape, Vec3::new(0.0, 0.9, 1.3), 2000.0)).unwrap();
     wait(&mut sim, 60);
     let mut volleys = Vec::new();
     for tick in 0..120 {
@@ -489,7 +507,7 @@ fn who_is_placed_flings_nothing() {
     for light in [false, true] {
         let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
         let mass = if light { 3.0 } else { 60.0 };
-        sim.add_prop(RigidId(0), &PropDesc { light, ..crate_at(1.0, mass, 10.0, 0.0) }).unwrap();
+        sim.add_prop(&PropDesc { light, ..crate_at(1.0, mass, 10.0, 0.0) }).unwrap();
         for _ in 0..60 {
             sim.step(&stick(actors[0], 1.0, 0.0));
         }
@@ -503,31 +521,37 @@ fn who_is_placed_flings_nothing() {
 #[test]
 fn a_prop_out_of_the_world_is_gone_and_counted() {
     let (mut sim, _) = on_the_floor(&[]);
-    for (id, x) in [(4, 60.0), (9, 62.0), (2, 0.0)] {
-        sim.add_prop(RigidId(id), &crate_at(1.0, 60.0, x, 0.0)).unwrap();
-    }
+    let ids = [60.0, 0.0, 62.0].map(|x| sim.add_prop(&crate_at(1.0, 60.0, x, 0.0)).unwrap());
     wait(&mut sim, 60);
     assert_eq!((sim.props().len(), sim.stats().props_lost), (3, 0));
     // From half a metre up to 51 m under 0, with nothing to land on.
     wait(&mut sim, 180);
     assert_eq!((sim.props().len(), sim.stats().props_lost), (1, 2));
-    assert_eq!(sim.props()[0].id, RigidId(2));
+    assert_eq!(sim.props()[0].id, ids[1]);
+    assert_eq!(ids.map(|id| sim.prop(id).is_some()), [false, true, false]);
+    // A restart would put them back, so their slots are theirs until they're taken out.
+    let next = sim.add_prop(&crate_at(1.0, 60.0, 3.0, 0.0)).unwrap();
+    assert_eq!(next.slot(), RigidId(3));
+    assert!(sim.remove_prop(ids[0]) && !sim.remove_prop(ids[0]));
+    let next = sim.add_prop(&crate_at(1.0, 60.0, 6.0, 0.0)).unwrap();
+    assert_eq!(next.slot(), RigidId(0));
 }
 
 /// The dead rest on a crate, and don't fall through it.
 #[test]
 fn the_defeated_lie_on_a_heavy_crate() {
     let (mut sim, actors) = on_the_floor(&[Vec3::new(0.0, 1.0, 0.0)]);
-    sim.add_prop(RigidId(0), &crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
+    sim.add_prop(&crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
     wait(&mut sim, 30);
     sim.ecs_mut().world_mut().resource_mut::<CharacterWorld>().fell(actors[0]);
     wait(&mut sim, 60);
     assert!((feet(&sim, actors[0]).y - 1.0).abs() < 0.02);
     // And a crate added or taken out after leaves it one of the dead.
-    sim.add_prop(RigidId(1), &crate_at(1.0, 60.0, 9.0, 0.0)).unwrap();
+    sim.add_prop(&crate_at(1.0, 60.0, 9.0, 0.0)).unwrap();
     let groups = |sim: &Simulation| sim.physics().body_groups(actor_body(actors[0])).unwrap();
     assert_eq!(groups(&sim).memberships, FALLEN);
-    assert!(sim.remove_prop(RigidId(0)) && sim.remove_prop(RigidId(1)));
+    let ids = [at(&sim, 0), at(&sim, 1)];
+    assert!(ids.into_iter().all(|id| sim.remove_prop(id)));
     assert_eq!(groups(&sim).memberships, GroupMask::NONE);
 }
 
@@ -551,11 +575,12 @@ fn a_yard() -> (Simulation, ActorId) {
     let (mut sim, actor) = swordsman(slice(), Vec3::ZERO);
     stack(&mut sim, 2.0);
     for id in 3..20 {
+        // Its slot, which is what the numbers below go by.
         let light = id % 2 == 0;
         let (mass, size) = if light { (4.0, 0.4) } else { (60.0, 0.9) };
         let around = id as f32 * 0.37;
         let desc = crate_at(size, mass, det::sin(around) * 5.0, det::cos(around) * 5.0);
-        sim.add_prop(RigidId(id), &PropDesc { light, ..desc }).unwrap();
+        sim.add_prop(&PropDesc { light, ..desc }).unwrap();
     }
     (sim, actor)
 }
@@ -575,7 +600,7 @@ fn the_same_run_gives_the_same_checksums() {
 fn the_checksum_holds_props() {
     let run = |push: Vec3| {
         let (mut sim, _) = on_the_floor(&[Vec3::ZERO]);
-        sim.add_prop(RigidId(0), &crate_at(1.0, 60.0, 5.0, 0.0)).unwrap();
+        sim.add_prop(&crate_at(1.0, 60.0, 5.0, 0.0)).unwrap();
         wait(&mut sim, 30);
         let mut characters = sim.ecs_mut().world_mut().resource_mut::<CharacterWorld>();
         characters.physics_mut().push_rigid(RigidId(0), push, Vec3::new(5.0, 0.5, 0.0)).unwrap();
@@ -595,14 +620,14 @@ fn props_stay_in_their_zone_as_they_were_left() {
         spawner: 0,
     });
     let [home, away] = entries;
-    sim.add_prop_in(home.zone, RigidId(0), &crate_at(1.0, 60.0, 1.5, 0.0)).unwrap();
-    sim.add_prop_in(away.zone, RigidId(7), &crate_at(1.0, 60.0, 4.0, 0.0)).unwrap();
+    let first = sim.add_prop_in(home.zone, &crate_at(1.0, 60.0, 1.5, 0.0)).unwrap();
+    let other = sim.add_prop_in(away.zone, &crate_at(1.0, 60.0, 4.0, 0.0)).unwrap();
     assert!(sim.props().is_empty());
     let player = actors[0];
     sim.enter_zone(home, player).unwrap();
     assert_eq!(sim.props().len(), 1);
     // In the zone it's in, the call is the plain one.
-    sim.add_prop_in(home.zone, RigidId(1), &crate_at(1.0, 60.0, -9.0, 0.0)).unwrap();
+    let second = sim.add_prop_in(home.zone, &crate_at(1.0, 60.0, -9.0, 0.0)).unwrap();
     assert_eq!(sim.props().len(), 2);
     for _ in 0..90 {
         sim.step(&stick(player, 1.0, 0.0));
@@ -611,14 +636,10 @@ fn props_stay_in_their_zone_as_they_were_left() {
     assert!(left.position.x > 1.7 && left.velocity.length() > 0.5, "left on the move: {left:?}");
 
     sim.enter_zone(away, player).unwrap();
-    assert_eq!(sim.props().iter().map(|prop| prop.id).collect::<Vec<_>>(), [RigidId(7)]);
+    assert_eq!(sim.props().iter().map(|prop| prop.id).collect::<Vec<_>>(), [other]);
+    assert_eq!(sim.prop(first).unwrap().now.position, left.position.as_vec3(), "found on the shelf too");
     let parked = sim.checksum();
-    sim.ecs_mut()
-        .world_mut()
-        .resource_mut::<crate::zone::ZoneShelf>()
-        .waiting(home.zone)
-        .unwrap()
-        .remove_rigid(RigidId(1));
+    assert!(sim.remove_prop(second), "from the shelf");
     assert_ne!(sim.checksum(), parked, "what's on the shelf is in the checksum");
     let most = fastest(&mut sim, 60, |_| TickActions::NEUTRAL);
     assert!(most < 0.05, "{most} m/s");
@@ -639,7 +660,7 @@ fn a_fighter_out_of_the_fight_pushes_nothing() {
     // One defeated isn't a character to the solver from the tick it falls.
     let (mut sim, actor) = swordsman(slice(), Vec3::ZERO);
     let light = PropDesc { light: true, ..crate_at(0.4, 3.0, 0.45, 0.0) };
-    sim.add_prop(RigidId(0), &light).unwrap();
+    sim.add_prop(&light).unwrap();
     assert_eq!(sim.world().get::<Fighter>(entity(&sim, actor)).map(Fighter::is_defeated), Some(false));
     wait(&mut sim, 30);
     let still = middle(&sim, 0);
@@ -655,7 +676,7 @@ fn a_fighter_out_of_the_fight_pushes_nothing() {
         document.moves.iter_mut().find(|mv| mv.name == "dodge").unwrap().motion.root[1].offset =
             (0.0, 0.0, -4.0).into();
         let (mut sim, actor) = swordsman(document, Vec3::ZERO);
-        sim.add_prop(RigidId(0), &crate_at(1.0, 60.0, 0.0, -1.0)).unwrap();
+        sim.add_prop(&crate_at(1.0, 60.0, 0.0, -1.0)).unwrap();
         wait(&mut sim, 30);
         if falls {
             sim.ecs_mut().world_mut().resource_mut::<CharacterWorld>().fell(actor);
@@ -682,22 +703,21 @@ fn the_marks_are_their_own() {
 fn nobody_kicks_a_crate_for_how_fast_they_once_were() {
     let run = |how: &str, gap: f32, there: bool| {
         let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
-        if there {
-            // Off the floor's edge, with a second to fall to where the world ends.
-            let desc = PropDesc::new(cube(1.0), Vec3::new(60.0, -46.0, 0.0), 60.0);
-            sim.add_prop(RigidId(0), &desc).unwrap();
-        }
+        // Off the floor's edge, with a second to fall to where the world ends.
+        let desc = PropDesc::new(cube(1.0), Vec3::new(60.0, -46.0, 0.0), 60.0);
+        let first = there.then(|| sim.add_prop(&desc).unwrap());
         for _ in 0..if how == "fallen out" { 90 } else { 30 } {
             sim.step(&stick(actors[0], 1.0, 0.0));
         }
-        assert_eq!(sim.remove_prop(RigidId(0)), there && how != "fallen out");
+        assert_eq!(sim.props().len(), usize::from(there && how != "fallen out"));
+        assert_eq!(first.is_some_and(|id| sim.remove_prop(id)), there);
         if how == "teleported" {
             sim.teleport(actors[0], Place { position: Vec3::new(-9.0, 0.0, 0.0), yaw: 0.0 }).unwrap();
         } else {
             wait(&mut sim, 120);
         }
         let near = feet(&sim, actors[0]).x + 0.3 + gap + 0.2;
-        sim.add_prop(RigidId(1), &PropDesc { light: true, ..crate_at(0.4, 3.0, near, 0.0) }).unwrap();
+        sim.add_prop(&PropDesc { light: true, ..crate_at(0.4, 3.0, near, 0.0) }).unwrap();
         let mut sums = Vec::new();
         let most = fastest(&mut sim, 30, |sim| {
             sums.push(sim.checksum());
@@ -724,7 +744,7 @@ fn a_dash_kicks_no_harder_than_a_sprint() {
             root[1].offset = (0.0, 0.0, -speed * 13.0 / HZ).into();
             let (mut sim, actor) = swordsman(document, Vec3::ZERO);
             let light = PropDesc { light: true, ..crate_at(size, 3.0, across, -ahead) };
-            sim.add_prop(RigidId(0), &light).unwrap();
+            sim.add_prop(&light).unwrap();
             wait(&mut sim, 30);
             let mut buttons = Buttons::DODGE;
             let most = fastest(&mut sim, 60, |_| {
@@ -740,7 +760,7 @@ fn a_dash_kicks_no_harder_than_a_sprint() {
 fn a_tall_crate_slides_and_stays_upright() {
     let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
     let shape = Shape::Box { half_extents: Vec3::new(0.25, 0.9, 0.25) };
-    sim.add_prop(RigidId(0), &PropDesc::new(shape, Vec3::new(1.5, 0.9, 0.0), 60.0)).unwrap();
+    sim.add_prop(&PropDesc::new(shape, Vec3::new(1.5, 0.9, 0.0), 60.0)).unwrap();
     let mut lean = 0.0_f32;
     for _ in 0..240 {
         sim.step(&stick(actors[0], 1.0, 0.0));
@@ -762,30 +782,33 @@ fn swing_until_it_hits(sim: &mut Simulation, actor: ActorId) {
     panic!("the swing met nothing");
 }
 
-/// What a swing hit is off its record as it goes: another prop of that number is hit anew by the same swing, whether the
-/// first was taken out or fell, and one taken out leaves no trace in the checksum.
+/// Another prop in the place of one that's gone is hit anew by the same swing, and one taken out leaves no trace in the
+/// checksum.
 #[test]
-fn a_number_used_again_is_another_prop() {
+fn a_slot_used_again_is_another_prop() {
     let shape = Shape::Box { half_extents: Vec3::new(0.5, 0.9, 0.5) };
     let desc = PropDesc::new(shape, Vec3::new(0.0, 0.9, 1.6), 300.0);
     let (mut sim, actor) = swordsman(slice(), Vec3::ZERO);
-    sim.add_prop(RigidId(0), &desc).unwrap();
+    let first = sim.add_prop(&desc).unwrap();
     swing_until_it_hits(&mut sim, actor);
-    sim.ecs_mut().world_mut().resource_mut::<CharacterWorld>().physics_mut().remove_rigid_under(100.0);
-    sim.add_prop(RigidId(0), &desc).unwrap();
+    assert_eq!(sim.hits().prop_hits()[0].prop, first);
+    assert!(sim.remove_prop(first));
+    let second = sim.add_prop(&desc).unwrap();
+    assert_eq!((second.slot(), second == first), (first.slot(), false));
     wait(&mut sim, 1);
+    assert_eq!(sim.hits().prop_hits()[0].prop, second);
     assert_eq!(sim.hits().stats().prop_hits, 2, "the new one is hit too");
     assert_eq!(sim.hits().prop_hits()[0].instance, 1, "by the same swing");
 
     let (mut other, twin) = swordsman(slice(), Vec3::ZERO);
-    other.add_prop(RigidId(0), &desc).unwrap();
+    let hit = other.add_prop(&desc).unwrap();
     let (mut without, _) = swordsman(slice(), Vec3::ZERO);
     swing_until_it_hits(&mut other, twin);
     without.step(&input(twin, 0.0, 0.0, Buttons::LIGHT));
     while without.tick() < other.tick() {
         wait(&mut without, 1);
     }
-    assert!(other.remove_prop(RigidId(0)));
+    assert!(other.remove_prop(hit));
     wait(&mut other, 1);
     wait(&mut without, 1);
     assert_eq!(other.checksum(), without.checksum());
@@ -796,8 +819,8 @@ fn a_number_used_again_is_another_prop() {
 fn a_wall_stops_a_kick() {
     let (mut sim, actor) = swordsman(slice(), Vec3::ZERO);
     let wall = Shape::Box { half_extents: Vec3::new(5.0, 2.0, 0.5) };
-    sim.add_prop(RigidId(1), &PropDesc::new(wall, Vec3::new(0.0, 2.0, -0.83), 1.0e6)).unwrap();
-    sim.add_prop(RigidId(0), &PropDesc { light: true, ..crate_at(0.4, 3.0, 0.42, -0.12) }).unwrap();
+    sim.add_prop(&PropDesc { light: true, ..crate_at(0.4, 3.0, 0.42, -0.12) }).unwrap();
+    sim.add_prop(&PropDesc::new(wall, Vec3::new(0.0, 2.0, -0.83), 1.0e6)).unwrap();
     wait(&mut sim, 60);
     let mut buttons = Buttons::DODGE;
     let most =
@@ -814,7 +837,7 @@ fn a_shelved_zones_props_start_over_too() {
         zone: sim.add_zone(ZoneGround::bare(id, floor(), Vec3::ZERO)).unwrap(),
         spawner: 0,
     });
-    sim.add_prop_in(home.zone, RigidId(0), &crate_at(1.0, 60.0, 1.5, 0.0)).unwrap();
+    sim.add_prop_in(home.zone, &crate_at(1.0, 60.0, 1.5, 0.0)).unwrap();
     sim.enter_zone(home, actors[0]).unwrap();
     for _ in 0..120 {
         sim.step(&stick(actors[0], 1.0, 0.0));
@@ -841,7 +864,7 @@ fn a_swimmer_pushes_a_crate() {
     let cast = crate::ZoneCast { moves: &[], controller: None };
     sim.set_zone(Zone::read(&bytes).unwrap(), cast, |_| None).unwrap();
     let shape = Shape::Box { half_extents: Vec3::new(1.0, 1.75, 1.0) };
-    sim.add_prop(RigidId(0), &PropDesc::new(shape, Vec3::new(2.0, 1.75, 0.0), 60.0)).unwrap();
+    sim.add_prop(&PropDesc::new(shape, Vec3::new(2.0, 1.75, 0.0), 60.0)).unwrap();
     for _ in 0..180 {
         sim.step(&stick(actors[0], 1.0, 0.0));
     }
@@ -850,11 +873,121 @@ fn a_swimmer_pushes_a_crate() {
     assert!(middle(&sim, 0).x > 2.2, "{}", middle(&sim, 0));
 }
 
-/// A world that can't have the room says why.
+/// A restart takes a zone's props back to where they went in, those that fell out too, as the same props.
 #[test]
-fn a_refused_room_says_why() {
-    let bad = RigidLimits { bodies: 4, pairs: 0, contacts: 64, characters: 1 };
-    let why = floor().make_rigid_room(&bad).unwrap_err().to_string();
-    let refused = crate::controller::make_prop_room(&mut floor(), Some(bad)).unwrap_err();
-    assert!(refused.to_string().contains(&why), "{refused}");
+fn a_restart_puts_the_same_props_back() {
+    let (mut sim, _) = on_the_floor(&[]);
+    let ids = [0.0, 60.0, 3.0].map(|x| sim.add_prop(&crate_at(1.0, 60.0, x, 0.0)).unwrap());
+    let starts = ids.map(|id| sim.prop(id).unwrap().now);
+    assert!(sim.remove_prop(ids[2]));
+    wait(&mut sim, 240);
+    let late = sim.add_prop(&crate_at(1.0, 60.0, 6.0, 0.0)).unwrap();
+    assert_eq!(sim.props().iter().map(|prop| prop.id).collect::<Vec<_>>(), [ids[0], late]);
+    sim.restart_builtin_fight(CONFIG);
+    assert_eq!(sim.props().iter().map(|prop| prop.id).collect::<Vec<_>>(), [ids[0], ids[1], late]);
+    for (id, start) in ids.into_iter().zip(starts).take(2) {
+        let prop = sim.prop(id).unwrap();
+        assert_eq!((prop.now, prop.before, prop.slept), (start, None, false));
+    }
+    let next = sim.add_prop(&crate_at(1.0, 60.0, 9.0, 0.0)).unwrap();
+    assert!(!ids.contains(&next) && next != late, "a restart makes no old ID anew");
+}
+
+/// Two zones' props have the same slots and not the same IDs, and a zone put where another was has none of its IDs.
+#[test]
+fn no_id_finds_another_zones_prop() {
+    let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
+    let desc = crate_at(1.0, 60.0, 4.0, 0.0);
+    let started_on = sim.add_prop(&desc).unwrap();
+    let [home, away] = [1, 2].map(|id| sim.add_zone(ZoneGround::bare(id, floor(), Vec3::ZERO)).unwrap());
+    let ids = [home, away].map(|zone| sim.add_prop_in(zone, &desc).unwrap());
+    assert_eq!([started_on, ids[0], ids[1]].map(PropId::slot), [RigidId(0); 3]);
+    assert_eq!([started_on, ids[0], ids[1]].map(PropId::zone), [None, Some(home), Some(away)]);
+    for enter in [None, Some(home), Some(away), Some(home)] {
+        if let Some(zone) = enter {
+            sim.enter_zone(ZoneEntry { zone, spawner: 0 }, actors[0]).unwrap();
+        }
+        for (at, zone) in [(started_on, None), (ids[0], Some(home)), (ids[1], Some(away))] {
+            assert_eq!(sim.prop(at).map(|prop| prop.id), Some(at), "in {enter:?}");
+            assert_eq!(sim.props().iter().any(|prop| prop.id == at), zone == enter, "in {enter:?}");
+        }
+    }
+
+    assert!(sim.remove_zone(away));
+    assert!(sim.prop(ids[1]).is_none() && !sim.remove_prop(ids[1]));
+    let next = sim.add_zone(ZoneGround::bare(3, floor(), Vec3::ZERO)).unwrap();
+    assert_eq!(next, away, "on the same row");
+    let there = sim.add_prop_in(next, &desc).unwrap();
+    assert_eq!(there.slot(), ids[1].slot());
+    assert!(sim.prop(ids[1]).is_none() && !sim.remove_prop(ids[1]), "a stale ID finds nothing");
+    assert!(sim.prop(there).is_some());
+}
+
+/// Where each was after the last two steps, however many there were since anyone looked.
+#[test]
+fn the_two_states_are_the_last_two_steps() {
+    for steps in [0, 1, 4] {
+        let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
+        let id = sim.add_prop(&crate_at(1.0, 60.0, 1.0, 0.0)).unwrap();
+        let resting = sim.add_prop(&crate_at(1.0, 60.0, -9.0, 0.0)).unwrap();
+        assert_eq!(sim.prop(id).unwrap().before, None, "it has only just gone in");
+        for _ in 0..90 {
+            sim.step(&stick(actors[0], 1.0, 0.0));
+        }
+        let mut places = vec![sim.prop(id).unwrap().before.unwrap(), sim.prop(id).unwrap().now];
+        for _ in 0..steps {
+            sim.step(&stick(actors[0], 1.0, 0.0));
+            places.push(Pose::new(middle(&sim, 0), body(&sim, 0).state.rotation));
+        }
+        let prop = sim.prop(id).unwrap();
+        assert_eq!([prop.before.unwrap(), prop.now], places[steps..], "{steps} steps");
+        assert_ne!(prop.before.unwrap().position, prop.now.position, "it's pushed");
+        assert_eq!((prop.velocity, prop.slept), (body(&sim, 0).state.velocity, false));
+        let still = sim.prop(resting).unwrap();
+        assert!(still.slept && still.before == Some(still.now), "{still:?}");
+    }
+}
+
+/// One that falls asleep in a step slept through the next, and one that's woken didn't sleep through the step it woke in.
+#[test]
+fn a_prop_slept_if_it_lay_at_rest_after_both_steps() {
+    let (mut sim, _) = on_the_floor(&[]);
+    let id = sim.add_prop(&crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
+    let mut was_awake = true;
+    for _ in 0..240 {
+        wait(&mut sim, 1);
+        let awake = body(&sim, 0).state.awake;
+        assert_eq!(sim.prop(id).unwrap().slept, !awake && !was_awake);
+        was_awake = awake;
+    }
+    assert!(!was_awake);
+    let mut characters = sim.ecs_mut().world_mut().resource_mut::<CharacterWorld>();
+    characters.physics_mut().push_rigid(RigidId(0), Vec3::X * 60.0, Vec3::new(0.0, 0.5, 0.0)).unwrap();
+    wait(&mut sim, 1);
+    assert!(!sim.prop(id).unwrap().slept);
+}
+
+/// A zone that's entered shows its props where they are, not on their way from where they were a step before they were
+/// left.
+#[test]
+fn a_zone_thats_entered_has_no_old_places() {
+    let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
+    let [home, away] = [1, 2].map(|id| ZoneEntry {
+        zone: sim.add_zone(ZoneGround::bare(id, floor(), Vec3::ZERO)).unwrap(),
+        spawner: 0,
+    });
+    let id = sim.add_prop_in(home.zone, &crate_at(1.0, 60.0, 1.5, 0.0)).unwrap();
+    sim.enter_zone(home, actors[0]).unwrap();
+    for _ in 0..90 {
+        sim.step(&stick(actors[0], 1.0, 0.0));
+    }
+    let left = *sim.prop(id).unwrap();
+    assert!(left.before.is_some_and(|before| before != left.now), "left on the move");
+    sim.enter_zone(away, actors[0]).unwrap();
+    wait(&mut sim, 3);
+    sim.enter_zone(home, actors[0]).unwrap();
+    let back = *sim.prop(id).unwrap();
+    assert_eq!((back.before, back.now, back.slept), (None, left.now, false));
+    wait(&mut sim, 1);
+    assert_eq!(sim.prop(id).unwrap().before, Some(left.now));
 }

@@ -132,7 +132,7 @@ pub struct SimStats {
     /// Props that fell out of the world so far: see [`crate::LOST_UNDER`].
     pub props_lost: u64,
     /// Steps in which more props touched than the world has room for, so far: some passed into each other. Non-zero asks
-    /// for a larger [`crate::SimConfig::max_props`].
+    /// for more room for each prop.
     pub prop_steps_overflowed: u64,
     /// Hits that did something so far. `Simulation::hits` has what hit queries found.
     pub hits_applied: u64,

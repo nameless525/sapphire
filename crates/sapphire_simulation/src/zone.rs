@@ -52,8 +52,8 @@ use crate::actors::{ActorId, ActorTable, Teleports};
 use crate::brain::Brain;
 use crate::checksum::StateHasher;
 use crate::controller::{
-    CharacterController, CharacterWorld, ControllerDrive, ControllerState, GroundMode, PhysicsWorldError,
-    ResolvedProfile, TraversalMode, actor_body, drop_glide, make_prop_room,
+    CharacterController, CharacterWorld, ControllerDrive, ControllerState, GroundMode, ResolvedProfile,
+    TraversalMode, actor_body, drop_glide,
 };
 use crate::encounter::{SimZone, ZoneCast, ZoneStartError};
 use crate::hits::HitQuery;
@@ -62,6 +62,7 @@ use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveOutput, MoveRunner, WarpTarget};
 use crate::navigation::{SimNavigation, WalkPath};
 use crate::party::Party;
+use crate::props::Props;
 use crate::resolve::Fighter;
 use crate::timeline::TimelineRun;
 
@@ -495,7 +496,7 @@ pub(crate) fn edit_terrain(world: &mut World, cells: &[TerrainCellEdit]) -> Resu
 }
 
 /// A row of a simulation's shelf: what [`Simulation::add_zone`](crate::Simulation::add_zone) gave.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ZoneId(u16);
 
 impl ZoneId {
@@ -575,8 +576,10 @@ pub struct ZoneGround {
     /// The pack it's in, for what stands a show beside this. No part of what it hashes.
     pack: String,
     digest: u64,
-    /// Statics alone, while it's waiting on the shelf: its bodies are the simulation's.
+    /// Statics and props, while it's waiting on the shelf: its bodies are the simulation's.
     physics: PhysicsWorld,
+    /// Whose each of those props is.
+    props: Props,
     navigation: Option<SimNavigation>,
     /// By ascending ID, as the cook sorted them, so a row's index doesn't hang on the document's order.
     spawners: Vec<SimSpawner>,
@@ -677,6 +680,7 @@ impl ZoneGround {
             pack: pack.to_owned(),
             digest,
             physics,
+            props: Props::default(),
             navigation,
             spawners,
             cooked,
@@ -710,6 +714,7 @@ impl ZoneGround {
             pack: String::new(),
             digest: physics.statics_digest(),
             physics,
+            props: Props::default(),
             navigation: None,
             spawners: vec![SimSpawner { id: 1, position, yaw: 0.0 }],
             cooked: Vec::new(),
@@ -718,9 +723,9 @@ impl ZoneGround {
         }
     }
 
-    /// Gives it the room for props its simulation asked for, as it goes on the shelf.
-    pub(crate) fn make_prop_room(&mut self, room: Option<RigidLimits>) -> Result<(), PhysicsWorldError> {
-        make_prop_room(&mut self.physics, room)
+    /// Its props, while it waits on the shelf.
+    pub(crate) const fn props(&self) -> &Props {
+        &self.props
     }
 
     /// Its triggers, encounters and checkpoints, while it waits on the shelf.
@@ -780,20 +785,27 @@ impl ZoneShelf {
     /// Every zone on the shelf as it was built, for a fight that starts over: none has done anything.
     pub(crate) fn restart(&mut self) {
         for row in self.rows.iter_mut().flatten() {
-            row.physics.restart_rigid_bodies();
+            row.props.restart(&mut row.physics);
             if let Some(zone) = row.zone.as_mut() {
                 zone.restart();
             }
         }
     }
 
-    pub(crate) fn add(&mut self, zone: ZoneGround) -> ZoneId {
+    /// The row the next zone added takes.
+    pub(crate) fn next(&self) -> ZoneId {
         let at = self.rows.iter().position(Option::is_none).unwrap_or(self.rows.len());
+        ZoneId(u16::try_from(at).expect("far fewer zones than that"))
+    }
+
+    pub(crate) fn add(&mut self, zone: ZoneGround) -> ZoneId {
+        let id = self.next();
+        let at = usize::from(id.0);
         if at == self.rows.len() {
             self.rows.push(None);
         }
         self.rows[at] = Some(zone);
-        ZoneId(u16::try_from(at).expect("far fewer zones than that"))
+        id
     }
 
     /// Takes a zone off the shelf, unless it's the one it's in, and says whether it did.
@@ -808,12 +820,26 @@ impl ZoneShelf {
         self.current
     }
 
-    /// The world on this zone's row, unless it's the zone the simulation is in: then that's what it started on.
-    pub(crate) fn waiting(&mut self, id: ZoneId) -> Option<&mut PhysicsWorld> {
-        if self.current == Some(id) {
-            return None;
-        }
-        self.rows.get_mut(usize::from(id.0))?.as_mut().map(|row| &mut row.physics)
+    /// Which row has the world and the props of `zone`, or of what the simulation started on for `None`. The zone it's in
+    /// has them in its [`CharacterWorld`], and its row those it started on.
+    fn row_of(&self, zone: Option<ZoneId>) -> Option<usize> {
+        if self.current == zone { None } else { zone.or(self.current).map(|row| usize::from(row.0)) }
+    }
+
+    /// The world and the props of a zone that waits here, or of what the simulation started on while that does.
+    pub(crate) fn waiting(&mut self, zone: Option<ZoneId>) -> Option<(&mut PhysicsWorld, &mut Props)> {
+        let at = self.row_of(zone)?;
+        self.rows.get_mut(at)?.as_mut().map(|row| (&mut row.physics, &mut row.props))
+    }
+
+    /// The props [`Self::waiting`] has.
+    pub(crate) fn waiting_props(&self, zone: Option<ZoneId>) -> Option<&Props> {
+        self.rows.get(self.row_of(zone)?)?.as_ref().map(ZoneGround::props)
+    }
+
+    /// The room for props the worlds here have, if any has.
+    pub(crate) fn rigid_limits(&self) -> Option<RigidLimits> {
+        self.rows.iter().flatten().find_map(|row| row.physics.rigid_limits())
     }
 
     pub(crate) fn row(&self, id: ZoneId) -> Option<&ZoneGround> {
@@ -905,7 +931,7 @@ pub(crate) fn swap_in(world: &mut World, entry: ZoneEntry) {
             return;
         }
         let incoming = shelf.rows[to].as_mut().expect("checked before anything changed");
-        world.resource_mut::<CharacterWorld>().swap_statics(&mut incoming.physics);
+        world.resource_mut::<CharacterWorld>().swap_statics(&mut incoming.physics, &mut incoming.props);
         let leaving = world.remove_resource::<SimNavigation>();
         if let Some(navigation) = incoming.navigation.take() {
             world.insert_resource(navigation);
@@ -918,6 +944,7 @@ pub(crate) fn swap_in(world: &mut World, entry: ZoneEntry) {
             let (low, high) = shelf.rows.split_at_mut(from.max(to));
             if let (Some(a), Some(b)) = (low[from.min(to)].as_mut(), high[0].as_mut()) {
                 std::mem::swap(&mut a.physics, &mut b.physics);
+                std::mem::swap(&mut a.props, &mut b.props);
             }
             if let Some(row) = shelf.rows[from].as_mut() {
                 row.navigation = leaving;
@@ -1138,14 +1165,6 @@ mod terrain_tests {
     /// A simulation on two flat 16 m cells at 8 m, `[0, 0]` and `[1, 0]`, with a controller profile, after a step;
     /// and an edit raising cell `[1, 0]` by `metres`, or digging it for less than none (M6 W14d).
     fn flat_terrain_run(metres: f32) -> (crate::Simulation, crate::ProfileId, TerrainCellEdit) {
-        flat_terrain_among(metres, 0)
-    }
-
-    /// The same, with room for props.
-    fn flat_terrain_among(
-        metres: f32,
-        max_props: u32,
-    ) -> (crate::Simulation, crate::ProfileId, TerrainCellEdit) {
         use crate::{SimConfig, Simulation, TickActions};
 
         let side = 17;
@@ -1165,7 +1184,7 @@ mod terrain_tests {
         let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&field).expect("archives");
         let archived =
             rkyv::access::<ArchivedCookedTerrainField, rkyv::rancor::Error>(&bytes).expect("reads");
-        let mut sim = Simulation::new(SimConfig { max_actors: 4, max_props, ..SimConfig::default() });
+        let mut sim = Simulation::new(SimConfig { max_actors: 4, ..SimConfig::default() });
         let statics = zone_statics(None, Some(archived), &[]).expect("good");
         sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity()).expect("builds"))
             .expect("takes it");
@@ -1203,6 +1222,7 @@ mod terrain_tests {
                     pack: String::new(),
                     digest: cooked,
                     physics: sim.physics().statics_copy(),
+                    props: Props::default(),
                     navigation: None,
                     spawners: vec![SimSpawner { id: 1, position, yaw: 0. }],
                     cooked: Vec::new(),
@@ -1243,9 +1263,9 @@ mod terrain_tests {
     /// left and entered again.
     #[test]
     fn a_prop_goes_with_ground_edited_under_it() {
-        use sapphire_physics::{RigidId, Shape};
+        use sapphire_physics::Shape;
 
-        let (mut sim, profile, edit) = flat_terrain_among(-1.0, 8);
+        let (mut sim, profile, edit) = flat_terrain_run(-1.0);
         let level = sim.physics().floor_below(Vec3::new(24.0, 60.0, 8.0), 64.0).unwrap();
         let start = Vec3::new(20.0, level, 8.0);
         let [home, away] = [1, 2].map(|id| {
@@ -1258,8 +1278,8 @@ mod terrain_tests {
         sim.enter_zone(home, player).unwrap();
         let shape = Shape::Box { half_extents: Vec3::splat(0.4) };
         let crates = crate::PropDesc::new(shape, Vec3::new(24.0, level + 0.4, 8.0), 60.0);
-        sim.add_prop(RigidId(0), &crates).unwrap();
-        let height = |sim: &crate::Simulation| sim.props()[0].state.position.y as f32 - 0.4 - level;
+        sim.add_prop(&crates).unwrap();
+        let height = |sim: &crate::Simulation| sim.props()[0].now.position.y - 0.4 - level;
         let settle = |sim: &mut crate::Simulation| {
             for _ in 0..120 {
                 sim.step(&crate::TickActions::NEUTRAL);

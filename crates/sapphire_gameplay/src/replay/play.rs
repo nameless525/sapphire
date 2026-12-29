@@ -310,10 +310,8 @@ impl Player {
             return Err(PlayError::UnknownScenario { name: name.to_owned(), known: names.join(", ") });
         };
         let start = RunStart { zone: replay.zone_start().cloned(), flags: replay.starting_flags().to_vec() };
-        // The file doesn't say what room there was for props. It's the scenario's, and in the tables' hash.
-        let config = SimConfig { max_props: scenario.config.max_props, ..replay.config() };
         let (mut sim, cast) = live
-            .start_from(scenario, config, &start)
+            .start_from(scenario, replay.config(), &start)
             .map_err(|source| PlayError::Setup { name: name.to_owned(), source })?;
         sim.start_with_flags(&start.flags)?;
         Ok((scenario, sim, cast))

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use sapphire_core::Name;
-use sapphire_cues::CueStats;
+use sapphire_cues::{CODE_CUES, CueStats};
 use sapphire_moves::{HIT_LANDED, MoveSetDocument};
 use sapphire_render::PostEffects;
 use support::Fight;
@@ -104,8 +104,6 @@ fn a_frame_of_two_steps_loses_nothing() {
     assert_eq!(one.cues.stats().sounds as usize, one.voices_started());
 }
 
-/// Every cue the recorded fights publish has a row, if only to say it fires nothing, so a new cue in the
-/// test moves shows up here rather than going quietly unheard.
 /// Every `.moves.ron` under `folder`.
 fn move_sets_in(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).expect("reads") {
@@ -151,6 +149,18 @@ fn every_cue_a_shipped_move_set_can_publish_has_a_row() {
     }
 }
 
+/// The cues no document names are the ones a reader of the documents can't find: each has its row too.
+#[test]
+fn every_cue_that_code_publishes_has_a_row() {
+    let table = sapphire_cues::default_table();
+    for (text, name) in CODE_CUES {
+        assert_eq!(Name::new(text), name, "`{text}` is what it's called");
+        assert!(table.rows().iter().any(|row| row.cue == text), "`{text}` has no row");
+    }
+}
+
+/// Every cue the recorded fights publish has a row, if only to say it fires nothing, so a new cue in the
+/// test moves shows up here rather than going quietly unheard.
 #[test]
 fn every_cue_the_recordings_publish_has_a_row() {
     for name in

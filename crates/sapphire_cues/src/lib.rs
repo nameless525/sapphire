@@ -146,4 +146,4 @@ pub use sapphire_assets::cue_table::{
     CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, FlashRank,
     MAX_ROW_EFFECTS, MAX_ROW_SOUNDS, Rumble, ScreenCenter, ScreenFire, ShakeFire, Side,
 };
-pub use table::default_table;
+pub use table::{CODE_CUES, default_table};

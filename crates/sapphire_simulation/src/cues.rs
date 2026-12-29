@@ -4,6 +4,9 @@
 //! effects, sound, shake, rumble and P3's post presets, which is how the simulation stays headless. It
 //! holds one step's events: read it after each [`crate::Simulation::step`], as an app running two
 //! steps a frame does twice.
+//!
+//! Most cues are named by a move's document or an enemy's. The ones that code names are listed in one place, with
+//! what presentation fires itself: `sapphire_cues::CODE_CUES`.
 
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;

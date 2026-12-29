@@ -1,7 +1,26 @@
 //! The shipped cue table: `default_cues.ron` beside this crate's manifest, compiled in like the presets it names.
 //! The table's document is `sapphire_assets::cue_table`'s.
 
-use crate::CueTable;
+use sapphire_core::Name;
+use sapphire_gameplay::{DEFEATED, PARTY_DEFEATED, PARTY_SWAP, PERFECT_DODGE, POISE_BROKEN};
+use sapphire_moves::HIT_LANDED;
+
+use crate::{CueTable, DODGE_WINDOW, NAMED_PHASE, ULTIMATE_LAND};
+
+/// Every cue that code publishes or fires, which no document has to name: what a hit says by default and what it leads
+/// to, a perfect dodge, a party's swap and fall, and what [`CueMarks`](crate::CueMarks) fires. Beside each its text,
+/// which a [`Name`] doesn't keep. A new one gets a row here and one in the cue table, if only to say it plays nothing.
+pub const CODE_CUES: [(&str, Name); 9] = [
+    ("hit_landed", HIT_LANDED),
+    ("poise_broken", POISE_BROKEN),
+    ("defeated", DEFEATED),
+    ("perfect_dodge", PERFECT_DODGE),
+    ("party_swap", PARTY_SWAP),
+    ("party_defeated", PARTY_DEFEATED),
+    (DODGE_WINDOW, Name::new(DODGE_WINDOW)),
+    (NAMED_PHASE, Name::new(NAMED_PHASE)),
+    (ULTIMATE_LAND, Name::new(ULTIMATE_LAND)),
+];
 
 /// The shipped table (`default_cues.ron` beside this crate's manifest), compiled in like the presets it names.
 const DEFAULT_TABLE: &str = include_str!("../default_cues.ron");

@@ -300,5 +300,6 @@ What to know when resolving:
 
 - **`cargo xtask bundle` reports a minimum OS that doesn't match Info.plist.** The deployment targets in `.cargo/config.toml` (macOS 14.0, iOS 17.0) and `platform/{macos,ios}/Info.plist` have drifted apart. Change them together, then run `cargo clean -p sdl3-sys`, since SDL doesn't rebuild on its own.
 - **SDL for Android still targets the old API level or NDK.** Run `cargo clean -p sdl3-sys --target aarch64-linux-android`.
+- **A package fails because `sdl3-src` fuses.** SDL was built before its flags changed, and doesn't rebuild for them. Run `cargo clean -p sdl3-sys --profile shipping` (for a phone, with its `--target`).
 - **`cargo xtask run --platform android` says the AVD is locked.** An emulator for `sapphire_api36` is starting, or still running without reaching adb. If none is running, delete the lock file the message names.
 - **The macOS window logs `skipping frames reason=Occluded`.** The window isn't visible, perhaps on another Space. The loop idles at 30 Hz until it is.

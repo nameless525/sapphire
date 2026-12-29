@@ -60,7 +60,8 @@ pub enum Target {
 }
 
 impl Target {
-    const ALL: [Self; 6] = [Self::Ios, Self::IosSim, Self::Android, Self::MacOs, Self::Windows, Self::Linux];
+    pub(super) const ALL: [Self; 6] =
+        [Self::Ios, Self::IosSim, Self::Android, Self::MacOs, Self::Windows, Self::Linux];
 
     pub fn name(self) -> &'static str {
         match self {

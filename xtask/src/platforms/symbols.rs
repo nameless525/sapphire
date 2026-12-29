@@ -103,6 +103,9 @@ fn triple(target: Target) -> String {
 /// the player's machine: `+crt-static` for rustc, which cc-rs follows with `/MT`, and
 /// [`STATIC_CRT_TOOLCHAIN`] for CMake's builds (SDL's), whose runtime CMake chooses by its own variable.
 /// Only shipping builds do: a dev build, the tools and CI's tests keep the DLL's runtime.
+///
+/// macOS' keeps Clang from fusing C's arithmetic, which `.cargo/config.toml` says for every other AArch64 target:
+/// there it would also reach the libvorbis that made the committed sounds, and move their bytes.
 pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String, OsString)>> {
     let mut env: Vec<(String, OsString)> = match target {
         Target::Ios | Target::IosSim | Target::MacOs => {
@@ -149,6 +152,12 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
     let config: toml::Table = toml::from_str(include_str!("../../../.cargo/config.toml"))?;
     for compiler in ["CFLAGS", "CXXFLAGS"] {
         let key = format!("{compiler}_{lower}");
+        let unfused = lower == "aarch64_apple_darwin" && compiler == "CFLAGS";
+        let cflags: Vec<String> = unfused
+            .then(|| "-ffp-contract=off".to_owned())
+            .into_iter()
+            .chain(cflags.iter().cloned())
+            .collect();
         let flags = compiler_flags(std::env::var_os(&key), config["env"].get(&key), &cflags)?;
         env.push((key, flags));
     }
@@ -393,6 +402,27 @@ mod tests {
         assert!(first(Target::Windows).starts_with("CARGO_TARGET_"), "{}", first(Target::Windows));
     }
 
+    /// Every AArch64 package's C and C++ is built unfused, whichever of the two places says so. MSVC doesn't fuse
+    /// unless asked, and x86-64 has nothing to fuse with.
+    #[test]
+    fn no_shipping_build_fuses_c() {
+        for target in Target::ALL {
+            let triple = triple(target);
+            if !triple.starts_with("aarch64") || target == Target::Windows {
+                continue;
+            }
+            let env = link_env(target, &[]).unwrap();
+            for compiler in ["CFLAGS", "CXXFLAGS"] {
+                let key = format!("{compiler}_{}", triple.replace('-', "_"));
+                let flags = &env.iter().find(|(name, _)| *name == key).expect("it's given").1;
+                assert!(flags.to_str().unwrap().contains("-ffp-contract=off"), "{key}={}", flags.display());
+            }
+        }
+        // A Mac's tools, which make the committed sounds, aren't told: there the C would move their bytes.
+        let config: toml::Table = toml::from_str(include_str!("../../../.cargo/config.toml")).unwrap();
+        assert!(config["env"].get("CFLAGS_aarch64_apple_darwin").is_none());
+    }
+
     /// Each target's own variables carry the remaps, so `.cargo/config.toml`'s flags for it still apply.
     /// MSVC, which has no `-ffile-prefix-map`, trims the directories from `__FILE__` instead.
     #[test]
@@ -410,8 +440,9 @@ mod tests {
         assert_eq!(
             get("CXXFLAGS_aarch64_linux_android"),
             Some(
-                "-ffile-prefix-map=/work/engine=/sapphire -fdebug-prefix-map=/work/engine=/sapphire \
-                 -ffile-prefix-map=/u/ana/.cargo=/cargo -fdebug-prefix-map=/u/ana/.cargo=/cargo"
+                "-ffp-contract=off -ffile-prefix-map=/work/engine=/sapphire \
+                 -fdebug-prefix-map=/work/engine=/sapphire -ffile-prefix-map=/u/ana/.cargo=/cargo \
+                 -fdebug-prefix-map=/u/ana/.cargo=/cargo"
             )
         );
         let ios = link_env(Target::IosSim, &remaps).unwrap();

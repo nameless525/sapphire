@@ -508,6 +508,15 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// Asks `groups` for each body in ID order, all but the rigid ones, and changes what it belongs to and what it may
+    /// touch to the answer. It's handed those it has.
+    pub fn regroup_bodies(&mut self, mut groups: impl FnMut(BodyId, CollisionGroups) -> CollisionGroups) {
+        for (slot, body) in self.bodies.iter_mut().enumerate() {
+            body.groups = groups(body.id, body.groups);
+            self.body_index.include(slot, body.groups);
+        }
+    }
+
     /// Moves a body without sweeping: a teleport, or a hurtbox following its table.
     pub fn set_body_pose(&mut self, id: BodyId, pose: Pose) -> Result<(), WorldError> {
         if !pose.is_valid() {

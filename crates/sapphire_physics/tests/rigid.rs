@@ -1096,6 +1096,30 @@ fn a_velocity_said_goes_with_the_last_prop() {
     }
 }
 
+/// Each body is asked for in order, the rigid ones aren't, and what's answered is what queries go by.
+#[test]
+fn every_body_changes_its_groups_at_once() {
+    let mut world = on_the_slab();
+    let hurtbox = BodyDesc { id: BodyId(1 << 31), ..walker(Vec3::X * 5.0) };
+    world.add_body(hurtbox).unwrap();
+    add_player(&mut world, Vec3::ZERO);
+    world.add_rigid(RigidId(0), &a_crate(Vec3::new(9.0, 0.5, 0.0))).unwrap();
+    let only_hurtboxes = CollisionGroups::new(Group::Hurtbox.mask(), GroupMask::NONE);
+    let mut asked = Vec::new();
+    world.regroup_bodies(|id, groups| {
+        asked.push(id);
+        if id == PLAYER { groups } else { only_hurtboxes }
+    });
+    assert_eq!(asked, [PLAYER, hurtbox.id]);
+    assert_eq!(world.body_groups(PLAYER), Some(walker(Vec3::ZERO).groups));
+    assert_eq!(world.body_groups(hurtbox.id), Some(only_hurtboxes));
+    let down = |x: f32, groups| {
+        world.cast_ray(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 4.9, &QueryFilter::new(groups)).is_some()
+    };
+    assert!(down(5.0, Group::Hurtbox.mask()) && !down(5.0, Group::Character.mask()));
+    assert!(down(0.0, Group::Character.mask()));
+}
+
 #[test]
 fn a_step_that_drops_contacts_says_so() {
     let limits = RigidLimits { bodies: 64, pairs: 64, contacts: 8, characters: 0 };

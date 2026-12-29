@@ -65,7 +65,7 @@ Sound = { kind = 9, file = "crates/sapphire_assets/src/sound.rs", constant = "So
 Cue = { kind = 10, file = "crates/sapphire_assets/src/cue.rs", constant = "Cue::VERSION", pin = 4, tag = 4 }
 MoveSet = { kind = 11, file = "crates/sapphire_moves/src/set.rs", constant = "MoveSet::VERSION", pin = 12, tag = 12, next = [{ version = 13, package = "CB1" }] }
 AnimGraph = { kind = 12, file = "crates/sapphire_pose_formats/src/graph/v2/program.rs", constant = "GraphProgram::VERSION", pin = 8, pin_file = "crates/sapphire_assets/src/graph/v2/program.rs", tag = 8, next = [{ version = 9, package = "AK0" }] }
-Zone = { kind = 13, file = "crates/sapphire_zone/src/cooked.rs", constant = "Zone::VERSION", pin = 29, tag = 33, next = [{ version = 34, package = "D3" }, { version = 35, package = "I9" }] }
+Zone = { kind = 13, file = "crates/sapphire_zone/src/cooked.rs", constant = "Zone::VERSION", pin = 29, tag = 33, next = [{ version = 34, package = "D3", written = true }, { version = 35, package = "I9" }] }
 Strings = { kind = 14, file = "crates/sapphire_strings/src/table.rs", constant = "StringTable::VERSION", pin = 1, tag = 1, next = [{ version = 3, package = "UX6" }] }
 Font = { kind = 15, file = "crates/sapphire_assets/src/font.rs", constant = "Font::VERSION", pin = 2, tag = 2 }
 FontChains = { kind = 16, file = "crates/sapphire_assets/src/font.rs", constant = "FontChains::VERSION", pin = 2, tag = 2 }
@@ -96,7 +96,7 @@ Ragdoll = { kind = 40, file = "crates/sapphire_assets/src/ragdoll.rs", constant 
 Shelter = { kind = 41, file = "crates/sapphire_zone/src/shelter.rs", constant = "ShelterTile::VERSION", pin = 1, tag = 1 }
 Ambience = { kind = 42, file = "crates/sapphire_zone/src/ambience.rs", constant = "Ambience::VERSION", pin = 1, tag = 1 }
 # The rest of docs/m7-handoff.md's table: documents, packs, the link, replays and saves.
-"Zone document" = { file = "crates/sapphire_zone/src/document.rs", constant = "ZoneDocument::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "D3" }] }
+"Zone document" = { file = "crates/sapphire_zone/src/document.rs", constant = "ZoneDocument::VERSION", pin = 2, tag = 2, next = [{ version = 3, package = "D3", written = true }] }
 "Zone's simulation half" = { file = "crates/sapphire_zone/src/cooked.rs", constant = "ZoneSimulation::VERSION", pin = 5, tag = 5 }
 "Foliage document" = { file = "crates/sapphire_zone/src/foliage.rs", constant = "FoliageDocument::VERSION", pin = 2, tag = 5 }
 "Terrain tile file" = { file = "crates/sapphire_zone/src/terrain/tile.rs", constant = "FILE_VERSION", pin = 1, tag = 1 }

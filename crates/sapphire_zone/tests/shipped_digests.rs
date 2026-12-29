@@ -10,7 +10,9 @@
 use std::path::Path;
 
 use sapphire_serialize::AssetId;
-use sapphire_zone::{CookedAtmosphere, CookedWaterSurface, Zone, ZoneDocument, ZonePresentation};
+use sapphire_zone::{
+    CookedAtmosphere, CookedWaterSurface, PropKind, Zone, ZoneDocument, ZoneError, ZonePresentation,
+};
 
 /// Each shipped zone's stem and its digest.
 const SHIPPED: [(&str, u64); 8] = [
@@ -29,7 +31,13 @@ fn digest(stem: &str) -> u64 {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../content/zones/{stem}/{stem}.zone.ron"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let document = ZoneDocument::from_ron(&text).unwrap_or_else(|error| panic!("{stem}: {error}"));
-    let mut simulation = document.simulation().unwrap_or_else(|error| panic!("{stem}: {error}"));
+    let folder = path.parent().expect("a zone's document is in a folder");
+    let kinds: Result<Vec<PropKind>, ZoneError> = (document.prop_kinds().into_iter())
+        .map(|kind| PropKind::from_ron(&std::fs::read_to_string(folder.join(kind)).expect(kind)))
+        .collect();
+    let (mut simulation, props) = kinds
+        .and_then(|kinds| document.simulation_with(&kinds))
+        .unwrap_or_else(|error| panic!("{stem}: {error}"));
     // The pack an exit leads into is the cook's to name, from the zone it leads to.
     for exit in &mut simulation.exits {
         exit.pack = "a_pack".to_owned();
@@ -88,6 +96,7 @@ fn digest(stem: &str) -> u64 {
             far: Vec::new(),
             froxels: None,
             far_trees: None,
+            props,
         },
     };
     let bytes = zone.to_cooked().expect("writes");

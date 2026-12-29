@@ -3129,6 +3129,7 @@ pub fn cook(
     let geometry = ZoneGeometry {
         meshes,
         instances,
+        prop_kinds: Vec::new(),
         day,
         rigs,
         weather,

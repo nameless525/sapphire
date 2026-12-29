@@ -176,7 +176,7 @@ impl Grove {
             (name: "turf", albedo: "0f011a9e-0000-4000-8000-0000000000d3", normal: "0f011a9e-0000-4000-8000-0000000000d4", tiling: 4.0)]))"#;
         write("hills.terrainlayers.ron", LAYERS, layers.as_bytes());
         let zone = format!(
-            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), terrain: Some("{TERRAIN}"), foliage: Some("{FOLIAGE_ID}"), colliders: Some("{COLLIDERS}")))"#
+            r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (grid: (cell_size: 32.0), terrain: Some("{TERRAIN}"), foliage: Some("{FOLIAGE_ID}"), colliders: Some("{COLLIDERS}")))"#
         );
         write("grove.zone.ron", ZONE, zone.as_bytes());
         grove
@@ -284,7 +284,7 @@ impl Grove {
             format!(r#"instances: [(id: "rock", mesh: "{mesh}", at: ({x:?}, {y:?}, {z:?}))],"#)
         });
         let document = sapphire_zone::ZoneDocument::from_ron(&format!(
-            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (
+            r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (
                 grid: (cell_size: 32.0),
                 spawners: [(name: "start", position: (1.0, 0.0, 1.0), spawns: "player")],
                 {instances}

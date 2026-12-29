@@ -2,7 +2,7 @@
 // picks to be tested on (M6 T9a). Nothing cooks it.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [(id: "post", prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", at: (0.0, 0.0, 0.0))],

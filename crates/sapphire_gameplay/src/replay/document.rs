@@ -1132,6 +1132,7 @@ fn archive(
             far: Vec::new(),
             froxels: None,
             far_trees: None,
+            props: Vec::new(),
         },
     };
     Ok(zone.to_cooked()?)

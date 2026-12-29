@@ -13,7 +13,7 @@
 // 16 m a terrace 1.2 m up with the boss on it. Walls and rows close each place, so what's walkable is what's meant.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 32.0),
         placements: [

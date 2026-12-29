@@ -15,7 +15,7 @@ pub const EDGE: f32 = 10.0;
 
 /// A zone with a navmesh (over colliders no document here holds: the stand-in reads none), of two spawners (the
 /// first walking a patrol), a checkpoint and the patrol, every one on the stand-in's.
-pub const ZONE: &str = r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (
+pub const ZONE: &str = r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (
     grid: (cell_size: 16.0),
     colliders: Some("3b0f5c1e-8d2a-4e7b-9c6f-1a2b3c4d5e6f"),
     navigation: Some((min: (-16.0, -16.0), max: (32.0, 16.0))),

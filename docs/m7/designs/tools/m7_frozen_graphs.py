@@ -26,6 +26,9 @@ BEFORE = "b206e6a8224d7e9626198c03c6186cf7083da19759e9f219b81a1ca2f62f1ce7"
 AFTER = "be02071ab76ca8b4d14b121379f6745230dbd1772b0144b0e33896e84f24e642"
 PATCH = "205d50fa90613d929168868ea950fa2f2d4b35337e7817f497fb6c1a4cd7a593"
 SCRIPT = "2c9df1df7a5880e10ed3d29c6ecd1f9b7d7ca4b34daaf4b9b53bebefd31348b8"
+# The same session at v0.3.0: 381c0cffa moved the pose types to their own crate, which changed the
+# file's `use` lines and nothing else.
+FIXED_SCRIPT = "f8e2839d8b4324eb31b75a2c3d2400a06828ea1f28b1fdc48a5005a38614cb6a"
 TREE = "b80cba5a952c60ca3f7c68defe48ec98975bad52"
 RECORD = "d047d772ec668c321ed0602a22624a21ab159b62dbc97b21cf158dc2d95f8d61"
 
@@ -72,6 +75,11 @@ def check_fixed_source(source_text, pin):
             f"release-divergent .state().to_string() still present at {pin}")
 
 
+def check_session(script, tree, pin, *, expect_fixed=False):
+    known = (SCRIPT, FIXED_SCRIPT) if expect_fixed else (SCRIPT,)
+    require(sha256(script).hexdigest() in known and tree == TREE, f"session or inputs changed at {pin}")
+
+
 def check(repo, pins, *, expect_fixed=False):
     require(pins, "no engine revisions supplied")
     rows = records()
@@ -88,7 +96,7 @@ def check(repo, pins, *, expect_fixed=False):
             check_fixed_source(source_text, pin)
         else:
             require(sha256(source).hexdigest() == BEFORE, f"test changed at {pin}")
-        require(sha256(script).hexdigest() == SCRIPT and tree == TREE, f"session or inputs changed at {pin}")
+        check_session(script, tree, pin, expect_fixed=expect_fixed)
         check_sources(source_text, script.decode("utf-8"), rows)
     if expect_fixed:
         print(f"A5c fix already landed on all {len(pins)} revisions. Seven v1 digest pairs preserved. "

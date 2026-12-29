@@ -225,7 +225,7 @@ Run `python3 -ISB designs/tools/m7_soak_window.py` for the [8/30/4 schedule](m7-
 
 **Five-owner comparisons.** Run the same command with `--five-owner`, `--price-interfaces` or `--positive` to reproduce the three earlier models below. Add `--json` for 500 assignments in half-days. The default within each comparison keeps assignments on their original owners. Use `--cross-trained` to test reassignments. Reproduce the independent checks with `python3 -ISB designs/tools/test_m7_soak_window.py`. These comparisons leave the active schedule unchanged.
 
-Days count from the assumed external M6 handoff and include D0. The handoff remains unverified. D0 still needs the pinned v0.3.0 release evidence and `m6_0_3_0_contract.lock`. Each arrow shows the last required engineering input finishing under the existing order and the trial order. Q joins the registered S44.Q and S47.Q providers. R joins S47.R and S86.R including the S47.R rerun, live NW2 and NW4, NW0 and ST8.
+Days count from the assumed external M6 handoff and include D0. This comparison can't verify the handoff: [`verify-m6-handoff`](m7-plan.md#m6-handoff) does. Each arrow shows the last required engineering input finishing under the existing order and the trial order. Q joins the registered S44.Q and S47.Q providers. R joins S47.R and S86.R including the S47.R rerun, live NW2 and NW4, NW0 and ST8.
 
 | Interface accounting | Q inputs | Q receipt | R inputs | R receipt | Elapsed | Earlier / later assignments | Largest delay |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |

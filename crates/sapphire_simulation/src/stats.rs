@@ -42,7 +42,8 @@ pub struct SimStats {
     pub allocations: u64,
     /// Steps that found their thread's floating-point state changed, by a library say, and put the default in
     /// its place while they ran ([`sapphire_math::float_state`]). Anything but 0 means something in this
-    /// process spoils it.
+    /// process spoils it. Steps alone are counted: a thread spoiled only while a run was set up or a document
+    /// read, where the default is held as well, leaves this at 0.
     pub float_state_resets: u64,
     /// The state the latest of those found.
     pub float_state_found: Option<FloatState>,

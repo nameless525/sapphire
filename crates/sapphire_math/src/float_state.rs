@@ -7,7 +7,8 @@
 //! threads can (an audio plug-in, a driver, a capture tool, a shared object built with `-ffast-math`, whose
 //! start-up code turns subnormals off), and if it leaves it changed, every sum after it may differ in its last
 //! bits, without a word. [`DefaultFloats`] puts the default back for as long as it lives. Whatever gives the
-//! simulation its numbers holds one: its step, a run's set-up, and the building of a collision world.
+//! simulation its numbers holds one: the reading of a document, a run's set-up, a zone's load, the building of a
+//! collision world, what changes the world between steps, and the step.
 //!
 //! # What it doesn't set
 //!
@@ -47,9 +48,12 @@ impl FloatState {
     ///
     /// # Safety
     ///
-    /// Rust assumes the default state, and promises nothing of float code compiled for it and run in another.
-    /// So whatever `run` computes with floats before it takes a [`DefaultFloats`] must be something the caller
-    /// can bear to be wrong.
+    /// There's no way to call this that Rust calls sound. It assumes the default state everywhere, and its page
+    /// for `_mm_setcsr` says that changing how sums round, or whether subnormals count, is undefined behaviour at
+    /// once, even if it's put back with no float touched in between. A block of assembly must put the register
+    /// back before it ends, and this one's whole purpose is not to. In practice it does what a careless library
+    /// does, and sums come out otherwise, which is what a test wants of it. It's for tests alone, round calls that
+    /// aren't inlined, whose sums the caller can bear to be wrong until something holds a [`DefaultFloats`].
     #[doc(hidden)]
     pub unsafe fn spoil_while<R>(self, run: impl FnOnce() -> R) -> R {
         let _back = PutBack(arch::read());
@@ -72,9 +76,13 @@ impl fmt::Debug for FloatState {
 /// It reads the register once, and writes it only if it has to: a thread that's as it should be pays for the
 /// read and a comparison.
 ///
-/// Hold it round work that reads its numbers from memory and leaves its results there, as a simulation's step
-/// does. The compiler takes the state never to change, so it may carry a sum between two locals past either end
-/// of this, into the state outside; what's loaded after it's taken, and stored before it drops, it can't.
+/// Hold it round calls that aren't inlined and that write what they work out to memory, as a simulation's step
+/// does to its world, and never round a few sums in one function. The compiler takes the state never to change, so
+/// it may carry a sum it can see past either end of this, into the state outside. That a sum's numbers are loaded
+/// in between is no help: nothing can write behind a shared reference, so it may load them sooner too.
+///
+/// Drop them in the reverse of the order they were taken, as locals do. One dropped before another taken after it
+/// puts its spoiled state back under that one.
 ///
 /// ```
 /// use sapphire_math::float_state::{DefaultFloats, FloatState};
@@ -143,7 +151,8 @@ mod arch {
         u64::from(register)
     }
 
-    /// Not `nomem`, so the compiler moves no load or store past it, nor the sums on what they load.
+    /// Not `nomem`, so the compiler moves nothing past it that writes memory this might read. Sums it can see, and
+    /// what they load from behind a shared reference, it may ([`DefaultFloats`](super::DefaultFloats)).
     ///
     /// # Safety
     ///
@@ -178,7 +187,8 @@ mod arch {
         register
     }
 
-    /// Not `nomem`, so the compiler moves no load or store past it, nor the sums on what they load.
+    /// Not `nomem`, so the compiler moves nothing past it that writes memory this might read. Sums it can see, and
+    /// what they load from behind a shared reference, it may ([`DefaultFloats`](super::DefaultFloats)).
     ///
     /// # Safety
     ///

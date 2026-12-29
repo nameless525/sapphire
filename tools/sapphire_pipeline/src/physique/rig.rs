@@ -488,6 +488,12 @@ pub(crate) mod tests {
 
     /// A skeleton of `points` (metres) under a root, each joint turned some way of its own, and its map.
     pub(crate) fn skeleton(points: &[(HumanBone, DVec3)]) -> (AlignedVec, Vec<(HumanBone, usize)>) {
+        let (joints, bones) = joints(points);
+        (Skeleton::new(&joints).to_cooked().expect("cooks"), bones)
+    }
+
+    /// [`skeleton`]'s joints before their cook.
+    pub(crate) fn joints(points: &[(HumanBone, DVec3)]) -> (Vec<Joint>, Vec<(HumanBone, usize)>) {
         // Parents before children.
         let mut points = points.to_vec();
         points.sort_by_key(|&(bone, _)| {
@@ -517,7 +523,7 @@ pub(crate) mod tests {
             frames.push(Frame { position: at, rotation: turn });
             bones.push((bone, joints.len() - 1));
         }
-        (Skeleton::new(&joints).to_cooked().expect("cooks"), bones)
+        (joints, bones)
     }
 
     /// The plan's points with the optional bones `flags` names, in metres.

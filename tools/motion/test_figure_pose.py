@@ -30,6 +30,17 @@ CLOSE = {
     'backstep': (range(20, 25), 95.0, 105.0),
     'vault': (range(29, 35), 100.0, 148.0),
 }
+# The clips whose weapon's path hits, or falls with the blow, by figure: the path's name, how far along the
+# weapon it runs, and how far a frame between two ticks may draw the grip and the aim from it.
+STRUCK = {
+    'lancer': (('thrust', 'sweep', 'vault'), ('spear', 1.25), 0.05, 15),
+}
+
+
+def struck():
+    for name, rest in STRUCK.items():
+        module = importlib.import_module(name)
+        yield (name, module, fp.Rig(fp.REPO / 'content/combat' / name / f'{name}.glb'), *rest)
 
 
 class FigureClipTests(unittest.TestCase):
@@ -73,19 +84,25 @@ class FigureClipTests(unittest.TestCase):
                     self.assertLess(abs(turned), turn, where)
 
     def test_hands_turned_on_the_shaft_leave_the_weapon_and_its_path(self):
-        import lancer
-        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
-        for clip in lancer.CLIPS:
+        for figure in struck():
+            with self.subTest(figure[0]):
+                self.hands_leave_the_weapon(*figure)
+
+    def hands_leave_the_weapon(self, name, module, rig, clips, path, *_):
+        for clip in module.CLIPS:
             still = fp.Clip(clip.name, '', clip.ticks, [
                 {field: value for field, value in key.items() if not field.startswith(('twist', 'slant'))}
                 for key in clip.keys], step=clip.step)
             turned, straight = fp.sample(rig, clip), fp.sample(rig, still)
-            text = fp.ron('lancer.py', clip, turned)
+            text = fp.ron(f'{name}.py', clip, turned)
             self.assertEqual(text.count('joints: {"handslot.r": ('), len(turned))
-            self.assertNotIn('joints', fp.ron('lancer.py', still, straight))
-            if clip.name in ('thrust', 'sweep', 'vault'):
-                self.assertTrue(fp.same_pose(fp.motion(clip, turned, ('spear', 1.25)),
-                                             fp.motion(still, straight, ('spear', 1.25))), clip.name)
+            self.assertNotIn('joints', fp.ron(f'{name}.py', still, straight))
+            if clip.name in clips:
+                # A round weapon's `face` turns what's drawn about its shaft, never the path.
+                rolled = fp.Clip(clip.name, '', clip.ticks, [
+                    {field: value for field, value in key.items() if field != 'face'} for key in still.keys], step=clip.step)
+                self.assertTrue(fp.same_pose(fp.motion(clip, turned, path),
+                                             fp.motion(rolled, fp.sample(rig, rolled), path)), clip.name)
             for (tick, key, a, miss), (_, _, b, straight_miss) in zip(turned, straight):
                 weapon = fp.qmul(a.rot['RightHand'], fp.slot_turn(a, key))
                 where = f'{clip.name} tick {tick}'
@@ -94,11 +111,14 @@ class FigureClipTests(unittest.TestCase):
                 if max(miss, straight_miss) < 1e-6:
                     self.assertLess(fp.length(fp.sub(a.slot('Right')[0], b.slot('Right')[0])), 1e-6, where)
 
-    def test_the_attacks_draw_the_spear_near_its_path_between_ticks(self):
-        import lancer
-        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
-        for clip in lancer.CLIPS:
-            if clip.name not in ('thrust', 'sweep', 'vault'):
+    def test_the_attacks_draw_the_weapon_near_its_path_between_ticks(self):
+        for figure in struck():
+            with self.subTest(figure[0]):
+                self.attacks_draw_near(*figure)
+
+    def attacks_draw_near(self, _name, module, rig, clips, _weapon, off, aside):
+        for clip in module.CLIPS:
+            if clip.name not in clips:
                 continue
             samples, keys = fp.sample(rig, clip), fp.keys_of(rig, clip.keys)
             self.assertEqual([tick for tick, _, _, _ in samples], list(range(clip.ticks + 1)))
@@ -113,9 +133,9 @@ class FigureClipTests(unittest.TestCase):
                 wanted = fp.at_tick(keys, tick + 0.5)
                 there, _ = fp.solve(rig, wanted)
                 where = f'{clip.name} tick {tick}.5'
-                self.assertLess(fp.length(fp.sub(place, there.slot('Right')[0])), 0.05, where)
+                self.assertLess(fp.length(fp.sub(place, there.slot('Right')[0])), off, where)
                 aim = fp.qrot(weapon, fp.Z)
-                self.assertLess(angle_between(aim, fp.norm(wanted['aim'])), 15, where)
+                self.assertLess(angle_between(aim, fp.norm(wanted['aim'])), aside, where)
 
     def test_the_search_strains_less_and_keeps_the_elbow_out_of_the_body(self):
         import lancer
@@ -210,6 +230,24 @@ class FigureClipTests(unittest.TestCase):
                 self.assertGreater(max(steps), quickest)
             for a, b in ((0, 24), (6, 12)):
                 self.assertLess(fp.length(fp.sub(places[a], places[b])), 1e-6)
+
+    def test_a_grasp_longer_than_the_way_to_the_next_key_ends_with_it(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        keys = fp.keys_of(rig, [lancer.at(0, lancer.STANCE, grasp=10), lancer.at(4, hold=None, reach=(0.36, 1.0, 0.16))])
+        places = [fp.solve(rig, fp.at_tick(keys, tick))[0].pos['LeftHand'] for tick in range(5)]
+        steps = [fp.length(fp.sub(b, a)) for a, b in zip(places, places[1:])]
+        self.assertLess(steps[3], steps[1])
+
+    def test_a_key_off_the_path_leads_the_pose_alone(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        grip = (-0.3, 1.2, 0.3)
+        for path in (True, False):
+            clip = fp.Clip('test', '', 20, [lancer.at(0, lancer.STANCE), lancer.at(10, grip=grip, path=path), lancer.at(20)])
+            samples = fp.sample(rig, clip)
+            self.assertEqual(dict((tick, key) for tick, key, _, _ in samples)[10]['grip'], grip)
+            self.assertEqual('(at: 10,' in fp.motion(clip, samples, ('spear', 1.25)).split('paths')[1], path)
 
 
 if __name__ == '__main__':

@@ -176,6 +176,10 @@ DEFAULTS = {
     # with a slant has a twist too.
     'slant': 0.0,
     'slant_l': 0.0,
+    # What a turn on the shaft is measured from, and what the weapon's top is drawn toward, if not `roll`. For
+    # a round weapon whose aim passes by its `roll` on the way: that turns the whole weapon over in a tick, and
+    # a hand that kept to it would go with it.
+    'face': None,
     'elbow': (-0.4, -1.0, -0.4),
     # The left hand: on the weapon this far from the right's slot, or free at `reach` in model space.
     'hold': None,
@@ -184,7 +188,7 @@ DEFAULTS = {
     'grasp': 0,
     'elbow_l': (0.4, -1.0, -0.4),
 }
-VECTORS = {'aim', 'roll', 'elbow', 'elbow_l'}
+VECTORS = {'aim', 'roll', 'face', 'elbow', 'elbow_l'}
 
 
 def keys_of(rig, keys):
@@ -194,7 +198,7 @@ def keys_of(rig, keys):
     before['left_foot'] = (rest['LeftFoot'][0], rest['LeftFoot'][2], 0.0, 0.0, 0.0)
     before['right_foot'] = (rest['RightFoot'][0], rest['RightFoot'][2], 0.0, 0.0, 0.0)
     for index, key in enumerate(keys):
-        unknown = set(key) - set(DEFAULTS) - {'tick', 'dense'}
+        unknown = set(key) - set(DEFAULTS) - {'tick', 'dense', 'path'}
         if unknown:
             raise ValueError(f'key {index}: {sorted(unknown)}')
         now = dict(before)
@@ -216,7 +220,7 @@ def blend(a, b, share):
     out = {}
     for field, value in a.items():
         other = b[field]
-        if field in ('ease', 'tick', 'dense'):
+        if field in ('ease', 'tick', 'dense', 'path'):
             out[field] = value
         elif value is None or other is None:
             if field == 'hold':
@@ -251,8 +255,10 @@ def at_tick(keys, tick):
             if key['hold'] is None and a['hold'] is not b['hold']:
                 # Between a key that holds the weapon and one that doesn't.
                 shaft, since = (b['hold'], b['tick'] - tick) if a['hold'] is None else (a['hold'], tick - a['tick'])
-                if since < b['grasp']:
-                    key['leaves'] = (shaft, weight('Smooth', since / b['grasp']))
+                # All the way there by the key at the other end, however near it is.
+                grasp = min(b['grasp'], b['tick'] - a['tick'])
+                if since < grasp:
+                    key['leaves'] = (shaft, weight('Smooth', since / grasp))
             return key
     return dict(keys[-1])
 
@@ -279,17 +285,17 @@ def solve(rig, key):
         pose.set_world(side + 'Foot', turn(pitch, facing, 0))
         pose.set_world(side + 'Toes', turn(0, facing, 0))
     if key['grip'] is not None:
-        miss = max(miss, hold(pose, 'Right', key['grip'], key['aim'], key['roll'], key['elbow'], key['twist'],
+        miss = max(miss, hold(pose, 'Right', key['grip'], key['aim'], top(key), key['elbow'], key['twist'],
                               key['slant']))
         if key['hold'] is not None:
-            miss = max(miss, hold(pose, 'Left', left_grip(pose, key), key['aim'], key['roll'], key['elbow_l'],
+            miss = max(miss, hold(pose, 'Left', left_grip(pose, key), key['aim'], top(key), key['elbow_l'],
                                   key['twist_l'], key['slant_l']))
     if key['reach'] is not None and key['hold'] is None:
         elbow, fallback = key['elbow_l'], qrot(pose.rot['Chest'], (0, -.8, -.4))
         if 'leaves' in key:
             shaft, share = key['leaves']
             grip = left_grip(pose, dict(key, hold=shaft))
-            hold(pose, 'Left', grip, key['aim'], key['roll'], elbow, key['twist_l'], key['slant_l'])
+            hold(pose, 'Left', grip, key['aim'], top(key), elbow, key['twist_l'], key['slant_l'])
             place, hand = pose.pos['LeftHand'], pose.rot['LeftHand']
             pose.chain('Arm', 'Left', place, elbow, fallback)
             turned = slerp(qmul(qinv(pose.rot['LeftLowerArm']), hand), QI, share)
@@ -305,6 +311,11 @@ def solve(rig, key):
             miss = max(miss, pose.chain('Arm', 'Left', key['reach'], elbow, fallback))
             pose.set_world('LeftHand', pose.rot['LeftLowerArm'])
     return pose, miss
+
+
+def top(key):
+    """What the weapon's top is drawn toward, and a hand's turn on its shaft measured from."""
+    return key['roll'] if key['face'] is None else key['face']
 
 
 def left_grip(pose, key):
@@ -394,7 +405,7 @@ def grips_at(rig, key, side):
         for swing in range(-60, 181, 10):
             turned = math.radians(swing)
             pole = add(mul(down, math.cos(turned)), mul(outward, math.sin(turned)))
-            miss = hold(pose, side, point, key['aim'], key['roll'], pole, float(twist), slant)
+            miss = hold(pose, side, point, key['aim'], top(key), pole, float(twist), slant)
             elbow, hand = pose.pos[side + 'LowerArm'], pose.pos[side + 'Hand']
             if miss > .01 or elbow[1] > max(shoulder[1], point[1]) - .02:
                 continue
@@ -479,10 +490,13 @@ class Clip:
         self.name, self.description, self.ticks, self.keys, self.step = name, description, ticks, keys, step
 
 
-def authored_ticks(clip):
-    """Keys shared by the clip and weapon path, including every tick of a dense span."""
+def authored_ticks(clip, path=False):
+    """Keys shared by the clip and weapon path, including every tick of a dense span. A key with `path=False`,
+    which only leads the pose between two blows, is the clip's alone."""
     ticks = set()
     for key in clip.keys:
+        if path and not key.get('path', True):
+            continue
         start, span = key['tick'], key.get('dense', 0)
         if not 0 <= start <= clip.ticks:
             raise ValueError(f'{clip.name}: key at {start} outside 0..{clip.ticks}')
@@ -558,8 +572,8 @@ def euler_text(rotation):
 
 def slot_turn(pose, key):
     """The right hand's slot turned back by what its hand turns on the shaft, so the weapon stays as the key
-    has it: along `aim`, its top toward `roll`."""
-    return qnorm(qmul(qinv(pose.rot['RightHand']), grip_rotation(key['aim'], key['roll'])))
+    has it: along `aim`, its top toward `roll`, or `face` if it has one."""
+    return qnorm(qmul(qinv(pose.rot['RightHand']), grip_rotation(key['aim'], top(key))))
 
 
 def ron(tool, clip, samples):
@@ -618,7 +632,7 @@ def motion(clip, samples, weapon):
     and how far along the weapon from the slot its middle is; the path's +Y runs along the weapon, and
     its top faces `roll` however the hand turns the shaft."""
     name, along = weapon
-    ticks = authored_ticks(clip)
+    ticks = authored_ticks(clip, path=True)
     ticks.add(samples[-1][0])
     root, path, last, held = [], [], None, None
     for tick, key, pose, _ in samples:

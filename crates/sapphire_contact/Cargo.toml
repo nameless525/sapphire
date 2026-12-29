@@ -1,0 +1,19 @@
+[package]
+name = "sapphire_contact"
+description = "Contacts between posed characters, props and the world as plain data and rules: the contact record, a group's active set with its weight ramps, the group's clock and the pose buffer its solvers share. No solver, no ECS, no rendering."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+sapphire_math.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The allocation test's counting allocator.
+sapphire_core.workspace = true
+
+[lints]
+workspace = true

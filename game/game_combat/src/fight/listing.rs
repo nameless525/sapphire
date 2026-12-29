@@ -263,7 +263,7 @@ impl FightShow {
         }
         for (index, fighter) in roster.iter().enumerate() {
             let entity = arena.entity(index);
-            if matches!(fighter.plays, Plays::Graph(_))
+            if matches!(fighter.plays, Plays::Graph(_) | Plays::Solved)
                 && let Some(listed) = list.of_mut(entity)
                 && let Ok((_, mut driver, _, figure, ..)) = graph_players.get_mut(world, entity)
             {
@@ -271,8 +271,6 @@ impl FightShow {
                 listed.springs = driver.spring_turn(&view, &listed.root, &figure, key);
             }
         }
-        // The simulation's own pair ask for their springs' turn as they pose, by the body they're about to show.
-        self.spring_view = Some(view);
         stats.time = started.elapsed();
         self.posing_stats = stats;
     }

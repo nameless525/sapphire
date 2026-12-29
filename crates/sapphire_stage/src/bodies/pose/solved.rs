@@ -9,10 +9,10 @@ use sapphire_math::{Affine3A, Mat4};
 use sapphire_time::SUBTICKS_PER_TICK;
 
 use crate::anim_graph::ClipTable;
-use crate::animate::{SpringKey, SpringView};
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::graph::GraphDriver;
+use crate::bodies::list::Listed;
 use crate::bodies::read::Outcome;
 
 /// A render consumer of an authoritative simulation body.
@@ -151,15 +151,9 @@ impl FixedBodyRenderer {
         assert_eq!(versions, self.character_versions, "fixed body rig binding changed");
     }
 
-    /// Shows the body read for this frame, standing at `root`, with its springs over it.
-    pub fn publish(
-        &mut self,
-        driver: &mut GraphDriver,
-        drawn: &mut Drawn<'_>,
-        root: Mat4,
-        view: &SpringView,
-        key: SpringKey,
-    ) -> Outcome {
+    /// Shows the body read for this frame as it's `listed`, with its springs over it.
+    pub fn publish(&mut self, driver: &mut GraphDriver, drawn: &mut Drawn<'_>, listed: &Listed) -> Outcome {
+        let Listed { root, springs, .. } = *listed;
         assert!(self.ready, "presenting requires a body read");
         driver.grounded = self.sample.grounded();
         let span = self.sample.span().expect("read a stamped body");
@@ -191,9 +185,6 @@ impl FixedBodyRenderer {
         self.last_pose = pose_key;
         self.last_eyes = eyes;
         let ticks = self.impact_release.map_or_else(|| body_now, |(_, ticks)| ticks);
-        // Judged by the body as presented this frame, which is solved already.
-        let figure = if pose_moved { driver.render_figure() } else { *drawn.figure };
-        let springs = driver.spring_turn(view, &root, &figure, key);
         let grounded = self.sample.grounded();
         let input = FinishInput {
             pose: if pose_moved { PoseChange::Whole } else { PoseChange::None },

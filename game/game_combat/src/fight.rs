@@ -82,7 +82,7 @@ use crate::playable::{self, PartyKinds};
 #[cfg(feature = "dev")]
 use sapphire_gameplay::replay::document_file_name;
 use sapphire_stage::anim_graph::ClipTable;
-use sapphire_stage::animate::{SpringKey, SpringRole, SpringView};
+use sapphire_stage::animate::{SpringKey, SpringRole};
 use sapphire_stage::audio::{CueSounds, Heard, Said};
 use sapphire_stage::bodies::{Finished, FixedBodyRenderer, GraphDriver};
 use sapphire_stage::content::{Content, GraphKey};
@@ -614,11 +614,9 @@ pub struct FightShow {
     draws_latest: bool,
     /// Made once: a query made each frame would allocate.
     graph_players: Option<GraphPlayers>,
-    /// What poses each fighter this frame, by its place in the roster ([`listing`]), what listing them came to, and
-    /// what decides whose springs run.
+    /// What poses each fighter this frame, by its place in the roster ([`listing`]), and what listing them came to.
     roster: Vec<listing::Fighter>,
     posing_stats: AnimStats,
-    spring_view: Option<SpringView>,
     /// The sound of a cut-in stood as this frame was posed, to play once it's read.
     cutin_sound: Option<AssetId>,
     /// The frame's fighters as it poses them, and their work, kept empty between frames so a frame's lists

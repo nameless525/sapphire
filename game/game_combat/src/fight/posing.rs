@@ -17,16 +17,14 @@
 use sapphire_anim::{FootContact, Mouth, evaluate_all, reuse_list};
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::MoveLibrary;
-use sapphire_math::Mat4;
 use sapphire_stage::anim_graph::ClipTable;
-use sapphire_stage::animate::{SpringKey, SpringView};
-use sapphire_stage::bodies::{Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation, Outcome};
+use sapphire_stage::bodies::{Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation, Listed, Outcome};
 use sapphire_stage::ragdolls::RagdollDriver;
 use sapphire_stage::scene::Scene;
 use sapphire_time::Stopwatch;
 
 use super::listing::{Fighter, Plays, names};
-use super::{FightShow, KindAssets, spring_key};
+use super::{FightShow, KindAssets};
 use crate::arena::FighterKind;
 use crate::{faces, timeline};
 
@@ -53,9 +51,7 @@ pub(super) enum FighterJob<'f> {
         renderer: &'f mut FixedBodyRenderer,
         driver: Mut<'f, GraphDriver>,
         drawn: Drawn<'f>,
-        root: Mat4,
-        view: &'f SpringView,
-        key: SpringKey,
+        listed: Listed,
         made: Outcome,
     },
 }
@@ -77,8 +73,8 @@ impl FighterJob<'_> {
     fn run(&mut self) {
         match self {
             Self::Graph { evaluation, clips, .. } => evaluation.run(clips),
-            Self::Fixed { renderer, driver, drawn, root, view, key, made, .. } => {
-                *made = renderer.publish(driver, drawn, *root, view, *key);
+            Self::Fixed { renderer, driver, drawn, listed, made, .. } => {
+                *made = renderer.publish(driver, drawn, listed);
             }
         }
     }
@@ -104,7 +100,6 @@ impl FightShow {
         let Self {
             arena: Some(arena),
             graph_players: Some(graph_players),
-            spring_view: Some(view),
             timeline_generation,
             dialogue_faces,
             held_face,
@@ -121,7 +116,7 @@ impl FightShow {
         else {
             return;
         };
-        let (arena, view) = (&mut **arena, &*view);
+        let arena = &mut **arena;
         let (generation, held_ticks, kinds) = (*timeline_generation, *held_ticks, &assets.kinds);
         let mut stats = std::mem::take(posing_stats);
 
@@ -192,9 +187,7 @@ impl FightShow {
                             renderer: &mut fixed.renderer,
                             driver,
                             drawn,
-                            root: listed.root,
-                            view,
-                            key: spring_key(index, kind),
+                            listed: *listed,
                             made: Outcome::default(),
                         });
                     }

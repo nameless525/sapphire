@@ -414,7 +414,7 @@ game_flow = [
     "sapphire_world",
 ]
 game_app = [
-    "game_combat", "game_flow", "game_ui", "sapphire_core", "sapphire_crash", "sapphire_jobs", "sapphire_patch",
+    "game_combat", "game_flow", "game_ui", "sapphire_core", "sapphire_jobs", "sapphire_patch",
     "sapphire_platform", "sapphire_render", "sapphire_rhi", "sapphire_save", "sapphire_stage", "sapphire_time",
 ]
 sapphire_sandbox = [
@@ -443,11 +443,11 @@ sapphire_pipeline = [
 sapphire_editor = [
     "game_combat", "game_ui", "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_colliders",
     "sapphire_controls", "sapphire_core", "sapphire_document", "sapphire_editor_script", "sapphire_gameplay",
-    "sapphire_input", "sapphire_jobs", "sapphire_livelink", "sapphire_look", "sapphire_math", "sapphire_moves",
-    "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_platform", "sapphire_reflect",
-    "sapphire_render", "sapphire_rhi", "sapphire_sequencer", "sapphire_serialize", "sapphire_stage",
-    "sapphire_time", "sapphire_timeline", "sapphire_tod", "sapphire_ui", "sapphire_vfx", "sapphire_world",
-    "sapphire_zone",
+    "sapphire_input", "sapphire_jobs", "sapphire_livelink", "sapphire_look", "sapphire_math",
+    "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_platform",
+    "sapphire_reflect", "sapphire_render", "sapphire_rhi", "sapphire_script", "sapphire_sequencer",
+    "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_timeline", "sapphire_tod",
+    "sapphire_ui", "sapphire_vfx", "sapphire_world", "sapphire_zone",
 ]
 
 # The longest a file may be without its tests, in steps of 250 lines, so that two changes in flight seldom both

@@ -6,9 +6,9 @@
 //! - **Spring bones** run beside the pose as they do under a clip (`--springs`), after the graph has finished
 //!   it, and start over when the player reports a teleport.
 //! - **Levels** (M5 C1, [`crate::anim_levels`]): whoever poses a crowd decides each character's level
-//!   ([`GraphDriver::level_mut`]) before it builds the frame's [`GraphEvaluation`](super::GraphEvaluation): the
-//!   level a character was last posed at says whether its springs run, and the caller rests its IK by it
-//!   (`IkDriver::set_resting`). A character no one thins is posed at full, as before.
+//!   ([`GraphDriver::level_mut`]) as it lists them. The level it's listed at says whether its springs run
+//!   ([`GraphDriver::spring_turn`]), and the caller rests its IK by it (`IkDriver::set_resting`). A character no
+//!   one thins is posed at full, as before.
 //! - **A graph's replacement** arrives from hot reload or live link through
 //!   [`Scene::follow_content`](crate::scene::Scene::follow_content), and takes effect at the next state's
 //!   start ([`GraphPlayer::replace`]).
@@ -27,10 +27,10 @@ use sapphire_math::{Affine3A, Mat4};
 
 use super::drawn::RenderPose;
 use super::finish::BodyParts;
-use super::list::SpringTurn;
+use super::list::{Listed, SpringTurn};
 use super::pose::FixedBodyRenderer;
 use crate::anim_graph::ClipTable;
-use crate::anim_levels::LevelState;
+use crate::anim_levels::{AnimPace, LevelState};
 use crate::animate::{SpringKey, SpringView};
 use crate::ik::IkDriver;
 use crate::lookdev::FigureJoints;
@@ -258,7 +258,7 @@ impl GraphDriver {
 
     /// This driver, simulating `springs` beside its pose.
     #[must_use]
-    pub(crate) fn with_springs(self, springs: Option<SpringBones>) -> Self {
+    pub fn with_springs(self, springs: Option<SpringBones>) -> Self {
         Self { springs, ..self }
     }
 
@@ -414,17 +414,18 @@ impl GraphDriver {
         self.teleports
     }
 
-    /// What its springs do this frame where `view` sees it, standing at `root`: see [`SpringView::turn`].
+    /// What its springs do this frame where `view` sees it, posed as it's `listed`: see [`SpringView::turn`].
     pub fn spring_turn(
         &mut self,
         view: &SpringView,
-        root: &Mat4,
+        listed: &Listed,
         figure: &Figure,
         key: SpringKey,
     ) -> SpringTurn {
-        let level = self.level.current().springs;
-        let springs = self.springs.as_mut();
-        springs.map_or(SpringTurn::REST, |springs| view.turn(springs, root, figure, key, level))
+        let (Some(springs), AnimPace::Update(level)) = (&mut self.springs, listed.pace) else {
+            return SpringTurn::REST;
+        };
+        view.turn(springs, &listed.root, figure, key, level.springs)
     }
 
     /// Whether it has springs, which a frame enters in its rotation ([`SpringView::enter`]).

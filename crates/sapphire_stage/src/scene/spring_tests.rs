@@ -16,6 +16,7 @@ use sapphire_render::MeshHandle;
 use sapphire_time::ScaleSource;
 
 use super::*;
+use crate::anim_levels::AnimPace;
 use crate::bodies::{ClipPlayer, RenderPose};
 use crate::lookdev::FigureJoints;
 use crate::orbit::OrbitCamera;
@@ -550,6 +551,42 @@ fn the_weathers_audio_hears_the_air_at_the_listener() {
     scene.set_wind(Wind::CALM);
     tick(&mut scene, held);
     assert_eq!((scene.weather_audio().wind_speed, scene.weather_audio().gust), (0.0, 0.0));
+}
+
+/// A clip's character that something paces with others is posed when the list says so, whatever its pass made of it:
+/// held, nothing of it moves and nothing's counted, and it's sampled again as soon as it's let go, on a clock that
+/// has stopped meanwhile too.
+#[test]
+fn a_clip_is_posed_at_the_pace_on_the_list() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let clip = Clip::read(&bytes).expect("a valid clip");
+    let mut scene = stage(true);
+    let mut frame = |steps: u32, pace: Option<AnimPace>| {
+        (0..steps).for_each(|_| scene.step());
+        scene.pose_frame(
+            &mut (),
+            |scene, (), list| {
+                scene.list_own(list, Some((clip, 0)), false, 1.0);
+                if let Some(pace) = pace {
+                    list.set_pace(scene.character, pace);
+                }
+            },
+            |scene, (), listed| scene.pose_own(listed, Some(clip), None),
+            |scene, (), frame| scene.count_own(frame),
+        );
+        let stats = scene.anim_stats();
+        (
+            scene.world().get::<RenderPose>(scene.character).expect("drawn").clone(),
+            stats.evaluated,
+            stats.springs,
+        )
+    };
+    let held = Some(AnimPace::Hold { off_screen: false });
+    let (before, ..) = frame(10, None);
+    let (during, evaluated, springs) = frame(10, held);
+    assert!(during == before && (evaluated, springs) == (0, 0));
+    let (after, evaluated, _) = frame(0, None);
+    assert!(after != before && evaluated == 1, "let go on a clock that stands still");
 }
 
 /// A show says where it stands the stage's own character, which the stage has listed for its clip. The clip keeps its

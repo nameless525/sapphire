@@ -24,6 +24,7 @@
 //! Nothing here reads or writes what the simulation reads: a level only decides when presentation poses
 //! a character, never what the simulation steps or when.
 
+use sapphire_anim::AnimStats;
 use sapphire_math::{Frustum, Mat4, Sphere, Vec3};
 use sapphire_render::CameraData;
 use sapphire_render::quality::TierId;
@@ -176,6 +177,23 @@ pub enum AnimPace {
 
 impl AnimPace {
     pub const FULL: Self = Self::Update(AnimLevel::FULL);
+
+    /// Counts into `stats` whether it was thinned, held and off screen.
+    pub fn count_in(self, stats: &mut AnimStats) {
+        match self {
+            Self::Update(level) => stats.thinned += u32::from(level.is_thinned()),
+            Self::Hold { off_screen } => {
+                stats.held += 1;
+                stats.thinned += 1;
+                stats.off_screen += u32::from(off_screen);
+            }
+        }
+    }
+
+    /// Whether it's posed this frame.
+    pub fn updates(self) -> bool {
+        matches!(self, Self::Update(_))
+    }
 
     /// Whether it's posed on every frame, as a character with no levels is.
     pub fn every_frame(self) -> bool {

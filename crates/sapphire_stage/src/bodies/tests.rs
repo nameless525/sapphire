@@ -139,8 +139,9 @@ fn a_pose_finished_later_draws_what_one_finished_at_once_does() {
         let turn = SpringTurn { run: true, floor: false, wind: Vec3::new(0.5, 0.0, 0.0) };
         let posing = |world: &mut World, query: &mut QueryState<Everyone>, entity, whole: bool| {
             let (driver, render, figure, rig) = query.get_mut(world, entity).expect("spawned");
-            let listed = Listed { springs: turn, ..Listed::standing(entity, root) };
-            let mut job = GraphEvaluation::new(driver, Drawn::new(render, figure, rig), input, &listed);
+            let listed = Listed::standing(entity, root);
+            let mut job = GraphEvaluation::new(driver, Drawn::new(render, figure, rig), input, &listed)
+                .with_springs(turn);
             if whole {
                 job.run(&table);
                 return None;

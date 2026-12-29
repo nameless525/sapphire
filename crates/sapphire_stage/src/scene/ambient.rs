@@ -1126,7 +1126,7 @@ impl Scene {
 
         let query = crowd.query.get_or_insert_with(|| world.query());
         let mut stats = AnimStats::default();
-        let (mut in_view, mut bands, mut springs) = (0, [0u32; 3], 0);
+        let mut springs = 0;
         for (entity, person, mut driver, _, figure, _, mut transform) in query.iter_mut(world) {
             let Ok(at) = crowd.shown.binary_search_by_key(&person.index, |&(index, _)| index) else {
                 continue;
@@ -1141,24 +1141,11 @@ impl Scene {
             let clock = LevelClock { tick: ticks.max(0.0) as u64, place: person.index, cut: !person.posed };
             listed.pace = levels.pace(driver.level_mut(), root, &figure, clock);
             springs += u32::from(driver.has_springs());
-            if !matches!(listed.pace, AnimPace::Hold { off_screen: true }) {
-                in_view += 1;
-                bands[usize::from(driver.level_mut().band()).min(2)] += 1;
-            }
-            match listed.pace {
-                AnimPace::Update(level) => stats.thinned += u32::from(level.is_thinned()),
-                AnimPace::Hold { off_screen } => {
-                    stats.held += 1;
-                    stats.thinned += 1;
-                    stats.off_screen += u32::from(off_screen);
-                }
-            }
             list.add(listed);
         }
         stats.time = started.elapsed();
         crowd.anim = stats;
-        crowd.stats.in_view = in_view;
-        (crowd.stats.middle_band, crowd.stats.far_band, crowd.stats.springs) = (bands[1], bands[2], springs);
+        crowd.stats.springs = springs;
     }
 
     /// Poses whoever of the crowd [`Self::list_ambient`] found due this frame.
@@ -1183,8 +1170,14 @@ impl Scene {
         gathered.sort_unstable_by_key(|person| person.index);
 
         let mut work: Vec<AmbientJob<'_>> = reuse_list(std::mem::take(&mut crowd.jobs));
-        for Gathered { index, entity, mut person, driver, drawn } in gathered.drain(..) {
+        let (mut in_view, mut bands) = (0, [0u32; 3]);
+        for Gathered { index, entity, mut person, mut driver, drawn } in gathered.drain(..) {
             let Some(listed) = everyone.of(entity) else { continue };
+            listed.pace.count_in(&mut crowd.anim);
+            if listed.pace != (AnimPace::Hold { off_screen: true }) {
+                in_view += 1;
+                bands[usize::from(driver.level_mut().band()).min(2)] += 1;
+            }
             let AnimPace::Update(level) = listed.pace else { continue };
             let Ok(at) = crowd.shown.binary_search_by_key(&index, |&(index, _)| index) else { continue };
             let (who, place) = (&crowd.people[index as usize], crowd.places[at]);
@@ -1215,6 +1208,7 @@ impl Scene {
             let evaluation = GraphEvaluation::new(driver, drawn, input, listed);
             work.push(AmbientJob { entity, evaluation, first, clips: table });
         }
+        (crowd.stats.in_view, crowd.stats.middle_band, crowd.stats.far_band) = (in_view, bands[1], bands[2]);
         let stats = &mut crowd.anim;
         if jobs_on && work.len() >= JOBS_FROM {
             stats.jobs = u32::try_from(evaluate_all(&mut work, AmbientJob::run)).unwrap_or(u32::MAX);

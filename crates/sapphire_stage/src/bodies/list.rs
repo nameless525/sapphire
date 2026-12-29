@@ -22,10 +22,9 @@ pub struct Listed {
     pub entity: Entity,
     /// Where it stands this frame, whether or not it's posed.
     pub root: Mat4,
-    /// Whether it's posed this frame, and at what level.
+    /// Whether it's posed this frame, and at what level. The one place that says so: whatever is to pace characters
+    /// together changes it here, before anything has acted on it.
     pub pace: AnimPace,
-    /// What its springs do, once its pass has asked for it.
-    pub springs: SpringTurn,
     /// What its frame did, once it's posed. Read from a [`Finished`](super::Finished) frame, as its pose is.
     pub(super) outcome: Outcome,
 }
@@ -34,13 +33,7 @@ impl Listed {
     /// `entity` standing at `root`, holding the pose it has until its pass says more of it.
     #[must_use]
     pub fn standing(entity: Entity, root: Mat4) -> Self {
-        Self {
-            entity,
-            root,
-            pace: AnimPace::Hold { off_screen: false },
-            springs: SpringTurn::REST,
-            outcome: Outcome::default(),
-        }
+        Self { entity, root, pace: AnimPace::Hold { off_screen: false }, outcome: Outcome::default() }
     }
 
     /// Draws it where it stands, by its own `transform`: touched only when it moved, since extraction watches it.
@@ -49,8 +42,8 @@ impl Listed {
     }
 }
 
-/// What a character's springs do in one frame. Asked once for each character
-/// ([`SpringView::turn`](crate::animate::SpringView::turn)), since asking takes its place in the frame's rotation.
+/// What a character's springs do in one frame. Asked once for each character, as its pass is about to pose it at
+/// the pace it's listed at ([`SpringView::turn`](crate::animate::SpringView::turn)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpringTurn {
     /// Whether they run.
@@ -100,14 +93,21 @@ impl List {
         }
     }
 
+    /// Has `entity` posed at `pace` instead of the one it was listed at, for whoever paces characters together once
+    /// everyone's listed. Whoever isn't listed is left out.
+    pub fn set_pace(&mut self, entity: Entity, pace: AnimPace) {
+        if let Some(listed) = self.of_mut(entity) {
+            listed.pace = pace;
+        }
+    }
+
     /// `entity`'s line: `None` for whoever isn't in the frame.
     #[must_use]
     pub fn of(&self, entity: Entity) -> Option<&Listed> {
         self.0.iter().find(|listed| listed.entity == entity)
     }
 
-    /// `entity`'s line, for its own pass to say more of it.
-    pub fn of_mut(&mut self, entity: Entity) -> Option<&mut Listed> {
+    fn of_mut(&mut self, entity: Entity) -> Option<&mut Listed> {
         self.0.iter_mut().find(|listed| listed.entity == entity)
     }
 }

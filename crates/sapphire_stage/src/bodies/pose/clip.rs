@@ -13,7 +13,7 @@ use sapphire_time::Stopwatch;
 use crate::bodies::clip::ClipPlayer;
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
-use crate::bodies::list::Listed;
+use crate::bodies::list::{Listed, SpringTurn};
 use crate::bodies::read::Outcome;
 use crate::extract::RenderTransform;
 use crate::ragdolls::RagdollSlots;
@@ -28,6 +28,7 @@ pub(crate) struct ClipEvaluation<'a> {
     position: Option<f32>,
     /// The time this frame draws on the entity's clock, in ticks.
     ticks: f64,
+    springs: SpringTurn,
     /// How its ragdoll steps, and the stage's ragdolls against the tier's cap (M6 A10).
     ragdoll_quality: RagdollQuality,
     ragdoll_slots: &'a mut RagdollSlots,
@@ -40,10 +41,10 @@ impl<'a> ClipEvaluation<'a> {
         drawn: Drawn<'a>,
         transform: Mut<'a, RenderTransform>,
         listed: Listed,
-        (position, ticks): (Option<f32>, f64),
+        (position, ticks, springs): (Option<f32>, f64, SpringTurn),
         (ragdoll_quality, ragdoll_slots): (RagdollQuality, &'a mut RagdollSlots),
     ) -> Self {
-        Self { player, drawn, transform, listed, position, ticks, ragdoll_quality, ragdoll_slots }
+        Self { player, drawn, transform, listed, position, ticks, springs, ragdoll_quality, ragdoll_slots }
     }
 
     /// Samples `clip`, or steps the ragdoll that holds the pose instead, and finishes the frame
@@ -93,7 +94,7 @@ impl<'a> ClipEvaluation<'a> {
             }
         }
         // On the ground its IK's feet stand on, while they show at all (M5 C2).
-        let springs = self.listed.springs;
+        let springs = self.springs;
         let on_ground = springs.floor && player.ik.as_ref().is_some_and(|ik| ik.feet_weight() > 0.0);
         let input = FinishInput {
             pose,

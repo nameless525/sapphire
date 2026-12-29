@@ -12,7 +12,7 @@ use crate::anim_graph::ClipTable;
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::graph::GraphDriver;
-use crate::bodies::list::Listed;
+use crate::bodies::list::{Listed, SpringTurn};
 use crate::bodies::read::Outcome;
 
 /// A render consumer of an authoritative simulation body.
@@ -151,9 +151,15 @@ impl FixedBodyRenderer {
         assert_eq!(versions, self.character_versions, "fixed body rig binding changed");
     }
 
-    /// Shows the body read for this frame as it's `listed`, with its springs over it.
-    pub fn publish(&mut self, driver: &mut GraphDriver, drawn: &mut Drawn<'_>, listed: &Listed) -> Outcome {
-        let Listed { root, springs, .. } = *listed;
+    /// Shows the body read for this frame where it's `listed`, with its `springs` over it.
+    pub fn publish(
+        &mut self,
+        driver: &mut GraphDriver,
+        drawn: &mut Drawn<'_>,
+        listed: &Listed,
+        springs: SpringTurn,
+    ) -> Outcome {
+        let root = listed.root;
         assert!(self.ready, "presenting requires a body read");
         driver.grounded = self.sample.grounded();
         let span = self.sample.span().expect("read a stamped body");

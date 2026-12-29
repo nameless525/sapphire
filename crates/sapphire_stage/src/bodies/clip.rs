@@ -328,6 +328,11 @@ impl ClipPlayer {
         springs.map_or(SpringTurn::REST, |springs| view.turn(springs, root, figure, key, true))
     }
 
+    /// It isn't drawing what [`Self::next_position`] last gave after all, so the next frame samples the clip.
+    pub(crate) fn hold(&mut self) {
+        self.drawn = None;
+    }
+
     /// Whether its springs, on their `turn`, have anything to do at `ticks` on a frame whose pose didn't move.
     pub(crate) fn springs_due(&mut self, ticks: f64, root: &Mat4, turn: &SpringTurn) -> bool {
         let springs = self.springs.as_mut().filter(|_| turn.run);

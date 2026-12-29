@@ -30,8 +30,8 @@ impl FightShow {
         let mut rays = sapphire_physics::RayTally::default();
         for (index, fighter) in roster.iter().enumerate() {
             let entity = arena.entity(index);
-            let by_graph = matches!(fighter.plays, Plays::Graph(_));
-            if !by_graph && fighter.plays != Plays::Solved {
+            let by_graph = fighter.plays == Plays::Graph;
+            if !(by_graph || fighter.plays == Plays::Solved) || !frame.paced(entity) {
                 continue;
             }
             let (Some(player), Some(root)) = (frame.graph(world, entity), frame.root_of(entity)) else {

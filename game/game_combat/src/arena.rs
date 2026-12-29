@@ -1108,17 +1108,6 @@ struct StageFighter {
 }
 
 impl StageFighter {
-    /// Draws its blade in its hand, as its last pose has it, with the fighter standing at `root`.
-    fn hold_blade_at(&self, world: &mut World, root: Mat4) {
-        if let Some((blade, grip)) = self.blade
-            && let Some(mut transform) = world.get_mut::<RenderTransform>(blade)
-        {
-            transform.set_if_neq(RenderTransform(root * grip.at));
-        }
-    }
-}
-
-impl StageFighter {
     /// A warrior drawn by `parts`, at the origin until something stands it somewhere.
     fn of(parts: ArenaEnemy) -> Self {
         Self {
@@ -1130,6 +1119,15 @@ impl StageFighter {
             kind: FighterKind::Enemy(parts.kind),
             sizes: parts.sizes,
             surface: None,
+        }
+    }
+
+    /// Draws its blade in its hand, as its last pose has it, with the fighter standing at `root`.
+    fn hold_blade_at(&self, world: &mut World, root: Mat4) {
+        if let Some((blade, grip)) = self.blade
+            && let Some(mut transform) = world.get_mut::<RenderTransform>(blade)
+        {
+            transform.set_if_neq(RenderTransform(root * grip.at));
         }
     }
 }

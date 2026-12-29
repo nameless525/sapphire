@@ -62,6 +62,12 @@ impl Finished {
         Some(listed.root)
     }
 
+    /// Whether `entity` was to be posed at all, rather than to hold the pose it has.
+    #[must_use]
+    pub fn paced(&self, entity: Entity) -> bool {
+        self.0.of(entity).is_some_and(|listed| listed.pace.updates())
+    }
+
     /// Where `entity` stands: `None` for whoever wasn't in the frame.
     #[must_use]
     pub fn root_of(&self, entity: Entity) -> Option<Mat4> {

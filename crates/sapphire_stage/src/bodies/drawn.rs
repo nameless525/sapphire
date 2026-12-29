@@ -65,4 +65,10 @@ impl<'a> Drawn<'a> {
     ) -> Self {
         Self { render, figure, rig }
     }
+
+    /// Where its head and feet are, as last drawn until its frame is finished.
+    #[must_use]
+    pub fn figure(&self) -> &Figure {
+        &self.figure
+    }
 }

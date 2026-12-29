@@ -1,5 +1,9 @@
 //! Posing the fight's fighters each frame (M5 C1), as [`super::listing`] has listed them.
 //!
+//! - **The list is settled.** Everything that follows from how much of a fighter is posed is done here, off its
+//!   line's pace, and nothing of it while listing: the counts, the springs of one off screen put to rest, and
+//!   whose springs step. Everyone whose springs may step takes their place in the frame's rotation before anyone's
+//!   turn is asked, or who steps would hang on the roster's order.
 //! - **A retained list.** A frame gathers its fighters' components from the world into a list it keeps from
 //!   one frame to the next, empty ([`reuse_list`]), prepares each one's work on the frame's thread in the
 //!   roster's order (what reads the arena, the simulation and the timeline), runs the work, then notes what each
@@ -14,21 +18,28 @@
 //!   ([`GraphEvaluation::with_ragdoll`]), and its job steps only that ragdoll. After the jobs, a drop lost in the
 //!   air is counted and its fighter gets its graph back.
 
-use sapphire_anim::{FootContact, Mouth, evaluate_all, reuse_list};
+use sapphire_anim::{AnimStats, FootContact, GraphInput, Mouth, evaluate_all, reuse_list};
+use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::MoveLibrary;
+use sapphire_sequencer::CharacterCue;
 use sapphire_stage::anim_graph::ClipTable;
+use sapphire_stage::anim_levels::{AnimLevel, AnimPace};
+use sapphire_stage::animate::SpringView;
 use sapphire_stage::bodies::{
-    Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation, Listed, Outcome, Posing,
+    Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation, Listed, Outcome, Posing, SpringTurn,
 };
+use sapphire_stage::ik::IkDriver;
 use sapphire_stage::ragdolls::RagdollDriver;
 use sapphire_stage::scene::Scene;
 use sapphire_time::Stopwatch;
 
+use super::falls::Falls;
 use super::listing::{Fighter, Plays, names};
-use super::{FightShow, KindAssets};
-use crate::arena::FighterKind;
-use crate::{faces, timeline};
+use super::{FightShow, GraphPlayers, KindAssets, spring_key};
+use crate::arena::{ArenaActors, FighterKind};
+use crate::faces::{self, DialogueFaces, HeldFace};
+use crate::timeline;
 
 /// How many fighters a frame poses before it hands them to jobs: fewer cost less on the frame's own thread
 /// than handing them out, and allocate nothing at all.
@@ -43,6 +54,32 @@ pub(super) struct Gathered<'f> {
     drawn: Drawn<'f>,
 }
 
+/// Gathers the fighters of `arena` that play a graph into `gathered`, in the roster's order, each with the ragdoll
+/// it falls as.
+fn gather<'f>(
+    gathered: &mut Vec<Gathered<'f>>,
+    players: &'f mut GraphPlayers,
+    world: &'f mut World,
+    arena: &ArenaActors,
+    falls: &'f mut Falls,
+) {
+    for (entity, driver, render, figure, rig, ..) in players.iter_mut(world) {
+        if let Some(index) = arena.place_of_entity(entity) {
+            let drawn = Drawn::new(render, figure, rig);
+            gathered.push(Gathered { index, fall: None, driver, drawn });
+        }
+    }
+    gathered.sort_unstable_by_key(|fighter| fighter.index);
+    for (entity, fall) in falls.held() {
+        // A fighter without a graph leaves a gap in the sorted roster.
+        if let Some(index) = arena.place_of_entity(entity)
+            && let Ok(place) = gathered.binary_search_by_key(&index, |fighter| fighter.index)
+        {
+            gathered[place].fall = Some(fall);
+        }
+    }
+}
+
 /// What a fighter's job does this frame.
 pub(super) enum FighterJob<'f> {
     /// Its graph's frame, with its IK and springs.
@@ -54,6 +91,7 @@ pub(super) enum FighterJob<'f> {
         driver: Mut<'f, GraphDriver>,
         drawn: Drawn<'f>,
         listed: Listed,
+        springs: SpringTurn,
         made: Outcome,
     },
 }
@@ -75,11 +113,124 @@ impl FighterJob<'_> {
     fn run(&mut self) {
         match self {
             Self::Graph { evaluation, clips, .. } => evaluation.run(clips),
-            Self::Fixed { renderer, driver, drawn, listed, made, .. } => {
-                *made = renderer.publish(driver, drawn, listed);
+            Self::Fixed { renderer, driver, drawn, listed, springs, made, .. } => {
+                *made = renderer.publish(driver, drawn, listed, *springs);
             }
         }
     }
+}
+
+/// Counts one the list has at `pace`, whom `plays` would pose.
+fn count(stats: &mut AnimStats, plays: Plays, pace: AnimPace) {
+    match plays {
+        Plays::Nothing | Plays::Waits => {}
+        Plays::Holds => {
+            stats.characters += 1;
+            stats.held += 1;
+        }
+        Plays::Solved | Plays::Graph => {
+            stats.characters += 1;
+            pace.count_in(stats);
+        }
+    }
+}
+
+/// Acts on how much of each fighter the settled list has posed, before any is: see the [module docs](self).
+fn take_paces(
+    gathered: &mut [Gathered<'_>],
+    (arena, roster, everyone): (&ArenaActors, &[Fighter], &Posing),
+    view: &mut SpringView,
+    stats: &mut AnimStats,
+) {
+    for Gathered { index, driver, .. } in gathered {
+        let Some((fighter, listed)) = roster.get(*index).zip(everyone.of(arena.entity(*index))) else {
+            continue;
+        };
+        count(stats, fighter.plays, listed.pace);
+        let fits = fighter.plays != Plays::Nothing;
+        if fits && listed.pace == (AnimPace::Hold { off_screen: true }) {
+            driver.rest_off_screen();
+        }
+        // One whose mesh is changing keeps its place, though it takes no turn.
+        let steps = !fits || matches!(listed.pace, AnimPace::Update(level) if level.springs);
+        if steps && driver.has_springs() {
+            view.enter(spring_key(*index, arena.kind(*index)));
+        }
+    }
+}
+
+/// What the frame's faces show besides their poses.
+struct Faces<'a> {
+    dt: f32,
+    /// The run of the timeline whose cues these are.
+    generation: u32,
+    dialogue: &'a DialogueFaces,
+    /// The role speaking a voiced line, and its mouth.
+    mouth: Option<(Name, Mouth)>,
+    /// Photo mode's, on the player.
+    held: &'a mut HeldFace,
+}
+
+impl Faces<'_> {
+    /// Drives the face of the fighter at `index`: what its role's track says, a timeline's face before a
+    /// conversation's (M5 C5).
+    fn drive(
+        &mut self,
+        driver: &mut GraphDriver,
+        (arena, index): (&ArenaActors, usize),
+        cue: Option<&CharacterCue>,
+    ) {
+        let Some(face) = driver.face_mut() else { return };
+        let order = cue.and_then(|cue| cue.face).map(|face| faces::timeline_order(self.generation, face));
+        let said =
+            || self.dialogue.held().find(|&(role, _)| names(arena, role, index)).map(|(_, order)| order);
+        // Photo mode's expression over both, on the player alone (M6 W18).
+        if index == 0 {
+            faces::drive_held(face, self.dt, *self.held, order.or_else(said));
+            if matches!(self.held, HeldFace::Release) {
+                *self.held = HeldFace::None;
+            }
+        } else {
+            faces::drive(face, self.dt, order.or_else(said));
+        }
+        // The voiced line's role's mouth (M5 C6); every other's shut.
+        let speaking = self.mouth.filter(|&(role, _)| names(arena, role, index));
+        face.set_mouth(speaking.map_or(Mouth::CLOSED, |(_, mouth)| mouth));
+        // Its track's face curves at the playhead, over all that (M6 A23).
+        let curves = cue.iter().flat_map(|cue| cue.curves).flatten();
+        face.set_curves(curves.map(|curve| (curve.expression, curve.weight)));
+    }
+}
+
+/// Gives the IK of the fighter at `index` what its frame reaches for, at its `level`, playing `input`.
+fn aim_ik(
+    ik: &mut IkDriver,
+    (arena, index, alpha): (&ArenaActors, usize, f32),
+    level: AnimLevel,
+    input: &GraphInput,
+    cue: Option<&CharacterCue>,
+    moves: Option<&MoveLibrary>,
+) {
+    // Feet and look rest past the tier's band for them, and come back over their fades.
+    ik.set_resting(!level.ik);
+    // A track's look key over who it's fighting (M5 C5).
+    ik.set_look_target(cue.and_then(|cue| cue.look).or_else(|| arena.look_target(index, alpha)));
+    // Hands and feet on the face it climbs (M6 A16b).
+    ik.set_climb_face(arena.climb_face(index));
+    // Hands on a mantle's ledge or a grapple's anchor, wherever the move's warp took it (M6 A18).
+    ik.set_hands_on(arena.hands_aim(index));
+    // Read plants in the move's own root space so extra gameplay travel cannot turn a stationary shoe into a
+    // skating shoe.
+    let planted = input.locomotion.grounded && !input.defeated;
+    ik.set_foot_contact(match input.combat.filter(|_| planted) {
+        // Both fighters author heel and forefoot rolls. Pin the loaded sole landmark rather than the ankle between
+        // them.
+        None if planted => FootContact::RollingStance,
+        None => FootContact::Sole,
+        Some(combat) => moves
+            .and_then(|moves| arena.authored_foot_motion(index, combat.position, moves))
+            .map_or(FootContact::Sole, FootContact::Authored),
+    });
 }
 
 impl FightShow {
@@ -97,8 +248,9 @@ impl FightShow {
         profiling::scope!("animate fighters");
         let started = Stopwatch::start();
         let mouth = self.dialogue_faces.mouth(self.said);
-        let face_dt = std::mem::take(&mut self.face_dt);
+        let dt = std::mem::take(&mut self.face_dt);
         let (jobs_on, ragdoll_quality) = (scene.anim_jobs(), scene.ragdoll_quality());
+        let mut view = scene.spring_view();
         let Self {
             arena: Some(arena),
             graph_players: Some(graph_players),
@@ -119,26 +271,15 @@ impl FightShow {
             return;
         };
         let arena = &mut **arena;
-        let (generation, held_ticks, kinds) = (*timeline_generation, *held_ticks, &assets.kinds);
+        let (held_ticks, kinds) = (*held_ticks, &assets.kinds);
+        let mut faces =
+            Faces { dt, generation: *timeline_generation, dialogue: dialogue_faces, mouth, held: held_face };
         let mut stats = std::mem::take(posing_stats);
 
         let world = scene.world_mut();
         let mut gathered: Vec<Gathered<'_>> = reuse_list(std::mem::take(posing));
-        for (entity, driver, render, figure, rig, ..) in graph_players.iter_mut(world) {
-            if let Some(index) = arena.place_of_entity(entity) {
-                let drawn = Drawn::new(render, figure, rig);
-                gathered.push(Gathered { index, fall: None, driver, drawn });
-            }
-        }
-        gathered.sort_unstable_by_key(|fighter| fighter.index);
-        for (entity, fall) in falls.held() {
-            // A fighter without a graph leaves a gap in the sorted roster.
-            if let Some(index) = arena.place_of_entity(entity)
-                && let Ok(place) = gathered.binary_search_by_key(&index, |fighter| fighter.index)
-            {
-                gathered[place].fall = Some(fall);
-            }
-        }
+        gather(&mut gathered, graph_players, world, arena, falls);
+        take_paces(&mut gathered, (arena, roster, everyone), &mut view, &mut stats);
 
         let stick_released = arena
             .player_seen()
@@ -153,50 +294,36 @@ impl FightShow {
             };
             let kind = arena.kind(index);
             let clips = clips_of(kind, kinds, player, enemies);
-            // What its role's track says, a timeline's face before a conversation's (M5 C5).
-            if let Some(face) = driver.face_mut() {
-                let order = cue.and_then(|cue| cue.face).map(|face| faces::timeline_order(generation, face));
-                let said = || {
-                    dialogue_faces.held().find(|&(role, _)| names(arena, role, index)).map(|(_, order)| order)
-                };
-                // Photo mode's expression over both, on the player alone (M6 W18).
-                if index == 0 {
-                    faces::drive_held(face, face_dt, *held_face, order.or_else(said));
-                    if matches!(held_face, faces::HeldFace::Release) {
-                        *held_face = faces::HeldFace::None;
-                    }
-                } else {
-                    faces::drive(face, face_dt, order.or_else(said));
-                }
-                // The voiced line's role's mouth (M5 C6); every other's shut.
-                let speaking = mouth.filter(|&(role, _)| names(arena, role, index));
-                face.set_mouth(speaking.map_or(Mouth::CLOSED, |(_, mouth)| mouth));
-                // Its track's face curves at the playhead, over all that (M6 A23).
-                let curves = cue.iter().flat_map(|cue| cue.curves).flatten();
-                face.set_curves(curves.map(|curve| (curve.expression, curve.weight)));
-            }
+            faces.drive(&mut driver, (arena, index), cue.as_ref());
             // And its face clip, a clip block of its graph, over whatever the body plays (M6 A23).
             let face_clip = cue.and_then(|cue| cue.face_clip).map(|clip| (clip.clip, clip.seconds));
             if driver.set_face_clip(face_clip, clips).is_err() {
                 stats.face_clips_refused += 1;
             }
-            let level = match plays {
-                Plays::Nothing | Plays::Holds => continue,
+            let AnimPace::Update(level) = listed.pace else { continue };
+            let turn = |driver: &mut GraphDriver| {
+                driver.spring_turn(&view, listed, drawn.figure(), spring_key(index, kind))
+            };
+            match plays {
+                Plays::Nothing | Plays::Waits | Plays::Holds => continue,
                 Plays::Solved => {
                     if let Some(fixed) = fixed_slots.get_mut(index).and_then(Option::take) {
+                        let springs = turn(&mut driver);
                         work.push(FighterJob::Fixed {
                             index,
                             renderer: &mut fixed.renderer,
                             driver,
                             drawn,
                             listed: *listed,
+                            springs,
                             made: Outcome::default(),
                         });
                     }
                     continue;
                 }
-                Plays::Graph(level) => level,
-            };
+                Plays::Graph => {}
+            }
+            let springs = turn(&mut driver);
             let gather = index == 0 && stick_released && driver.has_ik();
             driver.request_grounded_gather(gather);
             // Levels decide when to pose. Sample on the same clock even across a promotion
@@ -216,35 +343,11 @@ impl FightShow {
                 input.combat = Some(combat);
             }
             if let Some(ik) = driver.ik_mut() {
-                // Feet and look rest past the tier's band for them, and come back over their fades.
-                ik.set_resting(!level.ik);
-                // A track's look key over who it's fighting (M5 C5).
-                ik.set_look_target(cue.and_then(|cue| cue.look).or_else(|| arena.look_target(index, alpha)));
-                // Hands and feet on the face it climbs (M6 A16b).
-                ik.set_climb_face(arena.climb_face(index));
-                // Hands on a mantle's ledge or a grapple's anchor, wherever the move's warp took it (M6 A18).
-                ik.set_hands_on(arena.hands_aim(index));
-                // Read plants in the move's own root space so extra gameplay travel
-                // cannot turn a stationary shoe into a skating shoe.
-                ik.set_foot_contact(if input.locomotion.grounded && !input.defeated {
-                    if input.combat.is_none() {
-                        // Both fighters author heel and forefoot rolls. Pin the
-                        // loaded sole landmark rather than the ankle between them.
-                        FootContact::RollingStance
-                    } else {
-                        moves
-                            .zip(input.combat)
-                            .and_then(|(moves, combat)| {
-                                arena.authored_foot_motion(index, combat.position, moves)
-                            })
-                            .map_or(FootContact::Sole, FootContact::Authored)
-                    }
-                } else {
-                    FootContact::Sole
-                });
+                aim_ik(ik, (arena, index, alpha), level, &input, cue.as_ref(), moves);
             }
-            let evaluation =
-                GraphEvaluation::new(driver, drawn, input, listed).with_ragdoll(fall, ragdoll_quality);
+            let evaluation = GraphEvaluation::new(driver, drawn, input, listed)
+                .with_springs(springs)
+                .with_ragdoll(fall, ragdoll_quality);
             work.push(FighterJob::Graph { index, evaluation, clips });
         }
 

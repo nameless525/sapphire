@@ -119,11 +119,17 @@ impl<'a> GraphEvaluation<'a> {
             input,
             root: listed.root,
             world_from_model: Affine3A::from_mat4(listed.root),
-            springs: listed.springs,
+            springs: SpringTurn::REST,
             ragdoll: None,
             ragdoll_quality: RagdollQuality::DESKTOP_HIGH,
             outcome: Outcome::default(),
         }
+    }
+
+    /// This frame, its springs on their `turn` ([`GraphDriver::spring_turn`]). Without one they rest.
+    #[must_use]
+    pub fn with_springs(self, turn: SpringTurn) -> Self {
+        Self { springs: turn, ..self }
     }
 
     /// This frame, `travel` run on a treadmill: drawn in place, with its springs feeling the distance.

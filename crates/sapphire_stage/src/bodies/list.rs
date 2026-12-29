@@ -83,11 +83,22 @@ impl List {
         self.0.is_empty()
     }
 
-    /// Lists a character. It has one line: listed again, the later one stands.
+    /// Lists a character, by the pass that poses it. Nobody has two: the first stands, since a second would drop
+    /// what the first said of it. A pass that only knows where a character is says so with [`Self::stand`].
     pub fn add(&mut self, listed: Listed) {
-        match self.of_mut(listed.entity) {
-            Some(line) => *line = listed,
-            None => self.0.push(listed),
+        let there = self.of(listed.entity);
+        debug_assert!(there.is_none(), "listed twice, as {there:?} and as {listed:?}");
+        if there.is_none() {
+            self.0.push(listed);
+        }
+    }
+
+    /// Says where `entity` stands, for whoever places a character that another pass may pose: its line keeps the
+    /// rest of what it says, and one who has none holds the pose it has, there.
+    pub fn stand(&mut self, entity: Entity, root: Mat4) {
+        match self.of_mut(entity) {
+            Some(listed) => listed.root = root,
+            None => self.0.push(Listed::standing(entity, root)),
         }
     }
 

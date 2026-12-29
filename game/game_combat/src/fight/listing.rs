@@ -94,12 +94,13 @@ fn read_body(
 }
 
 impl FightShow {
-    /// Lists where each fighter stands and nothing more, on a frame that poses none of them.
+    /// Lists where each fighter stands and nothing more, on a frame where the fight poses none of them. The stage's
+    /// own clip may still pose the one on field, and has listed it.
     pub(super) fn list_roots(&self, list: &mut List, alpha: f32) {
         let Some(arena) = &self.arena else { return };
         for index in 0..arena.fighter_count() {
             let root = root_of(arena, &self.fixed_fighters, index, alpha);
-            list.add(Listed::standing(arena.entity(index), root));
+            list.stand(arena.entity(index), root);
         }
     }
 
@@ -257,8 +258,10 @@ impl FightShow {
                     }
                 };
                 listed.root = root_of(arena, fixed_fighters, index, alpha);
+                list.add(listed);
+            } else {
+                list.stand(entity, listed.root);
             }
-            list.add(listed);
             roster.push(Fighter { plays, cue });
         }
         for (index, fighter) in roster.iter().enumerate() {

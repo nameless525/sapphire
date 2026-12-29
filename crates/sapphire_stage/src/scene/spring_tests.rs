@@ -551,3 +551,36 @@ fn the_weathers_audio_hears_the_air_at_the_listener() {
     tick(&mut scene, held);
     assert_eq!((scene.weather_audio().wind_speed, scene.weather_audio().gust), (0.0, 0.0));
 }
+
+/// A show says where it stands the stage's own character, which the stage has listed for its clip. The clip keeps its
+/// hair, and the character stands where the show has it.
+#[test]
+fn a_clips_hair_runs_when_a_show_stands_its_character() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let clip = Clip::read(&bytes).expect("a valid clip");
+    let place = Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0));
+    for shown in [false, true] {
+        let mut scene = stage_playing(player(true).with_root_motion(false));
+        let mut springs = 0;
+        for _ in 0..30 {
+            scene.step();
+            scene.take_spring_air(1.0);
+            scene.pose_frame(
+                &mut (),
+                |scene, ()| {
+                    scene.list_own(Some((clip, 0)), false, 1.0);
+                    let character = scene.character;
+                    if shown {
+                        scene.world_and_list().1.stand(character, place);
+                    }
+                },
+                |scene, ()| scene.pose_own(Some(clip), None),
+                |scene, (), frame| scene.count_own(frame),
+            );
+            springs += scene.anim_stats().springs;
+        }
+        assert_eq!(springs, 30, "stood by a show: {shown}");
+        let root = scene.finished().and_then(|frame| frame.root_of(scene.character)).expect("listed");
+        assert_eq!(root == place, shown);
+    }
+}

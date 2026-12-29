@@ -11,6 +11,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
@@ -62,23 +63,93 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + 'static> Store for
 /// The player's settings file's name, in their directory.
 pub const PLAYER_SETTINGS: &str = "settings";
 
+/// M7's own directory in the player's, which M6 shares (M7 ED13). A player may go back to M6, or have both, so
+/// what M6 wrote beside it stays as M6 left it.
+pub const OWN_DIR: &str = "m7";
+
+/// How often M6's settings are tried for when the disk won't give them, and the pause between: a tenth of a second
+/// in all, in case something else holds the file for a moment. It's spent before the first frame, and only then.
+const M6_TRIES: u32 = 5;
+const M6_PAUSE: Duration = Duration::from_millis(25);
+
 impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default + 'static> Kept<SettingsFile<T>> {
-    /// The settings file `name` in `dir`, kept from now on, and what it holds: a load always gives settings,
-    /// the defaults for a missing file, or what of a damaged one could be read, which is logged. `replace`
-    /// writes a file whole. The game keeps the player's settings this way (M4 A8), with the save's one rule
-    /// of one write in flight.
+    /// The player's settings, `name` in this version's own directory ([`OWN_DIR`]) under `user_dir`, kept from
+    /// now on, and what they hold: a load always gives settings, the defaults for a missing file, or what of a
+    /// damaged one could be read, which is logged. `replace` writes a file whole. The game keeps the player's
+    /// settings this way (M4 A8), with the save's one rule of one write in flight.
+    ///
+    /// Until that file is there, they start from M6's, `name` in `user_dir` itself, and are written out at once,
+    /// so M6's are taken over a single time. M6's file is only read, whatever state it's in: a damaged or newer one
+    /// gives what can be read of it and isn't repaired. One the disk won't give is tried for a tenth of a second,
+    /// and then this launch goes on from the defaults and writes nothing by itself, so the next looks again. But a
+    /// setting changed in this launch is kept with those defaults, and M6's aren't looked at after that. Nothing
+    /// else is made or changed in `user_dir`. Call it with the job system up.
     pub fn load_settings(
-        dir: &Path,
+        user_dir: &Path,
         name: &str,
         replace: impl Fn(&Path, &[u8]) -> io::Result<()> + Send + Sync + 'static,
     ) -> (Self, T) {
-        let file = SettingsFile::new(dir, name, replace);
-        let loaded = file.load();
-        match &loaded.outcome {
-            SettingsOutcome::Missing | SettingsOutcome::Read => {}
-            outcome => tracing::warn!(target: LOG_TARGET, name, ?outcome, "the settings file wasn't whole"),
+        Self::load_settings_with(user_dir, name, replace, || std::thread::sleep(M6_PAUSE))
+    }
+
+    /// [`Self::load_settings`], calling `pause` between tries at an M6 file the disk won't give.
+    fn load_settings_with(
+        user_dir: &Path,
+        name: &str,
+        replace: impl Fn(&Path, &[u8]) -> io::Result<()> + Send + Sync + 'static,
+        mut pause: impl FnMut(),
+    ) -> (Self, T) {
+        let dir = user_dir.join(OWN_DIR);
+        // A write makes no directory. Without one it fails, and says so then.
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(target: LOG_TARGET, dir = %dir.display(), %error, "no directory for the settings");
         }
-        (Self::new(file), loaded.value)
+        let file = SettingsFile::new(&dir, name, replace);
+        let own = file.load();
+        let mut kept = Self::new(file);
+        match &own.outcome {
+            SettingsOutcome::Missing => {}
+            SettingsOutcome::Read => return (kept, own.value),
+            outcome => {
+                tracing::warn!(target: LOG_TARGET, name, ?outcome, "the settings file wasn't whole");
+                return (kept, own.value);
+            }
+        }
+        let path = user_dir.join(format!("{name}.ron"));
+        let mut theirs = SettingsFile::<T>::read_only(&path);
+        for _ in 1..M6_TRIES {
+            if !matches!(theirs.outcome, SettingsOutcome::Unreadable(_)) {
+                break;
+            }
+            pause();
+            theirs = SettingsFile::read_only(&path);
+        }
+        match &theirs.outcome {
+            SettingsOutcome::Missing => {}
+            SettingsOutcome::Unreadable(error) => {
+                tracing::error!(target: LOG_TARGET, name, %error, "couldn't read M6's settings; using the defaults");
+            }
+            outcome => {
+                tracing::info!(target: LOG_TARGET, name, ?outcome, "took over M6's settings");
+                kept.create(&theirs.value);
+            }
+        }
+        (kept, theirs.value)
+    }
+
+    /// [`Self::keep`] for the first value, which never replaces a file: another copy of the game may have
+    /// written its own since this one looked.
+    fn create(&mut self, value: &T) {
+        self.stats.asked += 1;
+        match SettingsFile::snapshot(&self.store, value) {
+            Ok(snapshot) => self.start(self.stats.asked, move |store| {
+                store.create(&snapshot).map(drop).map_err(|error| error.to_string())
+            }),
+            Err(error) => {
+                self.stats.failed += 1;
+                tracing::error!(target: LOG_TARGET, what = "settings", %error, "can't be written");
+            }
+        }
     }
 }
 
@@ -182,11 +253,16 @@ impl<S: Store> Kept<S> {
             self.written = None;
         }
         let Some((request, snapshot)) = self.newest.take() else { return };
+        self.start(request, move |store| store.write(&snapshot));
+    }
+
+    /// Puts `write` in flight as `request`, with nothing else there.
+    fn start(&mut self, request: u32, write: impl FnOnce(&S) -> Result<(), String> + Send + 'static) {
         self.in_flight = request;
         let (report, written) = mpsc::channel();
         let store = self.store.clone();
         sapphire_jobs::spawn_async(move || {
-            let _ = report.send(store.write(&snapshot));
+            let _ = report.send(write(&store));
         });
         self.written = Some(written);
     }
@@ -358,6 +434,78 @@ mod tests {
                 Ok(())
             });
         assert_eq!(loaded, settings(30));
+    }
+
+    /// M6's file at a Japanese player's settings, as `m6_settings.rs` has it.
+    fn m6s() -> (String, game_ui::menus::PlayerSettings) {
+        use game_ui::menus::PlayerSettings;
+
+        let text = format!(
+            "(type: \"sapphire::game_ui::PlayerSettings\", version: {}, data: (language: \"ja\", sound: 70, mono: true))",
+            <PlayerSettings as Versioned>::VERSION
+        );
+        let theirs = sapphire_serialize::from_ron(&text).expect("M6's settings");
+        (text, theirs)
+    }
+
+    /// The disk won't give M6's settings at first and then does, and the player changes one: the rest are
+    /// still M6's at the next launch. Held for longer than a launch waits, they're the defaults, once.
+    #[test]
+    fn m6s_settings_held_for_a_moment_arent_lost_to_a_change() {
+        use game_ui::menus::PlayerSettings;
+
+        type Settings = Kept<SettingsFile<PlayerSettings>>;
+        let write = |path: &Path, bytes: &[u8]| std::fs::write(path, bytes);
+        let dir = Dir::new("m6-held");
+        let path = dir.0.join("settings.ron");
+        let (text, theirs) = m6s();
+        // A directory where the file goes can't be read as one on any system.
+        std::fs::create_dir(&path).expect("held");
+        let mut pauses = 0;
+        let (mut kept, held) = Settings::load_settings_with(&dir.0, "settings", write, || pauses += 1);
+        assert_eq!((held, pauses, kept.stats().asked), (PlayerSettings::default(), M6_TRIES - 1, 0));
+        kept.finish();
+
+        let mut pauses = 0;
+        let (mut kept, mut chosen) = Settings::load_settings_with(&dir.0, "settings", write, || {
+            pauses += 1;
+            std::fs::remove_dir(&path).expect("let go");
+            std::fs::write(&path, &text).expect("M6's settings");
+        });
+        assert_eq!((&chosen, pauses), (&theirs, 1), "read as soon as it can be");
+        chosen.rumble = !chosen.rumble;
+        kept.keep(&chosen);
+        kept.finish_with(&chosen);
+        let (_, next) = Settings::load_settings(&dir.0, "settings", write);
+        assert_eq!(next, PlayerSettings { rumble: !theirs.rumble, ..theirs });
+        assert_eq!(std::fs::read_to_string(&path).expect("M6's settings"), text);
+    }
+
+    /// Two copies of the game start together. The first takes M6's settings over and changes one before the
+    /// second has written what it took over, and the change stays.
+    #[test]
+    fn a_second_copy_doesnt_undo_a_change_by_taking_over_m6s_settings() {
+        use game_ui::menus::PlayerSettings;
+
+        let dir = Dir::new("m6-two");
+        let (text, theirs) = m6s();
+        std::fs::write(dir.0.join("settings.ron"), text).expect("M6's settings");
+        let own = dir.0.join(OWN_DIR);
+        std::fs::create_dir(&own).expect("M7's own");
+        // The writer's lock, held as the first copy's write would, keeps the second's waiting.
+        let lock = std::fs::File::create(own.join("settings.lock")).expect("the lock");
+        lock.lock().expect("held");
+        let write = |path: &Path, bytes: &[u8]| std::fs::write(path, bytes);
+        let (mut second, loaded) =
+            Kept::<SettingsFile<PlayerSettings>>::load_settings(&dir.0, "settings", write);
+        assert_eq!(loaded, theirs);
+        let changed = PlayerSettings { sound: 20, ..theirs };
+        let text = sapphire_serialize::to_ron(&changed).expect("written out");
+        std::fs::write(own.join("settings.ron"), text).expect("the first copy's change");
+        lock.unlock().expect("let go");
+        second.finish_with(&loaded);
+        assert_eq!((second.stats().failed, second.dirty()), (0, false));
+        assert_eq!(second.store().load().value, changed);
     }
 
     /// A write that fails is logged and counted, and the next one is still tried.

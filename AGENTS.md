@@ -62,7 +62,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L1 | `sapphire_platform` | SDL3: app lifecycle, windows, surfaces, input events, file systems, thermal readings |
 | L1 | `sapphire_jobs` | The one task pool (`bevy_tasks`), plus the pipeline warm-up pool |
 | L1 | `sapphire_time` | Clock domains and the fixed-step driver |
-| L1 | `sapphire_crash` | Panic hook, minidumps on desktop, signal records on Android |
+| L1 | `sapphire_crash` | Panic hook, minidumps on desktop, signal records on Android; in no store build |
 | L2 | `sapphire_assets` | Asset IDs, cooked formats, packs, the asset server, the release manifest |
 | L2 | `sapphire_ecs` | Pinned `bevy_ecs` and the engine's schedules |
 | L2 | `sapphire_look` | The frame's look as plain data, and CPU models of how the renderer draws it |
@@ -107,7 +107,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L6 | `game_combat` | A fight's app side: arena, camera, enemies, cues, live tuning |
 | L6 | `game_ui` | The game's HUD, menus, settings and dialogue panel |
 | L6 | `game_flow` | The game's flow: boot, title, runs, beats, saves, updates |
-| app | `game_app` | The game's binary (features `dev`, `playtest`) |
+| app | `game_app` | The game's binary (features `dev`, `playtest`, `crash-capture`) |
 | app | `sapphire_sandbox` | The engine test bed (features `dev`, `tracy`) |
 | dev-only | `sapphire_debug` | The egui development overlay |
 | dev-only | `sapphire_hot_reload`, `sapphire_watch` | Desktop hot reload and the file watcher under it |

@@ -210,6 +210,7 @@ pub struct SelfPair {
 /// A cooked body profile: one mesh's body, as its file holds it.
 #[derive(Clone, Debug, PartialEq, TypePath, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
+// Not this crate's own path: every cooked body holds a hash of it.
 #[type_path = "sapphire::assets"]
 pub struct Physique {
     /// The skeleton its joints are in.

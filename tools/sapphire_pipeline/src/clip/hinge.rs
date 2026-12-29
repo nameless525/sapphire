@@ -11,6 +11,9 @@
 //! hand toward the body's front (+Z), and the upper arm carries that. What follows says knee, thigh, shin
 //! and ankle, and holds for the elbow, the upper arm, the forearm and the wrist.
 //!
+//! A body's hinge limits bend the same way from axes of their own (`physique::limits`):
+//! `a_retarget_and_a_limit_bend_a_hinge_one_way` there holds the two together.
+//!
 //! # A limb the source straightens comes out straight
 //!
 //! A retarget carries each bone's turn from rest, so a knee the source bends by `s` comes out bent by
@@ -71,7 +74,7 @@ const RESTS_STRAIGHT: f32 = 0.005;
 
 /// A leg's or an arm's joints, and the line its hinge bends about.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Limb {
+pub(crate) struct Limb {
     pub upper: usize,
     pub lower: usize,
     pub end: usize,
@@ -152,7 +155,7 @@ pub(super) fn below(skeleton: &Skeleton, joint: usize, above: usize) -> bool {
 
 /// How a limb's hinge bends, about axes square to its upper bone.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Bend {
+pub(crate) struct Bend {
     /// The axis it bends about, as long as the two bones and the sine of the bend multiplied.
     pub normal: Vec3,
     /// The axis it bends forward about, of unit length.

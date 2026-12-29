@@ -46,7 +46,8 @@ pub enum RigError {
     ChestOutside(f64),
 }
 
-/// A rigid place and turn in the model's space, metres.
+/// A rigid place and turn in the model's space, metres. It's `sapphire_body::Frame` in `f64`, and
+/// `a_reader_finds_a_clip_within_the_limits_it_widened` holds that a body rests in the same frames by both.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     pub position: DVec3,

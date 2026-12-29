@@ -407,7 +407,9 @@ pub struct Reach {
     pub twist: [f64; 2],
 }
 
-/// A pose's turns against the parents, segment by segment, as `Widening::add` takes them.
+/// A pose's turns against the parents, segment by segment, as `Widening::add` takes them. A reader's come from
+/// `sapphire_body::Body::segments_from_joints`, and `a_reader_finds_a_clip_within_the_limits_it_widened` holds the two
+/// together.
 pub fn turns(body: &Body, joints: &[DQuat]) -> [DQuat; SEGMENTS] {
     let mut model = [DQuat::IDENTITY; SEGMENTS];
     for (index, segment) in body.segments.iter().enumerate() {
@@ -664,6 +666,8 @@ mod tests {
     use sapphire_serialize::cooked::AlignedVec;
 
     use super::*;
+    use crate::clip::hinge::Limb;
+    use crate::clip::retarget::{HumanMap, Rig};
     use crate::physique::figure::{Figure, RIG, Shape, figure, figure_of};
 
     /// A clip that turns `bone` by `turn` in the model's space and back.
@@ -739,7 +743,7 @@ mod tests {
     }
 
     /// What a limit was widened to in `f64`, a reader finds in the same clip in `f32`: from the pose's joints, by the
-    /// cooked profile alone.
+    /// cooked profile alone. And its segments rest where the cook had them.
     #[test]
     fn a_reader_finds_a_clip_within_the_limits_it_widened() {
         let figure = figure();
@@ -790,6 +794,49 @@ mod tests {
             }
         }
         assert_eq!(passed, [SegmentId::LeftForearm, SegmentId::RightHand]);
+        for (&id, rest) in SegmentId::ALL.iter().zip(widened.rest()) {
+            let cooked = figure.body.segment(id).frame;
+            let off = (cooked.position - rest.translation.as_dvec3()).length();
+            let turned = 1.0 - cooked.rotation.dot(rest.rotation.as_dquat()).abs();
+            assert!(off < 1e-5 && turned < 1e-6, "{id:?} rests {off} m and {turned} off");
+        }
+    }
+
+    /// A joint turned by a limit's axis bends as far forward by the rule that keeps a retarget's knees and elbows
+    /// from bending back ([`Limb`]).
+    #[test]
+    fn a_retarget_and_a_limit_bend_a_hinge_one_way() {
+        use HumanBone::{LeftFoot, LeftHand, RightFoot, RightHand};
+        for arms_down in [0.0, 45.0, 90.0] {
+            let figure = figure_of(Shape { arms_down, ..Shape::T_POSE });
+            let limits = figure.make(&[], &[]).limits;
+            let skeleton = Skeleton::from_cooked(&figure.skeleton).expect("reads");
+            let map = figure.bones.iter().map(|&(bone, joint)| (bone, joint as u16)).collect();
+            let rig = Rig { skeleton: &skeleton, map: &HumanMap::from_joints(map) };
+            for (id, limb) in [
+                (SegmentId::LeftForearm, Limb::arm(rig, LeftHand)),
+                (SegmentId::RightForearm, Limb::arm(rig, RightHand)),
+                (SegmentId::LeftShin, Limb::leg(rig, LeftFoot)),
+                (SegmentId::RightShin, Limb::leg(rig, RightFoot)),
+            ] {
+                let limb = limb.expect("a limb");
+                let Limit::Hinge { axis, .. } = limits[id.index()].bound.limit else {
+                    panic!("{id:?} is a hinge")
+                };
+                let axis = figure.body.segment(id).frame.rotation * axis;
+                for bend in [-0.3, 0.6, 1.2] {
+                    let at = |joint: usize| {
+                        let (hinge, at) = (figure.rest[limb.lower].position, figure.rest[joint].position);
+                        let turn = if joint == limb.end { bend } else { 0.0 };
+                        (hinge + DQuat::from_axis_angle(axis, turn) * (at - hinge)).as_vec3()
+                    };
+                    let found =
+                        limb.bend(at, figure.rest[limb.upper].rotation.as_quat()).expect("it has a length");
+                    let off = f64::from(found.angle() - limb.rest) - bend;
+                    assert!(off.abs() < 0.01, "{arms_down} {id:?} by {bend}: {found:?}");
+                }
+            }
+        }
     }
 
     /// A positive turn bends every hinge: an elbow brings its hand forward and a knee its foot back, however far down

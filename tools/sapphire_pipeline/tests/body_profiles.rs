@@ -218,19 +218,19 @@ fn the_cooked_bodies_are_the_same_bytes_everywhere() {
         ("VRM1_Constraint_Twist_Sample", "e6e6fe805ca32d42e30f53ebe49f7960c8c790cf9ed73e04e02970d7deeb4da5"),
         (
             "boss 322aa57e-957d-45f1-8d51-0c1d80f5d1d6",
-            "c98d5f47f0c00650b17e7ae5dad108e319656713a466ad1f8f97e9532fbcdfdf",
+            "1031e01cb4894ea4f17d63b3fa982f1b980673e7af6ddfb1d5305cf8b588920d",
         ),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "54cd3acc01725ef2c3859b4b5056104d8e727ea8b9843ddc536c292d6fb4711b",
+            "bb08d6be584df0da0bef69d7cc1eb3fd2e41a29962199f622babf4edf897b265",
         ),
         ("character", "42b122ef070ed6719b4f5f31db4e10e1ba0ac3b2794eeaacfa05846d00304b1a"),
-        ("dockhand", "f383e1fa596da0ddae3b0229c15c826dba68d3e20c9024204400361cd750b216"),
-        ("ember_lancer", "0fc6e65f9ec4fe83e465ab4a0baddb3808f0a188b2a328f363e0f3dfc886bfa9"),
+        ("dockhand", "652783f9602b0e20a08b0eb5e6c24c39b1f18fcf6fcf2205296a8a6a358f6408"),
+        ("ember_lancer", "e7964f2e07a8f8b739bba78dd16dce158fc879fe3d7f53dc59de9d06e8db5e67"),
         ("hero", "d9c226213f888655937a3fedc5e81dfad61625199d9925611f5b76b37089434d"),
-        ("lady", "b360491785269ac3105c54b1453b619183ca90d6646d87251a127fac145c0bf3"),
-        ("lancer", "f77641ab71b2424644e7df35717a40a274b1e0a5f005ea09c06bd7ae9c87e60e"),
-        ("porter", "6f78f4d90ecaca45ebb8ea63e8ffa652f82bc60a74ad5b0f68aa9c913f7117f7"),
+        ("lady", "c96bd58224fc20697f093f325a29a6d05523e4f9bea2ce825bda03f6d32dc72d"),
+        ("lancer", "176fe9af51227b37476255549ffbe792365f080628e3e6aa5f59055909b0a5b8"),
+        ("porter", "80346cc902a2c8b5ade94e620594c4c8f833787b038ae7ac43d9b87884176822"),
         ("wren", "bada49fd9faa7d7d64e7e5faea62d0fb1eb394c844aa07ce38172442461c048e"),
     ];
     let cooked: Vec<_> =
@@ -721,10 +721,11 @@ fn a_clip_that_turns_a_joint_too_far_is_named_and_not_followed() {
     copy_source("combat/lancer/lancer.glb", &tree.0);
     let clip = copy_source("combat/lancer/backstep.keypose.ron", &tree.0);
     let backstep = fs::read_to_string(&clip).unwrap();
-    let (before, after) = backstep.split_once("(tick: 8,").expect("a key at tick 8");
-    let turned = after.replacen("Head: (x: -6, y: 32, z: 0)", "Head: (x: -6, y: 150, z: 0)", 1);
-    assert_ne!(turned, after);
-    fs::write(&clip, format!("{before}(tick: 8,{turned}")).unwrap();
+    let (before, key) = backstep.split_once("(tick: 8,").expect("a key at tick 8");
+    let (start, head) = key.split_once("Head: (").expect("a head turned at tick 8");
+    assert!(!start.contains("(tick: "), "tick 8's own head");
+    let (_, rest) = head.split_once(')').expect("the end of its turn");
+    fs::write(&clip, format!("{before}(tick: 8,{start}Head: (x: -6, y: 150, z: 0){rest}")).unwrap();
     cook_tree(&tree.0, &out.0, None, Cook::Desktop).unwrap_or_else(|error| panic!("{error:?}"));
     let profile = out.0.join("combat/lancer/lancer.sphysique");
     let report = fs::read_to_string(report_path(&profile)).unwrap();

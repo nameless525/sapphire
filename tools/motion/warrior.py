@@ -13,6 +13,7 @@ from guard_clearance import (
 import struct
 import uuid
 
+from figure_pose import same_pose, turn_forearm
 from frames import move_keys, move_set, ron_fields, ron_items
 from pose import (
     QI, add, cross, dot, forearm_twist, length, lerp, limb_vectors, mul, norm, qaxis,
@@ -102,13 +103,15 @@ class Pose:
             self.turns[bone] = turn(*angles)
         self.pos, self.rot = {}, {}
         self.sword_target = None
-        self.offhand = None
-        self.release_pose = None
+        # How far the left hand has gone from its own way to the hilt.
+        self.offhand = 0
         self.free_target = None
         self.free_orientation = None
         self.roll_preference = .08
         self.cuff_clearance = 0
         self.cuff_approach = None
+        # What the sword's slot turns back in the right hand, for a hand turned on the hilt.
+        self.slot_turn = QI
         self.fk()
 
     def fk(self):
@@ -272,51 +275,44 @@ class Pose:
 
     def solve_free_hand(self, previous):
         target, pole = self.free_target
-        weight = 0
-        if self.offhand:
-            weight = self.offhand
-            grip, blade = self.blade()
-            contact = add(grip, qrot(blade, (.01, -.22, 0)))
-            wrist_turn = qmul(qmul(blade, qaxis(Y, 180)), qinv(SLOTS['Left'][1]))
-            wrist = sub(contact, qrot(wrist_turn, SLOT_OFFSET['Left']))
-            target = lerp(target, wrist, weight)
         bend = self.elbow_pole('Left', target, pole, previous, 13)
         self.arm('Left', target, bend)
-        if weight == 0:
-            if self.free_orientation is not None:
-                contact_turn, contact_weight = self.free_orientation
-                rotation = slerp(self.rot['LeftHand'], contact_turn, contact_weight)
-                self.arm('Left', target, bend, rotation)
-            return
-        forearm = norm(sub(self.pos['LeftHand'], self.pos['LeftLowerArm']))
-        release = previous is not None and weight < (previous.offhand or 0)
-        if release:
-            # Keep the twist and wrist bend from the last held frame as the hand
-            # peels away. Re-aiming at the rolling blade can flip the wrist branch.
-            self.release_pose = previous.release_pose
-            if self.release_pose is None:
-                upper = sub(previous.pos['LeftLowerArm'], previous.pos['LeftUpperArm'])
-                lower = sub(previous.pos['LeftHand'], previous.pos['LeftLowerArm'])
-                bind_hinge = norm(cross(sub(REST['LeftLowerArm'], REST['LeftUpperArm']),
-                                        sub(REST['LeftHand'], REST['LeftLowerArm'])))
-                hinge = qrot(previous.rot['LeftLowerArm'], bind_hinge)
-                twist = angle_about(norm(lower), norm(cross(upper, lower)), hinge)
-                self.release_pose = twist, previous.turns['LeftHand']
-            twist, relative = self.release_pose
-            lower_turn = qmul(qaxis(forearm, twist * weight), self.rot['LeftLowerArm'])
-            self.set_world('LeftLowerArm', lower_turn)
-            self.set_world('LeftHand', qmul(lower_turn, slerp(turn(0, 6, -11), relative, weight)))
-            return
-
-        free_turn = self.rot['LeftHand']
-        hand_axis = qrot(wrist_turn, norm(SLOT_OFFSET['Left']))
-        eased_axis = norm(lerp(forearm, hand_axis, weight))
-        wrist_turn = qmul(aim_rotation(hand_axis, eased_axis), wrist_turn)
-        self.arm('Left', target, bend, slerp(free_turn, wrist_turn, weight))
+        if self.free_orientation is not None:
+            contact_turn, contact_weight = self.free_orientation
+            rotation = slerp(self.rot['LeftHand'], contact_turn, contact_weight)
+            self.arm('Left', target, bend, rotation)
 
     def blade(self):
         rotation = self.rot['RightHand']
-        return add(self.pos['RightHand'], qrot(rotation, SLOT_OFFSET['Right'])), qmul(rotation, SLOTS['Right'][1])
+        return (add(self.pos['RightHand'], qrot(rotation, SLOT_OFFSET['Right'])),
+                qmul(qmul(rotation, self.slot_turn), SLOTS['Right'][1]))
+
+    def turn_sword_hand(self, twist, slant, pole, face=None):
+        """Turns the right hand `twist` degrees about the hilt, from where it is or with its back to `face`, lays
+        the hilt `slant` aslant across its palm and puts the elbow toward `pole`. The slot turns back by as much,
+        so the sword stays where it is."""
+        grip, blade = self.blade()
+        axis = qrot(blade, Y)
+        held = qmul(blade, qinv(SLOTS['Right'][1]))
+        if face:
+            back, toward = qrot(held, Y), reject(face, axis)
+            twist += math.degrees(math.atan2(dot(cross(back, toward), axis), dot(back, toward)))
+        hand = qnorm(qmul(qmul(qaxis(axis, twist), held), qaxis(Y, slant)))
+        self.arm('Right', sub(grip, qrot(hand, SLOT_OFFSET['Right'])), pole, hand, reach=.9999)
+        turn_forearm(self, 'Right', hand)
+        self.slot_turn = qnorm(qmul(qinv(hand), held))
+
+    def join_left_hand(self, twist, slant, pole):
+        """Takes the left hand `offhand` of the way to the hilt below the right one, its elbow toward `pole`. There
+        it is turned `twist` degrees about the hilt, which lies `slant` aslant across its palm."""
+        grip, blade = self.blade()
+        held = qnorm(qmul(qmul(qmul(blade, qaxis(Y, 180 + twist)), qinv(SLOTS['Left'][1])), qaxis(Y, -slant)))
+        wrist = sub(add(grip, qrot(blade, (.01, -.22, 0))), qrot(held, SLOT_OFFSET['Left']))
+        wrist = lerp(self.pos['LeftHand'], wrist, self.offhand)
+        self.arm('Left', wrist, pole)
+        hand = slerp(self.rot['LeftHand'], held, self.offhand)
+        self.arm('Left', wrist, pole, hand, reach=.9999)
+        turn_forearm(self, 'Left', hand)
 
 
 def curve(tick, keys):
@@ -446,9 +442,7 @@ def attacking(name, body, left, right, sword, free, right_elbow=None, left_elbow
         if name == 'lunge':
             pose.roll_preference = .9
         if two_hand:
-            weight = curve(tick, two_hand)[0]
-            if weight > 0:
-                pose.offhand = weight
+            pose.offhand, = curve(tick, two_hand)
         return pose
 
     return ticks, build
@@ -534,8 +528,8 @@ def overhead():
         (42, (.053,-.026,-.065, -4,-7,-3, -6,-6,-8.982, -9,-3,-4.118, 6.8,15,-2)),
         (45, (.145,.055,.03, -4,-3,2, -7,-4,-11.26, -6,-2,-5.74, -1,8,-2)),
         (47, (.175,.039,.064, -1,0,5, -4,-2,-11.26, -1,1,-5.74, -2,-2,-2)),
-        (49, (.2084,-.12,.085, 9,3,8, 3,2,-10.1192, 5,3,-5.0408, -13.52,-6,-4)),
-        (52, (.2122,-.27,.135, 14,5,10, 9,4,-3.9856, 12,5,.1056, -19.36,-9,-5)),
+        (49, (.2084,-.12,.07, 9,3,8, -2,2,-10.1192, 5,0,-5.0408, -10.52,-3,-4)),
+        (52, (.2122,-.27,.10, 14,5,10, 0,4,-3.9856, 9,-3,.1056, -10.36,-2,-5)),
         (56, (.191,-.31,.172, 13,6,9, 17,7,1.148, 22,7,4.252, -24.2,-13,-5)),
         (61, (.147,-.28,.162, 11,4,7, 19,6,4, 24,7,5, -19,-9,-4)),
         (68, (.128,-.262,.131, 10,0,6, 15,4,3, 13,3,4, -10,0,-4)),
@@ -597,9 +591,9 @@ def lunge():
         (27, (.127,-.25,-.376, 10,-24,-5, 11,-9,2, 7,-6,3, -14,35,-4)),
         (30, (.175,-.354,-.292, 9,-19,-3, 10,-8,3, 6,-4,2, -13,28,-3)),
         (32, (.1898,-.36,-.2144, 7,-16,0, 9,-7,2, 7,-4,3, -13,20,-3)),
-        (35, (.1332,-.24,-.1196, 9,-13,2, 8,-5,3, 7,0,3, -17,14,-4)),
-        (38, (.08,-.20,.025, 8,-7,6, 9,-3,3, 9,3,3, -14,2,-6)),
-        (41, (.11,-.28,.085, 10,-3,7, 11,0,3, 10,3,3, -17,-4,-6)),
+        (35, (.1332,-.24,-.1396, 9,-13,2, 1,-5,3, 5,-4,3, -8,18,-4)),
+        (38, (.08,-.20,-.005, 8,-7,6, 1,-3,3, 5,-2,3, -2,7,-6)),
+        (41, (.11,-.28,.065, 10,-3,7, 4,0,3, 7,0,3, -7,-1,-6)),
         (46, (.13,-.27,.085, 10,0,5, 14,4,3, 11,6,3, -21,-7,-6)),
         (51, (.095,-.22,.07, 10,-3,3, 13,0,2, 9,3,2, -16,-2,-5)),
         (66, GUARD), (72, GUARD),
@@ -623,8 +617,9 @@ def lunge():
         # Reverse the draw before launch, then meet the first capsule key in stride.
         (27, (-.63,1.14,-.896,90,-2,-6)), (28, (-.61,1.19,-.88,90,0,-3)),
         (29, (-.58,1.25,-.845,90,0,0)), (30, (-.55,1.2875,-.675,90,0,0)),
-        (39, (-.18,1.24,.63,91,0,0)), (42, (-.38,1.13,.53,93,-5,-4)),
-        (47, (-.56,1.02,.43,96,-14,-6)), (54, (-.61,1.05,.37,72,-23,-9)), (66, GUARD_GRIP + GUARD_SWORD),
+        (39, (-.18,1.24,.63,91,0,0)), (42, (-.38,1.13,.53,92.5,-5.3,2)),
+        # The edge rolls outward on the way, so the hand comes home without turning the blade over.
+        (47, (-.56,1.02,.43,84.9,-14.3,37.4)), (54, (-.61,1.05,.37,72,-23,-9)), (66, GUARD_GRIP + GUARD_SWORD),
     ], [
         (0, GUARD_FREE), (13, (.45,1.03,.44)), (26, (.34,1.08,.54)),
         (33, (.45,1.17,.32)), (38, (.53,1.01,-.18)), (43, (.67,.90,-.13)), (49, (.68,.84,.14)), (56, (.61,.92,.23)), (65, GUARD_FREE),
@@ -905,7 +900,7 @@ def recover():
         wrist, pole = pose.free_target
         plant = curve(tick, [(0,(1,)), (15,(1,)), (23,(0,))])[0]
         pose.free_hand(sub(wrist, (0, 0, travel_at * plant)), pole)
-        brace_weight, = curve(tick, [(0,(0,)), (5,(1,)), (15,(1,)), (23,(0,))])
+        brace_weight, = curve(tick, [(0,(0,)), (5,(1,)), (14,(1,)), (20,(0,))])
         if brace_weight > 0:
             pose.free_orientation = brace, brace_weight
         # Roll the guard out of the folded knee's path before the weapon rises.
@@ -1510,6 +1505,146 @@ def open_swipe_elbow(pose, tick):
     pose.arm('Right', wrist, bend, pose.rot['RightHand'], reach=.992)
 
 
+# How the right hand holds the sword, by clip: how far it turns about the hilt from where the solver leaves it,
+# how far aslant the hilt lies across its palm, both in degrees, and where the elbow goes. The solver bends the
+# wrist to whatever the blade asks; these keep it near what a wrist can do, and the sword stays where it was. A
+# clip that isn't here stands or walks in the solved guard, and holds it as `GUARD_HAND` says.
+GUARD_HAND = (128, 43, (-.30, -.90, -.32))
+SWORD_HAND = {
+    'swipe': [
+        (0, (10, 34, (-0.15, -0.81, -0.58))), (5, (0, 42, (-0.50, -0.87, -0.01))),
+        (10, (3, 49, (0.05, -0.82, -0.56))), (15, (0, 49, (0.19, -0.87, -0.44))),
+        (20, (-3, 51, (0.31, -0.84, -0.45))), (23, (-17, 63, (0.43, -0.20, -0.88))),
+        (24, (-24, 70, (-0.06, -0.84, -0.53))), (25, (-25, 42, (-0.11, -0.68, -0.73))),
+        (26, (-36, 66, (-0.51, -0.36, -0.78))), (27, (-33, 53, (-0.56, -0.74, -0.36))),
+        (28, (-36, 62, (-0.12, -0.99, 0.08))), (29, (-50, 65, (-0.81, -0.30, 0.50))),
+        (30, (-37, 51, (-0.05, -0.97, 0.26))), (31, (-29, 70, (0.32, -0.94, 0.13))),
+        (33, (-11, 70, (-0.01, -0.96, 0.29))), (36, (-10, 70, (-0.35, -0.89, 0.27))),
+        (40, (13, 70, (-0.52, -0.84, 0.15))), (45, (43, 66, (-0.52, -0.76, -0.40))),
+        (50, (44, 53, (-0.50, -0.85, -0.14))), (55, (68, 39, (0.39, -0.23, -0.89))),
+        (60, (73, 33, (0.20, -0.55, -0.81))),
+    ],
+    'overhead': [
+        (0, (173, 34, (-0.15, -0.81, -0.58))), (6, (118, 34, (-0.68, -0.71, -0.19))),
+        (12, (127, 30, (-0.80, -0.43, -0.42))), (18, (167, 54, (-0.25, -0.92, -0.29))),
+        (24, (206, 69, (-0.03, -0.71, 0.70))), (30, (173, 58, (-0.46, -0.23, 0.86))),
+        (36, (172, 40, (-0.63, 0.22, 0.74))), (41, (191, 70, (-0.65, -0.05, 0.76))),
+        (44, (193, 70, (-0.86, 0.04, 0.51))), (45, (194, 70, (-0.67, -0.66, 0.34))),
+        (46, (191, 70, (-0.52, -0.85, -0.01))), (47, (236, 70, (-0.21, 0.44, 0.88))),
+        (48, (279, 70, (0.35, -0.43, 0.84))), (49, (284, 70, (0.55, -0.78, 0.30))),
+        (50, (261, 70, (0.22, -0.92, -0.32))), (51, (244, 70, (-0.07, -0.99, 0.10))),
+        (52, (240, 70, (-0.23, -0.84, -0.49))), (53, (236, 70, (-0.70, 0.04, -0.71))),
+        (54, (211, 62, (-0.97, 0.00, -0.25))), (55, (203, 48, (-0.61, 0.78, 0.11))),
+        (56, (205, 38, (-0.67, -0.71, -0.23))), (58, (215, 61, (-0.69, -0.68, -0.26))),
+        (61, (219, 70, (-0.40, -0.38, -0.83))), (65, (205, 70, (-0.03, 0.21, -0.98))),
+        (70, (199, 65, (-0.72, -0.65, -0.24))), (76, (202, 60, (-0.58, -0.81, 0.06))),
+        (84, (160, 51, (-0.59, -0.79, 0.17))), (92, (115, 45, (0.31, -0.19, -0.93))),
+        (100, (136, 43, (-0.30, -0.90, -0.32))),
+    ],
+    'lunge': [
+        (0, (183, 34, (-0.15, -0.81, -0.58))), (5, (174, 37, (0.34, -0.39, -0.86))),
+        (10, (170, 52, (0.84, -0.12, -0.52))), (15, (168, 36, (0.33, -0.59, -0.73))),
+        (20, (146, 20, (0.70, -0.60, -0.38))), (24, (115, -10, (0.64, -0.74, -0.20))),
+        (27, (86, -10, (0.90, -0.20, 0.38))), (29, (85, -10, (-0.36, 0.12, -0.93))),
+        (30, (83, -10, (-0.24, -0.11, -0.96))), (31, (83, 14, (-0.24, -0.72, -0.65))),
+        (32, (74, 38, (-0.92, -0.08, -0.37))), (33, (67, 70, (-0.93, -0.28, 0.24))),
+        (34, (73, 70, (-0.60, -0.80, -0.05))), (35, (63, 70, (-0.44, -0.51, 0.74))),
+        (36, (21, 70, (-0.98, 0.02, -0.17))), (37, (10, 70, (-0.18, -0.05, 0.98))),
+        (38, (7, 70, (-0.97, 0.23, 0.08))), (39, (11, 70, (-0.68, 0.14, -0.72))),
+        (40, (35, 70, (-0.97, -0.23, 0.10))), (41, (64, 70, (-0.73, -0.68, 0.10))),
+        (42, (79, 60, (-0.63, -0.77, 0.12))), (43, (93, 52, (0.05, -0.88, -0.47))),
+        (44, (90, 39, (-0.17, -0.89, -0.42))), (45, (96, 40, (0.73, -0.65, -0.22))),
+        (47, (106, 58, (-0.44, -0.51, -0.74))), (50, (116, 46, (-0.17, -0.98, -0.09))),
+        (54, (153, 30, (0.04, -0.86, 0.50))), (58, (174, 49, (0.58, -0.63, 0.51))),
+        (64, (209, 57, (0.86, 0.20, -0.47))), (72, (136, 43, (-0.30, -0.90, -0.32))),
+    ],
+    'stagger_light': [
+        (0, (10, 34, (-0.15, -0.81, -0.58))), (3, (13, 29, (-0.09, -0.84, -0.53))),
+        (6, (48, 51, (0.36, -0.83, -0.43))), (9, (105, 49, (-0.27, -0.63, -0.73))),
+        (12, (150, 42, (0.75, 0.13, -0.64))), (16, (111, 38, (0.63, 0.10, -0.77))),
+        (20, (128, 43, (-0.30, -0.90, -0.32))),
+    ],
+    'stagger_heavy': [
+        (0, (128, 43, (-0.30, -0.90, -0.32))), (4, (141, 45, (-0.39, -0.88, -0.26))),
+        (8, (169, 51, (0.12, -0.89, -0.44))), (12, (204, 53, (-0.42, -0.86, -0.31))),
+        (16, (131, 34, (0.56, -0.83, 0.09))), (20, (142, 33, (0.90, -0.18, 0.39))),
+        (26, (158, 55, (0.74, -0.62, 0.25))), (31, (225, 63, (-0.38, -0.72, -0.59))),
+        (36, (187, 41, (0.74, 0.13, -0.66))), (42, (128, 43, (-0.30, -0.90, -0.32))),
+    ],
+    'stagger_light_behind': [
+        (0, (173, 34, (-0.15, -0.81, -0.58))), (2, (192, 20, (0.05, -0.40, -0.91))),
+        (4, (136, 38, (-0.16, -0.71, -0.69))), (6, (75, 49, (-0.29, -0.95, -0.09))),
+        (8, (123, 42, (0.18, -0.98, 0.12))), (10, (192, 30, (0.70, -0.34, -0.62))),
+        (12, (192, 31, (0.59, 0.04, -0.80))), (14, (176, 44, (0.04, -0.66, -0.75))),
+        (16, (164, 32, (-0.36, -0.86, -0.35))), (18, (151, 31, (0.72, 0.48, -0.50))),
+        (20, (136, 43, (-0.30, -0.90, -0.32))),
+    ],
+    'stagger_heavy_behind': [
+        (0, (128, 43, (-0.30, -0.90, -0.32))), (4, (187, 55, (-0.04, -0.08, -1.00))),
+        (8, (217, 66, (0.86, -0.39, 0.34))), (12, (224, 61, (0.99, -0.11, -0.09))),
+        (16, (209, 44, (0.41, -0.39, -0.82))), (20, (176, 37, (0.40, -0.12, -0.91))),
+        (26, (154, 40, (0.11, -0.70, -0.71))), (31, (146, 40, (0.64, 0.29, -0.71))),
+        (36, (129, 43, (0.12, -0.63, -0.77))), (42, (128, 43, (-0.30, -0.90, -0.32))),
+    ],
+    'knockdown': [
+        (0, (128, 43, (-0.30, -0.90, -0.32))), (4, (124, 41, (-0.38, -0.76, -0.54))),
+        (8, (109, 35, (0.05, -0.69, -0.72))), (12, (89, 36, (-0.16, -0.98, -0.14))),
+        (14, (80, 47, (-0.17, -0.99, -0.02))), (16, (70, 54, (0.21, -0.89, -0.41))),
+        (18, (42, 69, (-0.44, -0.79, 0.44))), (22, (48, 70, (-0.04, -1.00, 0.02))),
+        (26, (55, 70, (0.63, -0.72, -0.29))), (32, (34, 68, (0.09, -0.82, 0.56))),
+        (38, (29, 66, (0.45, -0.83, 0.34))), (46, (19, 66, (0.57, -0.79, 0.24))),
+        (60, (16, 68, (-0.10, -0.69, 0.72))), (78, (19, 66, (0.78, -0.62, -0.10))),
+    ],
+    'recover': [
+        (0, (19, 66, (0.78, -0.62, -0.10))), (4, (30, 70, (0.17, -0.98, -0.07))), (8, (52, 70, (0.45, -0.63, -0.63))),
+        (12, (18, 46, (0.97, 0.00, -0.25))), (16, (3, 31, (0.77, -0.59, -0.23))), (20, (-0, 4, (0.67, -0.61, -0.43))),
+        (24, (-0, -10, (0.87, -0.28, -0.39))), (28, (10, -2, (0.09, -0.70, -0.71))),
+        (32, (16, 20, (0.66, -0.17, -0.73))), (36, (62, 43, (0.62, -0.09, -0.78))),
+        (40, (128, 43, (-0.30, -0.90, -0.32))),
+    ],
+    'death': [
+        (0, (10, 34, (-0.15, -0.81, -0.58))), (4, (7, 40, (0.01, -0.74, -0.67))), (8, (7, 54, (0.55, -0.54, -0.64))),
+        (12, (-1, 37, (0.32, -0.23, -0.92))), (16, (2, 52, (0.61, 0.31, -0.73))),
+        (20, (36, 66, (0.28, -0.47, -0.84))), (25, (29, 33, (0.69, -0.61, -0.38))),
+        (30, (38, 39, (0.88, -0.47, 0.00))), (35, (142, 66, (0.37, -0.69, -0.62))),
+        (40, (138, 59, (0.97, 0.11, 0.21))), (46, (70, 55, (0.89, 0.30, 0.34))), (52, (67, 53, (0.71, 0.55, 0.44))),
+        (60, (38, 54, (0.99, -0.06, -0.11))), (68, (36, 54, (0.79, -0.48, -0.38))),
+        (90, (34, 53, (0.73, -0.47, -0.51))), (120, (34, 53, (-0.02, -0.77, -0.64))),
+        (150, (35, 53, (0.11, -0.76, -0.65))),
+    ],
+}
+
+
+# The clips whose blade rolls about itself as fast as it swings: the hand's turn is from the figure's left there,
+# so it doesn't roll along.
+FACED = {'lunge', 'overhead', 'stagger_light_behind'}
+
+
+def hold_sword(name, poses):
+    track = SWORD_HAND.get(name)
+    if track is None:
+        track = [(0, GUARD_HAND), (len(poses) - 1, GUARD_HAND)]
+    for tick, pose in enumerate(poses[:-1] if poses[-1] is poses[0] else poses):
+        (twist, slant), pole = (linear(tick, [(at, value(hand)) for at, hand in track], lambda a, b, u: tuple(
+            x + (y - x) * u * u * (3 - 2 * u) for x, y in zip(a, b)))
+            for value in (lambda hand: hand[:2], lambda hand: norm(hand[2])))
+        pose.turn_sword_hand(twist, slant, norm(pole), X if name in FACED else None)
+
+
+# How the hilt lies in the left hand that helps it up in the overhead, and where that elbow points on the way.
+LEFT_HAND = (-50, 34)
+LEFT_JOINS = [
+    (13, (.39, -.88, -.27)), (16, (.55, -.83, -.09)), (19, (.55, -.49, .68)), (21, (.27, -.49, .83)),
+    (24, (.14, -.47, .87)), (27, (.14, -.42, .90)), (31, (.14, -.39, .91)), (37, (.22, -.35, .91)),
+    (40, (.16, -.48, .86)), (43, (.28, -.89, .36)), (47, (.52, -.72, -.45)),
+]
+
+
+def join_hands(poses):
+    for tick in range(LEFT_JOINS[0][0], LEFT_JOINS[-1][0] + 1):
+        poses[tick].join_left_hand(*LEFT_HAND, norm(curve(tick, LEFT_JOINS)))
+
+
 def solved_guard():
     pose = guard(0)
     pose.solve_sword(None)
@@ -1769,6 +1904,12 @@ def samples(name, make, shared_carry=True):
         # Preserve the support sampling used by the existing gait. A quieter
         # sword arm alone must not reduce the authored body keys.
         _, _, support_keys = samples(name, make, shared_carry=False)
+        carry.turn_sword_hand(*GUARD_HAND)
+        for pose in poses:
+            for bone in right_arm:
+                pose.turns[bone] = carry.turns[bone]
+            pose.slot_turn = carry.slot_turn
+            pose.fk()
         return ticks, poses, support_keys
     if name == 'overhead':
         stage_overhead(poses)
@@ -1798,8 +1939,9 @@ def samples(name, make, shared_carry=True):
         for tick in range(start + 1, end):
             mid = poses[tick]
             u = (tick - start) / (end - start)
-            worst_bone = max(1 - abs(dot4(mid.turns[bone], slerp(a.turns[bone], b.turns[bone], u)))
-                             for bone in BONES)
+            worst_bone = max(1 - abs(dot4(now, slerp(first, last, u))) for now, first, last in (
+                (mid.slot_turn, a.slot_turn, b.slot_turn),
+                *((mid.turns[bone], a.turns[bone], b.turns[bone]) for bone in BONES)))
             worst_hips = length(sub(mid.hips, lerp(a.hips, b.hips, u)))
             worst = max(worst, (max(worst_bone / .000035, worst_hips / .003), tick))
         if worst[0] > 1:
@@ -1831,7 +1973,11 @@ def samples(name, make, shared_carry=True):
         assert first in pinned | selected
         meet_attack_guard(poses, first, 66, (.46, .35, .40))
         selected.update(keys(first, ticks))
-    return ticks, poses, sorted(pinned | selected)
+    hold_sword(name, poses)
+    if name == 'overhead':
+        join_hands(poses)
+    held = sorted(pinned | selected)
+    return ticks, poses, sorted({*held, *(tick for first, last in zip(held, held[1:]) for tick in keys(first, last))})
 
 
 def dot4(a, b):
@@ -1864,7 +2010,8 @@ def ron(name, make, description):
             values.append(f'{bone}: ({angles}),')
         for i in range(0, len(values), 2):
             lines.append('                ' + ' '.join(values[i:i + 2]))
-        lines.append('            }),')
+        slot = ', '.join(f'{axis}: {number(v)}' for axis, v in zip('xyz', to_euler(pose.slot_turn)))
+        lines.append(f'            }}, joints: {{"handslot.r": ({slot})}}),')
     lines.extend(['        ],', '    ),', ')', ''])
     return '\n'.join(lines)
 
@@ -1899,8 +2046,10 @@ def main():
         path = FOLDER / f'{name}.keypose.ron'
         files = ((path, ron(name, make, description)), (path.with_suffix('.ron.meta'), meta(name)))
         for file, contents in files:
-            if file.exists() and file.read_text() == contents:
-                continue
+            if file.exists():
+                held = file.read_text()
+                if held == contents or (file == path and same_pose(contents, held)):
+                    continue
             if not args.write:
                 parser.exit(1, f'{file.name} differs; run warrior.py --write\n')
             pending.append((file, contents))

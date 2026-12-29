@@ -23,6 +23,7 @@
 
 use sapphire_anim::{ArchivedClip, CharacterPose, SpringBones, root_motion};
 use sapphire_ecs::prelude::*;
+use sapphire_ground::Ground;
 use sapphire_math::{Affine3A, Mat4, Vec3};
 use sapphire_time::TICK_HZ;
 
@@ -185,7 +186,7 @@ impl ClipPlayer {
     #[must_use]
     #[track_caller]
     pub fn pose_to_fit(&self) -> &CharacterPose {
-        super::midway::assert_settled();
+        super::midway::assert_settled(super::midway::POSE_READ);
         &self.pose
     }
 
@@ -290,7 +291,7 @@ impl ClipPlayer {
     }
 
     /// The position to evaluate at `ticks` for `clip` at `version`, with the character at
-    /// `transform`, or `None` if that is what the character already draws, so nothing need move. A
+    /// `transform` on `ground`, or `None` if that is what the character already draws, so nothing need move. A
     /// loop's first frame teleports the character back to where the clip started, if root motion moved
     /// it, so its springs and its IK start over.
     pub(crate) fn next_position(
@@ -299,6 +300,7 @@ impl ClipPlayer {
         version: u32,
         ticks: f64,
         transform: Mat4,
+        ground: &Ground,
     ) -> Option<f32> {
         let (position, lap) = self.position(clip, ticks);
         if lap != self.lap {
@@ -316,7 +318,7 @@ impl ClipPlayer {
             }
         }
         let drawing = Some((position.to_bits(), version));
-        let solve = self.ik.as_mut().is_some_and(|ik| ik.wants_evaluation(ticks, transform));
+        let solve = self.ik.as_mut().is_some_and(|ik| ik.wants_evaluation(ticks, transform, ground));
         if self.drawn == drawing && !solve {
             return None;
         }

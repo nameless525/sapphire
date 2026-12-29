@@ -3,11 +3,9 @@
 //! and the stage's held tiles reaching a fight that starts over them.
 
 use sapphire_anim::Clip;
-use sapphire_anim::{BodyTuning, CharacterMotion, IkRig};
 use sapphire_gameplay::TerrainCellEdit;
 use sapphire_gameplay::replay::RunStart;
 use sapphire_gameplay::{ActorActions, ActorId, Buttons, Stick, TickActions};
-use sapphire_stage::ik::{IkControls, IkDriver};
 use sapphire_synthetic_zone::nature::land;
 use sapphire_zone::terrain::hole_words;
 
@@ -76,50 +74,9 @@ fn a_push_reaches_the_arenas_world_in_place_or_by_a_copy() {
     assert_eq!(floor(&copy, 340.5, 324.5), Some(0.0));
 }
 
-/// IK on `ground` for a driver posed as `pose`, with no bones: what holds a world, as a fighter's IK does.
-fn ik_on(pose: &sapphire_anim::CharacterPose, ground: &Arc<PhysicsWorld>) -> IkDriver {
-    let rig = IkRig::new(pose, &[], Vec3::ZERO, None, 0.0);
-    IkDriver::new(
-        rig,
-        Arc::clone(ground),
-        IkControls::default(),
-        CharacterMotion::shipped(),
-        BodyTuning::shipped(),
-    )
-}
-
-#[test]
-fn replacing_the_ground_reaches_a_hidden_spare_and_the_next_warrior_before_either_poses() {
-    let bytes = clip().to_cooked().expect("cooked");
-    let cooked = Clip::read(&bytes).expect("a valid clip");
-    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
-    let (mut staged, _, _) = fighting(&table);
-    let Staged { scene, show, .. } = &mut staged;
-    let old = flat_terrain_ground().share();
-    let mut destination = flat_terrain_ground();
-    destination.edit_terrain(&[raised([20, 20], 3, None)]).expect("raised");
-    let ground = destination.share();
-    let stock = &mut show.stocks[0];
-    let driver = stock.driver.take().expect("stock");
-    let ik = ik_on(driver.pose_to_fit(), &old);
-    stock.driver = Some(driver.with_ik(ik));
-    let spare = stand_warrior(scene.world_mut(), stock, 0);
-    undraw(scene.world_mut(), spare);
-    show.spares.push(spare);
-
-    show.replace_ik_ground(scene, &old, &ground);
-    let arrival = stand_warrior(scene.world_mut(), &show.stocks[0], 0);
-    for body in [spare.body, arrival.body] {
-        let ik = scene.world().get::<GraphDriver>(body).and_then(GraphDriver::ik).expect("IK");
-        assert!((floor(ik.ground(), 328.5, 324.5).expect("ground") - metres(3)).abs() < 1e-3);
-    }
-    assert_eq!(Arc::strong_count(&old), 1);
-}
-
 /// A fight's arena on terrain, its warriors' falls stocked on its world, takes a push by a copy and hands the copy to
-/// every holder of the old world: the falls (a ragdoll gathers its ground from it), the scene's IK (the stage's
-/// record and the posed enemy's graph driver's), the stocked warrior's driver's IK, and the camera director and
-/// footsteps, which read the arena's own. Nothing holds the old world after.
+/// every holder of the old world: the falls (a ragdoll gathers its ground from it), the scene (everyone's feet are on
+/// its ground), and the camera director and footsteps, which read the arena's own. Nothing holds the old world after.
 #[test]
 fn a_push_hands_the_arenas_new_world_to_everything_that_read_the_old() {
     let bytes = clip().to_cooked().expect("cooked");
@@ -130,18 +87,9 @@ fn a_push_hands_the_arenas_new_world_to_everything_that_read_the_old() {
     stock(&mut staged);
     let Staged { scene, show, .. } = &mut staged;
     let old = show.arena.as_ref().expect("built").ground();
-    scene.stand_on(Arc::clone(&old));
+    scene.stand_on(&old);
     assert!(show.falls.worlds().count() > 0);
     assert!(show.falls.worlds().all(|world| Arc::ptr_eq(world, &old)));
-    // The posed enemy's graph driver and the stocked warrior's driver, each with IK on the old world.
-    let before = Arc::strong_count(&old);
-    let enemy = show.arena.as_ref().expect("built").entity(1);
-    let posed = scene.world_mut().entity_mut(enemy).take::<GraphDriver>().expect("posed");
-    let pose = posed.pose_to_fit().clone();
-    scene.world_mut().entity_mut(enemy).insert(posed.with_ik(ik_on(&pose, &old)));
-    let stocked = show.stocks[0].driver.take().expect("a stocked driver");
-    show.stocks[0].driver = Some(stocked.with_ik(ik_on(&pose, &old)));
-    assert_eq!(Arc::strong_count(&old), before + 2, "the two drivers' IK hold it too");
 
     let swapped = show.edit_arena_ground(scene, &[raised([20, 20], 3, None)]).expect("it takes the cell");
     assert_eq!(swapped, 1);
@@ -149,10 +97,9 @@ fn a_push_hands_the_arenas_new_world_to_everything_that_read_the_old() {
     let new = arena.ground();
     assert!(!Arc::ptr_eq(&new, &old), "shared, so a copy");
     assert!(show.falls.worlds().all(|world| Arc::ptr_eq(world, &new)), "every fall gathers from the new one");
-    let posed = scene.world().get::<GraphDriver>(enemy).and_then(GraphDriver::ik).expect("its IK");
-    assert!(Arc::ptr_eq(posed.ground(), &new), "the posed enemy's IK casts in the new one");
-    let stocked = show.stocks[0].driver.as_ref().and_then(GraphDriver::ik).expect("its IK");
-    assert!(Arc::ptr_eq(stocked.ground(), &new), "the stocked driver's IK casts in the new one");
+    let over = Vec3::new(328.5, 30.0, 324.5);
+    let height = scene.ground().floor_below(over, 64.0).expect("ground");
+    assert!((height - metres(3)).abs() < 1e-3, "everyone's feet");
     assert!((floor(arena.underfoot().world, 328.5, 324.5).expect("ground") - metres(3)).abs() < 1e-3);
     assert_eq!(Arc::strong_count(&old), 1, "nothing but this test holds the old world");
 }

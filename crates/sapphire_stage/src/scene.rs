@@ -109,6 +109,7 @@ use sapphire_core::debug_draw::{self, Collector};
 use sapphire_ecs::bevy_ecs::system::SystemState;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::Flags;
+use sapphire_ground::Ground;
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
@@ -148,7 +149,7 @@ use crate::anim_graph::GraphShow;
 use crate::anim_levels::{AnimLevels, LevelView, anim_levels};
 use crate::animate::{SpringAir, SpringKey, SpringRole, SpringView, spring_quality};
 use crate::audio::SceneSound;
-use crate::bodies::{ClipPlayer, Drawn, Finished, GraphDriver, List, RenderPose};
+use crate::bodies::{ClipPlayer, Drawn, Finished, GraphDriver, Listed, RenderPose, assert_settled};
 use crate::content::Content;
 use crate::content::GraphKey;
 use crate::cutin::{self, CutInShot, CutInStand};
@@ -730,7 +731,7 @@ pub struct Scene {
     anim_stats: AnimStats,
     /// Everyone in the frame, from when [`Self::animate`] lists them until they're posed; then the frame they made,
     /// which has the list.
-    list: List,
+    lines: Vec<Listed>,
     finished: Option<Finished>,
     /// The stage's own characters' share of a frame.
     own: own::OwnPass,
@@ -770,8 +771,10 @@ pub struct Scene {
     anim_jobs: bool,
     /// The shape of the last frame drawn, which [`Self::animate`] reads before this frame's.
     aspect: f32,
-    /// The ground IK casts for, and the blocks drawn for it, with `--ik on`.
-    ik_ground: Option<Arc<PhysicsWorld>>,
+    /// The ground everyone here is on ([`Self::ground`]). A frame shares it while anyone's listed or posed, so it's the
+    /// one both the frame and the scene answer from.
+    ground: Arc<Ground>,
+    /// The blocks drawn for `--ik on`'s demonstration ground.
     ik_blocks: Vec<Entity>,
     ik_height: f32,
     /// Additional scenery from `stand_blocks` survives a change of demonstration ground.
@@ -1104,7 +1107,7 @@ impl Scene {
             graph_show: None,
             graph_players,
             anim_stats: AnimStats::default(),
-            list: List::default(),
+            lines: Vec::new(),
             finished: None,
             own: own::OwnPass::default(),
             ambient: Box::default(),
@@ -1124,7 +1127,7 @@ impl Scene {
             anim_levels_on: true,
             anim_jobs: true,
             aspect: 16.0 / 9.0,
-            ik_ground: None,
+            ground: Arc::default(),
             ik_blocks: Vec::new(),
             ik_height: 0.0,
             scenery_blocks: Vec::new(),
@@ -2368,21 +2371,17 @@ impl Scene {
     ) -> Result<IkDriver, String> {
         let ground = Arc::new(options.ground.world());
         let height = IkGround::stand(&ground, 0.0, 0.0);
-        let driver = self.ik_on(ground, options.look.map(|look| (look, height)), content, pose)?;
+        self.stand_on(&ground);
+        let driver = self.ik_on(options.look.map(|look| (look, height)), content, pose)?;
         self.set_demo_ground(block, options.ground.blocks(), height);
         Ok(driver)
     }
 
-    /// IK for the character, with `pose` a pose of it, casting in `ground`, looking at `look` for a
-    /// character standing at its height: what [`Self::start_ik`] does, for a stage with a ground of its
-    /// own. Give it to what plays the character. The floaters stop at `ground` from here and the water twin's floor
-    /// is it, as [`Self::stand_on`] gives them (after M6 Z3's review: a fight stood in its first zone hands its ground
-    /// here alone), and both read it in the zone's space: hand it the zone's statics there, or a ground where the stage
-    /// has no water or floaters. [`Self::start_ik`]'s rig is at the stage's origin, so in a zone stood elsewhere with
-    /// water it would be wrong there; the look-dev town has neither.
+    /// IK for the character, with `pose` a pose of it, looking at `look` for a character standing at its height:
+    /// what [`Self::start_ik`] does, for a stage with a ground of its own ([`Self::stand_on`]). Give it to what plays
+    /// the character.
     pub fn ik_on(
         &mut self,
-        ground: Arc<PhysicsWorld>,
         look: Option<(IkLook, f32)>,
         content: &Content,
         pose: &sapphire_anim::CharacterPose,
@@ -2390,9 +2389,7 @@ impl Scene {
         let kind = lookdev::character_kind(content)?;
         let (motion, body) = (content.character_motion_of(kind), content.body_tuning());
         let rig = lookdev::ik_rig(content, kind, pose)?;
-        let driver = IkDriver::new(rig, ground.clone(), IkControls::of(motion), motion, body);
-        self.floaters.collisions.stand_on(Some(Arc::clone(&ground)));
-        self.ik_ground = Some(ground);
+        let driver = IkDriver::new(rig, IkControls::of(motion), motion, body);
         self.ik_look = look;
         Ok(driver)
     }
@@ -2477,18 +2474,15 @@ impl Scene {
         let kind = lookdev::character_kind(content);
         let replacement = kind.clone().and_then(|kind| lookdev::player(content, kind));
         let character = self.character;
-        let ground = self.ik_ground.clone();
         let Some(mut playing) = self.ecs.world_mut().get_mut::<ClipPlayer>(character) else { return };
         match replacement {
             Ok(mut player) => {
                 player.continue_from(&playing);
-                if let (Some(ground), Some(controls), Ok(kind)) =
-                    (ground, playing.ik_mut().map(|ik| ik.controls()), kind)
-                {
+                if let (Some(controls), Ok(kind)) = (playing.ik_mut().map(|ik| ik.controls()), kind) {
                     match lookdev::ik_rig(content, kind, player.pose_to_fit()) {
                         Ok(rig) => {
                             let (motion, body) = (content.character_motion_of(kind), content.body_tuning());
-                            player = player.with_ik(IkDriver::new(rig, ground, controls, motion, body));
+                            player = player.with_ik(IkDriver::new(rig, controls, motion, body));
                         }
                         Err(error) => {
                             tracing::warn!(target: LOG_TARGET, error, "the look-dev character's new rig has no IK");
@@ -2642,7 +2636,6 @@ impl Scene {
             tracing::warn!(target: LOG_TARGET, %error, "the character's graph lost a clip");
         }
         let character = self.character;
-        let ground = self.ik_ground.clone();
         let start_over = character_changed || self.character_waits;
         let Some(mut playing) = self.ecs.world_mut().get_mut::<GraphDriver>(character) else { return };
         if start_over {
@@ -2658,13 +2651,12 @@ impl Scene {
                         content.keep_fit(drawn, fit);
                     }
                     driver.continue_from(&playing);
-                    if let (Some(ground), Some(controls)) = (ground, playing.ik_mut().map(|ik| ik.controls()))
-                    {
+                    if let Some(controls) = playing.ik_mut().map(|ik| ik.controls()) {
                         match lookdev::ik_rig(content, kind, driver.pose_to_fit()) {
                             Ok(rig) => {
                                 let (motion, body) =
                                     (content.character_motion_of(kind), content.body_tuning());
-                                driver = driver.with_ik(IkDriver::new(rig, ground, controls, motion, body));
+                                driver = driver.with_ik(IkDriver::new(rig, controls, motion, body));
                             }
                             Err(error) => {
                                 tracing::warn!(target: LOG_TARGET, error, "the look-dev character's new rig has no IK");
@@ -3398,41 +3390,37 @@ impl Scene {
         }
     }
 
-    /// Stands the character's IK on `ground`, the zone's own, from the next frame; the zone's floaters stop at it
-    /// too (M6 H5b).
-    pub fn stand_on(&mut self, ground: Arc<PhysicsWorld>) {
-        self.ik_ground = Some(Arc::clone(&ground));
-        self.floaters.collisions.stand_on(Some(Arc::clone(&ground)));
-        let character = self.character;
-        if let Some(mut driver) = self.ecs.world_mut().get_mut::<GraphDriver>(character)
-            && let Some(ik) = driver.ik_mut()
-        {
-            ik.set_ground(ground);
-        }
+    /// The ground everyone here is on: scenery alone, or nothing before anyone said where the scene stands. The same
+    /// one a frame gives whoever it lists and poses ([`List::ground`](crate::bodies::List::ground)).
+    #[must_use]
+    pub fn ground(&self) -> &Ground {
+        &self.ground
     }
 
-    /// Hands `ground` to whatever here casts in `old` after a zone trip or a terrain push.
-    /// What casts in any other world keeps it.
-    pub fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
-        if self.ik_ground.as_ref().is_some_and(|held| Arc::ptr_eq(held, old)) {
-            self.ik_ground = Some(Arc::clone(ground));
+    /// Stands everything here on `place` from the next frame: a zone's own statics, in the zone's space, or a stage's.
+    /// Feet start over there, and the zone's floaters stop at it (M6 H5b).
+    ///
+    /// It's said between frames. A debug build panics if anyone is listed or posed, who'd be on the old one: in a
+    /// release build they stay there until the next frame.
+    pub fn stand_on(&mut self, place: &Arc<PhysicsWorld>) {
+        self.ground_to_change().stand_on(place);
+        self.floaters.collisions.stand_on(Some(Arc::clone(place)));
+    }
+
+    /// The ground, for a change to it. No frame has it between two.
+    fn ground_to_change(&mut self) -> &mut Ground {
+        assert_settled("the ground changed while others are listed or posed on it: change it between frames");
+        if Arc::get_mut(&mut self.ground).is_none() {
+            self.ground = Arc::new(self.ground.scenery_copy());
         }
+        Arc::get_mut(&mut self.ground).expect("just made where a frame had the last one")
+    }
+
+    /// Stands everything here on `ground`, a copy of `old` with its terrain edited.
+    pub fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
+        self.ground_to_change().stand_on(ground);
         if self.floaters.collisions.ground().is_some_and(|held| Arc::ptr_eq(held, old)) {
             self.floaters.collisions.stand_on(Some(Arc::clone(ground)));
-        }
-        let swap = |ik: Option<&mut IkDriver>| {
-            if let Some(ik) = ik
-                && Arc::ptr_eq(ik.ground(), old)
-            {
-                ik.set_ground(Arc::clone(ground));
-            }
-        };
-        let world = self.ecs.world_mut();
-        for mut player in world.query::<&mut ClipPlayer>().iter_mut(world) {
-            swap(player.ik_mut());
-        }
-        for mut driver in world.query::<&mut GraphDriver>().iter_mut(world) {
-            swap(driver.ik_mut());
         }
     }
 
@@ -6577,7 +6565,7 @@ mod tests {
             let frame = (Some((ticks % 60.0) as f32), ticks, turn);
             let (drawn, listed) = (Drawn::new(render, figure, rig), Listed::standing(entity, root));
             let quality = sapphire_ragdoll::RagdollQuality::MOBILE_LOW;
-            ClipEvaluation::new(player, drawn, transform, listed, frame, quality).run(clip);
+            ClipEvaluation::new(player, drawn, transform, listed, frame, quality).run(clip, &scene.ground);
         }
 
         /// A clip's drop sets off as fast at any frame rate, turning and travelling as its clip did: a key's motion over
@@ -7777,11 +7765,10 @@ mod tests {
                 (sapphire_assets::rig::HumanBone::Head, 2),
             ];
             let rig = sapphire_anim::IkRig::new(plain.pose_to_fit(), &bones, Vec3::ZERO, None, 0.0);
-            let ground = Arc::new(IkGround::Flat.world());
             let controls = IkControls { look_target: Some(target), ..IkControls::default() };
             let (motion, body) =
                 (sapphire_anim::CharacterMotion::shipped(), sapphire_anim::BodyTuning::shipped());
-            plain.with_ik(IkDriver::new(rig, ground, controls, motion, body))
+            plain.with_ik(IkDriver::new(rig, controls, motion, body))
         }
 
         /// Tells the character's IK to look at `target`.
@@ -7794,27 +7781,53 @@ mod tests {
             ik.set_controls(IkControls { look_target: Some(target), ..controls });
         }
 
-        /// A shared ground copied for a terrain push (M6 W14d): what cast in the old world casts in the new one, the
-        /// character's IK and the stage's own record of its ground, and a world nothing here casts in moves nothing.
-        #[cfg(feature = "dev")]
+        /// Whoever asks the scene for the ground part of the way through a frame hears what the frame says, not an
+        /// empty one, and gets the same one back afterwards.
         #[test]
-        fn a_replaced_ground_reaches_what_cast_in_the_old_one() {
+        fn the_scene_answers_for_the_ground_midway_as_its_frame_does() {
             let mut scene = stage();
-            scene.play_clip(looking_player(Vec3::new(3.0, 1.6, 3.0)));
-            let ground = |scene: &mut Scene| {
-                let character = scene.character;
-                let mut player = scene.ecs.world_mut().get_mut::<ClipPlayer>(character).expect("it plays");
-                Arc::clone(player.ik_mut().expect("it solves IK").ground())
-            };
-            let old = ground(&mut scene);
-            scene.stand_on(Arc::clone(&old));
-            let (new, elsewhere) = (Arc::new(IkGround::Flat.world()), Arc::new(IkGround::Flat.world()));
-            scene.ground_replaced(&elsewhere, &new);
-            assert!(Arc::ptr_eq(&ground(&mut scene), &old), "nothing here cast in that world");
-            scene.ground_replaced(&old, &new);
-            assert!(Arc::ptr_eq(&ground(&mut scene), &new), "the character's IK");
-            assert!(scene.ik_ground.as_ref().is_some_and(|held| Arc::ptr_eq(held, &new)), "the stage's own");
-            assert_eq!(Arc::strong_count(&old), 1, "nothing here holds the old world");
+            scene.stand_on(&Arc::new(IkGround::Flat.world()));
+            let ground = std::ptr::from_ref(scene.ground());
+            assert_ne!(scene.ground().scenery_revision(), Ground::default().scenery_revision());
+            scene.pose_frame(
+                &mut (),
+                |scene, (), list| assert!(std::ptr::eq(scene.ground(), list.ground())),
+                |scene, (), listed| assert!(std::ptr::eq(scene.ground(), listed.ground())),
+                |scene, (), _| assert!(std::ptr::eq(scene.ground(), ground)),
+            );
+            assert!(std::ptr::eq(scene.ground(), ground), "no frame copied it");
+        }
+
+        /// The ground can't change under whoever's listed or posed on it. A debug build says so; in any other they stay
+        /// on the one they were listed on, and the next frame is on the new one.
+        #[test]
+        fn a_ground_changed_midway_is_the_next_frames() {
+            use std::panic::{AssertUnwindSafe, catch_unwind};
+
+            let mut scene = stage();
+            scene.stand_on(&Arc::new(IkGround::Flat.world()));
+            let old = scene.ground().scenery_revision();
+            let step = Arc::new(IkGround::Step.world());
+            scene.pose_frame(
+                &mut (),
+                |scene, (), list| {
+                    let caught = catch_unwind(AssertUnwindSafe(|| scene.stand_on(&step))).is_err();
+                    assert_eq!(caught, cfg!(debug_assertions));
+                    assert_eq!(list.ground().scenery_revision(), old);
+                },
+                |_, (), listed| assert_eq!(listed.ground().scenery_revision(), old),
+                |_, (), _| {},
+            );
+            assert_eq!(scene.ground().scenery_revision() == old, cfg!(debug_assertions));
+            scene.stand_on(&step);
+            let new = scene.ground().scenery_revision();
+            scene.pose_frame(
+                &mut (),
+                |_, (), list| assert_eq!(list.ground().scenery_revision(), new),
+                |_, (), _| {},
+                |_, (), _| {},
+            );
+            assert_ne!(new, old);
         }
 
         /// The character's head joint's rotation, as its pose last had it.

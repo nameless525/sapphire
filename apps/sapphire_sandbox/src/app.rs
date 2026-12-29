@@ -417,10 +417,10 @@ impl App for SandboxApp {
                     .with_root_motion(false)
                     .with_springs_on(options.springs != Some(false));
                 if let Some(ik) = &options.ik {
+                    scene.stand_on(&world);
                     let look = ik.look.map(|look| (look, 0.0));
-                    let solver = scene
-                        .ik_on(world.clone(), look, &content, player.pose_to_fit())
-                        .map_err(AppInitError::msg)?;
+                    let solver =
+                        scene.ik_on(look, &content, player.pose_to_fit()).map_err(AppInitError::msg)?;
                     player = player.with_ik(solver);
                 }
                 scene.play_clip(player);
@@ -430,10 +430,9 @@ impl App for SandboxApp {
                 content.load_graph(playable.kind, &mut renderer.renderer, &device.gpu)?;
                 show.fight.show.load_enemy_graph(&mut content, &mut renderer.renderer, &device.gpu)?;
                 let player = lookdev::graph_driver(&content, playable.kind).map_err(AppInitError::msg)?;
-                let solver = scene
-                    .ik_on(world.clone(), None, &content, player.pose_to_fit())
-                    .map_err(AppInitError::msg)?;
-                let enemy = show.fight.show.enemy_driver(&content, world)?;
+                scene.stand_on(&world);
+                let solver = scene.ik_on(None, &content, player.pose_to_fit()).map_err(AppInitError::msg)?;
+                let enemy = show.fight.show.enemy_driver(&content)?;
                 show.fight.show.set_defeat_burst(&options.defeat_burst);
                 show.fight.show.set_powered_reactions(!options.powered_reactions_off);
                 show.fight.show.play_fighters(

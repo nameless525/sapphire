@@ -2698,7 +2698,7 @@ fn a_camera_behind_the_nature_falls_is_in_no_water_where_the_land_closed_the_hol
     let simulation = &read.simulation;
     let statics = sapphire_gameplay::zone::zone_statics(None, simulation.terrain.as_ref(), &simulation.water)
         .expect("the statics");
-    walk.scene.stand_on(Arc::new(PhysicsWorld::new(statics, 0).expect("a world")));
+    walk.scene.stand_on(&Arc::new(PhysicsWorld::new(statics, 0).expect("a world")));
     walk.frame();
     walk.frame();
     // `s` metres down the river from the lip and `y` up, in the room: the reach's surface at 3.5 m, the sheet's at
@@ -5741,7 +5741,13 @@ fn a_walker_makes_way_for_where_the_player_was_drawn_last_frame() {
     struct Puts(Vec3);
 
     impl SceneShow for Puts {
-        fn list(&mut self, scene: &mut Scene, _list: &mut crate::bodies::List, _content: &Content, _alpha: f32) {
+        fn list(
+            &mut self,
+            scene: &mut Scene,
+            _list: &mut crate::bodies::List,
+            _content: &Content,
+            _alpha: f32,
+        ) {
             let player = scene.character;
             let world = scene.world_mut();
             world.get_mut::<RenderTransform>(player).expect("on stage").0 = Mat4::from_translation(self.0);

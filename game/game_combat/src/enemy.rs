@@ -39,7 +39,6 @@ use sapphire_assets::rig::{CharacterRig, HumanBone, HumanoidJoint};
 use sapphire_gameplay::body::{BodyGraphAssets, BodyProfile, BodyProfileOptions};
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
 use sapphire_moves::{EnemyLook, HeldLook};
-use sapphire_physics::PhysicsWorld;
 use sapphire_render::{FaceExpression, MeshHandle};
 
 use sapphire_stage::RenderPose;
@@ -300,7 +299,6 @@ pub(crate) fn driver(
     skeleton: &ArchivedSkeleton,
     shape: FigureShape,
     binding: Arc<GraphBinding>,
-    ground: Arc<PhysicsWorld>,
     motion: &CharacterMotion,
     body: &BodyTuning,
 ) -> Result<GraphDriver, String> {
@@ -311,13 +309,7 @@ pub(crate) fn driver(
     // FigureJoints rotates from the rest pose. Held figures and IK read joint space directly.
     let rest = FigureShape { head_center: pose.rest_rotation(head) * shape.head_center, ..shape };
     let figure = FigureJoints::new(&pose, &joints, head, 0.0, rest);
-    let ik = IkDriver::new(
-        ik_rig(skeleton, &pose, shape.head_center)?,
-        ground,
-        IkControls::of(motion),
-        motion,
-        body,
-    );
+    let ik = IkDriver::new(ik_rig(skeleton, &pose, shape.head_center)?, IkControls::of(motion), motion, body);
     Ok(GraphDriver::new(GraphPlayer::new(binding, pose, GRAPH_SEED), figure).with_ik(ik))
 }
 

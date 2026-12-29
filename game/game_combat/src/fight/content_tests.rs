@@ -546,13 +546,13 @@ impl Stage {
         let cooked = sapphire_gameplay::arena::cooked_colliders().expect("it cooks");
         let set = ColliderSet::read(&cooked).expect("it reads");
         let ground = ArenaGround::new(set).expect("the stage stands on it");
-        let world = ground.share();
         let shot = ArenaShot::Follow;
         let look = LookDev { town, fog_cards: None, pose, figure };
         let mut scene = Scene::with_character(mesh, bounds, false);
+        scene.stand_on(&ground.share());
         self.show.spawn_arena(&mut scene, Arena { enemy, held, shot, look, ground });
         let player = lookdev::graph_driver(&self.content, playable::KIND).expect("the player's driver");
-        let enemy = self.show.enemy_driver(&self.content, world).expect("the enemy's driver");
+        let enemy = self.show.enemy_driver(&self.content).expect("the enemy's driver");
         self.show.play_fighters(&mut scene, player, enemy);
         self.scene = scene;
     }

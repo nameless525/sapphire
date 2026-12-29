@@ -392,14 +392,14 @@ sapphire_cues = [
 ]
 sapphire_stage = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core",
-    "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_jobs", "sapphire_loc", "sapphire_look",
-    "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
+    "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground", "sapphire_jobs", "sapphire_loc",
+    "sapphire_look", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
     "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_timeline", "sapphire_vfx", "sapphire_world",
     "sapphire_zone",
 ]
 game_combat = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_colliders",
-    "sapphire_core", "sapphire_cues", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay",
+    "sapphire_core", "sapphire_cues", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground",
     "sapphire_input", "sapphire_jobs", "sapphire_math", "sapphire_moves", "sapphire_physics",
     "sapphire_platform", "sapphire_render", "sapphire_rhi", "sapphire_script", "sapphire_sequencer",
     "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_timeline", "sapphire_ui", "sapphire_vfx",

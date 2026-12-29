@@ -166,9 +166,8 @@ impl Fight {
 
 impl FightShow {
     /// Gives the arena's own world a brush's edit ([`ArenaGround::edit_terrain`]), and, if it took a copy, hands the
-    /// copy to everything that held the old one: the scene's IK (the character's and every fighter's,
-    /// `Scene::ground_replaced`), each stocked warrior's driver and each ragdoll fall. Returns the colliders it
-    /// swapped; with no arena, none.
+    /// copy to everything that held the old one: the scene (`Scene::ground_replaced`), whose ground everyone's feet
+    /// are on, and each ragdoll fall. Returns the colliders it swapped; with no arena, none.
     ///
     /// [`ArenaGround::edit_terrain`]: crate::arena::ArenaGround::edit_terrain
     pub(crate) fn edit_arena_ground(
@@ -180,7 +179,7 @@ impl FightShow {
         let (swapped, old) = arena.ground_mut().edit_terrain(cells)?;
         let Some(old) = old else { return Ok(swapped) };
         let ground = arena.ground();
-        self.replace_ik_ground(scene, &old, &ground);
+        scene.ground_replaced(&old, &ground);
         self.falls.ground_replaced(&old, &ground);
         Ok(swapped)
     }

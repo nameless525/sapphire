@@ -7860,20 +7860,23 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// IK on a ground stands the stage on it (after M6 Z3's review): a fight stood in its first zone hands its ground
-    /// to `Scene::ik_on` alone, and the floaters and the water twin's floor stand on it too, as a trip's
-    /// `Scene::stand_on` stands them.
+    /// The demonstration ground of `--ik on` stands the whole stage on it: the water twin's floor is it too.
     #[test]
     #[ignore = "needs a GPU"]
-    fn ik_on_a_ground_stands_the_stage_on_it() {
+    fn starting_ik_stands_the_stage_on_its_ground() {
+        use sapphire_zone::water::Floor;
+
         let mut stage = Stage::new();
         stage.content.load_clip(SWING, &mut stage.renderer, &stage.gpu).expect("the clip");
         let player = lookdev::player(&stage.content, KIND).expect("a player");
-        assert!(stage.scene.water_floor().0.is_none(), "no ground yet");
-        let ground = Arc::new(crate::ik::IkGround::Flat.world());
-        stage.scene.ik_on(Arc::clone(&ground), None, &stage.content, player.pose_to_fit()).expect("IK");
-        let floor = stage.scene.water_floor().0.expect("the twin's floor");
-        assert!(std::ptr::eq(floor, &*ground), "the ground IK casts in");
+        let from = Vec3::new(0.0, 1.0, 0.0);
+        let floor = |stage: &Stage| Floor::below(&stage.scene.water_floor(), from.x, from.y, from.z, 2.0);
+        assert_eq!(floor(&stage), None, "no ground yet");
+        let block = MeshHandle::from_raw(0);
+        let options = crate::ik::IkOptions::default();
+        stage.scene.start_ik(&options, block, &stage.content, player.pose_to_fit()).expect("IK");
+        assert_eq!(floor(&stage), Some(0.0), "the ground its feet stand on");
+        assert_eq!(stage.scene.ground().floor_below(from, 2.0), Some(0.0));
     }
 
     /// A party's swap between two kinds on skeletons of their own, both with springs, back and forth (M5 C8),
@@ -7895,7 +7898,8 @@ pub(crate) mod tests {
         let driver = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
         assert!(driver.has_springs(), "the first kind has springs");
         let ground = Arc::new(crate::ik::IkGround::Flat.world());
-        let ik = stage.scene.ik_on(ground, None, &stage.content, driver.pose_to_fit()).expect("IK");
+        stage.scene.stand_on(&ground);
+        let ik = stage.scene.ik_on(None, &stage.content, driver.pose_to_fit()).expect("IK");
         stage.scene.play_graph(driver.with_ik(ik), GraphShow::new(GraphScript::Stand));
         stage.frame_on_character();
         let swung = |stage: &mut Stage, frames: usize| {
@@ -10182,12 +10186,13 @@ pub(crate) mod tests {
         fn content_residency_at_generation_zero_invalidates_a_frozen_driver() {
             let mut cpu = Cpu::new(true);
             let mut driver = lookdev::graph_driver(&cpu.content, KIND).expect("driver");
+            let ground = sapphire_ground::Ground::default();
             let input = GraphInput { ticks: 5.0, ..GraphInput::default() };
             let before_revision = {
                 let before = cpu.content.character_clips();
                 assert!(before.clip(OTHER_SWING).is_none());
-                assert!(driver.pose_frame(&input, &before, Mat4::IDENTITY));
-                assert!(!driver.pose_frame(&input, &before, Mat4::IDENTITY));
+                assert!(driver.pose_frame(&input, &before, Mat4::IDENTITY, &ground));
+                assert!(!driver.pose_frame(&input, &before, Mat4::IDENTITY, &ground));
                 before.version()
             };
             cpu.finish_clips();
@@ -10198,8 +10203,11 @@ pub(crate) mod tests {
             assert!(after.version() > before_revision);
             assert_eq!(cpu.content.graph_versions(), revision);
             assert!(after.clip(OTHER_SWING).is_some());
-            assert!(driver.pose_frame(&input, &after, Mat4::IDENTITY), "same clock must see first residency");
-            assert!(!driver.pose_frame(&input, &after, Mat4::IDENTITY));
+            assert!(
+                driver.pose_frame(&input, &after, Mat4::IDENTITY, &ground),
+                "same clock must see first residency"
+            );
+            assert!(!driver.pose_frame(&input, &after, Mat4::IDENTITY, &ground));
         }
 
         #[test]
@@ -10215,9 +10223,10 @@ pub(crate) mod tests {
             );
             assert!(cpu.content.take_graph_changed());
             let mut driver = lookdev::graph_driver(&cpu.content, KIND).expect("driver");
+            let ground = sapphire_ground::Ground::default();
             let input = GraphInput { ticks: 5.0, ..GraphInput::default() };
             let before_revision = cpu.content.character_clips().version();
-            assert!(driver.pose_frame(&input, &cpu.content.character_clips(), Mat4::IDENTITY));
+            assert!(driver.pose_frame(&input, &cpu.content.character_clips(), Mat4::IDENTITY, &ground));
             let before = driver.pose_to_fit().model()[1].translation.x;
             cpu.remount(4.0);
             cpu.content.graphs[0].1.clips.retain(|(id, _)| *id == SWING);
@@ -10226,13 +10235,14 @@ pub(crate) mod tests {
             assert!(cpu.content.take_graph_changed(), "graph_versions must not consume the change");
             assert!(!cpu.content.take_graph_changed());
             let after = cpu.content.character_clips();
-            assert!(driver.pose_frame(&input, &after, Mat4::IDENTITY));
-            assert!(!driver.pose_frame(&input, &after, Mat4::IDENTITY));
+            assert!(driver.pose_frame(&input, &after, Mat4::IDENTITY, &ground));
+            assert!(!driver.pose_frame(&input, &after, Mat4::IDENTITY, &ground));
             for tick in 6..=35 {
                 assert!(driver.pose_frame(
                     &GraphInput { ticks: f64::from(tick), ..input },
                     &after,
-                    Mat4::IDENTITY
+                    Mat4::IDENTITY,
+                    &ground
                 ));
             }
             assert!(

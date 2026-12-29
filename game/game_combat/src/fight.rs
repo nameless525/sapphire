@@ -715,7 +715,7 @@ impl FightShow {
         if self.assets.kinds.is_empty() || self.stocks.len() != self.assets.kinds.len() {
             return Err(AppInitError::msg("the warrior stands before any other kind of enemy can"));
         }
-        let ground = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground());
+        let graphs = self.plays_graphs();
         let mut table = Vec::with_capacity(kinds.len());
         for kind in kinds {
             let place = match self.assets.kinds.iter().position(|loaded| loaded.id == kind.kind) {
@@ -724,7 +724,7 @@ impl FightShow {
                     let error = format!("a fight draws up to {MAX_KINDS} kinds of enemy, and this has more");
                     return Err(AppInitError::msg(error));
                 }
-                None => self.stand_by_kind(kind.kind, ground.clone(), content, renderer, gpu)?,
+                None => self.stand_by_kind(kind.kind, graphs, content, renderer, gpu)?,
             };
             table.push(StagedKind { set: kind.set, place, name: kind.name.clone(), boss: kind.boss });
         }
@@ -803,12 +803,17 @@ impl FightShow {
         self.falls.set_powered(on);
     }
 
-    /// Loads the kind of enemy `id` and makes what stands its warriors, with a driver on `ground` if there's
-    /// one, and returns its place.
+    /// Whether an arena stands with fighters who play graphs.
+    fn plays_graphs(&self) -> bool {
+        self.fighters_posed && self.arena.is_some()
+    }
+
+    /// Loads the kind of enemy `id` and makes what stands its warriors, with a driver if `graphs`, and returns its
+    /// place.
     fn stand_by_kind(
         &mut self,
         id: AssetId,
-        ground: Option<Arc<PhysicsWorld>>,
+        graphs: bool,
         content: &mut Content,
         renderer: &mut Renderer,
         gpu: &GpuContext,
@@ -818,10 +823,10 @@ impl FightShow {
         let (meshes, owns_graph) = (kind.meshes, kind.graph_slot == place);
         self.assets.kinds.push(kind);
         let held = self.held_of(place, content)?;
-        if ground.is_some() && owns_graph {
+        if graphs && owns_graph {
             self.load_graph_of(place, content, renderer, gpu)?;
         }
-        let driver = ground.map(|ground| self.driver_of(place, content, ground)).transpose()?;
+        let driver = graphs.then(|| self.driver_of(place, content)).transpose()?;
         self.stocks.push(WarriorStock { meshes, held, driver });
         Ok(place)
     }
@@ -894,21 +899,12 @@ impl FightShow {
     }
 
     /// A graph driver for the enemy, from what [`Self::load_enemy`] and [`Self::load_enemy_graph`] loaded.
-    pub fn enemy_driver(
-        &self,
-        content: &Content,
-        ground: Arc<PhysicsWorld>,
-    ) -> Result<GraphDriver, AppInitError> {
-        self.driver_of(0, content, ground)
+    pub fn enemy_driver(&self, content: &Content) -> Result<GraphDriver, AppInitError> {
+        self.driver_of(0, content)
     }
 
     /// A graph driver for the kind at `place`.
-    fn driver_of(
-        &self,
-        place: usize,
-        content: &Content,
-        ground: Arc<PhysicsWorld>,
-    ) -> Result<GraphDriver, AppInitError> {
+    fn driver_of(&self, place: usize, content: &Content) -> Result<GraphDriver, AppInitError> {
         let binding = self.binding(place, content)?;
         let kind = self.kind_assets(place)?;
         let skin = content.mesh_copy(kind.look.mesh).and_then(|mesh| mesh.skin.as_ref());
@@ -917,7 +913,7 @@ impl FightShow {
             return Err(AppInitError::msg("the enemy isn't loaded"));
         };
         let (motion, body) = (content.character_motion(), content.body_tuning());
-        enemy::driver(skin, skeleton, kind.look.shape, Arc::new(binding), ground, motion, body)
+        enemy::driver(skin, skeleton, kind.look.shape, Arc::new(binding), motion, body)
             .map_err(|error| AppInitError::msg(format!("enemy {}: {error}", kind.id)))
     }
 
@@ -1136,18 +1132,6 @@ impl FightShow {
         }
         self.graph_players = Some(world.query());
         self.fighters_posed = true;
-    }
-
-    /// Rebinds active and spare fighters in the scene and the drivers that future waves will clone.
-    fn replace_ik_ground(&mut self, scene: &mut Scene, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
-        scene.ground_replaced(old, ground);
-        for stock in &mut self.stocks {
-            if let Some(ik) = stock.driver.as_mut().and_then(|driver| driver.ik_mut())
-                && Arc::ptr_eq(ik.ground(), old)
-            {
-                ik.set_ground(Arc::clone(ground));
-            }
-        }
     }
 
     fn follow_combat(&mut self, scene: &mut Scene, combat: &Combat) -> Followed {
@@ -2169,15 +2153,14 @@ impl FightShow {
     /// What a warrior of each kind on graph `slot` who comes on from here plays: the graph as it stands. What
     /// can't bind leaves what it had, with those already standing.
     fn renew_stock_drivers(&mut self, content: &Content, slot: usize) {
-        let Some(ground) = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground())
-        else {
+        if !self.plays_graphs() {
             return;
-        };
+        }
         for kind in 0..self.stocks.len() {
             if self.graph_slot(kind) != slot {
                 continue;
             }
-            match self.driver_of(kind, content, ground.clone()) {
+            match self.driver_of(kind, content) {
                 Ok(driver) => self.stocks[kind].driver = Some(driver),
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "the next warrior plays the graph the last one did")
@@ -2196,9 +2179,9 @@ impl FightShow {
         if let Err(error) = self.hold_graph_clips(scene, content) {
             tracing::warn!(target: LOG_TARGET, %error, "a fighter's graph lost a clip");
         }
-        let ground = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground());
+        let graphs = self.plays_graphs();
         let fitted = self.held_of(place, content).and_then(|held| {
-            let driver = ground.map(|ground| self.driver_of(place, content, ground)).transpose()?;
+            let driver = graphs.then(|| self.driver_of(place, content)).transpose()?;
             Ok((held, driver))
         });
         let waits = fitted.is_err();
@@ -3478,10 +3461,9 @@ impl Fight {
                 let kind = stand.plan.playable.kind;
                 let player = lookdev::graph_driver_fitted(content, kind, stand.fit.take())
                     .map_err(AppInitError::msg)?;
-                let solver = scene
-                    .ik_on(world.clone(), None, content, player.pose_to_fit())
-                    .map_err(AppInitError::msg)?;
-                let enemy = show.enemy_driver(content, world)?;
+                scene.stand_on(&world);
+                let solver = scene.ik_on(None, content, player.pose_to_fit()).map_err(AppInitError::msg)?;
+                let enemy = show.enemy_driver(content)?;
                 show.play_fighters(scene, player.with_ik(solver), enemy);
                 show.load_kinds(&stand.plan.kinds, tier, content, renderer, gpu)?;
                 scene.set_motion_tier(tier);

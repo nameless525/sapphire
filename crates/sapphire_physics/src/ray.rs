@@ -6,6 +6,7 @@
 //! triangles are worth asking.
 
 use glam::{DVec3, Vec3};
+use sapphire_math::det;
 
 use crate::narrow::Place;
 use crate::shape::{Pose, Shape};
@@ -39,8 +40,8 @@ impl Ray {
 
     /// This ray in the space of a collider at `pose`.
     pub(crate) fn seen_from(&self, pose: &Pose) -> Self {
-        let back = pose.rotation.inverse();
-        Self::new(back * (self.origin - pose.position), back * self.direction)
+        let back = det::quat_conjugate(pose.rotation);
+        Self::new(det::quat_rotate(back, self.origin - pose.position), det::quat_rotate(back, self.direction))
     }
 
     /// Against a solid shape. Touching counts.

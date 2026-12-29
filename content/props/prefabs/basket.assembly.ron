@@ -1,0 +1,14 @@
+// A basket 0.4 m a side, with a rim round its top, about its middle.
+(
+    type: "sapphire::pipeline::Assembly",
+    version: 1,
+    data: (
+        kits: {},
+        slots: [(name: "wicker", tile: (1.0, 1.0))],
+        surfaces: [],
+        place: [
+            (piece: "#box", at: (0.0, -0.01, 0.0), scale: (0.36, 0.38, 0.36), slot: Some("wicker")),
+            (piece: "#box", at: (0.0, 0.17, 0.0), scale: (0.4, 0.06, 0.4), slot: Some("wicker")),
+        ],
+    ),
+)

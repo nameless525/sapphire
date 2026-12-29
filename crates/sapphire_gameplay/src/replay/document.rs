@@ -73,8 +73,9 @@
 //! **A zone here is what the simulation reads of its document** ([`ZoneDocument::simulation`]) with no
 //! navmesh and no presentation, archived as a cook archives it, so it goes in through the same door as a pack's
 //! `.szone` ([`Simulation::set_zone`]), and `tools/sapphire_pipeline/tests/encounters.rs` holds the two to one
-//! `tables_hash`. A scenario that wants paths on a zone takes its navmesh some other way: a bake takes the
-//! pipeline, so only a zone code builds brings one.
+//! `tables_hash`. Its props' kinds (M7 D3b) are the documents of `content/props/`, each of which `build.rs` compiles
+//! in, so a prop added to a zone, or a kind to that folder, takes no Rust. A scenario that wants paths on a zone takes
+//! its navmesh some other way: a bake takes the pipeline, so only a zone code builds brings one.
 //!
 //! **A zone code builds** (M5 B5): `built: Some("<name>")` stands the scenario on what that zone's builder
 //! makes ([`sapphire_zone::BuiltZone`]): its simulation half, its encounters, its colliders and its navmesh.
@@ -93,7 +94,10 @@ use sapphire_physics::PhysicsWorld;
 use sapphire_serialize::cooked::AlignedVec;
 use sapphire_serialize::{AssetId, ron};
 use sapphire_timeline::TimelineDocument;
-use sapphire_zone::{BuiltZone, CookedWaterSurface, EncounterDocument, Zone, ZoneDocument, ZonePresentation};
+use sapphire_zone::{
+    BuiltZone, CookedPropLook, CookedWaterSurface, EncounterDocument, PropKind, Zone, ZoneDocument,
+    ZonePresentation, ZoneSimulation,
+};
 
 use super::play::RunStart;
 use super::scenario::{ScenarioError, ZoneBuilders};
@@ -697,7 +701,7 @@ impl ScenarioSetUp for ScenarioDocument {
         if let Some(built) = self.built_zone(zones)? {
             let mut simulation = built.document.simulation()?;
             simulation.terrain = built.terrain;
-            let cooked = archive(&built.document, simulation)?;
+            let cooked = archive(&built.document, simulation, Vec::new())?;
             let (mut encounters, mut fought) = (Vec::with_capacity(built.encounters.len()), Vec::new());
             for (id, encounter) in &built.encounters {
                 encounters.push((*id, encounter.cook()?.to_cooked()?));
@@ -1006,14 +1010,20 @@ fn give_zone(
         bytes.push((id, colliders.clone()));
     }
     let zone = Zone::read(cooked)?;
+    let (terrain, water) = (zone.simulation.terrain.as_ref(), &zone.simulation.water);
+    let grounds = terrain.is_some() || crate::zone::has_ice(water);
+    if document.colliders.is_none() && grounds && !document.props.is_empty() {
+        let problem = "it has props and ground of its own, so it has to name `colliders` itself, not leave them to the \
+                       scenario";
+        return Err(invalid("zone", problem));
+    }
     sim.set_zone(zone, cast, |id| {
         bytes.iter().find(|(held, _)| *held == id).map(|(_, bytes)| bytes.as_slice())
     })?;
     // A zone that names no set stands on the scenario's, which the simulation already has; with terrain
     // (M6 W12b) or ice (V6b), `set_zone` stands those alone, so the scenario's set goes back beside them, its IDs
     // first, as `zone_statics` stands a zone's own set with them. A zone with neither keeps the set as it was.
-    let (terrain, water) = (zone.simulation.terrain.as_ref(), &zone.simulation.water);
-    if document.colliders.is_none() && (terrain.is_some() || crate::zone::has_ice(water)) {
+    if document.colliders.is_none() && grounds {
         let statics = crate::zone::zone_statics(Some(ColliderSet::read(colliders)?), terrain, water)?;
         sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity())?)?;
     }
@@ -1046,23 +1056,44 @@ fn arena_point(name: &str) -> Option<SpawnPoint> {
 /// A zone's document, and what the simulation reads of it archived as a cook archives it.
 fn zone_of(path: &str) -> Result<(ZoneDocument, AlignedVec), ScenarioError> {
     let document = ZoneDocument::from_ron(named(path)?)?;
-    let cooked = archived(&document)?;
+    let cooked = archived(path, &document)?;
     Ok((document, cooked))
 }
 
-/// What the simulation reads of a zone `document`, archived as a cook archives it, with no presentation but a
-/// bare surface for each water body, which a cooked zone pairs with each body's volume (M6 W1: the nature zone's
-/// lake, river and pond), and a bare tile for each cell of terrain, which a cooked zone pairs with its field
-/// (M6 W12a): nothing the simulation reads.
-fn archived(document: &ZoneDocument) -> Result<AlignedVec, ScenarioError> {
-    archive(document, document.simulation()?)
+/// The document at `relative` from the one at `path`, by the path this build holds it under.
+fn beside(path: &str, relative: &str) -> String {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    for part in relative.split('/') {
+        match part {
+            "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// What the simulation reads of the zone `document` at `path`, archived as a cook archives it, with no presentation but
+/// what a cooked zone pairs with something of its simulation half: each prop's look (M7 D3b), a bare surface for each
+/// water body's volume (M6 W1: the nature zone's lake, river and pond), and a bare tile for each cell of its terrain's
+/// field (M6 W12a). The simulation reads none of it.
+fn archived(path: &str, document: &ZoneDocument) -> Result<AlignedVec, ScenarioError> {
+    let kind = |relative: &str| {
+        let kind = beside(path, relative);
+        PropKind::from_ron(named(&kind)?).map_err(|error| invalid(kind, error.to_string()))
+    };
+    let kinds = document.prop_kinds().into_iter().map(kind).collect::<Result<Vec<_>, _>>()?;
+    let (simulation, props) = document.simulation_with(&kinds)?;
+    archive(document, simulation, props)
 }
 
 /// [`archived`], from what `document`'s simulation reads, which a built zone or a test can give terrain that no
 /// document can hold ([`ZoneDocument::simulation`] refuses one that names terrain: its cook makes the field).
 fn archive(
     document: &ZoneDocument,
-    mut simulation: sapphire_zone::ZoneSimulation,
+    mut simulation: ZoneSimulation,
+    props: Vec<CookedPropLook>,
 ) -> Result<AlignedVec, ScenarioError> {
     let cell_size = document.grid.cell_size;
     // Each body's surface as a cook pairs it with its volume, its material and margin the document's; with no
@@ -1131,7 +1162,7 @@ fn archive(
             far: Vec::new(),
             froxels: None,
             far_trees: None,
-            props: Vec::new(),
+            props,
         },
     };
     Ok(zone.to_cooked()?)
@@ -1758,7 +1789,7 @@ mod tests {
         let stand = |terrain: Option<CookedTerrainField>| {
             let mut simulation = document.simulation().expect("the town reads");
             simulation.terrain = terrain;
-            let cooked = archive(&document, simulation).expect("it archives");
+            let cooked = archive(&document, simulation, Vec::new()).expect("it archives");
             let mut sim = Simulation::new(arena_fight().config());
             sim.set_physics_world(PhysicsWorld::from_cooked(set, sim.body_capacity()).expect("stands"))
                 .expect("between steps");

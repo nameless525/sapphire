@@ -1,0 +1,11 @@
+// A crate a person can push, and climb on.
+(
+    type: "sapphire::zone::PropKind",
+    version: 1,
+    data: (
+        mesh: "7a19696e-0c78-41aa-bfad-7d140a612cf6",
+        shape: Box(half_extents: (0.4, 0.4, 0.4)),
+        mass: 60.0,
+        surface: Some("wood"),
+    ),
+)

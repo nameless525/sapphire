@@ -15,7 +15,8 @@ use sapphire_zone::{
 };
 
 /// Each shipped zone's stem and its digest.
-const SHIPPED: [(&str, u64); 8] = [
+const SHIPPED: [(&str, u64); 9] = [
+    ("coopers_yard", 0x78c0_077f_50e5_cbb3),
     ("editor_zone", 0x5292_74c3_7411_9c4b),
     ("lantern_ward", 0xf214_a8d9_efaa_1295),
     ("proving_ground", 0xe0b8_b6b1_e8a0_5dcc),

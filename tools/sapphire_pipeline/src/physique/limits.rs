@@ -14,9 +14,8 @@ use std::f64::consts::PI;
 
 use glam::{DQuat, DVec3};
 use sapphire_assets::clip::ArchivedClip;
-use sapphire_assets::physique::LimitOverride;
+use sapphire_assets::physique::{LimitOverride, segment_of};
 use sapphire_assets::ragdoll::{CookedLimit, CookedRagdoll, RagdollOverride};
-use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
 use sapphire_body::{JointLimit, SegmentId, Turn, across, swing_excess, swing_sides};
 
@@ -369,25 +368,7 @@ fn least_or_most(side: usize, value: f64) -> f64 {
 
 /// The segments whose limits a ragdoll's document sets.
 pub fn locked_by(document: &RagdollOverride) -> Vec<SegmentId> {
-    let segment = |bone: &HumanBone| {
-        Some(match bone {
-            HumanBone::Spine => SegmentId::Abdomen,
-            HumanBone::Chest | HumanBone::UpperChest => SegmentId::Chest,
-            HumanBone::Head => SegmentId::Head,
-            HumanBone::LeftUpperArm => SegmentId::LeftUpperArm,
-            HumanBone::RightUpperArm => SegmentId::RightUpperArm,
-            HumanBone::LeftLowerArm => SegmentId::LeftForearm,
-            HumanBone::RightLowerArm => SegmentId::RightForearm,
-            HumanBone::LeftUpperLeg => SegmentId::LeftThigh,
-            HumanBone::RightUpperLeg => SegmentId::RightThigh,
-            HumanBone::LeftLowerLeg => SegmentId::LeftShin,
-            HumanBone::RightLowerLeg => SegmentId::RightShin,
-            HumanBone::LeftFoot => SegmentId::LeftFoot,
-            HumanBone::RightFoot => SegmentId::RightFoot,
-            _ => return None,
-        })
-    };
-    document.joints.keys().filter_map(segment).collect()
+    document.joints.keys().filter_map(|&bone| segment_of(bone)).collect()
 }
 
 impl Bound {
@@ -677,6 +658,7 @@ impl Bound {
 mod tests {
     use sapphire_assets::clip::{Clip, PackedRotation, RotationTrack};
     use sapphire_assets::physique::body_on;
+    use sapphire_assets::rig::HumanBone;
     use sapphire_assets::skeleton::Skeleton;
     use sapphire_math::{Quat, Transform};
     use sapphire_serialize::cooked::AlignedVec;

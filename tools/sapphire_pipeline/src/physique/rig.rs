@@ -9,6 +9,7 @@
 //! Everything here is `f64` arithmetic and square roots, which every architecture rounds alike.
 
 use glam::{DQuat, DVec3};
+use sapphire_assets::physique::bones_of;
 use sapphire_assets::ragdoll::{CookedBody, CookedRagdoll};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
@@ -135,100 +136,82 @@ impl Body {
         }
         let rest = rest_frames(skeleton)?;
         let bone = |bone: HumanBone| bones.iter().find(|(named, _)| *named == bone).map(|&(_, joint)| joint);
-        let at = |bone_of: HumanBone| {
-            bone(bone_of).map(|joint| rest[joint].position).ok_or(RigError::MissingBone(bone_of))
-        };
-        let donor = |of: HumanBone| {
-            let joint = bone(of).ok_or(RigError::MissingBone(of))?;
+        // The bone that moves a segment, of those that can, and its joint.
+        let moved_by = |id: SegmentId| bones_of(id).find_map(|of| Some((of, bone(of)?)));
+        let place = |id: SegmentId| moved_by(id).map(|(_, joint)| rest[joint].position);
+        let missing =
+            |id: SegmentId| RigError::MissingBone(bones_of(id).next().expect("a segment is a bone"));
+        let at = |id: SegmentId| place(id).ok_or_else(|| missing(id));
+        let donor = |id: SegmentId| {
+            let (of, joint) = moved_by(id).ok_or_else(|| missing(id))?;
             let body = ragdoll.bodies.iter().find(|body| usize::from(body.joint) == joint);
             body.map(|body| Mass::of(body, &rest)).ok_or(RigError::MissingBody(of))
         };
 
-        let sides = [Side::LEFT, Side::RIGHT];
-        let across = (at(HumanBone::LeftUpperArm)? + at(HumanBone::RightUpperArm)?) * 0.5;
-        let sockets = (at(HumanBone::LeftUpperLeg)? + at(HumanBone::RightUpperLeg)?) * 0.5;
-        let head = at(HumanBone::Head)?;
-        let spine = at(HumanBone::Spine)?;
-        let chest_bone = [HumanBone::UpperChest, HumanBone::Chest].into_iter().find(|&of| bone(of).is_some());
-        let chest = match chest_bone {
-            Some(of) => at(of)?,
-            None => (spine + bone(HumanBone::Neck).map_or(head, |neck| rest[neck].position)) * 0.5,
-        };
-        let neck =
-            bone(HumanBone::Neck).map_or_else(|| chest + (head - chest) * 0.75, |neck| rest[neck].position);
+        let across = (at(SegmentId::LeftUpperArm)? + at(SegmentId::RightUpperArm)?) * 0.5;
+        let sockets = (at(SegmentId::LeftThigh)? + at(SegmentId::RightThigh)?) * 0.5;
+        let head = at(SegmentId::Head)?;
+        let spine = at(SegmentId::Abdomen)?;
+        let has_chest = place(SegmentId::Chest).is_some();
+        let chest =
+            place(SegmentId::Chest).unwrap_or_else(|| (spine + place(SegmentId::Neck).unwrap_or(head)) * 0.5);
+        let neck = place(SegmentId::Neck).unwrap_or_else(|| chest + (head - chest) * 0.75);
 
-        // Each segment's bone, pivot and mass.
-        let mut parts: Vec<Option<Part>> = vec![None; SEGMENTS];
-        let mut set = |id: SegmentId, bone: Option<HumanBone>, pivot: DVec3, mass: Mass| {
-            parts[id.index()] = Some(Part { bone, pivot, mass });
-        };
-        set(SegmentId::Pelvis, Some(HumanBone::Hips), at(HumanBone::Hips)?, donor(HumanBone::Hips)?);
-        set(SegmentId::Head, Some(HumanBone::Head), head, donor(HumanBone::Head)?);
+        // Each segment's pivot and mass.
+        let mut parts: Vec<Option<(DVec3, Mass)>> = vec![None; SEGMENTS];
+        let mut set = |id: SegmentId, pivot: DVec3, mass: Mass| parts[id.index()] = Some((pivot, mass));
+        for id in [SegmentId::Pelvis, SegmentId::Head] {
+            set(id, at(id)?, donor(id)?);
+        }
 
-        let torso = donor(chest_bone.unwrap_or(HumanBone::Spine))?;
-        let share = torso.mass / if chest_bone.is_some() { 12.0 } else { 19.0 };
+        let torso = donor(if has_chest { SegmentId::Chest } else { SegmentId::Abdomen })?;
+        let share = torso.mass / if has_chest { 12.0 } else { 19.0 };
         let mut rest_of_torso = torso.moment();
         let mut give = |mass: f64, center: DVec3| {
             rest_of_torso -= center * mass;
             Mass { mass, center }
         };
-        if chest_bone.is_some() {
-            set(SegmentId::Abdomen, Some(HumanBone::Spine), spine, donor(HumanBone::Spine)?);
-        } else {
-            let abdomen = give(share * 7.0, (spine + chest) * 0.5);
-            set(SegmentId::Abdomen, Some(HumanBone::Spine), spine, abdomen);
-        }
-        set(SegmentId::Neck, Some(HumanBone::Neck), neck, give(share, (neck + head) * 0.5));
-        for side in &sides {
-            let pivot = bone(side.shoulder).map_or(across, |joint| rest[joint].position);
-            let clavicle = give(share, (pivot + at(side.upper_arm)?) * 0.5);
-            set(side.of(SegmentId::LeftClavicle), Some(side.shoulder), pivot, clavicle);
+        let abdomen =
+            if has_chest { donor(SegmentId::Abdomen)? } else { give(share * 7.0, (spine + chest) * 0.5) };
+        set(SegmentId::Abdomen, spine, abdomen);
+        set(SegmentId::Neck, neck, give(share, (neck + head) * 0.5));
+        for (clavicle, arm) in [
+            (SegmentId::LeftClavicle, SegmentId::LeftUpperArm),
+            (SegmentId::RightClavicle, SegmentId::RightUpperArm),
+        ] {
+            let pivot = place(clavicle).unwrap_or(across);
+            set(clavicle, pivot, give(share, (pivot + at(arm)?) * 0.5));
         }
         let middle = rest_of_torso / (share * 9.0);
         // The rest of the chest's mass has to lie inside a body whose joints are where these are.
         let axis = line_distance(middle, chest, neck);
-        if axis > (at(HumanBone::LeftUpperArm)? - at(HumanBone::RightUpperArm)?).length() * 0.5 {
+        if axis > (at(SegmentId::LeftUpperArm)? - at(SegmentId::RightUpperArm)?).length() * 0.5 {
             return Err(RigError::ChestOutside(axis));
         }
-        set(SegmentId::Chest, chest_bone, chest, Mass { mass: share * 9.0, center: middle });
+        set(SegmentId::Chest, chest, Mass { mass: share * 9.0, center: middle });
 
-        for side in &sides {
-            let (elbow, wrist) = (at(side.lower_arm)?, at(side.hand)?);
-            let arm = donor(side.lower_arm)?;
-            let forearm = Mass { mass: arm.mass * 0.8, center: (elbow + wrist) * 0.5 };
+        for right in [false, true] {
+            let side = |left: SegmentId| if right { left.mirror() } else { left };
+            let [upper_arm, forearm, hand] =
+                [SegmentId::LeftUpperArm, SegmentId::LeftForearm, SegmentId::LeftHand].map(side);
+            let (elbow, wrist) = (at(forearm)?, at(hand)?);
+            let arm = donor(forearm)?;
+            let lower = Mass { mass: arm.mass * 0.8, center: (elbow + wrist) * 0.5 };
             // What the forearm leaves: an eighth of the forearm past the wrist, wherever the donor's middle is.
-            let hand =
-                Mass { mass: arm.mass * 0.2, center: (arm.moment() - forearm.moment()) / (arm.mass * 0.2) };
-            let segment = |left| side.of(left);
-            set(
-                segment(SegmentId::LeftUpperArm),
-                Some(side.upper_arm),
-                at(side.upper_arm)?,
-                donor(side.upper_arm)?,
-            );
-            set(segment(SegmentId::LeftForearm), Some(side.lower_arm), elbow, forearm);
-            set(segment(SegmentId::LeftHand), Some(side.hand), wrist, hand);
-            set(
-                segment(SegmentId::LeftThigh),
-                Some(side.upper_leg),
-                at(side.upper_leg)?,
-                donor(side.upper_leg)?,
-            );
-            set(
-                segment(SegmentId::LeftShin),
-                Some(side.lower_leg),
-                at(side.lower_leg)?,
-                donor(side.lower_leg)?,
-            );
-            set(segment(SegmentId::LeftFoot), Some(side.foot), at(side.foot)?, donor(side.foot)?);
+            let tip =
+                Mass { mass: arm.mass * 0.2, center: (arm.moment() - lower.moment()) / (arm.mass * 0.2) };
+            set(upper_arm, at(upper_arm)?, donor(upper_arm)?);
+            set(forearm, elbow, lower);
+            set(hand, wrist, tip);
+            for id in [SegmentId::LeftThigh, SegmentId::LeftShin, SegmentId::LeftFoot].map(side) {
+                set(id, at(id)?, donor(id)?);
+            }
         }
 
-        let leg = |side: &Side| {
-            let (hip, knee, ankle) = (at(side.upper_leg)?, at(side.lower_leg)?, at(side.foot)?);
-            Ok::<_, RigError>((knee - hip).length() + (ankle - knee).length())
-        };
         // The left's alone, as the ragdoll's ratios are.
-        let size = leg(&Side::LEFT)? / 0.8;
+        let (hip, knee, ankle) =
+            (at(SegmentId::LeftThigh)?, at(SegmentId::LeftShin)?, at(SegmentId::LeftFoot)?);
+        let size = ((knee - hip).length() + (ankle - knee).length()) / 0.8;
         let mut body = Self {
             segments: Vec::with_capacity(SEGMENTS),
             joint_paths: Vec::new(),
@@ -240,10 +223,10 @@ impl Body {
             },
         };
         for (&id, part) in SegmentId::ALL.iter().zip(parts) {
-            let Part { bone: moved_by, pivot, mass } = part.expect("every segment is set above");
+            let (pivot, mass) = part.expect("every segment is set above");
             let above = id.parent().map(|parent| body.segments[parent.index()]);
-            let (moves, frame) = match moved_by.and_then(bone) {
-                Some(joint) => {
+            let (moves, frame) = match moved_by(id) {
+                Some((_, joint)) => {
                     let helpers = body.path(skeleton, id, joint as u16)?;
                     (Moves::Joint { joint: joint as u16, helpers }, rest[joint])
                 }
@@ -322,14 +305,6 @@ impl Body {
     }
 }
 
-/// A segment before its frame is known.
-#[derive(Clone, Copy, Debug)]
-struct Part {
-    bone: Option<HumanBone>,
-    pivot: DVec3,
-    mass: Mass,
-}
-
 /// A mass at a point of the model's space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Mass {
@@ -346,46 +321,6 @@ impl Mass {
 
     fn moment(self) -> DVec3 {
         self.center * self.mass
-    }
-}
-
-/// One side's bones.
-struct Side {
-    right: bool,
-    shoulder: HumanBone,
-    upper_arm: HumanBone,
-    lower_arm: HumanBone,
-    hand: HumanBone,
-    upper_leg: HumanBone,
-    lower_leg: HumanBone,
-    foot: HumanBone,
-}
-
-impl Side {
-    const LEFT: Self = Self {
-        right: false,
-        shoulder: HumanBone::LeftShoulder,
-        upper_arm: HumanBone::LeftUpperArm,
-        lower_arm: HumanBone::LeftLowerArm,
-        hand: HumanBone::LeftHand,
-        upper_leg: HumanBone::LeftUpperLeg,
-        lower_leg: HumanBone::LeftLowerLeg,
-        foot: HumanBone::LeftFoot,
-    };
-    const RIGHT: Self = Self {
-        right: true,
-        shoulder: HumanBone::RightShoulder,
-        upper_arm: HumanBone::RightUpperArm,
-        lower_arm: HumanBone::RightLowerArm,
-        hand: HumanBone::RightHand,
-        upper_leg: HumanBone::RightUpperLeg,
-        lower_leg: HumanBone::RightLowerLeg,
-        foot: HumanBone::RightFoot,
-    };
-
-    /// This side's segment, given the left's.
-    const fn of(&self, left: SegmentId) -> SegmentId {
-        if self.right { left.mirror() } else { left }
     }
 }
 

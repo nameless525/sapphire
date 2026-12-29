@@ -27,12 +27,50 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::{AssetId, DocumentError};
 use serde::{Deserialize, Serialize};
 
+use crate::rig::HumanBone;
 use crate::skeleton::{ArchivedJointTransform, ArchivedSkeleton, JointTransform};
 
 /// What a cooked body profile's file name ends with.
 pub const PHYSIQUE_EXTENSION: &str = "sphysique";
 /// What a mesh's body document's file name ends with, after the source's own up to its first dot.
 pub const PHYSIQUE_DOCUMENT_EXTENSION: &str = "body.ron";
+
+/// The segment of a body that a humanoid's bone is: none for an eye, the jaw, a toe or a finger, which go with the
+/// segment they are on.
+///
+/// The one map between the two. A chest is two bones and one segment: [`bones_of`] says which of them moves it.
+#[must_use]
+pub const fn segment_of(bone: HumanBone) -> Option<SegmentId> {
+    Some(match bone {
+        HumanBone::Hips => SegmentId::Pelvis,
+        HumanBone::Spine => SegmentId::Abdomen,
+        HumanBone::Chest | HumanBone::UpperChest => SegmentId::Chest,
+        HumanBone::Neck => SegmentId::Neck,
+        HumanBone::Head => SegmentId::Head,
+        HumanBone::LeftShoulder => SegmentId::LeftClavicle,
+        HumanBone::RightShoulder => SegmentId::RightClavicle,
+        HumanBone::LeftUpperArm => SegmentId::LeftUpperArm,
+        HumanBone::RightUpperArm => SegmentId::RightUpperArm,
+        HumanBone::LeftLowerArm => SegmentId::LeftForearm,
+        HumanBone::RightLowerArm => SegmentId::RightForearm,
+        HumanBone::LeftHand => SegmentId::LeftHand,
+        HumanBone::RightHand => SegmentId::RightHand,
+        HumanBone::LeftUpperLeg => SegmentId::LeftThigh,
+        HumanBone::RightUpperLeg => SegmentId::RightThigh,
+        HumanBone::LeftLowerLeg => SegmentId::LeftShin,
+        HumanBone::RightLowerLeg => SegmentId::RightShin,
+        HumanBone::LeftFoot => SegmentId::LeftFoot,
+        HumanBone::RightFoot => SegmentId::RightFoot,
+        _ => return None,
+    })
+}
+
+/// The bones that `segment` is, the nearest to its children first. The first that a skeleton has moves the segment,
+/// and those after it are helpers on the way there.
+pub fn bones_of(segment: SegmentId) -> impl Iterator<Item = HumanBone> {
+    // A humanoid's bones are in order from the hips out.
+    HumanBone::ALL.iter().rev().copied().filter(move |&bone| segment_of(bone) == Some(segment))
+}
 
 /// `profile` as a body on `skeleton`, whose ID is `id`: [`Body::new`] on a cooked skeleton.
 pub fn body_on(
@@ -280,6 +318,22 @@ fn positive(value: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_segment_is_a_bone_every_humanoid_has_or_may_ride_its_parent() {
+        for &id in SegmentId::ALL {
+            let bones: Vec<_> = bones_of(id).collect();
+            let chest = [HumanBone::UpperChest, HumanBone::Chest];
+            assert!(
+                if id == SegmentId::Chest { bones == chest } else { bones.len() == 1 },
+                "{id:?}: {bones:?}"
+            );
+            let required = bones.iter().all(|bone| HumanBone::REQUIRED.contains(bone));
+            assert_eq!(required, !id.may_ride_parent(), "{id:?}");
+        }
+        let segments = HumanBone::REQUIRED.iter().filter(|&&bone| segment_of(bone).is_none());
+        assert_eq!(segments.count(), 0);
+    }
 
     const DOCUMENT: &str = r#"(
         type: "sapphire::assets::PhysiqueOverride",

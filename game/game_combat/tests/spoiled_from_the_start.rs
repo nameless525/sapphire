@@ -22,8 +22,8 @@ const CHILD: &str = "SAPPHIRE_COMBAT_SPOILED_CHILD";
 /// What a child prints once it's played everything, so one that found no test to run isn't taken for a pass.
 const PLAYED: &str = "played every recording as it was made";
 
-/// A fight in the arena.
-const RECORDINGS: [&str; 1] = ["arena-fight-won"];
+/// A fight in the arena, and one whose player enters zones between its steps.
+const RECORDINGS: [&str; 2] = ["arena-fight-won", "zone-trip"];
 
 /// The content of a game that ships its own copies of the two documents a simulation reads, so both those and the
 /// compiled-in ones are parsed.

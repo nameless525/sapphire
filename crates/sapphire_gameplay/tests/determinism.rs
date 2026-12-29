@@ -8,8 +8,8 @@ use std::process::Command;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::replay;
 use sapphire_gameplay::{
-    ActorActions, ActorId, ActorSpawn, Buttons, CombatSet, ControllerProfile, SimConfig, SimRng, Simulation,
-    Stick, TickActions,
+    ActorActions, ActorId, ActorSpawn, Buttons, CombatSet, ControllerProfile, Place, SimConfig, SimRng,
+    Simulation, Stick, TickActions,
 };
 use sapphire_math::Vec3;
 use sapphire_math::float_state::FloatState;
@@ -501,5 +501,62 @@ fn a_fight_prepared_or_started_on_a_spoiled_thread_is_the_same_fight() {
         assert_eq!(steps(start(&elsewhere)), right, "prepared, {name}");
         assert_eq!(steps(started), right, "started, {name}");
         assert_eq!(steps_over(started_over), over, "started over, {name}");
+    }
+}
+
+/// A spawn and a teleport between steps, as a checkpoint's return makes, work out where a capsule stands with no
+/// step round them.
+#[test]
+fn whoever_a_spoiled_thread_puts_somewhere_between_steps_stands_there_as_ever() {
+    let places = [1.0_f32, 2.0, 3.0, 5.0, 7.0, 11.0]
+        .map(|n| Place { position: Vec3::new(0.3 * n, 0.7 * n, -0.1 * n), yaw: 0.4 * n });
+    let stand = |state: FloatState, spawned: bool, place: Place| {
+        let mut sim = Simulation::new(SimConfig::default());
+        let controller = Some(sim.add_controller_profile(&ControllerProfile::default()).expect("a good one"));
+        let there = ActorSpawn { position: place.position, yaw: place.yaw, controller, ..Default::default() };
+        let elsewhere = ActorSpawn { controller, ..Default::default() };
+        let moved = (!spawned).then(|| sim.spawn(elsewhere).expect("the pool has room"));
+        // SAFETY: a spawn and a teleport take the default state before they compute anything.
+        unsafe {
+            state.spoil_while(|| match moved {
+                Some(actor) => sim.teleport(actor, place).expect("it's alive"),
+                None => drop(sim.spawn(there).expect("the pool has room")),
+            });
+        }
+        let put = sim.checksum();
+        sim.step(&TickActions::NEUTRAL);
+        (put, sim.checksum())
+    };
+    for (spawned, place) in [true, false].into_iter().flat_map(|spawned| places.map(|place| (spawned, place)))
+    {
+        let right = stand(FloatState::DEFAULT, spawned, place);
+        for &(name, state) in FloatState::SPOILED {
+            assert_eq!(stand(state, spawned, place), right, "{name}, spawned: {spawned}, {place:?}");
+        }
+    }
+}
+
+/// What an app adds to a run's set-up, as the game binds its fighters' bodies to one, computes too, and a recording
+/// and the player of it both hold the default state round it.
+#[test]
+fn what_an_app_adds_to_a_runs_set_up_runs_in_the_default_state() {
+    let duel = replay::find_scenario(&replay::SCENARIOS, "duel").expect("listed");
+    for &(name, state) in FloatState::SPOILED {
+        let mut found = Vec::new();
+        let mut adds = |_: &replay::Scenario, sim: &mut Simulation, _: &[ActorId]| {
+            found.push(FloatState::current());
+            sim.add_move_set(slice());
+            Ok(())
+        };
+        // SAFETY: a recording and a player take the default state before they compute anything.
+        unsafe {
+            state.spoil_while(|| {
+                let live = replay::LiveMoves::default();
+                let recording = replay::Recording::tuned_with_setup(duel, duel.config, &live, &mut adds);
+                let (file, _) = recording.expect("sets up").finish();
+                replay::Player::new_with_setup(file, &replay::SCENARIOS, &mut adds).expect("the same tables");
+            });
+        }
+        assert_eq!(found, [FloatState::DEFAULT; 2], "{name}");
     }
 }

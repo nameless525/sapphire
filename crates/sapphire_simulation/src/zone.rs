@@ -34,6 +34,7 @@ use sapphire_colliders::document::MIN_TRIANGLE_AREA;
 use sapphire_colliders::{ArchivedColliderSet, ColliderError};
 use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
+use sapphire_math::float_state::DefaultFloats;
 use sapphire_navmesh::NavMeshError;
 use sapphire_physics::{
     ColliderId, ColliderSet, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticGeometryView,
@@ -611,6 +612,8 @@ impl ZoneGround {
         zone: &'a [u8],
         mut read: impl FnMut(AssetId) -> Option<&'a [u8]>,
     ) -> Result<Self, ZoneLoadError> {
+        // The terrain's cells and a river's ice are worked out here, before there's a collision world.
+        let _floats = DefaultFloats::hold();
         let archived = Zone::read(zone)?;
         let digest = archived.simulation_digest(&mut read)?;
         let simulation = &archived.simulation;

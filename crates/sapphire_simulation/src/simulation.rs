@@ -811,6 +811,7 @@ impl Simulation {
     ///
     /// If its encounters spawn moves the cast doesn't name, in which case the shelf is as it was.
     pub fn add_zone(&mut self, mut zone: ZoneGround) -> Result<ZoneId, ZoneStartError> {
+        let _floats = DefaultFloats::hold();
         let world = self.ecs.world_mut();
         let library = world.resource::<MoveLibrary>();
         match world.get_resource::<HeldCast>() {
@@ -855,6 +856,7 @@ impl Simulation {
     ///
     /// If it can't, in which case nothing has changed.
     pub fn enter_zone(&mut self, entry: ZoneEntry, traveller: ActorId) -> Result<(), ZoneEntryError> {
+        let _floats = DefaultFloats::hold();
         let (position, yaw) = zone::check_entry(self.ecs.world(), entry, traveller)?;
         let mut listed = std::mem::take(&mut self.travel);
         listed.clear();
@@ -924,6 +926,7 @@ impl Simulation {
     ///
     /// For an actor that isn't alive or a place that isn't finite, in which case nothing moves.
     pub fn teleport(&mut self, actor: ActorId, place: Place) -> Result<(), TeleportError> {
+        let _floats = DefaultFloats::hold();
         if !place.is_finite() {
             return Err(TeleportError::NotFinite);
         }
@@ -1032,6 +1035,7 @@ impl Simulation {
         &mut self,
         cells: &[zone::TerrainCellEdit],
     ) -> Result<u32, sapphire_physics::WorldError> {
+        let _floats = DefaultFloats::hold();
         zone::edit_terrain(self.ecs.world_mut(), cells)
     }
 
@@ -1076,6 +1080,7 @@ impl Simulation {
     /// Spawns an actor between steps, at once. Inside a step, systems queue spawns on
     /// [`ActorRequests`]. The same spawns in the same order give the same IDs.
     pub fn spawn(&mut self, spawn: ActorSpawn) -> Result<ActorId, SpawnError> {
+        let _floats = DefaultFloats::hold();
         let id = self.ecs.world_mut().resource_mut::<ActorRequests>().spawn(spawn)?;
         self.resolve_requests();
         Ok(id)

@@ -6,12 +6,15 @@ use sapphire_jolt_sys as sys;
 use sapphire_jolt_sys::Status;
 
 use super::{NativeShape, convex, entry};
-use crate::rigid::{GRAVITY, MAX_RIGID_SIZE, RigidDesc, RigidLimits, RigidState};
+use crate::rigid::{GRAVITY, MAX_RIGID_BODIES, MAX_RIGID_SIZE, RigidDesc, RigidLimits, RigidState};
 use crate::shape::{Pose, Shape};
 use crate::world::BodyEntry;
 
 const _: () = assert!(sys::STATIC_FRICTION == crate::rigid::STATIC_FRICTION);
 const _: () = assert!(sys::MAX_SOLID_SIZE == MAX_RIGID_SIZE);
+
+/// The first number that's no rigid body's.
+const FIRST_STATIC: u32 = MAX_RIGID_BODIES;
 
 /// What a light body meets of a character. No other solid may be in it.
 const KICKS: GroupMask = GroupMask::mark(GroupMask::MARKS - 1);
@@ -20,8 +23,12 @@ fn without_kicks(groups: GroupMask) -> u32 {
     groups.bits() & !KICKS.bits()
 }
 
-/// The bodies come first, then the characters twice: a solid's number is its place among them. The handle isn't a
-/// pointer, so this moves between threads as it is.
+/// The handle isn't a pointer, so this moves between threads as it is.
+///
+/// # Numbers
+///
+/// What a step gives depends on the solver's numbers. So they depend on what's in the world and not on the room it was made
+/// with: a body's is its own, the statics' begin at [`FIRST_STATIC`], and two for each character come after them.
 ///
 /// # A character is two solids
 ///
@@ -32,8 +39,7 @@ fn without_kicks(groups: GroupMask) -> u32 {
 /// comes down beside, and throws 300 kg aside at 3 m/s.
 pub(crate) struct NativeSolids {
     world: u64,
-    bodies: u32,
-    characters: u32,
+    first_character: u32,
     /// Room for every solid, for [`Self::read_moved`].
     moved: Vec<sys::Moved>,
 }
@@ -61,9 +67,11 @@ impl NativeSolids {
         statics: impl Iterator<Item = (&'a NativeShape, &'a Pose, GroupMask)>,
     ) -> Result<Self, Status> {
         let entries: Vec<sys::Entry> = statics.map(entry).collect();
-        let count = limits.characters.saturating_mul(2).saturating_add(limits.bodies);
+        let driven = limits.characters.saturating_mul(2);
+        let room = sys::Room { falling: limits.bodies, first_static: FIRST_STATIC, driven };
+        let first_character = FIRST_STATIC.saturating_add(entries.len() as u32);
         let config = sys::WorldConfig {
-            max_bodies: count.saturating_add(entries.len() as u32),
+            max_bodies: first_character.saturating_add(driven),
             max_body_pairs: limits.pairs,
             max_contact_constraints: limits.contacts,
             gravity: [0.0, -GRAVITY, 0.0],
@@ -73,12 +81,11 @@ impl NativeSolids {
         checked(unsafe { sys::sj_world_create(&config, &mut world) })?;
         let made = Self {
             world,
-            bodies: limits.bodies,
-            characters: limits.characters,
-            moved: vec![sys::Moved::default(); count as usize],
+            first_character,
+            moved: vec![sys::Moved::default(); limits.bodies as usize + driven as usize],
         };
-        // SAFETY: as many entries as the count says, each with a shape its borrow keeps alive for the call.
-        checked(unsafe { sys::sj_solids_create(world, count, entries.as_ptr(), entries.len() as u32) })?;
+        // SAFETY: a room, and as many entries as the count says, each with a shape its borrow keeps alive for the call.
+        checked(unsafe { sys::sj_solids_create(world, &room, entries.as_ptr(), entries.len() as u32) })?;
         Ok(made)
     }
 
@@ -96,31 +103,13 @@ impl NativeSolids {
     }
 
     pub(crate) fn add(&mut self, number: u32, desc: &RigidDesc) -> Result<(), Status> {
-        let sys::Convex { size, shape } = convex(&desc.shape);
-        let filter = without_kicks(desc.groups.filter);
-        let heavy = desc.groups.filter.intersects(Group::Character.mask());
-        self.put(
-            number,
-            &sys::Solid {
-                pose: pose(desc.pose.position.into(), desc.pose.rotation),
-                size,
-                shape,
-                motion: sys::MOTION_DYNAMIC,
-                memberships: without_kicks(desc.groups.memberships),
-                filter: if heavy { filter } else { filter | KICKS.bits() },
-                mass: desc.mass,
-                friction: desc.friction,
-                restitution: desc.restitution,
-                linear_damping: desc.damping,
-                angular_damping: desc.spin_damping,
-            },
-        )
+        self.put(number, &solid(desc))
     }
 
     /// The numbers of the solids a character is: its own shape, and the one that kicks.
     fn character(&self, slot: usize) -> [u32; 2] {
-        let first = self.bodies + slot as u32;
-        [first, first + self.characters]
+        let first = self.first_character + 2 * slot as u32;
+        [first, first + 1]
     }
 
     /// Without friction: a character's velocity isn't that of its feet, so it would drag what it stands on.
@@ -228,6 +217,25 @@ impl NativeSolids {
     }
 }
 
+fn solid(desc: &RigidDesc) -> sys::Solid {
+    let sys::Convex { size, shape } = convex(&desc.shape);
+    let filter = without_kicks(desc.groups.filter);
+    let heavy = desc.groups.filter.intersects(Group::Character.mask());
+    sys::Solid {
+        pose: pose(desc.pose.position.into(), desc.pose.rotation),
+        size,
+        shape,
+        motion: sys::MOTION_DYNAMIC,
+        memberships: without_kicks(desc.groups.memberships),
+        filter: if heavy { filter } else { filter | KICKS.bits() },
+        mass: desc.mass,
+        friction: desc.friction,
+        restitution: desc.restitution,
+        linear_damping: desc.damping,
+        angular_damping: desc.spin_damping,
+    }
+}
+
 /// The memberships and the filter of each solid of a character.
 fn character_groups(groups: CollisionGroups) -> [(u32, u32); 2] {
     let character = groups.memberships.intersects(Group::Character.mask());
@@ -245,6 +253,12 @@ fn kicker(own: sys::Convex) -> sys::Convex {
         }
         _ => own,
     }
+}
+
+/// Whether the solver takes a body like this one, given room for it.
+pub(crate) fn takes_rigid(desc: &RigidDesc) -> bool {
+    // SAFETY: a `Solid`, valid for the call.
+    super::start().is_ok() && unsafe { sys::sj_solid_check(&solid(desc)) == Status::OK }
 }
 
 /// Whether the solver takes a body like this one, moving like this, for a character.

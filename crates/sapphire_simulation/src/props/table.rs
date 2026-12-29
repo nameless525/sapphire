@@ -199,7 +199,7 @@ impl Props {
 /// Makes every prop of a simulation, in whichever world: the room a world gets for them with its first, and their IDs.
 #[derive(Resource, Debug)]
 pub(crate) struct PropMaker {
-    room: RigidLimits,
+    pub(super) room: RigidLimits,
     /// Never goes back, not in a restart either: see [`PropId::serial`].
     made: u32,
 }

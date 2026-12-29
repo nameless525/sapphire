@@ -47,6 +47,20 @@ pub struct Solid {
     pub angular_damping: f32,
 }
 
+/// The solids a world will hold, and how its bodies are numbered: those that fall from 0, the statics from
+/// `first_static`, and then the solids that are only ever driven. What a step gives depends on the numbers, and so on
+/// `falling` only if `first_static` does, and not on `driven`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Room {
+    /// At least 1. A kinematic one may be among them.
+    pub falling: u32,
+    /// At least `falling`. What's between them costs room and is no body's number.
+    pub first_static: u32,
+    /// Kinematic ones.
+    pub driven: u32,
+}
+
 /// How a dynamic solid stands and moves.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -62,17 +76,27 @@ pub struct Moved {
 const _: () = {
     assert!(size_of::<Solid>() == 88);
     assert!(size_of::<Moved>() == 72);
+    assert!(size_of::<Room>() == 12);
 };
 
 // The contract is the crate's: a pointer that isn't null points to its type for the call, as many as the counts say, and
 // an impulse and a point to three numbers.
 unsafe extern "C" {
-    /// Makes room for `count` solids, numbered from 0, in a world with no bodies, and puts in the statics, which are
-    /// numbered from 0 too. A world with fewer bodies than both together is [`Status::WORLD_FULL`].
-    pub fn sj_solids_create(world: u64, count: u32, statics: *const Entry, static_count: u32) -> Status;
-    /// Puts another static in the place of one, and wakes what's near either.
+    /// Makes that room in a world with no bodies, and puts in the statics, in their order. A world whose `max_bodies` is
+    /// less than `first_static`, the statics and the driven together is [`Status::WORLD_FULL`].
+    pub fn sj_solids_create(
+        world: u64,
+        room: *const Room,
+        statics: *const Entry,
+        static_count: u32,
+    ) -> Status;
+    /// Puts another static in the place of one, by its place among them, and wakes what's near either.
     pub fn sj_solids_static(world: u64, number: u32, entry: *const Entry) -> Status;
-    /// Puts a solid in, awake if it's dynamic and still if it isn't. [`Status::TAKEN`] if there's one of that number.
+    /// [`Status::OK`] if [`sj_solids_put`] takes this solid, given room for it, and otherwise what it would say. Needs no
+    /// world.
+    pub fn sj_solid_check(solid: *const Solid) -> Status;
+    /// Puts a solid in, awake if it's dynamic and still if it isn't. [`Status::TAKEN`] if there's one of that number, and
+    /// [`Status::BAD_BODY`] if there's no room of that number, or it's for a driven one and this is dynamic.
     pub fn sj_solids_put(world: u64, number: u32, solid: *const Solid) -> Status;
     /// Takes one out, and wakes what's near it.
     pub fn sj_solids_take(world: u64, number: u32) -> Status;

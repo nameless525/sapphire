@@ -26,10 +26,11 @@
 //!
 //! # What a step depends on
 //!
-//! The world's contents and the room it was made with, since that numbers the solver's bodies and it solves them in an order
-//! of their numbers, and the steps these bodies have been through together: a stack stands on what held it in the step
-//! before. What was in the world before them changes nothing, nor does the order they or the characters came in. The
-//! exception is a step past [`RigidLimits::pairs`] or [`RigidLimits::contacts`]: which it drops does depend on that.
+//! The world's contents, the numbers of its rigid bodies and of its statics, since the solver goes in an order of their
+//! numbers, and the steps these bodies have been through together: a stack stands on what held it in the step before. What
+//! was in the world before them changes nothing, nor does the order they or the characters came in, nor the room the world
+//! was made with. The exception is a step past [`RigidLimits::pairs`] or [`RigidLimits::contacts`]: which it drops does
+//! depend on that.
 //!
 //! A body added, removed or pushed changes only what it touches or lies near. A character that comes or goes may also wake
 //! what's near those of a higher [`BodyId`], and restarts the contacts of awake bodies that touch them.
@@ -52,6 +53,8 @@
 //!   tumbles, 15 cm.
 //! - It trips over a kerb. Of 1,000 of a shape kicked over one of 10 cm at 6 m/s, 95 in 100 rose less than 42 cm if they were
 //!   boxes and 55 if they were barrels, and the worst 71 and 86. At 8 m/s the worst rose 1.3 and 1.6 m.
+//! - Of 4,000 light boxes kicked against a wall, up to 9 at 2 m/s and 6 at 8 m/s ended inside the character and not beside
+//!   it, by their numbers.
 //! - Of light boxes in a row at a wall one is squeezed up. Of two, by 42 cm at worst at 4 m/s, and by over 30 cm in a few of
 //!   1,000 at 8, the worst 1.1 m. Of five or eight, 95 in 100 rows rose less than 14 cm at 4 m/s and 64 at 8, and the worst
 //!   77 cm and 3 m. Of twelve laid neatly, 5 cm at 4 m/s and 65 at 8, and the worst 8 cm and 2.4 m. A row of more than 32
@@ -73,7 +76,8 @@ use sapphire_colliders::{CollisionGroups, GroupMask};
 use sapphire_jolt_sys::Status;
 use sapphire_math::float_state::DefaultFloats;
 
-use crate::native::rigid::{NativeSolids, takes_character};
+use crate::bounds::Aabb;
+use crate::native::rigid::{NativeSolids, takes_character, takes_rigid};
 use crate::shape::{Pose, Shape};
 use crate::stats::Counters;
 use crate::world::{BodyEntry, BodyId, PhysicsWorld, WorldError, write_f64s, write_floats, write_shape};
@@ -86,6 +90,10 @@ pub const STATIC_FRICTION: f32 = 0.5;
 
 /// m: the most for a radius or a half extent of a rigid body, or of a character among them.
 pub const MAX_RIGID_SIZE: f32 = 100.0;
+
+/// The most rigid bodies a world has room for. Its statics' numbers in the solver begin here, so a step doesn't depend on
+/// [`RigidLimits::bodies`], and another value here changes what every world of rigid bodies does.
+pub const MAX_RIGID_BODIES: u32 = 256;
 
 /// The first of the rigid bodies' [`BodyId`]s, which go up to twice this: over any actor's, and under the hurtboxes'.
 const FIRST_BODY: u32 = 1 << 30;
@@ -111,13 +119,13 @@ impl RigidId {
 /// The room a world has for rigid bodies. It's all taken when the world is made, so a step takes none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RigidLimits {
-    /// At least 1. With twice [`Self::characters`] and the static colliders, at most 65,536.
+    /// 1 to [`MAX_RIGID_BODIES`].
     pub bodies: u32,
     /// Pairs of bodies near enough to touch in one step, 4 to 262,144.
     pub pairs: u32,
     /// Pairs that do touch, 4 to 131,072.
     pub contacts: u32,
-    /// Characters that push them.
+    /// Characters that push them. Twice as many, the static colliders and [`MAX_RIGID_BODIES`] together, at most 65,536.
     pub characters: u32,
 }
 
@@ -140,6 +148,22 @@ pub struct RigidDesc {
     pub damping: f32,
     /// The same of its spin.
     pub spin_damping: f32,
+}
+
+impl RigidDesc {
+    /// Whether a world with room for it takes a body like this: [`PhysicsWorld::add_rigid`]. Needs no world, so nothing has
+    /// to be made for one that it won't take.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let _floats = DefaultFloats::hold();
+        self.bounds().is_some()
+    }
+
+    /// The box around it as it goes in, if it's one that a world takes.
+    fn bounds(&self) -> Option<Aabb> {
+        let sound = self.shape.is_valid() && self.pose.is_valid() && takes_rigid(self);
+        sound.then(|| self.shape.bounds(&self.pose))?
+    }
 }
 
 /// Where a rigid body is and how it moves.
@@ -330,7 +354,7 @@ impl PhysicsWorld {
         if self.rigid.is_some() {
             return Err(WorldError::HasRigidBodies);
         }
-        if limits.bodies == 0 {
+        if !(1..=MAX_RIGID_BODIES).contains(&limits.bodies) {
             return Err(WorldError::InvalidRigidLimits(*limits));
         }
         let statics = self.statics.entries.iter();
@@ -373,12 +397,8 @@ impl PhysicsWorld {
             return Err(WorldError::TooManyRigidBodies { capacity: rigid.limits.bodies });
         }
         let Err(slot) = rigid.slot(id) else { return Err(WorldError::DuplicateBody(id.body())) };
-        let invalid = || WorldError::InvalidRigidBody(id);
-        if !desc.shape.is_valid() || !desc.pose.is_valid() {
-            return Err(invalid());
-        }
-        let aabb = desc.shape.bounds(&desc.pose).ok_or_else(invalid)?;
-        rigid.solver.add(id.0, desc).map_err(|_| invalid())?;
+        let aabb = desc.bounds().ok_or(WorldError::InvalidRigidBody(id))?;
+        rigid.solver.add(id.0, desc).expect("it has just been checked, and there's room for it");
         let Pose { position, rotation } = desc.pose;
         let state = RigidState {
             position: position.into(),

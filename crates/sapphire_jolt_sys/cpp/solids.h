@@ -53,13 +53,26 @@ typedef struct SjMoved
     uint32_t awake; // 1, or 0 for one that has gone to sleep
 } SjMoved;
 
-// Makes room for `count` solids, numbered from 0, in a world with no bodies, and puts in the statics, which are numbered
-// from 0 too. A world with fewer bodies than both together is SJ_WORLD_FULL. No other body goes in after it.
-SjStatus sj_solids_create(uint64_t world, uint32_t count, const SjEntry *statics, uint32_t static_count) noexcept;
-// Puts another static in the place of one, and wakes what's near either.
+// The solids a world will hold, and how its bodies are numbered: those that fall from 0, the statics from first_static,
+// and then the solids that are only ever driven. What a step gives depends on the numbers, and so on `falling` only if
+// first_static does, and not on `driven`.
+typedef struct SjRoom
+{
+    uint32_t falling;      // at least 1. A kinematic one may be among them
+    uint32_t first_static; // at least `falling`. What's between them costs room and is no body's number
+    uint32_t driven;       // kinematic ones
+} SjRoom;
+
+// Makes that room in a world with no bodies, and puts in the statics, in their order. A world whose max_bodies is less than
+// first_static, the statics and the driven together is SJ_WORLD_FULL. No other body goes in after it.
+SjStatus sj_solids_create(uint64_t world, const SjRoom *room, const SjEntry *statics, uint32_t static_count) noexcept;
+// Puts another static in the place of one, by its place among them, and wakes what's near either.
 SjStatus sj_solids_static(uint64_t world, uint32_t number, const SjEntry *entry) noexcept;
 
-// Puts a solid in, awake if it's dynamic and still if it isn't. SJ_TAKEN if there's one of that number.
+// SJ_OK if sj_solids_put takes this solid, given room for it, and otherwise what it would say. Needs no world.
+SjStatus sj_solid_check(const SjSolid *solid) noexcept;
+// Puts a solid in, awake if it's dynamic and still if it isn't. SJ_TAKEN if there's one of that number, and SJ_BAD_BODY if
+// there's no room of that number, or it's for a driven one and this is dynamic.
 // A dynamic one too small for Jolt to turn is SJ_INVALID_VALUE, as in sj_body_add.
 SjStatus sj_solids_put(uint64_t world, uint32_t number, const SjSolid *solid) noexcept;
 // Takes one out, and wakes what's near it. SJ_BAD_BODY if there's none.

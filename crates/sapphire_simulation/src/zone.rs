@@ -37,8 +37,8 @@ use sapphire_math::Vec3;
 use sapphire_math::float_state::DefaultFloats;
 use sapphire_navmesh::NavMeshError;
 use sapphire_physics::{
-    ColliderId, ColliderSet, Group, HeightField, PhysicsWorld, Pose, RigidLimits, StaticCollider,
-    StaticGeometryView, StaticShape, WorldError,
+    ColliderId, ColliderSet, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticGeometryView,
+    StaticShape, WorldError,
 };
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
@@ -840,11 +840,6 @@ impl ZoneShelf {
     /// The props [`Self::waiting`] has.
     pub(crate) fn waiting_props(&self, zone: Option<ZoneId>) -> Option<&Props> {
         self.rows.get(self.row_of(zone)?)?.as_ref().map(ZoneGround::props)
-    }
-
-    /// The room for props the worlds here have, if any has.
-    pub(crate) fn rigid_limits(&self) -> Option<RigidLimits> {
-        self.rows.iter().flatten().find_map(|row| row.physics.rigid_limits())
     }
 
     pub(crate) fn row(&self, id: ZoneId) -> Option<&ZoneGround> {

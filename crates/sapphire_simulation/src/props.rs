@@ -60,7 +60,7 @@ use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Quat, Vec3, det};
 use sapphire_moves::Knockback;
-use sapphire_physics::rigid::{GRAVITY, STATIC_FRICTION};
+use sapphire_physics::rigid::{GRAVITY, MAX_RIGID_BODIES, STATIC_FRICTION};
 use sapphire_physics::{
     BodyId, CollisionGroups, Group, GroupMask, HitTarget, Pose, RigidBody, RigidDesc, RigidId, RigidLimits,
     Shape,
@@ -81,6 +81,8 @@ pub const LOST_UNDER: f32 = 50.0;
 
 /// Who a knockback is written for, in kilograms: a hit gives a prop the momentum it would give them.
 pub const PERSON: f32 = 63.2;
+
+const _: () = assert!(MAX_PROPS <= MAX_RIGID_BODIES as usize);
 
 /// The fastest a character kicks a light prop, in m/s: a sprint. Moves go up to five times as fast.
 const KICK: f32 = 8.0;

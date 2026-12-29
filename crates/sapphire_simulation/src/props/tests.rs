@@ -136,26 +136,6 @@ fn without_props_nothing_changes() {
     assert_eq!(run(true), run(false));
 }
 
-/// The room changes how a pile settles, so a recording made with another is another run. It's told wherever the simulation
-/// is, and not by one that has no prop anywhere.
-#[test]
-fn the_room_is_in_the_tables_once_a_world_has_one() {
-    let tables = |here: bool, away: bool| {
-        let (mut sim, _) = on_the_floor(&[]);
-        let zone = sim.add_zone(ZoneGround::bare(1, floor(), Vec3::ZERO)).unwrap();
-        if here {
-            sim.add_prop(&crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
-        }
-        if away {
-            sim.add_prop_in(zone, &crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
-        }
-        sim.tables_hash()
-    };
-    assert_ne!(tables(false, false), tables(true, false));
-    assert_eq!(tables(true, false), tables(false, true));
-    assert_eq!(tables(true, false), tables(true, true));
-}
-
 #[test]
 fn what_there_is_no_room_for_is_refused() {
     let prop = crate_at(1.0, 60.0, 3.0, 0.0);
@@ -577,7 +557,12 @@ fn brawl(sim: &mut Simulation, actor: ActorId) -> Vec<u64> {
 }
 
 fn a_yard() -> (Simulation, ActorId) {
+    a_yard_in(room(CONFIG.max_actors))
+}
+
+fn a_yard_in(room: RigidLimits) -> (Simulation, ActorId) {
     let (mut sim, actor) = swordsman(slice(), Vec3::ZERO);
+    sim.ecs_mut().world_mut().resource_mut::<PropMaker>().room = room;
     stack(&mut sim, 2.0);
     for id in 3..20 {
         // Its slot, which is what the numbers below go by.
@@ -598,6 +583,26 @@ fn the_same_run_gives_the_same_checksums() {
     let (mut sim, actor) = a_yard();
     assert_eq!(brawl(&mut sim, actor), first);
     assert!(first.windows(2).all(|two| two[0] != two[1]));
+}
+
+/// So a recording doesn't say what room its worlds had, and a later version may give them another.
+#[test]
+fn the_room_changes_nothing() {
+    let run = |room: RigidLimits| {
+        let (mut sim, actor) = a_yard_in(room);
+        assert_eq!(sim.physics().rigid_limits(), Some(room));
+        (sim.tables_hash(), brawl(&mut sim, actor))
+    };
+    let usual = room(CONFIG.max_actors);
+    let first = run(usual);
+    for other in [
+        RigidLimits { bodies: 20, ..usual },
+        RigidLimits { bodies: MAX_RIGID_BODIES, ..usual },
+        RigidLimits { characters: 61, ..usual },
+        room(200),
+    ] {
+        assert!(run(other) == first, "{other:?}");
+    }
 }
 
 /// What moves in the checksum: a prop alone, with everyone still.

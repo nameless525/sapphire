@@ -594,7 +594,7 @@ pub(crate) fn legacy_state(world: &World) -> StateHasher {
 /// and numbers if it's on (M4 A6), every loaded
 /// dialogue's effects if there are any, what a zone says if there's one, a script's bytecode and cadence,
 /// if there's one of those, every shelved zone's digest (M3 W4), and last each kind of enemy's mind, by
-/// its set, if there are any (M3 B3), and the room for props, if any of its worlds has one (M7 D3b). Opted-in standing
+/// its set, if there are any (M3 B3). Opted-in standing
 /// jump preparation contributes the policy and setup actor IDs independently of any jump's live countdown.
 /// Each of those is a resource of `world`, or isn't there.
 pub(crate) fn tables_hash(world: &World, standing_jump_actors: &[ActorId]) -> u64 {
@@ -616,11 +616,6 @@ pub(crate) fn tables_hash(world: &World, standing_jump_actors: &[ActorId]) -> u6
     }
     hasher.u64(characters.profiles_hash());
     hasher.u64(characters.physics().statics_digest());
-    if let Some(room) = characters.physics().rigid_limits().or_else(|| zones.rigid_limits()) {
-        // What the solver works out depends on the room it was made with, which is the same for every world that has one.
-        hasher.bytes(b"props");
-        hasher.u32(room.bodies);
-    }
     party.write_tuning(&mut hasher);
     if let Some(navigation) = navigation {
         hasher.u64(navigation.digest());

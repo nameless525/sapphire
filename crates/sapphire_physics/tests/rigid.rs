@@ -6,6 +6,7 @@ mod common;
 use common::Rng;
 use glam::{Quat, Vec3, Vec4};
 use sapphire_math::float_state::FloatState;
+use sapphire_physics::rigid::MAX_RIGID_BODIES;
 use sapphire_physics::{
     BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, MoveOptions,
     PhysicsWorld, Pose, QueryFilter, RigidBody, RigidDesc, RigidId, RigidLimits, RigidState, Shape,
@@ -195,9 +196,9 @@ fn stack(world: &mut PhysicsWorld) {
     }
 }
 
-/// As the solver leaves them on arm64 in a world with room for 68 solids, two of them for each character, and what x86-64
-/// is held to too: Jolt promises one value for every system.
-const STACK: u64 = 0x8058_2c8c_2086_602d;
+/// As the solver leaves them on arm64, whatever room the world has for others, and what x86-64 is held to too: Jolt
+/// promises one value for every system.
+const STACK: u64 = 0x4f88_952a_4cfb_7730;
 
 #[test]
 fn a_stack_settles_sleeps_and_gives_the_same_bytes() {
@@ -1022,6 +1023,7 @@ fn one_too_many_is_refused_and_changes_nothing() {
     let limits = RigidLimits { bodies: 2, characters: 1, ..LIMITS };
     let mut world = PhysicsWorld::new(vec![slab()], 8).unwrap().with_rigid_bodies(&limits).unwrap();
     let good = a_crate(Vec3::new(0.0, 0.5, 0.0));
+    assert!(good.is_valid());
     world.add_rigid(RigidId(1), &good).unwrap();
     add_player(&mut world, Vec3::new(5.0, 0.0, 0.0));
     let another = BodyDesc { id: BodyId(2), ..world.bodies().next().unwrap() };
@@ -1048,6 +1050,7 @@ fn one_too_many_is_refused_and_changes_nothing() {
         RigidDesc { pose: Pose::at(Vec3::splat(f32::NAN)), ..good },
         RigidDesc { pose: Pose::new(Vec3::ZERO, Quat::from_xyzw(0.0, 0.0, 0.0, 2.0)), ..good },
     ] {
+        assert!(!bad.is_valid(), "{bad:?}");
         let refused = world.add_rigid(RigidId(0), &bad);
         assert!(matches!(refused, Err(WorldError::InvalidRigidBody(RigidId(0)))), "{bad:?}: {refused:?}");
     }
@@ -1070,7 +1073,8 @@ fn one_too_many_is_refused_and_changes_nothing() {
 
     for bad in [
         RigidLimits { bodies: 0, ..LIMITS },
-        RigidLimits { bodies: 65_536, ..LIMITS },
+        RigidLimits { bodies: MAX_RIGID_BODIES + 1, ..LIMITS },
+        RigidLimits { characters: 32_768, ..LIMITS },
         RigidLimits { bodies: u32::MAX, characters: u32::MAX, ..LIMITS },
         RigidLimits { pairs: 3, ..LIMITS },
         RigidLimits { contacts: 200_000, ..LIMITS },
@@ -1090,6 +1094,44 @@ fn a_world_says_what_room_it_has() {
     world.make_rigid_room(&limits).unwrap();
     assert_eq!(world.rigid_limits(), Some(limits));
     assert!(matches!(world.make_rigid_room(&limits), Err(WorldError::HasRigidBodies)));
+}
+
+/// However much room there is for others, a pile that a character walks into ends the same, to the bit, on a floor of
+/// boxes whose number in the solver counts.
+#[test]
+fn room_that_goes_unused_changes_nothing() {
+    let run = |limits: RigidLimits| {
+        let floor = (0..9).map(|at| {
+            let position = Vec3::new((at % 3) as f32 * 4.0 - 4.0, -0.5, (at / 3) as f32 * 4.0 - 4.0);
+            let shape = Shape::Box { half_extents: Vec3::new(2.0, 0.5, 2.0) };
+            fixed(at, StaticShape::Convex(shape), position, Group::World.mask())
+        });
+        let world = PhysicsWorld::new(floor.collect(), 8).unwrap();
+        let mut world = world.with_rigid_bodies(&limits).unwrap();
+        for id in 0..30 {
+            let at =
+                Vec3::new((id % 3) as f32 * 1.02, 0.5 + (id / 9) as f32 * 1.01, (id / 3 % 3) as f32 * 1.02);
+            world.add_rigid(RigidId(id), &a_crate(at)).unwrap();
+        }
+        add_player(&mut world, Vec3::new(-3.0, 0.0, 1.0));
+        (0..240)
+            .map(|step| {
+                let x = -3.0 + (step as f32 * 0.05).min(4.0);
+                world.set_body_pose(PLAYER, Pose::at(Vec3::new(x, 0.9, 1.0))).unwrap();
+                world.set_character(PLAYER, Vec3::X * 3.0).unwrap();
+                world.step(DT).unwrap();
+                bytes(&world)
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = run(LIMITS);
+    for limits in [
+        RigidLimits { bodies: 30, characters: 1, ..LIMITS },
+        RigidLimits { bodies: MAX_RIGID_BODIES, characters: 200, ..LIMITS },
+        RigidLimits { pairs: 9000, contacts: 5000, ..LIMITS },
+    ] {
+        assert!(run(limits) == expected, "{limits:?}");
+    }
 }
 
 #[test]

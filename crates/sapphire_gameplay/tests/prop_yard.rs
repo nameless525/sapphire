@@ -5,7 +5,9 @@ use sapphire_gameplay::replay::{
     LiveMoves, PreparedFight, Recording, SCENARIOS, YARD_BESIDE, YARD_BLOCK, YARD_LIGHT, YARD_PUSHED,
     YARD_STACK, YARD_STEP, find_scenario, find_script,
 };
-use sapphire_gameplay::{ActorActions, ActorId, Buttons, PropDesc, Simulation, Stick, TickActions};
+use sapphire_gameplay::{
+    ActorActions, ActorId, Buttons, PropDesc, SimConfig, Simulation, Stick, TickActions,
+};
 use sapphire_math::Vec3;
 use sapphire_physics::Shape;
 
@@ -124,4 +126,36 @@ fn a_fight_among_props_starts_over_the_same() {
         assert_eq!(trail(&mut fight, 0), first);
     }
     assert_eq!(trail(&mut start(), 0), first);
+}
+
+/// A recording with props plays the same whatever room the solver was given, here for more characters: everyone and every
+/// prop is where they were, to the bit. The checksums can't be compared: the world clock counts the clocks it gave out,
+/// one for each actor there's room for. `sapphire_simulation` compares them, in rooms of other sizes for the same actors.
+#[test]
+fn a_recording_with_props_plays_the_same_in_any_room() {
+    for name in ["prop-yard", "coopers-yard"] {
+        let scenario = find_scenario(&SCENARIOS, name).expect("listed");
+        let script = find_script(name).expect("listed");
+        let play = |max_actors: u32| {
+            let config = SimConfig { max_actors, ..scenario.config };
+            let mut run = Recording::new(scenario, config).expect("starts");
+            let limits = run.simulation().physics().rigid_limits().expect("it has props");
+            let played: Vec<_> = (1..=500)
+                .map(|tick| {
+                    run.run_script(script, tick).expect("runs");
+                    let sim = run.simulation();
+                    let actors: Vec<_> = sim.actors().map(|actor| (actor.position, actor.yaw)).collect();
+                    (actors, sim.props().to_vec())
+                })
+                .collect();
+            (limits, run.simulation().tables_hash(), played)
+        };
+        let own = play(scenario.config.max_actors);
+        let other = play(scenario.config.max_actors * 3 + 1);
+        assert_ne!(own.0, other.0);
+        assert_eq!(own.1, other.1, "{name}: its tables");
+        for (tick, (was, is)) in own.2.iter().zip(&other.2).enumerate() {
+            assert_eq!(was, is, "{name} after {} ticks", tick + 1);
+        }
+    }
 }

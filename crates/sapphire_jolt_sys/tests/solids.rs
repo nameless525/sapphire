@@ -112,6 +112,63 @@ fn heap(solids: &Solids, order: impl Iterator<Item = u32>) {
     }
 }
 
+/// However much room there is for others, a heap that a walker goes through ends the same, to the bit.
+#[test]
+fn room_that_goes_unused_changes_nothing() {
+    const COUNT: u32 = 90;
+    const FIRST_STATIC: u32 = 128;
+    let (slab, under) = ground();
+    let walker = character(at(-3.0, 0.9, 0.0));
+    let run = |falling, driven| {
+        let room = Room { falling, first_static: FIRST_STATIC, driven };
+        let solids = Solids::try_new(&config(FIRST_STATIC + 1 + driven), &room, &[(&slab, under, GROUND)]);
+        let solids = solids.unwrap();
+        let number = FIRST_STATIC + 1;
+        heap(&solids, 0..COUNT);
+        assert_eq!(solids.put(number, &walker), Status::OK);
+        let mut told = Vec::new();
+        for step in 0..240 {
+            let there = at(-3.0 + f64::from(step) * 0.05, 0.9, 0.0);
+            assert_eq!(solids.drive(number, &there, [3.0, 0.0, 0.0]), Status::OK);
+            solids.world.step();
+            told.extend(solids.moved());
+        }
+        told
+    };
+    let expected = run(COUNT, 1);
+    for (falling, driven) in [(FIRST_STATIC, 1), (COUNT, 60), (COUNT + 7, 9)] {
+        assert!(run(falling, driven) == expected, "room for {falling} and {driven}");
+    }
+}
+
+#[test]
+fn a_number_is_for_one_kind_of_body() {
+    let (slab, under) = ground();
+    let room = Room { falling: 2, first_static: 4, driven: 2 };
+    let full = Solids::try_new(&config(6), &room, &[(&slab, under, GROUND)]);
+    assert_eq!(full.err(), Some(Status::WORLD_FULL));
+    let early = Room { first_static: 1, ..room };
+    let early = Solids::try_new(&config(7), &early, &[(&slab, under, GROUND)]);
+    assert_eq!(early.err(), Some(Status::INVALID_VALUE));
+
+    let solids = Solids::try_new(&config(7), &room, &[(&slab, under, GROUND)]).unwrap();
+    let falls = falling(SHAPE_BOX, BOX, at(0.0, 0.5, 0.0));
+    let walker = |x| character(at(x, 0.9, 0.0));
+    for nobodys in [2, 3, 7, u32::MAX] {
+        assert_eq!(solids.put(nobodys, &walker(9.0)), Status::BAD_BODY, "{nobodys}");
+    }
+    assert_eq!(solids.put(4, &walker(9.0)), Status::BAD_BODY, "the ground's");
+    assert_eq!(solids.put(5, &falls), Status::BAD_BODY, "a driven one's");
+    assert_eq!([solids.put(5, &walker(5.0)), solids.put(6, &walker(7.0))], [Status::OK; 2]);
+    assert_eq!([solids.put(0, &falls), solids.put(1, &walker(3.0))], [Status::OK; 2]);
+    solids.world.step();
+    assert_eq!(solids.moved().iter().map(|solid| solid.number).collect::<Vec<_>>(), [0]);
+    assert_eq!(
+        [solids.take(5), solids.take(5), solids.take(4)],
+        [Status::OK, Status::BAD_BODY, Status::BAD_BODY]
+    );
+}
+
 #[test]
 fn what_was_there_before_changes_nothing() {
     const COUNT: u32 = 90;
@@ -1076,16 +1133,16 @@ fn any_number_come_and_go_without_a_step() {
 fn what_is_wrong_is_refused_and_changes_nothing() {
     let (slab, under) = ground();
     let statics = [(&slab, under, GROUND)];
-    let refused = |config: &WorldConfig, count| Solids::try_new(config, count, &statics).err();
+    let refused = |config: &WorldConfig, count| Solids::try_new(config, &falling_only(count), &statics).err();
     assert_eq!(refused(&config(2), 2), Some(Status::WORLD_FULL), "two and the ground don't fit two");
     assert_eq!(refused(&config(2), 0), Some(Status::INVALID_VALUE));
     let nowhere = [(&slab, place([f32::NAN; 3]), GROUND)];
-    assert_eq!(Solids::try_new(&config(2), 1, &nowhere).err(), Some(Status::INVALID_VALUE));
+    assert_eq!(Solids::try_new(&config(2), &falling_only(1), &nowhere).err(), Some(Status::INVALID_VALUE));
 
     // Solids, a figure and a world's own bodies keep to themselves.
     let plain = World::try_new(&config(4)).unwrap();
-    // SAFETY: a null pointer to no statics is allowed.
-    let create = |world: &World| unsafe { sj_solids_create(world.0, 1, ptr::null(), 0) };
+    // SAFETY: a room, and a null pointer to no statics is allowed.
+    let create = |world: &World| unsafe { sj_solids_create(world.0, &falling_only(1), ptr::null(), 0) };
     // SAFETY: takes no pointer.
     assert_eq!(unsafe { sj_solids_take(plain.0, 0) }, Status::NO_SOLIDS);
     let own = plain.add(&body(SHAPE_BOX, BOX, MOTION_STATIC, at(0.0, 0.0, 0.0)));
@@ -1101,6 +1158,9 @@ fn what_is_wrong_is_refused_and_changes_nothing() {
     let good = falling(SHAPE_BOX, BOX, at(0.0, 0.5, 0.0));
     let walker = character(at(5.0, 0.9, 0.0));
     assert_eq!(solids.put(0, &good), Status::OK);
+    // SAFETY: a `Solid`, valid for the call.
+    let check = |solid: &Solid| unsafe { sj_solid_check(solid) };
+    assert_eq!([&good, &walker].map(check), [Status::OK; 2]);
     let before = solids.world.state();
     for bad in [
         Solid { motion: MOTION_STATIC, ..good },
@@ -1124,6 +1184,7 @@ fn what_is_wrong_is_refused_and_changes_nothing() {
         Solid { pose: Pose { rotation: [0.0; 4], ..good.pose }, ..good },
     ] {
         assert_eq!(solids.put(1, &bad), Status::INVALID_VALUE, "{bad:?}");
+        assert_eq!(check(&bad), Status::INVALID_VALUE, "{bad:?}");
     }
     assert_eq!(solids.put(0, &good), Status::TAKEN);
     assert_eq!(solids.put(2, &good), Status::BAD_BODY, "there's room for two");
@@ -1155,7 +1216,8 @@ fn what_is_wrong_is_refused_and_changes_nothing() {
         assert_eq!(sj_solids_push(world, 0, ptr::null(), [0.0; 3].as_ptr()), Status::NULL_POINTER);
         assert_eq!(sj_solids_drive(world, 1, &walker.pose, ptr::null()), Status::NULL_POINTER);
         assert_eq!(sj_solids_static(world, 0, ptr::null()), Status::NULL_POINTER);
-        assert_eq!(sj_solids_create(world, 1, ptr::null(), 1), Status::NULL_POINTER);
+        assert_eq!(sj_solids_create(world, &falling_only(1), ptr::null(), 1), Status::NULL_POINTER);
+        assert_eq!(sj_solids_create(world, ptr::null(), ptr::null(), 0), Status::NULL_POINTER);
     }
 }
 

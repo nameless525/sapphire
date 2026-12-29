@@ -56,8 +56,8 @@ fn sources(ending: &str) -> Vec<String> {
     found
 }
 
-fn digest(text: &str) -> String {
-    blake3::hash(text.as_bytes()).to_hex().to_string()
+fn digest(bytes: impl AsRef<[u8]>) -> String {
+    blake3::hash(bytes.as_ref()).to_hex().to_string()
 }
 
 /// `path`'s file name without `ending`: what its baked file is called.
@@ -79,27 +79,31 @@ fn bake() -> BTreeMap<String, Vec<u8>> {
     );
     writeln!(index, "pub(super) const LUAU: &str = {LUAU_VERSION:?};").expect("a string");
     writeln!(index, "pub(super) const SCAN: u32 = {SCAN_VERSION};").expect("a string");
-    let row = |path: &str, text: &str, file: &str| {
+    // Each chunk's digest is a comment, for `xtask` to hold the file to: a build has no use for it.
+    let row = |path: &str, text: &str, file: &str, chunk: &[u8]| {
         format!(
             "Baked {{\n    path: {path:?},\n    #[cfg(feature = \"compile\")]\n    source: {:?},\n    chunk: \
-             include_bytes!({file:?}),\n    #[cfg(feature = \"compile\")]\n    text: include_str!(\"../../{path}\"),\n}}",
-            digest(text)
+             include_bytes!({file:?}), // blake3 {}\n    #[cfg(feature = \"compile\")]\n    text: \
+             include_str!(\"../../{path}\"),\n}}",
+            digest(text),
+            digest(chunk)
         )
     };
 
     let text = read(PRELUDE);
     let chunk = compile_unchecked(&text, SHIPPING_LEVEL).unwrap_or_else(|error| panic!("{PRELUDE}: {error}"));
-    keep("prelude.luauc".to_owned(), chunk);
-    writeln!(index, "\npub(super) const PRELUDE: Baked = {};", row(PRELUDE, &text, "prelude.luauc"))
+    writeln!(index, "\npub(super) const PRELUDE: Baked = {};", row(PRELUDE, &text, "prelude.luauc", &chunk))
         .expect("a string");
+    keep("prelude.luauc".to_owned(), chunk);
 
     index.push_str("\npub(super) const SCRIPTS: &[Baked] = &[\n");
     for path in sources(".luau") {
         let text = read(&path);
         let chunk = cook(&text).unwrap_or_else(|error| panic!("{path}: {error}"));
         let file = format!("{}.luauc", stem(&path, ".luau"));
-        writeln!(index, "{},", row(&path, &text, &file)).expect("a string");
-        keep(file, chunk.into_bytes());
+        let chunk = chunk.into_bytes();
+        writeln!(index, "{},", row(&path, &text, &file, &chunk)).expect("a string");
+        keep(file, chunk);
     }
 
     index.push_str("];\n\npub(super) const CONDITIONS: &[BakedConditions] = &[\n");
@@ -110,14 +114,16 @@ fn bake() -> BTreeMap<String, Vec<u8>> {
         let source = document.conditions_source(&registry).unwrap_or_else(|error| panic!("{path}: {error}"));
         let Some(source) = source else { continue };
         let chunk = cook(&source).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let chunk = chunk.into_bytes();
         let file = format!("{}.conditions.luauc", stem(&path, ".dialogue.ron"));
         writeln!(
             index,
-            "// {path}\nBakedConditions {{\n    source: {:?},\n    chunk: include_bytes!({file:?}),\n}},",
+            "// {path}\nBakedConditions {{\n    source: {:?},\n    chunk: include_bytes!({file:?}), // blake3 {}\n}},",
             digest(&source),
+            digest(&chunk),
         )
         .expect("a string");
-        keep(file, chunk.into_bytes());
+        keep(file, chunk);
     }
     index.push_str("];\n");
     keep("index.inc".to_owned(), index.into_bytes());

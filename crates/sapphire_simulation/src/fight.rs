@@ -403,3 +403,6 @@ impl FightActors {
         Ok([first, enemy])
     }
 }
+
+#[cfg(test)]
+mod restart_tests;

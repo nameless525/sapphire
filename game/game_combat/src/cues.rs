@@ -33,9 +33,8 @@ use sapphire_cues::{
     CueDispatcher, CueMarks, CueStats, CueStep, CueTable, CueTableError, RumbleSink, ShakeSink, Stand,
     Underfoot, actor_emitter, contacts_of, emitter_of, music_phases, owner_of,
 };
-use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::WorldClock;
-use sapphire_gameplay::{About, ActorId, ActorView, CueEvent, CueFrom, HitCue, Simulation};
+use sapphire_gameplay::{About, ActorId, ActorView, CueEvent, CueFrom, HitCue, RunKey, Simulation};
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
 use sapphire_physics::RayTally;
 use sapphire_platform::{GamepadId, Platform};
@@ -332,8 +331,8 @@ pub struct CueShow {
     emitters: Vec<Emitter>,
     controlled: Option<EmitterId>,
     world_time_scale: f32,
-    /// The world, retained-storage run and tick last presented: one boundary is read once.
-    tick: Option<(WorldId, u64, u64)>,
+    /// The run last presented and its tick then: a step is read once.
+    presented: Option<(RunKey, u64)>,
     /// The time spent in steps since the last frame was written.
     stepping: Duration,
     /// A new fight began since the last frame ended.
@@ -434,7 +433,7 @@ impl CueShow {
             emitters: Vec::new(),
             controlled: None,
             world_time_scale: 1.0,
-            tick: None,
+            presented: None,
             stepping: Duration::ZERO,
             started_over: false,
             music_phase: None,
@@ -531,17 +530,14 @@ impl CueShow {
         stage: CueStage<'_>,
     ) {
         let tick = sim.tick();
-        let run = (sim.world().id(), sim.run_generation(), tick);
-        if self
-            .tick
-            .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick)
-        {
+        let run = sim.run();
+        if self.presented.is_some_and(|(presented, _)| presented != run) {
             self.start_over(screen);
         }
-        if self.tick == Some(run) {
+        if self.presented == Some((run, tick)) {
             return;
         }
-        self.tick = Some(run);
+        self.presented = Some((run, tick));
         let stopwatch = Stopwatch::start();
         let (stand, shakes, fighters, player_blade, elements): (Option<Vec3>, &mut dyn ShakeSink, _, _, _) =
             match stage {
@@ -1083,7 +1079,7 @@ impl CueShow {
         self.emitters.clear();
         self.controlled = None;
         self.world_time_scale = 1.0;
-        self.tick = None;
+        self.presented = None;
         self.music_phase = None;
         self.boss_phase = None;
         self.started_over = true;
@@ -1697,7 +1693,7 @@ mod tests {
             }
         }
         assert!(previous.cues().any(|cue| cue.about.landed().is_some()));
-        let boundary = (previous.world().id(), previous.run_generation(), previous.tick());
+        let boundary = (previous.run(), previous.tick());
         let screen = || EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock());
         let (mut old_screen, mut fresh_screen) = (screen(), screen());
         let mut show = CueShow::new(VfxBudget::DESKTOP_LOW, &presets).expect("resolves");
@@ -1714,11 +1710,11 @@ mod tests {
         drop(previous);
 
         let (mut replacement, _) = scenario.start(scenario.config).expect("sets up");
-        for _ in 0..boundary.2 {
+        for _ in 0..boundary.1 {
             replacement.step(&sapphire_gameplay::TickActions::NEUTRAL);
         }
-        assert_ne!(replacement.world().id(), boundary.0);
-        assert_eq!((replacement.run_generation(), replacement.tick()), (boundary.1, boundary.2));
+        assert_ne!(replacement.run(), boundary.0);
+        assert_eq!(replacement.tick(), boundary.1);
         fresh.prepare(&replacement);
         let fire = |show: &mut CueShow, screen: &mut EffectStack| {
             show.step(
@@ -1770,7 +1766,7 @@ mod tests {
         );
         show.step(&next, &mut screen, &presets, Mat4::IDENTITY, CueStage::OneCharacter { stand: Vec3::Y });
         assert!(show.sounds().started_over);
-        assert_eq!(show.tick, Some((next.world().id(), next.run_generation(), next.tick())));
+        assert_eq!(show.presented, Some((next.run(), next.tick())));
         assert!(show.emitters.iter().all(|emitter| emitter.position == Vec3::Y));
         assert!(show.sounds().requests.is_empty(), "the first step has no old hit sounds");
         assert!(screen.is_empty(), "the old fight's screen effects are gone");

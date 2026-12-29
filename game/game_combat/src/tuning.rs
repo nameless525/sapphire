@@ -59,11 +59,10 @@ use sapphire_assets::{AssetChange, AssetId, AssetKind, Handle};
 use sapphire_camera::CameraTuning;
 use sapphire_core::Name;
 use sapphire_cues::CueTable;
-use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::replay::{LiveMoves, compile_document, document_file_name};
 use sapphire_gameplay::targeting::TargetingTuning;
-use sapphire_gameplay::{ActorId, MoveSetId, Simulation, Tuned};
+use sapphire_gameplay::{ActorId, MoveSetId, RunKey, Simulation, Tuned};
 use sapphire_hot_reload::sources;
 use sapphire_input::InputBindings;
 use sapphire_livelink::protocol::{GraphTrace, LiveDocument, MoveAttempt, TickWindow};
@@ -398,7 +397,7 @@ struct Waiting {
 /// A set's newest `movement`, which no step has moved by yet.
 struct Moving {
     show: bool,
-    run: (WorldId, u64),
+    run: RunKey,
     document: String,
     set: MoveSetId,
     /// The simulation's tick as the edit landed: a step after this reads it.
@@ -609,7 +608,7 @@ impl LiveTuning {
                         document: document.to_owned(),
                         show,
                         set: id,
-                        run: (sim.world().id(), sim.run_generation()),
+                        run: sim.run(),
                         tick: sim.tick(),
                         stopwatch: Stopwatch::start(),
                     });
@@ -794,7 +793,7 @@ impl LiveTuning {
         };
         self.moving.retain(|moving| {
             let Some((sim, cast)) = observed(&moving.document, moving.set, moving.show) else { return false };
-            let same_run = moving.run == (sim.world().id(), sim.run_generation());
+            let same_run = moving.run == sim.run();
             let edited_at = if same_run { moving.tick } else { 0 };
             if sim.tick() <= edited_at {
                 return true;

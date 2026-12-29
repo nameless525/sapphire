@@ -38,7 +38,7 @@
 //!   (`crate::combat`), played by the bindings (`crate::combat::read_bindings`), turned by
 //!   [`crate::fight::FightShow::camera_heading`], and `--script` drives the same path without a window.
 //!   `--arena --record <file> --scenario arena-fight` keeps one, as far as it's got at each trip to the
-//!   background. A new fight is a new simulation, and [`ArenaActors::follow`] sees its tick go back:
+//!   background. A new fight is a new simulation, and [`ArenaActors::follow`] sees another [`RunKey`]:
 //!   everything stands where it now is, and the camera cuts, which
 //!   [`crate::fight::FightShow::follow_simulation`] passes on to the renderer as the view's cut, for temporal AA
 //!   and the shadows. A party's swap doesn't: who comes in stands where the one who left stood.
@@ -91,7 +91,6 @@ use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, ColliderError
 use sapphire_core::debug_draw::{Color, Shape, Style};
 use sapphire_cues::Underfoot;
 use sapphire_ecs::bevy_ecs::entity::EntityHashMap;
-use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
 use sapphire_gameplay::replay::{ScenarioError, ZoneFight, find_scenario};
@@ -100,7 +99,7 @@ use sapphire_gameplay::zone::{has_ice, is_ice, zone_statics};
 use sapphire_gameplay::zone::{has_terrain_cell, replace_terrain_cells};
 use sapphire_gameplay::{
     ActorId, ActorTable, ActorView, Buttons, CharacterController, CueEvent, CueFrom, Faction, HitCue,
-    HitOutcome, MoveLibrary, MoveRunner, MoveSetId, PARTY_SLOTS, SceneryFloor, SimZone, Simulation,
+    HitOutcome, MoveLibrary, MoveRunner, MoveSetId, PARTY_SLOTS, RunKey, SceneryFloor, SimZone, Simulation,
     TraversalMode, reaction_strength,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
@@ -1178,8 +1177,8 @@ pub struct ArenaActors {
     locked_on: bool,
     /// Live bindings resolve Hold or Toggle into a level. Older scripts and replays send pulses.
     lock_on_level: bool,
-    /// The world, retained-storage run and tick last followed. None before observing a fight.
-    followed_run: Option<(WorldId, u64, u64)>,
+    /// The run last followed, and its tick then. None before observing a fight.
+    followed_run: Option<(RunKey, u64)>,
     /// How far the graphs' clocks run ahead of the fighters' own under a timeline's hold, in ticks: what a
     /// hit heard now is stamped on (M6 A8).
     held: f64,
@@ -1342,7 +1341,7 @@ impl ArenaActors {
 
     /// The simulation's tick at the last step followed, if one was.
     pub(crate) fn followed_tick(&self) -> Option<u64> {
-        self.followed_run.map(|(_, _, tick)| tick)
+        self.followed_run.map(|(_, tick)| tick)
     }
 
     /// Whether `fighter`'s fall was asked for since it last stood anew ([`Self::take_fall`]).
@@ -1894,7 +1893,7 @@ impl ArenaActors {
 
     /// How long the fight's gone on, for a HUD with no clock of its own.
     pub(crate) fn fight_time(&self) -> Duration {
-        let tick = self.followed_run.map_or(0, |(_, _, tick)| tick);
+        let tick = self.followed_run.map_or(0, |(_, tick)| tick);
         sapphire_time::duration_of_ticks(tick)
     }
 
@@ -1950,26 +1949,23 @@ impl ArenaActors {
     }
 
     /// Takes the fixed step's roots from `simulation`, after each of its steps and [`Self::next_change`]'s.
-    /// `cast` is the scenario's, the player first. A tick that went back or a changed run generation is a
-    /// new fight, which stands where it stands with the camera cut to it, rather than sliding back across
-    /// the square; the stage's first stands where it starts. A fighter a teleport put somewhere stands there
-    /// too, its graph cut, and the camera cuts if that's the player. Returns whether someone else came in for
-    /// the player, and for the foe it has.
+    /// `cast` is the scenario's, the player first. Another run is a new fight, which stands where it stands
+    /// with the camera cut to it, rather than sliding back across the square; the stage's first stands where
+    /// it starts. A fighter a teleport put somewhere stands there too, its graph cut, and the camera cuts if
+    /// that's the player. Returns whether someone else came in for the player, and for the foe it has.
     pub(crate) fn follow(&mut self, simulation: &Simulation, cast: &[ActorId]) -> [bool; 2] {
         self.fighting = true;
         self.bind_free_warriors(simulation, cast);
         let mut came_in = [false; 2];
         let mut player_teleported = false;
-        let run = (simulation.world().id(), simulation.run_generation(), simulation.tick());
-        let started_over = self
-            .followed_run
-            .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
+        let (run, tick) = (simulation.run(), simulation.tick());
+        let started_over = self.followed_run.is_some_and(|(followed, _)| followed != run);
         let first = self.followed_run.is_none();
         // The stage's first run or another's place taken, and nobody's turned yet.
-        let starts = (started_over || first) && run.2 == 0;
+        let starts = (started_over || first) && tick == 0;
         // The latest step's cues, heard once: following again with no step between hears nothing new.
-        let stepped = self.followed_run != Some(run);
-        self.followed_run = Some(run);
+        let stepped = self.followed_run != Some((run, tick));
+        self.followed_run = Some((run, tick));
         if started_over {
             self.set_lock_on(false);
             // A new run's events start a list of their own: nothing from the last run's water is drawn in this one.
@@ -2008,13 +2004,7 @@ impl ArenaActors {
             if let (Some(was), Some(actor)) = (was, actor)
                 && let Some(kind) = SwimEventKind::of_change(was, actor.controller.state.traversal)
             {
-                self.swim_events.push(SwimEvent {
-                    kind,
-                    actor: actor.id,
-                    at: actor.position,
-                    surface,
-                    tick: run.2,
-                });
+                self.swim_events.push(SwimEvent { kind, actor: actor.id, at: actor.position, surface, tick });
             }
             self.seen[place] = actor;
             let Some(actor) = actor else { continue };
@@ -2139,7 +2129,7 @@ impl ArenaActors {
     ) {
         self.swim_events.clear();
         let mut spawns = self.ground.spawns();
-        self.followed_run = Some((simulation.world().id(), simulation.run_generation(), simulation.tick()));
+        self.followed_run = Some((simulation.run(), simulation.tick()));
         for (place, fighter) in self.fighters.iter_mut().enumerate() {
             let id = match place {
                 0 => cast.first().map(|player| simulation.party().on_field(*player)),

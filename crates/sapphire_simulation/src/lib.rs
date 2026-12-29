@@ -207,7 +207,9 @@ pub use party::{PARTY_SLOTS, Party, PartyError, PartySlot, PartyTuning, SWAP_IN_
 pub use patrol::{MAX_PATROL_POINTS, PatrolError, PatrolId, PatrolWalk};
 pub use resolve::{Fighter, HitOutcome, SlowMotion, reaction_strength};
 pub use script::{HookEvent, HookFrame, HookWants, ScriptCommand, ScriptScope, ScriptWorld};
-pub use simulation::{BetweenSteps, CombatSet, LendsFrame, SimConfig, SimRng, Simulation, StartFlagsError};
+pub use simulation::{
+    BetweenSteps, CombatSet, LendsFrame, RunKey, SimConfig, SimRng, Simulation, StartFlagsError,
+};
 pub use stats::{
     BUDGET_DESKTOP_LOW, BUDGET_MOBILE_LOW, PHYSICS_BUDGET_DESKTOP_LOW, PHYSICS_BUDGET_MOBILE_LOW, SimStats,
 };

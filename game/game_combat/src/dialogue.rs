@@ -34,10 +34,9 @@ use std::sync::Arc;
 use sapphire_assets::AssetId;
 use sapphire_audio::{CueTarget, LineKey, SpeechRequest};
 use sapphire_dialogue::{ConditionId, Dialogue, DialogueView, DialogueWalk, DialogueWorld, EffectId};
-use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_gameplay::replay::Recording;
 use sapphire_gameplay::zone::ZoneId;
-use sapphire_gameplay::{DialogueEffect, DialogueId, Simulation};
+use sapphire_gameplay::{DialogueEffect, DialogueId, RunKey, Simulation};
 use sapphire_platform::AppInitError;
 use sapphire_render::Renderer;
 use sapphire_rhi::GpuContext;
@@ -137,7 +136,7 @@ struct Open {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Watched {
     zone: Option<ZoneId>,
-    run: Option<(WorldId, u64)>,
+    run: Option<RunKey>,
     last_fire: Option<u64>,
     pending: bool,
 }
@@ -325,7 +324,7 @@ impl DialogueRunner {
     ) -> Result<Option<DialogueId>, DialogueRunError> {
         let simulation = host.simulation();
         let zone = simulation.current_zone();
-        let run = Some((simulation.world().id(), simulation.run_generation()));
+        let run = Some(simulation.run());
         let takes = host.takes_dialogue();
         for (dialogue, watched) in self.dialogues.iter().zip(&mut self.watched) {
             let Some(event) = dialogue.presentation.opens_on else { continue };

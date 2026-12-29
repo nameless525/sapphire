@@ -32,11 +32,10 @@ use sapphire_camera::CameraTuning;
 use sapphire_colliders::ColliderSet;
 use sapphire_cues::RumbleSink;
 use sapphire_dialogue::DialogueView;
-use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
-use sapphire_gameplay::Simulation;
 use sapphire_gameplay::body::{BodySample, HeadAuthority};
 use sapphire_gameplay::replay::{KindOfEnemy, LiveMoves};
+use sapphire_gameplay::{RunKey, Simulation};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Enemy;
 use sapphire_physics::PhysicsWorld;
@@ -625,8 +624,8 @@ pub struct FightShow {
     /// The ragdolls its enemies fall as when their defeats land (M6 A11), a few for each kind.
     falls: falls::Falls,
     fighter_jobs: Vec<posing::FighterJob<'static>>,
-    /// Last world, retained-storage run and simulation tick followed.
-    followed_run: Option<(WorldId, u64, u64)>,
+    /// The run last followed.
+    followed_run: Option<RunKey>,
     /// How long the last frame's camera took: the arena's director or plain follow.
     camera_time: Duration,
     /// Zone trips (M3 W4).
@@ -1167,11 +1166,8 @@ impl FightShow {
         simulation: &Simulation,
         cast: &[sapphire_gameplay::ActorId],
     ) -> Followed {
-        let run = (simulation.world().id(), simulation.run_generation(), simulation.tick());
-        let started_over = self
-            .followed_run
-            .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
-        self.followed_run = Some(run);
+        let run = simulation.run();
+        let started_over = self.followed_run.replace(run).is_some_and(|followed| followed != run);
         if started_over {
             // The last run's prints, weather and characters' soaking and breath aren't this one's, though they're in
             // the same zone (M6 V7, after M6 Z3's review).

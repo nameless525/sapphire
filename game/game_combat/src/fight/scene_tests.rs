@@ -440,15 +440,15 @@ fn refusing_a_change_in_body_authority_leaves_the_display_on_the_current_run() {
     let error = fight.start_on(&option, LiveMoves::default(), &mut scene, &mut content).unwrap_err();
     assert!(error.contains("body authority"));
     assert_eq!(fight.show.followed_run, Some(before));
-    assert_eq!(fight.combat.as_ref().unwrap().simulation().world().id(), before.0);
+    assert_eq!(fight.combat.as_ref().unwrap().simulation().run(), before);
     assert!(fight.start_run(Combat::new(&option).unwrap(), &mut scene, &content).is_err());
     assert_eq!(fight.show.followed_run, Some(before));
-    assert_eq!(fight.combat.as_ref().unwrap().simulation().world().id(), before.0);
+    assert_eq!(fight.combat.as_ref().unwrap().simulation().run(), before);
     fight.show.fixed_fighters = [None, None];
     fight.start_on(&option, LiveMoves::default(), &mut scene, &mut content).unwrap();
-    let active = fight.combat.as_ref().unwrap().simulation().world().id();
-    assert_ne!(active, before.0);
-    assert_eq!(active, fight.show.followed_run.unwrap().0);
+    let active = fight.combat.as_ref().unwrap().simulation().run();
+    assert_ne!(active, before);
+    assert_eq!(fight.show.followed_run, Some(active));
 }
 
 /// Two kinds of enemy in one fight (M3 B3b): each fighter draws as its own kind, at its kind's size, with

@@ -21,26 +21,37 @@
 use std::collections::BTreeMap;
 
 use bevy_reflect::TypePath;
-use sapphire_body::{AnchorId, LEAST_RADIUS, Physique, PhysiqueError, ProxyId, SegmentId};
+use sapphire_body::{AnchorId, Body, Joints, LEAST_RADIUS, Physique, PhysiqueError, ProxyId, SegmentId};
+use sapphire_math::{Quat, Transform};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::{AssetId, DocumentError};
 use serde::{Deserialize, Serialize};
 
-use crate::skeleton::ArchivedSkeleton;
+use crate::skeleton::{ArchivedJointTransform, ArchivedSkeleton, JointTransform};
 
 /// What a cooked body profile's file name ends with.
 pub const PHYSIQUE_EXTENSION: &str = "sphysique";
 /// What a mesh's body document's file name ends with, after the source's own up to its first dot.
 pub const PHYSIQUE_DOCUMENT_EXTENSION: &str = "body.ron";
 
-/// `profile` as a body on `skeleton`, whose ID is `id`: [`Physique::body_on`], for a cooked skeleton.
-pub fn body_on<'a>(
-    profile: &'a Physique,
+/// `profile` as a body on `skeleton`, whose ID is `id`: [`Body::new`] on a cooked skeleton.
+pub fn body_on(
+    profile: Physique,
     id: AssetId,
     skeleton: &ArchivedSkeleton,
-) -> Result<Option<&'a Physique>, PhysiqueError> {
+) -> Result<Option<Body>, PhysiqueError> {
     let parent = |joint| skeleton.parent(joint).map(|parent| parent as u16);
-    profile.body_on(id, &(0..skeleton.len()).map(parent).collect::<Vec<_>>())
+    let parents: Vec<_> = (0..skeleton.len()).map(parent).collect();
+    let rest = |joint: &ArchivedJointTransform| {
+        let JointTransform { translation, rotation, scale } = joint.to_native();
+        Transform {
+            translation: translation.into(),
+            rotation: Quat::from_array(rotation),
+            scale: scale.into(),
+        }
+    };
+    let rest: Vec<_> = skeleton.rest.iter().map(rest).collect();
+    Body::new(profile, id, Joints { parents: &parents, rest: &rest })
 }
 
 /// A body document that can't be used.

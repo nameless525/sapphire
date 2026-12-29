@@ -221,7 +221,7 @@ pub fn cook(inputs: &Inputs<'_>) -> Result<Cooked, PhysiqueCookError> {
     };
     // A reader's checks, so a cook never writes a profile one would refuse.
     let checked = made.physique.to_cooked().and_then(|bytes| {
-        body_on(&made.physique, inputs.rig, skeleton)?;
+        body_on(made.physique.clone(), inputs.rig, skeleton)?;
         Ok(bytes)
     });
     let bytes = match checked {
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(bytes.as_slice(), again.as_slice(), "twice the same");
         let read = Physique::from_cooked(&bytes).expect("reads");
         assert_eq!(read, made.physique);
-        let worn = body_on(&read, RIG, Skeleton::read(&figure.skeleton).expect("reads"));
+        let worn = body_on(read.clone(), RIG, Skeleton::read(&figure.skeleton).expect("reads"));
         assert!(worn.expect("its own skeleton").is_some());
         assert_eq!(read.fit, FitSource::Mesh);
 

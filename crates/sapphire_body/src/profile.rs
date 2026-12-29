@@ -3,7 +3,7 @@
 //! - **One profile per mesh.** Five kinds can share a skeleton and be five different bodies, so its ID derives
 //!   from the mesh's ([`Physique::id`]), and **a reader finds it from the mesh it draws**, never from the
 //!   skeleton. A character variant that keeps its base's mesh uses its base's profile. The profile names the
-//!   skeleton it was cooked on ([`Physique::rig`]), and [`Physique::body_on`] refuses it on any other.
+//!   skeleton it was cooked on ([`Physique::rig`]), and [`Body::new`](crate::Body::new) refuses it on any other.
 //! - **Masses, joints and limits are the skeleton's ragdoll's,** after its override document, for every mesh on
 //!   that skeleton: the ragdoll's bodies are the physical ones, and the two agree. A broad kind that shares a slim
 //!   one's skeleton weighs what the slim one does until it has a ragdoll of its own. Measures, proxies, anchors and
@@ -290,7 +290,7 @@ impl Physique {
     }
 
     /// Reads cooked bytes in place, whose start must be 16-byte aligned, checking the envelope, the archive and
-    /// everything it says by itself. That it fits a skeleton is [`Self::body_on`].
+    /// everything it says by itself. A reader makes a [`Body`](crate::Body) of it, which says that it fits a skeleton.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedPhysique, PhysiqueError> {
         let archived = cooked::access::<Self>(bytes)?;
         archived.to_native().check().map_err(PhysiqueError::Damaged)?;
@@ -302,49 +302,8 @@ impl Physique {
         Ok(Self::read(bytes)?.to_native())
     }
 
-    /// The joint that moves segment `id`, or the one that moves the nearest segment above it that has one.
-    #[must_use]
-    pub fn moving_joint(&self, id: SegmentId) -> Option<u16> {
-        let mut at = Some(id);
-        while let Some(id) = at {
-            if let SegmentBinding::Joint { joint, .. } = self.segments.get(id.index())?.binding {
-                return Some(joint);
-            }
-            at = id.parent();
-        }
-        None
-    }
-
-    /// It as a body on the skeleton whose ID is `id` and whose joints hang from `parents`: what a reader asks for
-    /// before it uses any of it. None where it is the cook's "none", which has no segments, proxies or anchors to
-    /// look up. Refused unless it was cooked on that skeleton and every segment's path is one the skeleton has.
-    pub fn body_on(&self, id: AssetId, parents: &[Option<u16>]) -> Result<Option<&Self>, PhysiqueError> {
-        let other = |problem: String| Err(PhysiqueError::OtherRig(problem));
-        if self.rig != id {
-            return other(format!("it was cooked on {}, not {id}", self.rig));
-        }
-        if self.is_none() {
-            return Ok(None);
-        }
-        if parents.len() != usize::from(self.joint_count) {
-            return other(format!("it has {} joints, not {}", parents.len(), self.joint_count));
-        }
-        for segment in &self.segments {
-            let SegmentBinding::Joint { joint, helpers } = segment.binding else { continue };
-            let mut above = segment.id.parent().and_then(|parent| self.moving_joint(parent));
-            let path = &self.joint_paths[usize::from(helpers.first)..][..usize::from(helpers.count)];
-            for &step in path.iter().chain([&joint]) {
-                if parents[usize::from(step)] != above {
-                    return other(format!("joint {step} isn't where {:?}'s path has it", segment.id));
-                }
-                above = Some(step);
-            }
-        }
-        Ok(Some(self))
-    }
-
     /// Everything a profile says that needs nothing else to check.
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         if self.is_none() {
             let empty = self.joint_paths.is_empty()
                 && self.proxies.is_empty()
@@ -550,7 +509,7 @@ impl Physique {
     }
 
     /// Which part of the body each anchor moves.
-    fn effectors(&self) -> Result<EffectorMap, String> {
+    pub(crate) fn effectors(&self) -> Result<EffectorMap, String> {
         let mut own = Vec::new();
         for anchor in &self.anchors {
             match [anchor.id, anchor.effector].map(AnchorId::new) {
@@ -649,18 +608,18 @@ fn limit_holds(limit: &JointLimit) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const RIG: AssetId = mesh(7);
+    pub(crate) const RIG: AssetId = mesh(7);
 
-    const fn mesh(number: u8) -> AssetId {
+    pub(crate) const fn mesh(number: u8) -> AssetId {
         AssetId::from_bytes([number; 16])
     }
 
     /// A body on a skeleton of a root, a joint a segment but the neck's and the clavicles', and a twist helper
     /// above each hand: its profile and its joints' parents.
-    fn body() -> (Physique, Vec<Option<u16>>) {
+    pub(crate) fn body() -> (Physique, Vec<Option<u16>>) {
         let mut parents = vec![None];
         let mut profile = Physique { joint_count: 0, ..Physique::none(RIG) };
         let mut at = vec![None; SegmentId::ALL.len()];
@@ -673,7 +632,7 @@ mod tests {
             let first = profile.joint_paths.len() as u16;
             let fixed = id.may_ride_parent() && id != SegmentId::Chest;
             let binding = if fixed {
-                SegmentBinding::FixedParent { translation: [0.0, 0.1, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] }
+                SegmentBinding::FixedParent { translation: [0.03, 0.1, 0.0], rotation: [0.0, 0.6, 0.0, 0.8] }
             } else {
                 match id {
                     SegmentId::Pelvis => profile.joint_paths.push(0),
@@ -790,32 +749,6 @@ mod tests {
     fn a_profile_is_its_meshs_and_never_its_skeletons() {
         assert_eq!(Physique::id(mesh(1)), mesh(1).sub_asset("physique"));
         assert_ne!(Physique::id(mesh(1)), Physique::id(mesh(2)));
-    }
-
-    #[test]
-    fn a_profile_fits_the_skeleton_it_was_cooked_on_and_no_other() {
-        let (profile, parents) = body();
-        let body = profile.body_on(RIG, &parents).expect("its own skeleton").expect("a body");
-        assert_eq!(body.segments.len(), SegmentId::ALL.len());
-        // The cook's "none" is its skeleton's too, and no body.
-        let none = Physique::none(RIG);
-        assert!(none.body_on(RIG, &parents).expect("its own skeleton").is_none());
-        assert!(none.body_on(mesh(8), &parents).is_err());
-        assert_eq!(profile.moving_joint(SegmentId::Head), Some(4), "the head has a joint of its own");
-        assert_eq!(
-            profile.moving_joint(SegmentId::Neck),
-            profile.moving_joint(SegmentId::Chest),
-            "the neck rides the chest"
-        );
-        let error = profile.body_on(mesh(8), &parents).expect_err("another skeleton");
-        assert!(error.to_string().contains("cooked on"), "{error}");
-        // The same joints in another order.
-        let mut moved = profile.clone();
-        let (thigh, shin) = (SegmentId::LeftThigh.index(), SegmentId::LeftShin.index());
-        moved.segments[thigh].binding = profile.segments[shin].binding;
-        moved.segments[shin].binding = profile.segments[thigh].binding;
-        let error = moved.body_on(RIG, &parents).expect_err("a path it doesn't have");
-        assert!(error.to_string().contains("path"), "{error}");
     }
 
     /// A change that breaks a profile, and a word of what the check says of it.

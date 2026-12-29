@@ -4264,6 +4264,7 @@ dependencies = [
  "bevy_reflect",
  "libm",
  "rkyv",
+ "sapphire_core",
  "sapphire_math",
  "sapphire_reflect",
  "sapphire_serialize",

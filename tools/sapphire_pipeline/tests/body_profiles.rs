@@ -15,7 +15,10 @@ use sapphire_assets::AssetId;
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::physique::body_on;
 use sapphire_assets::skeleton::Skeleton;
-use sapphire_body::{ANCHORS, AnchorId, FitSource, JointLimit, Physique, ProxyId, SegmentBinding, SegmentId};
+use sapphire_body::{
+    ANCHORS, AnchorId, FitSource, Frame, JointLimit, Physique, ProxyId, SegmentBinding, SegmentId,
+};
+use sapphire_math::Transform;
 use sapphire_pipeline::content_check;
 use sapphire_pipeline::cook::{self, Cook, CookOptions, CookReport, CookStatus};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
@@ -251,10 +254,8 @@ fn a_second_cook_makes_the_same_bodies() {
 #[test]
 fn every_body_holds_its_skin_and_stands_on_its_soles() {
     assert_eq!(shipped().len(), 11);
-    for Body { name, physique, skeleton, report, .. } in shipped() {
-        let skeleton = Skeleton::read(skeleton).unwrap();
-        let worn = body_on(physique, physique.rig, skeleton);
-        assert!(worn.unwrap_or_else(|error| panic!("{name}: {error}")).is_some(), "{name}");
+    for body in shipped() {
+        let Body { name, physique, report, .. } = body;
         assert_eq!(physique.fit, FitSource::Mesh, "{name}");
         let (inside, median) = (number(report, "inside_percent"), number(report, "median_mm"));
         eprintln!(
@@ -274,7 +275,7 @@ fn every_body_holds_its_skin_and_stands_on_its_soles() {
         // In the foot's own frame, whose up is the model's as long as the foot rests level: the sole's anchor, and
         // the capsule under it.
         for (foot, heel) in [(ProxyId::LeftFoot, "heel_l"), (ProxyId::RightFoot, "heel_r")] {
-            let frames = rest(physique, skeleton);
+            let frames = rest(body);
             let frame = frames[foot.segment().index()];
             let height = |point: [f32; 3]| (frame * glam::Vec3::from(point).extend(1.0)).y;
             let capsule = &physique.proxies[foot.index()];
@@ -304,8 +305,9 @@ const LIMBS: [(ProxyId, ProxyId, SegmentId); 4] = [
 /// contact is felt where there is no leg.
 #[test]
 fn a_bent_knee_or_elbow_leaves_no_capsule_standing_past_it() {
-    for Body { name, physique, skeleton, .. } in shipped() {
-        let frames = rest(physique, Skeleton::read(skeleton).unwrap());
+    for body in shipped() {
+        let Body { name, physique, .. } = body;
+        let frames = rest(body);
         let at = |id: SegmentId| frames[id.index()].w_axis.truncate();
         let [hip, knee, ankle] = [SegmentId::LeftThigh, SegmentId::LeftShin, SegmentId::LeftFoot].map(at);
         let over = OVER * ((knee - hip).length() + (ankle - knee).length()) / 0.8;
@@ -359,16 +361,29 @@ fn a_bent_knee_or_elbow_leaves_no_capsule_standing_past_it() {
     }
 }
 
-/// Where each segment rests in the model, from the profile and the skeleton alone, as a reader finds it.
-fn rest(physique: &Physique, skeleton: &sapphire_assets::skeleton::ArchivedSkeleton) -> Vec<glam::Mat4> {
+/// The body that its profile makes on its own skeleton, as a reader has it.
+fn worn(body: &Body) -> sapphire_body::Body {
+    let skeleton = Skeleton::read(&body.skeleton).unwrap();
+    let worn = body_on(body.physique.clone(), body.physique.rig, skeleton);
+    worn.unwrap_or_else(|error| panic!("{}: {error}", body.name)).expect("every kind has a body")
+}
+
+/// Where each segment rests in the model.
+fn rest(body: &Body) -> Vec<glam::Mat4> {
+    worn(body).rest().iter().map(matrix).collect()
+}
+
+fn matrix(frame: &Frame) -> glam::Mat4 {
+    glam::Mat4::from_rotation_translation(frame.rotation, frame.translation)
+}
+
+/// Where a pose of `parents`' joints puts each joint in the model, and each segment of `physique`: by matrices from
+/// the root down, with nothing of what a reader has.
+fn by_matrices(physique: &Physique, parents: &[Option<usize>], pose: &[Transform]) -> [Vec<glam::Mat4>; 2] {
     let mut joints: Vec<glam::Mat4> = Vec::new();
-    for (joint, parent) in skeleton.rest.iter().zip(skeleton.parents.iter()) {
-        let joint = joint.to_native();
-        let local = glam::Mat4::from_rotation_translation(
-            sapphire_math::det::quat_normalize(glam::Quat::from_array(joint.rotation)),
-            joint.translation.into(),
-        );
-        joints.push(joints.get(usize::from(parent.to_native())).map_or(local, |parent| *parent * local));
+    for (joint, parent) in pose.iter().zip(parents) {
+        let local = matrix(&Frame::of(joint));
+        joints.push(parent.map_or(local, |parent| joints[parent] * local));
     }
     let mut segments: Vec<glam::Mat4> = Vec::new();
     for segment in &physique.segments {
@@ -381,7 +396,64 @@ fn rest(physique: &Physique, skeleton: &sapphire_assets::skeleton::ArchivedSkele
             }
         });
     }
-    segments
+    [joints, segments]
+}
+
+/// The furthest that a point a metre from one of `a`'s frames is from the same point of `b`'s.
+fn apart(a: &[glam::Mat4], b: &[glam::Mat4]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    let points = [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z];
+    let pairs = a.iter().zip(b).flat_map(|pair| points.map(|point| (pair, point)));
+    pairs.map(|((a, b), at)| (a.transform_point3(at) - b.transform_point3(at)).length()).fold(0.0, f32::max)
+}
+
+/// A pose of every body goes from its joints to its segments and back, with every joint turned, helpers too. The
+/// segments are where matrices put them, and so are all the joints once they're back, fingers and hair with them.
+#[test]
+fn every_bodys_pose_goes_to_segments_and_back() {
+    for body in shipped() {
+        let (skeleton, name) = (Skeleton::read(&body.skeleton).unwrap(), &body.name);
+        let worn = worn(body);
+        let parents: Vec<_> = (0..skeleton.len()).map(|joint| skeleton.parent(joint)).collect();
+        let resting: Vec<Transform> = skeleton
+            .rest
+            .iter()
+            .map(|rest| {
+                let rest = rest.to_native();
+                let turn = sapphire_math::det::quat_normalize(glam::Quat::from_array(rest.rotation));
+                Transform::from_translation_rotation(rest.translation.into(), turn)
+            })
+            .collect();
+        assert!(apart(&rest(body), &by_matrices(&body.physique, &parents, &resting)[1]) < 1e-5, "{name}");
+
+        let mut worst = [0.0_f32; 2];
+        for seed in 0..8 {
+            // At rest, and then every joint turned its own way by up to 2 radians.
+            let mut pose = resting.clone();
+            for (joint, local) in pose.iter_mut().enumerate() {
+                let part = |by: usize| ((joint * 31 + seed * 17) * by % 101) as f32 / 101.0 - 0.5;
+                let axis = glam::Vec3::new(part(3), part(7), part(11) + 0.6).normalize();
+                let angle = if seed == 0 { 0.0 } else { part(29) * 4.0 };
+                let turn = sapphire_math::det::quat_from_axis_angle(axis, angle);
+                local.rotation = sapphire_math::det::quat_mul(local.rotation, turn);
+            }
+            let [joints, segments] = by_matrices(&body.physique, &parents, &pose);
+            let found = worn.segments_from_joints(&pose);
+            let model: Vec<_> = sapphire_body::Body::in_model(&found).iter().map(matrix).collect();
+            worst[0] = worst[0].max(apart(&model, &segments));
+
+            // Every segment's own joint is put back from its rest, and the rest of the pose is left as it was.
+            let mut back = pose.clone();
+            for &id in SegmentId::ALL {
+                let joint = usize::from(worn.ride(id).joint);
+                back[joint] = resting[joint];
+            }
+            worn.joints_from_segments(&found, &mut back);
+            worst[1] = worst[1].max(apart(&by_matrices(&body.physique, &parents, &back)[0], &joints));
+        }
+        eprintln!("{name}: its segments are within {} m, and its joints within {} m", worst[0], worst[1]);
+        assert!(worst.iter().all(|&off| off < 2e-5), "{name}: {worst:?}");
+    }
 }
 
 /// The five that wear the Lancer's skeleton weigh and bend as it does, by its ragdoll and its clips, and each is as

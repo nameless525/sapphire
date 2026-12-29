@@ -676,7 +676,9 @@ impl Bound {
 #[cfg(test)]
 mod tests {
     use sapphire_assets::clip::{Clip, PackedRotation, RotationTrack};
+    use sapphire_assets::physique::body_on;
     use sapphire_assets::skeleton::Skeleton;
+    use sapphire_math::{Quat, Transform};
     use sapphire_serialize::cooked::AlignedVec;
 
     use super::*;
@@ -752,6 +754,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What a limit was widened to in `f64`, a reader finds in the same clip in `f32`: from the pose's joints, by the
+    /// cooked profile alone.
+    #[test]
+    fn a_reader_finds_a_clip_within_the_limits_it_widened() {
+        let figure = figure();
+        let skeleton = Skeleton::read(&figure.skeleton).expect("reads");
+        let elbow = clip(&figure, HumanBone::LeftLowerArm, DQuat::from_axis_angle(-DVec3::Y, degrees(150.0)));
+        let axis = DVec3::new(0.0, -degrees(30.0), -degrees(70.0));
+        let wrist = clip(&figure, HumanBone::RightHand, DQuat::from_scaled_axis(axis));
+        let clips = [&elbow, &wrist].map(|clip| Clip::read(clip).expect("reads"));
+        let body = |clips: &[&ArchivedClip]| {
+            let physique = figure.make(&[], clips).physique;
+            body_on(physique, RIG, skeleton).expect("its own skeleton").expect("a body")
+        };
+        let (still, widened) = (body(&[]), body(&clips));
+        let mut passed = Vec::new();
+        for clip in clips {
+            for tick in 0..=20_u8 {
+                let mut pose: Vec<Transform> = skeleton
+                    .rest
+                    .iter()
+                    .map(|rest| {
+                        let rest = rest.to_native();
+                        let turn = Quat::from_array(rest.rotation);
+                        Transform::from_translation_rotation(rest.translation.into(), turn)
+                    })
+                    .collect();
+                for track in clip.rotations.iter() {
+                    let turn = clip.rotation(track, f32::from(tick));
+                    pose[usize::from(track.joint.to_native())].rotation = Quat::from_array(turn);
+                }
+                let mut model: Vec<DQuat> = Vec::new();
+                for (joint, local) in pose.iter().enumerate() {
+                    let local = local.rotation.as_dquat().normalize();
+                    model.push(skeleton.parent(joint).map_or(local, |parent| model[parent] * local));
+                }
+                let turns = turns(&figure.body, &model);
+                for (&id, frame) in SegmentId::ALL.iter().zip(widened.segments_from_joints(&pose)) {
+                    // The way both came: the cook by the model's rotations, the reader joint by joint.
+                    let off = turns[id.index()].dot(frame.rotation.as_dquat()).abs();
+                    assert!((1.0 - off).abs() < 1e-6, "{id:?} is turned another way: {off}");
+                    let past = |body: &sapphire_body::Body| {
+                        body.segment(id).limit.read(frame.rotation).map_or(0.0, |reading| reading.past())
+                    };
+                    assert!(past(&widened) < 1e-5, "{id:?} is {} past at {tick}", past(&widened));
+                    if past(&still) > 0.01 && !passed.contains(&id) {
+                        passed.push(id);
+                    }
+                }
+            }
+        }
+        assert_eq!(passed, [SegmentId::LeftForearm, SegmentId::RightHand]);
     }
 
     /// A positive turn bends every hinge: an elbow brings its hand forward and a knee its foot back, however far down

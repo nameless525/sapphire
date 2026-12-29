@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use glam::{DMat4, DVec3};
-use sapphire_body::{SegmentId, line_distance, line_share};
+use sapphire_body::{SegmentId, line_distance, line_share, segments_by_joint};
 
 use super::rig::{Body, Frame, Moves, SEGMENTS};
 use crate::mesh::ImportedMesh;
@@ -69,7 +69,12 @@ impl Skin {
     /// The skin of `mesh`, on `body`, whose skeleton rests at `rest`.
     pub fn new(mesh: &ImportedMesh, body: &Body, rest: &[Frame], choice: &Choice) -> Self {
         let Some(skin) = &mesh.skin else { return Self::default() };
-        let owners = owners(body, rest, skin.joints.iter().map(|joint| joint.parent));
+        let parents: Vec<_> = skin.joints.iter().map(|joint| joint.parent).collect();
+        let moving = |id| match body.segment(id).moves {
+            Moves::Joint { joint, .. } => Some(joint),
+            Moves::Parent => None,
+        };
+        let owners = segments_by_joint(moving, &parents);
         let held: Vec<bool> =
             held_joints(skin.joints.iter().map(|joint| (joint.name.as_str(), joint.parent)));
         let binds: Vec<(usize, DMat4)> = skin
@@ -244,20 +249,6 @@ fn heaviest(share: &[f64; SEGMENTS]) -> SegmentId {
         }
     }
     SegmentId::ALL[best]
-}
-
-/// Which segment each joint's skin is on: its own, or the nearest above it. The skeleton's joints over the pelvis
-/// are the pelvis's.
-fn owners(body: &Body, rest: &[Frame], parents: impl Iterator<Item = Option<u16>>) -> Vec<SegmentId> {
-    let mut owners: Vec<SegmentId> = Vec::with_capacity(rest.len());
-    for (joint, parent) in parents.enumerate() {
-        let own = SegmentId::ALL.iter().copied().find(|&id| {
-            matches!(body.segment(id).moves, Moves::Joint { joint: moved, .. } if usize::from(moved) == joint)
-        });
-        let above = parent.map_or(SegmentId::Pelvis, |parent| owners[usize::from(parent)]);
-        owners.push(own.unwrap_or(above));
-    }
-    owners
 }
 
 /// Which joints hold a weapon rather than a part of the body: those named as slots, and all under them.

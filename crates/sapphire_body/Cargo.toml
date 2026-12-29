@@ -18,5 +18,9 @@ sapphire_serialize.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+# The allocation test's counting allocator.
+sapphire_core.workspace = true
+
 [lints]
 workspace = true

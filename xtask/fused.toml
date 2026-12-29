@@ -36,13 +36,6 @@ reason = "glam's ASIMD `Vec3A::cross`, `Quat * Vec3`, `Quat * Quat` and `slerp`,
 by = "glam"
 functions = [
     "sapphire_body_pose::character::rest_rotations",
-    "sapphire_body_pose::ik::CharacterIk::solve_with_head_weight",
-    "sapphire_body_pose::ik::face::FaceHold::solve",
-    "sapphire_body_pose::ik::face::HandsOn::solve",
-    "sapphire_body_pose::ik::footwork::Footwork::begin",
-    "sapphire_body_pose::ik::footwork::Footwork::receiving_shift",
-    "sapphire_body_pose::ik::hands::reach",
-    "sapphire_body_pose::ik::solve::SolvePose::translate",
     "sapphire_body_pose::pose_math::PoseMath::multiply",
     "sapphire_body_pose::pose_math::PoseMath::rotate",
     "sapphire_body_pose::pose_math::PoseMath::slerp",

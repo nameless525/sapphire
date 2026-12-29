@@ -15,6 +15,7 @@ use std::fmt::Debug;
 use bevy_ecs::entity_disabling::DefaultQueryFilters;
 use bevy_ecs::schedule::Schedules;
 use sapphire_colliders::ColliderDocument;
+use sapphire_dialogue::cooked::{DialogueSimulation, Effect, FlagWrite};
 use sapphire_ecs::prelude::*;
 use sapphire_ecs::{Interpolation, WorldClock};
 use sapphire_navmesh::{NO_NEIGHBOUR, NavMesh};
@@ -89,6 +90,9 @@ const TABLE: &[Row] = &[
     ),
     anew::<crate::moves::MoveStats>("counts of one fight"),
     anew::<crate::traversal::TraversalStats>("counts of one fight"),
+    anew_seen::<crate::DialogueLibrary>("no effect has been applied: the dialogues stay", |world| {
+        world.resource::<crate::DialogueLibrary>().applied().to_string()
+    }),
     anew_seen::<crate::CharacterWorld>("its bodies go and its counts too: the ground stays", |world| {
         let characters = world.resource::<crate::CharacterWorld>();
         let casts = [characters.climb_casts, characters.swim_casts, characters.swims_started];
@@ -128,9 +132,6 @@ const TABLE: &[Row] = &[
     kept::<Schedules>("the step's systems, which remember nothing of a fight"),
     kept::<DefaultQueryFilters>("the engine's own"),
     kept::<crate::TimelineLibrary>("loaded before the fight and only read in it"),
-    kept::<crate::DialogueLibrary>(
-        "loaded before the fight: its count of the effects applied goes on, and no step reads that",
-    ),
     kept::<Patrols>("loaded before the fight and only read in it"),
     kept::<HeldCast>("who a zone's spawners stand for, as its setup said"),
     kept::<TargetingTuning>("the game's numbers"),
@@ -152,6 +153,7 @@ struct Everything {
     fight: FightWorld,
     zones: [ZoneEntry; 2],
     timeline: crate::TimelineId,
+    dialogue: crate::DialogueId,
 }
 
 impl Everything {
@@ -177,6 +179,9 @@ impl Everything {
         // The second is where it starts over. The timeline waits for the trip, which one that plays would refuse.
         self.fight.enter_zone(self.zones[1]).unwrap();
         self.fight.simulation.play_timeline(self.timeline).unwrap();
+        let effect =
+            crate::DialogueEffect { dialogue: self.dialogue, effect: sapphire_dialogue::EffectId(0) };
+        self.fight.simulation.apply_dialogue_effect(effect).unwrap();
         // It ends on a hit, so the step's lists hold something. A press is an edge, so every other step lets go.
         let mut steps = 0;
         while steps < 60 || self.fight.world().resource::<AppliedHits>().0.is_empty() {
@@ -206,7 +211,6 @@ impl Everything {
         world.resource_mut::<crate::actions::CurrentActions>().actions = press;
         world.resource_mut::<crate::SimRng>().0.next_u32();
         world.resource_mut::<crate::SlowMotion>().request(500, 30);
-        world.resource_mut::<crate::Flags>().set(sapphire_core::Name::new("met"), 1);
         world.resource_mut::<Interpolation>().alpha = 0.5;
         world.resource_mut::<crate::traversal::TraversalStats>().ledge_casts += 1;
         world.resource_mut::<Shadow>().result = crate::OverheadShadowResult::Separated { probes: 1 };
@@ -226,7 +230,7 @@ impl Everything {
     }
 }
 
-/// A fight in a zone, with a party, a body each, a timeline and the old rules: whatever puts a resource in the world
+/// A fight in a zone, with a party, a body each, a timeline, a dialogue and the old rules: whatever puts a resource in the world
 /// of a fight that restarts, done.
 fn everything_on() -> Everything {
     let id = |byte: u8| AssetId::from_bytes([byte; 16]);
@@ -284,7 +288,7 @@ fn everything_on() -> Everything {
         controller: ControllerProfile::default(),
         party: true,
     };
-    let mut timeline = None;
+    let (mut timeline, mut dialogue) = (None, None);
     let mut fight = FightWorld::start(SimConfig::default(), setup, |sim, cast| {
         crate::body::tests::attach_late_overhead(
             sim,
@@ -295,6 +299,9 @@ fn everything_on() -> Everything {
         sim.insert_resource(crate::script::ScriptEdits::default());
         sim.use_legacy_timing();
         timeline = Some(sim.add_timeline(TimelineSimulation { ticks: 600, beats: Vec::new() })?);
+        let met = FlagWrite { flag: sapphire_core::Name::new("met").as_u64(), value: 1 };
+        let effects = vec![Effect { writes: vec![met] }];
+        dialogue = Some(sim.add_dialogue(DialogueSimulation { effects }).unwrap());
         Ok(())
     })
     .unwrap();
@@ -307,7 +314,7 @@ fn everything_on() -> Everything {
         });
         ZoneEntry { zone: fight.add_zone(ground.unwrap()).unwrap(), spawner: 0 }
     });
-    Everything { fight, zones, timeline: timeline.unwrap() }
+    Everything { fight, zones, timeline: timeline.unwrap(), dialogue: dialogue.unwrap() }
 }
 
 /// Nothing a fight leaves in its world is forgotten: each resource is one a restart makes anew or one it keeps, the

@@ -342,7 +342,9 @@ impl Simulation {
         let (requests, table, clock, _, _, actors, characters) =
             self.resolve.get_mut(world).expect(ACTORS_EXIST);
         actors::restart_pool(requests, table, clock, characters, actors);
-        self.ecs.world_mut().resource_mut::<MoveLibrary>().restart();
+        let world = self.ecs.world_mut();
+        world.resource_mut::<MoveLibrary>().restart();
+        world.resource_mut::<DialogueLibrary>().restart();
         self.stats = SimStats { budget: config.step_budget, ..SimStats::default() };
         self.physics_budget = config.physics_budget;
     }

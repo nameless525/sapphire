@@ -2,9 +2,9 @@
 //! turn, how it holds a pose, where it gives, and which of its own parts can meet.
 
 use glam::{DMat3, DQuat, DVec3};
-use sapphire_assets::physique::{
-    BodyMeasures, LEAST_RADIUS, PhysiqueOverride, ProxyId, SegmentId, SegmentStrength, SelfPair, SoftRegion,
-    anchor_named, on_either_side,
+use sapphire_assets::physique::{PhysiqueOverride, on_either_side};
+use sapphire_body::{
+    BodyMeasures, LEAST_RADIUS, ProxyId, SegmentId, SegmentStrength, SelfPair, SoftRegion, anchor_named,
 };
 
 use super::anchors::{Place, across};
@@ -213,7 +213,7 @@ pub fn core(capsule: &Capsule) -> f32 {
 /// room for. Two that touch as the body rests aren't kept apart, or a solver would fight the rest pose; they still press
 /// each other in, if either gives.
 ///
-/// [`Physique::self_pairs`]: sapphire_assets::physique::Physique::self_pairs
+/// [`Physique::self_pairs`]: sapphire_body::Physique::self_pairs
 pub fn self_pairs(capsules: &[Capsule; PROXIES], soft: &[SoftRegion]) -> Vec<SelfPair> {
     use ProxyId as P;
     let mut pairs = vec![

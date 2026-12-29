@@ -13,10 +13,11 @@ use std::{env, fs, process};
 
 use sapphire_assets::AssetId;
 use sapphire_assets::mesh::Mesh;
-use sapphire_assets::physique::{
+use sapphire_assets::physique::body_on;
+use sapphire_assets::skeleton::Skeleton;
+use sapphire_body::{
     ANCHORS, FitSource, JointLimit, Physique, ProxyId, SegmentBinding, SegmentId, anchor_named,
 };
-use sapphire_assets::skeleton::Skeleton;
 use sapphire_pipeline::content_check;
 use sapphire_pipeline::cook::{self, Cook, CookOptions, CookReport, CookStatus};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
@@ -254,7 +255,7 @@ fn every_body_holds_its_skin_and_stands_on_its_soles() {
     assert_eq!(shipped().len(), 11);
     for Body { name, physique, skeleton, report, .. } in shipped() {
         let skeleton = Skeleton::read(skeleton).unwrap();
-        let worn = physique.body_on(physique.rig, skeleton);
+        let worn = body_on(physique, physique.rig, skeleton);
         assert!(worn.unwrap_or_else(|error| panic!("{name}: {error}")).is_some(), "{name}");
         assert_eq!(physique.fit, FitSource::Mesh, "{name}");
         let (inside, median) = (number(report, "inside_percent"), number(report, "median_mm"));

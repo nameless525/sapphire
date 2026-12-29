@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use sapphire_assets::physique::{ANCHORS, FitSource, SegmentId};
+use sapphire_body::{ANCHORS, FitSource, SegmentId};
 use serde::Serialize;
 
 use super::Made;

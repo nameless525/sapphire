@@ -4218,6 +4218,7 @@ dependencies = [
  "rend",
  "rkyv",
  "ron",
+ "sapphire_body",
  "sapphire_bytecode",
  "sapphire_colliders",
  "sapphire_core",
@@ -4254,6 +4255,18 @@ dependencies = [
  "sapphire_time",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "sapphire_body"
+version = "0.3.0"
+dependencies = [
+ "bevy_reflect",
+ "rkyv",
+ "sapphire_reflect",
+ "sapphire_serialize",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4780,6 +4793,7 @@ dependencies = [
  "rerecast",
  "sapphire_anim",
  "sapphire_assets",
+ "sapphire_body",
  "sapphire_bytecode",
  "sapphire_colliders",
  "sapphire_contact",

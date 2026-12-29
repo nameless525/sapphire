@@ -9,10 +9,10 @@
 //! Everything here is `f64` arithmetic and square roots, which every architecture rounds alike.
 
 use glam::{DQuat, DVec3};
-use sapphire_assets::physique::{SegmentId, Span};
 use sapphire_assets::ragdoll::{CookedBody, CookedRagdoll};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
+use sapphire_body::{SegmentId, Span};
 
 /// How many segments a body has.
 pub const SEGMENTS: usize = SegmentId::ALL.len();

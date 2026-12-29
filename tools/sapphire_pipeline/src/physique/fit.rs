@@ -17,7 +17,7 @@
 //! the body isn't alike on both. The torso's lie across it, so their ends mirror each other.
 
 use glam::DVec3;
-use sapphire_assets::physique::{LEAST_RADIUS, ProxyId, SegmentId};
+use sapphire_body::{LEAST_RADIUS, ProxyId, SegmentId};
 
 use super::rig::{Body, segment_distance};
 use super::skin::Skin;

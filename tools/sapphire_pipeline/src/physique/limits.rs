@@ -14,10 +14,11 @@ use std::f64::consts::PI;
 
 use glam::{DQuat, DVec3};
 use sapphire_assets::clip::ArchivedClip;
-use sapphire_assets::physique::{JointLimit, LimitOverride, SegmentId};
+use sapphire_assets::physique::LimitOverride;
 use sapphire_assets::ragdoll::{CookedLimit, CookedRagdoll, RagdollOverride};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
+use sapphire_body::{JointLimit, SegmentId};
 
 use super::anchors::across;
 use super::rig::{Body, Frame, Moves, SEGMENTS};

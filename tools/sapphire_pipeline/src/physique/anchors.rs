@@ -11,9 +11,8 @@
 use std::collections::BTreeMap;
 
 use glam::DVec3;
-use sapphire_assets::physique::{
-    ANCHORS, AnchorOverride, PhysiqueOverride, ProxyId, SegmentId, anchor_named, on_either_side,
-};
+use sapphire_assets::physique::{AnchorOverride, PhysiqueOverride, on_either_side};
+use sapphire_body::{ANCHORS, ProxyId, SegmentId, anchor_named};
 
 use super::fit::{Capsule, PROXIES, fitted_to, mirror, nearest};
 use super::rig::{Body, along};

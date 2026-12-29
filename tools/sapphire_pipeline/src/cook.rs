@@ -175,7 +175,6 @@ use sapphire_assets::material::{AnyMaterialDocument, EnvironmentMaterial, MATERI
 use sapphire_assets::mesh::{MESH_EXTENSION, Mesh, MeshError};
 use sapphire_assets::mix::{MIX_EXTENSION, Mix};
 use sapphire_assets::motion::{MOTION_EXTENSION, Motion};
-use sapphire_assets::physique::Physique;
 use sapphire_assets::probes::{PROBE_GRID_EXTENSION, ProbeGrid};
 use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::reflections::{REFLECTIONS_EXTENSION, ReflectionProbes};
@@ -189,6 +188,7 @@ use sapphire_assets::ui::{UI_EXTENSION, UiDocument};
 use sapphire_assets::variant::{VARIANT_EXTENSION, Variant};
 use sapphire_assets::voice::{VOICE_LINES_EXTENSION, VoiceLines};
 use sapphire_assets::{AssetId, AssetKind};
+use sapphire_body::Physique;
 use sapphire_bytecode::{SCRIPT_EXTENSION, ScriptChunk};
 use sapphire_colliders::{COLLIDERS_EXTENSION, ColliderSet};
 use sapphire_dialogue::{DIALOGUE_EXTENSION, Dialogue};

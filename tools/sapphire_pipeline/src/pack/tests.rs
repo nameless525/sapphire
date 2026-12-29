@@ -3,8 +3,8 @@ use std::sync::Arc;
 use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial, Material, MaterialFlags};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::pack::PackReader;
-use sapphire_assets::physique::Physique;
 use sapphire_assets::{AssetBudgets, AssetServer, Handle, MemoryPackSource};
+use sapphire_body::Physique;
 
 use super::*;
 use crate::cook::{Cook, CookOptions, cook_dir};

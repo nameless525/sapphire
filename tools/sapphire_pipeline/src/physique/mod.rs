@@ -27,13 +27,16 @@ use std::path::{Path, PathBuf};
 use glam::DVec3;
 use sapphire_assets::clip::{ArchivedClip, Clip, ClipError};
 use sapphire_assets::physique::{
-    BodyAnchor, BodyProxy, FitSource, MAX_SOFT_REGIONS, PHYSIQUE_DOCUMENT_EXTENSION, PHYSIQUE_EXTENSION,
-    Physique, PhysiqueAssetError, PhysiqueOverride, ProxyId, Segment, SegmentBinding, SegmentId,
-    anchor_named, on_either_side, standard_effector,
+    PHYSIQUE_DOCUMENT_EXTENSION, PHYSIQUE_EXTENSION, PhysiqueDocumentError, PhysiqueOverride, body_on,
+    on_either_side,
 };
 use sapphire_assets::ragdoll::{CookedRagdoll, RagdollAssetError, RagdollOverride};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton, SkeletonError};
+use sapphire_body::{
+    BodyAnchor, BodyProxy, FitSource, MAX_SOFT_REGIONS, Physique, PhysiqueError, ProxyId, Segment,
+    SegmentBinding, SegmentId, anchor_named, standard_effector,
+};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 
@@ -101,7 +104,7 @@ pub enum PhysiqueCookError {
     Document {
         path: PathBuf,
         #[source]
-        source: PhysiqueAssetError,
+        source: PhysiqueDocumentError,
     },
     #[error("the skeleton")]
     Skeleton(#[source] SkeletonError),
@@ -120,7 +123,7 @@ pub enum PhysiqueCookError {
     #[error("{}: {problem}", path.display())]
     Unusable { path: PathBuf, problem: String },
     #[error("the cooked body profile")]
-    Cooked(#[source] PhysiqueAssetError),
+    Cooked(#[source] PhysiqueError),
 }
 
 impl PhysiqueCookError {
@@ -138,7 +141,7 @@ impl PhysiqueCookError {
     /// The document's field to blame, if one is: what a refusal names.
     pub fn field(&self) -> Option<&str> {
         match self {
-            Self::Document { source: PhysiqueAssetError::Invalid { field, .. }, .. } => Some(field),
+            Self::Document { source: PhysiqueDocumentError::Invalid { field, .. }, .. } => Some(field),
             _ => None,
         }
     }
@@ -218,7 +221,7 @@ pub fn cook(inputs: &Inputs<'_>) -> Result<Cooked, PhysiqueCookError> {
     };
     // A reader's checks, so a cook never writes a profile one would refuse.
     let checked = made.physique.to_cooked().and_then(|bytes| {
-        made.physique.body_on(inputs.rig, skeleton)?;
+        body_on(&made.physique, inputs.rig, skeleton)?;
         Ok(bytes)
     });
     let bytes = match checked {
@@ -226,7 +229,7 @@ pub fn cook(inputs: &Inputs<'_>) -> Result<Cooked, PhysiqueCookError> {
         Err(error) => {
             // Nothing is damaged here: the body itself is past what a reader takes.
             let why = match error {
-                PhysiqueAssetError::Damaged(why) => why,
+                PhysiqueError::Damaged(why) => why,
                 error => error.to_string(),
             };
             let problem = format!("its body isn't one to use: {why}");
@@ -266,11 +269,11 @@ pub enum MakeError {
     Rig(#[from] rig::RigError),
     /// The document asks for what this body can't have.
     #[error(transparent)]
-    Document(PhysiqueAssetError),
+    Document(PhysiqueDocumentError),
 }
 
 fn invalid(field: String, problem: impl Into<String>) -> MakeError {
-    MakeError::Document(PhysiqueAssetError::Invalid { field, problem: problem.into() })
+    MakeError::Document(PhysiqueDocumentError::Invalid { field, problem: problem.into() })
 }
 
 /// What `document` leaves out of `mesh`, whose slots and regions it must name.
@@ -502,7 +505,7 @@ fn proxy(body: &rig::Body, id: ProxyId, capsule: &fit::Capsule) -> BodyProxy {
 
 fn anchor(
     body: &rig::Body,
-    soft: &[sapphire_assets::physique::SoftRegion],
+    soft: &[sapphire_body::SoftRegion],
     id: u8,
     place: &anchors::Place,
 ) -> BodyAnchor {
@@ -524,8 +527,8 @@ fn anchor(
 
 #[cfg(test)]
 mod tests {
-    use sapphire_assets::physique::{ANCHOR_LIMIT, ANCHORS, FIRST_CUSTOM_ANCHOR, JointLimit, SegmentBinding};
     use sapphire_assets::skeleton::Skeleton;
+    use sapphire_body::{ANCHOR_LIMIT, ANCHORS, FIRST_CUSTOM_ANCHOR, JointLimit, SegmentBinding};
     use sapphire_contact::{AnchorId, EffectorMap};
 
     use super::figure::{Figure, RIG, Shape, figure, figure_of};
@@ -540,7 +543,7 @@ mod tests {
         assert_eq!(bytes.as_slice(), again.as_slice(), "twice the same");
         let read = Physique::from_cooked(&bytes).expect("reads");
         assert_eq!(read, made.physique);
-        let worn = read.body_on(RIG, Skeleton::read(&figure.skeleton).expect("reads"));
+        let worn = body_on(&read, RIG, Skeleton::read(&figure.skeleton).expect("reads"));
         assert!(worn.expect("its own skeleton").is_some());
         assert_eq!(read.fit, FitSource::Mesh);
 
@@ -761,7 +764,7 @@ mod tests {
             ),
         ] {
             match figure.try_make(&[], &[], &document(data)).map(|_| ()) {
-                Err(MakeError::Document(PhysiqueAssetError::Invalid { field: named, .. })) => {
+                Err(MakeError::Document(PhysiqueDocumentError::Invalid { field: named, .. })) => {
                     assert_eq!(named, field, "{data}");
                 }
                 other => panic!("{data}: {other:?}"),

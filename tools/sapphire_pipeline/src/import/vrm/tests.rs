@@ -1067,7 +1067,7 @@ fn vrm_sources_cook_to_a_mesh_a_rig_a_skeleton_a_ragdoll_and_a_body() {
     assert_eq!(rig.id, meta::sub_asset_id(sidecar.id, "rig"));
     assert_eq!(skeleton.id, meta::sub_asset_id(sidecar.id, crate::cook::SKELETON));
     assert_eq!(ragdoll.id, sapphire_assets::ragdoll::CookedRagdoll::id(skeleton.id));
-    assert_eq!(physique.id, sapphire_assets::physique::Physique::id(mesh.id));
+    assert_eq!(physique.id, sapphire_body::Physique::id(mesh.id));
     let out = scratch.path().join("out/desktop/characters");
     assert_eq!(
         (mesh.output.clone(), rig.output.clone()),

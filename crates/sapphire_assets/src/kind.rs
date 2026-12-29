@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use sapphire_body::{Physique, PhysiqueError};
 use sapphire_bytecode::{SCRIPT_EXTENSION, ScriptChunk, ScriptError};
 use sapphire_colliders::{COLLIDERS_EXTENSION, ColliderError, ColliderSet};
 use sapphire_dialogue::{DIALOGUE_EXTENSION, Dialogue, DialogueError};
@@ -34,7 +35,7 @@ use crate::material::{MATERIAL_EXTENSION, Material, MaterialError};
 use crate::mesh::{MESH_EXTENSION, Mesh, MeshError};
 use crate::mix::{MIX_EXTENSION, Mix, MixError};
 use crate::motion::{MOTION_EXTENSION, Motion, MotionError};
-use crate::physique::{PHYSIQUE_EXTENSION, Physique, PhysiqueAssetError};
+use crate::physique::PHYSIQUE_EXTENSION;
 use crate::probes::{PROBE_GRID_EXTENSION, ProbeGrid, ProbeGridError};
 use crate::ragdoll::{CookedRagdoll, RAGDOLL_EXTENSION, RagdollAssetError};
 use crate::reflections::{REFLECTIONS_EXTENSION, ReflectionProbes, ReflectionProbesError};
@@ -912,5 +913,5 @@ pub enum AssetError {
     #[error("invalid ragdoll profile")]
     Ragdoll(#[from] RagdollAssetError),
     #[error("invalid body profile")]
-    Physique(#[from] PhysiqueAssetError),
+    Physique(#[from] PhysiqueError),
 }

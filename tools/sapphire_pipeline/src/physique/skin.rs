@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use glam::{DMat4, DVec3};
-use sapphire_assets::physique::SegmentId;
+use sapphire_body::SegmentId;
 
 use super::rig::{Body, Frame, Moves, SEGMENTS, along, segment_distance};
 use crate::mesh::ImportedMesh;

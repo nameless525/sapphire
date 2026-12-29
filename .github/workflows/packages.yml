@@ -84,6 +84,8 @@ jobs:
         run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
+        with:
+          llvm-tools: 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -139,6 +141,7 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           group: ios
+          llvm-tools: 'true'
       - name: Package the archive
         run: cargo --locked xtask --locked package --platform ios $PACKAGE_KIND
       - name: Package the Simulator app
@@ -189,6 +192,7 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           group: android
+          llvm-tools: 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -240,6 +244,8 @@ jobs:
           fetch-depth: 0
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
+        with:
+          llvm-tools: 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -330,7 +336,7 @@ jobs:
         shell: bash
         run: |
           channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$channel"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component llvm-tools --default-toolchain "$channel"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       # The cooker's texture encoders (C3) call an AVX2 intrinsic GCC 11 added, and the SDK compiles with GCC
       # 10: the cooker's C++ takes a header that defines it (`SAPPHIRE_COOKER_CXXFLAGS`). The SDK's newer GCCs

@@ -156,6 +156,33 @@ impl Content {
     }
 }
 
+/// Whether a native file holds code to run, and not a link's symbols alone: a PDB, a dSYM, or what `objcopy
+/// --only-keep-debug` leaves of a library, whose code takes no room in the file.
+fn runs(bytes: &[u8]) -> bool {
+    let word = |at: usize| bytes.get(at..)?.first_chunk().map(|word| u32::from_le_bytes(*word));
+    let long = |at: usize| bytes.get(at..)?.first_chunk().map(|long| u64::from_le_bytes(*long));
+    let half = |at: usize| bytes.get(at..)?.first_chunk().map(|half| u16::from_le_bytes(*half));
+    const DSYM: u32 = 0xa;
+    // 64 bits, little-endian. One that's cut short isn't known to hold none.
+    if bytes.starts_with(b"\x7fELF\x02\x01") {
+        const LOAD: u32 = 1;
+        const EXECUTE: u32 = 1;
+        let (Some(at), Some(size), Some(count)) = (long(0x20), half(0x36), half(0x38)) else { return true };
+        return (0..u64::from(count)).any(|segment| {
+            let at =
+                usize::try_from(at.saturating_add(segment * u64::from(size))).unwrap_or(usize::MAX - 0x20);
+            let (Some(kind), Some(flags), Some(held)) = (word(at), word(at + 4), long(at + 0x20)) else {
+                return true;
+            };
+            kind == LOAD && flags & EXECUTE != 0 && held > 0
+        });
+    }
+    if bytes.starts_with(b"\xcf\xfa\xed\xfe") {
+        return word(12) != Some(DSYM);
+    }
+    !bytes.starts_with(b"Microsoft C/C++ MSF 7.00")
+}
+
 /// A rule's mark, and where it was.
 #[derive(Debug, PartialEq, Eq)]
 struct Leak {
@@ -172,6 +199,23 @@ struct Reading {
     leaks: Vec<Leak>,
     native: usize,
     managed: usize,
+    code: Vec<Code>,
+}
+
+/// A file of machine code in an artifact.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Code {
+    /// Where it is, a `!` before each step into an archive.
+    pub file: String,
+    /// Of its bytes ([`hash`]).
+    pub hash: u64,
+}
+
+pub fn hash(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher as _};
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
 }
 
 impl Reading {
@@ -229,6 +273,9 @@ impl Reading {
             }
             content => {
                 self.native += usize::from(content == Content::Native);
+                if content == Content::Native && runs(&bytes) {
+                    self.code.push(Code { file: shown.to_owned(), hash: hash(&bytes) });
+                }
                 self.look(shown, |rule| find(&bytes, rule.native));
                 Ok(())
             }
@@ -282,8 +329,10 @@ impl Drop for Unpacked {
     }
 }
 
-fn read_all(artifacts: &[&Path]) -> anyhow::Result<Vec<Leak>> {
+/// Every leak in `artifacts`, and each one's code.
+fn read_all(artifacts: &[&Path]) -> anyhow::Result<(Vec<Leak>, Vec<Vec<Code>>)> {
     let mut leaks = Vec::new();
+    let mut code = Vec::new();
     for artifact in artifacts {
         let reading = Reading::of(artifact)?;
         eprintln!(
@@ -294,8 +343,9 @@ fn read_all(artifacts: &[&Path]) -> anyhow::Result<Vec<Leak>> {
             reading.leaks.len()
         );
         leaks.extend(reading.leaks);
+        code.push(reading.code);
     }
-    Ok(leaks)
+    Ok((leaks, code))
 }
 
 fn listed(leaks: &[Leak]) -> String {
@@ -305,12 +355,12 @@ fn listed(leaks: &[Leak]) -> String {
     })
 }
 
-/// Fails, naming each leak, if any of `artifacts` holds what a rule refuses.
-pub fn check(artifacts: &[&Path]) -> anyhow::Result<()> {
+/// Fails, naming each leak, if any of `artifacts` holds what a rule refuses. Returns the code each one holds.
+pub fn check(artifacts: &[&Path]) -> anyhow::Result<Vec<Vec<Code>>> {
     ensure!(!artifacts.is_empty(), "nothing to check");
-    let leaks = read_all(artifacts)?;
+    let (leaks, code) = read_all(artifacts)?;
     ensure!(leaks.is_empty(), "this can't ship:{}", listed(&leaks));
-    Ok(())
+    Ok(code)
 }
 
 /// The check's own control: fails unless every rule `names` lists refuses something in `artifacts`.
@@ -325,7 +375,7 @@ pub fn check_refused(artifacts: &[&Path], names: &[String]) -> anyhow::Result<()
             bail!("no rule `{name}`; the rules are: {}", known.join(", "));
         }
     }
-    let leaks = read_all(artifacts)?;
+    let (leaks, _) = read_all(artifacts)?;
     let missed: Vec<_> = names
         .iter()
         .filter(|name| !leaks.iter().any(|leak| leak.rule == name.as_str()))
@@ -387,7 +437,8 @@ mod tests {
         let classes = dir.write("app/dex/classes.dex", DEX);
         let app = dir.0.join("app");
         let clean = Reading::of(&app).unwrap();
-        assert_eq!(clean, Reading { leaks: Vec::new(), native: 1, managed: 1 });
+        let code = vec![Code { file: "app/lib/libgame_app.so".into(), hash: hash(ELF) }];
+        assert_eq!(clean, Reading { leaks: Vec::new(), native: 1, managed: 1, code });
         check(&[&app]).unwrap();
 
         for rule in CRASH_CAPTURE {
@@ -403,6 +454,29 @@ mod tests {
                 fs::write(file, code).unwrap();
             }
             assert_eq!(refusals(&app), [""; 0]);
+        }
+    }
+
+    /// A link's symbols hold its code's names and none of its code.
+    #[test]
+    fn symbols_alone_dont_run() {
+        // One segment, loaded, by its flags and how much of it the file has.
+        let elf = |flags: u32, held: u64| {
+            let mut elf = vec![0; 0x40 + 0x38];
+            elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+            elf[0x20..0x28].copy_from_slice(&0x40_u64.to_le_bytes());
+            (elf[0x36], elf[0x38], elf[0x40]) = (0x38, 1, 1);
+            elf[0x44..0x48].copy_from_slice(&flags.to_le_bytes());
+            elf[0x60..0x68].copy_from_slice(&held.to_le_bytes());
+            elf
+        };
+        let macho = |kind: u8| [&b"\xcf\xfa\xed\xfe"[..], &[0; 8], &[kind, 0, 0, 0]].concat();
+        for symbols in [elf(4, 8), elf(5, 0), macho(0xa), b"Microsoft C/C++ MSF 7.00\r\n".to_vec()] {
+            assert_eq!(Content::of(&symbols), Content::Native);
+            assert!(!runs(&symbols), "{symbols:x?}");
+        }
+        for code in [elf(5, 8), elf(5, 8)[..0x50].to_vec(), macho(2), b"MZ".to_vec(), ELF.to_vec()] {
+            assert!(runs(&code), "{code:x?}");
         }
     }
 

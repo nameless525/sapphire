@@ -546,7 +546,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
             let artifacts = args.files()?;
             let artifacts: Vec<_> = artifacts.iter().map(PathBuf::as_path).collect();
             match must_leak {
-                None => platforms::shipped::check(&artifacts),
+                None => platforms::shipped::check(&artifacts).map(drop),
                 Some(rules) => {
                     let rules: Vec<_> = rules.split(',').map(|rule| rule.trim().to_owned()).collect();
                     platforms::shipped::check_refused(&artifacts, &rules)

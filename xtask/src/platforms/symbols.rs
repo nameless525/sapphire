@@ -119,8 +119,10 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
     let mut rustflags = Vec::new();
     let mut cflags = Vec::new();
     let msvc = target == Target::Windows;
+    let triple = triple(target);
     if msvc {
         rustflags.push("-Ctarget-feature=+crt-static".to_owned());
+        cflags.extend(jump_tables(&triple).map(str::to_owned));
     }
     for remap in remaps {
         let local = remap.local.to_str().with_context(|| format!("{} isn't UTF-8", remap.local.display()))?;
@@ -145,7 +147,6 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
             cflags.push(format!("-fdebug-prefix-map={local}={}", remap.shipped));
         }
     }
-    let triple = triple(target);
     let upper = triple.to_uppercase().replace('-', "_");
     env.push((format!("CARGO_TARGET_{upper}_RUSTFLAGS"), rustflags.join(" ").into()));
     let lower = triple.replace('-', "_");
@@ -169,6 +170,13 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
         ));
     }
     Ok(env)
+}
+
+/// What has MSVC put a `switch`'s table of addresses in `.rdata`, not among the code in `.text`, where it goes by
+/// default: `check-fused` reads all of `.text`, and would take each of SDL's and Luau's for something that isn't an
+/// instruction. The flag is x64's alone, from Visual Studio 17.7 on.
+fn jump_tables(triple: &str) -> Option<&'static str> {
+    (triple == "x86_64-pc-windows-msvc").then_some("/jumptablerdata")
 }
 
 /// Cargo normally supplies its configured target flags to xtask. A directly invoked
@@ -451,10 +459,13 @@ mod tests {
         let windows_cxx = windows
             .iter()
             .find(|(name, _)| name.starts_with("CXXFLAGS_") && name.ends_with("_pc_windows_msvc"));
-        assert_eq!(
-            windows_cxx.and_then(|(_, value)| value.to_str()),
-            Some("/d1trimfile:/work/engine /d1trimfile:/u/ana/.cargo")
-        );
+        // The host's own architecture is Windows' here.
+        let trims = "/d1trimfile:/work/engine /d1trimfile:/u/ana/.cargo";
+        let flags =
+            if cfg!(target_arch = "x86_64") { format!("/jumptablerdata {trims}") } else { trims.into() };
+        assert_eq!(windows_cxx.and_then(|(_, value)| value.to_str()), Some(&flags[..]));
+        assert_eq!(jump_tables("x86_64-pc-windows-msvc"), Some("/jumptablerdata"));
+        assert_eq!(jump_tables("aarch64-pc-windows-msvc"), None, "x64's alone");
 
         let windows_rust = windows.iter().find(|(name, _)| name.ends_with("_PC_WINDOWS_MSVC_RUSTFLAGS"));
         assert_eq!(

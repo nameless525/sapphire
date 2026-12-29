@@ -1,6 +1,7 @@
 //! Axis-aligned boxes.
 
 use glam::{Mat3, Vec3};
+use sapphire_math::det;
 
 use crate::shape::Pose;
 
@@ -44,7 +45,8 @@ impl Aabb {
     /// The box around this one once turned and moved by `pose`.
     pub(crate) fn transform_by(&self, pose: &Pose) -> Self {
         let half = (self.maxs - self.mins) * 0.5;
-        Self::around(pose.rotation * self.center() + pose.position, turned_half_extents(pose, half))
+        let center = det::quat_rotate(pose.rotation, self.center()) + pose.position;
+        Self::around(center, turned_half_extents(pose, half))
     }
 
     pub(crate) fn is_finite(&self) -> bool {

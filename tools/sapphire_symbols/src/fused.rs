@@ -327,6 +327,16 @@ struct Stubs {
 }
 
 impl Stubs {
+    /// `section`'s, called `name`, if it's one of stubs.
+    fn of(name: &str, section: &goblin::elf::SectionHeader) -> Option<Self> {
+        name.starts_with(".plt").then(|| Self {
+            start: section.sh_addr,
+            end: section.sh_addr.saturating_add(section.sh_size),
+            // 16 bytes each, but in GNU ld's `.plt.got`, which says so.
+            each: if section.sh_entsize == 8 { 8 } else { 16 },
+        })
+    }
+
     /// Where the stub at `address` starts, if it's in one of these.
     fn stub(&self, address: u64) -> Option<u64> {
         (self.start..self.end).contains(&address).then(|| address - (address - self.start) % self.each)
@@ -407,17 +417,7 @@ impl Code {
                 stubs.extend(
                     elf.section_headers
                         .iter()
-                        .filter(|section| {
-                            elf.shdr_strtab
-                                .get_at(section.sh_name)
-                                .is_some_and(|name| name.starts_with(".plt"))
-                        })
-                        // 16 bytes each, but in GNU ld's `.plt.got`, which says so.
-                        .map(|section| Stubs {
-                            start: section.sh_addr,
-                            end: section.sh_addr.saturating_add(section.sh_size),
-                            each: if section.sh_entsize == 8 { 8 } else { 16 },
-                        }),
+                        .filter_map(|section| Stubs::of(elf.shdr_strtab.get_at(section.sh_name)?, section)),
                 );
             }
             Binary::Pe(pe) => {
@@ -1308,6 +1308,14 @@ mod tests {
             "200e:\tnop",
         ];
         assert_eq!(list(&code, &lines).unwrap().0, [fmaf(0x1005)]);
+
+        // Which it is, the section says.
+        let mut section = goblin::elf::SectionHeader { sh_addr: 0x2000, sh_size: 0x10, ..Default::default() };
+        for (size, each) in [(8, 8), (16, 16), (0, 16)] {
+            section.sh_entsize = size;
+            assert_eq!(Stubs::of(".plt.got", &section), Some(Stubs { start: 0x2000, end: 0x2010, each }));
+        }
+        assert_eq!(Stubs::of(".text", &section), None);
     }
 
     /// What multiplies and adds with two roundings, or with whole numbers, is no finding.

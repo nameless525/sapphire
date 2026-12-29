@@ -53,6 +53,7 @@ pub(super) fn write_canonical(profile: &ControllerProfile, hasher: &mut StateHas
         swim_depth,
         swim_speed,
         stamina,
+        push_force,
     } = *profile;
     hasher.f32s(&[
         height,
@@ -91,6 +92,11 @@ pub(super) fn write_canonical(profile: &ControllerProfile, hasher: &mut StateHas
             hasher.f32(seconds);
         }
         None => hasher.u8(0),
+    }
+    // Nothing unless it's set, so a recording made before there was one still finds its profiles.
+    if let Some(newtons) = push_force {
+        hasher.u8(1);
+        hasher.f32(newtons);
     }
 }
 

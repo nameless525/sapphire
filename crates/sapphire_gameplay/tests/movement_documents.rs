@@ -50,6 +50,7 @@ const TODAY: ControllerProfile = ControllerProfile {
     swim_depth: 0.75,
     swim_speed: 2.5,
     stamina: None,
+    push_force: None,
 };
 
 fn full_stick() -> Stick {

@@ -2,6 +2,7 @@
 
 use glam::{Quat, Vec3};
 use sapphire_colliders::document::MIN_EXTENT;
+use sapphire_math::det;
 
 use crate::bounds::{Aabb, turned_half_extents};
 
@@ -63,7 +64,7 @@ impl Shape {
             Self::Sphere { radius } => Vec3::splat(radius),
             Self::Capsule { half_height, radius } => {
                 // Each end of its core, and then the radius: a sum of the two half extents would round otherwise.
-                let end = (pose.rotation * Vec3::new(0.0, half_height, 0.0)).abs();
+                let end = det::quat_rotate(pose.rotation, Vec3::new(0.0, half_height, 0.0)).abs();
                 let radius = Vec3::splat(radius);
                 return Aabb::new(pose.position - end - radius, pose.position + end + radius);
             }

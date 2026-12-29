@@ -71,6 +71,7 @@
 use glam::{DVec3, Quat, Vec3};
 use sapphire_colliders::{CollisionGroups, GroupMask};
 use sapphire_jolt_sys::Status;
+use sapphire_math::float_state::DefaultFloats;
 
 use crate::native::rigid::{NativeSolids, takes_character};
 use crate::shape::{Pose, Shape};
@@ -325,6 +326,7 @@ impl PhysicsWorld {
 
     /// The same as [`Self::with_rigid_bodies`], in place.
     pub fn make_rigid_room(&mut self, limits: &RigidLimits) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         if self.rigid.is_some() {
             return Err(WorldError::HasRigidBodies);
         }
@@ -365,6 +367,7 @@ impl PhysicsWorld {
 
     /// Adds a rigid body, at rest. What sleeps near it wakes.
     pub fn add_rigid(&mut self, id: RigidId, desc: &RigidDesc) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         let rigid = self.rigid()?;
         if id.0 >= rigid.limits.bodies {
             return Err(WorldError::TooManyRigidBodies { capacity: rigid.limits.bodies });
@@ -399,6 +402,7 @@ impl PhysicsWorld {
 
     /// Removes a rigid body, returning whether it was there. What slept on it wakes.
     pub fn remove_rigid(&mut self, id: RigidId) -> bool {
+        let _floats = DefaultFloats::hold();
         let Some(rigid) = self.rigid.as_deref_mut() else { return false };
         let Ok(slot) = rigid.slot(id) else { return false };
         rigid.take_out(slot);
@@ -409,6 +413,7 @@ impl PhysicsWorld {
     /// Removes every rigid body whose middle is lower than `height`, in ID order, and says how many: what has fallen out
     /// of the world. Allocates nothing.
     pub fn remove_rigid_under(&mut self, height: f32) -> u32 {
+        let _floats = DefaultFloats::hold();
         let Some(rigid) = self.rigid.as_deref_mut() else { return 0 };
         let mut removed = 0;
         while let Some(slot) = rigid.bodies.iter().position(|body| body.state.position.y < f64::from(height))
@@ -423,6 +428,7 @@ impl PhysicsWorld {
     /// leaves no trace of the steps since: a fight that starts over. One that [`Self::remove_rigid`] took out stays out.
     /// No body is a character until [`Self::set_character`] says so again.
     pub fn restart_rigid_bodies(&mut self) {
+        let _floats = DefaultFloats::hold();
         let Some(rigid) = self.rigid.as_deref_mut() else { return };
         rigid.forget_characters();
         while let Some(last) = rigid.bodies.len().checked_sub(1) {
@@ -436,6 +442,7 @@ impl PhysicsWorld {
 
     /// Changes a rigid body's velocity and spin at once, as a blow of `impulse` N s at `point` does, and wakes it.
     pub fn push_rigid(&mut self, id: RigidId, impulse: Vec3, point: Vec3) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         let rigid = self.rigid()?;
         rigid.slot(id).map_err(|_| WorldError::UnknownBody(id.body()))?;
         rigid.solver.push(id.0, impulse, point.into()).map_err(|_| WorldError::InvalidPush(id))?;
@@ -485,6 +492,7 @@ impl PhysicsWorld {
     /// Contacts past [`RigidLimits::pairs`] or [`RigidLimits::contacts`] are dropped, so bodies may sink into each other,
     /// and [`PhysicsStats::rigid_steps_overflowed`](crate::PhysicsStats::rigid_steps_overflowed) counts the step.
     pub fn step(&mut self, seconds: f32) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         profiling::scope!("PhysicsWorld::step");
         if seconds == 0.0 {
             return Ok(());

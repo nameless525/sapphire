@@ -5,6 +5,7 @@ mod common;
 
 use common::Rng;
 use glam::{Quat, Vec3, Vec4};
+use sapphire_math::float_state::FloatState;
 use sapphire_physics::{
     BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, MoveOptions,
     PhysicsWorld, Pose, QueryFilter, RigidBody, RigidDesc, RigidId, RigidLimits, RigidState, Shape,
@@ -301,6 +302,56 @@ fn what_the_world_did_before_changes_nothing() {
         assert!(used.remove_body(BodyId(id)));
     }
     assert!(run_it(&mut used) == expected);
+}
+
+/// A zone's crates go in, one is broken and a fight starts over between steps, on whatever thread does it, and each
+/// computes. What's left is compared after each (M7 D1).
+#[test]
+fn rigid_bodies_come_out_the_same_on_a_spoiled_thread() {
+    let given: Vec<_> = (0..8)
+        .map(|n| {
+            let (id, n) = (RigidId(n), n as f32);
+            let rotation = turned(Vec4::new(0.3 * n, 0.7, 0.1 * n - 0.4, 1.0));
+            let pose = Pose { rotation, ..Pose::at(Vec3::new(0.3 * n, 1.1 + 0.7 * n, -0.1 * n)) };
+            (id, RigidDesc { pose, ..a_crate(Vec3::ZERO) })
+        })
+        .collect();
+    let (impulse, point) = (Vec3::new(330.0, 170.0, -70.0), Vec3::new(0.1, 1.3, 0.2));
+    let play = |state: FloatState| {
+        let room = || PhysicsWorld::new(vec![slab()], 8).unwrap();
+        let mut left = Vec::new();
+        // SAFETY: whatever changes a rigid body takes the default state before it computes anything.
+        unsafe {
+            state.spoil_while(|| {
+                let mut world = room().with_rigid_bodies(&LIMITS).unwrap();
+                for (id, desc) in &given {
+                    world.add_rigid(*id, desc).unwrap();
+                }
+                left.push(("added", bytes(&world)));
+                world.push_rigid(RigidId(0), impulse, point).unwrap();
+                left.push(("pushed", bytes(&world)));
+                run(&mut world, 90);
+                left.push(("stepped", bytes(&world)));
+                assert!(world.remove_rigid(RigidId(1)));
+                run(&mut world, 30);
+                left.push(("one taken out", bytes(&world)));
+                assert!(world.remove_rigid_under(0.6) > 0);
+                run(&mut world, 30);
+                left.push(("the lowest taken out", bytes(&world)));
+                world.restart_rigid_bodies();
+                left.push(("started over", bytes(&world)));
+                run(&mut world, 90);
+                left.push(("stepped again", bytes(&world)));
+            });
+        }
+        left
+    };
+    let right = play(FloatState::DEFAULT);
+    for &(name, state) in FloatState::SPOILED {
+        for ((what, right), (_, left)) in right.iter().zip(play(state)) {
+            assert!(left == *right, "{name}: {what}");
+        }
+    }
 }
 
 /// Turned by any four numbers that aren't all 0.

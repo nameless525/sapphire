@@ -519,7 +519,7 @@ fn table(judged: &[Judged<'_>]) -> String {
 
 /// Fails, naming each, if the image at `image` holds fused arithmetic that may not be there, or if nobody has read
 /// this image's table for its system yet. `symbols` is of its link: a `.sym`, a dSYM, an unstripped ELF or a PDB.
-/// `again` is the `cargo xtask` command that reads it again: a package's files are gone once it's refused.
+/// `again` is the `cargo xtask` command that builds it and reads it again.
 pub fn check(image: &Path, symbols: &Path, again: &str) -> anyhow::Result<()> {
     let line = workspace::output(
         Command::new(symbols::checker()?)

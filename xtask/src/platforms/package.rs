@@ -257,8 +257,8 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         }
         Target::Windows | Target::Linux => desktop_app(target, &app, &env, &content, &icons, &stage)?,
     };
-    // As soon as there's something to read, so whatever fails next, what each image holds has been said. The staged
-    // files are gone once this fails, so making the package again is what shows the table again.
+    // As soon as there's something to read, so whatever fails next, what each image holds has been said. One that's
+    // refused stays in `partial/`, but for a library unpacked from an AAB, until it's packaged again.
     let again = format!("package --platform {target}{}", if dev { " --dev" } else { "" });
     let read = read_modules(&made.modules, &stage, &unpacked, |image, symbols| {
         fused::check(image, symbols, &again)

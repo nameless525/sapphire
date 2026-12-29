@@ -1589,7 +1589,8 @@ mod tests {
                 check_app_tree(&config, "sapphire_sandbox", &tree("sapphire_sandbox"), false).unwrap();
             }
         }
-        let mistaken = Config::parse("[crates]\n[distribution_without]\ngame = []").unwrap();
+        let mistaken =
+            Config::parse("[crates]\n[solvers]\ncrates = []\n[distribution_without]\ngame = []").unwrap();
         assert!(check_app_trees(&mistaken).unwrap_err().to_string().contains("`game`"));
     }
 

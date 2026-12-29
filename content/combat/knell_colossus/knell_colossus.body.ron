@@ -1,0 +1,12 @@
+(
+    type: "sapphire::assets::PhysiqueOverride",
+    version: 1,
+    data: (
+        skin: (
+            // Its gold trim, its banners and what glows on it stand off the body, as the plates about its head, arms,
+            // hips and thighs do.
+            regions: [2, 3, 5],
+            within: {Pelvis: 0.3, Head: 0.3, LeftUpperArm: 0.24, LeftThigh: 0.25},
+        ),
+    ),
+)

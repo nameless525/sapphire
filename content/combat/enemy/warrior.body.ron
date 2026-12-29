@@ -1,0 +1,22 @@
+(
+    type: "sapphire::assets::PhysiqueOverride",
+    version: 1,
+    data: (
+        // Its right thigh is thicker toward the knee, and a plate hangs from its left hip.
+        asymmetric: true,
+        skin: (
+            // The horns, and that plate.
+            within: {Head: 0.36, LeftThigh: 0.13},
+        ),
+        proxies: {
+            // Its boots are boxes nearly as wide as they're tall.
+            LeftFoot: (a: (0.168, 0.122, -0.03), b: (0.168, 0.107, 0.18), radius_a: 0.112, radius_b: 0.09),
+            RightFoot: (a: (-0.168, 0.122, -0.03), b: (-0.168, 0.107, 0.18), radius_a: 0.112, radius_b: 0.09),
+        },
+        anchors: {
+            // On the shoe, before the greave that hangs over it.
+            "instep_l": (point: (0.169, 0.189, 0.19), normal: (0.0, 0.85, 0.53)),
+            "instep_r": (point: (-0.167, 0.192, 0.19), normal: (0.0, 0.85, 0.53)),
+        },
+    ),
+)

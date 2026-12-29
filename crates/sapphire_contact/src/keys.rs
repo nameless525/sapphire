@@ -1,8 +1,11 @@
-//! The names contacts go by: groups, members, props, anchors and the contacts themselves.
+//! The names contacts go by: groups, members, props and the contacts themselves. A body's own parts have theirs in
+//! `sapphire_body`.
 //!
 //! A key that names something which can go away carries a generation, so a slot used again never answers to
 //! its former owner's key. A key with a range is checked once, when it's made, and nothing downstream has to
 //! check it again.
+
+use sapphire_body::EffectorId;
 
 /// One run of one contact group. A group's slot is used again after it dissolves, with a higher generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -75,35 +78,11 @@ impl PropKey {
     }
 }
 
-/// A named point on a body, such as a palm or a heel, by its number in the body profile: 0 to 66 are the
-/// standard ones and 72 to 103 a body's own.
+/// One member's hand, foot or other part: what a grip or a support occupies until it has let go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct AnchorId(u8);
-
-impl AnchorId {
-    /// One past the highest number.
-    pub const LIMIT: usize = 104;
-    /// The first of a body's own anchors.
-    pub(crate) const FIRST_CUSTOM: u8 = 72;
-    /// The numbers from here to the first custom one are kept for standard anchors still to come.
-    const FIRST_RESERVED: u8 = 67;
-
-    /// None for a reserved number (67 to 71) or one past the last.
-    #[must_use]
-    pub const fn new(number: u8) -> Option<Self> {
-        let standard = number < Self::FIRST_RESERVED;
-        let custom = number >= Self::FIRST_CUSTOM && (number as usize) < Self::LIMIT;
-        if standard || custom { Some(Self(number)) } else { None }
-    }
-
-    #[must_use]
-    pub const fn number(self) -> u8 {
-        self.0
-    }
-
-    pub(crate) const fn index(self) -> usize {
-        self.0 as usize
-    }
+pub struct Effector {
+    pub member: MemberKey,
+    pub part: EffectorId,
 }
 
 /// A flat patch of a prop that can carry weight, such as a seat, by its place in the prop's profile.
@@ -211,8 +190,6 @@ mod tests {
     #[test]
     fn every_number_is_in_its_range_or_refused() {
         for number in 0..=u8::MAX {
-            let anchor = number <= 66 || (72..=103).contains(&number);
-            assert_eq!(AnchorId::new(number).map(AnchorId::number), anchor.then_some(number));
             assert_eq!(PatchId::new(number).is_some(), number < 16);
             assert_eq!(PropAnchorId::new(number).is_some(), number < 32);
             assert_eq!(MemberKey::new(number, 7).map(MemberKey::slot), (number < 8).then_some(number.into()));

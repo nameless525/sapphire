@@ -4,6 +4,7 @@ use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial, Material, Mat
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::pack::PackReader;
 use sapphire_assets::{AssetBudgets, AssetServer, Handle, MemoryPackSource};
+use sapphire_body::Physique;
 
 use super::*;
 use crate::cook::{Cook, CookOptions, cook_dir};
@@ -181,6 +182,29 @@ fn packs_hold_every_cooked_asset_as_cooked() {
     let cooked =
         Material::from_cooked(&read_aligned(&scratch.dir.path().join("loose/desktop/hair.smat"))).unwrap();
     assert_eq!(server.get(&material).unwrap().params(), cooked.params.as_slice());
+}
+
+/// Nothing at run time reads a body profile yet (M7 I2), so no pack carries one, with zones or without.
+#[test]
+fn no_pack_holds_a_body_profile() {
+    for scratch in [Scratch::new("pack-body"), two_zones("pack-body-zones")] {
+        let mut report = scratch.cook(Cook::Desktop);
+        let (with, without) = (scratch.packs(Cook::Desktop), scratch.packs(Cook::Mobile));
+        pack_cooked(&report, &without, None).unwrap();
+
+        let mut body = report.assets[0].clone();
+        body.id = Physique::id(body.id);
+        body.output = body.output.with_extension("sphysique");
+        fs::write(&body.output, Physique::none(body.id).to_cooked().unwrap()).unwrap();
+        let bodys = body.id;
+        report.assets.push(body);
+        pack_cooked(&report, &with, None).unwrap();
+        for file in fs::read_dir(&without).unwrap().map(|entry| entry.unwrap().path()) {
+            let bytes = fs::read(with.join(file.file_name().unwrap())).unwrap();
+            assert_eq!(bytes, fs::read(&file).unwrap(), "{}", file.display());
+            assert!(!ids_in(&bytes).contains(&bodys));
+        }
+    }
 }
 
 #[test]

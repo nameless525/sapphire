@@ -979,6 +979,7 @@ pub fn cook(sampled: &SampledClip, target: &ClipTarget<'_>, options: &ClipOption
 
 pub mod contacts;
 pub mod foot_lock;
+pub mod hinge;
 pub mod mirror;
 pub mod report;
 pub mod retarget;

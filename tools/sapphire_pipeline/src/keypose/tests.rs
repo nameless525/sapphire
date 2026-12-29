@@ -411,6 +411,34 @@ fn a_keys_morph_weights_start_from_the_meshs_and_go_where_keys_take_them() {
     assert!(sampled.weights.is_empty());
 }
 
+/// A joint no bone is, turned by its name, turns as a bone there would, under the bones over it.
+#[test]
+fn a_joint_turns_by_its_name_as_a_bone_does() {
+    let (skeleton, mut rig) = figure();
+    let bone = document(
+        "keys: [(tick: 0, pose: { LeftUpperArm: (z: -76) }), (tick: 6, pose: { LeftHand: (x: 30, z: 45) }), (tick: 9)]",
+    );
+    let bone = sample(&bone, "test", &skeleton, &rig).unwrap();
+    let named = document(
+        "keys: [(tick: 0, pose: { LeftUpperArm: (z: -76) }), (tick: 6, joints: { \"LeftHand\": (x: 30, z: 45) }), (tick: 9)]",
+    );
+    // While a bone turns it, its name mustn't.
+    let both = document("keys: [(tick: 0, pose: { LeftHand: (z: 1) }, joints: { \"LeftHand\": (z: 1) })]");
+    let error = sample(&both, "test", &skeleton, &rig).unwrap_err();
+    assert!(
+        matches!(&error, KeyPoseError::JointIsBone { name, bone: HumanBone::LeftHand } if name == "LeftHand"),
+        "{error}"
+    );
+    rig.humanoid.retain(|entry| entry.bone != HumanBone::LeftHand);
+    assert_eq!(sample(&named, "test", &skeleton, &rig).unwrap(), bone);
+
+    let wrong = document("keys: [(tick: 0, joints: { \"handslot\": (z: 1) })]");
+    let error = sample(&wrong, "test", &skeleton, &rig).unwrap_err();
+    assert!(matches!(&error, KeyPoseError::UnknownJoint { name } if name == "handslot"), "{error}");
+    let endless = document("keys: [(tick: 0, joints: { \"LeftHand\": (z: inf) })]");
+    assert!(matches!(validate(&endless), Err(KeyPoseError::NonFinite { key: 0, .. })));
+}
+
 #[test]
 fn morph_only_keys_leave_all_other_tracks_bit_identical() {
     let (skeleton, rig) = figure();
@@ -444,6 +472,7 @@ fn a_morph_only_key_needs_a_prior_pose_and_morphs_alone() {
         "(tick: 0), (tick: 1, morph_only: true)",
         r#"(tick: 0), (tick: 1, morph_only: true, root_turn: 1, morphs: {"blink": 1})"#,
         r#"(tick: 0), (tick: 1, morph_only: true, pose: {Spine: (z: 1)}, morphs: {"blink": 1})"#,
+        r#"(tick: 0), (tick: 1, morph_only: true, joints: {"slot": (z: 1)}, morphs: {"blink": 1})"#,
     ] {
         let keyed = document(&format!("keys: [{keys}]"));
         assert!(matches!(validate(&keyed), Err(KeyPoseError::MorphOnly { .. })), "{keys}");
@@ -835,6 +864,7 @@ fn prepared_timeline_matches_public_easing_bits() {
                 root_turn: None,
                 hips: None,
                 pose: BTreeMap::new(),
+                joints: BTreeMap::new(),
                 morph_only: false,
                 morphs: BTreeMap::new(),
             };

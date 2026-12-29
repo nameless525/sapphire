@@ -5,10 +5,11 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
+use sapphire_body::{AnchorId, EffectorId, EffectorMap};
+
 use super::{Batch, BatchError, Cap, DEFAULT_RAMP_TICKS, LeftOut, Motion, Request, Source};
 use crate::contact::{Contact, ContactEnd, ContactFlags, ContactKind, ContactSpec, Endpoint, Owner};
-use crate::effector::EffectorMap;
-use crate::keys::{AnchorId, ContactId, MemberKey};
+use crate::keys::{ContactId, MemberKey};
 
 const FULL: u32 = 65_532;
 const SIXTH: u32 = FULL / 6;
@@ -161,15 +162,15 @@ impl ModelRow {
 }
 
 impl Model {
-    fn slot(&self, member: MemberKey, anchor: AnchorId) -> Option<AnchorId> {
+    fn part_of(&self, member: MemberKey, anchor: AnchorId) -> Option<AnchorId> {
         let (_, parts) = self.members.get(&member.slot())?;
-        parts.slot(anchor).map(|slot| slot.anchor())
+        parts.part(anchor).map(EffectorId::anchor)
     }
 
     /// The hand or foot that acts, as its member and the anchor that stands for it.
     fn part(&self, contact: &Contact) -> Option<(MemberKey, Option<AnchorId>)> {
         match acting(contact)?.0 {
-            ContactEnd::Anchor { member, anchor } => Some((member, self.slot(member, anchor))),
+            ContactEnd::Anchor { member, anchor } => Some((member, self.part_of(member, anchor))),
             _ => None,
         }
     }
@@ -178,7 +179,7 @@ impl Model {
     fn held(&self, contact: &Contact) -> Option<(Owner, Option<AnchorId>)> {
         let (_, target) = acting(contact)?;
         let part = match target {
-            ContactEnd::Anchor { member, anchor } => Some(self.slot(member, anchor).unwrap_or(anchor)),
+            ContactEnd::Anchor { member, anchor } => Some(self.part_of(member, anchor).unwrap_or(anchor)),
             _ => None,
         };
         Some((target.owner(), part))

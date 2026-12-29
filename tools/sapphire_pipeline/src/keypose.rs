@@ -39,6 +39,9 @@
 //!   document fits any rig with a humanoid map whose rest pose is a T-pose, as VRM's is.
 //!   Bones the rig doesn't have are skipped. A turn is a rotation, not an angle to accumulate: a
 //!   bone blends along the short way, so a move past 180° in one segment needs a key on the way.
+//! - **`joints`** turns a joint of the rig by its name, as `pose` turns a bone, for what no bone is: a
+//!   weapon's slot in a hand. Unlike a bone, a joint the rig doesn't have is an error, and so is one that
+//!   a bone of `pose` turns.
 //! - **`hips`** moves the hips from rest, in model space: a crouch, a bob. **`root`** is root motion:
 //!   where the character has travelled since tick 0, in model space (facing +Z). So the first key's
 //!   root, if it names one, is zero. **`root_turn`** is the rest of root motion: how far it has
@@ -72,7 +75,7 @@
 //! Hot reload (T2) and a timeline editor (T3) read these documents as they are. Per-bone timing
 //! within a segment waits for a move that needs it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use bevy_reflect::TypePath;
@@ -98,7 +101,8 @@ use crate::clip::{self, EventSettings, ReductionError, SampledClip, SampledRoot}
 /// N1).
 /// 3: resolve bones sharing a joint to one track before sampling it.
 /// 4: allow named morph keys between bone poses.
-pub const IMPORTER: Stage = Stage { name: "keypose", version: 4 };
+/// 5: turn the rig's joints by name.
+pub const IMPORTER: Stage = Stage { name: "keypose", version: 5 };
 
 const SOURCE_SUFFIX: &str = ".keypose.ron";
 
@@ -182,6 +186,9 @@ pub struct PoseKey {
     /// The bones this key turns.
     #[serde(default)]
     pub pose: BTreeMap<HumanBone, Turn>,
+    /// The joints this key turns that no bone is, by the rig's names for them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub joints: BTreeMap<String, Turn>,
     /// Insert an intermediate key only for the named morph targets.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub morph_only: bool,
@@ -359,6 +366,10 @@ pub enum KeyPoseError {
     SingularParent { hips: u16, parent: usize },
     #[error("conflicting poses for {first:?} and {second:?}: both drive joint {joint}")]
     ConflictingPoses { first: HumanBone, second: HumanBone, joint: u16 },
+    #[error("a key turns joint {name:?}, which the rig doesn't have")]
+    UnknownJoint { name: String },
+    #[error("a key turns joint {name:?} by its name, and as the bone {bone:?}")]
+    JointIsBone { name: String, bone: HumanBone },
     #[error("the document has no keys")]
     NoKeys,
     #[error("key {key} is at tick {tick}: the first key belongs at tick 0, and each after the one before")]
@@ -403,6 +414,7 @@ fn validate(document: &KeyPoseClip) -> Result<u16, KeyPoseError> {
             && (key == 0
                 || pose.morphs.is_empty()
                 || !pose.pose.is_empty()
+                || !pose.joints.is_empty()
                 || pose.hips.is_some()
                 || pose.root.is_some()
                 || pose.root_turn.is_some())
@@ -427,6 +439,9 @@ fn validate(document: &KeyPoseClip) -> Result<u16, KeyPoseError> {
         }
         for (bone, turn) in &pose.pose {
             finite(bone.name(), &[turn.x, turn.y, turn.z])?;
+        }
+        for (joint, turn) in &pose.joints {
+            finite(joint, &[turn.x, turn.y, turn.z])?;
         }
     }
     if let Some(root) = document.keys[0].root
@@ -540,8 +555,21 @@ pub fn sample(
         }
         turns.insert(joint, (bone, held));
     }
-    let mut rotations: Vec<(u16, Vec<Quat>)> = Vec::with_capacity(turns.len());
-    for (joint, (_, held)) in turns {
+    let named: BTreeSet<&String> = keys.iter().flat_map(|key| key.joints.keys()).collect();
+    let mut turned: BTreeMap<u16, Vec<Quat>> = BTreeMap::new();
+    for name in named {
+        let joint = skeleton.names.iter().position(|joint| joint == name);
+        let joint = joint
+            .and_then(|joint| u16::try_from(joint).ok())
+            .ok_or_else(|| KeyPoseError::UnknownJoint { name: name.clone() })?;
+        if let Some((bone, _)) = turns.get(&joint) {
+            return Err(KeyPoseError::JointIsBone { name: name.clone(), bone: *bone });
+        }
+        turned.insert(joint, held(keys, Quat::IDENTITY, |key| key.joints.get(name).map(|turn| turn.quat())));
+    }
+    turned.extend(turns.into_iter().map(|(joint, (_, held))| (joint, held)));
+    let mut rotations: Vec<(u16, Vec<Quat>)> = Vec::with_capacity(turned.len());
+    for (joint, held) in turned {
         let index = usize::from(joint);
         let local_rest = clip::rest_rotation(skeleton, index);
         let parent = parent_of(index).map_or(Quat::IDENTITY, |parent| rest_world[parent]);
@@ -592,8 +620,7 @@ pub fn sample(
     });
     let mut weights: Vec<(u16, Vec<f32>)> = Vec::new();
     if !targets.is_empty() {
-        let names: std::collections::BTreeSet<&String> =
-            keys.iter().flat_map(|key| key.morphs.keys()).collect();
+        let names: BTreeSet<&String> = keys.iter().flat_map(|key| key.morphs.keys()).collect();
         for name in names {
             let index = targets.iter().position(|target| target.name == *name);
             let unknown = || KeyPoseError::UnknownMorph { name: name.clone() };

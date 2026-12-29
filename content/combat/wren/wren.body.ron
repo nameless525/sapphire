@@ -1,0 +1,10 @@
+(
+    type: "sapphire::assets::PhysiqueOverride",
+    version: 1,
+    data: (
+        skin: (
+            // The skirt, the collar and the sleeves' puffs and cuffs.
+            within: {Pelvis: 0.16, Neck: 0.07, LeftUpperArm: 0.075, LeftForearm: 0.055},
+        ),
+    ),
+)

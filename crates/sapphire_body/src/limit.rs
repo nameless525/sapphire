@@ -225,10 +225,10 @@ pub fn across(v: DVec3, normal: DVec3) -> DVec3 {
 ///
 /// **Near a half turn a swing can't be told from a twist,** so both change faster than the joint turns, the more the
 /// nearer it comes. Of a limit widened to one tick of a shipped clip, the next tick is past by at most 1.4 times what
-/// the joint turned while the swing is under 90°, 1.8 times under 120° and 4.7 times beyond: over 20° for a turn of 5°.
-/// Wrists go there, since a hand that holds a spear can lie along its forearm. A swing that goes on through a half turn
-/// comes out on the other side at once, up to all its way past the bound there. Whoever holds joints to a reading has
-/// to live with that.
+/// the joint turned while the swing is under 90°, and 1.8 times beyond, up to the 144° that a shoulder swings. Clips
+/// that laid a hand along its forearm had it at 4.7 times by 165°. A swing that goes on through a half turn comes out
+/// on the other side at once, up to all its way past the bound there. Whoever holds joints to a reading has to live
+/// with that.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LimitReading {
     /// The swing's part about the limit's swing axis, then the one about the twist axis × that.

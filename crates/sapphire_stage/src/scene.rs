@@ -6564,6 +6564,44 @@ mod tests {
             assert!((pose[0].translation.y - HIPS[1]).abs() < 0.001);
         }
 
+        /// The one root a pose moves: a clip that gets its character back from a lost fall draws it that same frame
+        /// where the clip has got to, and everyone who reads the frame is told so.
+        #[test]
+        fn a_lost_fall_leaves_its_character_where_the_clip_has_it() {
+            use crate::ragdolls::RagdollThrow;
+            let bytes = clip().to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            let [mut falling, mut walking] = [true, false].map(|falls| {
+                let mut scene = stage();
+                let mut driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                if falls {
+                    driver.ask(RagdollThrow::default());
+                }
+                scene.play_clip(player().with_ragdoll(driver));
+                scene
+            });
+            let place = |scene: &Scene| {
+                let listed = scene.finished().unwrap().root_of(scene.character).unwrap();
+                let drawn = scene.world().get::<RenderTransform>(scene.character).unwrap().0;
+                assert_eq!(listed, drawn);
+                listed
+            };
+            let mut apart = false;
+            for _ in 0..500 {
+                for scene in [&mut falling, &mut walking] {
+                    scene.step();
+                    scene.animate_clip(Some((clip, 0)), 1.0);
+                }
+                if falling.anim_stats().ragdolls_lost == 1 {
+                    assert!(apart, "a fall keeps its place while the clip walks on");
+                    assert_eq!(place(&falling), place(&walking));
+                    return;
+                }
+                apart |= place(&falling) != place(&walking);
+            }
+            panic!("it never fell past everything");
+        }
+
         /// A drop falling past everything (a world with nothing in it) is ended after `LOST_AFTER` in
         /// the air: its slot goes back and it is counted once; a pose gone to NaN is ended at once, the
         /// same way, stepping nothing (M6 A10).

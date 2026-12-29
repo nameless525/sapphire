@@ -254,6 +254,35 @@ fn a_fixed_body_never_falls() {
     assert!(show.falls.holds(warrior));
 }
 
+/// A fallen warrior's blade goes with its hand, which its ragdoll moves while its graph waits.
+#[test]
+fn a_fallen_warriors_blade_stays_in_its_hand() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+    scene.show.set_defeat_burst(&[3]);
+    let arena = scene.show.arena.as_ref().expect("built");
+    let warrior = arena.entity(1);
+    let hand = arena.blade_hand(1).expect("it holds one");
+    let blade = scene.show.warriors[0].blade.expect("it holds one");
+    let (mut fell, mut last) = (0, None);
+    for tick in 0..30 {
+        step(&mut scene, &mut sim, &cast, &table);
+        let _ = scene.frame_packet(1.0, Some((64, 36)));
+        let frame = scene.finished().expect("posed");
+        let held = frame.joint(scene.world(), warrior, hand).expect("posed");
+        let at = frame.root_of(warrior).expect("listed") * held;
+        let drawn = scene.world().get::<RenderTransform>(blade).expect("drawn").0;
+        assert!(drawn.abs_diff_eq(at, 1e-5), "tick {tick}: {drawn} for {at}");
+        if frame.outcome(warrior).ragdoll_wrote {
+            fell += u32::from(last.replace(held).is_some_and(|last: Mat4| !last.abs_diff_eq(held, 1e-4)));
+        }
+        scene.end_frame();
+    }
+    assert!(fell > 5, "its hand moved on {fell} frames of the fall");
+}
+
 /// A zone trip stands every ragdoll up, its slot given back, and has each gather its ground from the new
 /// zone's world from then on.
 #[test]

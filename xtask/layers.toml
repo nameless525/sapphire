@@ -258,6 +258,8 @@ edges = [
     ["sapphire_body", "sapphire_serialize"],
     ["sapphire_body", "sapphire_reflect"],
     ["sapphire_assets", "sapphire_body"],
+    # A contact names a body's anchors, hands and segments by the body's own ids.
+    ["sapphire_contact", "sapphire_body"],
     # Cooked zones are named and versioned the same way, and packs store them.
     ["sapphire_zone", "sapphire_serialize"],
     ["sapphire_zone", "sapphire_reflect"],

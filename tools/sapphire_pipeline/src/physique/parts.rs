@@ -4,7 +4,7 @@
 use glam::{DMat3, DQuat, DVec3};
 use sapphire_assets::physique::{PhysiqueOverride, on_either_side};
 use sapphire_body::{
-    BodyMeasures, LEAST_RADIUS, ProxyId, SegmentId, SegmentStrength, SelfPair, SoftRegion, anchor_named,
+    AnchorId, BodyMeasures, LEAST_RADIUS, ProxyId, SegmentId, SegmentStrength, SelfPair, SoftRegion,
 };
 
 use super::anchors::{Place, across};
@@ -21,7 +21,7 @@ const GRAVITY: f64 = 9.81;
 
 /// The body's sizes, from its joints, capsules and anchors.
 pub fn measures(body: &Body, skin: &Skin, capsules: &[Capsule; PROXIES], places: &[Place]) -> BodyMeasures {
-    let at = |name: &str| places[usize::from(anchor_named(name).expect("a standard anchor"))].point;
+    let at = |name: &str| places[AnchorId::named(name).expect("a standard anchor").index()].point;
     let apart = |a: SegmentId, b: SegmentId| (body.pivot(a) - body.pivot(b)).length();
     // Left and right averaged.
     let both = |left: SegmentId, of: &dyn Fn(SegmentId) -> f64| (of(left) + of(left.mirror())) * 0.5;

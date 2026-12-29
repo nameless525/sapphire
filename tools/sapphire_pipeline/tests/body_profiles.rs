@@ -15,9 +15,7 @@ use sapphire_assets::AssetId;
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::physique::body_on;
 use sapphire_assets::skeleton::Skeleton;
-use sapphire_body::{
-    ANCHORS, FitSource, JointLimit, Physique, ProxyId, SegmentBinding, SegmentId, anchor_named,
-};
+use sapphire_body::{ANCHORS, AnchorId, FitSource, JointLimit, Physique, ProxyId, SegmentBinding, SegmentId};
 use sapphire_pipeline::content_check;
 use sapphire_pipeline::cook::{self, Cook, CookOptions, CookReport, CookStatus};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
@@ -281,7 +279,7 @@ fn every_body_holds_its_skin_and_stands_on_its_soles() {
             let height = |point: [f32; 3]| (frame * glam::Vec3::from(point).extend(1.0)).y;
             let capsule = &physique.proxies[foot.index()];
             let lowest = (height(capsule.a) - capsule.radius_a).min(height(capsule.b) - capsule.radius_b);
-            let sole = height(physique.anchors[usize::from(anchor_named(heel).unwrap())].point);
+            let sole = height(physique.anchors[AnchorId::named(heel).unwrap().index()].point);
             // The anchor is where a ray meets a sole that needn't be flat.
             let near = physique.measures.stature * 0.01;
             assert!(lowest > sole - near, "{name}: its foot goes {} m under its sole", sole - lowest);

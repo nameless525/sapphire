@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 
 use bevy_reflect::TypePath;
-use sapphire_body::{LEAST_RADIUS, Physique, PhysiqueError, ProxyId, SegmentId, anchor_named};
+use sapphire_body::{AnchorId, LEAST_RADIUS, Physique, PhysiqueError, ProxyId, SegmentId};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::{AssetId, DocumentError};
 use serde::{Deserialize, Serialize};
@@ -175,10 +175,10 @@ impl PhysiqueOverride {
                 }
             }
         }
-        let mut named: BTreeMap<u8, &str> = BTreeMap::new();
+        let mut named: BTreeMap<AnchorId, &str> = BTreeMap::new();
         for (name, anchor) in &self.anchors {
             let field = format!("anchors.{name}");
-            let Some(number) = anchor_named(name) else {
+            let Some(number) = AnchorId::named(name) else {
                 return Err(invalid(field, "a body has no anchor of that name"));
             };
             if let Some(other) = named.insert(number, name) {

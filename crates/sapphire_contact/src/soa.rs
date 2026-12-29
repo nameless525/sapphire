@@ -4,6 +4,7 @@
 //! Only the layout is here. What samples clips into it and what solves on it agree on this, and neither copies
 //! its poses into a layout of the other's.
 
+use sapphire_body::SegmentId;
 use sapphire_math::{Quat, Vec3};
 
 use crate::keys::MemberKey;
@@ -36,26 +37,6 @@ impl SegmentLanes {
     };
 }
 
-/// A segment of the solved body, by its number in the body profile: 0 (the pelvis) to 18.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SegmentId(u8);
-
-impl SegmentId {
-    /// How many segments a solved body has.
-    pub const COUNT: u8 = 19;
-
-    /// None past the last segment.
-    #[must_use]
-    pub const fn new(number: u8) -> Option<Self> {
-        if number < Self::COUNT { Some(Self(number)) } else { None }
-    }
-
-    #[must_use]
-    pub const fn number(self) -> u8 {
-        self.0
-    }
-}
-
 /// A group's poses, segment by segment, each for all eight members: 4,480 bytes, starting on a cache line.
 /// Every lane starts at rest, so arithmetic across all eight meets no bad number in one nobody has written. One
 /// whose member has left keeps its last pose until somebody writes it.
@@ -75,12 +56,12 @@ impl MemberSoA8 {
     /// One segment of all eight members.
     #[must_use]
     pub fn segment(&self, segment: SegmentId) -> &SegmentLanes {
-        &self.segments[usize::from(segment.0)]
+        &self.segments[segment.index()]
     }
 
     /// One segment of all eight members, to write whole lanes at a time.
     pub fn segment_mut(&mut self, segment: SegmentId) -> &mut SegmentLanes {
-        &mut self.segments[usize::from(segment.0)]
+        &mut self.segments[segment.index()]
     }
 
     /// One member's segment.
@@ -112,7 +93,7 @@ const _: () = {
     assert!(std::mem::offset_of!(SegmentLanes, rotation) == 96);
     assert!(size_of::<MemberSoA8>() == 4480 && align_of::<MemberSoA8>() == 64);
     assert!(std::mem::offset_of!(MemberSoA8, segments) == 0);
-    assert!((SegmentId::COUNT as usize) < MemberSoA8::SEGMENT_SLOTS);
+    assert!(SegmentId::COUNT < MemberSoA8::SEGMENT_SLOTS);
 };
 
 #[cfg(test)]
@@ -122,29 +103,29 @@ mod tests {
     #[test]
     fn each_number_has_one_place_and_only_its_own() {
         let member = |slot| MemberKey::new(slot, 1).expect("a slot");
-        let segment = |number| SegmentId::new(number).expect("a segment");
         let value = |s: u8, m: u8, part: u8| f32::from(s) * 100.0 + f32::from(m) * 10.0 + f32::from(part);
         let mut buffer = MemberSoA8::REST;
-        for s in 0..SegmentId::COUNT {
+        for &segment in SegmentId::ALL {
+            let s = segment.number();
             for m in 0..8 {
-                assert_eq!(buffer.get(segment(s), member(m)), (Vec3::ZERO, Quat::IDENTITY));
+                assert_eq!(buffer.get(segment, member(m)), (Vec3::ZERO, Quat::IDENTITY));
                 let [x, y, z, a, b, c, d] = [0, 1, 2, 3, 4, 5, 6].map(|part| value(s, m, part));
-                buffer.set(segment(s), member(m), Vec3::new(x, y, z), Quat::from_xyzw(a, b, c, d));
+                buffer.set(segment, member(m), Vec3::new(x, y, z), Quat::from_xyzw(a, b, c, d));
             }
         }
-        for s in 0..SegmentId::COUNT {
-            let SegmentLanes { translation, rotation } = buffer.segment(segment(s));
+        for &segment in SegmentId::ALL {
+            let s = segment.number();
+            let SegmentLanes { translation, rotation } = buffer.segment(segment);
             for (part, lanes) in (0..).zip(translation.iter().chain(rotation)) {
                 for m in 0..8 {
                     assert_eq!(lanes.0[usize::from(m)], value(s, m, part));
                 }
             }
             for m in 0..8 {
-                let (at, turn) = buffer.get(segment(s), member(m));
+                let (at, turn) = buffer.get(segment, member(m));
                 assert_eq!((at.y, turn.w), (value(s, m, 1), value(s, m, 6)));
             }
         }
         assert_eq!(buffer.segments[19], SegmentLanes::REST, "the place after the last segment");
-        assert_eq!(SegmentId::new(19), None);
     }
 }

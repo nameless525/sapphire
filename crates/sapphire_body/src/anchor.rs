@@ -1,9 +1,4 @@
-//! The standard anchors, and which of them are one hand or one foot.
-
-/// The first number of a body's own anchors. Those from [`ANCHORS`]' end to it are reserved.
-pub const FIRST_CUSTOM_ANCHOR: u8 = 72;
-/// One past the last number an anchor may have.
-pub const ANCHOR_LIMIT: u8 = 104;
+//! Named points on a body's skin, by numbers that never change.
 
 /// The standard anchors by number: head, neck, torso, pelvis, arms and legs, left before right, then the lips and
 /// the tongue. A number never changes, since contacts are authored by it.
@@ -22,21 +17,53 @@ pub const ANCHORS: [&str; 67] = [
     "lip_upper", "lip_lower", "tongue_tip",
 ];
 
-/// The number of the standard anchor called `name`. `mouth` is another name for `mouth_centre`.
-#[must_use]
-pub fn anchor_named(name: &str) -> Option<u8> {
-    let name = if name == "mouth" { "mouth_centre" } else { name };
-    ANCHORS.iter().position(|known| *known == name).map(|index| index as u8)
-}
+/// A named point on a body, such as a palm or a heel, by its number: its place in [`ANCHORS`], or 72 to 103 for a
+/// body's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AnchorId(u8);
 
-/// The anchor standing for the part of the body that standard anchor `anchor` moves: a hand's palm for its back
-/// and fingertips, a foot's heel for its ball and instep, and itself for the rest.
-#[must_use]
-pub const fn standard_effector(anchor: u8) -> u8 {
-    match anchor {
-        40..=43 => 38 + anchor % 2,
-        60..=63 => 58 + anchor % 2,
-        anchor => anchor,
+impl AnchorId {
+    /// One past the highest number.
+    pub const LIMIT: usize = 104;
+    /// The first of a body's own anchors. The numbers from [`ANCHORS`]' end to it are kept for standard anchors
+    /// still to come.
+    pub const FIRST_CUSTOM: u8 = 72;
+
+    /// None for a reserved number (67 to 71) or one past the last.
+    #[must_use]
+    pub const fn new(number: u8) -> Option<Self> {
+        let standard = (number as usize) < ANCHORS.len();
+        let custom = number >= Self::FIRST_CUSTOM && (number as usize) < Self::LIMIT;
+        if standard || custom { Some(Self(number)) } else { None }
+    }
+
+    /// The standard anchor called `name`. `mouth` is another name for `mouth_centre`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        let name = if name == "mouth" { "mouth_centre" } else { name };
+        Self::standard().find(|anchor| ANCHORS[anchor.index()] == name)
+    }
+
+    /// Every standard anchor, by number.
+    pub fn standard() -> impl Iterator<Item = Self> {
+        (0..ANCHORS.len() as u8).map(Self)
+    }
+
+    /// Whether it is one every body has.
+    #[must_use]
+    pub const fn is_standard(self) -> bool {
+        (self.0 as usize) < ANCHORS.len()
+    }
+
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        self.0
+    }
+
+    /// Its number, always under [`Self::LIMIT`].
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
     }
 }
 
@@ -45,16 +72,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_number_is_standard_or_a_bodys_own_or_refused() {
+        for number in 0..=u8::MAX {
+            let taken = number <= 66 || (72..=103).contains(&number);
+            let anchor = AnchorId::new(number);
+            assert_eq!(anchor.map(AnchorId::number), taken.then_some(number));
+            assert_eq!(anchor.is_some_and(AnchorId::is_standard), number <= 66);
+        }
+        assert!(AnchorId::standard().map(AnchorId::index).eq(0..67));
+    }
+
+    #[test]
     fn names_and_numbers_agree() {
-        assert_eq!(ANCHORS.len(), 67);
-        assert_eq!(anchor_named("mouth"), Some(3));
-        assert_eq!(anchor_named("palm_l"), Some(38));
-        assert_eq!(anchor_named("heel_r"), Some(59));
-        assert_eq!(anchor_named("elbow"), None);
-        for (number, name) in ANCHORS.iter().enumerate() {
-            let other = name.strip_suffix("_l").map(|stem| format!("{stem}_r"));
-            if let Some(other) = other {
-                assert_eq!(anchor_named(&other), Some(number as u8 + 1), "{name}");
+        let named = |name: &str| AnchorId::named(name).map(AnchorId::number);
+        assert_eq!(named("mouth"), Some(3));
+        assert_eq!(named("palm_l"), Some(38));
+        assert_eq!(named("heel_r"), Some(59));
+        assert_eq!(named("elbow"), None);
+        for (number, name) in (0..).zip(ANCHORS) {
+            assert_eq!(named(name), Some(number));
+            if let Some(stem) = name.strip_suffix("_l") {
+                assert_eq!(named(&format!("{stem}_r")), Some(number + 1), "{name}");
             }
         }
     }

@@ -27,7 +27,8 @@ use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::{self, AlignedVec, CookedError};
 use serde::Serialize;
 
-use crate::anchor::{ANCHOR_LIMIT, ANCHORS, FIRST_CUSTOM_ANCHOR, standard_effector};
+use crate::anchor::{ANCHORS, AnchorId};
+use crate::effector::{EffectorId, EffectorMap};
 use crate::id::{ProxyId, SegmentId};
 
 /// The sub-asset of a mesh a body profile is, whose ID derives from this and the mesh's.
@@ -196,9 +197,9 @@ pub struct BodyProxy {
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct BodyAnchor {
-    /// Its number: a place in [`ANCHORS`], or from [`FIRST_CUSTOM_ANCHOR`] on for the body's own.
+    /// Its number: a place in [`ANCHORS`], or from [`AnchorId::FIRST_CUSTOM`] on for the body's own.
     pub id: u8,
-    /// The anchor standing for the part of the body it moves ([`standard_effector`]).
+    /// The anchor standing for the part of the body it moves ([`EffectorId`]).
     pub effector: u8,
     pub segment: SegmentId,
     pub proxy: ProxyId,
@@ -560,21 +561,16 @@ impl Physique {
         if !standard.iter().map(|anchor| usize::from(anchor.id)).eq(0..ANCHORS.len()) {
             return Err("its standard anchors aren't the 67 in order".into());
         }
-        let mut last = FIRST_CUSTOM_ANCHOR - 1;
+        let mut last = AnchorId::FIRST_CUSTOM - 1;
         for anchor in &self.anchors[ANCHORS.len()..] {
-            if anchor.id <= last || anchor.id >= ANCHOR_LIMIT {
+            if anchor.id <= last || AnchorId::new(anchor.id).is_none() {
                 return Err(format!("anchor {} is out of order, reserved or past the last", anchor.id));
             }
             last = anchor.id;
         }
+        self.effectors()?;
         for anchor in &self.anchors {
             let id = anchor.id;
-            // One that stands for others stands for itself.
-            let part = self.anchors.iter().find(|other| other.id == anchor.effector);
-            let fixed = usize::from(id) >= ANCHORS.len() || anchor.effector == standard_effector(id);
-            if !(fixed && part.is_some_and(|part| part.effector == part.id)) {
-                return Err(format!("anchor {id} moves no part of the body"));
-            }
             let region = anchor.region.map(|region| self.soft.get(usize::from(region)));
             if anchor.segment != anchor.proxy.segment()
                 || !region.is_none_or(|region| region.is_some_and(|region| region.proxy == anchor.proxy))
@@ -593,6 +589,19 @@ impl Physique {
             }
         }
         Ok(())
+    }
+
+    /// Which part of the body each anchor moves.
+    fn effectors(&self) -> Result<EffectorMap, String> {
+        let mut own = Vec::new();
+        for anchor in &self.anchors {
+            match [anchor.id, anchor.effector].map(AnchorId::new) {
+                [Some(id), Some(part)] if !id.is_standard() => own.push((id, part)),
+                [Some(id), Some(part)] if EffectorId::standard(id).map(EffectorId::anchor) == Some(part) => {}
+                _ => return Err(format!("anchor {} moves no part of the body", anchor.id)),
+            }
+        }
+        EffectorMap::new(&own).map_err(|error| error.to_string())
     }
 
     fn check_self_pairs(&self) -> Result<(), String> {
@@ -776,10 +785,10 @@ mod tests {
             bulge: 0.5,
             bulge_width_m: 0.02,
         }];
-        profile.anchors = (0..ANCHORS.len() as u8)
+        profile.anchors = AnchorId::standard()
             .map(|id| BodyAnchor {
-                id,
-                effector: standard_effector(id),
+                id: id.number(),
+                effector: EffectorId::standard(id).expect("a standard anchor").anchor().number(),
                 segment: SegmentId::Pelvis,
                 proxy: ProxyId::Pelvis,
                 point: [0.0, 0.0, 0.05],
@@ -856,7 +865,7 @@ mod tests {
 
     #[test]
     fn damage_is_refused() {
-        let damages: [Damage; 48] = [
+        let damages: [Damage; 50] = [
             ("19", |p| p.segments.truncate(18)),
             ("19", |p| p.segments.swap(3, 4)),
             ("wrong segment", |p| p.segments[4].parent = None),
@@ -942,6 +951,8 @@ mod tests {
             ("normal", |p| p.anchors[0].point[2] = 100.1),
             ("normal", |p| p.anchors[0].radius = 100.1),
             ("reserved", |p| p.anchors.push(BodyAnchor { id: 67, effector: 67, ..p.anchors[0] })),
+            ("part", |p| p.anchors.push(BodyAnchor { id: 80, effector: 90, ..p.anchors[0] })),
+            ("part", |p| p.anchors.push(BodyAnchor { id: 80, effector: 104, ..p.anchors[0] })),
             ("order", |p| p.self_pairs.push(p.self_pairs[0])),
             ("nothing", |p| (p.self_pairs[0].keep_out, p.self_pairs[0].deform) = (false, false)),
         ];

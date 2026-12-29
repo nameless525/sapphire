@@ -44,12 +44,12 @@
 
 use std::cmp::Reverse;
 
+use sapphire_body::{AnchorId, EffectorId, EffectorMap};
 use thiserror::Error;
 
 use crate::clock::{GroupClock, GroupTick};
 use crate::contact::{Contact, ContactEnd, ContactFlags, ContactKind, ContactSpec, Owner};
-use crate::effector::{Effector, EffectorMap};
-use crate::keys::{AnchorId, ContactId, ContactKey, GroupKey, MemberKey, PropKey};
+use crate::keys::{ContactId, ContactKey, Effector, GroupKey, MemberKey, PropKey};
 use crate::load::{ContactLoad, Ramp};
 
 #[cfg(test)]
@@ -268,7 +268,7 @@ pub fn loaded_supports(rows: &[Row], member: MemberKey, met: impl Fn(&Row) -> bo
             && row.contact.spec().flags.contains(ContactFlags::LOAD_BEARING)
             && met(row);
         if let Some(effector) = row.effector().filter(|effector| counts && effector.member == member) {
-            slots |= 1 << effector.slot.anchor().index();
+            slots |= 1 << effector.part.anchor().index();
         }
     }
     slots.count_ones() as usize
@@ -736,14 +736,14 @@ impl ContactSet {
         }
         let Some([acting, target]) = contact.acting_and_target() else { return Ok(()) };
         if let ContactEnd::Anchor { member, anchor } = acting {
-            let slot = self.parts(member).and_then(|parts| parts.slot(anchor)).ok_or(LeftOut::NoEffector)?;
-            wanted.grasp.effector = Some(Effector { member, slot });
+            let part = self.parts(member).and_then(|parts| parts.part(anchor)).ok_or(LeftOut::NoEffector)?;
+            wanted.grasp.effector = Some(Effector { member, part });
         }
         let part = match target {
             // An anchor its body gives no part is a place of its own.
             ContactEnd::Anchor { member, anchor } => {
-                let slot = self.parts(member).and_then(|parts| parts.slot(anchor));
-                Some(slot.map_or(anchor, |slot| slot.anchor()))
+                let part = self.parts(member).and_then(|parts| parts.part(anchor));
+                Some(part.map_or(anchor, EffectorId::anchor))
             }
             _ => None,
         };

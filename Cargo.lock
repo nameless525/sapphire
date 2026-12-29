@@ -4333,6 +4333,7 @@ dependencies = [
 name = "sapphire_contact"
 version = "0.3.0"
 dependencies = [
+ "sapphire_body",
  "sapphire_core",
  "sapphire_math",
  "thiserror 2.0.21",
@@ -4796,7 +4797,6 @@ dependencies = [
  "sapphire_body",
  "sapphire_bytecode",
  "sapphire_colliders",
- "sapphire_contact",
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_document",

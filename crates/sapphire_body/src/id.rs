@@ -20,7 +20,21 @@ macro_rules! parts {
             /// Every one, by number.
             pub const ALL: &'static [Self] = &[$(Self::$part,)+];
 
-            /// Its number.
+            /// How many there are.
+            pub const COUNT: usize = Self::ALL.len();
+
+            /// The one whose number is `number`: none past the last.
+            #[must_use]
+            pub const fn new(number: u8) -> Option<Self> {
+                if (number as usize) < Self::COUNT { Some(Self::ALL[number as usize]) } else { None }
+            }
+
+            #[must_use]
+            pub const fn number(self) -> u8 {
+                self as u8
+            }
+
+            /// Its number, always under [`Self::COUNT`].
             #[must_use]
             pub const fn index(self) -> usize {
                 self as usize
@@ -156,13 +170,16 @@ mod tests {
 
     #[test]
     fn numbers_and_sides_agree() {
-        assert_eq!((SegmentId::ALL.len(), ProxyId::ALL.len()), (19, 18));
+        assert_eq!((SegmentId::COUNT, ProxyId::COUNT), (19, 18));
+        assert_eq!((SegmentId::new(19), ProxyId::new(18)), (None, None));
         for &segment in SegmentId::ALL {
+            assert_eq!(SegmentId::new(segment.number()), Some(segment));
             assert!(segment.parent().is_none_or(|parent| parent < segment), "{segment:?}");
             assert_eq!(segment.mirror().mirror(), segment);
             assert_eq!(segment.parent().map(SegmentId::mirror), segment.mirror().parent());
         }
         for &proxy in ProxyId::ALL {
+            assert_eq!(ProxyId::new(proxy.number()), Some(proxy));
             assert_eq!(proxy.mirror().segment(), proxy.segment().mirror());
         }
     }

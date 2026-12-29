@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use glam::DVec3;
 use sapphire_assets::physique::{AnchorOverride, PhysiqueOverride, on_either_side};
-use sapphire_body::{ANCHORS, ProxyId, SegmentId, anchor_named};
+use sapphire_body::{ANCHORS, AnchorId, ProxyId, SegmentId};
 
 use super::fit::{Capsule, PROXIES, fitted_to, mirror, nearest};
 use super::rig::{Body, along};
@@ -50,7 +50,7 @@ pub struct Place {
 /// Where to look for an anchor.
 #[derive(Clone, Copy, Debug)]
 struct Aim {
-    anchor: u8,
+    anchor: AnchorId,
     /// The capsules it may belong to: the one whose surface is nearest the place gets it.
     proxies: [ProxyId; 2],
     from: DVec3,
@@ -66,7 +66,7 @@ pub fn place(body: &Body, skin: &Skin, capsules: &[Capsule; PROXIES], alike: boo
     let middle = body.landmarks.sockets.x;
     let mut places = vec![None; ANCHORS.len()];
     for aim in aims(body, capsules) {
-        places[usize::from(aim.anchor)] = Some(aim.find(body, skin, capsules));
+        places[aim.anchor.index()] = Some(aim.find(body, skin, capsules));
     }
     let mut places: Vec<Place> =
         places.into_iter().map(|place| place.expect("every standard anchor has an aim")).collect();
@@ -119,7 +119,7 @@ pub fn aimed(
     let mut all: Vec<_> = aims(body, capsules)
         .into_iter()
         .filter(|aim| !aim.furthest)
-        .map(|aim| (aim.find(body, skin, capsules).point, aim.proxies, usize::from(aim.anchor)))
+        .map(|aim| (aim.find(body, skin, capsules).point, aim.proxies, aim.anchor.index()))
         .map(|(at, proxies, anchor)| {
             let right = alike && proxies[0].mirror() < proxies[0];
             let at = if alike && at.x < middle { mirror(at, middle) } else { at };
@@ -132,7 +132,7 @@ pub fn aimed(
 
 /// Sets what the document says of its anchors in `places`.
 pub fn set(places: &mut [Place], document: &PhysiqueOverride, capsules: &[Capsule; PROXIES], middle: f64) {
-    let named = |(name, anchor): (&String, &AnchorOverride)| Some((anchor_named(name)?, *anchor));
+    let named = |(name, anchor): (&String, &AnchorOverride)| Some((AnchorId::named(name)?.number(), *anchor));
     let wanted: BTreeMap<u8, AnchorOverride> = document.anchors.iter().filter_map(named).collect();
     for (number, place) in (0..).zip(places) {
         let name = ANCHORS[usize::from(number)];
@@ -184,7 +184,7 @@ fn aims(body: &Body, capsules: &[Capsule; PROXIES]) -> Vec<Aim> {
     let hips = half(SegmentId::LeftThigh, SegmentId::RightThigh);
     let mut aims = Vec::with_capacity(ANCHORS.len());
     let mut aim = |name: &str, proxies: [ProxyId; 2], from: DVec3, toward: DVec3, tangent: DVec3| {
-        let anchor = anchor_named(name).unwrap_or_else(|| panic!("{name} is no standard anchor"));
+        let anchor = AnchorId::named(name).unwrap_or_else(|| panic!("{name} is no standard anchor"));
         let furthest = name.starts_with("fingertips");
         aims.push(Aim { anchor, proxies, from, toward: toward.normalize(), tangent, furthest });
     };
@@ -437,7 +437,7 @@ mod tests {
             assert!((mirror(one.point, 0.0) - other.point).length() < 1e-9 && one.point.x > 0.0, "{name}");
             assert!(one.apart < 0.01, "{name} lay {} apart", one.apart);
         }
-        let place = |name: &str| made.places[usize::from(anchor_named(name).expect("known"))];
+        let place = |name: &str| made.places[AnchorId::named(name).expect("known").index()];
         let faces = |name: &str, way: DVec3| assert!(place(name).normal.dot(way) > 0.8, "{name}");
         for (name, way) in [
             ("crown", DVec3::Y),
@@ -468,7 +468,7 @@ mod tests {
             Skin::new(&figure.mesh, &figure.body, &figure.rest, &crate::physique::skin::Choice::default());
         let mut capsules = figure.capsules;
         capsules[ProxyId::LeftThigh.index()] = thicker;
-        let front = usize::from(anchor_named("thigh_front_l").expect("known"));
+        let front = AnchorId::named("thigh_front_l").expect("known").index();
         for (alike, apart) in [(true, 0.0), (false, 0.02)] {
             let places = place(&figure.body, &skin, &capsules, alike);
             let far = (places[front].point - mirror(places[front + 1].point, 0.0)).length();

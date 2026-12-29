@@ -3,7 +3,8 @@
 //!
 //! # Owns
 //!
-//! - **The ids** ([`SegmentId`], [`ProxyId`]) and the standard anchors ([`ANCHORS`]).
+//! - **The ids** ([`SegmentId`], [`ProxyId`], [`AnchorId`]) and the standard anchors' names ([`ANCHORS`]).
+//! - **Which part of a body an anchor moves** ([`EffectorId`], [`EffectorMap`]): a hand's three anchors are one hand.
 //! - **The profile** ([`Physique`]): the cooked record of one mesh's body, its bounds and its checks.
 //!
 //! # Does not own
@@ -20,10 +21,12 @@
 #![forbid(unsafe_code)]
 
 mod anchor;
+mod effector;
 mod id;
 mod profile;
 
-pub use anchor::{ANCHOR_LIMIT, ANCHORS, FIRST_CUSTOM_ANCHOR, anchor_named, standard_effector};
+pub use anchor::{ANCHORS, AnchorId};
+pub use effector::{EffectorId, EffectorMap, EffectorMapError};
 pub use id::{ProxyId, SegmentId};
 pub use profile::{
     ArchivedPhysique, BodyAnchor, BodyMeasures, BodyProxy, FitSource, JointLimit, LEAST_RADIUS,

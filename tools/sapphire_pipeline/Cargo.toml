@@ -124,8 +124,6 @@ sapphire_ecs.workspace = true
 # Reads a subset the way the runtime will.
 sapphire_text.workspace = true
 swash.workspace = true
-# The numbers of anchors, effectors and segments that contacts and body profiles share (`src/physique/mod.rs`).
-sapphire_contact.workspace = true
 # A cutscene's subtitles, resolved in each language from tables cooked here (`tests/cutscene_strings.rs`).
 sapphire_loc.workspace = true
 sapphire_sequencer.workspace = true

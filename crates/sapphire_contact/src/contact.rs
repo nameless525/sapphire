@@ -2,10 +2,11 @@
 
 use std::ops::BitOr;
 
+use sapphire_body::AnchorId;
 use sapphire_math::Vec3;
 use thiserror::Error;
 
-use crate::keys::{AnchorId, ContactId, MemberKey, PatchId, PropAnchorId, PropKey};
+use crate::keys::{ContactId, MemberKey, PatchId, PropAnchorId, PropKey};
 use crate::load::ContactLoad;
 
 /// Which way a contact with the world looks for its surface.

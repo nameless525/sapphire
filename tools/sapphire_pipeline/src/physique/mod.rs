@@ -34,8 +34,8 @@ use sapphire_assets::ragdoll::{CookedRagdoll, RagdollAssetError, RagdollOverride
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton, SkeletonError};
 use sapphire_body::{
-    BodyAnchor, BodyProxy, FitSource, MAX_SOFT_REGIONS, Physique, PhysiqueError, ProxyId, Segment,
-    SegmentBinding, SegmentId, anchor_named, standard_effector,
+    AnchorId, BodyAnchor, BodyProxy, EffectorId, FitSource, MAX_SOFT_REGIONS, Physique, PhysiqueError,
+    ProxyId, Segment, SegmentBinding, SegmentId,
 };
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
@@ -352,7 +352,7 @@ fn anchors_in_reach(
     places: &[anchors::Place],
 ) -> Result<(), MakeError> {
     for (name, anchor) in &document.anchors {
-        let Some(place) = anchor_named(name).and_then(|number| places.get(usize::from(number))) else {
+        let Some(place) = AnchorId::named(name).and_then(|anchor| places.get(anchor.index())) else {
             continue;
         };
         if let Some(point) = anchor.point {
@@ -446,7 +446,11 @@ pub fn make(source: &Source<'_>) -> Result<Made, MakeError> {
             .collect(),
         joint_paths: body.joint_paths.clone(),
         proxies: ProxyId::ALL.iter().map(|&id| proxy(&body, id, &capsules[id.index()])).collect(),
-        anchors: places.iter().zip(0..).map(|(place, id)| anchor(&body, &soft, id, place)).collect(),
+        anchors: places
+            .iter()
+            .zip(AnchorId::standard())
+            .map(|(place, id)| anchor(&body, &soft, id, place))
+            .collect(),
         self_pairs: parts::self_pairs(&capsules, &soft),
         soft,
     };
@@ -506,14 +510,14 @@ fn proxy(body: &rig::Body, id: ProxyId, capsule: &fit::Capsule) -> BodyProxy {
 fn anchor(
     body: &rig::Body,
     soft: &[sapphire_body::SoftRegion],
-    id: u8,
+    id: AnchorId,
     place: &anchors::Place,
 ) -> BodyAnchor {
     let segment = place.proxy.segment();
     let frame = body.segment(segment).frame;
     BodyAnchor {
-        id,
-        effector: standard_effector(id),
+        id: id.number(),
+        effector: EffectorId::standard(id).expect("a standard anchor").anchor().number(),
         segment,
         proxy: place.proxy,
         point: array(frame.local(place.point)),
@@ -528,8 +532,7 @@ fn anchor(
 #[cfg(test)]
 mod tests {
     use sapphire_assets::skeleton::Skeleton;
-    use sapphire_body::{ANCHOR_LIMIT, ANCHORS, FIRST_CUSTOM_ANCHOR, JointLimit, SegmentBinding};
-    use sapphire_contact::{AnchorId, EffectorMap};
+    use sapphire_body::JointLimit;
 
     use super::figure::{Figure, RIG, Shape, figure, figure_of};
     use super::*;
@@ -695,12 +698,12 @@ mod tests {
         let one = made(&format!("asymmetric: true, proxies: {{LeftThigh: ({thigh})}}"));
         assert!((one.capsules[right].a - DVec3::new(-0.1, 0.8, 0.0)).length() > 1e-3);
 
-        let at = |made: &Made, name: &str| made.places[usize::from(anchor_named(name).expect("known"))];
+        let at = |made: &Made, name: &str| made.places[AnchorId::named(name).expect("known").index()];
         let set = made("anchors: {\"palm_l\": (point: (0.7, 1.3, 0.1), radius: 0.04)}");
         assert!((at(&set, "palm_l").point - DVec3::new(0.7, 1.3, 0.1)).length() < 1e-6);
         assert!((at(&set, "palm_r").point - DVec3::new(-0.7, 1.3, 0.1)).length() < 1e-6);
         assert_eq!(at(&set, "palm_l").normal, at(&plain, "palm_l").normal, "what it leaves out stays");
-        assert_eq!(set.physique.anchors[usize::from(anchor_named("palm_r").unwrap())].radius, 0.04);
+        assert_eq!(set.physique.anchors[AnchorId::named("palm_r").expect("known").index()].radius, 0.04);
 
         let soft = |made: &Made, id| {
             made.physique.soft.iter().find(|region| region.proxy == id).map(|region| region.compression_m)
@@ -776,37 +779,5 @@ mod tests {
             format!("a: (0.0, 1.5, 0.0), b: (0.0, 1.6, 0.0), radius_a: {third:.3}, radius_b: {third:.3}");
         let set = figure.try_make(&[], &[], &document(&format!("proxies: {{Head: ({head})}}")));
         assert!((set.expect("a big head").capsules[ProxyId::Head.index()].radius_a - third).abs() < 1e-3);
-    }
-
-    /// `sapphire_contact` numbers anchors, hands, feet and segments, and this format does too. The two crates don't
-    /// know each other, so this holds them to one numbering.
-    #[test]
-    fn a_profile_and_a_contact_number_a_body_alike() {
-        assert_eq!(SegmentId::ALL.len(), usize::from(sapphire_contact::SegmentId::COUNT));
-        assert_eq!(usize::from(ANCHOR_LIMIT), AnchorId::LIMIT);
-        let taken: Vec<u8> = (0..=u8::MAX).filter(|&number| AnchorId::new(number).is_some()).collect();
-        let standard = 0..ANCHORS.len() as u8;
-        assert_eq!(taken, standard.clone().chain(FIRST_CUSTOM_ANCHOR..ANCHOR_LIMIT).collect::<Vec<_>>());
-        let map = EffectorMap::new(&[]).expect("the standard body");
-        for number in standard {
-            let slot = map.slot(AnchorId::new(number).expect("standard")).expect("a part");
-            assert_eq!(slot.anchor().number(), standard_effector(number), "{}", ANCHORS[usize::from(number)]);
-        }
-        // The hands and feet, by the names an author writes.
-        for (part, others) in [
-            ("palm_l", ["hand_back_l", "fingertips_l"]),
-            ("palm_r", ["hand_back_r", "fingertips_r"]),
-            ("heel_l", ["ball_l", "instep_l"]),
-            ("heel_r", ["ball_r", "instep_r"]),
-        ] {
-            let part = anchor_named(part).expect("known");
-            for other in others {
-                assert_eq!(standard_effector(anchor_named(other).expect("known")), part);
-            }
-        }
-        // A hand rides the segment the contact's pose buffer keeps for it.
-        let made = figure().make(&[], &[]).physique;
-        assert!(made.segments.iter().zip(0..).all(|(segment, number)| segment.id.index() == number));
-        assert!(matches!(made.segments[0].binding, SegmentBinding::Joint { .. }));
     }
 }

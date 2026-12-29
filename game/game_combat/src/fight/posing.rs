@@ -14,15 +14,13 @@
 //!   ([`GraphEvaluation::with_ragdoll`]), and its job steps only that ragdoll. After the jobs, a drop lost in the
 //!   air is counted and its fighter gets its graph back.
 
-use std::time::Duration;
-
-use sapphire_anim::{FootContact, Mouth, SpringWork, evaluate_all, reuse_list};
+use sapphire_anim::{FootContact, Mouth, evaluate_all, reuse_list};
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::MoveLibrary;
-use sapphire_math::{Mat4, Vec3};
+use sapphire_math::{Affine3A, Mat4};
 use sapphire_stage::anim_graph::ClipTable;
 use sapphire_stage::animate::{SpringKey, SpringView};
-use sapphire_stage::bodies::{Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation};
+use sapphire_stage::bodies::{Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation, Outcome};
 use sapphire_stage::ik::IkDriver;
 use sapphire_stage::ragdolls::RagdollDriver;
 use sapphire_stage::scene::Scene;
@@ -47,11 +45,6 @@ pub(super) struct Gathered<'f> {
 }
 
 /// What a fighter's job does this frame.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the jobs live in a list kept from frame to frame, so boxing a graph's evaluation would \
-              allocate for each fighter each frame, where the list's size costs nothing"
-)]
 pub(super) enum FighterJob<'f> {
     /// Its graph's frame, with its IK and springs.
     Graph { index: usize, evaluation: GraphEvaluation<'f>, clips: &'f ClipTable<'f> },
@@ -64,7 +57,7 @@ pub(super) enum FighterJob<'f> {
         root: Mat4,
         view: &'f SpringView,
         key: SpringKey,
-        made: (bool, SpringWork, Duration),
+        made: Outcome,
     },
 }
 
@@ -208,7 +201,7 @@ impl FightShow {
                             root: listed.root,
                             view,
                             key: spring_key(index, kind),
-                            made: (false, SpringWork::default(), Duration::ZERO),
+                            made: Outcome::default(),
                         });
                     }
                     continue;
@@ -278,45 +271,50 @@ impl FightShow {
             match job {
                 FighterJob::Graph { index, evaluation, .. } => {
                     stats.teleports += evaluation.driver.played().teleports();
-                    evaluation.ragdoll_work.count_in(&mut stats, evaluation.ragdoll_time);
+                    let outcome = evaluation.outcome();
+                    outcome.count_in(&mut stats);
+                    let entity = arena.entity(index);
+                    list.note(entity, outcome);
+                    let root = list.of(entity).map_or(Mat4::IDENTITY, |listed| listed.root);
                     // A fighter whose graph presentation plays, on a frame its pose judged a foot's markers, hears
                     // its plants from those (M6 A6), not from its moves' `step`: a move clip with no markers keeps
                     // its `step`, and so does a fixed body, whose graph isn't played. While a ragdoll holds the
                     // pose the graph isn't shown, so its last frame's mark is ignored.
-                    if !evaluation.ragdoll_holds()
+                    if !outcome.ragdoll_holds
                         && evaluation.driver.played().judged_feet()
                         && let (Some(cues), Some(actor)) = (cues.as_mut(), arena.actor_of(index))
                     {
                         cues.foot(actor);
                     }
-                    if evaluation.evaluated
+                    if outcome.evaluated
                         && let Some(cues) = cues.as_mut()
                     {
                         // What its pose passed this frame (M6 A6): its footsteps, at its feet.
-                        let (player, at) = (evaluation.driver.played(), evaluation.world_from_model());
+                        let (player, at) = (evaluation.driver.played(), Affine3A::from_mat4(root));
                         cues.fire_contacts(player, at, arena.actor_of(index), arena.underfoot(), &mut rays);
                     }
                     // A stroke her pose passed (M6 A19), at her rendered root, for W5's rings.
-                    if evaluation.evaluated && evaluation.driver.played().sent(crate::swim::SWIM_STROKE) {
-                        arena.stroke(index, Vec3::from(evaluation.world_from_model().translation));
+                    if outcome.evaluated && evaluation.driver.played().sent(crate::swim::SWIM_STROKE) {
+                        arena.stroke(index, root.w_axis.truncate());
                     }
-                    if evaluation.evaluated {
+                    if outcome.evaluated {
                         stats.evaluated += 1;
                         stats.joints += evaluation.driver.played().pose().joint_count() as u32;
                         stats.ik += u32::from(evaluation.driver.has_ik());
                         stats.limb_rays += evaluation.driver.ik().map_or(0, IkDriver::limb_rays);
                     }
                     // A fallen warrior's blade stays in its hand as the ragdoll lies.
-                    if (evaluation.evaluated || evaluation.ragdoll_wrote)
+                    if (outcome.evaluated || outcome.ragdoll_wrote)
                         && let Some(hand) = arena.blade_hand(index)
                     {
                         let hand = evaluation.driver.played().pose().model()[hand];
                         arena.hold_blade(index, Mat4::from(hand));
                     }
-                    stats.count_springs(evaluation.spring_work, evaluation.spring_time);
                 }
-                FighterJob::Fixed { index, driver, made: (evaluated, springs, elapsed), .. } => {
-                    if evaluated {
+                FighterJob::Fixed { index, driver, made, .. } => {
+                    list.note(arena.entity(index), made);
+                    made.count_in(&mut stats);
+                    if made.evaluated {
                         stats.evaluated += 1;
                         stats.joints += driver.played().pose().joint_count() as u32;
                         if index == 1
@@ -326,7 +324,6 @@ impl FightShow {
                             arena.hold_blade(index, Mat4::from(hand));
                         }
                     }
-                    stats.count_springs(springs, elapsed);
                 }
             }
         }

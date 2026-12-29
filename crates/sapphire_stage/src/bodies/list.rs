@@ -8,6 +8,7 @@
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Mat4, Vec3};
 
+use super::read::Outcome;
 use crate::anim_levels::AnimPace;
 use crate::extract::RenderTransform;
 
@@ -21,13 +22,21 @@ pub struct Listed {
     pub pace: AnimPace,
     /// What its springs do, once its pass has asked for it.
     pub springs: SpringTurn,
+    /// What its frame did, once it's posed. Read from a [`Finished`](super::Finished) frame, as its pose is.
+    pub(super) outcome: Outcome,
 }
 
 impl Listed {
     /// `entity` standing at `root`, holding the pose it has until its pass says more of it.
     #[must_use]
     pub fn standing(entity: Entity, root: Mat4) -> Self {
-        Self { entity, root, pace: AnimPace::Hold { off_screen: false }, springs: SpringTurn::REST }
+        Self {
+            entity,
+            root,
+            pace: AnimPace::Hold { off_screen: false },
+            springs: SpringTurn::REST,
+            outcome: Outcome::default(),
+        }
     }
 
     /// Draws it where it stands, by its own `transform`: touched only when it moved, since extraction watches it.
@@ -91,6 +100,13 @@ impl List {
     /// `entity`'s line, for its own pass to say more of it.
     pub fn of_mut(&mut self, entity: Entity) -> Option<&mut Listed> {
         self.0.iter_mut().find(|listed| listed.entity == entity)
+    }
+
+    /// Notes what posing `entity` did, for whoever reads the frame once it's finished.
+    pub fn note(&mut self, entity: Entity, outcome: Outcome) {
+        if let Some(listed) = self.of_mut(entity) {
+            listed.outcome = outcome;
+        }
     }
 
     /// Draws `entity` where it stands, for a pass whose characters are placed after everyone is posed, and says

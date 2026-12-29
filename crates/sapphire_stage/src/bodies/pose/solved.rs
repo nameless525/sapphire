@@ -2,10 +2,8 @@
 //! springs over it. No graph, IK or ragdoll moves it, and what the simulation reads its hits from may not be
 //! moved here either, which [`FixedBodyRenderer::publish`] asserts.
 
-use std::time::Duration;
-
 use sapphire_anim::graph::BodyReadSpan;
-use sapphire_anim::{BodySample, ClipSource, FaceLayer, SpringWork};
+use sapphire_anim::{BodySample, ClipSource, FaceLayer};
 use sapphire_gameplay::{ActorId, Simulation};
 use sapphire_math::{Affine3A, Mat4};
 use sapphire_time::SUBTICKS_PER_TICK;
@@ -15,6 +13,7 @@ use crate::animate::{SpringKey, SpringView};
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::graph::GraphDriver;
+use crate::bodies::read::Outcome;
 
 /// A render consumer of an authoritative simulation body.
 pub struct FixedBodyRenderer {
@@ -160,7 +159,7 @@ impl FixedBodyRenderer {
         root: Mat4,
         view: &SpringView,
         key: SpringKey,
-    ) -> (bool, SpringWork, Duration) {
+    ) -> Outcome {
         assert!(self.ready, "presenting requires a body read");
         driver.grounded = self.sample.grounded();
         let span = self.sample.span().expect("read a stamped body");
@@ -212,7 +211,12 @@ impl FixedBodyRenderer {
             "cosmetics changed the authoritative contact body"
         );
         driver.posed = true;
-        (pose_moved, done.springs, done.spring_time)
+        Outcome {
+            evaluated: pose_moved,
+            springs: done.springs,
+            spring_time: done.spring_time,
+            ..Outcome::default()
+        }
     }
 }
 

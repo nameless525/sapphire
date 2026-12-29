@@ -3,12 +3,10 @@
 //! The graph, then IK, then the ragdoll if it has one. Of the four sources only this one can fall and be handed
 //! back to its graph within one frame, and only this one has a face.
 
-use std::time::Duration;
-
-use sapphire_anim::{CombatInput, FaceLayer, GraphInput, SpringWork, graph_foot_contact};
+use sapphire_anim::{CombatInput, FaceLayer, GraphInput, graph_foot_contact};
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Mat4, Vec3};
-use sapphire_ragdoll::{RagdollQuality, RagdollWork};
+use sapphire_ragdoll::RagdollQuality;
 use sapphire_time::Stopwatch;
 
 use crate::anim_graph::ClipTable;
@@ -16,6 +14,7 @@ use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::graph::GraphDriver;
 use crate::bodies::list::{Listed, SpringTurn};
+use crate::bodies::read::Outcome;
 use crate::ik::{IkControls, IkDriver};
 use crate::ragdolls::RagdollDriver;
 
@@ -104,16 +103,10 @@ pub struct GraphEvaluation<'a> {
     /// Where it is as its springs feel it: its root, but on a treadmill ([`Self::on_treadmill`]).
     world_from_model: Affine3A,
     springs: SpringTurn,
-    pub evaluated: bool,
-    pub spring_work: SpringWork,
-    pub spring_time: Duration,
     /// Its ragdoll, for a character that can fall as one (M6 A11, [`Self::with_ragdoll`]), and how it steps.
     ragdoll: Option<&'a mut RagdollDriver>,
     ragdoll_quality: RagdollQuality,
-    /// What its ragdoll did, and whether it wrote the pose.
-    pub ragdoll_work: RagdollWork,
-    pub ragdoll_time: Duration,
-    pub ragdoll_wrote: bool,
+    outcome: Outcome,
 }
 
 impl<'a> GraphEvaluation<'a> {
@@ -127,14 +120,9 @@ impl<'a> GraphEvaluation<'a> {
             root: listed.root,
             world_from_model: Affine3A::from_mat4(listed.root),
             springs: listed.springs,
-            evaluated: false,
-            spring_work: SpringWork::default(),
-            spring_time: Duration::ZERO,
             ragdoll: None,
             ragdoll_quality: RagdollQuality::DESKTOP_HIGH,
-            ragdoll_work: RagdollWork::default(),
-            ragdoll_time: Duration::ZERO,
-            ragdoll_wrote: false,
+            outcome: Outcome::default(),
         }
     }
 
@@ -153,16 +141,10 @@ impl<'a> GraphEvaluation<'a> {
         Self { ragdoll, ragdoll_quality: quality, ..self }
     }
 
-    /// Where the character is this frame: what its clip events' contacts are carried by (M6 A6).
+    /// What its frame did, once it has run.
     #[must_use]
-    pub fn world_from_model(&self) -> Affine3A {
-        self.world_from_model
-    }
-
-    /// Whether its ragdoll holds the pose (M6 A11): what the graph last sent isn't shown.
-    #[must_use]
-    pub fn ragdoll_holds(&self) -> bool {
-        self.ragdoll.as_deref().is_some_and(RagdollDriver::is_active)
+    pub fn outcome(&self) -> Outcome {
+        self.outcome
     }
 
     /// Plays `input` before this frame, for a character whose first pose starts part of the way through a stride.
@@ -175,14 +157,14 @@ impl<'a> GraphEvaluation<'a> {
     pub fn run(&mut self, clips: &ClipTable<'_>) {
         let input = self.pose(clips);
         let done = finish(self.driver.body(), &mut self.drawn, &input);
-        (self.spring_work, self.spring_time) = (done.springs, done.spring_time);
+        (self.outcome.springs, self.outcome.spring_time) = (done.springs, done.spring_time);
     }
 
     /// Evaluates the graph, or steps the ragdoll that holds the pose instead, and says what the frame is
     /// finished with. A drop lost hands the pose back to the graph on the same frame, posed afresh as after a
     /// cut, where its defeat has got to. A powered reaction steps after the graph, toward its pose (M6 A12).
     /// Allocates nothing.
-    fn pose(&mut self, clips: &ClipTable<'_>) -> FinishInput {
+    pub(in crate::bodies) fn pose(&mut self, clips: &ClipTable<'_>) -> FinishInput {
         let driver = &mut *self.driver;
         driver.grounded = self.input.locomotion.grounded;
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
@@ -199,35 +181,37 @@ impl<'a> GraphEvaluation<'a> {
         {
             driver.suspended_defeat = Some((movement, self.input.ticks - movement.position));
         }
-        self.evaluated = !held && driver.pose_joints(&self.input, clips, self.root);
-        let mut pose = if self.evaluated { PoseChange::Joints } else { PoseChange::None };
+        self.outcome.evaluated = !held && driver.pose_joints(&self.input, clips, self.root);
+        let mut pose = if self.outcome.evaluated { PoseChange::Joints } else { PoseChange::None };
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
             // It starts from the finished pose, and is driven toward it.
-            if self.evaluated {
+            if self.outcome.evaluated {
                 driver.player.finish();
                 pose = PoseChange::Whole;
             }
             let started = Stopwatch::start();
             // Where it's drawn: a treadmill's travel is the springs', not the ground's.
             let (joints, ticks) = (driver.player.pose_mut(), self.input.ticks);
-            let posed = (self.evaluated, self.input.combat);
+            let posed = (self.outcome.evaluated, self.input.combat);
             let (wrote, work) = ragdoll.frame_posed(joints, posed, ticks, &self.root, self.ragdoll_quality);
             if wrote {
                 pose = PoseChange::Joints;
             }
-            (self.ragdoll_wrote, self.ragdoll_work, self.ragdoll_time) = (wrote, work, started.elapsed());
+            let outcome = &mut self.outcome;
+            (outcome.ragdoll_wrote, outcome.ragdoll, outcome.ragdoll_time) = (wrote, work, started.elapsed());
             if held && !ragdoll.is_active() {
                 if let Some((movement, started)) = driver.suspended_defeat.take() {
                     self.input.combat =
                         Some(CombatInput { position: self.input.ticks - started, ..movement });
                 }
                 self.input.cut = true;
-                self.evaluated = driver.pose_joints(&self.input, clips, self.root);
-                if self.evaluated {
+                self.outcome.evaluated = driver.pose_joints(&self.input, clips, self.root);
+                if self.outcome.evaluated {
                     pose = PoseChange::Joints;
                 }
             }
         }
+        self.outcome.ragdoll_holds = self.ragdoll.as_deref().is_some_and(RagdollDriver::is_active);
         let grounded = self.input.locomotion.grounded;
         FinishInput {
             pose,

@@ -53,8 +53,11 @@ impl FightShow {
         enemies: &[ClipTable<'_>],
         alpha: f32,
     ) {
-        self.list_fighters(scene, player, enemies, alpha, None);
-        self.pose_fighters(scene, player, enemies, alpha, None);
+        scene.pose_frame(
+            self,
+            |scene, show| show.list_fighters(scene, player, enemies, alpha, None),
+            |scene, show| show.pose_fighters(scene, player, enemies, alpha, None),
+        );
     }
 }
 

@@ -1221,7 +1221,7 @@ impl Scene {
             work.iter_mut().for_each(AmbientJob::run);
         }
         for job in work.drain(..) {
-            if job.evaluation.evaluated {
+            if job.evaluation.outcome().evaluated {
                 stats.evaluated += 1;
                 stats.joints += job.evaluation.driver.played().pose().joint_count() as u32;
             }

@@ -4,18 +4,17 @@
 //! place a pose moves a root that's listed. The ragdoll goes before the sample, which it replaces rather than follows. The
 //! clip's own morphs are drawn, with no face over them.
 
-use std::time::Duration;
-
-use sapphire_anim::{ArchivedClip, SpringWork};
+use sapphire_anim::ArchivedClip;
 use sapphire_ecs::prelude::*;
 use sapphire_math::Affine3A;
-use sapphire_ragdoll::{RagdollQuality, RagdollWork};
+use sapphire_ragdoll::RagdollQuality;
 use sapphire_time::Stopwatch;
 
 use crate::bodies::clip::ClipPlayer;
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::list::Listed;
+use crate::bodies::read::Outcome;
 use crate::extract::RenderTransform;
 use crate::ragdolls::RagdollSlots;
 
@@ -24,7 +23,7 @@ pub(crate) struct ClipEvaluation<'a> {
     player: Mut<'a, ClipPlayer>,
     drawn: Drawn<'a>,
     transform: Mut<'a, RenderTransform>,
-    /// Its line on the frame's list, moved with it by a drop that's handed back.
+    /// Its line on the frame's list: what its frame did goes there, and a drop that's handed back moves it.
     listed: &'a mut Listed,
     /// Where to sample the clip: `None` on a frame only its springs or its ragdoll have work in.
     position: Option<f32>,
@@ -33,12 +32,6 @@ pub(crate) struct ClipEvaluation<'a> {
     /// How its ragdoll steps, and the stage's ragdolls against the tier's cap (M6 A10).
     ragdoll_quality: RagdollQuality,
     ragdoll_slots: &'a mut RagdollSlots,
-    /// What its springs did.
-    pub(crate) spring_work: SpringWork,
-    pub(crate) spring_time: Duration,
-    /// What its ragdoll did.
-    pub(crate) ragdoll_work: RagdollWork,
-    pub(crate) ragdoll_time: Duration,
 }
 
 impl<'a> ClipEvaluation<'a> {
@@ -51,20 +44,12 @@ impl<'a> ClipEvaluation<'a> {
         (position, ticks): (Option<f32>, f64),
         (ragdoll_quality, ragdoll_slots): (RagdollQuality, &'a mut RagdollSlots),
     ) -> Self {
-        Self {
-            player,
-            drawn,
-            transform,
-            listed,
-            position,
-            ticks,
-            ragdoll_quality,
-            ragdoll_slots,
-            spring_work: SpringWork::default(),
-            spring_time: Duration::ZERO,
-            ragdoll_work: RagdollWork::default(),
-            ragdoll_time: Duration::ZERO,
-        }
+        Self { player, drawn, transform, listed, position, ticks, ragdoll_quality, ragdoll_slots }
+    }
+
+    /// What its frame did, once it has run.
+    pub(crate) fn outcome(&self) -> Outcome {
+        self.listed.outcome
     }
 
     /// Samples `clip`, or steps the ragdoll that holds the pose instead, and finishes the frame
@@ -87,8 +72,8 @@ impl<'a> ClipEvaluation<'a> {
                 self.ragdoll_quality,
                 self.ragdoll_slots,
             );
-            self.ragdoll_work = work;
-            self.ragdoll_time = started.elapsed();
+            self.listed.outcome.ragdoll = work;
+            self.listed.outcome.ragdoll_time = started.elapsed();
             if wrote {
                 pose = PoseChange::Joints;
             }
@@ -126,6 +111,7 @@ impl<'a> ClipEvaluation<'a> {
             torso_contact: false,
         };
         let done = finish(player.body(), &mut self.drawn, &input);
-        (self.spring_work, self.spring_time) = (done.springs, done.spring_time);
+        let outcome = &mut self.listed.outcome;
+        (outcome.springs, outcome.spring_time) = (done.springs, done.spring_time);
     }
 }

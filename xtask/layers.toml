@@ -451,10 +451,12 @@ sapphire_editor = [
 ]
 
 # The longest a file may be without its tests, in steps of 250 lines, so that two changes in flight seldom both
-# touch a number. These three run what other modules do, and what a new feature does belongs in its own. A
-# ceiling is set at the next step that leaves 125 lines free. A file 500 or more under its own gets a lower one.
+# touch a number. These run what other modules do, or say in what order, and what a new feature does belongs in
+# its own. A ceiling is set at the next step that leaves 125 lines free. A file 500 or more under its own gets a
+# lower one.
 [lines]
 "crates/sapphire_render/src/renderer.rs" = 9500
+"crates/sapphire_stage/src/bodies.rs" = 250
 "crates/sapphire_stage/src/content.rs" = 7000
 "crates/sapphire_stage/src/scene.rs" = 5500
 

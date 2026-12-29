@@ -148,7 +148,7 @@ use crate::anim_graph::GraphShow;
 use crate::anim_levels::{AnimLevels, LevelView, anim_levels};
 use crate::animate::{SpringAir, SpringKey, SpringRole, SpringView, spring_quality};
 use crate::audio::SceneSound;
-use crate::bodies::{ClipPlayer, Drawn, GraphDriver, List, RenderPose};
+use crate::bodies::{ClipPlayer, Drawn, Finished, GraphDriver, List, RenderPose};
 use crate::content::Content;
 use crate::content::GraphKey;
 use crate::cutin::{self, CutInShot, CutInStand};
@@ -728,8 +728,10 @@ pub struct Scene {
     graph_players: GraphPlayers,
     /// What animation did in the last frame (rule R9), but for the zone's crowd.
     anim_stats: AnimStats,
-    /// Everyone in the frame, from when [`Self::animate`] lists them until they're placed.
+    /// Everyone in the frame, from when [`Self::animate`] lists them until they're posed; then the frame they made,
+    /// which has the list.
     list: List,
+    finished: Option<Finished>,
     /// The stage's own characters' share of a frame.
     own: own::OwnPass,
     /// The zone's ambient characters (M5 C10), boxed: a scene moves on the main thread.
@@ -1103,6 +1105,7 @@ impl Scene {
             graph_players,
             anim_stats: AnimStats::default(),
             list: List::default(),
+            finished: None,
             own: own::OwnPass::default(),
             ambient: Box::default(),
             spring_quality: SpringQuality::DESKTOP_HIGH,
@@ -2692,51 +2695,6 @@ impl Scene {
         }
     }
 
-    /// Evaluates what plays on the character for a frame `alpha` of the way from the previous fixed step
-    /// to the latest: at the position its own clock's presented time gives, so a clock that stands still
-    /// costs nothing and holds the pose. Results reach this frame's packet through what extraction
-    /// reads: each [`RenderPose`], [`RenderTransform`], [`Figure`] and light rig (see [`crate::animate`]).
-    /// Call it just before [`Self::frame_packet`]. A scene that plays nothing returns at once. It runs
-    /// here rather than as a `Presentation` system, which would cost allocations and a worker's wake-up
-    /// per frame (the module docs).
-    pub fn animate(&mut self, content: &Content, alpha: f32, show: &mut impl SceneShow) {
-        self.spring_turn = self.spring_turn.wrapping_add(1);
-        self.take_spring_air(alpha);
-        // Where the player was drawn last frame, which is where a crowd makes way for it: a fight places it only
-        // once everyone's posed.
-        let world = self.ecs.world();
-        let player = world.entity(self.character);
-        let player_stood = player.get::<RenderTransform>().filter(|_| player.contains::<RenderMesh>());
-        let player_stood = player_stood.map(|transform| transform.0.w_axis.truncate());
-
-        let (plays_clip, plays_graph) = (self.animating, self.graph_show.is_some());
-        let clip = if plays_clip { content.clip() } else { None };
-        let graphs = plays_graph.then(|| content.character_clips());
-        self.list.clear();
-        if plays_clip || plays_graph {
-            self.list_own(clip, plays_graph, alpha);
-        }
-        show.list(self, content, alpha);
-        self.list_ambient(alpha, player_stood);
-
-        if plays_clip || plays_graph {
-            self.pose_own(clip.map(|(clip, _)| clip), graphs.as_ref());
-        }
-        show.pose(self, content, alpha);
-        self.pose_ambient(content);
-    }
-
-    /// Takes the air the springs lean into this frame (M6 Y3): the last packet's wind field, which the packet
-    /// this frame writes will carry, at this frame's presented time; calm with [`Self::set_spring_wind`] off.
-    fn take_spring_air(&mut self, alpha: f32) {
-        self.spring_air = if self.spring_wind {
-            let clock = &self.ecs.world().resource::<WorldClock>().0;
-            SpringAir::new(self.packet().wind, clock.presented_ticks(alpha) / f64::from(TICK_HZ))
-        } else {
-            SpringAir::CALM
-        };
-    }
-
     /// The character's graph player, for hot reload's tests.
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn graph_player(&self) -> Option<&sapphire_anim::GraphPlayer> {
@@ -3160,19 +3118,6 @@ impl Scene {
     pub fn spring_view(&self) -> SpringView {
         let camera = self.camera().camera_data(self.aspect);
         SpringView::new(&camera, self.spring_quality, self.spring_turn, self.spring_floor, self.spring_air)
-    }
-
-    /// The world, with who's in this frame: what a [`SceneShow`] adds its characters to in
-    /// [`SceneShow::list`], and places them by in [`SceneShow::present`].
-    pub fn world_and_list(&mut self) -> (&mut World, &mut List) {
-        (self.ecs.world_mut(), &mut self.list)
-    }
-
-    /// Makes room to list `fighters` of a show's own besides the most of a crowd a zone may stand, before they're
-    /// here, so whoever comes on in play takes nothing from the heap.
-    pub fn make_room_to_list(&mut self, fighters: usize) {
-        let crowd = self.ambient.most();
-        self.world_and_list().1.reserve(1 + fighters + crowd);
     }
 
     /// Says what animation did in this frame, for a show that evaluates its own (rule R9).
@@ -4324,7 +4269,7 @@ impl Scene {
         let now = self.ecs.world().resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ);
         self.wakes.begin(now);
         show.present(self, alpha, drawable_aspect(target_size));
-        self.list.clear();
+        self.world_and_list().1.clear();
         // The worn look's parts on their joints (M6 W19b), once the show has placed the character, as a fight's
         // blade follows its hand in the show's present.
         for (_, item) in &self.worn_parts.0 {
@@ -5069,7 +5014,8 @@ pub use ambient::{AmbientCap, AmbientPerson, AmbientStats, ambient_cap};
 mod footprints;
 pub use footprints::{Footfall, FootprintStats};
 mod layout;
-// The stage's own characters' frame.
+// Everyone's poses, in order, and the stage's own characters' part of it.
+mod animate;
 mod own;
 // The characters' breath in the cold (M6 Y7).
 mod breath;
@@ -6922,8 +6868,7 @@ mod tests {
             scene.ragdoll_slots.note_lost();
             for lost in [1, 0] {
                 scene.step();
-                scene.list_own(Some((cooked, 0)), true, 1.0);
-                scene.pose_own(Some(cooked), Some(&table));
+                scene.animate_own(Some((cooked, 0)), Some(&table), 1.0);
                 let stats = scene.anim_stats();
                 assert_eq!((stats.characters, stats.evaluated, stats.ragdolls_lost), (2, 2, lost));
             }

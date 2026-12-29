@@ -45,8 +45,7 @@ struct ClipFrame {
 impl Scene {
     /// [`Self::animate`], with its clip and the clip's version, and nothing else on the stage.
     pub fn animate_clip(&mut self, clip: Option<(&ArchivedClip, u32)>, alpha: f32) {
-        self.list_own(clip, false, alpha);
-        self.pose_own(clip.map(|(clip, _)| clip), None);
+        self.animate_own(clip, None, alpha);
     }
 
     /// The same, for a scene where somebody may play one.
@@ -60,8 +59,21 @@ impl Scene {
     /// [`Self::animate`], with its graph's clips, and nothing else on the stage.
     #[cfg(test)]
     pub(super) fn animate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) {
-        self.list_own(None, true, alpha);
-        self.pose_own(None, Some(clips));
+        self.animate_own(None, Some(clips), alpha);
+    }
+
+    /// One frame of the stage's own characters alone.
+    pub(super) fn animate_own(
+        &mut self,
+        clip: Option<(&ArchivedClip, u32)>,
+        graphs: Option<&ClipTable<'_>>,
+        alpha: f32,
+    ) {
+        self.pose_frame(
+            &mut (),
+            |scene, ()| scene.list_own(clip, graphs.is_some(), alpha),
+            |scene, ()| scene.pose_own(clip.map(|(clip, _)| clip), graphs),
+        );
     }
 
     /// Lists the stage's own characters: `clip` with its version, if any plays one, and the script's character if
@@ -174,13 +186,14 @@ impl Scene {
                 .with_ragdoll(self.graph_fall.as_deref_mut(), ragdoll_quality(self.tier));
             job.run(clips);
             stats.teleports += job.driver.played().teleports();
-            if job.evaluated {
+            let outcome = job.outcome();
+            if outcome.evaluated {
                 stats.evaluated += 1;
                 stats.joints += job.driver.played().pose().joint_count() as u32;
                 stats.ik += u32::from(job.driver.has_ik());
             }
-            stats.count_springs(job.spring_work, job.spring_time);
-            job.ragdoll_work.count_in(stats, job.ragdoll_time);
+            outcome.count_in(stats);
+            self.list.note(self.character, outcome);
         }
         if let Some(fall) = &mut self.graph_fall {
             if fall.take_lost() {
@@ -250,8 +263,7 @@ impl Scene {
             let drawn = Drawn::new(render, figure, rig);
             let mut job = ClipEvaluation::new(player, drawn, transform, listed, (position, ticks), ragdolls);
             job.run(clip);
-            stats.count_springs(job.spring_work, job.spring_time);
-            job.ragdoll_work.count_in(stats, job.ragdoll_time);
+            job.outcome().count_in(stats);
         }
     }
 }

@@ -16,7 +16,7 @@ use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::list::{Listed, SpringTurn};
 use crate::bodies::read::Outcome;
 use crate::extract::RenderTransform;
-use crate::ragdolls::RagdollSlots;
+use crate::ragdolls::RagdollDriver;
 
 /// The frame of one character that plays a clip: its player and everything that follows the skeleton.
 pub(crate) struct ClipEvaluation<'a> {
@@ -29,9 +29,7 @@ pub(crate) struct ClipEvaluation<'a> {
     /// The time this frame draws on the entity's clock, in ticks.
     ticks: f64,
     springs: SpringTurn,
-    /// How its ragdoll steps, and the stage's ragdolls against the tier's cap (M6 A10).
     ragdoll_quality: RagdollQuality,
-    ragdoll_slots: &'a mut RagdollSlots,
     /// Where a drop that's handed back has moved it.
     moved_to: Option<Mat4>,
     outcome: Outcome,
@@ -45,7 +43,7 @@ impl<'a> ClipEvaluation<'a> {
         transform: Mut<'a, RenderTransform>,
         listed: Listed,
         (position, ticks, springs): (Option<f32>, f64, SpringTurn),
-        (ragdoll_quality, ragdoll_slots): (RagdollQuality, &'a mut RagdollSlots),
+        ragdoll_quality: RagdollQuality,
     ) -> Self {
         let (moved_to, outcome) = (None, Outcome::default());
         Self {
@@ -57,10 +55,14 @@ impl<'a> ClipEvaluation<'a> {
             ticks,
             springs,
             ragdoll_quality,
-            ragdoll_slots,
             moved_to,
             outcome,
         }
+    }
+
+    /// Whether its drop was lost in the air, for whoever counts the stage's ragdolls. Said once.
+    pub(crate) fn take_lost(&mut self) -> bool {
+        self.player.ragdoll.as_mut().is_some_and(RagdollDriver::take_lost)
     }
 
     /// The character's whole frame: its pose, then what's drawn of it ([`super::super`]). Says what that did, and
@@ -89,7 +91,6 @@ impl<'a> ClipEvaluation<'a> {
                 self.ticks,
                 &self.listed.root,
                 self.ragdoll_quality,
-                self.ragdoll_slots,
             );
             let outcome = &mut self.outcome;
             (outcome.ragdoll_wrote, outcome.ragdoll, outcome.ragdoll_time) = (wrote, work, started.elapsed());

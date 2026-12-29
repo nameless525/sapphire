@@ -23,7 +23,6 @@ use super::{
 use crate::anim_graph::ClipTable;
 use crate::extract::RenderTransform;
 use crate::lookdev::FigureJoints;
-use crate::ragdolls::RagdollSlots;
 use crate::scene::Figure;
 
 const CLIP: AssetId = AssetId::from_bytes([8; 16]);
@@ -204,7 +203,6 @@ fn a_clip_finished_later_draws_what_one_finished_at_once_does() {
     let mut world = World::new();
     let [at_once, later] = [(); 2].map(|()| spawn_clip(&mut world));
     let mut query = world.query::<Clips>();
-    let mut slots = RagdollSlots::new(0);
     let mut swung = false;
     for frame in 0..90 {
         let ticks = f64::from(frame) * 0.7;
@@ -217,10 +215,10 @@ fn a_clip_finished_later_draws_what_one_finished_at_once_does() {
             let (player, render, figure, rig, transform) =
                 query.get_mut(&mut world, entity).expect("spawned");
             let listed = Listed::standing(entity, root);
-            let ragdolls = (RagdollQuality::DESKTOP_HIGH, &mut slots);
             let of = (position, ticks, turn);
             let drawn = Drawn::new(render, figure, rig);
-            let mut job = ClipEvaluation::new(player, drawn, transform, listed, of, ragdolls);
+            let mut job =
+                ClipEvaluation::new(player, drawn, transform, listed, of, RagdollQuality::DESKTOP_HIGH);
             if entity == at_once {
                 let (did, moved_to) = job.run(clip);
                 assert_eq!(

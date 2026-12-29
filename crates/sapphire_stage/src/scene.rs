@@ -6490,13 +6490,14 @@ mod tests {
                 let (mut slots, mut pose) = (RagdollSlots::new(1), skeleton_pose_rest());
                 let place = Mat4::from_translation(Vec3::new(-2.0, 0.6 + up, 0.0));
                 driver.ask(throw);
-                driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality, &mut slots);
+                assert!(driver.take_slot(&mut slots));
+                driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality);
                 assert!(driver.is_active(), "{height}: started");
                 let mut frames = 0_u32;
                 while driver.is_due(&place) {
                     frames += 1;
                     let ticks = f64::from(frames) * frame_ticks;
-                    driver.frame(&mut pose, clip, None, ticks, &place, quality, &mut slots);
+                    driver.frame(&mut pose, clip, None, ticks, &place, quality);
                     assert!(frames < 15 * 8, "{height}: never slept");
                     let above = driver.ragdoll().clearance(&surface);
                     assert!(above > -0.035, "{height}: {above} m under the terrain at frame {frames}");
@@ -6617,29 +6618,30 @@ mod tests {
             let (mut driver, mut slots, mut pose) =
                 (ragdoll(empty.clone()), RagdollSlots::new(1), skeleton_pose_rest());
             driver.ask(RagdollThrow::default());
-            driver.frame(&mut pose, clip, Some(0.0), 0.0, &Mat4::IDENTITY, quality, &mut slots);
+            assert!(driver.take_slot(&mut slots));
+            driver.frame(&mut pose, clip, Some(0.0), 0.0, &Mat4::IDENTITY, quality);
             assert_eq!((driver.is_active(), slots.held()), (true, 1));
             let mut frames = 0_u32;
             while driver.is_active() {
                 frames += 1;
                 let ticks = f64::from(frames) * frame_ticks;
-                driver.frame(&mut pose, clip, None, ticks, &Mat4::IDENTITY, quality, &mut slots);
+                driver.frame(&mut pose, clip, None, ticks, &Mat4::IDENTITY, quality);
                 assert!(frames <= 30 * 4, "never ended");
             }
             let seconds = frames as f32 / 30.0;
             assert!((LOST_AFTER..LOST_AFTER + 0.05).contains(&seconds), "ended after {seconds} s");
-            assert_eq!((slots.held(), slots.take_lost(), slots.take_lost()), (0, 1, 0));
+            assert_eq!((slots.held(), driver.take_lost(), driver.take_lost()), (0, true, false));
             assert!(!driver.is_due(&Mat4::IDENTITY), "nothing waits");
 
             // Started where nothing is finite: the next frame steps nothing and ends it.
             let nowhere = Mat4::from_translation(Vec3::NAN);
             driver.ask(RagdollThrow::default());
-            driver.frame(&mut pose, clip, Some(0.0), 0.0, &nowhere, quality, &mut slots);
+            assert!(driver.take_slot(&mut slots));
+            driver.frame(&mut pose, clip, Some(0.0), 0.0, &nowhere, quality);
             assert!(driver.is_active());
-            let (wrote, work) =
-                driver.frame(&mut pose, clip, None, frame_ticks, &Mat4::IDENTITY, quality, &mut slots);
+            let (wrote, work) = driver.frame(&mut pose, clip, None, frame_ticks, &Mat4::IDENTITY, quality);
             assert!(!wrote && !work.stepped, "{work:?}");
-            assert_eq!((driver.is_active(), slots.held(), slots.take_lost()), (false, 0, 1));
+            assert_eq!((driver.is_active(), slots.held(), driver.take_lost()), (false, 0, true));
         }
 
         /// A sleeping ragdoll whose character's transform moves is placed again once, its pose written
@@ -6656,12 +6658,13 @@ mod tests {
                 (ragdoll(Arc::new(RagdollBed::Floor.world())), RagdollSlots::new(1), skeleton_pose_rest());
             let place = Mat4::IDENTITY;
             driver.ask(RagdollThrow::default());
-            driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality, &mut slots);
+            assert!(driver.take_slot(&mut slots));
+            driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality);
             let mut frames = 0_u32;
             while driver.is_due(&place) {
                 frames += 1;
                 let ticks = f64::from(frames) * frame_ticks;
-                driver.frame(&mut pose, clip, None, ticks, &place, quality, &mut slots);
+                driver.frame(&mut pose, clip, None, ticks, &place, quality);
                 assert!(frames < 30 * 8, "never slept");
             }
             assert!(driver.is_active() && driver.ragdoll().is_asleep());
@@ -6669,7 +6672,7 @@ mod tests {
             assert!(driver.is_due(&moved), "due once the character moved");
             let root = pose.locals()[0].translation;
             let ticks = f64::from(frames + 1) * frame_ticks;
-            let (wrote, work) = driver.frame(&mut pose, clip, None, ticks, &moved, quality, &mut slots);
+            let (wrote, work) = driver.frame(&mut pose, clip, None, ticks, &moved, quality);
             assert!(wrote && !work.stepped, "{work:?}");
             assert!((pose.locals()[0].translation - root).length() > 0.5, "placed against the new transform");
             assert!(!driver.is_due(&moved), "then not again");

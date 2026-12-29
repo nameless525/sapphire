@@ -270,6 +270,9 @@ impl Scene {
                     listed.root = root;
                     listed.draw_at_root(&mut transform);
                 }
+                if let Some(ragdoll) = player.ragdoll_mut() {
+                    ragdoll.take_slot_under_a_clip(&mut self.ragdoll_slots);
+                }
                 listed.pace = AnimPace::FULL;
                 self.own.clips.push(ClipFrame { entity, position, ticks, stood });
             }
@@ -301,11 +304,14 @@ impl Scene {
             if !due {
                 continue;
             }
-            let ragdolls = (ragdoll_quality(self.tier), &mut self.ragdoll_slots);
+            let quality = ragdoll_quality(self.tier);
             let drawn = Drawn::new(render, figure, rig);
             let frame = (position, ticks, springs);
-            let mut job = ClipEvaluation::new(player, drawn, transform, listed, frame, ragdolls);
+            let mut job = ClipEvaluation::new(player, drawn, transform, listed, frame, quality);
             let (outcome, moved) = job.run(clip);
+            if job.take_lost() {
+                self.ragdoll_slots.note_lost();
+            }
             if let Some(root) = moved {
                 everyone.hand_back(entity, root);
             }

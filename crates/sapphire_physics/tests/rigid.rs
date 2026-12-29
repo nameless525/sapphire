@@ -448,6 +448,22 @@ fn a_character_stands_on_a_heavy_crate_and_is_stopped_by_it() {
     assert_eq!(RigidId::from_body(RigidId(3).body()), Some(RigidId(3)));
 }
 
+/// Its own move will stop at the crate, and the solver, which goes first, doesn't run it in.
+#[test]
+fn a_character_that_comes_near_a_heavy_crate_leaves_it() {
+    for gap in [0.01, 0.05, 0.09] {
+        let mut world = on_the_slab();
+        world.add_rigid(RigidId(0), &prop(HALF, Vec3::new(0.0, 0.5, 0.0), heavy(), 60.0)).unwrap();
+        settle(&mut world);
+        let before = world.rigid_body(RigidId(0)).unwrap().state.position;
+        add_player(&mut world, Vec3::new(-0.5 - 0.35 - gap, 0.0, 0.0));
+        world.set_character(PLAYER, Vec3::X * 6.0).unwrap();
+        run(&mut world, 30);
+        let moved = (world.rigid_body(RigidId(0)).unwrap().state.position - before).length();
+        assert!(moved < 1.0e-3, "{gap}: {moved}");
+    }
+}
+
 #[test]
 fn a_character_kicks_a_light_one_aside_and_is_never_moved_by_it() {
     let mut world = on_the_slab();
@@ -670,6 +686,25 @@ fn a_light_crate_between_two_characters_goes_aside() {
                 let gap = (at(&world, 0) - world.body_pose(other).unwrap().position).with_y(0.0).length();
                 assert!(gap > half + 0.33, "run {run} at {speed} m/s: {half} is {gap} m from them");
             }
+        }
+    }
+}
+
+/// A character stops at a heavy crate, and can't move it by way of a light one: it went off at up to 9 m/s.
+#[test]
+fn a_light_crate_against_a_heavy_one_doesnt_push_it() {
+    let mut rng = Rng(5);
+    for speed in [2.0, 8.0] {
+        for run in 0..100 {
+            let mut world = on_the_slab();
+            let half = rng.range(0.1, 0.4);
+            let heavy = prop(HALF, Vec3::new(2.0 + rng.range(1.5, 2.5) * half, 0.5, 0.0), heavy(), 300.0);
+            world.add_rigid(RigidId(1), &heavy).unwrap();
+            let across = rng.range(-0.5, 0.5) * (half + 0.35);
+            add_cube(&mut world, half, Vec3::new(1.5, 0.0, across), rng.range(-1.0, 1.0));
+            let up = hop(&mut world, speed);
+            let moved = (at(&world, 1) - heavy.pose.position).length();
+            assert!(up < 0.05 && moved < 0.05, "run {run} at {speed} m/s: {up} m up, and {moved} m on");
         }
     }
 }

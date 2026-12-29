@@ -12,7 +12,7 @@
 //! - **A heavy one**'s takes [`Group::Character`]: a character stands on it and is stopped by it.
 //! - **A light one**'s doesn't: a character walks through it, as far as its own move goes, and kicks it aside.
 //!
-//! In the solver a character that is in [`Group::Character`] pushes both, if its own filter takes [`Group::Prop`], and
+//! In the solver a character that is in [`Group::Character`] meets both, if its own filter takes [`Group::Prop`], and
 //! nothing pushes a character: it's where [`PhysicsWorld::move_and_collide`] left it. What it does to a heavy one it walks
 //! into is the caller's, as a [`PhysicsWorld::push_rigid`].
 //!
@@ -425,13 +425,15 @@ impl PhysicsWorld {
     }
 
     /// Says that a body of the world is a character, or anything else that pushes rigid bodies, and how fast it's moving,
-    /// in m/s and at most 500. At the next step it's where the body is by then, and pushes the rigid bodies it meets at
+    /// in m/s and at most 500. At the next step it's where the body is by then, and pushes the light ones it meets at
     /// that velocity. At every step after that it stands still, wherever its body is, unless it's said again. It's a
     /// character until its body is removed, the statics are swapped or [`Self::unset_character`].
     ///
+    /// To a heavy one it always stands still. Its own move will stop at it, and the step, which doesn't know that, would
+    /// run it into a crate it had only come near.
+    ///
     /// Give it what's left of its velocity once it has moved, without what stopped it, and not how far it went in the
-    /// step. One that ran into a crate would hit it with all its speed otherwise, and one that landed on it would throw
-    /// it off.
+    /// step.
     pub fn set_character(&mut self, id: BodyId, velocity: Vec3) -> Result<(), WorldError> {
         let slot = self.body_slot(id).map_err(|_| WorldError::UnknownBody(id))?;
         let body = self.bodies[slot];

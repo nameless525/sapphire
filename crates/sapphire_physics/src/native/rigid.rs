@@ -183,9 +183,11 @@ impl NativeSolids {
         body: &BodyEntry,
         velocity: Vec3,
     ) -> Result<(), Status> {
-        let velocity = sys::Velocity { linear: velocity.to_array(), angular: [0.0; 3] };
+        // Its next move stops at a heavy body, and the solver, which goes first, doesn't know that: a character that ended
+        // a step just short of a crate would run into it there with no mass of its own to stop it.
         let pose = pose(body.position.into(), body.rotation);
-        for number in self.character(slot) {
+        for (number, velocity) in self.character(slot).into_iter().zip([Vec3::ZERO, velocity]) {
+            let velocity = sys::Velocity { linear: velocity.to_array(), angular: [0.0; 3] };
             // SAFETY: both pointers are to their types, valid for the call.
             checked(unsafe { sys::sj_solids_drive(self.world, number, &pose, &velocity) })?;
         }

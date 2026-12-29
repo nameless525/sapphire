@@ -168,7 +168,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 
 ### 6. Props
 
-- **`PropId`** is a slot, a generation and the zone it belongs to, made by the simulation. The generation is counted over the whole simulation and never goes back, since the next zone takes a removed one's row on the shelf.
+- **`PropId`** is a slot, a serial number and the zone it belongs to, made by the simulation. The serial is counted over the whole simulation and never goes back, not in a restart either, since the next zone takes a removed one's row on the shelf. So `PropId::serial()` alone is a key for a prop, for who shouldn't know what a `PropId` is.
 - **`Simulation::props()`** gives the last two states, and `bodies` places props with the same `alpha` as characters.
 - **`Ground`** is the one thing presentation asks about surfaces: the statics, and a small world of props moved once a frame, before anyone is posed. IK, ragdolls, the camera, footsteps, floaters, springs and sound take a `&Ground`, not an `Arc` and a filter. The scene owns it, and the arena hands it statics.
 - `Ground` has a revision and each prop's velocity. A ragdoll gathers again and wakes when something in its box moved. A pinned foot is held to the prop it stands on. A trip resets feet by a call, not by comparing `Arc`s.

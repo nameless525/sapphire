@@ -21,9 +21,9 @@ use crate::zone::ZoneId;
 pub struct PropId {
     zone: Option<ZoneId>,
     slot: u32,
-    /// How many props the simulation had made before it, in every zone. A count for each slot would start over with a
-    /// zone put on a removed one's row, whose IDs would then find the new zone's props.
-    generation: u32,
+    /// See [`Self::serial`]. A count for each slot would start over with a zone put on a removed one's row, whose IDs would
+    /// then find the new zone's props.
+    serial: u32,
 }
 
 impl PropId {
@@ -34,14 +34,23 @@ impl PropId {
         self.zone
     }
 
+    /// A number that no other prop of this simulation ever has, in any zone, for who needs a plain key for one: how many
+    /// had been made before it. One that's removed, or whose zone is, takes its number with it. A prop keeps its own over
+    /// a trip and through a restart, which moves it back to where it was added, and those added after a restart go on
+    /// from the last. Another [`Simulation`](crate::Simulation) counts from 0 again.
+    #[must_use]
+    pub const fn serial(self) -> u32 {
+        self.serial
+    }
+
     /// Its number in its world.
     pub(crate) const fn slot(self) -> RigidId {
         RigidId(self.slot)
     }
 
     #[cfg(test)]
-    pub(crate) const fn for_tests(slot: u32, generation: u32) -> Self {
-        Self { zone: None, slot, generation }
+    pub(crate) const fn for_tests(slot: u32, serial: u32) -> Self {
+        Self { zone: None, slot, serial }
     }
 }
 
@@ -191,7 +200,7 @@ impl Props {
 #[derive(Resource, Debug)]
 pub(crate) struct PropMaker {
     room: RigidLimits,
-    /// Never goes back, not in a restart either: see [`PropId`]'s generation.
+    /// Never goes back, not in a restart either: see [`PropId::serial`].
     made: u32,
 }
 
@@ -217,7 +226,7 @@ impl PropMaker {
         props.holders.resize(MAX_PROPS, None);
         props.there.reserve_exact(MAX_PROPS - props.there.len());
         let slot = props.holders.iter().position(Option::is_none).expect("there's room") as u32;
-        let id = PropId { zone, slot, generation: self.made };
+        let id = PropId { zone, slot, serial: self.made };
         physics.add_rigid(id.slot(), &desc.rigid())?;
         self.made = self.made.checked_add(1).expect("fewer than 2³² props");
         props.holders[slot as usize] = Some(Holder { id, name });
@@ -239,7 +248,7 @@ impl PropMaker {
         for (name, desc) in adding {
             if let Err(refused) = self.add(zone, (&mut *physics, &mut *props), Some(name), &desc) {
                 for slot in 0..props.holders.len() as u32 {
-                    let added = props.holder(RigidId(slot)).filter(|id| id.generation >= first);
+                    let added = props.holder(RigidId(slot)).filter(|id| id.serial >= first);
                     added.map(|id| props.remove(physics, id));
                 }
                 return Err(refused);

@@ -925,6 +925,49 @@ fn no_id_finds_another_zones_prop() {
     assert!(sim.prop(there).is_some());
 }
 
+/// No serial is given twice: not to another zone's prop, to one in a removed one's slot or on a removed zone's row, or
+/// after a restart, a trip or a zone that was refused. A prop keeps its own through all of them.
+#[test]
+fn no_serial_is_given_twice() {
+    let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
+    let desc = crate_at(1.0, 60.0, 4.0, 0.0);
+    let mut given = std::collections::BTreeSet::new();
+    let mut new = |id: PropId| assert!(given.insert(id.serial()), "{id:?} has another's");
+    let kept = sim.add_prop(&desc).unwrap();
+    new(kept);
+    let removed = sim.add_prop(&crate_at(1.0, 60.0, 8.0, 0.0)).unwrap();
+    new(removed);
+    assert!(sim.remove_prop(removed));
+    let again = sim.add_prop(&crate_at(1.0, 60.0, 8.0, 0.0)).unwrap();
+    assert_eq!(again.slot(), removed.slot());
+    new(again);
+
+    let [home, away] = [1, 2].map(|id| sim.add_zone(ZoneGround::bare(id, floor(), Vec3::ZERO)).unwrap());
+    let homes = sim.add_prop_in(home, &desc).unwrap();
+    new(homes);
+    new(sim.add_prop_in(away, &desc).unwrap());
+    assert!(sim.remove_zone(away));
+    let bytes = cooked_zone(true, &[("a", [3.0, 0.5, 0.0]), ("b", [6.0, 0.2, 0.0])]);
+    sim.set_zone(Zone::read(&bytes).unwrap(), NOBODY, |_| None).unwrap_err();
+    let ground = ZoneGround::from_cooked(AssetId::from_bytes([3; 16]), "", &bytes, |_| None).unwrap();
+    let cooked = sim.add_zone(ground).unwrap();
+    assert_eq!(cooked, away, "on the removed one's row");
+    sim.enter_zone(ZoneEntry { zone: cooked, spawner: 0 }, actors[0]).unwrap();
+    sim.props().iter().for_each(|prop| new(prop.id));
+
+    sim.enter_zone(ZoneEntry { zone: home, spawner: 0 }, actors[0]).unwrap();
+    new(sim.add_prop(&crate_at(1.0, 60.0, 8.0, 0.0)).unwrap());
+    let before = sim.props().iter().map(|prop| prop.id.serial()).collect::<Vec<_>>();
+    sim.restart_builtin_fight(CONFIG);
+    for (id, zone) in [(kept, None), (homes, Some(home))] {
+        assert_eq!(sim.prop(id).map(|prop| (prop.id.serial(), prop.id.zone())), Some((id.serial(), zone)));
+    }
+    assert_eq!(before[0], homes.serial());
+    new(sim.add_prop(&crate_at(1.0, 60.0, 12.0, 0.0)).unwrap());
+    new(sim.add_prop_in(home, &crate_at(1.0, 60.0, 16.0, 0.0)).unwrap());
+    assert_eq!(given.len(), 10);
+}
+
 /// Where each was after the last two steps, however many there were since anyone looked.
 #[test]
 fn the_two_states_are_the_last_two_steps() {

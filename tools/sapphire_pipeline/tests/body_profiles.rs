@@ -220,15 +220,15 @@ fn the_cooked_bodies_are_the_same_bytes_everywhere() {
         ),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "37d04a39c978eae060a0030f3fe13f45f396b5581cf1d960e4dbc676f62f91c0",
+            "54cd3acc01725ef2c3859b4b5056104d8e727ea8b9843ddc536c292d6fb4711b",
         ),
-        ("character", "17cbc86a112794a637640a90326fd0727c16db1d69d1d862a4d16827de0b7823"),
-        ("dockhand", "efb5e1e31db0a1b9797fbe01bf016db7ce26b0125b234dfdcb20cc6973ac60d2"),
-        ("ember_lancer", "270021726328f0af4c24a836ce082300da5c732957cf0ba7c079835675cc885d"),
+        ("character", "42b122ef070ed6719b4f5f31db4e10e1ba0ac3b2794eeaacfa05846d00304b1a"),
+        ("dockhand", "f383e1fa596da0ddae3b0229c15c826dba68d3e20c9024204400361cd750b216"),
+        ("ember_lancer", "0fc6e65f9ec4fe83e465ab4a0baddb3808f0a188b2a328f363e0f3dfc886bfa9"),
         ("hero", "d9c226213f888655937a3fedc5e81dfad61625199d9925611f5b76b37089434d"),
-        ("lady", "da3859798fc41836ed2aca28d11b6d1c1b593e667a5090cb793a8982891561a0"),
-        ("lancer", "7c71275dc40b86278e234d3e0bae9226faca54fd38d1bc0610578b97647dc7b9"),
-        ("porter", "737df5f0077585817c92c423cb4dd8954e14c58a2aef471cc16f635f9c9b3b85"),
+        ("lady", "b360491785269ac3105c54b1453b619183ca90d6646d87251a127fac145c0bf3"),
+        ("lancer", "f77641ab71b2424644e7df35717a40a274b1e0a5f005ea09c06bd7ae9c87e60e"),
+        ("porter", "6f78f4d90ecaca45ebb8ea63e8ffa652f82bc60a74ad5b0f68aa9c913f7117f7"),
         ("wren", "bada49fd9faa7d7d64e7e5faea62d0fb1eb394c844aa07ce38172442461c048e"),
     ];
     let cooked: Vec<_> =

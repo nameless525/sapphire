@@ -1,7 +1,7 @@
 //! How far each segment turns against its parent: the ragdoll's limits where it has a joint, seeds where it has
 //! none (a clavicle, a neck, a wrist), and wider where the kind's own clips go further, up to what a body can do.
 //!
-//! **A clip can be wrong.** A retarget can bend a knee backward and a hand that holds a spear can lie along its
+//! **A clip can be wrong.** A pose can turn a head past its neck and a hand that holds a spear can lie along its
 //! forearm, and a limit that took all of it in would stop nothing. So a clip widens a bound to [`Bound::most`] at
 //! most: how far a healthy joint goes (`human`), and `ACROBAT` more. What a clip does past that is kept as
 //! [`Past`], for the report. A limit a document sets stays as it is, past that too.

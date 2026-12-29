@@ -41,26 +41,43 @@
 //! in model space but for the correction's turn about +Y, so the sole's roll and the toes stay as the
 //! retarget had them. The knee bends in its own plane until the hip-to-ankle span is the one wanted,
 //! then the leg swings about the hip onto it. A leg reaches no further than [`STRAIGHT`] of its
-//! length, or as far as the retarget already had it, and never bends the other way, so a foot out of
-//! reach goes as near as the leg reaches, on the line from the hip, so it stops short and a little
-//! high (`Hit_A` on the character lifts its held foot up to 1.5 cm as the body sways back, though
-//! it holds across the ground). Heights are otherwise the
-//! retarget's: a correction is across the ground only, so grounding's work stands.
+//! length, or as far as the retarget already had it, so a foot out of reach goes as near as the leg
+//! reaches, on the line from the hip, so it stops short and a little high (`Hit_A` on the character
+//! lifts its held foot up to 1.5 cm as the body sways back, though it holds across the ground).
+//! Heights are otherwise the retarget's: a correction is across the ground only, so grounding's work
+//! stands.
 //!
 //! **Nothing else moves:** the hips, root motion and every joint above the legs keep their bits, so
 //! the tables a move bakes from these samples (root motion and paths on the arms and hands) are what
 //! they were.
+//!
+//! # A fold goes forward
+//!
+//! A leg bent less than `BENT` forward hardly says which plane its knee bends in, so as it folds its
+//! knee takes that much of a forward bend into the plane, forward as [`hinge`](super::hinge) has it: the
+//! plane then doesn't jump as a leg passes through straight. Only the fold turns about that plane's axis,
+//! so a correction of nothing changes nothing.
+//!
+//! A knee a little past straight folds through straight and on forward, reaching its bend once that's
+//! three times what it was past straight. Short of that the leg is a little straighter than asked: by at most
+//! 0.8 mm at 3° past on a leg of 0.8 m, and 11.3 mm on one of 1 m just short of `MEANT`. A leg stands on its
+//! foot, so that's nearly all height, which no pass gives back, since a correction only goes across the ground.
+//! One further past straight than `MEANT` folds on the way it bends: a source that bends a knee that far
+//! means it.
+//!
+//! **A leg built to bend backward** (`Limb::rests_backward`) has no such rule: it always folds in its own
+//! plane, and backward from dead straight.
 //!
 //! In scalars and `det`, as everything on a clip's path is ([`clip`](super)'s "Byte identity").
 
 use std::cmp::Reverse;
 
 use glam::{Quat, Vec3};
-use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{NO_PARENT, Skeleton};
 use sapphire_math::det;
 
 use super::contacts::{ContactSettings, PlantedFoot, PlantedRun, Planting, planting};
+use super::hinge::{Bend, Limb, turn_onto};
 use super::report::Positions;
 use super::retarget::Rig;
 use super::{SampledClip, rest_rotation};
@@ -72,45 +89,18 @@ pub const BLEND: f32 = 0.1;
 /// The share of a leg's length its solve reaches at most: see the [module docs](self).
 pub const STRAIGHT: f32 = 0.999;
 
-/// A leg's joints, and both hips, which say which way is across the body.
-struct Leg {
-    upper: usize,
-    lower: usize,
-    foot: usize,
-    left_hip: usize,
-    right_hip: usize,
-}
+/// How far forward a knee bends before its own plane is trusted alone, as the sine of the bend (about
+/// 3°, less than a leg at [`STRAIGHT`] has): see the [module docs](self)' "A fold goes forward".
+const BENT: f32 = 0.05;
 
-impl Leg {
-    /// `foot`'s leg on `rig`, if the map names all of it as a chain.
-    fn of(rig: Rig<'_>, foot: HumanBone) -> Option<Self> {
-        use HumanBone::{LeftFoot, LeftLowerLeg, LeftUpperLeg, RightLowerLeg, RightUpperLeg};
-        let (upper, lower) =
-            if foot == LeftFoot { (LeftUpperLeg, LeftLowerLeg) } else { (RightUpperLeg, RightLowerLeg) };
-        let joint = |bone| rig.map.joint(bone).map(usize::from);
-        let leg = Self {
-            upper: joint(upper)?,
-            lower: joint(lower)?,
-            foot: joint(foot)?,
-            left_hip: joint(LeftUpperLeg)?,
-            right_hip: joint(RightUpperLeg)?,
-        };
-        let skeleton = rig.skeleton;
-        (below(skeleton, leg.lower, leg.upper) && below(skeleton, leg.foot, leg.lower)).then_some(leg)
-    }
-}
-
-/// Whether `joint` hangs somewhere below `above`.
-fn below(skeleton: &Skeleton, joint: usize, above: usize) -> bool {
-    let mut at = joint;
-    while skeleton.parents[at] != NO_PARENT {
-        at = usize::from(skeleton.parents[at]);
-        if at == above {
-            return true;
-        }
-    }
-    false
-}
+/// How far past straight a knee is taken to bend that way on purpose, as the sine of the bend (10°): the
+/// same section.
+///
+/// A knee that crosses this from one tick to the next flips from the front to the back, or the other way, as far
+/// as its fold is deep. No rule avoids that and still puts the ankle where it's sent: a leg has two ways to
+/// span a distance shorter than its length, one with the knee ahead and one with it behind, and they meet only
+/// where it's straight.
+const MEANT: f32 = 0.1736;
 
 /// Holds each planted foot of `sampled` still, on `rig`, as `settings` find its contacts: see the
 /// [module docs](self). `sampled` should be a retarget's, on `rig`'s joints.
@@ -137,13 +127,13 @@ fn lock_once(sampled: &mut SampledClip, rig: Rig<'_>, settings: &ContactSettings
     let blend = ((BLEND * rate) as usize).max(1);
     let mut largest = 0.0f32;
     for foot in &planting.feet {
-        let Some(leg) = Leg::of(rig, foot.foot) else { continue };
+        let Some(leg) = Limb::leg(rig, foot.foot) else { continue };
         let corrections = corrections(&planting, foot, rate, blend);
         largest = corrections.iter().map(|correction| correction.across.length()).fold(largest, det::max);
         if corrections.iter().all(|correction| *correction == Correction::NONE) {
             continue;
         }
-        for joint in [leg.upper, leg.lower, leg.foot] {
+        for joint in [leg.upper, leg.lower, leg.end] {
             ensure_track(sampled, skeleton, joint);
         }
         for (tick, correction) in corrections.iter().enumerate() {
@@ -445,25 +435,25 @@ fn set_local(sampled: &mut SampledClip, joint: usize, tick: usize, rotation: Qua
 fn place(
     sampled: &mut SampledClip,
     skeleton: &Skeleton,
-    leg: &Leg,
+    leg: &Limb,
     positions: &Positions,
     tick: usize,
     correction: Correction,
 ) {
     let at = |joint| positions.at(tick, joint);
-    let (hip, knee, ankle) = (at(leg.upper), at(leg.lower), at(leg.foot));
-    let left = at(leg.left_hip) - at(leg.right_hip);
-    let wanted = ankle + correction.across;
-    let Some((swing, bend)) = solve(hip, knee, ankle, wanted, left) else { return };
-
+    let (hip, knee, ankle) = (at(leg.upper), at(leg.lower), at(leg.end));
     let rotation = |joint| model(sampled, skeleton, joint, tick);
+    let left = det::quat_rotate(rotation(leg.upper), leg.left);
+    let wanted = ankle + correction.across;
+    let Some((swing, bend)) = solve(hip, knee, ankle, wanted, left, leg.rests_backward()) else { return };
+
     let above = |joint: usize| match skeleton.parents[joint] {
         NO_PARENT => Quat::IDENTITY,
         parent => rotation(usize::from(parent)),
     };
     let (above_upper, upper) = (above(leg.upper), rotation(leg.upper));
     let (above_lower, lower) = (above(leg.lower), rotation(leg.lower));
-    let (above_foot, foot) = (above(leg.foot), rotation(leg.foot));
+    let (above_foot, foot) = (above(leg.end), rotation(leg.end));
     // The upper leg swings; the lower leg bends under it; the foot keeps its turn in model space, and
     // turns about +Y by the correction's.
     let upper_local = det::quat_mul(det::quat_conjugate(above_upper), det::quat_mul(swing, upper));
@@ -473,13 +463,21 @@ fn place(
     let foot_local = det::quat_mul(det::quat_conjugate(moved_above_foot), foot);
     set_local(sampled, leg.upper, tick, upper_local);
     set_local(sampled, leg.lower, tick, lower_local);
-    set_local(sampled, leg.foot, tick, foot_local);
+    set_local(sampled, leg.end, tick, foot_local);
 }
 
 /// The swing about the hip and the bend at the knee, both in model space, that take a leg at `hip`,
-/// `knee` and `ankle` as near `wanted` as it reaches. `left` points from the right hip to the left,
-/// for a leg too straight to say which way its knee bends. `None` for a leg with no length.
-fn solve(hip: Vec3, knee: Vec3, ankle: Vec3, wanted: Vec3, left: Vec3) -> Option<(Quat, Quat)> {
+/// `knee` and `ankle` as near `wanted` as it reaches, the knee bent forward, or in its own plane if the leg is
+/// built to bend `backward`. `left` points from the right hip to the left, as the thigh carries it. `None` for
+/// a leg with no length.
+fn solve(
+    hip: Vec3,
+    knee: Vec3,
+    ankle: Vec3,
+    wanted: Vec3,
+    left: Vec3,
+    backward: bool,
+) -> Option<(Quat, Quat)> {
     let (thigh, shin) = (knee.distance(hip), ankle.distance(knee));
     let span = wanted - hip;
     let distance = span.length();
@@ -502,25 +500,44 @@ fn solve(hip: Vec3, knee: Vec3, ankle: Vec3, wanted: Vec3, left: Vec3) -> Option
     };
 
     let (to_hip, to_ankle) = (hip - knee, ankle - knee);
-    let normal = to_hip.cross(to_ankle);
-    // A knee bends forward, which turns the shin about the body's left-to-right axis.
-    let axis = if normal.length() > 1e-4 * thigh * shin {
-        normal.normalize()
+    let Bend { normal, forward, ahead, .. } = Bend::of(hip, knee, ankle, left)?;
+    let own_plane = backward || ahead >= BENT || ahead <= -MEANT;
+    let bend = if own_plane {
+        // Only a leg built to bend backward gets here dead straight.
+        let axis = normal.try_normalize().unwrap_or(-forward);
+        det::quat_from_axis_angle(axis, angle - det::angle_between(to_hip, to_ankle))
     } else {
-        // The triangle's angle is about an axis perpendicular to the thigh, including
-        // when a straight leg splays sideways or lies along the hip line.
-        let along = to_hip / thigh;
-        let across = along.cross((-left).cross(along));
-        if across.length() > 1e-4 * left.length() {
-            across.normalize()
+        let axis = (normal / (thigh * shin) + forward * (BENT - ahead)).normalize();
+        let folded = |span| fold_about(axis, thigh, to_ankle, span);
+        let (now, wanted) = (folded(ankle.distance(hip)), folded(distance_wanted));
+        let more = if normal.dot(axis) >= 0.0 {
+            wanted - now
+        } else if wanted <= now {
+            now - wanted
         } else {
-            along.any_orthonormal_vector()
-        }
+            det::min(wanted, 2.0 * wanted - 3.0 * now) + now
+        };
+        det::quat_from_axis_angle(axis, -more)
     };
-    let bend = det::quat_from_axis_angle(axis, angle - det::angle_between(to_hip, to_ankle));
     let bent = knee + det::quat_rotate(bend, to_ankle);
-    let swing = det::quat_from_rotation_arc((bent - hip).try_normalize()?, span / distance);
+    let (from, to) = ((bent - hip).try_normalize()?, span / distance);
+    // A leg this near straight can want less of a swing than the arc's floor, where it turns nothing.
+    let swing = if own_plane { det::quat_from_rotation_arc(from, to) } else { turn_onto(from, to) };
     Some((swing, bend))
+}
+
+/// How far a knee is bent about `axis`, square to a thigh of length `thigh`, with the ankle `span` from
+/// the hip, in radians from 0 to a half turn. What the shin leans along `axis` stays as it is, and the
+/// angle comes from its half's sine and cosine, so it holds at both ends.
+fn fold_about(axis: Vec3, thigh: f32, shin: Vec3, span: f32) -> f32 {
+    let length = shin.length();
+    let lean = shin.dot(axis) / length;
+    let across = det::max(1.0 - lean * lean, 0.0).sqrt();
+    let off = lean * lean / (2.0 * (1.0 + across));
+    let (sum, difference, area) = (thigh + length, (thigh - length).abs(), 4.0 * thigh * length);
+    let sine = (sum - span) * (sum + span) / area - off;
+    let cosine = (span - difference) * (span + difference) / area - off;
+    2.0 * det::atan2(det::max(sine, 0.0).sqrt(), det::max(cosine, 0.0).sqrt())
 }
 
 #[cfg(test)]

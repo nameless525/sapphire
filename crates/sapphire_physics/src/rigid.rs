@@ -18,7 +18,8 @@
 //!
 //! A light one meets the upright cylinder around a character's capsule, which pushes it level, all along its side, so that
 //! it slides. One that the character comes down on goes aside, and so does one with a wall, a heavy body or another
-//! character behind it, since neither side would give way. One in a corner stays, and the character covers it.
+//! character behind it, since neither side would give way. One in a corner stays, and the character covers it. A step leaves
+//! what a character touches no faster than it was itself, or than the fastest of what touched it.
 //!
 //! The last of the marks a game may tell bodies apart by ([`GroupMask::mark`]) means nothing in the solver, which has it for
 //! itself.
@@ -47,11 +48,13 @@
 //!   crate of 0.5 m hopped over 2 cm in none at 10 degrees, 3 at 20 and 10 at 30, and a ball of 0.6 m in 8, 15 and none.
 //! - It still catches on a wall of flush boxes. It can catch where a height field meets a box or a mesh, and on a mesh so
 //!   fine that over 40 of its squares lie under the body side by side.
-//! - A light box kicked at up to 8 m/s rises no more than 5 cm off level ground, against a wall too, and a barrel, which
-//!   tumbles, 20 cm. It trips over a kerb: over one of 10 cm a box went 10 cm up at 2 m/s and 2.6 m at 8, and a barrel 63 cm
-//!   and 4.6 m.
-//! - Of two light boxes in a row at a wall one is squeezed up, by 11 cm at 4 m/s and 46 at 8, and by over a metre if it's a
-//!   fifth as high as it's wide. Of eight one went 16 cm up at 2 m/s and 6.2 m at 8, and a longer row is thrown.
+//! - A light box kicked at up to 8 m/s rises no more than 3 cm off level ground, against a wall too, and a barrel, which
+//!   tumbles, 15 cm.
+//! - It trips over a kerb. Of 1,000 of a shape kicked over one of 10 cm at 6 m/s, 95 in 100 rose less than 42 cm if they were
+//!   boxes and 55 if they were barrels, and the worst 71 and 86. At 8 m/s the worst rose 1.3 and 1.6 m.
+//! - Of light boxes in a row at a wall one is squeezed up. Of two, by 42 cm at worst at 4 m/s, and by over 30 cm in a few of
+//!   1,000 at 8, the worst 1.1 m. Of five or eight, 95 in 100 rows rose less than 14 cm at 4 m/s and 64 at 8, and the worst
+//!   77 cm and 3 m. A longer row is pushed as if it could go, and thrown some metres up.
 //! - A light one at a wall that's clipped by more than about 2 cm is carried along the wall at the walker's pace. One that
 //!   goes aside begins with a jump, of 8 cm as a rule and up to 18 at 8 m/s. A barrel that leans in a corner may sink
 //!   slowly, to be put back 10 cm at once.

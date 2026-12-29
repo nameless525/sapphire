@@ -611,6 +611,39 @@ fn a_light_crate_in_a_corner_stays_there() {
     }
 }
 
+/// A barrel on its side trips over a kerb of 10 cm, and rises no higher than the speed it's kicked at is worth. The solver
+/// threw one 3.6 m up at 6 m/s, which is worth 1.8.
+#[test]
+fn a_light_barrel_is_kicked_over_a_kerb_and_not_thrown() {
+    let mut rng = Rng(5);
+    for speed in [2.0, 4.0, 6.0_f32] {
+        let mut most = 0.0_f32;
+        for _ in 0..200 {
+            let radius = rng.range(0.1, 0.4);
+            let kerb = Shape::Box { half_extents: Vec3::new(0.5, 0.1, 20.0) };
+            let middle = Vec3::new(2.0 + rng.range(1.5, 2.5) * radius, 0.0, 0.0);
+            let kerb = fixed(1, StaticShape::Convex(kerb), middle, Group::World.mask());
+            let mut world = world(vec![slab(), kerb]);
+            let shape = Shape::Capsule { half_height: radius * rng.range(0.3, 1.5), radius };
+            let across = rng.range(-0.9, 0.9) * (radius + 0.35);
+            let mut desc = prop(shape, Vec3::new(1.5, radius, across), light(), 3.0);
+            desc.pose.rotation =
+                turned(Vec4::new(0.0, rng.range(-1.0, 1.0), 0.0, 1.0)) * turned(Vec4::X + Vec4::W);
+            world.add_rigid(RigidId(0), &desc).unwrap();
+            run(&mut world, 30);
+            add_player(&mut world, Vec3::ZERO);
+            for _ in 0..(5.0 / speed / DT) as u32 {
+                walk(&mut world, Vec3::X * speed);
+                most = most.max(bottom(world.rigid_body(RigidId(0)).unwrap()));
+            }
+        }
+        assert!(
+            most < speed * speed / (2.0 * sapphire_physics::rigid::GRAVITY),
+            "at {speed} m/s: {most} m up"
+        );
+    }
+}
+
 /// Jolt tells of a crate up to 2 cm before it's touched. One at a wall that was only walked past was taken 1.8 m along.
 #[test]
 fn a_light_crate_at_a_wall_is_left_by_who_walks_past_it() {

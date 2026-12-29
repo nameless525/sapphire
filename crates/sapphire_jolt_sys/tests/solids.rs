@@ -373,6 +373,128 @@ fn a_driven_cylinder_throws_no_crate_that_a_wall_holds() {
     }
 }
 
+/// Between a kerb and the cylinder the solver sent a lying barrel off half as fast again as it was pushed.
+#[test]
+fn a_driven_cylinder_makes_no_barrel_faster_than_itself() {
+    let (slab, under) = ground();
+    let kerb = Held::convex(SHAPE_BOX, [0.5, 0.1, 20.0]).unwrap();
+    let mut random = Random(11);
+    for speed in [2.0_f32, 4.0, 8.0] {
+        for _ in 0..200 {
+            let (radius, angle) = (random.between(0.1, 0.4), random.between(0.0, std::f64::consts::PI));
+            let edge = place([(radius * random.between(1.5, 2.5)) as f32 + 0.5, 0.0, 0.0]);
+            let solids = Solids::new(2, &[(&slab, under, GROUND), (&kerb, edge, GROUND)]);
+            let mut pose = at(0.0, radius, random.between(-0.9, 0.9) * (radius + 0.3));
+            pose.rotation = lying(angle);
+            let size = [(radius * random.between(0.3, 1.5)) as f32, radius as f32, 0.0];
+            assert_eq!(solids.put(0, &falling(SHAPE_CAPSULE, size, pose)), Status::OK);
+            for _ in 0..30 {
+                solids.world.step();
+            }
+            let (mut from, mut was) = (-1.5, 0.0);
+            let cylinder =
+                Solid { shape: SHAPE_CYLINDER, size: [0.8, 0.3, 0.0], ..character(at(from, 0.81, 0.0)) };
+            assert_eq!(solids.put(1, &cylinder), Status::OK);
+            for _ in 0..(180.0 / speed) as u32 {
+                assert_eq!(solids.drive(1, &at(from, 0.81, 0.0), [speed, 0.0, 0.0]), Status::OK);
+                solids.world.step();
+                from += f64::from(speed) / 60.0;
+                let Some(barrel) = solids.moved().first().copied() else { continue };
+                let goes = pace(&barrel);
+                // Its own is what it had and what gravity gave it. Once the cylinder lets go of it, its spin may add to that.
+                let pushed = (barrel.pose.position[0] - from).hypot(barrel.pose.position[2]) < 0.3 + radius;
+                let most = speed.max(was + 9.81 / 60.0) * 1.0001;
+                assert!(!pushed || goes <= most, "{goes} m/s, pushed at {speed}, and it went at {was}");
+                was = goes;
+            }
+        }
+    }
+}
+
+fn pace(solid: &Moved) -> f32 {
+    solid.velocity.linear.iter().map(|along| along * along).sum::<f32>().sqrt()
+}
+
+/// On its side, and turned about y.
+fn lying(angle: f64) -> [f32; 4] {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let (sine, cosine) = ((angle / 2.0).sin(), (angle / 2.0).cos());
+    [half * cosine, half * sine, -half * sine, half * cosine].map(|part| part as f32)
+}
+
+/// A cylinder holds back nothing but what the solver makes. One that stands 1 cm from a solid touches it, as Jolt has it, and
+/// changes no bit of what a blow or a fall gives the solid, and hardly what it gets from something that runs into it.
+#[test]
+fn a_cylinder_beside_a_solid_changes_nothing_else_it_meets() {
+    let (slab, under) = ground();
+    for shape in [(SHAPE_BOX, [0.2; 3]), (SHAPE_SPHERE, [0.2, 0.0, 0.0]), (SHAPE_CYLINDER, [0.2, 0.2, 0.0])] {
+        for restitution in [0.0, 0.5, 1.0] {
+            for what in ["hit", "falls", "is run into", "is swept off"] {
+                let run = |beside: bool| {
+                    let solids = Solids::new(3, &[(&slab, under, GROUND)]);
+                    let from = if what == "falls" { 4.0 } else { 0.5 };
+                    let solid = Solid { restitution, ..falling(shape.0, shape.1, at(0.0, from, 0.0)) };
+                    assert_eq!(solids.put(0, &solid), Status::OK);
+                    if beside {
+                        let stands = at(0.0, 1.0, -0.51);
+                        let cylinder = Solid {
+                            shape: SHAPE_CYLINDER,
+                            size: [4.0, 0.3, 0.0],
+                            filter: PROP,
+                            ..character(stands)
+                        };
+                        assert_eq!(solids.put(1, &cylinder), Status::OK);
+                        assert_eq!(solids.drive(1, &stands, [0.0, 0.0, 0.0]), Status::OK);
+                    }
+                    // End on, or with an end that comes round. It isn't the cylinder's to push.
+                    let beam = |middle| Solid {
+                        mass: 100.0,
+                        filter: GROUND | PROP,
+                        memberships: PROP,
+                        ..falling(SHAPE_BOX, [0.5, 0.1, 0.1], middle)
+                    };
+                    match what {
+                        "hit" => assert_eq!(solids.push(0, [200.0, 0.0, 20.0], [0.0, 0.5, 0.0]), Status::OK),
+                        "is run into" => {
+                            assert_eq!(solids.put(2, &beam(at(-0.75, 0.5, 0.0))), Status::OK);
+                            assert_eq!(solids.push(2, [900.0, 0.0, 0.0], [-0.75, 0.5, 0.0]), Status::OK);
+                        }
+                        "is swept off" => {
+                            assert_eq!(solids.put(2, &beam(at(0.45, 0.5, -0.33))), Status::OK);
+                            for (along, push) in [(-0.4, 180.0), (0.4, -180.0)] {
+                                assert_eq!(
+                                    solids.push(2, [0.0, 0.0, push], [0.45 + along, 0.5, -0.33]),
+                                    Status::OK
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                    let mut all = Vec::new();
+                    // Till it has fallen, or been run into.
+                    for _ in 0..if what == "falls" { 50 } else { 4 } {
+                        solids.world.step();
+                        all.extend(solids.moved().into_iter().filter(|moved| moved.number == 0));
+                    }
+                    all
+                };
+                let (beside, alone) = (run(true), run(false));
+                let fastest = alone.iter().map(pace).fold(0.0, f32::max);
+                assert!(fastest > 5.0, "{shape:?} {what}: {fastest} m/s");
+                for (one, other) in beside.iter().zip(&alone) {
+                    // Beside a cylinder what its own spin would add to its speed is lost.
+                    let same = if what.starts_with("is") {
+                        (pace(one) - pace(other)).abs() < 0.01 * pace(other)
+                    } else {
+                        one == other
+                    };
+                    assert!(same, "{shape:?} {what}, restitution {restitution}: {one:?}, alone {other:?}");
+                }
+            }
+        }
+    }
+}
+
 /// A ramp of 35 degrees isn't a wall: a crate is pushed up it.
 #[test]
 fn a_driven_cylinder_pushes_a_crate_up_a_ramp() {

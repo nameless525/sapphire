@@ -198,7 +198,7 @@ private:
     // the solver leaves bodies in each other.
     static constexpr float cGlance = 0.3f;
     // Light bodies in a row that are looked through for what holds the last. A longer row is pushed as if it could go, and
-    // what can't is thrown: with 4, a fifth crate at a wall sent them up to 16 m up.
+    // what can't is thrown: with 2, one of five crates at a wall went up to 7.8 m up.
     static constexpr int cRow = 8;
 
     // Whether the cylinder drives the body along `way` in this step, or is in it already. Jolt also tells of one that's near.
@@ -514,13 +514,12 @@ private:
 //
 // A ray meets nothing of a Field, so the seam between one and another kind of static is still felt. Between two fields
 // it isn't (Smooth::Flush).
-class LevelGround final : public ContactListener
+class LevelGround
 {
 public:
     explicit LevelGround(const PhysicsSystem &system) : mSystem(system) { }
 
-    // Jolt hands over the body with the lower number first, and a static's is over every solid's.
-    ValidateResult OnContactValidate(const Body &body, const Body &on, RVec3Arg base, const CollideShapeResult &hit) override
+    ValidateResult Validate(const Body &body, const Body &on, RVec3Arg base, const CollideShapeResult &hit) const
     {
         if (!on.IsStatic() || hit.mPenetrationDepth > cDeep)
             return ValidateResult::AcceptContact;
@@ -590,6 +589,90 @@ private:
     const PhysicsSystem &mSystem;
 };
 
+// Between a driven cylinder and a kerb or a wall the solver makes speed out of nothing: each undoes what the other did until
+// it stops, and what's left throws the body between them. So a step leaves a body that a cylinder touches no faster than the
+// fastest of all that touch it was, or than it was itself. That's the bound Jolt holds every body to once it has solved a
+// step's velocities and before it moves anything by them, so there's no speed to take back after.
+//
+// Its own spin doesn't count: the solver makes that out of nothing too, and at the next kerb it would come back as speed.
+class Bounds
+{
+public:
+    explicit Bounds(uint count) : mBounds(count) { }
+
+    // Jolt has two bodies touch once gravity has pulled them and before it solves their velocities, or, for one that's swept,
+    // before it solves the touch it's swept to. Of all a body's touches the largest counts, whatever their order.
+    void Touch(const Body &body, const Body &by, const ContactManifold &where, float restitution)
+    {
+        if (!body.IsDynamic())
+            return;
+        Bound &bound = mBounds[body.GetID().GetIndex()];
+        float own = body.GetLinearVelocity().Length();
+        bound.speed = max(bound.speed, max(own, (1.0f + restitution) * Fastest(by, where) + restitution * own));
+        bound.pushed |= by.IsKinematic() && by.GetShape()->GetSubType() == EShapeSubType::Cylinder;
+        if (bound.pushed)
+            const_cast<Body &>(body).GetMotionProperties()->SetMaxLinearVelocity(min(cMaxLinear, (1.0f + cHair) * bound.speed));
+    }
+
+    // Between steps a body goes as fast as it's told to.
+    void Lift(Body &body)
+    {
+        mBounds[body.GetID().GetIndex()] = {};
+        body.GetMotionProperties()->SetMaxLinearVelocity(cMaxLinear);
+    }
+
+private:
+    static constexpr float cHair = 1.0e-5f; // for what the solver rounds
+
+    struct Bound
+    {
+        JPH_OVERRIDE_NEW_DELETE
+
+        float speed = 0.0f; // m/s, of the fastest that touches it
+        bool pushed = false; // by a cylinder
+    };
+
+    // How fast it goes where they touch.
+    static float Fastest(const Body &by, const ContactManifold &where)
+    {
+        float most = 0.0f;
+        if (!by.IsStatic())
+            for (uint i = 0; i < where.mRelativeContactPointsOn1.size(); ++i)
+                most = max(most, by.GetPointVelocity(where.GetWorldSpaceContactPointOn1(i)).Length());
+        return most;
+    }
+
+    Row<Bound> mBounds; // of each solid in this step, by its number
+};
+
+// What Jolt asks and tells about a world's contacts.
+class Contacts final : public ContactListener
+{
+public:
+    Contacts(const PhysicsSystem &system, uint count) : mLevel(system), mBounds(count) { }
+
+    // Jolt hands over the body with the lower number first, and a static's is over every solid's.
+    ValidateResult OnContactValidate(const Body &body, const Body &on, RVec3Arg base, const CollideShapeResult &hit) override
+    {
+        return mLevel.Validate(body, on, base, hit);
+    }
+    void OnContactAdded(const Body &one, const Body &other, const ContactManifold &where, ContactSettings &settings) override
+    {
+        mBounds.Touch(one, other, where, settings.mCombinedRestitution);
+        mBounds.Touch(other, one, where, settings.mCombinedRestitution);
+    }
+    void OnContactPersisted(const Body &one, const Body &other, const ContactManifold &where, ContactSettings &settings) override
+    {
+        OnContactAdded(one, other, where, settings);
+    }
+
+    void OnStepped(Body &body) { mBounds.Lift(body); }
+
+private:
+    LevelGround mLevel;
+    Bounds mBounds;
+};
+
 struct Solid
 {
     JPH_OVERRIDE_NEW_DELETE
@@ -610,7 +693,8 @@ public:
         WorldPart(EKind::Solids),
         mSystem(world.System()),
         mBodies(world.System().GetBodyInterfaceNoLock()),
-        mSolids(count)
+        mSolids(count),
+        mContacts(world.System(), count)
     {
         mStandIn.SetEmbedded();
         mTable.groups.resize(size_t(count) + static_count);
@@ -623,7 +707,7 @@ public:
         settings.mUseLargeIslandSplitter = false;
         mSystem.SetPhysicsSettings(settings);
         mSystem.SetSimCollideBodyVsBody(&Smooth::sCollide);
-        mSystem.SetContactListener(&mLevel);
+        mSystem.SetContactListener(&mContacts);
 
         for (uint i = 0; i < count; ++i)
         {
@@ -808,6 +892,7 @@ public:
             if (!solid.in || !solid.body->IsDynamic())
                 continue;
             solid.untold |= solid.body->IsActive();
+            mContacts.OnStepped(*solid.body);
             HoldUp(solid);
         }
     }
@@ -907,9 +992,9 @@ private:
     BodyInterface &mBodies;
     SphereShape mStandIn { 1.0f };
     Around mAround { mSystem, 0.0f, {} };
-    LevelGround mLevel { mSystem };
     GroupTable mTable; // a solid's by its number, then a static's
     Row<Solid> mSolids;
+    Contacts mContacts;
     Array<Body *> mStatics;
     uint mAdded = 0; // bodies, since the trees were last put in order here
 };

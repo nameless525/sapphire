@@ -184,15 +184,17 @@ const NEAR: f32 = 0.02;
 /// metres, which each may not pass. Every other one keeps to [`NEAR`].
 ///
 /// The captain swings the warrior's sword on the warrior's paths, and is drawn bigger than they were cooked for.
-/// Wren's staff has a few coarse keys that hold it out ahead, where the heroine's clips swing it round.
+/// Wren's staff hits from a few keys that point straight ahead, where the heroine's clips swing it 19 to 162 degrees
+/// away. It's held in its middle and measured from its nearer end, so these say how far apart the ends are. At their
+/// nearest the staff is 4 to 34 cm from the capsule's middle line, and in the capsule on 20 of the 27 ticks that hit.
 const APART: [(&str, &str, f32); 7] = [
     ("captain", "swipe", 0.273),
     ("captain", "overhead", 0.442),
     ("captain", "lunge", 0.280),
-    ("wren", "light_1", 2.300),
-    ("wren", "light_2", 1.893),
-    ("wren", "skill", 2.488),
-    ("wren", "swap_in", 2.448),
+    ("wren", "light_1", 1.136),
+    ("wren", "light_2", 1.408),
+    ("wren", "skill", 1.403),
+    ("wren", "swap_in", 1.466),
 ];
 
 /// What a hit path follows that is no weapon: the ground a blow shakes, a body that rams, a bare hand or foot.
@@ -222,12 +224,13 @@ fn a_weapon_is_drawn_where_it_hits() {
         }
         let (folder, name) = (path.parent().expect("a folder"), text_of(&path));
         let figure = Figure::load((folder.file_name().and_then(|name| name.to_str()).expect("a name"), name));
-        // How far along the weapon its path runs, from the slot that holds it, before the fighter's scale.
-        let along = match name {
-            "warrior" => 0.6125,
-            "lancer" => 1.25,
-            "wren" => 0.6,
-            name if name == boss().1 => 1.85,
+        // How far along the weapon its path runs, from the slot that holds it, before the fighter's scale: either
+        // way, for a staff held in its middle, whose ends look much the same.
+        let ends: &[f32] = match name {
+            "warrior" => &[0.6125],
+            "lancer" => &[1.25],
+            "wren" => &[0.6, -0.6],
+            name if name == boss().1 => &[1.85],
             name => panic!("say where {name}'s weapon hits along it"),
         };
         let graph = std::fs::read(folder.join(format!("{name}.animgraph.ron"))).expect("its graph");
@@ -269,11 +272,18 @@ fn a_weapon_is_drawn_where_it_hits() {
                         let slot = figure.drawn(&clip, tick, "handslot.r", Vec3::ZERO);
                         let tip = figure.drawn(&clip, tick, "handslot.r", Vec3::Y);
                         let way = (tip - slot).normalize();
-                        for end in [-0.5 * length, 0.0, 0.5 * length] {
-                            let off = on(end).distance((slot + way * along) * scale + way * end);
-                            if off > worst {
-                                (worst, at) = (off, tick);
-                            }
+                        let off = |along: f32| {
+                            let way = way * along.signum();
+                            [-0.5 * length, 0.0, 0.5 * length]
+                                .map(|end| {
+                                    on(end).distance((slot + way * along.abs()) * scale + way * end)
+                                })
+                                .into_iter()
+                                .fold(0.0, f32::max)
+                        };
+                        let nearer = ends.iter().map(|&along| off(along)).fold(f32::INFINITY, f32::min);
+                        if nearer > worst {
+                            (worst, at) = (nearer, tick);
                         }
                     }
                 }

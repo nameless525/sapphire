@@ -198,8 +198,8 @@ private:
     // the solver leaves bodies in each other.
     static constexpr float cGlance = 0.3f;
     // Light bodies in a row that are looked through for what holds the last. A longer row is pushed as if it could go, and
-    // what can't is thrown: with 2, one of five crates at a wall went up to 7.8 m up.
-    static constexpr int cRow = 8;
+    // what can't is thrown: with 8, one of nine crates at a wall went over 10 m up. Only a long row costs anything.
+    static constexpr int cRow = 32;
 
     // Whether the cylinder drives the body along `way` in this step, or is in it already. Jolt also tells of one that's near.
     // One that's only brushed past needs no way out, and would be taken along.

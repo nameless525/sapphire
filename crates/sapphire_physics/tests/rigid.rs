@@ -698,6 +698,38 @@ fn light_crates_in_a_row_at_a_wall_go_along_it() {
     }
 }
 
+/// The search for what holds a row reaches the wall behind a long one. Past it a crate was thrown up to 10 m up.
+#[test]
+fn a_long_row_of_light_crates_at_a_wall_isnt_thrown() {
+    let mut rng = Rng(5);
+    for speed in [2.0, 4.0] {
+        let mut most = 0.0_f32;
+        for _ in 0..50 {
+            let wall = Shape::Box { half_extents: Vec3::new(0.5, 2.0, 20.0) };
+            let wall = fixed(1, StaticShape::Convex(wall), Vec3::new(30.5, 2.0, 0.0), Group::World.mask());
+            let mut world = world(vec![slab(), wall]);
+            let mut from = 30.0;
+            for id in 0..12 {
+                let half = rng.range(0.1, 0.4);
+                from -= 1.1 * half + rng.range(0.0, 0.1);
+                let shape = Shape::Box { half_extents: Vec3::splat(half) };
+                let place = Vec3::new(from, half, rng.range(-0.1, 0.1));
+                let mut desc = prop(shape, place, light(), 3.0);
+                desc.pose.rotation = turned(Vec4::new(0.0, rng.range(-0.05, 0.05), 0.0, 1.0));
+                world.add_rigid(RigidId(id), &desc).unwrap();
+                from -= 1.1 * half;
+            }
+            settle(&mut world);
+            add_player(&mut world, Vec3::X * (from - 0.6));
+            for _ in 0..((30.0 - from) / speed / DT) as u32 {
+                walk(&mut world, Vec3::X * speed);
+                most = world.rigid_bodies().iter().map(bottom).fold(most, f32::max);
+            }
+        }
+        assert!(most < 0.3, "at {speed} m/s: {most} m up");
+    }
+}
+
 /// Neither of two characters gives way to the other's crate. It goes aside from between them, where it was pressed right into
 /// the one behind it.
 #[test]

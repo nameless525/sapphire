@@ -422,8 +422,9 @@ fn lying(angle: f64) -> [f32; 4] {
     [half * cosine, half * sine, -half * sine, half * cosine].map(|part| part as f32)
 }
 
-/// A cylinder holds back nothing but what the solver makes. One that stands 1 cm from a solid touches it, as Jolt has it, and
-/// changes no bit of what a blow or a fall gives the solid, and hardly what it gets from something that runs into it.
+/// One that stands 1 cm from a solid touches it, as Jolt has it, and changes no bit of what a blow or a fall gives the
+/// solid, and hardly what it gets from something that runs into it. It does hold back a blow that comes through a third
+/// body, which was still at rest when the bound was set.
 #[test]
 fn a_cylinder_beside_a_solid_changes_nothing_else_it_meets() {
     let (slab, under) = ground();

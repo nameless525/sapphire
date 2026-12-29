@@ -12,6 +12,7 @@ use sapphire_gameplay::{
     Stick, TickActions,
 };
 use sapphire_math::Vec3;
+use sapphire_math::float_state::FloatState;
 use sapphire_moves::{MoveSet, MoveSetDocument};
 use support::{press, run, script, slice, slice_cooked, world};
 
@@ -387,4 +388,51 @@ fn cooked_sets_load_and_bad_ones_are_refused() {
     let mut stale = cooked.clone();
     stale[16] += 1;
     assert!(sim.add_cooked_move_set(&stale).is_err());
+}
+
+/// Long enough for the script to press every button, with a fight going on.
+const SPOILED_TICKS: u64 = 300;
+
+/// The script's fight, with someone standing where numbers are too small to be normal ones: a processor told
+/// to flush those to zero moves them.
+fn world_with_a_tiny_place() -> (Simulation, Vec<ActorId>) {
+    let (mut sim, actors) = world(7);
+    let tiny = f32::from_bits(1 << 20);
+    let spawn = ActorSpawn { position: Vec3::new(tiny, 0.0, -tiny), ..ActorSpawn::default() };
+    sim.spawn(spawn).expect("the pool has room");
+    (sim, actors)
+}
+
+/// A library can leave its thread's floating-point state changed: flushing small numbers to zero, or
+/// rounding another way. A step's sums are the same under any, and the thread's state is as it was after
+/// (M7 D1).
+#[test]
+fn a_spoiled_float_state_changes_no_checksum() {
+    let (mut sim, actors) = world_with_a_tiny_place();
+    let right = run(&mut sim, &actors, SPOILED_TICKS);
+    let stats = sim.stats();
+    assert_eq!(
+        (stats.float_state_resets, stats.float_state_found),
+        (0, None),
+        "nothing spoils this thread's"
+    );
+
+    for &(name, state) in FloatState::SPOILED {
+        let (mut sim, actors) = world_with_a_tiny_place();
+        for (tick, right) in (0..SPOILED_TICKS).zip(&right) {
+            let actions = script(tick, &actors);
+            // SAFETY: the step takes the default state before it computes anything.
+            let after = unsafe {
+                state.spoil_while(|| {
+                    sim.step(&actions);
+                    FloatState::current()
+                })
+            };
+            assert_eq!(after, state, "{name}: the thread has its own state back after tick {tick}");
+            assert_eq!(sim.checksum(), *right, "{name}: tick {tick} came out another way");
+        }
+        let stats = sim.stats();
+        assert_eq!(stats.float_state_resets, SPOILED_TICKS, "{name}: every step says so");
+        assert_eq!(stats.float_state_found, Some(state), "{name}: and what it found");
+    }
 }

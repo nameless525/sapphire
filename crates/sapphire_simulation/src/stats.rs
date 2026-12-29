@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use sapphire_math::float_state::FloatState;
 use sapphire_physics::PhysicsStats;
 
 /// §3.2's "Fixed-step sim, per 60 Hz step" on Desktop-Low: combat, AI and the controller.
@@ -39,6 +40,12 @@ pub struct SimStats {
     /// `sapphire_core::alloc::PER_THREAD_COUNTS` is false, Android's case, it counts the whole
     /// process. Stays 0 with no counting allocator installed; see `sapphire_core::alloc::is_installed`.
     pub allocations: u64,
+    /// Steps that found their thread's floating-point state changed, by a library say, and put the default in
+    /// its place while they ran ([`sapphire_math::float_state`]). Anything but 0 means something in this
+    /// process spoils it.
+    pub float_state_resets: u64,
+    /// The state the latest of those found.
+    pub float_state_found: Option<FloatState>,
     /// Actors alive after the latest step.
     pub actors: u32,
     /// The most actors alive after any step: how close a fight comes to the pool's size.

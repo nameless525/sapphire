@@ -10,6 +10,7 @@ use sapphire_core::alloc::AllocScope;
 use sapphire_dialogue::{DialogueError, DialogueSimulation};
 use sapphire_ecs::prelude::*;
 use sapphire_math::Pcg32;
+use sapphire_math::float_state::DefaultFloats;
 use sapphire_moves::{EnemyError, EnemyMind, MoveSet, MoveSetError};
 use sapphire_nav::Path;
 use sapphire_navmesh::NavMeshError;
@@ -1103,8 +1104,16 @@ impl Simulation {
     /// Runs one fixed step on `actions`: the only way time moves. Allocates nothing on this thread
     /// (rule R6), tested from the first tick. Then runs [`BetweenSteps`], if anything's in it, outside the
     /// step's time and count.
+    ///
+    /// All of it runs with the processor's floating-point state at its default, whatever a library left it
+    /// at on this thread, and leaves the thread's own as it was ([`SimStats::float_state_resets`]).
     pub fn step(&mut self, actions: &TickActions) {
         profiling::scope!("Simulation::step");
+        let floats = DefaultFloats::hold();
+        if let Some(found) = floats.found() {
+            self.stats.float_state_resets += 1;
+            self.stats.float_state_found = Some(found);
+        }
         let stopwatch = Stopwatch::start();
         let allocations = AllocScope::begin();
 

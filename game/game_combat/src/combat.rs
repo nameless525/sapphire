@@ -59,7 +59,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Once};
 
 use sapphire_assets::AssetId;
 use sapphire_dialogue::ConditionId;
@@ -73,6 +73,7 @@ use sapphire_gameplay::zone::{ZoneEntry, ZoneGround};
 use sapphire_gameplay::{ActorId, Buttons, DialogueEffect, Simulation, TickActions, TimelineId, ZoneStart};
 #[cfg(feature = "dev")]
 use sapphire_gameplay::{MoveSetId, Tuned};
+use sapphire_math::float_state::FloatState;
 use sapphire_script::ConditionSet;
 use sapphire_serialize::cooked::AlignedVec;
 
@@ -449,6 +450,20 @@ impl LiveFight {
             "a fight ended",
         );
     }
+}
+
+/// Says once a session that something in this process changes how the simulation's thread computes with
+/// floats. The step is safe from it ([`sapphire_math::float_state`]); whatever else runs there isn't.
+fn report_spoiled_floats(found: FloatState) {
+    static SAID: Once = Once::new();
+    SAID.call_once(|| {
+        tracing::warn!(
+            target: LOG_TARGET,
+            ?found,
+            default = ?FloatState::DEFAULT,
+            "something changed how this thread computes with floats; the simulation's steps put it right",
+        );
+    });
 }
 
 /// A simulation run alongside the scene.
@@ -969,6 +984,9 @@ impl Combat {
         let scope = sapphire_core::alloc::AllocScope::begin();
         let asks = self.step_inner(bindings);
         self.last_step_allocations = scope.counts().allocations;
+        if let Some(found) = self.simulation().stats().float_state_found {
+            report_spoiled_floats(found);
+        }
         asks
     }
 

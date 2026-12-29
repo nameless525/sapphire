@@ -99,6 +99,10 @@ arm = [pose.turns['Right' + part] for part in ('UpperArm', 'LowerArm', 'Hand')]
   into it over 37–42. `fall-carry-arm.json` stores `arm` for the knockdown as a list indexed from
   tick 0 through 78. The local rotations are applied before solving the free hand.
 
+`hold_sword` comes last: it turns the right hand on the hilt and swings its elbow as `SWORD_HAND` says, by
+clip and tick, and turns `handslot.r` back by as much, so the sword stays where the solver put it. Capture
+the tracks above before it. `test_warrior.py` holds how far the wrist bends and the forearm turns.
+
 For an intentional geometry change, review the candidate, then replace `guard-cuff-sdf.npz` and update
 the warrior GLB SHA-256 in `read_rig` after confirming the rig and tracks still match. Run
 `python3 -B tools/motion/warrior.py`. It checks the geometry, track coverage and samples and compares

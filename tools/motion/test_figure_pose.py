@@ -30,10 +30,13 @@ CLOSE = {
     'backstep': (range(20, 25), 95.0, 105.0),
     'vault': (range(29, 35), 100.0, 148.0),
 }
+# The boss's, at every tick: its round staff leaves a hand free to turn on it, so no clip needs more.
+STAFF_BEND, STAFF_TURN = 82.0, 83.0
 # The clips whose weapon's path hits, or falls with the blow, by figure: the path's name, how far along the
 # weapon it runs, and how far a frame between two ticks may draw the grip and the aim from it.
 STRUCK = {
     'lancer': (('thrust', 'sweep', 'vault'), ('spear', 1.25), 0.05, 15),
+    'knell_colossus': (('slam', 'sweep', 'slam_double', 'leap'), ('staff', 1.85), 0.07, 13),
 }
 
 
@@ -82,6 +85,24 @@ class FigureClipTests(unittest.TestCase):
                     where = f'{clip.name} tick {tick}, {side}'
                     self.assertLess(math.hypot(flex, lean), bend, where)
                     self.assertLess(abs(turned), turn, where)
+
+    def test_the_bosss_wrists_stay_near_what_a_wrist_can_do(self):
+        import knell_colossus
+        rig = fp.Rig(fp.REPO / 'content/combat/knell_colossus/knell_colossus.glb')
+        for clip in knell_colossus.CLIPS:
+            keys = fp.keys_of(rig, clip.keys)
+            for tick in range(clip.ticks + 1):
+                key = fp.at_tick(keys, tick)
+                pose, _ = fp.solve(rig, key)
+                for side in ('Right', 'Left'):
+                    if side == 'Left' and key['hold'] is None and 'leaves' not in key:
+                        continue
+                    flex, lean, turned = fp.wrist(pose, side)
+                    where = f'{clip.name} tick {tick}, {side}'
+                    self.assertLess(math.hypot(flex, lean), STAFF_BEND, where)
+                    self.assertLess(abs(turned), STAFF_TURN, where)
+                    if clip.name == 'guard':
+                        self.assertLess(pose.pos[side + 'LowerArm'][1], pose.pos[side + 'UpperArm'][1], where)
 
     def test_hands_turned_on_the_shaft_leave_the_weapon_and_its_path(self):
         for figure in struck():

@@ -30,8 +30,9 @@ GUARD = dict(
     head=(-4.0, 4.0, 0.0),
     left_foot=(LEFT[0], LEFT[1], 0.0, 8.0, 0.0), right_foot=(RIGHT[0], RIGHT[1], 0.0, -14.0, 0.0),
     knees=(0.15, 0.15),
-    grip=(-0.62, 1.62, 0.5), aim=norm((-0.06, 1.0, 0.16)), roll=(0.0, 0.0, -1.0), elbow=(-0.6, -0.8, -0.2),
-    hold=None, reach=(0.88, 1.62, 0.3), elbow_l=(0.6, -0.8, -0.3),
+    grip=(-0.62, 1.62, 0.5), aim=norm((-0.06, 1.0, 0.16)), roll=(0.0, 0.0, -1.0),
+    face=(1.0, 0.0, 0.0), twist=190.0, slant=0.0, elbow=(-0.35, -0.45, -0.8),
+    hold=None, reach=(0.88, 1.62, 0.3), grasp=10, twist_l=-70.0, slant_l=50.0, elbow_l=(0.52, 0.0, -0.86),
 )
 
 # Both hands on the staff, raised over the right shoulder, the bell behind and above: every
@@ -39,16 +40,18 @@ GUARD = dict(
 RAISED = dict(
     hips=(0.0, -0.16, -0.06), pelvis=(-4.0, -24.0, 0.0), spine=(-8.0, -6.0, 0.0), chest=(-10.0, -8.0, 0.0),
     head=(-8.0, 28.0, 0.0),
-    grip=(-0.3, 2.62, 0.2), aim=norm((-0.15, 0.55, -0.82)), roll=(0.0, 0.8, 0.6), elbow=(-0.8, 0.2, -0.5),
-    hold=0.3, reach=None, elbow_l=(0.8, 0.2, -0.4),
+    grip=(-0.3, 2.62, 0.2), aim=norm((-0.15, 0.55, -0.82)), roll=(0.0, 0.8, 0.6),
+    twist=205.0, slant=6.0, elbow=(-0.32, -0.72, 0.6),
+    hold=0.4, reach=(0.3, 2.2, 0.75), twist_l=-95.0, slant_l=46.0, elbow_l=(0.5, -0.51, 0.7),
 )
 
 # The blow landed: bent over, the bell on the ground in front of it.
 LANDED = dict(
     hips=(0.0, -0.42, 0.18), pelvis=(16.0, -6.0, 0.0), spine=(14.0, 0.0, 0.0), chest=(12.0, 0.0, 0.0),
     head=(-22.0, 6.0, 0.0),
-    grip=(-0.08, 1.5, 0.78), aim=norm((0.0, -0.65, 0.76)), roll=(0.0, 0.76, 0.65), elbow=(-0.8, -0.6, 0.0),
-    hold=0.18, elbow_l=(0.8, -0.6, 0.0),
+    grip=(-0.08, 1.5, 0.78), aim=norm((0.0, -0.65, 0.76)), roll=(0.0, 0.76, 0.65),
+    twist=242.0, slant=42.0, elbow=(-0.72, -0.29, -0.63),
+    hold=0.34, reach=(0.6, 1.0, 0.95), twist_l=-44.0, slant_l=70.0, elbow_l=(0.39, -0.87, -0.3),
 )
 
 # Kneeling on its right knee, the staff planted beside it and the head bowed: how it waits, and how
@@ -57,7 +60,8 @@ KNEELING = dict(
     hips=(0.0, -0.66, -0.2), pelvis=(8.0, -4.0, 0.0), spine=(10.0, 0.0, 0.0), chest=(10.0, 0.0, 0.0),
     head=(30.0, 0.0, 0.0),
     left_foot=(0.38, 0.5, 0.0, 6.0, 0.0), right_foot=(-0.36, -0.9, 0.28, -6.0, 60.0), knees=(0.1, 0.0),
-    grip=(-0.7, 1.1, 0.5), aim=norm((0.0, 1.0, 0.05)), roll=(0.0, 0.0, -1.0), elbow=(-0.8, -0.6, 0.0),
+    grip=(-0.7, 1.1, 0.5), aim=norm((0.0, 1.0, 0.05)), roll=(0.0, 0.0, -1.0),
+    face=(1.0, 0.0, 0.0), twist=187.0, slant=0.0, elbow=(-0.45, -0.4, -0.8),
     hold=None, reach=(0.5, 1.05, 0.55), elbow_l=(0.6, -0.4, 0.4),
 )
 
@@ -130,14 +134,17 @@ def slam():
     return Clip('slam', 'The bell raised over its shoulder with both hands and brought down on the ground before it.', 100, [
         at(0, GUARD),
         at(36, RAISED, ease='Smooth', **feet(0.0)),
-        at(44, RAISED, ease='Out', hips=(0.0, -0.1, -0.1), grip=(-0.4, 2.8, 0.1), aim=norm((-0.12, 0.45, -0.88))),
+        at(44, RAISED, ease='Out', hips=(0.0, -0.1, -0.1), grip=(-0.4, 2.8, 0.1), aim=norm((-0.12, 0.45, -0.88)),
+           twist=200.0, slant=0.0, elbow=(-0.27, 0.08, 0.96), twist_l=-101.0, slant_l=28.0, elbow_l=(0.38, -0.5, 0.78)),
         at(46, ease='In', dense=4, hips=(0.0, -0.18, 0.0), pelvis=(0.0, -12.0, 0.0), spine=(0.0, 0.0, 0.0),
            chest=(0.0, -2.0, 0.0), head=(-12.0, 14.0, 0.0), grip=(-0.3, 2.85, 0.5), aim=norm((-0.06, 1.0, 0.1)),
-           **foot('left_foot', 0.0, forward=0.25)),
+           twist=240.0, slant=60.0, elbow=(-0.69, -0.72, 0.07),
+           hold=0.34, twist_l=-89.0, slant_l=52.0, elbow_l=(0.58, -0.74, 0.36), **foot('left_foot', 0.0, forward=0.25)),
         at(50, LANDED, ease='In', **foot('left_foot', 0.0, forward=0.25)),
-        at(64, LANDED, hips=(0.0, -0.44, 0.18), head=(-26.0, 4.0, 0.0)),
+        at(64, LANDED, hips=(0.0, -0.44, 0.18), head=(-26.0, 4.0, 0.0),
+           twist=232.0, slant=36.0, elbow_l=(0.92, 0.0, -0.39)),
         at(100, GUARD, ease='Smooth', **foot('left_foot', 0.0, forward=0.25)),
-    ])
+    ], step=1)
 
 
 def sweep():
@@ -145,21 +152,26 @@ def sweep():
         at(0, GUARD),
         at(30, ease='Smooth', hips=(0.0, -0.24, -0.04), pelvis=(0.0, -40.0, 0.0), spine=(4.0, -10.0, 0.0),
            chest=(4.0, -22.0, 0.0), head=(-8.0, 54.0, 0.0), **foot('left_foot', 0.0, forward=0.1),
-           grip=(-0.72, 1.78, -0.22), aim=norm((-0.75, 0.2, -0.62)), roll=(0.0, 1.0, 0.0), elbow=(-0.6, -0.8, -0.4),
-           hold=-0.35, reach=None, elbow_l=(0.4, -1.0, 0.4)),
-        at(36, grip=(-0.74, 1.77, -0.26), aim=norm((-0.72, 0.18, -0.68))),
+           grip=(-0.72, 1.78, -0.22), aim=norm((-0.75, 0.2, -0.62)), roll=(0.0, 1.0, 0.0), face=(0.0, 1.0, 0.0),
+           twist=120.0, slant=10.0, elbow=(-0.04, -0.99, -0.14),
+           hold=-0.35, reach=None, twist_l=-126.0, slant_l=41.0, elbow_l=(0.75, -0.24, 0.62)),
+        at(36, grip=(-0.74, 1.77, -0.26), aim=norm((-0.72, 0.18, -0.68)), hold=None, reach=(0.75, 1.5, 0.3),
+           elbow_l=(0.5, -0.1, -0.86)),
         at(38, ease='In', dense=10, pelvis=(0.0, -24.0, 0.0), chest=(4.0, -12.0, 0.0), head=(-8.0, 34.0, 0.0),
-           grip=(-0.5, 1.78, 0.3), aim=norm((-0.85, -0.12, 0.5)), hold=None, reach=(0.9, 1.8, 0.0)),
+           grip=(-0.5, 1.78, 0.3), aim=norm((-0.85, -0.12, 0.5)),
+           slant=26.0, elbow=(-0.19, -0.95, -0.24), reach=(0.9, 1.8, 0.0)),
         at(41, pelvis=(0.0, -4.0, 0.0), chest=(4.0, 2.0, 0.0), head=(-8.0, 6.0, 0.0),
-           grip=(-0.3, 1.7, 0.56), aim=norm((-0.15, -0.18, 1.0))),
+           grip=(-0.3, 1.7, 0.56), aim=norm((-0.15, -0.18, 1.0)), twist=115.0, slant=46.0, elbow=(-0.5, -0.87, 0.02)),
         at(44, pelvis=(0.0, 16.0, 0.0), chest=(4.0, 16.0, 0.0), head=(-8.0, -20.0, 0.0),
-           grip=(0.06, 1.68, 0.56), aim=norm((0.7, -0.18, 0.7)), reach=(0.85, 1.85, -0.3)),
+           grip=(0.06, 1.68, 0.56), aim=norm((0.7, -0.18, 0.7)),
+           twist=134.0, slant=62.0, elbow=(-0.18, -0.95, 0.24), reach=(0.85, 1.85, -0.3)),
         at(46, ease='Out', pelvis=(0.0, 30.0, 0.0), chest=(4.0, 26.0, 0.0), head=(-8.0, -36.0, 0.0),
-           grip=(0.3, 1.64, 0.46), aim=norm((1.0, -0.14, 0.1))),
+           grip=(0.3, 1.64, 0.46), aim=norm((1.0, -0.14, 0.1)), twist=72.0, elbow=(-0.45, -0.66, 0.6)),
         at(60, pelvis=(0.0, 18.0, 0.0), chest=(4.0, 14.0, 0.0), head=(-8.0, -18.0, 0.0),
-           grip=(0.12, 1.7, 0.5), aim=norm((0.8, 0.1, 0.5)), hold=None, reach=(0.8, 1.7, 0.4)),
+           grip=(0.12, 1.7, 0.5), aim=norm((0.8, 0.1, 0.5)),
+           twist=145.0, slant=70.0, elbow=(-0.98, -0.16, 0.12), reach=(0.8, 1.7, 0.4)),
         at(86, GUARD, ease='Smooth', **foot('left_foot', 0.0, forward=0.1)),
-    ])
+    ], step=1)
 
 
 def stomp():
@@ -182,8 +194,9 @@ def charge():
     run = dict(
         hips=(0.0, -0.2, 0.2), pelvis=(18.0, -4.0, 0.0), spine=(8.0, 0.0, 0.0), chest=(6.0, 0.0, 0.0),
         head=(-24.0, 4.0, 0.0),
-        grip=(-0.15, 1.75, 0.95), aim=norm((0.05, 0.12, 1.0)), roll=(0.0, 1.0, 0.0), elbow=(-0.8, -0.6, -0.2),
-        hold=-0.05, reach=None, elbow_l=(0.8, -0.6, 0.0),
+        grip=(-0.15, 1.75, 0.95), aim=norm((0.05, 0.12, 1.0)), roll=(0.0, 1.0, 0.0),
+        twist=248.0, slant=42.0, elbow=(-0.2, -0.97, -0.13),
+        hold=0.34, reach=None, twist_l=-28.0, slant_l=45.0, elbow_l=(0.9, -0.31, -0.31),
     )
     keys = [
         at(0, GUARD),
@@ -201,7 +214,7 @@ def charge():
         keys.append(at(tick, run, ease='Linear', root=(0.0, root), hips=(0.0, -0.14 if i % 2 == 0 else -0.18, 0.22),
                        **foot(lead, 0.0, forward=root + 0.25), **foot(trail, 0.0, forward=root - 0.2, lift=0.35, pitch=-20.0)))
     keys += [
-        at(46, run, ease='Out', root=(0.0, end), hips=(0.0, -0.36, 0.1), pelvis=(10.0, -4.0, 0.0),
+        at(46, run, ease='Out', root=(0.0, end), hips=(0.0, -0.36, 0.1), pelvis=(10.0, -4.0, 0.0), elbow_l=(0.83, -0.44, -0.34),
            **foot('left_foot', 0.0, forward=end + 0.1), **foot('right_foot', 0.0, forward=end - 0.4)),
         at(86, GUARD, ease='Smooth', root=(0.0, end), **feet(0.0, forward=end)),
     ]
@@ -209,24 +222,38 @@ def charge():
 
 
 def slam_double():
-    second = dict(LANDED, grip=(0.12, 1.5, 0.76), aim=norm((0.25, -0.65, 0.72)), pelvis=(16.0, 10.0, 0.0))
+    second = dict(LANDED, grip=(0.12, 1.5, 0.76), aim=norm((0.25, -0.65, 0.72)), pelvis=(16.0, 10.0, 0.0),
+                  twist=231.0, slant=46.0, elbow=(-0.9, -0.3, -0.31),
+                  twist_l=-52.0, elbow_l=(0.12, -0.84, -0.53))
     return Clip('slam_double', 'The bell brought down twice: once before it, then raised again and down a step to its left.', 150, [
         at(0, GUARD),
         at(36, RAISED, ease='Smooth', **feet(0.0)),
-        at(44, RAISED, ease='Out', grip=(-0.4, 2.8, 0.1), aim=norm((-0.12, 0.45, -0.88))),
+        at(44, RAISED, ease='Out', grip=(-0.4, 2.8, 0.1), aim=norm((-0.12, 0.45, -0.88)),
+           twist=200.0, slant=0.0, elbow=(-0.27, 0.08, 0.96), twist_l=-101.0, slant_l=28.0, elbow_l=(0.38, -0.5, 0.78)),
         at(46, ease='In', dense=4, hips=(0.0, -0.18, 0.0), pelvis=(0.0, -12.0, 0.0), spine=(0.0, 0.0, 0.0),
-           chest=(0.0, -2.0, 0.0), head=(-12.0, 14.0, 0.0), grip=(-0.3, 2.85, 0.5), aim=norm((-0.06, 1.0, 0.1))),
+           chest=(0.0, -2.0, 0.0), head=(-12.0, 14.0, 0.0), grip=(-0.3, 2.85, 0.5), aim=norm((-0.06, 1.0, 0.1)),
+           twist=240.0, slant=60.0, elbow=(-0.69, -0.72, 0.07),
+           hold=0.34, twist_l=-89.0, slant_l=52.0, elbow_l=(0.58, -0.74, 0.36)),
         at(50, LANDED, ease='In'),
-        at(62, LANDED, hips=(0.0, -0.44, 0.18)),
-        at(88, RAISED, ease='Smooth', pelvis=(-4.0, -10.0, 0.0), **foot('left_foot', 0.0, forward=0.3)),
+        at(62, LANDED, hips=(0.0, -0.44, 0.18), twist=232.0, slant=36.0),
+        # The staff comes up before it: straight from the one hold to the other it would turn over in two ticks.
+        at(75, ease='In', path=False, hips=(0.0, -0.3, 0.06), pelvis=(6.0, -8.0, 0.0), spine=(3.0, -3.0, 0.0),
+           chest=(1.0, -4.0, 0.0), head=(-15.0, 17.0, 0.0), **foot('left_foot', 0.0, forward=0.15),
+           grip=(-0.2, 2.05, 0.65), aim=norm((-0.08, 0.8, 0.6)), roll=(0.0, 0.0, -1.0),
+           twist=260.0, slant=0.0, elbow=(-0.62, -0.42, -0.66),
+           hold=0.34, twist_l=-66.0, slant_l=53.0, elbow_l=(0.61, -0.78, 0.1)),
+        at(88, RAISED, ease='Out', pelvis=(-4.0, -10.0, 0.0), **foot('left_foot', 0.0, forward=0.3)),
         at(94, RAISED, ease='Out', pelvis=(-4.0, -6.0, 0.0), grip=(-0.36, 2.8, 0.1), aim=norm((-0.05, 0.45, -0.88)),
+           twist=214.0, slant=0.0, elbow=(-0.45, -0.15, 0.88),
            **foot('left_foot', 0.0, forward=0.3)),
         at(96, ease='In', dense=4, hips=(0.04, -0.18, 0.0), pelvis=(0.0, 4.0, 0.0), spine=(0.0, 0.0, 0.0),
-           chest=(0.0, 4.0, 0.0), head=(-12.0, 0.0, 0.0), grip=(-0.2, 2.85, 0.5), aim=norm((0.1, 1.0, 0.1)), hold=0.18),
+           chest=(0.0, 4.0, 0.0), head=(-12.0, 0.0, 0.0), grip=(-0.2, 2.85, 0.5), aim=norm((0.1, 1.0, 0.1)),
+           twist=270.0, slant=56.0, elbow=(-0.16, -0.89, 0.44),
+           hold=0.34, twist_l=-72.0, slant_l=34.0, elbow_l=(0.64, -0.74, 0.21)),
         at(100, second, ease='In', **foot('left_foot', 0.0, forward=0.3)),
-        at(114, second, hips=(0.0, -0.44, 0.18), **foot('left_foot', 0.0, forward=0.3)),
+        at(114, second, hips=(0.0, -0.44, 0.18), twist=221.0, slant=38.0, twist_l=-44.0, elbow_l=(0.74, 0.0, -0.68), **foot('left_foot', 0.0, forward=0.3)),
         at(150, GUARD, ease='Smooth', **foot('left_foot', 0.0, forward=0.3)),
-    ])
+    ], step=1)
 
 
 def leap():
@@ -234,19 +261,25 @@ def leap():
     return Clip('leap', 'A crouch, a leap of four and a half metres with the bell raised, and a landing that brings it down.', 106, [
         at(0, GUARD),
         at(30, RAISED, ease='Smooth', hips=(0.0, -0.46, -0.04), pelvis=(10.0, -18.0, 0.0), spine=(6.0, -6.0, 0.0),
-           chest=(4.0, -8.0, 0.0), head=(-20.0, 24.0, 0.0), knees=(0.25, 0.25), **feet(0.0)),
+           chest=(4.0, -8.0, 0.0), head=(-20.0, 24.0, 0.0), knees=(0.25, 0.25), **feet(0.0),
+           hold=None, reach=(0.75, 1.55, 1.1)),
         at(34, ease='Out', root=(0.0, 0.4), hips=(0.0, 0.0, 0.0), pelvis=(-4.0, -14.0, 0.0),
-           **foot('left_foot', 0.0, forward=0.1, lift=0.12, pitch=30.0), **foot('right_foot', 0.0, lift=0.16, pitch=40.0)),
+           **foot('left_foot', 0.0, forward=0.1, lift=0.12, pitch=30.0), **foot('right_foot', 0.0, lift=0.16, pitch=40.0),
+           twist=235.0, slant=0.0, elbow=(-0.72, -0.6, -0.15), reach=(0.75, 2.1, 1.0)),
         at(38, root=(0.0, 1.9), hips=(0.0, 0.7, 0.0), **foot('left_foot', 0.0, forward=2.2, lift=0.95),
-           **foot('right_foot', 0.0, forward=1.7, lift=0.85, pitch=10.0), grip=(-0.36, 2.9, 0.1)),
+           **foot('right_foot', 0.0, forward=1.7, lift=0.85, pitch=10.0), grip=(-0.36, 2.9, 0.1),
+           twist=224.0, elbow=(-0.12, -0.93, 0.35), reach=(0.2, 3.1, 0.95)),
         at(40, ease='In', root=(0.0, 3.0), hips=(0.0, 0.55, 0.0), **foot('left_foot', 0.0, forward=3.3, lift=0.75),
            **foot('right_foot', 0.0, forward=2.8, lift=0.7), grip=(-0.3, 2.95, 0.4), aim=norm((-0.06, 1.0, 0.1)),
+           twist=227.0, slant=33.0, elbow=(-0.62, -0.7, 0.36),
+           hold=0.34, twist_l=-89.0, slant_l=52.0, elbow_l=(0.58, -0.74, 0.36),
            pelvis=(0.0, -12.0, 0.0), spine=(0.0, 0.0, 0.0), chest=(0.0, -2.0, 0.0), head=(-12.0, 14.0, 0.0)),
         at(43, LANDED, ease='In', dense=4, root=(0.0, end), hips=(0.0, -0.5, 0.2), knees=(0.25, 0.25),
-           **feet(0.0, forward=end)),
-        at(60, LANDED, root=(0.0, end), hips=(0.0, -0.48, 0.18), **feet(0.0, forward=end)),
+           twist=240.0, slant=40.0, elbow=(-0.83, -0.23, -0.5), **feet(0.0, forward=end)),
+        at(60, LANDED, twist=238.0, slant=46.0, elbow=(-0.77, -0.38, -0.51), elbow_l=(0.92, 0.0, -0.39),
+           root=(0.0, end), hips=(0.0, -0.48, 0.18), **feet(0.0, forward=end)),
         at(106, GUARD, ease='Smooth', root=(0.0, end), **feet(0.0, forward=end)),
-    ])
+    ], step=1)
 
 
 def phase_shift():
@@ -255,10 +288,14 @@ def phase_shift():
         at(20, GUARD, ease='Out', hips=(0.0, -0.3, -0.02), spine=(10.0, 0.0, 0.0), chest=(10.0, 0.0, 0.0), head=(24.0, 0.0, 0.0)),
         at(66, ease='Smooth', hips=(0.0, -0.06, -0.06), pelvis=(-4.0, 0.0, 0.0), spine=(-6.0, 0.0, 0.0),
            chest=(-8.0, 0.0, 0.0), head=(-26.0, 0.0, 0.0), grip=(-0.1, 2.72, -0.05), aim=norm((0.05, 1.0, 0.06)),
-           roll=(0.0, 0.0, -1.0), elbow=(-0.8, 0.2, -0.4), hold=0.14, reach=None, elbow_l=(0.8, 0.2, -0.4)),
-        at(90, hips=(0.0, -0.07, -0.06), head=(-30.0, 0.0, 0.0), grip=(-0.1, 2.76, -0.05)),
+           roll=(0.0, 0.0, -1.0), twist=259.0, slant=18.0, elbow=(0.37, -0.26, 0.89),
+           hold=0.44, reach=None, twist_l=-113.0, slant_l=28.0, elbow_l=(-0.22, -0.81, 0.55)),
+        at(90, hips=(0.0, -0.07, -0.06), head=(-30.0, 0.0, 0.0), grip=(-0.1, 2.76, -0.05), slant=26.0, elbow=(0.44, -0.09, 0.89),
+           twist_l=-97.0, slant_l=52.0, elbow_l=(0.03, -0.78, 0.62)),
         at(98, ease='In', dense=6, hips=(0.0, -0.4, 0.12), pelvis=(14.0, 0.0, 0.0), spine=(10.0, 0.0, 0.0),
-           chest=(8.0, 0.0, 0.0), head=(-18.0, 0.0, 0.0), grip=(-0.15, 1.55, 0.7), aim=norm((0.0, 1.0, 0.1))),
+           chest=(8.0, 0.0, 0.0), head=(-18.0, 0.0, 0.0), grip=(-0.15, 1.55, 0.7), aim=norm((0.0, 1.0, 0.1)),
+           twist=331.0, slant=0.0, elbow=(-0.18, -0.8, 0.57),
+           twist_l=-109.0, slant_l=2.0, elbow_l=(0.99, -0.03, -0.12)),
         at(116, hips=(0.0, -0.42, 0.12)),
         at(150, GUARD, ease='Smooth'),
     ])

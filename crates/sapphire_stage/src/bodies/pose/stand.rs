@@ -2,7 +2,7 @@
 //! Its springs run every call, at settings of its own, since its camera is close and no view shares them out.
 
 use sapphire_anim::{ArchivedClip, ClearanceSchedule, ClearanceSearch, SpringEntry, SpringQuality, Substeps};
-use sapphire_math::{Affine3A, Mat4, Vec3};
+use sapphire_math::{Mat4, Vec3};
 
 use crate::bodies::clip::ClipPlayer;
 use crate::bodies::drawn::Drawn;
@@ -77,14 +77,14 @@ impl ClipPlayer {
         }
         let input = FinishInput {
             pose: PoseChange::Joints,
-            springs_root: Affine3A::from_mat4(world_from_model),
+            travel: Vec3::ZERO,
             springs_ticks: ticks,
             springs_run: true,
             wind,
-            floor: None,
+            on_ground: false,
             torso_contact: false,
         };
-        finish(self.body(), drawn, &input);
+        finish(self.body(), drawn, &world_from_model, &input);
     }
 }
 

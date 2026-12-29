@@ -5,7 +5,7 @@
 
 use sapphire_anim::{CombatInput, FaceLayer, GraphInput, graph_foot_contact};
 use sapphire_ecs::prelude::*;
-use sapphire_math::{Affine3A, Mat4, Vec3};
+use sapphire_math::{Mat4, Vec3};
 use sapphire_ragdoll::RagdollQuality;
 use sapphire_time::Stopwatch;
 
@@ -100,8 +100,8 @@ pub struct GraphEvaluation<'a> {
     input: GraphInput,
     /// Where it's drawn, and stands as the ground sees it.
     root: Mat4,
-    /// Where it is as its springs feel it: its root, but on a treadmill ([`Self::on_treadmill`]).
-    world_from_model: Affine3A,
+    /// How far it has run on a treadmill ([`Self::on_treadmill`]).
+    travel: Vec3,
     springs: SpringTurn,
     /// Its ragdoll, for a character that can fall as one (M6 A11, [`Self::with_ragdoll`]), and how it steps.
     ragdoll: Option<&'a mut RagdollDriver>,
@@ -118,7 +118,7 @@ impl<'a> GraphEvaluation<'a> {
             drawn,
             input,
             root: listed.root,
-            world_from_model: Affine3A::from_mat4(listed.root),
+            travel: Vec3::ZERO,
             springs: SpringTurn::REST,
             ragdoll: None,
             ragdoll_quality: RagdollQuality::DESKTOP_HIGH,
@@ -135,8 +135,7 @@ impl<'a> GraphEvaluation<'a> {
     /// This frame, `travel` run on a treadmill: drawn in place, with its springs feeling the distance.
     #[must_use]
     pub(crate) fn on_treadmill(self, travel: Vec3) -> Self {
-        let world_from_model = Affine3A::from_translation(travel) * self.world_from_model;
-        Self { world_from_model, ..self }
+        Self { travel, ..self }
     }
 
     /// This frame, with the character's ragdoll stepped at `quality` (M6 A11): a drop asked for, holding its
@@ -162,8 +161,7 @@ impl<'a> GraphEvaluation<'a> {
     /// nothing.
     pub fn run(&mut self, clips: &ClipTable<'_>) {
         let input = self.pose(clips);
-        let done = finish(self.driver.body(), &mut self.drawn, &input);
-        (self.outcome.springs, self.outcome.spring_time) = (done.springs, done.spring_time);
+        self.outcome.finished(finish(self.driver.body(), &mut self.drawn, &self.root, &input));
     }
 
     /// Evaluates the graph, or steps the ragdoll that holds the pose instead, and says what the frame is
@@ -221,11 +219,11 @@ impl<'a> GraphEvaluation<'a> {
         let grounded = self.input.locomotion.grounded;
         FinishInput {
             pose,
-            springs_root: self.world_from_model,
+            travel: self.travel,
             springs_ticks: self.input.ticks,
             springs_run: self.springs.run,
             wind: self.springs.wind,
-            floor: (self.springs.floor && grounded).then_some(self.root),
+            on_ground: self.springs.floor && grounded,
             torso_contact: grounded,
         }
     }

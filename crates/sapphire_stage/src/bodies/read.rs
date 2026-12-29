@@ -11,6 +11,7 @@ use sapphire_math::Mat4;
 use sapphire_ragdoll::RagdollWork;
 
 use super::clip::ClipPlayer;
+use super::finish::FinishWork;
 use super::graph::GraphDriver;
 use super::list::List;
 use crate::extract::RenderTransform;
@@ -20,6 +21,9 @@ use crate::extract::RenderTransform;
 pub struct Outcome {
     /// Whether its source moved its pose.
     pub evaluated: bool,
+    /// Whether anything did: its source, its ragdoll, or whatever came between its pose and its finish. What's held
+    /// by a joint follows this.
+    pub moved: bool,
     pub springs: SpringWork,
     pub spring_time: Duration,
     pub ragdoll: RagdollWork,
@@ -30,6 +34,11 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// Adds what finishing it did.
+    pub(super) fn finished(&mut self, done: FinishWork) {
+        (self.moved, self.springs, self.spring_time) = (done.moved, done.springs, done.spring_time);
+    }
+
     /// Counts its springs and its ragdoll into `stats`.
     pub fn count_in(&self, stats: &mut AnimStats) {
         stats.count_springs(self.springs, self.spring_time);

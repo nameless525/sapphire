@@ -11,7 +11,9 @@ use sapphire_time::Stopwatch;
 use super::{Scene, look_dev_key};
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::AnimPace;
-use crate::bodies::{ClipEvaluation, Drawn, Finished, GraphDriver, GraphEvaluation, List, Listed, Posing};
+use crate::bodies::{
+    ClipEvaluation, ClipPlayer, Drawn, Finished, GraphDriver, GraphEvaluation, List, Listed, Posing,
+};
 use crate::ik::IkControls;
 use crate::ragdolls::{PoweredReaction, ragdoll_quality};
 
@@ -149,7 +151,15 @@ impl Scene {
             }
         }
         for clip in &self.own.clips {
-            frame.outcome(clip.entity).count_in(stats);
+            let did = frame.outcome(clip.entity);
+            did.count_in(stats);
+            if did.evaluated
+                && let Some(player) = world.get::<ClipPlayer>(clip.entity)
+            {
+                stats.evaluated += 1;
+                stats.joints += player.joint_count() as u32;
+                stats.ik += u32::from(player.has_ik());
+            }
         }
         self.anim_stats = *stats;
     }
@@ -273,7 +283,6 @@ impl Scene {
         profiling::scope!("animate");
         let mut view = self.spring_view();
         let key = look_dev_key(&mut view, self.spring_turns);
-        let stats = &mut self.own.stats;
         let world = self.ecs.world_mut();
         for &ClipFrame { entity, position, ticks, stood } in &self.own.clips {
             let Some(&listed) = everyone.of(entity) else { continue };
@@ -291,12 +300,6 @@ impl Scene {
                 || player.springs_due(ticks, &stood, &springs);
             if !due {
                 continue;
-            }
-            // What the clip poses: nothing while a ragdoll holds the pose.
-            if position.is_some() && !player.ragdoll_holds() {
-                stats.evaluated += 1;
-                stats.joints += player.joint_count() as u32;
-                stats.ik += u32::from(player.has_ik());
             }
             let ragdolls = (ragdoll_quality(self.tier), &mut self.ragdoll_slots);
             let drawn = Drawn::new(render, figure, rig);

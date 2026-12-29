@@ -579,14 +579,17 @@ fn a_clip_is_posed_at_the_pace_on_the_list() {
             scene.world().get::<RenderPose>(scene.character).expect("drawn").clone(),
             stats.evaluated,
             stats.springs,
+            scene.finished().is_some_and(|frame| frame.paced(scene.character)),
         )
     };
     let held = Some(AnimPace::Hold { off_screen: false });
     let (before, ..) = frame(10, None);
-    let (during, evaluated, springs) = frame(10, held);
-    assert!(during == before && (evaluated, springs) == (0, 0));
-    let (after, evaluated, _) = frame(0, None);
+    let (during, evaluated, springs, paced) = frame(10, held);
+    assert!(during == before && (evaluated, springs, paced) == (0, 0, false));
+    let (after, evaluated, ..) = frame(0, None);
     assert!(after != before && evaluated == 1, "let go on a clock that stands still");
+    let (_, evaluated, _, paced) = frame(0, None);
+    assert_eq!((evaluated, paced), (0, true), "one with nothing to do isn't held");
 }
 
 /// A show says where it stands the stage's own character, which the stage has listed for its clip. The clip keeps its

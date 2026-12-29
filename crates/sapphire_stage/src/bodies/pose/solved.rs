@@ -5,7 +5,7 @@
 use sapphire_anim::graph::BodyReadSpan;
 use sapphire_anim::{BodySample, ClipSource, FaceLayer};
 use sapphire_gameplay::{ActorId, Simulation};
-use sapphire_math::{Affine3A, Mat4};
+use sapphire_math::{Mat4, Vec3};
 use sapphire_time::SUBTICKS_PER_TICK;
 
 use crate::anim_graph::ClipTable;
@@ -159,7 +159,6 @@ impl FixedBodyRenderer {
         listed: &Listed,
         springs: SpringTurn,
     ) -> Outcome {
-        let root = listed.root;
         assert!(self.ready, "presenting requires a body read");
         driver.grounded = self.sample.grounded();
         let span = self.sample.span().expect("read a stamped body");
@@ -194,26 +193,22 @@ impl FixedBodyRenderer {
         let grounded = self.sample.grounded();
         let input = FinishInput {
             pose: if pose_moved { PoseChange::Whole } else { PoseChange::None },
-            springs_root: Affine3A::from_mat4(root),
+            travel: Vec3::ZERO,
             springs_ticks: ticks,
             springs_run: springs.run,
             // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
             wind: springs.wind,
-            floor: (springs.floor && grounded).then_some(root),
+            on_ground: springs.floor && grounded,
             torso_contact: grounded,
         };
-        let done = finish(driver.body(), drawn, &input);
+        let mut outcome = Outcome { evaluated: pose_moved, ..Outcome::default() };
+        outcome.finished(finish(driver.body(), drawn, &listed.root, &input));
         assert!(
             self.sample.protected_matches_with_morph(driver.player.pose(), self.cosmetic_morph),
             "cosmetics changed the authoritative contact body"
         );
         driver.posed = true;
-        Outcome {
-            evaluated: pose_moved,
-            springs: done.springs,
-            spring_time: done.spring_time,
-            ..Outcome::default()
-        }
+        outcome
     }
 }
 

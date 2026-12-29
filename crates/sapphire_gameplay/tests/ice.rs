@@ -49,10 +49,10 @@ fn colliders() -> AlignedVec {
     document.cook().expect("cooks").to_cooked().expect("writes")
 }
 
-/// The zone, whose one spawner stands on the shore by the frozen lake, south to north: a frozen lake (`rink`) from the shore to x = 20 with open water (`open`) past it, a
+/// The zone, south to north: a frozen lake (`rink`) from the shore to x = 20 with open water (`open`) past it, a
 /// liquid lake (`pool`), a frozen river (`glacier`) falling east from the shore, bending north-east at x = 14, a
 /// liquid river (`stream`), and a level frozen river (`hairpin`) turning back 135° at x = 16. With `frozen` false,
-/// every body is liquid, for a zone with no ice.
+/// every body is liquid, for a zone with no ice. Its one spawner stands on the shore by the frozen lake.
 fn zone(frozen: bool) -> AlignedVec {
     let ice = if frozen { ", surface: Frozen" } else { "" };
     let text = format!(

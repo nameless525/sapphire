@@ -505,6 +505,7 @@ impl Simulation {
     /// gravity, and its new jump speed waits for its next jump. A new capsule stands on the same feet.
     /// Only a gravity too light for what someone's carrying cuts it ([`ResolvedProfile::carried`]).
     pub fn replace_move_set(&mut self, id: MoveSetId, set: MoveSet) -> Option<u32> {
+        let _floats = DefaultFloats::hold();
         let world = self.ecs.world_mut();
         let moved_by = world.resource::<MoveLibrary>().movement(id).copied();
         let in_use: Vec<u32> = world

@@ -293,7 +293,8 @@ impl FightWorld {
 impl FightWorld {
     /// Loads the world and cast into a new simulation, then applies starting overrides.
     /// The setup callback must leave the cast and party in place at tick zero. Navigation
-    /// belongs to a zone. Custom systems and resources must manage their own reset state.
+    /// belongs to a zone, and scripts to a simulation that never restarts, since nothing here starts
+    /// them over. Custom systems and resources must manage their own reset state.
     pub fn start(
         config: SimConfig,
         fight: FightSetup<'_>,
@@ -316,6 +317,11 @@ impl FightWorld {
         if simulation.navigation().is_some() && simulation.current_zone().is_none() {
             return Err(ScenarioError::RuntimeProfiles(
                 "a resettable fight requires navigation to belong to a zone".into(),
+            ));
+        }
+        if simulation.scripts().is_some() {
+            return Err(ScenarioError::RuntimeProfiles(
+                "a resettable fight can't have scripts, which a restart would leave as they were".into(),
             ));
         }
         let initial_party = *simulation.party();

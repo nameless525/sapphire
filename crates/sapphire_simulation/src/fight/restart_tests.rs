@@ -142,7 +142,7 @@ const TABLE: &[Row] = &[
     kept::<LockCandidates>("a step's working room, emptied before each use"),
     kept::<Crowd>("a step's working room, emptied before each use"),
     kept::<crate::ScriptWorld>(
-        "nothing starts scripts over, and no fight that restarts has any: the test's gets them after",
+        "nothing starts scripts over, so `FightWorld::start` refuses them: the test's fight gets them after",
     ),
     kept::<crate::script::ScriptEdits>("only read as a fight is set up"),
 ];

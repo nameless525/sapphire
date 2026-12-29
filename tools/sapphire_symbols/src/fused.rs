@@ -538,18 +538,27 @@ impl<'a> Listing<'a> {
         if self.instructions == 0 && line.contains(":\tfile format ") {
             return Ok(());
         }
-        // Then a section's name or a function's. Only an instruction is indented, or has an address alone before its
-        // colon and nothing but blanks from there to its tab.
-        let instruction = line.split_once(':').and_then(|(address, text)| {
-            let address = address.trim_start_matches(' ');
-            let blank = text.split_once('\t')?.0.chars().all(|c| c == ' ');
-            let hex = address.chars().all(|c| c.is_ascii_hexdigit());
-            Some((u64::from_str_radix(address, 16).ok().filter(|_| hex && blank)?, text))
-        });
-        let Some((address, text)) = instruction else {
-            ensure!(!line.starts_with(' ') && line != "...", "can't read the disassembly's {line:?}");
-            return Ok(());
+        let hex = |text: &str| {
+            let digits = text.chars().all(|c| c.is_ascii_hexdigit());
+            digits.then(|| u64::from_str_radix(text, 16).ok()).flatten()
         };
+        // Then nothing, a section's name or a function's, which hold no instruction.
+        let named = || {
+            let (address, name) = line.split_once(' ')?;
+            hex(address).filter(|_| name.starts_with('<') && name.ends_with(">:"))
+        };
+        let section = line.starts_with("Disassembly of section ") && line.ends_with(':');
+        if line.is_empty() || section || named().is_some() {
+            return Ok(());
+        }
+        // An instruction has its address alone before its colon, and nothing but blanks from there to its tab. A line
+        // that's none of these may be a damaged one: on x86-64 no gap need show what it held.
+        let instruction = line.split_once(':').and_then(|(address, text)| {
+            let blank = text.split_once('\t')?.0.chars().all(|c| c == ' ');
+            Some((hex(address.trim_start_matches(' ')).filter(|_| blank)?, text))
+        });
+        let (address, text) =
+            instruction.with_context(|| format!("can't read the disassembly's {line:?}"))?;
         self.step(address)?;
         self.instructions += 1;
         match opcode(text) {
@@ -1099,6 +1108,49 @@ mod tests {
         for text in ["C:\\image:\tfile format coff-x86-64", " c:\\image:\tfile format coff-x86-64"] {
             let lines = ["1000:\tnop", text, "1008:\tret"];
             assert!(list(&code("arm64", &[(0x1000, 0x100c)]), &lines).is_err(), "{text:?}");
+        }
+    }
+
+    /// x86-64's instructions have no one length, so no gap need show that a line was passed over.
+    #[test]
+    fn a_line_of_no_known_kind_is_refused() {
+        let code = code("x86_64", &[(0x1000, 0x1008)]);
+        let whole = [
+            "",
+            "image:\tfile format coff-x86-64",
+            "",
+            "Disassembly of section .text:",
+            "",
+            "0000000000001000 <.text>:",
+            "1000:     \tnop",
+            "1001:     \tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "                                # xmm0 = (xmm2 * xmm1) + xmm0",
+            "",
+            "0000000000001006 <a::b<c: d>>:",
+            "1006:     \tnop",
+            "1007:     \tretq",
+        ];
+        assert_eq!(list(&code, &whole).unwrap(), (vec![(0x1001, "vfmadd231ss".to_owned())], vec![]));
+        for damaged in [
+            "1001:",
+            "1001",
+            "1001:     vfmadd231ss",
+            "1001\tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "10g1:     \tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "+1001:     \tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            ":     \tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "\tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "0000000000001000 <.text>",
+            "0000000000001000 .text:",
+            "main <.text>:",
+            "Disassembly of section .te",
+            "C:\\image:\tfile format coff-x86-64",
+            "...",
+        ] {
+            let mut lines = whole;
+            lines[7] = damaged;
+            let error = list(&code, &lines).unwrap_err().to_string();
+            assert!(error.contains(&format!("{damaged:?}")), "{damaged:?}: {error}");
         }
     }
 

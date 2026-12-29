@@ -16,6 +16,7 @@ use super::{
 };
 use super::{climb, glide, horizontal, swim, tires};
 use crate::movement::ActorTransform;
+use crate::props::{Met, STANDS, prop_of};
 
 /// Moves one tick may make, each after turning along what the last one hit.
 const MAX_SLIDES: usize = 4;
@@ -49,9 +50,9 @@ const RISING: f32 = 0.01;
 /// Dividing by a surface's upward part stops meaning anything below this.
 const MIN_UPWARD: f32 = 0.05;
 
-/// What a ray for ground can stop on: other characters aren't ground.
+/// What a ray for ground can stop on: other characters aren't ground, and a heavy prop is.
 fn ground_filter() -> QueryFilter {
-    QueryFilter::new(Group::World | Group::CharacterBlocker)
+    QueryFilter::new(Group::World | Group::CharacterBlocker | STANDS)
 }
 
 /// Runs one character for one tick of its owner's clock. A body that isn't in `world`, or isn't a
@@ -83,7 +84,16 @@ pub fn step_controller(
     input: &ControllerInput,
     delta: SimDuration,
 ) -> Result<(), WorldError> {
-    step_counting(world, body, transform, state, profile, input, delta, &mut StepContext::default())
+    step_counting(
+        world,
+        body,
+        transform,
+        state,
+        profile,
+        input,
+        delta,
+        &mut StepContext { world_pace: 1.0, ..StepContext::default() },
+    )
 }
 
 /// The ECS can sample the zone at the actual release point of a climb. Standalone
@@ -94,6 +104,22 @@ pub(super) struct StepContext<'a> {
     pub rays: std::cell::Cell<u32>,
     pub casts: u32,
     pub legacy: bool,
+    /// How long the world's clock went on for in this tick, over how long the character's own did. Props move by the
+    /// first.
+    pub world_pace: f32,
+    /// What it did to props, for the caller to carry out.
+    pub props: PropsMet,
+}
+
+/// What a tick has to say to the props of the world, all of it nothing for a character that didn't move of itself.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PropsMet {
+    /// The heavy ones it ran into, each once.
+    pub met: [Option<Met>; MAX_SLIDES],
+    /// The velocity it ran into them with, level.
+    pub wanted: Vec3,
+    /// What's left of its velocity after its move, without what stopped it.
+    pub left: Vec3,
 }
 
 #[allow(clippy::too_many_arguments, reason = "step_controller's, and the zone queries")]
@@ -157,7 +183,7 @@ pub(super) fn step_counting(
     if delta != SimDuration::ZERO
         && let Some(water) = in_water(state, profile, world, body, &input, delta, context.legacy)?
     {
-        return swim_tick(world, body, transform, state, profile, &input, &water, delta, context.legacy);
+        return swim_tick(world, body, transform, state, profile, &input, &water, delta, context);
     }
     let mut gliding = state.traversal == TraversalMode::Gliding && state.mode == GroundMode::Airborne;
     if gliding && (!input.drive.locomotion || tires(state, profile, delta)) {
@@ -173,8 +199,9 @@ pub(super) fn step_counting(
     let stick = if drive.locomotion && input.stick.is_finite() { input.stick } else { Vec2::ZERO };
     let want = profile.target_velocity(stick.clamp_length_max(1.0));
     let start = pose.position;
-    let mut tick =
-        Tick { world, body, profile, legacy: context.legacy, center: start, rotation: pose.rotation };
+    let world_pace = context.world_pace;
+    let legacy = context.legacy;
+    let mut tick = Tick { world, body, profile, legacy, world_pace, center: start, rotation: pose.rotation };
 
     let request = input.jump || waited;
     let jump = release_jump(state, request, just_landed, drive, want, delta);
@@ -244,6 +271,8 @@ pub(super) fn step_counting(
     }
     if state.events.ledge_held {
         state.ground_normal = starting_normal;
+    } else if dt > 0.0 {
+        context.props = props_met(state, &met, aimed, want, root / dt);
     }
     if gliding && state.mode != GroundMode::Airborne {
         // Down on the ground, or on a slope too steep to stand on: the glide is over.
@@ -307,7 +336,8 @@ fn in_water(
         && water.surface_y - feet <= line + SETTLE
         && water.depth.is_some_and(|depth| depth <= line + bank)
     {
-        let tick = Tick { world, body, profile, legacy, center: pose.position, rotation: pose.rotation };
+        let (center, rotation) = (pose.position, pose.rotation);
+        let tick = Tick { world, body, profile, legacy, world_pace: 1.0, center, rotation };
         let support = match tick.footing(0.0, 0.0)? {
             Footing::Ground { normal, .. } => Some(normal),
             // Where the bed bends up to a bank, the line holds her over the bed under her axis, her side on the bank.
@@ -353,8 +383,9 @@ fn swim_tick(
     input: &ControllerInput,
     water: &WaterSample,
     delta: SimDuration,
-    legacy: bool,
+    context: &mut StepContext<'_>,
 ) -> Result<(), WorldError> {
+    let legacy = context.legacy;
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
     let dt = delta.as_secs_f32();
     let moved = !input.drive.locomotion;
@@ -371,8 +402,10 @@ fn swim_tick(
         state.velocity = Vec3::new(0.0, state.velocity.y, 0.0);
         motion = Vec3::new(table.x, motion.y, table.z);
     }
-    let mut tick = Tick { world, body, profile, legacy, center: pose.position, rotation: pose.rotation };
-    tick.slide(state, motion, false)?;
+    let (center, rotation) = (pose.position, pose.rotation);
+    let mut tick = Tick { world, body, profile, legacy, world_pace: context.world_pace, center, rotation };
+    let met = tick.slide(state, motion, false)?;
+    context.props = props_met(state, &met, motion / dt, Vec3::ZERO, Vec3::ZERO);
     // A push into a slope is turned up it, no faster than the tick rises: near the line, that leaves the whole
     // tick pressed into the bank. The water lifts her past it all the same.
     let short = motion.y - (tick.center.y - pose.position.y);
@@ -564,8 +597,27 @@ pub(super) fn sweep(
     }
 }
 
+/// What a move said of the props: `aimed` was its velocity before it met anything, `want` the stick's, and `root` a
+/// move's own.
+fn props_met(state: &ControllerState, met: &Planes, aimed: Vec3, want: Vec3, root: Vec3) -> PropsMet {
+    // A runner stopped by a crate has only what one tick adds to its velocity, and still means to run.
+    let means = if state.mode == GroundMode::Grounded && want != Vec3::ZERO { want } else { flat(aimed) };
+    let mut left = aimed + root;
+    let mut planes = Planes::default();
+    for &normal in &met.normals[..met.len] {
+        left = planes.clip(left, normal);
+    }
+    if state.mode == GroundMode::Grounded {
+        let level = flat(left);
+        left = along_ground(level, level.length(), state.ground_normal);
+    }
+    PropsMet { met: met.props, wanted: means + flat(root), left }
+}
+
 struct Tick<'a> {
     legacy: bool,
+    /// See [`StepContext::world_pace`].
+    world_pace: f32,
     world: &'a mut PhysicsWorld,
     body: BodyId,
     profile: &'a ResolvedProfile,
@@ -585,6 +637,8 @@ impl Tick<'_> {
     /// would carry a character up any slope it meets. A move with no motion still resolves any
     /// overlap (a spawn inside a wall), so only a character standing on the ground skips it.
     ///
+    /// A walker stopped by a heavy prop that gives way keeps the prop's own velocity, and walks behind it.
+    ///
     /// Returns the surfaces it met, after the ground it walked on.
     fn slide(
         &mut self,
@@ -603,6 +657,8 @@ impl Tick<'_> {
         // A walker's velocity is horizontal, so its surfaces don't include the ground.
         let mut velocity_planes = Planes::default();
         let mut stepped = false;
+        let aimed = state.velocity;
+        let mut props = [None; MAX_SLIDES];
 
         for _ in 0..MAX_SLIDES {
             let outcome = sweep(self.world, self.body, motion, self.profile, self.legacy)?;
@@ -618,7 +674,10 @@ impl Tick<'_> {
                 state.velocity =
                     no_lift(velocity_planes.clip(state.velocity, hit.normal), state.velocity, RISING);
                 motion = no_lift(planes.clip(motion, hit.normal), motion, SETTLE);
-            } else if is_static(hit.target) && self.profile.walkable(hit.normal) {
+                if !self.profile.walkable(hit.normal) {
+                    note_prop(&mut props, &hit);
+                }
+            } else if is_solid(hit.target) && self.profile.walkable(hit.normal) {
                 state.ground_normal = hit.normal;
                 planes = Planes::default();
                 planes.push(hit.normal);
@@ -633,12 +692,26 @@ impl Tick<'_> {
                 let wall = horizontal(hit.normal).unwrap_or(hit.normal);
                 state.velocity = flat(velocity_planes.clip(state.velocity, wall));
                 motion = planes.clip(motion, if hit.normal.y > 0.0 { wall } else { hit.normal });
+                note_prop(&mut props, &hit);
             }
             if motion.length_squared() < MIN_MOTION * MIN_MOTION {
                 break;
             }
         }
+        if walking && let Some(met) = props[0] {
+            state.velocity += self.follows(&met, aimed);
+        }
+        planes.props = props;
         Ok(planes)
+    }
+
+    /// The part of `aimed` that goes into a prop and that the prop gives way to. For a turned crate pushed along a wall that's
+    /// along the crate's normal, while the runner goes along the wall.
+    fn follows(&self, met: &Met, aimed: Vec3) -> Vec3 {
+        let Some(prop) = self.world.rigid_body(met.prop) else { return Vec3::ZERO };
+        let into = -met.normal;
+        let gives = prop.state.velocity.dot(into) * self.world_pace;
+        flat(into * gives.min(aimed.dot(into)).max(0.0))
     }
 
     /// Tries to take the step in front of a walker: room overhead, room over the step, then ground to
@@ -655,7 +728,7 @@ impl Tick<'_> {
         motion: Vec3,
     ) -> Result<bool, WorldError> {
         let p = self.profile.authored();
-        if !is_static(hit.target) {
+        if !is_solid(hit.target) {
             return Ok(false);
         }
         let Some(into) = horizontal(-hit.normal) else { return Ok(false) };
@@ -684,7 +757,7 @@ impl Tick<'_> {
         let Some(top) = self.world.cast_body(self.body, over, Vec3::NEG_Y, rise + 2.0 * p.skin)? else {
             return Ok(false);
         };
-        if !is_static(top.target) || top.started_overlapping {
+        if !is_solid(top.target) || top.started_overlapping {
             return Ok(false);
         }
         // What the axis stands over, which isn't always what the capsule touches first: a stair's
@@ -714,7 +787,7 @@ impl Tick<'_> {
     fn touching(&self) -> Result<Option<Vec3>, WorldError> {
         let reach = TOUCHING_SKINS * self.profile.authored().skin;
         let hit = self.world.cast_body(self.body, Vec3::ZERO, Vec3::NEG_Y, reach)?;
-        Ok(hit.filter(|hit| is_static(hit.target) && self.profile.walkable(hit.normal)).map(|hit| hit.normal))
+        Ok(hit.filter(|hit| is_solid(hit.target) && self.profile.walkable(hit.normal)).map(|hit| hit.normal))
     }
 
     /// What's under the feet now, within `snap` of where they'd rest, plus what `travelled` metres
@@ -735,7 +808,7 @@ impl Tick<'_> {
         let Some(hit) = self.world.cast_body(self.body, Vec3::ZERO, Vec3::NEG_Y, cast)? else {
             return Ok(Footing::Nothing);
         };
-        if !is_static(hit.target) {
+        if !is_solid(hit.target) {
             return Ok(Footing::Steep { normal: hit.normal });
         }
         let drop = hit.distance - p.skin / hit.normal.y.max(MIN_UPWARD);
@@ -974,6 +1047,8 @@ enum Footing {
 struct Planes {
     normals: [Vec3; MAX_SLIDES + 1],
     len: usize,
+    /// The heavy props among them, each once.
+    props: [Option<Met>; MAX_SLIDES],
 }
 
 impl Planes {
@@ -1076,8 +1151,17 @@ fn no_lift(turned: Vec3, before: Vec3, rounding: f32) -> Vec3 {
     if turned.y > most + rounding { Vec3::new(turned.x, most, turned.z) } else { turned }
 }
 
-fn is_static(target: HitTarget) -> bool {
-    matches!(target, HitTarget::Static(_))
+/// What a character may stand on, of what stops it: scenery and heavy props. Not another character.
+fn is_solid(target: HitTarget) -> bool {
+    matches!(target, HitTarget::Static(_)) || prop_of(target).is_some()
+}
+
+/// Notes a heavy prop a move ran into the side of, once.
+fn note_prop(props: &mut [Option<Met>; MAX_SLIDES], hit: &MoveHit) {
+    let (Some(prop), Some(normal)) = (prop_of(hit.target), horizontal(hit.normal)) else { return };
+    if let Some(place) = props.iter_mut().find(|met| met.is_none_or(|met| met.prop == prop)) {
+        place.get_or_insert(Met { prop, point: hit.point, normal });
+    }
 }
 
 fn flat(v: Vec3) -> Vec3 {

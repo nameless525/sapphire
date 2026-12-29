@@ -30,6 +30,8 @@
 //! - Resolve (M2 G3): [`Fighter`], its health, poise and push, what a landed hit comes to
 //!   ([`HitOutcome`]), the reactions and hitstop it asks for, and [`SlowMotion`], world-clock slow
 //!   motion. The `resolve` module's docs say how a hit lands.
+//! - Props (M7 D3b): crates and barrels that characters push ([`Simulation::add_prop`]), in the `props`
+//!   module.
 //! - Perfect dodges and counters (M2 G4), through [`HitQuery::dodged`], the `resolve` module and the
 //!   `moves` module's counter window, and [`assist`] (M4 A6), the player's setting that widens both.
 //! - [`brain`] (M2 G6): what presses an enemy's intents and tilts its stick, on the same paths as a
@@ -155,6 +157,7 @@ mod moves;
 mod navigation;
 mod party;
 mod patrol;
+mod props;
 mod resolve;
 pub mod script;
 mod simulation;
@@ -205,6 +208,7 @@ pub use moves::{
 pub use navigation::{SimNavigation, WalkPath};
 pub use party::{PARTY_SLOTS, Party, PartyError, PartySlot, PartyTuning, SWAP_IN_MOVE, SWAP_INTENT};
 pub use patrol::{MAX_PATROL_POINTS, PatrolError, PatrolId, PatrolWalk};
+pub use props::{LOST_UNDER, PropDesc};
 pub use resolve::{Fighter, HitOutcome, SlowMotion, reaction_strength};
 pub use script::{HookEvent, HookFrame, HookWants, ScriptCommand, ScriptScope, ScriptWorld};
 pub use simulation::{BetweenSteps, CombatSet, LendsFrame, SimConfig, SimRng, Simulation, StartFlagsError};

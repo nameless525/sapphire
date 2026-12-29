@@ -119,6 +119,13 @@ pub struct SimStats {
     pub controllers_refused: u64,
     /// What the collision world did in the latest step: moves, sweeps and casts.
     pub physics: PhysicsStats,
+    /// Props awake after the latest step (M7 D3b).
+    pub props_awake: u32,
+    /// Props that fell out of the world so far: see [`crate::LOST_UNDER`].
+    pub props_lost: u64,
+    /// Steps in which more props touched than the world has room for, so far: some passed into each other. Non-zero asks
+    /// for a larger [`crate::SimConfig::max_props`].
+    pub prop_steps_overflowed: u64,
     /// Hits that did something so far. `Simulation::hits` has what hit queries found.
     pub hits_applied: u64,
     /// Of those, the ones armour took.

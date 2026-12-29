@@ -36,8 +36,8 @@ use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
 use sapphire_navmesh::NavMeshError;
 use sapphire_physics::{
-    ColliderId, ColliderSet, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticGeometryView,
-    StaticShape, WorldError,
+    ColliderId, ColliderSet, Group, HeightField, PhysicsWorld, Pose, RigidLimits, StaticCollider,
+    StaticGeometryView, StaticShape, WorldError,
 };
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
@@ -51,8 +51,8 @@ use crate::actors::{ActorId, ActorTable, Teleports};
 use crate::brain::Brain;
 use crate::checksum::StateHasher;
 use crate::controller::{
-    CharacterController, CharacterWorld, ControllerDrive, ControllerState, GroundMode, ResolvedProfile,
-    TraversalMode, actor_body, drop_glide,
+    CharacterController, CharacterWorld, ControllerDrive, ControllerState, GroundMode, PhysicsWorldError,
+    ResolvedProfile, TraversalMode, actor_body, drop_glide, make_prop_room,
 };
 use crate::encounter::{SimZone, ZoneCast, ZoneStartError};
 use crate::hits::HitQuery;
@@ -699,6 +699,27 @@ impl ZoneGround {
         Ok(())
     }
 
+    /// A zone of nothing but its statics, arrived at in one place.
+    #[cfg(test)]
+    pub(crate) fn bare(id: u8, physics: PhysicsWorld, position: Vec3) -> Self {
+        Self {
+            asset: AssetId::from_bytes([id; 16]),
+            pack: String::new(),
+            digest: physics.statics_digest(),
+            physics,
+            navigation: None,
+            spawners: vec![SimSpawner { id: 1, position, yaw: 0.0 }],
+            cooked: Vec::new(),
+            zone: None,
+            tables: 0,
+        }
+    }
+
+    /// Gives it the room for props its simulation asked for, as it goes on the shelf.
+    pub(crate) fn make_prop_room(&mut self, room: Option<RigidLimits>) -> Result<(), PhysicsWorldError> {
+        make_prop_room(&mut self.physics, room)
+    }
+
     /// Its triggers, encounters and checkpoints, while it waits on the shelf.
     #[must_use]
     pub fn zone(&self) -> Option<&SimZone> {
@@ -755,8 +776,11 @@ pub(crate) struct ZoneShelf {
 impl ZoneShelf {
     /// Every zone on the shelf as it was built, for a fight that starts over: none has done anything.
     pub(crate) fn restart(&mut self) {
-        for zone in self.rows.iter_mut().flatten().filter_map(|row| row.zone.as_mut()) {
-            zone.restart();
+        for row in self.rows.iter_mut().flatten() {
+            row.physics.restart_rigid_bodies();
+            if let Some(zone) = row.zone.as_mut() {
+                zone.restart();
+            }
         }
     }
 
@@ -779,6 +803,14 @@ impl ZoneShelf {
 
     pub(crate) fn current(&self) -> Option<ZoneId> {
         self.current
+    }
+
+    /// The world on this zone's row, unless it's the zone the simulation is in: then that's what it started on.
+    pub(crate) fn waiting(&mut self, id: ZoneId) -> Option<&mut PhysicsWorld> {
+        if self.current == Some(id) {
+            return None;
+        }
+        self.rows.get_mut(usize::from(id.0))?.as_mut().map(|row| &mut row.physics)
     }
 
     pub(crate) fn row(&self, id: ZoneId) -> Option<&ZoneGround> {
@@ -818,6 +850,15 @@ impl ZoneShelf {
                 hasher.u32(index as u32);
                 parked.write_state(hasher);
             }
+        }
+        // Props stay as they were left. A shelf without any writes nothing, as before there were any.
+        for (index, row) in self.rows.iter().enumerate() {
+            let Some(row) = row.as_ref().filter(|row| !row.physics.rigid_bodies().is_empty()) else {
+                continue;
+            };
+            hasher.bytes(b"props");
+            hasher.u32(index as u32);
+            row.physics.write_canonical(&mut |bytes| hasher.bytes(bytes));
         }
     }
 }
@@ -984,7 +1025,10 @@ pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32,
             .or_else(|| profile.and_then(|id| world.resource::<CharacterWorld>().profile(id)).copied());
         if on_field && let Some(resolved) = resolved {
             let body = resolved.body(actor_body(actor), position, yaw);
-            let _ = world.resource_mut::<CharacterWorld>().physics_mut().set_body_pose(body.id, body.pose);
+            let mut characters = world.resource_mut::<CharacterWorld>();
+            let _ = characters.physics_mut().set_body_pose(body.id, body.pose);
+            // Or it would hit the props where it now stands at the speed it had where it was.
+            characters.tell_props(body.id, Vec3::ZERO);
         }
         return true;
     }
@@ -1091,6 +1135,14 @@ mod terrain_tests {
     /// A simulation on two flat 16 m cells at 8 m, `[0, 0]` and `[1, 0]`, with a controller profile, after a step;
     /// and an edit raising cell `[1, 0]` by `metres`, or digging it for less than none (M6 W14d).
     fn flat_terrain_run(metres: f32) -> (crate::Simulation, crate::ProfileId, TerrainCellEdit) {
+        flat_terrain_among(metres, 0)
+    }
+
+    /// The same, with room for props.
+    fn flat_terrain_among(
+        metres: f32,
+        max_props: u32,
+    ) -> (crate::Simulation, crate::ProfileId, TerrainCellEdit) {
         use crate::{SimConfig, Simulation, TickActions};
 
         let side = 17;
@@ -1110,7 +1162,7 @@ mod terrain_tests {
         let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&field).expect("archives");
         let archived =
             rkyv::access::<ArchivedCookedTerrainField, rkyv::rancor::Error>(&bytes).expect("reads");
-        let mut sim = Simulation::new(SimConfig { max_actors: 4, ..SimConfig::default() });
+        let mut sim = Simulation::new(SimConfig { max_actors: 4, max_props, ..SimConfig::default() });
         let statics = zone_statics(None, Some(archived), &[]).expect("good");
         sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity()).expect("builds"))
             .expect("takes it");
@@ -1182,6 +1234,45 @@ mod terrain_tests {
                 sim.step(&crate::TickActions::NEUTRAL);
             }
         }
+    }
+
+    /// A crate falls into a hole dug under it (M7 D3b), and is back where it was put, with the ground, once the zone is
+    /// left and entered again.
+    #[test]
+    fn a_prop_goes_with_ground_edited_under_it() {
+        use sapphire_physics::{RigidId, Shape};
+
+        let (mut sim, profile, edit) = flat_terrain_among(-1.0, 8);
+        let level = sim.physics().floor_below(Vec3::new(24.0, 60.0, 8.0), 64.0).unwrap();
+        let start = Vec3::new(20.0, level, 8.0);
+        let [home, away] = [1, 2].map(|id| {
+            let ground = ZoneGround::bare(id, sim.physics().statics_copy(), start);
+            ZoneEntry { zone: sim.add_zone(ground).unwrap(), spawner: 0 }
+        });
+        let player = sim
+            .spawn(crate::ActorSpawn { position: start, controller: Some(profile), ..Default::default() })
+            .unwrap();
+        sim.enter_zone(home, player).unwrap();
+        let shape = Shape::Box { half_extents: Vec3::splat(0.4) };
+        let crates = crate::PropDesc::new(shape, Vec3::new(24.0, level + 0.4, 8.0), 60.0);
+        sim.add_prop(RigidId(0), &crates).unwrap();
+        let height = |sim: &crate::Simulation| sim.props()[0].state.position.y as f32 - 0.4 - level;
+        let settle = |sim: &mut crate::Simulation| {
+            for _ in 0..120 {
+                sim.step(&crate::TickActions::NEUTRAL);
+            }
+        };
+        settle(&mut sim);
+        assert!(height(&sim).abs() < 0.02);
+        sim.edit_terrain(&[edit]).unwrap();
+        settle(&mut sim);
+        assert!((height(&sim) + 1.0).abs() < 0.03, "{}", height(&sim));
+        sim.enter_zone(away, player).unwrap();
+        assert!(sim.props().is_empty());
+        sim.enter_zone(home, player).unwrap();
+        settle(&mut sim);
+        assert!(height(&sim).abs() < 0.02, "{}", height(&sim));
+        assert_eq!(sim.stats().props_lost, 0);
     }
 
     /// M6 W14d (a fix after its third review): after a raise, everything placed at the cook's height on the cell

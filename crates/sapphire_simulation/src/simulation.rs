@@ -13,7 +13,7 @@ use sapphire_math::Pcg32;
 use sapphire_moves::{EnemyError, EnemyMind, MoveSet, MoveSetError};
 use sapphire_nav::Path;
 use sapphire_navmesh::NavMeshError;
-use sapphire_physics::PhysicsWorld;
+use sapphire_physics::{PhysicsWorld, RigidBody, RigidId, WorldError};
 use sapphire_serialize::AssetId;
 use sapphire_time::{SimDuration, Stopwatch};
 use sapphire_timeline::{TimelineError, TimelineSimulation};
@@ -44,6 +44,7 @@ use crate::moves::{
 use crate::navigation::{SimNavigation, WalkPath};
 use crate::party::{self, Party, PartyError, PartySlot, PartyTuning};
 use crate::patrol::{PatrolError, PatrolId, Patrols};
+use crate::props::{self, PropDesc};
 use crate::resolve::{self, AppliedHits, Fighter, ResolveStats, SlowMotion};
 use crate::script::{self, HookFrame, ScriptWorld};
 use crate::stats::{BUDGET_DESKTOP_LOW, PHYSICS_BUDGET_DESKTOP_LOW, SimStats};
@@ -80,16 +81,20 @@ pub struct SimConfig {
     /// [`PHYSICS_BUDGET_DESKTOP_LOW`] or [`crate::PHYSICS_BUDGET_MOBILE_LOW`]. It reaches no state, so
     /// a replay doesn't record it.
     pub physics_budget: Duration,
+    /// Room for props in each world the simulation runs on, its zones' too, so also one past the highest number a prop can
+    /// have: 0, the default, has none. How a pile settles depends on this number, so a replay's scenario says it.
+    pub max_props: u32,
 }
 
 impl Default for SimConfig {
-    /// Seed 0, room for 64 actors, Desktop-Low's budgets.
+    /// Seed 0, room for 64 actors and no prop, Desktop-Low's budgets.
     fn default() -> Self {
         Self {
             seed: 0,
             max_actors: 64,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
+            max_props: 0,
         }
     }
 }
@@ -130,9 +135,10 @@ pub enum CombatSet {
     Cinematics,
     /// Each move advances on its local clock.
     Moves,
-    /// Root motion and the controller, then hurtboxes: `movement::apply_root_motion` writes each
-    /// character's drive, `controller::move_characters` moves its capsule, and M2 G3's hurtboxes come
-    /// third in that chain, because they read where the controller left the actor.
+    /// Root motion, props and the controller, then hurtboxes: `movement::apply_root_motion` writes each
+    /// character's drive, `props::step_props` moves the world's props (M7 D3b), `controller::move_characters` moves its
+    /// capsule against them, and M2 G3's hurtboxes come last in that chain, because they read where the controller left
+    /// the actor.
     Movement,
     /// Hit queries, queuing hit events.
     Hits,
@@ -181,6 +187,11 @@ pub struct Simulation {
 impl Simulation {
     /// A world at tick 0, its pool of actors spawned ahead of time and its schedules built, so the
     /// first step allocates no more than any other.
+    ///
+    /// # Panics
+    ///
+    /// If the physics library can't have a world with room for [`SimConfig::max_props`] and twice as many characters as
+    /// [`SimConfig::max_actors`]: 65,536 together.
     #[must_use]
     pub fn new(config: SimConfig) -> Self {
         let mut ecs = Ecs::new();
@@ -207,9 +218,13 @@ impl Simulation {
         world.insert_resource(BodyTable(*BodyTuning::shipped()));
         world.insert_resource(ZoneShelf::default());
         world.insert_resource(Patrols::default());
-        let empty = PhysicsWorld::new(Vec::new(), actors::body_capacity(config.max_actors))
+        let mut empty = PhysicsWorld::new(Vec::new(), actors::body_capacity(config.max_actors))
             .expect("a world with no colliders has nothing to refuse");
-        world.insert_resource(CharacterWorld::new(empty));
+        let room = props::room(config.max_props, config.max_actors);
+        if let Err(error) = controller::make_prop_room(&mut empty, room) {
+            panic!("no world for {} props and {} actors: {error}", config.max_props, config.max_actors);
+        }
+        world.insert_resource(CharacterWorld::new(empty, room));
         actors::create_pool(world, config.max_actors);
 
         world.schedule_scope(FixedCombat, |_, schedule| {
@@ -257,6 +272,7 @@ impl Simulation {
                 (
                     resolve::push_knockback,
                     movement::apply_root_motion,
+                    props::step_props,
                     controller::move_characters,
                     hits::place_hurtboxes,
                 )
@@ -471,6 +487,48 @@ impl Simulation {
         &mut self,
     ) -> Mut<'_, R> {
         self.ecs.world_mut().resource_mut::<R>()
+    }
+
+    /// Adds a prop to the world the simulation is in, at rest, between steps: see the `props` module's docs. `id` is the
+    /// caller's to choose, under [`SimConfig::max_props`]. What sleeps near it wakes. It's part of the place from then on: a
+    /// fight that starts over puts it back too, one added in the middle of the fight as well, until [`Self::remove_prop`].
+    pub fn add_prop(&mut self, id: RigidId, prop: &PropDesc) -> Result<(), WorldError> {
+        let world = self.ecs.world_mut();
+        let mut characters = world.resource_mut::<CharacterWorld>();
+        characters.physics_mut().add_rigid(id, &prop.rigid())?;
+        characters.meet_props();
+        Ok(())
+    }
+
+    /// [`Self::add_prop`], to a zone on the shelf, which holds it until it's entered. In the zone the simulation is in,
+    /// it's the same.
+    ///
+    /// # Panics
+    ///
+    /// If this simulation never gave `zone`, or [`Self::remove_zone`] took it.
+    pub fn add_prop_in(&mut self, zone: ZoneId, id: RigidId, prop: &PropDesc) -> Result<(), WorldError> {
+        let world = self.ecs.world_mut();
+        let mut shelf = world.resource_mut::<ZoneShelf>();
+        if shelf.current() == Some(zone) {
+            return self.add_prop(id, prop);
+        }
+        shelf.waiting(zone).expect("the zone is on the shelf").add_rigid(id, &prop.rigid())
+    }
+
+    /// Takes a prop out of the world the simulation is in, between steps, and says whether it was there. What rested on it
+    /// falls. A fight that starts over puts back every prop as it was added, but not one taken out this way.
+    pub fn remove_prop(&mut self, id: RigidId) -> bool {
+        let world = self.ecs.world_mut();
+        let mut characters = world.resource_mut::<CharacterWorld>();
+        let removed = characters.physics_mut().remove_rigid(id);
+        characters.meet_props();
+        removed
+    }
+
+    /// The props of the world the simulation is in, in ID order.
+    #[must_use]
+    pub fn props(&self) -> &[RigidBody] {
+        self.physics().rigid_bodies()
     }
 
     /// Loads a set of moves, between steps. IDs count up from the first set added: a replay adds the
@@ -811,6 +869,7 @@ impl Simulation {
     /// If its encounters spawn moves the cast doesn't name, in which case the shelf is as it was.
     pub fn add_zone(&mut self, mut zone: ZoneGround) -> Result<ZoneId, ZoneStartError> {
         let world = self.ecs.world_mut();
+        zone.make_prop_room(world.resource::<CharacterWorld>().room)?;
         let library = world.resource::<MoveLibrary>();
         match world.get_resource::<HeldCast>() {
             Some(cast) => cast.lend(|cast| zone.build_zone(cast, library))?,
@@ -1027,10 +1086,7 @@ impl Simulation {
     /// on its edited ground. These edits last through same-zone entries and expire when leaving
     /// for another zone, just like the stage's live tiles.
     /// Returns how many colliders it replaced.
-    pub fn edit_terrain(
-        &mut self,
-        cells: &[zone::TerrainCellEdit],
-    ) -> Result<u32, sapphire_physics::WorldError> {
+    pub fn edit_terrain(&mut self, cells: &[zone::TerrainCellEdit]) -> Result<u32, WorldError> {
         zone::edit_terrain(self.ecs.world_mut(), cells)
     }
 
@@ -1172,6 +1228,9 @@ impl Simulation {
         stats.controllers_over_budget_steps += u64::from(characters.last_time > physics_budget);
         stats.controllers_refused = characters.refused;
         stats.physics = characters.physics().take_stats();
+        stats.props_awake = stats.physics.rigid_awake;
+        stats.props_lost = characters.props_lost;
+        stats.prop_steps_overflowed += u64::from(stats.physics.rigid_steps_overflowed);
         let resolved = world.resource::<ResolveStats>();
         stats.hits_applied = resolved.hits_applied;
         stats.hits_absorbed = resolved.hits_absorbed;

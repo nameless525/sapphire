@@ -375,6 +375,8 @@ pub(crate) fn restart_pool(
         *path = WalkPath::default();
     }
     characters.refused = 0;
+    characters.props_lost = 0;
+    characters.physics_mut().restart_rigid_bodies();
     characters.last_time = std::time::Duration::ZERO;
     let _ = characters.physics().take_stats();
     debug_assert_eq!(characters.physics().body_count(), 0);

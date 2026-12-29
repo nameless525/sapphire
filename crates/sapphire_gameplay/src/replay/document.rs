@@ -777,6 +777,7 @@ impl ScenarioSetUp for ScenarioDocument {
             max_actors: self.max_actors,
             step_budget: BUDGET_DESKTOP_LOW,
             physics_budget: PHYSICS_BUDGET_DESKTOP_LOW,
+            max_props: 0,
         }
     }
 

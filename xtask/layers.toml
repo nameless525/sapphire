@@ -8,7 +8,8 @@
 # kind = "dev_only": ships only in development builds (sapphire_debug, the live-link
 #                    runtime half, M1); reachable only from apps, through an optional
 #                    dependency. May depend on runtime and other dev-only crates.
-# kind = "tool":     never shipped; may depend on anything. Nothing may depend on a tool.
+# kind = "tool":     never shipped; may depend on anything, by its list in [names] if it has one. Nothing may
+#                    depend on a tool.
 #
 # `features` lists every Cargo feature the crate may declare (rule R8). Runtime features
 # select platform or backend only; dev tooling enters through apps and dev-only crates.
@@ -334,6 +335,119 @@ forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_jolt_sys", "sapphi
 # `unsafe` functions over raw handles, and `sapphire_physics` is what makes them safe (ADR 0005).
 [private]
 sapphire_jolt_sys = ["sapphire_physics"]
+
+# Crates that each solve one thing, and never see each other: none may reach another through normal or
+# build dependencies, directly or through others, whatever [allow] says. A solver takes plain data and gives plain
+# data, and what needs two of them sits above both. A new solver joins the list when its crate does. The table itself
+# has to be here.
+[solvers]
+crates = ["sapphire_ragdoll"]
+
+# Which workspace crates a crate names itself, for each that names 12 or more: normal dependencies, not
+# optional ones, each on the list and nothing else on it. To add a dependency to one of these, ask first whether
+# it belongs behind a crate that's already there. If it doesn't, put its name where it sorts, leave the other
+# lines as they are, and say why in the change. A crate needs its list from 12 names on, and
+# keeps it if it falls under that. Give it one at 10: two changes that each add a name then both write theirs
+# here, where without a list each would leave 11, and their merge 12 and nothing listed.
+[names]
+sapphire_assets = [
+    "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",
+    "sapphire_look", "sapphire_math", "sapphire_moves", "sapphire_navmesh", "sapphire_pose_formats",
+    "sapphire_reflect", "sapphire_serialize", "sapphire_strings", "sapphire_timeline", "sapphire_zone",
+]
+sapphire_world = [
+    "sapphire_assets", "sapphire_core", "sapphire_ecs", "sapphire_look", "sapphire_math", "sapphire_reflect",
+    "sapphire_render", "sapphire_serialize", "sapphire_time", "sapphire_tod", "sapphire_vfx", "sapphire_zone",
+]
+sapphire_simulation = [
+    "sapphire_assets", "sapphire_body_pose", "sapphire_colliders", "sapphire_core", "sapphire_dialogue",
+    "sapphire_ecs", "sapphire_math", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics",
+    "sapphire_reflect", "sapphire_scenario", "sapphire_serialize", "sapphire_time", "sapphire_timeline",
+    "sapphire_zone",
+]
+sapphire_gameplay = [
+    "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_ecs", "sapphire_math",
+    "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_reflect",
+    "sapphire_scenario", "sapphire_serialize", "sapphire_simulation", "sapphire_time", "sapphire_timeline",
+    "sapphire_zone",
+]
+sapphire_cues = [
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core", "sapphire_ecs",
+    "sapphire_gameplay", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_render",
+    "sapphire_vfx", "sapphire_world", "sapphire_zone",
+]
+sapphire_stage = [
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core",
+    "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_jobs", "sapphire_loc", "sapphire_look",
+    "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
+    "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_timeline", "sapphire_vfx", "sapphire_world",
+    "sapphire_zone",
+]
+game_combat = [
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_colliders",
+    "sapphire_core", "sapphire_cues", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay",
+    "sapphire_input", "sapphire_jobs", "sapphire_math", "sapphire_moves", "sapphire_physics",
+    "sapphire_platform", "sapphire_render", "sapphire_rhi", "sapphire_script", "sapphire_sequencer",
+    "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_timeline", "sapphire_ui", "sapphire_vfx",
+    "sapphire_world", "sapphire_zone",
+]
+game_ui = [
+    "game_combat", "sapphire_assets", "sapphire_controls", "sapphire_core", "sapphire_dialogue",
+    "sapphire_gameplay", "sapphire_input", "sapphire_loc", "sapphire_look", "sapphire_math", "sapphire_moves",
+    "sapphire_platform", "sapphire_reflect", "sapphire_render", "sapphire_rhi", "sapphire_serialize",
+    "sapphire_stage", "sapphire_time", "sapphire_ui",
+]
+game_flow = [
+    "game_combat", "game_ui", "sapphire_assets", "sapphire_controls", "sapphire_core", "sapphire_dialogue",
+    "sapphire_ecs", "sapphire_gameplay", "sapphire_input", "sapphire_jobs", "sapphire_look", "sapphire_math",
+    "sapphire_patch", "sapphire_platform", "sapphire_reflect", "sapphire_render", "sapphire_rhi",
+    "sapphire_save", "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_tod", "sapphire_ui",
+    "sapphire_world",
+]
+game_app = [
+    "game_combat", "game_flow", "game_ui", "sapphire_core", "sapphire_crash", "sapphire_jobs", "sapphire_patch",
+    "sapphire_platform", "sapphire_render", "sapphire_rhi", "sapphire_save", "sapphire_stage", "sapphire_time",
+]
+sapphire_sandbox = [
+    "game_combat", "game_flow", "game_ui", "sapphire_assets", "sapphire_audio", "sapphire_controls",
+    "sapphire_core", "sapphire_crash", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay",
+    "sapphire_input", "sapphire_jobs", "sapphire_math", "sapphire_moves", "sapphire_platform",
+    "sapphire_render", "sapphire_rhi", "sapphire_save", "sapphire_sequencer", "sapphire_serialize",
+    "sapphire_stage", "sapphire_text", "sapphire_time", "sapphire_ui", "sapphire_vfx", "sapphire_world",
+]
+sapphire_debug = [
+    "sapphire_assets", "sapphire_audio", "sapphire_core", "sapphire_input", "sapphire_math", "sapphire_platform",
+    "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_world",
+]
+sapphire_document = [
+    "sapphire_assets", "sapphire_colliders", "sapphire_dialogue", "sapphire_math", "sapphire_moves",
+    "sapphire_reflect", "sapphire_scenario", "sapphire_serialize", "sapphire_time", "sapphire_timeline",
+    "sapphire_tod", "sapphire_vfx", "sapphire_zone",
+]
+sapphire_pipeline = [
+    "sapphire_anim", "sapphire_assets", "sapphire_bytecode", "sapphire_colliders", "sapphire_core",
+    "sapphire_dialogue", "sapphire_document", "sapphire_look", "sapphire_math", "sapphire_moves",
+    "sapphire_nav", "sapphire_navmesh", "sapphire_reflect", "sapphire_serialize", "sapphire_strings",
+    "sapphire_synthetic_zone", "sapphire_time", "sapphire_timeline", "sapphire_tod", "sapphire_vfx",
+    "sapphire_zone",
+]
+sapphire_editor = [
+    "game_combat", "game_ui", "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_colliders",
+    "sapphire_controls", "sapphire_core", "sapphire_document", "sapphire_editor_script", "sapphire_gameplay",
+    "sapphire_input", "sapphire_jobs", "sapphire_livelink", "sapphire_look", "sapphire_math", "sapphire_moves",
+    "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_platform", "sapphire_reflect",
+    "sapphire_render", "sapphire_rhi", "sapphire_sequencer", "sapphire_serialize", "sapphire_stage",
+    "sapphire_time", "sapphire_timeline", "sapphire_tod", "sapphire_ui", "sapphire_vfx", "sapphire_world",
+    "sapphire_zone",
+]
+
+# The longest a file may be without its tests, in steps of 250 lines, so that two changes in flight seldom both
+# touch a number. These three run what other modules do, and what a new feature does belongs in its own. A
+# ceiling is set at the next step that leaves 125 lines free. A file 500 or more under its own gets a lower one.
+[lines]
+"crates/sapphire_render/src/renderer.rs" = 9500
+"crates/sapphire_stage/src/content.rs" = 7000
+"crates/sapphire_stage/src/scene.rs" = 5750
 
 # Third-party crates that must never reach a runtime, app or dev-only crate's dependency
 # tree.

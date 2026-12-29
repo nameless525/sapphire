@@ -171,6 +171,9 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | Rule | Enforced by |
 |---|---|
 | Crates depend only on lower layers and listed same-layer edges; nothing depends on a tool; every crate and feature is placed (R1, R8) | `cargo xtask check-layers` reading `xtask/layers.toml` (Lint job) |
+| Crates that each solve one thing (`[solvers]`) never reach each other, by any path, build dependencies included, `[allow]` or not | `check-layers`, which prints the path |
+| A crate that names 12 or more workspace crates itself has them listed in `[names]`, each one and no other | `check-layers`; to add one, say why in the change. From 10 on it may have its list |
+| `scene.rs`, `content.rs` and `renderer.rs` stay under a ceiling of lines (`[lines]`), counted without their tests | `check-layers`; what a feature does goes in a module of its own |
 | The simulation's crates (`[simulation]`) never link SDL, wgpu, render, world, anim, input or platform, so replays run with no window or GPU | `check-layers`; each simulation crate carries the same `clippy.toml` |
 | Determinism in the simulation: no OS math, no `HashMap`/`RandomState`, `sapphire_math::det` for transcendentals, actors in ID order | the simulation crates' `clippy.toml` bans; replays on three OSes |
 | The OS clock is read only in `sapphire_time` and `sapphire_platform` (R2) | `clippy.toml` `disallowed-methods` on `Instant::now`, `SystemTime::now` |
@@ -212,7 +215,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | Ship a patch | [how-to-add.md "A patch"](docs/how-to-add.md#a-patch) |
 | Change a platform's packaging | `platform/`, `xtask/src/platforms/`, [spec §7.4](docs/engine-spec.md#74-xtask-commands); `packages.yml` runs on PRs touching those |
 | A store's checklist | [docs/store/](docs/store/) (Apple, Google Play, Steam, privacy policy) |
-| Add a crate | Place it in `xtask/layers.toml`; `license.workspace = true`, `[lints] workspace = true`, a `//!` doc; dependencies only in the root `[workspace.dependencies]` |
+| Add a crate | Place it in `xtask/layers.toml`, and in `[solvers]` if it solves one thing from plain data; `license.workspace = true`, `[lints] workspace = true`, a `//!` doc; dependencies only in the root `[workspace.dependencies]` |
 | Run a playtest | [docs/playtest.md](docs/playtest.md) |
 
 ## Gotchas

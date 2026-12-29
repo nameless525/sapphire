@@ -9,7 +9,7 @@ These apply to every crate. The engine spec ([engine-spec.md](engine-spec.md)) s
   - `apps/` holds shipping binaries.
   - `tools/` holds never-shipped tools.
   - `xtask/` holds build automation.
-- **Layering:** every crate is placed in [`xtask/layers.toml`](../xtask/layers.toml). `cargo xtask check-layers` enforces it, and adding a crate means placing it there deliberately.
+- **Layering:** every crate is placed in [`xtask/layers.toml`](../xtask/layers.toml). `cargo xtask check-layers` enforces it, and adding a crate means placing it there deliberately. The same file keeps solver crates from each other (`[solvers]`), lists which workspace crates a crate with many may name (`[names]`), and holds how long three central files may grow (`[lines]`).
 - **Dependencies** are declared once in the root `[workspace.dependencies]` and used with `dep.workspace = true`. Never put a version number in a member crate.
 - **Features** select platform or backend only (rule R8). Dev tooling enters through the leaf app crate.
 - **Lints:** every crate has `[lints] workspace = true`. Code must be clean under `cargo clippy --workspace --all-targets`.

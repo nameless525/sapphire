@@ -4,7 +4,7 @@ A short map of how Sapphire fits together. It isn't the spec: each claim links t
 
 ## Crate layers
 
-Crates sit in layers ([spec §4.1](engine-spec.md#41-layer-map), [ADR 0001](adr/0001-crate-layering.md)). A crate depends only on lower layers, plus the same-layer edges [xtask/layers.toml](../xtask/layers.toml) lists under `[allow]`, and `cargo xtask check-layers` enforces it from `cargo metadata` ([xtask/src/layers.rs](../xtask/src/layers.rs)). The diagram shows the layers and a few edges that explain the shape, not every dependency.
+Crates sit in layers ([spec §4.1](engine-spec.md#41-layer-map), [ADR 0001](adr/0001-crate-layering.md)). A crate depends only on lower layers, plus the same-layer edges [xtask/layers.toml](../xtask/layers.toml) lists under `[allow]`, and `cargo xtask check-layers` enforces it from `cargo metadata` ([xtask/src/layers.rs](../xtask/src/layers.rs)). It also keeps the crates in `[solvers]` from reaching each other, lists which workspace crates a crate with many may name, and holds how long the scene, its content and the renderer's main file may be. The diagram shows the layers and a few edges that explain the shape, not every dependency.
 
 ```mermaid
 flowchart TB

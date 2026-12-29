@@ -1111,7 +1111,10 @@ The layer numbers were revised in ADR 0001 so that the platform layer can use `s
 **Dependency rules**
 
 - A crate may depend on any crate in a lower layer, and on crates in its own layer only through an explicit list in `xtask/layers.toml`.
-- **Tools** may depend on anything. Nothing depends on tools.
+- **Solvers** (`[solvers]`), the crates that each solve one thing from plain data, never reach each other, directly or through others, build dependencies included, whatever the list of same-layer edges says.
+- **Names:** a crate that names 12 or more workspace crates has them listed in `[names]`, may have from 10 on, and one that names a crate off its list, or no longer names one on it, fails the check.
+- **Lines:** `[lines]` is a ceiling for the length of `scene.rs`, `content.rs` and `renderer.rs` without their tests, in steps of 250.
+- **Tools** may depend on anything, by their list in `[names]` if they have one. Nothing depends on tools.
 - Apps are the only shipping binaries. `sapphire_editor` is a desktop-only tool binary.
 
 ### 4.2 Frame lifecycle
@@ -7255,7 +7258,7 @@ rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
 
 | Command | Does |
 |---|---|
-| `cargo xtask check-layers` | Enforces §4.1 and rule R8 from `cargo metadata`, and holds the simulation's crates to their dependency and clippy rules (§5.22) |
+| `cargo xtask check-layers` | Enforces §4.1 and rule R8 from `cargo metadata`, holds the simulation's crates to their dependency and clippy rules (§5.22), keeps solver crates from each other, and holds what crates with many dependencies name and how long three files are (§4.1) |
 | `cargo xtask content [--cook desktop\|mobile\|editor] [--report]` | Runs `sapphire_pipeline` with the content-hash cache, then packs the cook into `target/content/<cook>/`; `--report` prints each phase's time and the slowest stages and assets (M6 C12) |
 | `cargo xtask bench-content [--preset ci\|budget] [--cook desktop\|mobile]` | Generates the benchmark's sources from `bench/`'s documents at a preset's scale into `target/bench/<preset>/sources/` (the phones' into `sources-mobile/`, M5 B6) and cooks them into `target/bench/<preset>/<cook>/`, with a cache of its own; nothing it makes is committed or shipped (§5.27, M5 B1) |
 | `cargo xtask run --platform desktop\|ios-sim\|ios\|android` | Builds, cooks, deploys and launches, with live link enabled |

@@ -51,7 +51,8 @@ Usage: cargo xtask [--locked] <command> [options]
 
 Commands:
   check-layers
-      Check crate layering against xtask/layers.toml (spec §4.1, rules R1 and R8).
+      Check crate layering against xtask/layers.toml (spec §4.1, rules R1 and R8), that solvers never
+      meet, what the crates that name many name, and how long the longest files are.
   verify-m6-handoff --tag v0.3.0
       Hold this checkout to what M7 takes from M6 (docs/m7/designs/m7-plan.md#m6-handoff): the release
       tag and what stood in it, read from Git's objects against xtask/m6_0_3_0_contract.lock, and the

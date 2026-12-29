@@ -166,7 +166,7 @@ impl Fight {
 
 impl FightShow {
     /// Gives the arena's own world a brush's edit ([`ArenaGround::edit_terrain`]), and, if it took a copy, hands the
-    /// copy to the scene (`Scene::ground_replaced`), whose ground everyone's feet and falls are on. Returns the
+    /// copy to the scene (`Scene::stand_on`), whose ground everyone's feet and falls are on. Returns the
     /// colliders it swapped; with no arena, none.
     ///
     /// [`ArenaGround::edit_terrain`]: crate::arena::ArenaGround::edit_terrain
@@ -176,10 +176,10 @@ impl FightShow {
         cells: &[TerrainCellEdit],
     ) -> Result<u32, String> {
         let Some(arena) = &mut self.arena else { return Ok(0) };
-        let (swapped, old) = arena.ground_mut().edit_terrain(cells)?;
-        let Some(old) = old else { return Ok(swapped) };
-        let ground = arena.ground();
-        scene.ground_replaced(&old, &ground);
+        let (swapped, _) = arena.ground_mut().edit_terrain(cells)?;
+        if swapped > 0 {
+            scene.stand_on(&arena.ground());
+        }
         Ok(swapped)
     }
 }

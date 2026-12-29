@@ -1516,11 +1516,10 @@ impl Scene {
             .filter(|surface| surface - feet.y < profile.swim_depth * profile.height)
     }
 
-    /// The floor the water twin reads under its bodies' surfaces for the camera (after M6 Z3's review): the ground the
-    /// stage stands on, which its floaters stop at too, or none. The frame's packet reads the same, by hand.
+    /// The floor the water twin reads under its bodies' surfaces for the camera (after M6 Z3's review).
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn water_floor(&self) -> GroundFloor<'_> {
-        GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground))
+        GroundFloor(&self.ground)
     }
 
     /// Whether one of the stage's bodies holds `at` (in the world; the zone's own place is `at` and its stand) as
@@ -2369,7 +2368,7 @@ impl Scene {
         content: &Content,
         pose: &sapphire_anim::CharacterPose,
     ) -> Result<IkDriver, String> {
-        let ground = Arc::new(options.ground.world());
+        let ground = options.ground.world();
         let height = IkGround::stand(&ground, 0.0, 0.0);
         self.stand_on(&ground);
         let driver = self.ik_on(options.look.map(|look| (look, height)), content, pose)?;
@@ -2408,7 +2407,7 @@ impl Scene {
         let kind = lookdev::character_kind(content)?;
         let none = || format!("playable kind {kind}'s skeleton cooked no ragdoll profile");
         let cooked = content.ragdoll_of(kind).ok_or_else(none)?;
-        let ground = Arc::new(bed.world());
+        let ground = bed.world();
         // The cook's none (no bodies) is no profile, as no file is.
         let driver = RagdollDriver::cooked(cooked, pose)?.ok_or_else(none)?;
         let height = IkGround::stand(&ground, 0.0, 0.0);
@@ -3403,9 +3402,8 @@ impl Scene {
     ///
     /// It's said between frames. A debug build panics if anyone is listed or posed, who'd be on the old one: in a
     /// release build they stay there until the next frame.
-    pub fn stand_on(&mut self, place: &Arc<PhysicsWorld>) {
+    pub fn stand_on(&mut self, place: &PhysicsWorld) {
         self.ground_to_change().stand_on(place);
-        self.floaters.collisions.stand_on(Some(Arc::clone(place)));
     }
 
     /// The ground, for a change to it. No frame has it between two.
@@ -3415,14 +3413,6 @@ impl Scene {
             self.ground = Arc::new(self.ground.scenery_copy());
         }
         Arc::get_mut(&mut self.ground).expect("just made where a frame had the last one")
-    }
-
-    /// Stands everything here on `ground`, a copy of `old` with its terrain edited.
-    pub fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
-        self.ground_to_change().stand_on(ground);
-        if self.floaters.collisions.ground().is_some_and(|held| Arc::ptr_eq(held, old)) {
-            self.floaters.collisions.stand_on(Some(Arc::clone(ground)));
-        }
     }
 
     /// Sets the meshes the look-dev town's plants and its mountains draw again: after GPU device loss.
@@ -4271,7 +4261,7 @@ impl Scene {
         let world = self.ecs.world();
         let ticks = world.resource::<WorldClock>().0.presented_ticks(alpha);
         let eye = world.resource::<OrbitCamera>().eye();
-        self.floaters.pose(self.ecs.world_mut(), &self.water_twin, eye, ticks);
+        self.floaters.pose(self.ecs.world_mut(), (&self.water_twin, &self.ground), eye, ticks);
         // What the water twin answered since the last packet: this frame's animation and presentation (M6 H1a).
         let bodies = self.water_twin.bodies().len() as u32;
         self.water_stats = WaterTwinStats { bodies, evaluations: self.water_twin.take_evaluations() };
@@ -4279,8 +4269,7 @@ impl Scene {
         let (fog, weather, sea, still_water, frost) =
             (self.fog, self.weather, self.sea, self.still_water, self.frost);
         let water_twin = &self.water_twin;
-        // `Self::water_floor`'s, which this frame's split borrows can't call: keep the two alike.
-        let water_floor = GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground));
+        let water_floor = GroundFloor(&self.ground);
         let wakes = &mut self.wakes;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
         let (focus, shafts) = (self.focus, self.shafts);
@@ -6828,7 +6817,7 @@ mod tests {
             let bytes = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&bytes).expect("clip");
             let mut scene = stage();
-            scene.stand_on(&Arc::new(RagdollBed::Floor.world()));
+            scene.stand_on(&RagdollBed::Floor.world());
             let driver = ragdoll();
             scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
             let character = scene.character;
@@ -6854,7 +6843,7 @@ mod tests {
             use crate::ragdolls::RagdollBed;
             let bytes = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&bytes).expect("clip");
-            let world = Arc::new(RagdollBed::Floor.world());
+            let world = RagdollBed::Floor.world();
             for (tier, cap) in [
                 (TierId::DesktopHigh, 4),
                 (TierId::DesktopLow, 2),
@@ -7498,7 +7487,7 @@ mod tests {
             let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
             let mut scene = stage();
             scene.play_graph(driver(&table), GraphShow::new(GraphScript::Defeat));
-            scene.stand_on(&Arc::new(RagdollBed::Floor.world()));
+            scene.stand_on(&RagdollBed::Floor.world());
             scene.fall_on_defeat(ragdoll());
             scene.step();
             scene.animate_graph(&table, 1.0);
@@ -7789,7 +7778,7 @@ mod tests {
         #[test]
         fn the_scene_answers_for_the_ground_midway_as_its_frame_does() {
             let mut scene = stage();
-            scene.stand_on(&Arc::new(IkGround::Flat.world()));
+            scene.stand_on(&IkGround::Flat.world());
             let ground = std::ptr::from_ref(scene.ground());
             assert_ne!(scene.ground().scenery_revision(), Ground::default().scenery_revision());
             scene.pose_frame(
@@ -7808,9 +7797,9 @@ mod tests {
             use std::panic::{AssertUnwindSafe, catch_unwind};
 
             let mut scene = stage();
-            scene.stand_on(&Arc::new(IkGround::Flat.world()));
+            scene.stand_on(&IkGround::Flat.world());
             let old = scene.ground().scenery_revision();
-            let step = Arc::new(IkGround::Step.world());
+            let step = IkGround::Step.world();
             scene.pose_frame(
                 &mut (),
                 |scene, (), list| {

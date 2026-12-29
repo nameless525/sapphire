@@ -2698,7 +2698,7 @@ fn a_camera_behind_the_nature_falls_is_in_no_water_where_the_land_closed_the_hol
     let simulation = &read.simulation;
     let statics = sapphire_gameplay::zone::zone_statics(None, simulation.terrain.as_ref(), &simulation.water)
         .expect("the statics");
-    walk.scene.stand_on(&Arc::new(PhysicsWorld::new(statics, 0).expect("a world")));
+    walk.scene.stand_on(&PhysicsWorld::new(statics, 0).expect("a world"));
     walk.frame();
     walk.frame();
     // `s` metres down the river from the lip and `y` up, in the room: the reach's surface at 3.5 m, the sheet's at

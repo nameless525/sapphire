@@ -7897,8 +7897,7 @@ pub(crate) mod tests {
         }
         let driver = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
         assert!(driver.has_springs(), "the first kind has springs");
-        let ground = Arc::new(crate::ik::IkGround::Flat.world());
-        stage.scene.stand_on(&ground);
+        stage.scene.stand_on(&crate::ik::IkGround::Flat.world());
         let ik = stage.scene.ik_on(None, &stage.content, driver.pose_to_fit()).expect("IK");
         stage.scene.play_graph(driver.with_ik(ik), GraphShow::new(GraphScript::Stand));
         stage.frame_on_character();

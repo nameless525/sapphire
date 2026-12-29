@@ -18,7 +18,9 @@ use sapphire_anim::{FootContact, Mouth, evaluate_all, reuse_list};
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::MoveLibrary;
 use sapphire_stage::anim_graph::ClipTable;
-use sapphire_stage::bodies::{Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation, Listed, Outcome};
+use sapphire_stage::bodies::{
+    Drawn, FixedBodyRenderer, GraphDriver, GraphEvaluation, Listed, Outcome, Posing,
+};
 use sapphire_stage::ragdolls::RagdollDriver;
 use sapphire_stage::scene::Scene;
 use sapphire_time::Stopwatch;
@@ -87,8 +89,8 @@ impl FightShow {
     pub(super) fn pose_fighters(
         &mut self,
         scene: &mut Scene,
-        player: &ClipTable<'_>,
-        enemies: &[ClipTable<'_>],
+        everyone: &mut Posing,
+        (player, enemies): (&ClipTable<'_>, &[ClipTable<'_>]),
         alpha: f32,
         moves: Option<&MoveLibrary>,
     ) {
@@ -120,7 +122,7 @@ impl FightShow {
         let (generation, held_ticks, kinds) = (*timeline_generation, *held_ticks, &assets.kinds);
         let mut stats = std::mem::take(posing_stats);
 
-        let (world, list) = scene.world_and_list();
+        let world = scene.world_mut();
         let mut gathered: Vec<Gathered<'_>> = reuse_list(std::mem::take(posing));
         for (entity, driver, render, figure, rig, ..) in graph_players.iter_mut(world) {
             if let Some(index) = arena.place_of_entity(entity) {
@@ -146,7 +148,7 @@ impl FightShow {
         for fighter in gathered.drain(..) {
             let Gathered { index, mut driver, drawn, fall } = fighter;
             let Some(&Fighter { plays, cue }) = roster.get(index) else { continue };
-            let Some(listed) = list.of(arena.entity(index)).filter(|_| plays != Plays::Nothing) else {
+            let Some(listed) = everyone.of(arena.entity(index)).filter(|_| plays != Plays::Nothing) else {
                 continue;
             };
             let kind = arena.kind(index);
@@ -257,7 +259,7 @@ impl FightShow {
                 FighterJob::Graph { index, evaluation, .. } => (index, evaluation.outcome()),
                 FighterJob::Fixed { index, made, .. } => (index, made),
             };
-            list.note(arena.entity(index), outcome);
+            everyone.note(arena.entity(index), outcome);
         }
         *posing = reuse_list(gathered);
         *fighter_jobs = reuse_list(work);

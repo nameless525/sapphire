@@ -58,8 +58,8 @@ impl FightShow {
         self.sample_timeline(alpha);
         scene.pose_frame(
             self,
-            |scene, show| show.list_fighters(scene, player, enemies, alpha, None),
-            |scene, show| show.pose_fighters(scene, player, enemies, alpha, None),
+            |scene, show, list| show.list_fighters(scene, list, (player, enemies), alpha, None),
+            |scene, show, listed| show.pose_fighters(scene, listed, (player, enemies), alpha, None),
             |scene, show, frame| show.read_fighters(scene, frame),
         );
     }
@@ -90,9 +90,12 @@ impl Staged {
         if !std::mem::take(&mut self.posed) {
             let at = self.show.alpha_of_fighters(alpha);
             self.show.sample_timeline(at);
-            let stand =
-                |scene: &mut Scene, show: &mut FightShow| show.list_roots(scene.world_and_list().1, at);
-            self.scene.pose_frame(&mut self.show, stand, |_, _| {}, |_, _, _| {});
+            self.scene.pose_frame(
+                &mut self.show,
+                |_, show, list| show.list_roots(list, at),
+                |_, _, _| {},
+                |_, _, _| {},
+            );
         }
         self.scene.frame_packet(alpha, size, &mut self.show)
     }

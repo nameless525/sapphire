@@ -109,8 +109,8 @@ impl FightShow {
     pub(super) fn list_fighters(
         &mut self,
         scene: &mut Scene,
-        player: &ClipTable<'_>,
-        enemies: &[ClipTable<'_>],
+        list: &mut List,
+        (player, enemies): (&ClipTable<'_>, &[ClipTable<'_>]),
         alpha: f32,
         presentation: Option<(&Content, Option<&Simulation>)>,
     ) {
@@ -153,7 +153,7 @@ impl FightShow {
         // Here as well as after the poses, or the stage's own pass would count these as its own.
         stats.ragdolls_refused = scene.ragdoll_slots_mut().take_refused();
 
-        let (world, list) = scene.world_and_list();
+        let world = scene.world_mut();
         roster.clear();
         for index in 0..arena.fighter_count() {
             let (entity, kind) = (arena.entity(index), arena.kind(index));

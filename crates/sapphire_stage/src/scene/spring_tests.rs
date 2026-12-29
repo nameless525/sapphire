@@ -567,14 +567,13 @@ fn a_clips_hair_runs_when_a_show_stands_its_character() {
             scene.take_spring_air(1.0);
             scene.pose_frame(
                 &mut (),
-                |scene, ()| {
-                    scene.list_own(Some((clip, 0)), false, 1.0);
-                    let character = scene.character;
+                |scene, (), list| {
+                    scene.list_own(list, Some((clip, 0)), false, 1.0);
                     if shown {
-                        scene.world_and_list().1.stand(character, place);
+                        list.stand(scene.character, place);
                     }
                 },
-                |scene, ()| scene.pose_own(Some(clip), None),
+                |scene, (), listed| scene.pose_own(listed, Some(clip), None),
                 |scene, (), frame| scene.count_own(frame),
             );
             springs += scene.anim_stats().springs;

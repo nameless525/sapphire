@@ -13,6 +13,7 @@ use sapphire_ragdoll::RagdollWork;
 use super::clip::ClipPlayer;
 use super::graph::GraphDriver;
 use super::list::List;
+use crate::extract::RenderTransform;
 
 /// What one character's frame did, for the frame's statistics and for what follows its pose.
 #[derive(Clone, Copy, Debug, Default)]
@@ -46,9 +47,19 @@ impl Finished {
         Self(everyone)
     }
 
-    /// The list back, for its places as they're drawn and for the next frame.
+    /// The list back, for the next frame.
     pub(crate) fn list_mut(&mut self) -> &mut List {
         &mut self.0
+    }
+
+    /// Draws `entity` where it stands, for a pass whose characters are placed after everyone is posed, and says
+    /// where that is.
+    pub fn draw_at_root(&self, world: &mut World, entity: Entity) -> Option<Mat4> {
+        let listed = self.0.of(entity)?;
+        if let Some(mut transform) = world.get_mut::<RenderTransform>(entity) {
+            listed.draw_at_root(&mut transform);
+        }
+        Some(listed.root)
     }
 
     /// Where `entity` stands: `None` for whoever wasn't in the frame.

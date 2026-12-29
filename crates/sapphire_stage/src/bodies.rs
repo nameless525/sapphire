@@ -20,9 +20,9 @@
 //!    body and lie on the ground under its feet. The palette and the morphs come last, since springs move joints.
 //! 4. **Read** ([`Finished`]). Footsteps, a blade in a hand, the frame's counts.
 //!
-//! One character's pose, ragdoll and finish run in one job. The types hold the rest of the order: when every pass
-//! has posed, the list becomes a [`Posed`], finishing that gives the [`Finished`], and what reads a drawn pose
-//! asks for one.
+//! One character's pose, ragdoll and finish run in one job. The types hold the rest of the order: the list is a
+//! [`List`] while passes list, a [`Posing`] while they pose, a [`Posed`] once every pass has, and finishing that gives
+//! the [`Finished`], which what reads a drawn pose asks for.
 //!
 //! A source never draws. It moves joints and fills a [`FinishInput`](finish::FinishInput): what
 //! [`finish()`](finish::finish) can't see for itself, as plain values. So a finish can run in the job that posed
@@ -68,7 +68,7 @@ mod read;
 pub use clip::ClipPlayer;
 pub use drawn::{Drawn, RenderPose};
 pub use graph::GraphDriver;
-pub use list::{List, Listed, SpringTurn};
+pub use list::{List, Listed, Posing, SpringTurn};
 pub(crate) use pose::{ClipEvaluation, Posed, StandFrame};
 pub use pose::{FixedBodyRenderer, GraphEvaluation};
 pub use read::{Finished, Outcome};

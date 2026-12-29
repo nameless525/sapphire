@@ -61,7 +61,7 @@ use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient};
 use super::{Figure, LOG_TARGET, Scene};
 use crate::anim_graph::ClipTable;
 use crate::anim_levels::{AnimLevels, AnimPace, LevelClock, LevelView, anim_levels};
-use crate::bodies::{Drawn, Finished, GraphDriver, GraphEvaluation, Listed, RenderPose};
+use crate::bodies::{Drawn, Finished, GraphDriver, GraphEvaluation, List, Listed, Posing, RenderPose};
 use crate::content::{Content, MeshCopyRead, SourceRevision};
 use crate::extract::{RenderMesh, RenderTransform};
 use crate::lookdev::FigureJoints;
@@ -1065,7 +1065,7 @@ impl Scene {
 
     /// Lists the crowd for this frame, after everyone else (see the [module docs](self)): where each person is and
     /// steps aside to, from the player where it stood last frame (`player_stood`), and at what level they're posed.
-    pub(super) fn list_ambient(&mut self, alpha: f32, player_stood: Option<Vec3>) {
+    pub(super) fn list_ambient(&mut self, list: &mut List, alpha: f32, player_stood: Option<Vec3>) {
         self.ambient.anim = AnimStats::default();
         let ambient = &mut self.ambient.stats;
         (ambient.in_view, ambient.middle_band, ambient.far_band, ambient.springs) = (0, 0, 0, 0);
@@ -1153,7 +1153,7 @@ impl Scene {
                     stats.off_screen += u32::from(off_screen);
                 }
             }
-            self.list.add(listed);
+            list.add(listed);
         }
         stats.time = started.elapsed();
         crowd.anim = stats;
@@ -1162,7 +1162,7 @@ impl Scene {
     }
 
     /// Poses whoever of the crowd [`Self::list_ambient`] found due this frame.
-    pub(super) fn pose_ambient(&mut self, content: &Content) {
+    pub(super) fn pose_ambient(&mut self, everyone: &mut Posing, content: &Content) {
         if self.ambient.shown.is_empty() || self.zone.is_none() {
             return;
         }
@@ -1184,7 +1184,7 @@ impl Scene {
 
         let mut work: Vec<AmbientJob<'_>> = reuse_list(std::mem::take(&mut crowd.jobs));
         for Gathered { index, entity, mut person, driver, drawn } in gathered.drain(..) {
-            let Some(listed) = self.list.of(entity) else { continue };
+            let Some(listed) = everyone.of(entity) else { continue };
             let AnimPace::Update(level) = listed.pace else { continue };
             let Ok(at) = crowd.shown.binary_search_by_key(&index, |&(index, _)| index) else { continue };
             let (who, place) = (&crowd.people[index as usize], crowd.places[at]);
@@ -1222,7 +1222,7 @@ impl Scene {
             work.iter_mut().for_each(AmbientJob::run);
         }
         for AmbientJob { entity, evaluation, .. } in work.drain(..) {
-            self.list.note(entity, evaluation.outcome());
+            everyone.note(entity, evaluation.outcome());
         }
         stats.time += started.elapsed();
         crowd.gathered = reuse_list(gathered);

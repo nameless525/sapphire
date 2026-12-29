@@ -6,7 +6,7 @@
 
 use sapphire_anim::ArchivedClip;
 use sapphire_ecs::prelude::*;
-use sapphire_math::Affine3A;
+use sapphire_math::{Affine3A, Mat4};
 use sapphire_ragdoll::RagdollQuality;
 use sapphire_time::Stopwatch;
 
@@ -14,6 +14,7 @@ use crate::bodies::clip::ClipPlayer;
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::list::Listed;
+use crate::bodies::read::Outcome;
 use crate::extract::RenderTransform;
 use crate::ragdolls::RagdollSlots;
 
@@ -22,8 +23,7 @@ pub(crate) struct ClipEvaluation<'a> {
     player: Mut<'a, ClipPlayer>,
     drawn: Drawn<'a>,
     transform: Mut<'a, RenderTransform>,
-    /// Its line on the frame's list: what its frame did goes there, and a drop that's handed back moves it.
-    listed: &'a mut Listed,
+    listed: Listed,
     /// Where to sample the clip: `None` on a frame only its springs or its ragdoll have work in.
     position: Option<f32>,
     /// The time this frame draws on the entity's clock, in ticks.
@@ -39,7 +39,7 @@ impl<'a> ClipEvaluation<'a> {
         player: Mut<'a, ClipPlayer>,
         drawn: Drawn<'a>,
         transform: Mut<'a, RenderTransform>,
-        listed: &'a mut Listed,
+        listed: Listed,
         (position, ticks): (Option<f32>, f64),
         (ragdoll_quality, ragdoll_slots): (RagdollQuality, &'a mut RagdollSlots),
     ) -> Self {
@@ -47,10 +47,10 @@ impl<'a> ClipEvaluation<'a> {
     }
 
     /// Samples `clip`, or steps the ragdoll that holds the pose instead, and finishes the frame
-    /// ([`super::super`]). Allocates nothing.
-    pub(crate) fn run(&mut self, clip: &ArchivedClip) {
+    /// ([`super::super`]). Says what that did, and where a drop that's handed back has moved it. Allocates nothing.
+    pub(crate) fn run(&mut self, clip: &ArchivedClip) -> (Outcome, Option<Mat4>) {
         let player = &mut *self.player;
-        let mut pose = PoseChange::None;
+        let (mut pose, mut outcome, mut moved) = (PoseChange::None, Outcome::default(), None);
         let was_held = player.ragdoll_holds();
         let mut position = self.position;
         let drawn = player.drawn.map(|(position, _)| f32::from_bits(position));
@@ -66,8 +66,7 @@ impl<'a> ClipEvaluation<'a> {
                 self.ragdoll_quality,
                 self.ragdoll_slots,
             );
-            self.listed.outcome.ragdoll = work;
-            self.listed.outcome.ragdoll_time = started.elapsed();
+            (outcome.ragdoll, outcome.ragdoll_time) = (work, started.elapsed());
             if wrote {
                 pose = PoseChange::Joints;
             }
@@ -79,6 +78,7 @@ impl<'a> ClipEvaluation<'a> {
             if let Some(root) = position.and_then(|at| player.root_at(clip, at)) {
                 self.listed.root = root;
                 self.listed.draw_at_root(&mut self.transform);
+                moved = Some(root);
             }
         }
         let root = self.listed.root;
@@ -105,7 +105,7 @@ impl<'a> ClipEvaluation<'a> {
             torso_contact: false,
         };
         let done = finish(player.body(), &mut self.drawn, &input);
-        let outcome = &mut self.listed.outcome;
         (outcome.springs, outcome.spring_time) = (done.springs, done.spring_time);
+        (outcome, moved)
     }
 }

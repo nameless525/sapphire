@@ -119,7 +119,7 @@ use crate::enemy;
 use crate::swim::{self, FlatWater, SwimEvent, SwimEventKind, SwimEvents, WaveHeight};
 use sapphire_stage::RenderTransform;
 use sapphire_stage::anim_graph::{LocomotionSamples, combat_input, duration_ticks, time_ticks};
-use sapphire_stage::bodies::List;
+use sapphire_stage::bodies::Finished;
 use sapphire_stage::orbit::OrbitCamera;
 use sapphire_stage::scene::Scene;
 use sapphire_stage::wakes::WaterMark;
@@ -1105,6 +1105,17 @@ struct StageFighter {
     sizes: enemy::Sizes,
     /// The water's surface over its feet at the last step followed, if they're in water (M6 A19).
     surface: Option<f32>,
+}
+
+impl StageFighter {
+    /// Draws its blade in its hand, as its last pose has it, with the fighter standing at `root`.
+    fn hold_blade_at(&self, world: &mut World, root: Mat4) {
+        if let Some((blade, grip)) = self.blade
+            && let Some(mut transform) = world.get_mut::<RenderTransform>(blade)
+        {
+            transform.set_if_neq(RenderTransform(root * grip.at));
+        }
+    }
 }
 
 impl StageFighter {
@@ -2223,30 +2234,38 @@ impl ArenaActors {
         self.camera.as_ref().map(|camera| camera.director.heading())
     }
 
-    /// [`Self::present`], with everyone where their last two steps have them.
+    /// [`Self::present`] in a world with no stage to list anyone, everyone where their last two steps have them.
     #[cfg(test)]
     pub(crate) fn present_alone(&mut self, world: &mut World, alpha: f32, aspect: Option<f32>) {
-        let mut list = List::default();
         for index in 0..self.fighter_count() {
-            list.add(sapphire_stage::bodies::Listed::standing(self.entity(index), self.drawn(index, alpha)));
+            let root = self.drawn(index, alpha);
+            world.entity_mut(self.entity(index)).insert(RenderTransform(root));
+            self.fighters[index].hold_blade_at(world, root);
         }
-        self.present(world, &list, alpha, aspect);
+        self.aim(world, alpha, aspect);
     }
 
-    /// Draws the fighters where they're listed, and aims the camera `alpha` of the way between the last two steps: at the
-    /// head of a frame, as the turntable poses its own entity in `Extract`. Not a system, which would
+    /// Draws the fighters where `frame` has them, and aims the camera `alpha` of the way between the last two steps:
+    /// at the head of a packet, as the turntable poses its own entity in `Extract`. Not a system, which would
     /// cost an allocation a frame (see [`sapphire_stage::scene`]). With no `aspect` nothing draws, so the
     /// director waits.
-    pub(crate) fn present(&mut self, world: &mut World, list: &List, alpha: f32, aspect: Option<f32>) {
+    pub(crate) fn present(
+        &mut self,
+        world: &mut World,
+        frame: Option<&Finished>,
+        alpha: f32,
+        aspect: Option<f32>,
+    ) {
         for fighter in &self.fighters {
-            let Some(root) = list.draw_at_root(world, fighter.entity) else { continue };
-            // In its hand, as its last pose has it.
-            if let Some((blade, grip)) = fighter.blade
-                && let Some(mut transform) = world.get_mut::<RenderTransform>(blade)
-            {
-                transform.set_if_neq(RenderTransform(root * grip.at));
+            if let Some(root) = frame.and_then(|frame| frame.draw_at_root(world, fighter.entity)) {
+                fighter.hold_blade_at(world, root);
             }
         }
+        self.aim(world, alpha, aspect);
+    }
+
+    /// Aims the camera at the fighters, `alpha` of the way between their last two steps.
+    fn aim(&mut self, world: &mut World, alpha: f32, aspect: Option<f32>) {
         let feet = self.fighters[0].root.position(alpha);
         if self.follows {
             world.resource_mut::<OrbitCamera>().set_target(follow_target(feet));

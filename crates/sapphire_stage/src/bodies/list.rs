@@ -4,6 +4,10 @@
 //! held this frame as for one posed, and its pose, its springs and what's drawn of it can't disagree about where
 //! it stands. And whatever is to join characters together finds all of them here, whichever pass they're from,
 //! before the first of them moves.
+//!
+//! The list changes hands as the frame goes on, and each type allows what its part of the frame may do: a [`List`]
+//! is added to, a [`Posing`] is read, and noted in, while poses move, and a [`Finished`](super::Finished) is only
+//! read.
 
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Mat4, Vec3};
@@ -106,21 +110,41 @@ impl List {
     pub fn of_mut(&mut self, entity: Entity) -> Option<&mut Listed> {
         self.0.iter_mut().find(|listed| listed.entity == entity)
     }
+}
+
+/// Everyone in a frame while their poses move. Who's here and where each stands is settled: a pose is solved for a
+/// place, so nobody is added or moved from now on. What posing each of them did is noted here.
+#[derive(Debug)]
+pub struct Posing(List);
+
+impl Posing {
+    /// Every pass has listed whom it has in `everyone`.
+    pub(crate) fn new(everyone: List) -> Self {
+        Self(everyone)
+    }
+
+    pub(super) fn into_list(self) -> List {
+        self.0
+    }
+
+    /// `entity`'s line: `None` for whoever isn't in the frame.
+    #[must_use]
+    pub fn of(&self, entity: Entity) -> Option<&Listed> {
+        self.0.of(entity)
+    }
 
     /// Notes what posing `entity` did, for whoever reads the frame once it's finished.
     pub fn note(&mut self, entity: Entity, outcome: Outcome) {
-        if let Some(listed) = self.of_mut(entity) {
+        if let Some(listed) = self.0.of_mut(entity) {
             listed.outcome = outcome;
         }
     }
 
-    /// Draws `entity` where it stands, for a pass whose characters are placed after everyone is posed, and says
-    /// where that is.
-    pub fn draw_at_root(&self, world: &mut World, entity: Entity) -> Option<Mat4> {
-        let listed = self.of(entity)?;
-        if let Some(mut transform) = world.get_mut::<RenderTransform>(entity) {
-            listed.draw_at_root(&mut transform);
+    /// Moves `entity` to `root`, for the one pose that ends somewhere else than it was listed: a clip whose fall
+    /// was lost in the air.
+    pub(crate) fn hand_back(&mut self, entity: Entity, root: Mat4) {
+        if let Some(listed) = self.0.of_mut(entity) {
+            listed.root = root;
         }
-        Some(listed.root)
     }
 }

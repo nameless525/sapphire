@@ -23,6 +23,7 @@ mod android;
 mod apple;
 mod desktop;
 mod elf;
+pub mod fused;
 mod host;
 mod ios;
 mod ios_sim;

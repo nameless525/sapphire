@@ -206,6 +206,60 @@ impl Config {
     }
 }
 
+/// The workspace's crates, by what `layers.toml` says of them.
+pub struct Crates {
+    pub ours: BTreeSet<String>,
+    /// `[simulation]`'s.
+    pub steps: BTreeSet<String>,
+    /// Those, and every other crate of ours that one of them links.
+    pub simulation: BTreeSet<String>,
+    /// What runs the simulation with nothing that draws.
+    pub runners: BTreeSet<String>,
+}
+
+pub fn crates() -> anyhow::Result<Crates> {
+    let path = workspace::root().join("xtask/layers.toml");
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let config = Config::parse(&text).with_context(|| format!("invalid {}", path.display()))?;
+    let simulation = simulation_links(&config, &metadata()?)?;
+    Ok(Crates {
+        ours: config.crates.into_keys().collect(),
+        steps: config.simulation.crates.into_iter().collect(),
+        simulation,
+        runners: config.simulation.runners.into_iter().collect(),
+    })
+}
+
+/// `[simulation]`'s crates and all of ours they link through normal dependencies: what those work out, `sapphire_math`
+/// say, may reach a checksum too.
+fn simulation_links(config: &Config, metadata: &Metadata) -> anyhow::Result<BTreeSet<String>> {
+    let graph = Graph::of(metadata)?;
+    let mut links = BTreeSet::new();
+    for name in &config.simulation.crates {
+        links.insert(name.clone());
+        let package = metadata.packages.iter().find(|package| package.is_local() && package.name == *name);
+        let package = package.with_context(|| format!("[simulation] lists `{name}`, which isn't here"))?;
+        graph.search(
+            &package.id,
+            |dep| !dep.is_normal(),
+            |id, _| {
+                links.extend(
+                    graph.packages.get(id).filter(|package| package.is_local()).map(|p| p.name.clone()),
+                );
+                true
+            },
+        );
+    }
+    Ok(links)
+}
+
+fn metadata() -> anyhow::Result<Metadata> {
+    let json =
+        workspace::output(workspace::cargo("metadata").args(["--format-version", "1", "--all-features"]))?;
+    serde_json::from_str(&json).context("unexpected `cargo metadata` output")
+}
+
 /// The subset of `cargo metadata --format-version 1` output the check reads.
 #[derive(Debug, Deserialize)]
 pub struct Metadata {
@@ -466,9 +520,7 @@ pub fn run() -> anyhow::Result<()> {
         .with_context(|| format!("failed to read {}", config_path.display()))?;
     let config = Config::parse(&config).with_context(|| format!("invalid {}", config_path.display()))?;
 
-    let json =
-        workspace::output(workspace::cargo("metadata").args(["--format-version", "1", "--all-features"]))?;
-    let metadata: Metadata = serde_json::from_str(&json).context("unexpected `cargo metadata` output")?;
+    let metadata = metadata()?;
 
     let mut violations = check(&config, &metadata)?;
     violations.extend(check_simulation_clippy_files(&config, &workspace::root())?);
@@ -731,9 +783,8 @@ fn check_cooker_clippy(workspace: &str, crates: &[(&str, Option<String>)]) -> an
 
 /// Checks `metadata` against `config`, returning violations sorted and deduplicated.
 pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violation>> {
-    let packages: HashMap<&str, &Package> = metadata.packages.iter().map(|p| (p.id.as_str(), p)).collect();
     let resolve = metadata.resolve.as_ref().context("`cargo metadata` output has no resolve graph")?;
-    let graph = Graph { packages, nodes: resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect() };
+    let graph = Graph::of(metadata)?;
 
     let members: BTreeSet<&str> = metadata.workspace_members.iter().map(String::as_str).collect();
     // Only packages in the resolve graph count; `packages` may list more.
@@ -884,6 +935,14 @@ struct Graph<'a> {
 }
 
 impl<'a> Graph<'a> {
+    fn of(metadata: &'a Metadata) -> anyhow::Result<Self> {
+        let resolve = metadata.resolve.as_ref().context("`cargo metadata` output has no resolve graph")?;
+        Ok(Self {
+            packages: metadata.packages.iter().map(|p| (p.id.as_str(), p)).collect(),
+            nodes: resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect(),
+        })
+    }
+
     fn package(&self, id: &str) -> anyhow::Result<&'a Package> {
         self.packages.get(id).copied().with_context(|| format!("unknown package id {id}"))
     }
@@ -1689,6 +1748,32 @@ mod tests {
         );
         // Another crate may reach it.
         assert_eq!(check_with(&[("sapphire_render", "parry3d", Normal)]), []);
+    }
+
+    /// What the simulation links of ours is held as its own, however far down; what links it isn't, nor what only its
+    /// build or its tests use.
+    #[test]
+    fn the_simulation_is_all_it_links() {
+        let deps: Vec<_> = CLEAN
+            .iter()
+            .copied()
+            .chain([
+                ("sapphire_core", "bridge", Normal),
+                ("bridge", "shim", Normal),
+                ("sapphire_math", "sapphire_platform", Dev),
+                ("sapphire_math", "sapphire_pipeline", Build),
+            ])
+            .collect();
+        let links = simulation_links(&config(), &metadata(MEMBERS, &deps)).unwrap();
+        assert_eq!(links.into_iter().collect::<Vec<_>>(), ["sapphire_core", "sapphire_math", "shim"]);
+        // The shipped ones.
+        let crates = crates().unwrap();
+        for name in ["sapphire_physics", "sapphire_math", "sapphire_core"] {
+            assert!(crates.simulation.contains(name), "{name}");
+        }
+        for name in ["sapphire_stage", "sapphire_render", "sapphire_replay"] {
+            assert!(crates.ours.contains(name) && !crates.simulation.contains(name), "{name}");
+        }
     }
 
     #[test]

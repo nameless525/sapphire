@@ -21,9 +21,12 @@ tools/os_litter.rs
 tools/sapphire_pipeline/compat/gcc10_avx2.h
 tools/sapphire_pipeline/src/icon.rs
 tools/sapphire_symbols/**
+xtask/fused.toml
+xtask/layers.toml
 xtask/src/baked.rs
 xtask/src/cli.rs
 xtask/src/content.rs
+xtask/src/layers.rs
 xtask/src/main.rs
 xtask/src/patch.rs
 xtask/src/platforms/**

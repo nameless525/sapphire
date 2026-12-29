@@ -200,6 +200,15 @@ Commands:
       engine's own crash capture (crates, monitor, --crash, debug.sapphire.crash, the tombstone
       importer, exit history). `package` checks what it makes this way. --must-leak is the
       check's control: it passes only if every rule named refuses the artifacts.
+  check-fused <executable or library> --symbols <its .sym, dSYM, unstripped ELF or PDB>
+  check-fused --runners [--target-dir <dir>]
+      Read every instruction of a linked image, and fail if one that rounds a product and a sum once
+      isn't allowed by xtask/fused.toml: the simulation's by function, a library's by name. The whole
+      table is printed for a system whose lists nobody has made yet. Needs an llvm-objdump: Xcode's, or
+      `rustup component add llvm-tools`. `package` checks what it makes this way.
+      --runners links each replay runner as a package links the game, and checks those: they hold what a
+      replay runs of the simulation and nothing that draws, so nothing there passes as presentation's.
+      --target-dir has them built there.
   steampipe [--packages <dir>] [--all]
       Write Steam's depots as SteamPipe scripts in <dir>/steam/ (default target/package/) from the
       windows, linux and macos packages there, built from one commit: an app build, a depot build
@@ -542,6 +551,21 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
                     let rules: Vec<_> = rules.split(',').map(|rule| rule.trim().to_owned()).collect();
                     platforms::shipped::check_refused(&artifacts, &rules)
                 }
+            }
+        }
+        "check-fused" if args.flag("--runners") => {
+            let target_dir = args.value::<PathBuf>("--target-dir")?;
+            args.finish(false)?;
+            platforms::fused::check_runners(target_dir.as_deref())
+        }
+        "check-fused" => {
+            let symbols = args.required::<PathBuf>("--symbols")?;
+            match &args.files()?[..] {
+                [image] => {
+                    let again = format!("check-fused {} --symbols {}", image.display(), symbols.display());
+                    platforms::fused::check(image, &symbols, &again)
+                }
+                _ => bail!("check-fused takes one executable or library"),
             }
         }
         "steampipe" => {

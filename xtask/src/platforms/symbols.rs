@@ -352,7 +352,7 @@ fn run_checker(
 }
 
 /// Builds `sapphire_symbols` in the tools profile and returns its executable.
-fn checker() -> anyhow::Result<PathBuf> {
+pub(super) fn checker() -> anyhow::Result<PathBuf> {
     workspace::build_binary(
         &CargoBuild {
             package: "sapphire_symbols",

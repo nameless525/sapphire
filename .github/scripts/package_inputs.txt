@@ -28,5 +28,6 @@ xtask/src/main.rs
 xtask/src/patch.rs
 xtask/src/platforms/**
 xtask/src/release.rs
+xtask/src/test_repo.rs
 xtask/src/version.rs
 xtask/src/workspace.rs

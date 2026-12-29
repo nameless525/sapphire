@@ -192,6 +192,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | No private emails, home paths or secrets in tracked files, commits or tags | `.github/scripts/privacy_guard.py` (Privacy workflow, hooks); [docs/privacy.md](docs/privacy.md) |
 | Third-party content keeps its provenance and bytes | [content/third_party/README.md](content/third_party/README.md), m1-plan §3, `.gitattributes` `-text`; fonts' sidecars must name a license or the cook fails |
 | The generated script API matches `api.toml` | xtask's `whats_checked_in_is_what_the_table_makes` test |
+| The version of a format the M6 contract lists (the 42 cooked kinds, and the 18 others of [m7-handoff.md](docs/m7-handoff.md#versions)'s table) is M6's, or one M7 reserved and marked as written; a new asset kind is a reserved one | `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0` reading `xtask/m6_0_3_0_contract.lock` (Test job, Linux) |
 | Every golden PNG is a row in `tests/golden/scenes.ron`, named by family rules | `sapphire_testkit`'s scenes tests |
 | Every game string exists in English and Japanese, within the fonts' character set | `cargo test -p game_ui --test strings` |
 | No pipeline builds on the frame's thread after boot; every setting's pipelines are declared | `game_app`'s `zero_hitches` and `declares_every_setting` (App tests) |

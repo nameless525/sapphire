@@ -9,18 +9,18 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-# What the sword's wrist bends and its forearm turns at most, in degrees, and what they do in the clips that stand
-# or walk in the guard.
-MAX_BEND, MAX_TURN = 85, 85
-STANCES, STANCE_BEND, STANCE_TURN = ('guard', 'advance', 'charge', 'retreat', 'circle_left', 'circle_right'), 25, 25
-# Where a blow leaves the arm no better, by clip: the ticks, and the bend and turn there. The overhead brings the
-# sword from over the shoulder to under the knees in three ticks, the lunge draws it back from full reach across
-# the chest, and a hit from behind throws it up beside the helm.
-CLOSE = {
-    'overhead': (range(49, 56), 105, 106),
-    'lunge': (range(35, 43), 92, 93),
-    'stagger_light_behind': (range(2, 5), 88, 85),
+# The clips that stand or walk in the guard, and how far from what a person's arm does they keep, in degrees.
+STANCES, STANCE_ROOM = ('guard', 'advance', 'charge', 'retreat', 'circle_left', 'circle_right'), 5
+# Where a blow takes the sword's arm past what a person's does (`figure_pose.past`), by clip: the first and last
+# tick of each stretch, and by how many degrees at most. The overhead brings the sword from over the shoulder to
+# under the knees in three ticks, and the lunge draws it back beside the head and throws it to full reach.
+PAST = {
+    'overhead': ((48, 48, 2.5), (50, 52, 11.5)),
+    'lunge': ((26, 29, 9.0), (32, 33, 8.0), (35, 41, 7.0)),
 }
+# How far the elbow may go in one tick, in the rig's metres: in a blow, and in any other clip.
+ELBOW_STEP = {'swipe': .35, 'overhead': .32, 'lunge': .23}
+OTHER_STEP = .18
 # The armour about the chest, half its width and half its depth, how far below and above the chest's joint it
 # goes, and how deep the arm's middle may be in it, in the rig's metres. The solver's own arm went 0.2 deep.
 ARMOUR, ARMOUR_ENDS, DEEPEST = (.37, .355), (-.6, .15), .08
@@ -62,24 +62,30 @@ class WarriorTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "stale table"):
             guard_geometry.check(rebuilt)
 
-    def test_the_sword_wrist_stays_near_what_a_wrist_can_do(self):
+    def test_the_sword_arm_bends_past_a_persons_only_where_it_says(self):
         import figure_pose
         import warrior
         rig = SimpleNamespace(rest=warrior.REST)
         for name, (ticks, _) in warrior.CLIPS.items():
             _, poses, _ = warrior.samples(name, warrior.CLIPS[name][0])
+            listed, worst = PAST.get(name, ()), {}
             for tick, pose in enumerate(poses):
                 seen = SimpleNamespace(rig=rig, pos=pose.pos, rot=pose.rot)
-                flex, lean, turned = figure_pose.wrist(seen, 'Right')
+                past = figure_pose.past(figure_pose.arm(seen, 'Right'))
                 where = f'{name} tick {tick}'
-                close, bend, turn = CLOSE.get(name, ((), 0, 0))
-                if tick not in close:
-                    bend, turn = MAX_BEND, MAX_TURN
+                stretch = next((at for at in listed if at[0] <= tick <= at[1]), None)
+                self.assertLess(past, stretch[2] if stretch else .5, where)
+                if stretch:
+                    worst[stretch] = max(past, worst.get(stretch, -90))
+                elbow = pose.pos['RightLowerArm']
                 if name in STANCES:
-                    bend, turn = STANCE_BEND, STANCE_TURN
-                    self.assertLess(pose.pos['RightLowerArm'][1], pose.pos['RightUpperArm'][1], where)
-                self.assertLess(math.hypot(flex, lean), bend, where)
-                self.assertLess(abs(turned), turn, where)
+                    self.assertLess(past, -STANCE_ROOM, where)
+                    self.assertLess(elbow[1], pose.pos['RightUpperArm'][1], where)
+                if tick:
+                    step = warrior.length(warrior.sub(elbow, poses[tick - 1].pos['RightLowerArm']))
+                    self.assertLess(step, ELBOW_STEP.get(name, OTHER_STEP), where)
+            for stretch in listed:
+                self.assertGreater(worst[stretch], stretch[2] - 1, f'{name} {stretch}')
 
     def test_the_sword_arm_stays_out_of_the_armour(self):
         import warrior

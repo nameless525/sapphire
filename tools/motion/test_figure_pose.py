@@ -42,20 +42,18 @@ FASTER = {
         ('vault', 'Right'): (0.35, 24, 50),
         ('knockdown', 'Right'): (0.17, 35, 22),
         ('knockdown', 'Left'): (0.23, 22, 22),
-        ('recover', 'Left'): (0.25, 22, 22),
     },
     'knell_colossus': {
         ('slam', 'Right'): (0.36, 22, 27),
         ('slam', 'Left'): (0.37, 27, 24),
         ('sweep', 'Right'): (0.37, 30, 24),
-        ('sweep', 'Left'): (0.54, 38, 22),
-        ('charge', 'Left'): (0.38, 22, 22),
+        ('sweep', 'Left'): (0.37, 38, 22),
         ('slam_double', 'Right'): (0.4, 24, 33),
         ('slam_double', 'Left'): (0.38, 32, 22),
         ('leap', 'Right'): (0.61, 47, 29),
         ('leap', 'Left'): (0.61, 24, 24),
         ('phase_shift', 'Right'): (0.26, 22, 25),
-        ('phase_shift', 'Left'): (0.61, 22, 22),
+        ('phase_shift', 'Left'): (0.4, 22, 22),
     },
 }
 # The trunk an arm stays out of, by figure, as `figure_pose.depth` has a body, and by how much a clip's arm is in it,
@@ -67,7 +65,6 @@ INSIDE = {
     'lancer': {('vault', 'Right'): 0.07},
     'knell_colossus': {
         ('sweep', 'Left'): 0.08,
-        ('charge', 'Left'): 0.045,
         ('leap', 'Left'): 0.07,
         ('phase_shift', 'Right'): 0.035,
         ('phase_shift', 'Left'): 0.085,
@@ -198,6 +195,22 @@ class FigureClipTests(unittest.TestCase):
                 pose, _ = fp.solve(rig, key)
                 for side in ('Right', *(('Left',) if key['hold'] is not None else ())):
                     self.assertLess(fp.past(fp.arm(pose, side)), -2, f'{name} {side}')
+
+    def test_a_free_arms_elbow_waits_for_its_hand(self):
+        import knell_colossus
+        rig = fp.Rig(fp.REPO / 'content/combat/knell_colossus/knell_colossus.glb')
+        free = dict(knell_colossus.GUARD, tick=0)
+        held = dict(reach=None, hold=0.5, elbow_l=(-0.1, -0.57, 0.82), grasp=10)
+        for keys, hangs, goes in (([free, dict(held, tick=40)], range(31), range(30, 41)),
+                                  ([dict(free, **held), dict(free, tick=40)], range(10, 41), range(10, -1, -1))):
+            keys = fp.keys_of(rig, keys)
+            ways = [fp.norm(fp.at_tick(keys, tick)['elbow_l']) for tick in range(41)]
+            for tick in hangs:
+                self.assertLess(angle_between(ways[tick], fp.norm(free['elbow_l'])), 1e-3, tick)
+            # Then it turns with the hand, all the way and never back.
+            left = [angle_between(ways[tick], fp.norm(held['elbow_l'])) for tick in goes]
+            self.assertEqual(left, sorted(left, reverse=True))
+            self.assertLess(left[-1], 1e-3)
 
     def test_leaning_a_wrist_is_not_bending_it_and_an_elbow_counts(self):
         for bent, over, share in (((75, 0, 0, 90), -5, 75 / 80), ((-75, 0, 0, 90), 5, 75 / 70),

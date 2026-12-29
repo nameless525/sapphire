@@ -186,7 +186,8 @@ DEFAULTS = {
     'hold': None,
     'reach': None,
     # How many ticks the left hand takes to let go of the weapon on its way to this key, or to take hold of it:
-    # at once if none, and never more than there are.
+    # at once if none, and never more than there are. Its elbow goes the way of the hand: one that turned before
+    # the hand went would pass under the shoulder, and turn a hanging arm right round.
     'grasp': 0,
     'elbow_l': (0.4, -1.0, -0.4),
 }
@@ -284,9 +285,12 @@ def at_tick(keys, tick):
             key = blend(a, b, weight(b['ease'], u))
             if key['hold'] is None and a['hold'] is not b['hold']:
                 # Between a key that holds the weapon and one that doesn't.
-                shaft, since = (b['hold'], b['tick'] - tick) if a['hold'] is None else (a['hold'], tick - a['tick'])
+                free, held, since = (a, b, b['tick'] - tick) if a['hold'] is None else (b, a, tick - a['tick'])
+                key['elbow_l'] = norm(free['elbow_l'])
                 if since < b['grasp']:
-                    key['leaves'] = (shaft, weight('Smooth', since / b['grasp']))
+                    share = weight('Smooth', since / b['grasp'])
+                    key['leaves'] = (held['hold'], share)
+                    key['elbow_l'] = norm(lerp(held['elbow_l'], free['elbow_l'], share))
             return key
     return dict(keys[-1])
 

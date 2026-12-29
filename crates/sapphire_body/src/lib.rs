@@ -5,6 +5,7 @@
 //!
 //! - **The ids** ([`SegmentId`], [`ProxyId`], [`AnchorId`]) and the standard anchors' names ([`ANCHORS`]).
 //! - **Which part of a body an anchor moves** ([`EffectorId`], [`EffectorMap`]): a hand's three anchors are one hand.
+//! - **How far a point is from a body's skin** ([`BodyProxy::distance`]), the one the cook fits its capsules by.
 //! - **The profile** ([`Physique`]): the cooked record of one mesh's body, its bounds and its checks.
 //!
 //! # Does not own
@@ -21,11 +22,13 @@
 #![forbid(unsafe_code)]
 
 mod anchor;
+mod capsule;
 mod effector;
 mod id;
 mod profile;
 
 pub use anchor::{ANCHORS, AnchorId};
+pub use capsule::{Capsule, line_distance, line_share};
 pub use effector::{EffectorId, EffectorMap, EffectorMapError};
 pub use id::{ProxyId, SegmentId};
 pub use profile::{

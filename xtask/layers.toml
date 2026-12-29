@@ -372,7 +372,7 @@ crates = ["sapphire_ragdoll"]
 # `sapphire_body` has one for another reason: whatever solves a body reads it, and must link no asset server, no
 # skeleton's format and no other solver by it (ADR 0006).
 [names]
-sapphire_body = ["sapphire_reflect", "sapphire_serialize"]
+sapphire_body = ["sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 sapphire_assets = [
     "sapphire_body",
     "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",

@@ -17,9 +17,9 @@
 //! the body isn't alike on both. The torso's lie across it, so their ends mirror each other.
 
 use glam::DVec3;
-use sapphire_body::{LEAST_RADIUS, ProxyId, SegmentId};
+use sapphire_body::{Capsule, LEAST_RADIUS, ProxyId, SegmentId, line_distance};
 
-use super::rig::{Body, segment_distance};
+use super::rig::Body;
 use super::skin::Skin;
 
 /// How many capsules a body has.
@@ -73,59 +73,15 @@ const LEAST_HAND: f64 = 0.02;
 /// How far out a point counts as on the surface, in metres: its own coordinates are rounded to a tenth of it.
 const ROUNDING: f64 = 1e-6;
 
-/// A capsule with a radius at each end, in the model's space: the hull of its two spheres.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Capsule {
-    pub a: DVec3,
-    pub b: DVec3,
-    pub radius_a: f64,
-    pub radius_b: f64,
+/// `capsule`, no thinner than a body's may be: a small one's ratios are.
+fn thick_enough(capsule: Capsule) -> Capsule {
+    let least = f64::from(LEAST_RADIUS);
+    Capsule { radius_a: capsule.radius_a.max(least), radius_b: capsule.radius_b.max(least), ..capsule }
 }
 
-impl Capsule {
-    /// How far `point` is outside, below zero inside.
-    pub fn distance(&self, point: DVec3) -> f64 {
-        let axis = self.b - self.a;
-        let length = axis.length_squared();
-        let taper = self.radius_a - self.radius_b;
-        let slant = length - taper * taper;
-        // One end's sphere holds the other's.
-        if slant <= 1e-12 {
-            let from = |end: DVec3, radius: f64| (point - end).length() - radius;
-            return from(self.a, self.radius_a).min(from(self.b, self.radius_b));
-        }
-        let from = point - self.a;
-        let y = from.dot(axis);
-        let z = y - length;
-        let x2 = (from * length - axis * y).length_squared();
-        let (y2, z2) = (y * y * length, z * z * length);
-        let k = taper.signum() * taper * taper * x2;
-        if z.signum() * slant * z2 > k {
-            (x2 + z2).sqrt() / length - self.radius_b
-        } else if y.signum() * slant * y2 < k {
-            (x2 + y2).sqrt() / length - self.radius_a
-        } else {
-            ((x2 * slant / length).sqrt() + y * taper) / length - self.radius_a
-        }
-    }
-
-    /// It, no thinner than a body's may be: a small one's ratios are.
-    #[must_use]
-    fn thick_enough(self) -> Self {
-        let least = f64::from(LEAST_RADIUS);
-        Self { radius_a: self.radius_a.max(least), radius_b: self.radius_b.max(least), ..self }
-    }
-
-    /// The same capsule on the body's other side, whose middle is at `x`.
-    #[must_use]
-    pub fn mirrored(self, x: f64) -> Self {
-        Self { a: mirror(self.a, x), b: mirror(self.b, x), ..self }
-    }
-
-    /// How thick it is `share` of the way along.
-    pub fn radius(&self, share: f64) -> f64 {
-        self.radius_a + (self.radius_b - self.radius_a) * share
-    }
+/// `capsule` on the body's other side, whose middle is at `x`.
+pub fn mirrored(capsule: Capsule, x: f64) -> Capsule {
+    Capsule { a: mirror(capsule.a, x), b: mirror(capsule.b, x), ..capsule }
 }
 
 /// `point` on the other side of the plane at `x`.
@@ -189,7 +145,7 @@ pub fn ratios(body: &Body) -> [Capsule; PROXIES] {
                 }
             }
         };
-        capsule.thick_enough()
+        thick_enough(capsule)
     })
 }
 
@@ -240,7 +196,7 @@ pub fn fit(body: &Body, skin: &Skin, alike: bool, set: &[Option<Capsule>; PROXIE
             hand.b += toward * half;
             hand.radius_a += half;
             hand.radius_b += half;
-            *hand = hand.thick_enough();
+            *hand = thick_enough(*hand);
         }
     }
     for (capsule, set) in start.iter_mut().zip(set) {
@@ -249,7 +205,7 @@ pub fn fit(body: &Body, skin: &Skin, alike: bool, set: &[Option<Capsule>; PROXIE
     if alike {
         for &id in ProxyId::ALL {
             if id.mirror() > id {
-                let (one, other) = (start[id.index()], start[id.mirror().index()].mirrored(middle));
+                let (one, other) = (start[id.index()], mirrored(start[id.mirror().index()], middle));
                 start[id.index()] = Capsule {
                     a: (one.a + other.a) * 0.5,
                     b: (one.b + other.b) * 0.5,
@@ -313,7 +269,7 @@ pub fn fit(body: &Body, skin: &Skin, alike: bool, set: &[Option<Capsule>; PROXIE
             .filter(|(_, segment)| *segment == own || alike && *segment == own.mirror())
             .map(|&(at, segment)| {
                 let (from, to) = body.bone(segment);
-                segment_distance(at, from, to)
+                line_distance(at, from, to)
             })
             .fold(0.0, f64::max);
         if is_limb(id) && far > 0.0 { far * THICK } else { f64::INFINITY }
@@ -447,7 +403,7 @@ fn scaled(body: &Body, skin: &Skin) -> [Capsule; PROXIES] {
             .filter(|(_, own)| *own == segment || *own == segment.mirror())
             .map(|&(at, own)| {
                 let at = if own == segment { at } else { mirror(at, body.landmarks.sockets.x) };
-                segment_distance(at, from, to)
+                line_distance(at, from, to)
             })
             .collect();
         if far.is_empty() {
@@ -627,7 +583,7 @@ impl Search<'_> {
             let capsule = shape.capsule(self.middle);
             capsules[id.index()] = capsule;
             if self.alike && id.mirror() != *id {
-                capsules[id.mirror().index()] = capsule.mirrored(self.middle);
+                capsules[id.mirror().index()] = mirrored(capsule, self.middle);
             }
         }
         capsules
@@ -855,26 +811,6 @@ mod tests {
         Skin::new(&figure.mesh, &figure.body, &figure.rest, choice)
     }
 
-    #[test]
-    fn a_capsules_distance_is_to_the_hull_of_its_balls() {
-        let capsule = Capsule { a: DVec3::ZERO, b: DVec3::new(0.0, 0.3, 0.0), radius_a: 0.1, radius_b: 0.05 };
-        // The hull is every ball between the two, so the distance is the least of theirs.
-        for x in -4..=4 {
-            for y in -4..=8 {
-                let point = DVec3::new(f64::from(x) * 0.05, f64::from(y) * 0.05, 0.02);
-                let least = (0..=20_000)
-                    .map(|step| {
-                        let share = f64::from(step) / 20_000.0;
-                        (point - capsule.a.lerp(capsule.b, share)).length() - capsule.radius(share)
-                    })
-                    .fold(f64::INFINITY, f64::min);
-                assert!((capsule.distance(point) - least).abs() < 1e-6, "{point}");
-            }
-        }
-        let swallowed = Capsule { b: DVec3::new(0.0, 0.02, 0.0), ..capsule };
-        assert!((swallowed.distance(DVec3::new(0.0, 0.5, 0.0)) - 0.4).abs() < 1e-12);
-    }
-
     /// A body made of capsules is found again, to the plan's targets and the same on both sides.
     #[test]
     fn capsules_are_found_in_their_own_skin() {
@@ -889,9 +825,9 @@ mod tests {
         }
         for &id in ProxyId::ALL {
             let capsule = capsules[id.index()];
-            assert_eq!(capsule.mirrored(0.0).radius_a, capsules[id.mirror().index()].radius_a, "{id:?}");
+            assert_eq!(mirrored(capsule, 0.0).radius_a, capsules[id.mirror().index()].radius_a, "{id:?}");
             if id.mirror() != id {
-                assert_eq!(capsule.mirrored(0.0), capsules[id.mirror().index()], "{id:?}");
+                assert_eq!(mirrored(capsule, 0.0), capsules[id.mirror().index()], "{id:?}");
             }
         }
     }

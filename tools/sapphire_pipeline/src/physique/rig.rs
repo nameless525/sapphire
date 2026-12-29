@@ -12,7 +12,7 @@ use glam::{DQuat, DVec3};
 use sapphire_assets::ragdoll::{CookedBody, CookedRagdoll};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
-use sapphire_body::{SegmentId, Span};
+use sapphire_body::{SegmentId, Span, line_distance};
 
 /// How many segments a body has.
 pub const SEGMENTS: usize = SegmentId::ALL.len();
@@ -186,7 +186,7 @@ impl Body {
         }
         let middle = rest_of_torso / (share * 9.0);
         // The rest of the chest's mass has to lie inside a body whose joints are where these are.
-        let axis = segment_distance(middle, chest, neck);
+        let axis = line_distance(middle, chest, neck);
         if axis > (at(HumanBone::LeftUpperArm)? - at(HumanBone::RightUpperArm)?).length() * 0.5 {
             return Err(RigError::ChestOutside(axis));
         }
@@ -409,18 +409,6 @@ pub fn rest_frames(skeleton: &ArchivedSkeleton) -> Result<Vec<Frame>, RigError> 
         frames.push(above.then(local));
     }
     Ok(frames)
-}
-
-/// How far `point` is from the segment `a`–`b`.
-pub fn segment_distance(point: DVec3, a: DVec3, b: DVec3) -> f64 {
-    (point - (a + (b - a) * along(point, a, b))).length()
-}
-
-/// Where on the segment `a`–`b` the point nearest `point` is: 0 at `a`, 1 at `b`.
-pub fn along(point: DVec3, a: DVec3, b: DVec3) -> f64 {
-    let axis = b - a;
-    let length = axis.length_squared();
-    if length > 0.0 { ((point - a).dot(axis) / length).clamp(0.0, 1.0) } else { 0.0 }
 }
 
 #[cfg(test)]

@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 
 use glam::DVec3;
 use sapphire_assets::physique::{AnchorOverride, PhysiqueOverride, on_either_side};
-use sapphire_body::{ANCHORS, AnchorId, ProxyId, SegmentId};
+use sapphire_body::{ANCHORS, AnchorId, Capsule, ProxyId, SegmentId, line_share};
 
-use super::fit::{Capsule, PROXIES, fitted_to, mirror, nearest};
-use super::rig::{Body, along};
+use super::fit::{PROXIES, fitted_to, mirror, nearest};
+use super::rig::Body;
 use super::skin::{Point, Skin};
 
 /// Where an anchor came from.
@@ -361,7 +361,7 @@ impl Aim {
         let normal = if normal.dot(self.toward) < 0.0 { -normal } else { normal };
         let proxy = closer(point);
         let capsule = &capsules[proxy.index()];
-        let share = along(point, capsule.a, capsule.b);
+        let share = line_share(point, capsule.a, capsule.b);
         Place {
             proxy,
             point,
@@ -380,7 +380,7 @@ impl Aim {
         let mut from = self.from;
         if nearest(&own, from) > 0.0 {
             let Capsule { a, b, .. } = own[0];
-            from = a + (b - a) * along(from, a, b);
+            from = a + (b - a) * line_share(from, a, b);
         }
         let (mut inside, mut outside) = (0.0, 2.0);
         for _ in 0..48 {

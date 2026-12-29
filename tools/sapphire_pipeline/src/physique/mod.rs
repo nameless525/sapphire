@@ -34,8 +34,8 @@ use sapphire_assets::ragdoll::{CookedRagdoll, RagdollAssetError, RagdollOverride
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton, SkeletonError};
 use sapphire_body::{
-    AnchorId, BodyAnchor, BodyProxy, EffectorId, FitSource, MAX_SOFT_REGIONS, Physique, PhysiqueError,
-    ProxyId, Segment, SegmentBinding, SegmentId,
+    AnchorId, BodyAnchor, BodyProxy, Capsule, EffectorId, FitSource, MAX_SOFT_REGIONS, Physique,
+    PhysiqueError, ProxyId, Segment, SegmentBinding, SegmentId, line_distance,
 };
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
@@ -334,7 +334,7 @@ fn skin_in_reach(body: &rig::Body, document: &PhysiqueOverride) -> Result<(), Ma
 fn proxies_in_reach(body: &rig::Body, document: &PhysiqueOverride) -> Result<(), MakeError> {
     for (id, proxy) in &document.proxies {
         let (from, to) = body.bone(id.segment());
-        let away = |end: [f32; 3]| rig::segment_distance(glam::Vec3::from(end).as_dvec3(), from, to);
+        let away = |end: [f32; 3]| line_distance(glam::Vec3::from(end).as_dvec3(), from, to);
         for (part, end) in [("a", proxy.a), ("b", proxy.b)] {
             in_reach(body, format!("proxies.{id:?}.{part}"), away(end))?;
         }
@@ -357,7 +357,7 @@ fn anchors_in_reach(
         };
         if let Some(point) = anchor.point {
             let (from, to) = body.bone(place.proxy.segment());
-            let far = rig::segment_distance(glam::Vec3::from(point).as_dvec3(), from, to);
+            let far = line_distance(glam::Vec3::from(point).as_dvec3(), from, to);
             in_reach(body, format!("anchors.{name}.point"), far)?;
         }
         if let Some(radius) = anchor.radius {
@@ -372,7 +372,7 @@ pub struct Made {
     pub physique: Physique,
     pub body: rig::Body,
     pub skin: skin::Skin,
-    pub capsules: [fit::Capsule; fit::PROXIES],
+    pub capsules: [Capsule; fit::PROXIES],
     /// The standard anchors, by number.
     pub places: Vec<anchors::Place>,
     /// Each segment's limit, by its number.
@@ -401,8 +401,8 @@ pub fn make(source: &Source<'_>) -> Result<Made, MakeError> {
         let (proxy, mirrored) = on_either_side(&document.proxies, id, id.mirror(), !alike)?;
         let [a, b] = [proxy.a, proxy.b].map(|end| glam::Vec3::from(end).as_dvec3());
         let [radius_a, radius_b] = [proxy.radius_a, proxy.radius_b].map(f64::from);
-        let set = fit::Capsule { a, b, radius_a, radius_b };
-        Some(if mirrored { set.mirrored(middle) } else { set })
+        let set = Capsule { a, b, radius_a, radius_b };
+        Some(if mirrored { fit::mirrored(set, middle) } else { set })
     });
     let capsules = fit::fit(&body, &skin, alike, &set);
     let mut places = anchors::place(&body, &skin, &capsules, alike);
@@ -463,7 +463,7 @@ fn array(v: DVec3) -> [f32; 3] {
 
 fn segment(
     body: &rig::Body,
-    capsules: &[fit::Capsule; fit::PROXIES],
+    capsules: &[Capsule; fit::PROXIES],
     id: SegmentId,
     limit: &limits::Widened,
 ) -> Segment {
@@ -495,7 +495,7 @@ fn segment(
     }
 }
 
-fn proxy(body: &rig::Body, id: ProxyId, capsule: &fit::Capsule) -> BodyProxy {
+fn proxy(body: &rig::Body, id: ProxyId, capsule: &Capsule) -> BodyProxy {
     let frame = body.segment(id.segment()).frame;
     BodyProxy {
         id,

@@ -14,9 +14,9 @@
 use std::collections::HashMap;
 
 use glam::{DMat4, DVec3};
-use sapphire_body::SegmentId;
+use sapphire_body::{SegmentId, line_distance, line_share};
 
-use super::rig::{Body, Frame, Moves, SEGMENTS, along, segment_distance};
+use super::rig::{Body, Frame, Moves, SEGMENTS};
 use crate::mesh::ImportedMesh;
 
 /// The fewest skin vertices a segment is fitted to alone.
@@ -125,7 +125,7 @@ impl Skin {
                         let segment = body.beside(heaviest(&share), at);
                         let (from, to) = body.bone(segment);
                         let near = choice.within[segment.index()]
-                            .is_none_or(|within| segment_distance(at, from, to) <= within);
+                            .is_none_or(|within| line_distance(at, from, to) <= within);
                         if never || hangs > 0.5 || choice.regions.contains(&region) {
                             left_out += 1;
                             return u32::MAX;
@@ -182,7 +182,7 @@ impl Skin {
     /// Whether `at`, on `segment`, is as near the bone as the document wants.
     pub fn near(&self, body: &Body, segment: SegmentId, at: DVec3) -> bool {
         let (from, to) = body.bone(segment);
-        self.within[segment.index()].is_none_or(|within| segment_distance(at, from, to) <= within)
+        self.within[segment.index()].is_none_or(|within| line_distance(at, from, to) <= within)
     }
 
     /// One sample for each equal share of the skin's area, at places in the triangles that fill them evenly: the
@@ -357,7 +357,7 @@ impl Body {
         };
         if let Some(arm) = arm {
             let (from, to) = self.bone(segment);
-            return if along(at, from, to) >= 1.0 { arm } else { segment };
+            return if line_share(at, from, to) >= 1.0 { arm } else { segment };
         }
         let rides = |id: SegmentId| self.segment(id).moves == Moves::Parent;
         let (neck, head) = (self.pivot(SegmentId::Neck), self.pivot(SegmentId::Head));
@@ -365,14 +365,14 @@ impl Body {
             && matches!(segment, SegmentId::Abdomen | SegmentId::Chest | SegmentId::Head)
         {
             let share = (at - neck).dot(head - neck) / (head - neck).length_squared();
-            let narrow = segment_distance(at, neck, head) < 0.1 * self.landmarks.size;
+            let narrow = line_distance(at, neck, head) < 0.1 * self.landmarks.size;
             if narrow && if segment == SegmentId::Head { share < 1.0 } else { share > 0.0 } {
                 return SegmentId::Neck;
             }
         }
         if rides(SegmentId::Chest) && segment == SegmentId::Abdomen {
             let (spine, chest) = (self.pivot(SegmentId::Abdomen), self.pivot(SegmentId::Chest));
-            if along(at, spine, chest) >= 1.0 {
+            if line_share(at, spine, chest) >= 1.0 {
                 return SegmentId::Chest;
             }
         }

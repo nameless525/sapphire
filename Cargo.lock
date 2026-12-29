@@ -4263,6 +4263,7 @@ version = "0.3.0"
 dependencies = [
  "bevy_reflect",
  "rkyv",
+ "sapphire_math",
  "sapphire_reflect",
  "sapphire_serialize",
  "serde",

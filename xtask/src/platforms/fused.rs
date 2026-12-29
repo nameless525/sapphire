@@ -1054,6 +1054,8 @@ mod tests {
             (here.to_str().unwrap(), Some("sapphire_physics")),
             (&here.to_str().unwrap().replace(root, &root.to_lowercase()), Some("sapphire_physics")),
             (&here.to_str().unwrap().replace(root, &root.to_uppercase()), Some("sapphire_physics")),
+            (&format!(r"\\?\{}", here.display()), Some("sapphire_physics")),
+            (&format!(r"\\?\{}", here.display()).replace('/', "\\"), Some("sapphire_physics")),
             ("/work/other/crates/sapphire_physics/src/narrow.rs", None),
             (r"\\?\C:\Users\RUNNER~1\.cargo\registry\src\i\kira-0.12.6\src\lib.rs", Some("kira")),
             (r"\\?\D:\a\target\shipping\build\sdl3-sys-9b6464e3695cf032\out\a.c", Some("sdl3-sys")),

@@ -436,3 +436,70 @@ fn a_spoiled_float_state_changes_no_checksum() {
         assert_eq!(stats.float_state_found, Some(state), "{name}: and what it found");
     }
 }
+
+/// Its tables, and its checksum after each of a few steps with nobody pressing anything.
+fn first_steps(sim: &mut Simulation) -> (u64, Vec<u64>) {
+    let step = |_| {
+        sim.step(&TickActions::NEUTRAL);
+        sim.checksum()
+    };
+    let checksums = (0..10).map(step).collect();
+    (sim.tables_hash(), checksums)
+}
+
+/// Setting a run up computes too, before its first step: a move's document says its numbers in decimals, which
+/// a processor rounding up reads as others (M7 D1).
+#[test]
+fn a_run_set_up_on_a_spoiled_thread_is_the_same_run() {
+    let start = |scenario: &replay::Scenario| scenario.start(scenario.config);
+    let mut played = 0;
+    for scenario in replay::SCENARIOS.iter() {
+        // Three stand on zones only code in a tool can build, and say so.
+        let Ok((mut sim, _)) = start(scenario) else { continue };
+        let right = first_steps(&mut sim);
+        for &(name, state) in FloatState::SPOILED {
+            // SAFETY: what sets a run up takes the default state before it computes anything.
+            let (mut sim, _) = unsafe { state.spoil_while(|| start(scenario)) }.expect("it started before");
+            assert_eq!(first_steps(&mut sim), right, "{}, {name}", scenario.name);
+        }
+        played += 1;
+    }
+    assert!(played > 20, "only {played} scenarios started");
+}
+
+/// The fight a game keeps starting over: what it's prepared from, and each start.
+#[test]
+fn a_fight_prepared_or_started_on_a_spoiled_thread_is_the_same_fight() {
+    let prepare = || replay::PreparedFight::new(true).expect("prepares");
+    let start = |prepared: &replay::PreparedFight| {
+        prepared.start(SimConfig::default(), &Default::default()).expect("starts")
+    };
+    let steps = |(mut sim, actors): (Simulation, Vec<ActorId>)| {
+        (sim.movement_of(actors[0]).copied(), run(&mut sim, &actors, 600))
+    };
+    let start_over = |prepared: &replay::PreparedFight| {
+        let fight = prepared.start_resettable(SimConfig::default(), &Default::default());
+        let mut fight = fight.expect("starts");
+        fight.restart().expect("starts over");
+        fight
+    };
+    let steps_over = |mut fight: replay::FightWorld| {
+        let actors = fight.cast().to_vec();
+        let step = |tick| {
+            fight.step(&script(tick, &actors));
+            fight.checksum()
+        };
+        let checksums: Vec<_> = (0..600).map(step).collect();
+        (fight.movement_of(actors[0]).copied(), checksums)
+    };
+    let prepared = prepare();
+    let (right, over) = (steps(start(&prepared)), steps_over(start_over(&prepared)));
+    for &(name, state) in FloatState::SPOILED {
+        // SAFETY: each takes the default state before it computes anything.
+        let (elsewhere, started, started_over) =
+            unsafe { state.spoil_while(|| (prepare(), start(&prepared), start_over(&prepared))) };
+        assert_eq!(steps(start(&elsewhere)), right, "prepared, {name}");
+        assert_eq!(steps(started), right, "started, {name}");
+        assert_eq!(steps_over(started_over), over, "started over, {name}");
+    }
+}

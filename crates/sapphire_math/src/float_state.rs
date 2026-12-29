@@ -6,8 +6,8 @@
 //! subnormal numbers, trap on nothing. Nothing of ours ever changes it. A library that runs on one of our
 //! threads can (an audio plug-in, a driver, a capture tool, a shared object built with `-ffast-math`, whose
 //! start-up code turns subnormals off), and if it leaves it changed, every sum after it may differ in its last
-//! bits, without a word. [`DefaultFloats`] puts the default back for as long as it lives. The simulation's step
-//! holds one.
+//! bits, without a word. [`DefaultFloats`] puts the default back for as long as it lives. Whatever gives the
+//! simulation its numbers holds one: its step, a run's set-up, and the building of a collision world.
 //!
 //! # What it doesn't set
 //!

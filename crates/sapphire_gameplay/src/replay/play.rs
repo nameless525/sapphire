@@ -3,6 +3,7 @@
 
 use sapphire_core::Name;
 use sapphire_ecs::prelude::{Component, Resource};
+use sapphire_math::float_state::DefaultFloats;
 use sapphire_moves::MoveSet;
 
 use super::checksums::Trail;
@@ -262,6 +263,7 @@ impl Player {
         live: &LiveMoves,
         setup: impl FnOnce(&Scenario, &mut Simulation, &[ActorId]) -> Result<(), String>,
     ) -> Result<Self, PlayError> {
+        let _floats = DefaultFloats::hold();
         let (scenario, mut sim, cast) = Self::setup(&replay, scenarios, live)?;
         let recorded = replay.tables_hash();
         if let Some(identity) = &replay.identity
@@ -539,6 +541,7 @@ impl Recording {
         start: &RunStart,
         setup: impl FnOnce(&Scenario, &mut Simulation, &[ActorId]) -> Result<(), String>,
     ) -> Result<Self, PlayError> {
+        let _floats = DefaultFloats::hold();
         // Before the world, so a pool too big for a file is refused before it's built.
         let mut recorder = Recorder::new(scenario.name, config, 0)?;
         if let Some(zone) = &start.zone {

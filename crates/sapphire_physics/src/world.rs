@@ -6,6 +6,7 @@ use glam::{Quat, Vec3};
 use sapphire_colliders::document::{check_mesh, check_position};
 use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, CollisionGroups, GroupMask};
 use sapphire_jolt_sys::Status;
+use sapphire_math::float_state::DefaultFloats;
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::bounds::Aabb;
@@ -357,6 +358,8 @@ impl PhysicsWorld {
     /// starts Jolt, and refuses with [`WorldError::Unsupported`] where it can't run.
     pub fn new(mut statics: Vec<StaticCollider>, body_capacity: usize) -> Result<Self, WorldError> {
         profiling::scope!("PhysicsWorld::new");
+        // Trees and height fields round as they're built, on whichever thread loads them.
+        let _floats = DefaultFloats::hold();
         native::start().map_err(WorldError::Unsupported)?;
         statics.sort_by_key(|collider| collider.id);
         if let Some(pair) = statics.windows(2).find(|pair| pair[0].id == pair[1].id) {

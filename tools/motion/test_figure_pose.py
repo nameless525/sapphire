@@ -183,6 +183,34 @@ class FigureClipTests(unittest.TestCase):
         self.assertEqual({**shared[2], 'ease': ''}, {**plain[1], 'ease': ''})
         with self.assertRaisesRegex(ValueError, "swing: a key with a share at tick 4 isn't between two"):
             fp.keys_of(rig, [ends[0], dict(tick=4, share=0.5)], 'swing')
+        for share in (3.0, -1.0):
+            with self.assertRaisesRegex(ValueError, rf'swing: share {share} at tick 4 outside 0\.\.1'):
+                fp.keys_of(rig, [ends[0], dict(tick=4, share=share), ends[1]], 'swing')
+        with self.assertRaisesRegex(ValueError, 'swing: two keys with a share at tick 4'):
+            fp.keys_of(rig, [ends[0], dict(tick=4, share=0.5), dict(tick=4, share=0.6), ends[1]], 'swing')
+        with self.assertRaisesRegex(ValueError, r"swing: key 1: \['hips'\]"):
+            fp.keys_of(rig, [ends[0], dict(tick=4, share=0.5, hips=(0.0, 1.0, 0.0)), ends[1]], 'swing')
+
+    def test_a_key_with_a_share_stays_out_of_a_hands_grasp(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        # The first key's grasp is another: each span goes by the key at its end.
+        keys = [lancer.at(0, lancer.STANCE, grasp=0), lancer.at(12, hold=None, reach=(0.36, 1.0, 0.16), grasp=4),
+                lancer.at(24, lancer.STANCE, grasp=4)]
+        plain = fp.keys_of(rig, keys)
+        for tick in range(1, 24):
+            if tick == 12:
+                continue
+            both = [*keys, dict(tick=tick, share=0.5)]
+            if tick < 4 or tick > 20:
+                with self.assertRaisesRegex(ValueError, f"swing: a key with a share at tick {tick}, where the left"):
+                    fp.keys_of(rig, both, 'swing')
+            else:
+                # It lets go and takes hold over the ticks it did.
+                split = fp.keys_of(rig, both)
+                for at in range(25):
+                    was, now = fp.at_tick(plain, at), fp.at_tick(split, at)
+                    self.assertEqual(now.get('leaves'), was.get('leaves'), (tick, at))
 
     def test_a_stance_is_well_within_what_a_persons_arm_does(self):
         import knell_colossus

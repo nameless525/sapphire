@@ -201,8 +201,8 @@ def keys_of(rig, keys, name='a clip'):
     """Fills every key's fields from the key before it, and the first's from rest. `name` is the clip's, for errors.
 
     A key with a `share` is on the way between the two beside it that have none: all is where they have it at its
-    tick, by the later one's ease, but for the body, which is that share of its way. It names only its hands. From it
-    and to it the pose goes straight."""
+    tick, by the later one's ease, but for the body, which is that share of its way, 0 to 1. It names only its hands.
+    From it and to it the pose goes straight, so it can't stand where a hand lets go of the weapon or takes it."""
     filled, before = [], dict(DEFAULTS)
     rest = rig.rest
     before['left_foot'] = (rest['LeftFoot'][0], rest['LeftFoot'][2], 0.0, 0.0, 0.0)
@@ -211,7 +211,7 @@ def keys_of(rig, keys, name='a clip'):
         known = {'tick', 'share', *HANDS} if 'share' in key else {'tick', 'dense', 'path', *DEFAULTS}
         unknown = set(key) - known
         if unknown:
-            raise ValueError(f'key {index}: {sorted(unknown)}')
+            raise ValueError(f'{name}: key {index}: {sorted(unknown)}')
         if 'share' in key:
             continue
         now = dict(before)
@@ -225,22 +225,31 @@ def keys_of(rig, keys, name='a clip'):
             raise ValueError(f"{name}: grasp {b['grasp']} at tick {b['tick']} outside 0..{ticks}, the ticks from the "
                              "key before")
     if filled[0]['tick'] != 0:
-        raise ValueError('the first key is at tick 0')
+        raise ValueError(f'{name}: the first key is at tick 0')
     if any(b['tick'] <= a['tick'] for a, b in zip(filled, filled[1:])):
-        raise ValueError('keys go by increasing tick')
+        raise ValueError(f'{name}: keys go by increasing tick')
     if filled[0]['root'] != (0.0, 0.0) or filled[0]['turn'] != 0.0:
-        raise ValueError("the first key's root is where the clip starts")
-    shared = []
+        raise ValueError(f"{name}: the first key's root is where the clip starts")
+    shared, ticks = [], set()
     for key in (key for key in keys if 'share' in key):
-        beside = [(a, b) for a, b in zip(filled, filled[1:]) if a['tick'] < key['tick'] < b['tick']]
+        tick = key['tick']
+        beside = [(a, b) for a, b in zip(filled, filled[1:]) if a['tick'] < tick < b['tick']]
         if not beside:
-            raise ValueError(f"{name}: a key with a share at tick {key['tick']} isn't between two that have none")
+            raise ValueError(f"{name}: a key with a share at tick {tick} isn't between two that have none")
         (a, b), = beside
-        now = {field: value for field, value in at_tick(filled, key['tick']).items() if field in DEFAULTS}
-        now.update({field: lerp(a[field], b[field], key['share']) for field in BODY}, ease='Linear')
+        if not 0 <= key['share'] <= 1:
+            raise ValueError(f"{name}: share {key['share']} at tick {tick} outside 0..1")
+        if tick in ticks:
+            raise ValueError(f'{name}: two keys with a share at tick {tick}')
+        at = at_tick(filled, tick)
+        if 'leaves' in at:
+            raise ValueError(f"{name}: a key with a share at tick {tick}, where the left hand's grasp of {b['grasp']} "
+                             "ticks lets go or takes hold")
+        now = {field: value for field, value in at.items() if field in DEFAULTS}
+        now.update({field: lerp(a[field], b[field], key['share']) for field in BODY}, ease='Linear', grasp=b['grasp'])
         now.update({field: value for field, value in key.items() if field != 'share'})
         shared.append(now)
-    ticks = {key['tick'] for key in shared}
+        ticks.add(tick)
     every = sorted(filled + shared, key=lambda key: key['tick'])
     return every[:1] + [dict(b, ease='Linear') if a['tick'] in ticks and b['tick'] not in ticks else b
                         for a, b in zip(every, every[1:])]

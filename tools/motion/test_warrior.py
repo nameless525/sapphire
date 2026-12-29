@@ -11,8 +11,9 @@ from unittest.mock import patch
 # The clips that stand or walk in the guard, and how far from what a person's arm does they keep, in degrees.
 STANCES, STANCE_ROOM = ('guard', 'advance', 'charge', 'retreat', 'circle_left', 'circle_right'), 5
 # Where a blow takes the sword's arm past what a person's does (`figure_pose.past`), by clip: the first and last
-# tick of each stretch, and by how many degrees at most. The left arm never is. The overhead brings the sword from over the shoulder to
-# under the knees in three ticks, and the lunge draws it back beside the head and throws it to full reach.
+# tick of each stretch, and by how many degrees at most. The left arm never is. The overhead brings the sword from
+# over the shoulder to under the knees in three ticks, and the lunge draws it back beside the head and throws it to
+# full reach.
 PAST = {
     'overhead': ((48, 48, 2.5), (50, 52, 11.5)),
     'lunge': ((26, 29, 9.0), (32, 33, 8.0), (35, 41, 7.0)),

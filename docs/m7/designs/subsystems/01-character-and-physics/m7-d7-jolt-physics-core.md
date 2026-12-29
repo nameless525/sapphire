@@ -208,7 +208,7 @@ Carry the world-instance token and run epoch beside every 64-bit `BodyHandle(slo
 - **Limits** (bodies, pairs, contacts, characters) are the caller's. Jolt says only that a step dropped contacts, not how many, so `PhysicsStats` counts such steps. How a pile settles depends on them, since they number the solver's bodies.
 
 <a id="props-in-the-tick"></a>
-**As built, props in the tick (`D3b` part B, the `props` module of `sapphire_simulation`).** `SimConfig::max_props` asks for room, and is in the tables hash. With no prop in the world every step checksum is what it was, layout 10 and 11 as before.
+**As built, props in the tick (`D3b` part B, the `props` module of `sapphire_simulation`).** A world gets its solver, with room for `sapphire_zone::props::MAX_PROPS`, with its first prop, and the tables hash has that room only in a simulation where a world has one ([part C](#props-in-a-zone)). With no prop in the world every step checksum is what it was, layout 10 and 11 as before.
 
 - **Order.** Drives, then the solver by the world clock's time of this tick (slow motion slows props, a hitstop doesn't), then characters against where props now are, then hurtboxes. Hits knock props in `Resolve`, for the next tick's solver. `FixedPhysics` still has nothing to do.
 - **A push** brings a heavy prop to the speed the character wants, by at most `push_force`: 450 N, falling to nothing as the prop nears that speed. Held at 450 N all the way a 60 kg crate would run off at 2.6 m/s² to a runner's 6 m/s. Falling off it settles at 2.0 for a runner and 0.70 for a walker at 2.04. Crates over 91 kg stay at friction 0.5. It acts at the height where it and the ground's drag don't tip the prop, so cubes of 0.5 to 1.6 m lean under a degree.
@@ -218,6 +218,16 @@ Carry the world-instance token and run epoch beside every 64-bit `BodyHandle(slo
 - **Zones and restarts.** Props are swapped with the statics, and the checksum has the shelf's too. A fight that starts over puts each back as it was added. One 50 m under the lowest static is removed and counted.
 - **Not there:** a character isn't carried by the prop it stands on, doesn't mantle, vault or climb one, and a camera and a brain's path don't see them. A round barrel rolls on for a long way unless its spin is damped. A step up onto a prop has to be under `step_height` by the millimetres it may settle.
 - **Putting a running world back** takes more than the checksum has: the impulses the solver's contacts held, how long each prop has been still, the velocity each character was given for the next step, and the room. Co-op's package has to add those.
+
+<a id="props-in-a-zone"></a>
+**As built, props in a zone's document (`D3b` part C, its first step: `sapphire_zone::props`, and `props::table` in `sapphire_simulation`).** Zone document 3 and `Zone` 34. What draws and sounds them, and `Ground`, are the next steps.
+
+- **A kind is a document of its own** (`content/props/*.prop.ron`) that a zone's props name by path. The cook writes each out flat: what the solver needs in the simulation half, with a section of its digest only in a zone that has some, and the mesh and surface in the other half. An edited kind cooks its zones again.
+- **The cook refuses** a prop a centimetre inside the scenery or another, one with nothing under it within a metre, and a shape more than 3 cm off its mesh on any side. A shape a solver wouldn't take, two with one name and more than 128 are refused by the document and by the cooked bytes alike.
+- **One table a world,** swapped with it, makes and forgets `PropId`s and has the last two ticks' places. The solver's own numbers don't leave the simulation.
+- **The room is made with a world's first prop.** So a zone without any has no solver, and the tables hash has the room only in a simulation where a world has some.
+- **A trip** leaves them where they were, on the shelf. **A fight that starts over** puts every zone's back where its document has it, with the IDs they had. **A save** has none of them: they start as authored.
+- **No standing barrel:** the solver has boxes, spheres and capsules, and a capsule can't stand. A cylinder is worth adding with breaking.
 
 - **M6 Physics Migration Seams (found at line 51 `c1877312`, unchanged at line 77 `08a724504`; required for `G1` 52-replay and live-stage parity):**
   1. **`Group::Ice` & `floor_below` / `ground_over` water rays:** Map `Group::Ice` (bit 6, `crates/sapphire_colliders/src/groups.rs:21-87`) into `BP_NON_MOVING` and expose `jph_floor_below`, `jph_ground_over`, and `jph_cast_ray_tallied` in §3.1 preserving M6 `Exits::{Plain, Ground, Pass}`, `Flush::{Enters, Leaves}` (`max(1e-4, 4 * f32::EPSILON * max_coord)`), `FeatureId::Face(1)` backface detection (`EBackFaceMode::CollideWithBackFaces` + normal sign), `f32::MIN_POSITIVE` tie-rank bias in `Exits::Ground`, and `Group::Ice` exclusion (`QueryFilter::exclude_colliders`).

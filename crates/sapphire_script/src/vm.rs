@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::ffi::c_int;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -10,11 +9,11 @@ use mlua::chunk::ChunkMode;
 use mlua::state::{GcIncParams, GcMode};
 use mlua::thread::ThreadStatus;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Thread, Value, ffi, lua_State};
-use sapphire_bytecode::compile::{self, CookedScript};
-use sapphire_bytecode::{CookError, check};
+use sapphire_bytecode::{CookError, CookedScript, check};
 use sapphire_core::alloc::{HostAllocations, VmAllocations};
 use sapphire_gameplay::HookFrame;
 
+use crate::baked;
 use crate::bindings::{self, Binding};
 
 /// Globals a script may reach. Anything else, now or in a later Luau, is gone before the sandbox closes.
@@ -62,16 +61,6 @@ const LIBRARIES: &[(&str, &[&str])] = &[
         ],
     ),
 ];
-
-#[cfg(test)]
-static PRELUDE_COMPILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-// Share only the compiler output. Each sandbox runs it to create its own library functions.
-static PRELUDE: LazyLock<Result<Vec<u8>, CookError>> = LazyLock::new(|| {
-    #[cfg(test)]
-    PRELUDE_COMPILES.fetch_add(1, Ordering::Relaxed);
-    compile::compile_unchecked(include_str!("prelude.luau"), compile::SHIPPING_LEVEL)
-});
 
 /// How much a hook may do.
 #[derive(Clone, Copy, Debug)]
@@ -286,6 +275,15 @@ pub enum VmError {
     UnflippedBinding(&'static str),
     #[error("dialogue `{name}`'s chunk makes {found} conditions where its graph asks {expected}")]
     ConditionCount { name: String, expected: usize, found: usize },
+    #[error(
+        "dialogue `{name}`'s conditions aren't among those this build was made with, and it has no compiler: a \
+         changed condition needs an app build"
+    )]
+    ConditionsNotBaked { name: String },
+    #[error("an edit of a script needs a compiler, and this build has none")]
+    EditWithoutCompiler,
+    #[error("this build holds no script {path}")]
+    NotBaked { path: String },
 }
 
 thread_local! {
@@ -370,7 +368,8 @@ impl ScriptVm {
         )?;
         let _frame = bindings::without_frame();
         bindings::install(&lua, more)?;
-        let prelude = PRELUDE.as_deref().map_err(Clone::clone)?;
+        // Every VM shares these bytes, and runs them to make its own library functions.
+        let prelude = baked::prelude()?;
         lua.load(prelude).set_name("=prelude").set_mode(ChunkMode::Binary).exec()?;
         keep_only(&lua.globals(), GLOBALS)?;
         for (library, keep) in LIBRARIES {
@@ -730,7 +729,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_vms_install_independent_libraries_from_one_compilation() {
+    fn two_vms_install_independent_libraries_from_one_chunk() {
         let a = ScriptVm::new(Limits::default()).unwrap();
         let b = ScriptVm::new(Limits::default()).unwrap();
         let sort = |vm: &ScriptVm| {
@@ -742,7 +741,8 @@ mod tests {
             let result: i32 = vm.lua.load("local t = {3, 1, 2} table.sort(t) return t[1]").eval().unwrap();
             assert_eq!(result, 1);
         }
-        assert_eq!(PRELUDE_COMPILES.load(Ordering::Relaxed), 1);
+        let chunk = || baked::prelude().unwrap().as_ptr();
+        assert_eq!(chunk(), chunk(), "one copy serves every VM");
     }
 
     #[test]

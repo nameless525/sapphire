@@ -18,7 +18,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use sapphire_bytecode::compile::CookedScript;
+use sapphire_bytecode::CookedScript;
 use sapphire_core::Name;
 use sapphire_core::alloc;
 use sapphire_dialogue::{ConditionId, Dialogue};
@@ -31,6 +31,7 @@ use sapphire_gameplay::{
 use sapphire_math::Pcg32;
 use sapphire_time::Stopwatch;
 
+use crate::baked;
 use crate::bindings::{Binding, HOOK_COUNT, HOOKS, ON_BEAT, ON_DEFEAT, ON_HIT, ON_MOVE, ON_PHASE};
 use crate::vm::{Hook, HookArgs, HookEnd, Limits, ScriptVm, VmError};
 
@@ -216,27 +217,42 @@ impl ScriptHost {
         self.bound.iter().map(|bound| bound.scope)
     }
 
-    /// Compiles a dialogue's conditions from the source its cook kept, with this build's pinned compiler and
-    /// its scan, runs the chunk between steps and keeps what it makes. Nothing about the hooks changes, and
-    /// nothing reaches `tables_hash`: a condition decides only what a dialogue shows, never the simulation. A
-    /// dialogue with no conditions binds nothing and compiles nothing.
+    /// Finds the chunk this build holds for a dialogue's conditions, by the source its cook kept, scans and
+    /// runs it between steps and keeps what it makes. Nothing about the hooks changes, and nothing reaches
+    /// `tables_hash`: a condition decides only what a dialogue shows, never the simulation. A dialogue with no
+    /// conditions binds nothing and needs no chunk.
     ///
-    /// The chunk is made here, in this process, from text, so the VM never loads bytes a file supplied (M3
-    /// Q2b): a cooked dialogue may be anyone's, and Luau's loader trusts its bytecode's structure. It costs a
-    /// compile, once a dialogue, which `examples/dialogue_bench.rs` measures.
+    /// The VM never loads bytes a file supplied (M3 Q2b): a cooked dialogue may be anyone's, and Luau's loader
+    /// trusts its bytecode's structure. A pack's dialogue only says, by its source's digest, which of the
+    /// chunks in the executable is its own. There's no other route in a shipping build, so a dialogue with
+    /// conditions this build wasn't made with doesn't bind. A build with the `compile` feature compiles those,
+    /// from text, in this process, which is how an edited dialogue shows live. `examples/dialogue_bench.rs`
+    /// measures both.
     ///
     /// # Errors
     ///
-    /// If the source doesn't compile or fails the scan, doesn't load, isn't a table of `conditions` and
-    /// `names`, or makes a different number of conditions than the graph asks.
+    /// If this build holds no such conditions, or they don't make as many as the graph asks. With `compile`, also if a source that isn't held doesn't compile, fails
+    /// the scan, or isn't a table of `conditions` and `names`.
     pub fn bind_conditions(&self, dialogue: &Dialogue, name: &str) -> Result<ConditionSet, VmError> {
+        self.bind_conditions_among(baked::CONDITIONS, dialogue, name)
+    }
+
+    /// [`Self::bind_conditions`], out of `held`.
+    pub(crate) fn bind_conditions_among(
+        &self,
+        held: &[baked::BakedConditions],
+        dialogue: &Dialogue,
+        name: &str,
+    ) -> Result<ConditionSet, VmError> {
         let expected = usize::from(dialogue.presentation.conditions);
         if expected == 0 {
-            return Ok(ConditionSet { functions: Vec::new(), names: Vec::new() });
+            return Ok(ConditionSet::default());
         }
+        // A chunk's name starts with `=` to be shown as it is; an error's reader needn't see that.
+        let called = name.trim_start_matches('=');
         let chunk = {
             let _vm = alloc::VmAllocations::enter();
-            sapphire_bytecode::cook(&dialogue.presentation.source)?
+            baked::conditions(held, &dialogue.presentation, called)?
         };
         let vm = match self.conditions_vm.get() {
             Some(vm) => vm,
@@ -254,7 +270,11 @@ impl ScriptHost {
         let table = table?;
         let functions = table.conditions()?;
         if functions.len() != expected {
-            return Err(VmError::ConditionCount { name: name.to_owned(), expected, found: functions.len() });
+            return Err(VmError::ConditionCount {
+                name: called.to_owned(),
+                expected,
+                found: functions.len(),
+            });
         }
         let names = table.names()?;
         let _vm = alloc::VmAllocations::enter();
@@ -535,6 +555,7 @@ pub fn rebind(
 struct ScriptAttached;
 
 /// What a [`reload`] did.
+#[cfg(feature = "compile")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reloaded {
     /// The new chunk is bound, and the simulation's `tables_hash` says so.
@@ -571,6 +592,7 @@ pub fn source_path<'a>(
 ///
 /// If the simulation runs no script, none of the host's came from this file, the source doesn't cook or
 /// the chunk doesn't load. What was bound stays, all of it.
+#[cfg(feature = "compile")]
 pub fn reload(sim: &mut Simulation, source_name: &str, source: &str) -> Result<Reloaded, ReloadError> {
     let Some(host) = sim.world().get_resource::<ScriptHost>() else {
         return Err(ReloadError::NoScript { pushed: source_name.to_owned() });
@@ -581,7 +603,7 @@ pub fn reload(sim: &mut Simulation, source_name: &str, source: &str) -> Result<R
     };
     let scopes: Vec<ScriptScope> =
         host.bound.iter().filter(|bound| bound.source_name() == resolved).map(|bound| bound.scope).collect();
-    let cooked = sapphire_bytecode::compile::cook(source).map_err(VmError::Cook)?;
+    let cooked = sapphire_bytecode::cook(source).map_err(VmError::Cook)?;
     let chunk = chunk_hash(cooked.as_ref());
     if host.bound.iter().filter(|bound| bound.source_name() == resolved).all(|bound| bound.chunk == chunk) {
         return Ok(Reloaded::Unchanged);
@@ -603,7 +625,7 @@ pub fn reload(sim: &mut Simulation, source_name: &str, source: &str) -> Result<R
     Ok(Reloaded::Replaced)
 }
 
-/// Why a [`reload`] kept what was bound.
+/// Why an edit found no script of its own, or a `reload` kept what was bound.
 #[derive(Debug, thiserror::Error)]
 pub enum ReloadError {
     #[error("{pushed}: this fight runs no script")]

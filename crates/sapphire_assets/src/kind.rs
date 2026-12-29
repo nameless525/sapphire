@@ -34,6 +34,7 @@ use crate::material::{MATERIAL_EXTENSION, Material, MaterialError};
 use crate::mesh::{MESH_EXTENSION, Mesh, MeshError};
 use crate::mix::{MIX_EXTENSION, Mix, MixError};
 use crate::motion::{MOTION_EXTENSION, Motion, MotionError};
+use crate::physique::{PHYSIQUE_EXTENSION, Physique, PhysiqueAssetError};
 use crate::probes::{PROBE_GRID_EXTENSION, ProbeGrid, ProbeGridError};
 use crate::ragdoll::{CookedRagdoll, RAGDOLL_EXTENSION, RagdollAssetError};
 use crate::reflections::{REFLECTIONS_EXTENSION, ReflectionProbes, ReflectionProbesError};
@@ -102,8 +103,8 @@ pub enum AssetKind {
     /// A zone's encounter (`.sencounter`, M3 B2): [`Encounter`], which the simulation reads when it's
     /// given a zone and which never goes near a GPU.
     Encounter = 20,
-    /// A script's bytecode (`.sscript`, M3 L2): [`ScriptChunk`], which the simulation's VM runs and
-    /// nothing uploads.
+    /// A script's bytecode (`.sscript`, M3 L2): [`ScriptChunk`]. Nothing runs one: the simulation's VM takes
+    /// only the bytes its build holds (M7 ED12). CPU data, never uploaded.
     Script = 21,
     /// A conversation (`.sdialogue`, M3 Q2): [`Dialogue`], which a game walks and the simulation takes
     /// effects from. It names nothing: lines are keys, and voice lines cues by name.
@@ -183,11 +184,15 @@ pub enum AssetKind {
     /// nothing loads it to play it: it's the checked document a tool or a pushed pack reads. CPU data, never
     /// uploaded.
     Ambience = 42,
+    /// A mesh's body profile (`.sphysique`, M7 I2): [`Physique`], its segments, capsules, anchors and limits,
+    /// fitted at cook, a sub-asset of the mesh a reader draws. It depends on nothing. CPU data, never uploaded.
+    /// The numbers between are other packages' (`docs/m7`).
+    Physique = 83,
 }
 
 impl AssetKind {
     /// Every kind, in a stable order.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -230,11 +235,15 @@ impl AssetKind {
         Self::Ragdoll,
         Self::Shelter,
         Self::Ambience,
+        Self::Physique,
     ];
 
     /// The kind's position in [`Self::ALL`].
     pub const fn index(self) -> usize {
-        self as usize - 1
+        match self {
+            Self::Physique => 42,
+            kind => kind as usize - 1,
+        }
     }
 
     /// The file extension of the kind's cooked format, by which a cook names its outputs, prunes stale
@@ -283,6 +292,7 @@ impl AssetKind {
             Self::Ragdoll => RAGDOLL_EXTENSION,
             Self::Shelter => SHELTER_EXTENSION,
             Self::Ambience => AMBIENCE_EXTENSION,
+            Self::Physique => PHYSIQUE_EXTENSION,
         }
     }
 
@@ -331,6 +341,7 @@ impl AssetKind {
             Self::Ragdoll => "ragdoll profile",
             Self::Shelter => "shelter tile",
             Self::Ambience => "ambience",
+            Self::Physique => "body profile",
         }
     }
 
@@ -349,6 +360,7 @@ impl AssetKind {
                 | Self::Ragdoll
                 | Self::Shelter
                 | Self::Ambience
+                | Self::Physique
                 | Self::Rig
                 | Self::Skeleton
                 | Self::Clip
@@ -386,7 +398,7 @@ impl AssetKind {
     /// sounds, cues, move sets, animation graphs, zones, string tables, fonts, font chains, navmeshes,
     /// timelines, UI documents, encounters, scripts, dialogues, enemies, scores, voice lines, playable
     /// kinds, character motions, mixes, effects libraries, foliages' kinds, scatter sets, character
-    /// variants, terrain tiles, terrain layer tables and ragdoll profiles are read on the CPU
+    /// variants, terrain tiles, terrain layer tables, ragdoll profiles and body profiles are read on the CPU
     /// only, so they stay, and so does an effect sheet, whose library's atlas is built from its bytes (M6 N4b).
     pub const fn keeps_bytes(self) -> bool {
         matches!(
@@ -402,6 +414,7 @@ impl AssetKind {
                 | Self::Ragdoll
                 | Self::Shelter
                 | Self::Ambience
+                | Self::Physique
                 | Self::Material
                 | Self::ProbeGrid
                 | Self::Rig
@@ -523,6 +536,7 @@ impl AssetKind {
             40 => Some(Self::Ragdoll),
             41 => Some(Self::Shelter),
             42 => Some(Self::Ambience),
+            83 => Some(Self::Physique),
             _ => None,
         }
     }
@@ -548,7 +562,8 @@ impl AssetKind {
     /// `Dialogue::read`, `Enemy::from_cooked`, `Score::read`, `VoiceLines::read`, `TextureLevel::read`,
     /// `ReflectionProbes::read`, `Playable::from_cooked`, `Motion::read`,
     /// `Ambient::read`, `Mix::read`, `Effects::read`, `EffectSheet::read`, `Foliage::read`, `ScatterSet::read`,
-    /// `WaterMesh::read`, `Variant::read`, `TerrainTile::read`, `TerrainLayers::read`, `Ambience::read`), and
+    /// `WaterMesh::read`, `Variant::read`, `TerrainTile::read`, `TerrainLayers::read`, `Ambience::read`,
+    /// `Physique::read`), and
     /// returns the assets they reference, sorted and without repeats: a mesh's material slots bound to material
     /// assets and its skeleton, a material's textures, a texture level's texture, a clip's skeleton, a cue's sounds, a score's stems' sounds, voice
     /// lines' cues, a graph's clips, what the simulation reads of a zone, font chains' fonts, an enemy's move
@@ -751,6 +766,11 @@ impl AssetKind {
                 CookedRagdoll::read(bytes)?;
                 Vec::new()
             }
+            // Whoever draws its mesh loads it beside, by the mesh's ID.
+            Self::Physique => {
+                Physique::read(bytes)?;
+                Vec::new()
+            }
             // Its zone names it, and it names nothing.
             Self::Shelter => {
                 ShelterTile::read(bytes)?;
@@ -783,6 +803,15 @@ impl AssetKind {
         self.collect_references(bytes, true)
     }
 }
+
+// Budgets, counts and tables of kinds are laid out by `index`, though the kinds' numbers have gaps.
+const _: () = {
+    let mut index = 0;
+    while index < AssetKind::ALL.len() {
+        assert!(AssetKind::ALL[index].index() == index);
+        index += 1;
+    }
+};
 
 // Kinds sent again when a dependency is replaced are sent from their kept bytes.
 const _: () = {
@@ -882,4 +911,6 @@ pub enum AssetError {
     Variant(#[from] VariantError),
     #[error("invalid ragdoll profile")]
     Ragdoll(#[from] RagdollAssetError),
+    #[error("invalid body profile")]
+    Physique(#[from] PhysiqueAssetError),
 }

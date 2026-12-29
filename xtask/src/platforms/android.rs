@@ -9,7 +9,8 @@
 //! task history and configuration cache, in `gradle-cache/` beside it ([`build_dir`], M6 X7):
 //!
 //! - `java/<bundle id as a path>/<Class>.java`: the app's launcher activity, from the one template
-//!   `platform/android/app/src/main/AppActivity.java.in`.
+//!   `platform/android/app/src/main/AppActivity.java.in`, and `CrashCapture.java` beside it, from its own
+//!   template, only if the app's library links crash capture ([`Variant`], M7 ED13).
 //! - `java/org/libsdl/app/`: SDL's Java glue, copied from the `sdl3-src` crate that
 //!   Cargo.lock pins, so the Java side always matches the SDL linked into the app.
 //! - `jniLibs/arm64-v8a/lib<package>.so`: the app crate as a `cdylib`, with SDL and libc++
@@ -38,7 +39,7 @@ use serde::Deserialize;
 use sapphire_time::Stopwatch;
 
 use super::notices::{self, Notices};
-use super::{App, Bundle, BundleClaim, Options, PhoneContent, Platform, aab};
+use super::{App, Bundle, BundleClaim, Options, PhoneContent, Platform, aab, shipped};
 use crate::version;
 use crate::workspace::{self, BuildProfile, CargoBuild};
 
@@ -72,6 +73,13 @@ const GONE_POLL: Duration = Duration::from_millis(250);
 /// The launcher activity's template, in the Gradle project. It sits outside the source sets: xtask
 /// compiles only what it fills in.
 const ACTIVITY_TEMPLATE: &str = "app/src/main/AppActivity.java.in";
+/// Crash capture's managed half, beside it: written out only for a build whose library has the native half
+/// ([`Variant`]).
+const CAPTURE_TEMPLATE: &str = "app/src/main/CrashCapture.java.in";
+/// The class [`CAPTURE_TEMPLATE`] holds.
+const CAPTURE_CLASS: &str = "CrashCapture";
+/// The activity's call to it.
+const CAPTURE_CALL: &str = "CrashCapture.beforeSdl(this);";
 /// The intent extra the activity's `getArguments()` reads: a base64-encoded JSON array
 /// of strings, honored only by debuggable builds.
 const ARGS_EXTRA: &str = "sapphire.args";
@@ -83,6 +91,8 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let ndk = Ndk::locate(&sdk)?;
     // Fail now rather than after the native build.
     require_java()?;
+    let variant = Variant::of(app, &options.features)?;
+    let app = &variant.app;
     let claim = BundleClaim::take(Platform::Android)?;
     let library = build_library(app, &ndk, BuildProfile::app(options.release), &options.features, &[])?;
     let notices = notices::for_build(app, Some(TARGET), &options.features)?;
@@ -91,11 +101,72 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let build_dir = build_dir(&super::bundle_dir(Platform::Android), app, &options.features);
     let gradle = Gradle { sdk: &sdk, ndk: &ndk, build_dir: &build_dir };
     let assets = Assets { content, notices: &notices };
-    let built = gradle.build(app, version::development_number(), &library, assets, task)?;
+    let built = gradle.build(&variant, version::development_number(), &library, assets, task)?;
     let apk = claim.staging(&format!("{}.apk", app.bundle_name))?;
     fs::copy(&built, &apk).with_context(|| format!("failed to copy {}", built.display()))?;
     claim.publish(&apk)
 }
+
+/// An app as one build of it installs on Android: with crash capture's managed half where its library links
+/// the native one, which this alone decides, so the two can't be chosen apart (M7 ED13).
+#[derive(Debug, PartialEq, Eq)]
+struct Variant {
+    app: App,
+    captures: bool,
+}
+
+impl Variant {
+    /// What `app` built with `features` is, by the crates Cargo resolves for exactly that build.
+    fn of(app: &App, features: &[String]) -> anyhow::Result<Self> {
+        let mut tree = workspace::cargo("tree");
+        tree.args(["-p", &app.package, "--target", TARGET, "-e", "normal,no-proc-macro"])
+            .args(["--prefix", "none", "--format", "{p}"]);
+        if !features.is_empty() {
+            tree.args(["--features", &features.join(",")]);
+        }
+        Ok(Self::from_tree(app, &workspace::output(&mut tree)?))
+    }
+
+    /// [`Variant::of`] for `cargo tree`'s output. The game with crash capture is another app to Android, so it
+    /// neither replaces a player's install nor reads its files. The sandbox always captures and no player has it.
+    fn from_tree(app: &App, tree: &str) -> Self {
+        let captures = tree.lines().any(|line| line.split_whitespace().next() == Some(CAPTURE_CRATE));
+        let app = if captures && app.package == super::GAME { app.qa() } else { app.clone() };
+        Self { app, captures }
+    }
+
+    /// Fails unless `library` and the DEX files of `built`, the APK or AAB Gradle made around it, both hold crash
+    /// capture or both don't, as this variant says: what was built, not what was asked for.
+    fn check(&self, library: &Path, built: &Path) -> anyhow::Result<()> {
+        let native = fs::read(library).with_context(|| format!("failed to read {}", library.display()))?;
+        let dex = Command::new("unzip").arg("-p").arg(built).arg("*.dex").output();
+        let dex = dex.with_context(|| format!("failed to run unzip on {}", built.display()))?;
+        ensure!(dex.status.success() && !dex.stdout.is_empty(), "{} holds no DEX file", built.display());
+        self.check_halves(shipped::captures_natively(&native), shipped::captures_in_dex(&dex.stdout))
+            .with_context(|| format!("{} was put together wrong", built.display()))
+    }
+
+    fn check_halves(&self, native: bool, managed: bool) -> anyhow::Result<()> {
+        let has = |half: bool| if half { "has" } else { "lacks" };
+        ensure!(
+            native == self.captures && managed == self.captures,
+            "{} was to be built {} crash capture, but its library {} it and its Java {} it",
+            self.app.package,
+            if self.captures { "with" } else { "without" },
+            has(native),
+            has(managed)
+        );
+        Ok(())
+    }
+}
+
+/// `app` as it installs when built with `features`: under its QA identity if that build captures crashes.
+pub fn installed(app: &App, features: &[String]) -> anyhow::Result<App> {
+    Ok(Variant::of(app, features)?.app)
+}
+
+/// The crate that is crash capture's native half.
+const CAPTURE_CRATE: &str = "sapphire_crash";
 
 /// Where `bundle` builds `app` with `features`, under the platform's output directory: `build/<Name>`, and
 /// `build/<Name>-<features>` with features, sorted and joined by `-`. Each bundle a job makes keeps its own
@@ -140,11 +211,13 @@ pub fn package(
     let ndk = Ndk::locate(&sdk)?;
     require_java()?;
     let key = aab::Key::from_env();
+    let variant = Variant::of(app, &[])?;
+    ensure!(!variant.captures, "{} has crash capture without being asked: no store build does", app.package);
     let library = build_library(app, &ndk, BuildProfile::Shipping, &[], env)?;
     let notices = notices::for_build(app, Some(TARGET), &[])?;
     let gradle = Gradle { sdk: &sdk, ndk: &ndk, build_dir: work_dir };
     let assets = Assets { content: PhoneContent::Given(content.to_owned()), notices: &notices };
-    let aab = gradle.build(app, build, &library, assets, GradleTask::BundleRelease)?;
+    let aab = gradle.build(&variant, build, &library, assets, GradleTask::BundleRelease)?;
     let tools = aab::Tools::locate(&sdk, &gradle.dir().join(BUNDLETOOL_CLASSPATH))?;
     let expected = aab::Expected {
         package: &app.bundle_id,
@@ -233,21 +306,22 @@ impl Gradle<'_> {
         vec!["--stacktrace".into(), "--project-cache-dir".into(), self.build_dir.join("gradle-cache").into()]
     }
 
-    /// Generates the project's inputs for `app` (the activity, SDL's Java, `library`, the `assets`, the icon
-    /// and the names) and runs `task` offline, returning what it built.
+    /// Generates the project's inputs for `variant` (the activity, SDL's Java, `library`, the `assets`, the icon
+    /// and the names) and runs `task` offline, returning what it built once its halves are seen to agree.
     fn build(
         &self,
-        app: &App,
+        variant: &Variant,
         build: u32,
         library: &Path,
         assets: Assets<'_>,
         task: GradleTask,
     ) -> anyhow::Result<PathBuf> {
+        let app = &variant.app;
         let gen_dir = self.build_dir.join("gen").join(task.variant());
         let gradle_dir = self.dir();
         workspace::remove_dir_if_exists(&gen_dir)?;
         let project = workspace::root().join("platform/android");
-        write_activity(&project.join(ACTIVITY_TEMPLATE), app, &gen_dir.join("java"))?;
+        write_activity(&project, variant, &gen_dir.join("java"))?;
         sync_sdl_java(&gen_dir.join("java/org/libsdl/app"))?;
         let abi_dir = gen_dir.join("jniLibs").join(ABI);
         fs::create_dir_all(&abi_dir).with_context(|| format!("failed to create {}", abi_dir.display()))?;
@@ -272,7 +346,9 @@ impl Gradle<'_> {
             .env("ANDROID_HOME", self.sdk);
         give_passwords(&mut gradle, UPLOAD_PASSWORDS.get().map_or(&[], Vec::as_slice));
         workspace::run(&mut gradle)?;
-        Ok(gradle_dir.join(task.output()))
+        let built = gradle_dir.join(task.output());
+        variant.check(library, &built)?;
+        Ok(built)
     }
 }
 
@@ -378,6 +454,7 @@ fn strings_xml(name: &str) -> String {
 /// and a device that drops all fail the run.
 pub fn run(app: &App, options: &Options, args: &[String]) -> anyhow::Result<()> {
     let apk = bundle(app, options)?;
+    let app = &installed(app, &options.features)?;
     let sdk = sdk_dir()?;
     let program = sdk.join("platform-tools/adb");
     if options.dry_run {
@@ -983,27 +1060,44 @@ impl Activity<'_> {
     }
 }
 
-/// Fills the activity's template for `app`. The values are a bundle ID and a package name, which need
-/// no escaping in Java.
-fn render_activity(template: &str, app: &App) -> anyhow::Result<String> {
+/// Fills the activity's template for `variant`. The values are a bundle ID, a package name and a call of our
+/// own, which need no escaping in Java.
+fn render_activity(template: &str, variant: &Variant) -> anyhow::Result<String> {
+    let app = &variant.app;
     let activity = activity(app);
     let variables = [
         ("PACKAGE", activity.package),
         ("CLASS", activity.class.as_str()),
         ("LIBRARY", app.package.as_str()),
+        ("BEFORE_SDL", if variant.captures { CAPTURE_CALL } else { "" }),
     ];
     super::fill_template(template, "activity", &variables, String::push_str)
 }
 
-/// Writes `app`'s activity under the Java source root `java_dir`.
-fn write_activity(template: &Path, app: &App, java_dir: &Path) -> anyhow::Result<()> {
-    let text =
-        fs::read_to_string(template).with_context(|| format!("failed to read {}", template.display()))?;
-    let path = java_dir.join(activity(app).source_path());
-    fs::create_dir_all(path.parent().expect("the path has a parent"))
-        .with_context(|| format!("failed to create the directory of {}", path.display()))?;
-    fs::write(&path, render_activity(&text, app)?)
-        .with_context(|| format!("failed to write {}", path.display()))
+/// Writes `variant`'s activity under the Java source root `java_dir`, from the templates in the Gradle project
+/// `project`, and crash capture's class beside it if its library has the rest.
+fn write_activity(project: &Path, variant: &Variant, java_dir: &Path) -> anyhow::Result<()> {
+    let read = |template: &str| {
+        let path = project.join(template);
+        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))
+    };
+    let path = java_dir.join(activity(&variant.app).source_path());
+    let dir = path.parent().expect("the path has a parent");
+    fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    let mut files = vec![(path.clone(), render_activity(&read(ACTIVITY_TEMPLATE)?, variant)?)];
+    if variant.captures {
+        let class = super::fill_template(
+            &read(CAPTURE_TEMPLATE)?,
+            "crash capture",
+            &[("PACKAGE", &variant.app.bundle_id)],
+            String::push_str,
+        )?;
+        files.push((dir.join(format!("{CAPTURE_CLASS}.java")), class));
+    }
+    for (path, text) in files {
+        fs::write(&path, text).with_context(|| format!("failed to write {}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Everything the Gradle project takes from xtask (see `app/build.gradle.kts`): `build` is the build
@@ -1213,6 +1307,7 @@ fn build_library(
     features: &[String],
     extra: &[(&str, OsString)],
 ) -> anyhow::Result<PathBuf> {
+    super::check_scripts(features)?;
     eprintln!("using NDK {} at {}", ndk.revision, ndk.root.display());
     let mut env = ndk.cargo_env()?;
     env.extend(extra.iter().map(|(name, value)| (*name, value.clone())));
@@ -1891,10 +1986,8 @@ mod tests {
 
     /// A stand-in for adb that plays the scenario named by its serial (`-s <scenario>`): the
     /// app's logcat, `pidof` and `get-state`. It lives in `$TMPDIR/xtask-fake-adb-<pid>/`,
-    /// which dropping it removes. One exists at a time, made during a [`Turn`]: the tests
-    /// that use it take turns, so none writes the script while another's adb is being spawned
-    /// (a child forked then would hold the script open for writing, and running it would fail
-    /// with ETXTBSY on Linux).
+    /// which dropping it removes. One exists at a time, made during a [`Turn`], since the tests
+    /// that use it share that directory.
     #[cfg(unix)]
     struct FakeAdb {
         dir: PathBuf,
@@ -1988,12 +2081,10 @@ esac
         }
 
         fn new(_turn: &Turn, scenario: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt as _;
             let dir = env::temp_dir().join(format!("xtask-fake-adb-{}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
             let program = dir.join("adb");
-            fs::write(&program, Self::SCRIPT).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_program::write_program(&program, Self::SCRIPT);
             Self { dir, adb: Adb { program, serial: scenario.to_owned() } }
         }
     }
@@ -2281,7 +2372,7 @@ esac
             (test_app(), "dev.sapphire.sandbox", "SandboxActivity", "sapphire_sandbox"),
             (test_game(), "com.example.sapphire.game", "GameActivity", "game_app"),
         ] {
-            let java = render_activity(ACTIVITY_SOURCE, &app).unwrap();
+            let java = render_activity(ACTIVITY_SOURCE, &Variant { app, captures: false }).unwrap();
             assert!(java.starts_with(&format!("package {package};\n")), "{java}");
             assert!(java.contains(&format!("public final class {class} extends SDLActivity")), "{java}");
             assert!(java.contains(&format!("new String[] {{\"{library}\"}}")), "{java}");
@@ -2295,26 +2386,80 @@ esac
 
     #[test]
     fn an_unknown_placeholder_in_the_template_fails() {
-        let error = render_activity("package $(PACKAGE);\n$(TEAM)", &test_game()).unwrap_err();
+        let game = Variant { app: test_game(), captures: false };
+        let error = render_activity("package $(PACKAGE);\n$(TEAM)", &game).unwrap_err();
         assert_eq!(error.to_string(), "unknown placeholder $(TEAM) in activity template");
+    }
+
+    /// The sandbox always captures, the game only when Cargo links the crate, and then as another app.
+    #[test]
+    fn a_build_with_crash_capture_is_another_app_to_a_players_device() {
+        let (without, with) = (
+            "game_app v0.1.0 (/w)\nsapphire_playtest v0.1.0\n",
+            "game_app v0.1.0\nsapphire_crash v0.1.0 (/w) (*)\n",
+        );
+        let game = Variant::from_tree(&test_game(), without);
+        assert_eq!(game, Variant { app: test_game(), captures: false });
+        let qa = Variant::from_tree(&test_game(), with);
+        assert!(qa.captures);
+        assert_eq!(qa.app.bundle_id, "com.example.sapphire.game.qa");
+        assert_eq!(activity(&qa.app).component(), "com.example.sapphire.game.qa/.QaActivity");
+        assert_ne!(qa.app.bundle_name, test_game().bundle_name, "its APK is another file");
+        assert_ne!(qa.app.display_name, test_game().display_name);
+        assert_eq!(Variant::from_tree(&test_app(), with), Variant { app: test_app(), captures: true });
+    }
+
+    #[test]
+    fn half_a_crash_capture_fails_the_build() {
+        for captures in [false, true] {
+            let variant = Variant { app: test_game(), captures };
+            variant.check_halves(captures, captures).unwrap();
+            for (native, managed) in [(true, false), (false, true), (!captures, !captures)] {
+                let error = variant.check_halves(native, managed).unwrap_err().to_string();
+                assert!(error.contains("crash capture, but its library"), "{error}");
+            }
+        }
     }
 
     #[test]
     fn writes_the_activity_where_its_package_says() {
         let dir = env::temp_dir().join(format!("xtask-activity-{}", std::process::id()));
         workspace::remove_dir_if_exists(&dir).unwrap();
-        let template = dir.join("AppActivity.java.in");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(&template, ACTIVITY_SOURCE).unwrap();
-        for app in [test_app(), test_game()] {
-            write_activity(&template, &app, &dir.join("java")).unwrap();
+        let project = workspace::root().join("platform/android");
+        let game = Variant { app: test_game(), captures: false };
+        let qa = Variant { app: test_game().qa(), captures: true };
+        for variant in [&Variant { app: test_app(), captures: true }, &game, &qa] {
+            write_activity(&project, variant, &dir.join("java")).unwrap();
         }
-        let read = |path: &str| fs::read_to_string(dir.join("java").join(path)).unwrap();
-        let sandbox = read("dev/sapphire/sandbox/SandboxActivity.java");
-        let game = read("com/example/sapphire/game/GameActivity.java");
+        let read = |path: &str| fs::read_to_string(dir.join("java").join(path)).ok();
+        let sandbox = read("dev/sapphire/sandbox/SandboxActivity.java").unwrap();
+        let sandbox_capture = read("dev/sapphire/sandbox/CrashCapture.java").unwrap();
+        let game = read("com/example/sapphire/game/GameActivity.java").unwrap();
+        let game_capture = read("com/example/sapphire/game/CrashCapture.java");
+        let qa = read("com/example/sapphire/game/qa/QaActivity.java").unwrap();
+        let qa_capture = read("com/example/sapphire/game/qa/CrashCapture.java").unwrap();
         workspace::remove_dir_if_exists(&dir).unwrap();
         assert!(sandbox.contains("class SandboxActivity"));
         assert!(game.contains("class GameActivity"));
+        for (activity, capture, package) in [
+            (sandbox, sandbox_capture, "dev.sapphire.sandbox"),
+            (qa, qa_capture, "com.example.sapphire.game.qa"),
+        ] {
+            let (call, sdl) =
+                (activity.find(CAPTURE_CALL).unwrap(), activity.find("super.onCreate").unwrap());
+            assert!(call < sdl, "the last run's tombstone is there before SDL starts the app");
+            assert!(capture.starts_with(&format!("package {package};\n")), "{capture}");
+            assert!(capture.contains(&format!("final class {CAPTURE_CLASS} {{")) && !capture.contains("$("));
+            assert!(shipped::captures_in_dex(capture.as_bytes()));
+        }
+        // Nothing of it in the game's own activity, whose hooks stay.
+        assert_eq!(game_capture, None);
+        assert!(!game.contains(CAPTURE_CLASS) && !shipped::captures_in_dex(game.as_bytes()), "{game}");
+        for hook in
+            ["super.onCreate(savedInstanceState);", "void onTrimMemory(", "void onResume()", "void onPause()"]
+        {
+            assert!(game.contains(hook), "{hook}");
+        }
     }
 
     #[test]

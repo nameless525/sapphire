@@ -3,7 +3,8 @@
 //! Everything it draws is `sapphire_stage`'s and everything it plays `game_flow`'s, `game_combat`'s and
 //! `game_ui`'s: what stands on the stage is `game_flow`'s [`GameShow`], which the sandbox's `--game` stands
 //! too. This app owns the window's frame (`app.rs`), its flags (`options.rs`) and what mobile links. It loads
-//! [player settings](game_ui::menus::PlayerSettings) with [`game_flow::kept::Kept::load_settings`].
+//! [player settings](game_ui::menus::PlayerSettings) with [`game_flow::kept::Kept::load_settings`], from `m7/` in
+//! the player's directory, and never writes the ones M6 left beside it (M7 ED13).
 //! Scene-building flags belong to the sandbox, which stays the bench and the goldens' host.
 //!
 //! The flow is the one the content names (`content/game.documents.ron`'s `flow`); content that names none
@@ -46,9 +47,9 @@
 //! - `--lose-device <frames>` (dev builds): destroys the GPU device once, after that many frames presented, so
 //!   the rebuild below runs where nothing loses a device when asked. The boot screen's frames count, so a count
 //!   smaller than the boot's frames loses it mid-boot.
-//! - `--crash panic|fault` (every build, the store's too): crashes as soon as crash capture is installed, so
-//!   `cargo xtask symbolicate` can show the crash read back (M4 C2). On Android, where a store build takes no
-//!   launch arguments, `adb shell setprop debug.sapphire.crash panic|fault` asks instead.
+//! - `--crash panic|fault` (builds with `crash-capture`): crashes as soon as crash capture is installed, so
+//!   `cargo xtask symbolicate` can show the crash read back (M4 C2). On Android
+//!   `adb shell setprop debug.sapphire.crash panic|fault` asks too. A store build knows neither.
 //!
 //! # Leaving the foreground, and a lost device (M4 S6)
 //!
@@ -80,11 +81,20 @@
 //! (`playtest.rs`, `sapphire_playtest`'s docs for the format). A store build is built without it, and so has
 //! neither the session's code nor the mark.
 //!
+//! # Crash capture (M7 ED13)
+//!
+//! Built with `crash-capture`, which `dev` turns on, the game catches its own crashes (`crash.rs`,
+//! `sapphire_crash`). `playtest` alone doesn't: `cargo xtask playtest --crash-capture` makes the QA build that has
+//! both. A store build has none of it, and leaves a crash to the operating system's own reporting: Apple and
+//! Google collect it, and on Steam it reaches us only if the player sends it. A panic is logged in every build.
+//!
 //! # What it doesn't do yet
 //!
 //! A lost device costs what was played since the save.
 
 mod app;
+#[cfg(feature = "crash-capture")]
+mod crash;
 mod offscreen;
 mod options;
 #[cfg(feature = "playtest")]
@@ -103,12 +113,13 @@ use game_combat::combat::CombatOption;
 use game_combat::fight::{StandPlan, fight_stage};
 use game_ui::version::{BuildVersion, is_version_flag};
 use sapphire_core::alloc::EngineAllocator;
-use sapphire_crash::{CrashConfig, CrashGuard};
 use sapphire_platform::{App, AppInitError, Host};
 use sapphire_rhi::{GpuContext, wgpu};
 use sapphire_stage::{AppStartup, Content, Stage, StageDesc};
 
 pub use app::GameApp;
+#[cfg(feature = "crash-capture")]
+pub use crash::run_monitor_if_requested;
 pub use game_flow::show::GameShow;
 pub use offscreen::OffscreenGame;
 
@@ -119,25 +130,28 @@ static GLOBAL: EngineAllocator = sapphire_core::alloc::engine_allocator();
 /// Log target for the game's app.
 pub(crate) const LOG_TARGET: &str = "game::app";
 
-/// Crash capture for the whole process: installed by [`startup`], released by [`shutdown`].
-static PROCESS: AppStartup<CrashGuard> = AppStartup::new();
+/// What crash capture keeps alive.
+#[cfg(feature = "crash-capture")]
+type Capture = sapphire_crash::CrashGuard;
+/// This build has no crash capture, so nothing is ever kept.
+#[cfg(not(feature = "crash-capture"))]
+type Capture = std::convert::Infallible;
 
-/// Process setup that runs before SDL starts, in the order `sapphire_crash` requires: logging, crash
-/// capture, a crash if one's asked for (`--crash`, or Android's `debug.sapphire.crash`), then the job system
-/// (spec §5.2). Called from `main` on desktop and iOS (after
-/// `sapphire_crash::run_monitor_if_requested`), and from `SDL_main` on Android, where it must not panic. Only
-/// the first call does anything.
+/// The process's setup, with its crash capture where the build has one: installed by [`startup`], released by
+/// [`shutdown`].
+static PROCESS: AppStartup<Capture> = AppStartup::new();
+
+/// Process setup that runs before SDL starts: logging, then crash capture and a crash if one's asked for, in a
+/// build that has them (`crash.rs`), then the job system (spec §5.2). Called from `main` on desktop and iOS, and
+/// from `SDL_main` on Android, where it must not panic. Only the first call does anything.
 pub fn startup() {
-    PROCESS.start(install_crash_capture, || {
-        #[cfg(target_os = "android")]
-        let request = sapphire_crash::ForcedCrash::requested();
-        #[cfg(not(target_os = "android"))]
-        let request = options::crash_requested(&process_args());
-        match request {
-            Ok(Some(crash)) => crash.now(),
-            Ok(None) => {}
-            Err(error) => tracing::warn!(target: LOG_TARGET, %error, "no crash forced"),
-        }
+    #[cfg(feature = "crash-capture")]
+    let install = crash::install;
+    #[cfg(not(feature = "crash-capture"))]
+    let install = || None;
+    PROCESS.start(install, || {
+        #[cfg(feature = "crash-capture")]
+        crash::crash_if_asked();
         // Each worker in its kind's class, the compute workers in Android's hint session (M6 J3). The frame
         // thread (the process's main thread, which records the frame: there is no render thread of its own) takes
         // no class here: the OS starts an app the player opened with its main thread at user-interactive on macOS
@@ -224,24 +238,13 @@ pub fn shutdown() {
     PROCESS.shutdown();
 }
 
-/// Installs crash capture into the app's cache directory, which is never backed up. Failure leaves the app
-/// running without it.
-fn install_crash_capture() -> Option<CrashGuard> {
-    let metadata = GameApp::METADATA;
-    let dir = match sapphire_platform::cache_dir(&metadata) {
-        Ok(dir) => dir.join("crashes"),
-        Err(error) => {
-            tracing::warn!(target: LOG_TARGET, %error, "no cache directory; crash capture off");
-            return None;
-        }
-    };
-    match sapphire_crash::install(CrashConfig::new(metadata.name, build_info::BUILD_ID, dir)) {
-        Ok(guard) => Some(guard),
-        Err(error) => {
-            tracing::warn!(target: LOG_TARGET, %error, "crash capture unavailable");
-            None
-        }
-    }
+/// What catches this process's crashes, as a playtest's session says it.
+#[cfg(feature = "playtest")]
+fn crash_capture() -> &'static str {
+    #[cfg(feature = "crash-capture")]
+    return crash::status(PROCESS.guard_status(sapphire_crash::CrashGuard::native_capture));
+    #[cfg(not(feature = "crash-capture"))]
+    "not in this build"
 }
 
 sapphire_platform::export_android_main!(
@@ -271,12 +274,6 @@ mod tests {
         let parsed = super::options::Options::parse(&paths).unwrap();
         assert_eq!(parsed.record, Some("--capture".into()));
         assert_eq!(parsed.save_dir, Some("--version".into()));
-        #[cfg(not(target_os = "android"))]
-        assert!(
-            super::options::crash_requested(&args(&["game", "--record", "--crash", "panic"]))
-                .unwrap()
-                .is_none()
-        );
     }
 
     /// `--version` says the game's name and this build's version, and its number only where `cargo xtask

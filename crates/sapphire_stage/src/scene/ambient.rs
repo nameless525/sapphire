@@ -1210,8 +1210,8 @@ impl Scene {
                 spring_time: Duration::ZERO,
                 // People never fall as ragdolls.
                 ragdoll: None,
-                ragdoll_quality: sapphire_anim::RagdollQuality::DESKTOP_HIGH,
-                ragdoll_work: sapphire_anim::RagdollWork::default(),
+                ragdoll_quality: sapphire_ragdoll::RagdollQuality::DESKTOP_HIGH,
+                ragdoll_work: sapphire_ragdoll::RagdollWork::default(),
                 ragdoll_time: Duration::ZERO,
                 ragdoll_wrote: false,
             };

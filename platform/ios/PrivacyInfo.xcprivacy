@@ -8,7 +8,7 @@
   API", read 2026-11-10:
 
   - File timestamp, C617.1 (files inside the app's container): std's file metadata, which the save, the
-    settings, crash reports and the pipeline cache read, and SDL's file streams (stat, fstat, fstatat).
+    settings and the pipeline cache read, and SDL's file streams (stat, fstat, fstatat).
   - System boot time, 35F9.1 (elapsed time between events in the app): frame and audio timing in SDL,
     Luau, wgpu and cpal (mach_absolute_time).
   - Disk space, E174.1 (whether there is room to write files): a patch checks the free space before it

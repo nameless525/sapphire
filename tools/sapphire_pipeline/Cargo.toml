@@ -107,17 +107,23 @@ unicode-width.workspace = true
 vrm-spec.workspace = true
 
 [dev-dependencies]
+# Compiles, as `mlua` itself does, the chunk its bindings hold compiled (M7 ED12).
+mlua.workspace = true
 # A move's tables played in the simulation, and a cooked zone stood up in one. Tests only: the cooker
 # itself doesn't link it (`[cooker]` in xtask/layers.toml looks at normal dependencies).
 sapphire_gameplay.workspace = true
 # The same, on a zone's own colliders (`tests/zone_ward.rs`), and a walker on a zone's cooked navmesh
 # and colliders (`tests/nav_patrols.rs`).
 sapphire_physics.workspace = true
+# Every shipped kind's profile, dropped and driven (`tests/ragdoll_profiles.rs`).
+sapphire_ragdoll.workspace = true
 # A lock-on's held facing on the controller the heroine's feet are measured against (`tests/feet_fit.rs`).
 sapphire_ecs.workspace = true
 # Reads a subset the way the runtime will.
 sapphire_text.workspace = true
 swash.workspace = true
+# The numbers of anchors, effectors and segments that contacts and body profiles share (`src/physique/mod.rs`).
+sapphire_contact.workspace = true
 # A cutscene's subtitles, resolved in each language from tables cooked here (`tests/cutscene_strings.rs`).
 sapphire_loc.workspace = true
 sapphire_sequencer.workspace = true

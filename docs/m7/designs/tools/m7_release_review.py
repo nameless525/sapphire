@@ -31,6 +31,8 @@ WRITERS = {
     1: 20, 3: 21, 6: 2, 7: 3, 9: 3, 11: 13, 12: 9, 13: 34, 14: 3, 17: 5, 18: 5, 19: 3,
     21: 5, 22: 5, 24: 4, 25: 2, 26: 2, 32: 3, 33: 2, 34: 9, 35: 2, 36: 6, 37: 2, 38: 3,
 }
+# A format that M7 raises twice: the version after its first writer's. D3b's part C writes Zone 34 and I9 writes 35.
+LATER_WRITERS = {13: 35}
 # A tree ID covers the entire directory. Keep the counts file explicit
 # so a change to that calibration can be distinguished at a glance.
 TREES = {"crates/sapphire_gameplay/baked/zones", "tests/golden", "tests/replays", "tests/saves",
@@ -48,7 +50,8 @@ OPEN = [*m7.M6_DEVELOPMENT_HOLDS.values(),
         "Z4 docs/m7-handoff.md, spec section 10, changelog and workspace version",
         "Compare Z2 with the exact tag and rerun affected checks including A5c on both profiles",
         "Per-input dispositions, review of source changes and artifact identities",
-        "Engine-side verification of the tag and m6_0_3_0_contract.lock"]
+        "The exact tag against m6_0_3_0_contract.lock, which only the engine's verify-m6-handoff checks. The lock says "
+        "which of these are settled"]
 
 
 def git(repo, *args):
@@ -283,7 +286,7 @@ def summary(data):
             count = sum(map(len, delta.values()))
             note = " Recheck the owners against this candidate." if count else ""
             print(f"Since line {line} · {count} changed paths.{note}")
-    print(f"Release unverified. All {len(data['review_inputs'])} input dispositions remain open.")
+    print(f"This inventory can't verify the release or settle any of its {len(data['review_inputs'])} inputs.")
     print("Trace changed inputs, pending gates and qualification holds through declared M7 dependencies")
     print("  python3 -ISB designs/tools/m7.py --impact", *sorted(targets))
     print("Review other source, schema and artifact changes separately, including indirect consumers.")

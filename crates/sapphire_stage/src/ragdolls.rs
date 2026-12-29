@@ -1,5 +1,5 @@
-//! Ragdolls on the stage (M6 A10): the seam between `sapphire_anim`'s solver, which takes the ground as
-//! plain data, and the physics world that knows it, as [`crate::ik`] is for the feet.
+//! Ragdolls on the stage (M6 A10): the seam between `sapphire_ragdoll`, which takes the ground as plain
+//! data, and the physics world that knows it, as [`crate::ik`] is for the feet.
 //!
 //! - **[`RagdollSlots`]** is how many ragdolls the stage holds, against its tier's cap (spec §5.13: 4,
 //!   2, 2 and 1 on Desktop-High, Desktop-Low, Mobile-High and Mobile-Low, set by
@@ -55,15 +55,13 @@ pub use sapphire_anim::RagdollThrow;
 use sapphire_anim::ragdoll::{
     ArchivedCookedRagdoll, MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile, RagdollReactions,
 };
-use sapphire_anim::{
-    ArchivedClip, CharacterPose, CombatInput, Ragdoll, RagdollGround, RagdollQuality, RagdollShape,
-    RagdollWork, Transform,
-};
+use sapphire_anim::{ArchivedClip, CharacterPose, CombatInput, RagdollGround, RagdollShape, Transform};
 use sapphire_math::det::{quat_conjugate, quat_nlerp, quat_rotate};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::{
     Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticGeometryView, StaticShape, StaticView,
 };
+use sapphire_ragdoll::{Ragdoll, RagdollQuality, RagdollWork};
 use sapphire_render::quality::TierId;
 use sapphire_time::TICK_HZ;
 
@@ -132,11 +130,16 @@ impl RagdollSlots {
     /// A slot, or `None` with the request counted as refused when the cap is reached. Allocates nothing.
     pub fn take(&mut self) -> Option<RagdollSlot> {
         if self.held() >= self.cap {
-            self.refused += 1;
+            self.refuse();
             return None;
         }
         self.held.fetch_add(1, Ordering::Relaxed);
         Some(RagdollSlot(Arc::clone(&self.held)))
+    }
+
+    /// Counts a request as refused: past the cap, or with no ragdoll to give it.
+    pub fn refuse(&mut self) {
+        self.refused += 1;
     }
 
     /// Hands a slot back, as dropping it anywhere does.
@@ -769,8 +772,8 @@ impl RagdollDriver {
         let mut work = RagdollWork::default();
         if seconds > 0.0 {
             let (low, high) = self.ragdoll.swept_bounds(seconds);
-            if !(low.is_finite() && high.is_finite()) {
-                // Gone to NaN: ended as a lost drop is, the graph's pose shown.
+            if !(low.is_finite() && high.is_finite() && self.ragdoll.is_started()) {
+                // Gone to NaN, or never started for its size: ended as a lost drop is, the graph's pose shown.
                 self.powered = None;
                 self.lose();
                 pose.locals_mut().copy_from_slice(&self.target);
@@ -876,9 +879,10 @@ impl RagdollDriver {
         let mut work = RagdollWork::default();
         if !self.ragdoll.is_asleep() {
             // All the frame can reach, its bodies' travel included, or a fall steps into ground it
-            // never gathered. A pose gone to NaN steps nothing and is ended as a lost drop is.
+            // never gathered. A pose gone to NaN steps nothing and is ended as a lost drop is, and so is one the
+            // solver didn't start.
             let (low, high) = self.ragdoll.swept_bounds(seconds);
-            if !(low.is_finite() && high.is_finite()) {
+            if !(low.is_finite() && high.is_finite() && self.ragdoll.is_started()) {
                 self.lose();
                 return (false, work);
             }

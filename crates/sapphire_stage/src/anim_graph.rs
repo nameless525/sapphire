@@ -41,8 +41,8 @@ use std::time::Duration;
 
 use sapphire_anim::{
     ArchivedClip, AuthoredHeadLook, ClipSource, CombatInput, FaceClipError, FaceLayer, GraphInput,
-    GraphPlayer, GroundTurn, HitTaken, LocomotionInput, MAX_HITS, RagdollQuality, RagdollWork, ReactionInput,
-    SpringBones, SpringFrame, SpringPace, SpringWork, graph_foot_contact,
+    GraphPlayer, GroundTurn, HitTaken, LocomotionInput, MAX_HITS, ReactionInput, SpringBones, SpringFrame,
+    SpringPace, SpringWork, graph_foot_contact,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::graph::MAX_GRAPH_CLIPS;
@@ -56,6 +56,7 @@ use sapphire_gameplay::{
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::MoveSetDocument;
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
+use sapphire_ragdoll::{RagdollQuality, RagdollWork};
 use sapphire_time::{SUBTICKS_PER_TICK, SimDuration, SimTime, Stopwatch};
 use sapphire_world::light_rig::CharacterLightRig;
 

@@ -228,7 +228,7 @@ impl TemporalUpscaler {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpscalerFallback {
     /// The device has no MetalFX scaler of the kind asked for: not Apple's GPU, Vulkan on a Mac, the iOS
-    /// Simulator, or for the temporal scaler with a reactive mask, an OS before macOS 14.4 or iOS 17.4.
+    /// Simulator, or for the temporal scaler with a reactive mask, a macOS before 14.4.
     NoMetalFx,
     /// Dynamic resolution is on: MetalFX's textures are fixed-size
     /// ([`QualityStats::upscaler_fallback`](crate::quality::QualityStats::upscaler_fallback)).

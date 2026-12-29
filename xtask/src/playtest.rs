@@ -8,6 +8,10 @@
 //! in it with `sapphire_replay`, which names the first tick where this machine's simulation differs from the
 //! device's. `playtest report <session>` replays a session's runs and reads them out per encounter (M4 F2,
 //! `sapphire_playtest`'s `report` module): text here, and `report.ron` beside the session.
+//!
+//! A playtest build catches no crashes of its own, as a store's doesn't. `playtest --crash-capture` makes the QA
+//! build that does (M7 ED13), which on Android installs beside the player's as another app: `pull
+//! --crash-capture` reads that one's sessions.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,6 +28,9 @@ const GAME: &str = "game_app";
 
 /// The feature that keeps sessions.
 const FEATURE: &str = "playtest";
+
+/// The feature that catches crashes, which `--crash-capture` adds.
+const CRASH_CAPTURE: &str = "crash-capture";
 
 /// `GameApp::METADATA`'s organization and name, which name the player's directory on Apple platforms
 /// and desktops (`SDL_GetPrefPath`); a test holds them to `game/game_app/src/app.rs`.
@@ -57,6 +64,8 @@ pub struct Pull {
     /// else the one device). ios: the device, by name or UDID.
     pub device: Option<String>,
     pub replay: bool,
+    /// From the QA build with crash capture, which is an app of its own on Android and the same one elsewhere.
+    pub crash_capture: bool,
 }
 
 impl Command {
@@ -72,6 +81,7 @@ impl Command {
             args.command();
         }
         let platform = args.required::<Platform>("--platform")?;
+        let crash_capture = args.flag("--crash-capture");
         if pull {
             let from = args.value::<PathBuf>("--from")?;
             let device = args.value::<String>("--device")?;
@@ -80,13 +90,15 @@ impl Command {
             args.finish(false)?;
             ensure!(from.is_none() || local, "--from applies only to --platform desktop or macos");
             ensure!(device.is_none() || !local, "a desktop's sessions are on this machine");
-            return Ok(Self::Pull(Pull { platform, from, device, replay }));
+            return Ok(Self::Pull(Pull { platform, from, device, replay, crash_capture }));
         }
         let features = args.value::<String>("--features")?.unwrap_or_default();
         let mut features: Vec<String> =
             features.split(',').map(str::trim).filter(|f| !f.is_empty()).map(str::to_owned).collect();
-        if !features.iter().any(|f| f == FEATURE) {
-            features.push(FEATURE.to_owned());
+        for wanted in [FEATURE].into_iter().chain(crash_capture.then_some(CRASH_CAPTURE)) {
+            if !features.iter().any(|f| f == wanted) {
+                features.push(wanted.to_owned());
+            }
         }
         let options = Options {
             release: true,
@@ -131,7 +143,10 @@ pub fn run(command: &Command) -> anyhow::Result<()> {
 /// Copies every session to `dest`, each replacing what an earlier pull brought of it, and gives their
 /// directories, oldest first.
 fn bring_back(pull: &Pull, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let app = App::load(GAME)?;
+    let mut app = App::load(GAME)?;
+    if pull.crash_capture && pull.platform == Platform::Android {
+        app = platforms::installed_on_android(&app, &[CRASH_CAPTURE.to_owned()])?;
+    }
     // Each comes into a fresh directory, and moves over what's there once it's whole.
     let incoming = dest.with_file_name("incoming");
     workspace::remove_dir_if_exists(&incoming)?;
@@ -332,7 +347,13 @@ mod tests {
         else {
             panic!("not an install");
         };
-        assert_eq!(options.features, [FEATURE]);
+        assert_eq!(options.features, [FEATURE], "it catches crashes only if asked");
+        for line in
+            ["--platform android --crash-capture", "--platform android --features playtest,crash-capture"]
+        {
+            let Command::Install { options, .. } = parse(line).unwrap() else { panic!("not an install") };
+            assert_eq!(options.features, [FEATURE, CRASH_CAPTURE]);
+        }
     }
 
     fn pull(line: &str) -> anyhow::Result<Pull> {
@@ -357,7 +378,13 @@ mod tests {
         }
         assert_eq!(
             pull("pull --platform ios-sim --device ABCD --no-replay").unwrap(),
-            Pull { platform: Platform::IosSim, from: None, device: Some("ABCD".to_owned()), replay: false }
+            Pull {
+                platform: Platform::IosSim,
+                from: None,
+                device: Some("ABCD".to_owned()),
+                replay: false,
+                crash_capture: false
+            }
         );
         assert_eq!(
             pull("pull --platform desktop --from saves").unwrap(),
@@ -365,9 +392,11 @@ mod tests {
                 platform: Platform::Desktop,
                 from: Some(PathBuf::from("saves")),
                 device: None,
-                replay: true
+                replay: true,
+                crash_capture: false
             }
         );
+        assert!(pull("pull --platform android --crash-capture").unwrap().crash_capture);
         assert!(parse("pull --platform android --from saves").is_err());
         assert!(parse("pull --platform desktop --device x").is_err());
         assert!(parse("pull --platform android -- --new-game").is_err());
@@ -398,7 +427,13 @@ mod tests {
         let session = dir.join("save").join(SESSIONS).join("one");
         fs::create_dir_all(&session).unwrap();
         let pulled = |from: PathBuf| {
-            let pull = Pull { platform: Platform::Desktop, from: Some(from), device: None, replay: false };
+            let pull = Pull {
+                platform: Platform::Desktop,
+                from: Some(from),
+                device: None,
+                replay: false,
+                crash_capture: false,
+            };
             bring_back(&pull, &dir.join("pulled").join(SESSIONS))
         };
         for from in ["gone", "save/sessions"] {

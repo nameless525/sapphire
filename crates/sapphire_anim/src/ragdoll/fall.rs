@@ -12,7 +12,7 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
-use super::frame_of;
+use super::rig::frame_of;
 
 /// The shipped numbers (see [`DeathFall::shipped`]).
 const SHIPPED: &str = include_str!("../../default_death_fall.ron");

@@ -26,6 +26,8 @@ sapphire_synthetic_zone.workspace = true
 
 [dev-dependencies]
 bevy_ecs.workspace = true
+# With the compiler, for a test's own script. The runner plays the baked ones, as a game does.
+sapphire_script = { workspace = true, features = ["compile"] }
 # A system for a test's world to allocate in.
 sapphire_ecs.workspace = true
 

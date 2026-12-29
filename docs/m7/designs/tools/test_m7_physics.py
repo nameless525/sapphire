@@ -48,7 +48,8 @@ class PhysicsContracts(unittest.TestCase):
             self.assertLess(base, limit * 1024)
             worlds[name] = (base, limit * 1024)
         group, cap = worlds["Group"]
-        subtotal = group + (120 + 40 + 16) * 1024
+        # Soft props and islands. The large-island splitter is off, and would take 16 more.
+        subtotal = group + (120 + 40) * 1024
         self.assertIn(f"{subtotal:,} B", CORE)
         self.assertIn(f"{cap - subtotal:,} B", CORE)
 

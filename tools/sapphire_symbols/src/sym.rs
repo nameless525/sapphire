@@ -15,8 +15,7 @@
 //! - `PUBLIC`, the symbol table's names for code no function covers.
 //!
 //! No `STACK CFI` or `STACK WIN`: unwinding past the crash's frame uses frame pointers, which every Apple
-//! arm64 frame keeps, and stack scanning elsewhere (the M4 plan's C2 row says what that costs). A PDB's
-//! inlined calls aren't read either: Windows names the function an inlined call was inlined into.
+//! arm64 frame keeps, and stack scanning elsewhere (the M4 plan's C2 row says what that costs).
 
 mod dwarf;
 mod pdb;
@@ -33,7 +32,10 @@ use crate::{DebugId, Format, Module};
 
 /// Writes the `.sym` text for `module` from `symbols`, its dSYM, unstripped ELF or PDB, to `out`. Fails
 /// unless `symbols` carries `module`'s debug ID.
-pub fn write(module: &Module, symbols: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+///
+/// Returns what it left out, if anything: a function whose inlined calls a PDB says wrongly is written without them,
+/// since a crash's other frames are worth having all the same.
+pub fn write(module: &Module, symbols: &Path, out: &mut impl Write) -> anyhow::Result<Option<String>> {
     let mut dump = Dump::default();
     match module.format {
         Format::MachO => {
@@ -50,7 +52,15 @@ pub fn write(module: &Module, symbols: &Path, out: &mut impl Write) -> anyhow::R
         }
     }
     ensure!(!dump.functions.is_empty(), "{} names no functions", symbols.display());
-    dump.write(module, out).with_context(|| format!("failed to write the symbols of {}", module.debug_file))
+    let unread = dump.unread.as_ref().map(|(count, first)| {
+        format!(
+            "functions of {} whose inlined calls can't be read: {count}, the first {first}",
+            module.debug_file
+        )
+    });
+    dump.write(module, out)
+        .with_context(|| format!("failed to write the symbols of {}", module.debug_file))?;
+    Ok(unread)
 }
 
 /// Fails unless the symbols' ID is the module's.
@@ -71,6 +81,8 @@ struct Dump {
     /// By start address, relative to the module's load address.
     functions: BTreeMap<u64, Func>,
     publics: BTreeMap<u64, String>,
+    /// How many functions' inlined calls couldn't be read, and the first with why.
+    unread: Option<(usize, String)>,
 }
 
 /// Strings numbered in the order they're first seen.
@@ -120,6 +132,11 @@ struct Inline {
 }
 
 impl Dump {
+    /// Counts `function`, whose inlined calls `error` kept from being read.
+    fn unread(&mut self, function: &str, error: &anyhow::Error) {
+        self.unread.get_or_insert_with(|| (0, format!("`{function}`: {error:#}"))).0 += 1;
+    }
+
     /// Adds a function at `range`, with those of `lines` (sorted) and `inlines` that fall in it, unless one
     /// already starts there.
     fn add_function(&mut self, range: Range<u64>, name: &str, lines: &[Line], inlines: &[Inline]) {
@@ -174,7 +191,8 @@ impl Dump {
     }
 
     fn add_public(&mut self, address: u64, name: &str) {
-        if !name.is_empty() {
+        // `.L` is an assembler's own label. On Apple's the one at a naked function's end stays, where the next begins.
+        if !name.is_empty() && !name.starts_with(".L") {
             self.publics.entry(address).or_insert_with(|| demangle(name));
         }
     }

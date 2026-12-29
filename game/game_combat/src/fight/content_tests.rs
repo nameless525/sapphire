@@ -36,6 +36,9 @@ const SIDE: u32 = 32;
 /// The test's pack.
 const PACK: &str = "shared";
 
+/// How many falls each kind has.
+const FALLS: usize = 4;
+
 /// A fight over a pack in memory, run frame by frame as the app runs it.
 struct Stage {
     // Drop order: what lives on the GPU before the device.
@@ -607,6 +610,7 @@ impl Stage {
 
     /// The enemy kind's falls stocked, as a fight's kinds are once its fighters play.
     fn stock_enemy_falls(&mut self) {
+        self.show.falls.hold(FALLS, None);
         self.show.stock_falls(0, &self.content, None);
     }
 
@@ -805,7 +809,7 @@ fn a_new_profile_waits_with_its_kind_and_falls_once_it_fits() {
     let _fight = stage.start_fight();
     stage.stock_enemy_falls();
     let joints = stage.enemy_joints();
-    assert_eq!(stage.enemy_falls(), vec![(joints, 2); falls::PER_KIND], "made from the first profile");
+    assert_eq!(stage.enemy_falls(), vec![(joints, 2); FALLS], "made from the first profile");
     let stocked = stage.show.falls.stocked();
 
     // The skeleton with a joint more lands, its mesh still to come: the kind waits.
@@ -822,13 +826,13 @@ fn a_new_profile_waits_with_its_kind_and_falls_once_it_fits() {
     }
     assert!(stage.show.assets.kinds[0].waits, "it waits for its mesh");
     assert_eq!(stage.enemy_joints(), joints, "its fighters pose the old joints");
-    assert_eq!(stage.enemy_falls(), vec![(joints, 2); falls::PER_KIND], "its falls are kept");
+    assert_eq!(stage.enemy_falls(), vec![(joints, 2); FALLS], "its falls are kept");
     assert_eq!(stage.show.falls.stocked(), stocked, "nothing is restocked while it waits");
 
     stage.recook_with_ragdoll(&[], 1, Some(3));
     stage.frames_until(|stage| stage.enemy_joints() == joints + 1);
     assert!(!stage.show.assets.kinds[0].waits);
-    assert_eq!(stage.enemy_falls(), vec![(joints + 1, 3); falls::PER_KIND], "from the resident profile");
+    assert_eq!(stage.enemy_falls(), vec![(joints + 1, 3); FALLS], "from the resident profile");
 }
 
 /// A new profile for a kind standing (M6 A13): its falls are made again from it, and its fighter lying as
@@ -842,7 +846,7 @@ fn a_new_profile_restocks_falls_and_none_plays_the_authored_defeat() {
     let _fight = stage.start_fight();
     stage.stock_enemy_falls();
     let joints = stage.enemy_joints();
-    assert_eq!(stage.enemy_falls(), vec![(joints, 2); falls::PER_KIND]);
+    assert_eq!(stage.enemy_falls(), vec![(joints, 2); FALLS]);
     let stocked = stage.show.falls.stocked();
     let arena = stage.show.arena.as_deref_mut().expect("an arena");
     assert!(arena.take_fall(1, true).is_some(), "it can fall");
@@ -850,7 +854,7 @@ fn a_new_profile_restocks_falls_and_none_plays_the_authored_defeat() {
 
     stage.recook_with_ragdoll(&[], 0, Some(3));
     stage.frames_until(|stage| stage.enemy_falls().first().is_some_and(|&(_, bodies)| bodies == 3));
-    assert_eq!(stage.enemy_falls(), vec![(joints, 3); falls::PER_KIND], "made again from the new profile");
+    assert_eq!(stage.enemy_falls(), vec![(joints, 3); FALLS], "made again from the new profile");
     assert_eq!(stage.show.falls.stocked(), stocked + 1, "once");
     let arena = stage.show.arena.as_deref().expect("an arena");
     assert!(!arena.lies(1) && arena.has_fallen(1), "stood up from lying, still fallen");
@@ -865,7 +869,7 @@ fn a_new_profile_restocks_falls_and_none_plays_the_authored_defeat() {
     bare.stock_enemy_falls();
     assert!(bare.show.assets.kinds[0].ragdoll.is_none(), "its skeleton has no profile");
     assert!(!bare.show.falls.has_kind(0), "no falls: its defeat plays as authored");
-    let Err(error) = bare.show.make_falls(0, &bare.content) else { panic!("none to make") };
+    let Err(error) = bare.show.falls_mold(0, &bare.content) else { panic!("none to make") };
     assert!(error.contains("cooked no ragdoll profile"), "{error}");
 }
 

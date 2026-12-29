@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, bail, ensure};
 use sapphire_symbols::crash::{self, PathMap};
+use sapphire_symbols::fused;
 use sapphire_symbols::store::{self, Store};
 
 const USAGE: &str = "\
@@ -21,7 +22,11 @@ Usage:
   sapphire_symbols store --store <dir> --package <dir>...
       Writes the Breakpad .sym of every module the packages shipped into the store, and prints each path.
   sapphire_symbols scan [--forbid <path>]... <file or directory>...
-      Fails if any file holds a forbidden path, with either kind of slash.";
+      Fails if any file holds a forbidden path, with either kind of slash.
+  sapphire_symbols fused --image <binary> --symbols <.sym, dSYM, unstripped ELF or PDB>
+      Prints the binary's fused arithmetic as one line of JSON: each instruction that rounds a product and a sum
+      once, with the function and the calls inlined there that it belongs to and their source files, what couldn't be
+      decoded, and the fma functions it imports or defines. Reads with rustup's llvm-tools, else Xcode's.";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -89,9 +94,19 @@ fn run(args: Vec<String>) -> anyhow::Result<()> {
             if command == "check" {
                 writeln!(out, "{}", module.to_json())?;
             } else {
-                sapphire_symbols::sym::write(&module, &symbols, &mut out)?;
+                let unread = sapphire_symbols::sym::write(&module, &symbols, &mut out)?;
+                if let Some(unread) = unread {
+                    eprintln!("warning: {unread}");
+                }
             }
             out.flush()?;
+        }
+        "fused" => {
+            let args = Args::parse(args, &["--image", "--symbols"])?;
+            ensure!(args.rest.is_empty(), "{USAGE}");
+            let tool = fused::disassembler()?;
+            let report = fused::read(&args.one("--image")?, &args.one("--symbols")?, &tool)?;
+            writeln!(stdout.lock(), "{}", report.to_json())?;
         }
         "symbolicate" => {
             let args = Args::parse(args, &["--store", "--package", "--map"])?;

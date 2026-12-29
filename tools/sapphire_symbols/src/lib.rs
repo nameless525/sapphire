@@ -18,9 +18,11 @@
 //!   modules in the packages' `package.json` and keeps their `.sym` files in a Breakpad store;
 //! - [`crash`] reads minidumps, panic reports and Android's signal records and tombstones back to
 //!   function, file and line;
-//! - [`scan`] proves a package holds none of the builder's directories.
+//! - [`scan`] proves a package holds none of the builder's directories;
+//! - [`fused`] finds the fused arithmetic in a linked image, and whose code it is (M7 ED14).
 
 pub mod crash;
+pub mod fused;
 pub mod scan;
 pub mod store;
 pub mod sym;
@@ -122,6 +124,27 @@ impl Module {
 /// (a `.dSYM` bundle, the unstripped ELF or the PDB): `shipped` is stripped, `symbols` holds debug
 /// information, and both carry one ID. Returns the module they make.
 pub fn check(shipped: &Path, symbols: &Path) -> anyhow::Result<Module> {
+    let module = matched(shipped, symbols)?;
+    let bytes = read(shipped)?;
+    let stripped = match Binary::parse(&bytes, shipped)? {
+        Binary::MachO(macho) => mach_is_stripped(&macho)?,
+        // DWARF is never loaded. rustc's `.debug_gdb_scripts` is (SHF_ALLOC), so `strip` keeps it in every
+        // ELF linked with debug information, and it isn't DWARF.
+        Binary::Elf(elf) => !elf.section_headers.iter().any(|header| {
+            let name = elf.shdr_strtab.get_at(header.sh_name).unwrap_or_default();
+            name == ".symtab" || (is_dwarf_section(name) && !header.is_alloc())
+        }),
+        Binary::Pe(pe) => {
+            let header = &pe.header.coff_header;
+            header.pointer_to_symbol_table == 0 && header.number_of_symbol_table == 0
+        }
+    };
+    ensure!(stripped, "{} isn't stripped: it has a symbol table or DWARF", shipped.display());
+    Ok(module)
+}
+
+/// [`check`], for a binary that may still hold its symbols, as one built and not packaged does.
+fn matched(shipped: &Path, symbols: &Path) -> anyhow::Result<Module> {
     let bytes = read(shipped)?;
     let binary = Binary::parse(&bytes, shipped)?;
     let name = file_name(shipped)?;
@@ -129,7 +152,6 @@ pub fn check(shipped: &Path, symbols: &Path) -> anyhow::Result<Module> {
     let module = match binary {
         Binary::MachO(macho) => {
             let shipped_id = mach_uuid(&macho).with_context(|| format!("in {}", shipped.display()))?;
-            ensure!(mach_is_stripped(&macho)?, "{} isn't stripped", shipped.display());
             let dwarf = dsym_dwarf(symbols)?;
             let dwarf_bytes = read(&dwarf)?;
             let Binary::MachO(debug) = Binary::parse(&dwarf_bytes, &dwarf)? else {
@@ -148,13 +170,6 @@ pub fn check(shipped: &Path, symbols: &Path) -> anyhow::Result<Module> {
         }
         Binary::Elf(elf) => {
             let shipped_id = build_id(&elf, &bytes).with_context(|| format!("in {}", shipped.display()))?;
-            // DWARF is never loaded. rustc's `.debug_gdb_scripts` is (SHF_ALLOC), so `strip` keeps it in every
-            // ELF linked with debug information, and it isn't DWARF.
-            let unstripped = elf.section_headers.iter().any(|header| {
-                let name = elf.shdr_strtab.get_at(header.sh_name).unwrap_or_default();
-                name == ".symtab" || (is_dwarf_section(name) && !header.is_alloc())
-            });
-            ensure!(!unstripped, "{} isn't stripped: it has a symbol table or DWARF", shipped.display());
             let debug_bytes = read(symbols)?;
             let Binary::Elf(debug) = Binary::parse(&debug_bytes, symbols)? else {
                 bail!("{} isn't ELF", symbols.display());
@@ -177,12 +192,6 @@ pub fn check(shipped: &Path, symbols: &Path) -> anyhow::Result<Module> {
             }
         }
         Binary::Pe(pe) => {
-            let header = &pe.header.coff_header;
-            ensure!(
-                header.pointer_to_symbol_table == 0 && header.number_of_symbol_table == 0,
-                "{} isn't stripped: it has a COFF symbol table",
-                shipped.display()
-            );
             let codeview = pe
                 .debug_data
                 .as_ref()
@@ -206,10 +215,10 @@ pub fn check(shipped: &Path, symbols: &Path) -> anyhow::Result<Module> {
                 .with_context(|| format!("{} has no optional header", shipped.display()))?;
             Module {
                 format: Format::Pe,
-                arch: pe_arch(header.machine)?,
+                arch: pe_arch(pe.header.coff_header.machine)?,
                 debug_file,
                 debug_id: shipped_id,
-                code_id: format!("{:08X}{size_of_image:x}", header.time_date_stamp),
+                code_id: format!("{:08X}{size_of_image:x}", pe.header.coff_header.time_date_stamp),
             }
         }
     };
@@ -244,6 +253,34 @@ impl<'a> Binary<'a> {
             _ => bail!("{} isn't a Mach-O, ELF or PE binary", path.display()),
         })
     }
+}
+
+/// The ID `binary` carries, as a `.sym` names it.
+fn identity(binary: &Binary<'_>, bytes: &[u8], path: &Path) -> anyhow::Result<DebugId> {
+    let id = || -> anyhow::Result<DebugId> {
+        Ok(match binary {
+            Binary::MachO(macho) => DebugId { guid: mach_uuid(macho)?, age: 0 },
+            Binary::Elf(elf) => {
+                let mut first = [0; 16];
+                first.copy_from_slice(&build_id(elf, bytes)?[..16]);
+                DebugId::from_le_guid(first, 0)
+            }
+            Binary::Pe(pe) => {
+                let codeview =
+                    pe.debug_data.as_ref().and_then(|data| data.codeview_pdb70_debug_info.as_ref());
+                let codeview = codeview.context("no CodeView record")?;
+                DebugId::from_le_guid(codeview.signature, codeview.age)
+            }
+        })
+    };
+    id().with_context(|| format!("in {}", path.display()))
+}
+
+/// Where `elf` asks to be loaded: its lowest loaded address, 0 for a library or a PIE.
+fn elf_base(elf: &Elf<'_>) -> anyhow::Result<u64> {
+    let loaded =
+        elf.program_headers.iter().filter(|header| header.p_type == goblin::elf::program_header::PT_LOAD);
+    loaded.map(|header| header.p_vaddr).min().context("no loaded segment")
 }
 
 /// Fails unless both files carry one ID.

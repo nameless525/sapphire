@@ -101,7 +101,7 @@ impl<'a> ClipEvaluation<'a> {
                 &mut player.pose,
                 posed,
                 self.ticks,
-                &self.listed.root,
+                (&self.listed.root, ground),
                 self.ragdoll_quality,
             );
             let outcome = &mut self.outcome;

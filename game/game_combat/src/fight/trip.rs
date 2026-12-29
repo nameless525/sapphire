@@ -500,8 +500,8 @@ impl Fight {
                 arena.arrive(combat.simulation(), combat.cast(), Arc::clone(&ground), surfaces, layers);
             }
         }
-        // Every ragdoll stands up and gathers its ground from the new zone (M6 A11).
-        show.falls.arrive(scene.ragdoll_slots_mut(), &ground);
+        // Every ragdoll stands up (M6 A11).
+        show.falls.arrive(scene.ragdoll_slots_mut());
         if let Some(cutins) = &mut show.cutins {
             cutins.cut(scene);
         }

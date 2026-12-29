@@ -226,7 +226,8 @@ impl<'a> GraphEvaluation<'a> {
             // Where it's drawn: a treadmill's travel is the springs', not the ground's.
             let (joints, ticks) = (driver.player.pose_mut(), self.input.ticks);
             let posed = (self.outcome.evaluated, self.input.combat);
-            let (wrote, work) = ragdoll.frame_posed(joints, posed, ticks, &self.root, self.ragdoll_quality);
+            let place = (&self.root, ground);
+            let (wrote, work) = ragdoll.frame_posed(joints, posed, ticks, place, self.ragdoll_quality);
             if wrote {
                 pose = PoseChange::Joints;
             }

@@ -15,7 +15,6 @@ use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 use sapphire_ecs::prelude::*;
 use sapphire_ground::Ground;
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
-use sapphire_physics::PhysicsWorld;
 use sapphire_ragdoll::RagdollQuality;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 
@@ -325,8 +324,7 @@ fn falls(frames: &[Frame], asked: usize) -> (usize, f32) {
     let shape = BodyShape::Box { half_extents: Vec3::splat(0.1) };
     let hips = RagdollBody { joint: 0, shape, mass: 8.0, offset: Vec3::ZERO, turn: Quat::IDENTITY };
     let profile = RagdollProfile { bodies: vec![hips], joints: Vec::new() };
-    let nothing = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
-    let mut fall = RagdollDriver::new(&profile, &pose, nothing).expect("a valid ragdoll");
+    let mut fall = RagdollDriver::new(&profile, &pose).expect("a valid ragdoll");
     let mut slots = RagdollSlots::new(1);
     let mut from = None;
     let &(ticks, x, _) = frames.last().expect("a frame");

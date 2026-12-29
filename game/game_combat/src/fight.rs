@@ -710,8 +710,7 @@ impl FightShow {
         if self.arena.is_none() {
             return Ok(());
         }
-        let ground = self.arena.as_ref().map(|arena| arena.ground());
-        self.falls.hold(ragdoll_cap(tier) as usize, ground.as_ref());
+        self.falls.hold(ragdoll_cap(tier) as usize);
         if self.assets.kinds.is_empty() || self.stocks.len() != self.assets.kinds.len() {
             return Err(AppInitError::msg("the warrior stands before any other kind of enemy can"));
         }
@@ -759,14 +758,11 @@ impl FightShow {
         }
     }
 
-    /// What the falls of the kind at `place` are made from and their ground, or why it has none.
-    fn falls_mold(
-        &self,
-        place: usize,
-        content: &Content,
-    ) -> Result<Option<(falls::Mold, Arc<PhysicsWorld>)>, String> {
-        let ground = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground());
-        let ground = ground.ok_or("its fighters don't play graphs")?;
+    /// What the falls of the kind at `place` are made from, or why it has none.
+    fn falls_mold(&self, place: usize, content: &Content) -> Result<Option<falls::Mold>, String> {
+        if !self.plays_graphs() {
+            return Err("its fighters don't play graphs".to_owned());
+        }
         let kind = self.kind_assets(place).map_err(|error| error.to_string())?;
         let skin = content.mesh_copy(kind.look.mesh).and_then(|mesh| mesh.skin.as_ref());
         let skeleton = kind.skeleton.as_ref().and_then(|skeleton| content.read(skeleton));
@@ -776,7 +772,7 @@ impl FightShow {
         let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
         let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
         enemy::falls(skin, skeleton, cooked)
-            .map(|made| made.map(|(profile, pose)| (falls::Mold { profile, pose }, ground)))
+            .map(|made| made.map(|(profile, pose)| falls::Mold { profile, pose }))
             .map_err(|error| format!("enemy {}: {error}", kind.id))
     }
 
@@ -2739,8 +2735,7 @@ impl SceneShow for FightShow {
         if let Some(cues) = &mut self.cues {
             cues.set_budget(vfx::budget(tier));
         }
-        let ground = self.arena.as_ref().map(|arena| arena.ground());
-        self.falls.hold(ragdoll_cap(tier) as usize, ground.as_ref());
+        self.falls.hold(ragdoll_cap(tier) as usize);
         // The zones a trip brings stream as the new tier's do, its proxies where it draws them (M6 Z3; they kept the
         // old tier's way).
         self.set_zone_streaming(streaming);

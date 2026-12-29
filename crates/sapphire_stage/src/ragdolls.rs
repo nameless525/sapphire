@@ -1,5 +1,5 @@
 //! Ragdolls on the stage (M6 A10): the seam between `sapphire_ragdoll`, which takes the ground as plain
-//! data, and the physics world that knows it, as [`crate::ik`] is for the feet.
+//! data, and the scene's [`Ground`], which knows it, as [`crate::ik`] is for the feet.
 //!
 //! - **[`RagdollSlots`]** is how many ragdolls the stage holds, against its tier's cap (spec §5.13: 4,
 //!   2, 2 and 1 on Desktop-High, Desktop-Low, Mobile-High and Mobile-Low, set by
@@ -8,7 +8,7 @@
 //!   A slot is given back when it is dropped, wherever that happens (a player removed or despawned with
 //!   its driver), so no path can hold one for good.
 //! - **[`RagdollDriver`]** is what a character keeps beside its pose: its [`Ragdoll`], its slot while
-//!   it holds one, the ground gathered round it and the world gathered from. It starts from the pose
+//!   it holds one and the ground gathered round it. It starts from the pose
 //!   and one a little before, moving as the character moved between the two, steps on the character's own
 //!   clock (a frozen clock steps nothing, and the pose holds to the bit), and writes the pose's bones each
 //!   frame it moves or the character's transform does. A drop [`LOST_AFTER`] in the air (through a
@@ -38,14 +38,13 @@
 //!   and its `<name>.ragdoll.ron`) and checks it against the pose's joints, the one function every ragdoll
 //!   the stage and a game make reads its profile through. A character whose skeleton cooked none has no
 //!   ragdoll: it keeps its authored motion.
-//! - **[`gather_ground`]** reads a [`PhysicsWorld`]'s statics in the world group near a box, through
-//!   [`PhysicsWorld::statics_meeting`], the statics' tree in ID order, which counts nothing the simulation
-//!   tallies, into a [`RagdollGround`]:
+//! - **[`gather_ground`]** reads what a fall meets of the ground near a box ([`Ground::near`]), in ID order,
+//!   into a [`RagdollGround`]:
 //!   boxes, spheres and capsules as themselves, a mesh's triangles one by one, and a terrain's squares
 //!   (M6 W12b's height fields) as their two triangles each, holes left out. A driver gathers as its
 //!   ragdoll starts, with room round it, and again before any frame whose reach (each body's travel at
 //!   its speed and under gravity, [`Ragdoll::swept_bounds`]) leaves what it gathered, so no frame steps
-//!   into ground it never gathered.
+//!   into ground it never gathered. It gathers again on other scenery too, whatever its reach.
 //! - **[`RagdollBed`]** is the look-dev test bed, `--ragdoll-drop floor|step|wall`: IK's paving and step
 //!   ([`IkGround`]), and a wall behind the character.
 //!
@@ -59,6 +58,7 @@ use sapphire_anim::ragdoll::{
     ArchivedCookedRagdoll, MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile, RagdollReactions,
 };
 use sapphire_anim::{CharacterPose, CombatInput, RagdollGround, RagdollShape, Transform};
+use sapphire_ground::{Ground, Purpose};
 use sapphire_math::det::{quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::{
@@ -181,17 +181,20 @@ impl RagdollSlots {
     }
 }
 
-/// Fills `ground` with `world`'s static scenery (the world group) that reaches into the box from `low` to
-/// `high`, as plain shapes in the world's space. Only the statics whose boxes meet the box are read, found
-/// through the world's tree in ID order ([`PhysicsWorld::statics_meeting`]), so a gather costs what is
-/// near it, not the zone's size, except a met mesh's triangles, each tested (a zone-wide collider mesh
-/// makes every gather cost all of its triangles), and offers its shapes in the order a walk of every
-/// static would. Past
-/// the ground's room the shapes nearest the box's middle are kept, and each refused is counted
-/// ([`RagdollGround::dropped`]). Returns how many statics it read. Allocates nothing.
-pub fn gather_ground(world: &PhysicsWorld, low: Vec3, high: Vec3, ground: &mut RagdollGround) -> u32 {
-    let mut gathering = Gathering::new(low, high, ground);
-    world.statics_meeting(low, high, |view| gathering.offer_static(view, ground))
+/// Fills `gathered` with what a fall meets of `ground` ([`Purpose::Fall`]) that reaches into the box from `low` to
+/// `high`, as plain shapes in the world's space. Only what has its bounds in the box is read, in ID order
+/// ([`Ground::near`]), so a gather costs what is near it, not the zone's size, except a met mesh's triangles, each
+/// tested (a zone-wide collider mesh makes every gather cost all of its triangles), and offers its shapes in the
+/// order a walk of everything would. Past the room there is, the shapes nearest the box's middle are kept, and each
+/// refused is counted ([`RagdollGround::dropped`]). Returns how many it read. Allocates nothing.
+pub fn gather_ground(ground: &Ground, low: Vec3, high: Vec3, gathered: &mut RagdollGround) -> u32 {
+    let mut gathering = Gathering::new(low, high, gathered);
+    let mut read = 0;
+    ground.near(Purpose::Fall, low, high, |view| {
+        read += 1;
+        gathering.offer_static(view, gathered);
+    });
+    read
 }
 
 /// A gather under way: the box, and how far each shape kept lies from its middle.
@@ -232,10 +235,7 @@ impl Gathering {
 
     /// Offers what of one static reaches into the box.
     fn offer_static(&mut self, view: StaticView<'_>, ground: &mut RagdollGround) {
-        let StaticView { geometry, pose, memberships, .. } = view;
-        if !memberships.intersects(Group::World.mask()) {
-            return;
-        }
+        let StaticView { geometry, pose, .. } = view;
         match geometry {
             StaticGeometryView::Convex(shape) => {
                 let shape = convex(shape, pose);
@@ -464,9 +464,8 @@ enum Ask {
 pub struct RagdollDriver {
     ragdoll: Ragdoll,
     ground: RagdollGround,
-    world: Arc<PhysicsWorld>,
-    /// The box its ground was gathered over.
-    gathered: (Vec3, Vec3),
+    /// The box its ground was gathered over, and which scenery from ([`Ground::scenery_revision`]).
+    gathered: (Vec3, Vec3, u64),
     slot: Option<RagdollSlot>,
     /// A drop or a powered reaction asked for and not yet started: it starts on the next frame its clip
     /// or graph is evaluated.
@@ -488,20 +487,14 @@ pub struct RagdollDriver {
 }
 
 impl RagdollDriver {
-    /// A ragdoll of `profile` for a character posed as `pose` is, gathering its ground from `world`.
-    /// Allocates; nothing after it does.
-    pub fn new(
-        profile: &RagdollProfile,
-        pose: &CharacterPose,
-        world: Arc<PhysicsWorld>,
-    ) -> Result<Self, String> {
+    /// A ragdoll of `profile` for a character posed as `pose` is. Allocates; nothing after it does.
+    pub fn new(profile: &RagdollProfile, pose: &CharacterPose) -> Result<Self, String> {
         let ragdoll =
             Ragdoll::new(profile, pose).map_err(|error| format!("the character's ragdoll: {error}"))?;
         Ok(Self {
             ragdoll,
             ground: RagdollGround::new(),
-            world,
-            gathered: (Vec3::ZERO, Vec3::ZERO),
+            gathered: (Vec3::ZERO, Vec3::ZERO, 0),
             slot: None,
             asked: None,
             powered: None,
@@ -516,12 +509,8 @@ impl RagdollDriver {
 
     /// A ragdoll of the profile cooked for the character's skeleton ([`cooked_profile`]), or `None` for the
     /// cook's none.
-    pub fn cooked(
-        cooked: &ArchivedCookedRagdoll,
-        pose: &CharacterPose,
-        world: Arc<PhysicsWorld>,
-    ) -> Result<Option<Self>, String> {
-        cooked_profile(cooked, pose)?.map(|profile| Self::new(&profile, pose, world)).transpose()
+    pub fn cooked(cooked: &ArchivedCookedRagdoll, pose: &CharacterPose) -> Result<Option<Self>, String> {
+        cooked_profile(cooked, pose)?.map(|profile| Self::new(&profile, pose)).transpose()
     }
 
     /// Asks for a drop on the next frame the character's clip is evaluated (or, posed by a graph, the next
@@ -626,17 +615,6 @@ impl RagdollDriver {
         &self.ragdoll
     }
 
-    /// The world it gathers its ground from.
-    pub fn world(&self) -> &Arc<PhysicsWorld> {
-        &self.world
-    }
-
-    /// Gathers its ground from `world` from now on (the stage's world after a zone change), at once.
-    pub fn set_world(&mut self, world: Arc<PhysicsWorld>) {
-        self.world = world;
-        self.gathered = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-    }
-
     /// Hands its pose back to its clip, and its slot to `slots`, and forgets a drop asked for and how the
     /// character moved (a fight's pooled ragdoll drops another fighter next).
     pub fn release(&mut self, slots: &mut RagdollSlots) {
@@ -670,7 +648,7 @@ impl RagdollDriver {
     }
 
     /// A frame of a character its graph or its clip poses (M6 A11), `ticks` on its clock, standing at
-    /// `world_from_model`, after that made its pose (`evaluated` if it made one) or in its place while
+    /// `world_from_model` on `ground`, after that made its pose (`evaluated` if it made one) or in its place while
     /// the ragdoll holds the pose. A drop holding its slot starts here from this frame's pose, moving as
     /// [`Self::keep_motion`] was told the character did, its travel carried into the fall; then it steps.
     /// A lost drop gives its slot back and says so ([`Self::take_lost`]), and the graph or clip has the pose
@@ -685,7 +663,7 @@ impl RagdollDriver {
         pose: &mut CharacterPose,
         (evaluated, combat): (bool, Option<CombatInput>),
         ticks: f64,
-        world_from_model: &Mat4,
+        (world_from_model, ground): (&Mat4, &Ground),
         quality: RagdollQuality,
     ) -> (bool, RagdollWork) {
         if let Some(ask) = self.asked.filter(|_| self.slot.is_some()) {
@@ -693,7 +671,8 @@ impl RagdollDriver {
             self.asked = None;
             match ask {
                 Ask::Fall(throw) => {
-                    self.start(pose, throw, seconds, ticks, world_from_model, &placed_before);
+                    let places = (world_from_model, &placed_before);
+                    self.start(pose, throw, seconds, ticks, places, ground);
                     return (true, RagdollWork::default());
                 }
                 // Its move was gone by its first frame: nothing to hold, the slot goes back.
@@ -703,7 +682,8 @@ impl RagdollDriver {
                 }
                 // It starts on the graph's own pose of this frame, which stays this frame's.
                 Ask::Powered(reaction) => {
-                    self.start_powered(pose, reaction, seconds, ticks, (world_from_model, &placed_before));
+                    let places = (world_from_model, &placed_before);
+                    self.start_powered(pose, reaction, seconds, ticks, places, ground);
                 }
             }
             return (false, RagdollWork::default());
@@ -712,9 +692,9 @@ impl RagdollDriver {
             return (false, RagdollWork::default());
         }
         if self.powered.is_some() {
-            return self.frame_powered(pose, (evaluated, combat), ticks, world_from_model, quality);
+            return self.frame_powered(pose, (evaluated, combat), ticks, (world_from_model, ground), quality);
         }
-        self.step(pose, ticks, world_from_model, quality)
+        self.step(pose, ticks, (world_from_model, ground), quality)
     }
 
     /// Starts a powered reaction from the graph's pose and the one kept before it, `seconds` earlier with the
@@ -726,6 +706,7 @@ impl RagdollDriver {
         seconds: f32,
         ticks: f64,
         (world_from_model, placed_before): (&Mat4, &Mat4),
+        ground: &Ground,
     ) {
         let drives = reaction.reactions.drives();
         let moving = (pose.locals(), &self.motion.before[..], seconds);
@@ -737,7 +718,7 @@ impl RagdollDriver {
         self.target.copy_from_slice(pose.locals());
         let (low, high) = self.ragdoll.swept_bounds(MAX_FRAME_SECONDS);
         if low.is_finite() && high.is_finite() {
-            self.gather(low, high);
+            self.gather(ground, low, high);
         }
         self.drawn_at = *world_from_model;
     }
@@ -750,7 +731,7 @@ impl RagdollDriver {
         pose: &mut CharacterPose,
         (evaluated, combat): (bool, Option<CombatInput>),
         ticks: f64,
-        world_from_model: &Mat4,
+        (world_from_model, ground): (&Mat4, &Ground),
         quality: RagdollQuality,
     ) -> (bool, RagdollWork) {
         let Some(Powered { reaction, phase, shown: previous }) = self.powered else {
@@ -779,9 +760,7 @@ impl RagdollDriver {
                 pose.locals_mut().copy_from_slice(&self.target);
                 return (true, work);
             }
-            if !(low.cmpge(self.gathered.0).all() && high.cmple(self.gathered.1).all()) {
-                self.gather(low, high);
-            }
+            self.keep_gathered(ground, low, high);
             work = self.ragdoll.update(seconds, &self.ground, quality);
         }
         let reactions = &reaction.reactions;
@@ -848,8 +827,8 @@ impl RagdollDriver {
         throw: RagdollThrow,
         seconds: f32,
         ticks: f64,
-        world_from_model: &Mat4,
-        placed_before: &Mat4,
+        (world_from_model, placed_before): (&Mat4, &Mat4),
+        ground: &Ground,
     ) {
         let before = &self.motion.before;
         self.ragdoll.start_moving(pose.locals(), before, seconds, world_from_model, placed_before);
@@ -857,7 +836,7 @@ impl RagdollDriver {
         self.seen = ticks;
         let (low, high) = self.ragdoll.swept_bounds(MAX_FRAME_SECONDS);
         if low.is_finite() && high.is_finite() {
-            self.gather(low, high);
+            self.gather(ground, low, high);
         }
         self.ragdoll.write_pose(pose.locals_mut());
         self.drawn_at = *world_from_model;
@@ -869,7 +848,7 @@ impl RagdollDriver {
         &mut self,
         pose: &mut CharacterPose,
         ticks: f64,
-        world_from_model: &Mat4,
+        (world_from_model, ground): (&Mat4, &Ground),
         quality: RagdollQuality,
     ) -> (bool, RagdollWork) {
         if !self.is_active() {
@@ -887,9 +866,7 @@ impl RagdollDriver {
                 self.lose();
                 return (false, work);
             }
-            if !(low.cmpge(self.gathered.0).all() && high.cmple(self.gathered.1).all()) {
-                self.gather(low, high);
-            }
+            self.keep_gathered(ground, low, high);
             work = self.ragdoll.update(seconds, &self.ground, quality);
             if self.ragdoll.seconds_aloft() >= LOST_AFTER {
                 // Falling past everything: the slot goes back, and the clip or graph has the pose again.
@@ -914,11 +891,22 @@ impl RagdollDriver {
         self.lost = true;
     }
 
-    /// Gathers the ground round the box from `low` to `high` (all a frame can reach), with room to fall.
-    fn gather(&mut self, low: Vec3, high: Vec3) {
+    /// Gathers again if the box from `low` to `high`, all this frame can reach, leaves what it last gathered, or if
+    /// that was on other scenery.
+    fn keep_gathered(&mut self, ground: &Ground, low: Vec3, high: Vec3) {
+        let (from, to, revision) = self.gathered;
+        let inside = low.cmpge(from).all() && high.cmple(to).all();
+        if !inside || revision != ground.scenery_revision() {
+            self.gather(ground, low, high);
+        }
+    }
+
+    /// Gathers `ground` round the box from `low` to `high` (all a frame can reach), with room to fall.
+    fn gather(&mut self, ground: &Ground, low: Vec3, high: Vec3) {
         let room = Vec3::splat(GATHER_ROOM);
-        self.gathered = (low - room, high + room);
-        gather_ground(&self.world, self.gathered.0, self.gathered.1, &mut self.ground);
+        let (low, high) = (low - room, high + room);
+        self.gathered = (low, high, ground.scenery_revision());
+        gather_ground(ground, low, high, &mut self.ground);
     }
 }
 
@@ -1033,8 +1021,7 @@ mod tests {
         let none = CookedRagdoll::default().to_cooked().expect("cooks");
         let none = CookedRagdoll::read(&none).expect("the cook's none reads");
         assert!(cooked_profile(none, &pose).expect("not an error").is_none());
-        let world = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
-        assert!(RagdollDriver::cooked(none, &pose, world).expect("not an error").is_none());
+        assert!(RagdollDriver::cooked(none, &pose).expect("not an error").is_none());
         let past = CookedRagdoll {
             bodies: vec![CookedBody {
                 joint: 5,
@@ -1132,9 +1119,10 @@ mod tests {
             0,
         )
         .expect("a valid field");
+        let scenery = Ground::on(&world);
         let mut ground = RagdollGround::new();
         // Over squares 3 to 5 along X and 3 to 5 along Z, and high enough to meet them all.
-        gather_ground(&world, Vec3::new(13.5, -1.0, 3.5), Vec3::new(15.5, 3.0, 5.5), &mut ground);
+        gather_ground(&scenery, Vec3::new(13.5, -1.0, 3.5), Vec3::new(15.5, 3.0, 5.5), &mut ground);
         assert_eq!((ground.shapes().len(), ground.dropped()), (18, 0), "nine squares, two triangles each");
         for shape in ground.shapes() {
             let RagdollShape::Triangle { a, b, c } = *shape else { panic!("{shape:?}") };
@@ -1142,23 +1130,23 @@ mod tests {
             assert!(a.x >= 13.0 && c.x <= 16.0 && a.z >= 3.0 && b.z <= 6.0, "{shape:?}");
         }
         // Reaching the hole's row too: its square is left out.
-        gather_ground(&world, Vec3::new(13.5, -1.0, 2.5), Vec3::new(15.5, 3.0, 5.5), &mut ground);
+        gather_ground(&scenery, Vec3::new(13.5, -1.0, 2.5), Vec3::new(15.5, 3.0, 5.5), &mut ground);
         assert_eq!(ground.shapes().len(), 2 * (12 - 1), "twelve squares, one a hole");
         assert!(field.square(4, 2).is_none());
     }
 
     #[test]
     fn the_ground_gathered_is_the_scenery_near_the_box() {
-        let world = RagdollBed::Wall.world();
+        let scenery = Ground::on(&RagdollBed::Wall.world());
         let mut ground = RagdollGround::new();
-        gather_ground(&world, Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0), &mut ground);
+        gather_ground(&scenery, Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0), &mut ground);
         // The paving and the wall; nothing else is there.
         assert_eq!(ground.shapes().len(), 2, "{:?}", ground.shapes());
         assert!(ground.shapes().iter().any(|shape| matches!(
             shape,
             RagdollShape::Box { center, .. } if (*center - WALL_MIDDLE).length() < 1e-6
         )));
-        gather_ground(&world, Vec3::new(10.0, 3.0, 10.0), Vec3::new(11.0, 4.0, 11.0), &mut ground);
+        gather_ground(&scenery, Vec3::new(10.0, 3.0, 10.0), Vec3::new(11.0, 4.0, 11.0), &mut ground);
         assert!(ground.shapes().is_empty(), "nothing up in the air");
     }
 
@@ -1237,7 +1225,8 @@ mod tests {
     /// The walk A10 built first, of every static in ID order: what a gather through the tree must match.
     fn gather_by_walking(world: &PhysicsWorld, low: Vec3, high: Vec3, ground: &mut RagdollGround) {
         let mut gathering = Gathering::new(low, high, ground);
-        for view in world.statics() {
+        let met = |view: &StaticView<'_>| view.memberships.intersects(Group::World.mask());
+        for view in world.statics().filter(met) {
             gathering.offer_static(view, ground);
         }
     }
@@ -1248,10 +1237,11 @@ mod tests {
     #[test]
     fn the_ground_gathered_through_the_tree_is_the_walks_in_order() {
         let world = mixed_world();
+        let scenery = Ground::on(&world);
         let (mut through_tree, mut walked) = (RagdollGround::new(), RagdollGround::new());
         let mut kinds = [0_u32; 3];
         for (low, high) in boxes() {
-            gather_ground(&world, low, high, &mut through_tree);
+            gather_ground(&scenery, low, high, &mut through_tree);
             gather_by_walking(&world, low, high, &mut walked);
             assert_eq!(through_tree.shapes(), walked.shapes(), "the box from {low} to {high}");
             assert_eq!(through_tree, walked, "the box from {low} to {high}: its bounds and its refusals");
@@ -1266,7 +1256,7 @@ mod tests {
         assert!(kinds.iter().all(|&count| count > 0), "triangles, boxes and the rest: {kinds:?}");
         // The wide box fills the ground past its room: the same nearest shapes are kept either way.
         let (low, high) = boxes()[7];
-        gather_ground(&world, low, high, &mut through_tree);
+        gather_ground(&scenery, low, high, &mut through_tree);
         assert_eq!(through_tree.shapes().len(), MAX_GROUND_SHAPES);
         assert!(through_tree.dropped() > 0);
     }
@@ -1277,18 +1267,20 @@ mod tests {
     fn a_gather_reads_only_the_statics_near_it_and_allocates_nothing() {
         let world = mixed_world();
         assert_eq!(world.static_count(), 401);
+        let scenery = Ground::on(&world);
         let mut ground = RagdollGround::new();
         let [capsule, .., air, wide] = boxes();
-        let read = gather_ground(&world, capsule.0, capsule.1, &mut ground);
+        let read = gather_ground(&scenery, capsule.0, capsule.1, &mut ground);
         assert_eq!(read, 2, "the terrain and the capsule, of {} statics", world.static_count());
-        let wide = gather_ground(&world, wide.0, wide.1, &mut ground);
-        assert_eq!(wide, 37, "the wide box: the terrain and 6 by 6 of the grid, of {}", world.static_count());
-        assert_eq!(gather_ground(&world, air.0, air.1, &mut ground), 0, "nothing up in the air");
+        let wide = gather_ground(&scenery, wide.0, wide.1, &mut ground);
+        // Six of the grid's there are camera blockers.
+        assert_eq!(wide, 31, "the wide box: the terrain and 6 by 6 of the grid, of {}", world.static_count());
+        assert_eq!(gather_ground(&scenery, air.0, air.1, &mut ground), 0, "nothing up in the air");
 
         let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
             for _ in 0..50 {
                 for (low, high) in boxes() {
-                    gather_ground(&world, low, high, &mut ground);
+                    gather_ground(&scenery, low, high, &mut ground);
                 }
             }
         });
@@ -1298,7 +1290,7 @@ mod tests {
     }
 
     /// A character of two joints (its hips a metre up, its spine 40 cm above them) and its ragdoll of two
-    /// bodies, on the look-dev bed's floor.
+    /// bodies.
     fn two_bodies() -> (CharacterPose, RagdollDriver) {
         use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
         let at = |y: f32| JointTransform { translation: [0.0, y, 0.0], ..JointTransform::IDENTITY };
@@ -1337,8 +1329,7 @@ mod tests {
                 limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
             }],
         };
-        let world = Arc::new(RagdollBed::Floor.world());
-        let driver = RagdollDriver::new(&profile, &pose, world).expect("a valid ragdoll");
+        let driver = RagdollDriver::new(&profile, &pose).expect("a valid ragdoll");
         (pose, driver)
     }
 
@@ -1385,6 +1376,7 @@ mod tests {
         let still = RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO };
         let sets_off = |length: f64, (jumps, powered): (bool, bool)| {
             let (mut pose, mut driver) = two_bodies();
+            let ground = Ground::on(&RagdollBed::Floor.world());
             let mut slots = RagdollSlots::new(1);
             let rest = pose.rest().to_vec();
             if powered {
@@ -1405,9 +1397,9 @@ mod tests {
                 pose.locals_mut()[1].rotation = quat_from_axis_angle(Vec3::X, -0.3);
             }
             let quality = RagdollQuality::MOBILE_LOW;
-            driver.frame_posed(&mut pose, (true, combat), 0.0, &at(0.0), quality);
+            driver.frame_posed(&mut pose, (true, combat), 0.0, (&at(0.0), &ground), quality);
             let start: Vec<_> = driver.ragdoll().bodies().collect();
-            driver.frame_posed(&mut pose, (false, combat), 1.0, &at(0.0), quality);
+            driver.frame_posed(&mut pose, (false, combat), 1.0, (&at(0.0), &ground), quality);
             assert_eq!(driver.is_powered(), powered);
             let bodies = driver.ragdoll().bodies().zip(start);
             bodies.map(|(now, then)| (now.0 - then.0, quat_angle_between(now.1, then.1))).collect::<Vec<_>>()
@@ -1432,6 +1424,7 @@ mod tests {
     fn a_drops_joint_turns_on_about_its_parents_axes() {
         use sapphire_math::det::quat_from_axis_angle;
         let (mut pose, mut driver) = two_bodies();
+        let ground = Ground::on(&RagdollBed::Floor.world());
         let mut slots = RagdollSlots::new(1);
         let rest = pose.rest().to_vec();
         driver.ask(RagdollThrow::default());
@@ -1447,9 +1440,9 @@ mod tests {
         pose.locals_mut()[1].rotation = quat_from_axis_angle(Vec3::Y, 0.35);
         let quality = RagdollQuality::MOBILE_LOW;
         let spine = |driver: &RagdollDriver| driver.ragdoll().bodies().nth(1).expect("its spine").1;
-        driver.frame_posed(&mut pose, (true, None), 0.0, &Mat4::IDENTITY, quality);
+        driver.frame_posed(&mut pose, (true, None), 0.0, (&Mat4::IDENTITY, &ground), quality);
         let start = spine(&driver);
-        driver.frame_posed(&mut pose, (false, None), 1.0, &Mat4::IDENTITY, quality);
+        driver.frame_posed(&mut pose, (false, None), 1.0, (&Mat4::IDENTITY, &ground), quality);
         let turned = quat_mul(spine(&driver), quat_conjugate(start));
         let axis = Vec3::new(turned.x, turned.y, turned.z).normalize() * turned.w.signum();
         assert!(axis.dot(Vec3::X) > 0.99, "it turns about {axis}");
@@ -1464,6 +1457,7 @@ mod tests {
     fn a_powered_reaction_starts_on_the_graphs_pose_and_hands_it_back() {
         use sapphire_core::Name;
         let (mut pose, mut driver) = two_bodies();
+        let ground = Ground::on(&RagdollBed::Floor.world());
         let reactions = *RagdollReactions::shipped();
         let mut slots = RagdollSlots::new(1);
         let place = Mat4::IDENTITY;
@@ -1483,7 +1477,8 @@ mod tests {
             // Its first frame: the graph's pose stays this frame's.
             graph_pose(&mut pose, &rest, 0.0);
             let graphs = bits(&pose);
-            let (wrote, _) = driver.frame_posed(&mut pose, (true, combat(1, 0.0)), 1.0, &place, quality);
+            let (wrote, _) =
+                driver.frame_posed(&mut pose, (true, combat(1, 0.0)), 1.0, (&place, &ground), quality);
             assert!(!wrote && driver.is_active() && slots.held() == 1);
             assert_eq!(bits(&pose), graphs, "it starts on the graph's pose");
             assert!(driver.take_powered().started);
@@ -1494,8 +1489,13 @@ mod tests {
                 graph_pose(&mut pose, &rest, at);
                 let graphs = bits(&pose);
                 let target = pose.locals()[1].rotation;
-                let (wrote, work) =
-                    driver.frame_posed(&mut pose, (true, combat(1, at)), 1.0 + at, &place, quality);
+                let (wrote, work) = driver.frame_posed(
+                    &mut pose,
+                    (true, combat(1, at)),
+                    1.0 + at,
+                    (&place, &ground),
+                    quality,
+                );
                 let events = driver.take_powered();
                 assert!(!events.late && !events.forced, "tick {tick}: {events:?}");
                 if let Some(since) = events.back {
@@ -1533,14 +1533,14 @@ mod tests {
             driver.ask_powered(heavy(2));
             assert!(driver.take_slot(&mut slots));
             graph_pose(&mut pose, &rest, 0.0);
-            driver.frame_posed(&mut pose, (true, combat(2, 0.0)), 100.0, &place, quality);
+            driver.frame_posed(&mut pose, (true, combat(2, 0.0)), 100.0, (&place, &ground), quality);
             for tick in 1..4 {
                 graph_pose(&mut pose, &rest, f64::from(tick));
                 driver.frame_posed(
                     &mut pose,
                     (true, combat(2, f64::from(tick))),
                     100.0 + f64::from(tick),
-                    &place,
+                    (&place, &ground),
                     quality,
                 );
             }
@@ -1548,24 +1548,25 @@ mod tests {
             for _ in 0..5 {
                 graph_pose(&mut pose, &rest, 3.0);
                 let (wrote, work) =
-                    driver.frame_posed(&mut pose, (true, combat(2, 3.0)), 103.0, &place, quality);
+                    driver.frame_posed(&mut pose, (true, combat(2, 3.0)), 103.0, (&place, &ground), quality);
                 assert!(wrote && !work.stepped);
                 assert_eq!(bits(&pose), held, "a frozen clock moved the powered pose");
             }
             for _ in 0..5 {
                 let (wrote, work) =
-                    driver.frame_posed(&mut pose, (false, combat(2, 3.0)), 103.0, &place, quality);
+                    driver.frame_posed(&mut pose, (false, combat(2, 3.0)), 103.0, (&place, &ground), quality);
                 assert!(!wrote && !work.stepped);
                 assert_eq!(bits(&pose), held);
             }
             let moved = Mat4::from_translation(Vec3::X);
             let (wrote, work) =
-                driver.frame_posed(&mut pose, (false, combat(2, 3.0)), 103.0, &moved, quality);
+                driver.frame_posed(&mut pose, (false, combat(2, 3.0)), 103.0, (&moved, &ground), quality);
             assert!(wrote && !work.stepped);
             assert_ne!(bits(&pose), held);
             graph_pose(&mut pose, &rest, 0.0);
             let graphs = bits(&pose);
-            let (wrote, _) = driver.frame_posed(&mut pose, (true, combat(3, 0.0)), 104.0, &place, quality);
+            let (wrote, _) =
+                driver.frame_posed(&mut pose, (true, combat(3, 0.0)), 104.0, (&place, &ground), quality);
             let events = driver.take_powered();
             assert!(!wrote && events.forced && events.handed_back && !driver.is_active(), "{events:?}");
             assert_eq!((bits(&pose), slots.held()), (graphs, 0), "another playing has the graph's pose");
@@ -1574,17 +1575,17 @@ mod tests {
             // No move at all hands it back the same way.
             driver.ask_powered(heavy(4));
             assert!(driver.take_slot(&mut slots));
-            driver.frame_posed(&mut pose, (true, combat(4, 0.0)), 200.0, &place, quality);
-            driver.frame_posed(&mut pose, (true, combat(4, 1.0)), 201.0, &place, quality);
-            let (wrote, _) = driver.frame_posed(&mut pose, (true, None), 202.0, &place, quality);
+            driver.frame_posed(&mut pose, (true, combat(4, 0.0)), 200.0, (&place, &ground), quality);
+            driver.frame_posed(&mut pose, (true, combat(4, 1.0)), 201.0, (&place, &ground), quality);
+            let (wrote, _) = driver.frame_posed(&mut pose, (true, None), 202.0, (&place, &ground), quality);
             assert!(!wrote && driver.take_powered().forced && slots.held() == 0);
             assert!(!driver.ragdoll().is_powered(), "forced back, its drives end");
 
             // Released while it holds: its slot back and its drives ended.
             driver.ask_powered(heavy(5));
             assert!(driver.take_slot(&mut slots));
-            driver.frame_posed(&mut pose, (true, combat(5, 0.0)), 300.0, &place, quality);
-            driver.frame_posed(&mut pose, (true, combat(5, 1.0)), 301.0, &place, quality);
+            driver.frame_posed(&mut pose, (true, combat(5, 0.0)), 300.0, (&place, &ground), quality);
+            driver.frame_posed(&mut pose, (true, combat(5, 1.0)), 301.0, (&place, &ground), quality);
             assert!(driver.ragdoll().is_powered() && driver.is_active(), "it holds the reaction");
             driver.release(&mut slots);
             assert!(!driver.ragdoll().is_powered() && slots.held() == 0, "released, its drives end");

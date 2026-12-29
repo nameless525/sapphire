@@ -610,7 +610,7 @@ impl Stage {
 
     /// The enemy kind's falls stocked, as a fight's kinds are once its fighters play.
     fn stock_enemy_falls(&mut self) {
-        self.show.falls.hold(FALLS, None);
+        self.show.falls.hold(FALLS);
         self.show.stock_falls(0, &self.content, None);
     }
 

@@ -45,13 +45,10 @@
 //! [`ArenaActors::take_powered`]: crate::arena::ArenaActors::take_powered
 //! [`RagdollReactions::strike`]: sapphire_anim::RagdollReactions::strike
 
-use std::sync::Arc;
-
 use sapphire_anim::{AnimStats, CharacterPose, DeathFall, RagdollProfile, RagdollReactions, RagdollThrow};
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::RunKey;
 use sapphire_math::Vec3;
-use sapphire_physics::PhysicsWorld;
 use sapphire_stage::ragdolls::{PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
 
 use crate::LOG_TARGET;
@@ -77,17 +74,10 @@ struct Fall {
     powered: Option<u64>,
 }
 
-/// Makes falls of the kind at `kind` from `mold`, gathering their ground from `ground`, until `pool` has `count` of them
-/// or one can't be made.
-fn fill(
-    pool: &mut Vec<Fall>,
-    kind: usize,
-    mold: &Mold,
-    count: usize,
-    ground: &Arc<PhysicsWorld>,
-) -> Result<(), String> {
+/// Makes falls of the kind at `kind` from `mold` until `pool` has `count` of them or one can't be made.
+fn fill(pool: &mut Vec<Fall>, kind: usize, mold: &Mold, count: usize) -> Result<(), String> {
     for _ in pool.iter().filter(|fall| fall.kind == kind).count()..count {
-        let driver = RagdollDriver::new(&mold.profile, &mold.pose, Arc::clone(ground))?;
+        let driver = RagdollDriver::new(&mold.profile, &mold.pose)?;
         pool.push(Fall { kind, fighter: None, driver, powered: None });
     }
     Ok(())
@@ -142,27 +132,24 @@ impl Falls {
         self.pool.iter().any(|fall| fall.kind == kind)
     }
 
-    /// Keeps `per_kind` falls for each kind from now on, making what a kind lacks to gather from `ground`, what the
-    /// arena stands on. A kind with more keeps them, and one that can't make them all has those it could. Allocates, so
-    /// not on a fight's frame.
-    pub(crate) fn hold(&mut self, per_kind: usize, ground: Option<&Arc<PhysicsWorld>>) {
+    /// Keeps `per_kind` falls for each kind from now on, making what a kind lacks. A kind with more keeps them, and one
+    /// that can't make them all has those it could. Allocates, so not on a fight's frame.
+    pub(crate) fn hold(&mut self, per_kind: usize) {
         self.per_kind = per_kind;
-        let Some(ground) = ground else { return };
         for (kind, mold) in &self.molds {
-            if let Err(error) = fill(&mut self.pool, *kind, mold, per_kind, ground) {
+            if let Err(error) = fill(&mut self.pool, *kind, mold, per_kind) {
                 tracing::warn!(target: LOG_TARGET, %error, "{FEWER_FALLS}");
             }
         }
     }
 
-    /// Makes the kind at `kind`'s falls from a mold, as many as [`Self::hold`] last said, gathering their ground from the
-    /// world beside it. They take the place of any it had (a new version of its skeleton), giving back what those held.
+    /// Makes the kind at `kind`'s falls from a mold, as many as [`Self::hold`] last said. They take the place of any it had (a new version of its skeleton), giving back what those held.
     /// Without a mold the kind has no falls. If not all can be made it has those that could, and an error says why: the
     /// next [`Self::hold`] tries for the rest.
     pub(crate) fn stock(
         &mut self,
         kind: usize,
-        mold: Option<(Mold, Arc<PhysicsWorld>)>,
+        mold: Option<Mold>,
         slots: Option<&mut RagdollSlots>,
     ) -> Result<(), String> {
         // Read now, so neither a defeat's frame nor a heavy hit's (M6 A12) allocates.
@@ -179,8 +166,8 @@ impl Falls {
         {
             self.stocked += 1;
         }
-        let Some((mold, ground)) = mold else { return Ok(()) };
-        let made = fill(&mut self.pool, kind, &mold, self.per_kind, &ground);
+        let Some(mold) = mold else { return Ok(()) };
+        let made = fill(&mut self.pool, kind, &mold, self.per_kind);
         self.molds.push((kind, mold));
         made
     }
@@ -200,25 +187,12 @@ impl Falls {
             .collect()
     }
 
-    /// A zone trip: every fall goes back, and every ragdoll gathers its ground from `world` from now on.
-    pub(crate) fn arrive(&mut self, slots: &mut RagdollSlots, world: &Arc<PhysicsWorld>) {
+    /// A zone trip: every fall goes back.
+    pub(crate) fn arrive(&mut self, slots: &mut RagdollSlots) {
         for fall in &mut self.pool {
             fall.driver.release(slots);
-            fall.driver.set_world(Arc::clone(world));
             fall.fighter = None;
             fall.powered = None;
-        }
-    }
-
-    /// A `dev` build's terrain push copied the ground `old` while others held it (M6 W14d): every ragdoll gathering
-    /// its ground from `old` gathers it from `ground` from its next step, a fall under way included, which goes on
-    /// where it is.
-    #[cfg(feature = "dev")]
-    pub(crate) fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
-        for fall in &mut self.pool {
-            if Arc::ptr_eq(fall.driver.world(), old) {
-                fall.driver.set_world(Arc::clone(ground));
-            }
         }
     }
 
@@ -481,9 +455,9 @@ impl Falls {
         stats.ragdolls_powered_forced = counts.forced;
     }
 
-    /// The world each of its ragdolls gathers its ground from.
+    /// How many falls there are, of every kind.
     #[cfg(test)]
-    pub(crate) fn worlds(&self) -> impl Iterator<Item = &Arc<PhysicsWorld>> {
-        self.pool.iter().map(|fall| fall.driver.world())
+    pub(crate) fn made(&self) -> usize {
+        self.pool.len()
     }
 }

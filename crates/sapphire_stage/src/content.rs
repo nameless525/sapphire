@@ -9842,9 +9842,7 @@ pub(crate) mod tests {
             turn: Quat::IDENTITY,
         };
         let profile = sapphire_anim::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
-        let ground = Arc::new(crate::ragdolls::RagdollBed::Floor.world());
-        let fall =
-            crate::ragdolls::RagdollDriver::new(&profile, driver.pose_to_fit(), ground).expect("valid");
+        let fall = crate::ragdolls::RagdollDriver::new(&profile, driver.pose_to_fit()).expect("valid");
         stage.scene.play_graph(driver, GraphShow::new(GraphScript::Defeat));
         stage.scene.fall_on_defeat(fall);
         stage.frame();

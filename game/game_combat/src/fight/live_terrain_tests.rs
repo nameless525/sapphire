@@ -9,7 +9,6 @@ use sapphire_gameplay::{ActorActions, ActorId, Buttons, Stick, TickActions};
 use sapphire_synthetic_zone::nature::land;
 use sapphire_zone::terrain::hole_words;
 
-use super::falls_tests::stock;
 use super::scene_tests::{GRAPH_CLIP, Staged, clip, fighting};
 use super::*;
 use crate::arena::flat_terrain_ground;
@@ -74,9 +73,9 @@ fn a_push_reaches_the_arenas_world_in_place_or_by_a_copy() {
     assert_eq!(floor(&copy, 340.5, 324.5), Some(0.0));
 }
 
-/// A fight's arena on terrain, its warriors' falls stocked on its world, takes a push by a copy and hands the copy to
-/// every holder of the old world: the falls (a ragdoll gathers its ground from it), the scene (everyone's feet are on
-/// its ground), and the camera director and footsteps, which read the arena's own. Nothing holds the old world after.
+/// A fight's arena on terrain takes a push by a copy and hands the copy to every holder of the old world: the scene
+/// (everyone's feet and falls are on its ground), and the camera director and footsteps, which read the arena's own.
+/// Nothing holds the old world after.
 #[test]
 fn a_push_hands_the_arenas_new_world_to_everything_that_read_the_old() {
     let bytes = clip().to_cooked().expect("cooked");
@@ -84,19 +83,15 @@ fn a_push_hands_the_arenas_new_world_to_everything_that_read_the_old() {
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
     let (mut staged, _, _) = fighting(&table);
     *staged.show.arena.as_deref_mut().expect("built").ground_mut() = flat_terrain_ground();
-    stock(&mut staged);
     let Staged { scene, show, .. } = &mut staged;
     let old = show.arena.as_ref().expect("built").ground();
     scene.stand_on(&old);
-    assert!(show.falls.worlds().count() > 0);
-    assert!(show.falls.worlds().all(|world| Arc::ptr_eq(world, &old)));
 
     let swapped = show.edit_arena_ground(scene, &[raised([20, 20], 3, None)]).expect("it takes the cell");
     assert_eq!(swapped, 1);
     let arena = show.arena.as_ref().expect("built");
     let new = arena.ground();
     assert!(!Arc::ptr_eq(&new, &old), "shared, so a copy");
-    assert!(show.falls.worlds().all(|world| Arc::ptr_eq(world, &new)), "every fall gathers from the new one");
     let over = Vec3::new(328.5, 30.0, 324.5);
     let height = scene.ground().floor_below(over, 64.0).expect("ground");
     assert!((height - metres(3)).abs() < 1e-3, "everyone's feet");

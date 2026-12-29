@@ -1822,6 +1822,7 @@ impl ArenaActors {
     }
 
     /// What the fighters stand on, for whatever casts for their feet.
+    #[cfg(any(test, feature = "dev"))]
     pub(crate) fn ground(&self) -> Arc<PhysicsWorld> {
         self.ground.share()
     }

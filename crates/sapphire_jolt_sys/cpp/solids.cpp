@@ -1,0 +1,850 @@
+// A world's solids. Every body is made with the world and stays, out of Jolt's trees while its number isn't used, so
+// that putting one in or taking it out makes and frees nothing, and Jolt's number for it is always the same.
+
+#include "library.h"
+
+#include "field.h"
+#include "ground.h"
+#include "solids.h"
+#include "solver.h"
+
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/PhysicsUpdateContext.h>
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <tuple>
+#include <utility>
+
+using namespace JPH;
+
+// src/solids.rs holds its own to the same sizes.
+static_assert(sizeof(SjSolid) == 88);
+static_assert(sizeof(SjMoved) == 72);
+
+namespace {
+
+// ---- Values
+
+template <class T, size_t N>
+bool Within(const T (&values)[N], T limit)
+{
+    for (T value : values)
+        if (!(std::abs(value) <= limit)) // so that NaN fails too
+            return false;
+    return true;
+}
+
+bool IsFrom(float value, float least, float most) { return value >= least && value <= most; }
+
+constexpr float cMaxAway = 1.0e6f;
+
+Vec3 Load(const float (&v)[3]) { return Vec3(v[0], v[1], v[2]); }
+Quat Turn(const float (&q)[4]) { return Quat(q[0], q[1], q[2], q[3]).Normalized(); }
+bool IsTurn(const float (&q)[4])
+{
+    return Within(q, 1.1f) && std::abs(Vec4(q[0], q[1], q[2], q[3]).LengthSq() - 1.0f) <= 1.0e-3f;
+}
+
+bool IsPose(const SjPose &pose) { return Within(pose.position, double(cMaxAway)) && IsTurn(pose.rotation); }
+
+bool IsValid(const SjEntry &entry) { return Within(entry.place.position, cMaxAway) && IsTurn(entry.place.rotation); }
+
+bool IsValid(const SjSolid &solid)
+{
+    if ((solid.motion != SJ_DYNAMIC && solid.motion != SJ_KINEMATIC) || !Within(solid.size, SJ_MAX_SOLID_SIZE))
+        return false;
+    bool mass = solid.motion == SJ_DYNAMIC ? IsFrom(solid.mass, 0.1f, 1.0e6f) : solid.mass == 0.0f;
+    return mass && IsPose(solid.pose) && IsSize(solid.shape, solid.size) && IsFrom(solid.friction, 0.0f, 100.0f)
+        && IsFrom(solid.restitution, 0.0f, 1.0f) && IsFrom(solid.linear_damping, 0.0f, 100.0f)
+        && IsFrom(solid.angular_damping, 0.0f, 100.0f);
+}
+
+// ---- The solids
+
+constexpr uint32 cEveryGroup = ~uint32(0);
+// How near a body is to one that changes when it may lie on it: more than the 2 cm Jolt finds contacts over.
+constexpr float cNear = 0.05f;
+// How far off a static a body's middle is held.
+constexpr float cOff = 1.0e-3f;
+
+// A body that slides over a surface of triangles catches on the seams: the shortest way out of the next triangle may be
+// back over its edge. So a triangle that's met on its face goes first, and one met elsewhere counts only if the corners
+// it's met at belong to none before it, the deepest first. It's Jolt's InternalEdgeRemovingCollector, but for the room,
+// which Jolt takes from the heap for a body wide enough: here it's fixed, and past it a seam may be felt. That's a flat
+// box over 40 of the surface's squares wide.
+//
+// Two bodies' triangles never meet here: LevelGround has the seam between two meshes, or two boxes. A field is a cell of a
+// terrain, and its rim is taken for ground that goes on.
+struct Seams
+{
+    static constexpr uint cMaxCorners = 2048;
+    static constexpr uint cMaxLater = 512;
+
+    Vec3 corners[cMaxCorners];
+    CollideShapeResult later[cMaxLater];
+};
+
+class Smooth final : public CollideShapeCollector
+{
+public:
+    Smooth(CollideShapeCollector &to, Seams &seams, const Shape &body, Mat44Arg body_at, const Shape &on, Mat44Arg at) :
+        CollideShapeCollector(to),
+        mTo(to),
+        mSeams(seams),
+        mBody(static_cast<const ConvexShape &>(body)),
+        mBodyAt(body_at),
+        mField(on.GetSubType() == EShapeSubType::User1 ? static_cast<const Field *>(&on) : nullptr),
+        mToField(at.InversedRotationTranslation())
+    {
+    }
+
+    void AddHit(const CollideShapeResult &hit) override
+    {
+        const CollideShapeResult::Face &face = hit.mShape2Face;
+        Vec3 normal = face.size() < 3 ? Vec3::sZero() : (face[1] - face[0]).Cross(face[2] - face[0]);
+        float product = normal.Length() * hit.mPenetrationAxis.Length();
+        // How far it pushes the body toward the front, as a cosine. A sliver has none.
+        float front = product < 1.0e-12f ? 1.0f : -normal.Dot(hit.mPenetrationAxis) / product;
+        if (front > 0.999848f) // within a degree of its face
+        {
+            Pass(hit);
+            return;
+        }
+        if (front < cSideways)
+        {
+            normal = normal.Normalized();
+            CollideShapeResult out = OutTheFront(hit, normal);
+            if (IsThrough(face, normal, out))
+            {
+                Pass(out);
+                return;
+            }
+        }
+        if (front < -cSideways)
+            return;
+        if (mLater == Seams::cMaxLater)
+            Flush();
+        mSeams.later[mLater++] = hit;
+    }
+
+    // What was met elsewhere than on its face.
+    void Flush()
+    {
+        uint16 order[Seams::cMaxLater];
+        for (uint i = 0; i < mLater; ++i)
+            order[i] = uint16(i);
+        std::sort(order, order + mLater, [this](uint16 a, uint16 b) {
+            const CollideShapeResult &one = mSeams.later[a], &other = mSeams.later[b];
+            return one.mPenetrationDepth != other.mPenetrationDepth ? one.mPenetrationDepth > other.mPenetrationDepth : a < b;
+        });
+        for (uint i = 0; i < mLater; ++i)
+        {
+            CollideShapeResult &hit = mSeams.later[order[i]];
+            const CollideShapeResult::Face &face = hit.mShape2Face;
+            auto [from, to] = MetAt(hit);
+            if (IsKnown(face[from]) && IsKnown(face[to]))
+            {
+                Remember(hit);
+                continue;
+            }
+            if (mField != nullptr && mField->IsOnRim(mToField * face[from], mToField * face[to]))
+                hit.mPenetrationAxis = (face[2] - face[0]).Cross(face[1] - face[0]); // into its face
+            Pass(hit);
+        }
+        mLater = 0;
+    }
+
+    static void sCollide(const Body &a, const Body &b, Mat44Arg at_a, Mat44Arg at_b, CollideShapeSettings &settings, CollideShapeCollector &to, const ShapeFilter &filter)
+    {
+        // `a` is one that falls, and so convex: Jolt hands over the one that moves more freely first.
+        if (b.GetShape()->GetType() == EShapeType::Convex)
+        {
+            Deepest::sCollide(a, b, at_a, at_b, settings, to, filter);
+            return;
+        }
+        Deepest deepest(to);
+        Smooth smooth(deepest, *reinterpret_cast<Seams *>(uintptr_t(a.GetUserData())), *a.GetShape(), at_a, *b.GetShape(), at_b);
+        settings.mActiveEdgeMode = EActiveEdgeMode::CollideWithAll;
+        CollisionDispatch::sCollideShapeVsShape(a.GetShape(), b.GetShape(), Vec3::sOne(), Vec3::sOne(), at_a, at_b, SubShapeIDCreator(), SubShapeIDCreator(), settings, smooth, filter);
+        smooth.Flush();
+    }
+
+private:
+    static constexpr float cSame = 1.0e-4f; // m between two corners that are one
+    static constexpr float cSideways = 0.1f;
+
+    // A body that's part way through a surface is still in front of it by its middle (Solids::HoldUp). Of one triangle
+    // the shortest way out may be past its edge, into the next, or back through it, and two triangles would hold the body
+    // between them. The one it went through, which is where the line from its middle to its deepest point crosses the
+    // surface, pushes it out the front, and none pushes it back. A body that only leans on a triangle's edge has gone
+    // through none.
+    bool IsThrough(const CollideShapeResult::Face &face, Vec3Arg normal, const CollideShapeResult &out) const
+    {
+        Vec3 middle = mBodyAt.GetTranslation();
+        float over = normal.Dot(middle - face[0]);
+        if (over < 0.0f || out.mPenetrationDepth <= 0.0f)
+            return false;
+        Vec3 crossing = middle + over / (over + out.mPenetrationDepth) * (out.mContactPointOn1 - middle);
+        for (uint i = 0; i < face.size(); ++i)
+            if (normal.Cross(face[(i + 1) % face.size()] - face[i]).Dot(crossing - face[i]) < 0.0f)
+                return false;
+        return true;
+    }
+
+    CollideShapeResult OutTheFront(const CollideShapeResult &hit, Vec3Arg normal) const
+    {
+        ConvexShape::SupportBuffer buffer;
+        const ConvexShape::Support *support = mBody.GetSupportFunction(ConvexShape::ESupportMode::IncludeConvexRadius, buffer, Vec3::sOne());
+        CollideShapeResult out = hit;
+        out.mPenetrationAxis = -normal;
+        out.mContactPointOn1 = mBodyAt * support->GetSupport(mBodyAt.Multiply3x3Transposed(-normal));
+        out.mPenetrationDepth = normal.Dot(hit.mShape2Face[0] - out.mContactPointOn1);
+        out.mContactPointOn2 = out.mContactPointOn1 + out.mPenetrationDepth * normal;
+        out.mShape1Face.clear(); // so that its deepest point is where they touch
+        return out;
+    }
+
+    bool IsKnown(Vec3Arg corner) const
+    {
+        for (uint i = 0; i < mCorners; ++i)
+            if (corner.IsClose(mSeams.corners[i], cSame * cSame))
+                return true;
+        return false;
+    }
+
+    // The corners of the edge a face is met at, or one of them twice.
+    static std::pair<uint, uint> MetAt(const CollideShapeResult &hit)
+    {
+        const CollideShapeResult::Face &face = hit.mShape2Face;
+        std::pair<uint, uint> met { 0, 0 };
+        float nearest = FLT_MAX;
+        for (uint i = 0; i < face.size(); ++i)
+        {
+            uint next = (i + 1) % face.size();
+            Vec3 start = face[i] - hit.mContactPointOn2, edge = face[next] - face[i];
+            float length = edge.Length(), along = length > 0.0f ? -start.Dot(edge) / length : 0.0f;
+            // By a length, and not by a share of the edge: rounding moves a touch on a body metres wide by more than that.
+            bool at_start = along < cSame, at_end = !at_start && along > length - cSame;
+            float distance = (start + (at_start ? 0.0f : at_end ? 1.0f : along / length) * edge).LengthSq();
+            if (distance < nearest)
+            {
+                nearest = distance;
+                met = { at_end ? next : i, at_start ? i : next };
+            }
+        }
+        return met;
+    }
+
+    void Remember(const CollideShapeResult &hit)
+    {
+        for (const Vec3 &corner : hit.mShape2Face)
+            if (mCorners < Seams::cMaxCorners && !IsKnown(corner))
+                mSeams.corners[mCorners++] = corner;
+    }
+
+    void Pass(const CollideShapeResult &hit)
+    {
+        mTo.AddHit(hit);
+        Remember(hit);
+        if (mTo.ShouldEarlyOut())
+            ForceEarlyOut();
+    }
+
+    CollideShapeCollector &mTo;
+    Seams &mSeams;
+    const ConvexShape &mBody;
+    Mat44 mBodyAt;
+    const Field *mField; // what it's met on, if that's one
+    Mat44 mToField;
+    uint mCorners = 0;
+    uint mLater = 0;
+};
+
+// The first static that a ball meets on its way and doesn't already leave.
+class First final : public CastShapeCollector
+{
+public:
+    explicit First(Vec3Arg way) : mWay(way) { }
+
+    void AddHit(const ShapeCastResult &hit) override
+    {
+        if (hit.mPenetrationAxis.Dot(mWay) <= 0.0f)
+            return;
+        // In an order of its own, since the trees' isn't the same every time.
+        auto order = [](const ShapeCastResult &of) { return std::make_tuple(of.GetEarlyOutFraction(), of.mBodyID2, of.mSubShapeID2.GetValue()); };
+        if (!mFound || order(hit) < order(mHit))
+            mHit = hit;
+        mFound = true;
+    }
+
+    const ShapeCastResult *Get() const { return mFound ? &mHit : nullptr; }
+
+private:
+    Vec3 mWay;
+    ShapeCastResult mHit;
+    bool mFound = false;
+};
+
+// The first thing on a ray.
+class Nearest final : public CastRayCollector
+{
+public:
+    void AddHit(const RayCastResult &hit) override
+    {
+        // In an order of its own, as First has.
+        auto order = [](const RayCastResult &of) { return std::make_tuple(of.mFraction, of.mBodyID, of.mSubShapeID2.GetValue()); };
+        if (mHit.mBodyID.IsInvalid() || order(hit) < order(mHit))
+            mHit = hit;
+    }
+
+    const RayCastResult *Get() const { return mHit.mBodyID.IsInvalid() ? nullptr : &mHit; }
+
+private:
+    RayCastResult mHit;
+};
+
+// Smooth sees one static at a time, so where two lie flush a body meets the edge of the next. A touch that leans is let
+// go if the ground goes on level under it, from one static to another, and nothing stands on it there. On a wall of them
+// it's still felt, and sometimes down a ramp.
+//
+// A ray meets nothing of a Field, so the seam between one and another kind of static is still felt. Between two fields
+// it isn't (Smooth::Flush).
+class LevelGround final : public ContactListener
+{
+public:
+    explicit LevelGround(const PhysicsSystem &system) : mSystem(system) { }
+
+    // Jolt hands over the body with the lower number first, and a static's is over every solid's.
+    ValidateResult OnContactValidate(const Body &body, const Body &on, RVec3Arg base, const CollideShapeResult &hit) override
+    {
+        if (!on.IsStatic() || hit.mPenetrationDepth > cDeep)
+            return ValidateResult::AcceptContact;
+        Vec3 out = -hit.mPenetrationAxis.Normalized();
+        Vec3 aside(out.GetX(), 0.0f, out.GetZ());
+        if (aside.LengthSq() < cUpright * cUpright || out.GetY() < -0.1f)
+            return ValidateResult::AcceptContact;
+        // Turned a little, since a ray along an edge between two triangles of a mesh can pass between them.
+        aside = cAside * (aside + 0.1f * Vec3(-aside.GetZ(), 0.0f, aside.GetX())).Normalized();
+        RVec3 at = base + hit.mContactPointOn2;
+        Ground here, there;
+        if (!Find(body, at + aside, here) || !Find(body, at - aside, there))
+            return ValidateResult::AcceptContact;
+        if (max(here.height, there.height) < -cClear)
+            return ValidateResult::AcceptContact; // it touches what stands on the ground
+        bool level = here.on != there.on && std::abs(here.height - there.height) <= cStep && here.normal.Dot(there.normal) >= cSameFace;
+        if (!level || out.Dot(here.normal) >= cOnFace || out.Dot(there.normal) >= cOnFace)
+            return ValidateResult::AcceptContact;
+        // Just over the ground and the touch, so that a thin wall or a sill on the seam is met.
+        float over = max(0.0f, max(here.height, there.height)) + cClear;
+        RayCastResult stands;
+        return Cast(body, at + aside + Vec3(0.0f, over, 0.0f), -2.0f * aside, stands) ? ValidateResult::AcceptContact : ValidateResult::RejectContact;
+    }
+
+private:
+    static constexpr float cAside = 0.002f; // m to either side of the touch. A narrower crack isn't seen
+    static constexpr float cReach = 0.04f; // m over it and under it
+    static constexpr float cStep = 0.02f; // m. A lower lip is slid over: at 6 m/s one of 1 cm would throw a crate 23 cm up
+    static constexpr float cClear = 0.005f;
+    static constexpr float cDeep = 0.05f; // a body that's further in needs all that holds it
+    static constexpr float cUpright = 0.02f; // about a degree
+    static constexpr float cSameFace = 0.998135f; // 3.5 degrees, under twice cOnFace's
+    static constexpr float cOnFace = 0.9995f; // about two, from the ground that holds it up
+
+    struct Ground
+    {
+        BodyID on;
+        float height; // from the touch
+        Vec3 normal;
+    };
+
+    // Of the statics that `body` meets.
+    bool Cast(const Body &body, RVec3Arg from, Vec3Arg way, RayCastResult &out) const
+    {
+        Nearest nearest;
+        mSystem.GetNarrowPhaseQueryNoLock().CastRay(RRayCast(from, way), RayCastSettings(), nearest,
+            SpecifiedBroadPhaseLayerFilter(BroadPhaseLayer(cTreeStatic)), mSystem.GetDefaultLayerFilter(body.GetObjectLayer()));
+        if (nearest.Get() == nullptr)
+            return false;
+        out = *nearest.Get();
+        return true;
+    }
+
+    // False too if the ray begins inside something.
+    bool Find(const Body &body, RVec3Arg at, Ground &out) const
+    {
+        RVec3 from = at + Vec3(0.0f, cReach, 0.0f);
+        Vec3 way(0.0f, -2.0f * cReach, 0.0f);
+        RayCastResult hit;
+        if (!Cast(body, from, way, hit) || hit.mFraction <= 0.0f)
+            return false;
+        const Body *on = mSystem.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID);
+        out = { hit.mBodyID, cReach - 2.0f * cReach * hit.mFraction, on->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, from + hit.mFraction * way) };
+        return true;
+    }
+
+    const PhysicsSystem &mSystem;
+};
+
+struct Solid
+{
+    JPH_OVERRIDE_NEW_DELETE
+
+    Body *body = nullptr;
+    Placed shape;
+    RVec3 was = RVec3::sZero(); // where the last step left it
+    SjSolid from = {}; // for the state's bytes, but for the pose, which is Jolt's
+    bool in = false;
+    bool taken = false; // out since the last step
+    bool untold = false; // it's been awake since sj_solids_moved last told of it asleep
+};
+
+class Solids final : public WorldPart
+{
+public:
+    Solids(WorldView &world, uint32 count, const SjEntry *statics, uint32 static_count) :
+        WorldPart(EKind::Solids),
+        mSystem(world.System()),
+        mBodies(world.System().GetBodyInterfaceNoLock()),
+        mSolids(count)
+    {
+        mStandIn.SetEmbedded();
+        mTable.groups.resize(size_t(count) + static_count);
+        mTable.first_static = count;
+        world.SetGroups(&mTable);
+        world.Reserve(StepMemory());
+
+        PhysicsSettings settings = mSystem.GetPhysicsSettings();
+        // It parts a large pile's contacts between threads, by the order they were found in. A step has one thread.
+        settings.mUseLargeIslandSplitter = false;
+        mSystem.SetPhysicsSettings(settings);
+        mSystem.SetSimCollideBodyVsBody(&Smooth::sCollide);
+        mSystem.SetContactListener(&mLevel);
+
+        for (uint i = 0; i < count; ++i)
+        {
+            BodyCreationSettings empty(&mStandIn, RVec3::sZero(), Quat::sIdentity(), EMotionType::Dynamic, ObjectLayer(i));
+            // Jolt sweeps only one that goes further in a step than it's thick, and one that's kinematic not at all.
+            empty.mMotionQuality = EMotionQuality::LinearCast;
+            empty.mMaxLinearVelocity = cMaxLinear;
+            empty.mMaxAngularVelocity = cMaxAngular;
+            empty.mUserData = uint64(reinterpret_cast<uintptr_t>(&mSeams));
+            mSolids[i].body = mBodies.CreateBody(empty);
+            JPH_ASSERT(mSolids[i].body->GetID().GetIndex() == i);
+        }
+
+        Array<BodyID> ids;
+        ids.reserve(static_count);
+        mStatics.reserve(static_count);
+        for (uint i = 0; i < static_count; ++i)
+        {
+            const SjEntry &entry = statics[i];
+            mTable.groups[count + i] = { entry.memberships, cEveryGroup };
+            BodyCreationSettings still(ShapeOf(entry.shape), RVec3(Load(entry.place.position)), Turn(entry.place.rotation), EMotionType::Static, ObjectLayer(count + i));
+            still.mFriction = SJ_STATIC_FRICTION;
+            Body *body = mBodies.CreateBody(still);
+            mStatics.push_back(body);
+            ids.push_back(body->GetID());
+        }
+        if (static_count != 0)
+            mBodies.AddBodiesFinalize(ids.data(), int(static_count), mBodies.AddBodiesPrepare(ids.data(), int(static_count)), EActivation::DontActivate);
+        mSystem.OptimizeBroadPhase();
+    }
+
+    ~Solids() override
+    {
+        for (Solid &solid : mSolids)
+            Drop(solid.body);
+        for (Body *body : mStatics)
+            Drop(body);
+    }
+
+    uint Count() const { return mSolids.size(); }
+    uint StaticCount() const { return uint(mStatics.size()); }
+    Solid *Find(uint32 number) { return number < mSolids.size() && mSolids[number].in ? &mSolids[number] : nullptr; }
+
+    void SetStatic(uint32 number, const SjEntry &entry)
+    {
+        Body &body = *mStatics[number];
+        AABox was = body.GetWorldSpaceBounds();
+        mBodies.RemoveBody(body.GetID());
+        body.SetShapeInternal(ShapeOf(entry.shape), false);
+        mTable.groups[mTable.first_static + number].memberships = entry.memberships;
+        Add(body, RVec3(Load(entry.place.position)), Turn(entry.place.rotation), EActivation::DontActivate);
+        mBodies.InvalidateContactCache(body.GetID());
+        WakeNear(was);
+        WakeNear(body.GetWorldSpaceBounds());
+    }
+
+    SjStatus Put(uint32 number, const SjSolid &from)
+    {
+        Solid &solid = mSolids[number];
+        if (solid.in)
+            return SJ_TAKEN;
+        Vec3 size = Load(from.size);
+        const Shape *shape = from.shape == SJ_BOX ? solid.shape.Make<BoxShape>(size, min(cDefaultConvexRadius, 0.5f * size.ReduceMin()))
+            : from.shape == SJ_SPHERE             ? solid.shape.Make<SphereShape>(size.GetX())
+                                                  : solid.shape.Make<CapsuleShape>(size.GetX(), size.GetY());
+        bool falls = from.motion == SJ_DYNAMIC;
+        Body &body = *solid.body;
+        MotionProperties &motion = *body.GetMotionProperties();
+        if (falls)
+        {
+            MassProperties mass = shape->GetMassProperties();
+            mass.ScaleToMass(from.mass);
+            // As MotionProperties::SetMassProperties asks, which takes the inertia of a sphere of 1 m radius instead.
+            Mat44 rotation;
+            Vec3 inertia;
+            if (!mass.DecomposePrincipalMomentsOfInertia(rotation, inertia) || inertia.IsNearZero())
+            {
+                solid.shape.Clear();
+                return SJ_INVALID_VALUE;
+            }
+            motion.SetMassProperties(EAllowedDOFs::All, mass);
+        }
+        body.SetMotionType(falls ? EMotionType::Dynamic : EMotionType::Kinematic);
+        body.SetShapeInternal(shape, false);
+        body.SetFriction(from.friction);
+        body.SetRestitution(from.restitution);
+        motion.SetLinearDamping(from.linear_damping);
+        motion.SetAngularDamping(from.angular_damping);
+        mTable.groups[number] = { from.memberships, from.filter };
+        // Jolt knows a contact by the numbers of its bodies, and would begin the next step with what held the one before.
+        if (solid.taken)
+            mBodies.InvalidateContactCache(body.GetID());
+        solid.from = from;
+        solid.from.pose = {};
+        solid.was = RVec3(from.pose.position[0], from.pose.position[1], from.pose.position[2]);
+        solid.in = true;
+        solid.untold = true;
+        Add(body, RVec3(from.pose.position[0], from.pose.position[1], from.pose.position[2]), Turn(from.pose.rotation),
+            falls ? EActivation::Activate : EActivation::DontActivate);
+        WakeNear(body.GetWorldSpaceBounds());
+        return SJ_OK;
+    }
+
+    void Take(Solid &solid)
+    {
+        AABox was = solid.body->GetWorldSpaceBounds();
+        mBodies.RemoveBody(solid.body->GetID()); // and stops it
+        solid.body->SetShapeInternal(&mStandIn, false);
+        solid.shape.Clear();
+        solid.in = false;
+        solid.taken = true;
+        WakeNear(was);
+    }
+
+    // Jolt asks the table for every pair in every step, so no contact of before outlives the change.
+    void SetGroups(Solid &solid, uint32 memberships, uint32 filter)
+    {
+        mTable.groups[solid.body->GetObjectLayer()] = { memberships, filter };
+        solid.from.memberships = memberships;
+        solid.from.filter = filter;
+        WakeNear(solid.body->GetWorldSpaceBounds());
+    }
+
+    void Push(Solid &solid, Vec3Arg impulse, RVec3Arg point) { mBodies.AddImpulse(solid.body->GetID(), impulse, point); }
+
+    void Drive(Solid &solid, const SjPose &pose, const SjVelocity &velocity)
+    {
+        Body &body = *solid.body;
+        RVec3 position(pose.position[0], pose.position[1], pose.position[2]);
+        Quat rotation = Turn(pose.rotation);
+        Vec3 linear = Load(velocity.linear), angular = Load(velocity.angular);
+        bool stays = position == body.GetPosition() && rotation == body.GetRotation();
+        if (stays && linear == Vec3::sZero() && angular == Vec3::sZero())
+        {
+            mBodies.DeactivateBody(body.GetID());
+            return;
+        }
+        // One at rest may leave what sleeps on it in the air. One that moves has kept it awake.
+        if (!stays && !body.IsActive())
+            WakeNear(body.GetWorldSpaceBounds());
+        mBodies.SetPositionAndRotation(body.GetID(), position, rotation, EActivation::Activate);
+        body.SetLinearVelocity(linear);
+        body.SetAngularVelocity(angular);
+    }
+
+    uint Moved(SjMoved *out)
+    {
+        uint count = 0;
+        for (uint i = 0; i < mSolids.size(); ++i)
+        {
+            Solid &solid = mSolids[i];
+            if (!solid.in || !solid.body->IsDynamic())
+                continue;
+            const Body &body = *solid.body;
+            bool awake = body.IsActive();
+            if (awake || solid.untold)
+            {
+                SjMoved &to = out[count++];
+                RVec3 position = body.GetPosition();
+                to.pose.position[0] = position.GetX();
+                to.pose.position[1] = position.GetY();
+                to.pose.position[2] = position.GetZ();
+                body.GetRotation().GetXYZW().StoreFloat4(reinterpret_cast<Float4 *>(to.pose.rotation));
+                body.GetLinearVelocity().StoreFloat3(reinterpret_cast<Float3 *>(to.velocity.linear));
+                body.GetAngularVelocity().StoreFloat3(reinterpret_cast<Float3 *>(to.velocity.angular));
+                to.number = i;
+                to.awake = awake ? 1 : 0;
+            }
+            solid.untold = awake;
+        }
+        return count;
+    }
+
+    void OnStepped() override
+    {
+        for (Solid &solid : mSolids)
+        {
+            solid.taken = false;
+            if (!solid.in || !solid.body->IsDynamic())
+                continue;
+            solid.untold |= solid.body->IsActive();
+            HoldUp(solid);
+        }
+    }
+
+    // Each solid and static, but for a static's own triangles, which its caller has: its bounds stand for them.
+    void Write(StreamOut &out) const override
+    {
+        for (uint i = 0; i < mSolids.size(); ++i)
+            if (mSolids[i].in)
+            {
+                out.Write(i);
+                out.Write(mSolids[i].from);
+            }
+        for (uint i = 0; i < mStatics.size(); ++i)
+        {
+            AABox bounds = mStatics[i]->GetShape()->GetLocalBounds();
+            out.Write(bounds.mMin);
+            out.Write(bounds.mMax);
+            out.Write(mTable.groups[mTable.first_static + i].memberships);
+        }
+    }
+
+private:
+    void Drop(Body *body)
+    {
+        if (body->IsInBroadPhase())
+            mBodies.RemoveBody(body->GetID());
+        body->SetShapeInternal(&mStandIn, false); // lets go of a shape that goes before the body does
+        mBodies.DestroyBody(body->GetID());
+    }
+
+    // Puts a body that's out in.
+    void Add(Body &body, RVec3Arg position, QuatArg rotation, EActivation activation)
+    {
+        // A body goes on top of Jolt's tree, whose room for that isn't free again until a step puts the tree in order.
+        if (++mAdded > mSolids.size())
+        {
+            mAdded = 0;
+            mSystem.OptimizeBroadPhase();
+        }
+        mBodies.SetPositionAndRotation(body.GetID(), position, rotation, EActivation::DontActivate);
+        mBodies.AddBody(body.GetID(), activation);
+    }
+
+    // Jolt turns a body and then sweeps it as it's turned. So one that lands on an end at speed may turn its other end
+    // through a mesh or a thin wall, and its middle follows, past which a triangle no longer pushes it back. So the middle,
+    // as a ball half as thick as the body, goes no further than the first static on the way.
+    void HoldUp(Solid &solid)
+    {
+        Body &body = *solid.body;
+        RVec3 now = body.GetPosition();
+        Vec3 way(now - solid.was);
+        if (way == Vec3::sZero())
+            return;
+        SphereShape ball(0.5f * body.GetShape()->GetInnerRadius());
+        ball.SetEmbedded();
+        ShapeCastSettings settings;
+        settings.mActiveEdgeMovementDirection = way;
+        settings.mReturnDeepestPoint = true; // for the way out of what it's in from the start
+        First first(way);
+        ObjectLayer layer = body.GetObjectLayer();
+        mSystem.GetNarrowPhaseQueryNoLock().CastShape(RShapeCast(&ball, Vec3::sOne(), RMat44::sTranslation(solid.was), way), settings, solid.was, first,
+            SpecifiedBroadPhaseLayerFilter(BroadPhaseLayer(cTreeStatic)), mSystem.GetDefaultLayerFilter(layer));
+        if (const ShapeCastResult *hit = first.Get())
+        {
+            Vec3 into = hit->mPenetrationAxis.NormalizedOr(Vec3::sZero());
+            // A little off it, or rounding could put it past the surface it begins the next step on. Back along its way,
+            // which is known to be clear: straight off the surface there may be another.
+            now = solid.was + max(0.0f, hit->mFraction - cOff / max(into.Dot(way), 1.0e-12f)) * way;
+            mBodies.SetPosition(body.GetID(), now, EActivation::DontActivate);
+            body.SetLinearVelocity(body.GetLinearVelocity() - max(0.0f, into.Dot(body.GetLinearVelocity())) * into);
+        }
+        solid.was = now;
+    }
+
+    // Jolt wakes nothing when a body goes or moves by hand, and its own search for what's in a box goes by its tree's
+    // boxes, which are wider for having been through more.
+    void WakeNear(AABox box)
+    {
+        box.ExpandBy(Vec3::sReplicate(cNear));
+        for (Solid &solid : mSolids)
+            if (solid.in && solid.body->IsDynamic() && !solid.body->IsActive() && solid.body->GetWorldSpaceBounds().Overlaps(box))
+                mBodies.ActivateBody(solid.body->GetID());
+    }
+
+    // What a step takes besides StepMemory() in bridge.cpp: for the solids that are swept.
+    size_t StepMemory() const
+    {
+        size_t count = mSolids.size(), total = 0;
+        auto add = [&total](size_t each, size_t size) { total += AlignUp(each * size, size_t(JPH_RVECTOR_ALIGNMENT)); };
+        add(count, sizeof(PhysicsUpdateContext::Step::CCDBody));
+        add(count, sizeof(void *)); // those in order
+        return total;
+    }
+
+    PhysicsSystem &mSystem;
+    BodyInterface &mBodies;
+    SphereShape mStandIn { 1.0f };
+    Seams mSeams;
+    LevelGround mLevel { mSystem };
+    GroupTable mTable; // a solid's by its number, then a static's
+    Row<Solid> mSolids;
+    Array<Body *> mStatics;
+    uint mAdded = 0; // bodies, since the trees were last put in order here
+};
+
+// Runs `visit` on a world's solids.
+template <class Visit>
+SjStatus WithSolids(uint64_t world, Visit visit)
+{
+    return WithWorld(world, [&visit](WorldView &view) -> SjStatus {
+        WorldPart *part = view.Part();
+        if (part == nullptr || part->GetKind() != WorldPart::EKind::Solids)
+            return SJ_NO_SOLIDS;
+        return visit(*static_cast<Solids *>(part));
+    });
+}
+
+// And on one of them.
+template <class Visit>
+SjStatus WithSolid(uint64_t world, uint32_t number, Visit visit)
+{
+    return WithSolids(world, [&](Solids &in) -> SjStatus {
+        Solid *solid = in.Find(number);
+        return solid == nullptr ? SjStatus(SJ_BAD_BODY) : visit(in, *solid);
+    });
+}
+
+} // namespace
+
+extern "C" {
+
+SjStatus sj_solids_create(uint64_t world, uint32_t count, const SjEntry *statics, uint32_t static_count) noexcept
+{
+    if (statics == nullptr && static_count != 0)
+        return SJ_NULL_POINTER;
+    if (count == 0)
+        return SJ_INVALID_VALUE;
+    for (uint i = 0; i < static_count; ++i)
+    {
+        if (statics[i].shape == nullptr)
+            return SJ_NULL_POINTER;
+        if (!IsValid(statics[i]))
+            return SJ_INVALID_VALUE;
+    }
+    return WithWorld(world, [&](WorldView &view) -> SjStatus {
+        const PhysicsSystem &system = view.System();
+        if (view.Part() != nullptr || system.GetNumBodies() != 0 || uint64(count) + static_count > system.GetMaxBodies())
+            return SJ_WORLD_FULL;
+        view.SetPart(new Solids(view, count, statics, static_count));
+        return SJ_OK;
+    });
+}
+
+SjStatus sj_solids_static(uint64_t world, uint32_t number, const SjEntry *entry) noexcept
+{
+    if (entry == nullptr || entry->shape == nullptr)
+        return SJ_NULL_POINTER;
+    if (!IsValid(*entry))
+        return SJ_INVALID_VALUE;
+    return WithSolids(world, [&](Solids &in) -> SjStatus {
+        if (number >= in.StaticCount())
+            return SJ_BAD_BODY;
+        in.SetStatic(number, *entry);
+        return SJ_OK;
+    });
+}
+
+SjStatus sj_solids_put(uint64_t world, uint32_t number, const SjSolid *solid) noexcept
+{
+    if (solid == nullptr)
+        return SJ_NULL_POINTER;
+    if (!IsValid(*solid))
+        return SJ_INVALID_VALUE;
+    return WithSolids(world, [&](Solids &in) -> SjStatus {
+        return number < in.Count() ? in.Put(number, *solid) : SjStatus(SJ_BAD_BODY);
+    });
+}
+
+SjStatus sj_solids_take(uint64_t world, uint32_t number) noexcept
+{
+    return WithSolid(world, number, [](Solids &in, Solid &solid) -> SjStatus {
+        in.Take(solid);
+        return SJ_OK;
+    });
+}
+
+SjStatus sj_solids_groups(uint64_t world, uint32_t number, uint32_t memberships, uint32_t filter) noexcept
+{
+    return WithSolid(world, number, [&](Solids &in, Solid &solid) -> SjStatus {
+        in.SetGroups(solid, memberships, filter);
+        return SJ_OK;
+    });
+}
+
+SjStatus sj_solids_push(uint64_t world, uint32_t number, const float *impulse, const double *point) noexcept
+{
+    if (impulse == nullptr || point == nullptr)
+        return SJ_NULL_POINTER;
+    const float blow[3] = { impulse[0], impulse[1], impulse[2] };
+    const double at[3] = { point[0], point[1], point[2] };
+    if (!Within(blow, 1.0e9f) || !Within(at, double(cMaxAway)))
+        return SJ_INVALID_VALUE;
+    return WithSolid(world, number, [&](Solids &in, Solid &solid) -> SjStatus {
+        if (!solid.body->IsDynamic())
+            return SJ_BAD_BODY;
+        in.Push(solid, Load(blow), RVec3(at[0], at[1], at[2]));
+        return SJ_OK;
+    });
+}
+
+SjStatus sj_solids_drive(uint64_t world, uint32_t number, const SjPose *pose, const SjVelocity *velocity) noexcept
+{
+    if (pose == nullptr || velocity == nullptr)
+        return SJ_NULL_POINTER;
+    if (!IsPose(*pose) || !IsValid(*velocity))
+        return SJ_INVALID_VALUE;
+    return WithSolid(world, number, [&](Solids &in, Solid &solid) -> SjStatus {
+        if (!solid.body->IsKinematic())
+            return SJ_BAD_BODY;
+        in.Drive(solid, *pose, *velocity);
+        return SJ_OK;
+    });
+}
+
+SjStatus sj_solids_moved(uint64_t world, SjMoved *out, uint32_t capacity, uint32_t *out_count) noexcept
+{
+    if (out == nullptr || out_count == nullptr)
+        return SJ_NULL_POINTER;
+    return WithSolids(world, [&](Solids &in) -> SjStatus {
+        if (capacity < in.Count())
+            return SJ_BUFFER_TOO_SMALL;
+        *out_count = in.Moved(out);
+        return SJ_OK;
+    });
+}
+
+} // extern "C"

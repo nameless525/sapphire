@@ -1,0 +1,265 @@
+diff --git a/Jolt/Core/FixedSizeFreeList.h b/Jolt/Core/FixedSizeFreeList.h
+index f779150..d69784f 100644
+--- a/Jolt/Core/FixedSizeFreeList.h
++++ b/Jolt/Core/FixedSizeFreeList.h
+@@ -85,6 +85,9 @@ public:
+ 	/// Initialize the free list, up to inMaxObjects can be allocated
+ 	inline void				Init(uint inMaxObjects, uint inPageSize);
+ 
++	/// Allocate and touch all pages now, so that ConstructObject never allocates. Call directly after Init.
++	inline void				AllocateAllPages();
++
+ 	/// Lockless construct a new object, inParameters are passed on to the constructor
+ 	template <typename... Parameters>
+ 	inline uint32			ConstructObject(Parameters &&... inParameters);
+diff --git a/Jolt/Core/FixedSizeFreeList.inl b/Jolt/Core/FixedSizeFreeList.inl
+index a8d2d39..a50d7fb 100644
+--- a/Jolt/Core/FixedSizeFreeList.inl
++++ b/Jolt/Core/FixedSizeFreeList.inl
+@@ -49,6 +49,18 @@ void FixedSizeFreeList<Object>::Init(uint inMaxObjects, uint inPageSize)
+ 	mFirstFreeObjectAndTag = cInvalidObjectIndex;
+ }
+ 
++template <typename Object>
++void FixedSizeFreeList<Object>::AllocateAllPages()
++{
++	JPH_ASSERT(mNumObjectsAllocated.load(memory_order_relaxed) == 0);
++	for (uint32 page = 0; page < mNumPages; ++page)
++	{
++		mPages[page] = reinterpret_cast<ObjectStorage *>(AlignedAllocate(mPageSize * sizeof(ObjectStorage), max<size_t>(alignof(ObjectStorage), JPH_CACHE_LINE_SIZE)));
++		memset(reinterpret_cast<void *>(mPages[page]), 0, mPageSize * sizeof(ObjectStorage));
++	}
++	mNumObjectsAllocated.store(mNumPages * mPageSize, memory_order_release);
++}
++
+ template <typename Object>
+ template <typename... Parameters>
+ uint32 FixedSizeFreeList<Object>::ConstructObject(Parameters &&... inParameters)
+diff --git a/Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.cpp b/Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.cpp
+index db427e9..d9a960f 100644
+--- a/Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.cpp
++++ b/Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.cpp
+@@ -38,15 +38,26 @@ void BroadPhaseQuadTree::Init(BodyManager *inBodyManager, const BroadPhaseLayerI
+ 
+ 	// Init allocator
+ 	// Estimate the amount of nodes we're going to need
++#ifndef JPH_BROADPHASE_RESERVE
+ 	uint32 num_leaves = (uint32)(mMaxBodies + 1) / 2; // Assume 50% fill
+ 	uint32 num_leaves_plus_internal_nodes = num_leaves + (num_leaves + 2) / 3; // = Sum(num_leaves * 4^-i) with i = [0, Inf].
+ 	mAllocator.Init(2 * num_leaves_plus_internal_nodes, 256); // We use double the amount of nodes while rebuilding the tree during Update()
++#endif
++
++#ifdef JPH_BROADPHASE_RESERVE
++	// Reserve and touch everything now, so that maintenance of the tree never allocates
++	mAllocator.Init(2 * uint32(mMaxBodies), 256);
++	mAllocator.AllocateAllPages();
++	mBuildScratch.Reserve(uint(mMaxBodies));
++	mLayerStates.resize(32 * mNumLayers);
++	mFreeLayerStates = ~uint32(0);
++#endif
+ 
+ 	// Init sub trees
+ 	mLayers = new QuadTree [mNumLayers];
+ 	for (uint l = 0; l < mNumLayers; ++l)
+ 	{
+-		mLayers[l].Init(mAllocator);
++		mLayers[l].Init(mAllocator, mBuildScratch);
+ 
+ #if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
+ 		// Set the name of the layer
+@@ -155,6 +166,26 @@ void BroadPhaseQuadTree::UnlockModifications()
+ 	PhysicsLock::sUnlock(mUpdateMutex JPH_IF_ENABLE_ASSERTS(, mLockContext, EPhysicsLockTypes::BroadPhaseUpdate));
+ }
+ 
++BroadPhaseQuadTree::LayerState *BroadPhaseQuadTree::AcquireLayerState()
++{
++	for (uint32 free = mFreeLayerStates.load(memory_order_relaxed); free != 0; )
++		if (mFreeLayerStates.compare_exchange_weak(free, free & (free - 1), memory_order_acquire, memory_order_relaxed))
++		{
++			LayerState *state = mLayerStates.data() + CountTrailingZeros(free) * mNumLayers;
++			std::fill(state, state + mNumLayers, LayerState());
++			return state;
++		}
++	return new LayerState [mNumLayers];
++}
++
++void BroadPhaseQuadTree::ReleaseLayerState(LayerState *inState)
++{
++	if (inState >= mLayerStates.data() && inState < mLayerStates.data() + mLayerStates.size())
++		mFreeLayerStates.fetch_or(uint32(1) << (uint(inState - mLayerStates.data()) / mNumLayers), memory_order_release);
++	else
++		delete [] inState;
++}
++
+ BroadPhase::AddState BroadPhaseQuadTree::AddBodiesPrepare(BodyID *ioBodies, int inNumber)
+ {
+ 	JPH_PROFILE_FUNCTION();
+@@ -165,7 +196,7 @@ BroadPhase::AddState BroadPhaseQuadTree::AddBodiesPrepare(BodyID *ioBodies, int
+ 	const BodyVector &bodies = mBodyManager->GetBodies();
+ 	JPH_ASSERT(mMaxBodies == mBodyManager->GetMaxBodies());
+ 
+-	LayerState *state = new LayerState [mNumLayers];
++	LayerState *state = AcquireLayerState();
+ 
+ 	// Sort bodies on layer
+ 	Body * const * const bodies_ptr = bodies.data(); // C pointer or else sort is incredibly slow in debug mode
+@@ -248,7 +279,7 @@ void BroadPhaseQuadTree::AddBodiesFinalize(BodyID *ioBodies, int inNumber, AddSt
+ 		}
+ 	}
+ 
+-	delete [] state;
++	ReleaseLayerState(state);
+ }
+ 
+ void BroadPhaseQuadTree::AddBodiesAbort(BodyID *ioBodies, int inNumber, AddState inAddState)
+@@ -288,7 +319,7 @@ void BroadPhaseQuadTree::AddBodiesAbort(BodyID *ioBodies, int inNumber, AddState
+ 		}
+ 	}
+ 
+-	delete [] state;
++	ReleaseLayerState(state);
+ }
+ 
+ void BroadPhaseQuadTree::RemoveBodies(BodyID *ioBodies, int inNumber)
+diff --git a/Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.h b/Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.h
+index ae97c10..3df183f 100644
+--- a/Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.h
++++ b/Jolt/Physics/Collision/BroadPhase/BroadPhaseQuadTree.h
+@@ -74,6 +74,15 @@ private:
+ 	/// Node allocator for all trees
+ 	QuadTree::Allocator		mAllocator;
+ 
++	/// Preallocated states for 32 simultaneous additions, more than that or none use the heap
++	LayerState *			AcquireLayerState();
++	void					ReleaseLayerState(LayerState *inState);
++	Array<LayerState>		mLayerStates;
++	atomic<uint32>			mFreeLayerStates { 0 };
++
++	/// Scratch memory for UpdatePrepare (only one tree is updated at a time)
++	QuadTree::BuildScratch	mBuildScratch;
++
+ 	/// Information about broad phase layers
+ 	const BroadPhaseLayerInterface *mBroadPhaseLayerInterface = nullptr;
+ 
+diff --git a/Jolt/Physics/Collision/BroadPhase/QuadTree.cpp b/Jolt/Physics/Collision/BroadPhase/QuadTree.cpp
+index e2268c0..e2880a2 100644
+--- a/Jolt/Physics/Collision/BroadPhase/QuadTree.cpp
++++ b/Jolt/Physics/Collision/BroadPhase/QuadTree.cpp
+@@ -234,10 +234,11 @@ uint32 QuadTree::AllocateNode(bool inIsChanged)
+ 	return index;
+ }
+ 
+-void QuadTree::Init(Allocator &inAllocator)
++void QuadTree::Init(Allocator &inAllocator, BuildScratch &inBuildScratch)
+ {
+ 	// Store allocator
+ 	mAllocator = &inAllocator;
++	mBuildScratch = &inBuildScratch;
+ 
+ 	// Allocate root node
+ 	mRootNode[mRootNodeIndex].mIndex = AllocateNode(false);
+@@ -297,7 +298,8 @@ void QuadTree::UpdatePrepare(const BodyVector &inBodies, TrackingVector &ioTrack
+ #endif
+ 
+ 	// Create space for all body ID's
+-	NodeID *node_ids = mNumBodies > 0? new NodeID [mNumBodies] : nullptr;
++	bool use_scratch = mNumBodies <= mBuildScratch->mNodeIDs.size();
++	NodeID *node_ids = use_scratch? mBuildScratch->mNodeIDs.data() : new NodeID [mNumBodies];
+ 	NodeID *cur_node_id = node_ids;
+ 
+ 	// Collect all bodies
+@@ -367,7 +369,7 @@ void QuadTree::UpdatePrepare(const BodyVector &inBodies, TrackingVector &ioTrack
+ 
+ 		// Build new tree
+ 		AABox root_bounds;
+-		root_node_id = BuildTree(inBodies, ioTracking, node_ids, num_node_ids, cMaxDepthMarkChanged, root_bounds);
++		root_node_id = BuildTree(inBodies, ioTracking, node_ids, num_node_ids, cMaxDepthMarkChanged, root_bounds, use_scratch? mBuildScratch->mCenters.data() : nullptr);
+ 
+ 		if (root_node_id.IsBody())
+ 		{
+@@ -388,7 +390,8 @@ void QuadTree::UpdatePrepare(const BodyVector &inBodies, TrackingVector &ioTrack
+ 	}
+ 
+ 	// Delete temporary data
+-	delete [] node_ids;
++	if (!use_scratch)
++		delete [] node_ids;
+ 
+ 	outUpdateState.mRootNodeID = root_node_id;
+ }
+@@ -518,7 +521,7 @@ AABox QuadTree::GetNodeOrBodyBounds(const BodyVector &inBodies, NodeID inNodeID)
+ 	}
+ }
+ 
+-QuadTree::NodeID QuadTree::BuildTree(const BodyVector &inBodies, TrackingVector &ioTracking, NodeID *ioNodeIDs, int inNumber, uint inMaxDepthMarkChanged, AABox &outBounds)
++QuadTree::NodeID QuadTree::BuildTree(const BodyVector &inBodies, TrackingVector &ioTracking, NodeID *ioNodeIDs, int inNumber, uint inMaxDepthMarkChanged, AABox &outBounds, Vec3 *ioCenters)
+ {
+ 	// Trivial case: No bodies in tree
+ 	if (inNumber == 0)
+@@ -541,7 +544,7 @@ QuadTree::NodeID QuadTree::BuildTree(const BodyVector &inBodies, TrackingVector
+ 	}
+ 
+ 	// Calculate centers of all bodies that are to be inserted
+-	Vec3 *centers = new Vec3 [inNumber];
++	Vec3 *centers = ioCenters != nullptr? ioCenters : new Vec3 [inNumber];
+ 	JPH_ASSERT(IsAligned(centers, JPH_VECTOR_ALIGNMENT));
+ 	Vec3 *c = centers;
+ 	for (const NodeID *n = ioNodeIDs, *n_end = ioNodeIDs + inNumber; n < n_end; ++n, ++c)
+@@ -651,7 +654,8 @@ QuadTree::NodeID QuadTree::BuildTree(const BodyVector &inBodies, TrackingVector
+ 	}
+ 
+ 	// Delete temporary data
+-	delete [] centers;
++	if (ioCenters == nullptr)
++		delete [] centers;
+ 
+ 	// Store bounding box of root
+ 	outBounds.mMin = stack[0].mNodeBoundsMin;
+diff --git a/Jolt/Physics/Collision/BroadPhase/QuadTree.h b/Jolt/Physics/Collision/BroadPhase/QuadTree.h
+index 91c67b1..30abbcd 100644
+--- a/Jolt/Physics/Collision/BroadPhase/QuadTree.h
++++ b/Jolt/Physics/Collision/BroadPhase/QuadTree.h
+@@ -175,6 +175,15 @@ public:
+ 
+ 	static_assert(Allocator::ObjectStorageSize == 128, "Node should be 128 bytes");
+ 
++	/// Memory for UpdatePrepare, empty when it must come from the heap
++	struct BuildScratch
++	{
++		void					Reserve(uint inMaxBodies)			{ mNodeIDs.resize(inMaxBodies, NodeID::sInvalid()); mCenters.resize(inMaxBodies, Vec3::sZero()); }
++
++		Array<NodeID>			mNodeIDs;
++		Array<Vec3>				mCenters;
++	};
++
+ 	/// Data to track location of a Body in the tree
+ 	struct Tracking
+ 	{
+@@ -211,7 +220,7 @@ public:
+ 	inline bool					CanBeUpdated() const				{ return mFreeNodeBatch.mNumObjects == 0; }
+ 
+ 	/// Initialization
+-	void						Init(Allocator &inAllocator);
++	void						Init(Allocator &inAllocator, BuildScratch &inBuildScratch);
+ 
+ 	struct UpdateState
+ 	{
+@@ -326,7 +335,7 @@ private:
+ 	inline bool					TryCreateNewRoot(TrackingVector &ioTracking, atomic<uint32> &ioRootNodeIndex, NodeID inLeafID, const AABox &inLeafBounds, int inLeafNumBodies);
+ 
+ 	/// Build a tree for ioBodyIDs, returns the NodeID of the root (which will be the ID of a single body if inNumber = 1). All tree levels up to inMaxDepthMarkChanged will be marked as 'changed'.
+-	NodeID						BuildTree(const BodyVector &inBodies, TrackingVector &ioTracking, NodeID *ioNodeIDs, int inNumber, uint inMaxDepthMarkChanged, AABox &outBounds);
++	NodeID						BuildTree(const BodyVector &inBodies, TrackingVector &ioTracking, NodeID *ioNodeIDs, int inNumber, uint inMaxDepthMarkChanged, AABox &outBounds, Vec3 *ioCenters = nullptr);
+ 
+ 	/// Sorts ioNodeIDs spatially into 2 groups. Second groups starts at ioNodeIDs + outMidPoint.
+ 	/// After the function returns ioNodeIDs and ioNodeCenters will be shuffled
+@@ -351,6 +360,9 @@ private:
+ 	/// Allocator that controls adding / freeing nodes
+ 	Allocator *					mAllocator = nullptr;
+ 
++	/// Preallocated memory for UpdatePrepare
++	BuildScratch *				mBuildScratch = nullptr;
++
+ 	/// This is a list of nodes that must be deleted after the trees are swapped and the old tree is no longer in use
+ 	Allocator::Batch			mFreeNodeBatch;
+ 

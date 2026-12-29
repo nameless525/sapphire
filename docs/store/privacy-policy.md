@@ -1,6 +1,6 @@
 # The game's privacy policy (draft)
 
-- **Status:** a draft for the maintainer (M4 S5, 2026-11-10). Nothing here is published. Every store asks for a policy at a public URL, even for a game that collects nothing: Apple ("App information", read 2026-11-10), Google Play (User Data policy, read 2026-11-10) and Steam's store page all link one. Apple and Play also want it reachable inside the game (App Review Guideline 5.1.1(i); Play's User Data policy): the settings' Privacy policy page shows what the game collects and the policy's address, `privacy-url` in the game's strings, which the maintainer sets to where this policy is hosted (M4 Z3b; [apple.md](apple.md#owed-to-the-maintainer), item 4). Its words summarize the English and Japanese below, so a change here changes them too.
+- **Status:** a draft for the maintainer (M4 S5, 2026-11-10). Nothing here is published. Every store asks for a policy at a public URL, even for a game that collects nothing: Apple ("App information", read 2026-11-10), Google Play (User Data policy, read 2026-11-10) and Steam's store page all link one. Apple and Play also want it reachable inside the game (App Review Guideline 5.1.1(i); Play's User Data policy): the settings' Privacy policy page shows what the game collects and the policy's address, `privacy-url` in the game's strings, which the maintainer sets to where this policy is hosted (M4 Z3b; [apple.md](apple.md#owed-to-the-maintainer), item 4). Its words summarize the English and Japanese below, so a change here changes them too. **Owed:** that page still says "any crash reports stay on this device", which is wrong for a store build: it keeps none, and Apple or Google may get the system's. The sentence has to change in both languages (`content/loc/en` and `ja`, `privacy-body`) before M7 goes to any store. It waits because it redraws the page's golden images on all three backends.
 - **What the maintainer fills in:** the bracketed names. The game's name is S1's placeholder until the maintainer chooses one (m4-plan §7, "The identity").
 - **The Japanese** is a draft for a native reader's review (m4-plan §7, "People").
 
@@ -11,7 +11,7 @@ Each claim below was checked against the tree at S5's base (m4-stack-s4, 2026-11
 | Claim | Checked in |
 |---|---|
 | The shipped game makes no network connection but a patch check. | Since M4 P4 the game links `sapphire_patch`'s HTTP client (ureq over rustls), which it uses only to check `platform/patch.toml`'s host, and only when one is named: today none is, so a store build opens no socket (`game_app::options`). No other crate in `game/` or the runtime's `crates/` that the game links opens one. The live link (`sapphire_livelink`) is behind the `dev` feature, which no store package builds. |
-| Crash reports stay on the device. | `sapphire_crash`'s crate docs ("What a report holds"): reports are written to the player's directory and pruned to the newest 8 runs; uploading was removed in 2026-10 and nothing sends them. They hold what reading a crash needs and keep the player out where the crate writes them (M4 Z3d): no environment, the home directory written `~` in panic reports and its user name masked in minidumps. A minidump still lists paths outside the home directory, and its memory may hold whatever names the player another way. On Android 12 and later the activity also keeps the system's own tombstone of a native crash, copied as it is, with nothing masked; it's pruned with its run's reports. Since neither leaves the device, that isn't collection. If a crash upload is ever added, this row and the policy change with it. |
+| The game keeps no crash reports. | Since M7 ED13 a store build links none of `sapphire_crash`: only `game_app`'s `crash-capture` feature does, which development builds and named QA builds turn on, and `cargo xtask package` fails if what it made holds any of it (`cargo xtask check-shipped`). The operating system's own reporting is untouched: whether Apple or Google gets a crash is the player's setting and their policy, below. Steam gets none from the game. Reports a version before M7 left in the app's cache directory stay there, on the device, until the system or the player clears it. In the builds that do write reports, `sapphire_crash`'s crate docs ("What a report holds") say what's in them; nothing sends them. If crash reporting is ever added to a store build, this row and the policy change with it. |
 | Saves and settings stay on the device. | `sapphire_save` and `game_ui::menus::settings` write under the platform's user directory. Android's manifest turns cloud backup off (`allowBackup="false"`), and its transfer rules move only the user directory. |
 | No tracking, no advertising, no analytics, no third-party SDK that collects. | The privacy manifest (`platform/ios/PrivacyInfo.xcprivacy`): `NSPrivacyTracking` false, no collected data types, no tracking domains. No SDK of that kind is a dependency (`Cargo.lock`, `platform/android/app/build.gradle.kts`). |
 | Playtest sessions are only in playtest builds. | M4 F1, landed: sessions are kept by `sapphire_playtest`, a `dev_only` crate that only `game_app --features playtest` links, so a store build has none. They're local files, brought back over a cable by `xtask playtest pull`. |
@@ -31,7 +31,7 @@ Each claim below was checked against the tree at S5's base (m4-stack-s4, 2026-11
 >
 > **What we collect.** Nothing. The game has no account, no sign-in, no advertising, no analytics and no tracking. It doesn't send us, or anyone else, any information about you or your device.
 >
-> **What stays on your device.** The game keeps your save, your settings and, if the game ever crashes, a crash report, in its own folder on your device. Crash reports are never sent anywhere; the game keeps the latest few and deletes older ones.
+> **What stays on your device.** The game keeps your save and your settings in its own folder on your device. It keeps no crash reports of its own.
 >
 > **Pictures.** Photo mode saves pictures you take in the game’s picture folder. On phones the game also tries to add a copy to Photos or the gallery. If access is denied, the private copy remains. The game never uploads pictures. Pictures outside the app may remain after you uninstall it.
 >
@@ -55,7 +55,7 @@ Each claim below was checked against the tree at S5's base (m4-stack-s4, 2026-11
 >
 > **収集する情報** ありません。アカウント、ログイン、広告、分析、トラッキングはありません。お客様やお使いの端末に関する情報を、当方にも第三者にも送信しません。
 >
-> **端末に保存されるもの** セーブデータ、設定、そしてゲームが異常終了した場合のクラッシュレポートを、端末内のゲーム専用フォルダに保存します。クラッシュレポートはどこにも送信されません。新しいものを数件だけ残し、古いものは削除します。
+> **端末に保存されるもの** セーブデータと設定を、端末内のゲーム専用フォルダに保存します。ゲーム自体がクラッシュレポートを保存することはありません。
 >
 > **写真** フォトモードで撮影した画像は、ゲームの画像フォルダに保存されます。スマートフォンでは、写真アプリまたはギャラリーにもコピーを追加します。アクセスを許可しない場合も、ゲーム内の画像は残ります。ゲームが画像をアップロードすることはありません。ゲームをアンインストールしても、アプリ外の画像は残ることがあります。
 >

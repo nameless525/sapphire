@@ -220,7 +220,7 @@ fn the_cooked_bodies_are_the_same_bytes_everywhere() {
         ),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "23805fb4ee5c330207883951276b6d87b8a359a876725a498df91cb196df066c",
+            "37d04a39c978eae060a0030f3fe13f45f396b5581cf1d960e4dbc676f62f91c0",
         ),
         ("character", "17cbc86a112794a637640a90326fd0727c16db1d69d1d862a4d16827de0b7823"),
         ("dockhand", "efb5e1e31db0a1b9797fbe01bf016db7ce26b0125b234dfdcb20cc6973ac60d2"),

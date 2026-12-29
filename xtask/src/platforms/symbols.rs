@@ -103,6 +103,9 @@ fn triple(target: Target) -> String {
 /// the player's machine: `+crt-static` for rustc, which cc-rs follows with `/MT`, and
 /// [`STATIC_CRT_TOOLCHAIN`] for CMake's builds (SDL's), whose runtime CMake chooses by its own variable.
 /// Only shipping builds do: a dev build, the tools and CI's tests keep the DLL's runtime.
+///
+/// macOS' keeps Clang from fusing C's arithmetic, which `.cargo/config.toml` says for every other AArch64 target:
+/// there it would also reach the libvorbis that made the committed sounds, and move their bytes.
 pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String, OsString)>> {
     let mut env: Vec<(String, OsString)> = match target {
         Target::Ios | Target::IosSim | Target::MacOs => {
@@ -116,8 +119,10 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
     let mut rustflags = Vec::new();
     let mut cflags = Vec::new();
     let msvc = target == Target::Windows;
+    let triple = triple(target);
     if msvc {
         rustflags.push("-Ctarget-feature=+crt-static".to_owned());
+        cflags.extend(jump_tables(&triple).map(str::to_owned));
     }
     for remap in remaps {
         let local = remap.local.to_str().with_context(|| format!("{} isn't UTF-8", remap.local.display()))?;
@@ -142,13 +147,18 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
             cflags.push(format!("-fdebug-prefix-map={local}={}", remap.shipped));
         }
     }
-    let triple = triple(target);
     let upper = triple.to_uppercase().replace('-', "_");
     env.push((format!("CARGO_TARGET_{upper}_RUSTFLAGS"), rustflags.join(" ").into()));
     let lower = triple.replace('-', "_");
     let config: toml::Table = toml::from_str(include_str!("../../../.cargo/config.toml"))?;
     for compiler in ["CFLAGS", "CXXFLAGS"] {
         let key = format!("{compiler}_{lower}");
+        let unfused = lower == "aarch64_apple_darwin" && compiler == "CFLAGS";
+        let cflags: Vec<String> = unfused
+            .then(|| "-ffp-contract=off".to_owned())
+            .into_iter()
+            .chain(cflags.iter().cloned())
+            .collect();
         let flags = compiler_flags(std::env::var_os(&key), config["env"].get(&key), &cflags)?;
         env.push((key, flags));
     }
@@ -160,6 +170,13 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
         ));
     }
     Ok(env)
+}
+
+/// What has MSVC put a `switch`'s table of addresses in `.rdata`, not among the code in `.text`, where it goes by
+/// default: `check-fused` reads all of `.text`, and would take each of SDL's and Luau's for something that isn't an
+/// instruction. The flag is x64's alone, from Visual Studio 17.7 on.
+fn jump_tables(triple: &str) -> Option<&'static str> {
+    (triple == "x86_64-pc-windows-msvc").then_some("/jumptablerdata")
 }
 
 /// Cargo normally supplies its configured target flags to xtask. A directly invoked
@@ -343,7 +360,7 @@ fn run_checker(
 }
 
 /// Builds `sapphire_symbols` in the tools profile and returns its executable.
-fn checker() -> anyhow::Result<PathBuf> {
+pub(super) fn checker() -> anyhow::Result<PathBuf> {
     workspace::build_binary(
         &CargoBuild {
             package: "sapphire_symbols",
@@ -393,6 +410,27 @@ mod tests {
         assert!(first(Target::Windows).starts_with("CARGO_TARGET_"), "{}", first(Target::Windows));
     }
 
+    /// Every AArch64 package's C and C++ is built unfused, whichever of the two places says so. MSVC doesn't fuse
+    /// unless asked, and x86-64 has nothing to fuse with.
+    #[test]
+    fn no_shipping_build_fuses_c() {
+        for target in Target::ALL {
+            let triple = triple(target);
+            if !triple.starts_with("aarch64") || target == Target::Windows {
+                continue;
+            }
+            let env = link_env(target, &[]).unwrap();
+            for compiler in ["CFLAGS", "CXXFLAGS"] {
+                let key = format!("{compiler}_{}", triple.replace('-', "_"));
+                let flags = &env.iter().find(|(name, _)| *name == key).expect("it's given").1;
+                assert!(flags.to_str().unwrap().contains("-ffp-contract=off"), "{key}={}", flags.display());
+            }
+        }
+        // A Mac's tools, which make the committed sounds, aren't told: there the C would move their bytes.
+        let config: toml::Table = toml::from_str(include_str!("../../../.cargo/config.toml")).unwrap();
+        assert!(config["env"].get("CFLAGS_aarch64_apple_darwin").is_none());
+    }
+
     /// Each target's own variables carry the remaps, so `.cargo/config.toml`'s flags for it still apply.
     /// MSVC, which has no `-ffile-prefix-map`, trims the directories from `__FILE__` instead.
     #[test]
@@ -410,8 +448,9 @@ mod tests {
         assert_eq!(
             get("CXXFLAGS_aarch64_linux_android"),
             Some(
-                "-ffile-prefix-map=/work/engine=/sapphire -fdebug-prefix-map=/work/engine=/sapphire \
-                 -ffile-prefix-map=/u/ana/.cargo=/cargo -fdebug-prefix-map=/u/ana/.cargo=/cargo"
+                "-ffp-contract=off -ffile-prefix-map=/work/engine=/sapphire \
+                 -fdebug-prefix-map=/work/engine=/sapphire -ffile-prefix-map=/u/ana/.cargo=/cargo \
+                 -fdebug-prefix-map=/u/ana/.cargo=/cargo"
             )
         );
         let ios = link_env(Target::IosSim, &remaps).unwrap();
@@ -420,10 +459,13 @@ mod tests {
         let windows_cxx = windows
             .iter()
             .find(|(name, _)| name.starts_with("CXXFLAGS_") && name.ends_with("_pc_windows_msvc"));
-        assert_eq!(
-            windows_cxx.and_then(|(_, value)| value.to_str()),
-            Some("/d1trimfile:/work/engine /d1trimfile:/u/ana/.cargo")
-        );
+        // The host's own architecture is Windows' here.
+        let trims = "/d1trimfile:/work/engine /d1trimfile:/u/ana/.cargo";
+        let flags =
+            if cfg!(target_arch = "x86_64") { format!("/jumptablerdata {trims}") } else { trims.into() };
+        assert_eq!(windows_cxx.and_then(|(_, value)| value.to_str()), Some(&flags[..]));
+        assert_eq!(jump_tables("x86_64-pc-windows-msvc"), Some("/jumptablerdata"));
+        assert_eq!(jump_tables("aarch64-pc-windows-msvc"), None, "x64's alone");
 
         let windows_rust = windows.iter().find(|(name, _)| name.ends_with("_PC_WINDOWS_MSVC_RUSTFLAGS"));
         assert_eq!(

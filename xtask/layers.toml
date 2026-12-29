@@ -1,4 +1,4 @@
-# Crate layering for `cargo xtask check-layers` (spec §4.1, ADR 0001).
+# Crate layering for `cargo xtask check-layers` (spec §4.1, ADR 0001, ADR 0006).
 #
 # kind = "runtime":  may depend only on runtime crates in *lower* layers, plus the
 #                    same-layer edges listed in [allow]. An [allow] edge to a dev-only crate
@@ -8,7 +8,8 @@
 # kind = "dev_only": ships only in development builds (sapphire_debug, the live-link
 #                    runtime half, M1); reachable only from apps, through an optional
 #                    dependency. May depend on runtime and other dev-only crates.
-# kind = "tool":     never shipped; may depend on anything. Nothing may depend on a tool.
+# kind = "tool":     never shipped; may depend on anything, by its list in [names] if it has one. Nothing may
+#                    depend on a tool.
 #
 # `features` lists every Cargo feature the crate may declare (rule R8). Runtime features
 # select platform or backend only; dev tooling enters through apps and dev-only crates.
@@ -18,6 +19,9 @@
 # registry crates: deny.toml's [sources] admits each one, and the lists below police their reach.
 
 [crates]
+# crates.io's, with a change of ours (third_party/mlua-sys/SOURCE.md). All its features but `luau-compiler` are
+# upstream's, and a build here takes `luau` and that one alone.
+mlua-sys = { kind = "runtime", layer = 0, features = ["external", "lua-src", "lua51", "lua52", "lua53", "lua54", "lua55", "luajit", "luajit-src", "luajit52", "luau", "luau-codegen", "luau-compiler", "luau-vector4", "luau0-src", "module", "vendored"] }
 # L0 foundation: pure Rust, no OS windowing.
 # `mimalloc`: the global allocator apps opt into (alloc::EngineAllocator).
 sapphire_core = { kind = "runtime", layer = 0, features = ["mimalloc"] }
@@ -43,7 +47,7 @@ sapphire_reflect = { kind = "runtime", layer = 2 }
 sapphire_rhi = { kind = "runtime", layer = 2 }
 sapphire_serialize = { kind = "runtime", layer = 2 }
 # Static collision as plain data: groups, the document and the cooked format, beneath the physics
-# crate and the asset server, so the cooker can read and check them without linking parry (M2 D3).
+# crate and the asset server, so the cooker can read and check them without linking a collision library (M2 D3).
 sapphire_colliders = { kind = "runtime", layer = 2 }
 # Contacts between posed characters, props and the world as plain data and rules (M7 I3): the active set, its
 # weight ramps and the group's clock. A crate of its own so that animation, physics and the stage share the
@@ -75,6 +79,9 @@ sapphire_dialogue = { kind = "runtime", layer = 2 }
 # which can't link `sapphire_script`'s gameplay and physics (M3 L2). `compile`: the compiler, for what
 # cooks a script, so the asset server's tree holds no Luau.
 sapphire_bytecode = { kind = "runtime", layer = 2, features = ["compile"] }
+# Jolt Physics' C++, built from third_party/jolt, and its raw bindings (ADR 0005). Beneath the physics crate,
+# which alone may use it: see [private].
+sapphire_jolt_sys = { kind = "runtime", layer = 2 }
 # L3 subsystems.
 # Paths in the fixed step (M3 P0): point location, a search on a preallocated pool and a funnel over
 # `sapphire_navmesh`'s format. Beside physics, reaching no renderer, world or platform.
@@ -104,13 +111,17 @@ sapphire_ui = { kind = "runtime", layer = 3 }
 # data shouldn't reach what only draws a HUD, and because a tool may read fonts through it.
 sapphire_text = { kind = "runtime", layer = 3 }
 # L4 framework.
+# Ragdolls on the physics crate's solver (spec §5.13). Above animation rather than in it: the cooker links that crate
+# for its profiles and may not reach physics. Presentation only.
+sapphire_ragdoll = { kind = "runtime", layer = 4 }
 sapphire_world = { kind = "runtime", layer = 4 }
 sapphire_simulation = { kind = "runtime", layer = 4 }
 sapphire_gameplay = { kind = "runtime", layer = 4 }
 # Luau hooks (spec §5.24, M3 L0): a VM and bindings above the simulation, which adds itself with
 # `Simulation::add_combat_system`. Beside gameplay rather than above it because a replay runner links it
-# and spec §4 has it in the framework; gameplay names nothing of it.
-sapphire_script = { kind = "runtime", layer = 4 }
+# and spec §4 has it in the framework; gameplay names nothing of it. `compile`: Luau's compiler, for a build
+# that takes edits; without it a build runs the bytecode baked under content/baked (M7 ED12).
+sapphire_script = { kind = "runtime", layer = 4, features = ["compile"] }
 # The camera director (M2 G5). Above the physics, whose casts it reads, and beside gameplay with no
 # edge to it: it takes plain positions, reads interpolated transforms and feeds nothing back, so it
 # stays outside the checksum and isn't in [simulation]. It reaches no renderer or window: the app
@@ -156,8 +167,9 @@ game_ui = { kind = "runtime", layer = 6, features = ["dev"] }
 game_flow = { kind = "runtime", layer = 6 }
 # The game's app: the window around game_flow's show. `dev`: what the crates under it take, for CI's builds.
 # `playtest` (M4 F1): a playtest build, which keeps each session through `sapphire_playtest`; a store build is
-# built without it.
-game_app = { kind = "app", features = ["dev", "playtest"] }
+# built without it. `crash-capture` (M7 ED13): the game's own crash capture, for `dev` and a named QA build; no
+# distribution build's tree may reach what `[distribution_without]` names.
+game_app = { kind = "app", features = ["crash-capture", "dev", "playtest"] }
 # Dev-only (spec §4.1 places sapphire_debug in L3; as dev-only it has no layer of its own).
 sapphire_debug = { kind = "dev_only" }
 # Desktop hot reload (M1 A8). `notify`: the file-watching backend, which apps turn on for
@@ -305,6 +317,7 @@ forbidden = [
     "sapphire_audio",
     "sapphire_input",
     "sapphire_platform",
+    "sapphire_ragdoll",
     "sapphire_render",
     "sapphire_rhi",
     "sapphire_vfx",
@@ -325,7 +338,125 @@ forbidden = [
 # every workspace ban too, since it replaces the workspace's file (M4 C3).
 [cooker]
 crates = ["sapphire_pipeline"]
-forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_physics", "sapphire_render", "sapphire_world"]
+forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_jolt_sys", "sapphire_physics", "sapphire_ragdoll", "sapphire_render", "sapphire_world"]
+
+# Crates only the ones named may depend on, in any way: normal, optional, build or dev. Jolt's bindings are
+# `unsafe` functions over raw handles, and `sapphire_physics` is what makes them safe (ADR 0005).
+[private]
+sapphire_jolt_sys = ["sapphire_physics"]
+
+# Crates that each solve one thing, and never see each other (ADR 0006): none may reach another through normal
+# or build dependencies, directly or through others, whatever [allow] says. A solver takes plain data and gives
+# plain data, and what needs two of them sits above both. A new solver joins the list when its crate does. The
+# table itself has to be here.
+[solvers]
+crates = ["sapphire_ragdoll"]
+
+# Which workspace crates a crate names itself, for each that names 12 or more: normal dependencies, not
+# optional ones, each on the list and nothing else on it. To add a dependency to one of these, ask first whether
+# it belongs behind a crate that's already there. If it doesn't, put its name where it sorts, leave the other
+# lines as they are, and say why in the change. A crate needs its list from 12 names on, and
+# keeps it if it falls under that. Give it one at 10: two changes that each add a name then both write theirs
+# here, where without a list each would leave 11, and their merge 12 and nothing listed.
+[names]
+sapphire_assets = [
+    "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",
+    "sapphire_look", "sapphire_math", "sapphire_moves", "sapphire_navmesh", "sapphire_pose_formats",
+    "sapphire_reflect", "sapphire_serialize", "sapphire_strings", "sapphire_timeline", "sapphire_zone",
+]
+sapphire_world = [
+    "sapphire_assets", "sapphire_core", "sapphire_ecs", "sapphire_look", "sapphire_math", "sapphire_reflect",
+    "sapphire_render", "sapphire_serialize", "sapphire_time", "sapphire_tod", "sapphire_vfx", "sapphire_zone",
+]
+sapphire_simulation = [
+    "sapphire_assets", "sapphire_body_pose", "sapphire_colliders", "sapphire_core", "sapphire_dialogue",
+    "sapphire_ecs", "sapphire_math", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics",
+    "sapphire_reflect", "sapphire_scenario", "sapphire_serialize", "sapphire_time", "sapphire_timeline",
+    "sapphire_zone",
+]
+sapphire_gameplay = [
+    "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_ecs", "sapphire_math",
+    "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_reflect",
+    "sapphire_scenario", "sapphire_serialize", "sapphire_simulation", "sapphire_time", "sapphire_timeline",
+    "sapphire_zone",
+]
+sapphire_cues = [
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core", "sapphire_ecs",
+    "sapphire_gameplay", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_render",
+    "sapphire_vfx", "sapphire_world", "sapphire_zone",
+]
+sapphire_stage = [
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core",
+    "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_jobs", "sapphire_loc", "sapphire_look",
+    "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
+    "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_timeline", "sapphire_vfx", "sapphire_world",
+    "sapphire_zone",
+]
+game_combat = [
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_colliders",
+    "sapphire_core", "sapphire_cues", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay",
+    "sapphire_input", "sapphire_jobs", "sapphire_math", "sapphire_moves", "sapphire_physics",
+    "sapphire_platform", "sapphire_render", "sapphire_rhi", "sapphire_script", "sapphire_sequencer",
+    "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_timeline", "sapphire_ui", "sapphire_vfx",
+    "sapphire_world", "sapphire_zone",
+]
+game_ui = [
+    "game_combat", "sapphire_assets", "sapphire_controls", "sapphire_core", "sapphire_dialogue",
+    "sapphire_gameplay", "sapphire_input", "sapphire_loc", "sapphire_look", "sapphire_math", "sapphire_moves",
+    "sapphire_platform", "sapphire_reflect", "sapphire_render", "sapphire_rhi", "sapphire_serialize",
+    "sapphire_stage", "sapphire_time", "sapphire_ui",
+]
+game_flow = [
+    "game_combat", "game_ui", "sapphire_assets", "sapphire_controls", "sapphire_core", "sapphire_dialogue",
+    "sapphire_ecs", "sapphire_gameplay", "sapphire_input", "sapphire_jobs", "sapphire_look", "sapphire_math",
+    "sapphire_patch", "sapphire_platform", "sapphire_reflect", "sapphire_render", "sapphire_rhi",
+    "sapphire_save", "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_tod", "sapphire_ui",
+    "sapphire_world",
+]
+game_app = [
+    "game_combat", "game_flow", "game_ui", "sapphire_core", "sapphire_jobs", "sapphire_patch",
+    "sapphire_platform", "sapphire_render", "sapphire_rhi", "sapphire_save", "sapphire_stage", "sapphire_time",
+]
+sapphire_sandbox = [
+    "game_combat", "game_flow", "game_ui", "sapphire_assets", "sapphire_audio", "sapphire_controls",
+    "sapphire_core", "sapphire_crash", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay",
+    "sapphire_input", "sapphire_jobs", "sapphire_math", "sapphire_moves", "sapphire_platform",
+    "sapphire_render", "sapphire_rhi", "sapphire_save", "sapphire_sequencer", "sapphire_serialize",
+    "sapphire_stage", "sapphire_text", "sapphire_time", "sapphire_ui", "sapphire_vfx", "sapphire_world",
+]
+sapphire_debug = [
+    "sapphire_assets", "sapphire_audio", "sapphire_core", "sapphire_input", "sapphire_math", "sapphire_platform",
+    "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_world",
+]
+sapphire_document = [
+    "sapphire_assets", "sapphire_colliders", "sapphire_dialogue", "sapphire_math", "sapphire_moves",
+    "sapphire_reflect", "sapphire_scenario", "sapphire_serialize", "sapphire_time", "sapphire_timeline",
+    "sapphire_tod", "sapphire_vfx", "sapphire_zone",
+]
+sapphire_pipeline = [
+    "sapphire_anim", "sapphire_assets", "sapphire_bytecode", "sapphire_colliders", "sapphire_core",
+    "sapphire_dialogue", "sapphire_document", "sapphire_look", "sapphire_math", "sapphire_moves",
+    "sapphire_nav", "sapphire_navmesh", "sapphire_reflect", "sapphire_serialize", "sapphire_strings",
+    "sapphire_synthetic_zone", "sapphire_time", "sapphire_timeline", "sapphire_tod", "sapphire_vfx",
+    "sapphire_zone",
+]
+sapphire_editor = [
+    "game_combat", "game_ui", "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_colliders",
+    "sapphire_controls", "sapphire_core", "sapphire_document", "sapphire_editor_script", "sapphire_gameplay",
+    "sapphire_input", "sapphire_jobs", "sapphire_livelink", "sapphire_look", "sapphire_math",
+    "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_platform",
+    "sapphire_reflect", "sapphire_render", "sapphire_rhi", "sapphire_script", "sapphire_sequencer",
+    "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_timeline", "sapphire_tod",
+    "sapphire_ui", "sapphire_vfx", "sapphire_world", "sapphire_zone",
+]
+
+# The longest a file may be without its tests, in steps of 250 lines, so that two changes in flight seldom both
+# touch a number. These three run what other modules do, and what a new feature does belongs in its own. A
+# ceiling is set at the next step that leaves 125 lines free. A file 500 or more under its own gets a lower one.
+[lines]
+"crates/sapphire_render/src/renderer.rs" = 9500
+"crates/sapphire_stage/src/content.rs" = 7000
+"crates/sapphire_stage/src/scene.rs" = 5750
 
 # Third-party crates that must never reach a runtime, app or dev-only crate's dependency
 # tree.
@@ -336,3 +467,13 @@ crates = ["gltf", "image", "ctt-astcenc", "ctt-bc7enc-rdo", "ctt-intel-texture-c
 # other than through a dev-only crate would link it into builds without `dev`.
 [dev_only_dependencies]
 crates = ["egui", "egui-wgpu", "notify"]
+# `crate/feature`s no app turns on without `dev`: Luau's compiler, since a game runs what `content/baked` holds and
+# takes no script's text (M7 ED12), and its code generator, since no phone's app may make code (M7 ED14). A desktop
+# build that takes the generator (M7 D35) needs a list here by platform first.
+features = ["mlua-sys/luau-codegen", "mlua-sys/luau-compiler", "sapphire_bytecode/compile", "sapphire_script/compile"]
+
+# By app, crates its distribution builds (the store's and `playtest`) link on no platform, though a named feature
+# may bring them in. A crash in a store build is the operating system's to report (M7 ED13, D41), and Android's apps
+# may not call io_uring (M7 ED14), which `cargo xtask check-shipped` looks for in what's linked.
+[distribution_without]
+game_app = ["sapphire_crash", "crash-handler", "crash-context", "minidumper", "minidump-writer", "minidump-common", "io-uring"]

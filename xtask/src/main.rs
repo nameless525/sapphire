@@ -6,19 +6,23 @@
 //! per-backend references; live link's desktop tool (`link`) and the replay runner (`replay`) run
 //! as processes too. `package` builds the game for a store: the shipping profile, one version and build
 //! number, one identity and the project's icon, staged for each store's own package; `symbolicate` reads its
-//! crashes back with the symbols kept beside it, `symbols` writes their whole Breakpad store, and
+//! crashes back with the symbols kept beside it, `check-shipped` refuses a built artifact that holds what no
+//! store build may (M7 ED13), `symbols` writes their whole Breakpad store, and
 //! `store-shots` draws the stores' screenshots by the goldens' road. `patch` serves a release from this
 //! machine and runs Exit test 2's lane (M4 P4), `bench-scale` runs the benches at scale (M5 Z1), and
 //! `phone-session` takes every reading M6 owes a phone on one device (M6 X3).
 
+mod baked;
 mod bench;
 mod bench_scale;
+mod check_wgsl;
 mod cli;
 mod content;
 mod counts;
 mod editor;
 mod golden;
 mod golden_android;
+mod handoff;
 mod layers;
 mod link;
 #[path = "../../tools/os_litter.rs"]
@@ -30,8 +34,13 @@ mod playtest;
 mod release;
 mod replay;
 mod script_api;
+mod script_free;
 mod store_shots;
 mod test_parallel;
+#[cfg(all(test, unix))]
+mod test_program;
+#[cfg(test)]
+mod test_repo;
 mod version;
 mod workspace;
 
@@ -48,7 +57,21 @@ Usage: cargo xtask [--locked] <command> [options]
 
 Commands:
   check-layers
-      Check crate layering against xtask/layers.toml (spec §4.1, rules R1 and R8).
+      Check crate layering against xtask/layers.toml (spec §4.1, rules R1 and R8), that solvers never
+      meet, what the crates that name many name, and how long the longest files are.
+  check-wgsl
+      Hold every program the renderer builds, in each variant, to M7's rules W-01 to W-06, and print each
+      break by program, file and line: one exit from a fragment entry point, no new `override`, no new
+      storage texture on the phone tiers, workgroups and values between the stages within every device's
+      limits, `f16` only in a program built in half. Runs those tests of sapphire_render, as CI's Test job does.
+  check-wgsl-const
+      Check that no program built in half leaves an `fma` for naga to fold, which rounds an `f16` one twice.
+  verify-m6-handoff --tag v0.3.0
+      Hold this checkout to what M7 takes from M6 (docs/m7/designs/m7-plan.md#m6-handoff): the release
+      tag and what stood in it, read from Git's objects against xtask/m6_0_3_0_contract.lock, and the
+      versions here of the formats it lists, which are M6's or the ones M7 reserved. Run it as
+      `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0`. It prints a receipt, or every
+      problem at once.
   test-parallel
       Build test-fast and run native test binaries in parallel across packages, serially within
       each package. Runs executables directly. Use test-fast for target runners or test filters.
@@ -182,6 +205,22 @@ Commands:
       content's release is signed as `release` signs it (SAPPHIRE_RELEASE_KEY), laid out for its
       host in release/, and the app carries the signed manifest; without them the app keeps the
       cook's unsigned one, and package.json says so.
+  check-shipped <artifact>... [--must-leak <rule>[,<rule>...]]
+      Read built artifacts (an executable, an .app or a package's folder, an APK or AAB, symbols),
+      archives inside them included, and fail if one holds what no store build may: today the
+      engine's own crash capture (crates, monitor, --crash, debug.sapphire.crash, the tombstone
+      importer, exit history), Luau's compiler or a script's source (spec §5.24), and in a phone's build code made at run time, io_uring and a console's
+      SDK. `package` checks what it makes this way. --must-leak is the
+      check's control: it passes only if every rule named refuses the artifacts.
+  check-fused <executable or library> --symbols <its .sym, dSYM, unstripped ELF or PDB>
+  check-fused --runners [--target-dir <dir>]
+      Read every instruction of a linked image, and fail if one that rounds a product and a sum once
+      isn't allowed by xtask/fused.toml: the simulation's by function, a library's by name. The whole
+      table is printed for a system whose lists nobody has made yet. Needs an llvm-objdump: Xcode's, or
+      `rustup component add llvm-tools`. `package` checks what it makes this way.
+      --runners links each replay runner as a package links the game, and checks those: they hold what a
+      replay runs of the simulation and nothing that draws, so nothing there passes as presentation's.
+      --target-dir has them built there.
   steampipe [--packages <dir>] [--all]
       Write Steam's depots as SteamPipe scripts in <dir>/steam/ (default target/package/) from the
       windows, linux and macos packages there, built from one commit: an app build, a depot build
@@ -304,18 +343,23 @@ Commands:
       --addr <host:port> is the device (default 127.0.0.1:7811: desktop, the iOS Simulator,
       `iproxy` and `adb forward`); --listen <host:port> waits for a device that dials, behind
       `adb reverse` (the app's `--live-link connect=<addr>`).
-  playtest --platform <platform> [--features <list>] [--dry-run]
+  playtest --platform <platform> [--features <list>] [--crash-capture] [--dry-run]
       [--identity <name> --profile <file> --device <name>] [-- <app args>]
       Build the game (game_app) for release with its `playtest` feature, which keeps a session of
       each time someone plays under the player's directory (`sessions/`), then install and launch
       it as `run` does. No store build has the feature (xtask/layers.toml).
+      --crash-capture makes the QA build that also catches its own crashes (minidumps, signal
+      records, tombstones, `--crash`), as a playtest's otherwise doesn't. On Android it installs
+      beside the game, under the bundle ID with `.qa` added.
   playtest pull --platform <platform> [--from <dir>] [--device <id>] [--no-replay]
+      [--crash-capture]
       Copy every session from the device to target/playtest/<platform>/sessions/, and replay each
       run in it to the device's checksums; a failure names the first tick that differs.
         desktop, macos  the player's directory here, or --from (a --save-dir)
         ios-sim         the booted simulator, or --device <UDID>
         android         ANDROID_SERIAL's device or the one connected, or --device <serial>,
-                        through `run-as` (a playtest build is debuggable)
+                        through `run-as` (a playtest build is debuggable); --crash-capture
+                        for the QA build's
         ios             --device <name or UDID>, through devicectl
   playtest report <session dir>
       Replay a session's runs here and read them out per encounter: time, damage taken and falls,
@@ -394,6 +438,19 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
         "check-layers" => {
             args.finish(false)?;
             layers::run()
+        }
+        "check-wgsl" => {
+            args.finish(false)?;
+            check_wgsl::run(check_wgsl::RULES)
+        }
+        "check-wgsl-const" => {
+            args.finish(false)?;
+            check_wgsl::run(check_wgsl::CONST)
+        }
+        "verify-m6-handoff" => {
+            let tag = args.required::<String>("--tag")?;
+            args.finish(false)?;
+            handoff::run(&tag)
         }
         "test-parallel" => {
             args.finish(false)?;
@@ -499,6 +556,33 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
             let packaged = platforms::package(target, &out, dev, release.as_ref())?;
             eprintln!("packaged into {}", packaged.display());
             Ok(())
+        }
+        "check-shipped" => {
+            let must_leak = args.value::<String>("--must-leak")?;
+            let artifacts = args.files()?;
+            let artifacts: Vec<_> = artifacts.iter().map(PathBuf::as_path).collect();
+            match must_leak {
+                None => platforms::shipped::check(&artifacts).map(drop),
+                Some(rules) => {
+                    let rules: Vec<_> = rules.split(',').map(|rule| rule.trim().to_owned()).collect();
+                    platforms::shipped::check_refused(&artifacts, &rules)
+                }
+            }
+        }
+        "check-fused" if args.flag("--runners") => {
+            let target_dir = args.value::<PathBuf>("--target-dir")?;
+            args.finish(false)?;
+            platforms::fused::check_runners(target_dir.as_deref())
+        }
+        "check-fused" => {
+            let symbols = args.required::<PathBuf>("--symbols")?;
+            match &args.files()?[..] {
+                [image] => {
+                    let again = format!("check-fused {} --symbols {}", image.display(), symbols.display());
+                    platforms::fused::check(image, &symbols, &again)
+                }
+                _ => bail!("check-fused takes one executable or library"),
+            }
         }
         "steampipe" => {
             let packages =

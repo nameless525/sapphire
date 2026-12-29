@@ -6,7 +6,8 @@
 //! copy in `baked/` takes that rather than its document, since cooking its tables takes the pipeline. So does
 //! every kind of enemy under `content/combat/` (M3 C2), since a zone's spawners name the kinds it spawns and a
 //! scenario on it needn't, with the moves each names by ID and the `.luau` it names as its `script`, each
-//! found by its sidecar, so a kind and its script reach a fight from documents alone. Every `.timeline.ron`
+//! found by its sidecar, so a kind and its script reach a fight from documents alone. Of a script only the
+//! sidecar goes in: `sapphire_script` holds what it compiled to, and no game its source. Every `.timeline.ron`
 //! beside a set of moves' document goes in too (M3 Z5a), since a move names its cinematic by that file's
 //! name. So does every `.playable.ron` under `content/combat/` (M5 C8), since a cast member names its playable
 //! kind by its file's name. `replay::document` and `replay::cinematics` read them. Every
@@ -189,7 +190,9 @@ fn main() {
         named.extend(timelines.into_iter().map(|file| format!("{prefix}{file}")));
     }
     for relative in &named {
-        embed(relative, &mut code);
+        if !relative.ends_with(".luau") {
+            embed(relative, &mut code);
+        }
         // `root` is canonical, which on Windows is a `\\?\` path, where `/` isn't a separator: so join.
         if root.join(format!("{relative}.meta")).is_file() {
             embed(&format!("{relative}.meta"), &mut code);

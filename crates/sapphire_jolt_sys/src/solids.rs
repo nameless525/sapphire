@@ -1,0 +1,86 @@
+//! `cpp/solids.h`: numbered bodies that fall, are moved by the caller and stand on static shapes, each with groups, in a
+//! world of their own.
+//!
+//! A world made by [`sj_world_create`](crate::sj_world_create) takes all its room in [`sj_solids_create`]. Nothing after
+//! it touches the heap but [`sj_solids_static`], if it lets go of the last hold on a shape.
+//! [`sj_world_step`](crate::sj_world_step) steps it.
+
+use crate::{Entry, Pose, Status, Velocity};
+
+/// [`Solid::motion`]: it goes where [`sj_solids_drive`] says, whatever is in its way.
+pub const MOTION_KINEMATIC: u32 = 2;
+
+/// The friction of every static, whose restitution is 0.
+pub const STATIC_FRICTION: f32 = 0.5;
+
+/// m, each of [`Solid::size`].
+pub const MAX_SOLID_SIZE: f32 = 100.0;
+
+/// What a solid is made of and where it goes in.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Solid {
+    /// As [`sj_solids_drive`] takes it.
+    pub pose: Pose,
+    /// As [`BodyDesc::size`](crate::BodyDesc::size), and none over [`MAX_SOLID_SIZE`].
+    pub size: [f32; 3],
+    /// [`SHAPE_BOX`](crate::SHAPE_BOX), [`SHAPE_SPHERE`](crate::SHAPE_SPHERE) or
+    /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE).
+    pub shape: u32,
+    /// [`MOTION_DYNAMIC`](crate::MOTION_DYNAMIC) or [`MOTION_KINEMATIC`].
+    pub motion: u32,
+    /// Two solids meet if each has a membership in the other's filter. A static has every group in its filter.
+    pub memberships: u32,
+    pub filter: u32,
+    /// kg, 0.1 to 1,000,000, spread evenly through the shape. 0 for a kinematic one.
+    pub mass: f32,
+    /// 0 to 100. Of two that touch it's the geometric mean.
+    pub friction: f32,
+    /// 0 to 1. Of two that touch it's the larger.
+    pub restitution: f32,
+    /// The share of its speed a dynamic one loses in a second, 0 to 100.
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+}
+
+/// How a dynamic solid stands and moves.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Moved {
+    pub pose: Pose,
+    pub velocity: Velocity,
+    pub number: u32,
+    /// 1, or 0 for one that has gone to sleep.
+    pub awake: u32,
+}
+
+// `cpp/solids.cpp` holds its own to the same sizes.
+const _: () = {
+    assert!(size_of::<Solid>() == 88);
+    assert!(size_of::<Moved>() == 72);
+};
+
+// The contract is the crate's: a pointer that isn't null points to its type for the call, as many as the counts say, and
+// an impulse and a point to three numbers.
+unsafe extern "C" {
+    /// Makes room for `count` solids, numbered from 0, in a world with no bodies, and puts in the statics, which are
+    /// numbered from 0 too. A world with fewer bodies than both together is [`Status::WORLD_FULL`].
+    pub fn sj_solids_create(world: u64, count: u32, statics: *const Entry, static_count: u32) -> Status;
+    /// Puts another static in the place of one, and wakes what's near either.
+    pub fn sj_solids_static(world: u64, number: u32, entry: *const Entry) -> Status;
+    /// Puts a solid in, awake if it's dynamic and still if it isn't. [`Status::TAKEN`] if there's one of that number.
+    pub fn sj_solids_put(world: u64, number: u32, solid: *const Solid) -> Status;
+    /// Takes one out, and wakes what's near it.
+    pub fn sj_solids_take(world: u64, number: u32) -> Status;
+    /// Changes what a solid is in and what it meets, and wakes what's near it.
+    pub fn sj_solids_groups(world: u64, number: u32, memberships: u32, filter: u32) -> Status;
+    /// Changes a dynamic solid's velocity as a blow at `point` does, and wakes it. In N s, and in the world.
+    pub fn sj_solids_push(world: u64, number: u32, impulse: *const f32, point: *const f64) -> Status;
+    /// Puts a kinematic solid at a pose, to move on from there at a velocity until it's driven again. One that's driven
+    /// to where it already is at no velocity is at rest: what lies on it may sleep. The pose's squared length may be off
+    /// by 1e-3.
+    pub fn sj_solids_drive(world: u64, number: u32, pose: *const Pose, velocity: *const Velocity) -> Status;
+    /// Every dynamic solid that's awake, or has been since this was last called, in the order of their numbers.
+    /// `capacity` must be as many as the world has room for, whatever comes.
+    pub fn sj_solids_moved(world: u64, out: *mut Moved, capacity: u32, out_count: *mut u32) -> Status;
+}

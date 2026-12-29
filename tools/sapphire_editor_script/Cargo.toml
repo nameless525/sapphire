@@ -10,6 +10,8 @@ license.workspace = true
 [dependencies]
 # Luau, as the simulation's VM has it (`luau`, `send`), and no feature more.
 mlua.workspace = true
+# The compiler: the editor runs scripts from their source.
+mlua-sys = { workspace = true, features = ["luau-compiler"] }
 thiserror.workspace = true
 tracing.workspace = true
 

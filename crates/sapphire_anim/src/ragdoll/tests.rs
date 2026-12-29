@@ -4,8 +4,11 @@
 use std::f32::consts::{PI, TAU};
 
 use sapphire_assets::skeleton::{Joint as SkeletonJoint, JointTransform, Skeleton};
-use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_from_rotation_arc, quat_rotate};
+use sapphire_math::det::{
+    exp, quat_conjugate, quat_from_axis_angle, quat_from_rotation_arc, quat_mul, quat_rotate,
+};
 
+use super::maths::Frame;
 use super::*;
 
 /// How far into a shape a frame may end: a hard landing on a tier of one iteration sinks a few
@@ -396,7 +399,7 @@ fn the_drives_damping_is_the_same_each_second_however_the_frame_is_cut() {
             let continuous = exp(-2.0 * drive.damping * TAU * drive.frequency * frame);
             for substeps in [1_u8, 2, 4, 8] {
                 let step = frame / f32::from(substeps);
-                let kept = (0..substeps).fold(1.0_f32, |kept, _| kept * (1.0 - damping_share(drive, step)));
+                let kept = (0..substeps).fold(1.0_f32, |kept, _| kept * (1.0 - drive.damping_share(step)));
                 assert!(
                     (kept - continuous).abs() <= 0.01 * continuous,
                     "group {group}, a {frame} s frame in {substeps}: kept {kept}, not {continuous}"

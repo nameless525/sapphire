@@ -4,6 +4,7 @@
 use sapphire_math::det::{max, min, quat_conjugate, quat_rotate};
 use sapphire_math::{Quat, Vec3};
 
+use super::BodyShape;
 use super::maths::unit;
 
 /// The most shapes a [`RagdollGround`] holds: what lies near one ragdoll. A terrain's squares round a
@@ -42,7 +43,8 @@ pub enum RagdollShape {
     /// it, it isn't touched at all. So ground meshes face out and are open surfaces or thicker than that
     /// (a closed mesh thinner would push a body resting on its top through its bottom), a single-sided
     /// wall can be passed from behind, and a limb swung under a terrain's rim beside a hole isn't pushed
-    /// up through it.
+    /// up through it. `sapphire_ragdoll` holds a whole body so, by its middle: one no deeper behind than half
+    /// its least thickness and 5 cm, and no travel counted.
     Triangle {
         a: Vec3,
         b: Vec3,
@@ -52,7 +54,8 @@ pub enum RagdollShape {
 
 impl RagdollShape {
     /// The same shape in a frame translated by `origin`, with world axes.
-    pub(super) fn relative_to(self, origin: Vec3) -> Self {
+    #[must_use]
+    pub fn relative_to(self, origin: Vec3) -> Self {
         match self {
             Self::Plane { normal, offset } => Self::Plane { normal, offset: offset - normal.dot(origin) },
             Self::Sphere { center, radius } => Self::Sphere { center: center - origin, radius },
@@ -86,6 +89,17 @@ impl RagdollShape {
                 finite(a) && finite(b) && finite(c) && (b - a).cross(c - a).length_squared() > 1e-12
             }
         }
+    }
+
+    /// How far a body's probe points ([`BodyShape::probes`]) lie outside it at the least: less than 0 where one is
+    /// inside, a triangle measured from its front however deep behind it a point lies. So a closed mesh's far faces
+    /// read a body on its near side as deep in: check a closed mesh as the solid it bounds.
+    #[must_use]
+    pub fn clearance(&self, body: BodyShape, position: Vec3, rotation: Quat) -> f32 {
+        body.probes().fold(f32::INFINITY, |least, (point, radius)| {
+            let at = position + quat_rotate(rotation, point);
+            min(least, self.distance(at, at, at, f32::INFINITY).0 - radius)
+        })
     }
 
     /// The box round it, or `None` for a plane, which has none.

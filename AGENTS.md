@@ -4,7 +4,7 @@ The entry point for anyone, agent or person, who lands in this repository. It's 
 
 ## What Sapphire is
 
-A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's about 1.2 million lines of Rust (over two fifths of them tests) in 67 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
+A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's about 1.2 million lines of Rust (over two fifths of them tests) in 69 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
 
 - **Where it stands:** version **0.3.0** ([CHANGELOG.md](CHANGELOG.md)): milestones M0 to M6 are built: bring-up, the data path and the look, a combat slice, world and tools, ship readiness (0.1.0), fidelity at scale (0.2.0), and performance and production (0.3.0, 2026-12-28). The game is one slice, the Lantern Ward, from the title to its boss, packaged for three stores. [docs/engine-spec.md §10](docs/engine-spec.md#10-milestones) has the milestones. M6 closed with exit tests 6, 11 and 15 not met in full ([docs/m6-exit-run.md](docs/m6-exit-run.md)), and what it left open moved to M7. The plan for M7 is [docs/m7/README.md](docs/m7/README.md), and [docs/m7-handoff.md](docs/m7-handoff.md) is what it inherits. Nobody has playtested the game, and one phone, a Galaxy S10e, has run it.
 - **Words:** say "anime-aesthetic" and "anime character shading", never "toon", in code, docs, comments and commit text. Proper names such as MToon are fine.
@@ -37,6 +37,7 @@ A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Wav
 | `bench/` | The benchmark's documents only (a district, prefabs, procedural texture specs, figure specs): `cargo xtask bench-content` generates and cooks them under `target/bench/`, never committed or shipped ([bench/README.md](bench/README.md)) |
 | `tests/` | `golden/` (scenes.ron and reference PNGs per backend), `replays/` (`.sreplay` files and per-architecture checksums), `saves/` (save fixtures) |
 | `platform/` | Per-platform packaging: `android/` (Gradle), `ios/`, `macos/`, `windows/`, the icon, `identity.toml`, `patch.toml`, `steam.toml` |
+| `third_party/` | Third-party source the engine builds: `jolt/`, upstream's bytes with our patches beside them, never edited in place ([its README](third_party/jolt/README.md)); `mlua-sys/`, the crates.io package with a change of ours, which its `SOURCE.md` explains |
 | `docs/` | Spec, plans, runbooks, handoffs, ADRs, store checklists ([index](docs/README.md)) |
 | `research_notes/`, `reports/` | Background reading behind the packages (web research, marked unverified where it is) |
 | `.github/` | CI workflows, composite actions, CI scripts (the privacy guard among them) |
@@ -61,7 +62,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L1 | `sapphire_platform` | SDL3: app lifecycle, windows, surfaces, input events, file systems, thermal readings |
 | L1 | `sapphire_jobs` | The one task pool (`bevy_tasks`), plus the pipeline warm-up pool |
 | L1 | `sapphire_time` | Clock domains and the fixed-step driver |
-| L1 | `sapphire_crash` | Panic hook, minidumps on desktop, signal records on Android |
+| L1 | `sapphire_crash` | Panic hook, minidumps on desktop, signal records on Android; in no store build |
 | L2 | `sapphire_assets` | Asset IDs, cooked formats, packs, the asset server, the release manifest |
 | L2 | `sapphire_ecs` | Pinned `bevy_ecs` and the engine's schedules |
 | L2 | `sapphire_look` | The frame's look as plain data, and CPU models of how the renderer draws it |
@@ -78,19 +79,21 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_timeline` | Timelines (cutscenes, cinematics) as plain data |
 | L2 | `sapphire_dialogue` | Dialogue graphs as plain data |
 | L2 | `sapphire_bytecode` | Cooked Luau bytecode |
+| L2 | `sapphire_jolt_sys` | Jolt Physics' C++ and its raw bindings, for `sapphire_physics` alone ([ADR 0005](docs/adr/0005-jolt-physics-core.md)) |
 | L2 | `sapphire_strings` | Cooked localized string tables |
 | L2 | `sapphire_loc` | Evaluates string tables: plurals and numbers through ICU4X, the live language switch |
 | L3 | `sapphire_render` | The renderer: anime character shading, environment, shadows, post, the frame graph, quality tiers |
 | L3 | `sapphire_tod` | Time of day's keys, timelines and how they blend into the look |
 | L3 | `sapphire_body_pose` | CPU pose evaluation (sampling, blending, IK) shared by simulation and presentation |
-| L3 | `sapphire_anim` | Presentation animation: jobs and secondary motion |
-| L3 | `sapphire_physics` | The collision world on `parry3d`: kinematic bodies, move-and-collide, queries |
+| L3 | `sapphire_anim` | Presentation animation: jobs, secondary motion, and what ragdolls are made from |
+| L3 | `sapphire_physics` | The collision world, its statics in Jolt: kinematic bodies, move-and-collide, queries. And jointed figures, each in a Jolt world of its own |
 | L3 | `sapphire_nav` | Path search over a navmesh inside the fixed step |
 | L3 | `sapphire_input` | Action mapping (contexts, triggers, modifiers) |
 | L3 | `sapphire_audio` | Cue playback and clock-aware mixing on `kira` |
 | L3 | `sapphire_vfx` | Effects documents and CPU simulation (sparks, trails, dust) |
 | L3 | `sapphire_ui` | The retained UI tree, touch zones, the HUD's quads |
 | L3 | `sapphire_text` | Fonts, shaping, the glyph atlas |
+| L4 | `sapphire_ragdoll` | Ragdolls: death falls and powered reactions, on the physics crate's solver (presentation, outside the checksum) |
 | L4 | `sapphire_world` | Time of day at runtime, light rigs, screen effects, zone streaming |
 | L4 | `sapphire_simulation` | The headless simulation: moves, controller, hits, brains, party, checksums |
 | L4 | `sapphire_gameplay` | The simulation re-exported, with the project's arena, named scenarios and replays |
@@ -105,7 +108,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L6 | `game_combat` | A fight's app side: arena, camera, enemies, cues, live tuning |
 | L6 | `game_ui` | The game's HUD, menus, settings and dialogue panel |
 | L6 | `game_flow` | The game's flow: boot, title, runs, beats, saves, updates |
-| app | `game_app` | The game's binary (features `dev`, `playtest`) |
+| app | `game_app` | The game's binary (features `dev`, `playtest`, `crash-capture`) |
 | app | `sapphire_sandbox` | The engine test bed (features `dev`, `tracy`) |
 | dev-only | `sapphire_debug` | The egui development overlay |
 | dev-only | `sapphire_hot_reload`, `sapphire_watch` | Desktop hot reload and the file watcher under it |
@@ -169,13 +172,18 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | Rule | Enforced by |
 |---|---|
 | Crates depend only on lower layers and listed same-layer edges; nothing depends on a tool; every crate and feature is placed (R1, R8) | `cargo xtask check-layers` reading `xtask/layers.toml` (Lint job) |
+| Crates that each solve one thing (`[solvers]`) never reach each other, by any path, build dependencies included, `[allow]` or not ([ADR 0006](docs/adr/0006-how-subsystems-join.md)) | `check-layers`, which prints the path |
+| A crate that names 12 or more workspace crates itself has them listed in `[names]`, each one and no other | `check-layers`; to add one, say why in the change. Any crate may have a list. Give it one at 10 |
+| `scene.rs`, `content.rs` and `renderer.rs` stay under a ceiling of lines (`[lines]`), counted without their tests | `check-layers`; what a feature does goes in a module of its own |
 | The simulation's crates (`[simulation]`) never link SDL, wgpu, render, world, anim, input or platform, so replays run with no window or GPU | `check-layers`; each simulation crate carries the same `clippy.toml` |
 | Determinism in the simulation: no OS math, no `HashMap`/`RandomState`, `sapphire_math::det` for transcendentals, actors in ID order | the simulation crates' `clippy.toml` bans; replays on three OSes |
+| No fused multiply-add in the simulation's linked code but what `xtask/fused.toml` lists: AArch64 has one and x86-64's baseline doesn't. What to do when it's refused is in that file's header | `cargo xtask check-fused --runners` (Replays job, Linux and macOS); `cargo xtask package` for the game |
 | The OS clock is read only in `sapphire_time` and `sapphire_platform` (R2) | `clippy.toml` `disallowed-methods` on `Instant::now`, `SystemTime::now` |
 | `#[cfg(target_os)]` only in `sapphire_platform`, `sapphire_crash` and `sapphire_rhi`'s backend selection (R7) | Review ([conventions.md](docs/conventions.md)) |
 | The renderer sees only resolved plain values in `FramePacket` (R4) | `check-layers`: the renderer has no edge to gameplay, world or time of day |
 | The pipeline never links render, world, physics or a mixer | `check-layers` `[cooker]`; the cooker's own `clippy.toml` bans `std` transcendentals |
 | Tool-only crates (gltf, image, meshopt...) and dev-only ones (egui, notify) stay out of shipped trees | `check-layers` |
+| Shaders: one exit where pixels differ, no new `override`, no new storage texture on phones, every device's workgroup, varying and bind group limits, `f16` only in half builds, no folded half `fma` | `sapphire_render`'s `shaders::rules` tests; `cargo xtask check-wgsl` and `check-wgsl-const` run them alone; `rules_m6.txt` beside them lists what M6 left and only shrinks |
 | No heap allocation inside the fixed step (R6, gate 4) | `cargo xtask replay` with a counting allocator |
 | Replays reach their per-architecture checksums | CI's Replays job on Linux, Windows (x86-64, one file) and macOS (aarch64) |
 | Golden images within FLIP gates on Metal, lavapipe and WARP | CI's Golden images jobs; `cargo xtask golden` |
@@ -190,6 +198,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | No private emails, home paths or secrets in tracked files, commits or tags | `.github/scripts/privacy_guard.py` (Privacy workflow, hooks); [docs/privacy.md](docs/privacy.md) |
 | Third-party content keeps its provenance and bytes | [content/third_party/README.md](content/third_party/README.md), m1-plan §3, `.gitattributes` `-text`; fonts' sidecars must name a license or the cook fails |
 | The generated script API matches `api.toml` | xtask's `whats_checked_in_is_what_the_table_makes` test |
+| The version of a format the M6 contract lists (the 42 cooked kinds, and the 18 others of [m7-handoff.md](docs/m7-handoff.md#versions)'s table) is M6's, or one M7 reserved and marked as written; a new asset kind is a reserved one | `cargo --locked xtask --locked verify-m6-handoff --tag v0.3.0` reading `xtask/m6_0_3_0_contract.lock` (Test job, Linux) |
 | Every golden PNG is a row in `tests/golden/scenes.ron`, named by family rules | `sapphire_testkit`'s scenes tests |
 | Every game string exists in English and Japanese, within the fonts' character set | `cargo test -p game_ui --test strings` |
 | No pipeline builds on the frame's thread after boot; every setting's pipelines are declared | `game_app`'s `zero_hitches` and `declares_every_setting` (App tests) |
@@ -209,7 +218,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | Ship a patch | [how-to-add.md "A patch"](docs/how-to-add.md#a-patch) |
 | Change a platform's packaging | `platform/`, `xtask/src/platforms/`, [spec §7.4](docs/engine-spec.md#74-xtask-commands); `packages.yml` runs on PRs touching those |
 | A store's checklist | [docs/store/](docs/store/) (Apple, Google Play, Steam, privacy policy) |
-| Add a crate | Place it in `xtask/layers.toml`; `license.workspace = true`, `[lints] workspace = true`, a `//!` doc; dependencies only in the root `[workspace.dependencies]` |
+| Add a crate | Place it in `xtask/layers.toml`, and in `[solvers]` if it solves one thing from plain data; `license.workspace = true`, `[lints] workspace = true`, a `//!` doc; dependencies only in the root `[workspace.dependencies]` |
 | Run a playtest | [docs/playtest.md](docs/playtest.md) |
 
 ## Gotchas

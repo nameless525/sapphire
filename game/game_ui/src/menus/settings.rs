@@ -1,4 +1,4 @@
-//! What the player has chosen (M3 U7, M4 A1): [`PlayerSettings`], which the app keeps in `settings.ron`
+//! What the player has chosen (M3 U7, M4 A1): [`PlayerSettings`], which the app keeps in `m7/settings.ron`
 //! (`sapphire_save::SettingsFile`), and what a press of a setting's row steps it to.
 //!
 //! Version 2 (M4 A1) adds the accessibility settings spec §6.8 and m4-plan §3 list. Each is stored, shown,

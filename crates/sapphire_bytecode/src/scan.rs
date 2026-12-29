@@ -141,6 +141,10 @@ fn refused_builtin(id: u8) -> Option<&'static str> {
     })
 }
 
+/// Which rules these are, which what's baked into a build records. Raise it when a chunk that passed may now
+/// be refused, or the other way round, and bake again.
+pub const SCAN_VERSION: u32 = 1;
+
 /// The longest string a chunk may spell, which is the longest a VM can hold: see [`Findings::concats`].
 pub const MAX_STRING: usize = 1024;
 

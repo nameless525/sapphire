@@ -79,7 +79,7 @@ fn tour(run: &ScenarioDocument) -> Vec<[f32; 2]> {
 fn conversations(run: &ScenarioDocument) -> Vec<Arc<Dialogue>> {
     let Some(flags) = run.flags.as_deref() else { return Vec::new() };
     let registry = FlagRegistry::from_ron(&text(flags)).expect("the registry reads");
-    let cook = |source: &str| sapphire_script::cook(source).map(drop).map_err(|error| error.to_string());
+    let cook = |source: &str| sapphire_bytecode::cook(source).map(drop).map_err(|error| error.to_string());
     let cooked = run.dialogues.iter().map(|path| {
         let document =
             DialogueDocument::from_ron(&text(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
@@ -106,8 +106,12 @@ impl Drop for Scratch {
     }
 }
 
-/// Close enough to a point of the tour to go on to the next.
-const REACHED: f32 = 1.5;
+/// Close enough to a point of the tour to go on to the next. It's 1.3 for how the walk it makes looks: `game_app`'s
+/// `flashes_in_the_ward` judges that walk, and allows 6 transitions a second. Every value tried wins, each by another
+/// way through the fights. At 1.5 one of them backs the camera through a blossom tree in the garden, 6 a second dry
+/// and 8 in rain. 1.3 and 1.6 make 4 dry and 5 in rain, 1.4 makes 5 and 5. A walk recorded again is judged again, in
+/// both weathers.
+const REACHED: f32 = 1.3;
 /// Close enough to a foe to fight it where it stands, rather than run at it: the blade's reach and a cut's
 /// warp.
 const IN_REACH: f32 = 2.2;

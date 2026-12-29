@@ -44,8 +44,8 @@ use wgpu::{TextureFormat, TextureUsages};
 /// and on the iOS Simulator.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MetalFxSupport {
-    /// The temporal scaler, with the reactive mask the renderer needs (macOS 14.4 and iOS 17.4, above the
-    /// engine's floors of 14.0 and 17.0; asked of the descriptor with `respondsToSelector:`).
+    /// The temporal scaler, with the reactive mask the renderer needs (macOS 14.4, above the engine's floor
+    /// of 14.0, and iOS 17.4; asked of the descriptor with `respondsToSelector:`).
     pub temporal: bool,
     /// The spatial scaler (M6 W17b's spike).
     pub spatial: bool,

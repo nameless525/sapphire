@@ -2,7 +2,7 @@
 // the avenue's start at z 60 it runs north up the avenue, crossing into the plaza's volume at z 27, which brings
 // the twelve, and stops short of their front row. Then rounds of the string and a dodge, with a swap every 200
 // ticks, so each kind takes the field in turn and the twelve's blows are shared, to a fixed end before any falls:
-// against the Ember Lancers its first member falls at about tick 1,800 and the whole party by about 2,500.
+// against the Ember Lancers its first member falls at about tick 1,950 and the whole party by about 2,450.
 (
     type: "sapphire::gameplay::InputsDocument",
     version: 1,

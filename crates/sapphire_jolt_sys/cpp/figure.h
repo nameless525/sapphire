@@ -1,0 +1,117 @@
+// A figure: up to 32 bodies held together by joints, in a world of its own, which is what a ragdoll is. Part of the C
+// ABI (bridge.h), with the same rules. src/figure.rs declares the same types and functions in Rust.
+//
+// A world made by sj_world_create holds one figure and the ground it falls on, and room for both is made once: after
+// sj_figure_create nothing here touches the heap. Positions are floats, so keep the figure within some metres of the
+// world's origin.
+#pragma once
+
+#include "bridge.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SJ_MAX_PARTS 32u
+#define SJ_MAX_PIECES 128u
+
+// One rigid body, its centre of mass at its shape's middle.
+typedef struct SjPart
+{
+    float size[3];    // as SjBodyDesc::size, each from 0.1 mm to 100 m, but a capsule's half height may be less, to 0
+    uint32_t shape;   // SJ_BOX...
+    float mass;       // kg, above 0
+    float inertia[3]; // kg m² about the part's own axes, each above 0 and together over 1e-6
+} SjPart;
+
+enum { SJ_CONE = 0, SJ_HINGE = 1 };
+
+// Holds two parts together at a point. Anchors, axes and references are in each part's own space. An axis and its
+// reference are unit vectors at right angles.
+typedef struct SjJoint
+{
+    uint32_t parent;
+    uint32_t child;
+    uint32_t kind; // SJ_CONE...
+    float anchor[2][3]; // the parent's, then the child's
+    float axis[2][3];
+    float reference[2][3];
+    // Radians, within ±π.
+    //   cone:  how far the child's axis may swing from the parent's, and its least and greatest turn about it
+    //   hinge: the least and greatest turn about the axis, and 0
+    float limit[3];
+} SjJoint;
+
+typedef struct SjFigure
+{
+    const SjPart *parts;
+    const SjJoint *joints;
+    uint32_t part_count;  // 1 to SJ_MAX_PARTS
+    uint32_t joint_count; // less than SJ_MAX_PARTS
+    float friction;       // at least 0
+    float restitution;    // 0 to 1
+    float overlap;        // metres two shapes may stay inside each other, at least 0
+    float max_speed;      // m/s, above 0 and at most 500
+    float max_spin;       // rad/s, above 0 and at most 15π
+} SjFigure;
+
+typedef struct SjPartState
+{
+    float position[3]; // metres, each at most 10,000 either way
+    float rotation[4]; // x, y, z, w: a unit quaternion, its squared length within 1e-3 of 1
+    float linear[3];   // m/s, taken as the figure's max_speed if it's more
+    float angular[3];  // rad/s, and its max_spin
+} SjPartState;
+
+enum { SJ_PLANE = 3, SJ_TRIANGLE = 4 };
+
+// A piece of the ground, in the world's space. Its values, by its shape:
+//   box:      middle, rotation (x, y, z, w), half extents
+//   sphere:   middle, radius
+//   capsule:  both ends of its segment, radius
+//   plane:    unit normal, offset: solid where normal · p < offset
+//   triangle: its corners, counter-clockwise seen from its solid side's outside. A part whose middle is behind it is lifted out
+//             in front, if no triangle is nearer, it's over this one and no more than its inner radius and 5 cm behind;
+//             deeper, it's let by.
+typedef struct SjPiece
+{
+    uint32_t shape; // SJ_BOX...
+    float values[10];
+} SjPiece;
+
+typedef struct SjFigureStep
+{
+    float seconds;            // 1e-7 to 0.1
+    float gravity[3];         // m/s²
+    uint32_t velocity_passes; // 2 to 32
+    uint32_t position_passes; // 0 to 32
+    uint32_t hold;            // 1: the first part goes to `place` in this step, whatever pushes it. 0: it falls
+    SjPlace place;
+} SjFigureStep;
+
+typedef struct SjFigureReport
+{
+    uint32_t touching;      // the parts that touch the ground, a bit each
+    uint32_t contacts;      // pairs of surfaces the solver took, the figure's own among them
+    uint32_t overflow;      // as SjStepReport::overflow
+    uint32_t reserved;
+    uint64_t temp_peak;     // as SjStepReport's
+    uint64_t temp_capacity;
+} SjFigureReport;
+
+// Puts a figure in a world that has none and no bodies, with room for its parts and one more, the ground. No other body
+// goes in after it.
+// The figure stands as in `rest` until it's started. Two parts never meet if a joint holds them together, or if they overlap as they stand in `rest`.
+SjStatus sj_figure_create(uint64_t world, const SjFigure *figure, const SjPartState *rest) noexcept;
+// Starts it afresh from `states`, and nothing it did before changes what it does next. `figure` has the parts and joints
+// it was made with, though perhaps of other sizes.
+SjStatus sj_figure_start(uint64_t world, const SjFigure *figure, const SjPartState *states) noexcept;
+// The ground, in place of what it was. At most SJ_MAX_PIECES.
+SjStatus sj_figure_ground(uint64_t world, const SjPiece *pieces, uint32_t count) noexcept;
+// Moves the figure on. `states` holds each part's velocity to begin with, though a held part's isn't read, and gets how
+// each part stands and moves after it. SJ_STEP_OVERFLOW as in sj_world_step, with everything written.
+SjStatus sj_figure_step(uint64_t world, const SjFigureStep *step, SjPartState *states, SjFigureReport *out) noexcept;
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,113 @@
+diff --git a/Jolt/Physics/Vehicle/VehicleCollisionTester.cpp b/Jolt/Physics/Vehicle/VehicleCollisionTester.cpp
+index f126e92..a87aa76 100644
+--- a/Jolt/Physics/Vehicle/VehicleCollisionTester.cpp
++++ b/Jolt/Physics/Vehicle/VehicleCollisionTester.cpp
+@@ -16,6 +16,18 @@
+ 
+ JPH_NAMESPACE_BEGIN
+ 
++// Of two hits at the same fraction the lower (body, sub-shape) wins, so the order in which the broadphase reports the
++// bodies does not reach the wheel. A collector keeps the best fraction itself. The casts leave this much room in the early
++// out fraction, because a hit at the same fraction must still arrive. The ray is short and does not narrow it at all.
++static constexpr float cEqualHitRoom = 1.0e-4f;
++
++static bool sIsBetterHit(float inFraction, const BodyID &inBodyID, const SubShapeID &inSubShapeID, float inBestFraction, const Body *inBestBody, const SubShapeID &inBestSubShapeID)
++{
++	if (inFraction != inBestFraction || inBestBody == nullptr)
++		return inFraction < inBestFraction;
++	return inBodyID < inBestBody->GetID() || (inBodyID == inBestBody->GetID() && inSubShapeID.GetValue() < inBestSubShapeID.GetValue());
++}
++
+ bool VehicleCollisionTesterRay::Collide(PhysicsSystem &inPhysicsSystem, const VehicleConstraint &inVehicleConstraint, uint inWheelIndex, RVec3Arg inOrigin, Vec3Arg inDirection, const BodyID &inVehicleBodyID, Body *&outBody, SubShapeID &outSubShapeID, RVec3 &outContactPosition, Vec3 &outContactNormal, float &outSuspensionLength) const
+ {
+ 	const DefaultBroadPhaseLayerFilter default_broadphase_layer_filter = inPhysicsSystem.GetDefaultBroadPhaseLayerFilter(mObjectLayer);
+@@ -46,7 +58,7 @@ bool VehicleCollisionTesterRay::Collide(PhysicsSystem &inPhysicsSystem, const Ve
+ 		virtual void		AddHit(const RayCastResult &inResult) override
+ 		{
+ 			// Test if this collision is closer than the previous one
+-			if (inResult.mFraction < GetEarlyOutFraction())
++			if (sIsBetterHit(inResult.mFraction, inResult.mBodyID, inResult.mSubShapeID2, mBestFraction, mBody, mSubShapeID2))
+ 			{
+ 				// Lock the body
+ 				BodyLockRead lock(mPhysicsSystem.GetBodyLockInterfaceNoLock(), inResult.mBodyID);
+@@ -61,8 +73,7 @@ bool VehicleCollisionTesterRay::Collide(PhysicsSystem &inPhysicsSystem, const Ve
+ 				Vec3 normal = body->GetWorldSpaceSurfaceNormal(inResult.mSubShapeID2, contact_pos);
+ 				if (normal.Dot(mUpDirection) > mCosMaxSlopeAngle)
+ 				{
+-					// Update early out fraction to this hit
+-					UpdateEarlyOutFraction(inResult.mFraction);
++					mBestFraction = inResult.mFraction;
+ 
+ 					// Get the contact properties
+ 					mBody = body;
+@@ -80,6 +91,7 @@ bool VehicleCollisionTesterRay::Collide(PhysicsSystem &inPhysicsSystem, const Ve
+ 		float				mCosMaxSlopeAngle;
+ 
+ 		// Resulting closest collision
++		float				mBestFraction = 1.0f + FLT_EPSILON;
+ 		const Body *		mBody = nullptr;
+ 		SubShapeID			mSubShapeID2;
+ 		RVec3				mContactPosition;
+@@ -97,7 +109,7 @@ bool VehicleCollisionTesterRay::Collide(PhysicsSystem &inPhysicsSystem, const Ve
+ 	outSubShapeID = collector.mSubShapeID2;
+ 	outContactPosition = collector.mContactPosition;
+ 	outContactNormal = collector.mContactNormal;
+-	outSuspensionLength = max(0.0f, ray_length * collector.GetEarlyOutFraction() - wheel_radius);
++	outSuspensionLength = max(0.0f, ray_length * collector.mBestFraction - wheel_radius);
+ 
+ 	return true;
+ }
+@@ -160,7 +172,7 @@ bool VehicleCollisionTesterCastSphere::Collide(PhysicsSystem &inPhysicsSystem, c
+ 		{
+ 			// Test if this collision is closer/deeper than the previous one
+ 			float early_out = inResult.GetEarlyOutFraction();
+-			if (early_out < GetEarlyOutFraction())
++			if (sIsBetterHit(early_out, inResult.mBodyID2, inResult.mSubShapeID2, mBestFraction, mBody, mSubShapeID2))
+ 			{
+ 				// Lock the body
+ 				BodyLockRead lock(mPhysicsSystem.GetBodyLockInterfaceNoLock(), inResult.mBodyID2);
+@@ -175,7 +187,8 @@ bool VehicleCollisionTesterCastSphere::Collide(PhysicsSystem &inPhysicsSystem, c
+ 				if (normal.Dot(mUpDirection) > mCosMaxSlopeAngle)
+ 				{
+ 					// Update early out fraction to this hit
+-					UpdateEarlyOutFraction(early_out);
++					mBestFraction = early_out;
++					ResetEarlyOutFraction(min(GetEarlyOutFraction(), mBestFraction + cEqualHitRoom));
+ 
+ 					// Get the contact properties
+ 					mBody = body;
+@@ -194,6 +207,7 @@ bool VehicleCollisionTesterCastSphere::Collide(PhysicsSystem &inPhysicsSystem, c
+ 		float				mCosMaxSlopeAngle;
+ 
+ 		// Resulting closest collision
++		float				mBestFraction = 1.0f + FLT_EPSILON;
+ 		const Body *		mBody = nullptr;
+ 		SubShapeID			mSubShapeID2;
+ 		RVec3				mContactPosition;
+@@ -280,7 +294,7 @@ bool VehicleCollisionTesterCastCylinder::Collide(PhysicsSystem &inPhysicsSystem,
+ 		{
+ 			// Test if this collision is closer/deeper than the previous one
+ 			float early_out = inResult.GetEarlyOutFraction();
+-			if (early_out < GetEarlyOutFraction())
++			if (sIsBetterHit(early_out, inResult.mBodyID2, inResult.mSubShapeID2, mBestFraction, mBody, mSubShapeID2))
+ 			{
+ 				// Lock the body
+ 				BodyLockRead lock(mPhysicsSystem.GetBodyLockInterfaceNoLock(), inResult.mBodyID2);
+@@ -291,7 +305,8 @@ bool VehicleCollisionTesterCastCylinder::Collide(PhysicsSystem &inPhysicsSystem,
+ 					return;
+ 
+ 				// Update early out fraction to this hit
+-				UpdateEarlyOutFraction(early_out);
++				mBestFraction = early_out;
++				ResetEarlyOutFraction(min(GetEarlyOutFraction(), mBestFraction + cEqualHitRoom));
+ 
+ 				// Get the contact properties
+ 				mBody = body;
+@@ -307,6 +322,7 @@ bool VehicleCollisionTesterCastCylinder::Collide(PhysicsSystem &inPhysicsSystem,
+ 		const RShapeCast &	mShapeCast;
+ 
+ 		// Resulting closest collision
++		float				mBestFraction = 1.0f + FLT_EPSILON;
+ 		const Body *		mBody = nullptr;
+ 		SubShapeID			mSubShapeID2;
+ 		RVec3				mContactPosition;

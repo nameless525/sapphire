@@ -1,7 +1,7 @@
 //! What a dialogue costs between steps: `cargo run --release -p sapphire_script --example dialogue_bench`.
 //!
-//! On `dialogue-flag`'s fight, the Lantern Ward guide's dialogue: its conditions bound (compiled from the
-//! source its cook kept, then loaded), a condition asked of the VM on a read-only frame, an effect applied,
+//! On `dialogue-flag`'s fight, the Lantern Ward guide's dialogue: its conditions bound (the bytes baked for
+//! them found by the source its cook kept, scanned and loaded), an edit's bound (compiled first), a condition asked of the VM on a read-only frame, an effect applied,
 //! and a panel's view of a line.
 
 #![allow(clippy::print_stdout, reason = "a bench's output is what it's for")]
@@ -15,7 +15,7 @@ use sapphire_script::{ask, host_of};
 use sapphire_time::Stopwatch;
 
 const ROUNDS: usize = 20_000;
-/// Bindings, each a compile and a load: fewer, since each costs more and a game binds once a dialogue.
+/// Bindings, each a load and an edit's a compile too: fewer, since each costs more and a game binds once a dialogue.
 const BINDS: usize = 500;
 
 fn summary(what: &str, mut times: Vec<Duration>) {
@@ -45,11 +45,15 @@ fn main() {
     let scenario = find_scenario(&SCRIPTED, "dialogue-flag").expect("listed");
     let mut recording = Recording::new(scenario, scenario.config).expect("starts");
     let dialogue = ward_guide();
-    let mut binds = Vec::with_capacity(BINDS);
-    for _ in 0..BINDS {
+    // The same conditions from a source no build holds.
+    let mut edited = dialogue.clone();
+    edited.presentation.source.push('\n');
+    let (mut binds, mut edits) = (Vec::with_capacity(BINDS), Vec::with_capacity(BINDS));
+    for round in 0..2 * BINDS {
+        let (dialogue, times) = if round < BINDS { (&dialogue, &mut binds) } else { (&edited, &mut edits) };
         let stopwatch = Stopwatch::start();
-        let set = host_of(recording.simulation()).bind_conditions(&dialogue, "=ward_guide").expect("binds");
-        binds.push(stopwatch.elapsed());
+        let set = host_of(recording.simulation()).bind_conditions(dialogue, "=ward_guide").expect("binds");
+        times.push(stopwatch.elapsed());
         drop(set);
         // A bind's functions stay in the VM until collected, as a game's would between steps: collect them
         // all here, outside what's timed, so a run of binds doesn't fill the VM's memory.
@@ -98,7 +102,8 @@ fn main() {
         views.push(stopwatch.elapsed());
     }
 
-    summary("the guide's conditions bound (compiled, scanned and loaded)", binds);
+    summary("the guide's conditions bound (found baked, scanned and loaded)", binds);
+    summary("an edit of them bound (compiled, scanned and loaded)", edits);
     summary("the guide's conditions compiled and scanned alone", compiles);
     summary("arena-scripted's chunk compiled and scanned, for scale", scripts);
     summary("a condition asked", asks);

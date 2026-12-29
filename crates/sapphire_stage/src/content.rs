@@ -4971,7 +4971,7 @@ impl Content {
 
     /// Loads the cooked dialogue `id` until it's resident, and hands it back to be walked: it holds nothing of
     /// the server's from then on. The server checked it as it loaded ([`Dialogue::read`]), and nothing in it
-    /// is run as it stands: its conditions are source, which whoever asks them compiles (M3 Q2b).
+    /// is run: its conditions are source, whose digest finds the bytecode the game was built with (M7 ED12).
     pub fn load_dialogue(
         &mut self,
         id: AssetId,

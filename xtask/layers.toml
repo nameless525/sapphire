@@ -337,11 +337,13 @@ crates = ["gltf", "image", "ctt-astcenc", "ctt-bc7enc-rdo", "ctt-intel-texture-c
 # other than through a dev-only crate would link it into builds without `dev`.
 [dev_only_dependencies]
 crates = ["egui", "egui-wgpu", "notify"]
-# `crate/feature`s no app turns on without `dev`: Luau's compiler. A game runs what `content/baked` holds, and
-# takes no script's text (M7 ED12).
-features = ["mlua-sys/luau-compiler", "sapphire_bytecode/compile", "sapphire_script/compile"]
+# `crate/feature`s no app turns on without `dev`: Luau's compiler, since a game runs what `content/baked` holds and
+# takes no script's text (M7 ED12), and its code generator, since no phone's app may make code (M7 ED14). A desktop
+# build that takes the generator (M7 D35) needs a list here by platform first.
+features = ["mlua-sys/luau-codegen", "mlua-sys/luau-compiler", "sapphire_bytecode/compile", "sapphire_script/compile"]
 
 # By app, crates its distribution builds (the store's and `playtest`) link on no platform, though a named feature
-# may bring them in. A crash in a store build is the operating system's to report (M7 ED13, D41).
+# may bring them in. A crash in a store build is the operating system's to report (M7 ED13, D41), and Android's apps
+# may not call io_uring (M7 ED14), which `cargo xtask check-shipped` looks for in what's linked.
 [distribution_without]
-game_app = ["sapphire_crash", "crash-handler", "crash-context", "minidumper", "minidump-writer", "minidump-common"]
+game_app = ["sapphire_crash", "crash-handler", "crash-context", "minidumper", "minidump-writer", "minidump-common", "io-uring"]

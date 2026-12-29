@@ -198,7 +198,8 @@ Commands:
       Read built artifacts (an executable, an .app or a package's folder, an APK or AAB, symbols),
       archives inside them included, and fail if one holds what no store build may: today the
       engine's own crash capture (crates, monitor, --crash, debug.sapphire.crash, the tombstone
-      importer, exit history). `package` checks what it makes this way. --must-leak is the
+      importer, exit history), and in a phone's build code made at run time, io_uring and a console's
+      SDK. `package` checks what it makes this way. --must-leak is the
       check's control: it passes only if every rule named refuses the artifacts.
   check-fused <executable or library> --symbols <its .sym, dSYM, unstripped ELF or PDB>
   check-fused --runners [--target-dir <dir>]

@@ -6,6 +6,8 @@
 //! symbols keep. `package` runs it on what a store gets and on the symbols of that link, where even a function whose
 //! strings were optimized away still has its name.
 //!
+//! Some rules hold a phone's build alone ([`PHONES`]). What was made for a phone says so itself, in its headers.
+//!
 //! A gate that has never refused anything proves nothing, so each mark has a crafted artifact that leaks it alone in
 //! the tests here, and `--must-leak <rules>` turns the check round for a real one: it passes only if every rule
 //! named refuses the artifact, which CI asks of a QA build.
@@ -79,6 +81,60 @@ pub const CRASH_CAPTURE: &[Rule] = &[
         managed: EXIT_HISTORY,
     },
 ];
+
+/// What no phone's app holds, in Java's code or in native code or its symbols (M7 ED14). A desktop's may: Luau's code
+/// generator is planned there. Memory asked for by flag alone (`MAP_JIT`) and a system call made by number leave no name,
+/// so these look for who asks. Code just made has to be told to the processor: on an Apple phone that's a call of
+/// `sys_icache_invalidate`, and on Android of `__clear_cache`, which only the symbols name. Luau's generator, linked for
+/// both and stripped, still has its classes' names.
+const PHONES: &[Rule] = &[
+    Rule {
+        name: "code-generation",
+        what: "makes machine code as it runs, which no phone's app may",
+        native: &[
+            // Luau's generator, linked and stripped: its classes, which their type information names, and its settings.
+            "4Luau7CodeGen",
+            "CodegenHeuristics",
+            // The same as symbols write it.
+            "Luau::CodeGen",
+            "luau_codegen_",
+            // What any generator calls, and Apple's two entitlements.
+            "sys_icache_invalidate",
+            "__clear_cache",
+            "pthread_jit_write_",
+            "com.apple.security.cs.allow-jit",
+            "com.apple.security.cs.allow-unsigned-executable-memory",
+        ],
+        managed: &[],
+    },
+    Rule {
+        name: "io-uring",
+        what: "has io_uring, which Android's apps may not call",
+        native: &["io_uring", "io-uring", "liburing"],
+        managed: &["io_uring", "liburing"],
+    },
+    Rule {
+        name: "console",
+        what: "was built for a console, or with a console's SDK",
+        // rustc's own console targets, and what SDL calls in Microsoft's. SDL names controllers by their makers in every
+        // build, so a maker's name is no mark.
+        native: &[
+            "nintendo-switch",
+            "nintendo-3ds",
+            "sony-vita",
+            "sony-psp",
+            "sony-psx",
+            "xgameruntime",
+            "XGameRuntime",
+            "XTaskQueueCreate",
+        ],
+        managed: &[],
+    },
+];
+
+fn rules() -> impl Iterator<Item = &'static Rule> {
+    CRASH_CAPTURE.iter().chain(PHONES)
+}
 
 const EXIT_HISTORY: &[&str] = &[
     "getHistoricalProcessExitReasons",
@@ -183,6 +239,41 @@ fn runs(bytes: &[u8]) -> bool {
     !bytes.starts_with(b"Microsoft C/C++ MSF 7.00")
 }
 
+/// Whether native code was linked for a phone: for Android, whose NDK puts a note in all it links, or for iOS or its
+/// simulator, which a Mach-O's header says.
+fn is_phones(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"\x7fELF") {
+        // The note's kind, 1, and its owner.
+        return memmem::find(bytes, b"\x01\0\0\0Android\0").is_some();
+    }
+    let word = |at: usize| Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+    if bytes.starts_with(b"\xca\xfe\xba\xbe") {
+        let word = |at: usize| word(at).map(|word| u32::from_be_bytes(word.to_le_bytes()) as usize);
+        // Each architecture's row has where its own file is and how long that is third and fourth.
+        return (0..word(4).unwrap_or(0).min(45)).any(|arch| {
+            let row = 8 + arch * 20;
+            let (Some(at), Some(size)) = (word(row + 8), word(row + 12)) else { return false };
+            at > 0 && bytes.get(at..at.saturating_add(size)).is_some_and(is_phones)
+        });
+    }
+    if !bytes.starts_with(b"\xcf\xfa\xed\xfe") {
+        return false;
+    }
+    // The load commands follow a header of 32 bytes, each its kind, its size and the rest.
+    const BUILD_VERSION: u32 = 0x32;
+    const VERSION_MIN_IPHONEOS: u32 = 0x25;
+    const MACOS: u32 = 1;
+    let mut at = 32;
+    for _ in 0..word(16).unwrap_or(0) {
+        let (Some(kind), Some(size)) = (word(at), word(at + 4)) else { return false };
+        if kind == VERSION_MIN_IPHONEOS || kind == BUILD_VERSION && word(at + 8) != Some(MACOS) {
+            return true;
+        }
+        at += size as usize;
+    }
+    false
+}
+
 /// A rule's mark, and where it was.
 #[derive(Debug, PartialEq, Eq)]
 struct Leak {
@@ -199,6 +290,8 @@ struct Reading {
     leaks: Vec<Leak>,
     native: usize,
     managed: usize,
+    /// Whether anything in it was made for a phone.
+    phones: bool,
     code: Vec<Code>,
 }
 
@@ -268,11 +361,14 @@ impl Reading {
             }
             Content::Managed => {
                 self.managed += 1;
+                // Nothing else here runs Java's.
+                self.phones = true;
                 self.look(shown, |rule| find(&bytes, rule.managed));
                 Ok(())
             }
             content => {
                 self.native += usize::from(content == Content::Native);
+                self.phones |= content == Content::Native && is_phones(&bytes);
                 if content == Content::Native && runs(&bytes) {
                     self.code.push(Code { file: shown.to_owned(), hash: hash(&bytes) });
                 }
@@ -295,7 +391,7 @@ impl Reading {
     }
 
     fn look(&mut self, file: &str, marked: impl Fn(&Rule) -> Option<&'static str>) {
-        self.leaks.extend(CRASH_CAPTURE.iter().filter_map(|rule| {
+        self.leaks.extend(rules().filter_map(|rule| {
             let mark = marked(rule)?;
             Some(Leak { rule: rule.name, what: rule.what, mark, file: file.to_owned() })
         }));
@@ -329,22 +425,25 @@ impl Drop for Unpacked {
     }
 }
 
-/// Every leak in `artifacts`, and each one's code.
+/// Every leak in `artifacts`, which are one build's: a phone's rules hold all of it, its symbols included, if any file in
+/// it was made for one. And each one's code.
 fn read_all(artifacts: &[&Path]) -> anyhow::Result<(Vec<Leak>, Vec<Vec<Code>>)> {
     let mut leaks = Vec::new();
     let mut code = Vec::new();
+    let mut phones = false;
     for artifact in artifacts {
         let reading = Reading::of(artifact)?;
         eprintln!(
-            "read {}: {} native and {} DEX or class files, {} leaks",
+            "read {}: {} native and {} DEX or class files",
             artifact.display(),
             reading.native,
-            reading.managed,
-            reading.leaks.len()
+            reading.managed
         );
+        phones |= reading.phones;
         leaks.extend(reading.leaks);
         code.push(reading.code);
     }
+    leaks.retain(|leak| phones || PHONES.iter().all(|rule| rule.name != leak.rule));
     Ok((leaks, code))
 }
 
@@ -370,8 +469,8 @@ pub fn check_refused(artifacts: &[&Path], names: &[String]) -> anyhow::Result<()
         "a control names an artifact and the rules that refuse it"
     );
     for name in names {
-        if !CRASH_CAPTURE.iter().any(|rule| rule.name == name) {
-            let known: Vec<_> = CRASH_CAPTURE.iter().map(|rule| rule.name).collect();
+        if !rules().any(|rule| rule.name == name) {
+            let known: Vec<_> = rules().map(|rule| rule.name).collect();
             bail!("no rule `{name}`; the rules are: {}", known.join(", "));
         }
     }
@@ -392,6 +491,41 @@ mod tests {
 
     const ELF: &[u8] = b"\x7fELF\x02\x01\x01 a library \0";
     const DEX: &[u8] = b"dex\n039\0 classes \0";
+    /// One of Android's, by its note.
+    const ANDROID: &[u8] = b"\x7fELF\x02\x01\x01 a library \x08\0\0\0\x84\0\0\0\x01\0\0\0Android\0\x1f\0\0\0";
+
+    /// A Mach-O with a symbol table's command and the one that says what system it's for.
+    fn macho(platform: u32) -> Vec<u8> {
+        let words = [
+            0xfeed_facf_u32,
+            0x0100_000c,
+            0,
+            2,
+            2,
+            48,
+            0,
+            0,
+            0x2,
+            24,
+            0,
+            0,
+            0,
+            0,
+            0x32,
+            24,
+            platform,
+            0,
+            0,
+            0,
+        ];
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    /// A universal Mach-O of one architecture.
+    fn universal(file: &[u8]) -> Vec<u8> {
+        let words = [0xcafe_babe_u32, 1, 0x0100_000c, 0, 28, u32::try_from(file.len()).unwrap(), 0];
+        [&words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<u8>>(), file].concat()
+    }
 
     /// A folder of the test's own, removed afterwards.
     struct Dir(PathBuf);
@@ -438,10 +572,10 @@ mod tests {
         let app = dir.0.join("app");
         let clean = Reading::of(&app).unwrap();
         let code = vec![Code { file: "app/lib/libgame_app.so".into(), hash: hash(ELF) }];
-        assert_eq!(clean, Reading { leaks: Vec::new(), native: 1, managed: 1, code });
+        assert_eq!(clean, Reading { leaks: Vec::new(), native: 1, managed: 1, phones: true, code });
         check(&[&app]).unwrap();
 
-        for rule in CRASH_CAPTURE {
+        for rule in rules() {
             assert!(!rule.native.is_empty() || !rule.managed.is_empty(), "{} looks for nothing", rule.name);
             for (file, code, marks) in [(&library, ELF, rule.native), (&classes, DEX, rule.managed)] {
                 for mark in marks {
@@ -454,6 +588,48 @@ mod tests {
                 fs::write(file, code).unwrap();
             }
             assert_eq!(refusals(&app), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn a_phones_file_says_so() {
+        for phones in [ANDROID.to_vec(), macho(2), macho(7), universal(&macho(2))] {
+            assert!(is_phones(&phones), "{phones:?}");
+            for short in 0..phones.len() {
+                // Cut short anywhere, it's read to its end and no further.
+                is_phones(&phones[..short]);
+            }
+        }
+        for other in
+            [ELF.to_vec(), macho(1), universal(&macho(1)), b"MZ".to_vec(), b"\x7fELF Android\0".to_vec()]
+        {
+            assert!(!is_phones(&other), "{other:?}");
+        }
+    }
+
+    /// A phone's rules hold its symbols too, whose own files needn't say what they're for, and no desktop's build.
+    #[test]
+    fn a_phones_rules_hold_all_of_its_build_and_no_other() {
+        let dir = Dir::new("phones");
+        let symbols = dir.write("symbols/symbols.elf", ELF);
+        for rule in PHONES {
+            for mark in rule.native {
+                fs::write(&symbols, with(ELF, mark)).unwrap();
+                for (system, app) in [("ios", macho(2)), ("ios-sim", macho(7)), ("android", ANDROID.to_vec())]
+                {
+                    let app = dir.write(&format!("{system}/game_app"), &app);
+                    let error = check(&[&app, &symbols]).unwrap_err().to_string();
+                    assert!(
+                        error.contains(rule.name) && error.contains(rule.what),
+                        "{system}, {mark}: {error}"
+                    );
+                }
+                for (system, app) in [("macos", macho(1)), ("linux", ELF.to_vec())] {
+                    let app = dir.write(&format!("{system}/game_app"), &with(&app, mark));
+                    check(&[&app, &symbols]).unwrap();
+                    assert!(check_refused(&[&app], &[rule.name.to_owned()]).is_err(), "{system}, {mark}");
+                }
+            }
         }
     }
 
@@ -470,12 +646,19 @@ mod tests {
             elf[0x60..0x68].copy_from_slice(&held.to_le_bytes());
             elf
         };
-        let macho = |kind: u8| [&b"\xcf\xfa\xed\xfe"[..], &[0; 8], &[kind, 0, 0, 0]].concat();
-        for symbols in [elf(4, 8), elf(5, 0), macho(0xa), b"Microsoft C/C++ MSF 7.00\r\n".to_vec()] {
+        let dsym = [&macho(1)[..12], &[0xa, 0, 0, 0]].concat();
+        for symbols in [elf(4, 8), elf(5, 0), dsym, b"Microsoft C/C++ MSF 7.00\r\n".to_vec()] {
             assert_eq!(Content::of(&symbols), Content::Native);
             assert!(!runs(&symbols), "{symbols:x?}");
         }
-        for code in [elf(5, 8), elf(5, 8)[..0x50].to_vec(), macho(2), b"MZ".to_vec(), ELF.to_vec()] {
+        for code in [
+            elf(5, 8),
+            elf(5, 8)[..0x50].to_vec(),
+            macho(1),
+            universal(&macho(1)),
+            b"MZ".to_vec(),
+            ELF.to_vec(),
+        ] {
             assert!(runs(&code), "{code:x?}");
         }
     }

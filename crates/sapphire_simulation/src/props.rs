@@ -1,9 +1,11 @@
 //! Props (M7 D3b): crates and barrels that fall, stack, are pushed by characters and knocked by hits, as rigid bodies of
 //! the world the characters move in ([`sapphire_physics::rigid`]).
 //!
-//! They're added and removed between steps, like actors: [`Simulation::add_prop`](crate::Simulation::add_prop). They go
-//! with the zone they're in, as its statics do. A world has room for [`MAX_PROPS`](sapphire_zone::props::MAX_PROPS),
-//! which it's given with its first. Until then it has no solver, and goes on as if there were no such thing as a prop.
+//! A zone's document says where its own stand ([`sapphire_zone::props`]), and they go in as the zone is given: all of
+//! them, or the zone is refused. Others are added and removed between steps, like actors:
+//! [`Simulation::add_prop`](crate::Simulation::add_prop). They all go with the zone they're in, as its statics do. A
+//! world has room for [`MAX_PROPS`], which it's given with its first. Until then it has
+//! no solver, and goes on as if there were no such thing as a prop.
 //!
 //! A [`PropId`] says which prop, for as long as it's part of its zone, and never another. Where each was after the last
 //! two steps is in [`Simulation::props`](crate::Simulation::props), for drawing. The `props::table` module keeps both.
@@ -54,6 +56,7 @@
 //! simulation put back from a save in the middle of a run would need those as well to go on to the bit, and no simulation
 //! does that today: a save holds a place to start from.
 
+use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Quat, Vec3, det};
 use sapphire_moves::Knockback;
@@ -64,6 +67,7 @@ use sapphire_physics::{
 };
 use sapphire_time::SimDuration;
 use sapphire_zone::props::{FRICTION, MAX_PROPS};
+use sapphire_zone::{ArchivedZone, PropShape};
 
 use crate::controller::CharacterWorld;
 
@@ -137,6 +141,26 @@ impl PropDesc {
         };
         RigidDesc { shape, pose, groups, mass, friction, restitution, damping, spin_damping }
     }
+}
+
+/// What a cooked zone says of its props, in its own order, which is by ID.
+pub(crate) fn of_zone(zone: &ArchivedZone) -> impl ExactSizeIterator<Item = (Name, PropDesc)> + '_ {
+    zone.simulation.props.iter().map(|prop| {
+        let shape = match prop.shape() {
+            PropShape::Box { half_extents } => Shape::Box { half_extents: Vec3::from(half_extents) },
+            PropShape::Sphere { radius } => Shape::Sphere { radius },
+            PropShape::Capsule { half_height, radius } => Shape::Capsule { half_height, radius },
+        };
+        let position = Vec3::from(prop.position());
+        let desc = PropDesc {
+            pose: Pose::new(position, Quat::from_array(prop.rotation())),
+            light: prop.light,
+            friction: prop.friction.to_native(),
+            restitution: prop.restitution.to_native(),
+            ..PropDesc::new(shape, position, prop.mass.to_native())
+        };
+        (Name::from_u64(prop.id.to_native()), desc)
+    })
 }
 
 /// The room a world has for its props, among `actors` characters. A crate in a pile touches some ten others, and each

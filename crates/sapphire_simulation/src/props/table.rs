@@ -227,6 +227,27 @@ impl PropMaker {
         Ok(id)
     }
 
+    /// [`Self::add`], for all of a zone's: every one, or none if there's one that can't go in.
+    pub(crate) fn add_all(
+        &mut self,
+        zone: Option<ZoneId>,
+        (physics, props): (&mut PhysicsWorld, &mut Props),
+        adding: impl ExactSizeIterator<Item = (Name, PropDesc)>,
+    ) -> Result<(), PropError> {
+        Self::check_room(props, adding.len())?;
+        let first = self.made;
+        for (name, desc) in adding {
+            if let Err(refused) = self.add(zone, (&mut *physics, &mut *props), Some(name), &desc) {
+                for slot in 0..props.holders.len() as u32 {
+                    let added = props.holder(RigidId(slot)).filter(|id| id.generation >= first);
+                    added.map(|id| props.remove(physics, id));
+                }
+                return Err(refused);
+            }
+        }
+        Ok(())
+    }
+
     fn check_room(props: &Props, adding: usize) -> Result<(), PropError> {
         let held = props.held();
         if held + adding > MAX_PROPS {

@@ -62,7 +62,7 @@ use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveOutput, MoveRunner, WarpTarget};
 use crate::navigation::{SimNavigation, WalkPath};
 use crate::party::Party;
-use crate::props::Props;
+use crate::props::{self, PropMaker, Props};
 use crate::resolve::Fighter;
 use crate::timeline::TimelineRun;
 
@@ -689,17 +689,22 @@ impl ZoneGround {
         })
     }
 
-    /// Builds its triggers, encounters and checkpoints for `cast` from the bytes it kept, and lets those go:
-    /// what [`Simulation::add_zone`](crate::Simulation::add_zone) does as it shelves it.
+    /// Builds its triggers, encounters and checkpoints for `cast` from the bytes it kept, and its props, by `maker`,
+    /// and lets those bytes go: what [`Simulation::add_zone`](crate::Simulation::add_zone) does as it shelves it at
+    /// `id`.
     pub(crate) fn build_zone(
         &mut self,
         cast: ZoneCast<'_>,
         library: &MoveLibrary,
+        id: ZoneId,
+        maker: &mut PropMaker,
     ) -> Result<(), ZoneStartError> {
         let Some(((_, own), rest)) = self.cooked.split_first() else { return Ok(()) };
-        let built = SimZone::new(Zone::read(own)?, cast, library, |id| {
+        let own = Zone::read(own)?;
+        let built = SimZone::new(own, cast, library, |id| {
             rest.iter().find(|(held, _)| *held == id).map(|(_, bytes)| bytes.as_slice())
         })?;
+        maker.add_all(Some(id), (&mut self.physics, &mut self.props), props::of_zone(own))?;
         self.tables = built.tables();
         self.zone = Some(built);
         self.cooked = Vec::new();

@@ -1,6 +1,9 @@
 use sapphire_moves::MoveSetDocument;
 use sapphire_physics::{ColliderId, PhysicsWorld, StaticCollider, StaticShape, WorldError};
+use sapphire_serialize::AssetId;
+use sapphire_serialize::cooked::AlignedVec;
 use sapphire_time::ScaleSource;
+use sapphire_zone::{PropKind, Zone, ZoneDocument, ZoneGeometry};
 
 use super::*;
 use crate::actions::{ActorActions, Buttons, Stick, TickActions};
@@ -9,7 +12,9 @@ use crate::controller::{CharacterController, PhysicsWorldError, actor_body};
 use crate::fixtures::slice;
 use crate::resolve::{Fighter, counter_scale};
 use crate::zone::{ZoneEntry, ZoneGround};
-use crate::{ActorId, ActorSpawn, ControllerProfile, Faction, Place, SimConfig, Simulation};
+use crate::{
+    ActorId, ActorSpawn, ControllerProfile, Faction, Place, SimConfig, Simulation, ZoneCast, ZoneStartError,
+};
 
 const CONFIG: SimConfig = SimConfig {
     seed: 7,
@@ -853,16 +858,13 @@ fn a_shelved_zones_props_start_over_too() {
 /// One afloat pushes a heavy crate that stands on the bed.
 #[test]
 fn a_swimmer_pushes_a_crate() {
-    use sapphire_serialize::AssetId;
-    use sapphire_zone::{Zone, ZoneDocument, ZoneGeometry};
     let zone = r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
         grid:(cell_size:32.0),water:[(name:"pool",
         shape:Lake(outline:[(-20.0,-20.0),(20.0,-20.0),(20.0,20.0),(-20.0,20.0)],height:3.0))]))"#;
     let geometry = ZoneGeometry { reflections: Some(AssetId::from_bytes([7; 16])), ..Default::default() };
     let bytes = ZoneDocument::from_ron(zone).unwrap().cook(geometry).unwrap().to_cooked().unwrap();
     let (mut sim, actors) = on_the_floor(&[Vec3::new(0.0, 1.6, 0.0)]);
-    let cast = crate::ZoneCast { moves: &[], controller: None };
-    sim.set_zone(Zone::read(&bytes).unwrap(), cast, |_| None).unwrap();
+    sim.set_zone(Zone::read(&bytes).unwrap(), NOBODY, |_| None).unwrap();
     let shape = Shape::Box { half_extents: Vec3::new(1.0, 1.75, 1.0) };
     sim.add_prop(&PropDesc::new(shape, Vec3::new(2.0, 1.75, 0.0), 60.0)).unwrap();
     for _ in 0..180 {
@@ -990,4 +992,205 @@ fn a_zone_thats_entered_has_no_old_places() {
     assert_eq!((back.before, back.now, back.slept), (None, left.now, false));
     wait(&mut sim, 1);
     assert_eq!(sim.prop(id).unwrap().before, Some(left.now));
+}
+
+/// A cooked zone of props named and placed, a metre a side and 60 kg but for its last, a light ball: on ice 80 m
+/// across, unless it has no ground of its own, and arrived at 10 m off.
+fn cooked_zone(ground: bool, props: &[(&str, [f32; 3])]) -> AlignedVec<16> {
+    let id = AssetId::from_bytes([7; 16]);
+    let surface = if ground { ", surface: Frozen" } else { "" };
+    let placed: Vec<String> = props
+        .iter()
+        .enumerate()
+        .map(|(index, (name, [x, y, z]))| {
+            let kind = if index + 1 == props.len() { "ball" } else { "crate" };
+            format!(r#"(name: "{name}", kind: "{kind}.prop.ron", position: ({x:?}, {y:?}, {z:?}))"#)
+        })
+        .collect();
+    let document = ZoneDocument::from_ron(&format!(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (
+            grid: (cell_size: 32.0),
+            water: [(name: "ice", shape: Lake(outline: [(-40.0, -40.0), (40.0, -40.0), (40.0, 40.0), (-40.0, 40.0)], height: 0.0){surface})],
+            spawners: [(name: "in", position: (-10.0, 0.0, -10.0), spawns: "player")],
+            props: [{}],
+        ))"#,
+        placed.join(", ")
+    ))
+    .unwrap();
+    let crated = PropKind {
+        mesh: id,
+        shape: PropShape::Box { half_extents: [0.5; 3] },
+        mass: 60.0,
+        light: false,
+        friction: 0.7,
+        restitution: 0.0,
+        surface: None,
+    };
+    let ball = PropKind {
+        shape: PropShape::Sphere { radius: 0.2 },
+        mass: 3.0,
+        light: true,
+        restitution: 0.4,
+        ..crated.clone()
+    };
+    let kinds = document
+        .prop_kinds()
+        .into_iter()
+        .map(|kind| if kind.starts_with("ball") { ball.clone() } else { crated.clone() })
+        .collect();
+    let geometry = ZoneGeometry { reflections: Some(id), prop_kinds: kinds, ..Default::default() };
+    document.cook(geometry).unwrap().to_cooked().unwrap()
+}
+
+const NOBODY: ZoneCast<'_> = ZoneCast { moves: &[], controller: None };
+
+/// Each goes in as its document says, by its document's name.
+#[test]
+fn a_zones_props_go_in_with_it() {
+    let placed = [("low", [3.0, 0.5, 0.0]), ("high", [3.0, 1.5, 0.0]), ("ball", [6.0, 0.2, 1.0])];
+    let bytes = cooked_zone(true, &placed);
+    let mut sim = Simulation::new(CONFIG);
+    sim.set_zone(Zone::read(&bytes).unwrap(), NOBODY, |_| None).unwrap();
+    assert_eq!(sim.props().len(), 3);
+    for (name, position) in placed {
+        let id = sim.prop_named(Name::new(name)).expect(name);
+        let prop = *sim.prop(id).unwrap();
+        assert_eq!((prop.name, prop.now.position), (Some(Name::new(name)), Vec3::from(position)), "{name}");
+        assert_eq!((prop.before, id.zone()), (None, None), "{name}");
+        let desc = sim.physics().rigid_body(id.slot()).unwrap().desc;
+        let light = name == "ball";
+        let told = if light { (3.0, 0.7, 0.4) } else { (60.0, 0.7, 0.0) };
+        assert_eq!((desc.mass, desc.friction, desc.restitution), told, "{name}");
+        assert_eq!(desc.groups.memberships.intersects(STANDS), !light, "{name}");
+    }
+    assert_eq!(sim.prop_named(Name::new("other")), None);
+    let most = fastest(&mut sim, 60, |_| TickActions::NEUTRAL);
+    assert!(most < 0.05, "they lie as they were put: {most} m/s");
+    // One a caller adds is one more, in the same zone.
+    let id = sim.add_prop(&crate_at(1.0, 60.0, -5.0, 0.0)).unwrap();
+    assert_eq!((sim.props().len(), sim.prop(id).unwrap().name), (4, None));
+}
+
+/// Over a trip there and back each is where it was left, and a fight that starts over has all of them where their
+/// documents say, in every zone.
+#[test]
+fn a_zones_props_wait_on_the_shelf_and_start_over() {
+    let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
+    let asset = AssetId::from_bytes([1; 16]);
+    let placed = [("near", [-8.5, 0.5, -10.0]), ("far", [6.0, 0.2, 1.0])];
+    let bytes = cooked_zone(true, &placed);
+    let ground = ZoneGround::from_cooked(asset, "", &bytes, |_| None).unwrap();
+    let home = ZoneEntry { zone: sim.add_zone(ground).unwrap(), spawner: 0 };
+    let away = ZoneGround::bare(2, floor(), Vec3::ZERO);
+    let away = ZoneEntry { zone: sim.add_zone(away).unwrap(), spawner: 0 };
+    assert_eq!(
+        (sim.props().len(), sim.prop_named(Name::new("near"))),
+        (0, None),
+        "they wait with their zone"
+    );
+
+    sim.enter_zone(home, actors[0]).unwrap();
+    let ids = placed.map(|(name, _)| sim.prop_named(Name::new(name)).unwrap());
+    assert_eq!(ids.map(PropId::zone), [Some(home.zone); 2]);
+    for _ in 0..90 {
+        sim.step(&stick(actors[0], 1.0, 0.0));
+    }
+    let left = ids.map(|id| sim.prop(id).unwrap().now);
+    assert!(left[0].position.x > -8.0, "it was pushed: {:?}", left[0]);
+    sim.enter_zone(away, actors[0]).unwrap();
+    assert!(sim.props().is_empty() && sim.prop_named(Name::new("near")).is_none());
+    wait(&mut sim, 30);
+    sim.enter_zone(home, actors[0]).unwrap();
+    assert_eq!(ids.map(|id| sim.prop(id).unwrap().now), left, "each is where it was left");
+
+    for entered in [home, away] {
+        sim.enter_zone(entered, actors[0]).unwrap();
+        for _ in 0..30 {
+            sim.step(&stick(actors[0], 1.0, 0.0));
+        }
+        let world = sim.ecs_mut().world_mut();
+        world.resource_scope(|world, mut characters: Mut<'_, CharacterWorld>| {
+            world.resource_mut::<crate::zone::ZoneShelf>().restart();
+            let (physics, props) = characters.physics_and_props();
+            props.restart(physics);
+        });
+        for (id, (name, position)) in ids.into_iter().zip(placed) {
+            let prop = sim.prop(id).unwrap();
+            assert_eq!((prop.now.position, prop.velocity), (Vec3::from(position), Vec3::ZERO), "{name}");
+            assert_eq!(prop.before, None, "{name}");
+        }
+    }
+}
+
+/// A zone that can't be given leaves the simulation as it was: with none of its props, and not in it.
+#[test]
+fn a_zone_goes_in_whole_or_not_at_all() {
+    let grounded = cooked_zone(true, &[("a", [3.0, 0.5, 0.0])]);
+    let ungrounded = cooked_zone(false, &[("a", [3.0, 0.5, 0.0]), ("b", [6.0, 0.2, 0.0])]);
+    let (mut sim, _) = on_the_floor(&[]);
+    let mine = sim.add_prop(&crate_at(1.0, 60.0, 0.0, 0.0)).unwrap();
+    let (checksum, tables) = (sim.checksum(), sim.tables_hash());
+    for bytes in [&grounded, &ungrounded] {
+        let refused = sim.set_zone(Zone::read(bytes).unwrap(), NOBODY, |_| None).unwrap_err();
+        assert!(matches!(refused, ZoneStartError::World(PhysicsWorldError::PropsExist(1))), "{refused}");
+        assert!(sim.zone().is_none());
+        assert_eq!((sim.checksum(), sim.tables_hash()), (checksum, tables));
+    }
+    assert!(sim.remove_prop(mine));
+    // One with no ground of its own puts them on what's there.
+    sim.set_zone(Zone::read(&ungrounded).unwrap(), NOBODY, |_| None).unwrap();
+    assert_eq!(sim.props().len(), 2);
+    assert!(fastest(&mut sim, 60, |_| TickActions::NEUTRAL) < 0.05, "they lie on the floor");
+
+    // As many as there's room for go in, and with one more none does.
+    let many = |count: usize| {
+        (0..count).map(|index| (Name::new(&format!("crate_{index}")), crate_at(0.4, 20.0, index as f32, 0.0)))
+    };
+    let names = many(MAX_PROPS + 1).collect::<Vec<_>>();
+    let mut maker = PropMaker::new(8);
+    let (mut physics, mut props) = (floor(), Props::default());
+    let refused = maker.add_all(None, (&mut physics, &mut props), names.clone().into_iter()).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "a world has room for 128 props, and this one has 0, so 129 more don't fit"
+    );
+    assert!(props.held() == 0 && physics.rigid_bodies().is_empty());
+    let mut bad = names[..MAX_PROPS].to_vec();
+    bad[MAX_PROPS - 1].1.mass = 0.0;
+    let refused = maker.add_all(None, (&mut physics, &mut props), bad.into_iter()).unwrap_err();
+    assert!(matches!(refused, PropError::Refused(_)), "{refused}");
+    assert!(props.held() == 0 && props.there().is_empty() && physics.rigid_bodies().is_empty());
+    maker.add_all(None, (&mut physics, &mut props), names[..MAX_PROPS].iter().copied()).unwrap();
+    assert_eq!((props.held(), physics.rigid_bodies().len()), (MAX_PROPS, MAX_PROPS));
+}
+
+/// What a zone's document may say of a prop is what the solver takes, so a zone that cooks is never refused for one.
+#[test]
+fn a_zones_ranges_are_the_solvers() {
+    use sapphire_zone::props::{EXTENTS, FRICTIONS, MASSES, RESTITUTIONS};
+    let (mut sim, _) = on_the_floor(&[]);
+    let good = crate_at(1.0, 60.0, 0.0, 0.0);
+    let mut takes = |desc: PropDesc| sim.add_prop(&desc).is_ok_and(|id| sim.remove_prop(id));
+    // The nearest number past an end, away from the other.
+    let past = |end: f32, other: f32| if end > other { end.next_up() } else { end.next_down() };
+    type Set = fn(&mut PropDesc, f32);
+    let set: [(_, Set); 7] = [
+        (MASSES, |desc, value| desc.mass = value),
+        (FRICTIONS, |desc, value| desc.friction = value),
+        (RESTITUTIONS, |desc, value| desc.restitution = value),
+        (EXTENTS, |desc, value| desc.shape = Shape::Sphere { radius: value }),
+        (EXTENTS, |desc, value| desc.shape = Shape::Box { half_extents: Vec3::new(1.0, value, 1.0) }),
+        (EXTENTS, |desc, value| desc.shape = Shape::Capsule { half_height: value, radius: 0.5 }),
+        (EXTENTS, |desc, value| desc.shape = Shape::Capsule { half_height: 0.5, radius: value }),
+    ];
+    for (index, (range, set)) in set.into_iter().enumerate() {
+        let (low, high) = (*range.start(), *range.end());
+        for (end, other) in [(low, high), (high, low)] {
+            let [mut at, mut beyond] = [good; 2];
+            set(&mut at, end);
+            set(&mut beyond, past(end, other));
+            assert!(takes(at), "{index}: {end}");
+            assert!(!takes(beyond), "{index}: past {end}");
+        }
+    }
 }

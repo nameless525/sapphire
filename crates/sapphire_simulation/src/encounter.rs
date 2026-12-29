@@ -49,6 +49,7 @@ use crate::faction::Faction;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveRunner, MoveSetId};
 use crate::party::Party;
+use crate::props::PropError;
 use crate::resolve::Fighter;
 use crate::simulation::SimRng;
 use crate::targeting::SoftLock;
@@ -95,6 +96,8 @@ pub enum ZoneStartError {
     ColliderSet(#[from] sapphire_colliders::ColliderError),
     #[error(transparent)]
     World(#[from] PhysicsWorldError),
+    #[error(transparent)]
+    Props(#[from] PropError),
     /// The zone's spawner spawns a set of moves nobody said the ID of.
     #[error("spawner `{spawner}`: nothing says what `{spawns}` is")]
     UnknownMoves { spawner: String, spawns: String },

@@ -858,18 +858,36 @@ impl Simulation {
     ///
     /// # Errors
     ///
-    /// If what it names isn't there or isn't good, in which case it keeps what it had.
+    /// If what it names isn't there or isn't good, or it brings ground or props where there are props already, in which
+    /// case it keeps what it had.
     pub fn set_zone<'a>(
         &mut self,
         zone: &ArchivedZone,
         cast: ZoneCast<'_>,
         mut read: impl FnMut(AssetId) -> Option<&'a [u8]>,
     ) -> Result<(), ZoneStartError> {
+        let _floats = DefaultFloats::hold();
         let held = SimZone::new(zone, cast, self.move_library(), &mut read)?;
-        if let Some(physics) = SimZone::physics_of(zone, self.body_capacity(), &mut read)? {
-            self.set_physics_world(physics)?;
+        let ground = SimZone::physics_of(zone, self.body_capacity(), &mut read)?;
+        let brings = props::of_zone(zone);
+        let already = self.ecs.world().resource::<CharacterWorld>().props().held();
+        if already > 0 && (ground.is_some() || brings.len() > 0) {
+            return Err(PhysicsWorldError::PropsExist(already).into());
         }
+        let (at, needed) = (self.current_zone(), self.body_capacity());
         let world = self.ecs.world_mut();
+        world.resource_scope(|world, mut maker: Mut<'_, PropMaker>| {
+            let mut characters = world.resource_mut::<CharacterWorld>();
+            if let Some(mut physics) = ground {
+                let mut props = Props::default();
+                maker.add_all(at, (&mut physics, &mut props), brings)?;
+                characters.replace_physics(physics, props, needed)?;
+            } else {
+                maker.add_all(at, characters.physics_and_props(), brings)?;
+                characters.meet_props();
+            }
+            Ok::<(), ZoneStartError>(())
+        })?;
         world.insert_resource(held);
         world.insert_resource(HeldCast::of(cast));
         Ok(())
@@ -888,8 +906,8 @@ impl Simulation {
     }
 
     /// Puts a zone on the shelf, between steps, for [`Self::enter_zone`], and says which row it took. Rows
-    /// count up from the first added: a replay adds the same ones in the same order. It builds the zone's
-    /// triggers, encounters and checkpoints here, for the cast [`Self::set_zone`] or
+    /// count up from the first added: a replay adds the same ones in the same order. It makes the zone's props
+    /// and builds its triggers, encounters and checkpoints here, for the cast [`Self::set_zone`] or
     /// [`Self::set_zone_cast`] last gave, so an entry only swaps them in. Its digest goes in
     /// [`Self::tables_hash`].
     ///
@@ -899,12 +917,17 @@ impl Simulation {
     pub fn add_zone(&mut self, mut zone: ZoneGround) -> Result<ZoneId, ZoneStartError> {
         let _floats = DefaultFloats::hold();
         let world = self.ecs.world_mut();
-        let library = world.resource::<MoveLibrary>();
-        match world.get_resource::<HeldCast>() {
-            Some(cast) => cast.lend(|cast| zone.build_zone(cast, library))?,
-            None => zone.build_zone(ZoneCast { moves: &[], controller: None }, library)?,
-        }
-        Ok(world.resource_mut::<ZoneShelf>().add(zone))
+        world.resource_scope(|world, mut maker: Mut<'_, PropMaker>| {
+            let library = world.resource::<MoveLibrary>();
+            let id = world.resource::<ZoneShelf>().next();
+            match world.get_resource::<HeldCast>() {
+                Some(cast) => cast.lend(|cast| zone.build_zone(cast, library, id, &mut maker))?,
+                None => {
+                    zone.build_zone(ZoneCast { moves: &[], controller: None }, library, id, &mut maker)?
+                }
+            }
+            Ok(world.resource_mut::<ZoneShelf>().add(zone))
+        })
     }
 
     /// Takes a zone off the shelf, unless it's the one this is in, and says whether it did: a game that goes

@@ -191,40 +191,65 @@ DEFAULTS = {
     'elbow_l': (0.4, -1.0, -0.4),
 }
 VECTORS = {'aim', 'roll', 'face', 'elbow', 'elbow_l'}
+# What turns the body, and what says how the hands hold the weapon and where the elbows point.
+BODY = ('hips', 'pelvis', 'spine', 'chest', 'head')
+HANDS = ('twist', 'twist_l', 'slant', 'slant_l', 'elbow', 'elbow_l')
 
 
-def keys_of(rig, keys):
-    """Fills every key's fields from the key before it, and the first's from rest."""
+def keys_of(rig, keys, name='a clip'):
+    """Fills every key's fields from the key before it, and the first's from rest. `name` is the clip's, for errors.
+
+    A key with a `share` is on the way between the two beside it that have none: all is where they have it at its
+    tick, by the later one's ease, but for the body, which is that share of its way. It names only its hands. From it
+    and to it the pose goes straight."""
     filled, before = [], dict(DEFAULTS)
     rest = rig.rest
     before['left_foot'] = (rest['LeftFoot'][0], rest['LeftFoot'][2], 0.0, 0.0, 0.0)
     before['right_foot'] = (rest['RightFoot'][0], rest['RightFoot'][2], 0.0, 0.0, 0.0)
     for index, key in enumerate(keys):
-        unknown = set(key) - set(DEFAULTS) - {'tick', 'dense', 'path'}
+        known = {'tick', 'share', *HANDS} if 'share' in key else {'tick', 'dense', 'path', *DEFAULTS}
+        unknown = set(key) - known
         if unknown:
             raise ValueError(f'key {index}: {sorted(unknown)}')
+        if 'share' in key:
+            continue
         now = dict(before)
         now.update(key)
         now['ease'] = key.get('ease', 'Smooth')
         filled.append(now)
         before = now
     for a, b in zip(filled, filled[1:]):
-        if (a['hold'] is None) != (b['hold'] is None) and b['grasp'] > b['tick'] - a['tick'] > 0:
-            raise ValueError(f"the key at {b['tick']}: a grasp of {b['grasp']} ticks has {b['tick'] - a['tick']}")
+        ticks = b['tick'] - a['tick']
+        if (a['hold'] is None) != (b['hold'] is None) and b['grasp'] > ticks > 0:
+            raise ValueError(f"{name}: grasp {b['grasp']} at tick {b['tick']} outside 0..{ticks}, the ticks from the "
+                             "key before")
     if filled[0]['tick'] != 0:
         raise ValueError('the first key is at tick 0')
     if any(b['tick'] <= a['tick'] for a, b in zip(filled, filled[1:])):
         raise ValueError('keys go by increasing tick')
     if filled[0]['root'] != (0.0, 0.0) or filled[0]['turn'] != 0.0:
         raise ValueError("the first key's root is where the clip starts")
-    return filled
+    shared = []
+    for key in (key for key in keys if 'share' in key):
+        beside = [(a, b) for a, b in zip(filled, filled[1:]) if a['tick'] < key['tick'] < b['tick']]
+        if not beside:
+            raise ValueError(f"{name}: a key with a share at tick {key['tick']} isn't between two that have none")
+        (a, b), = beside
+        now = {field: value for field, value in at_tick(filled, key['tick']).items() if field in DEFAULTS}
+        now.update({field: lerp(a[field], b[field], key['share']) for field in BODY}, ease='Linear')
+        now.update({field: value for field, value in key.items() if field != 'share'})
+        shared.append(now)
+    ticks = {key['tick'] for key in shared}
+    every = sorted(filled + shared, key=lambda key: key['tick'])
+    return every[:1] + [dict(b, ease='Linear') if a['tick'] in ticks and b['tick'] not in ticks else b
+                        for a, b in zip(every, every[1:])]
 
 
 def blend(a, b, share):
     """`a` toward `b`: vectors by direction, everything else straight."""
     out = {}
     for field, value in a.items():
-        other = b[field]
+        other = b.get(field)
         if field in ('ease', 'tick', 'dense', 'path'):
             out[field] = value
         elif value is None or other is None:
@@ -401,6 +426,29 @@ def strain(bent):
     return max(flex / PALM, -flex / BACK, lean / THUMB, -lean / LITTLE, abs(turned) / TURNED, fold / FOLDED)
 
 
+def haste(before, now, side):
+    """How far an arm goes from one tick's pose to the next's: its elbow in metres, then its forearm's turn and its
+    wrist's bend in degrees."""
+    a, b = arm(before, side), arm(now, side)
+    elbow = side + 'LowerArm'
+    return (length(sub(now.pos[elbow], before.pos[elbow])), abs((b[2] - a[2] + 180) % 360 - 180),
+            math.hypot(b[0] - a[0], b[1] - a[1]))
+
+
+def depth(pose, side, bodies):
+    """How deep an arm's middle goes in the body from the elbow to near the wrist, in metres, 0 or less if it stays
+    out. Each of `bodies` is a stretch of the chest's own height, from its joint, that is an ellipse across: half its
+    width, half its depth, its low end and its high one."""
+    elbow, hand = pose.pos[side + 'LowerArm'], pose.pos[side + 'Hand']
+    deepest = -math.inf
+    for along in (0, .25, .5, .75):
+        x, y, z = qrot(qinv(pose.rot['Chest']), sub(lerp(elbow, hand, along), pose.pos['Chest']))
+        for wide, thick, low, high in bodies:
+            if low < y < high:
+                deepest = max(deepest, (1 - math.hypot(x / wide, z / thick)) * thick)
+    return deepest
+
+
 # ---------------------------------------------------------------- a search for the grips
 
 def grips_at(rig, key, side):
@@ -448,7 +496,7 @@ def grips(rig, clip, side, near=.25, kept=160):
     """For each key with this hand on the weapon, in runs: `(tick, chosen, others)`, the ways to hold it that
     strain least over the run while staying `near` the keys beside them, and the key's own best few."""
     runs, run = [], []
-    for key in keys_of(rig, clip.keys):
+    for key in keys_of(rig, clip.keys, clip.name):
         if key['grip'] is None or (side == 'Left' and key['hold'] is None):
             runs, run = runs + [run], []
             continue
@@ -482,7 +530,7 @@ def grips(rig, clip, side, near=.25, kept=160):
 def print_grips(rig, clip):
     """Prints what each key's hands do now, and what [`grips`] would choose, for a person to choose from."""
     for side, twist, slant, elbow in (('Right', 'twist', 'slant', 'elbow'), ('Left', 'twist_l', 'slant_l', 'elbow_l')):
-        keys = {key['tick']: key for key in keys_of(rig, clip.keys)}
+        keys = {key['tick']: key for key in keys_of(rig, clip.keys, clip.name)}
         for tick, chosen, others in grips(rig, clip, side):
             key = keys[tick]
             pose, _ = solve(rig, key)
@@ -525,7 +573,7 @@ def authored_ticks(clip, path=False):
 
 
 def sample(rig, clip):
-    keys = keys_of(rig, clip.keys)
+    keys = keys_of(rig, clip.keys, clip.name)
     ticks = authored_ticks(clip) | set(range(0, keys[-1]['tick'] + 1, clip.step))
     # Every tick a hand takes to let go or take hold.
     ticks |= {tick for tick in range(keys[-1]['tick']) if 'leaves' in at_tick(keys, tick)}

@@ -107,6 +107,24 @@ class FigureClipTests(unittest.TestCase):
                         self.assertGreater(stretch[0], 0, 'a clip starts from a stance or a pose that is held')
                         self.assertGreater(worst[side, stretch], stretch[2] - 1.0, f'{clip.name} {side} {stretch}')
 
+    def test_a_key_with_a_share_moves_only_the_body_and_the_hands(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        ends = [dict(lancer.STANCE, tick=0),
+                dict(lancer.STANCE, tick=8, ease='In', grip=(0.0, 1.2, 0.4), pelvis=(8.0, 0.0, 0.0), root=(0.0, 1.0))]
+        plain, shared = fp.keys_of(rig, ends), fp.keys_of(rig, [ends[0], dict(tick=4, share=0.75, slant=10.0), ends[1]])
+        was, now = fp.at_tick(plain, 4), fp.at_tick(shared, 4)
+        self.assertEqual(now['slant'], 10.0)
+        for field in fp.DEFAULTS:
+            if field in fp.BODY:
+                self.assertEqual(now[field], fp.lerp(plain[0][field], plain[1][field], 0.75), field)
+            elif field not in ('slant', 'ease'):
+                self.assertEqual(now[field], was[field], field)
+        # What it says is its own: the key after it holds the weapon as it did.
+        self.assertEqual({**shared[2], 'ease': ''}, {**plain[1], 'ease': ''})
+        with self.assertRaisesRegex(ValueError, "swing: a key with a share at tick 4 isn't between two"):
+            fp.keys_of(rig, [ends[0], dict(tick=4, share=0.5)], 'swing')
+
     def test_a_stance_is_well_within_what_a_persons_arm_does(self):
         import knell_colossus
         import lancer
@@ -308,12 +326,14 @@ class FigureClipTests(unittest.TestCase):
         import lancer
         rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
         free = dict(hold=None, reach=(0.36, 1.0, 0.16))
-        for keys in ([lancer.at(0, lancer.STANCE), lancer.at(4, grasp=5, **free)],
-                     [lancer.at(0, lancer.STANCE), lancer.at(10, **free), lancer.at(14, lancer.STANCE, grasp=5)]):
-            with self.assertRaisesRegex(ValueError, 'a grasp of 5 ticks has 4'):
-                fp.keys_of(rig, keys)
+        for tick, keys in ((4, [lancer.at(0, lancer.STANCE), lancer.at(4, grasp=5, **free)]),
+                           (14, [lancer.at(0, lancer.STANCE), lancer.at(10, **free),
+                                 lancer.at(14, lancer.STANCE, grasp=5)])):
+            clip = fp.Clip('test', '', 14, keys)
+            with self.assertRaisesRegex(ValueError, rf'test: grasp 5 at tick {tick} outside 0\.\.4'):
+                fp.sample(rig, clip)
             keys[-1]['grasp'] = 4
-            fp.keys_of(rig, keys)
+            fp.sample(rig, clip)
         # A hand that stays as it is takes no ticks, whatever the grasp says.
         fp.keys_of(rig, [lancer.at(0, lancer.STANCE, grasp=10), lancer.at(4), lancer.at(6)])
 

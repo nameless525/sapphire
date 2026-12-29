@@ -16,7 +16,7 @@ use crate::bodies::graph::GraphDriver;
 use crate::bodies::list::{Listed, SpringTurn};
 use crate::bodies::read::Outcome;
 use crate::ik::{IkControls, IkDriver};
-use crate::ragdolls::RagdollDriver;
+use crate::ragdolls::{PosedAt, RagdollDriver};
 
 impl GraphDriver {
     /// [`Self::pose_joints`], with the rig's constraints and the model pose after it, for whatever reads the pose
@@ -54,6 +54,11 @@ impl GraphDriver {
         self.player.set_eyes_share(self.face.as_ref().map_or(1.0, FaceLayer::look_kept));
         // Where it faces, for the fit's lean into a turn (M6 A7b).
         self.player.set_facing(sapphire_math::det::yaw_of_direction(place.z_axis.truncate()));
+        // What the player has is the pose before, if this frame's is later.
+        if self.posed.is_some_and(|posed| input.ticks > posed.ticks) {
+            self.before.locals.copy_from_slice(self.player.pose().locals());
+            self.before.at = self.posed;
+        }
         let evaluated = self.player.evaluate_with_support(input, clips, clips.version(), receiving, support);
         let teleports = self.player.teleports();
         let jumped = teleports != self.teleports;
@@ -65,6 +70,8 @@ impl GraphDriver {
         }
         if jumped {
             self.teleports = teleports;
+            // It didn't move here from there.
+            self.before.at = None;
             if let Some(springs) = &mut self.springs {
                 springs.reset();
             }
@@ -87,7 +94,7 @@ impl GraphDriver {
                 ik.set_moving_takeoff(input.locomotion.moving_jump_preparation);
                 ik.solve_with_contact(self.player.pose_mut(), place, contact, head_look_weight);
             }
-            self.posed = true;
+            self.posed = Some(PosedAt { ticks: input.ticks, root: place });
         }
         evaluated
     }
@@ -171,8 +178,14 @@ impl<'a> GraphEvaluation<'a> {
     pub(in crate::bodies) fn pose(&mut self, clips: &ClipTable<'_>) -> FinishInput {
         let driver = &mut *self.driver;
         driver.grounded = self.input.locomotion.grounded;
+        let last = driver.posed;
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
-            ragdoll.keep_before(driver.player.pose());
+            // As it moved to where it was last drawn: this frame's pose already plays what the blow set going.
+            let at = driver.before.at.zip(driver.posed).filter(|_| !self.input.cut);
+            ragdoll.keep_motion(self.input.ticks, at, |before, last| {
+                before.copy_from_slice(&driver.before.locals);
+                last.copy_from_slice(driver.player.pose().locals());
+            });
         }
         let held =
             self.ragdoll.as_deref().is_some_and(|ragdoll| ragdoll.is_active() && !ragdoll.is_powered());
@@ -187,7 +200,9 @@ impl<'a> GraphEvaluation<'a> {
         }
         self.outcome.evaluated = !held && driver.pose_joints(&self.input, clips, self.root);
         let mut pose = if self.outcome.evaluated { PoseChange::Joints } else { PoseChange::None };
-        if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
+        // On a frozen clock a drop waits for it to move.
+        let frozen = !self.input.cut && last.is_some_and(|last| last.ticks == self.input.ticks);
+        if let Some(ragdoll) = self.ragdoll.as_deref_mut().filter(|ragdoll| !(frozen && ragdoll.waits())) {
             // It starts from the finished pose, and is driven toward it.
             if self.outcome.evaluated {
                 driver.player.finish();

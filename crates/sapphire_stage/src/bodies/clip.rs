@@ -32,7 +32,7 @@ use super::list::SpringTurn;
 use crate::animate::{SpringAir, SpringKey, SpringView};
 use crate::ik::IkDriver;
 use crate::lookdev::FigureJoints;
-use crate::ragdolls::RagdollDriver;
+use crate::ragdolls::{PosedAt, RagdollDriver};
 use crate::scene::Figure;
 
 /// Whether a new lap of `clip` jumps the character: a run in place, as KayKit's are, doesn't, so its hair
@@ -73,6 +73,9 @@ pub struct ClipPlayer {
     /// Its ragdoll (M6 A10), with `--ragdoll-drop`: while it holds a slot it poses the character, and the
     /// clip, IK and root motion wait.
     pub(super) ragdoll: Option<RagdollDriver>,
+    /// When it was last posed or held, and where it stood, for a drop to carry travel that isn't its clip's. A frame
+    /// with nothing due leaves it.
+    pub(super) stood: Option<PosedAt>,
 }
 
 impl ClipPlayer {
@@ -91,6 +94,7 @@ impl ClipPlayer {
             teleports: 0,
             ik: None,
             ragdoll: None,
+            stood: None,
         }
     }
 
@@ -191,6 +195,7 @@ impl ClipPlayer {
         self.base = base;
         self.drawn = None;
         self.lap = 0;
+        self.stood = None;
     }
 
     /// Takes over another player's start, for a new version of the character under a clip that
@@ -332,9 +337,12 @@ impl ClipPlayer {
         springs.map_or(SpringTurn::REST, |springs| view.turn(springs, root, figure, key, true))
     }
 
-    /// It isn't drawing what [`Self::next_position`] last gave after all, so the next frame samples the clip.
-    pub(crate) fn hold(&mut self) {
+    /// It isn't drawing what [`Self::next_position`] last gave after all, so the next frame samples the clip. It stands
+    /// at `root` at `ticks` all the same: a drop after that sets off as its owner has just moved it, not as it has on
+    /// average since it was last posed.
+    pub(crate) fn hold(&mut self, ticks: f64, root: Mat4) {
         self.drawn = None;
+        self.stood = Some(PosedAt { ticks, root });
     }
 
     /// Whether its springs, on their `turn`, have anything to do at `ticks` on a frame whose pose didn't move.
@@ -347,6 +355,32 @@ impl ClipPlayer {
     pub(crate) fn root_at(&self, clip: &ArchivedClip, position: f32) -> Option<Mat4> {
         let root = || root_motion(clip, position).map_or(Mat4::IDENTITY, |root| root.to_mat4());
         self.root_motion.then(|| self.base * root())
+    }
+
+    /// Tells a drop that waits how `clip` moves the character: from a key before `position`, or as far back as it goes,
+    /// to there, for a frame `ticks` on its clock that stands it at `root` and has its pose already.
+    pub(super) fn keep_motion(&mut self, clip: &ArchivedClip, position: f32, (ticks, root): (f64, &Mat4)) {
+        let before = position - position.clamp(0.0, 1.0);
+        let gone = f64::from((position - before) / clip.rate.to_native() as f32) * f64::from(TICK_HZ);
+        // Its clip's own travel where its clip is what stands it there, or else how its owner has moved it.
+        let by_clip = self.root_at(clip, position).filter(|by_clip| by_clip == root);
+        let stood = match (by_clip.and_then(|_| self.root_at(clip, before)), self.stood) {
+            (Some(stood), _) => stood,
+            (None, Some(last)) if ticks > last.ticks => {
+                let mut stood = *root;
+                stood.w_axis -= (root.w_axis - last.root.w_axis) * (gone / (ticks - last.ticks)) as f32;
+                stood
+            }
+            _ => *root,
+        };
+        let at = (PosedAt { ticks: ticks - gone, root: stood }, PosedAt { ticks, root: *root });
+        let (rest, now) = (self.pose.rest(), self.pose.locals());
+        if let Some(ragdoll) = &mut self.ragdoll {
+            ragdoll.keep_motion(ticks, Some(at), |locals, last| {
+                sapphire_anim::sample(clip, before, rest, locals);
+                last.copy_from_slice(now);
+            });
+        }
     }
 
     /// The air its springs lean into, of `air`, for a stand no view decides (a cut-in's): zero without springs.

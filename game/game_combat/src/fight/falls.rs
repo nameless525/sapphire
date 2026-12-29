@@ -50,7 +50,7 @@ use std::sync::Arc;
 use sapphire_anim::{AnimStats, CharacterPose, DeathFall, RagdollProfile, RagdollReactions, RagdollThrow};
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::RunKey;
-use sapphire_math::{Mat4, Vec3};
+use sapphire_math::Vec3;
 use sapphire_physics::PhysicsWorld;
 use sapphire_stage::ragdolls::{PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
 
@@ -296,15 +296,13 @@ impl Falls {
     }
 
     /// Asks a free fall of `kind` to drop `fighter`, thrown by `throw`, with a slot from `slots`: whether
-    /// it holds one. `stood` is where the fighter stood a step before and when, in ticks on its graph's
-    /// clock, so the drop carries its travel. With none free, or past the cap, the request is refused and
-    /// counted. A kind with no falls stocked (a skeleton with no ragdoll) plays its authored defeat, neither
-    /// asking nor counted. Allocates nothing.
+    /// it holds one. With none free, or past the cap, the request is refused and counted. A kind with no
+    /// falls stocked (a skeleton with no ragdoll) plays its authored defeat, neither asking nor counted. Allocates nothing.
     pub(crate) fn ask(
         &mut self,
         kind: usize,
         fighter: Entity,
-        (throw, stood): (RagdollThrow, (f64, Mat4)),
+        throw: RagdollThrow,
         slots: &mut RagdollSlots,
     ) -> bool {
         if !self.has_kind(kind) {
@@ -323,22 +321,20 @@ impl Falls {
         if !fall.driver.take_slot(slots) {
             return false;
         }
-        fall.driver.note_place(stood.0, &stood.1);
         fall.fighter = Some(fighter);
         true
     }
 
     /// A frame's asks, before anyone is posed: what stood anew or left gives its ragdoll back, then each
     /// enemy whose defeat landed (or every one standing, on a `burst`'s frame) asks for one, thrown by the
-    /// blow that felled it as it is drawn at `alpha`, `held` ticks on its graph's clock past the simulation's
-    /// (a timeline's hold). Neither of the simulation's own pair (`fixed`) falls: they show the body the
-    /// fixed step solved. Allocates nothing.
+    /// blow that felled it as it is drawn at `alpha`. Neither of the simulation's own pair (`fixed`) falls:
+    /// they show the body the fixed step solved. Allocates nothing.
     /// Returns the number of death falls the burst actually started.
     pub(crate) fn ask_all(
         &mut self,
         arena: &mut ArenaActors,
         fixed: [bool; 2],
-        (burst, alpha, held): (bool, f32, f64),
+        (burst, alpha): (bool, f32),
         slots: &mut RagdollSlots,
     ) -> u32 {
         let mut started = 0;
@@ -368,16 +364,13 @@ impl Falls {
                     started += 1;
                     continue;
                 }
-                let Some(ticks) = arena.ticks_at(index, 0.0) else { continue };
-                let stood = (ticks + held, arena.drawn(index, 0.0));
-                started += u32::from(self.ask(kind, entity, (throw, stood), slots));
+                started += u32::from(self.ask(kind, entity, throw, slots));
                 continue;
             }
             if self.powered_off {
                 continue;
             }
             let Some((reaction, hit)) = arena.take_powered(index) else { continue };
-            let Some(ticks) = arena.ticks_at(index, 0.0) else { continue };
             let reactions = RagdollReactions::shipped();
             let still = RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO };
             let strike = hit.map_or(still, |hit| reactions.strike(&hit, &arena.drawn(index, alpha)));
@@ -387,8 +380,7 @@ impl Falls {
                 strike,
                 reactions: *reactions,
             };
-            let stood = (ticks + held, arena.drawn(index, 0.0));
-            self.ask_powered(kind, entity, (reaction, stood), slots);
+            self.ask_powered(kind, entity, reaction, slots);
         }
         if burst { started } else { 0 }
     }
@@ -400,7 +392,7 @@ impl Falls {
         &mut self,
         kind: usize,
         fighter: Entity,
-        (reaction, stood): (PoweredReaction, (f64, Mat4)),
+        reaction: PoweredReaction,
         slots: &mut RagdollSlots,
     ) -> bool {
         let frames = self.frames;
@@ -419,7 +411,6 @@ impl Falls {
             self.counts.refused += 1;
             return false;
         }
-        fall.driver.note_place(stood.0, &stood.1);
         fall.fighter = Some(fighter);
         fall.powered = Some(frames);
         true

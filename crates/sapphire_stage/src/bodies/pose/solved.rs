@@ -14,6 +14,7 @@ use crate::bodies::finish::{FinishInput, PoseChange, finish};
 use crate::bodies::graph::GraphDriver;
 use crate::bodies::list::{Listed, SpringTurn};
 use crate::bodies::read::Outcome;
+use crate::ragdolls::PosedAt;
 
 /// A render consumer of an authoritative simulation body.
 pub struct FixedBodyRenderer {
@@ -207,7 +208,7 @@ impl FixedBodyRenderer {
             self.sample.protected_matches_with_morph(driver.player.pose(), self.cosmetic_morph),
             "cosmetics changed the authoritative contact body"
         );
-        driver.posed = true;
+        driver.posed = Some(PosedAt { ticks: body_now, root: listed.root });
         outcome
     }
 }

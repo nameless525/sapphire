@@ -1340,14 +1340,6 @@ impl ArenaActors {
         Some((powered, hit.copied()))
     }
 
-    /// The time on `fighter`'s graph's clock `alpha` of the way from the step before the latest to the
-    /// latest, in ticks, as [`Self::graph_input`] reads it.
-    pub(crate) fn ticks_at(&self, fighter: usize, alpha: f32) -> Option<f64> {
-        let view = self.seen[fighter].as_ref()?;
-        let alpha = if alpha >= 0.0 { f64::from(alpha.min(1.0)) } else { 0.0 };
-        Some(time_ticks(view.clock_now) - (1.0 - alpha) * duration_ticks(view.clock_delta))
-    }
-
     /// The run last followed and its tick then, if one was.
     pub(crate) fn followed_run(&self) -> Option<(RunKey, u64)> {
         self.followed_run

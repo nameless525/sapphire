@@ -47,6 +47,15 @@ pub enum JointLimit {
     Cone { swing: f32, twist_min: f32, twist_max: f32 },
     /// A turn about the axis from `min` to `max`, by the right hand.
     Hinge { min: f32, max: f32 },
+    /// An elbow: a hinge that gives a little and lets its child turn about its own length. The child lies along its
+    /// reference, turns about that from `turn[0]` to `turn[1]`, then strays off the plane it bends in by up to `slack`
+    /// either way, toward the axis or away, and then turns about the parent's axis from `min` to `max`. `slack` is above
+    /// 0 and under a quarter turn.
+    ///
+    /// The solver holds the three apart but for a small mix of them: with a slack of 5° and turned 80°, a child in the
+    /// corner of all three rests up to 2.5° past `min` or `max` and strays 3° of the 5°, and less nearer the middle. At
+    /// rest it's never past `slack` or `turn`.
+    LooseHinge { min: f32, max: f32, slack: f32, turn: [f32; 2] },
 }
 
 /// Holds two parts together at a point. Each pair is the parent's and then the child's, in the part's own space.

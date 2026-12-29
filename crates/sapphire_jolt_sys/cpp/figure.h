@@ -24,7 +24,7 @@ typedef struct SjPart
     float inertia[3]; // kg m² about the part's own axes, each above 0 and together over 1e-6
 } SjPart;
 
-enum { SJ_CONE = 0, SJ_HINGE = 1 };
+enum { SJ_CONE = 0, SJ_HINGE = 1, SJ_LOOSE_HINGE = 2 };
 
 // Holds two parts together at a point. Anchors, axes and references are in each part's own space. An axis and its
 // reference are unit vectors at right angles.
@@ -37,9 +37,12 @@ typedef struct SjJoint
     float axis[2][3];
     float reference[2][3];
     // Radians, within ±π.
-    //   cone:  how far the child's axis may swing from the parent's, and its least and greatest turn about it
-    //   hinge: the least and greatest turn about the axis, and 0
-    float limit[3];
+    //   cone:        how far the child's axis may swing from the parent's, its least and greatest turn about it, and 0s
+    //   hinge:       the least and greatest turn about the axis, and 0s
+    //   loose hinge: those of the hinge, then how far the child's reference may stray toward the axis, either way, above
+    //                0 and under a quarter turn, then the child's least and greatest turn about its own reference. The
+    //                child turns about its reference first, strays next and turns about the parent's axis last
+    float limit[5];
 } SjJoint;
 
 typedef struct SjFigure

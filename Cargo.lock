@@ -4759,6 +4759,7 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "profiling",
+ "sapphire_body",
  "sapphire_colliders",
  "sapphire_core",
  "sapphire_jolt_sys",

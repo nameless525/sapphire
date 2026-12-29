@@ -702,7 +702,7 @@ fn a_bad_figure_is_refused_and_changes_nothing() {
     assert_eq!(world.start(&figure(&good_parts, &good_joints), &rest), Status::NO_FIGURE);
 
     type Change = fn(&mut Vec<Part>, &mut Vec<Joint>, &mut Vec<PartState>, &mut Figure);
-    let bad: [(&str, Change); 16] = [
+    let bad: [(&str, Change); 18] = [
         ("no mass", |p, _, _, _| p[1].mass = 0.0),
         ("no inertia about an axis", |p, _, _, _| p[1].inertia[2] = 0.0),
         ("an inertia Jolt would replace", |p, _, _, _| p[1].inertia = [5e-7; 3]),
@@ -713,8 +713,10 @@ fn a_bad_figure_is_refused_and_changes_nothing() {
         ("a joint to no part", |_, j, _, _| j[0].child = LINKS as u32),
         ("an axis that isn't a unit", |_, j, _, _| j[0].axis[1] = [0.0, 2.0, 0.0]),
         ("a reference along its axis", |_, j, _, _| j[0].reference[0] = j[0].axis[0]),
-        ("limits the wrong way round", |_, j, _, _| j[1].limit = [1.0, 0.0, 0.0]),
-        ("no such joint", |_, j, _, _| j[0].kind = 2),
+        ("limits the wrong way round", |_, j, _, _| j[1].limit = [1.0, 0.0, 0.0, 0.0, 0.0]),
+        ("a hinge with a loose one's limits", |_, j, _, _| j[1].limit = [0.0, 1.0, 0.1, 0.0, 0.0]),
+        ("a loose hinge that isn't loose", |_, j, _, _| j[1].kind = JOINT_LOOSE_HINGE),
+        ("no such joint", |_, j, _, _| j[0].kind = 3),
         ("a state that isn't a number", |_, _, s, _| s[2].linear[1] = f32::NAN),
         ("a turn that isn't one", |_, _, s, _| s[2].rotation = [0.0; 4]),
         ("friction below 0", |_, _, _, f| f.friction = -0.1),

@@ -34,7 +34,7 @@ pub fn joints() -> Vec<Joint> {
                 anchor: [[0.0, 0.15, 0.0], [0.0, -0.15, 0.0]],
                 axis: [axis; 2],
                 reference: [reference; 2],
-                limit: if cone { [1.0, -0.5, 0.5] } else { [-0.2, 2.0, 0.0] },
+                limit: if cone { [1.0, -0.5, 0.5, 0.0, 0.0] } else { [-0.2, 2.0, 0.0, 0.0, 0.0] },
             }
         })
         .collect()

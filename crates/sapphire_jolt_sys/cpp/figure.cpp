@@ -30,7 +30,7 @@ using namespace JPH;
 
 // src/figure.rs holds its own to the same sizes.
 static_assert(sizeof(SjPart) == 32);
-static_assert(sizeof(SjJoint) == 96);
+static_assert(sizeof(SjJoint) == 104);
 static_assert(sizeof(SjFigure) == 48);
 static_assert(sizeof(SjPartState) == 52);
 static_assert(sizeof(SjPiece) == 44);
@@ -91,7 +91,7 @@ bool IsValid(const SjPart &part)
 
 bool IsValid(const SjJoint &joint, uint parts)
 {
-    if (joint.parent >= parts || joint.child >= parts || joint.parent == joint.child || joint.kind > SJ_HINGE)
+    if (joint.parent >= parts || joint.child >= parts || joint.parent == joint.child || joint.kind > SJ_LOOSE_HINGE)
         return false;
     for (uint side = 0; side < 2; ++side)
         if (!Within(joint.anchor[side], 100.0f) || !IsUnit(joint.axis[side]) || !IsUnit(joint.reference[side])
@@ -99,8 +99,16 @@ bool IsValid(const SjJoint &joint, uint parts)
             return false;
     if (!Within(joint.limit, 3.1416f))
         return false;
-    return joint.kind == SJ_CONE ? joint.limit[0] > 0.0f && joint.limit[1] <= joint.limit[2]
-                                 : joint.limit[0] <= joint.limit[1] && joint.limit[2] == 0.0f;
+    const float (&limit)[5] = joint.limit;
+    switch (joint.kind)
+    {
+    case SJ_CONE:
+        return limit[0] > 0.0f && limit[1] <= limit[2] && limit[3] == 0.0f && limit[4] == 0.0f;
+    case SJ_HINGE:
+        return limit[0] <= limit[1] && limit[2] == 0.0f && limit[3] == 0.0f && limit[4] == 0.0f;
+    default:
+        return limit[0] <= limit[1] && limit[2] > 0.0f && limit[2] < 0.5f * JPH_PI && limit[3] <= limit[4];
+    }
 }
 
 bool IsValid(const SjFigure &figure)
@@ -177,8 +185,8 @@ public:
     JPH_OVERRIDE_NEW_DELETE
 
     // Of the settings, which could be any joint's, only the passes and the priority are read.
-    FirmJoint(Body &parent, Body &child, TwoBodyConstraint &joint) :
-        TwoBodyConstraint(parent, child, HingeConstraintSettings()), mJoint(joint) { SetEmbedded(); }
+    explicit FirmJoint(TwoBodyConstraint &joint) :
+        TwoBodyConstraint(*joint.GetBody1(), *joint.GetBody2(), HingeConstraintSettings()), mJoint(joint) { SetEmbedded(); }
 
     EConstraintSubType GetSubType() const override { return mJoint.GetSubType(); }
     void NotifyShapeChanged(const BodyID &body, Vec3Arg by) override { mJoint.NotifyShapeChanged(body, by); }
@@ -243,6 +251,28 @@ public:
             settings.mTwistMaxAngle = min(half, JPH_PI);
             mMade = ::new (static_cast<void *>(mStorage)) SwingTwistConstraint(parent, child, settings);
         }
+        else if (from.kind == SJ_LOOSE_HINGE)
+        {
+            // Jolt takes a turn for a twist and then a swing, and its pyramid takes the swing for a turn about Y and then
+            // one about Z. This joint is a turn about its child's length, a stray and then a bend. Backward, from the child
+            // to the parent, that's the bend first: so the child is the first body, and the bend is the twist.
+            // The child's own turn has its middle too, which its axis is turned back by.
+            float turn = 0.5f * (from.limit[3] + from.limit[4]), half_turn = 0.5f * (from.limit[4] - from.limit[3]);
+            SwingTwistConstraintSettings settings;
+            settings.mSpace = EConstraintSpace::LocalToBodyCOM;
+            settings.mSwingType = ESwingType::Pyramid;
+            settings.mPosition1 = RVec3(Load(from.anchor[1]));
+            settings.mPosition2 = RVec3(Load(from.anchor[0]));
+            settings.mTwistAxis1 = Quat::sRotation(across2, -turn) * axis2;
+            settings.mTwistAxis2 = axis1;
+            settings.mPlaneAxis1 = across2;
+            settings.mPlaneAxis2 = across1;
+            settings.mPlaneHalfConeAngle = from.limit[2];
+            settings.mNormalHalfConeAngle = min(half_turn, JPH_PI);
+            settings.mTwistMinAngle = -min(half, JPH_PI);
+            settings.mTwistMaxAngle = min(half, JPH_PI);
+            mMade = ::new (static_cast<void *>(mStorage)) SwingTwistConstraint(child, parent, settings);
+        }
         else
         {
             HingeConstraintSettings settings;
@@ -258,7 +288,7 @@ public:
             mMade = ::new (static_cast<void *>(mStorage)) HingeConstraint(parent, child, settings);
         }
         mMade->SetEmbedded();
-        mFirm.emplace(parent, child, *mMade);
+        mFirm.emplace(*mMade);
     }
 
 private:

@@ -66,9 +66,12 @@ fn with_figure<R>(
         let &Joint { parent, child, anchor, axis, reference, limit } = joint;
         let (kind, limit) = match limit {
             JointLimit::Cone { swing, twist_min, twist_max } => {
-                (sys::JOINT_CONE, [swing, twist_min, twist_max])
+                (sys::JOINT_CONE, [swing, twist_min, twist_max, 0.0, 0.0])
             }
-            JointLimit::Hinge { min, max } => (sys::JOINT_HINGE, [min, max, 0.0]),
+            JointLimit::Hinge { min, max } => (sys::JOINT_HINGE, [min, max, 0.0, 0.0, 0.0]),
+            JointLimit::LooseHinge { min, max, slack, turn: [least, most] } => {
+                (sys::JOINT_LOOSE_HINGE, [min, max, slack, least, most])
+            }
         };
         // One past any part is as wrong as this is.
         let index = |part: usize| u32::try_from(part).unwrap_or(u32::MAX);

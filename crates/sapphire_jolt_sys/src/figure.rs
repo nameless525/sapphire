@@ -26,10 +26,14 @@ pub struct Part {
     pub inertia: [f32; 3],
 }
 
-/// [`Joint::limit`]: how far the child's axis may swing from the parent's, and its least and greatest turn about it.
+/// [`Joint::limit`]: how far the child's axis may swing from the parent's, its least and greatest turn about it, and 0s.
 pub const JOINT_CONE: u32 = 0;
-/// [`Joint::limit`]: the least and greatest turn about the axis, and 0.
+/// [`Joint::limit`]: the least and greatest turn about the axis, and 0s.
 pub const JOINT_HINGE: u32 = 1;
+/// [`Joint::limit`]: the least and greatest turn about the parent's axis, how far the child's reference may stray toward
+/// that axis, either way, above 0 and under a quarter turn, and the child's least and greatest turn about its reference.
+/// The child turns about its reference first, strays next and turns about the parent's axis last.
+pub const JOINT_LOOSE_HINGE: u32 = 2;
 
 /// Holds two parts together at a point. Anchors, axes and references are in each part's own space, the parent's first.
 #[repr(C)]
@@ -37,7 +41,7 @@ pub const JOINT_HINGE: u32 = 1;
 pub struct Joint {
     pub parent: u32,
     pub child: u32,
-    /// [`JOINT_CONE`] or [`JOINT_HINGE`].
+    /// [`JOINT_CONE`], [`JOINT_HINGE`] or [`JOINT_LOOSE_HINGE`].
     pub kind: u32,
     pub anchor: [[f32; 3]; 2],
     /// Unit vectors.
@@ -45,7 +49,7 @@ pub struct Joint {
     /// Unit vectors at right angles to the axes.
     pub reference: [[f32; 3]; 2],
     /// Radians, within ±π.
-    pub limit: [f32; 3],
+    pub limit: [f32; 5],
 }
 
 #[repr(C)]
@@ -128,7 +132,7 @@ pub struct FigureReport {
 // `cpp/figure.cpp` holds its own to the same sizes.
 const _: () = {
     assert!(size_of::<Part>() == 32);
-    assert!(size_of::<Joint>() == 96);
+    assert!(size_of::<Joint>() == 104);
     assert!(size_of::<Figure>() == 48);
     assert!(size_of::<PartState>() == 52);
     assert!(size_of::<Piece>() == 44);

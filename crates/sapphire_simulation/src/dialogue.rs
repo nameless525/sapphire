@@ -98,7 +98,9 @@ impl DialogueLibrary {
 
     /// Starts the count of effects over. The dialogues stay.
     pub(crate) const fn restart(&mut self) {
-        self.applied = 0;
+        // What was loaded, and what it needs.
+        let Self { dialogues: _, applied, needs_scripts: _ } = self;
+        *applied = 0;
     }
 
     /// Applies an effect's writes, in order.

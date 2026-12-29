@@ -320,10 +320,21 @@ impl BodyOwner {
     }
 
     pub(crate) fn restart(&mut self) {
-        self.generation = 0;
-        self.cursor.clear();
-        self.pending_cut = true;
-        self.readable = false;
+        let Self {
+            // Whose body it is.
+            actor: _,
+            target: _,
+            // The body itself. The pose in it isn't read until a step has made another.
+            profile: _,
+            cursor,
+            generation,
+            pending_cut,
+            readable,
+        } = self;
+        *generation = 0;
+        cursor.clear();
+        *pending_cut = true;
+        *readable = false;
     }
 
     fn cut(&mut self) {

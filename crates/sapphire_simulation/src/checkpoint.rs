@@ -180,9 +180,11 @@ impl Checkpoints {
 
     /// None reached, for a fight that starts over.
     pub(crate) fn restart(&mut self) {
-        self.latest = None;
-        self.reached = 0;
-        self.before_visit = 0;
+        // The list is what the zone's document says.
+        let Self { list: _, latest, reached, before_visit } = self;
+        *latest = None;
+        *reached = 0;
+        *before_visit = 0;
     }
 
     /// What's the latest now was reached before the visit that follows.

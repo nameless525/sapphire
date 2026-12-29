@@ -331,15 +331,17 @@ impl HitQuery {
 
     /// A new fight over retained bounded storage, including delivery history and query scratch.
     pub(crate) fn reset(&mut self) {
-        self.records.entries.clear();
-        self.stopped.entries.clear();
-        self.contacts.clear();
-        self.events.clear();
-        self.swings.clear();
-        self.dodged.clear();
-        self.results.fill(ShapeHit::NONE);
-        self.stats = HitStats::default();
-        self.overhead_delivery = None;
+        let Self { records, stopped, contacts, events, swings, dodged, results, stats, overhead_delivery } =
+            self;
+        records.entries.clear();
+        stopped.entries.clear();
+        contacts.clear();
+        events.clear();
+        swings.clear();
+        dodged.clear();
+        results.fill(ShapeHit::NONE);
+        *stats = HitStats::default();
+        *overhead_delivery = None;
     }
 
     pub(crate) fn cut_overhead_delivery(&mut self, actor: ActorId) {

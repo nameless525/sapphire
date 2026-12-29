@@ -323,10 +323,6 @@ impl Simulation {
         *world.resource_mut::<CurrentActions>() = CurrentActions::default();
         *world.resource_mut::<MoveStats>() = MoveStats::default();
         *world.resource_mut::<TraversalStats>() = TraversalStats::default();
-        let mut characters = world.resource_mut::<CharacterWorld>();
-        characters.climb_casts = 0;
-        characters.swim_casts = 0;
-        characters.swims_started = 0;
         *world.resource_mut::<CueQueue>() = CueQueue::default();
         world.resource_mut::<HitQuery>().reset();
         world.resource_mut::<AppliedHits>().0.clear();

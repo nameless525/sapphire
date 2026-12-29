@@ -48,6 +48,10 @@ sapphire_serialize = { kind = "runtime", layer = 2 }
 # Static collision as plain data: groups, the document and the cooked format, beneath the physics
 # crate and the asset server, so the cooker can read and check them without linking parry (M2 D3).
 sapphire_colliders = { kind = "runtime", layer = 2 }
+# Contacts between posed characters, props and the world as plain data and rules (M7 I3): the active set, its
+# weight ramps and the group's clock. A crate of its own so that animation, physics and the stage share the
+# types with no edge between them, and `sapphire_assets` doesn't grow. In [simulation] because physics is.
+sapphire_contact = { kind = "runtime", layer = 2 }
 # Zones as plain data: the document and the cooked format, which the cooker writes and the simulation
 # and the world read (M3 W1): no renderer, world or physics, so all three can link it.
 sapphire_zone = { kind = "runtime", layer = 2 }
@@ -295,7 +299,7 @@ edges = [
 # `runners` are the tools that run those crates in a job of their own: the same tree rule, with no
 # clippy.toml, since they read files and print, and no result goes through them.
 [simulation]
-crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_pose_formats", "sapphire_scenario", "sapphire_script", "sapphire_simulation", "sapphire_timeline", "sapphire_zone"]
+crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_contact", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_pose_formats", "sapphire_scenario", "sapphire_script", "sapphire_simulation", "sapphire_timeline", "sapphire_zone"]
 runners = ["sapphire_replay"]
 forbidden = [
     # cpal, kira and sapphire_audio, the mixer and its backends: a run's checksums can't depend on its sound (M6 U16).

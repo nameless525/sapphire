@@ -4404,6 +4404,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sapphire_contact"
+version = "0.3.0"
+dependencies = [
+ "sapphire_core",
+ "sapphire_math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sapphire_controls"
 version = "0.3.0"
 dependencies = [

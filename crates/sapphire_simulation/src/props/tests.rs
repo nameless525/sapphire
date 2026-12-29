@@ -413,6 +413,76 @@ fn a_pusher_in_slow_motion_goes_as_fast_as_it_says() {
     }
 }
 
+/// A document whose first light attack has this knockback.
+fn hits_with(knockback: Knockback) -> MoveSetDocument {
+    let mut document = slice();
+    let light = document.moves.iter_mut().find(|mv| mv.name == "light_1").unwrap();
+    light.hitboxes[0].attack.as_mut().unwrap().knockback = knockback;
+    document
+}
+
+/// The fastest a tall prop of `mass` goes after a swing, and how many hits it took.
+fn swung_at(mass: f32, light: bool, knockback: Knockback) -> (f32, u64) {
+    let (mut sim, actor) = swordsman(hits_with(knockback), Vec3::ZERO);
+    let shape = Shape::Box { half_extents: Vec3::new(0.5, 0.9, 0.5) };
+    let desc = PropDesc { light, ..PropDesc::new(shape, Vec3::new(0.0, 0.9, 1.6), mass) };
+    sim.add_prop(RigidId(0), &desc).unwrap();
+    wait(&mut sim, 60);
+    let mut pressed = false;
+    let mut hit = 0.0_f32;
+    for _ in 0..40 {
+        let buttons = if pressed { Buttons::NONE } else { Buttons::LIGHT };
+        pressed = true;
+        sim.step(&input(actor, 0.0, 0.0, buttons));
+        if !sim.hits().prop_hits().is_empty() {
+            hit = body(&sim, 0).state.velocity.length();
+            assert!(body(&sim, 0).state.velocity.z >= 0.0, "away from the attacker");
+        }
+        assert_eq!(sim.world().get::<EntityClock>(entity(&sim, actor)).unwrap().0.hitstop_ticks(), 0);
+    }
+    (hit, sim.hits().stats().prop_hits)
+}
+
+#[test]
+fn a_swing_knocks_each_prop_once_and_a_heavy_one_less() {
+    let knockback = Knockback { distance: 1.0, ticks: 12 };
+    let (sixty, hits) = swung_at(60.0, false, knockback);
+    assert_eq!(hits, 1);
+    let (heavy, hits) = swung_at(300.0, false, knockback);
+    assert_eq!(hits, 1);
+    assert!((sixty - 5.0).abs() < 0.01, "a person's speed: {sixty} m/s");
+    assert!((heavy - 5.0 * PERSON / 300.0).abs() < 0.01, "{heavy} m/s");
+    let (light, hits) = swung_at(3.0, true, knockback);
+    assert_eq!(hits, 1);
+    assert!((light - 5.0).abs() < 0.01, "and no more than a person's: {light} m/s");
+    assert_eq!(swung_at(60.0, false, Knockback { distance: 0.0, ticks: 0 }).1, 1);
+}
+
+/// A move that hits again and again does, a crate as a person: once each time its group re-arms.
+#[test]
+fn a_spin_knocks_a_prop_each_time_it_comes_round() {
+    let (mut sim, actor) = swordsman(slice(), Vec3::ZERO);
+    let shape = Shape::Box { half_extents: Vec3::new(0.5, 0.9, 0.5) };
+    sim.add_prop(RigidId(0), &PropDesc::new(shape, Vec3::new(0.0, 0.9, 1.3), 2000.0)).unwrap();
+    wait(&mut sim, 60);
+    let mut volleys = Vec::new();
+    for tick in 0..120 {
+        sim.step(&input(actor, 0.0, 0.0, if tick == 0 { Buttons::ULTIMATE } else { Buttons::NONE }));
+        volleys.extend(sim.hits().prop_hits().iter().map(|hit| hit.volley));
+    }
+    assert!(volleys.len() > 1 && volleys.windows(2).all(|two| two[0] < two[1]), "{volleys:?}");
+}
+
+#[test]
+fn a_hits_momentum_is_a_persons() {
+    let knockback = Knockback { distance: 1.0, ticks: 12 };
+    let near = |a: Vec3, b: Vec3| assert!((a - b).length() < 1.0e-3, "{a} is not {b}");
+    near(knock(knockback, Vec3::Z, 300.0), Vec3::Z * PERSON * 5.0);
+    near(knock(knockback, Vec3::Z, PERSON), Vec3::Z * PERSON * 5.0);
+    near(knock(knockback, Vec3::Z, 3.0), Vec3::Z * 3.0 * 5.0);
+    near(knock(Knockback { distance: 0.0, ticks: 0 }, Vec3::Z, 3.0), Vec3::ZERO);
+}
+
 /// Teleported at a run to stand a centimetre from a crate, light or heavy: nothing is flung.
 #[test]
 fn who_is_placed_flings_nothing() {
@@ -678,6 +748,47 @@ fn a_tall_crate_slides_and_stays_upright() {
     }
     assert!(lean < 1.0, "it leans {lean} degrees");
     assert!(middle(&sim, 0).x > 3.0, "{}", middle(&sim, 0));
+}
+
+/// Steps until a swing meets a prop, having pressed for one.
+fn swing_until_it_hits(sim: &mut Simulation, actor: ActorId) {
+    sim.step(&input(actor, 0.0, 0.0, Buttons::LIGHT));
+    for _ in 0..40 {
+        if !sim.hits().prop_hits().is_empty() {
+            return;
+        }
+        wait(sim, 1);
+    }
+    panic!("the swing met nothing");
+}
+
+/// What a swing hit is off its record as it goes: another prop of that number is hit anew by the same swing, whether the
+/// first was taken out or fell, and one taken out leaves no trace in the checksum.
+#[test]
+fn a_number_used_again_is_another_prop() {
+    let shape = Shape::Box { half_extents: Vec3::new(0.5, 0.9, 0.5) };
+    let desc = PropDesc::new(shape, Vec3::new(0.0, 0.9, 1.6), 300.0);
+    let (mut sim, actor) = swordsman(slice(), Vec3::ZERO);
+    sim.add_prop(RigidId(0), &desc).unwrap();
+    swing_until_it_hits(&mut sim, actor);
+    sim.ecs_mut().world_mut().resource_mut::<CharacterWorld>().physics_mut().remove_rigid_under(100.0);
+    sim.add_prop(RigidId(0), &desc).unwrap();
+    wait(&mut sim, 1);
+    assert_eq!(sim.hits().stats().prop_hits, 2, "the new one is hit too");
+    assert_eq!(sim.hits().prop_hits()[0].instance, 1, "by the same swing");
+
+    let (mut other, twin) = swordsman(slice(), Vec3::ZERO);
+    other.add_prop(RigidId(0), &desc).unwrap();
+    let (mut without, _) = swordsman(slice(), Vec3::ZERO);
+    swing_until_it_hits(&mut other, twin);
+    without.step(&input(twin, 0.0, 0.0, Buttons::LIGHT));
+    while without.tick() < other.tick() {
+        wait(&mut without, 1);
+    }
+    assert!(other.remove_prop(RigidId(0)));
+    wait(&mut other, 1);
+    wait(&mut without, 1);
+    assert_eq!(other.checksum(), without.checksum());
 }
 
 /// Who dashes into a wall two centimetres behind them doesn't kick the crate at their side as if they'd gone on.

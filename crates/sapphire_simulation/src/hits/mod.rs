@@ -23,7 +23,7 @@ use std::cmp::Ordering;
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec3, det};
-use sapphire_physics::{Group, GroupMask, HitTarget, PhysicsWorld, Pose, QueryFilter, ShapeHit};
+use sapphire_physics::{Group, GroupMask, HitTarget, PhysicsWorld, Pose, QueryFilter, RigidId, ShapeHit};
 use sapphire_time::SimDuration;
 
 use self::book::Book;
@@ -34,6 +34,7 @@ pub use self::published::{PublishedMoves, hit_shape, published_hurtbox};
 pub use self::volume::{MAX_SAG, MAX_SUB_STEPS, MIN_TURN_STEP, OwnerStep, SubStep, VolumeSweep, volume_pose};
 use crate::actors::ActorId;
 use crate::checksum::StateHasher;
+use crate::props::prop_of;
 
 /// The most hits one step queues.
 pub const MAX_HIT_EVENTS: usize = 64;
@@ -122,6 +123,24 @@ pub struct DodgedSwing {
     pub travel: f32,
 }
 
+/// A volume touching a prop for the first time in a hit group's volley (M7 D3b).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropHit {
+    pub attacker: ActorId,
+    /// Which playing of the attacker's move.
+    pub instance: u32,
+    pub prop: RigidId,
+    pub group: Name,
+    /// How many times the group had re-armed when it touched.
+    pub volley: u32,
+    /// The volume's place in what the attacker published this step.
+    pub volume: u16,
+    /// On the prop's surface.
+    pub point: Vec3,
+    /// How far the volume had moved this step when it touched, in metres. The nearest gets the credit.
+    pub travel: f32,
+}
+
 /// What hit queries have done so far. Counts only, deterministic, and not in the checksum, since
 /// nothing reads them back; `sweeps_capped` and the `_dropped` and `_refused` counts are what to watch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,6 +163,8 @@ pub struct HitStats {
     pub swings_dropped: u64,
     /// Hits queued.
     pub events: u64,
+    /// Hits on props queued.
+    pub prop_hits: u64,
     /// Volumes a collider stopped ([`VolumeSweep::blocked_by`]).
     pub volumes_stopped: u64,
     /// Touches of something in the hurtbox group whose ID isn't a [`HurtboxId`]'s, which hits nobody.
@@ -227,6 +248,12 @@ pub struct HitStats {
 /// them lands. Nor does a touch that fires nothing, another group, or another attacker's swing on the
 /// same step, which didn't get the credit.
 ///
+/// # Props
+///
+/// In a world with props (M7 D3b), a volume that does something finds those too, by casts of its own, so that a pile of
+/// crates takes no room from the fighters among them. A prop is hit once per group and volley as a target is, on a record
+/// of its own, and the hits are [`Self::prop_hits`], apart from [`Self::events`]: a prop has no hurtbox, faction or dodge.
+///
 /// # Overflow
 ///
 /// Every limit counts in [`HitStats`] and carries on. A full event queue writes no record, so the hit
@@ -292,6 +319,12 @@ pub struct HitQuery {
     /// Which volumes a collider stopped: `(group, path)`, with the volley it stopped in. A volume's
     /// place in a step's list moves as other windows open and close, and these two don't.
     stopped: Book<(Name, Name)>,
+    /// Which props each live instance has hit: `(group, prop)`, with the latest volley.
+    knocked: Book<(Name, RigidId)>,
+    /// This step's touches of props, each prop's nearest per group and volley, emptied by [`Self::finish_step`].
+    prop_contacts: Vec<PropHit>,
+    /// The latest step's hits on props, in order.
+    prop_hits: Vec<PropHit>,
     /// This step's contacts, emptied by [`Self::finish_step`].
     contacts: Vec<HitEvent>,
     /// The latest step's hits, in order.
@@ -319,6 +352,9 @@ impl HitQuery {
         Self {
             records: Book::with_capacity(MAX_HIT_RECORDS),
             stopped: Book::with_capacity(MAX_STOPPED_VOLUMES),
+            knocked: Book::with_capacity(MAX_HIT_RECORDS),
+            prop_contacts: Vec::with_capacity(MAX_CONTACTS),
+            prop_hits: Vec::with_capacity(MAX_CONTACTS),
             contacts: Vec::with_capacity(MAX_CONTACTS),
             events: Vec::with_capacity(MAX_HIT_EVENTS),
             swings: Vec::with_capacity(MAX_DODGED_SWINGS),
@@ -333,6 +369,9 @@ impl HitQuery {
     pub(crate) fn reset(&mut self) {
         self.records.entries.clear();
         self.stopped.entries.clear();
+        self.knocked.entries.clear();
+        self.prop_contacts.clear();
+        self.prop_hits.clear();
         self.contacts.clear();
         self.events.clear();
         self.swings.clear();
@@ -374,6 +413,7 @@ impl HitQuery {
         // against its records as they were made, and nothing still needs what goes here.
         self.records.retire(volume.attacker, volume.instance);
         self.stopped.retire(volume.attacker, volume.instance);
+        self.knocked.retire(volume.attacker, volume.instance);
 
         if volume.owner.is_frozen() {
             self.stats.frozen_skips += 1;
@@ -473,6 +513,47 @@ impl HitQuery {
             }
             let share = if still { 0.0 } else { (hit.distance / length).min(1.0) };
             self.note_contact(volume, hurtbox, &hit, touch(share));
+        }
+
+        if volume.dodgeable && !world.rigid_bodies().is_empty() {
+            let props = QueryFilter::new(Group::Prop.mask());
+            let found =
+                world.cast_shape_all(&volume.shape, pose, direction, distance, &props, &mut *self.results);
+            self.stats.results_dropped += (found.found - found.written) as u64;
+            for index in 0..found.written {
+                let hit = self.results[index];
+                let Some(prop) = prop_of(hit.target) else { continue };
+                let share = if still { 0.0 } else { (hit.distance / length).min(1.0) };
+                self.note_prop(volume, prop, hit.point, touch(share));
+            }
+        }
+    }
+
+    /// [`Self::note_contact`], for a prop.
+    fn note_prop(
+        &mut self,
+        volume: &VolumeSweep<'_>,
+        prop: RigidId,
+        point: Vec3,
+        Touch { at, travel }: Touch,
+    ) {
+        let VolumeSweep { attacker, instance, group, volume: index, .. } = *volume;
+        let volley = volume.volley_at(at);
+        if self.knocked.volley_of(attacker, instance, (group, prop)).is_some_and(|last| last >= volley) {
+            return;
+        }
+        let hit = PropHit { attacker, instance, prop, group, volley, volume: index, point, travel };
+        let same = |known: &PropHit| {
+            (known.attacker, known.instance, known.group, known.volley, known.prop)
+                == (attacker, instance, group, volley, prop)
+        };
+        match self.prop_contacts.iter().position(same) {
+            Some(slot) if prop_order(&hit, &self.prop_contacts[slot]) == Ordering::Less => {
+                self.prop_contacts[slot] = hit;
+            }
+            Some(_) => {}
+            None if self.prop_contacts.len() >= MAX_CONTACTS => self.stats.contacts_dropped += 1,
+            None => self.prop_contacts.push(hit),
         }
     }
 
@@ -623,6 +704,32 @@ impl HitQuery {
                 self.stats.hits_refused += 1;
             }
         }
+        self.prop_contacts.sort_unstable_by(prop_order);
+        self.prop_hits.clear();
+        for hit in self.prop_contacts.drain(..) {
+            let key = (hit.group, hit.prop);
+            if self.knocked.volley_of(hit.attacker, hit.instance, key).is_some_and(|last| last >= hit.volley)
+            {
+                continue;
+            }
+            if self.knocked.write(hit.attacker, hit.instance, key, hit.volley) {
+                self.prop_hits.push(hit);
+                self.stats.prop_hits += 1;
+            } else {
+                self.stats.hits_refused += 1;
+            }
+        }
+    }
+
+    /// The latest step's hits on props, nearest first, as [`Self::events`] are.
+    #[must_use]
+    pub fn prop_hits(&self) -> &[PropHit] {
+        &self.prop_hits
+    }
+
+    /// Forgets what hit a prop, whose number may go to another.
+    pub(crate) fn forget_prop(&mut self, prop: RigidId) {
+        self.knocked.forget(|entry| entry.key.1 == prop);
     }
 
     /// The latest step's hits, in the order the [type's docs](Self) state.
@@ -652,6 +759,7 @@ impl HitQuery {
         self.cut_overhead_delivery(actor);
         self.records.forget(|entry| entry.attacker == actor || entry.key.1 == actor);
         self.stopped.forget(|entry| entry.attacker == actor);
+        self.knocked.forget(|entry| entry.attacker == actor);
     }
 
     /// Forgets what an actor's own swings have hit, as a teleport cuts them off. Allocates nothing.
@@ -659,6 +767,7 @@ impl HitQuery {
         self.cut_overhead_delivery(attacker);
         self.records.forget(|entry| entry.attacker == attacker);
         self.stopped.forget(|entry| entry.attacker == attacker);
+        self.knocked.forget(|entry| entry.attacker == attacker);
     }
 
     /// The swings on record as having hit `target`, or been dodged by it: each attacker and instance.
@@ -708,6 +817,19 @@ impl HitQuery {
             write_swing(hasher, swing);
         }
         hasher.u32(self.dodged.len() as u32);
+        // Nothing until a prop is hit, so a run without any keeps its checksums.
+        if !(self.knocked.entries.is_empty() && self.prop_contacts.is_empty() && self.prop_hits.is_empty()) {
+            hasher.bytes(b"props");
+            self.knocked.write_canonical(hasher, |hasher, (group, prop)| {
+                hasher.u64(group.as_u64());
+                hasher.u32(prop.0);
+            });
+            hasher.u32(self.prop_contacts.len() as u32);
+            for hit in self.prop_contacts.iter().chain(&self.prop_hits) {
+                write_prop_hit(hasher, hit);
+            }
+            hasher.u32(self.prop_hits.len() as u32);
+        }
     }
 }
 
@@ -723,6 +845,17 @@ fn write_event(hasher: &mut StateHasher, event: &HitEvent) {
     hasher.vec3(event.normal);
     hasher.u64(event.at.as_subticks());
     hasher.f32(event.travel);
+}
+
+fn write_prop_hit(hasher: &mut StateHasher, hit: &PropHit) {
+    hasher.u32(hit.attacker.raw());
+    hasher.u32(hit.instance);
+    hasher.u32(hit.prop.0);
+    hasher.u64(hit.group.as_u64());
+    hasher.u32(hit.volley);
+    hasher.u16(hit.volume);
+    hasher.vec3(hit.point);
+    hasher.f32(hit.travel);
 }
 
 fn write_swing(hasher: &mut StateHasher, swing: &DodgedSwing) {
@@ -768,4 +901,10 @@ fn order(a: &HitEvent, b: &HitEvent) -> Ordering {
         .then_with(|| a.at.cmp(&b.at))
         .then_with(|| a.group.cmp(&b.group))
         .then_with(|| a.volley.cmp(&b.volley))
+}
+
+/// The same order, among hits on props.
+fn prop_order(a: &PropHit, b: &PropHit) -> Ordering {
+    let place = |hit: &PropHit| (hit.attacker, hit.instance, hit.volume, hit.prop, hit.group, hit.volley);
+    a.travel.total_cmp(&b.travel).then_with(|| place(a).cmp(&place(b)))
 }

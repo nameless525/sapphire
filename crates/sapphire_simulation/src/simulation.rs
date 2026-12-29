@@ -282,7 +282,9 @@ impl Simulation {
             .add_systems(FixedCombat, hits::sweep_hits.in_set(CombatSet::Hits))
             .add_systems(
                 FixedCombat,
-                (resolve::apply_hits, resolve::fire_perfect_dodges).chain().in_set(CombatSet::Resolve),
+                (resolve::apply_hits, resolve::knock_props, resolve::fire_perfect_dodges)
+                    .chain()
+                    .in_set(CombatSet::Resolve),
             )
             .add_systems(FixedCombat, resolve::apply_time.in_set(CombatSet::TimeScale))
             .add_systems(FixedCombat, resolve::publish_hit_cues.in_set(CombatSet::Cues))
@@ -497,6 +499,7 @@ impl Simulation {
         let mut characters = world.resource_mut::<CharacterWorld>();
         characters.physics_mut().add_rigid(id, &prop.rigid())?;
         characters.meet_props();
+        world.resource_mut::<HitQuery>().forget_prop(id);
         Ok(())
     }
 
@@ -522,6 +525,7 @@ impl Simulation {
         let mut characters = world.resource_mut::<CharacterWorld>();
         let removed = characters.physics_mut().remove_rigid(id);
         characters.meet_props();
+        world.resource_mut::<HitQuery>().forget_prop(id);
         removed
     }
 

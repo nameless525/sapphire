@@ -1,4 +1,4 @@
-//! Props (M7 D3b): crates and barrels that fall, stack, and are pushed by characters, as rigid bodies of
+//! Props (M7 D3b): crates and barrels that fall, stack, are pushed by characters and knocked by hits, as rigid bodies of
 //! the world the characters move in ([`sapphire_physics::rigid`]).
 //!
 //! A simulation has room for none unless [`SimConfig::max_props`](crate::SimConfig::max_props) asks for some, and one
@@ -7,7 +7,7 @@
 //!
 //! # In a step
 //!
-//! All in [`CombatSet::Movement`](crate::CombatSet::Movement):
+//! All in [`CombatSet::Movement`](crate::CombatSet::Movement), but for the hits:
 //!
 //! 1. Drives say what each move wants of its character.
 //! 2. The solver moves the props by what the world's clock did this tick: slow motion slows them, and a hitstop, which
@@ -16,6 +16,7 @@
 //! 3. Each character moves against the props where they now are, and pushes the heavy ones it runs into. The solver is
 //!    told where it is and what's left of its velocity, for the next tick: never how far it went, which would kick what
 //!    it ran into through a wall.
+//! 4. Hits are found where the props are, and knock them for the next tick (`CombatSet::Hits` and `CombatSet::Resolve`).
 //!
 //! # Light and heavy
 //!
@@ -34,6 +35,14 @@
 //! - **Where.** At the height where the push and the ground's drag, which is all on the prop's underside, don't turn it
 //!   over between them. A push at the hip would tip a tall crate over its far edge, and here it slides.
 //!
+//! # Hits
+//!
+//! A hit volume that does something finds props as it finds hurtboxes, each once per group and volley of a swing
+//! ([`crate::HitQuery`]). It knocks the prop where it met it, away from the attacker, with the momentum its knockback
+//! gives a person of [`PERSON`] kilograms: their speed is the knockback's distance over its time. A heavy crate gets less
+//! speed than that, and a light one no more, though the momentum would give 3 kg twenty times as much. Several blows on one
+//! in a tick add up, where a person takes the strongest. A prop takes no damage, stops no clock and is nobody's target.
+//!
 //! # What isn't kept
 //!
 //! [`Simulation::checksum`](crate::Simulation::checksum) has every prop's place, speed and whether it's awake, in every zone
@@ -44,6 +53,7 @@
 
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Quat, Vec3, det};
+use sapphire_moves::Knockback;
 use sapphire_physics::rigid::{GRAVITY, STATIC_FRICTION};
 use sapphire_physics::{
     BodyId, CollisionGroups, Group, GroupMask, HitTarget, Pose, RigidBody, RigidDesc, RigidId, RigidLimits,
@@ -55,6 +65,9 @@ use crate::controller::CharacterWorld;
 
 /// How far under the lowest static collider a prop's middle is when it's out of the world, in metres.
 pub const LOST_UNDER: f32 = 50.0;
+
+/// Who a knockback is written for, in kilograms: a hit gives a prop the momentum it would give them.
+pub const PERSON: f32 = 63.2;
 
 /// The fastest a character kicks a light prop, in m/s: a sprint. Moves go up to five times as fast.
 const KICK: f32 = 8.0;
@@ -195,6 +208,15 @@ fn reach_down(shape: &Shape, rotation: Quat) -> f32 {
         Shape::Capsule { half_height, radius } => half_height * up.y.abs() + radius,
         Shape::Box { half_extents } => half_extents.dot(up.abs()),
     }
+}
+
+/// The momentum a knockback gives a prop of `mass`, `direction` being which way.
+pub(crate) fn knock(knockback: Knockback, direction: Vec3, mass: f32) -> Vec3 {
+    if knockback.ticks == 0 {
+        return Vec3::ZERO;
+    }
+    let time = SimDuration::from_ticks(u64::from(knockback.ticks)).as_secs_f32();
+    direction * (knockback.distance / time * mass.min(PERSON))
 }
 
 impl CharacterWorld {

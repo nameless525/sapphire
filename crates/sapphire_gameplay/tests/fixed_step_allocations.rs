@@ -132,7 +132,7 @@ fn a_moves_cinematic_does_not_allocate_from_the_first_tick() {
     assert_eq!((sim.timelines_played(), sim.cinematics_refused()), (2, 0));
 }
 
-/// 64 props, kicked, pushed and falling out of the world, among eight characters (M7 D3b).
+/// 64 props, kicked, pushed, swung at and falling out of the world, among eight characters (M7 D3b).
 #[test]
 fn a_step_among_props_does_not_allocate_from_the_first_tick() {
     if !PER_THREAD_COUNTS {
@@ -192,6 +192,7 @@ fn a_step_among_props_does_not_allocate_from_the_first_tick() {
     let stats = sim.stats();
     assert_eq!((stats.allocations, stats.prop_steps_overflowed), (0, 0), "{stats:?}");
     assert!(stats.props_lost >= 4 && stats.props_awake > 0, "{stats:?}");
+    assert!(sim.world().resource::<HitQuery>().stats().prop_hits > 20, "swung at");
 }
 
 /// A party's whole fight, counted from the first step: swaps, assists and falls, capsules and hurtboxes

@@ -163,6 +163,7 @@ use crate::cues::{CueEvent, CueQueue, DEFEATED, HitCue, POISE_BROKEN};
 use crate::hits::{HitEvent, HitQuery};
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveOutput, MoveRunner, MoveSetId};
+use crate::props;
 
 /// Under this many metres apart across the ground, two roots give no direction to push along, and a
 /// push goes the way the attacker faces.
@@ -389,9 +390,38 @@ fn attack_of(
         let [original] = &library.get(source.movement)?.hitboxes[..] else { return None };
         return Some((original.attack?, source.started_at, *root));
     }
-    let volume = output.volumes.get(usize::from(event.volume))?;
+    let (attack, started_at) = published_attack(output, library, event.volume)?;
+    Some((attack, started_at, *root))
+}
+
+/// What a volume an actor published this step authored, and when its move began.
+fn published_attack(output: &MoveOutput, library: &MoveLibrary, volume: u16) -> Option<(Attack, SimTime)> {
+    let volume = output.volumes.get(usize::from(volume))?;
     let attack = library.get(volume.at)?.hitboxes.get(volume.hitbox as usize)?.attack?;
-    Some((attack, volume.started_at, *root))
+    Some((attack, volume.started_at))
+}
+
+/// [`crate::CombatSet::Resolve`]: knocks each prop this step's volumes met, as the `props` module's docs say, for the
+/// next step's solver to move.
+pub(crate) fn knock_props(
+    table: Res<'_, ActorTable>,
+    hits: Res<'_, HitQuery>,
+    library: Res<'_, MoveLibrary>,
+    attackers: Query<'_, '_, (&MoveOutput, &ActorTransform)>,
+    mut characters: ResMut<'_, CharacterWorld>,
+) {
+    for hit in hits.prop_hits() {
+        let Some((output, root)) = table.entity(hit.attacker).and_then(|entity| attackers.get(entity).ok())
+        else {
+            continue;
+        };
+        let Some((attack, _)) = published_attack(output, &library, hit.volume) else { continue };
+        let Some(prop) = characters.physics().rigid_body(hit.prop) else { continue };
+        let at = ActorTransform { position: prop.state.position.as_vec3(), yaw: 0.0 };
+        let impulse = props::knock(attack.knockback, push_direction(*root, at), prop.desc.mass);
+        let pushed = characters.physics_mut().push_rigid(hit.prop, impulse, hit.point);
+        debug_assert!(pushed.is_ok(), "{pushed:?}");
+    }
 }
 
 /// [`crate::CombatSet::Cues`]: each applied hit's cue, in the order they applied, and another for what it

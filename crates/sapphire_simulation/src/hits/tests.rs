@@ -3,7 +3,10 @@
 use sapphire_core::Name;
 use sapphire_math::Vec3;
 use sapphire_moves::{BakedPath, PathSample};
-use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
+use sapphire_physics::{
+    ColliderId, CollisionGroups, Group, PhysicsWorld, Pose, RigidDesc, RigidId, RigidLimits, Shape,
+    StaticCollider, StaticShape,
+};
 use sapphire_time::SimDuration;
 
 use super::*;
@@ -14,8 +17,25 @@ fn actor(raw: u32) -> ActorId {
     ActorId::from_raw(raw).unwrap()
 }
 
-/// A query holding a record, a stopped volume, an event and a dodged swing: its target at x = 1, a
-/// dodger at x = 1.5, a wall at x = 2.
+/// Gives a world a prop with its middle at `x`, 1 m up, half a metre across.
+fn add_crate(world: &mut PhysicsWorld, id: u32, x: f32) {
+    let desc = RigidDesc {
+        shape: Shape::Box { half_extents: Vec3::splat(0.25) },
+        pose: Pose::at(Vec3::new(x, 1.0, 0.0)),
+        groups: CollisionGroups::new(Group::Prop.mask(), Group::World.mask()),
+        mass: 10.0,
+        friction: 0.5,
+        restitution: 0.0,
+        damping: 0.0,
+        spin_damping: 0.0,
+    };
+    world.add_rigid(RigidId(id), &desc).unwrap();
+}
+
+const ROOM: RigidLimits = RigidLimits { bodies: 4, pairs: 64, contacts: 64, characters: 0 };
+
+/// A query holding a record, a stopped volume, an event, a dodged swing and a hit on a prop: its target at x = 1, a
+/// dodger at x = 1.5, the prop between them, a wall at x = 2.
 fn busy_query() -> HitQuery {
     let wall = StaticCollider {
         id: ColliderId(0),
@@ -23,7 +43,8 @@ fn busy_query() -> HitQuery {
         pose: Pose::at(Vec3::new(2.0, 1.0, 0.0)),
         memberships: Group::World.mask(),
     };
-    let mut world = PhysicsWorld::new(vec![wall], 4).unwrap();
+    let mut world = PhysicsWorld::new(vec![wall], 4).unwrap().with_rigid_bodies(&ROOM).unwrap();
+    add_crate(&mut world, 2, 1.2);
     let local = PathSample { translation: [1.0, 1.0, 0.0], ..PathSample::IDENTITY };
     let target = HurtboxId::new(actor(2), 1).unwrap();
     target
@@ -65,6 +86,7 @@ fn busy_query() -> HitQuery {
     assert_eq!(hits.records.entries.len(), 1);
     assert_eq!(hits.stopped.entries.len(), 1);
     assert_eq!(hits.dodged.len(), 1);
+    assert_eq!((hits.knocked.entries.len(), hits.prop_hits.len()), (1, 1));
     hits
 }
 
@@ -121,6 +143,25 @@ fn every_field_of_a_querys_state_moves_the_hash() {
         ("a swing held over", |h| {
             let swing = h.dodged[0];
             h.swings.push(swing);
+        }),
+        ("a knock's attacker", |h| h.knocked.entries[0].attacker = actor(9)),
+        ("a knock's instance", |h| h.knocked.entries[0].instance += 1),
+        ("a knock's group", |h| h.knocked.entries[0].key.0 = Name::new("x")),
+        ("a knock's prop", |h| h.knocked.entries[0].key.1 = RigidId(9)),
+        ("a knock's volley", |h| h.knocked.entries[0].volley += 1),
+        ("the knock count", |h| h.knocked.entries.clear()),
+        ("a prop hit's attacker", |h| h.prop_hits[0].attacker = actor(9)),
+        ("a prop hit's instance", |h| h.prop_hits[0].instance += 1),
+        ("a prop hit's prop", |h| h.prop_hits[0].prop = RigidId(9)),
+        ("a prop hit's group", |h| h.prop_hits[0].group = Name::new("x")),
+        ("a prop hit's volley", |h| h.prop_hits[0].volley += 1),
+        ("a prop hit's volume", |h| h.prop_hits[0].volume += 1),
+        ("a prop hit's point", |h| h.prop_hits[0].point.z += 0.25),
+        ("a prop hit's travel", |h| h.prop_hits[0].travel += 0.25),
+        ("the prop hit count", |h| h.prop_hits.clear()),
+        ("a touch of a prop held over", |h| {
+            let hit = h.prop_hits[0];
+            h.prop_contacts.push(hit);
         }),
     ];
     for (what, edit) in edits {
@@ -319,4 +360,51 @@ fn a_touch_just_before_a_rearm_comes_before_it() {
         }
         assert_eq!(volleys, expected, "legacy: {legacy}");
     }
+}
+
+/// Of two volumes of a group that meet a prop in a step, the one that went the shorter way there gets the credit, whichever
+/// is swept first. One without an attack meets nobody's crates.
+#[test]
+fn a_prop_is_hit_by_the_nearest_volume_that_does_something() {
+    let mut world = PhysicsWorld::new(Vec::new(), 4).unwrap().with_rigid_bodies(&ROOM).unwrap();
+    add_crate(&mut world, 1, 2.0);
+    let path = |from: f32| {
+        let samples = [from, 4.0].map(|x| PathSample { translation: [x, 1.0, 0.0], ..PathSample::IDENTITY });
+        BakedPath::new(Name::new("blade"), samples.to_vec())
+    };
+    let (far, near) = (path(0.0), path(1.0));
+    let hit_by = |paths: [&BakedPath; 2], dodgeable: bool| {
+        let mut hits = HitQuery::new();
+        for (volume, path) in (0..).zip(paths) {
+            hits.sweep(
+                &world,
+                &VolumeSweep {
+                    attacker: actor(1),
+                    faction: Faction::NONE,
+                    instance: 7,
+                    volume,
+                    group: Name::new("swing"),
+                    rearm: &[],
+                    shape: Shape::Sphere { radius: 0.1 },
+                    path,
+                    blocked_by: GroupMask::NONE,
+                    dodgeable,
+                    owner: OwnerStep {
+                        delta: SimDuration::from_ticks(1),
+                        reading: SimDuration::from_ticks(1),
+                        root_before: ActorTransform::default(),
+                        root_after: ActorTransform::default(),
+                    },
+                    from: SimDuration::ZERO,
+                    to: SimDuration::from_ticks(1),
+                },
+            );
+        }
+        hits.finish_step();
+        hits.prop_hits().iter().map(|hit| (hit.volume, (hit.travel * 100.0).round())).collect::<Vec<_>>()
+    };
+    // The crate's side is at 1.75, and the ball meets it with its middle at 1.65.
+    assert_eq!(hit_by([&far, &near], true), [(1, 65.0)]);
+    assert_eq!(hit_by([&near, &far], true), [(0, 65.0)]);
+    assert_eq!(hit_by([&far, &near], false), []);
 }

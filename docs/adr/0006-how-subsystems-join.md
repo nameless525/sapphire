@@ -164,7 +164,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 - **The bytes hashed for a cue are the ones recordings have always held,** and a test pins them. `Hit` and `Outcome` share a tag, since the name tells them apart. A new variant takes the next one. No actor is numbered 0, so a cue from something else begins with that.
 - **What happens in a group isn't here.** A group's clock runs on drawn time, and this queue is hashed. Its events are `GroupEvent`s, in the group's own list ([section 3](#3-a-group)).
 - **Script hooks stay apart.** They decide, in an order recordings depend on. Cues report. Both name the same moments, for two jobs.
-- `sapphire_cues::CODE_CUES` lists the cues that code publishes, and the test that wants a row for every cue reads it.
+- `sapphire_cues::CODE_CUES` lists the cues that code publishes, and the test that wants a row for every cue reads it. Another reads the two files that name such cues, and wants each of them in the list.
 - `Simulation::run()` gives a `RunKey`, the world and which run of it this is. The seven places that worked out that a new run began compare that. It holds no tick: within a run the tick only goes up, so a step is a key and a tick.
 
 ### 6. Props

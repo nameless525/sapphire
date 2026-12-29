@@ -159,6 +159,33 @@ fn every_cue_that_code_publishes_has_a_row() {
     }
 }
 
+/// [`CODE_CUES`] is kept by hand, so this reads the two files that name cues for others to use, and wants each name in
+/// the list. A cue named anywhere else in the code is for whoever adds it to list.
+#[test]
+fn every_cue_the_code_names_is_listed() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for (file, start) in [
+        ("sapphire_simulation/src/cues.rs", ": Name = Name::new(\""),
+        ("sapphire_cues/src/marks.rs", ": &str = \""),
+    ] {
+        let source = fs::read_to_string(crates.join(file)).unwrap();
+        // However a long one is wrapped.
+        let source = source.split_whitespace().collect::<Vec<_>>().join(" ").replace("( \"", "(\"");
+        let constants = source.split("pub const ").skip(1);
+        let named: Vec<&str> = constants
+            .filter_map(|constant| constant.split_once(start))
+            .filter(|(name, _)| {
+                name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            })
+            .filter_map(|(_, rest)| Some(rest.split_once('"')?.0))
+            .collect();
+        assert!(!named.is_empty(), "{file} names none the way this reads them");
+        for text in named {
+            assert!(CODE_CUES.iter().any(|(listed, _)| *listed == text), "`{text}` of {file} isn't listed");
+        }
+    }
+}
+
 /// Every cue the recorded fights publish has a row, if only to say it fires nothing, so a new cue in the
 /// test moves shows up here rather than going quietly unheard.
 #[test]

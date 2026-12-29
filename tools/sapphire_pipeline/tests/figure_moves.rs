@@ -1,21 +1,25 @@
 //! The generated figures' clips (M3 C2) against the moves drawn under them. A move's frame data is tuned in its
 //! document and its clip is posed in `tools/motion/`, so these hold the two together where it shows: feet land
-//! when a move's hits and cues say they do.
+//! when a move's hits and cues say they do, and a weapon is drawn where it hits.
 
 #![allow(
     clippy::disallowed_methods,
     reason = "a test's own measurements are never cooked (the crate's clippy.toml)"
 )]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use glam::{Affine3A, Quat, Vec3};
+use sapphire_assets::AssetId;
+use sapphire_assets::graph::v2::LayerMotion;
 use sapphire_assets::skeleton::{NO_PARENT, Skeleton};
 use sapphire_core::Name;
-use sapphire_moves::{MoveSet, MoveSetDocument};
+use sapphire_moves::{EnemyDocument, MoveSet, MoveSetDocument, Shape};
+use sapphire_pipeline::anim_graph;
 use sapphire_pipeline::clip::SampledClip;
 use sapphire_pipeline::clip::retarget::HumanMap;
-use sapphire_pipeline::import::gltf;
+use sapphire_pipeline::import::{gltf, vrm};
 use sapphire_pipeline::keypose;
 use sapphire_pipeline::meta::{self, sidecar_path};
 use sapphire_time::TICK_HZ;
@@ -48,11 +52,19 @@ impl Figure {
     fn load((folder, name): (&str, &str)) -> Self {
         let folder = content().join("combat").join(folder);
         let model = folder.join(format!("{name}.glb"));
-        let imported = gltf::import(&model).expect("the figure");
-        let skeleton = Skeleton::new(&imported.skin.as_ref().expect("skinned").joints);
-        let settings = meta::read(&sidecar_path(&model)).expect("its sidecar");
-        let bones = &settings.importer.clips().expect("a model's settings").humanoid;
-        let map = HumanMap::from_names(bones, &skeleton).expect("a humanoid");
+        let (skeleton, map) = if model.is_file() {
+            let imported = gltf::import(&model).expect("the figure");
+            let skeleton = Skeleton::new(&imported.skin.as_ref().expect("skinned").joints);
+            let settings = meta::read(&sidecar_path(&model)).expect("its sidecar");
+            let bones = &settings.importer.clips().expect("a model's settings").humanoid;
+            let map = HumanMap::from_names(bones, &skeleton).expect("a humanoid");
+            (skeleton, map)
+        } else {
+            let bytes = std::fs::read(folder.join(format!("{name}.vrm"))).expect("the character");
+            let imported = vrm::import(&bytes, None).expect("the character");
+            let skeleton = Skeleton::new(&imported.mesh.skin.as_ref().expect("skinned").joints);
+            (skeleton, HumanMap::from_rig(&vrm::import_rig(&bytes, None).expect("its rig")))
+        };
         let text = std::fs::read_to_string(folder.join(format!("{name}.moves.ron"))).expect("its moves");
         let set = MoveSetDocument::parse(&text).expect("they parse").compile().expect("they compile");
         Self { folder, skeleton, map, set }
@@ -60,8 +72,11 @@ impl Figure {
 
     /// The clip a move of this name plays.
     fn clip(&self, mv: &str) -> SampledClip {
-        let path = self.folder.join(format!("{mv}.keypose.ron"));
-        let document = keypose::read(&std::fs::read(&path).expect("the move's clip")).expect("it reads");
+        self.clip_at(mv, &self.folder.join(format!("{mv}.keypose.ron")))
+    }
+
+    fn clip_at(&self, mv: &str, path: &Path) -> SampledClip {
+        let document = keypose::read(&std::fs::read(path).expect("the move's clip")).expect("it reads");
         keypose::sample(&document, mv, &self.skeleton, &self.map, &[]).expect("it samples")
     }
 
@@ -143,4 +158,139 @@ fn the_gates_stomp_comes_as_the_blade_lands() {
     let lands = (0..=clip.ticks).min_by(|a, b| height(a).total_cmp(&height(b))).expect("ticks");
     let lands = from + f32::from(lands) / TICK_HZ as f32;
     assert!((stomp - lands).abs() < 0.04, "the stomp is at {stomp} s, the blade lands at {lands} s");
+}
+
+/// Every file under the fighters' folders whose name ends with `suffix`, in order.
+fn fighters_files(suffix: &str) -> Vec<PathBuf> {
+    let folders = std::fs::read_dir(content().join("combat")).expect("the fighters' folders");
+    let files = folders.map(|folder| folder.expect("a folder").path()).filter(|folder| folder.is_dir());
+    let mut files: Vec<PathBuf> = files
+        .flat_map(|folder| std::fs::read_dir(folder).expect("a fighter's files"))
+        .map(|file| file.expect("a file").path())
+        .filter(|file| file.to_string_lossy().ends_with(suffix))
+        .collect();
+    files.sort();
+    files
+}
+
+fn text_of(path: &Path) -> &str {
+    path.file_name().and_then(|name| name.to_str()).and_then(|name| name.split('.').next()).expect("a name")
+}
+
+/// How far what's drawn may be from what hits, at either end of a blow's capsule or in its middle, in metres.
+const NEAR: f32 = 0.02;
+
+/// Weapons that are drawn further than that from where they hit, by who holds one and in which move: how far, in
+/// metres, which each may not pass. Every other one keeps to [`NEAR`].
+///
+/// The captain swings the warrior's sword on the warrior's paths, and is drawn bigger than they were cooked for.
+/// Wren's staff has a few coarse keys that hold it out ahead, where the heroine's clips swing it round.
+const APART: [(&str, &str, f32); 7] = [
+    ("captain", "swipe", 0.273),
+    ("captain", "overhead", 0.442),
+    ("captain", "lunge", 0.280),
+    ("wren", "light_1", 2.300),
+    ("wren", "light_2", 1.893),
+    ("wren", "skill", 2.488),
+    ("wren", "swap_in", 2.448),
+];
+
+/// What a hit path follows that is no weapon: the ground a blow shakes, a body that rams, a bare hand or foot.
+const NO_WEAPON: [&str; 4] = ["ground", "body", "fist", "foot"];
+
+/// A blow hits where its weapon is drawn: on every tick it's out, each capsule on a weapon's keyed path lies
+/// along the weapon as the move's clip draws it. A path a cook bakes from its clip can't part from it.
+#[test]
+fn a_weapon_is_drawn_where_it_hits() {
+    let clips: BTreeMap<AssetId, PathBuf> = fighters_files(".keypose.ron")
+        .into_iter()
+        .map(|path| (meta::read(&sidecar_path(&path)).expect("its sidecar").id, path))
+        .collect();
+    let kinds: Vec<(String, EnemyDocument)> = fighters_files(".enemy.ron")
+        .iter()
+        .map(|path| (text_of(path).to_owned(), std::fs::read_to_string(path).expect("a kind")))
+        .map(|(name, text)| (name, EnemyDocument::parse(&text).expect("it parses")))
+        .collect();
+    let (mut far, mut held, mut blows) = (Vec::new(), Vec::new(), 0);
+    for path in fighters_files(".moves.ron") {
+        let document =
+            MoveSetDocument::parse(&std::fs::read_to_string(&path).expect("the moves")).expect("they parse");
+        let keyed = |name: Name| !NO_WEAPON.iter().any(|&other| name == Name::intern(other));
+        if document.moves.iter().all(|mv| mv.motion.paths.iter().all(|path| !keyed(Name::intern(&path.name))))
+        {
+            continue;
+        }
+        let (folder, name) = (path.parent().expect("a folder"), text_of(&path));
+        let figure = Figure::load((folder.file_name().and_then(|name| name.to_str()).expect("a name"), name));
+        // How far along the weapon its path runs, from the slot that holds it, before the fighter's scale.
+        let along = match name {
+            "warrior" => 0.6125,
+            "lancer" => 1.25,
+            "wren" => 0.6,
+            name if name == boss().1 => 1.85,
+            name => panic!("say where {name}'s weapon hits along it"),
+        };
+        let graph = std::fs::read(folder.join(format!("{name}.animgraph.ron"))).expect("its graph");
+        let graph = anim_graph::read(&graph).expect("it reads");
+        let rows = graph.layers.iter().find_map(|layer| match &layer.plays {
+            LayerMotion::Combat(combat) => Some(&combat.moves),
+            _ => None,
+        });
+        let id = meta::read(&sidecar_path(&path)).expect("its sidecar").id;
+        // Everyone who fights with these moves, and how much bigger than the model each is drawn.
+        let mut drawn: Vec<(&str, f32)> = kinds
+            .iter()
+            .filter(|(_, kind)| kind.moves == id)
+            .map(|(who, kind)| (&**who, kind.look.scale))
+            .collect();
+        if drawn.is_empty() {
+            drawn.push((name, 1.0));
+        }
+        for mv in figure.set.moves() {
+            let blow = |hit: &&sapphire_moves::Hitbox| keyed(hit.path());
+            let Some(first) = mv.hitboxes.iter().find(blow) else { continue };
+            let row = rows.expect("it plays moves").iter().find(|row| Name::intern(&row.name) == mv.name());
+            let plays = &row.unwrap_or_else(|| panic!("{name} draws no {}", first.path())).clip;
+            let source =
+                graph.clips.iter().find(|clip| clip.name == *plays).expect("the graph's clip").source;
+            let clip = figure.clip_at(plays, &clips[&source]);
+            for &(who, scale) in &drawn {
+                let (mut worst, mut at) = (0.0_f32, 0);
+                for hit in mv.hitboxes.iter().filter(blow) {
+                    let Shape::Capsule { length, .. } = hit.shape else { panic!("a weapon is long") };
+                    let table = mv.tables.path(hit.path()).expect("its path").samples();
+                    for tick in hit.span.from..=hit.span.to {
+                        let tick = tick as usize;
+                        let sample = table[tick];
+                        let on = |end: f32| {
+                            Vec3::from(sample.translation)
+                                + Quat::from_array(sample.rotation) * (Vec3::Y * end)
+                        };
+                        let slot = figure.drawn(&clip, tick, "handslot.r", Vec3::ZERO);
+                        let tip = figure.drawn(&clip, tick, "handslot.r", Vec3::Y);
+                        let way = (tip - slot).normalize();
+                        for end in [-0.5 * length, 0.0, 0.5 * length] {
+                            let off = on(end).distance((slot + way * along) * scale + way * end);
+                            if off > worst {
+                                (worst, at) = (off, tick);
+                            }
+                        }
+                    }
+                }
+                blows += 1;
+                let apart =
+                    APART.iter().find(|(whose, which, _)| *whose == who && Name::intern(which) == mv.name());
+                let report = format!("{who}'s {}: {worst:.3} m at tick {at}", mv.name());
+                match apart {
+                    Some(&(.., most)) if worst > most || worst <= NEAR => far.push(report),
+                    Some(_) => held.push(report),
+                    None if worst > NEAR => far.push(report),
+                    None => {}
+                }
+            }
+        }
+    }
+    assert!(blows > 0, "nobody holds a weapon");
+    assert!(far.is_empty(), "drawn away from where they hit, or listed and near: {far:#?}");
+    assert_eq!(held.len(), APART.len(), "one listed is gone, of these: {held:#?}");
 }

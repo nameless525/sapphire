@@ -162,6 +162,8 @@ impl Frame {
 /// machine does.
 fn crate_of_file(path: &str) -> Option<String> {
     let path = path.replace('\\', "/");
+    // Windows' own form of a full path, which a build script's `canonicalize` gives.
+    let path = path.strip_prefix("//?/").unwrap_or(&path);
     let after = |mark: &str| path.split_once(mark).map(|(_, rest)| rest);
     let first = |rest: &str| rest.split_once('/').map(|(first, _)| first.to_owned());
     // `kira-0.12.6`, `luau0-src-0.22.0+luau740`, `sdl3-sys-9b6464e3695cf032`.
@@ -188,15 +190,18 @@ fn crate_of_file(path: &str) -> Option<String> {
         return first(rest).map(unversioned);
     }
     let root = workspace::root().to_string_lossy().replace('\\', "/");
-    let inside = path.strip_prefix(symbols::WORKSPACE_PREFIX).or_else(|| path.strip_prefix(&root));
+    // MSVC, whose paths nothing remaps, may write this machine's in letters of either case.
+    let local = path.split_at_checked(root.len()).filter(|(start, _)| start.eq_ignore_ascii_case(&root));
+    let inside = path.strip_prefix(symbols::WORKSPACE_PREFIX).or(local.map(|(_, rest)| rest));
     let inside =
-        inside.and_then(|rest| rest.strip_prefix('/')).or((!path.starts_with('/')).then_some(&path))?;
+        inside.and_then(|rest| rest.strip_prefix('/')).or((!path.starts_with('/')).then_some(path))?;
     let (folder, rest) = inside.split_once('/')?;
     ["crates", "game", "apps", "tools", "third_party"].contains(&folder).then(|| first(rest))?
 }
 
 /// A function's path without what it's generic over, the trait it's of or the closure in it: `a::B::c` for
-/// `<a::B<T> as Trait>::c::<U>::{closure#0}`. The same source is then one name wherever the compiler copies it.
+/// `<a::B<T> as Trait>::c::<U>::{closure#0}`. The same source is then one name wherever the compiler copies it. A PDB has
+/// `a::B::c<U>::closure$0`, but a trait's `c` is `a::impl$1::c` there, which doesn't say what it's of.
 fn plain(function: &str) -> String {
     let bytes = function.as_bytes();
     // `->` ends no list.
@@ -232,7 +237,12 @@ fn plain(function: &str) -> String {
             text.push(c);
         }
     }
-    let parts = text.split("::").filter(|part| !part.is_empty() && !part.starts_with('{'));
+    let windows = |part: &str| {
+        let Some((kind, number)) = part.split_once('$') else { return false };
+        let unnamed = ["closure", "async_fn", "async_block", "async_closure", "gen_fn", "gen_block"];
+        unnamed.contains(&kind) && number.chars().all(|c| c.is_ascii_digit())
+    };
+    let parts = text.split("::").filter(|part| !part.is_empty() && !part.starts_with('{') && !windows(part));
     for part in parts {
         if !out.is_empty() {
             out.push_str("::");
@@ -1036,11 +1046,17 @@ mod tests {
     fn a_file_says_whose_it_is_on_every_system() {
         let root = workspace::root();
         let here = root.join("crates/sapphire_physics/src/narrow.rs");
+        let root = root.to_str().unwrap();
         for (path, krate) in [
             ("/sapphire/crates/sapphire_physics/src/narrow.rs", Some("sapphire_physics")),
             ("/sapphire\\game\\game_combat\\src\\tools\\a.rs", Some("game_combat")),
             ("crates/sapphire_math/src/lib.rs", Some("sapphire_math")),
             (here.to_str().unwrap(), Some("sapphire_physics")),
+            (&here.to_str().unwrap().replace(root, &root.to_lowercase()), Some("sapphire_physics")),
+            (&here.to_str().unwrap().replace(root, &root.to_uppercase()), Some("sapphire_physics")),
+            ("/work/other/crates/sapphire_physics/src/narrow.rs", None),
+            (r"\\?\C:\Users\RUNNER~1\.cargo\registry\src\i\kira-0.12.6\src\lib.rs", Some("kira")),
+            (r"\\?\D:\a\target\shipping\build\sdl3-sys-9b6464e3695cf032\out\a.c", Some("sdl3-sys")),
             ("/cargo/registry/src/index.crates.io-19/kira-0.12.6/src/lib.rs", Some("kira")),
             ("C:\\cargo\\registry\\src\\i\\luau0-src-0.22.0+luau740\\luau\\a.cpp", Some("luau0-src")),
             ("/cargo/git/checkouts/parley-0123456789abcdef/1a2b/src/lib.rs", Some("parley")),
@@ -1072,6 +1088,10 @@ mod tests {
             ("<<a::B as c::D>::E>::f", "a::B::E::f"),
             ("<a::B>::c::<<d::E>::f::{closure#0}>", "a::B::c"),
             ("SDL_Init", "SDL_Init"),
+            // As a PDB writes them.
+            ("a::B::c<D,tuple$<> >::closure$0::closure$11", "a::B::c"),
+            ("a::impl$1::c", "a::impl$1::c"),
+            ("a::closure$b", "a::closure$b"),
             ("", ""),
             ("<", ""),
         ] {

@@ -31,7 +31,7 @@ game_app = ["android-arm64", "ios-arm64", "ios-sim-arm64", "macos-arm64"]
 sapphire_replay = ["macos-arm64"]
 
 [[simulation]]
-reason = "glam's ASIMD `Vec3A::cross`, `Quat * Vec3`, `Quat * Quat` and `slerp`, which its SSE2 works out with two roundings; all of them go with the physics core's one re-recording (M7 D3)"
+reason = "glam's ASIMD `Vec3A::cross`, `Quat * Vec3`, `Quat * Quat` and `slerp`, which its SSE2 works out with two roundings; what a fight's own bodies ask for goes through `sapphire_math::det` next (M7 ED12)"
 by = "glam"
 functions = [
     "sapphire_body_pose::character::rest_rotations",
@@ -45,32 +45,6 @@ functions = [
     "sapphire_body_pose::pose_math::PoseMath::multiply",
     "sapphire_body_pose::pose_math::PoseMath::rotate",
     "sapphire_body_pose::pose_math::PoseMath::slerp",
-    "sapphire_physics::field::Field::aabb",
-    "sapphire_physics::field::Field::cast_ray",
-    "sapphire_physics::field::Field::deepest",
-    "sapphire_physics::field::Field::intersects",
-    "sapphire_physics::field::Field::squares_under",
-    "sapphire_physics::field::Field::sweep",
-    "sapphire_physics::narrow::contact",
-    "sapphire_physics::narrow::crossing_contact",
-    "sapphire_physics::narrow::inside_box_contact",
-    "sapphire_physics::narrow::measure_supports",
-    "sapphire_physics::narrow::out_along",
-    "sapphire_physics::narrow::sweep",
-    "sapphire_physics::narrow::sweep_box",
-    "sapphire_physics::narrow::through_triangle_contact",
-    "sapphire_physics::narrow::touching_point",
-    "sapphire_physics::narrow::world_sweep",
-    "sapphire_physics::query::boxes_overlap",
-    "sapphire_physics::query::deepest_in_mesh",
-    "sapphire_physics::query::flush_on",
-    "sapphire_physics::query::overlaps",
-    "sapphire_physics::query::sweep_mesh",
-    "sapphire_physics::shape::Convex::aabb",
-    "sapphire_physics::shape::Convex::checked_bounds",
-    "sapphire_physics::world::PhysicsWorld::deepest_overlap",
-    "sapphire_physics::world::PhysicsWorld::first_static_on",
-    "sapphire_simulation::hits::volume::volume_pose",
 ]
 
 [[simulation]]
@@ -96,16 +70,6 @@ presentation = true
 functions = ["sapphire_look::wind::WindState::new"]
 
 # Libraries, by name. `by` names the crate whose code may do it there, and `simulation` is for those a replay links.
-[libraries.parry3d]
-reason = "the simulation's collision queries, over glam; gone with the physics core's one re-recording (M7 D3)"
-by = "glam"
-simulation = true
-
-[libraries.glamx]
-reason = "parry's poses, over glam; gone with parry"
-by = "glam"
-simulation = true
-
 [libraries.bevy_ecs]
 reason = "calls our systems, whose own code is inlined into its runner"
 by = "glam"

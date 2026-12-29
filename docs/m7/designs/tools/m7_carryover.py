@@ -30,7 +30,7 @@ OWNERS = re.compile(rf"{OWNER.pattern}(?:, {OWNER.pattern})*")
 OTHER = re.compile(r"Maintainer · \S.*|Not in M7: \S.*")
 SOURCE = re.compile(r"\[[^\]]+\]\([^)]+\)")
 # How many rows the register holds. Raise it with each row added, so that losing any row is refused.
-ROWS = 162
+ROWS = 163
 FIRST = ["Row", "Why it comes first", "Who"]
 FIRST_ID = re.compile(r"\[(C\d{3})\]\(#(c\d{3})\)")
 ROW_ID = re.compile(r"(?:<a id=\"(c\d{3})\"></a>)?(C\d{3})")

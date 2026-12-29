@@ -20,10 +20,11 @@ const WORKFLOW: &str = ".github/workflows/packages.yml";
 /// (deny.toml's licences among them), and what compiles in the build number,
 /// Windows' resources and the symbols' checker. The repository's own actions and scripts the workflow
 /// runs are found in it ([`run_by_the_workflow`]).
-const READ: [&str; 28] = [
+const READ: &[&str] = &[
     ".github/scripts/package_inputs.txt",
     ".github/scripts/flash_lanes.py",
     "tools/sapphire_pipeline/compat/gcc10_avx2.h",
+    "crates/sapphire_jolt_sys/cpp/gcc10.h",
     WORKFLOW,
     IDENTITY_FILE,
     super::fused::ALLOWED,
@@ -38,6 +39,7 @@ const READ: [&str; 28] = [
     notices::DENY,
     notices::FSR1,
     notices::RUST_STD,
+    "third_party/jolt/LICENSE",
     "platform/ios/Info.plist",
     "platform/macos/Info.plist",
     "platform/android/app/build.gradle.kts",
@@ -65,7 +67,7 @@ fn the_packages_workflow_runs_on_what_packaging_reads() {
         })
     };
 
-    for path in READ.into_iter().chain(super::privacy::STRINGS.map(|(_, path)| path)) {
+    for path in READ.iter().copied().chain(super::privacy::STRINGS.map(|(_, path)| path)) {
         assert!(root.join(path).is_file(), "{path} is gone: update this list");
         assert!(runs(path), "{WORKFLOW} doesn't run on {path}, which packaging reads");
     }

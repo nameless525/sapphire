@@ -3,7 +3,9 @@
 //!
 //! **What it names.** The packages `cargo tree` builds into the app for its target with its features: normal
 //! dependencies only, no build or dev ones, and no proc-macros, whose code runs while compiling and ships
-//! nothing. The workspace's own crates are the project's and aren't named. The set comes from `cargo tree`,
+//! nothing. The workspace's own crates are the project's and aren't named, but for the third-party source one
+//! builds from this repository (Jolt Physics, in `sapphire_jolt_sys`), which cargo can't tell from ours:
+//! [`CONFIG`]'s `in-workspace` names it, and it's in the notices of a build that links that crate. The set comes from `cargo tree`,
 //! not from `cargo metadata`'s resolve, because the resolve unifies features across the whole workspace and so
 //! names crates only another member turns on (18 for the game on macOS at M6 X6, wgpu's Vulkan backend among
 //! them). `cargo metadata` for the target gives each package's licence expression and source folder. Two
@@ -132,6 +134,12 @@ pub fn for_build(app: &App, target: Option<&str>, features: &[String]) -> anyhow
     let root = workspace::root();
     let read =
         |file: &str| fs::read_to_string(root.join(file)).with_context(|| format!("failed to read {file}"));
+    let config = Config::parse(&read(CONFIG)?)?;
+    let in_workspace = config
+        .in_workspace
+        .iter()
+        .map(|entry| Ok((entry.file.clone(), read(&entry.file)?)))
+        .collect::<anyhow::Result<_>>()?;
     let inputs = Inputs {
         app: &app.package,
         version: &app.version,
@@ -139,10 +147,11 @@ pub fn for_build(app: &App, target: Option<&str>, features: &[String]) -> anyhow
         tree: &tree,
         metadata: &metadata,
         policy: Policy::parse(&read(DENY)?).with_context(|| format!("in {DENY}"))?,
-        config: Config::parse(&read(CONFIG)?)?,
+        config,
         standard: standard_texts(&root.join(STANDARD_TEXTS))?,
         fsr1: &read(FSR1)?,
         rust_std: &read(RUST_STD)?,
+        in_workspace,
     };
     let notices = notices(&inputs)?;
     eprintln!(
@@ -196,6 +205,9 @@ struct Inputs<'a> {
     fsr1: &'a str,
     /// [`RUST_STD`], as written.
     rust_std: &'a str,
+    /// The text of each `in-workspace` entry's `file`, by that path. Read for every build, linked or not, so a
+    /// file that moved fails at once.
+    in_workspace: BTreeMap<String, String>,
 }
 
 impl Inputs<'_> {
@@ -266,6 +278,23 @@ struct Config {
     unfiled: Vec<Unfiled>,
     #[serde(default)]
     source_header: Vec<SourceHeader>,
+    #[serde(default)]
+    in_workspace: Vec<InWorkspace>,
+}
+
+/// Third-party source kept in this repository and built by one of the workspace's own crates.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InWorkspace {
+    #[serde(rename = "crate")]
+    krate: String,
+    name: String,
+    version: String,
+    license: String,
+    /// Its licence's text, from the repository's root.
+    file: String,
+    #[expect(dead_code, reason = "for the person reading the file")]
+    why: String,
 }
 
 /// A notice in compiled sources, checked against the package before printing one copy.
@@ -325,6 +354,10 @@ impl Config {
                     "{CONFIG}'s [[vendored]] `{name}` must ship {path} for {licence}"
                 );
             }
+        }
+        for entry in &config.in_workspace {
+            let name = &entry.name;
+            ensure!(seen.insert(("in-workspace", name)), "{CONFIG} lists `{name}` twice in [[in-workspace]]");
         }
         for entry in &config.unfiled {
             let name = &entry.krate;
@@ -408,6 +441,14 @@ fn notices(inputs: &Inputs<'_>) -> anyhow::Result<Notices> {
         match entry(inputs, package) {
             Ok(entry) => entries.push(entry),
             Err(error) => problems.push(format!("{} {}: {error:#}", package.name, package.version)),
+        }
+    }
+    let linked_names: BTreeSet<&str> =
+        inputs.tree.lines().filter_map(|line| line.split_whitespace().next()).collect();
+    for vendored in inputs.config.in_workspace.iter().filter(|v| linked_names.contains(v.krate.as_str())) {
+        match in_workspace_entry(inputs, vendored) {
+            Ok(entry) => entries.push(entry),
+            Err(error) => problems.push(format!("{} {}: {error:#}", vendored.name, vendored.version)),
         }
     }
     if !problems.is_empty() {
@@ -642,6 +683,15 @@ fn entry(inputs: &Inputs<'_>, package: &Package) -> anyhow::Result<Entry> {
         }
     }
     Ok(Entry { line, taken: taken_line, texts })
+}
+
+/// The entry of third-party source one of the workspace's crates builds.
+fn in_workspace_entry(inputs: &Inputs<'_>, vendored: &InWorkspace) -> anyhow::Result<Entry> {
+    let InWorkspace { krate, name, version, license, file, .. } = vendored;
+    ensure!(inputs.policy.allows(krate, license), "it's under `{license}`, which {DENY} doesn't allow");
+    let text = normalized(inputs.in_workspace.get(file).with_context(|| format!("{file} wasn't read"))?);
+    ensure!(!text.is_empty(), "{file} is empty");
+    Ok(Entry { line: format!("{name} {version}"), taken: license.clone(), texts: vec![text] })
 }
 
 /// Whether two options take the same licences.
@@ -1036,6 +1086,8 @@ mod tests {
     /// A registry folder of crates and a workspace's `cargo metadata` and `cargo tree` over them.
     struct Fixture {
         dir: PathBuf,
+        members: Vec<String>,
+        in_workspace: BTreeMap<String, String>,
         packages: Vec<serde_json::Value>,
         nodes: Vec<serde_json::Value>,
         tree: Vec<String>,
@@ -1053,6 +1105,8 @@ mod tests {
             workspace::remove_dir_if_exists(&dir).unwrap();
             let mut fixture = Self {
                 dir,
+                members: vec!["game 0.2.0".into()],
+                in_workspace: BTreeMap::new(),
                 packages: Vec::new(),
                 nodes: Vec::new(),
                 tree: Vec::new(),
@@ -1115,7 +1169,7 @@ mod tests {
         fn metadata(&self) -> String {
             json!({
                 "packages": self.packages,
-                "workspace_members": ["game 0.2.0"],
+                "workspace_members": self.members,
                 "resolve": { "nodes": self.nodes },
             })
             .to_string()
@@ -1139,6 +1193,7 @@ mod tests {
                 standard,
                 fsr1: "Copyright (c) 2021 Advanced Micro Devices, Inc.\n\nPermission is hereby granted.\n",
                 rust_std: "# How it was derived.\n# More.\nThe Rust standard library (Rust 1.0.0)\n\nstd's notice.\n",
+                in_workspace: self.in_workspace.clone(),
             })
         }
 
@@ -1253,6 +1308,63 @@ mod tests {
         fixture.tree.reverse();
         fixture.tree.push("alpha v1.0.0 (*)".into());
         assert_eq!(fixture.notices().unwrap().text, first);
+    }
+
+    /// Source kept in the repository is named in a build that links the crate which compiles it, and only there.
+    #[test]
+    fn third_party_source_in_a_workspace_crate_is_named_when_its_linked() {
+        let mut fixture = linked_crates();
+        fixture.config.push_str(
+            r#"
+            [[in-workspace]]
+            crate = "engine_native_sys"
+            name = "Some Physics"
+            version = "5.7.0"
+            license = "MIT"
+            file = "third_party/physics/LICENSE"
+            why = "fixture"
+            "#,
+        );
+        fixture
+            .in_workspace
+            .insert("third_party/physics/LICENSE".into(), "Copyright Cy\r\n\r\nGranted.\n".into());
+        let without = fixture.notices().unwrap();
+        assert!(!without.text.contains("Some Physics") && !without.text.contains("Cy"), "{}", without.text);
+
+        // As cargo names a workspace member.
+        fixture.tree.push("engine_native_sys v0.2.0 (/work/engine/crates/engine_native_sys)".into());
+        fixture.packages.push(json!({
+            "id": "engine_native_sys 0.2.0", "name": "engine_native_sys", "version": "0.2.0", "license": "MIT",
+            "license_file": null, "manifest_path": "/work/engine/crates/engine_native_sys/Cargo.toml",
+        }));
+        fixture.members.push("engine_native_sys 0.2.0".into());
+        let with = fixture.notices().unwrap();
+        assert_eq!((with.crates, with.groups), (without.crates + 1, without.groups + 1));
+        assert!(
+            with.text.contains("MIT\n  Some Physics 5.7.0\n\nCopyright Cy\n\nGranted.\n"),
+            "{}",
+            with.text
+        );
+        assert!(!with.text.contains("engine_native_sys"), "the crate itself is ours");
+
+        fixture.deny = DENY_FIXTURE.replace("\"MIT\", ", "");
+        assert!(fixture.error().contains("Some Physics 5.7.0: it's under `MIT`"), "{}", fixture.error());
+        fixture.deny = DENY_FIXTURE.to_owned();
+        fixture.in_workspace.clear();
+        assert!(fixture.error().contains("Some Physics 5.7.0: third_party/physics/LICENSE wasn't read"));
+    }
+
+    /// Jolt's own entry: the crate that builds it, the version its README pins, and its licence as vendored.
+    #[test]
+    fn jolts_notice_is_the_vendored_librarys() {
+        let root = workspace::root();
+        let config = Config::parse(&fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
+        let jolt = config.in_workspace.iter().find(|entry| entry.krate == "sapphire_jolt_sys").unwrap();
+        assert!(root.join("crates").join(&jolt.krate).is_dir());
+        let readme = fs::read_to_string(root.join("third_party/jolt/README.md")).unwrap();
+        assert!(readme.starts_with(&format!("# {} {}\n", jolt.name, jolt.version)), "{jolt:?}");
+        let licence = fs::read_to_string(root.join(&jolt.file)).unwrap();
+        assert!(licence.contains("Jorrit Rouwe") && licence.contains("Permission is hereby granted"));
     }
 
     #[test]

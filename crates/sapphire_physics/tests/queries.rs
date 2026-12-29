@@ -445,8 +445,8 @@ fn ground_over_a_point_is_one_sided_grounds_underside_or_a_solid_it_is_in() {
     // query starts its ray, leaves the water under it.
     assert!(!world.ground_over(Vec3::new(10.0, 3.0, 0.0), 256.0), "on a solid's underside");
     assert!(!world.ground_over(Vec3::new(1.0, 7.0, 1.0), 256.0), "over the ceiling");
-    // Inside a ball or a capsule, above its centre or at it, the point is under ground: parry gives a start inside a
-    // ball a normal toward its centre and one inside a capsule none, and the flush rule, a box's alone, reads neither.
+    // Inside a ball or a capsule, above its centre or at it, the point is under ground: the flush rule is a
+    // box's alone.
     let ball = collider(1, Shape::Sphere { radius: 1.0 }, Vec3::new(20.0, 1.0, 0.0));
     let capsule = collider(2, Shape::Capsule { half_height: 1.0, radius: 0.5 }, Vec3::new(30.0, 2.0, 0.0));
     let round = self::world(vec![ball, capsule]);
@@ -1751,7 +1751,7 @@ fn an_empty_world_answers_nothing() {
 
 #[test]
 fn a_single_collider_world_works() {
-    // `parry3d`'s tree has a special case for a root with one leaf.
+    // Its tree is one leaf, with no branch over it.
     let world = world(vec![collider(1, UNIT_BOX, Vec3::new(5.0, 0.0, 0.0))]);
     let hit = world.cast_shape(&SPHERE, Pose::IDENTITY, Vec3::X, 10.0, &ALL).expect("a hit");
     assert_close(hit.distance, 3.5);

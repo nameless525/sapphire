@@ -440,7 +440,7 @@ impl FightShow {
             match job {
                 FighterJob::Graph { index, evaluation, .. } => {
                     stats.teleports += evaluation.driver.player.teleports();
-                    stats.count_ragdoll(evaluation.ragdoll_work, evaluation.ragdoll_time);
+                    evaluation.ragdoll_work.count_in(&mut stats, evaluation.ragdoll_time);
                     // A fighter whose graph presentation plays, on a frame its pose judged a foot's markers, hears
                     // its plants from those (M6 A6), not from its moves' `step`: a move clip with no markers keeps
                     // its `step`, and so does a fixed body, whose graph isn't played. While a ragdoll holds the

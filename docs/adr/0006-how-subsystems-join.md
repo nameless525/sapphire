@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. The rules `cargo xtask check-layers` holds are built. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. The rules `cargo xtask check-layers` holds and `sapphire_body` are built. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context
@@ -153,7 +153,9 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 - The seeds of mass and limits move from the ragdoll's cook into the body's, and profiles go into packs.
 - A fall that begins past a limit widens that limit to where it began, since a solver would yank the joint back.
 - A total weight is authored per kind in `.body.ron`. `PERSON`, which props are knocked by, stays: it isn't a character's weight but that of whoever knockbacks were written for.
-- One function maps bones to segments.
+- One function maps bones to segments: `sapphire_assets::physique::segment_of`, since a bone is the skeleton's format's and `sapphire_body` doesn't name that. The ragdoll's own map goes with step 6.
+- A reader has a `Body`, never a bare `Physique`: making one checks the profile against its skeleton, and gives none for a mesh the cook could make no body for.
+- One function reads a limit, in `f64`, for the cook that widens it and the solver that keeps it.
 
 ### 5. What a step tells presentation
 
@@ -180,6 +182,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 | Adding | What stops you |
 |---|---|
 | A solver | `check-layers`: those in `[solvers]` may not reach each other, by any path, build dependencies included. A crate that's placed nowhere is refused, and told about the list. The ragdoll is in it now, and the others join as they arrive |
+| A second copy of a body's ids, its profile or its hands and feet | `check-layers`: `[types]`, which names the one crate that may define each |
 | A dependency to a crate with many | `check-layers`: `[names]`, which lists them for each crate that names 12 or more of the workspace's. It counts normal dependencies that aren't optional |
 | A stage that reads or changes the pose | It takes `Posed`, `Solved` or `&Finished` |
 | A field in the frame packet | `Scene::frame_packet` and `Renderer::prepare` destructure it with no `..` |
@@ -188,7 +191,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 | A character | The cook's checks of [section 4](#4-one-description-of-a-body), and a warning when a mesh has no humanoid map |
 | Lines in `scene.rs`, `content.rs`, `renderer.rs` and, once it's there, `bodies` | `check-layers`: `[lines]`, a ceiling each, without their tests, in steps of 250 lines, so that parallel work seldom touches it. One is set at the next step that leaves 125 lines free |
 
-The three tables of `check-layers` are in [xtask/layers.toml](../../xtask/layers.toml). `[names]` holds the names and not how many there are. With a count, two branches that each add a dependency both write 24, merge without a conflict and leave the main branch failing at 25. With names, two different ones both stay, or conflict where they can be seen. A name that's gone is refused too, so it can't come back unseen.
+The four tables of `check-layers` are in [xtask/layers.toml](../../xtask/layers.toml). `[names]` holds the names and not how many there are. With a count, two branches that each add a dependency both write 24, merge without a conflict and leave the main branch failing at 25. With names, two different ones both stay, or conflict where they can be seen. A name that's gone is refused too, so it can't come back unseen.
 
 A list is required from 12 names and never refused for being short, because two changes can cross 12 together. Say a crate names 13 and each change takes one away: the merge has 11 and a list nobody was asked to remove. Upwards it's the list that helps: two changes that each add a name to a crate at 10 leave 11 apiece, which needs none, and 12 once merged, which does. So give a crate its list at 10. Nothing makes you, and `sapphire_debug`, the only one there today, has its own. A first list has a gap of its own: if another change adds or takes away a name meanwhile, it has no list to touch, and once both are in the list is out of date. `check-layers` then says which name.
 
@@ -212,8 +215,8 @@ A list is required from 12 names and never refused for being short, because two 
 
 Each step is a pull request of its own. The first four move no picture and no checksum.
 
-1. **Rules:** this document, `[solvers]`, `[names]`, `[lines]`, and the plan's text.
-2. **Body:** `sapphire_body`, one set of ids, one bone map. After I2.
+1. **Rules** (built)**:** this document, `[solvers]`, `[names]`, `[lines]`, and the plan's text.
+2. **Body** (built)**:** `sapphire_body`, one set of ids, one bone map. After I2.
 3. **Frame:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
 4. **Cues:** `from`, `about`, `RunKey`, the tables and tests.
 5. **Props** (D3b's part C): `PropId`, two states, `Ground`, drawn and heard.

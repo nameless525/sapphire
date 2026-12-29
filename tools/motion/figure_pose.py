@@ -23,8 +23,8 @@ import uuid
 from pathlib import Path
 
 from pose import (
-    QI, add, cross, dot, forearm_twist, from_basis, length, lerp, mul, norm, qinv, qmul, qnorm, qrot,
-    reach_chain, reject, sub, to_euler, turn, weight,
+    QI, add, between_frames, cross, dot, forearm_twist, frame, from_basis, length, lerp, mul, norm, qaxis,
+    qinv, qmul, qnorm, qrot, reach_chain, reject, sub, to_euler, turn, weight,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -168,6 +168,14 @@ DEFAULTS = {
     'grip': None,
     'aim': Z,
     'roll': Y,
+    # How far each hand turns about the weapon's shaft from `roll`, in degrees, if the shaft turns freely in
+    # it. A forearm turns with a hand that has one.
+    'twist': None,
+    'twist_l': None,
+    # How far the shaft lies aslant across each palm, in degrees: the fingers lean toward its head. A hand
+    # with a slant has a twist too.
+    'slant': 0.0,
+    'slant_l': 0.0,
     'elbow': (-0.4, -1.0, -0.4),
     # The left hand: on the weapon this far from the right's slot, or free at `reach` in model space.
     'hold': None,
@@ -263,28 +271,177 @@ def solve(rig, key):
         pose.set_world(side + 'Foot', turn(pitch, facing, 0))
         pose.set_world(side + 'Toes', turn(0, facing, 0))
     if key['grip'] is not None:
-        miss = max(miss, hold(pose, 'Right', key['grip'], key['aim'], key['roll'], key['elbow']))
+        miss = max(miss, hold(pose, 'Right', key['grip'], key['aim'], key['roll'], key['elbow'], key['twist'],
+                              key['slant']))
         if key['hold'] is not None:
-            slot, _ = pose.slot('Right')
-            point = add(slot, mul(norm(key['aim']), key['hold']))
-            miss = max(miss, hold(pose, 'Left', point, key['aim'], key['roll'], key['elbow_l']))
+            miss = max(miss, hold(pose, 'Left', left_grip(pose, key), key['aim'], key['roll'], key['elbow_l'],
+                                  key['twist_l'], key['slant_l']))
     if key['reach'] is not None and key['hold'] is None:
         miss = max(miss, pose.chain('Arm', 'Left', key['reach'], key['elbow_l'], qrot(pose.rot['Chest'], (0, -.8, -.4))))
         pose.set_world('LeftHand', pose.rot['LeftLowerArm'])
     return pose, miss
 
 
-def hold(pose, side, point, aim, roll, elbow):
-    """Puts a hand's slot at `point`, its weapon along `aim`."""
+def left_grip(pose, key):
+    """Where the left hand holds the weapon, which is where the right hand has put it."""
+    slot, _ = pose.slot('Right')
+    return add(slot, mul(norm(key['aim']), key['hold']))
+
+
+def hold(pose, side, point, aim, roll, elbow, twist=None, slant=0.0):
+    """Puts a hand's slot at `point` on a weapon along `aim`, its top toward `roll`: the hand turned `twist`
+    degrees about the shaft from there, and `slant` across it."""
     rotation = grip_rotation(aim, roll)
+    if twist is not None:
+        rotation = qnorm(qmul(qaxis(norm(aim), twist), rotation))
+        rotation = qnorm(qmul(rotation, qaxis(Y, -slant if side == 'Left' else slant)))
     wrist = sub(point, qrot(rotation, pose.rig.slot[side]))
     sign = 1 if side == 'Left' else -1
     miss = pose.chain('Arm', side, wrist, elbow, qrot(pose.rot['Chest'], (sign * .5, -.8, -.43)))
+    if twist is not None:
+        turn_forearm(pose, side, rotation)
+        return miss
     lower, hand = side + 'LowerArm', side + 'Hand'
     axis = norm(sub(pose.pos[hand], pose.pos[lower]))
     pose.set_world(lower, forearm_twist(pose.rot[lower], rotation, axis, share=.6))
     pose.set_world(hand, rotation)
     return miss
+
+
+def turn_forearm(pose, side, rotation, share=2 / 3):
+    """Turns a hand to `rotation`, and its forearm by `share` of the hand's turn about it, whatever that is:
+    the rest is the wrist's. [`forearm_twist`] gives less past a quarter turn, for a hand that may pass a half."""
+    lower, hand = side + 'LowerArm', side + 'Hand'
+    axis = norm(sub(pose.pos[hand], pose.pos[lower]))
+    relative = qmul(rotation, qinv(pose.rot[lower]))
+    turned = math.degrees(2 * math.atan2(dot(relative[:3], axis), relative[3]))
+    pose.set_world(lower, qnorm(qmul(qaxis(axis, share * ((turned + 180) % 360 - 180)), pose.rot[lower])))
+    pose.set_world(hand, rotation)
+
+
+def wrist(pose, side):
+    """How a hand sits on its forearm, in degrees: bent toward the palm, bent toward the thumb, and turned
+    about the forearm from where the elbow's hinge leaves it, the thumb to the front with the arm out."""
+    upper, lower, hand = (side + bone for bone in ('UpperArm', 'LowerArm', 'Hand'))
+    rest = norm(sub(pose.rig.rest[hand], pose.rig.rest[lower]))
+    above = norm(sub(pose.pos[lower], pose.pos[upper]))
+    forearm = norm(sub(pose.pos[hand], pose.pos[lower]))
+    seen = qrot(qinv(pose.rot[hand]), forearm)
+    bend = math.degrees(math.acos(max(-1.0, min(1.0, dot(seen, rest)))))
+    across = reject(seen, rest)
+    toward = mul(across, bend / (length(across) or 1.0))
+    # The forearm as the elbow alone would turn it. A straight arm's hinge is the upper arm's.
+    hinge = HINGES['Arm'][side]
+    axis = cross(above, forearm)
+    axis = norm(axis) if length(axis) > 1e-6 else qrot(pose.rot[upper], hinge)
+    turned = qmul(qinv(between_frames(frame(rest, hinge), frame(forearm, axis))), pose.rot[hand])
+    twist = math.degrees(2 * math.atan2(dot(turned[:3], rest), turned[3]))
+    return toward[1], -toward[2], (twist + 180) % 360 - 180
+
+
+# ---------------------------------------------------------------- a search for the grips
+
+# What a wrist bends and a forearm turns, each way from its middle, in degrees.
+WRIST, FOREARM = 80.0, 80.0
+
+
+def grips_at(rig, key, side):
+    """Every way a hand could hold the weapon at a key: `(strain, twist, elbow, seen)`, for hands turned about
+    the shaft by 15 degrees and elbows swung about the line from shoulder to grip by 10. `strain` is the worse
+    of the wrist's bend and the forearm's turn as a share of its limit, and `seen` is [`wrist`]'s and where the
+    elbow is from the shoulder. Ways that put the elbow or the forearm in the body, or the elbow past
+    the middle or over both the shoulder and the grip, are left out."""
+    pose, _ = solve(rig, key)
+    out = 1.0 if side == 'Left' else -1.0
+    slant = key['slant_l' if side == 'Left' else 'slant']
+    point = left_grip(pose, key) if side == 'Left' else key['grip']
+    shoulder, chest = pose.pos[side + 'UpperArm'], pose.pos['Chest']
+    from_chest = qinv(pose.rot['Chest'])
+    # The body as deep as two thirds of its width, which is from shoulder to shoulder.
+    half = abs(rig.rest[side + 'UpperArm'][0])
+    line = norm(sub(point, shoulder))
+    down = norm(reject((0.0, -1.0, 0.0), line))
+    outward = cross(line, down)
+    if dot(outward, qrot(pose.rot['Chest'], (out, 0.0, 0.0))) < 0:
+        outward = mul(outward, -1.0)
+    found = []
+    for twist in range(0, 360, 15):
+        for swing in range(-60, 181, 10):
+            turned = math.radians(swing)
+            pole = add(mul(down, math.cos(turned)), mul(outward, math.sin(turned)))
+            miss = hold(pose, side, point, key['aim'], key['roll'], pole, float(twist), slant)
+            elbow, hand = pose.pos[side + 'LowerArm'], pose.pos[side + 'Hand']
+            if miss > .01 or elbow[1] > max(shoulder[1], point[1]) - .02:
+                continue
+            inside = False
+            for place in (elbow, lerp(elbow, hand, .5)):
+                x, _, z = qrot(from_chest, sub(place, chest))
+                inside |= (x / half)**2 + (z / (half * 2 / 3))**2 < 1 or (place == elbow and x * out < 0)
+            if inside:
+                continue
+            flex, lean, turn_ = wrist(pose, side)
+            strain = max(math.hypot(flex, lean) / WRIST, abs(turn_) / FOREARM)
+            found.append((strain, float(twist), pole, (flex, lean, turn_, sub(elbow, shoulder))))
+    return found
+
+
+def apart(a, b):
+    """How different two ways of [`grips_at`] are: 1 for a hand turned a quarter, or an elbow moved 25 cm."""
+    return abs((a[1] - b[1] + 180) % 360 - 180) / 90 + length(sub(a[3][3], b[3][3])) / .25
+
+
+def grips(rig, clip, side, near=.25, kept=160):
+    """For each key with this hand on the weapon, in runs: `(tick, chosen, others)`, the ways to hold it that
+    strain least over the run while staying `near` the keys beside them, and the key's own best few."""
+    runs, run = [], []
+    for key in keys_of(rig, clip.keys):
+        if key['grip'] is None or (side == 'Left' and key['hold'] is None):
+            runs, run = runs + [run], []
+            continue
+        # An elbow by the ribs before one held out.
+        ways = [(way[0] + .3 * max(0.0, 1 + way[3][3][1] / rig.length(side + 'UpperArm', side + 'LowerArm')), way)
+                for way in grips_at(rig, key, side)]
+        ways.sort(key=lambda way: way[0])
+        if ways:
+            run.append((key['tick'], ways[:kept]))
+    chosen = []
+    for run in (run for run in runs + [run] if run):
+        table = [[(cost, None) for cost, _ in run[0][1]]]
+        for (start, before), (end, now) in zip(run, run[1:]):
+            # A hand that has little time to turn turns less.
+            hurry = near * max(1.0, 8 / (end - start))
+            table.append([min((table[-1][i][0] + hurry * apart(old, way) + cost, i)
+                              for i, (_, old) in enumerate(before)) for cost, way in now])
+        at = min(range(len(table[-1])), key=lambda i: table[-1][i][0])
+        path = []
+        for (tick, ways), costs in zip(reversed(run), reversed(table)):
+            others = []
+            for _, way in ways:
+                if len(others) < 3 and all(apart(way, other) > .5 for other in [ways[at][1], *others]):
+                    others.append(way)
+            path.append((tick, ways[at][1], others))
+            at = costs[at][1]
+        chosen += reversed(path)
+    return chosen
+
+
+def print_grips(rig, clip):
+    """Prints what each key's hands do now, and what [`grips`] would choose, for a person to choose from."""
+    for side, twist, elbow in (('Right', 'twist', 'elbow'), ('Left', 'twist_l', 'elbow_l')):
+        keys = {key['tick']: key for key in keys_of(rig, clip.keys)}
+        for tick, chosen, others in grips(rig, clip, side):
+            pose, _ = solve(rig, keys[tick])
+            flex, lean, turn_ = wrist(pose, side)
+            strain = max(math.hypot(flex, lean) / WRIST, abs(turn_) / FOREARM)
+            now = (strain, keys[tick][twist] or 0.0, keys[tick][elbow],
+                   (flex, lean, turn_, sub(pose.pos[side + 'LowerArm'], pose.pos[side + 'UpperArm'])))
+            print(f'{clip.name} {tick}, {side.lower()} hand')
+            ways = (('now', now), ('choose', chosen), *(('or', way) for way in others))
+            for label, (strain, turned, pole, seen) in ways:
+                pole = ', '.join(f'{v:.2f}' for v in norm(pole))
+                place = ', '.join(f'{v * 100:.0f}' for v in seen[3])
+                print(f'  {label:6} {strain:.2f}: {twist}={turned:.0f}, {elbow}=({pole}): '
+                      f'bend {math.hypot(*seen[:2]):.0f} (lean {seen[1]:.0f}), forearm {seen[2]:.0f}, elbow at ({place}) cm')
 
 
 # ---------------------------------------------------------------- a clip
@@ -368,7 +525,18 @@ def same_pose(made, held):
             all(abs(float(a) - float(b)) <= 2e-4 for a, b in zip(actual[1::2], expected[1::2])))
 
 
+def euler_text(rotation):
+    return ', '.join(f'{axis}: {angle(v)}' for axis, v in zip('xyz', to_euler(rotation)))
+
+
+def slot_turn(pose, key):
+    """The right hand's slot turned back by what its hand turns on the shaft, so the weapon stays as the key
+    has it: along `aim`, its top toward `roll`."""
+    return qnorm(qmul(qinv(pose.rot['RightHand']), grip_rotation(key['aim'], key['roll'])))
+
+
 def ron(tool, clip, samples):
+    turns_slot = any(key['twist'] is not None for _, key, _, _ in samples)
     travels = any(key['root'] != (0.0, 0.0) or key['turn'] != 0.0 for _, key, _, _ in samples)
     lines = [
         f'// Generated by tools/motion/{tool} --write.',
@@ -387,11 +555,11 @@ def ron(tool, clip, samples):
         lines.append(head + ', pose: {')
         values = []
         for bone, rotation in pose.turns.items():
-            angles = ', '.join(f'{axis}: {angle(v)}' for axis, v in zip('xyz', to_euler(rotation)))
-            values.append(f'{bone}: ({angles}),')
+            values.append(f'{bone}: ({euler_text(rotation)}),')
         for i in range(0, len(values), 2):
             lines.append('                ' + ' '.join(values[i:i + 2]))
-        lines.append('            }),')
+        joints = f', joints: {{"handslot.r": ({euler_text(slot_turn(pose, key))})}}' if turns_slot else ''
+        lines.append(f'            }}{joints}),')
     lines.extend(['        ],', '    ),', ')', ''])
     return '\n'.join(lines)
 
@@ -420,7 +588,8 @@ def root_key(tick, place):
 def motion(clip, samples, weapon):
     """A move's `motion` for a clip, in `.moves.ron`'s words: the root where a key moves it, and the
     weapon's hit path at each authored key and every tick of a dense span. `weapon` is the path's name
-    and how far along the weapon from the slot its middle is; the path's +Y runs along the weapon."""
+    and how far along the weapon from the slot its middle is; the path's +Y runs along the weapon, and
+    its top faces `roll` however the hand turns the shaft."""
     name, along = weapon
     ticks = authored_ticks(clip)
     ticks.add(samples[-1][0])
@@ -437,6 +606,8 @@ def motion(clip, samples, weapon):
         held = tick if place == last else None
         last = place
         slot, rotation = pose.slot('Right')
+        if key['twist'] is not None:
+            rotation = grip_rotation(key['aim'], key['roll'])
         point = add(slot, mul(qrot(rotation, Z), along))
         rotation = qnorm(qmul(rotation, (math.sin(math.pi / 4), 0.0, 0.0, math.cos(math.pi / 4))))
         offset = ', '.join(number(v) for v in point)
@@ -451,11 +622,14 @@ def main(tool, figure, rig_id, clips, description, weapon=None, folder=None, mod
     """Checks every clip, and writes each with `--write`: `figure` is the folder under
     `content/combat/` and its model's stem, unless `folder` names another under the repository and
     `model` the model whose rest it poses. With `--motion`, prints each clip's root and its weapon's
-    hit path (`weapon`, as [`motion`] takes it) for its move in `<figure>.moves.ron`."""
+    hit path (`weapon`, as [`motion`] takes it) for its move in `<figure>.moves.ron`. With `--grips`, prints
+    [`grips`]'s choices and writes nothing."""
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument('clips', nargs='*', help='only these clips')
     parser.add_argument('--write', action='store_true', help='write the key-pose documents and their sidecars')
     parser.add_argument('--motion', action='store_true', help="print each clip's move motion: root and hit path")
+    parser.add_argument('--grips', action='store_true',
+                        help='print how each hand could hold the weapon, straining least')
     parser.add_argument('-v', '--verbose', action='store_true', help='print each sample')
     args = parser.parse_args()
     unknown = set(args.clips) - {clip.name for clip in clips}
@@ -466,6 +640,9 @@ def main(tool, figure, rig_id, clips, description, weapon=None, folder=None, mod
     problems = []
     for clip in clips:
         if args.clips and clip.name not in args.clips:
+            continue
+        if args.grips:
+            print_grips(rig, clip)
             continue
         samples = sample(rig, clip)
         if args.motion and weapon is not None:

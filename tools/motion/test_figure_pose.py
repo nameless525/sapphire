@@ -1,10 +1,12 @@
 """The generated figures' clips: what's committed is what the posing makes, and a hand lets go of the
 weapon as a blend starts."""
 import importlib
+import math
 import re
 import unittest
 
 import figure_pose as fp
+from pose import angle_between, slerp
 
 # Every figure `tools/figures/` specifies that is posed here, by its posing module, which shares its
 # name. A figure with no module has no clips made here: the hero rides the heroine's, and its own two
@@ -15,6 +17,19 @@ FIGURES = [(importlib.import_module(name), name) for name in POSED]
 # How far a hand or foot may fall short of its target: a first draft's, read against the figures'
 # reach (the Lancer's arm is 0.47 m, the boss's 1.06 m).
 MAX_MISS = 0.06
+# How far the Lancer's wrists may bend from its forearms and its forearms turn from their middle, in degrees,
+# at a key and on the way between two. A wrist does about 80 and a forearm 80, an acrobat's 105.
+MAX_BEND, MAX_TURN = 85.0, 105.0
+MAX_BEND_BETWEEN, MAX_TURN_BETWEEN = 98.0, 113.0
+# Where the spear's path leaves its right arm no better, by clip: the ticks, and the bend and turn there. The
+# thrust lands at full reach across the body, the hop back with the spear held close under a shoulder that
+# drops to it, and the vault takes it from over the shoulder, the forearm turned in, to low before it, turned
+# out, in four ticks.
+CLOSE = {
+    'thrust': (range(19, 21), 96.0, 105.0),
+    'backstep': (range(20, 25), 95.0, 105.0),
+    'vault': (range(29, 35), 100.0, 148.0),
+}
 
 
 class FigureClipTests(unittest.TestCase):
@@ -38,6 +53,94 @@ class FigureClipTests(unittest.TestCase):
                 for tick, _, pose, miss in fp.sample(rig, clip):
                     self.assertLess(miss, MAX_MISS, f'{clip.name} tick {tick}')
                     self.assertGreater(min(fp.soles(rig, pose)), -0.015, f'{clip.name} tick {tick}')
+
+    def test_the_lancers_wrists_stay_near_what_a_wrist_can_do(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        for clip in lancer.CLIPS:
+            keyed = {key['tick'] for key in clip.keys}
+            for tick, key, pose, _ in fp.sample(rig, clip):
+                bend, turn = (MAX_BEND, MAX_TURN) if tick in keyed else (MAX_BEND_BETWEEN, MAX_TURN_BETWEEN)
+                close = CLOSE.get(clip.name)
+                for side in ('Right', 'Left'):
+                    if side == 'Left' and key['hold'] is None:
+                        continue
+                    if side == 'Right' and close and tick in close[0]:
+                        bend, turn = close[1:]
+                    flex, lean, turned = fp.wrist(pose, side)
+                    where = f'{clip.name} tick {tick}, {side}'
+                    self.assertLess(math.hypot(flex, lean), bend, where)
+                    self.assertLess(abs(turned), turn, where)
+
+    def test_hands_turned_on_the_shaft_leave_the_weapon_and_its_path(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        for clip in lancer.CLIPS:
+            still = fp.Clip(clip.name, '', clip.ticks, [
+                {field: value for field, value in key.items() if not field.startswith(('twist', 'slant'))}
+                for key in clip.keys], step=clip.step)
+            turned, straight = fp.sample(rig, clip), fp.sample(rig, still)
+            text = fp.ron('lancer.py', clip, turned)
+            self.assertEqual(text.count('joints: {"handslot.r": ('), len(turned))
+            self.assertNotIn('joints', fp.ron('lancer.py', still, straight))
+            if clip.name in ('thrust', 'sweep', 'vault'):
+                self.assertTrue(fp.same_pose(fp.motion(clip, turned, ('spear', 1.25)),
+                                             fp.motion(still, straight, ('spear', 1.25))), clip.name)
+            for (tick, key, a, miss), (_, _, b, straight_miss) in zip(turned, straight):
+                weapon = fp.qmul(a.rot['RightHand'], fp.slot_turn(a, key))
+                where = f'{clip.name} tick {tick}'
+                # The slot draws the weapon as the key has it, however the hand turns.
+                self.assertGreater(abs(sum(p * q for p, q in zip(weapon, b.rot['RightHand']))), 1 - 1e-9, where)
+                if max(miss, straight_miss) < 1e-6:
+                    self.assertLess(fp.length(fp.sub(a.slot('Right')[0], b.slot('Right')[0])), 1e-6, where)
+
+    def test_the_attacks_draw_the_spear_near_its_path_between_ticks(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        for clip in lancer.CLIPS:
+            if clip.name not in ('thrust', 'sweep', 'vault'):
+                continue
+            samples, keys = fp.sample(rig, clip), fp.keys_of(rig, clip.keys)
+            self.assertEqual([tick for tick, _, _, _ in samples], list(range(clip.ticks + 1)))
+            for (tick, key, a, _), (_, after, b, _) in zip(samples, samples[1:]):
+                # A frame between two ticks turns each joint its shorter way, the slot's among them.
+                between = fp.Pose(rig)
+                between.hips = fp.lerp(a.hips, b.hips, 0.5)
+                between.turns = {bone: slerp(turn, b.turns[bone], 0.5) for bone, turn in a.turns.items()}
+                between.fk()
+                place, hand = between.slot('Right')
+                weapon = fp.qmul(hand, slerp(fp.slot_turn(a, key), fp.slot_turn(b, after), 0.5))
+                wanted = fp.at_tick(keys, tick + 0.5)
+                there, _ = fp.solve(rig, wanted)
+                where = f'{clip.name} tick {tick}.5'
+                self.assertLess(fp.length(fp.sub(place, there.slot('Right')[0])), 0.05, where)
+                aim = fp.qrot(weapon, fp.Z)
+                self.assertLess(angle_between(aim, fp.norm(wanted['aim'])), 15, where)
+
+    def test_the_search_strains_less_and_keeps_the_elbow_out_of_the_body(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        # The stance as it was: the elbow out to the side, the palm up.
+        clip = fp.Clip('test', '', 10, [
+            lancer.at(0, lancer.STANCE, twist=180.0, elbow=(-0.85, -0.5, 0.15)), lancer.at(10)])
+        key = fp.keys_of(rig, clip.keys)[0]
+        for side, now in (('Right', 1.5), ('Left', 0.0)):
+            chosen = fp.grips(rig, clip, side)
+            self.assertEqual([tick for tick, _, _ in chosen], [0, 10])
+            for _, (strain, twist, pole, seen), others in chosen:
+                self.assertLess(strain, 0.95)
+                self.assertTrue(others)
+                fields = dict(twist=twist, elbow=pole) if side == 'Right' else dict(twist_l=twist, elbow_l=pole)
+                pose, _ = fp.solve(rig, dict(key, **fields))
+                bend_turn = fp.wrist(pose, side)
+                self.assertAlmostEqual(strain, max(math.hypot(*bend_turn[:2]) / 80, abs(bend_turn[2]) / 80), places=1)
+                elbow = fp.sub(pose.pos[side + 'LowerArm'], pose.pos['Chest'])
+                self.assertLess(pose.pos[side + 'LowerArm'][1], pose.pos[side + 'UpperArm'][1])
+                self.assertGreater(math.hypot(elbow[0], elbow[2]), 0.1)
+            # Neither key pulls the other away: both are the same key.
+            self.assertEqual(chosen[0][1][:2], chosen[1][1][:2])
+            pose, _ = fp.solve(rig, key)
+            self.assertGreaterEqual(abs(fp.wrist(pose, side)[2]) / 80, now)
 
     def test_only_a_half_turn_can_change_sign(self):
         self.assertEqual(fp.angle(180), fp.angle(-180))

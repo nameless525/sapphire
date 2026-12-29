@@ -122,6 +122,10 @@ sapphire_gameplay = { kind = "runtime", layer = 4 }
 # and spec §4 has it in the framework; gameplay names nothing of it. `compile`: Luau's compiler, for a build
 # that takes edits; without it a build runs the bytecode baked under content/baked (M7 ED12).
 sapphire_script = { kind = "runtime", layer = 4, features = ["compile"] }
+# What presentation asks about surfaces: the scenery round a scene, met as each of its purposes says. Above physics,
+# which answers, and below whatever asks. The simulation asks its own world and never names this one, so no filter or
+# prop of presentation's can reach a checksum.
+sapphire_ground = { kind = "runtime", layer = 4 }
 # The camera director (M2 G5). Above the physics, whose casts it reads, and beside gameplay with no
 # edge to it: it takes plain positions, reads interpolated transforms and feeds nothing back, so it
 # stays outside the checksum and isn't in [simulation]. It reaches no renderer or window: the app
@@ -315,6 +319,7 @@ forbidden = [
     "naga",
     "sapphire_anim",
     "sapphire_audio",
+    "sapphire_ground",
     "sapphire_input",
     "sapphire_platform",
     "sapphire_ragdoll",

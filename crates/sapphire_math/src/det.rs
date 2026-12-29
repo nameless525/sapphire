@@ -428,8 +428,11 @@ pub fn mat4_inverse(m: &Mat4) -> Mat4 {
 /// Taking `m` for a rotation and one scale and transposing it is less work, but was off by up to
 /// 1.3e-5 on the same joints: down a chain, products of `f32` rotations drift from being one.
 ///
-/// A flat `m` has no inverse, and gives infinities and NaNs as glam's does. So does one whose
-/// determinant is under about 3e-39 (a scale of 1e-13). One whose determinant overflows gives zeros.
+/// A flat `m` has no inverse, and there's no telling from the result: it's infinities and NaNs, or,
+/// where rounding leaves a little determinant, finite entries that mean nothing, as glam's are. One
+/// whose determinant is under about 3e-39 (a scale of 1e-13) gives infinities and NaNs. One whose
+/// determinant overflows gives zeros, and NaNs from a scale of about 1e20, where the cross products
+/// overflow as well.
 #[inline]
 #[must_use]
 pub fn mat3a_inverse(m: &Mat3A) -> Mat3A {

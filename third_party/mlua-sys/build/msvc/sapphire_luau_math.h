@@ -22,7 +22,8 @@
 #define LUAU_FASTMATH_BEGIN
 #define LUAU_FASTMATH_END
 
-// `mlua_sys::sapphire_luau_math_is_precise`: a build this header wasn't forced into has none, and doesn't link.
+// `mlua_sys::sapphire_luau_math_is_precise`: a build this header wasn't forced into has none. Only `sapphire_script`'s
+// `arithmetic` test names it, so that's what doesn't link then: a package would.
 extern "C"
 {
 extern __declspec(selectany) const int sapphire_luau_math_is_precise = 1;

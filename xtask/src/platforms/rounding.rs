@@ -5,10 +5,13 @@
 //! enough that nothing raises the baseline, and rustc never fuses by itself: neither needs a flag. But given `fma`,
 //! glam's own code uses it, so Rust's baseline is held too.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::package::Target;
-use super::symbols::{link_env, triple};
+#[cfg(target_env = "msvc")]
+use super::symbols::triple;
+use super::symbols::{link_env_for, triple_on};
 use crate::workspace;
 
 /// `.cargo/config.toml`, as every build reads it.
@@ -44,12 +47,18 @@ fn raised(flags: &[String]) -> Vec<&String> {
     flags.iter().filter(raises).collect()
 }
 
+/// Every target this builds for, by its triple: a desktop's on both architectures, since no machine of CI's is an
+/// ARM Linux and only a Mac is ARM at all.
+fn targets() -> BTreeMap<String, Target> {
+    let on = |arch| Target::ALL.map(|target| (triple_on(target, arch), target));
+    on("aarch64").into_iter().chain(on("x86_64")).collect()
+}
+
 #[test]
 fn no_build_fuses_c_or_raises_a_baseline() {
     let config = config();
-    for target in Target::ALL {
-        let triple = triple(target);
-        let env = link_env(target, &[]).unwrap();
+    for (triple, target) in targets() {
+        let env = link_env_for(target, &triple, &[]).unwrap();
         for compiler in ["CFLAGS", "CXXFLAGS"] {
             let key = format!("{compiler}_{}", triple.replace('-', "_"));
             let package = &env.iter().find(|(name, _)| *name == key).expect("it's given").1;
@@ -69,6 +78,14 @@ fn no_build_fuses_c_or_raises_a_baseline() {
         let rust = env.iter().find(|(name, _)| *name == rust).expect("it's given").1.to_str().unwrap();
         let rust: Vec<String> = rust.split_whitespace().map(str::to_owned).collect();
         assert_eq!(raised(&rust), [""; 0], "Rust's for {triple}");
+    }
+    // `.cargo/config.toml` names no other AArch64 target: one would need its own flags, and its place above.
+    let known: Vec<String> = targets().into_keys().collect();
+    let named =
+        config["env"].as_table().unwrap().keys().filter_map(|key| key.find("aarch64").map(|at| &key[at..]));
+    for named in named.chain(config["target"].as_table().unwrap().keys().map(String::as_str)) {
+        let named = named.replace('_', "-");
+        assert!(named.starts_with("x86") || known.contains(&named), "{named}");
     }
     for (triple, table) in config["target"].as_table().unwrap() {
         let rust: Vec<String> = table["rustflags"].clone().try_into().unwrap();
@@ -133,12 +150,13 @@ fn msvc_reads_luau_without_fast_maths() {
 }
 
 /// Every place Luau asks is behind the two macros the header empties, and both are where it looks for them. A new
-/// Luau that asks some other way fails here on every machine, and not on Windows alone.
+/// Luau that asks some other way fails here on every machine, and not on Windows alone. All of it is read: the
+/// compiler folds `%` with a sum of its own, and the inliner takes the VM's.
 #[test]
 fn luau_asks_for_fast_maths_by_two_names_alone() {
     let luau = luau();
     let mut asks = Vec::new();
-    let mut folders = vec![luau.join("VM"), luau.join("Common")];
+    let mut folders = vec![luau.clone()];
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
@@ -146,7 +164,7 @@ fn luau_asks_for_fast_maths_by_two_names_alone() {
                 folders.push(path);
                 continue;
             }
-            let text = std::fs::read_to_string(&path).unwrap();
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
             for line in text.lines() {
                 if ["float_control", "fp_contract", "FP_CONTRACT", "fenv_access", "optimize("]
                     .iter()
@@ -157,11 +175,24 @@ fn luau_asks_for_fast_maths_by_two_names_alone() {
             }
         }
     }
+    asks.sort();
     assert_eq!(
         asks,
         [
             "luaconf.h #define LUAU_FASTMATH_BEGIN __pragma(float_control(precise, off, push))",
             "luaconf.h #define LUAU_FASTMATH_END __pragma(float_control(pop))",
+        ]
+    );
+    // What its build gives a compiler by itself. The caller's flags are ours, and no `sqrt`'s value hangs on `errno`.
+    let build = std::fs::read_to_string(luau.with_file_name("src").join("lib.rs")).unwrap();
+    let flags: Vec<&str> = build.lines().map(str::trim).filter(|line| line.contains(".flag")).collect();
+    assert_eq!(
+        flags,
+        [
+            "config.flag(flag);",
+            "config.flag_if_supported(\"-fexceptions\");",
+            "config.flag_if_supported(\"-fwasm-exceptions\");",
+            "config.flag_if_supported(\"-fno-math-errno\");",
         ]
     );
 }

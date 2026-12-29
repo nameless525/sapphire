@@ -17,27 +17,33 @@ FIGURES = [(importlib.import_module(name), name) for name in POSED]
 # How far a hand or foot may fall short of its target: a first draft's, read against the figures'
 # reach (the Lancer's arm is 0.47 m, the boss's 1.06 m).
 MAX_MISS = 0.06
-# How far the Lancer's wrists may bend from its forearms and its forearms turn from their middle, in degrees,
-# at a key and on the way between two. A wrist does about 80 and a forearm 80, an acrobat's 105.
-MAX_BEND, MAX_TURN = 85.0, 105.0
-MAX_BEND_BETWEEN, MAX_TURN_BETWEEN = 98.0, 113.0
-# Where the spear's path leaves its right arm no better, by clip: the ticks, and the bend and turn there. The
-# thrust lands at full reach across the body, the hop back with the spear held close under a shoulder that
-# drops to it, and the vault takes it from over the shoulder, the forearm turned in, to low before it, turned
-# out, in four ticks.
-CLOSE = {
-    'thrust': (range(19, 21), 96.0, 105.0),
-    'backstep': (range(20, 25), 95.0, 105.0),
-    'vault': (range(29, 35), 100.0, 148.0),
+# Where a clip takes an arm past what a person's does (`figure_pose.past`), by figure, clip and side: the first
+# and last tick of each stretch, and by how many degrees at most. The weapon's path asks it there: the spear's grip
+# passes within a hand of the shoulder, or the staff turns over in a few ticks. No stance is ever past.
+PAST = {
+    'lancer': {
+        ('thrust', 'Right'): ((3, 3, 1.0), (17, 18, 7.0)),
+        ('vault', 'Right'): ((1, 6, 6.0), (11, 11, 1.0), (29, 29, 3.5), (32, 33, 4.0)),
+        ('backstep', 'Right'): ((21, 24, 1.5),),
+        ('stagger_heavy', 'Right'): ((20, 22, 2.5),),
+        ('knockdown', 'Right'): ((18, 18, 1.5), (20, 21, 8.5)),
+    },
+    'knell_colossus': {
+        ('slam', 'Right'): ((46, 46, 1.5), (48, 48, 1.0)),
+        ('slam_double', 'Right'): ((45, 46, 2.5), (48, 48, 1.0), (96, 98, 5.0)),
+    },
 }
-# The boss's, at every tick: its round staff leaves a hand free to turn on it, so no clip needs more.
-STAFF_BEND, STAFF_TURN = 82.0, 83.0
+# How far an elbow may go in one tick, in metres, by figure: in a blow, and in any other clip.
+ELBOW_STEP = {'lancer': (0.31, 0.17), 'knell_colossus': (0.76, 0.26)}
 # The clips whose weapon's path hits, or falls with the blow, by figure: the path's name, how far along the
-# weapon it runs, and how far a frame between two ticks may draw the grip and the aim from it.
+# weapon it runs, how far a frame between two ticks may draw the grip and the aim from it, and how far along the
+# weapon its tip is.
 STRUCK = {
-    'lancer': (('thrust', 'sweep', 'vault'), ('spear', 1.25), 0.05, 15),
-    'knell_colossus': (('slam', 'sweep', 'slam_double', 'leap'), ('staff', 1.85), 0.07, 13),
+    'lancer': (('thrust', 'sweep', 'vault'), ('spear', 1.25), 0.05, 15, 1.49),
+    'knell_colossus': (('slam', 'sweep', 'slam_double', 'leap'), ('staff', 1.85), 0.07, 13, 2.18),
 }
+# How far a frame between two ticks of a blow may draw the weapon's tip from the way the tip goes, in metres.
+TIP_OFF = 0.05
 
 
 def struck():
@@ -68,41 +74,50 @@ class FigureClipTests(unittest.TestCase):
                     self.assertLess(miss, MAX_MISS, f'{clip.name} tick {tick}')
                     self.assertGreater(min(fp.soles(rig, pose)), -0.015, f'{clip.name} tick {tick}')
 
-    def test_the_lancers_wrists_stay_near_what_a_wrist_can_do(self):
-        import lancer
-        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
-        for clip in lancer.CLIPS:
-            keyed = {key['tick'] for key in clip.keys}
-            for tick, key, pose, _ in fp.sample(rig, clip):
-                bend, turn = (MAX_BEND, MAX_TURN) if tick in keyed else (MAX_BEND_BETWEEN, MAX_TURN_BETWEEN)
-                close = CLOSE.get(clip.name)
-                for side in ('Right', 'Left'):
-                    if side == 'Left' and key['hold'] is None:
-                        continue
-                    if side == 'Right' and close and tick in close[0]:
-                        bend, turn = close[1:]
-                    flex, lean, turned = fp.wrist(pose, side)
-                    where = f'{clip.name} tick {tick}, {side}'
-                    self.assertLess(math.hypot(flex, lean), bend, where)
-                    self.assertLess(abs(turned), turn, where)
+    def test_no_arm_bends_past_a_persons_but_where_the_weapon_asks_it(self):
+        for module, name in FIGURES:
+            rig = fp.Rig(fp.REPO / 'content/combat' / name / f'{name}.glb')
+            blows = STRUCK[name][0]
+            for clip in module.CLIPS:
+                keys, before = fp.keys_of(rig, clip.keys), {}
+                listed = {side: PAST[name].get((clip.name, side), ()) for side in ('Right', 'Left')}
+                worst = {}
+                for tick in range(clip.ticks + 1):
+                    key = fp.at_tick(keys, tick)
+                    pose, _ = fp.solve(rig, key)
+                    now = {}
+                    for side in ('Right', 'Left'):
+                        if side == 'Left' and key['hold'] is None and 'leaves' not in key:
+                            continue
+                        where = f'{name} {clip.name} tick {tick}, {side}'
+                        stretch = next((at for at in listed[side] if at[0] <= tick <= at[1]), None)
+                        past = fp.past(fp.arm(pose, side))
+                        self.assertLess(past, stretch[2] if stretch else 0.5, where)
+                        if stretch:
+                            worst[side, stretch] = max(past, worst.get((side, stretch), -90))
+                        elbow = now[side] = pose.pos[side + 'LowerArm']
+                        if side in before:
+                            step = ELBOW_STEP[name][clip.name not in blows]
+                            self.assertLess(fp.length(fp.sub(elbow, before[side])), step, where)
+                        if clip.name == 'guard':
+                            self.assertLess(elbow[1], pose.pos[side + 'UpperArm'][1], where)
+                    before = now
+                for side, stretches in listed.items():
+                    for stretch in stretches:
+                        self.assertGreater(stretch[0], 0, 'a clip starts from a stance or a pose that is held')
+                        self.assertGreater(worst[side, stretch], stretch[2] - 1.0, f'{clip.name} {side} {stretch}')
 
-    def test_the_bosss_wrists_stay_near_what_a_wrist_can_do(self):
+    def test_a_stance_is_well_within_what_a_persons_arm_does(self):
         import knell_colossus
-        rig = fp.Rig(fp.REPO / 'content/combat/knell_colossus/knell_colossus.glb')
-        for clip in knell_colossus.CLIPS:
-            keys = fp.keys_of(rig, clip.keys)
-            for tick in range(clip.ticks + 1):
-                key = fp.at_tick(keys, tick)
+        import lancer
+        for name, stances in (('lancer', (lancer.STANCE,)),
+                              ('knell_colossus', (knell_colossus.GUARD, knell_colossus.KNEELING))):
+            rig = fp.Rig(fp.REPO / 'content/combat' / name / f'{name}.glb')
+            for stance in stances:
+                key = fp.keys_of(rig, [dict(stance, tick=0)])[0]
                 pose, _ = fp.solve(rig, key)
-                for side in ('Right', 'Left'):
-                    if side == 'Left' and key['hold'] is None and 'leaves' not in key:
-                        continue
-                    flex, lean, turned = fp.wrist(pose, side)
-                    where = f'{clip.name} tick {tick}, {side}'
-                    self.assertLess(math.hypot(flex, lean), STAFF_BEND, where)
-                    self.assertLess(abs(turned), STAFF_TURN, where)
-                    if clip.name == 'guard':
-                        self.assertLess(pose.pos[side + 'LowerArm'][1], pose.pos[side + 'UpperArm'][1], where)
+                for side in ('Right', *(('Left',) if key['hold'] is not None else ())):
+                    self.assertLess(fp.past(fp.arm(pose, side)), -2, f'{name} {side}')
 
     def test_leaning_a_wrist_is_not_bending_it_and_an_elbow_counts(self):
         for bent, over, share in (((75, 0, 0, 90), -5, 75 / 80), ((-75, 0, 0, 90), 5, 75 / 70),
@@ -162,10 +177,15 @@ class FigureClipTests(unittest.TestCase):
             with self.subTest(figure[0]):
                 self.attacks_draw_near(*figure)
 
-    def attacks_draw_near(self, _name, module, rig, clips, _weapon, off, aside):
+    def attacks_draw_near(self, name, module, rig, clips, weapon, off, aside, tip):
+        moves = (fp.REPO / 'content/combat' / name / f'{name}.moves.ron').read_text()
+        hit = re.compile(r'from: (\d+),\s*to: (\d+),\s*path: "%s"' % weapon[0])
         for clip in module.CLIPS:
             if clip.name not in clips:
                 continue
+            move = re.split(r'\n {16}name: "', moves.split(f'\n                name: "{clip.name}",')[1])[0]
+            spans = [(int(start), int(end)) for start, end in hit.findall(move)]
+            self.assertTrue(spans or clip.name == 'leap', clip.name)
             samples, keys = fp.sample(rig, clip), fp.keys_of(rig, clip.keys)
             self.assertEqual([tick for tick, _, _, _ in samples], list(range(clip.ticks + 1)))
             for (tick, key, a, _), (_, after, b, _) in zip(samples, samples[1:]):
@@ -182,6 +202,13 @@ class FigureClipTests(unittest.TestCase):
                 self.assertLess(fp.length(fp.sub(place, there.slot('Right')[0])), off, where)
                 aim = fp.qrot(weapon, fp.Z)
                 self.assertLess(angle_between(aim, fp.norm(wanted['aim'])), aside, where)
+                if any(start <= tick < end for start, end in spans):
+                    # An ease shifts where on its way the tip is at a time, which nobody sees: hold it to the way.
+                    way = (fp.at_tick(keys, tick + part / 40) for part in range(41))
+                    drawn = fp.add(place, fp.mul(aim, tip))
+                    way = (fp.add(at['grip'], fp.mul(fp.norm(at['aim']), tip)) for at in way)
+                    near = min(fp.length(fp.sub(drawn, at)) for at in way)
+                    self.assertLess(near, TIP_OFF, where)
 
     def test_the_search_strains_less_and_keeps_the_elbow_out_of_the_body(self):
         import lancer

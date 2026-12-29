@@ -3,6 +3,7 @@
 use glam::Vec3;
 use sapphire_colliders::{CollisionGroups, Group, GroupMask};
 use sapphire_jolt_sys as sys;
+use sapphire_math::det;
 
 use crate::bounds::Aabb;
 use crate::narrow::{Hit, Place, SweepMode, stops};
@@ -404,9 +405,9 @@ impl PhysicsWorld {
                     _ => ray.seen_from(&entry.pose),
                 };
                 last = Some((slot, local));
-                local
-                    .meet_triangle(entry.triangle(index))
-                    .map(|(distance, normal, back)| (distance, Some(entry.pose.rotation * normal), back))
+                local.meet_triangle(entry.triangle(index)).map(|(distance, normal, back)| {
+                    (distance, Some(det::quat_rotate(entry.pose.rotation, normal)), back)
+                })
             } else if exits == Exits::Plain && matches!(entry.convex(), Shape::Box { .. }) {
                 cast.meet(entry.convex(), &entry.pose)
                     .map(|hit| (hit.distance, Some(hit.normal.into()), false))
@@ -870,7 +871,7 @@ mod tests {
                 })
                 .collect();
             let rotation = glam::Quat::from_xyzw(unit(), unit(), unit(), unit());
-            let rotation = sapphire_math::det::quat_normalize(rotation);
+            let rotation = det::quat_normalize(rotation);
             let pose = Pose::new(at, rotation);
             let (id, memberships) = (ColliderId(1), Group::World.mask());
             let shape = crate::StaticShape::Mesh { vertices, indices };

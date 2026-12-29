@@ -1,6 +1,6 @@
 # ADR 0006: How subsystems join
 
-- **Status:** accepted. The rules `cargo xtask check-layers` holds are built. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Status:** accepted. The rules `cargo xtask check-layers` holds are built, and so is [what a step tells presentation](#5-what-a-step-tells-presentation) for actors. The rest is M7's work, in the order [below](#how-we-get-there).
 - **Date:** 2026-12-28
 
 ## Context
@@ -159,12 +159,13 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 
 `CueQueue` stays the one way out: fixed size, counted, ordered, hashed.
 
-- `actor: ActorId` becomes `from: CueFrom::{Actor, Prop}`, so that props can be heard.
-- `hit: Option<HitCue>` becomes `about: About::{Nothing, Hit, Outcome}`, with `PropHit` when props are heard and `PropLanded` once the physics crate reports landings. Who counts hits matches `Hit`, and the list of cues to skip goes. A new fact is a new variant.
-- **The bytes hashed for today's cues don't change.** `Hit` and `Outcome` keep today's tag, and every cue of a prop has a tag of its own.
+- `CueEvent::from` says who a cue is from. It's a `CueFrom::Actor` today. `CueFrom::Prop` comes with the first cue of a prop's, by the simulation's name for it, and each reader stops compiling until it says what it does with one.
+- `CueEvent::about` is an `About::{Nothing, Hit, Outcome}`, with `PropHit` when props are heard and `PropLanded` once the physics crate reports landings. `About::landed` gives each hit once, for whoever counts them, and there's no list of cues to skip. A new fact is a new variant.
+- **The bytes hashed for a cue are the ones recordings have always held,** and a test pins them. `Hit` and `Outcome` share a tag, since the name tells them apart. A new variant takes the next one. No actor is numbered 0, so a cue from something else begins with that.
+- **What happens in a group isn't here.** A group's clock runs on drawn time, and this queue is hashed. Its events are `GroupEvent`s, in the group's own list ([section 3](#3-a-group)).
 - **Script hooks stay apart.** They decide, in an order recordings depend on. Cues report. Both name the same moments, for two jobs.
-- One table lists the cues that code publishes, and the test that wants a row for every cue reads it.
-- `Simulation::run() -> RunKey` replaces the two places that work out that a new run began.
+- `sapphire_cues::CODE_CUES` lists the cues that code publishes, and the test that wants a row for every cue reads it.
+- `Simulation::run()` gives a `RunKey`, the world and which run of it this is. The seven places that worked out that a new run began compare that. It holds no tick: within a run the tick only goes up, so a step is a key and a tick.
 
 ### 6. Props
 
@@ -183,8 +184,8 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 | A dependency to a crate with many | `check-layers`: `[names]`, which lists them for each crate that names 12 or more of the workspace's. It counts normal dependencies that aren't optional |
 | A stage that reads or changes the pose | It takes `Posed`, `Solved` or `&Finished` |
 | A field in the frame packet | `Scene::frame_packet` and `Renderer::prepare` destructure it with no `..` |
-| A resource of the simulation | A test with everything switched on: each is on the list of what a restart resets or the list of what it keeps, and the checksum's list agrees |
-| A fact in a cue | Exhaustive matches, and the table of cues |
+| A resource of the simulation | A test with everything switched on (`crates/sapphire_simulation/src/fight/restart_tests.rs`): each has a row that says whether a restart resets it or keeps it, and why, and the restart has to bear that out. The checksum is held by tests of its own, which change each thing it should notice |
+| A fact in a cue | Exhaustive matches, a cue's pinned bytes, and the table of the cues that code publishes |
 | A character | The cook's checks of [section 4](#4-one-description-of-a-body), and a warning when a mesh has no humanoid map |
 | Lines in `scene.rs`, `content.rs`, `renderer.rs` and, once it's there, `bodies` | `check-layers`: `[lines]`, a ceiling each, without their tests, in steps of 250 lines, so that parallel work seldom touches it. One is set at the next step that leaves 125 lines free |
 

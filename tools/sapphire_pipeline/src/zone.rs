@@ -158,6 +158,13 @@
 //! whenever something names one. Its `surfaces` name colliders too (M6 A6), each of which the cook finds in the set
 //! ([`claims::surfaces`]), and none of its grapple anchors may be inside one (M6 A18, [`claims::anchors`]).
 //!
+//! # Props
+//!
+//! A document with `props` (M7 D3b) names a kind's document for each, `<name>.prop.ron`, a path from its own directory
+//! as its `day` is ([`props::kinds`]). The kinds have no sidecar and cook to nothing of their own: the `.szone` holds
+//! each prop whole, so its key holds each kind's bytes and each kind's mesh, and the zone's cook holds a kind's shape
+//! to that mesh and each prop to the scenery it stands on ([`props::check`]).
+//!
 //! # Foliage
 //!
 //! A document with `foliage` (M6 G1a) names a foliage document's sidecar ID, which the plan reads and checks
@@ -290,6 +297,7 @@ pub mod faces;
 #[cfg(test)]
 mod levels_tests;
 pub mod look_rule;
+pub mod props;
 pub mod proxy;
 pub mod river;
 pub mod scatter;
@@ -307,7 +315,8 @@ pub const IMPORTER: Stage = Stage { name: "zone document", version: 2 };
 /// 3: floater bounds include tilt about the instance anchor.
 /// 4: check grapple anchors against the simulation colliders.
 /// 5: refuse weather hours that round to one moment, a transition given twice, and a wind too fast to place.
-pub const COOKER: Stage = Stage { name: "szone", version: 5 };
+/// 6: M7 D3b, a zone's props, held to its geometry.
+pub const COOKER: Stage = Stage { name: "szone", version: 6 };
 
 /// What merges a cell's placed prefabs into one mesh and simplifies its levels: carries the assembly
 /// importer's version, as that makes the triangles. Bump the top whenever merging or a cell's levels
@@ -1724,6 +1733,12 @@ impl ZonePlan {
         !self.document.anchors.is_empty()
     }
 
+    /// Whether it has props (M7 D3b), which the `.szone`'s cook holds to what the simulation stands them on
+    /// ([`props::check`]).
+    pub fn has_props(&self) -> bool {
+        !self.document.props.is_empty()
+    }
+
     /// Whether a placement or an instance names colliders that stand for it, which the `.szone`'s cook then
     /// holds to it ([`claims`]).
     pub fn has_claims(&self) -> bool {
@@ -1741,20 +1756,7 @@ impl ZonePlan {
     /// The triangles of a prefab the plan read, in its own space, all of it at full detail: what a collider
     /// that names it is held to. `field` is what's blamed if it doesn't import.
     fn triangles(&self, prefab: AssetId, field: &str) -> Result<Vec<[Vec3; 3]>, ZoneCookError> {
-        let read = &self.prefabs[&prefab];
-        let geometry = read.geometry(Detail::Full).map_err(|source| ZoneCookError::Prefab {
-            field: field.to_owned(),
-            path: read.path.clone(),
-            source: Box::new(source),
-        })?;
-        let corner = |index: u32| Vec3::from(geometry.vertices[index as usize].position);
-        Ok(geometry
-            .parts
-            .iter()
-            .flatten()
-            .flat_map(|triangles| triangles.indices.as_chunks::<3>().0)
-            .map(|&[a, b, c]| [corner(a), corner(b), corner(c)])
-            .collect())
+        self.prefabs[&prefab].triangles(field)
     }
 
     /// The ID of a place's mesh.
@@ -2437,6 +2439,23 @@ impl Prefab {
 
     fn has_slot(&self, slot: &str) -> bool {
         self.assembly.slots.iter().any(|spec| spec.name == slot)
+    }
+
+    /// Its triangles in its own space, all of it at full detail. `field` is what's blamed if it doesn't import.
+    fn triangles(&self, field: &str) -> Result<Vec<[Vec3; 3]>, ZoneCookError> {
+        let geometry = self.geometry(Detail::Full).map_err(|source| ZoneCookError::Prefab {
+            field: field.to_owned(),
+            path: self.path.clone(),
+            source: Box::new(source),
+        })?;
+        let corner = |index: u32| Vec3::from(geometry.vertices[index as usize].position);
+        Ok(geometry
+            .parts
+            .iter()
+            .flatten()
+            .flat_map(|triangles| triangles.indices.as_chunks::<3>().0)
+            .map(|&[a, b, c]| [corner(a), corner(b), corner(c)])
+            .collect())
     }
 
     /// What it's made of, imported by whichever cell asks first while the others wait, and kept for the whole cook,
@@ -3129,7 +3148,7 @@ pub fn cook(
     let geometry = ZoneGeometry {
         meshes,
         instances,
-        prop_kinds: Vec::new(),
+        prop_kinds: props::kinds(zone, document, files)?,
         day,
         rigs,
         weather,

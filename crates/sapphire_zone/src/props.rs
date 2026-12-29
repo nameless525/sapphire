@@ -44,6 +44,7 @@ use std::ops::RangeInclusive;
 
 use bevy_reflect::Reflect;
 use sapphire_core::Name;
+use sapphire_math::Quat;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,14 @@ pub struct ZoneProp {
     /// Degrees about the zone's X, Y and Z, in place of `turn`: see [`orientation`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<[f32; 3]>,
+}
+
+impl ZoneProp {
+    /// Its `turn`, or its `rotation`, as the cook writes it: see [`orientation`].
+    #[must_use]
+    pub fn orientation(&self) -> Quat {
+        orientation(self.turn, self.rotation)
+    }
 }
 
 /// What a prop is to the solver, in its own frame.
@@ -341,7 +350,7 @@ pub(crate) fn cook(
                 id,
                 name: prop.name.clone(),
                 position: prop.position,
-                rotation: orientation(prop.turn, prop.rotation).to_array(),
+                rotation: prop.orientation().to_array(),
                 shape,
                 mass,
                 light,

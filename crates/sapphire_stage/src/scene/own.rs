@@ -5,7 +5,7 @@
 
 use sapphire_anim::{AnimStats, ArchivedClip, DeathFall, GraphInput, HitTaken, RagdollReactions};
 use sapphire_ecs::prelude::*;
-use sapphire_math::{Mat4, Vec2, Vec3};
+use sapphire_math::{Vec2, Vec3};
 use sapphire_time::Stopwatch;
 
 use super::{Scene, look_dev_key};
@@ -42,8 +42,6 @@ struct ClipFrame {
     position: Option<f32>,
     /// The time this frame draws on its clock, in ticks.
     ticks: f64,
-    /// Where it stood until this frame, which its springs' turn is asked of: only a sample moves it on.
-    stood: Mat4,
 }
 
 impl Scene {
@@ -261,8 +259,8 @@ impl Scene {
                     let target = Some(look.at(ticks, height));
                     ik.set_controls(IkControls { look_target: target, ..ik.controls() });
                 }
-                let stood = listed.root;
-                let position = player.next_position(clip, version, ticks, stood);
+                // Asked of where it last stood: only a sample moves it on.
+                let position = player.next_position(clip, version, ticks, listed.root);
                 // A ragdoll that holds the pose also keeps its place.
                 if let Some(position) = position.filter(|_| !player.ragdoll_holds())
                     && let Some(root) = player.root_at(clip, position)
@@ -274,7 +272,7 @@ impl Scene {
                     ragdoll.take_slot_under_a_clip(&mut self.ragdoll_slots);
                 }
                 listed.pace = AnimPace::FULL;
-                self.own.clips.push(ClipFrame { entity, position, ticks, stood });
+                self.own.clips.push(ClipFrame { entity, position, ticks });
             }
             list.add(listed);
         }
@@ -287,7 +285,7 @@ impl Scene {
         let mut view = self.spring_view();
         let key = look_dev_key(&mut view, self.spring_turns);
         let world = self.ecs.world_mut();
-        for &ClipFrame { entity, position, ticks, stood } in &self.own.clips {
+        for &ClipFrame { entity, position, ticks } in &self.own.clips {
             let Some(&listed) = everyone.of(entity) else { continue };
             let Ok((_, mut player, _, render, figure, rig, transform)) = self.players.get_mut(world, entity)
             else {
@@ -297,10 +295,10 @@ impl Scene {
                 player.hold();
                 continue;
             }
-            let springs = player.spring_turn(&view, &stood, &figure, key);
+            let springs = player.spring_turn(&view, &listed.root, &figure, key);
             let due = position.is_some()
-                || player.ragdoll_due(&stood)
-                || player.springs_due(ticks, &stood, &springs);
+                || player.ragdoll_due(&listed.root)
+                || player.springs_due(ticks, &listed.root, &springs);
             if !due {
                 continue;
             }

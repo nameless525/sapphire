@@ -17,6 +17,10 @@
 //! out `Some(..)` (RON's `implicit_some`). Errors point at the line and column in the
 //! document, including errors inside `data`.
 //!
+//! A decimal becomes a float by sums that round, so a thread whose floating-point state a library changed would
+//! read other numbers out of the same text. Reading a document holds the default state ([`DefaultFloats`]): some
+//! are read once a process and kept, and nothing later would put them right.
+//!
 //! [`from_ron_dynamic`] loads a document whose type is known only by name, through a type
 //! registry: hot reload, live link and the editor. Types opt in with `#[reflect(Document)]`.
 
@@ -24,6 +28,7 @@ use ron::error::{Position, SpannedError};
 use ron::extensions::Extensions;
 use ron::ser::PrettyConfig;
 use ron::value::RawValue;
+use sapphire_math::float_state::DefaultFloats;
 use sapphire_reflect::{
     CreateTypeData, Decoder, Reflect, TypePath, TypeRegistry, VersionError, Versioned, decode_versioned,
     stable_name,
@@ -89,6 +94,7 @@ pub fn to_ron<T: Versioned + Serialize + TypePath>(value: &T) -> Result<String, 
 
 /// Reads a document holding a `T`, upgrading data from older schema versions.
 pub fn from_ron<T: Versioned + DeserializeOwned + TypePath>(text: &str) -> Result<T, DocumentError> {
+    let _floats = DefaultFloats::hold();
     let envelope = Envelope::parse(text)?;
     let expected = stable_name::<T>();
     if envelope.type_name != expected {
@@ -99,6 +105,7 @@ pub fn from_ron<T: Versioned + DeserializeOwned + TypePath>(text: &str) -> Resul
 
 /// Reads a document of any type registered with `#[reflect(Document)]`.
 pub fn from_ron_dynamic(registry: &TypeRegistry, text: &str) -> Result<Box<dyn Reflect>, DocumentError> {
+    let _floats = DefaultFloats::hold();
     let envelope = Envelope::parse(text)?;
     let document = registered(registry, &envelope.type_name)?;
     (document.load)(text, envelope)
@@ -396,6 +403,25 @@ mod tests {
         assert!(matches!(from_ron::<Fog>(text), Err(DocumentError::TooNew { found: 3, current: 2 })));
         let text = r#"(type: "sapphire::test::Light", version: 2, data: ())"#;
         assert!(matches!(from_ron::<Fog>(text), Err(DocumentError::WrongType { .. })));
+    }
+
+    /// None of these is a float exactly, so each says which way its reading rounded.
+    #[test]
+    fn a_thread_rounding_another_way_reads_the_same_numbers() {
+        use sapphire_math::float_state::FloatState;
+
+        let text =
+            r#"(type: "sapphire::test::Fog", version: 2, data: (density: 0.1, color: (0.3, 0.7, 1e-40)))"#;
+        let fog = Fog { density: 0.1, color: Some([0.3, 0.7, 1e-40]) };
+        let mut registry = TypeRegistry::default();
+        registry.register::<Fog>();
+        for &(name, state) in FloatState::SPOILED {
+            // SAFETY: what reads the numbers holds the default state while it does.
+            let (read, named) =
+                unsafe { state.spoil_while(|| (from_ron::<Fog>(text), from_ron_dynamic(&registry, text))) };
+            assert_eq!(read.expect("reads"), fog, "{name}");
+            assert_eq!(named.expect("reads").take::<Fog>().expect("a fog"), fog, "{name}, by its name");
+        }
     }
 
     #[test]

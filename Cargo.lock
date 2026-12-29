@@ -5077,6 +5077,7 @@ dependencies = [
  "postcard",
  "rkyv",
  "ron",
+ "sapphire_math",
  "sapphire_reflect",
  "serde",
  "thiserror 2.0.21",

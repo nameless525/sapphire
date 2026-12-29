@@ -18,6 +18,7 @@ use sapphire_core::Name;
 use sapphire_dialogue::EffectId;
 use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
+use sapphire_math::float_state::DefaultFloats;
 use sapphire_moves::{Enemy, EnemyDocument, EnemyMind, MoveSet, MoveSetDocument, MoveSetError};
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, RigidId, Shape, StaticCollider, StaticShape};
 use sapphire_serialize::AssetId;
@@ -239,6 +240,7 @@ impl Scenario {
     /// [`Self::set_up`], from `start` (M3 G1): a document's first cast member stands at the save's checkpoint,
     /// and the encounters it cleared stay cleared. A scenario made by code refuses a place in a zone.
     pub fn set_up_from(&self, sim: &mut Simulation, start: &RunStart) -> Result<Vec<ActorId>, ScenarioError> {
+        let _floats = DefaultFloats::hold();
         match (self.setup, &start.zone) {
             (ScenarioSetup::Code(setup), None) => setup(sim),
             (ScenarioSetup::Code(_), Some(_)) => Err(ScenarioError::Document {
@@ -692,6 +694,7 @@ pub struct PreparedFight {
 
 impl PreparedFight {
     pub fn new(party: bool) -> Result<Self, ScenarioError> {
+        let _floats = DefaultFloats::hold();
         let (player, warrior) = (player_moves()?, warrior_moves()?);
         Ok(Self {
             cinematics: cinematics_of([(PLAYER_MOVES_PATH, &player), (WARRIOR_MOVES_PATH, &warrior)])?,
@@ -710,6 +713,7 @@ impl PreparedFight {
         config: SimConfig,
         live: &super::LiveMoves,
     ) -> Result<(Simulation, Vec<ActorId>), ScenarioError> {
+        let _floats = DefaultFloats::hold();
         let (sim, cast) = self.inputs(live)?.start(config)?;
         Ok((sim, cast.to_vec()))
     }
@@ -764,6 +768,7 @@ impl PreparedFight {
         live: &super::LiveMoves,
         setup: impl FnOnce(&mut Simulation, &[ActorId]) -> Result<(), ScenarioError>,
     ) -> Result<FightWorld, ScenarioError> {
+        let _floats = DefaultFloats::hold();
         FightWorld::start(config, self.inputs(live)?, setup)
     }
 }

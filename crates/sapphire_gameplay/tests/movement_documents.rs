@@ -10,6 +10,7 @@ use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, Buttons, ControllerProfile, ControllerState, GroundMode, MoveSetId,
     PartyTuning, ResolvedProfile, SimConfig, Simulation, Stick, TickActions, Tuned, actor_body,
 };
+use sapphire_math::float_state::FloatState;
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{MAX_JUMP_REACH, MOVEMENT_LIMITS, MoveSet, MoveSetDocument};
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
@@ -925,4 +926,33 @@ fn a_brains_enemy_moves_by_its_own_numbers() {
     let speed = enemy_speed(&mut sim);
     assert!((speed - 6.0).abs() < 0.03, "from its walk of 2 to its run of 10: {speed}");
     assert_eq!(sim.movement_of(player).expect("it has one").authored().run_speed, 7.0);
+}
+
+/// What the set carries over to is worked out as it's put in, between steps, on whatever thread tunes it (M7 D1).
+#[test]
+fn a_movement_tuned_on_a_spoiled_thread_is_the_same_movement() {
+    let tuned = |state: FloatState, n: f32| {
+        let mut stage = Stage::new(slice(Some(TODAY)));
+        stage.hold(full_stick(), 10);
+        let edited = slice(Some(ControllerProfile {
+            height: 1.6 + 0.013 * n,
+            radius: 0.3 + 0.007 * n,
+            run_speed: 6.0 + 0.3 * n,
+            acceleration: 90.0 + 0.7 * n,
+            turn_rate_degrees: 1080.0 + 1.1 * n,
+            ..TODAY
+        }));
+        // SAFETY: what puts the set in takes the default state before it computes anything.
+        let done = unsafe { state.spoil_while(|| stage.sim.tune_move_set(stage.set, edited)) };
+        assert_eq!(done, Some(Tuned::Replaced { revision: 1 }));
+        let put_in = stage.sim.checksum();
+        stage.hold(full_stick(), 20);
+        (put_in, stage.sim.checksum())
+    };
+    for n in [1.0, 2.0, 3.0, 5.0, 7.0, 11.0] {
+        let right = tuned(FloatState::DEFAULT, n);
+        for &(name, state) in FloatState::SPOILED {
+            assert_eq!(tuned(state, n), right, "{name}, edit {n}");
+        }
+    }
 }

@@ -10,6 +10,7 @@ use sapphire_core::alloc::AllocScope;
 use sapphire_dialogue::{DialogueError, DialogueSimulation};
 use sapphire_ecs::prelude::*;
 use sapphire_math::Pcg32;
+use sapphire_math::float_state::DefaultFloats;
 use sapphire_moves::{EnemyError, EnemyMind, MoveSet, MoveSetError};
 use sapphire_nav::Path;
 use sapphire_navmesh::NavMeshError;
@@ -566,6 +567,7 @@ impl Simulation {
     /// gravity, and its new jump speed waits for its next jump. A new capsule stands on the same feet.
     /// Only a gravity too light for what someone's carrying cuts it ([`ResolvedProfile::carried`]).
     pub fn replace_move_set(&mut self, id: MoveSetId, set: MoveSet) -> Option<u32> {
+        let _floats = DefaultFloats::hold();
         let world = self.ecs.world_mut();
         let moved_by = world.resource::<MoveLibrary>().movement(id).copied();
         let in_use: Vec<u32> = world
@@ -872,6 +874,7 @@ impl Simulation {
     ///
     /// If its encounters spawn moves the cast doesn't name, in which case the shelf is as it was.
     pub fn add_zone(&mut self, mut zone: ZoneGround) -> Result<ZoneId, ZoneStartError> {
+        let _floats = DefaultFloats::hold();
         let world = self.ecs.world_mut();
         zone.make_prop_room(world.resource::<CharacterWorld>().room)?;
         let library = world.resource::<MoveLibrary>();
@@ -917,6 +920,7 @@ impl Simulation {
     ///
     /// If it can't, in which case nothing has changed.
     pub fn enter_zone(&mut self, entry: ZoneEntry, traveller: ActorId) -> Result<(), ZoneEntryError> {
+        let _floats = DefaultFloats::hold();
         let (position, yaw) = zone::check_entry(self.ecs.world(), entry, traveller)?;
         let mut listed = std::mem::take(&mut self.travel);
         listed.clear();
@@ -986,6 +990,7 @@ impl Simulation {
     ///
     /// For an actor that isn't alive or a place that isn't finite, in which case nothing moves.
     pub fn teleport(&mut self, actor: ActorId, place: Place) -> Result<(), TeleportError> {
+        let _floats = DefaultFloats::hold();
         if !place.is_finite() {
             return Err(TeleportError::NotFinite);
         }
@@ -1091,6 +1096,7 @@ impl Simulation {
     /// for another zone, just like the stage's live tiles.
     /// Returns how many colliders it replaced.
     pub fn edit_terrain(&mut self, cells: &[zone::TerrainCellEdit]) -> Result<u32, WorldError> {
+        let _floats = DefaultFloats::hold();
         zone::edit_terrain(self.ecs.world_mut(), cells)
     }
 
@@ -1135,6 +1141,7 @@ impl Simulation {
     /// Spawns an actor between steps, at once. Inside a step, systems queue spawns on
     /// [`ActorRequests`]. The same spawns in the same order give the same IDs.
     pub fn spawn(&mut self, spawn: ActorSpawn) -> Result<ActorId, SpawnError> {
+        let _floats = DefaultFloats::hold();
         let id = self.ecs.world_mut().resource_mut::<ActorRequests>().spawn(spawn)?;
         self.resolve_requests();
         Ok(id)
@@ -1163,8 +1170,16 @@ impl Simulation {
     /// Runs one fixed step on `actions`: the only way time moves. Allocates nothing on this thread
     /// (rule R6), tested from the first tick. Then runs [`BetweenSteps`], if anything's in it, outside the
     /// step's time and count.
+    ///
+    /// All of it runs with the processor's floating-point state at its default, whatever a library left it
+    /// at on this thread, and leaves the thread's own as it was ([`SimStats::float_state_resets`]).
     pub fn step(&mut self, actions: &TickActions) {
         profiling::scope!("Simulation::step");
+        let floats = DefaultFloats::hold();
+        if let Some(found) = floats.found() {
+            self.stats.float_state_resets += 1;
+            self.stats.float_state_found = Some(found);
+        }
         let stopwatch = Stopwatch::start();
         let allocations = AllocScope::begin();
 

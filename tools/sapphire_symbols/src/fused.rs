@@ -497,14 +497,20 @@ impl<'a> Listing<'a> {
         if line.trim_start().starts_with('#') {
             return Ok(());
         }
-        // The file's name, a section's or a function's: nothing but an instruction is indented or has a tab after
-        // its address.
-        let Some((address, text)) = line.split_once(':').filter(|(_, text)| text.contains('\t')) else {
-            ensure!(!line.starts_with(' ') && line != "...", "can't read the disassembly's {line:?}");
+        // The first line is the image's path and its format, and a path may hold anything.
+        if self.instructions == 0 && line.contains(":\tfile format ") {
             return Ok(());
-        };
-        let Ok(address) = u64::from_str_radix(address.trim(), 16) else {
-            ensure!(!line.starts_with(' '), "can't read the disassembly's {line:?}");
+        }
+        // Then a section's name or a function's. Only an instruction is indented, or has an address alone before its
+        // colon and nothing but blanks from there to its tab.
+        let instruction = line.split_once(':').and_then(|(address, text)| {
+            let address = address.trim_start_matches(' ');
+            let blank = text.split_once('\t')?.0.chars().all(|c| c == ' ');
+            let hex = address.chars().all(|c| c.is_ascii_hexdigit());
+            Some((u64::from_str_radix(address, 16).ok().filter(|_| hex && blank)?, text))
+        });
+        let Some((address, text)) = instruction else {
+            ensure!(!line.starts_with(' ') && line != "...", "can't read the disassembly's {line:?}");
             return Ok(());
         };
         self.step(address)?;
@@ -1017,6 +1023,46 @@ mod tests {
             ("\t<unknown>", None),
         ] {
             assert_eq!(opcode(text), expected, "{text:?}");
+        }
+    }
+
+    /// A listing begins with the image's path, which may look like an instruction's address: Windows' `C:` and `D:` are
+    /// hexadecimal. What follows is an instruction however far in it stands, as each system writes one.
+    #[test]
+    fn an_images_path_is_no_instruction() {
+        let arm = code("arm64", &[(0x1000, 0x1004)]);
+        let (elf, pe) =
+            (code("x86_64", &[(0x1000, 0x1001)]), code("x86_64", &[(0x1_4000_1000, 0x1_4000_1001)]));
+        for path in [
+            r"C:\Users\RUNNER~1\AppData\Local\Temp\sapphire-fused-1-0\image",
+            r"D:\a\sapphire\image",
+            r"\\server\share\image",
+            r"\\?\C:\image",
+            "C:/image",
+            "C:image",
+            "/tmp/sapphire-fused-1-0/image",
+            // What only a Mac or Linux lets a path hold.
+            "/tmp/c:\tb/image",
+            "/tmp/ c: \tb: \tc/image",
+            "c:\tb/image",
+            "c: \tb/image",
+            " c/image",
+            "1000:\tret/image",
+        ] {
+            for (code, system, name, instruction) in [
+                (&arm, "mach-o arm64", "0000000000001000 <_main>:", "    1000:      \tret"),
+                (&elf, "elf64-x86-64", "0000000000001000 <main>:", "    1000:      \tretq"),
+                (&pe, "coff-x86-64", "0000000140001000 <.text>:", "140001000:     \tretq"),
+            ] {
+                let header = format!("{path}:\tfile format {system}");
+                let lines = ["", &header, "", "Disassembly of section .text:", "", name, instruction];
+                assert_eq!(list(code, &lines).unwrap(), (Vec::new(), Vec::new()), "{header:?}");
+            }
+        }
+        // It comes first or not at all: afterwards it would stand in an instruction's place.
+        for text in ["C:\\image:\tfile format coff-x86-64", " c:\\image:\tfile format coff-x86-64"] {
+            let lines = ["1000:\tnop", text, "1008:\tret"];
+            assert!(list(&code("arm64", &[(0x1000, 0x100c)]), &lines).is_err(), "{text:?}");
         }
     }
 

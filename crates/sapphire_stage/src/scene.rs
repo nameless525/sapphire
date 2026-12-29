@@ -4335,6 +4335,62 @@ impl Scene {
                 .get_mut(self.ecs.world_mut())
                 .expect("the scene inserts what a frame starts from");
             let packet = extract.begin();
+            // Every field, by who fills it. With no `..`, one added to the packet doesn't compile until it's said
+            // here who does, instead of drawing what the reset left in it.
+            let FramePacket {
+                // The world's entities, as extraction finds them.
+                frame: _,
+                instances: _,
+                skinned: _,
+                palettes: _,
+                morph_weights: _,
+                lights: _,
+                priority_lights: _,
+                beams: _,
+                // The camera, the clock and the character's own.
+                views: _,
+                time_seconds: _,
+                characters: _,
+                stamps: _,
+                // The day, and a zone's air over it.
+                sun: _,
+                sky: _,
+                celestial: _,
+                sky_layers: _,
+                sky_material: _,
+                ambient: _,
+                probe_keys: _,
+                reflection_keys: _,
+                fog: _,
+                fog_volumes: _,
+                fog_lifts: _,
+                froxels: _,
+                shadow_tint: _,
+                character_light: _,
+                day_night: _,
+                emission_scale: _,
+                post: _,
+                // The weather, the wind and the water.
+                weather: _,
+                frost: _,
+                precipitation: _,
+                storm: _,
+                sky_optics: _,
+                wind: _,
+                sea: _,
+                still_water: _,
+                underwater: _,
+                ring_events: _,
+                // Effects, and what the show draws over the world.
+                vfx: _,
+                debug: _,
+                ui: _,
+                insets: _,
+                inset_instances: _,
+                // What the frame says of itself.
+                hold_scene: _,
+                ground_starts_over: _,
+            } = &*packet;
             // A wrapping stateless emitter's box follows the eye (M6 N8b): its motes are always about the camera. And
             // each effect's level by its distance is measured from it (M6 N10).
             let eye = camera.eye();

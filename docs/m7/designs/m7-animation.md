@@ -31,7 +31,7 @@ Step 3–4 (Pose Generation, Warping & Rigging — Dual-Mode Native SoA):
 
 Step 8 (Atomic Commit & Cadence Latch):
   ├── Each tick: commit contacts, offsets, events
-  └── After the last: uncheated drawn pose, AK6 handoffs, AK1d per-group stepped PoseCadence latch, PartPoseHash (u64), BoneDirty256
+  └── After the last: uncheated drawn pose (blend, AK1d per-group stepped PoseCadence latch, pins), AK6 handoffs, PartPoseHash (u64), BoneDirty256
 
 Step 12 (Facial, Speech, Marks & Neural PSD):
   ├── L37 Penetration -> AK4 / AK4b 48->16 kHz 9-Tap FIR + Hann + 10-Pole LPC + Bilabial p/b/m + CSR PackedFACS4 (target < 12 µs/speaker in K7, <16.7 ms latency, 52-FACS)

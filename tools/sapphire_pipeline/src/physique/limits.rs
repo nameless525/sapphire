@@ -135,8 +135,8 @@ enum Way {
 /// to 135; ankle dorsiflexion 20, plantarflexion 50, inversion 35, eversion 15; neck 45 every way, rotation 60.
 /// The back's are 38 CFR § 4.71a's, plate V: flexion 90, extension, side and rotation 30.
 ///
-/// A bent knee's turn is what 30 people of 20 to 32 measured on a seat, their knees at a right angle: 10.8 in and 21.7
-/// out (Alan Albanese and Miroljub Jakovljević, "Repeatibility and Reliability of Knee Joint Rotational Laxity
+/// A bent knee's turn is the mean of 30 people of 20 to 32, turned by an examiner's hand on a seat, their knees at a
+/// right angle: 10.8 in and 21.7 out (Alan Albanese and Miroljub Jakovljević, "Repeatibility and Reliability of Knee Joint Rotational Laxity
 /// Measurements with Double Goniometry", *Acta Clinica Croatica* 64, 2025, pages 271 to 279, table 2,
 /// doi:10.20471/acc.2025.64.02.11), here to the next whole degree. A straight one turns less, which nothing here says.
 fn human(body: &Body, id: SegmentId, way: Way) -> Option<f64> {
@@ -1113,6 +1113,31 @@ mod tests {
         assert_eq!((turn, past[0].part, past.len()), ([-22.0, 5.0], Part::Turn, 1));
         let (_, past) = shin(DQuat::from_rotation_z(degrees(9.0)));
         assert!(past.len() == 1 && past[0].part == Part::Sideways, "{past:?}");
+    }
+
+    /// A ragdoll's document says how far a knee bends and nothing of its turn. So a clip widens the turn alone, up to
+    /// what a body does.
+    #[test]
+    fn a_hinge_set_by_its_bend_still_widens_its_turn() {
+        let figure = figure();
+        let id = SegmentId::LeftShin;
+        let still = figure.make(&[], &[]).limits.swap_remove(id.index()).bound.limit;
+        let Limit::Hinge { turn: from, .. } = still else { panic!("a hinge") };
+        for (out, most) in [(12.0, 15.0), (30.0, 22.0)] {
+            // A little of a bend past the straight knee's bound too, which has to stay.
+            let turn = DQuat::from_rotation_x(degrees(-20.0)) * DQuat::from_rotation_y(degrees(out));
+            let clip = clip(&figure, HumanBone::LeftLowerLeg, turn);
+            let made =
+                figure.make(&[id], &[Clip::read(&clip).expect("reads")]).limits.swap_remove(id.index());
+            let (Limit::Hinge { range, turn, .. }, Limit::Hinge { range: was, .. }) =
+                (made.bound.limit, still)
+            else {
+                panic!("a hinge")
+            };
+            assert!(made.bound.locked);
+            assert_eq!((range, turn[1]), (was, from[1]), "{out}");
+            assert!((turn[0].to_degrees() + most).abs() < 1.0, "{out}: {turn:?}");
+        }
     }
 
     /// An arm overhead, hanging or across the chest is well inside a half turn of its middle, so that a degree more

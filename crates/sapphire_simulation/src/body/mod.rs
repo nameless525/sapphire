@@ -229,6 +229,15 @@ impl BodyAuthority {
         }
     }
 
+    /// As if `actor` had just left the ground, which its body remembers while it's in the air: for a test of
+    /// [`Self::restart`].
+    #[cfg(test)]
+    pub(crate) fn leave_the_ground(&mut self, actor: &ActorView) {
+        let index = self.index(actor.id).unwrap();
+        let sample = MotionObservation { grounded: false, left_ground: true, ..observe_motion(actor) };
+        self.owners[index].cursor.observe(sample);
+    }
+
     pub(crate) fn cut(&mut self, actor: ActorId) {
         if let Ok(index) = self.index(actor) {
             self.owners[index].cut();

@@ -344,6 +344,20 @@ impl HitQuery {
         *overhead_delivery = None;
     }
 
+    /// After a step that landed a hit, leaves something in what a step empties again or a fight seldom fills, for a
+    /// test of [`Self::reset`].
+    #[cfg(test)]
+    pub(crate) fn leave_something(&mut self, set: crate::MoveSetId) {
+        let hit = self.events[0];
+        let HitEvent { attacker, instance, group, volley, volume, at, travel, .. } = hit;
+        let swing = DodgedSwing { dodger: hit.target, attacker, instance, group, volley, volume, at, travel };
+        assert!(self.stopped.write(attacker, instance, (group, group), volley));
+        self.contacts.push(hit);
+        self.swings.push(swing);
+        self.dodged.push(swing);
+        self.overhead_delivery = Some(overhead::Delivery::unbound([attacker, hit.target], set));
+    }
+
     pub(crate) fn cut_overhead_delivery(&mut self, actor: ActorId) {
         if let Some(delivery) = &mut self.overhead_delivery
             && [delivery.route.attacker, delivery.route.target.actor()].contains(&actor)

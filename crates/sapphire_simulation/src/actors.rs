@@ -196,6 +196,12 @@ impl ActorRequests {
         self.next_id
     }
 
+    /// Spawns and despawns that wait to be resolved.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> [usize; 2] {
+        [self.spawns.len(), self.despawns.len()]
+    }
+
     /// Spawns refused so far.
     #[must_use]
     pub fn refused(&self) -> u64 {

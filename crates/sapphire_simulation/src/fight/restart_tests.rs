@@ -1,10 +1,11 @@
 //! Every resource a fight's world can hold, and what starting it over does to each.
 //!
 //! A fight restarts in the storage it has, so a resource nobody thought of carries the last fight into the next one.
-//! [`TABLE`] is where that gets thought of, and two tests hold it to what happens, on a fight with everything switched
-//! on. One asks which resources the reset touches, and refuses a resource that isn't here and a row whose resource
-//! isn't there. That can't see a touch that leaves something behind, so the other plays a fight, starts it over, and
-//! compares it with one that was never played.
+//! [`TABLE`] is where that gets thought of, and three tests hold it to what happens, on a fight with everything
+//! switched on. One asks which resources the reset touches, and refuses a resource that isn't here and a row whose
+//! resource isn't there. That can't see a touch that leaves something behind, so another compares what the reset
+//! leaves of a fight that was played with what it leaves of one that wasn't, actors and all. The third compares once
+//! the new cast is in and the fight goes on, with a fight that never started over.
 //!
 //! Resources another crate inserts aren't here: whoever puts one in a fight that restarts starts it over too
 //! ([`FightWorld::start`]).
@@ -82,7 +83,12 @@ const TABLE: &[Row] = &[
     }),
     anew_seen::<crate::ActorRequests>("the pool is all free, and nothing's asked of it", |world| {
         let requests = world.resource::<crate::ActorRequests>();
-        format!("next {}, refused {}", requests.next_id(), requests.refused())
+        format!(
+            "next {}, refused {}, waiting {:?}",
+            requests.next_id(),
+            requests.refused(),
+            requests.waiting()
+        )
     }),
     anew::<crate::actions::CurrentActions>("nobody has pressed anything"),
     anew::<crate::MoveLibrary>(
@@ -104,10 +110,7 @@ const TABLE: &[Row] = &[
         )
     }),
     anew::<crate::CueQueue>("the last step's cues were the last fight's"),
-    anew_seen::<crate::HitQuery>("no swing is under way", |world| {
-        let hits = world.resource::<crate::HitQuery>();
-        format!("{:?}, {}", hits.stats(), hashed(|hasher| hits.write_canonical(hasher)))
-    }),
+    anew::<crate::HitQuery>("no swing is under way"),
     anew::<AppliedHits>("nothing has landed"),
     anew::<ResolveStats>("counts of one fight"),
     anew::<crate::SlowMotion>("the world runs at its own speed"),
@@ -117,7 +120,11 @@ const TABLE: &[Row] = &[
     anew::<SimZone>("nobody has been in it: its triggers and encounters wait"),
     anew_seen::<ZoneShelf>(
         "nobody has been in those on it either: which one the fight is in stays",
-        |world| hashed(|hasher| world.resource::<ZoneShelf>().write_state(hasher)),
+        |world| {
+            let shelf = world.resource::<ZoneShelf>();
+            let rows = (0..).map(ZoneId::from_raw).map_while(|id| shelf.row(id));
+            format!("{:?}", rows.map(ZoneGround::zone).collect::<Vec<_>>())
+        },
     ),
     anew_seen::<crate::SimNavigation>("its searches are over: the navmesh stays", |world| {
         let navigation = world.resource::<crate::SimNavigation>().navigation();
@@ -148,6 +155,52 @@ const TABLE: &[Row] = &[
     kept::<crate::script::ScriptEdits>("only read as a fight is set up"),
 ];
 
+/// A component's name in a failure, and its text for the whole pool.
+type Pooled = (&'static str, fn(&mut World) -> String);
+
+/// What a pooled actor is made of: the components [`crate::actors::ActorState`] holds.
+const ACTOR: [Pooled; 13] = [
+    ("each clock", pooled::<EntityClock>),
+    ("each actor's input", pooled::<crate::Controls>),
+    ("each place", pooled::<crate::movement::ActorTransform>),
+    ("each move", pooled::<crate::MoveRunner>),
+    ("each ring of intents", pooled::<crate::IntentRing>),
+    ("what each move did", pooled::<crate::MoveOutput>),
+    ("each warp's target", pooled::<crate::WarpTarget>),
+    ("each controller", pooled::<crate::CharacterController>),
+    ("each fighter", pooled::<crate::Fighter>),
+    ("each brain", pooled::<crate::Brain>),
+    ("each soft lock", pooled::<crate::targeting::SoftLock>),
+    ("each count of teleports", pooled::<crate::actors::Teleports>),
+    ("each path", pooled::<crate::WalkPath>),
+];
+
+fn pooled<C: Component + Debug>(world: &mut World) -> String {
+    format!("{:?}", world.query::<&C>().iter(world).collect::<Vec<_>>())
+}
+
+/// Each resource a restart makes anew, as there is to compare of it.
+fn resources(world: &World) -> Vec<(&'static str, String)> {
+    let rows = TABLE.iter().filter(|row| row.over == Over::Anew);
+    rows.map(|row| ((row.name)(), (row.see)(world))).collect()
+}
+
+/// Those of `before` that are as `new` has them, so nothing is learnt from finding them so later.
+fn same<'a>(before: &[(&'a str, String)], new: &[(&'a str, String)]) -> Vec<&'a str> {
+    before.iter().zip(new).filter(|(a, b)| a == b).map(|(a, _)| a.0).collect()
+}
+
+/// What `after` has otherwise than `new`, as it's read in a failure: a little of each, from where they part.
+fn left(after: &[(&str, String)], new: &[(&str, String)]) -> String {
+    let differ = after.iter().zip(new).filter(|(a, b)| a != b);
+    let lines = differ.map(|(a, b)| {
+        let part = a.1.bytes().zip(b.1.bytes()).position(|(a, b)| a != b).unwrap_or(0);
+        let near = |text: &str| text.chars().skip(part.saturating_sub(80)).take(200).collect::<String>();
+        format!("{}: {}\nand new: {}", a.0, near(&a.1), near(&b.1))
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// What [`everything_on`] makes: a fight that's yet to enter either of its two zones.
 struct Everything {
     fight: FightWorld,
@@ -157,8 +210,9 @@ struct Everything {
 }
 
 impl Everything {
-    /// Fights in both zones until everything a restart makes anew is other than a new fight has it, which the second
-    /// test checks. What fighting wouldn't reach is written in.
+    /// Fights in both zones until everything a restart makes anew is other than a new fight has it, which the tests
+    /// check. It clears the first zone and leaves in the middle of the second's fight. What fighting wouldn't reach is
+    /// written in.
     fn play(&mut self) {
         let hero = self.fight.cast()[0];
         let pressed = |buttons| {
@@ -171,14 +225,23 @@ impl Everything {
         for _ in 0..60 {
             self.fight.step(&press);
         }
-        while self.fight.simulation.party().swaps() == 0 {
-            assert!(self.fight.simulation.tick() < 500, "nobody swapped");
+        let encounter = |sim: &Simulation| sim.zone().unwrap().encounters()[0].clone();
+        for foe in encounter(&self.fight.simulation).fighters().collect::<Vec<_>>() {
+            assert!(self.fight.simulation.despawn(foe));
+        }
+        self.fight.step(&TickActions::NEUTRAL);
+        assert_eq!(encounter(&self.fight.simulation).phase(), crate::EncounterPhase::Cleared);
+        // Round the party, so the first member, who has a body, is on the field again.
+        while self.fight.simulation.party().swaps() == 0
+            || self.fight.simulation.party().active() != Some(hero)
+        {
+            assert!(self.fight.simulation.tick() < 2000, "the first member never came back");
             self.fight.step(&pressed(crate::Buttons::SWAP));
             self.fight.step(&TickActions::NEUTRAL);
         }
-        // The second is where it starts over. The timeline waits for the trip, which one that plays would refuse.
+        assert!(self.fight.simulation.zone().unwrap().checkpoint_this_visit().is_some(), "it's by the door");
+        // The second is where it starts over.
         self.fight.enter_zone(self.zones[1]).unwrap();
-        self.fight.simulation.play_timeline(self.timeline).unwrap();
         let effect =
             crate::DialogueEffect { dialogue: self.dialogue, effect: sapphire_dialogue::EffectId(0) };
         self.fight.simulation.apply_dialogue_effect(effect).unwrap();
@@ -190,6 +253,11 @@ impl Everything {
             self.fight.step(actions);
             steps += 1;
         }
+        assert_eq!(encounter(&self.fight.simulation).phase(), crate::EncounterPhase::Running);
+        assert!(self.fight.world().resource::<BodyAuthority>().receipt(hero).is_some(), "it has a pose");
+        // It holds the player's input and refuses a trip, so it only starts now.
+        self.fight.simulation.play_timeline(self.timeline).unwrap();
+        assert!(self.fight.simulation.press_intent(hero, sapphire_core::Name::new("light")));
 
         // Away from the set and back is two revisions, on the moves it began with.
         let set = self.fight.actors.player;
@@ -197,12 +265,17 @@ impl Everything {
         for tuned in [fixtures::party(1).compile().unwrap(), first] {
             self.fight.tune_move_set(set, tuned).unwrap();
         }
+        // One for a set that's never added, so it's still waiting.
+        self.fight
+            .simulation
+            .stand_in_move_set(MoveSetId::from_raw(99), fixtures::slice().compile().unwrap());
         assert!(self.fight.simulation.prepare_standing_jump(hero));
         // The pool is full but for a spawn and a despawn that wait for the next step, and has refused one.
         let sim = &mut self.fight.simulation;
         while sim.spawn(ActorSpawn::default()).is_ok() {}
         let last = sim.actors().last().unwrap().id;
         assert!(sim.despawn(last));
+        let first_member = sim.actor(hero).unwrap();
         let world = sim.ecs_mut().world_mut();
         world.resource_mut::<crate::ActorRequests>().spawn(ActorSpawn::default()).unwrap();
         world.resource_scope(|world, mut requests: Mut<'_, crate::ActorRequests>| {
@@ -210,6 +283,8 @@ impl Everything {
         });
         world.resource_mut::<crate::actions::CurrentActions>().actions = press;
         world.resource_mut::<crate::SimRng>().0.next_u32();
+        world.resource_mut::<crate::HitQuery>().leave_something(set);
+        world.resource_mut::<BodyAuthority>().leave_the_ground(&first_member);
         world.resource_mut::<crate::SlowMotion>().request(500, 30);
         world.resource_mut::<Interpolation>().alpha = 0.5;
         world.resource_mut::<crate::traversal::TraversalStats>().ledge_casts += 1;
@@ -219,19 +294,26 @@ impl Everything {
         characters.swim_casts += 1;
         characters.swims_started += 1;
         characters.refused += 1;
-        // Searches until the tick's budget is spent, and one that has to wait.
-        let mut navigation = world.resource_mut::<crate::SimNavigation>();
-        let navigation = navigation.navigation_mut();
-        navigation.begin_tick();
-        let [here, there] = [4.0, 12.0].map(|x| sapphire_math::Vec3::new(x, 0.0, 8.0));
-        for _ in 0..=sapphire_nav::NODES_PER_TICK {
-            navigation.follow(&mut crate::WalkPath::default().0, here, there);
-        }
+        // Everyone in the pool has walked somewhere. Then searches until the tick's budget is spent, and one that has
+        // to wait.
+        world.resource_scope(|world, mut navigation: Mut<'_, crate::SimNavigation>| {
+            let navigation = navigation.navigation_mut();
+            navigation.begin_tick();
+            let [here, there] = [4.0, 12.0].map(|x| sapphire_math::Vec3::new(x, 0.0, 8.0));
+            let mut walked = crate::WalkPath::default();
+            navigation.follow(&mut walked.0, here, there);
+            for mut path in world.query::<&mut crate::WalkPath>().iter_mut(world) {
+                *path = walked.clone();
+            }
+            for _ in 0..=sapphire_nav::NODES_PER_TICK {
+                navigation.follow(&mut crate::WalkPath::default().0, here, there);
+            }
+        });
     }
 }
 
-/// A fight in a zone, with a party, a body each, a timeline, a dialogue and the old rules: whatever puts a resource in the world
-/// of a fight that restarts, done.
+/// A fight in a zone, with a party, a body each, a timeline, a dialogue and the old rules: whatever puts a resource in
+/// the world of a fight that restarts, done.
 fn everything_on() -> Everything {
     let id = |byte: u8| AssetId::from_bytes([byte; 16]);
     let [colliders, navmesh, encounter] = [1, 2, 3].map(id);
@@ -268,8 +350,9 @@ fn everything_on() -> Everything {
             colliders: Some("{colliders}"),
             navigation: Some((min: (0.0, 0.0), max: (16.0, 16.0))),
             spawners: [(name: "foe", position: (0.0, 0.0, 1.0), yaw_degrees: 180.0, spawns: "warrior")],
-            triggers: [(name: "start", position: (0.0, 0.0, 0.0), volume: Sphere(radius: 2.0), event: "entered")],
+            triggers: [(name: "start", position: (0.0, 0.0, 0.0), volume: Sphere(radius: 20.0), event: "entered")],
             encounters: ["{encounter}"],
+            checkpoints: [(name: "door", position: (0.0, 0.0, 0.0), volume: Sphere(radius: 2.0))],
         ))"#
     );
     let geometry = ZoneGeometry { navigation: Some(navmesh), ..ZoneGeometry::default() };
@@ -365,14 +448,39 @@ fn a_restart_accounts_for_every_resource() {
     assert!(flags.changed.is_newer_than(before, world.read_change_tick()), "the flags are as they were");
 }
 
+/// The reset leaves a fight that was played as it leaves one that wasn't, before the new cast and the zone it enters go
+/// over much of the same and hide what was left: an encounter that's still cleared, say, or a path in the pool.
+#[test]
+fn the_reset_alone_leaves_nothing() {
+    let see = |fight: &mut FightWorld| {
+        let mut seen = resources(fight.world());
+        // The fight puts these back itself.
+        seen.retain(|(name, _)| *name != type_name::<crate::Flags>());
+        let world = fight.simulation.ecs_mut().world_mut();
+        seen.extend(ACTOR.map(|(name, see)| (name, see(world))));
+        seen
+    };
+    let [mut unplayed, mut played] = [(); 2].map(|()| everything_on());
+    unplayed.fight.enter_zone(unplayed.zones[1]).unwrap();
+    played.play();
+    let before = see(&mut played.fight);
+    let [new, after] = [unplayed, played].map(|mut everything| {
+        let fight = &mut everything.fight;
+        fight.simulation.restart_builtin_fight(fight.config);
+        see(fight)
+    });
+    let same = same(&before, &new);
+    assert!(same.is_empty(), "as the reset leaves them before there was one: {same:?}");
+    assert!(after == new, "{}", left(&after, &new));
+}
+
 /// A fight that starts over, played or not, is one that never has: in each resource the table says is made anew, in the
 /// checksum and the tables' hash, and in the statistics, then and as it goes on. Playing is seen to change each first,
 /// so none passes for having been at its start all along.
 #[test]
 fn a_fight_started_over_is_a_new_one() {
     let see = |fight: &FightWorld| {
-        let rows = TABLE.iter().filter(|row| row.over == Over::Anew);
-        let mut seen: Vec<_> = rows.map(|row| ((row.name)(), (row.see)(fight.world()))).collect();
+        let mut seen = resources(fight.world());
         let sim = &fight.simulation;
         seen.push(("the checksum", format!("{:#x}", sim.checksum())));
         // Who prepares their jumps is in this one, and in no resource.
@@ -387,8 +495,7 @@ fn a_fight_started_over_is_a_new_one() {
     let new = see(&fresh.fight);
 
     played.play();
-    let before = see(&played.fight);
-    let same: Vec<_> = before.iter().zip(&new).filter(|(a, b)| a == b).map(|(a, _)| a.0).collect();
+    let same = same(&see(&played.fight), &new);
     assert!(same.is_empty(), "as a new fight has them after all that: {same:?}");
     // Work asked of the physics since the last step, which the next one's statistics would count.
     let physics = played.fight.world().resource::<crate::CharacterWorld>().physics();
@@ -398,9 +505,7 @@ fn a_fight_started_over_is_a_new_one() {
     for (what, everything) in [("unplayed", &mut unplayed), ("played", &mut played)] {
         everything.fight.restart().unwrap();
         let after = see(&everything.fight);
-        let left = after.iter().zip(&new).filter(|(a, b)| a != b);
-        let left: Vec<_> = left.map(|(a, b)| format!("{}: {}\nand new: {}", a.0, a.1, b.1)).collect();
-        assert!(left.is_empty(), "{what}, {}", left.join("\n"));
+        assert!(after == new, "{what}, {}", left(&after, &new));
     }
     for tick in 0..60 {
         let [new, unplayed, played] = [&mut fresh, &mut unplayed, &mut played].map(|everything| {

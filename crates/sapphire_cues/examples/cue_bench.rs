@@ -153,7 +153,7 @@ fn fight(sinks: &mut Sinks, samples: &mut Vec<Sample>) {
         world.tick();
         screen.tick(&world);
         let sim = player.simulation();
-        let hit = sim.cues().any(|cue| cue.hit.is_some());
+        let hit = sim.cues().any(|cue| cue.about.landed().is_some());
         let stand_of = |actor| Stand::of(sim, actor);
         let timer = Stopwatch::start();
         let ((), step) = count_in_scope(|| {

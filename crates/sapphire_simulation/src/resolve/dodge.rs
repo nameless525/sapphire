@@ -9,7 +9,7 @@ use super::{ResolveStats, SlowMotion};
 use crate::actors::ActorTable;
 use crate::assist::{TimingAssist, TimingAssistTuning};
 use crate::brain::Brain;
-use crate::cues::{CueEvent, CueQueue, PERFECT_DODGE};
+use crate::cues::{About, CueEvent, CueFrom, CueQueue, PERFECT_DODGE};
 use crate::hits::HitQuery;
 use crate::moves::{MoveLibrary, MoveOutput, MoveRunner, OpenCounter};
 
@@ -58,12 +58,12 @@ pub(crate) fn fire_perfect_dodges(
             slow.refused += u64::from(pushed.is_err());
         }
         cues.push(CueEvent {
-            actor: swing.dodger,
+            from: CueFrom::Actor(swing.dodger),
             cue: PERFECT_DODGE,
             tick: world_clock.0.ticks(),
             local_time: now,
             move_time: now.since(running.started_at),
-            hit: None,
+            about: About::Nothing,
         });
         stats.perfect_dodges += 1;
     }

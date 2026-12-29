@@ -1827,7 +1827,7 @@ fn a_fights_first_hit_reaches_the_frame_it_lands_in() {
         let still = view_at(&scene);
         combat.step(&mut no_bindings);
         scene.show_cues(combat.simulation());
-        let hit = combat.simulation().cues().any(|cue| cue.hit.is_some());
+        let hit = combat.simulation().cues().any(|cue| cue.about.landed().is_some());
         scene.end_cue_frame(1.0 / TICK_HZ as f32, 1.0 / TICK_HZ as f32, 1.0, &mut ());
         let shaken = view_at(&scene) != still;
         let packet = scene.frame_packet(1.0, Some((640, 360)));

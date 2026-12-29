@@ -61,7 +61,7 @@ use crate::actors::{ActorId, ActorTable};
 use crate::assist::{TimingAssist, TimingAssistTuning};
 use crate::brain::Brain;
 use crate::controller::{CharacterController, ResolvedProfile, in_water};
-use crate::cues::{CueEvent, CueQueue};
+use crate::cues::{About, CueEvent, CueFrom, CueQueue};
 use crate::intents::{Intent, IntentRing};
 use crate::movement::{ActorTransform, RootDelta};
 use crate::party::Party;
@@ -1294,12 +1294,12 @@ fn read_stretch(stage: &mut Stage<'_>, mv: &Move, running: &mut Running, stretch
     for cue in &mv.cues {
         if stretch.contains(cue.time()) {
             stage.cues.push(CueEvent {
-                actor: stage.id,
+                from: CueFrom::Actor(stage.id),
                 cue: cue.name(),
                 tick: stage.tick,
                 local_time: running.started_at + cue.time(),
                 move_time: cue.time(),
-                hit: None,
+                about: About::Nothing,
             });
         }
     }

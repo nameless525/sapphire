@@ -17,6 +17,7 @@ use game_combat::combat::CombatOption;
 use game_combat::documents::FightDocuments;
 use game_flow::boot::Boot;
 use game_ui::menus::{MenuDocument, PlayerSettings};
+use sapphire_gameplay::CueFrom;
 use sapphire_platform::{
     App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, Platform, Scancode,
     Timestamp, WindowId,
@@ -136,7 +137,11 @@ impl App for OutsideCaller {
             let combat = stage.show.shown.fight.combat.as_ref().expect("a fight stands");
             let her = combat.cast()[0];
             let step = sapphire_core::Name::new("step");
-            let cued = combat.simulation().cues().filter(|cue| cue.cue == step && cue.actor == her).count();
+            let cued = combat
+                .simulation()
+                .cues()
+                .filter(|cue| cue.cue == step && cue.from == CueFrom::Actor(her))
+                .count();
             let on_her = sapphire_audio::CueTarget::On(sapphire_cues::emitter_of(her));
             let sound = STEP_SOUND.parse::<sapphire_serialize::AssetId>().expect("an asset id");
             let heard = stage

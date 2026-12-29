@@ -9,8 +9,8 @@ use sapphire_core::alloc::{CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_gameplay::replay::{self, RIVALS, SCENARIOS, WARRIORS, find_scenario};
 use sapphire_gameplay::targeting::{AutoTarget, TargetingTuning, TargetingWeights};
 use sapphire_gameplay::{
-    ActorActions, ActorId, ActorSpawn, ActorTable, Buttons, ControllerProfile, DEFEATED, Faction, MoveSetId,
-    ProfileId, SimConfig, Simulation, Stick, TickActions, WarpTarget, actor_body,
+    ActorActions, ActorId, ActorSpawn, ActorTable, Buttons, ControllerProfile, CueFrom, DEFEATED, Faction,
+    MoveSetId, ProfileId, SimConfig, Simulation, Stick, TickActions, WarpTarget, actor_body,
 };
 use sapphire_math::Vec3;
 use sapphire_moves::{MoveSet, MoveSetDocument};
@@ -426,9 +426,10 @@ fn the_skirmish_is_two_sides_and_a_player() {
     for _ in 0..4000 {
         sim.step(&TickActions::NEUTRAL);
         for cue in sim.cues() {
-            let Some(hit) = cue.hit else { continue };
-            assert_ne!(faction(&sim, cue.actor), faction(&sim, hit.target), "{cue:?}");
-            let sides = [faction(&sim, cue.actor), faction(&sim, hit.target)];
+            let Some(hit) = cue.about.hit_behind() else { continue };
+            let CueFrom::Actor(by) = cue.from;
+            assert_ne!(faction(&sim, by), faction(&sim, hit.target), "{cue:?}");
+            let sides = [faction(&sim, by), faction(&sim, hit.target)];
             across += usize::from(sides.contains(&WARRIORS) && sides.contains(&RIVALS));
             defeats += usize::from(cue.cue == DEFEATED);
         }

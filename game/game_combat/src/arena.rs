@@ -99,8 +99,8 @@ use sapphire_gameplay::zone::{has_ice, is_ice, zone_statics};
 #[cfg(feature = "dev")]
 use sapphire_gameplay::zone::{has_terrain_cell, replace_terrain_cells};
 use sapphire_gameplay::{
-    ActorId, ActorTable, ActorView, Buttons, CharacterController, CueEvent, Faction, HitCue, HitOutcome,
-    MoveLibrary, MoveRunner, MoveSetId, OUTCOME_CUES, PARTY_SLOTS, SceneryFloor, SimZone, Simulation,
+    ActorId, ActorTable, ActorView, Buttons, CharacterController, CueEvent, CueFrom, Faction, HitCue,
+    HitOutcome, MoveLibrary, MoveRunner, MoveSetId, PARTY_SLOTS, SceneryFloor, SimZone, Simulation,
     TraversalMode, reaction_strength,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
@@ -847,7 +847,7 @@ impl FighterSignals {
     /// rings on through a hold that starts after it.
     ///
     /// Once: a hit that breaks poise or defeats publishes its attack's cue and then an outcome cue with the
-    /// same hit, and the outcome cues ([`OUTCOME_CUES`]) are skipped. Of a step's hits, the reaction that
+    /// same hit, and only the first says it landed ([`sapphire_gameplay::About::landed`]). Of a step's hits, the reaction that
     /// plays is the first of the strongest's, by resolve's own rule ([`reaction_strength`]); it starts on the
     /// target's next step and so plays as its next playing, `started + 1`, and only that hit names it, the
     /// playing its side chooses a clip for. The rest swing the body and choose nothing. Hits armour took ask
@@ -861,8 +861,10 @@ impl FighterSignals {
     ) {
         let now = time_ticks(actor.clock_now) + held;
         let (mut strongest, mut forcing, mut heard, mut absorbed) = (0, None, 0, 0u32);
-        let hits =
-            cues.filter(|cue| !OUTCOME_CUES.contains(&cue.cue)).filter_map(|cue| Some((cue.actor, cue.hit?)));
+        let hits = cues.filter_map(|cue| {
+            let CueFrom::Actor(by) = cue.from;
+            Some((by, cue.about.landed()?))
+        });
         for (by, hit) in hits.filter(|(_, hit)| hit.target == actor.id) {
             absorbed = absorbed.wrapping_add(u32::from(hit.outcome == HitOutcome::Absorbed));
             let weight = match hit.weight {
@@ -2310,8 +2312,8 @@ mod framing;
 #[cfg(test)]
 mod tests {
     use sapphire_colliders::{ColliderDocument, ColliderEntry, ColliderSet, ColliderShape};
-    use sapphire_gameplay::Stick;
     use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+    use sapphire_gameplay::{About, Stick};
     use sapphire_stage::lookdev::{PLANTINGS, Plant};
 
     use super::*;
@@ -3070,12 +3072,12 @@ mod tests {
         let mut warrior = actors.seen[1].expect("there");
         warrior.yaw = FRAC_PI_2;
         let cue = |outcome, normal: Vec3, point: Vec3| CueEvent {
-            actor: cast[0],
+            from: CueFrom::Actor(cast[0]),
             cue: sapphire_core::Name::new("hit"),
             tick: 1,
             local_time: SimTime::ZERO,
             move_time: SimDuration::ZERO,
-            hit: Some(HitCue {
+            about: About::Hit(HitCue {
                 target: cast[1],
                 hurtbox: 0,
                 point,
@@ -3141,13 +3143,13 @@ mod tests {
         warrior.yaw = FRAC_PI_2;
         let (at, behind, ahead, hit) = (warrior.position, cast[0], cast[1], Name::new("hit"));
         let attacker = |id| Some(at + (if id == behind { -2.0 } else { 2.0 }) * Vec3::X);
-        let struck = |actor, cue, outcome, weight| CueEvent {
-            actor,
+        let struck = |by, cue, outcome, weight| CueEvent {
+            from: CueFrom::Actor(by),
             cue,
             tick: 1,
             local_time: SimTime::ZERO,
             move_time: SimDuration::ZERO,
-            hit: Some(HitCue {
+            about: About::Hit(HitCue {
                 target: cast[1],
                 hurtbox: 0,
                 point: at,
@@ -3176,8 +3178,9 @@ mod tests {
         // A poise break's and a defeat's outcome cues carry the same hit as their attack's: heard once each.
         for (outcome, name) in [(HitOutcome::PoiseBroken, POISE_BROKEN), (HitOutcome::Defeated, DEFEATED)] {
             let mut signals = FighterSignals::default();
-            let step =
-                [struck(behind, hit, outcome, Weight::Heavy), struck(behind, name, outcome, Weight::Heavy)];
+            let landed = struck(behind, hit, outcome, Weight::Heavy);
+            let about = About::Outcome(landed.about.landed().expect("a hit"));
+            let step = [landed, CueEvent { cue: name, about, ..landed }];
             signals.hear_hits(step.into_iter(), &warrior, attacker, 0.0);
             let heard = signals.hits.iter().flatten().count();
             assert_eq!((heard, signals.hits[0].and_then(|hit| hit.serial)), (1, forced), "{outcome:?}");

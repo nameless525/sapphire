@@ -180,7 +180,7 @@ pub use controller::{
     SWIM_FLOOR_ROOM, SceneryFloor, enters_water, in_water, stays_in_water, swim_line,
 };
 pub use cues::{
-    CUE_QUEUE_LEN, CueEvent, CueQueue, DEFEATED, HitCue, OUTCOME_CUES, PARTY_DEFEATED, PARTY_SWAP,
+    About, CUE_QUEUE_LEN, CueEvent, CueFrom, CueQueue, DEFEATED, HitCue, PARTY_DEFEATED, PARTY_SWAP,
     PERFECT_DODGE, POISE_BROKEN,
 };
 pub use dialogue::{DialogueEffect, DialogueEffectError, DialogueId, DialogueLibrary};

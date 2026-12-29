@@ -102,7 +102,7 @@ use crate::checksum::StateHasher;
 use crate::controller::{
     CharacterController, CharacterWorld, ControllerDrive, ControllerEvents, ControllerState, TraversalMode,
 };
-use crate::cues::{CueEvent, CueQueue, PARTY_DEFEATED, PARTY_SWAP};
+use crate::cues::{About, CueEvent, CueFrom, CueQueue, PARTY_DEFEATED, PARTY_SWAP};
 use crate::intents::IntentRing;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveRunner, WarpTarget};
@@ -514,7 +514,8 @@ pub(crate) fn settle_swaps(
                 .map_or(SimTime::ZERO, |(clock, ..)| clock.0.now());
             let cue = PARTY_DEFEATED;
             let move_time = SimDuration::ZERO;
-            cues.push(CueEvent { actor: leaving, cue, tick, local_time, move_time, hit: None });
+            let from = CueFrom::Actor(leaving);
+            cues.push(CueEvent { from, cue, tick, local_time, move_time, about: About::Nothing });
             return;
         }
         Due::Swap { to, forced } => (to, forced),
@@ -583,7 +584,14 @@ pub(crate) fn settle_swaps(
         formed.forced_swaps += u32::from(forced);
     }
     let move_time = SimDuration::ZERO;
-    cues.push(CueEvent { actor: coming.actor, cue: PARTY_SWAP, tick, local_time: now, move_time, hit: None });
+    cues.push(CueEvent {
+        from: CueFrom::Actor(coming.actor),
+        cue: PARTY_SWAP,
+        tick,
+        local_time: now,
+        move_time,
+        about: About::Nothing,
+    });
 }
 
 pub(crate) fn check_member_set(actor: ActorId, set: Option<&MoveSet>) -> Result<(), PartyError> {

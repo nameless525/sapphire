@@ -1881,14 +1881,10 @@ impl FightShow {
         let actors = matches!(stage, CueStage::Actors { .. });
         scene.with_screen_effects(|stack, presets| cues.step(sim, stack, presets, view_projection, stage));
         // Where each blow of the step landed, among the actors where the simulation stands them (M6 G5): one in a
-        // shedding tree shakes its leaves loose. A hit's cues each carry its place, so a place is told once.
+        // shedding tree shakes its leaves loose.
         if actors {
-            let mut last = None;
-            for point in sim.cues().filter_map(|cue| cue.hit.map(|hit| hit.point)) {
-                if last != Some(point) {
-                    scene.blow_canopy(point);
-                    last = Some(point);
-                }
+            for hit in sim.cues().filter_map(|cue| cue.about.landed()) {
+                scene.blow_canopy(hit.point);
             }
         }
     }

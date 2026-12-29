@@ -189,7 +189,7 @@ fn the_shared_step_keeps_hits_even_before_the_first_draw() {
         let hit = (0..2000).any(|_| {
             step(&mut stage);
             let sim = stage.show.fight.combat.as_ref().unwrap().simulation();
-            sim.cues().any(|cue| landed(&cue).is_some())
+            sim.cues().any(|cue| cue.about.landed().is_some())
         });
         assert!(hit, "someone lands a hit by now");
         // Hit in either half of a two-step frame. Re-drawing that frame adds nothing.
@@ -265,7 +265,7 @@ fn a_new_fight_shows_nothing_the_last_one_set_going() {
         scene.end_frame();
         (shown, hud.damage_numbers)
     };
-    while !combat.simulation().cues().any(|cue| cue.hit.is_some()) {
+    while !combat.simulation().cues().any(|cue| cue.about.landed().is_some()) {
         let _ = frame(&mut scene);
         step(&mut scene, &mut combat);
         assert!(combat.simulation().tick() < 2000, "someone lands a hit by now");
@@ -315,7 +315,7 @@ fn a_steps_hits_show_once_however_often_theyre_read() {
         scene.end_frame();
         hud.damage_numbers
     };
-    while !combat.simulation().cues().any(|cue| cue.hit.is_some()) {
+    while !combat.simulation().cues().any(|cue| cue.about.landed().is_some()) {
         let _ = numbers(&mut scene);
         combat.step(&mut game_combat::combat::no_bindings);
         scene.follow_simulation(combat.simulation(), &cast);

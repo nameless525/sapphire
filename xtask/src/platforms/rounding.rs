@@ -5,8 +5,11 @@
 //! enough that nothing raises the baseline, and rustc never fuses by itself: neither needs a flag. But given `fma`,
 //! glam's own code uses it, so Rust's baseline is held too.
 
+use std::path::PathBuf;
+
 use super::package::Target;
 use super::symbols::{link_env, triple};
+use crate::workspace;
 
 /// `.cargo/config.toml`, as every build reads it.
 fn config() -> toml::Table {
@@ -87,4 +90,78 @@ fn the_flags_that_would_fuse_are_known() {
                    -Ctarget-feature=+crt-static,+fma target-feature=+avx2";
     assert_eq!(raised(&flags(raising)).len(), flags(raising).len());
     assert!(raised(&flags("/fp:precise -Ctarget-feature=+crt-static -ffp-contract=off")).is_empty());
+}
+
+/// Where the Luau this workspace builds was unpacked.
+fn luau() -> PathBuf {
+    let metadata = workspace::output(workspace::cargo("metadata").args(["--format-version", "1"])).unwrap();
+    let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+    let packages = metadata["packages"].as_array().unwrap();
+    let package = packages.iter().find(|package| package["name"] == "luau0-src").expect("mlua-sys builds it");
+    PathBuf::from(package["manifest_path"].as_str().unwrap()).with_file_name("luau")
+}
+
+/// Luau's own files as MSVC reads them, with the flags a build gives them. Without our header each still asks for
+/// `/fp:fast`, so the header does the work; with it, none does. That a build's flags have the header in is
+/// `sapphire_script`'s `luau_was_built_with_our_header`.
+#[cfg(target_env = "msvc")]
+#[test]
+fn msvc_reads_luau_without_fast_maths() {
+    let vm = luau().join("VM");
+    let ours = workspace::root().join("third_party/mlua-sys/build/msvc");
+    let target = triple(Target::Windows);
+    let read = |file: &str, forced: bool| {
+        let mut build = cc::Build::new();
+        build.cpp(true).std("c++17").target(&target).host(&target).opt_level(3).cargo_metadata(false);
+        for flag in configured(&config(), "LUAU_CXXFLAGS") {
+            build.flag(flag);
+        }
+        if forced {
+            build.include(&ours).flag("/FIsapphire_luau_math.h");
+        }
+        build.define("LUA_API", "extern \"C\"").define("LUA_VECTOR_SIZE", "3");
+        build.include(vm.join("../Common/include")).include(vm.join("include"));
+        let text = build.file(vm.join("src").join(file)).try_expand().unwrap();
+        let text = String::from_utf8_lossy(&text).replace(char::is_whitespace, "");
+        assert!(text.contains("luai_nummod("), "{file} wasn't read");
+        text.matches("float_control(precise,off").count()
+    };
+    for file in ["lbuiltins.cpp", "lvmexecute.cpp", "lvmutils.cpp"] {
+        assert!(read(file, false) > 0, "{file} no longer asks for it: is the header still needed?");
+        assert_eq!(read(file, true), 0, "{file} still does");
+    }
+}
+
+/// Every place Luau asks is behind the two macros the header empties, and both are where it looks for them. A new
+/// Luau that asks some other way fails here on every machine, and not on Windows alone.
+#[test]
+fn luau_asks_for_fast_maths_by_two_names_alone() {
+    let luau = luau();
+    let mut asks = Vec::new();
+    let mut folders = vec![luau.join("VM"), luau.join("Common")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in text.lines() {
+                if ["float_control", "fp_contract", "FP_CONTRACT", "fenv_access", "optimize("]
+                    .iter()
+                    .any(|name| line.contains(name))
+                {
+                    asks.push(format!("{} {}", path.file_name().unwrap().display(), line.trim()));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        asks,
+        [
+            "luaconf.h #define LUAU_FASTMATH_BEGIN __pragma(float_control(precise, off, push))",
+            "luaconf.h #define LUAU_FASTMATH_END __pragma(float_control(pop))",
+        ]
+    );
 }

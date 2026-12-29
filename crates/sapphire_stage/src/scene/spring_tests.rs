@@ -553,6 +553,35 @@ fn the_weathers_audio_hears_the_air_at_the_listener() {
     assert_eq!((scene.weather_audio().wind_speed, scene.weather_audio().gust), (0.0, 0.0));
 }
 
+/// Hair at rest feels its character moved on the frame a show stands it elsewhere, not the frame after, though the clip
+/// has nothing new to say.
+#[test]
+fn hair_at_rest_feels_a_show_move_its_character() {
+    let bytes = held().to_cooked().expect("cooked");
+    let held = Clip::read(&bytes).expect("a valid clip");
+    let mut scene = stage(true);
+    let mut frame = |place: Option<Mat4>| {
+        scene.step();
+        scene.take_spring_air(1.0);
+        scene.pose_frame(
+            &mut (),
+            |scene, (), list| {
+                scene.list_own(list, Some((held, 0)), false, 1.0);
+                if let Some(place) = place {
+                    list.stand(scene.character, place);
+                }
+            },
+            |scene, (), listed| scene.pose_own(listed, Some(held), None),
+            |scene, (), frame| scene.count_own(frame),
+        );
+        (scene.anim_stats().evaluated, scene.anim_stats().springs)
+    };
+    let rested = (0..600).find(|_| frame(None) == (0, 0));
+    assert!(rested.is_some(), "it never came to rest");
+    assert_eq!(frame(None), (0, 0));
+    assert_eq!(frame(Some(Mat4::from_translation(Vec3::X * 0.5))), (0, 1));
+}
+
 /// A clip's character that something paces with others is posed when the list says so, whatever its pass made of it:
 /// held, nothing of it moves and nothing's counted, and it's sampled again as soon as it's let go, on a clock that
 /// has stopped meanwhile too.
@@ -598,7 +627,8 @@ fn a_clip_is_posed_at_the_pace_on_the_list() {
 fn a_clips_hair_runs_when_a_show_stands_its_character() {
     let bytes = clip().to_cooked().expect("cooked");
     let clip = Clip::read(&bytes).expect("a valid clip");
-    let place = Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0));
+    // Still in the camera's view: hair out of it rests.
+    let place = Mat4::from_translation(Vec3::new(0.5, 0.0, 0.0));
     for shown in [false, true] {
         let mut scene = stage_playing(player(true).with_root_motion(false));
         let mut springs = 0;

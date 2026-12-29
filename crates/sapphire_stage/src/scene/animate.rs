@@ -66,7 +66,7 @@ impl Scene {
         pose: impl FnOnce(&mut Self, &mut W, &mut Posing),
         read: impl FnOnce(&mut Self, &mut W, &Finished),
     ) {
-        // The last frame ends here: nobody's pose can be read until it's what's drawn again.
+        // The last frame ends here: nobody's pose can be read until it's what's drawn again, once it's finished.
         let mut everyone = std::mem::take(self.kept_list());
         self.finished = None;
         everyone.clear();
@@ -74,9 +74,9 @@ impl Scene {
         list(self, with, &mut everyone);
         let mut listed = Posing::new(everyone);
         pose(self, with, &mut listed);
-        drop(midway);
         let posed = Posed::everyone(listed);
         let frame = posed.finish(self.ecs.world_mut());
+        drop(midway);
         read(self, with, &frame);
         self.finished = Some(frame);
     }

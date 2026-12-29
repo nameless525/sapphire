@@ -36,6 +36,8 @@ mod script_api;
 mod script_free;
 mod store_shots;
 mod test_parallel;
+#[cfg(all(test, unix))]
+mod test_program;
 #[cfg(test)]
 mod test_repo;
 mod version;

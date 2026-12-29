@@ -1,0 +1,32 @@
+// Fitted to where `prop_yard` puts things (`crates/sapphire_gameplay/src/replay/scenario.rs`), and
+// `crates/sapphire_gameplay/tests/prop_yard.rs` says what each leg must do. Zone 0 is the hub, whose spawner 1 is
+// `from_ground`, 10 m north of its start, and zone 1 the proving ground.
+(
+    type: "sapphire::gameplay::InputsDocument",
+    version: 1,
+    data: (
+        about: "the player runs through light crates and barrels, swings at a stack in slow motion, pushes a heavy crate into another, leaves the zone with them on the move, and comes back to climb on one and run through the light ones again",
+        ticks: 840,
+        tracks: [
+            (
+                presses: [
+                    (at: [(130, [Light]), (132, [Swap]), (690, [Jump])]),
+                ],
+                stick: Legs([
+                    (stick: (0, 127), ticks: 90),
+                    (stick: (127, 0), ticks: 35),
+                    (stick: (0, 0), ticks: 90),
+                    (stick: (-127, 0), ticks: 215),
+                    (stick: (0, 127), ticks: 100),
+                    (stick: (0, 64), ticks: 115),
+                    (stick: (0, 0), ticks: 70),
+                    (stick: (0, -127), ticks: 110),
+                ]),
+            ),
+        ],
+        commands: [
+            (430, EnterZone(zone: 1, spawner: 3)),
+            (530, EnterZone(zone: 0, spawner: 1)),
+        ],
+    ),
+)

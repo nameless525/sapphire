@@ -967,6 +967,16 @@ fn one_too_many_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn a_world_says_what_room_it_has() {
+    let mut world = PhysicsWorld::new(vec![slab()], 4).unwrap();
+    assert_eq!(world.rigid_limits(), None);
+    let limits = RigidLimits { bodies: 2, pairs: 64, contacts: 64, characters: 1 };
+    world.make_rigid_room(&limits).unwrap();
+    assert_eq!(world.rigid_limits(), Some(limits));
+    assert!(matches!(world.make_rigid_room(&limits), Err(WorldError::HasRigidBodies)));
+}
+
+#[test]
 fn a_world_has_one_room_for_rigid_bodies() {
     let mut world = on_the_slab();
     world.add_rigid(RigidId(0), &a_crate(Vec3::Y)).unwrap();

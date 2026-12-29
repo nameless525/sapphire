@@ -311,6 +311,12 @@ impl PhysicsWorld {
     /// Makes room for rigid bodies in a world that has no such room yet, on the static colliders it has now. Allocates
     /// all they'll ever take.
     pub fn with_rigid_bodies(mut self, limits: &RigidLimits) -> Result<Self, WorldError> {
+        self.make_rigid_room(limits)?;
+        Ok(self)
+    }
+
+    /// The same as [`Self::with_rigid_bodies`], in place.
+    pub fn make_rigid_room(&mut self, limits: &RigidLimits) -> Result<(), WorldError> {
         if self.rigid.is_some() {
             return Err(WorldError::HasRigidBodies);
         }
@@ -337,7 +343,12 @@ impl PhysicsWorld {
             characters: Vec::with_capacity(limits.characters as usize),
             placed,
         }));
-        Ok(self)
+        Ok(())
+    }
+
+    /// The room it has for rigid bodies, if any was made.
+    pub fn rigid_limits(&self) -> Option<RigidLimits> {
+        self.rigid.as_deref().map(|rigid| rigid.limits)
     }
 
     fn rigid(&mut self) -> Result<&mut Rigid, WorldError> {

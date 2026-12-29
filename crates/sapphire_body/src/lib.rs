@@ -9,8 +9,8 @@
 //! - **The profile** ([`Physique`]): the cooked record of one mesh's body, its bounds and its checks.
 //! - **A body that can be used** ([`Body`]): a profile on its own skeleton, with every part there to look up. It turns
 //!   a pose's joints into segments and back.
-//! - **How far a joint may turn, and how a turn is read against that** ([`JointLimit`]): the cook reads its clips by
-//!   it and a solver its poses.
+//! - **How far a joint may turn, and how a turn is read against that** ([`JointLimit`], [`Body::read_limits`]): the
+//!   cook reads its clips by it and a solver its poses.
 //! - **How far a point is from a body's skin** ([`BodyProxy::distance`]), the one the cook fits its capsules by.
 //!
 //! # Does not own
@@ -29,10 +29,10 @@
 //! | Who | Asks | Gets |
 //! |---|---|---|
 //! | Contacts (M7 I4) | Each segment under its parent, and which segments are one rigid part | [`Body::segments_from_joints`], [`Body::ride`] |
-//! | | What each weighs, how far it may turn and how thick it is | [`Body::segment`], [`JointLimit::read`], [`Body::proxy`] |
+//! | | What each weighs, how far it may turn and how thick it is | [`Body::segment`], [`Body::read_limits`], [`Body::proxy`] |
 //! | | Where a contact's end is, and the hand it occupies | [`Body::anchor`], [`Body::effectors`] |
 //! | Driven bodies (M7 D5) | Bodies and joints to build once, where the skeleton rests | [`Body::rest`], [`Body::segment`], [`Body::proxy`], [`Body::ride`] |
-//! | | A limit that doesn't yank a joint its clip holds past it | [`JointLimit::widened_to`] |
+//! | | A limit that doesn't yank a joint its clip holds past it | [`Body::limits_widened_to`] |
 //! | The ragdoll (ADR 0006, step 6) | The same, and the limit to fall with | The same, widened to the pose it falls from |
 //! | A group's settle (M7 I5) | Two poses as segments, and one put back on the joints | [`Body::segments_from_joints`], [`Body::joints_from_segments`] |
 //! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |
@@ -41,6 +41,20 @@
 //!
 //! Eight members solved at once are the contacts' own layout (`sapphire_contact::MemberSoA8`): it is filled from the
 //! frames that [`Body::segments_from_joints`] gives.
+//!
+//! # What a lane keeps
+//!
+//! A joint's limit is read from that joint's own turn, and a hand's from one number more: how far its forearm is turned
+//! about its own length ([`JointLimit::Wrist`]). So a solver with lanes of its own keeps two things:
+//!
+//! - **The order:** a forearm's row before its hand's, as [`SegmentId`]'s numbers have them. A row that a step has moved
+//!   since is read again before its hand's is.
+//! - **The number:** the forearm's turn ([`LimitReading::twist`]) goes on to the hand's row, one register for eight
+//!   bodies. The hand's row adds it to its own twist, and brings the sum back within a half turn ([`Turn::of_wrist`]).
+//!   Bringing back the two parts by themselves isn't enough: where one passes a half turn the sum would jump.
+//!
+//! No other row needs anything of another's. What the hand's row then pushes back, of the whole turn, is the solver's
+//! to share between the two joints: the forearm's row holds the part of it that an elbow gives.
 //!
 //! # Its dependencies
 //!

@@ -60,7 +60,7 @@ pub mod skin;
 pub const IMPORTER: Stage = Stage { name: "body document", version: 1 };
 /// The fit and the `.sphysique` writer. Bump it whenever they write other bytes, or another report, for the same
 /// mesh, skeleton, ragdoll, clips and document.
-pub const COOKER: Stage = Stage { name: "sphysique", version: 1 };
+pub const COOKER: Stage = Stage { name: "sphysique", version: 2 };
 
 /// A mesh's body profile, beside it.
 pub const RECIPE: Recipe =
@@ -724,6 +724,22 @@ mod tests {
         assert!((range[1] - 90.0_f32.to_radians()).abs() < 1e-6);
         let other = SegmentId::RightShin;
         assert_eq!(limit(&set, other), limit(&plain, other), "a limit is its own joint's");
+
+        // An elbow's bend by itself leaves its turn the cook's, and a wrist takes a limit of its own kind.
+        let rolls = |made: &Made| match limit(made, SegmentId::LeftForearm) {
+            JointLimit::Hinge { range, turn, .. } => (range, turn),
+            other => panic!("{other:?}"),
+        };
+        let bend = made("limits: {LeftForearm: Hinge(range: (0.0, 90.0))}");
+        assert_eq!((rolls(&bend).0, rolls(&bend).1), ([0.0, 90.0_f32.to_radians()], rolls(&plain).1));
+        let both = made("limits: {LeftForearm: Hinge(range: (0.0, 90.0), turn: (-90.0, 0.0))}");
+        assert_eq!(rolls(&both).1, [-90.0_f32.to_radians(), 0.0]);
+        let set = made("limits: {LeftHand: Wrist(swing: (0.0, 90.0, 0.0, 0.0), twist: (0.0, 90.0))}");
+        let JointLimit::Wrist { swing, twist, .. } = limit(&set, SegmentId::LeftHand) else {
+            panic!("a wrist")
+        };
+        let right_angle = 90.0_f32.to_radians();
+        assert_eq!((swing, twist), ([0.0, right_angle, 0.0, 0.0], [0.0, right_angle]));
     }
 
     #[test]
@@ -760,6 +776,11 @@ mod tests {
                 "limits.LeftShin",
             ),
             ("limits: {Head: Hinge(range: (0.0, 1.0))}", "limits.Head"),
+            (
+                "limits: {LeftHand: SwingTwist(swing: (0.0, 1.0, 0.0, 1.0), twist: (0.0, 0.0))}",
+                "limits.LeftHand",
+            ),
+            ("limits: {Head: Wrist(swing: (0.0, 1.0, 0.0, 1.0), twist: (0.0, 0.0))}", "limits.Head"),
             // It rides the chest: this skeleton has no joint for it.
             (
                 "limits: {LeftClavicle: SwingTwist(swing: (0.0, 1.0, 0.0, 1.0), twist: (0.0, 0.0))}",

@@ -179,12 +179,26 @@ pub struct AnchorOverride {
     pub radius: Option<f32>,
 }
 
-/// A joint's bounds in degrees from its [`JointLimit`](sapphire_body::JointLimit)'s `reference`, as that has them.
+/// A joint's bounds in degrees from its [`JointLimit`](sapphire_body::JointLimit)'s `reference`, as that has them. A
+/// joint takes the kind that it is.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum LimitOverride {
-    SwingTwist { swing: [f32; 4], twist: [f32; 2] },
-    Hinge { range: [f32; 2] },
+    SwingTwist {
+        swing: [f32; 4],
+        twist: [f32; 2],
+    },
+    /// An elbow or a knee. Where `turn` is left out, that stays the cook's, and the clips still widen it.
+    Hinge {
+        range: [f32; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<[f32; 2]>,
+    },
+    /// A hand. `twist` is of the whole turn from the upper arm to the hand, the forearm's in it.
+    Wrist {
+        swing: [f32; 4],
+        twist: [f32; 2],
+    },
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -263,7 +277,8 @@ impl PhysiqueOverride {
             let around =
                 |[least, most]: [f32; 2]| (-180.0..=0.0).contains(&least) && (0.0..=180.0).contains(&most);
             match *limit {
-                LimitOverride::SwingTwist { swing: [a, b, c, d], twist } => {
+                LimitOverride::SwingTwist { swing: [a, b, c, d], twist }
+                | LimitOverride::Wrist { swing: [a, b, c, d], twist } => {
                     if !(around([a, b]) && around([c, d])) {
                         return Err(invalid(
                             format!("{field}.swing"),
@@ -277,12 +292,18 @@ impl PhysiqueOverride {
                         ));
                     }
                 }
-                LimitOverride::Hinge { range: [least, most] } => {
+                LimitOverride::Hinge { range: [least, most], turn: rolls } => {
                     let turn = -180.0..=180.0;
                     if !(turn.contains(&least) && turn.contains(&most) && least <= most) {
                         return Err(invalid(
                             format!("{field}.range"),
-                            "a hinge turns from its first bound to its second, in order, within ±180°",
+                            "a hinge bends from its first bound to its second, in order, within ±180°",
+                        ));
+                    }
+                    if !rolls.is_none_or(around) {
+                        return Err(invalid(
+                            format!("{field}.turn"),
+                            "a hinge's turn about its length has bounds of -180° to 0° and 0° to 180°",
                         ));
                     }
                 }
@@ -347,6 +368,8 @@ mod tests {
             limits: {
                 Head: SwingTwist(swing: (-30.0, 40.0, -30.0, 30.0), twist: (-60.0, 60.0)),
                 LeftShin: Hinge(range: (0.0, 140.0)),
+                LeftForearm: Hinge(range: (0.0, 150.0), turn: (-80.0, 70.0)),
+                LeftHand: Wrist(swing: (-75.0, 60.0, -20.0, 30.0), twist: (-90.0, 85.0)),
             },
         ),
     )"#;
@@ -355,7 +378,10 @@ mod tests {
     fn a_document_reads_and_writes() {
         let document = PhysiqueOverride::parse(DOCUMENT).expect("parses");
         assert_eq!(document.skin.within[&SegmentId::LeftThigh], 0.09);
-        assert_eq!(document.limits[&SegmentId::LeftShin], LimitOverride::Hinge { range: [0.0, 140.0] });
+        let shin = LimitOverride::Hinge { range: [0.0, 140.0], turn: None };
+        assert_eq!(document.limits[&SegmentId::LeftShin], shin);
+        let forearm = LimitOverride::Hinge { range: [0.0, 150.0], turn: Some([-80.0, 70.0]) };
+        assert_eq!(document.limits[&SegmentId::LeftForearm], forearm);
         assert_eq!(document.anchors["palm_l"].point, None);
         let text = sapphire_serialize::to_ron(&document).expect("writes");
         assert_eq!(PhysiqueOverride::parse(&text).expect("reads what it wrote"), document);
@@ -372,6 +398,7 @@ mod tests {
             ("normal:", "facing:"),
             ("LeftThigh:", "LeftTail:"),
             ("range:", "bounds:"),
+            ("turn:", "roll:"),
         ] {
             let text = DOCUMENT.replacen(known, unknown, 1);
             assert!(PhysiqueOverride::parse(&text).is_err(), "{unknown}");
@@ -393,6 +420,9 @@ mod tests {
             ("(-30.0, 40.0", "(30.0, 40.0", "limits.Head.swing"),
             ("(-60.0, 60.0)", "(-60.0, 190.0)", "limits.Head.twist"),
             ("(0.0, 140.0)", "(150.0, 140.0)", "limits.LeftShin.range"),
+            ("(-80.0, 70.0)", "(10.0, 70.0)", "limits.LeftForearm.turn"),
+            ("(-75.0, 60.0", "(-75.0, 190.0", "limits.LeftHand.swing"),
+            ("(-90.0, 85.0)", "(-190.0, 85.0)", "limits.LeftHand.twist"),
             ("Head: SwingTwist", "Pelvis: SwingTwist", "limits.Pelvis"),
         ] {
             let text = DOCUMENT.replacen(good, bad, 1);

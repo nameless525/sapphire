@@ -156,6 +156,7 @@ A frame runs at most four ticks. What's owed beyond that is dropped, contacts an
 - One function maps bones to segments: `sapphire_assets::physique::segment_of`, since a bone is the skeleton's format's and `sapphire_body` doesn't name that. The ragdoll's own map goes with step 6.
 - A reader has a `Body`, never a bare `Physique`: making one checks the profile against its skeleton, and gives none for a mesh the cook could make no body for.
 - One function reads a limit, in `f64`, for the cook that widens it and the solver that keeps it.
+- An arm's roll has one bound, held by the hand's limit: how far the forearm is turned about its length and the hand's twist, added. A skeleton may put that roll on either joint. So no joint's limit is read alone: `Body::read_limits` reads a whole body's, a forearm's before its hand's, and that turn is the one number that passes between two rows.
 
 ### 5. What a step tells presentation
 

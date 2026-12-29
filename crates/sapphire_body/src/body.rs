@@ -8,6 +8,7 @@ use crate::anchor::{ANCHORS, AnchorId};
 use crate::effector::EffectorMap;
 use crate::frame::Frame;
 use crate::id::{ProxyId, SegmentId};
+use crate::limit::{JointLimit, LimitReading, Turn};
 use crate::profile::{
     BodyAnchor, BodyMeasures, BodyProxy, FitSource, Physique, PhysiqueError, Segment, SegmentBinding,
     SelfPair, SoftRegion,
@@ -270,6 +271,44 @@ impl Body {
         }
         model
     }
+
+    /// Where each joint of the pose `segments` stands against its limit, by its segment's number, as
+    /// [`Self::segments_from_joints`] gives the pose. None for the pelvis, which turns freely.
+    #[must_use]
+    pub fn read_limits(
+        &self,
+        segments: &[Frame; SegmentId::COUNT],
+    ) -> [Option<LimitReading>; SegmentId::COUNT] {
+        let turns = self.turns(segments);
+        std::array::from_fn(|index| self.profile.segments[index].limit.read(turns[index].as_ref()?))
+    }
+
+    /// Each joint's limit, by its segment's number, reaching to where the pose `segments` has the joint if that is
+    /// past it. These are what to keep the joints to that a clip, or the pose a fall begins from, holds further than a
+    /// body goes: no solver pulls them back.
+    ///
+    /// They give more than the pose alone, since a bound can't grow for one way of turning only. So whoever follows a
+    /// pose widens the profile's limits anew each time, and not the ones it got last: they close again as the pose
+    /// comes back.
+    #[must_use]
+    pub fn limits_widened_to(&self, segments: &[Frame; SegmentId::COUNT]) -> [JointLimit; SegmentId::COUNT] {
+        let turns = self.turns(segments);
+        std::array::from_fn(|index| {
+            let limit = &self.profile.segments[index].limit;
+            turns[index].as_ref().map_or(*limit, |turn| limit.widened_to(turn))
+        })
+    }
+
+    /// Each joint's turn as its limit reads it. A segment comes after its parent, whose own turn a hand's counts.
+    fn turns(&self, segments: &[Frame; SegmentId::COUNT]) -> [Option<Turn>; SegmentId::COUNT] {
+        let mut turns = [None; SegmentId::COUNT];
+        for &id in SegmentId::ALL {
+            let above =
+                id.parent().and_then(|above| turns[above.index()]).map_or(0.0, |turn: Turn| turn.twist);
+            turns[id.index()] = self.segment(id).limit.turn(segments[id.index()].rotation, above);
+        }
+        turns
+    }
 }
 
 /// Which segment each joint of a skeleton goes with ([`Body::segment_of_joint`]), where `moving` gives the joint a
@@ -295,7 +334,7 @@ mod tests {
 
     use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
     use sapphire_math::Vec3;
-    use sapphire_math::det::{quat_from_axis_angle, quat_rotate};
+    use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_rotate};
 
     use super::*;
     use crate::profile::tests::{RIG, body, mesh};
@@ -477,6 +516,53 @@ mod tests {
         assert_eq!(moved, [usize::from(body.ride(SegmentId::LeftHand).joint)]);
     }
 
+    /// An arm's roll is one turn, whichever of its joints a skeleton puts it on: the elbow's, a helper's over the hand
+    /// or the hand's own. The hand's limit reads all of it, and a body widened to it holds it.
+    #[test]
+    fn a_hands_limit_reads_the_whole_roll_of_its_arm() {
+        let (profile, _) = body();
+        let (body, parents) = worn();
+        let hand = usize::from(body.ride(SegmentId::LeftHand).joint);
+        let helper = usize::from(parents[hand].expect("a helper over the hand"));
+        let forearm = usize::from(body.ride(SegmentId::LeftForearm).joint);
+        let about = |axis: Vec3, angle: f32| quat_from_axis_angle(axis, angle);
+        for (elbows, helpers, hands) in [
+            (0.0, 0.0, 0.0),
+            (0.9, 0.0, 0.2),
+            (0.0, 1.1, 0.0),
+            (0.3, 0.4, 0.4),
+            (-1.2, 0.3, -1.6),
+            (2.8, 0.9, -0.4),
+        ] {
+            let mut joints = vec![Transform::IDENTITY; parents.len()];
+            // In the test's body a segment lies along y and an elbow bends about x.
+            joints[forearm].rotation = quat_mul(about(Vec3::X, 1.2), about(Vec3::Y, elbows));
+            joints[helper].rotation = about(Vec3::Y, helpers);
+            joints[hand].rotation = quat_mul(about(Vec3::Y, hands), about(Vec3::X, -0.8));
+            let segments = body.segments_from_joints(&joints);
+            let readings = body.read_limits(&segments);
+            assert_eq!(readings[SegmentId::Pelvis.index()], None);
+            let reading = |id: SegmentId| readings[id.index()].expect("it has a limit");
+            let (elbow, wrist) = (reading(SegmentId::LeftForearm), reading(SegmentId::LeftHand));
+            let whole = elbows + helpers + hands;
+            let whole = if whole > std::f32::consts::PI { whole - std::f32::consts::TAU } else { whole };
+            assert!((elbow.swing[0] - 1.2).abs() < 1e-5 && (elbow.twist - elbows).abs() < 1e-5, "{elbow:?}");
+            assert!((wrist.swing[0] + 0.8).abs() < 1e-5 && wrist.swing[1].abs() < 1e-5, "{wrist:?}");
+            assert!((wrist.twist - whole).abs() < 1e-5, "{wrist:?}, not {whole}");
+
+            let mut profile = profile.clone();
+            for (segment, limit) in profile.segments.iter_mut().zip(body.limits_widened_to(&segments)) {
+                segment.limit = limit;
+            }
+            let rest = pose(parents.len(), 0);
+            let wider = Body::new(profile, RIG, Joints { parents: &parents, rest: &rest });
+            let wider = wider.expect("the format takes a widened limit").expect("a body");
+            for (id, reading) in SegmentId::ALL.iter().zip(wider.read_limits(&segments)) {
+                assert!(reading.is_none_or(|reading| reading.past() < 1e-5), "{id:?}: {reading:?}");
+            }
+        }
+    }
+
     #[test]
     fn what_a_frame_asks_allocates_nothing() {
         assert!(alloc::is_installed());
@@ -490,10 +576,11 @@ mod tests {
             body.joints_from_segments(&segments, &mut to);
             let model = Body::in_model(&segments);
             let mut past = 0.0;
-            for &id in SegmentId::ALL {
-                let limit = body.segment(id).limit.widened_to(segments[id.index()].rotation);
-                past += limit.read(segments[id.index()].rotation).map_or(0.0, |reading| reading.past());
+            for reading in body.read_limits(&segments).into_iter().flatten() {
+                past += reading.past();
             }
+            let widened = body.limits_widened_to(&segments);
+            past += f32::from(u8::from(widened[0] == JointLimit::Free));
             let palm = AnchorId::named("palm_l").and_then(|palm| body.anchor(palm)).expect("a palm");
             let skin = body.proxy(palm.proxy).distance(model[palm.segment.index()].translation);
             past + skin

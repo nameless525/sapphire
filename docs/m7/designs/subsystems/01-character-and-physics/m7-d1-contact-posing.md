@@ -33,7 +33,9 @@ pub struct Segment { pub id: SegmentId, pub parent: Option<SegmentId>, pub bindi
 pub struct SegmentStrength { pub frequency_hz: f32, pub damping_ratio: f32, pub max_torque: f32 } // per-segment drive, distinct from D3 posture-level StrengthProfile
 pub enum JointLimit {
     SwingTwist { twist_axis: Vec3, swing_axis: Vec3, reference: Quat, swing: [f32; 4], twist: [f32; 2], margin: f32 }, // each bound its own angle; D7 converts them for Jolt
-    Hinge { axis: Vec3, reference: Quat, range: [f32; 2], slack: f32, margin: f32 }, Free, // a positive turn bends an elbow or a knee
+    Hinge { axis: Vec3, along: Vec3, reference: Quat, range: [f32; 2], slack: f32, turn: [f32; 2], margin: f32 }, // a positive bend bends an elbow or a knee; then sideways, then its turn about its length
+    Wrist { twist_axis: Vec3, swing_axis: Vec3, reference: Quat, swing: [f32; 4], twist: [f32; 2], margin: f32 }, // a hand: its twist and its forearm's turn as one, then the swing about its palm
+    Free, // the pelvis
 }
 pub struct BodyProxy { pub id: ProxyId, pub segment: SegmentId, pub a: Vec3, pub b: Vec3, pub radius_a: f32, pub radius_b: f32 }
 pub struct BodyAnchor { pub id: u8, pub effector: u8, pub segment: SegmentId, pub proxy: ProxyId, // AnchorId's and EffectorId's numbers
@@ -42,7 +44,7 @@ pub struct SoftRegion { pub proxy: ProxyId, pub center: Vec3, pub extent: Vec3, 
     pub compression_m: f32, pub rest_depth_m: f32, pub falloff_m: f32, pub bulge: f32, pub bulge_width_m: f32 }
 ```
 
-- **What later packages add.** The package that first fills or reads a field adds it with a version bump and keeps v1 readable: `archetype_class` (D28, `H5`), mouth opening, a proxy's body region, occluder group and scale (`O8`), relief and `detail_of`, soft-region compliance, `response` and a proxy's friction ([D3](m7-d3-physical-response.md)), `finger_capsules` (`I18`), `detail_chains` (`I19`), `penetration_drivers` (`L37`), `fluid_emitters` (`O16`), `bone_sdfs` (`L31`), `tet_cage` (`L33`), `motion_sheets` (`R4`/`R5`) and `variants` (`I17`). `swing_axis` says about which axis each swing bound is, and `inertia_turn` along which axes the inertia lies: the record had neither.
+- **What later packages add.** The package that first fills or reads a field adds it with a version bump and keeps the versions that a pack has held readable. Version 2 brought `along`, `turn` and `Wrist` before any pack held a body, so version 1 is refused and not read. D28's "`Physique v2`" is that design's name and not this number: its `BodyTopology` takes the next free one. The fields to come: `archetype_class` (D28, `H5`), mouth opening, a proxy's body region, occluder group and scale (`O8`), relief and `detail_of`, soft-region compliance, `response` and a proxy's friction ([D3](m7-d3-physical-response.md)), `finger_capsules` (`I18`), `detail_chains` (`I19`), `penetration_drivers` (`L37`), `fluid_emitters` (`O16`), `bone_sdfs` (`L31`), `tet_cage` (`L33`), `motion_sheets` (`R4`/`R5`) and `variants` (`I17`). `swing_axis` says about which axis each swing bound is, and `inertia_turn` along which axes the inertia lies: the record had neither.
 - **Self pairs** are a list chosen by hand, already 32 long. It leaves out a hand on the head or the neck, crossed arms and a hand on the other side's arm or thigh: a reader that needs one tests the two proxies itself.
 - **Numbers.** `sapphire_body` has the only ids: `sapphire_contact` names a body's parts by them, and the cook writes their numbers.
 - **Segments & proxies:** 19 live segments (pelvis, abdomen, merged chest/UpperChest, neck, head; bilateral clavicle, upper arm, forearm, hand, thigh, shin, foot; fingers/toes/eyes/jaw excluded) and 18 standard tapered proxies (lateral torso capsules; clavicles carry inertia without proxies; only standard proxies drive `K` keep-out, rigid bodies, and occlusion).

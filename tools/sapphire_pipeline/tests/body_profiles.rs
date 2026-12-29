@@ -701,14 +701,14 @@ fn a_clip_that_turns_a_joint_too_far_is_named_and_not_followed() {
     for Body { name, physique, .. } in shipped() {
         for segment in &physique.segments {
             match segment.limit {
-                JointLimit::SwingTwist { swing, twist, .. } => {
+                JointLimit::SwingTwist { swing, twist, .. } | JointLimit::Wrist { swing, twist, .. } => {
                     let far = swing.iter().chain(&twist).fold(0.0_f32, |most, bound| most.max(bound.abs()));
                     assert!(far <= most, "{name}: its {:?} turns {} degrees", segment.id, far.to_degrees());
                 }
-                JointLimit::Hinge { range, .. } => {
+                JointLimit::Hinge { range, turn, .. } => {
                     assert!(
-                        range[0] > -0.35 && range[1] < 2.9,
-                        "{name}: its {:?} bends {range:?}",
+                        range[0] > -0.35 && range[1] < 2.9 && turn.iter().all(|bound| bound.abs() < 1.4),
+                        "{name}: its {:?} bends {range:?} and turns {turn:?}",
                         segment.id
                     );
                 }

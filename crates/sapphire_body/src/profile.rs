@@ -22,6 +22,8 @@
 //! and a cook warning says why.
 
 use bevy_reflect::TypePath;
+use sapphire_math::det::quat_rotate;
+use sapphire_math::{Quat, Vec3};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::{self, AlignedVec, CookedError};
@@ -50,6 +52,10 @@ pub const MOST_MASS: f32 = 1.0e8;
 pub const MOST_TORQUE: f32 = 3.0e11;
 /// The most a segment's frequency in hertz, its damping ratio and its pose weight may be.
 pub const MOST_FACTOR: f32 = 1000.0;
+/// How far off its forearm's length a hand's limit may have its own: what rounding leaves, and no angle that the sum
+/// of the two's turns ([`JointLimit::Wrist`]) would show.
+const IN_LINE: f32 = 1e-3;
+
 /// What the measures, proxies and anchors come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
@@ -237,8 +243,8 @@ pub struct Physique {
 }
 
 impl Versioned for Physique {
-    /// 1: M7 I2.
-    const VERSION: u32 = 1;
+    /// 1: M7 I2. 2: an elbow and a knee turn about their length, and a hand has a limit of its own.
+    const VERSION: u32 = 2;
 }
 
 /// A body profile that can't be read.
@@ -424,7 +430,10 @@ impl Physique {
             let kind = match segment.limit {
                 JointLimit::Free => name == SegmentId::Pelvis,
                 JointLimit::Hinge { .. } => name.is_hinged(),
-                JointLimit::SwingTwist { .. } => name != SegmentId::Pelvis && !name.is_hinged(),
+                JointLimit::Wrist { .. } => name.is_hand(),
+                JointLimit::SwingTwist { .. } => {
+                    name != SegmentId::Pelvis && !name.is_hinged() && !name.is_hand()
+                }
             };
             if !kind {
                 return Err(format!("{name:?}'s joint isn't of its limit's kind"));
@@ -435,6 +444,21 @@ impl Physique {
         }
         if paths != self.joint_paths.len() {
             return Err("a joint path belongs to no segment".into());
+        }
+        for arm in
+            [[SegmentId::LeftForearm, SegmentId::LeftHand], [SegmentId::RightForearm, SegmentId::RightHand]]
+        {
+            let limits = arm.map(|id| &self.segments[id.index()].limit);
+            if let [JointLimit::Hinge { along, .. }, JointLimit::Wrist { twist_axis, reference, .. }] = limits
+            {
+                let twists = quat_rotate(Quat::from_array(*reference), Vec3::from(*twist_axis));
+                if (twists - Vec3::from(*along)).length() > IN_LINE {
+                    return Err(format!(
+                        "{:?}'s limit isn't laid along its forearm, so their turns don't add",
+                        arm[1]
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -582,26 +606,30 @@ pub(crate) fn limit_holds(limit: &JointLimit) -> bool {
         (-std::f32::consts::PI..=0.0).contains(&least) && (0.0..=std::f32::consts::PI).contains(&most)
     };
     let width = |value: f32| (0.0..=std::f32::consts::PI).contains(&value);
+    // Unit axes at right angles.
+    let square = |one: &[f32; 3], other: &[f32; 3]| {
+        let across: f32 = one.iter().zip(other).map(|(a, b)| a * b).sum();
+        unit(one) && unit(other) && across.abs() < 1e-3
+    };
     match *limit {
-        JointLimit::SwingTwist { twist_axis, swing_axis, reference, swing, twist, margin } => {
-            let across: f32 = twist_axis.iter().zip(&swing_axis).map(|(a, b)| a * b).sum();
-            unit(&twist_axis)
-                && unit(&swing_axis)
-                && across.abs() < 1e-3
+        JointLimit::SwingTwist { twist_axis, swing_axis, reference, swing, twist, margin }
+        | JointLimit::Wrist { twist_axis, swing_axis, reference, swing, twist, margin } => {
+            square(&twist_axis, &swing_axis)
                 && unit(&reference)
                 && around(swing[0], swing[1])
                 && around(swing[2], swing[3])
                 && around(twist[0], twist[1])
                 && width(margin)
         }
-        JointLimit::Hinge { axis, reference, range: [least, most], slack, margin } => {
+        JointLimit::Hinge { axis, along, reference, range: [least, most], slack, turn, margin } => {
             let half_turn = -std::f32::consts::PI..=std::f32::consts::PI;
-            unit(&axis)
+            square(&axis, &along)
                 && unit(&reference)
                 && half_turn.contains(&least)
                 && half_turn.contains(&most)
                 && least <= most
-                && width(slack)
+                && (0.0..=std::f32::consts::FRAC_PI_2).contains(&slack)
+                && around(turn[0], turn[1])
                 && width(margin)
         }
         JointLimit::Free => true,
@@ -664,9 +692,19 @@ pub(crate) mod tests {
                     SegmentId::Pelvis => JointLimit::Free,
                     id if id.is_hinged() => JointLimit::Hinge {
                         axis: [1.0, 0.0, 0.0],
+                        along: [0.0, 1.0, 0.0],
                         reference: [0.0, 0.0, 0.0, 1.0],
                         range: [-0.1, 2.6],
                         slack: 0.1,
+                        turn: [-1.4, 1.4],
+                        margin: 0.1,
+                    },
+                    id if id.is_hand() => JointLimit::Wrist {
+                        twist_axis: [0.0, 1.0, 0.0],
+                        swing_axis: [1.0, 0.0, 0.0],
+                        reference: [0.0, 0.0, 0.0, 1.0],
+                        swing: [-1.3, 1.3, -0.6, 0.6],
+                        twist: [-1.4, 1.4],
                         margin: 0.1,
                     },
                     _ => JointLimit::SwingTwist {
@@ -757,7 +795,7 @@ pub(crate) mod tests {
 
     #[test]
     fn damage_is_refused() {
-        let damages: [Damage; 50] = [
+        let damages: [Damage; 55] = [
             ("19", |p| p.segments.truncate(18)),
             ("19", |p| p.segments.swap(3, 4)),
             ("wrong segment", |p| p.segments[4].parent = None),
@@ -804,16 +842,39 @@ pub(crate) mod tests {
             ("limit", |p| {
                 p.segments[SegmentId::LeftShin.index()].limit = JointLimit::Hinge {
                     axis: [1.0, 0.0, 0.0],
+                    along: [0.0, 1.0, 0.0],
                     reference: [0.0, 0.0, 0.0, 1.0],
                     range: [1.0, -1.0],
                     slack: 0.0,
+                    turn: [0.0; 2],
                     margin: 0.0,
                 };
             }),
             ("LeftShin's limit", |p| {
                 let limit = &mut p.segments[SegmentId::LeftShin.index()].limit;
                 if let JointLimit::Hinge { slack, .. } = limit {
-                    *slack = 3.2;
+                    *slack = 1.6;
+                }
+            }),
+            ("LeftForearm's limit", |p| {
+                let limit = &mut p.segments[SegmentId::LeftForearm.index()].limit;
+                if let JointLimit::Hinge { turn, .. } = limit {
+                    *turn = [0.1, 1.0];
+                }
+            }),
+            ("LeftForearm's limit", |p| {
+                let limit = &mut p.segments[SegmentId::LeftForearm.index()].limit;
+                if let JointLimit::Hinge { along, .. } = limit {
+                    *along = [1.0, 0.0, 0.0];
+                }
+            }),
+            ("LeftHand's joint", |p| p.segments[SegmentId::LeftHand.index()].limit = p.segments[1].limit),
+            ("Chest's joint", |p| p.segments[2].limit = p.segments[SegmentId::LeftHand.index()].limit),
+            ("RightHand's limit isn't laid along its forearm", |p| {
+                let limit = &mut p.segments[SegmentId::RightHand.index()].limit;
+                if let JointLimit::Wrist { reference, .. } = limit {
+                    // A sixth of a degree.
+                    *reference = [0.001_454, 0.0, 0.0, 0.999_999];
                 }
             }),
             ("LeftShin's limit", |p| {

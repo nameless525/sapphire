@@ -72,7 +72,8 @@ struct Held {
     area_median_mm: f64,
 }
 
-/// A limit that clips go past, in degrees.
+/// A limit that clips go past, in degrees: a swing's four bounds and a twist's two, which of a hand are the whole
+/// turn's, or a hinge's bend, how far it strays sideways, and its turn.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Passed {
     /// The document or the ragdoll's set it, so it stays.
@@ -168,8 +169,10 @@ impl Report {
                     part: match past.part {
                         Part::Swing => "swing",
                         Part::Twist => "twist",
+                        Part::WholeTurn => "whole turn",
                         Part::Bend => "bend",
-                        Part::Slack => "off its axis",
+                        Part::Sideways => "sideways",
+                        Part::Turn => "turn",
                     },
                     angle: round(past.angle.to_degrees()),
                     limit: round(past.most.to_degrees()),
@@ -208,13 +211,18 @@ impl Passed {
             |values: &[f64]| values.iter().map(|value| round(value.to_degrees())).collect::<Vec<_>>();
         let numbers = |limit: &Limit| match limit {
             Limit::Swing { swing, twist, .. } => degrees(&[&swing[..], &twist[..]].concat()),
-            Limit::Hinge { range, slack, .. } => degrees(&[range[0], range[1], *slack]),
+            Limit::Hinge { range, slack, turn, .. } => {
+                degrees(&[range[0], range[1], *slack, turn[0], turn[1]])
+            }
             Limit::Free => Vec::new(),
         };
         let reach = &limit.reach;
         let reached = match limit.seed {
             Limit::Swing { .. } => degrees(&[&reach.swing[..], &reach.twist[..]].concat()),
-            Limit::Hinge { .. } => degrees(&[reach.swing[0], reach.swing[1], reach.swing[3]]),
+            Limit::Hinge { .. } => {
+                let [least, most, one, other] = reach.swing;
+                degrees(&[least, most, other.max(-one), reach.twist[0], reach.twist[1]])
+            }
             Limit::Free => Vec::new(),
         };
         Self {

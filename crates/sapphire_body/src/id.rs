@@ -100,14 +100,15 @@ impl SegmentId {
     }
 
     /// Whether it hangs by a hinge, an elbow or a knee: its limit is
-    /// [`JointLimit::Hinge`](crate::JointLimit::Hinge). The pelvis is
-    /// [`JointLimit::Free`](crate::JointLimit::Free), and every other joint swings and twists.
+    /// [`JointLimit::Hinge`](crate::JointLimit::Hinge). A hand's is [`JointLimit::Wrist`](crate::JointLimit::Wrist),
+    /// the pelvis's [`JointLimit::Free`](crate::JointLimit::Free) and every other joint's
+    /// [`JointLimit::SwingTwist`](crate::JointLimit::SwingTwist).
     #[must_use]
     pub const fn is_hinged(self) -> bool {
         matches!(self, Self::LeftForearm | Self::RightForearm | Self::LeftShin | Self::RightShin)
     }
 
-    /// Whether it is a hand.
+    /// Whether it is a hand, whose twist and its forearm's are bounded as one.
     #[must_use]
     pub const fn is_hand(self) -> bool {
         matches!(self, Self::LeftHand | Self::RightHand)

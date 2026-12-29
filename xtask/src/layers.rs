@@ -38,7 +38,7 @@
 //!   past the wrapper would pin what the wrapper is free to change.
 //! - No crate in `[solvers]` reaches another through normal or build dependencies, by any path, an `[allow]` edge
 //!   or not.
-//!   A solver takes plain data and gives plain data, and what needs two of them sits above both.
+//!   A solver takes plain data and gives plain data, and what needs two of them sits above both (ADR 0006).
 //! - A crate that names 12 or more local crates (normal dependencies, not optional ones) has them all listed in
 //!   `[names]`. Any crate may have a list, and then it names every one that's on it.
 //! - Each file in `[lines]` is no longer than its ceiling, without its tests, and not far under it.
@@ -616,7 +616,8 @@ pub fn run() -> anyhow::Result<()> {
         eprintln!("error: {violation}");
     }
     bail!(
-        "{} layering violation(s); see xtask/layers.toml and docs/adr/0001-crate-layering.md",
+        "{} layering violation(s); see xtask/layers.toml, docs/adr/0001-crate-layering.md and \
+         docs/adr/0006-how-subsystems-join.md",
         violations.len()
     )
 }

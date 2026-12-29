@@ -4,7 +4,7 @@ The entry point for anyone, agent or person, who lands in this repository. It's 
 
 ## What Sapphire is
 
-A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's about 1.2 million lines of Rust (over two fifths of them tests) in 67 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
+A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's about 1.2 million lines of Rust (over two fifths of them tests) in 68 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
 
 - **Where it stands:** version **0.3.0** ([CHANGELOG.md](CHANGELOG.md)): milestones M0 to M6 are built: bring-up, the data path and the look, a combat slice, world and tools, ship readiness (0.1.0), fidelity at scale (0.2.0), and performance and production (0.3.0, 2026-12-28). The game is one slice, the Lantern Ward, from the title to its boss, packaged for three stores. [docs/engine-spec.md §10](docs/engine-spec.md#10-milestones) has the milestones. M6 closed with exit tests 6, 11 and 15 not met in full ([docs/m6-exit-run.md](docs/m6-exit-run.md)), and what it left open moved to M7. The plan for M7 is [docs/m7/README.md](docs/m7/README.md), and [docs/m7-handoff.md](docs/m7-handoff.md) is what it inherits. Nobody has playtested the game, and one phone, a Galaxy S10e, has run it.
 - **Words:** say "anime-aesthetic" and "anime character shading", never "toon", in code, docs, comments and commit text. Proper names such as MToon are fine.
@@ -171,8 +171,8 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | Rule | Enforced by |
 |---|---|
 | Crates depend only on lower layers and listed same-layer edges; nothing depends on a tool; every crate and feature is placed (R1, R8) | `cargo xtask check-layers` reading `xtask/layers.toml` (Lint job) |
-| Crates that each solve one thing (`[solvers]`) never reach each other, by any path, build dependencies included, `[allow]` or not | `check-layers`, which prints the path |
-| A crate that names 12 or more workspace crates itself has them listed in `[names]`, each one and no other | `check-layers`; to add one, say why in the change. From 10 on it may have its list |
+| Crates that each solve one thing (`[solvers]`) never reach each other, by any path, build dependencies included, `[allow]` or not ([ADR 0006](docs/adr/0006-how-subsystems-join.md)) | `check-layers`, which prints the path |
+| A crate that names 12 or more workspace crates itself has them listed in `[names]`, each one and no other | `check-layers`; to add one, say why in the change. Any crate may have a list. Give it one at 10 |
 | `scene.rs`, `content.rs` and `renderer.rs` stay under a ceiling of lines (`[lines]`), counted without their tests | `check-layers`; what a feature does goes in a module of its own |
 | The simulation's crates (`[simulation]`) never link SDL, wgpu, render, world, anim, input or platform, so replays run with no window or GPU | `check-layers`; each simulation crate carries the same `clippy.toml` |
 | Determinism in the simulation: no OS math, no `HashMap`/`RandomState`, `sapphire_math::det` for transcendentals, actors in ID order | the simulation crates' `clippy.toml` bans; replays on three OSes |

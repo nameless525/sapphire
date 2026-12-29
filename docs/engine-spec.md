@@ -1111,8 +1111,8 @@ The layer numbers were revised in ADR 0001 so that the platform layer can use `s
 **Dependency rules**
 
 - A crate may depend on any crate in a lower layer, and on crates in its own layer only through an explicit list in `xtask/layers.toml`.
-- **Solvers** (`[solvers]`), the crates that each solve one thing from plain data, never reach each other, directly or through others, build dependencies included, whatever the list of same-layer edges says.
-- **Names:** a crate that names 12 or more workspace crates has them listed in `[names]`, may have from 10 on, and one that names a crate off its list, or no longer names one on it, fails the check.
+- **Solvers** (`[solvers]`), the crates that each solve one thing from plain data, never reach each other, directly or through others, build dependencies included, whatever the list of same-layer edges says ([ADR 0006](adr/0006-how-subsystems-join.md)).
+- **Names:** a crate that names 12 or more workspace crates has them listed in `[names]`, any crate may have a list, and one that names a crate off its list, or no longer names one on it, fails the check.
 - **Lines:** `[lines]` is a ceiling for the length of `scene.rs`, `content.rs` and `renderer.rs` without their tests, in steps of 250.
 - **Tools** may depend on anything, by their list in `[names]` if they have one. Nothing depends on tools.
 - Apps are the only shipping binaries. `sapphire_editor` is a desktop-only tool binary.

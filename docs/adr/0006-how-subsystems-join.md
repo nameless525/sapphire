@@ -1,0 +1,240 @@
+# ADR 0006: How subsystems join
+
+- **Status:** accepted. The rules `cargo xtask check-layers` holds are built. The rest is M7's work, in the order [below](#how-we-get-there).
+- **Date:** 2026-12-28
+
+## Context
+
+M7's first phase adds about a dozen subsystems to a frame: contacts between characters, posing and physical response to them, props, soft tissue, water around bodies. The [plan](../m7/README.md) names the records they share, but not who owns them.
+
+The simulation's step is ready for that. It is one ordered list (`CombatSet`), and its channels are bounded, counted and free of allocation. The frame isn't:
+
+- **A character's order is written three times.** Pose, ragdoll, figure, springs, palette: `GraphEvaluation::run` has it for fighters and crowds, `animate::Evaluation::run` for plain clips, `FixedBodyRenderer::publish` for bodies the simulation poses. Each is given one character, so nothing can solve two together.
+- **Roots are worked out twice,** before posing and after it, and agree only because both call `ArenaActors::drawn`.
+- **Four users of the ground each keep their own.** IK, ragdolls, floaters and the arena (its camera and footsteps) hold an `Arc<PhysicsWorld>` of statics and a filter each, so none of them can see a prop.
+- **A body is described in 28 places,** about 11 of them typed in by hand with nothing to hold them to the rest. The ragdoll and the body profile disagree about thickness by up to 3 times (as of 28 December 2026).
+- **What a step did reaches presentation as cues that need an actor,** and whoever counts hits must know which cues to skip.
+
+I3, I2 and D3b's part B land around this document, as pull requests of their own. What follows says how they and the rest join. It takes no feature away.
+
+M7's packages, by the names used here. Each links to its row in the plan, and beside it stands the design to read before starting:
+
+| Package | What it is | Its design |
+|---|---|---|
+| [I2](../m7/designs/m7-plan.md#pkg-i2), [I3](../m7/designs/m7-plan.md#pkg-i3) | What a body is (its profile), and what touches what (the contact model) | [Contact posing](../m7/designs/subsystems/01-character-and-physics/m7-d1-contact-posing.md) |
+| [I4](../m7/designs/m7-plan.md#pkg-i4), [I8](../m7/designs/m7-plan.md#pkg-i8), [I10](../m7/designs/m7-plan.md#pkg-i10), [I18](../m7/designs/m7-plan.md#pkg-i18) | Posing bodies in contact: the solve, its repair, support on any surface, fingers | [Contact posing](../m7/designs/subsystems/01-character-and-physics/m7-d1-contact-posing.md) |
+| [D5](../m7/designs/m7-plan.md#pkg-d5), [D6](../m7/designs/m7-plan.md#pkg-d6) | How a body in contact answers a push: driven bodies, then soft shells and grips that break | [Physical response](../m7/designs/subsystems/01-character-and-physics/m7-d3-physical-response.md), on [Jolt physics](../m7/designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md) |
+| [I5](../m7/designs/m7-plan.md#pkg-i5), [I6](../m7/designs/m7-plan.md#pkg-i6), [I7](../m7/designs/m7-plan.md#pkg-i7) | A group's tick, how the game makes and changes groups, and the report of their contacts | [Contact posing](../m7/designs/subsystems/01-character-and-physics/m7-d1-contact-posing.md) |
+| [I9](../m7/designs/m7-plan.md#pkg-i9), [I19](../m7/designs/m7-plan.md#pkg-i19), [R1](../m7/designs/m7-plan.md#pkg-r1) | What a prop offers to hold, chains that hang from a body, and springs that meet a partner | [Contact posing](../m7/designs/subsystems/01-character-and-physics/m7-d1-contact-posing.md), and for R1 [Physical response](../m7/designs/subsystems/01-character-and-physics/m7-d3-physical-response.md) |
+| [D3b](../m7/designs/m7-plan.md#pkg-d3), [D4](../m7/designs/m7-plan.md#pkg-d4), [D8](../m7/designs/m7-plan.md#pkg-d8), [M11](../m7/designs/m7-plan.md#pkg-m11) | Rigid bodies in the step, the ragdoll, a body handed to it from a group, and ragdolls thrown by an impact | [Jolt physics](../m7/designs/subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md), and for M11 [Physics in the world](../m7/designs/subsystems/01-character-and-physics/m7-d8-ananta-world-physics.md) |
+| [Q2](../m7/designs/m7-plan.md#pkg-q2), [Q4](../m7/designs/m7-plan.md#pkg-q4), [Q5](../m7/designs/m7-plan.md#pkg-q5) | Scenes with several actors: their tempo, starting one, the contacts written on its timeline | [Scenes with several actors](../m7/designs/subsystems/01-character-and-physics/m7-d2-multi-actor-scenes.md) |
+| [CB2](../m7/designs/m7-plan.md#pkg-cb2), [AK6](../m7/designs/m7-plan.md#pkg-ak6), [AK15](../m7/designs/m7-plan.md#pkg-ak15), [AK20](../m7/designs/m7-plan.md#pkg-ak20) | Later: defence decided in the simulation, hands that hold things, acting, and the long animation trial | [Combat](../m7/designs/subsystems/04-gameplay-and-scripting/m7-d36-action-combat-battalions-dungeons.md) for CB2, [Animation](../m7/designs/subsystems/02-rendering-and-world/m7-d16-studio-anime-animation.md) for the rest |
+
+## Decision
+
+### 1. The shape
+
+```
+ data          sapphire_body   sapphire_contact    (what a body is; what touches what)
+                     \              /
+ solvers       contact_solver   response   ragdoll                       never see each other
+                     \              /
+ groups        sapphire_interaction                (order, clock and membership of a group)
+                          |
+ frame         sapphire_stage::bodies              (order of everyone's frame)
+                          |
+ game          game_combat                         (who does what)
+```
+
+- **A solver takes plain data and gives plain data.** It names no other solver, no entity, no asset server and no scene. Springs are a module of `sapphire_anim` and stay one. The ragdoll's profile, ground and rules move from there into `sapphire_ragdoll`, so that it no longer reaches the springs.
+- **Two places give order:** the simulation's step and the frame's `bodies`. `sapphire_interaction` is one line of the second, and orders only what happens inside a group.
+- **One way.** The simulation reads nothing of presentation. A simulated prop that a group touches is an input to the group, which never pushes it.
+
+The new crates, and what each takes away:
+
+| Crate | Layer | Holds | Why it's a crate |
+|---|---|---|---|
+| `sapphire_body` | 2 | `SegmentId`, `AnchorId`, `EffectorId`, `ProxyId`, `Physique`, and the way from joints to segments and back | Solvers read a body without linking the asset server and the 15 crates it names. It ends the second copy of the ids, and the test that holds the copies together |
+| `sapphire_contact` | 2 | I3: contacts and their weights (`ContactSet`, its `propose` and the proposal's `rows()`), a group's clock with each tick's `Crossing`, and the buffer poses are solved in | Physics, posing and the stage share it, and it's plain data and rules, in whole numbers where they decide |
+| `sapphire_contact_solver` | 3 | I4, I8, I10 and I18: from targets and contact rows to segments | It builds and tests with the two data crates and the maths alone |
+| `sapphire_response` | 4 | D5 and D6, over `sapphire_physics`' general bodies and joints | Physics stays ignorant of characters |
+| `sapphire_interaction` | 5 | Groups: members, clock, order, events. The only crate that knows both solvers | Groups run in tests with no renderer, and the stage gains two dependencies (this and `sapphire_body`) rather than five |
+
+Each arrives with its first real user, never empty. The new edges within a layer, each named in `[allow]`: `sapphire_body` to `sapphire_serialize` and `sapphire_reflect`, `sapphire_contact` and `sapphire_assets` to `sapphire_body`, and `sapphire_stage` to `sapphire_interaction`.
+
+### 2. The frame: list, pose, solve, finish
+
+`sapphire_stage::bodies` replaces the three copies. Every frame, in this order:
+
+| Stage | Does | Runs on |
+|---|---|---|
+| **List** | Each character's root, once, whether it's posed this frame or not; its level; the ragdolls asked for | The frame's thread |
+| **Settle** | Joins and leaves ([section 3](#3-a-group)). From here the members are fixed for the frame | The frame's thread |
+| **Pose** | The graph, clip or simulated body, then IK. For whoever is in no group also the ragdoll and **finish**, in the same job | Jobs, as today |
+| **Solve** | Groups | Jobs, one a group |
+| **Finish**, for members | The pose drawn ([blended, then pinned](#3-a-group)), figure, light rig, springs, palette, morphs | Jobs: first one a group, for its poses drawn, then one a member |
+| **Read** | Footsteps, strokes, blades, trails, sounds | The frame's thread |
+
+- **Three passes, two calls each.** The stage's own characters, the game's and the crowd keep their own levels and turns for springs. Each first **lists** who it has, where, how detailed, and who leaves. After settling, each **poses** its own. All are posed before the one `solve`, so any two characters can share a group.
+- **The types hold the order.** Submitting gives `Posed`, `solve` takes that and gives `Solved`, and `finish` gives `Finished`. What needs the final pose takes `&Finished`, which the game gets in one callback, `SceneShow::posed`. For that to be true, `GraphDriver::player` and the writes to `RenderPose` become private to `bodies`.
+- **One `finish`, and each source says what differs** in a small record: whether the pose moved, the springs' root and ticks, whether they run, wind, floor, contact with the torso, and who writes the morphs. `RenderPose` is touched only when something moved. The cut-in's stand (`ClipPlayer::pose_at`) is a fourth source.
+- **A frame with no group does what it does now:** the same jobs and the same allocations. A test holds both.
+- **A group is paced as one,** at the level of its most detailed member.
+- **Roots:** a solver may move a member's, and `bodies` alone writes `RenderTransform`. The camera follows a point of its own, without bobbing or staging, as today. The crowd steps aside for where the player stood last frame, which it's handed by name instead of reading whatever was written last.
+- **Bodies the simulation poses** join no group in M7-A (`JoinError::Fixed`). Only the scenario `arena-fight` has any. CB2 lifts this.
+
+### 3. A group
+
+The words this section uses:
+
+| Word | Means |
+|---|---|
+| **Target** | The pose a member's own graph or clip gives it for a moment, IK included, before the group changes anything |
+| **Segment** | One of the 19 rigid parts a solver sees a body as, from pelvis to feet. A skeleton has many more joints |
+| **Anchor** | A named place on a body or a prop that can be held or stood on, such as a palm or a sole |
+| **Contact row** | One contact in force: its two ends, what it does (rests, grips, touches, keeps apart), and how firm it is this tick |
+| **Drawn time** | The time a frame shows. It moves with the display, and the simulation's steps don't |
+| **Pin** | To put a hand, a foot or a finger exactly on its anchor after blending, whatever that did |
+
+**Time.** A graph is evaluated for the moment drawn, not for a step. So a group's clock runs on drawn time: a frame's span is the longest that any member's own clock moved (`GraphInput::ticks`, never negative), or a scene's own tempo, if it was started with one (Q2). Pause, photo mode, slow motion and a held cutscene need no rule of their own, since nobody's clock moves, or it moves slower. A tick falls due when drawn time passes it, and its targets lie between the last frame's and this one's, at the tick's `Crossing`. For somebody new, both are this frame's.
+
+A frame runs at most four ticks. What's owed beyond that is dropped, contacts and offsets stay, and the response starts afresh from the pose. That's ordinary: a slow frame, or a group coming back into view.
+
+**A tick** repeats only what hangs on the contacts. Animation runs once before a frame's ticks, and springs, cloth and reactions once after them, with every tick's events. Which of the plan's steps is which stands [in one table](../m7/designs/m7-architecture.md#presentation).
+
+1. **Propose**: `ContactSet::propose` says which contacts are in force this tick and how firm each is.
+2. **Pose** (`contact_solver`), from the targets and `proposal.rows()`. **Response** (`response`), with each member's blows of this frame as an input, once. **Repair and fingers** (`contact_solver`): the root's correction, which way elbows bend, how far fingers curl, where palms and feet sit.
+3. **Commit** the contacts, the members' **offsets** and the events.
+
+**A failed solve** is one that gives a number that isn't finite, or a problem that doesn't fit the room it was given. A contact that can't be met is not a failure: the solver comes as near as it can, and the contact is reported with the gap that's left. When a solve does fail, the contacts still commit, because they follow from time and not from the solve, so the set and the clock never part. The last offsets stay, the response's bodies start afresh, and the failure is counted. The third in a row ends the group.
+
+**The same for any number of workers.** A group is one job, and what's split further inside it is joined in a fixed order. So a group's contacts, offsets and events are the same bytes with one worker or eight, and a test holds that.
+
+**An offset** is how far the tick moved a member from its target: a turn for each segment, the root's move, and repair's results. It's the only thing drawing takes from a tick. A commit also keeps each member's segments as the tick left them, with and without the response's part, for the next tick's response, for framing and for whoever leaves.
+
+**The solver's warm start** is no second memory of it. The group keeps it for the solver between ticks, as a value it can't read. It only says where the solver starts looking. It's dropped when the members change, somebody is moved, ticks were dropped or a solve failed.
+
+- **The pose drawn** is made once a frame, as finish begins. It blends the last two commits, offsets and contact weights alike, onto that frame's target, and never blends two poses. Before a group's first tick its targets are drawn as they are, and its first commit blends from no offset and no weight. After a cut nothing is blended across it. Then it **pins** hands, feet and fingers to their anchors in closed form, reading what repair decided. It changes nothing, so any refresh rate works. The trunk may trail by what an offset changes in a tick. A test at 30, 60 and 144 frames a second holds that to 2 mm. If it can't, one read-only pass of the solver each drawn frame takes its place.
+- **A graph that stood still** is no special case: the target is still the graph's, never the solver's last answer.
+- **The response** gets the repaired pose of the tick before from the last commit.
+
+**Leaving** goes through `leave(member, why)`, matched exhaustively, and no other code ends a member's contacts:
+
+| Why | Partners' contacts | The leaver |
+|---|---|---|
+| Asked, forced (a knockback, a forced move), fell | Ramp out over at least 6 ticks, on its last committed segments, which nothing can move | Keeps what it was drawn with |
+| Gone (despawned, swapped out, another mesh on the same entity) | The same | Has nothing left to keep |
+| Moved (a restart, a zone trip, a teleport) | End at once | Keeps nothing |
+
+- **What it was drawn with** is the difference between the pose drawn and the target, for each joint and the root, pins included, taken once as it leaves. `bodies` owns it, not the group. It's applied after IK and before the ragdoll, and fades on the leaver's own clock.
+- **A fall** applies it whole, to the pose and to both places a ragdoll measures speed from, until the ragdoll has started. A frozen body waits as it was drawn. Whoever gets no slot for a ragdoll hasn't fallen but been forced, so slots are asked for before anyone leaves.
+- A member is known by its entity and its body's version, so a swap that reuses the entity counts as gone.
+
+**Hits.** A light hit is the response's. One that forces a move is a leave. A member never has a ragdoll, so two things never answer one blow.
+
+**Hitstop.** A frozen member's target stands still, and the solver can't move it. The group goes on by the others' clocks.
+
+**Two who hold each other** are pinned in the order of their places in the group.
+
+**One maker, one event list.** `create_group` is the only way in, for the game and for scenes (Q4). `GroupEvent` has room for every contact's end. Only cosmetic ones can be dropped, and they're counted. Cues, the report (I7) and the game read the same list. Saving and restoring a `ContactSet` stays I5's.
+
+**Between joints and segments** there is one conversion, in `sapphire_body`, on plain slices. `bodies` calls it, so `sapphire_interaction` never sees a skeleton. Springs get their partners' capsules as they are this frame and were the last, and know nothing of groups.
+
+### 4. One description of a body
+
+`Physique` owns size, thickness, mass, limits and anchors. Everything else is one of three kinds, and says which:
+
+| Kind | What | Held by |
+|---|---|---|
+| **Derived** | The ragdoll (shapes, masses, limits), contact proxies, a kind's shadow radius | Code, with no numbers of its own. The ragdoll is made at load from the profile of the mesh drawn, by one table from 19 segments to its 13 or 14 bodies. The `.ragdoll.ron` document folds into `.body.ron` |
+| **Authored, checked** | Hurtbox, controller capsule, drawn height, eyes | The cook, which compares each with the body and refuses one that misses it, unless the document says why |
+| **An artist's** | Hair and cloth colliders | Nothing: they're left alone |
+
+- The seeds of mass and limits move from the ragdoll's cook into the body's, and profiles go into packs.
+- A fall that begins past a limit widens that limit to where it began, since a solver would yank the joint back.
+- A total weight is authored per kind in `.body.ron`. `PERSON`, which props are knocked by, stays: it isn't a character's weight but that of whoever knockbacks were written for.
+- One function maps bones to segments.
+
+### 5. What a step tells presentation
+
+`CueQueue` stays the one way out: fixed size, counted, ordered, hashed.
+
+- `actor: ActorId` becomes `from: CueFrom::{Actor, Prop}`, so that props can be heard.
+- `hit: Option<HitCue>` becomes `about: About::{Nothing, Hit, Outcome}`, with `PropHit` when props are heard and `PropLanded` once the physics crate reports landings. Who counts hits matches `Hit`, and the list of cues to skip goes. A new fact is a new variant.
+- **The bytes hashed for today's cues don't change.** `Hit` and `Outcome` keep today's tag, and every cue of a prop has a tag of its own.
+- **Script hooks stay apart.** They decide, in an order recordings depend on. Cues report. Both name the same moments, for two jobs.
+- One table lists the cues that code publishes, and the test that wants a row for every cue reads it.
+- `Simulation::run() -> RunKey` replaces the two places that work out that a new run began.
+
+### 6. Props
+
+- **`PropId`** is a slot, a generation and the zone it belongs to, made by the simulation. Until then a caller picks the number, and two zones share it.
+- **`Simulation::props()`** gives the last two states, and `bodies` places props with the same `alpha` as characters.
+- **`Ground`** is the one thing presentation asks about surfaces: the statics, and a small world of props moved once a frame, before anyone is posed. IK, ragdolls, the camera, footsteps, floaters, springs and sound take a `&Ground`, not an `Arc` and a filter. The scene owns it, and the arena hands it statics.
+- `Ground` has a revision and each prop's velocity. A ragdoll gathers again and wakes when something in its box moved. A pinned foot is held to the prop it stands on. A trip resets feet by a call, not by comparing `Arc`s.
+- **A zone's props are in its simulation half,** beside its water, terrain and grapple anchors, and written the same way: the digest has a section for them only in a zone that has any. So that half's version stays 5, every zone without props keeps its digest, and so does every recording. They load with the zone, and a zone with more than the world has room for is refused.
+- In a group, a prop is `Simulated(PropId)` or `Placed(Entity)`. The first moves only by the simulation.
+
+### 7. Nothing is forgotten silently
+
+| Adding | What stops you |
+|---|---|
+| A solver | `check-layers`: those in `[solvers]` may not reach each other, by any path, build dependencies included. A crate that's placed nowhere is refused, and told about the list. The ragdoll is in it now, and the others join as they arrive |
+| A dependency to a crate with many | `check-layers`: `[names]`, which lists them for each crate that names 12 or more of the workspace's. It counts normal dependencies that aren't optional |
+| A stage that reads or changes the pose | It takes `Posed`, `Solved` or `&Finished` |
+| A field in the frame packet | `Scene::frame_packet` and `Renderer::prepare` destructure it with no `..` |
+| A resource of the simulation | A test with everything switched on: each is on the list of what a restart resets or the list of what it keeps, and the checksum's list agrees |
+| A fact in a cue | Exhaustive matches, and the table of cues |
+| A character | The cook's checks of [section 4](#4-one-description-of-a-body), and a warning when a mesh has no humanoid map |
+| Lines in `scene.rs`, `content.rs`, `renderer.rs` and, once it's there, `bodies` | `check-layers`: `[lines]`, a ceiling each, without their tests, in steps of 250 lines, so that parallel work seldom touches it. One is set at the next step that leaves 125 lines free |
+
+The three tables of `check-layers` are in [xtask/layers.toml](../../xtask/layers.toml). `[names]` holds the names and not how many there are. With a count, two branches that each add a dependency both write 24, merge without a conflict and leave the main branch failing at 25. With names, two different ones both stay, or conflict where they can be seen. A name that's gone is refused too, so it can't come back unseen.
+
+A list is required from 12 names and never refused for being short, because two changes can cross 12 together. Say a crate names 13 and each change takes one away: the merge has 11 and a list nobody was asked to remove. Upwards it's the list that helps: two changes that each add a name to a crate at 10 leave 11 apiece, which needs none, and 12 once merged, which does. So give a crate its list at 10. Nothing makes you, and `sapphire_debug`, the only one there today, has its own. A first list has a gap of its own: if another change adds or takes away a name meanwhile, it has no list to touch, and once both are in the list is out of date. `check-layers` then says which name.
+
+`[solvers]` has to be in the file, since a merge that lost it would lose the rule and say nothing. No check can keep a list from growing or a ceiling from being raised, but either takes a line in the change that does it, where a reviewer sees it and asks why.
+
+## Consequences
+
+- **With no group and no props** the frame does what it does now, and a test holds the job count and the allocations.
+- **With groups** a frame has up to two more rounds of jobs, for members only. Under 12 members they run on the frame's thread.
+- **Three savings wait for a machine that can time them:** springs that finish only the joints below them instead of the whole skeleton, one copy less of the palette, and the palette's fingerprint, which only feeds a statistic, going behind that statistic.
+- A pull request that adds a dependency to one of the large crates touches `xtask/layers.toml`, and two such in flight may conflict there. That is the price of seeing it.
+
+## Alternatives
+
+- **An event bus, or a registry of stages.** Order would come from who registers first, and nobody could read it in one place.
+- **ECS systems for the frame.** They allocate and wake a worker each frame (`Scene::animate`'s docs), and hide the order in constraints.
+- **Everything in the stage.** It names 23 workspace crates and has over 40,000 lines without its tests, and the tests of a group would need the renderer.
+- **One queue for cues and hooks.** Their orders differ and hooks feed the simulation, so every recording with a script would move.
+
+## How we get there
+
+Each step is a pull request of its own. The first four move no picture and no checksum.
+
+1. **Rules:** this document, `[solvers]`, `[names]`, `[lines]`, and the plan's text.
+2. **Body:** `sapphire_body`, one set of ids, one bone map. After I2.
+3. **Frame:** `bodies` with list, pose, finish and read, private poses, the packet's destructuring. `settle` and `solve` arrive with I5.
+4. **Cues:** `from`, `about`, `RunKey`, the tables and tests.
+5. **Props** (D3b's part C): `PropId`, two states, `Ground`, drawn and heard.
+6. **The ragdoll from the body** (D4), and the cook's checks. Falls look different, so their pictures are judged by eye. First comes a fault of today's: a fight's fall takes its joints' speed from the last drawn pose but the time since the step began, so limbs start about twice too fast at 60 frames a second. `keep_before` is to note that frame's time and place too. Once the ragdoll no longer reaches the springs, `sapphire_anim` joins `[solvers]`: until then the two would be refused.
+7. **The group's three crates,** in the order the plan's edges give:
+   1. I4 makes `sapphire_contact_solver`, on I2 and I3. It runs in tests alone.
+   2. I5 makes `sapphire_interaction` on that, with posing and no response, and brings `settle` and `solve` to `bodies`.
+   3. D5 makes `sapphire_response` and gives the group its second solver. It needs I4, I5 and D3's bodies. I6, I8 and I9 don't wait for it, and may land before or beside it.
+   4. D6 comes last, on D5, I6, I8 and I9.
+
+## What it changes in M7's plan
+
+The [plan](../m7/designs/m7-plan.md)'s rows say the same.
+
+- **Its frame** ran 13 of 17 steps on every tick a group owed. Now only contacts, what they rest on, the solve, the response and the commit do ([the table](../m7/designs/m7-architecture.md#presentation)). A stepped body (AN3) is held after the solve, once blended and before it's pinned.
+- **D4** is step 6. One world a ragdoll, on its owner's clock, driven body by body, stays. Falling on props comes with `Ground`, and so do two ragdolls that meet: each falls on the others as they lay last frame, so the order of the jobs doesn't matter and no two share a world or a clock. The plan's higher caps (16/8/4/2) wait for a measurement.
+- **I5** is `sapphire_interaction`, not a module of the stage. What reads co-op's confirmed receipts leaves M7-A, and belongs to the first package that needs it for co-op.
+- **I6** makes groups, and Q4 calls it.
+- **D3b's part C** writes zone document 3 and Zone 34. I9 moves to Zone 35. The simulation half stays 5.
+- **I5 and D5:** "catch-up equals single ticks" becomes the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Until that tick the two differ by design: targets lie on the line between two drawn poses, and a line cuts an arc short.
+- **D8 and M11** hand a body to its owner's ragdoll, since there is no shared presentation world. Step 6 gives the ragdoll a start from each body's velocity, which D8 needs.
+- **Q2:** a scene is started with a tempo or without one (`SceneStart::tempo`). Without, the members' own clocks move it.
+- **Q4 and Q5** lose the inn cup and the runs S120 and S125, which go to AK6, AK15 and AK20. Until then they check their own fixtures.
+- **Out of M7-A until something uses them:** soft slots, co-op receipts, parked tier-2 layers, prop handoff and mounts, slime state, and colliders for chains' tips (I19). The hands' detail colliders stay, since R1 and I18 use them.

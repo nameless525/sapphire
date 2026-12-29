@@ -188,7 +188,11 @@ fn swing_to(swing: [f64; 2], mut bounds: [f64; 4]) -> [f64; 4] {
             bounds[side] = part;
         }
     }
-    let excess = swing_excess(swing, bounds).max(1.0);
+    let excess = swing_excess(swing, bounds);
+    if excess <= 1.0 {
+        // It's within them. A bound of a half turn is a hair past `f64`'s, and would be taken for one that grew too far.
+        return bounds;
+    }
     for side in sides {
         bounds[side] *= excess;
     }
@@ -222,7 +226,8 @@ pub fn across(v: DVec3, normal: DVec3) -> DVec3 {
 /// **Near a half turn a swing can't be told from a twist,** so both change faster than the joint turns, the more the
 /// nearer it comes. Of a limit widened to one tick of a shipped clip, the next tick is past by at most 1.4 times what
 /// the joint turned while the swing is under 90°, 1.8 times under 120° and 4.7 times beyond: over 20° for a turn of 5°.
-/// Wrists go there, since a hand that holds a spear can lie along its forearm. Whoever holds joints to a reading has
+/// Wrists go there, since a hand that holds a spear can lie along its forearm. A swing that goes on through a half turn
+/// comes out on the other side at once, up to all its way past the bound there. Whoever holds joints to a reading has
 /// to live with that.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LimitReading {
@@ -310,7 +315,8 @@ impl JointLimit {
     ///
     /// It gives more than the pose alone. The swing's two bounds on the pose's side grow together, so the joint can
     /// go no further the way it swings, but further than it was the ways beside that. A twist whose nearer way back
-    /// is on through a half turn is let go all the way round, since no two bounds hold just that.
+    /// is on through a half turn is let go all the way round, since no two bounds hold just that. So whoever follows a
+    /// joint widens its own limit anew each time, and not the one it got last: it closes again as the joint comes back.
     #[must_use]
     pub fn widened_to(&self, q: Quat) -> Self {
         let Some(bounds) = self.bounds() else { return *self };
@@ -508,7 +514,16 @@ mod tests {
             twist: [-2.9, 0.4],
             margin: 0.1,
         };
-        for limit in [BALL, KNEE, still, ankle] {
+        let half_turn = JointLimit::SwingTwist {
+            twist_axis: [0.0, 1.0, 0.0],
+            swing_axis: [1.0, 0.0, 0.0],
+            reference: REFERENCE,
+            swing: [-std::f32::consts::PI, std::f32::consts::PI, -0.5, 0.5],
+            twist: [-0.4, 0.4],
+            margin: 0.1,
+        };
+        for limit in [BALL, KNEE, still, ankle, half_turn] {
+            let mut widest = limit;
             for step in 0..2000_u16 {
                 let share = |of: u16| f32::from(step % of) / f32::from(of) - 0.5;
                 let axis = Vec3::new(share(7), share(5), share(11) + 0.01).normalize();
@@ -522,8 +537,27 @@ mod tests {
                 if past == 0.0 {
                     assert_eq!(wider, limit, "a pose within it changes nothing");
                 }
+                // Nor does any pose take from a limit, one that was widened before included.
+                for (was, now) in [(limit, wider), (widest, widest.widened_to(q))] {
+                    let shrunk = held(&was).into_iter().zip(held(&now)).any(|(was, now)| now < was - 1e-5);
+                    assert!(!shrunk, "{was:?} shrank to {now:?}");
+                }
+                if step % 50 == 0 {
+                    widest = widest.widened_to(q);
+                }
             }
         }
         assert_eq!(JointLimit::Free.widened_to(Quat::IDENTITY), JointLimit::Free);
+    }
+
+    /// How far each bound of a limit is from straight.
+    fn held(limit: &JointLimit) -> Vec<f32> {
+        match limit {
+            JointLimit::SwingTwist { swing, twist, .. } => {
+                swing.iter().chain(twist).map(|bound| bound.abs()).collect()
+            }
+            JointLimit::Hinge { range, slack, .. } => vec![-range[0], range[1], *slack],
+            JointLimit::Free => Vec::new(),
+        }
     }
 }

@@ -2933,7 +2933,7 @@ fight-effects-heavy-desktop-high-noon | probe lookups read whole | not exercised
 fight-effects-heavy-desktop-high-noon | probe set read unmade | not exercised
 fight-effects-heavy-desktop-high-noon | probe sets held | p50 1 p95 1 worst 1 total 229
 fight-effects-heavy-desktop-high-noon | probes composed | p50 0 p95 0 worst 24 total 24
-fight-effects-heavy-desktop-high-noon | ragdoll contacts | p50 0 p95 0 worst 10 total 23
+fight-effects-heavy-desktop-high-noon | ragdoll contacts | p50 0 p95 0 worst 10 total 24
 fight-effects-heavy-desktop-high-noon | ragdoll ground dropped | not exercised
 fight-effects-heavy-desktop-high-noon | ragdoll joint solves | p50 0 p95 0 worst 260 total 1820
 fight-effects-heavy-desktop-high-noon | ragdoll sub-steps | p50 0 p95 0 worst 2 total 14

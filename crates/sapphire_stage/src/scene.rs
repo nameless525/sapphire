@@ -6409,7 +6409,7 @@ mod tests {
         ) -> (bool, sapphire_ragdoll::RagdollWork) {
             if let Some(clip) = starts {
                 pose.sample(clip, 0.0);
-                driver.keep_motion(None, |_, _| ());
+                driver.keep_motion(ticks, None, |_, _| ());
             }
             driver.frame_posed(pose, (starts.is_some(), None), ticks, place, quality)
         }
@@ -6640,6 +6640,51 @@ mod tests {
                         assert!(off < 0.03, "{lengths:?}, moved {moved:?}: {speed} for {even}");
                     }
                 }
+            }
+        }
+
+        /// A clip that's held still stands where its owner has it on each frame. So a drop as it's let go sets off as it
+        /// has just been moved: on, or not at all once it has stopped.
+        #[test]
+        fn a_held_clips_drop_sets_off_as_its_owner_has_just_moved_it() {
+            use crate::anim_levels::AnimPace;
+            let bytes = clip().to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            for stops in [false, true] {
+                let mut scene = stage();
+                let driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
+                let entity = scene.character;
+                let mut hips = Vec::new();
+                for tick in 1..=112_u8 {
+                    scene.step();
+                    if tick == 110 {
+                        let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
+                        player.ragdoll_mut().unwrap().ask(crate::ragdolls::RagdollThrow::default());
+                    }
+                    // 4 m/s, for a second at least.
+                    let ran = if stops { tick.min(60) } else { tick };
+                    let place = Mat4::from_translation(Vec3::X * f32::from(ran) / 15.0);
+                    scene.pose_frame(
+                        &mut (),
+                        |scene, (), list| {
+                            scene.list_own(list, Some((clip, 0)), false, 1.0);
+                            list.stand(entity, place);
+                            if (20..110).contains(&tick) {
+                                list.set_pace(entity, AnimPace::Hold { off_screen: true });
+                            }
+                        },
+                        |scene, (), listed| scene.pose_own(listed, Some(clip), None),
+                        |_, (), _| (),
+                    );
+                    let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
+                    let fall = player.ragdoll_mut().unwrap();
+                    hips.extend(fall.is_active().then(|| fall.ragdoll().bodies().next().unwrap().0.x));
+                }
+                assert_eq!(hips.len(), 3);
+                let speed = (hips[2] - hips[0]) * 30.0;
+                let wanted = if stops { 0.0 } else { 4.0 };
+                assert!((speed - wanted).abs() < 0.2, "stops {stops}: {speed} m/s");
             }
         }
 

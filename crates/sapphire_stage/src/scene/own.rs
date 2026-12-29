@@ -292,7 +292,7 @@ impl Scene {
                 continue;
             };
             if !listed.pace.updates() {
-                player.hold();
+                player.hold(ticks, listed.root);
                 continue;
             }
             let springs = player.spring_turn(&view, &listed.root, &figure, key);

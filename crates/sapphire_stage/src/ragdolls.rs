@@ -11,18 +11,19 @@
 //!   it holds one, the ground gathered round it and the world gathered from. It starts from the pose
 //!   and one a little before, moving as the character moved between the two, steps on the character's own
 //!   clock (a frozen clock steps nothing, and the pose holds to the bit), and writes the pose's bones each
-//!   frame it moves or the character's transform does. A drop [`LOST_AFTER`] in the air (through a terrain's hole, off the world's edge),
-//!   or whose pose went to NaN, is ended: its slot goes back, the clip has the pose again at once, and
-//!   it is counted ([`RagdollSlots::take_lost`]).
+//!   frame it moves or the character's transform does. A drop [`LOST_AFTER`] in the air (through a
+//!   terrain's hole, off the world's edge), or whose pose went to NaN, is ended: its slot goes back, the
+//!   clip has the pose again at once, and it is counted ([`RagdollSlots::take_lost`]).
 //! - **Under a graph (M6 A11),** [`RagdollDriver::frame_posed`] is the same frame for a character a graph
 //!   poses ([`GraphEvaluation::with_ragdoll`](crate::bodies::GraphEvaluation::with_ragdoll)): the drop
 //!   starts from this frame's graph pose, and the graph poses nothing while the ragdoll holds it. It sets off
 //!   moving as the character did before the blow (`RagdollDriver::keep_motion`): between the last two poses its
 //!   graph made, each kept with its time and its place, or a clip's a key apart. Never as it got from the last
 //!   one to this frame's, which plays the blow's own clip already: a clip cut to in no time at all would throw it
-//!   harder the shorter the frame. So a drop sets off as fast at any frame rate. A slot is taken on the frame's thread before any job runs ([`RagdollDriver::take_slot`]), so a job steps
-//!   only its own driver. A drop lost in the air hands the pose back to the graph on that same frame, at its
-//!   defeat's end.
+//!   harder the shorter the frame. So a drop sets off as fast at any frame rate, and starts still if that
+//!   motion is too old to be the character's any more (`MOTION_LASTS`). A slot is taken on the frame's
+//!   thread before any job runs ([`RagdollDriver::take_slot`]), so a job steps only its own driver. A drop
+//!   lost in the air hands the pose back to the graph on that same frame, at its defeat's end.
 //! - **Powered reactions (M6 A12):** [`RagdollDriver::ask_powered`] asks for a heavy-hit reaction held on
 //!   a powered ragdoll: it starts from the graph's pose as a drop does, struck by the blow, and while it
 //!   holds the graph evaluates every frame, its pose the drives' target ([`Ragdoll::drive_toward`]), the
@@ -413,6 +414,12 @@ pub(crate) struct PosedAt {
     pub(crate) root: Mat4,
 }
 
+/// How long how a character moved says how it moves, in ticks of its clock: a quarter of a second. Whoever's posed at
+/// all is posed oftener: at 15 frames a second, every fourth tick in the farthest band
+/// ([`AnimLevels`](crate::anim_levels::AnimLevels)), its last two poses are under 12 ticks old. Older than this it was
+/// held in between, out of sight, and has stopped or turned since for all anyone here knows.
+const MOTION_LASTS: f64 = 15.0;
+
 /// How a character moved before its drop: two of its poses, with the time and the place of each.
 struct Motion {
     before: Vec<Transform>,
@@ -643,17 +650,22 @@ impl RagdollDriver {
         }
     }
 
-    /// Keeps how the character moved, for a drop that waits to start: when and where two of its poses were, the
-    /// earlier first, and their joints, which `write` copies in, in that order. Without them it starts still.
-    /// Allocates nothing.
+    /// Keeps how the character moved, for a drop that waits to start on a frame at `now` on its clock: when and
+    /// where two of its poses were, the earlier first, and their joints, which `write` copies in, in that order.
+    /// Without them, or if either is over [`MOTION_LASTS`] old or yet to come, it starts still. Allocates nothing.
     pub(crate) fn keep_motion(
         &mut self,
+        now: f64,
         at: Option<(PosedAt, PosedAt)>,
         write: impl FnOnce(&mut [Transform], &mut [Transform]),
     ) {
         if self.waits() {
             write(&mut self.motion.before, &mut self.motion.last);
-            self.motion.at = at.filter(|(before, last)| last.ticks > before.ticks);
+            let lately = now - MOTION_LASTS..=now;
+            let moves = |(before, last): &(PosedAt, PosedAt)| {
+                before.ticks < last.ticks && lately.contains(&before.ticks) && lately.contains(&last.ticks)
+            };
+            self.motion.at = at.filter(moves);
         }
     }
 
@@ -1382,7 +1394,7 @@ mod tests {
             }
             assert!(driver.take_slot(&mut slots));
             let posed = |ticks| PosedAt { ticks, root: at(ticks) };
-            driver.keep_motion(Some((posed(-2.0 * length), posed(-length))), |before, last| {
+            driver.keep_motion(0.0, Some((posed(-2.0 * length), posed(-length))), |before, last| {
                 for (locals, ticks) in [(before, -2.0 * length), (last, -length)] {
                     locals.copy_from_slice(&rest);
                     locals[1].rotation = lean(ticks);
@@ -1436,7 +1448,7 @@ mod tests {
             driver.ask_powered(heavy(1));
             assert!(driver.is_powered() && driver.take_slot(&mut slots));
             let at = |ticks| PosedAt { ticks, root: place };
-            driver.keep_motion(Some((at(-1.0), at(0.0))), |before, last| {
+            driver.keep_motion(1.0, Some((at(-1.0), at(0.0))), |before, last| {
                 before.copy_from_slice(&rest);
                 last.copy_from_slice(&rest);
             });

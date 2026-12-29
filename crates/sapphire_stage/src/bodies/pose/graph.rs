@@ -182,7 +182,7 @@ impl<'a> GraphEvaluation<'a> {
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
             // As it moved to where it was last drawn: this frame's pose already plays what the blow set going.
             let at = driver.before.at.zip(driver.posed).filter(|_| !self.input.cut);
-            ragdoll.keep_motion(at, |before, last| {
+            ragdoll.keep_motion(self.input.ticks, at, |before, last| {
                 before.copy_from_slice(&driver.before.locals);
                 last.copy_from_slice(driver.player.pose().locals());
             });

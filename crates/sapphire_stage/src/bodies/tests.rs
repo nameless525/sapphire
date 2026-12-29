@@ -3,6 +3,7 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
+use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollProfile};
 use sapphire_anim::{
     AnimGraph, ArchivedSkeleton, CharacterPose, Clip, GraphBinding, GraphInput, GraphPlayer, Joint,
     JointTransform, LocomotionInput, PackedRotation, RotationTrack, Skeleton, SpringBones, Target,
@@ -12,7 +13,8 @@ use sapphire_assets::clip::DEFAULT_RATE;
 use sapphire_assets::mesh::SkinBind;
 use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 use sapphire_ecs::prelude::*;
-use sapphire_math::{Affine3A, Mat4, Vec3};
+use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
+use sapphire_physics::PhysicsWorld;
 use sapphire_ragdoll::RagdollQuality;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 
@@ -23,6 +25,7 @@ use super::{
 use crate::anim_graph::ClipTable;
 use crate::extract::RenderTransform;
 use crate::lookdev::FigureJoints;
+use crate::ragdolls::{RagdollDriver, RagdollSlots, RagdollThrow};
 use crate::scene::Figure;
 
 const CLIP: AssetId = AssetId::from_bytes([8; 16]);
@@ -290,5 +293,78 @@ fn a_pose_moved_before_its_finish_says_it_moved() {
         let (mut driver, render, figure, rig) = query.get_mut(&mut world, entity).expect("spawned");
         did.finished(finish(driver.body(), &mut Drawn::new(render, figure, rig), &listed.root, &input));
         assert_eq!((did.evaluated, did.moved), (!held, moved));
+    }
+}
+
+/// One frame of a graph's character: its time in ticks, how far along X it stands, and whether it's a cut.
+type Frame = (f64, f32, bool);
+
+/// A frame of it running at 4 m/s.
+fn running(ticks: f64) -> Frame {
+    (ticks, ticks as f32 / 15.0, false)
+}
+
+/// Draws `frames`, then one more a tick after them, for a character whose fall is asked for just before frame `asked`.
+/// Says which frame it falls from, and how fast it goes along X from there to the next, in m/s.
+fn falls(frames: &[Frame], asked: usize) -> (usize, f32) {
+    let bytes = clip().to_cooked().expect("cooked");
+    let table = ClipTable::new(0, [(CLIP, Some(Clip::read(&bytes).expect("a valid clip")))].into_iter());
+    let mut world = World::new();
+    let entity = spawn(&mut world, &table);
+    let mut query = world.query::<Everyone>();
+    let bytes = skeleton().to_cooked().expect("cooked");
+    let (pose, ..) = body(Skeleton::read(&bytes).expect("a valid skeleton"));
+    let shape = BodyShape::Box { half_extents: Vec3::splat(0.1) };
+    let hips = RagdollBody { joint: 0, shape, mass: 8.0, offset: Vec3::ZERO, turn: Quat::IDENTITY };
+    let profile = RagdollProfile { bodies: vec![hips], joints: Vec::new() };
+    let nothing = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
+    let mut fall = RagdollDriver::new(&profile, &pose, nothing).expect("a valid ragdoll");
+    let mut slots = RagdollSlots::new(1);
+    let mut from = None;
+    let &(ticks, x, _) = frames.last().expect("a frame");
+    for (index, &(ticks, x, cut)) in frames.iter().chain([&(ticks + 1.0, x, false)]).enumerate() {
+        if index == asked {
+            fall.ask(RagdollThrow::default());
+            assert!(fall.take_slot(&mut slots));
+        }
+        let listed = Listed::standing(entity, Mat4::from_translation(Vec3::X * x));
+        let input = GraphInput { ticks, cut, ..GraphInput::default() };
+        let (driver, render, figure, rig) = query.get_mut(&mut world, entity).expect("spawned");
+        GraphEvaluation::new(driver, Drawn::new(render, figure, rig), input, &listed)
+            .with_ragdoll(Some(&mut fall), RagdollQuality::MOBILE_LOW)
+            .run(&table);
+        if fall.is_active() {
+            let at = fall.ragdoll().bodies().next().expect("its hips").0.x;
+            if let Some((start, then, x)) = from {
+                return (start, (at - x) / ((ticks - then) / 60.0) as f32);
+            }
+            from = Some((index, ticks, at));
+        }
+    }
+    panic!("it never fell")
+}
+
+/// A character held for three seconds, off screen, doesn't fall as it moved before them. Nor on the frame after it's
+/// back, as it moved over them.
+#[test]
+fn a_fall_carries_nothing_from_before_a_long_hold() {
+    let ran = [running(0.0), running(1.0), running(2.0)];
+    let back = [(180.0, 9.0, false), (181.0, 9.0, false)];
+    let frames = [&ran[..], &back].concat();
+    for asked in [3, 4] {
+        let (start, speed) = falls(&frames[..=asked], asked);
+        assert_eq!(start, asked);
+        assert!(speed.abs() < 0.1, "it stands still, and falls from frame {asked} at {speed} m/s");
+    }
+}
+
+/// A clock put back says nothing of how fast a character went: a fall on that frame or the next starts still.
+#[test]
+fn a_fall_carries_nothing_over_a_clock_put_back() {
+    let frames = [running(10.0), running(11.0), running(5.0), running(6.0)];
+    for asked in [2, 3] {
+        let (start, speed) = falls(&frames[..=asked], asked);
+        assert_eq!(start, asked);
+        assert!(speed.abs() < 0.1, "from frame {asked}: {speed} m/s");
     }
 }

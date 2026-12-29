@@ -88,7 +88,7 @@ None arrives empty. `sapphire_contact` comes before its first user, because I2, 
   - somewhere to keep each member's `FinishInput` between its pose and its finish, and the jobs that run them, kept from one frame to the next so that they allocate nothing;
   - a word to a fighter's level when settle poses it at another's, or its own next turn is counted from the wrong tick;
   - the body of an impact's pair, which the simulation solves, posed and finished in two calls as well, once such bodies may join (CB2);
-  - the pose a member that leaves and falls was last drawn with, and the one before that, handed to `RagdollDriver::keep_motion`: a clip's own fall moves as its clip did a key before.
+  - the pose a member that leaves and falls was last drawn with, and the one before that, handed to `RagdollDriver::keep_motion`: a clip's own fall moves as its clip did a key before. It starts still if either is over a quarter of a second old.
 - **Bodies the simulation poses** join no group in M7-A (`JoinError::Fixed`). Only the scenario `arena-fight` has any. CB2 lifts this.
 
 ### 3. A group

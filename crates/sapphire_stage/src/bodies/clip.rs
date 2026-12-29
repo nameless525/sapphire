@@ -73,8 +73,8 @@ pub struct ClipPlayer {
     /// Its ragdoll (M6 A10), with `--ragdoll-drop`: while it holds a slot it poses the character, and the
     /// clip, IK and root motion wait.
     pub(super) ragdoll: Option<RagdollDriver>,
-    /// When it was last in a frame, posed or not, and where it stood, for a drop to carry travel that isn't its
-    /// clip's.
+    /// When it was last posed or held, and where it stood, for a drop to carry travel that isn't its clip's. A frame
+    /// with nothing due leaves it.
     pub(super) stood: Option<PosedAt>,
 }
 

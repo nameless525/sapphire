@@ -8,6 +8,7 @@
 
 use std::process::Command as Process;
 
+use crate::baked;
 use crate::cli::Args;
 use crate::workspace::{self, BuildProfile, CargoBuild};
 
@@ -50,8 +51,9 @@ impl Command {
     }
 }
 
-/// Builds the runner, and gives its path.
+/// Builds the runner, and gives its path. It has no script compiler, so the scripts must be baked.
 pub fn runner() -> anyhow::Result<std::path::PathBuf> {
+    baked::check()?;
     workspace::build_binary(
         &CargoBuild { package: RUNNER, target: None, profile: BuildProfile::Dev, features: &[], env: &[] },
         RUNNER,

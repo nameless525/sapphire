@@ -19,6 +19,9 @@
 # registry crates: deny.toml's [sources] admits each one, and the lists below police their reach.
 
 [crates]
+# crates.io's, with a change of ours (third_party/mlua-sys/SOURCE.md). All its features but `luau-compiler` are
+# upstream's, and a build here takes `luau` and that one alone.
+mlua-sys = { kind = "runtime", layer = 0, features = ["external", "lua-src", "lua51", "lua52", "lua53", "lua54", "lua55", "luajit", "luajit-src", "luajit52", "luau", "luau-codegen", "luau-compiler", "luau-vector4", "luau0-src", "module", "vendored"] }
 # L0 foundation: pure Rust, no OS windowing.
 # `mimalloc`: the global allocator apps opt into (alloc::EngineAllocator).
 sapphire_core = { kind = "runtime", layer = 0, features = ["mimalloc"] }
@@ -116,8 +119,9 @@ sapphire_simulation = { kind = "runtime", layer = 4 }
 sapphire_gameplay = { kind = "runtime", layer = 4 }
 # Luau hooks (spec §5.24, M3 L0): a VM and bindings above the simulation, which adds itself with
 # `Simulation::add_combat_system`. Beside gameplay rather than above it because a replay runner links it
-# and spec §4 has it in the framework; gameplay names nothing of it.
-sapphire_script = { kind = "runtime", layer = 4 }
+# and spec §4 has it in the framework; gameplay names nothing of it. `compile`: Luau's compiler, for a build
+# that takes edits; without it a build runs the bytecode baked under content/baked (M7 ED12).
+sapphire_script = { kind = "runtime", layer = 4, features = ["compile"] }
 # The camera director (M2 G5). Above the physics, whose casts it reads, and beside gameplay with no
 # edge to it: it takes plain positions, reads interpolated transforms and feeds nothing back, so it
 # stays outside the checksum and isn't in [simulation]. It reaches no renderer or window: the app
@@ -463,8 +467,13 @@ crates = ["gltf", "image", "ctt-astcenc", "ctt-bc7enc-rdo", "ctt-intel-texture-c
 # other than through a dev-only crate would link it into builds without `dev`.
 [dev_only_dependencies]
 crates = ["egui", "egui-wgpu", "notify"]
+# `crate/feature`s no app turns on without `dev`: Luau's compiler, since a game runs what `content/baked` holds and
+# takes no script's text (M7 ED12), and its code generator, since no phone's app may make code (M7 ED14). A desktop
+# build that takes the generator (M7 D35) needs a list here by platform first.
+features = ["mlua-sys/luau-codegen", "mlua-sys/luau-compiler", "sapphire_bytecode/compile", "sapphire_script/compile"]
 
 # By app, crates its distribution builds (the store's and `playtest`) link on no platform, though a named feature
-# may bring them in. A crash in a store build is the operating system's to report (M7 ED13, D41).
+# may bring them in. A crash in a store build is the operating system's to report (M7 ED13, D41), and Android's apps
+# may not call io_uring (M7 ED14), which `cargo xtask check-shipped` looks for in what's linked.
 [distribution_without]
-game_app = ["sapphire_crash", "crash-handler", "crash-context", "minidumper", "minidump-writer", "minidump-common"]
+game_app = ["sapphire_crash", "crash-handler", "crash-context", "minidumper", "minidump-writer", "minidump-common", "io-uring"]

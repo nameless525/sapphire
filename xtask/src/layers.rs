@@ -20,7 +20,7 @@
 //!   they are not followed.
 //! - No `dev_only_dependencies` crate (the overlay's egui, hot reload's file watching) is
 //!   reachable from a runtime or app package except through a dev-only crate, so a build
-//!   without the app's `dev` feature never links one.
+//!   without the app's `dev` feature never links one. Nor does such a build turn on one of its `features`.
 //! - No crate `[distribution_without]` names for an app is in the tree of its store build or its playtest
 //!   build, on any platform we ship (M7 ED13). `cargo xtask check-shipped` holds what was built to the same.
 //! - Every feature a local package declares is listed in its placement, and every listed
@@ -193,6 +193,9 @@ struct ToolOnlyDependencies {
 struct DevOnlyDependencies {
     #[serde(default)]
     crates: Vec<String>,
+    /// `crate/feature`s that no app turns on in a distribution build.
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 /// `[simulation]`: the crates a replay job links, and what they must never reach.
@@ -233,6 +236,60 @@ impl Config {
     fn placement(&self, name: &str) -> Option<Placement> {
         self.crates.get(name).map(|entry| entry.placement)
     }
+}
+
+/// The workspace's crates, by what `layers.toml` says of them.
+pub struct Crates {
+    pub ours: BTreeSet<String>,
+    /// `[simulation]`'s.
+    pub steps: BTreeSet<String>,
+    /// Those, and every other crate of ours that one of them links.
+    pub simulation: BTreeSet<String>,
+    /// What runs the simulation with nothing that draws.
+    pub runners: BTreeSet<String>,
+}
+
+pub fn crates() -> anyhow::Result<Crates> {
+    let path = workspace::root().join("xtask/layers.toml");
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let config = Config::parse(&text).with_context(|| format!("invalid {}", path.display()))?;
+    let simulation = simulation_links(&config, &metadata()?)?;
+    Ok(Crates {
+        ours: config.crates.into_keys().collect(),
+        steps: config.simulation.crates.into_iter().collect(),
+        simulation,
+        runners: config.simulation.runners.into_iter().collect(),
+    })
+}
+
+/// `[simulation]`'s crates and all of ours they link through normal dependencies: what those work out, `sapphire_math`
+/// say, may reach a checksum too.
+fn simulation_links(config: &Config, metadata: &Metadata) -> anyhow::Result<BTreeSet<String>> {
+    let graph = Graph::of(metadata)?;
+    let mut links = BTreeSet::new();
+    for name in &config.simulation.crates {
+        links.insert(name.clone());
+        let package = metadata.packages.iter().find(|package| package.is_local() && package.name == *name);
+        let package = package.with_context(|| format!("[simulation] lists `{name}`, which isn't here"))?;
+        graph.search(
+            &package.id,
+            |dep| !dep.is_normal(),
+            |id, _| {
+                links.extend(
+                    graph.packages.get(id).filter(|package| package.is_local()).map(|p| p.name.clone()),
+                );
+                true
+            },
+        );
+    }
+    Ok(links)
+}
+
+fn metadata() -> anyhow::Result<Metadata> {
+    let json =
+        workspace::output(workspace::cargo("metadata").args(["--format-version", "1", "--all-features"]))?;
+    serde_json::from_str(&json).context("unexpected `cargo metadata` output")
 }
 
 /// The subset of `cargo metadata --format-version 1` output the check reads.
@@ -604,9 +661,7 @@ pub fn run() -> anyhow::Result<()> {
         .with_context(|| format!("failed to read {}", config_path.display()))?;
     let config = Config::parse(&config).with_context(|| format!("invalid {}", config_path.display()))?;
 
-    let json =
-        workspace::output(workspace::cargo("metadata").args(["--format-version", "1", "--all-features"]))?;
-    let metadata: Metadata = serde_json::from_str(&json).context("unexpected `cargo metadata` output")?;
+    let metadata = metadata()?;
 
     let mut violations = check(&config, &metadata)?;
     violations.extend(check_simulation_clippy_files(&config, &workspace::root())?);
@@ -693,6 +748,12 @@ fn check_app_tree(config: &Config, app: &str, tree: &str, playtest: bool) -> any
             || config.dev_only_dependencies.crates.iter().any(|excluded| excluded == name)
         {
             bail!("development dependency in a distribution build (R8): {}", path.join(" -> "));
+        }
+        for held in &config.dev_only_dependencies.features {
+            let (krate, feature) = held.split_once('/').context("a dev-only feature is `crate/feature`")?;
+            if krate == name && features.trim_end_matches(" (*)").split(',').any(|on| on == feature) {
+                bail!("development feature {held} in a distribution build (R8): {}", path.join(" -> "));
+            }
         }
         if config
             .distribution_without
@@ -865,9 +926,8 @@ fn check_cooker_clippy(workspace: &str, crates: &[(&str, Option<String>)]) -> an
 
 /// Checks `metadata` against `config`, returning violations sorted and deduplicated.
 pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violation>> {
-    let packages: HashMap<&str, &Package> = metadata.packages.iter().map(|p| (p.id.as_str(), p)).collect();
     let resolve = metadata.resolve.as_ref().context("`cargo metadata` output has no resolve graph")?;
-    let graph = Graph { packages, nodes: resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect() };
+    let graph = Graph::of(metadata)?;
 
     let members: BTreeSet<&str> = metadata.workspace_members.iter().map(String::as_str).collect();
     // Only packages in the resolve graph count; `packages` may list more.
@@ -1015,6 +1075,15 @@ pub fn check(config: &Config, metadata: &Metadata) -> anyhow::Result<Vec<Violati
         }
     }
 
+    // A dev-only feature that's gone, or renamed, would hold nothing.
+    for held in &config.dev_only_dependencies.features {
+        let (krate, feature) = held.split_once('/').context("a dev-only feature is `crate/feature`")?;
+        if !local.iter().any(|package| package.name == krate && package.features.contains_key(feature)) {
+            violations
+                .push(Violation::MissingFeature { krate: krate.to_owned(), feature: feature.to_owned() });
+        }
+    }
+
     violations.sort();
     violations.dedup();
     Ok(violations)
@@ -1070,6 +1139,14 @@ struct Graph<'a> {
 }
 
 impl<'a> Graph<'a> {
+    fn of(metadata: &'a Metadata) -> anyhow::Result<Self> {
+        let resolve = metadata.resolve.as_ref().context("`cargo metadata` output has no resolve graph")?;
+        Ok(Self {
+            packages: metadata.packages.iter().map(|p| (p.id.as_str(), p)).collect(),
+            nodes: resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect(),
+        })
+    }
+
     fn package(&self, id: &str) -> anyhow::Result<&'a Package> {
         self.packages.get(id).copied().with_context(|| format!("unknown package id {id}"))
     }
@@ -1464,6 +1541,39 @@ mod tests {
         }
     }
 
+    /// A game's build holds no script compiler, whoever asks for it: a `dev` build's tree is refused as a store's.
+    #[test]
+    fn no_distribution_build_compiles_scripts() {
+        let config = Config::parse(include_str!("../layers.toml")).unwrap();
+        for (bytecode, script) in [("", "compile"), ("compile", ""), ("other,compile", "compile (*)")] {
+            let tree = |bytecode: &str, script: &str| {
+                format!("0|game_app v1|\n1|sapphire_script v1|{script}\n2|sapphire_bytecode v1|{bytecode}\n")
+            };
+            check_app_tree(&config, "game_app", &tree("", ""), false).unwrap();
+            for playtest in [false, true] {
+                let refused = check_app_tree(&config, "game_app", &tree(bytecode, script), playtest);
+                assert!(refused.unwrap_err().to_string().contains("/compile in a distribution build"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_dev_only_feature_that_is_gone_is_a_violation() {
+        let mut config = config();
+        config.dev_only_dependencies.features =
+            ["sapphire_core/mimalloc", "sapphire_core/gone", "nobody/x"].map(str::to_owned).to_vec();
+        let members = [("sapphire_core", &["mimalloc"][..])];
+        let missing: Vec<String> = check(&config, &metadata(&members, &[]))
+            .unwrap()
+            .into_iter()
+            .filter_map(|violation| match violation {
+                Violation::MissingFeature { krate, feature } => Some(format!("{krate}/{feature}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(missing, ["nobody/x", "sapphire_core/gone"]);
+    }
+
     #[test]
     fn the_games_distribution_builds_reach_no_crash_capture() {
         let config = Config::parse(include_str!("../layers.toml")).unwrap();
@@ -1853,6 +1963,32 @@ mod tests {
         );
         // Another crate may reach it.
         assert_eq!(check_with(&[("sapphire_render", "parry3d", Normal)]), []);
+    }
+
+    /// What the simulation links of ours is held as its own, however far down; what links it isn't, nor what only its
+    /// build or its tests use.
+    #[test]
+    fn the_simulation_is_all_it_links() {
+        let deps: Vec<_> = CLEAN
+            .iter()
+            .copied()
+            .chain([
+                ("sapphire_core", "bridge", Normal),
+                ("bridge", "shim", Normal),
+                ("sapphire_math", "sapphire_platform", Dev),
+                ("sapphire_math", "sapphire_pipeline", Build),
+            ])
+            .collect();
+        let links = simulation_links(&config(), &metadata(MEMBERS, &deps)).unwrap();
+        assert_eq!(links.into_iter().collect::<Vec<_>>(), ["sapphire_core", "sapphire_math", "shim"]);
+        // The shipped ones.
+        let crates = crates().unwrap();
+        for name in ["sapphire_physics", "sapphire_math", "sapphire_core"] {
+            assert!(crates.simulation.contains(name), "{name}");
+        }
+        for name in ["sapphire_stage", "sapphire_render", "sapphire_replay"] {
+            assert!(crates.ours.contains(name) && !crates.simulation.contains(name), "{name}");
+        }
     }
 
     #[test]

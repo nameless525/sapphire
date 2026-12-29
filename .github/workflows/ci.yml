@@ -202,6 +202,9 @@ jobs:
         run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
+        with:
+          # `sapphire_symbols`' tests read what they link with its llvm-objdump.
+          llvm-tools: 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -212,6 +215,20 @@ jobs:
         env:
           SAPPHIRE_TEST_DIGEST_DIR: ${{ runner.temp }}/test-digests
         run: cargo test --workspace --locked --no-fail-fast
+      # The workspace's tests turn every feature a tool asks for on, Luau's compiler among them. A shipping game
+      # has none (M7 ED12), so its fights and conversations play here in a build without it. One leg is enough:
+      # the Replays job's runner has none either, on every architecture, and `check-layers` holds every target.
+      - name: Scripts in a build with no script compiler
+        if: runner.os == 'Linux'
+        env:
+          SAPPHIRE_NO_COMPILER: 1
+        run: cargo test --package game_combat --locked --test shipping_scripts
+      # The control for what `xtask package` holds a shipping game to, on each platform's own linker: the cooker
+      # has the compiler, so the check has to find it there. The tests above built it.
+      - name: The check for a script compiler finds one
+        run: >-
+          cargo --locked xtask --locked check-shipped
+          target/debug/sapphire_pipeline${{ runner.os == 'Windows' && '.exe' || '' }} --must-leak script-compiler
       # After a failed test too: a digest is written before it's held to its pinned value, and the comparison
       # below then says whether the platforms still agree.
       - name: Retain determinism checksums
@@ -361,6 +378,9 @@ jobs:
             !/tests/golden/*.png
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
+        with:
+          # `check-fused` reads the runner's code with its llvm-objdump.
+          llvm-tools: ${{ runner.os != 'Windows' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -371,6 +391,17 @@ jobs:
       - name: Check fixed steps under seeded ECS schedule shuffles
         if: runner.os == 'Linux'
         run: cargo test --locked --package sapphire_replay --features ci-shuffle --lib ci_schedule_shuffle
+      # The same runner linked as a package links the game, then every instruction in it read (M7 ED14). It draws
+      # nothing, so what fuses there is the simulation's, on every pull request. It has only what a replay runs: the
+      # rest of the simulation (body posing, for one) is held in the game's own image, as it's packaged. Once for each
+      # architecture, so not on Windows, whose game is read when it's packaged. A system `xtask/fused.toml` has no
+      # lists for fails here with its table printed, to make them from. The runner's fat LTO build goes outside
+      # `target/`, which is all of the checkout that rust-cache saves.
+      - name: Nothing fused in the simulation a replay runs but what's listed
+        if: runner.os != 'Windows'
+        run: >-
+          cargo --locked xtask --locked check-fused --runners
+          --target-dir "${{ runner.temp }}/shipping-runner"
       - name: Upload this architecture's checksums
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

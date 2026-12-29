@@ -36,6 +36,7 @@ A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Wav
 | `content/` | Source assets and documents (RON), each with a `.meta` sidecar; `third_party/` holds downloaded content with its provenance |
 | `bench/` | The benchmark's documents only (a district, prefabs, procedural texture specs, figure specs): `cargo xtask bench-content` generates and cooks them under `target/bench/`, never committed or shipped ([bench/README.md](bench/README.md)) |
 | `tests/` | `golden/` (scenes.ron and reference PNGs per backend), `replays/` (`.sreplay` files and per-architecture checksums), `saves/` (save fixtures) |
+| `third_party/` | crates.io packages with a change of ours, each with a `SOURCE.md` saying what and why |
 | `platform/` | Per-platform packaging: `android/` (Gradle), `ios/`, `macos/`, `windows/`, the icon, `identity.toml`, `patch.toml`, `steam.toml` |
 | `third_party/` | Third-party source the engine builds: `jolt/`, upstream's bytes with our patches beside them. Never edit it in place ([its README](third_party/jolt/README.md)) |
 | `docs/` | Spec, plans, runbooks, handoffs, ADRs, store checklists ([index](docs/README.md)) |
@@ -177,6 +178,7 @@ Then whatever the change itself must prove. [docs/development-iteration.md](docs
 | `scene.rs`, `content.rs` and `renderer.rs` stay under a ceiling of lines (`[lines]`), counted without their tests | `check-layers`; what a feature does goes in a module of its own |
 | The simulation's crates (`[simulation]`) never link SDL, wgpu, render, world, anim, input or platform, so replays run with no window or GPU | `check-layers`; each simulation crate carries the same `clippy.toml` |
 | Determinism in the simulation: no OS math, no `HashMap`/`RandomState`, `sapphire_math::det` for transcendentals, actors in ID order | the simulation crates' `clippy.toml` bans; replays on three OSes |
+| No fused multiply-add in the simulation's linked code but what `xtask/fused.toml` lists: AArch64 has one and x86-64's baseline doesn't. What to do when it's refused is in that file's header | `cargo xtask check-fused --runners` (Replays job, Linux and macOS); `cargo xtask package` for the game |
 | The OS clock is read only in `sapphire_time` and `sapphire_platform` (R2) | `clippy.toml` `disallowed-methods` on `Instant::now`, `SystemTime::now` |
 | `#[cfg(target_os)]` only in `sapphire_platform`, `sapphire_crash` and `sapphire_rhi`'s backend selection (R7) | Review ([conventions.md](docs/conventions.md)) |
 | The renderer sees only resolved plain values in `FramePacket` (R4) | `check-layers`: the renderer has no edge to gameplay, world or time of day |

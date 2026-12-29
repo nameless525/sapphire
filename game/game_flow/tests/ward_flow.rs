@@ -88,7 +88,7 @@ fn what_the_run_names_resolves_and_plays() {
         let cooked = DialogueDocument::from_ron(&text(path))
             .and_then(|document| {
                 document.cook(registry, |source| {
-                    sapphire_script::cook(source).map(drop).map_err(|error| error.to_string())
+                    sapphire_bytecode::cook(source).map(drop).map_err(|error| error.to_string())
                 })
             })
             .unwrap_or_else(|error| panic!("{path}: {error}"));

@@ -10,12 +10,14 @@ license.workspace = true
 [features]
 # The compiler, for what cooks a script and what compiles one live. Off, this crate reads bytes and links
 # no Luau, which is all the asset server asks of it.
-compile = ["dep:mlua"]
+compile = ["dep:mlua", "dep:mlua-sys"]
 
 [dependencies]
 # Cooked data derives `TypePath`, whose derive finds the crate by this name.
 bevy_reflect.workspace = true
 mlua = { workspace = true, optional = true }
+# The compiler itself, which `mlua` has only where this asks.
+mlua-sys = { workspace = true, features = ["luau-compiler"], optional = true }
 rkyv.workspace = true
 sapphire_reflect.workspace = true
 sapphire_serialize.workspace = true

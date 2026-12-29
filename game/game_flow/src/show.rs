@@ -2642,7 +2642,7 @@ mod tests {
             DialogueDocument::from_ron(include_str!("../../../content/dialogue/ward_guide.dialogue.ron"))
                 .unwrap();
         let guide = guide
-            .cook(&registry, |source| sapphire_script::cook(source).map(drop).map_err(|e| e.to_string()))
+            .cook(&registry, |source| sapphire_bytecode::cook(source).map(drop).map_err(|e| e.to_string()))
             .unwrap();
         let dir = std::env::temp_dir().join(format!("game_flow-guide-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -2991,7 +2991,7 @@ mod tests {
     fn conversation(text: &str) -> Arc<Dialogue> {
         let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
         let cooked = DialogueDocument::from_ron(text).unwrap().cook(&registry, |source| {
-            sapphire_script::cook(source).map(drop).map_err(|error| error.to_string())
+            sapphire_bytecode::cook(source).map(drop).map_err(|error| error.to_string())
         });
         Arc::new(cooked.unwrap())
     }

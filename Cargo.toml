@@ -88,7 +88,8 @@ members = [
     "xtask",
 ]
 # The M7 kit's prototypes: crates of their own, built by the kit's scripts and by nothing here.
-exclude = ["docs/m7"]
+# And crates.io packages changed here, each with its SOURCE.md.
+exclude = ["docs/m7", "third_party"]
 
 [workspace.package]
 version = "0.3.0"
@@ -185,7 +186,11 @@ anyhow = "1.0"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # Luau, with no JIT and its C++ built from source through `cc` (spec §5.24). `send` so a VM can sit in a
 # combat system, which bevy holds to `Send + Sync`.
-mlua = { version = "0.12", default-features = false, features = ["luau", "send"] }
+# Pinned, all three with Luau: bytecode baked by one version runs in no other, and `mlua-sys` is our copy
+# (`[patch.crates-io]` below).
+mlua = { version = "=0.12.2", default-features = false, features = ["luau", "send"] }
+# Named only for `luau-compiler`, by what compiles scripts: without it `mlua` has a VM and no compiler (M7 ED12).
+mlua-sys = { version = "=0.13.0", default-features = false, features = ["luau"] }
 slotmap = "1.1"
 libc = "0.2"
 # Mach's task calls and structs on macOS and iOS, which `libc` lacks: `sapphire_platform`'s process memory.
@@ -439,6 +444,10 @@ memchr = "2.8.3"
 # The line diff under `sapphire_document merge`'s line merge (M6 T7), for a document with no model or three sides
 # at different versions. Already in the lock through insta; no default features, since it needs no text helpers.
 similar = { version = "2.7.0", default-features = false }
+
+[patch.crates-io]
+# Its Luau compiler made optional, so a shipping game can leave it out (M7 ED12): third_party/mlua-sys/SOURCE.md.
+mlua-sys = { path = "third_party/mlua-sys" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -482,22 +482,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_second_prepare_records_both_crowds_again() {
-        use std::os::unix::fs::PermissionsExt as _;
         let folder = std::env::temp_dir().join(format!("xtask_crowd_refresh_{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let replays = folder.join("replays");
         let script = folder.join("record");
         for marker in ["first", "second"] {
-            fs::write(
+            crate::test_program::write_program(
                 &script,
-                format!(
+                &format!(
                     r#"#!/bin/sh
 test ! -e "$4/$2.sreplay" && echo {marker} > "$4/$2.sreplay"
 "#
                 ),
-            )
-            .unwrap();
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             prepare_replays(&replays, &folder.join("recording"), &script).unwrap();
             for crowd in CROWDS {
                 let replay = fs::read_to_string(replays.join(format!("{crowd}.sreplay"))).unwrap();

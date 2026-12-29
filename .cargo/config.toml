@@ -35,6 +35,17 @@ LUAU_CXXFLAGS = "-ffp-contract=off"
 # and after a crate's own flags: astcenc's `-ffp-contract=fast` loses too, so ASTC moved once on AArch64.
 CXXFLAGS_aarch64_apple_darwin = "-ffp-contract=off"
 CXXFLAGS_aarch64_unknown_linux_gnu = "-ffp-contract=off"
+# Nor does C, nor a phone's C++, so what an image does fuse was asked for by someone (M7 ED14): SDL alone had
+# 818 fused instructions on a Mac, which `cargo xtask check-fused` would have to take on trust. A Mac's C isn't here,
+# because libvorbis is C, and the committed sounds are held to the bytes it made fused. No package links libvorbis,
+# so a Mac's shipping build says it for itself (`link_env` in xtask/src/platforms/symbols.rs).
+CFLAGS_aarch64_unknown_linux_gnu = "-ffp-contract=off"
+CFLAGS_aarch64_apple_ios = "-ffp-contract=off"
+CXXFLAGS_aarch64_apple_ios = "-ffp-contract=off"
+CFLAGS_aarch64_apple_ios_sim = "-ffp-contract=off"
+CXXFLAGS_aarch64_apple_ios_sim = "-ffp-contract=off"
+CFLAGS_aarch64_linux_android = "-ffp-contract=off"
+CXXFLAGS_aarch64_linux_android = "-ffp-contract=off"
 
 # Windows gives a main thread a 1 MiB stack, and d3dcompiler_47, which wgpu compiles HLSL with on
 # D3D12, needs more than that on the anime character shader once the app's own frames are counted.

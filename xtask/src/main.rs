@@ -12,6 +12,7 @@
 //! machine and runs Exit test 2's lane (M4 P4), `bench-scale` runs the benches at scale (M5 Z1), and
 //! `phone-session` takes every reading M6 owes a phone on one device (M6 X3).
 
+mod baked;
 mod bench;
 mod bench_scale;
 mod check_wgsl;
@@ -33,8 +34,11 @@ mod playtest;
 mod release;
 mod replay;
 mod script_api;
+mod script_free;
 mod store_shots;
 mod test_parallel;
+#[cfg(all(test, unix))]
+mod test_program;
 #[cfg(test)]
 mod test_repo;
 mod version;
@@ -205,8 +209,18 @@ Commands:
       Read built artifacts (an executable, an .app or a package's folder, an APK or AAB, symbols),
       archives inside them included, and fail if one holds what no store build may: today the
       engine's own crash capture (crates, monitor, --crash, debug.sapphire.crash, the tombstone
-      importer, exit history). `package` checks what it makes this way. --must-leak is the
+      importer, exit history), Luau's compiler or a script's source (spec §5.24), and in a phone's build code made at run time, io_uring and a console's
+      SDK. `package` checks what it makes this way. --must-leak is the
       check's control: it passes only if every rule named refuses the artifacts.
+  check-fused <executable or library> --symbols <its .sym, dSYM, unstripped ELF or PDB>
+  check-fused --runners [--target-dir <dir>]
+      Read every instruction of a linked image, and fail if one that rounds a product and a sum once
+      isn't allowed by xtask/fused.toml: the simulation's by function, a library's by name. The whole
+      table is printed for a system whose lists nobody has made yet. Needs an llvm-objdump: Xcode's, or
+      `rustup component add llvm-tools`. `package` checks what it makes this way.
+      --runners links each replay runner as a package links the game, and checks those: they hold what a
+      replay runs of the simulation and nothing that draws, so nothing there passes as presentation's.
+      --target-dir has them built there.
   steampipe [--packages <dir>] [--all]
       Write Steam's depots as SteamPipe scripts in <dir>/steam/ (default target/package/) from the
       windows, linux and macos packages there, built from one commit: an app build, a depot build
@@ -548,11 +562,26 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
             let artifacts = args.files()?;
             let artifacts: Vec<_> = artifacts.iter().map(PathBuf::as_path).collect();
             match must_leak {
-                None => platforms::shipped::check(&artifacts),
+                None => platforms::shipped::check(&artifacts).map(drop),
                 Some(rules) => {
                     let rules: Vec<_> = rules.split(',').map(|rule| rule.trim().to_owned()).collect();
                     platforms::shipped::check_refused(&artifacts, &rules)
                 }
+            }
+        }
+        "check-fused" if args.flag("--runners") => {
+            let target_dir = args.value::<PathBuf>("--target-dir")?;
+            args.finish(false)?;
+            platforms::fused::check_runners(target_dir.as_deref())
+        }
+        "check-fused" => {
+            let symbols = args.required::<PathBuf>("--symbols")?;
+            match &args.files()?[..] {
+                [image] => {
+                    let again = format!("check-fused {} --symbols {}", image.display(), symbols.display());
+                    platforms::fused::check(image, &symbols, &again)
+                }
+                _ => bail!("check-fused takes one executable or library"),
             }
         }
         "steampipe" => {

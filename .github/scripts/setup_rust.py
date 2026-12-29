@@ -49,12 +49,17 @@ def setup(root: Path, env: dict[str, str]) -> None:
     lint = env.get("SAPPHIRE_RUST_LINT", "false")
     if lint not in ("true", "false"):
         raise ValueError("SAPPHIRE_RUST_LINT must be true or false")
+    llvm_tools = env.get("SAPPHIRE_RUST_LLVM_TOOLS", "false")
+    if llvm_tools not in ("true", "false"):
+        raise ValueError("SAPPHIRE_RUST_LLVM_TOOLS must be true or false")
 
     rust_env = dict(env, RUSTUP_TOOLCHAIN=channel)
     command = ["rustup", "toolchain", "install", channel, "--profile", "minimal"]
     if lint == "true":
         for component in manifest.get("components", []):
             command.extend(["--component", component])
+    if llvm_tools == "true":
+        command.extend(["--component", "llvm-tools"])
     for target in targets:
         command.extend(["--target", target])
     subprocess.run(command, env=rust_env, check=True)

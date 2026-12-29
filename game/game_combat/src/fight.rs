@@ -47,7 +47,7 @@ use sapphire_render::{
 use sapphire_rhi::GpuContext;
 use sapphire_sequencer::{FocusFollow, Origin, Playing, TimelinePlayer};
 use sapphire_stage::cutin::CutInShot;
-use sapphire_stage::ragdolls::{RagdollDriver, RagdollSlots};
+use sapphire_stage::ragdolls::{RagdollSlots, ragdoll_cap};
 use sapphire_time::{
     SUBTICKS_PER_TICK, ScaleHandle, ScaleSource, ScaledClock, Stopwatch, TICK_HZ, TimeScale,
 };
@@ -690,10 +690,12 @@ impl FightShow {
     /// fighter on a kind's set as that kind (M3 B3b). Kinds that draw with the same assets share them: a mesh
     /// or a clip is uploaded once. Call it with a fight's kinds once the arena stands
     /// ([`Self::spawn_arena`]) and its fighters play ([`Self::play_fighters`]), before the fight's first
-    /// step, so a warrior of every kind comes on with nothing to load. Nothing without the arena.
+    /// step, so a warrior of every kind comes on with nothing to load. Each gets as many falls as `tier` holds
+    /// ragdolls. Nothing without the arena.
     pub fn load_kinds(
         &mut self,
         kinds: &[KindOfEnemy],
+        tier: TierId,
         content: &mut Content,
         renderer: &mut Renderer,
         gpu: &GpuContext,
@@ -701,6 +703,8 @@ impl FightShow {
         if self.arena.is_none() {
             return Ok(());
         }
+        let ground = self.arena.as_ref().map(|arena| arena.ground());
+        self.falls.hold(ragdoll_cap(tier) as usize, ground.as_ref());
         if self.assets.kinds.is_empty() || self.stocks.len() != self.assets.kinds.len() {
             return Err(AppInitError::msg("the warrior stands before any other kind of enemy can"));
         }
@@ -732,17 +736,28 @@ impl FightShow {
     /// any it had, which give their slots back to `slots`. A kind that can't fall (a reload included) has
     /// none, so it plays its authored defeat and never lends a fall made for other joints.
     fn stock_falls(&mut self, place: usize, content: &Content, slots: Option<&mut RagdollSlots>) {
-        let drivers = self.make_falls(place, content).unwrap_or_else(|error| {
-            if self.fighters_posed {
-                tracing::warn!(target: LOG_TARGET, %error, "a kind of enemy plays its defeat and doesn't fall");
-            }
-            Vec::new()
-        });
-        self.falls.stock(place, drivers, slots);
+        let made = match self.falls_mold(place, content) {
+            Ok(mold) => self.falls.stock(place, mold, slots),
+            Err(error) => self.falls.stock(place, None, slots).and(Err(error)),
+        };
+        if let Err(error) = made
+            && self.fighters_posed
+        {
+            let what = if self.falls.has_kind(place) {
+                falls::FEWER_FALLS
+            } else {
+                "a kind of enemy plays its defeat and doesn't fall"
+            };
+            tracing::warn!(target: LOG_TARGET, %error, "{what}");
+        }
     }
 
-    /// The falls of the kind at `place`, or why it has none.
-    fn make_falls(&self, place: usize, content: &Content) -> Result<Vec<RagdollDriver>, String> {
+    /// What the falls of the kind at `place` are made from and their ground, or why it has none.
+    fn falls_mold(
+        &self,
+        place: usize,
+        content: &Content,
+    ) -> Result<Option<(falls::Mold, Arc<PhysicsWorld>)>, String> {
         let ground = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground());
         let ground = ground.ok_or("its fighters don't play graphs")?;
         let kind = self.kind_assets(place).map_err(|error| error.to_string())?;
@@ -753,7 +768,8 @@ impl FightShow {
         };
         let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
         let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
-        enemy::falls(skin, skeleton, cooked, &ground, falls::PER_KIND)
+        enemy::falls(skin, skeleton, cooked)
+            .map(|made| made.map(|(profile, pose)| (falls::Mold { profile, pose }, ground)))
             .map_err(|error| format!("enemy {}: {error}", kind.id))
     }
 
@@ -2732,6 +2748,8 @@ impl SceneShow for FightShow {
         if let Some(cues) = &mut self.cues {
             cues.set_budget(vfx::budget(tier));
         }
+        let ground = self.arena.as_ref().map(|arena| arena.ground());
+        self.falls.hold(ragdoll_cap(tier) as usize, ground.as_ref());
         // The zones a trip brings stream as the new tier's do, its proxies where it draws them (M6 Z3; they kept the
         // old tier's way).
         self.set_zone_streaming(streaming);
@@ -3452,7 +3470,7 @@ impl Fight {
                     .map_err(AppInitError::msg)?;
                 let enemy = show.enemy_driver(content, world)?;
                 show.play_fighters(scene, player.with_ik(solver), enemy);
-                show.load_kinds(&stand.plan.kinds, content, renderer, gpu)?;
+                show.load_kinds(&stand.plan.kinds, tier, content, renderer, gpu)?;
                 scene.set_motion_tier(tier);
 
                 let look = content.playable(kind).cloned().ok_or_else(|| AppInitError::msg(NO_KIND))?;
@@ -3515,13 +3533,14 @@ impl Fight {
     /// caller that stood the arena and its fighters itself, once it has [`Self::combat`]. Nothing without one.
     pub fn load_kinds(
         &mut self,
+        tier: TierId,
         content: &mut Content,
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
         let Some(combat) = &self.combat else { return Ok(()) };
         let kinds = combat.kinds_of_enemy().map_err(AppInitError::msg)?;
-        self.show.load_kinds(&kinds, content, renderer, gpu)
+        self.show.load_kinds(&kinds, tier, content, renderer, gpu)
     }
 
     /// Stands `combat`, prepared, on what's stood, in place of the run that's there, which ends, writing its

@@ -1048,6 +1048,11 @@ mod tests {
             ("/rustc/ab12/library\\core\\src\\num\\f32.rs", Some("core")),
             ("/ndk/toolchains/llvm/include/math.h", Some("ndk")),
             ("/sapphire/target/shipping/build/sdl3-sys-9b6464e3695cf032/out/build/a.c", Some("sdl3-sys")),
+            // Jolt, from the patched copy its crate builds.
+            (
+                "/sapphire/target/shipping/build/sapphire_jolt_sys-9b6464e3695cf032/out/jolt/Jolt/Math/Quat.inl",
+                Some("sapphire_jolt_sys"),
+            ),
             ("/Applications/Xcode.app/a/NSGeometry.h", None),
         ] {
             assert_eq!(crate_of_file(path).as_deref(), krate, "{path}");

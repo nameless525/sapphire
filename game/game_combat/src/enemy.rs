@@ -30,7 +30,7 @@
 use std::sync::Arc;
 
 use sapphire_anim::ragdoll::ArchivedCookedRagdoll;
-use sapphire_anim::{ArchivedSkeleton, CharacterPose, GraphBinding, GraphPlayer, IkRig};
+use sapphire_anim::{ArchivedSkeleton, CharacterPose, GraphBinding, GraphPlayer, IkRig, RagdollProfile};
 use sapphire_anim::{BodyTuning, CharacterMotion};
 use sapphire_assets::AssetId;
 use sapphire_assets::CpuResident;
@@ -47,7 +47,6 @@ use sapphire_stage::anim_graph::GraphDriver;
 use sapphire_stage::ik::{IkControls, IkDriver};
 use sapphire_stage::lookdev::{FigureJoints, FigureShape};
 use sapphire_stage::pose::{self, RigJoints};
-use sapphire_stage::ragdolls::RagdollDriver;
 use sapphire_stage::scene::Figure;
 
 /// The warrior as a kind of enemy, by its sidecar's ID (`content/combat/enemy/warrior.enemy.ron.meta`):
@@ -322,25 +321,20 @@ pub(crate) fn driver(
     Ok(GraphDriver::new(GraphPlayer::new(binding, pose, GRAPH_SEED), figure).with_ik(ik))
 }
 
-/// `count` ragdolls of a kind of enemy posed on `skin` and `skeleton`, gathering their ground from `ground`
-/// (M6 A11): one profile, `cooked` for that skeleton (M6 A13, from its mesh's sidecar's humanoid map, the
-/// same bones its IK and its simulated body read, and its override document) and read through
-/// [`sapphire_stage::ragdolls::cooked_profile`], so each costs its solver's room and nothing more. None for
-/// the cook's none (a profile with no bodies, whose why the cook warned of): the kind plays its authored defeat.
+/// What the ragdolls of a kind of enemy posed on `skin` and `skeleton` are made from (M6 A11): a pose, and one
+/// profile, `cooked` for that skeleton (M6 A13, from its mesh's sidecar's humanoid map, the same bones its IK and its
+/// simulated body read, and its override document) and read through [`sapphire_stage::ragdolls::cooked_profile`],
+/// so each costs its solver's room and nothing more. None for the cook's none (a profile with no bodies, whose why the cook warned of): the kind plays its authored defeat.
 pub(crate) fn falls(
     skin: &Skin,
     skeleton: &ArchivedSkeleton,
     cooked: &ArchivedCookedRagdoll,
-    ground: &Arc<PhysicsWorld>,
-    count: usize,
-) -> Result<Vec<RagdollDriver>, String> {
+) -> Result<Option<(RagdollProfile, CharacterPose)>, String> {
     check_counts(skin, skeleton)?;
     let joints = rig_joints(skeleton)?;
     let pose = CharacterPose::new(skeleton, &skin.binds, joints.constraints(), Vec::new());
-    let Some(profile) = sapphire_stage::ragdolls::cooked_profile(cooked, &pose)? else {
-        return Ok(Vec::new());
-    };
-    (0..count).map(|_| RagdollDriver::new(&profile, &pose, Arc::clone(ground))).collect()
+    let profile = sapphire_stage::ragdolls::cooked_profile(cooked, &pose)?;
+    Ok(profile.map(|profile| (profile, pose)))
 }
 
 /// Fails if `skin` wasn't cooked for `skeleton`, as for a moment when a new version of one lands before
@@ -547,10 +541,9 @@ mod tests {
         let bytes = sapphire_anim::Skeleton::new(&rig()).to_cooked().expect("cooked");
         let skeleton = sapphire_anim::Skeleton::read(&bytes).expect("a valid skeleton");
         let skin = skin_over(skeleton.len());
-        let ground = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
         let none = CookedRagdoll::default().to_cooked().expect("cooks");
         let none = CookedRagdoll::read(&none).expect("the cook's none reads");
-        assert!(falls(&skin, skeleton, none, &ground, 2).expect("not an error").is_empty());
+        assert!(falls(&skin, skeleton, none).expect("not an error").is_none());
         let body = CookedBody {
             joint: u16::MAX,
             shape: CookedShape::Capsule { half_height: 0.1, radius: 0.05 },
@@ -560,7 +553,7 @@ mod tests {
         };
         let damaged = CookedRagdoll { bodies: vec![body], joints: Vec::new() }.to_cooked().expect("cooks");
         let damaged = CookedRagdoll::read(&damaged).expect("sound by itself");
-        assert!(falls(&skin, skeleton, damaged, &ground, 2).is_err(), "a body past the skeleton's joints");
+        assert!(falls(&skin, skeleton, damaged).is_err(), "a body past the skeleton's joints");
     }
 
     /// A new version of the mesh or the skeleton can land before the other.

@@ -15,7 +15,7 @@ use sapphire_zone::{CookedAtmosphere, CookedWaterSurface, Zone, ZoneDocument, Zo
 /// Each shipped zone's stem and its digest.
 const SHIPPED: [(&str, u64); 8] = [
     ("editor_zone", 0x5292_74c3_7411_9c4b),
-    ("lantern_ward", 0xefea_6520_9028_3267),
+    ("lantern_ward", 0xf214_a8d9_efaa_1295),
     ("proving_ground", 0xe0b8_b6b1_e8a0_5dcc),
     ("proving_hub", 0xdeb2_2d8a_6645_871a),
     ("square", 0x6aa4_6f3d_757e_3880),

@@ -46,8 +46,12 @@ sapphire_reflect = { kind = "runtime", layer = 2 }
 sapphire_rhi = { kind = "runtime", layer = 2 }
 sapphire_serialize = { kind = "runtime", layer = 2 }
 # Static collision as plain data: groups, the document and the cooked format, beneath the physics
-# crate and the asset server, so the cooker can read and check them without linking parry (M2 D3).
+# crate and the asset server, so the cooker can read and check them without linking a collision library (M2 D3).
 sapphire_colliders = { kind = "runtime", layer = 2 }
+# Contacts between posed characters, props and the world as plain data and rules (M7 I3): the active set, its
+# weight ramps and the group's clock. A crate of its own so that animation, physics and the stage share the
+# types with no edge between them, and `sapphire_assets` doesn't grow. In [simulation] because physics is.
+sapphire_contact = { kind = "runtime", layer = 2 }
 # Zones as plain data: the document and the cooked format, which the cooker writes and the simulation
 # and the world read (M3 W1): no renderer, world or physics, so all three can link it.
 sapphire_zone = { kind = "runtime", layer = 2 }
@@ -74,6 +78,9 @@ sapphire_dialogue = { kind = "runtime", layer = 2 }
 # which can't link `sapphire_script`'s gameplay and physics (M3 L2). `compile`: the compiler, for what
 # cooks a script, so the asset server's tree holds no Luau.
 sapphire_bytecode = { kind = "runtime", layer = 2, features = ["compile"] }
+# Jolt Physics' C++, built from third_party/jolt, and its raw bindings (ADR 0005). Beneath the physics crate,
+# which alone may use it: see [private].
+sapphire_jolt_sys = { kind = "runtime", layer = 2 }
 # L3 subsystems.
 # Paths in the fixed step (M3 P0): point location, a search on a preallocated pool and a funnel over
 # `sapphire_navmesh`'s format. Beside physics, reaching no renderer, world or platform.
@@ -103,6 +110,9 @@ sapphire_ui = { kind = "runtime", layer = 3 }
 # data shouldn't reach what only draws a HUD, and because a tool may read fonts through it.
 sapphire_text = { kind = "runtime", layer = 3 }
 # L4 framework.
+# Ragdolls on the physics crate's solver (spec §5.13). Above animation rather than in it: the cooker links that crate
+# for its profiles and may not reach physics. Presentation only.
+sapphire_ragdoll = { kind = "runtime", layer = 4 }
 sapphire_world = { kind = "runtime", layer = 4 }
 sapphire_simulation = { kind = "runtime", layer = 4 }
 sapphire_gameplay = { kind = "runtime", layer = 4 }
@@ -295,7 +305,7 @@ edges = [
 # `runners` are the tools that run those crates in a job of their own: the same tree rule, with no
 # clippy.toml, since they read files and print, and no result goes through them.
 [simulation]
-crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_pose_formats", "sapphire_scenario", "sapphire_script", "sapphire_simulation", "sapphire_timeline", "sapphire_zone"]
+crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_contact", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_pose_formats", "sapphire_scenario", "sapphire_script", "sapphire_simulation", "sapphire_timeline", "sapphire_zone"]
 runners = ["sapphire_replay"]
 forbidden = [
     # cpal, kira and sapphire_audio, the mixer and its backends: a run's checksums can't depend on its sound (M6 U16).
@@ -306,6 +316,7 @@ forbidden = [
     "sapphire_audio",
     "sapphire_input",
     "sapphire_platform",
+    "sapphire_ragdoll",
     "sapphire_render",
     "sapphire_rhi",
     "sapphire_vfx",
@@ -326,7 +337,12 @@ forbidden = [
 # every workspace ban too, since it replaces the workspace's file (M4 C3).
 [cooker]
 crates = ["sapphire_pipeline"]
-forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_physics", "sapphire_render", "sapphire_world"]
+forbidden = ["cpal", "kira", "parry3d", "rapier3d", "sapphire_jolt_sys", "sapphire_physics", "sapphire_ragdoll", "sapphire_render", "sapphire_world"]
+
+# Crates only the ones named may depend on, in any way: normal, optional, build or dev. Jolt's bindings are
+# `unsafe` functions over raw handles, and `sapphire_physics` is what makes them safe (ADR 0005).
+[private]
+sapphire_jolt_sys = ["sapphire_physics"]
 
 # Third-party crates that must never reach a runtime, app or dev-only crate's dependency
 # tree.

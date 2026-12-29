@@ -1,5 +1,5 @@
-//! Knees, the joints that bend one way: which way that is, and what a [retarget](super::retarget) makes
-//! of one the source straightens.
+//! Knees and elbows, the joints that bend one way: which way that is, and what a
+//! [retarget](super::retarget) makes of one the source straightens.
 //!
 //! # Forward
 //!
@@ -7,12 +7,16 @@
 //! turns, which follows a splayed leg and a hip turned out. A shin turned about that line to bring the
 //! knee ahead of the line from hip to ankle is bent forward, by a positive angle (`Bend`).
 //!
-//! # A leg the source straightens comes out straight
+//! An elbow's is signed by its upper arm the same way: at rest, arms out and palms down, it bends the
+//! hand toward the body's front (+Z), and the upper arm carries that. What follows says knee, thigh, shin
+//! and ankle, and holds for the elbow, the upper arm, the forearm and the wrist.
+//!
+//! # A limb the source straightens comes out straight
 //!
 //! A retarget carries each bone's turn from rest, so a knee the source bends by `s` comes out bent by
 //! `s - d`, where `d` is how much more the source's rests bent than the target's. KayKit's rig rests
 //! with its knees 5 to 10° more bent than its targets do, so a leg it straightens lands that far past
-//! straight. So a knee is bent, on each tick, by
+//! straight, and its elbows 6° more. So a knee is bent, on each tick, by
 //!
 //! ```text
 //! s - d                    for s >= j, or a d under 0.3°: as the turns carry it, to the bit
@@ -28,7 +32,8 @@
 //! The curve meets the line in value and in slope, is straight where the source is, and never turns
 //! faster than the source does, so a leg that swings through straight doesn't bounce there. The less a
 //! target rests bent the less room it has: on one that rests straight, `j` is `d`, there is no curve, and
-//! the limb stops at straight and leaves it at the source's full pace.
+//! the limb stops at straight and leaves it at the source's full pace. Every shipped elbow but the
+//! warrior's does.
 //!
 //! **A [gain](super::retarget::RetargetSettings::gain) `g` on the shin** leaves `g` of its own motion, so the
 //! turns bend the knee by `r + g (s - q)`, for rests `q` on the source and `r` on the target. That's the line
@@ -60,16 +65,17 @@ use super::retarget::{Rig, rest_rotations};
 
 /// How far past straight a limb may rest and still count as straight, and how much more bent than the
 /// target's the source's may rest and still count as the same, in radians (0.3°): what a modeled rest
-/// strays by.
+/// strays by. The character's left elbow rests 0.1° back.
 const RESTS_STRAIGHT: f32 = 0.005;
 
-/// A leg's joints, and the line its knee bends about.
+/// A leg's or an arm's joints, and the line its hinge bends about.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Limb {
     pub upper: usize,
     pub lower: usize,
     pub end: usize,
-    /// From the right hip to the left at rest, in the upper bone's frame.
+    /// The line it bends about at rest, in the upper bone's frame: from the right hip to the left for a leg,
+    /// and what plays that part for an arm.
     pub left: Vec3,
     /// How far it's bent at rest ([`Bend::angle`]).
     pub rest: f32,
@@ -88,6 +94,24 @@ impl Limb {
         let across = rest[left_hip].translation - rest[right_hip].translation;
         let left = det::quat_rotate(det::quat_conjugate(rest_rotations(skeleton)[upper]), across);
         Self::resting([upper, joint(lower)?, joint(foot)?], left, skeleton)
+    }
+
+    /// `hand`'s arm on `rig`, if the map names all of it as a chain.
+    pub fn arm(rig: Rig<'_>, hand: HumanBone) -> Option<Self> {
+        use HumanBone::{LeftHand, LeftLowerArm, LeftUpperArm, RightLowerArm, RightUpperArm};
+        let (upper, lower) =
+            if hand == LeftHand { (LeftUpperArm, LeftLowerArm) } else { (RightUpperArm, RightLowerArm) };
+        let joint = |bone| rig.map.joint(bone).map(usize::from);
+        let (upper, lower, end) = (joint(upper)?, joint(lower)?, joint(hand)?);
+        let skeleton = rig.skeleton;
+        let rest = rest_model(skeleton);
+        let along = (rest[lower].translation - rest[upper].translation).try_normalize()?;
+        // About this line, a forearm turns its hand to the front.
+        let left = det::quat_rotate(
+            det::quat_conjugate(rest_rotations(skeleton)[upper]),
+            along.cross(Vec3::Z).try_normalize()?,
+        );
+        Self::resting([upper, lower, end], left, skeleton)
     }
 
     /// The limb of `joints`, if they're a chain and its bones have lengths.
@@ -140,7 +164,7 @@ pub(super) struct Bend {
 
 impl Bend {
     /// The bend of a leg at `hip`, `knee` and `ankle`, `left` pointing to the body's left as the thigh
-    /// carries it. `None` for a leg with no length.
+    /// carries it, or of an arm with its own ([`Limb::left`]). `None` for a limb with no length.
     pub fn of(hip: Vec3, knee: Vec3, ankle: Vec3, left: Vec3) -> Option<Self> {
         let (to_hip, to_ankle) = (hip - knee, ankle - knee);
         let along = to_hip.try_normalize()?;
@@ -193,7 +217,7 @@ pub fn left_alone(source: Rig<'_>, target: Rig<'_>) -> Vec<HingeReport> {
 /// What a retarget did to one hinge over a clip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HingeReport {
-    /// The bone below the hinge: a lower leg.
+    /// The bone below the hinge: a lower leg or a lower arm.
     pub bone: HumanBone,
     pub outcome: HingeOutcome,
 }
@@ -255,10 +279,19 @@ impl Hinge {
         target: Rig<'_>,
         gains: &BTreeMap<HumanBone, f32>,
     ) -> (Vec<Self>, Vec<HingeReport>) {
-        use HumanBone::{LeftFoot, LeftLowerLeg, RightFoot, RightLowerLeg};
+        use HumanBone::{
+            LeftFoot, LeftHand, LeftLowerArm, LeftLowerLeg, RightFoot, RightHand, RightLowerArm,
+            RightLowerLeg,
+        };
         let (mut hinges, mut left_alone) = (Vec::new(), Vec::new());
-        for (bone, end) in [(LeftLowerLeg, LeftFoot), (RightLowerLeg, RightFoot)] {
-            let (Some(from), Some(to)) = (Limb::leg(source, end), Limb::leg(target, end)) else { continue };
+        let limbs = [
+            (LeftLowerLeg, LeftFoot, Limb::leg as fn(Rig<'_>, HumanBone) -> Option<Limb>),
+            (RightLowerLeg, RightFoot, Limb::leg),
+            (LeftLowerArm, LeftHand, Limb::arm),
+            (RightLowerArm, RightHand, Limb::arm),
+        ];
+        for (bone, end, limb) in limbs {
+            let (Some(from), Some(to)) = (limb(source, end), limb(target, end)) else { continue };
             if from.rests_backward() || to.rests_backward() {
                 let back = -det::min(from.rest, to.rest);
                 left_alone.push(HingeReport { bone, outcome: HingeOutcome::RestsBackward(back) });

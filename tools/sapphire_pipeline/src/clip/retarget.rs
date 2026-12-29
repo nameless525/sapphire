@@ -86,8 +86,8 @@
 //!
 //! # Hinges
 //!
-//! Rigs rest with their knees bent by different amounts, so a leg one straightens would come out past
-//! straight on another. After the turns and before grounding, [`hinge`](super::hinge) keeps each knee
+//! Rigs rest with their knees and elbows bent by different amounts, so a limb one straightens would come
+//! out past straight on another. After the turns and before grounding, [`hinge`](super::hinge) keeps each
 //! from it, and [`retarget_reporting`] says where it did.
 //!
 //! # Grounding
@@ -130,7 +130,8 @@ use crate::keypose::Turn;
 /// 4: planted feet hold still on the target ([`foot_lock`](super::foot_lock), M6 A4).
 /// 8: a leg the source straightens comes out straight ([`hinge`](super::hinge)), and folds forward as a
 /// foot is held (5 to 7 were tried and never shipped).
-pub const COOKER: Stage = Stage { name: "sclip retarget", version: (8 << 16) | super::COOKER.version };
+/// 9: and so does an arm.
+pub const COOKER: Stage = Stage { name: "sclip retarget", version: (9 << 16) | super::COOKER.version };
 
 /// One entry of a sidecar's `retarget`: which clips of the source to carry onto which rig.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

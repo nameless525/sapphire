@@ -735,8 +735,9 @@ const WALK_TABLE: &str = "7abc23b73f5990b8d5c46fcbae6cf4439b54f00a9346573e639b1b
 const WALK_CLIP: &str = "0d2873cceda99aca72becdbfc301e1538b9b74e9b6d8b7a44793321258e05dd5";
 const CHOP_TABLE: &str = "449b7007c239126f4bd57a8dd2805e151830d950a646874cdfd7d8fb03d78655";
 const CHOP_CLIP: &str = "299be02fa1cd68e0369439930c591fb56e7fb826d5db8d21712020450f0b9246";
-const MIRRORED_TABLE: &str = "55f852a02384ea16f83aae2c17ee2954eb8c3212d47067b4bef34ec1db028566";
-const MIRRORED_CLIP: &str = "4f815c2e0a5e6b9ec9a3826a57a4b3629bfad14ff2c0d0e4d1224c66bd9be3f6";
+// Elbows the source straightens moved the side dodge's (`hinge`).
+const MIRRORED_TABLE: &str = "38fd31d8baf61030cc17ee0a908259a1d4363a1813a3087b9f60fa23618218a2";
+const MIRRORED_CLIP: &str = "4e85ef571dd658f80de8500df9c03b01f5c5dfbe44b9d4e01549b0eaad2bcbf0";
 const FBX_TABLE: &str = "6bc755c9e99648c1f2c8af5bf770f6fc5d58ac1edcbd28fc49b0e1de7d2d5375";
 const FBX_CLIP: &str = "2b7a2c07ac55b52f0d68fcc01f86f6ea1ec17558295d08e017a0af6cae638ea8";
 

@@ -274,6 +274,80 @@ fn a_leg_that_rests_bent_backward_is_left_alone_and_said_so() {
     }
 }
 
+/// Two arms held out along X, each elbow resting `degrees` toward the front.
+fn arms(degrees: f32) -> (Skeleton, HumanMap) {
+    use HumanBone::*;
+    let mut joints = vec![(None, Vec3::Y)];
+    for side in [1.0f32, -1.0] {
+        let fore = Quat::from_rotation_y(-side * degrees.to_radians()) * Vec3::new(side * 0.25, 0.0, 0.0);
+        let first = joints.len() as u16;
+        joints.push((Some(0u16), Vec3::new(side * 0.15, 0.4, 0.0)));
+        joints.push((Some(first), Vec3::new(side * 0.3, 0.0, 0.0)));
+        joints.push((Some(first + 1), fore));
+    }
+    let joints: Vec<Joint> = joints
+        .into_iter()
+        .enumerate()
+        .map(|(index, (parent, offset))| Joint {
+            name: format!("joint{index}"),
+            parent,
+            rest: JointTransform { translation: offset.to_array(), ..JointTransform::IDENTITY },
+        })
+        .collect();
+    let map = HumanMap::from_joints(
+        [
+            (Hips, 0),
+            (LeftUpperArm, 1),
+            (LeftLowerArm, 2),
+            (LeftHand, 3),
+            (RightUpperArm, 4),
+            (RightLowerArm, 5),
+            (RightHand, 6),
+        ]
+        .into(),
+    );
+    (Skeleton::new(&joints), map)
+}
+
+/// An elbow bends the hand to the front on both sides, however the upper arm has turned, and is kept
+/// from bending past straight as a knee is, its hand on its line from the shoulder.
+#[test]
+fn an_elbow_keeps_the_rule_on_both_sides() {
+    let ((from, from_map), (to, to_map)) = (arms(6.0), arms(0.0));
+    let (source, target) = (Rig { skeleton: &from, map: &from_map }, Rig { skeleton: &to, map: &to_map });
+    for (hand, side) in [(HumanBone::LeftHand, 1.0f32), (HumanBone::RightHand, -1.0)] {
+        let limb = Limb::arm(source, hand).unwrap();
+        let shoulder = Quat::from_rotation_z(-side * 1.2) * Quat::from_rotation_x(0.8);
+        // From 40° bent to straight and back.
+        let elbow = (0..=40)
+            .map(|tick| Quat::from_rotation_y(-side * ((tick as f32 - 20.0).abs() * 2.0 - 6.0).to_radians()));
+        let clip = SampledClip {
+            rate: 60,
+            ticks: 40,
+            rotations: vec![(limb.upper as u16, vec![shoulder; 41]), (limb.lower as u16, elbow.collect())],
+            ..SampledClip::default()
+        };
+        let options = RetargetOptions { scale: Some(1.0), ground: false, ..RetargetOptions::default() };
+        let (out, reports) = retarget_reporting(&clip, source, target, &options).unwrap();
+        let bend = |clip: &SampledClip, rig: Rig<'_>, tick: usize| {
+            let limb = Limb::arm(rig, hand).unwrap();
+            let positions = Positions::of(clip, rig.skeleton);
+            let turns = clip.rotations.iter().find(|(joint, _)| usize::from(*joint) == limb.upper).unwrap();
+            limb.bend(|joint| positions.at(tick, joint), turns.1[tick]).unwrap().angle().to_degrees()
+        };
+        for tick in 0..=40 {
+            let (from, to) = (bend(&clip, source, tick), bend(&out, target, tick));
+            assert!((from - (tick as f32 - 20.0).abs() * 2.0).abs() < 0.05, "{hand:?}, {tick}: {from}");
+            assert!((to - ruled(from, [6.0, 0.0])).abs() < 0.05, "{hand:?}, {tick}: {from} to {to}");
+        }
+        let [HingeReport { outcome: HingeOutcome::Mended { ticks, most, at }, .. }] = reports[..] else {
+            panic!("{reports:?}")
+        };
+        assert_eq!((ticks, at), (5, 20));
+        assert!((most.to_degrees() - 6.0).abs() < 0.01, "{most}");
+    }
+}
+
 /// Rests a tenth of a degree apart are a modeler's rounding, no reason to turn a limb.
 #[test]
 fn rests_that_all_but_agree_leave_the_turns_alone() {

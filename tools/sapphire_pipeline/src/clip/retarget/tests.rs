@@ -1014,7 +1014,7 @@ const STRAY: f32 = 0.25;
 
 /// A rest-relative turn holds the angle between a bone on the two rigs at what it is at rest,
 /// whatever the clip does. So this holds every clip the sidecars retarget, at every tick, to the
-/// rests' difference, and a limb's to what [`hinge`] keeps its knee by: a bone that strayed past
+/// rests' difference, and a limb's to what [`hinge`] keeps its knee or elbow by: a bone that strayed past
 /// it would mean a channel the method drops.
 #[test]
 fn mapped_bones_point_where_the_sources_do_within_what_their_rests_differ_by() {
@@ -1041,6 +1041,8 @@ fn mapped_bones_point_where_the_sources_do_within_what_their_rests_differ_by() {
                         let kept = match upper {
                             LeftUpperLeg | LeftLowerLeg => kept(0),
                             RightUpperLeg | RightLowerLeg => kept(1),
+                            LeftUpperArm | LeftLowerArm => kept(2),
+                            RightUpperArm | RightLowerArm => kept(3),
                             _ => 0.0,
                         };
                         let angle = |a: Vec3, b: Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
@@ -1739,18 +1741,21 @@ fn every_shipped_retarget_holds_its_planted_feet() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// How far past straight a shipped retarget may bend a knee once cooked, in degrees.
+/// How far past straight a shipped retarget may bend a knee or an elbow once cooked, in degrees.
 const PAST_STRAIGHT: f32 = 1.0;
 
 /// The limbs with a hinge: its name, and the bones above it, below it and at the end.
-const LIMBS: [(&str, [HumanBone; 3]); 2] = [
+const LIMBS: [(&str, [HumanBone; 3]); 4] = [
     ("left knee", [LeftUpperLeg, LeftLowerLeg, LeftFoot]),
     ("right knee", [RightUpperLeg, RightLowerLeg, RightFoot]),
+    ("left elbow", [LeftUpperArm, LeftLowerArm, LeftHand]),
+    ("right elbow", [RightUpperArm, RightLowerArm, RightHand]),
 ];
 
-/// The bend of each of [`LIMBS`]' hinges in a pose of `rig`, in degrees: forward is positive, about the
-/// line across the hips at rest as the thigh carries it. `model` is each joint's place and turn.
-fn hinge_bends(rig: Rig<'_>, model: impl Fn(u16) -> (Vec3, Quat)) -> [f32; 2] {
+/// The bend of each of [`LIMBS`]' hinges in a pose of `rig`, in degrees: forward is positive. A knee's is
+/// about the line across the hips at rest as the thigh carries it; an elbow's brings the hand to the front
+/// of the rest, as the upper arm carries it. `model` is each joint's place and turn.
+fn hinge_bends(rig: Rig<'_>, model: impl Fn(u16) -> (Vec3, Quat)) -> [f32; 4] {
     let rest = pose(&still(0), rig.skeleton, 0);
     let across = position(&rest, rig.map, LeftUpperLeg) - position(&rest, rig.map, RightUpperLeg);
     let turns = rotations(&still(0), rig.skeleton, 0);
@@ -1758,39 +1763,42 @@ fn hinge_bends(rig: Rig<'_>, model: impl Fn(u16) -> (Vec3, Quat)) -> [f32; 2] {
         let joint = |bone| rig.map.joint(bone).unwrap();
         let ((root, turn), (hinge, _), (tip, _)) =
             (model(joint(upper)), model(joint(lower)), model(joint(end)));
-        let about = turn * turns[usize::from(joint(upper))].inverse() * across;
+        let arm = matches!(upper, LeftUpperArm | RightUpperArm);
+        let about = if arm { along(&rest, rig.map, upper, lower).cross(Vec3::Z) } else { across };
+        let about = turn * turns[usize::from(joint(upper))].inverse() * about;
         let (above, below) = ((hinge - root).normalize(), (tip - hinge).normalize());
+        // A shin folds back and a forearm to the front: both are a turn against this line.
         let forward = about.reject_from(above).normalize();
         above.cross(below).dot(forward).atan2(above.dot(below)).to_degrees()
     })
 }
 
 /// [`hinge_bends`] of `sampled` at `tick`.
-fn posed_bends(sampled: &SampledClip, rig: Rig<'_>, tick: usize) -> [f32; 2] {
+fn posed_bends(sampled: &SampledClip, rig: Rig<'_>, tick: usize) -> [f32; 4] {
     let (model, turns) = (pose(sampled, rig.skeleton, tick), rotations(sampled, rig.skeleton, tick));
     hinge_bends(rig, |joint| (at(&model, joint), turns[usize::from(joint)]))
 }
 
 /// The least each hinge of `sampled` bends, and at which tick.
-fn least_bends(sampled: &SampledClip, rig: Rig<'_>) -> [(f32, usize); 2] {
+fn least_bends(sampled: &SampledClip, rig: Rig<'_>) -> [(f32, usize); 4] {
     least_of((0..=usize::from(sampled.ticks)).map(|tick| posed_bends(sampled, rig, tick)))
 }
 
 /// How far each hinge of `sampled` moves about its limb's root in each tick, as a share of the bone
 /// between them.
-fn hinge_steps(sampled: &SampledClip, rig: Rig<'_>) -> Vec<[f32; 2]> {
-    let uppers: Vec<[Vec3; 2]> = (0..=usize::from(sampled.ticks))
+fn hinge_steps(sampled: &SampledClip, rig: Rig<'_>) -> Vec<[f32; 4]> {
+    let uppers: Vec<[Vec3; 4]> = (0..=usize::from(sampled.ticks))
         .map(|tick| {
             let model = pose(sampled, rig.skeleton, tick);
             LIMBS.map(|(_, [upper, lower, _])| along(&model, rig.map, upper, lower))
         })
         .collect();
-    let step = |pair: &[[Vec3; 2]]| std::array::from_fn(|limb| pair[0][limb].distance(pair[1][limb]));
+    let step = |pair: &[[Vec3; 4]]| std::array::from_fn(|limb| pair[0][limb].distance(pair[1][limb]));
     uppers.windows(2).map(step).collect()
 }
 
-fn least_of(ticks: impl Iterator<Item = [f32; 2]>) -> [(f32, usize); 2] {
-    ticks.enumerate().fold([(f32::INFINITY, 0); 2], |least, (tick, bends)| {
+fn least_of(ticks: impl Iterator<Item = [f32; 4]>) -> [(f32, usize); 4] {
+    ticks.enumerate().fold([(f32::INFINITY, 0); 4], |least, (tick, bends)| {
         std::array::from_fn(
             |limb| {
                 if bends[limb] < least[limb].0 { (bends[limb], tick) } else { least[limb] }
@@ -1799,13 +1807,14 @@ fn least_of(ticks: impl Iterator<Item = [f32; 2]>) -> [(f32, usize); 2] {
     })
 }
 
-/// No knee of a shipped retarget folds backward, posed from the clip's cooked bytes as the game poses it.
-/// The source's never do, but its rig rests with its knees bent 5 to 10° more than the targets do, so the
-/// turns alone take a leg the source straightens that far past straight. The foot lock once folded a knee
-/// on from there (53° on the colossus's `Walking_A`, 35° on the lancer's `Walking_Backwards`).
-/// `--nocapture` prints each clip's least bends.
+/// No knee or elbow of a shipped retarget folds backward, posed from the clip's cooked bytes as the game
+/// poses it. The source's never do, but its rig rests with its knees bent 5 to 10° more than the targets
+/// do, and its elbows 6° more than the character, the lancer and the colossus do, so the turns alone take a
+/// limb the source straightens that far past straight. The foot lock once folded a knee on from there (53°
+/// on the colossus's `Walking_A`, 35° on the lancer's `Walking_Backwards`). `--nocapture` prints each
+/// clip's least bends.
 #[test]
-fn every_shipped_retarget_bends_its_knees_forward() {
+fn every_shipped_retarget_bends_its_knees_and_elbows_forward() {
     #![allow(clippy::print_stdout, reason = "the table, with --nocapture")]
     let mut failures = Vec::new();
     for_each_shipped_retarget(|clip| {
@@ -1845,8 +1854,9 @@ fn every_shipped_retarget_bends_its_knees_forward() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// No knee of a shipped retarget jumps where its source's doesn't. Within a tick a knee moves about its
-/// hip, by the thighs' lengths, no further than these add up to:
+/// No knee or elbow of a shipped retarget jumps where its source's doesn't. Within a tick a knee moves
+/// about its hip, by the thighs' lengths, no further than these add up to, and an elbow about its shoulder
+/// likewise:
 ///
 /// - what the source's moves;
 /// - what the thigh's turn makes of the two thighs pointing otherwise at rest: the turn, by how far apart
@@ -1865,7 +1875,7 @@ fn every_shipped_retarget_bends_its_knees_forward() {
 /// `--nocapture` prints each clip's largest step, in millimeters on its rig: the source's, before the lock
 /// and after it, then the most each of these two goes over the bound.
 #[test]
-fn no_shipped_retargets_knee_jumps() {
+fn no_shipped_retargets_knee_or_elbow_jumps() {
     #![allow(clippy::print_stdout, reason = "the table, with --nocapture")]
     let mut failures = Vec::new();
     let mut left = 0;
@@ -1874,7 +1884,7 @@ fn no_shipped_retargets_knee_jumps() {
         for tick in ticks.clone() {
             let [before, after] =
                 [&clip.unlocked, &clip.locked].map(|out| pose(out, clip.rig.skeleton, tick));
-            for (hinge, [_, knee, ankle]) in LIMBS {
+            for (hinge, [_, knee, ankle]) in LIMBS.into_iter().take(2) {
                 let moved = |bone| {
                     position(&before, clip.rig.map, bone).distance(position(&after, clip.rig.map, bone))
                 };
@@ -1893,7 +1903,7 @@ fn no_shipped_retargets_knee_jumps() {
         }
         let source = hinge_steps(&clip.source, clip.source_rig);
         let (unlocked, locked) = (hinge_steps(&clip.unlocked, clip.rig), hinge_steps(&clip.locked, clip.rig));
-        let bends: Vec<[f32; 2]> =
+        let bends: Vec<[f32; 4]> =
             ticks.clone().map(|tick| posed_bends(&clip.source, clip.source_rig, tick)).collect();
         let turns: Vec<Vec<Quat>> =
             ticks.map(|tick| rotations(&clip.source, clip.source_rig.skeleton, tick)).collect();
@@ -1944,7 +1954,7 @@ fn no_shipped_retargets_knee_jumps() {
                 let carried = turned(joint) * apart
                     + adjusted.iter().map(|(parent, by)| turned(*parent) * by).sum::<f32>();
                 let bound = source[tick][limb] + carried + share * bend(tick) + STEP_STRAY;
-                let past = |steps: &[[f32; 2]], over: (f32, usize)| {
+                let past = |steps: &[[f32; 4]], over: (f32, usize)| {
                     let by = mm(steps[tick][limb] - bound + STEP_STRAY);
                     if by > over.0 { (by, tick + 1) } else { over }
                 };
@@ -1961,7 +1971,7 @@ fn no_shipped_retargets_knee_jumps() {
                     ));
                 }
             }
-            let most = |steps: &[[f32; 2]]| {
+            let most = |steps: &[[f32; 4]]| {
                 let steps = steps.iter().map(|step| step[limb]).enumerate();
                 let (tick, step) = steps.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
                 format!("{:.1}@{}", mm(step), tick + 1)

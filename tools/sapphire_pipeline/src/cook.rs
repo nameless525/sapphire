@@ -1309,12 +1309,12 @@ pub struct CookedAsset {
     /// What the cook warns of it that its bytes leave out, on every cook of it, cooked, cached or up to date:
     /// why a ragdoll profile is the cook's none, so its kinds play their authored defeats (M6 A13), or what a
     /// zone's day or a material breaks of the look rule (M6 W23, [`zone::look_rule`]), or a spawner that
-    /// cannot reach its patrol, or which knees a retarget can't keep from bending backward, since
+    /// cannot reach its patrol, or which knees and elbows a retarget can't keep from bending backward, since
     /// one of its rigs rests with them bent so ([`crate::clip::hinge`]). `cook` prints it as
     /// `warning: <source>: <this>`.
     pub warning: Option<String>,
     /// What the cook did to it past its source, when it cooked it here (neither from the cache nor up to
-    /// date): how far a probe grid's bake grew its box past its bounds (M6 E3a), or which knees a
+    /// date): how far a probe grid's bake grew its box past its bounds (M6 E3a), or which knees and elbows a
     /// retarget kept from bending past straight ([`crate::clip::hinge`]). `cook` prints it as
     /// `note: <source>: <this>`.
     pub note: Option<String>,
@@ -3926,7 +3926,7 @@ fn asset_warning(
     }
 }
 
-/// The cook's warning for clip `name` of source `id`, retargeted onto the rig of `target`, if a knee
+/// The cook's warning for clip `name` of source `id`, retargeted onto the rig of `target`, if a knee or an elbow
 /// of either rig rests bent backward ([`hinge::left_alone`]). It's the rigs' own doing, so it's made again from
 /// their cooked skeletons and maps, a few kilobytes, on every cook of the clip. A move that bakes from the clip
 /// says nothing of its own: the clip is in the same cook. A VRMA's map is in its file alone, so of one only the
@@ -3974,8 +3974,8 @@ fn ragdoll_warning(
 
 /// Imports, bakes and cooks one source, or the sub-asset `part` of it: the bytes of its cooked file. What
 /// the report should say of the cook beside them goes in `note` (a probe grid's growth, a scatter set's trees
-/// whose ground errs past what a sink byte holds, the knees a retarget bent otherwise than its
-/// turns do).
+/// whose ground errs past what a sink byte holds, the knees and elbows a retarget bent otherwise than
+/// its turns do).
 #[expect(clippy::too_many_arguments, reason = "a source, its part, the tree it cooks in and its note")]
 fn cook_source(
     path: &Path,

@@ -254,7 +254,7 @@ impl ShapeFrame {
 }
 
 #[derive(Resource)]
-struct Shadow {
+pub(crate) struct Shadow {
     attacker: ActorId,
     target: ActorId,
     warrior: BodySample,

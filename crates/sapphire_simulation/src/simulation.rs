@@ -299,7 +299,7 @@ impl Simulation {
     }
 
     /// Only `FightWorld` calls this. After setup it cannot gain systems, resources, navigation
-    /// or timelines. Keep this list aligned with new() and the canonical state writer.
+    /// or timelines. `fight/restart_tests.rs` lists every resource, whether this resets it, and why.
     /// Schedules/queries have no gameplay Local state or change-detection filters to reset.
     pub(crate) fn restart_builtin_fight(&mut self, config: SimConfig) {
         self.run_generation = self.run_generation.wrapping_add(1);

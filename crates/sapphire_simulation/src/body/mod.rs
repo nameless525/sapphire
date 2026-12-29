@@ -483,4 +483,4 @@ pub(crate) fn advance(world: &mut World, cache: &mut SystemState<AdvanceParams<'
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

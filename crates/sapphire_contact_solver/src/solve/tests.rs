@@ -447,8 +447,9 @@ fn a_first_step_taken_back_leaves_who_goes_on_as_stiff() {
             work.take(problem).expect("it's taken in");
             work.run(1);
             assert_eq!(stiff(&work), before, "{tick}");
-            // What it would take through each other has got rows.
-            taken_back += usize::from(work.rows.list.len() > listed);
+            // What it would take through each other got rows, and what those want was then worked out as well. The list
+            // of rows itself is made anew after the step.
+            taken_back += usize::from(work.wanted.len() > listed);
         });
     }
     assert!(taken_back > 2, "only {taken_back} were taken back");

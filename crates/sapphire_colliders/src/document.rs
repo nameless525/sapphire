@@ -284,6 +284,9 @@ pub(crate) fn check_memberships(bits: u32) -> Result<(), String> {
     if memberships.intersects(Group::Ice.mask()) {
         return Err("is in Ice, which only a zone's frozen water makes, of its own surface".to_owned());
     }
+    if memberships.intersects(Group::Prop.mask()) {
+        return Err("is in Prop, which is for bodies that move: a collider here never does".to_owned());
+    }
     Ok(())
 }
 
@@ -515,6 +518,9 @@ mod tests {
         assert_names(&refusal(vec![floating]), "`bad`", "not in World");
         let ice = ColliderEntry { groups: vec![Group::World, Group::Ice], ..cube("bad") };
         assert_names(&refusal(vec![ice]), "`bad`", "frozen water");
+
+        let prop = ColliderEntry { groups: vec![Group::World, Group::Prop], ..cube("bad") };
+        assert_names(&refusal(vec![prop]), "`bad`", "bodies that move");
     }
 
     /// A climbable face is scenery with a tag: it reads from a document, cooks to its two bits, and reads back.

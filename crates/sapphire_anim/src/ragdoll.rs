@@ -139,7 +139,7 @@ pub use maths::{held, spin};
 pub use profile::{
     BodyShape, JointLimit, MAX_RAGDOLL_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
 };
-pub use reactions::{RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
+pub use reactions::{ComingBack, RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
 pub use rig::{RagdollMotion, RagdollRest, RagdollRig, RagdollStart};
 pub use sapphire_assets::ragdoll::{
     ArchivedCookedRagdoll, CookedRagdoll, RAGDOLL_DOCUMENT_EXTENSION, RAGDOLL_EXTENSION, RagdollOverride,

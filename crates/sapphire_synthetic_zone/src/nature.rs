@@ -656,6 +656,7 @@ fn document(kinds: &[&str]) -> ZoneDocument {
         fog_volumes: Vec::new(),
         surfaces: None,
         anchors: Vec::new(),
+        props: Vec::new(),
         sounds: None,
         effects: Vec::new(),
         ambience: None,

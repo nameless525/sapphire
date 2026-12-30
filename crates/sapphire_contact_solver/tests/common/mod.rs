@@ -8,8 +8,8 @@
 use std::f32::consts::PI;
 
 use sapphire_body::{
-    AnchorId, Body, BodyAnchor, BodyMeasures, BodyProxy, EffectorId, Frame, JointLimit, Joints, Physique,
-    ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, SoftRegion, Span,
+    ANCHORS, AnchorId, Body, BodyAnchor, BodyMeasures, BodyProxy, EffectorId, Frame, JointLimit, Joints,
+    Physique, ProxyId, Segment, SegmentBinding, SegmentId, SegmentStrength, SoftRegion, Span,
 };
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
@@ -99,6 +99,32 @@ fn limit(id: SegmentId) -> JointLimit {
 const POSE_WEIGHTS: [f32; SEGMENTS] =
     [4.0, 2.5, 2.5, 1.0, 1.0, 1.5, 1.5, 1.0, 1.0, 0.7, 0.7, 0.4, 0.4, 1.5, 1.5, 1.0, 1.0, 0.6, 0.6];
 
+/// Where an anchor of [`person`] is. Those that a test holds somebody by lie where [`spot`] has them, and the others all
+/// on the pelvis.
+fn anchored(name: &str, scale: f32) -> (SegmentId, Place) {
+    let (stem, side) = match name.rsplit_once('_') {
+        Some((stem, "l")) => (stem, Left),
+        Some((stem, "r")) => (stem, Right),
+        _ => (name, Left),
+    };
+    let spot = match stem {
+        "palm" => "palm",
+        "heel" => "heel",
+        "ball" => "ball",
+        "shoulder_top" => "shoulder",
+        "sternum" => "breastbone",
+        "upper_back" => "upper back",
+        "mid_back" => "middle back",
+        "lower_back" => "lower back",
+        _ => {
+            let [point, normal, tangent] = [Vec3::Z * 0.05, Vec3::Z, Vec3::Y];
+            return (SegmentId::Pelvis, Place { point, normal, tangent });
+        }
+    };
+    let Site::On { segment, place, .. } = on(0, scale, spot, side) else { unreachable!() };
+    (segment, place)
+}
+
 /// The ends of a capsule in its segment, and its radius at each, for a person of 1.7 m. The [`spot`]s lie on them.
 fn capsule(id: ProxyId) -> ([[f32; 3]; 2], [f32; 2]) {
     use ProxyId as P;
@@ -156,18 +182,23 @@ pub fn person_with_flesh(scale: f32, flesh: &[(ProxyId, f32)]) -> Body {
         bulge: 0.0,
         bulge_width_m: 0.02,
     });
-    // The tests have places of their own.
-    let anchors = AnchorId::standard().map(|id| BodyAnchor {
-        id: id.number(),
-        effector: EffectorId::standard(id).expect("a standard anchor").anchor().number(),
-        segment: SegmentId::Pelvis,
-        proxy: ProxyId::Pelvis,
-        point: [0.0, 0.0, 0.05],
-        normal: [0.0, 0.0, 1.0],
-        tangent: [0.0, 1.0, 0.0],
-        offset: 0.0,
-        radius: 0.02,
-        region: None,
+    let anchors = AnchorId::standard().map(|id| {
+        let (segment, Place { point, normal, tangent }) = anchored(ANCHORS[id.index()], scale);
+        BodyAnchor {
+            id: id.number(),
+            effector: EffectorId::standard(id).expect("a standard anchor").anchor().number(),
+            segment,
+            proxy: *ProxyId::ALL
+                .iter()
+                .find(|proxy| proxy.segment() == segment)
+                .expect("a capsule a segment"),
+            point: point.to_array(),
+            normal: normal.to_array(),
+            tangent: tangent.to_array(),
+            offset: 0.0,
+            radius: 0.02,
+            region: None,
+        }
     });
     let physique = Physique {
         joint_count: SEGMENTS as u16,

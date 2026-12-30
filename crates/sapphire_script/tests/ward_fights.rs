@@ -6,7 +6,7 @@
 
 use sapphire_core::Name;
 use sapphire_gameplay::replay::{Player, Replay, ScenarioReads, find_scenario};
-use sapphire_gameplay::{ActorId, MoveSetId};
+use sapphire_gameplay::{ActorId, CueFrom, MoveSetId};
 use sapphire_script::scenarios::ALL;
 
 /// The longest a replay here may play, so a broken one fails rather than hangs.
@@ -15,7 +15,7 @@ const MOST_STEPS: u32 = 10_000;
 /// What a replay did: who stood there, on which set, and each step's cues, by whom.
 struct Played {
     seen: Vec<(ActorId, Option<MoveSetId>)>,
-    cues: Vec<(u64, ActorId, Name)>,
+    cues: Vec<(u64, CueFrom, Name)>,
     /// When an actor's brain changed, and to which of its kind's brains.
     minds: Vec<(u64, ActorId, u8)>,
     /// Each step's running move, by whom, when it isn't the one before.
@@ -37,7 +37,7 @@ fn play(bytes: &[u8]) -> (Player, Played) {
             }
         }
         let tick = sim.tick();
-        cues.extend(sim.cues().map(|cue| (tick, cue.actor, cue.cue)));
+        cues.extend(sim.cues().map(|cue| (tick, cue.from, cue.cue)));
         for actor in sim.actors().filter(|actor| actor.brain.is_on()) {
             let last = minds.iter().rev().find(|(_, id, _)| *id == actor.id).map(|(_, _, mind)| *mind);
             if last != Some(actor.brain.mind()) {
@@ -64,7 +64,7 @@ impl Played {
         let cue = Name::new(cue);
         self.cues
             .iter()
-            .filter(|(_, actor, said)| *actor == by && *said == cue)
+            .filter(|(_, from, said)| *from == CueFrom::Actor(by) && *said == cue)
             .map(|(tick, ..)| *tick)
             .collect()
     }

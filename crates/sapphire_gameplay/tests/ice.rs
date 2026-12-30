@@ -11,9 +11,10 @@ use sapphire_colliders::ColliderSet;
 use sapphire_gameplay::zone::{has_ice, ice_colliders, outline_triangles, zone_statics};
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, Buttons, GroundMode, SceneryFloor, SimConfig, Simulation, Stick,
-    TickActions, TraversalMode, ZoneCast, replay,
+    TickActions, TraversalMode, ZoneCast, ZoneEntry, ZoneGround, replay,
 };
 use sapphire_math::Vec3;
+use sapphire_math::float_state::{DefaultFloats, FloatState};
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, StaticShape};
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
@@ -51,11 +52,13 @@ fn colliders() -> AlignedVec {
 /// The zone, south to north: a frozen lake (`rink`) from the shore to x = 20 with open water (`open`) past it, a
 /// liquid lake (`pool`), a frozen river (`glacier`) falling east from the shore, bending north-east at x = 14, a
 /// liquid river (`stream`), and a level frozen river (`hairpin`) turning back 135° at x = 16. With `frozen` false,
-/// every body is liquid, for a zone with no ice.
+/// every body is liquid, for a zone with no ice. Its one spawner stands on the shore by the frozen lake.
 fn zone(frozen: bool) -> AlignedVec {
     let ice = if frozen { ", surface: Frozen" } else { "" };
     let text = format!(
-        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), colliders: Some("{COLLIDERS}"), water: [
+        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), colliders: Some("{COLLIDERS}"), spawners: [
+            (name: "shore", position: (-8.3, 0.0, -32.1), yaw_degrees: 90.0, spawns: "player"),
+        ], water: [
             (name: "rink", shape: Lake(outline: [({SIDE:?}, -40.0), (20.0, -40.0), (20.0, -24.0), ({SIDE:?}, -24.0)], height: {SURFACE:?}){ice}),
             (name: "open", shape: Lake(outline: [(20.0, -40.0), (50.0, -40.0), (50.0, -24.0), (20.0, -24.0)], height: {SURFACE:?})),
             (name: "pool", shape: Lake(outline: [({SIDE:?}, -16.0), (50.0, -16.0), (50.0, -8.0), ({SIDE:?}, -8.0)], height: {SURFACE:?})),
@@ -503,6 +506,41 @@ fn inside(points: &[[f32; 2]], x: f32, z: f32) -> bool {
         }
     }
     odd
+}
+
+/// A zone is loaded, shelved and entered in play, between steps, where nothing of a run's set-up holds its thread's
+/// floating-point state: a thread a library left rounding another way stands the same ice, bends and all, and the
+/// same heroine on the shore (M7 D1).
+#[test]
+fn a_zone_entered_in_play_on_a_spoiled_thread_is_the_same_zone() {
+    let (zone, colliders) = (zone(true), colliders());
+    let id: AssetId = COLLIDERS.parse().expect("an ID");
+    let enter = |sim: &mut Simulation, actor| {
+        let read = |asked: AssetId| (asked == id).then_some(colliders.as_slice());
+        let ground =
+            ZoneGround::from_cooked(AssetId::from_bytes([9; 16]), "zone", &zone, read).expect("loads");
+        let zone = sim.add_zone(ground).expect("shelves");
+        sim.enter_zone(ZoneEntry { zone, spawner: 0 }, actor).expect("enters");
+    };
+    let digests = |sim: &mut Simulation| {
+        let entered = sim.physics().statics_digest();
+        sim.step(&TickActions::NEUTRAL);
+        (entered, sim.checksum())
+    };
+    let (mut sim, actor) = heroine(Vec3::new(SIDE - 2.0, 0.0, -32.0));
+    enter(&mut sim, actor);
+    let right = digests(&mut sim);
+    for &(name, state) in FloatState::SPOILED {
+        let (mut sim, actor) = heroine(Vec3::new(SIDE - 2.0, 0.0, -32.0));
+        // SAFETY: the three calls that compute hold the default state.
+        unsafe {
+            state.spoil_while(|| {
+                enter(&mut sim, actor);
+                assert_eq!(DefaultFloats::hold().found(), Some(state), "{name}: it was spoiled throughout");
+            });
+        }
+        assert_eq!(digests(&mut sim), right, "{name}");
+    }
 }
 
 /// A lake's triangles: for concave outlines a lake may have (a comb with three teeth and a corner on a straight

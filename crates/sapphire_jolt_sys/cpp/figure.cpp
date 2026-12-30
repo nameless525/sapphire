@@ -1,5 +1,6 @@
 // One figure in a world: its parts are bodies that stay in the world for good, and a start puts them back where the
-// caller says, so nothing is made or freed after the first. Its joints are made anew at each start, in place.
+// caller says, so nothing is made or freed after the first. Its joints are made anew at each start, in place, and so
+// is one that's held to something else between steps.
 //
 // Jolt solves contacts, joints and limits. What a figure does besides (damping, being driven to a pose, coming to rest)
 // is the caller's: it changes the velocities between steps.
@@ -30,7 +31,7 @@ using namespace JPH;
 
 // src/figure.rs holds its own to the same sizes.
 static_assert(sizeof(SjPart) == 32);
-static_assert(sizeof(SjJoint) == 96);
+static_assert(sizeof(SjJoint) == 108);
 static_assert(sizeof(SjFigure) == 48);
 static_assert(sizeof(SjPartState) == 52);
 static_assert(sizeof(SjPiece) == 44);
@@ -67,6 +68,7 @@ constexpr float cJointCorrection = 0.5f;
 // The same of each point of a contact. It has up to four, and Jolt works them all out from where the bodies were before
 // the first: with a larger share they'd put right more than is wrong together, and the limb would hop.
 constexpr float cContactCorrection = 0.25f;
+constexpr float cLeastSwing = 0.01f; // rad: Jolt locks an axis that swings by less than half a degree
 constexpr float cShortest = 1.0e-4f; // m: a capsule with less between its ends is a sphere
 
 bool IsValid(const SjPart &part)
@@ -91,7 +93,7 @@ bool IsValid(const SjPart &part)
 
 bool IsValid(const SjJoint &joint, uint parts)
 {
-    if (joint.parent >= parts || joint.child >= parts || joint.parent == joint.child || joint.kind > SJ_HINGE)
+    if (joint.parent >= parts || joint.child >= parts || joint.parent == joint.child || joint.kind > SJ_LOOSE_HINGE)
         return false;
     for (uint side = 0; side < 2; ++side)
         if (!Within(joint.anchor[side], 100.0f) || !IsUnit(joint.axis[side]) || !IsUnit(joint.reference[side])
@@ -99,8 +101,16 @@ bool IsValid(const SjJoint &joint, uint parts)
             return false;
     if (!Within(joint.limit, 3.1416f))
         return false;
-    return joint.kind == SJ_CONE ? joint.limit[0] > 0.0f && joint.limit[1] <= joint.limit[2]
-                                 : joint.limit[0] <= joint.limit[1] && joint.limit[2] == 0.0f;
+    const float (&limit)[6] = joint.limit;
+    switch (joint.kind)
+    {
+    case SJ_BALL:
+        return limit[0] <= 0.0f && limit[1] >= 0.0f && limit[2] <= 0.0f && limit[3] >= 0.0f && limit[4] <= limit[5];
+    case SJ_HINGE:
+        return limit[0] <= limit[1] && limit[2] == 0.0f && limit[3] == 0.0f && limit[4] == 0.0f && limit[5] == 0.0f;
+    default:
+        return limit[0] <= limit[1] && limit[2] > 0.0f && limit[2] < 0.5f * JPH_PI && limit[3] <= limit[4] && limit[5] == 0.0f;
+    }
 }
 
 bool IsValid(const SjFigure &figure)
@@ -171,30 +181,71 @@ struct Part
 };
 
 // One of Jolt's joints, put right by cJointCorrection a pass. Jolt has one share for a world's joints and contacts alike.
+//
+// Jolt's cone takes one bound for both ways about an axis, and a limb's two differ. So a ball gives it, before each use, the
+// two that hold the side its swing is on. Sides that meet share the bound between them, so nothing jumps at a crossing.
 class FirmJoint final : public TwoBodyConstraint
 {
 public:
     JPH_OVERRIDE_NEW_DELETE
 
     // Of the settings, which could be any joint's, only the passes and the priority are read.
-    FirmJoint(Body &parent, Body &child, TwoBodyConstraint &joint) :
-        TwoBodyConstraint(parent, child, HingeConstraintSettings()), mJoint(joint) { SetEmbedded(); }
+    explicit FirmJoint(TwoBodyConstraint &joint) :
+        TwoBodyConstraint(*joint.GetBody1(), *joint.GetBody2(), HingeConstraintSettings()), mJoint(joint) { SetEmbedded(); }
 
     EConstraintSubType GetSubType() const override { return mJoint.GetSubType(); }
     void NotifyShapeChanged(const BodyID &body, Vec3Arg by) override { mJoint.NotifyShapeChanged(body, by); }
     void ResetWarmStart() override { mJoint.ResetWarmStart(); }
-    void SetupVelocityConstraint(float seconds) override { mJoint.SetupVelocityConstraint(seconds); }
+    void SetupVelocityConstraint(float seconds) override
+    {
+        FaceSwing();
+        mJoint.SetupVelocityConstraint(seconds);
+    }
     void WarmStartVelocityConstraint(float ratio) override { mJoint.WarmStartVelocityConstraint(ratio); }
     bool SolveVelocityConstraint(float seconds) override { return mJoint.SolveVelocityConstraint(seconds); }
-    bool SolvePositionConstraint(float seconds, float) override { return mJoint.SolvePositionConstraint(seconds, cJointCorrection); }
+    bool SolvePositionConstraint(float seconds, float) override
+    {
+        FaceSwing();
+        return mJoint.SolvePositionConstraint(seconds, cJointCorrection);
+    }
     void SaveState(StateRecorder &out) const override { mJoint.SaveState(out); }
     void RestoreState(StateRecorder &in) override { mJoint.RestoreState(in); }
     Ref<ConstraintSettings> GetConstraintSettings() const override { return mJoint.GetConstraintSettings(); }
     Mat44 GetConstraintToBody1Matrix() const override { return mJoint.GetConstraintToBody1Matrix(); }
     Mat44 GetConstraintToBody2Matrix() const override { return mJoint.GetConstraintToBody2Matrix(); }
 
+    // The four bounds of `ball`, which is the joint itself, as an SjJoint has them.
+    void SetSwing(SwingTwistConstraint &ball, const float *swing)
+    {
+        mBall = &ball;
+        mSide = 4;
+        // Jolt's X is the axis, its Z the reference and its Y the reference × the axis, so against the way the second two are.
+        const float sides[] = {swing[3], swing[2], swing[0], swing[1]};
+        for (uint i = 0; i < 4; ++i)
+            mSwing[i] = Clamp(std::abs(sides[i]), cLeastSwing, JPH_PI);
+    }
+
 private:
+    void FaceSwing()
+    {
+        if (mBall == nullptr)
+            return;
+        // The turn is a swing after a twist, so taking the twist back out leaves these signs of the swing's Y and Z.
+        Quat turn = mBall->GetRotationInConstraintSpace();
+        bool y = turn.GetW() * turn.GetY() > turn.GetX() * turn.GetZ();
+        bool z = turn.GetW() * turn.GetZ() > -turn.GetX() * turn.GetY();
+        uint side = (y ? 1 : 0) | (z ? 2 : 0);
+        if (side == mSide)
+            return;
+        mSide = side;
+        mBall->SetPlaneHalfConeAngle(mSwing[side & 1]);
+        mBall->SetNormalHalfConeAngle(mSwing[2 + (side >> 1)]);
+    }
+
     TwoBodyConstraint &mJoint;
+    SwingTwistConstraint *mBall = nullptr; // it, if it's a ball
+    float mSwing[4] = {}; // about its Y, least and most, then its Z
+    uint mSide = 4; // none yet
 };
 
 // Room for a joint, made in place.
@@ -211,24 +262,59 @@ public:
     void Clear()
     {
         mFirm.reset();
-        if (mMade != nullptr)
-            mMade->~TwoBodyConstraint();
-        mMade = nullptr;
+        Unmake();
     }
     TwoBodyConstraint *Get() { return mFirm ? &*mFirm : nullptr; }
 
     void Make(const SjJoint &from, Body &parent, Body &child)
     {
         Clear();
+        MakeInside(from, parent, child);
+        mFirm.emplace(*mMade);
+        SetSwing(from);
+        mParent = from.parent;
+        mChild = from.child;
+        mKind = from.kind;
+    }
+
+    // Whether Remake can hold the same two parts to `from`.
+    bool CanBe(const SjJoint &from) const { return from.parent == mParent && from.child == mChild && from.kind == mKind; }
+
+    // Makes the inside anew where the old one was. What the world holds stays, and so does its place among the others.
+    void Remake(const SjJoint &from, Body &parent, Body &child)
+    {
+        Unmake();
+        MakeInside(from, parent, child);
+        SetSwing(from);
+    }
+
+private:
+    static Vec3 Across(Vec3Arg reference, Vec3Arg axis) { return (reference - axis * axis.Dot(reference)).Normalized(); }
+
+    void Unmake()
+    {
+        if (mMade != nullptr)
+            mMade->~TwoBodyConstraint();
+        mMade = nullptr;
+    }
+
+    void SetSwing(const SjJoint &from)
+    {
+        if (from.kind == SJ_BALL)
+            mFirm->SetSwing(*static_cast<SwingTwistConstraint *>(mMade), from.limit);
+    }
+
+    void MakeInside(const SjJoint &from, Body &parent, Body &child)
+    {
         Vec3 axis1 = Load(from.axis[0]).Normalized(), axis2 = Load(from.axis[1]).Normalized();
         Vec3 across1 = Across(Load(from.reference[0]), axis1), across2 = Across(Load(from.reference[1]), axis2);
         // Jolt's hinge wants limits either side of 0, and they needn't be. So the parent's reference is turned to the
-        // middle of them.
-        float least = from.kind == SJ_CONE ? from.limit[1] : from.limit[0];
-        float most = from.kind == SJ_CONE ? from.limit[2] : from.limit[1];
+        // middle of them. A ball's twist has its own two, and its swing is about its reference as it stands.
+        float least = from.limit[0], most = from.limit[1];
         float half = max(0.5f * (most - least), 1.0e-3f);
-        across1 = Quat::sRotation(axis1, 0.5f * (most + least)) * across1;
-        if (from.kind == SJ_CONE)
+        if (from.kind != SJ_BALL)
+            across1 = Quat::sRotation(axis1, 0.5f * (most + least)) * across1;
+        if (from.kind == SJ_BALL)
         {
             SwingTwistConstraintSettings settings;
             settings.mSpace = EConstraintSpace::LocalToBodyCOM;
@@ -238,10 +324,31 @@ public:
             settings.mTwistAxis2 = axis2;
             settings.mPlaneAxis1 = across1;
             settings.mPlaneAxis2 = across2;
-            settings.mNormalHalfConeAngle = settings.mPlaneHalfConeAngle = min(from.limit[0], JPH_PI);
+            settings.mTwistMinAngle = max(from.limit[4], -JPH_PI);
+            settings.mTwistMaxAngle = min(from.limit[5], JPH_PI);
+            mMade = ::new (static_cast<void *>(mStorage)) SwingTwistConstraint(parent, child, settings);
+        }
+        else if (from.kind == SJ_LOOSE_HINGE)
+        {
+            // Jolt takes a turn for a twist and then a swing, and its pyramid takes the swing for a turn about Y and then
+            // one about Z. This joint is a turn about its child's length, a stray and then a bend. Backward, from the child
+            // to the parent, that's the bend first: so the child is the first body, and the bend is the twist.
+            // The child's own turn has its middle too, which its axis is turned back by.
+            float turn = 0.5f * (from.limit[3] + from.limit[4]), half_turn = 0.5f * (from.limit[4] - from.limit[3]);
+            SwingTwistConstraintSettings settings;
+            settings.mSpace = EConstraintSpace::LocalToBodyCOM;
+            settings.mSwingType = ESwingType::Pyramid;
+            settings.mPosition1 = RVec3(Load(from.anchor[1]));
+            settings.mPosition2 = RVec3(Load(from.anchor[0]));
+            settings.mTwistAxis1 = Quat::sRotation(across2, -turn) * axis2;
+            settings.mTwistAxis2 = axis1;
+            settings.mPlaneAxis1 = across2;
+            settings.mPlaneAxis2 = across1;
+            settings.mPlaneHalfConeAngle = from.limit[2];
+            settings.mNormalHalfConeAngle = min(half_turn, JPH_PI);
             settings.mTwistMinAngle = -min(half, JPH_PI);
             settings.mTwistMaxAngle = min(half, JPH_PI);
-            mMade = ::new (static_cast<void *>(mStorage)) SwingTwistConstraint(parent, child, settings);
+            mMade = ::new (static_cast<void *>(mStorage)) SwingTwistConstraint(child, parent, settings);
         }
         else
         {
@@ -258,16 +365,15 @@ public:
             mMade = ::new (static_cast<void *>(mStorage)) HingeConstraint(parent, child, settings);
         }
         mMade->SetEmbedded();
-        mFirm.emplace(parent, child, *mMade);
     }
-
-private:
-    static Vec3 Across(Vec3Arg reference, Vec3Arg axis) { return (reference - axis * axis.Dot(reference)).Normalized(); }
 
     alignas(16) uint8 mStorage[max(sizeof(SwingTwistConstraint), sizeof(HingeConstraint))];
     static_assert(alignof(SwingTwistConstraint) <= 16 && alignof(HingeConstraint) <= 16);
     TwoBodyConstraint *mMade = nullptr;
     std::optional<FirmJoint> mFirm; // what the world holds
+    uint32 mParent = 0;
+    uint32 mChild = 0;
+    uint32 mKind = 0;
 };
 
 class Figure final : public WorldPart, public ContactListener
@@ -340,6 +446,15 @@ public:
         mSystem.RestoreState(nothing);
         // A tree built from where the parts now are, in room Jolt already has.
         mSystem.OptimizeBroadPhase();
+    }
+
+    // Returns whether it took it.
+    bool SetJoint(uint index, const SjJoint &from)
+    {
+        if (index >= mJoints.size() || !mJoints[index].CanBe(from))
+            return false;
+        mJoints[index].Remake(from, *mParts[from.parent].body, *mParts[from.child].body);
+        return true;
     }
 
     void SetGround(const SjPiece *pieces, uint count)
@@ -551,6 +666,15 @@ SjStatus sj_figure_start(uint64_t world, const SjFigure *figure, const SjPartSta
             return SJ_INVALID_VALUE;
         in.Start(*figure, states);
         return SJ_OK;
+    });
+}
+
+SjStatus sj_figure_joint(uint64_t world, uint32_t index, const SjJoint *joint) noexcept
+{
+    if (joint == nullptr)
+        return SJ_NULL_POINTER;
+    return WithFigure(world, [&](WorldView &, Figure &in) -> SjStatus {
+        return IsValid(*joint, in.PartCount()) && in.SetJoint(index, *joint) ? SJ_OK : SJ_INVALID_VALUE;
     });
 }
 

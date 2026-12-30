@@ -11,8 +11,8 @@ license.workspace = true
 # The tuning document derives `TypePath`, whose derive finds the crate by this name.
 bevy_reflect.workspace = true
 profiling.workspace = true
+sapphire_ground.workspace = true
 sapphire_math.workspace = true
-sapphire_physics.workspace = true
 sapphire_reflect.workspace = true
 sapphire_serialize.workspace = true
 serde.workspace = true
@@ -23,6 +23,8 @@ thiserror.workspace = true
 sapphire_colliders.workspace = true
 # Counts allocations under R6's frame test.
 sapphire_core.workspace = true
+# The worlds that tests and the bench stand a ground on.
+sapphire_physics.workspace = true
 # The bench's clock: rule R2 keeps this crate itself off the OS's.
 sapphire_time.workspace = true
 

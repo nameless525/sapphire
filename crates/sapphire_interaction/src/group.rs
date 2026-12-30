@@ -1,0 +1,760 @@
+//! One group: who sits in it, its clock, and what a frame does to it. [`Group::solve`] is that frame, a call a step.
+//!
+//! **To come, each in its place:**
+//! - *Starts* (the last answer, for a solve to go on from) lie on a [`Seat`], and go into the problem in [`Group::pose_all`].
+//!   They hold what a solve added to its target, so nothing in them moves when the origin does.
+//! - *Easing* goes into [`Group::show`], between the answer and what's drawn. It's the only place that writes a drawn pose.
+//! - *How deep bodies are in each other* is one more reason in [`Answer::of`].
+//! - *What stands around* is one more argument of [`Group::solve`], handed on to the problem.
+//! - *A group that stays bad after its holds were let go* makes its members new again, in [`Group::judge`], each with a
+//!   [`Kept`] and only once their last contact has ended: nothing that's in force may be on somebody new.
+//! - *Each tick's rows,* which the response to blows needs, go into [`Work`], and [`Group::tick`] puts them there. The group
+//!   itself keeps the last two.
+
+use std::sync::Arc;
+
+use sapphire_body::{Body, Frame, SegmentId};
+use sapphire_contact::{
+    BatchError, ContactEnd, ContactId, ContactKey, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS,
+    GroupClock, GroupKey, GroupTick, LeftOut, MemberKey, Request, Row, Source,
+};
+use sapphire_contact_solver::{Free, Goal, Member, Problem, Room, Scratch, Solution, check_target, solve};
+use sapphire_math::Vec3;
+
+use crate::event::{GroupError, GroupEvent, Refusal, Unfit, What, Who, Why};
+use crate::goals::{self, Asked, Figure, Figures};
+use crate::groups::Caps;
+use crate::judge::{Answer, Finding, Holds, Patience, Tries};
+use crate::leave::{Kept, Pose, Torn};
+use crate::wishes::{Wishes, names, ramp_ticks};
+
+/// How far a member may be from the group's origin, in metres, before that moves. The solver refuses 256 m, and near the
+/// origin `f32` has the most digits.
+const FAR: f32 = 64.0;
+/// How far somebody new has to move against the others for their waits to begin afresh, in metres.
+const ELSEWHERE: f32 = 0.10;
+/// The most iterations a solve has, for any number of members. Each begins at the clips. With four, a hand that could
+/// reach a neighbour's shoulder stops so far short that the hold is let go as open.
+const STEPS: u8 = 8;
+
+/// How many ticks a ghost may be there at most: it has a place in every solve until then. From an arm's length that lets a
+/// hand go home at some 25 mm a tick, and from farther away faster.
+pub(crate) const LONGEST_GHOST: u16 = 18;
+
+/// The memory that solving takes, one a job. It holds nothing from one solve to the next.
+#[derive(Debug)]
+pub struct Work {
+    scratch: Scratch,
+    solution: Solution,
+    /// By place in the group: each pose that goes into the solve, as the solver takes it, and where its segments are in
+    /// the group's frame.
+    poses: Vec<Pose>,
+    segments: Vec<Pose>,
+    pub(crate) goals: Vec<Goal>,
+    /// The contacts of the first goals.
+    asked: Vec<Asked>,
+}
+
+impl Work {
+    /// Room for any group of these caps, its ghosts among them. In a group that's larger, what doesn't fit counts as a pose
+    /// that can't be had.
+    #[must_use]
+    pub fn new(caps: Caps) -> Self {
+        let room = if caps.seats() <= Room::SIX.members { Room::SIX } else { Room::EIGHT };
+        // Every contact there may be, and four soles a member. A ghost stands on none.
+        let goals = ContactSet::MAX_ROWS + 4 * usize::from(caps.members);
+        Self::with_room(Room { goals, ..room })
+    }
+
+    pub(crate) fn with_room(room: Room) -> Self {
+        Self {
+            scratch: Scratch::new(room),
+            solution: Solution::new(room),
+            poses: vec![[Frame::IDENTITY; SegmentId::COUNT]; MemberKey::SLOTS],
+            segments: vec![[Frame::IDENTITY; SegmentId::COUNT]; MemberKey::SLOTS],
+            goals: Vec::with_capacity(room.goals),
+            asked: Vec::with_capacity(ContactSet::MAX_ROWS * 2),
+        }
+    }
+}
+
+/// Where somebody is, by their place in the group. None for whoever has no place this frame.
+type Places = [Option<Vec3>; MemberKey::SLOTS];
+
+/// What somebody in a seat is to the group.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Standing {
+    /// Not posed with the others yet. Nothing that's wanted of them begins before they are.
+    New {
+        /// Whether that was said.
+        told: bool,
+        /// Where the others were against them when a try with them was bad.
+        tried_at: Option<Places>,
+    },
+    In,
+    /// In, and told to part: out once nothing holds them. Whoever is new holds nobody, and goes at once.
+    Parting,
+    /// Out of the group since a tick, and only here with their last target, until partners have let go. Nobody draws them.
+    Ghost {
+        since: u64,
+    },
+}
+
+/// Whom the group itself is to tear out, by their place, and what for.
+type Lost = [Option<Torn>; MemberKey::SLOTS];
+
+/// Whether somebody has ever given a clip's pose, and whether it's this frame's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Given {
+    Never,
+    Before,
+    Now,
+}
+
+/// What a member's clip gives.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Clip {
+    /// Where the member is in the world.
+    pub(crate) root: Frame,
+    /// Its segments against that.
+    pub(crate) pose: Pose,
+    pub(crate) stands: [f32; 4],
+}
+
+impl Clip {
+    /// Whether a solve could read it if it were near.
+    fn is_readable(&self) -> bool {
+        let Self { root, mut pose, .. } = *self;
+        pose[0] = Frame { translation: Vec3::ZERO, ..root }.then(pose[0]);
+        root.translation.is_finite() && check_target(&pose).is_ok()
+    }
+}
+
+/// Somebody in the group. All poses are against the member's own root.
+#[derive(Clone, Debug)]
+pub(crate) struct Seat {
+    pub(crate) key: MemberKey,
+    pub(crate) who: Who,
+    pub(crate) body: Arc<Body>,
+    pub(crate) standing: Standing,
+    /// Where they said last that they stand, with the last pose they gave, readable or not.
+    pub(crate) given_clip: Clip,
+    /// What the solve has as their target: the last of those that could be read, once they're in.
+    pub(crate) target: Clip,
+    /// What was drawn last, and what it adds to the target.
+    pub(crate) drawn: Pose,
+    pub(crate) added: Kept,
+    /// How long they couldn't be led, for a pose that nobody can read or a place that's too far off.
+    pub(crate) astray: Patience,
+    pub(crate) given: Given,
+    /// Whether the target can be in a solve, as [`Group::place`] last had it.
+    pub(crate) has_place: bool,
+    /// Whether this frame counts for `astray`: without a new pose nobody can tell whether the last one would do.
+    pub(crate) is_judged: bool,
+    /// Whether `drawn` is this frame's.
+    pub(crate) is_shown: bool,
+}
+
+impl Seat {
+    pub(crate) fn is_ghost(&self) -> bool {
+        matches!(self.standing, Standing::Ghost { .. })
+    }
+
+    fn is_new(&self) -> bool {
+        matches!(self.standing, Standing::New { .. })
+    }
+
+    /// Nothing can be wanted of whoever is on the way out.
+    fn may_be_asked(&self) -> bool {
+        matches!(self.standing, Standing::New { .. } | Standing::In)
+    }
+}
+
+pub(crate) fn key_of(group: GroupKey, spec: &ContactSpec) -> ContactKey {
+    ContactKey { group, contact: spec.id, generation: spec.generation }
+}
+
+/// Whether a contact has ended: it's listed for one more tick, at a weight of zero.
+pub(crate) fn has_let_go(row: &Row) -> bool {
+    row.is_leaving() && row.weight() == ContactLoad::ZERO
+}
+
+/// Characters who are posed together. [`crate::Groups`] makes them.
+#[derive(Debug)]
+pub struct Group {
+    pub(crate) key: GroupKey,
+    pub(crate) clock: GroupClock,
+    pub(crate) contacts: ContactSet,
+    /// The contacts of the tick before the last, to blend weights from.
+    pub(crate) before: Vec<Row>,
+    pub(crate) wishes: Wishes,
+    /// By a member's slot.
+    pub(crate) seats: Vec<Option<Seat>>,
+    /// How often each has been taken.
+    pub(crate) generations: [u32; MemberKey::SLOTS],
+    /// Where the group's own frame begins, in the world. Its axes are the world's.
+    pub(crate) origin: Option<Vec3>,
+    /// How far the group's clock is to move this frame, in subticks.
+    pub(crate) span: u64,
+    /// Whether anybody gave a pose this frame, moved, or had time go by.
+    pub(crate) has_news: bool,
+    pub(crate) holds: Holds,
+    /// How long the solves of those who are in have been bad.
+    pub(crate) trouble: Patience,
+    pub(crate) tries: Tries,
+    /// How many places may be taken, ghosts among them.
+    most: usize,
+    /// What happened since the last frame ended.
+    pub(crate) events: Vec<GroupEvent>,
+}
+
+/// Who went into a solve, and what it came to.
+struct Solved {
+    answer: Answer,
+    /// The places of those who were tried, a bit each.
+    tried: u8,
+    /// Which of the solve's members each place is.
+    lanes: [Option<u8>; MemberKey::SLOTS],
+}
+
+impl Group {
+    /// This frame, once every member has said where it stands ([`Self::pose`]). If none has a new pose or has moved, and no
+    /// time has gone by, nothing runs, and what's drawn stays to the bit.
+    pub fn solve(&mut self, work: &mut Work) {
+        let has_news = std::mem::take(&mut self.has_news);
+        if !has_news || !self.living().any(|seat| seat.given != Given::Never) {
+            return;
+        }
+        let lost = self.place(work);
+        self.run(work);
+        let solved = self.pose_all(work);
+        self.judge(work, &solved);
+        self.let_the_lost_go(lost);
+        self.show(work, &solved);
+    }
+
+    /// Step 1: everybody's target in the group's own frame, whose origin stays near them. Whoever is in and has no new pose,
+    /// or none that can be read, goes on with their last target, as free as before: a partner's hand sees no difference.
+    /// Whoever is new and can't be read is in no solve. Gives those who couldn't be read for too long.
+    fn place(&mut self, work: &mut Work) -> Lost {
+        self.origin = self.near_origin();
+        let origin = self.origin.unwrap_or_default();
+        let now = self.clock.tick();
+        let mut lost = Lost::default();
+        for seat in self.seats.iter_mut().flatten().filter(|seat| seat.given != Given::Never) {
+            let is_posed = seat.given == Given::Now;
+            let mut put = |&Clip { root, mut pose, .. }: &Clip| {
+                pose[0] = Frame { translation: root.translation - origin, ..root }.then(pose[0]);
+                work.poses[seat.key.slot()] = pose;
+                work.segments[seat.key.slot()] = Body::in_model(&pose);
+                check_target(&pose).is_ok()
+            };
+            let is_new = seat.is_new();
+            // Where they stand now, with the last pose that could be read there.
+            let moved = Clip { root: seat.given_clip.root, ..seat.target };
+            let is_led = put(&seat.given_clip);
+            let is_there = is_led || is_new || put(&moved);
+            if is_led || is_new {
+                seat.target = seat.given_clip;
+            } else if is_there {
+                seat.target = moved;
+            }
+            seat.has_place = if is_new { is_led } else { is_there || put(&seat.target) };
+            // Without a new pose all there is to tell is whether they're within reach.
+            seat.is_judged = !is_new && (is_posed || !is_there);
+            if seat.is_judged && seat.astray.is_over(now, !is_led) {
+                let is_unread = !seat.given_clip.is_readable();
+                lost[seat.key.slot()] = Some(if is_unread { Torn::Unread } else { Torn::TooFar });
+            }
+        }
+        let has_moved = |seat: &Seat| match seat.standing {
+            Standing::New { tried_at: Some(then), .. } => self.have_moved(&then, &self.around(work, seat)),
+            // They couldn't be read before, and can now.
+            Standing::New { tried_at: None, told: true } => true,
+            _ => false,
+        };
+        if self.living().filter(|seat| seat.has_place).any(has_moved) {
+            self.tries.begin_afresh();
+        }
+        lost
+    }
+
+    /// The origin, if all who are in are near it. If not, the one of them whom most others are near: somebody who is suddenly
+    /// far away mustn't take it along. Whoever is new has a say only while nobody is in.
+    fn near_origin(&self) -> Option<Vec3> {
+        let roots = |of_new: bool| {
+            let has_place = move |seat: &&Seat| seat.given != Given::Never && seat.is_new() == of_new;
+            let placed = self.seats.iter().flatten().filter(has_place);
+            placed.map(|seat| seat.given_clip.root.translation).filter(|root| root.is_finite())
+        };
+        let of_new = roots(false).next().is_none();
+        let is_near = |one: Vec3, other: Vec3| one.distance(other) <= FAR;
+        let stays = |origin: &Vec3| roots(of_new).all(|root| is_near(root, *origin));
+        let near = |root: Vec3| roots(of_new).filter(|&other| is_near(root, other)).count();
+        // Of equals the first, where `max_by_key` has the last.
+        let best = || roots(of_new).reduce(|best, root| if near(root) > near(best) { root } else { best });
+        self.origin.filter(stays).or_else(best)
+    }
+
+    /// Where the others are against somebody.
+    fn around(&self, work: &Work, seat: &Seat) -> Places {
+        let pelvis = |slot: usize| work.poses[slot][0].translation;
+        std::array::from_fn(|slot| {
+            let other = self.seats[slot].as_ref().filter(|other| other.has_place && !other.is_ghost())?;
+            (other.key != seat.key).then(|| pelvis(slot) - pelvis(seat.key.slot()))
+        })
+    }
+
+    /// Whether anybody who's in has moved against whoever was tried, or anybody at all while nobody is in.
+    fn have_moved(&self, then: &Places, now: &Places) -> bool {
+        let nobody_is_in = self.living().all(Seat::is_new);
+        let counts =
+            |slot: usize| self.seats[slot].as_ref().is_some_and(|seat| nobody_is_in || !seat.is_new());
+        let moved = |slot: usize| match (then[slot], now[slot]) {
+            (Some(then), Some(now)) => then.distance(now) > ELSEWHERE,
+            _ => false,
+        };
+        (0..MemberKey::SLOTS).any(|slot| counts(slot) && moved(slot))
+    }
+
+    /// Step 2: the ticks owed, and each one's contacts. They follow from time and from what's wanted, whatever becomes of
+    /// the pose.
+    fn run(&mut self, work: &Work) {
+        let most = GroupClock::MAX_OWED as u64 * u64::from(GroupClock::SUBTICKS);
+        let span = std::mem::take(&mut self.span);
+        if span > most {
+            // What's past four ticks is dropped. The clock's own numbers run out long after its cuts do.
+            self.clock = self.clock.cut().unwrap_or(self.clock);
+        }
+        let Ok(interval) = self.clock.advance(&[span.min(most)]) else { return };
+        let ticks = interval.ticks().len() as u64;
+        for seat in self.seats.iter_mut().flatten() {
+            if !seat.is_judged {
+                seat.astray.pause(ticks);
+            }
+        }
+        if ticks > 0 {
+            let Self { seats, wishes, .. } = &mut *self;
+            let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());
+            let is_in = |spec: &ContactSpec| {
+                seats.iter().flatten().filter(|seat| seat.is_new()).all(|seat| !names(spec, seat.key))
+            };
+            wishes.gather(is_in, |spec| goals::way(spec, &figures));
+            self.let_go_of_who_leaves(work);
+        }
+        for tick in interval.ticks() {
+            self.tick(tick);
+        }
+        self.clock = interval.end();
+    }
+
+    /// One tick's contacts. A mandatory wish that can't be had is asked for as an optional one, and holds up nobody else's.
+    fn tick(&mut self, tick: GroupTick) {
+        let Self { key, contacts, before, wishes, holds, events, .. } = self;
+        let mut say = |what| events.push(GroupEvent { group: *key, tick: tick.number(), what });
+        before.clear();
+        before.extend_from_slice(contacts.rows());
+        loop {
+            let proposal = match contacts.propose(tick, &wishes.batch()) {
+                Ok(proposal) => proposal,
+                Err(BatchError::Mandatory { contact, why }) => {
+                    let (source, is_news) =
+                        wishes.make_optional(contact).expect("only what's mandatory refuses a batch");
+                    if is_news {
+                        say(What::Refused(contact, source, Refusal::Mandatory(why)));
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    unreachable!("the clock is the group's, and `Wishes::want` lets no other in: {error}")
+                }
+            };
+            for former in before.iter().filter(|row| !has_let_go(row)) {
+                let ended = former.key();
+                if proposal.rows().iter().any(|row| row.key() == ended && !has_let_go(row)) {
+                    continue;
+                }
+                let gave_way = proposal.left_out().iter().any(|&(key, why)| {
+                    key == ended && matches!(why, LeftOut::Outranked { .. } | LeftOut::NoRoom(_))
+                });
+                let by_itself = if gave_way { Why::GaveWay } else { Why::Asked };
+                say(What::Ended(ended, holds.ended(ended).unwrap_or(by_itself)));
+            }
+            proposal.commit();
+            return;
+        }
+    }
+
+    /// Step 3: one solve for everybody, as firm as the contacts are at the moment drawn.
+    fn pose_all(&mut self, work: &mut Work) -> Solved {
+        let waiting = |seat: &&Seat| seat.is_new() && seat.has_place;
+        let waiting = self.living().filter(waiting).fold(0, |places, seat| places | 1 << seat.key.slot());
+        let tried = self.tries.pick(self.clock.tick(), waiting);
+        let goes_in = |seat: &Seat| !seat.is_new() || tried >> seat.key.slot() & 1 != 0;
+
+        let Work { scratch, solution, poses, segments, goals, asked } = work;
+        let figures = in_solve(&self.seats, segments, goes_in);
+        let share = self.clock.fraction() as f32 / GroupClock::SUBTICKS as f32;
+        goals::list([&self.before, self.contacts.rows()], share, &figures, goals, asked);
+
+        let mut count = 0;
+        let mut members = [None; MemberKey::SLOTS];
+        for figure in figures.iter().flatten() {
+            let target = &poses[figure.key.slot()][..];
+            members[count] =
+                Some(Member { body: figure.body, target, free: Free::ALL, solid: true, start: None });
+            count += 1;
+        }
+        let lanes = figures.map(|figure| figure.map(|figure| figure.lane));
+        let answer = if let Some(first) = members[0] {
+            let members = members.map(|member| member.unwrap_or(first));
+            let problem = Problem {
+                members: &members[..count],
+                goals,
+                obstacles: &[],
+                keep_out: false,
+                iterations: STEPS,
+            };
+            Answer::of(&solve(&problem, scratch, solution))
+        } else {
+            Answer::Good
+        };
+        Solved { answer, tried, lanes }
+    }
+
+    /// Step 4: who's in, what's met, and what's let go from the next tick on.
+    fn judge(&mut self, work: &Work, solved: &Solved) {
+        let now = self.clock.tick();
+        if solved.tried != 0 && solved.answer != Answer::Good {
+            self.wait(work, solved.tried);
+            return;
+        }
+        if solved.tried != 0 {
+            let mut still = false;
+            for seat in self.seats.iter_mut().flatten().filter(|seat| seat.is_new()) {
+                if solved.tried >> seat.key.slot() & 1 != 0 {
+                    seat.standing = Standing::In;
+                } else {
+                    still = true;
+                }
+            }
+            self.tries.was_good(now, still);
+        }
+        if self.trouble.is_over(now, solved.answer != Answer::Good) {
+            self.let_go(work, |row| !row.is_leaving(), Why::Deep);
+        }
+        if !solved.answer.has_a_pose() {
+            return;
+        }
+        let mut is_open = [false; ContactSet::MAX_ROWS * 2];
+        for (place, asked) in work.asked.iter().enumerate() {
+            // Until a tick is owed what holds a new ghost is still full, and nothing is met with who has left.
+            let gap =
+                (asked.is_full && !self.is_on_a_ghost(asked.key)).then(|| work.solution.goal(place).gap);
+            match self.holds.judge(asked.key, now, gap, asked.tolerance) {
+                Finding::Nothing => {}
+                Finding::Met => self.say(What::Met(asked.key)),
+                Finding::Open => is_open[place] = true,
+            }
+        }
+        if is_open.contains(&true) {
+            let is_open = |row: &Row| {
+                let is_it = |(asked, is_open): (&Asked, bool)| is_open && asked.key == row.key();
+                !row.is_leaving() && work.asked.iter().zip(is_open).any(is_it)
+            };
+            self.let_go(work, is_open, Why::Open);
+        }
+    }
+
+    fn is_on_a_ghost(&self, contact: ContactKey) -> bool {
+        let mut ghosts = self.seats.iter().flatten().filter(|seat| seat.is_ghost());
+        let row = self.contacts.rows().iter().find(|row| row.key() == contact);
+        row.is_some_and(|row| ghosts.any(|ghost| names(row.contact().spec(), ghost.key)))
+    }
+
+    /// Whoever can't be read waits if they're new, and is torn out if they were in and it has been so for too long. The
+    /// others go on.
+    fn let_the_lost_go(&mut self, lost: Lost) {
+        for (slot, why) in lost.into_iter().enumerate() {
+            let has_place = |seat: &&mut Seat| seat.given != Given::Never && !seat.is_ghost();
+            let Some(seat) = self.seats[slot].as_mut().filter(has_place) else { continue };
+            let key = seat.key;
+            if let Some(why) = why {
+                let kept = self.tear(key, why);
+                debug_assert!(kept.is_none(), "nobody is drawn on from there");
+            } else if let Standing::New { told, .. } = &mut seat.standing
+                && !seat.has_place
+                && !std::mem::replace(told, true)
+            {
+                self.say(What::Waits(key));
+            }
+        }
+    }
+
+    /// A try with somebody new was bad: they wait, and the others go on without them.
+    fn wait(&mut self, work: &Work, tried: u8) {
+        for slot in (0..MemberKey::SLOTS).filter(|slot| tried >> slot & 1 != 0) {
+            let Some(seat) = &self.seats[slot] else { continue };
+            let (key, was_told) = (seat.key, matches!(seat.standing, Standing::New { told: true, .. }));
+            let around = self.around(work, seat);
+            if let Some(seat) = self.seat_mut(key) {
+                seat.standing = Standing::New { told: true, tried_at: Some(around) };
+            }
+            if !was_told {
+                self.say(What::Waits(key));
+            }
+        }
+        self.tries.was_bad(self.clock.tick(), tried);
+    }
+
+    /// Whoever parts is let go of at the pace of the hands, however slowly somebody asked for it, and so is a new ghost.
+    fn let_go_of_who_leaves(&mut self, work: &Work) {
+        let now = self.clock.tick();
+        for (standing, because) in
+            [(Standing::Parting, Why::Asked), (Standing::Ghost { since: now }, Why::Torn)]
+        {
+            let leaving: [Option<MemberKey>; MemberKey::SLOTS] = std::array::from_fn(|slot| {
+                let seat = self.seats[slot].as_ref().filter(|seat| seat.standing == standing)?;
+                Some(seat.key)
+            });
+            let is_theirs = |row: &Row| leaving.iter().flatten().any(|&who| names(row.contact().spec(), who));
+            self.let_go(work, is_theirs, because);
+        }
+    }
+
+    /// Lets go for good of the contacts that `of` picks, each over as many ticks as its hands have a way. What the group has
+    /// let go of before goes on as it does, but for a ghost's: that has to be gone in time.
+    fn let_go(&mut self, work: &Work, of: impl Fn(&Row) -> bool, because: Why) {
+        let Self { seats, contacts, holds, .. } = self;
+        let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());
+        let is_torn = because == Why::Torn;
+        let mut picked = [None; ContactSet::MAX_ROWS];
+        for (picked, row) in picked.iter_mut().zip(contacts.rows()) {
+            if of(row) && !has_let_go(row) && (is_torn || !holds.are_let_go(row.key())) {
+                let way = goals::way(row.contact().spec(), &figures);
+                let ticks = ramp_ticks(DEFAULT_RAMP_TICKS, way);
+                *picked = Some((row.key(), if is_torn { ticks.min(LONGEST_GHOST) } else { ticks }));
+            }
+        }
+        for (key, ticks) in picked.into_iter().flatten() {
+            if contacts.release(key, ticks).is_ok() {
+                holds.let_go(key, because);
+            }
+        }
+    }
+
+    /// Step 5: what's drawn, against each member's own root. It's so for whoever has no new pose too, whose joined hands go on
+    /// with their partners'.
+    fn show(&mut self, work: &Work, solved: &Solved) {
+        let origin = self.origin.unwrap_or_default();
+        let has_pose = |seat: &&mut Seat| seat.given != Given::Never && !seat.is_ghost();
+        for seat in self.seats.iter_mut().flatten().filter(has_pose) {
+            seat.is_shown = true;
+            let Clip { root, pose: target, .. } = &seat.target;
+            seat.drawn = match solved.lanes[seat.key.slot()] {
+                // Who waits is drawn as if there were no group.
+                _ if seat.is_new() => *target,
+                Some(lane) if solved.answer.has_a_pose() => {
+                    let mut pose: Pose = std::array::from_fn(|s| work.solution.pose(usize::from(lane))[s]);
+                    let root = Frame { translation: root.translation - origin, ..*root };
+                    pose[0] = root.inverse().then(pose[0]);
+                    seat.added = Kept::between(target, &pose);
+                    pose
+                }
+                // Without an answer they stay as far from their clip as they last were.
+                _ => seat.added.on(target),
+            };
+        }
+    }
+
+    /// Everybody who's in the group, with the key that contacts name them by. Ghosts aren't.
+    pub fn members(&self) -> impl Iterator<Item = (MemberKey, Who)> {
+        self.living().map(|seat| (seat.key, seat.who))
+    }
+
+    #[must_use]
+    pub fn key(&self) -> GroupKey {
+        self.key
+    }
+
+    /// Says how a member is this frame, and is called for each of them every frame: where its root is in the world, what its
+    /// clip gives if that's new, and how many subticks its own clock moved ([`GroupClock::SUBTICKS`] a tick).
+    ///
+    /// The clip's part is the segments against the root, as [`Body::segments_from_joints`] gives them, and how much each sole
+    /// stands from 0 to 1 (the left heel and ball, then the right). It's the clip's own, with the feet on the ground and
+    /// **never with what the group added last**. Whoever's clip has nothing new gives none: it stands still, and they still go
+    /// where their root goes and along with who holds them. So [`Self::drawn`] has joints for them too, and those are to be
+    /// written. What a [`Kept`] from an earlier group adds is part of the clip, so it's laid on before this. A stale key does
+    /// nothing.
+    pub fn pose(
+        &mut self,
+        member: MemberKey,
+        root: Frame,
+        clip: Option<(&[Frame; SegmentId::COUNT], [f32; 4])>,
+        span: u64,
+    ) {
+        let Some(seat) = self.seat_mut(member).filter(|seat| !seat.is_ghost()) else { return };
+        let is_news = clip.is_some() || span > 0 || root != seat.given_clip.root;
+        seat.given_clip.root = root;
+        if let Some((&pose, stands)) = clip {
+            (seat.given_clip.pose, seat.given_clip.stands) = (pose, stands);
+            seat.given = Given::Now;
+        }
+        self.has_news |= is_news;
+        self.span = self.span.max(span);
+    }
+
+    /// A member's segments as they're to be drawn, against the root it gave. **They're there for every member once the
+    /// group was solved, also for one whose clip had nothing new.** None if nothing was solved, as last frame's still hold,
+    /// and for whoever has never given one.
+    #[must_use]
+    pub fn drawn(&self, member: MemberKey) -> Option<&[Frame; SegmentId::COUNT]> {
+        let seat = self.seats[member.slot()].as_ref().filter(|seat| seat.key == member && seat.is_shown)?;
+        Some(&seat.drawn)
+    }
+}
+
+/// What [`crate::Groups`] does to one of its groups.
+impl Group {
+    pub(crate) fn new(key: GroupKey, most: usize) -> Self {
+        let clock = GroupClock::start(key);
+        Self {
+            key,
+            clock,
+            contacts: ContactSet::new(clock),
+            before: Vec::with_capacity(ContactSet::MAX_ROWS),
+            wishes: Wishes::new(),
+            seats: (0..MemberKey::SLOTS).map(|_| None).collect(),
+            generations: [0; MemberKey::SLOTS],
+            origin: None,
+            span: 0,
+            has_news: false,
+            holds: Holds::with_room(2 * ContactSet::MAX_ROWS),
+            trouble: Patience::default(),
+            tries: Tries::default(),
+            most,
+            events: Vec::with_capacity(ContactSet::MAX_ROWS),
+        }
+    }
+
+    /// A frame begins: nobody has a pose for it yet.
+    pub(crate) fn begin(&mut self) {
+        self.has_news = false;
+        for seat in self.seats.iter_mut().flatten() {
+            if seat.given == Given::Now {
+                seat.given = Given::Before;
+            }
+            seat.is_shown = false;
+        }
+    }
+
+    pub(crate) fn seat_of(&self, who: Who) -> Option<MemberKey> {
+        self.living().find(|seat| seat.who == who).map(|seat| seat.key)
+    }
+
+    pub(crate) fn next_generation(&self, contact: ContactId) -> Option<u32> {
+        self.contacts.next_generation(contact)
+    }
+
+    pub(crate) fn add(&mut self, who: Who, body: &Arc<Body>) -> Result<MemberKey, GroupError> {
+        // Nobody holds hands with themselves as they were.
+        let same = self.seats.iter().flatten().find(|seat| seat.who == who).map(|seat| seat.key);
+        if let Some(ghost) = same {
+            self.empty(ghost, Why::Torn);
+        }
+        // The ghost that has been one for longest makes room.
+        let since = |seat: &Seat| match seat.standing {
+            Standing::Ghost { since } => Some((since, seat.key)),
+            _ => None,
+        };
+        if self.seats.iter().flatten().count() >= self.most {
+            let (_, ghost) =
+                self.seats.iter().flatten().filter_map(since).min().ok_or(GroupError::GroupIsFull)?;
+            self.empty(ghost, Why::Torn);
+        }
+        let slot = self.seats.iter().position(Option::is_none).ok_or(GroupError::GroupIsFull)?;
+        let generation = self.generations[slot].checked_add(1).ok_or(GroupError::OutOfNumbers)?;
+        let key = MemberKey::new(slot as u8, generation).ok_or(GroupError::GroupIsFull)?;
+        self.contacts
+            .bind_member(key, body.effectors().clone())
+            .expect("the place is empty and its generation new");
+        self.generations[slot] = generation;
+        let rest = Clip { root: Frame::IDENTITY, pose: *body.rest(), stands: [0.0; 4] };
+        self.seats[slot] = Some(Seat {
+            key,
+            who,
+            body: Arc::clone(body),
+            standing: Standing::New { told: false, tried_at: None },
+            given_clip: rest,
+            target: rest,
+            drawn: rest.pose,
+            added: Kept::NOTHING,
+            astray: Patience::default(),
+            given: Given::Never,
+            has_place: false,
+            is_judged: false,
+            is_shown: false,
+        });
+        self.tries.begin_afresh();
+        Ok(key)
+    }
+
+    pub(crate) fn want(&mut self, source: Source, contacts: &[Request]) -> Result<(), GroupError> {
+        let Self { key, clock, wishes, seats, events, .. } = self;
+        let seat = |member: MemberKey| seats[member.slot()].as_ref().filter(|seat| seat.key == member);
+        for request in contacts {
+            let spec = request.contact.spec();
+            if !goals::can_hold(spec, |member| seat(member).map(|seat| &*seat.body)) {
+                return Err(GroupError::CantHold { contact: spec.id, why: Unfit::NoAnchor });
+            }
+        }
+        // Everybody it names, and nobody else: the ends that are on no body are refused before this is asked.
+        let is_here = |spec: &ContactSpec| {
+            [spec.a, spec.b].iter().all(|end| match *end {
+                ContactEnd::Anchor { member, .. } => seat(member).is_some_and(Seat::may_be_asked),
+                _ => true,
+            })
+        };
+        wishes.want(source, contacts, is_here, |spec| {
+            let what = What::Refused(key_of(*key, spec), source, Refusal::NotHere);
+            events.push(GroupEvent { group: *key, tick: clock.tick(), what });
+        })
+    }
+
+    pub(crate) fn events(&mut self) -> &mut Vec<GroupEvent> {
+        &mut self.events
+    }
+
+    pub(crate) fn living(&self) -> impl Iterator<Item = &Seat> + Clone {
+        self.seats.iter().flatten().filter(|seat| !seat.is_ghost())
+    }
+
+    pub(crate) fn seat_mut(&mut self, member: MemberKey) -> Option<&mut Seat> {
+        self.seats[member.slot()].as_mut().filter(|seat| seat.key == member)
+    }
+
+    pub(crate) fn say(&mut self, what: What) {
+        self.events.push(GroupEvent { group: self.key, tick: self.clock.tick(), what });
+    }
+}
+
+/// Those of the seats that `goes_in` picks, as this frame has them. They're numbered in the order of their places.
+fn in_solve<'a>(
+    seats: &'a [Option<Seat>],
+    segments: &'a [Pose],
+    goes_in: impl Fn(&Seat) -> bool,
+) -> Figures<'a> {
+    let mut lane = 0;
+    std::array::from_fn(|slot| {
+        let seat = seats[slot].as_ref().filter(|seat| seat.has_place && goes_in(seat))?;
+        lane += 1;
+        Some(Figure {
+            key: seat.key,
+            body: &seat.body,
+            segments: &segments[slot],
+            // There's no room for a ghost's feet. Without them a partner's hand goes up to 5 mm elsewhere, at 1.4 m apart.
+            stands: if seat.is_ghost() { [0.0; 4] } else { seat.target.stands },
+            lane: lane - 1,
+        })
+    })
+}

@@ -4762,6 +4762,63 @@ impl Renderer {
             gpu.device() == &self.device,
             "prepare() needs the GpuContext the renderer was created with"
         );
+        // Every field, by what reads it. With no `..`, one added to the packet doesn't compile until it's said here
+        // what does, instead of being filled each frame for nobody.
+        let FramePacket {
+            // The scene's slots, the poses and what's drawn once for each of them.
+            frame: _,
+            instances: _,
+            skinned: _,
+            palettes: _,
+            morph_weights: _,
+            characters: _,
+            // The views, their frame constants and the sky.
+            views: _,
+            sun: _,
+            sky: _,
+            celestial: _,
+            sky_layers: _,
+            sky_material: _,
+            sky_optics: _,
+            storm: _,
+            shadow_tint: _,
+            day_night: _,
+            emission_scale: _,
+            time_seconds: _,
+            // Nothing here: the stage lights each character by it before the packet's sent (`characters`).
+            character_light: _,
+            // Ambient light, local lights and the air they shine in.
+            ambient: _,
+            probe_keys: _,
+            reflection_keys: _,
+            lights: _,
+            priority_lights: _,
+            beams: _,
+            froxels: _,
+            fog: _,
+            fog_volumes: _,
+            fog_lifts: _,
+            // The weather's surfaces, the wind and the water.
+            weather: _,
+            frost: _,
+            precipitation: _,
+            wind: _,
+            sea: _,
+            still_water: _,
+            underwater: _,
+            ring_events: _,
+            // Effects, post and what's drawn over the world.
+            vfx: _,
+            stamps: _,
+            post: _,
+            debug: _,
+            ui: _,
+            insets: _,
+            inset_instances: _,
+            // What the frame says of itself: a held scene, and a trail to forget.
+            hold_scene: _,
+            ground_starts_over: _,
+        } = packet;
         let (device, queue) = (gpu.device(), gpu.queue());
         // Copies of raised and lowered textures go ahead of anything this frame submits.
         self.mip_streaming.submit(queue);

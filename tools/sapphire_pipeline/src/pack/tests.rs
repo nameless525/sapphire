@@ -184,25 +184,25 @@ fn packs_hold_every_cooked_asset_as_cooked() {
     assert_eq!(server.get(&material).unwrap().params(), cooked.params.as_slice());
 }
 
-/// Nothing at run time reads a body profile yet (M7 I2), so no pack carries one, with zones or without.
+/// A mesh's body goes in the shared pack, with zones or without, since every kind of character that falls reads its own
+/// and no asset names it.
 #[test]
-fn no_pack_holds_a_body_profile() {
+fn a_body_profile_goes_in_the_shared_pack() {
     for scratch in [Scratch::new("pack-body"), two_zones("pack-body-zones")] {
         let mut report = scratch.cook(Cook::Desktop);
-        let (with, without) = (scratch.packs(Cook::Desktop), scratch.packs(Cook::Mobile));
-        pack_cooked(&report, &without, None).unwrap();
-
         let mut body = report.assets[0].clone();
         body.id = Physique::id(body.id);
         body.output = body.output.with_extension("sphysique");
-        fs::write(&body.output, Physique::none(body.id).to_cooked().unwrap()).unwrap();
+        let bytes = Physique::none(body.id).to_cooked().unwrap();
+        fs::write(&body.output, &bytes).unwrap();
+        body.output_hash = blake3::hash(&bytes);
         let bodys = body.id;
         report.assets.push(body);
-        pack_cooked(&report, &with, None).unwrap();
-        for file in fs::read_dir(&without).unwrap().map(|entry| entry.unwrap().path()) {
-            let bytes = fs::read(with.join(file.file_name().unwrap())).unwrap();
-            assert_eq!(bytes, fs::read(&file).unwrap(), "{}", file.display());
-            assert!(!ids_in(&bytes).contains(&bodys));
+        let packs = scratch.packs(Cook::Desktop);
+        pack_cooked(&report, &packs, None).unwrap();
+        for file in fs::read_dir(&packs).unwrap().map(|entry| entry.unwrap().path()) {
+            let shared = file.file_stem().unwrap() == SHARED;
+            assert_eq!(ids_in(&fs::read(&file).unwrap()).contains(&bodys), shared, "{}", file.display());
         }
     }
 }

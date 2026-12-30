@@ -2,7 +2,7 @@
 
 [Master plan](m7-plan.md#track-ak) · [Acceptance register](m7-acceptance.md#animation-tests) · [Capacity](m7-capacity.md#animation-admission) · [Delivery schedule](m7-schedule.md#exit-calendar)
 
-**Required for M7. Qualification is open.** Extend AK0–AK10 and the ST4 editor (AK11) in place under **Sapphire AnimCore v2** (`0-ULP` ARM64↔x86-64 determinism with mandatory `-C llvm-args=-fp-contract=off` on ALL targets, `#![forbid(unsafe_code)]`, `0` FMA, `0` host `libm`, strictly `1` ML/MH compute PSO `L6_SKINNING`, zero new L3 peer edges). Keep S30, S31 and G1–G10. Each workstream requires its tools, libraries, engine integration and playable content. Synthetic clips, viewers and isolated searches can support the tests but cannot close them.
+**Required for M7. Qualification is open.** Extend AK0–AK10 and the ST4 editor (AK11) in place under **Sapphire AnimCore v2** (`0-ULP` ARM64↔x86-64 determinism under the [rounding rules](m7-architecture.md#rounding-built) on ALL targets, `#![forbid(unsafe_code)]`, `0` FMA, `0` host `libm`, strictly `1` ML/MH compute PSO `L6_SKINNING`, zero new L3 peer edges). Keep S30, S31 and G1–G10. Each workstream requires its tools, libraries, engine integration and playable content. Synthetic clips, viewers and isolated searches can support the tests but cannot close them.
 
 [AnimCore v2](#animcore-v2) · [Stage.anim v5.9](#stage-anim-v51) · [Production](#production) · [Playable sequence](#ak20) · [Recovery trials](#recovery-comparisons) · [Evidence checks](#checking-the-integrated-evidence)
 

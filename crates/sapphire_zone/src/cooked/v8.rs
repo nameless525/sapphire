@@ -96,6 +96,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             water: Vec::new(),
             terrain: None,
             anchors: Vec::new(),
+            props: Vec::new(),
         },
         presentation: ZonePresentation {
             cell_size,
@@ -131,6 +132,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             froxels: None,
             far: Vec::new(),
             far_trees: None,
+            props: Vec::new(),
         },
     })
 }

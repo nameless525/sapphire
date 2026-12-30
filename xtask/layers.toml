@@ -129,7 +129,11 @@ sapphire_gameplay = { kind = "runtime", layer = 4 }
 # and spec §4 has it in the framework; gameplay names nothing of it. `compile`: Luau's compiler, for a build
 # that takes edits; without it a build runs the bytecode baked under content/baked (M7 ED12).
 sapphire_script = { kind = "runtime", layer = 4, features = ["compile"] }
-# The camera director (M2 G5). Above the physics, whose casts it reads, and beside gameplay with no
+# What presentation asks about surfaces: the scenery round a scene, met as each of its purposes says. Above physics,
+# which answers, and below whatever asks. The simulation asks its own world and never names this one, so no filter or
+# prop of presentation's can reach a checksum.
+sapphire_ground = { kind = "runtime", layer = 4 }
+# The camera director (M2 G5). It asks the ground, by an edge in [allow], and stands beside gameplay with no
 # edge to it: it takes plain positions, reads interpolated transforms and feeds nothing back, so it
 # stays outside the checksum and isn't in [simulation]. It reaches no renderer or window: the app
 # turns its plain pose into a view.
@@ -155,6 +159,11 @@ sapphire_controls = { kind = "runtime", layer = 5 }
 # screen effects and rumble. It needs gameplay, the camera and the world alike, so it sits above
 # them, and it reads a step's cues and feeds nothing back, so it stays out of [simulation].
 sapphire_cues = { kind = "runtime", layer = 5 }
+# Groups of characters in contact (M7 I5, ADR 0006): who is in one, its clock, and what an answer of the solver means.
+# Above both solvers, which never see each other, and it alone knows them. Plain data in and out: the stage hands it
+# segments and draws what comes back, so it links no ECS, skeleton or renderer. Presentation, so not in [simulation],
+# which may not reach it.
+sapphire_interaction = { kind = "runtime", layer = 5 }
 # A stage (M3 S1): a GPU, cooked content and a scene, stepped and drawn. Above all of the engine's
 # systems, since it's what runs them for a frame, and below the game and every app, so they and the
 # editor's viewport can share it. Beside controls and cues with no edge to them: what plays on a stage is a
@@ -230,6 +239,8 @@ edges = [
     ["sapphire_anim", "sapphire_body_pose"],
     # Hooks read gameplay's resources and write its queues; gameplay names nothing of Luau.
     ["sapphire_script", "sapphire_gameplay"],
+    # The camera asks what's in its way, and names no physics to ask past it.
+    ["sapphire_camera", "sapphire_ground"],
     # Project replay and arena setup compose the headless simulation.
     ["sapphire_gameplay", "sapphire_simulation"],
     # Formats store reflection's stable names and schema versions.
@@ -311,7 +322,8 @@ edges = [
 # may be in their dependency trees through normal dependencies, so a replay builds quickly and runs
 # with no window and no GPU. Each also has a clippy.toml banning what breaks determinism: the same
 # file in every one, holding every workspace ban too, since a crate's file replaces the workspace's.
-# A crate that isn't listed and keeps the same bans, as sapphire_contact_solver does, is held to that file too.
+# A crate that isn't listed and keeps the same bans, as sapphire_contact_solver and sapphire_interaction do, is held to
+# that file too.
 #
 # `wgpu-types` isn't listed: bevy_reflect's `std` feature names it as a weak optional dependency
 # (`wgpu-types?/std`), and `cargo metadata`'s graph keeps those though nothing builds it. `cargo tree
@@ -330,7 +342,9 @@ forbidden = [
     "sapphire_anim",
     "sapphire_audio",
     "sapphire_contact_solver",
+    "sapphire_ground",
     "sapphire_input",
+    "sapphire_interaction",
     "sapphire_platform",
     "sapphire_ragdoll",
     "sapphire_render",
@@ -362,10 +376,12 @@ sapphire_jolt_sys = ["sapphire_physics"]
 
 # Crates that each solve one thing, and never see each other (ADR 0006): none may reach another through normal
 # or build dependencies, directly or through others, whatever [allow] says. A solver takes plain data and gives
-# plain data, and what needs two of them sits above both. A new solver joins the list when its crate does. The
-# table itself has to be here.
+# plain data, and what needs two of them sits above both. A new solver joins the list when its crate does.
+# `forbidden`: what no solver may reach either. The ground is asked by whoever runs one, who hands it the shapes. The
+# table and both lists have to be here.
 [solvers]
 crates = ["sapphire_contact_solver", "sapphire_ragdoll"]
+forbidden = ["sapphire_ground"]
 
 # Which workspace crates a crate names itself, for each that names 12 or more: normal dependencies, not
 # optional ones, each on the list and nothing else on it. To add a dependency to one of these, ask first whether
@@ -376,11 +392,12 @@ crates = ["sapphire_contact_solver", "sapphire_ragdoll"]
 #
 # `sapphire_body` and `sapphire_contact` have one for another reason: whatever solves a body or a contact reads them,
 # and must link no asset server, no skeleton's format and no other solver by them (ADR 0006). So has the solver of
-# contacts, which takes nothing but what those two say.
+# contacts, which takes nothing but what those two say. And so has the crate that asks it for a group.
 [names]
 sapphire_body = ["sapphire_math", "sapphire_reflect", "sapphire_serialize"]
 sapphire_contact = ["sapphire_body", "sapphire_math"]
 sapphire_contact_solver = ["sapphire_body", "sapphire_contact", "sapphire_math"]
+sapphire_interaction = ["sapphire_body", "sapphire_contact", "sapphire_contact_solver", "sapphire_math"]
 sapphire_assets = [
     "sapphire_body",
     "sapphire_bytecode", "sapphire_colliders", "sapphire_core", "sapphire_dialogue", "sapphire_jobs",
@@ -405,19 +422,23 @@ sapphire_gameplay = [
 ]
 sapphire_cues = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core", "sapphire_ecs",
-    "sapphire_gameplay", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_render",
+    "sapphire_gameplay", "sapphire_ground", "sapphire_math", "sapphire_moves", "sapphire_render",
     "sapphire_vfx", "sapphire_world", "sapphire_zone",
 ]
+# Few, but listed: with physics on it a camera could be stopped by something no foot stands on.
+sapphire_camera = ["sapphire_ground", "sapphire_math", "sapphire_reflect", "sapphire_serialize"]
+# `sapphire_body` (M7 I2): the stage loads a mesh's body, for its own characters and for the game's, and gives its
+# limits to their ragdolls (`ragdolls::MeshBody`), so the game names neither.
 sapphire_stage = [
-    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_core",
-    "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_jobs", "sapphire_loc", "sapphire_look",
-    "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
+    "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_body", "sapphire_camera", "sapphire_core",
+    "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground", "sapphire_jobs", "sapphire_loc",
+    "sapphire_look", "sapphire_math", "sapphire_moves", "sapphire_physics", "sapphire_platform", "sapphire_ragdoll",
     "sapphire_render", "sapphire_rhi", "sapphire_time", "sapphire_timeline", "sapphire_vfx", "sapphire_world",
     "sapphire_zone",
 ]
 game_combat = [
     "sapphire_anim", "sapphire_assets", "sapphire_audio", "sapphire_camera", "sapphire_colliders",
-    "sapphire_core", "sapphire_cues", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay",
+    "sapphire_core", "sapphire_cues", "sapphire_dialogue", "sapphire_ecs", "sapphire_gameplay", "sapphire_ground",
     "sapphire_input", "sapphire_jobs", "sapphire_math", "sapphire_moves", "sapphire_physics",
     "sapphire_platform", "sapphire_render", "sapphire_rhi", "sapphire_script", "sapphire_sequencer",
     "sapphire_serialize", "sapphire_stage", "sapphire_time", "sapphire_timeline", "sapphire_ui", "sapphire_vfx",
@@ -487,12 +508,14 @@ ProxyId = "sapphire_body"
 SegmentId = "sapphire_body"
 
 # The longest a file may be without its tests, in steps of 250 lines, so that two changes in flight seldom both
-# touch a number. These three run what other modules do, and what a new feature does belongs in its own. A
-# ceiling is set at the next step that leaves 125 lines free. A file 500 or more under its own gets a lower one.
+# touch a number. These run what other modules do, or say in what order, and what a new feature does belongs in
+# its own. A ceiling is set at the next step that leaves 125 lines free. A file 500 or more under its own gets a
+# lower one.
 [lines]
 "crates/sapphire_render/src/renderer.rs" = 9500
+"crates/sapphire_stage/src/bodies.rs" = 250
 "crates/sapphire_stage/src/content.rs" = 7000
-"crates/sapphire_stage/src/scene.rs" = 5750
+"crates/sapphire_stage/src/scene.rs" = 5500
 
 # Third-party crates that must never reach a runtime, app or dev-only crate's dependency
 # tree.

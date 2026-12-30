@@ -78,6 +78,13 @@ mod id;
 mod limit;
 mod profile;
 
+/// The tests' plain body, which names this crate as every other's tests do.
+#[cfg(test)]
+#[path = "../tests/plain/mod.rs"]
+mod plain;
+#[cfg(test)]
+extern crate self as sapphire_body;
+
 pub use anchor::{ANCHORS, AnchorId};
 pub use body::{Body, Joints, Ride, segments_by_joint};
 pub use capsule::{Capsule, line_distance, line_share};

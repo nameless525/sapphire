@@ -1,0 +1,13 @@
+// A barrel 0.96 m long and 0.6 m through, standing, about its middle: a drum with its two heads.
+(
+    type: "sapphire::pipeline::Assembly",
+    version: 1,
+    data: (
+        kits: {},
+        slots: [(name: "wood", tile: (1.0, 1.0))],
+        surfaces: [],
+        place: [
+            (shape: Some(Lantern((kind: Drum, size: (0.58, 0.8), sides: 12, mount: Bare))), at: (0.0, -0.48, 0.0), slot: Some("wood")),
+        ],
+    ),
+)

@@ -95,3 +95,50 @@ fn a_cooked_zone_is_what_a_scenario_reads() {
     }
     assert!(read.zone().expect("it has one").stats().spawned > 0, "and something came of it");
 }
+
+fn copy_all(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("a scratch directory");
+    for entry in fs::read_dir(from).expect("a folder of the content") {
+        let path = entry.expect("an entry").path();
+        let copy = to.join(path.file_name().expect("a name"));
+        if path.is_dir() {
+            copy_all(&path, &copy);
+        } else {
+            fs::copy(&path, &copy).expect("copies");
+        }
+    }
+}
+
+/// A zone's props too (M7 D3b), whose kinds are documents of their own: a scenario reads them from its build and a cook
+/// from the tree, and both put the same bodies in the same places.
+#[test]
+fn a_cooked_zones_props_are_what_a_scenario_reads() {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("props");
+    let (source, out) = (scratch.join("source"), scratch.join("out"));
+    let _ = fs::remove_dir_all(&scratch);
+    // The yard, its kinds with their meshes, and the materials those draw in.
+    for folder in ["zones/coopers_yard", "props", "lookdev/town"] {
+        copy_all(&content(folder), &source.join(folder));
+    }
+    let options = CookOptions { cook: Cook::Desktop, cache: None, locked: true, editor: false };
+    let report = cook_dir(&source, &out, &options).expect("cooks");
+    let output = |suffix: &str| {
+        let mut found = report.assets.iter().filter(|asset| asset.output.to_string_lossy().ends_with(suffix));
+        aligned(&found.next().expect("cooked").output)
+    };
+    let (zone, colliders) = (output("coopers_yard.szone"), output("coopers_yard.scol"));
+
+    let scenario = find_scenario(&SCENARIOS, "coopers-yard").expect("listed");
+    let (read, _) = scenario.start(scenario.config).expect("sets up");
+    let mut cooked = Simulation::new(scenario.config);
+    let nobody = ZoneCast { moves: &[], controller: None };
+    cooked
+        .set_zone(Zone::read(&zone).expect("reads"), nobody, |_| Some(colliders.as_slice()))
+        .expect("takes it");
+    assert_eq!(cooked.props().len(), 9);
+    assert_eq!(cooked.props(), read.props());
+    let bodies = |sim: &Simulation| {
+        sim.physics().rigid_bodies().iter().map(|body| (body.id, body.desc)).collect::<Vec<_>>()
+    };
+    assert_eq!(bodies(&cooked), bodies(&read));
+}

@@ -1,6 +1,6 @@
-//! The shipped characters and all their clips, cooked as they ship but for their materials: what `body_profiles.rs`
-//! and `contact_poses.rs` both hold. A body's limits come from every clip on its skeleton, so a tree with fewer clips
-//! cooks other bodies.
+//! The shipped characters and all their clips, cooked as they ship but for their materials: what `body_profiles.rs`,
+//! `contact_poses.rs` and `powered_reactions.rs` hold. A body's limits come from every clip on its skeleton, so a tree
+//! with fewer clips cooks other bodies.
 
 #![allow(dead_code, reason = "each test uses its own part")]
 

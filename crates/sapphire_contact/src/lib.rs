@@ -14,8 +14,8 @@
 //! # Does not own
 //!
 //! - Solving, posing and physics: this says that a palm holds a cup at half weight, not where the arm goes.
-//! - What drives a group's clock, and when a tick's contacts are committed: `sapphire_interaction`'s, to come (M7
-//!   I5). The queue of a game's commands is the stage's.
+//! - What drives a group's clock, and when a tick's contacts are committed: `sapphire_interaction`'s. The
+//!   queue of a game's commands is the stage's.
 //! - What a body is: `sapphire_body` has its segments, its anchors and which of them are one hand, by the ids that a
 //!   contact names them with.
 //! - Prop profiles and their names for anchors.

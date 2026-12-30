@@ -509,6 +509,35 @@ fn late_overhead_fixture(
     late_overhead_fixture_with_meshes(apply, bracket, revision, [[1; 32], [2; 32]])
 }
 
+/// Gives both a body and watches the warrior's `overhead` meet the hero's: with `meshes`, its contact is a hit.
+pub(crate) fn attach_late_overhead(
+    sim: &mut Simulation,
+    [hero, warrior]: [ActorId; 2],
+    bracket: crate::OverheadShadowBracket,
+    meshes: Option<[[u8; 32]; 2]>,
+) {
+    for (actor, target, joint) in [(hero, warrior, "root"), (warrior, hero, "handslot.r")] {
+        let options = BodyProfileOptions { contact_joints: &[joint], ..test_options(1.0) };
+        let profile = BodyProfile::bind(test_assets_with_joint(joint), options).unwrap();
+        sim.attach_body(actor, Some(target), profile).unwrap();
+    }
+    let point = |y| ShadowEndpoint { joint: 0, name: Name::new("root"), local: Vec3::Y * y };
+    let shape = OverheadShadowShape {
+        socket: 0,
+        bracket,
+        warrior_scale: 1.0,
+        heroine_scale: 1.0,
+        steel_vertices: vec![Vec3::new(-0.2, 0.5, 0.5), Vec3::new(0.2, 0.5, 0.5), Vec3::new(0.0, 1.4, 0.5)],
+        steel_triangles: vec![[0, 1, 2]],
+        anatomy: vec![ShadowCapsule { ends: [point(0.7), point(0.9)], radius: 0.12 }],
+    };
+    if let Some(meshes) = meshes {
+        assert!(sim.attach_overhead_application(warrior, hero, shape, meshes));
+    } else {
+        assert!(sim.attach_overhead_shadow(warrior, hero, shape));
+    }
+}
+
 fn late_overhead_fixture_with_meshes(
     apply: bool,
     bracket: crate::OverheadShadowBracket,
@@ -565,26 +594,7 @@ fn late_overhead_fixture_with_meshes(
     if matches!(revision, Some(BodyRevisionOrder::BeforeBinding)) {
         replace_body(&mut sim);
     }
-    for (actor, target, joint) in [(hero, warrior, "root"), (warrior, hero, "handslot.r")] {
-        let options = BodyProfileOptions { contact_joints: &[joint], ..test_options(1.0) };
-        let profile = BodyProfile::bind(test_assets_with_joint(joint), options).unwrap();
-        sim.attach_body(actor, Some(target), profile).unwrap();
-    }
-    let point = |y| ShadowEndpoint { joint: 0, name: Name::new("root"), local: Vec3::Y * y };
-    let shape = OverheadShadowShape {
-        socket: 0,
-        bracket,
-        warrior_scale: 1.0,
-        heroine_scale: 1.0,
-        steel_vertices: vec![Vec3::new(-0.2, 0.5, 0.5), Vec3::new(0.2, 0.5, 0.5), Vec3::new(0.0, 1.4, 0.5)],
-        steel_triangles: vec![[0, 1, 2]],
-        anatomy: vec![ShadowCapsule { ends: [point(0.7), point(0.9)], radius: 0.12 }],
-    };
-    if apply {
-        assert!(sim.attach_overhead_application(warrior, hero, shape, meshes));
-    } else {
-        assert!(sim.attach_overhead_shadow(warrior, hero, shape));
-    }
+    attach_late_overhead(&mut sim, [hero, warrior], bracket, apply.then_some(meshes));
     if matches!(revision, Some(BodyRevisionOrder::AfterBinding)) {
         replace_body(&mut sim);
     }

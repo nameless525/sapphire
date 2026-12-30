@@ -126,6 +126,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             froxels: None,
             far: Vec::new(),
             far_trees: None,
+            props: Vec::new(),
         },
     })
 }

@@ -1,0 +1,13 @@
+// A length of the yard's wall, 10 m by 2.4, about its middle.
+(
+    type: "sapphire::pipeline::Assembly",
+    version: 1,
+    data: (
+        kits: {},
+        slots: [(name: "stone", tile: (1.0, 1.0))],
+        surfaces: [],
+        place: [
+            (piece: "#box", scale: (10.0, 2.4, 0.4), slot: Some("stone")),
+        ],
+    ),
+)

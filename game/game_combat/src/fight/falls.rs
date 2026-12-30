@@ -45,13 +45,11 @@
 //! [`ArenaActors::take_powered`]: crate::arena::ArenaActors::take_powered
 //! [`RagdollReactions::strike`]: sapphire_anim::RagdollReactions::strike
 
-use std::sync::Arc;
-
 use sapphire_anim::{AnimStats, CharacterPose, DeathFall, RagdollProfile, RagdollReactions, RagdollThrow};
 use sapphire_ecs::prelude::Entity;
-use sapphire_math::{Mat4, Vec3};
-use sapphire_physics::PhysicsWorld;
-use sapphire_stage::ragdolls::{PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
+use sapphire_gameplay::RunKey;
+use sapphire_math::Vec3;
+use sapphire_stage::ragdolls::{BodyLimits, PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
 
 use crate::LOG_TARGET;
 use crate::arena::{ArenaActors, FighterKind};
@@ -59,6 +57,8 @@ use crate::arena::{ArenaActors, FighterKind};
 /// What a kind of enemy's ragdolls are made from.
 pub(crate) struct Mold {
     pub(crate) profile: RagdollProfile,
+    /// How far their joints go, by the body of the kind's mesh.
+    pub(crate) limits: BodyLimits,
     /// A pose of the kind's skeleton.
     pub(crate) pose: CharacterPose,
 }
@@ -76,17 +76,10 @@ struct Fall {
     powered: Option<u64>,
 }
 
-/// Makes falls of the kind at `kind` from `mold`, gathering their ground from `ground`, until `pool` has `count` of them
-/// or one can't be made.
-fn fill(
-    pool: &mut Vec<Fall>,
-    kind: usize,
-    mold: &Mold,
-    count: usize,
-    ground: &Arc<PhysicsWorld>,
-) -> Result<(), String> {
+/// Makes falls of the kind at `kind` from `mold` until `pool` has `count` of them or one can't be made.
+fn fill(pool: &mut Vec<Fall>, kind: usize, mold: &Mold, count: usize) -> Result<(), String> {
     for _ in pool.iter().filter(|fall| fall.kind == kind).count()..count {
-        let driver = RagdollDriver::new(&mold.profile, &mold.pose, Arc::clone(ground))?;
+        let driver = RagdollDriver::new(&mold.profile, &mold.pose)?.held_to(mold.limits.clone())?;
         pool.push(Fall { kind, fighter: None, driver, powered: None });
     }
     Ok(())
@@ -122,8 +115,8 @@ pub(crate) struct Falls {
     /// `--defeat-burst`'s ticks, and how many of them this run's have gone.
     bursts: Vec<u64>,
     gone: usize,
-    /// The last tick seen, which a restart goes back from.
-    last_tick: u64,
+    /// The run `gone` counts in: another has them all to come.
+    run: Option<RunKey>,
     /// Frames asked for, which order the powered reactions held (M6 A12).
     frames: u64,
     /// `--powered-reactions off`: no powered reaction is asked for.
@@ -141,27 +134,24 @@ impl Falls {
         self.pool.iter().any(|fall| fall.kind == kind)
     }
 
-    /// Keeps `per_kind` falls for each kind from now on, making what a kind lacks to gather from `ground`, what the
-    /// arena stands on. A kind with more keeps them, and one that can't make them all has those it could. Allocates, so
-    /// not on a fight's frame.
-    pub(crate) fn hold(&mut self, per_kind: usize, ground: Option<&Arc<PhysicsWorld>>) {
+    /// Keeps `per_kind` falls for each kind from now on, making what a kind lacks. A kind with more keeps them, and one
+    /// that can't make them all has those it could. Allocates, so not on a fight's frame.
+    pub(crate) fn hold(&mut self, per_kind: usize) {
         self.per_kind = per_kind;
-        let Some(ground) = ground else { return };
         for (kind, mold) in &self.molds {
-            if let Err(error) = fill(&mut self.pool, *kind, mold, per_kind, ground) {
+            if let Err(error) = fill(&mut self.pool, *kind, mold, per_kind) {
                 tracing::warn!(target: LOG_TARGET, %error, "{FEWER_FALLS}");
             }
         }
     }
 
-    /// Makes the kind at `kind`'s falls from a mold, as many as [`Self::hold`] last said, gathering their ground from the
-    /// world beside it. They take the place of any it had (a new version of its skeleton), giving back what those held.
-    /// Without a mold the kind has no falls. If not all can be made it has those that could, and an error says why: the
-    /// next [`Self::hold`] tries for the rest.
+    /// Makes the kind at `kind`'s falls from a mold, as many as [`Self::hold`] last said. They take the place of any it
+    /// had (a new version of its skeleton), giving back what those held. Without a mold the kind has no falls. If not
+    /// all can be made it has those that could, and an error says why: the next [`Self::hold`] tries for the rest.
     pub(crate) fn stock(
         &mut self,
         kind: usize,
-        mold: Option<(Mold, Arc<PhysicsWorld>)>,
+        mold: Option<Mold>,
         slots: Option<&mut RagdollSlots>,
     ) -> Result<(), String> {
         // Read now, so neither a defeat's frame nor a heavy hit's (M6 A12) allocates.
@@ -178,8 +168,8 @@ impl Falls {
         {
             self.stocked += 1;
         }
-        let Some((mold, ground)) = mold else { return Ok(()) };
-        let made = fill(&mut self.pool, kind, &mold, self.per_kind, &ground);
+        let Some(mold) = mold else { return Ok(()) };
+        let made = fill(&mut self.pool, kind, &mold, self.per_kind);
         self.molds.push((kind, mold));
         made
     }
@@ -199,25 +189,23 @@ impl Falls {
             .collect()
     }
 
-    /// A zone trip: every fall goes back, and every ragdoll gathers its ground from `world` from now on.
-    pub(crate) fn arrive(&mut self, slots: &mut RagdollSlots, world: &Arc<PhysicsWorld>) {
-        for fall in &mut self.pool {
-            fall.driver.release(slots);
-            fall.driver.set_world(Arc::clone(world));
-            fall.fighter = None;
-            fall.powered = None;
-        }
+    /// How far forward the back of each of the kind at `kind`'s falls bends, by the body that holds it, if one does.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn bends_of_kind(&self, kind: usize) -> Vec<Option<f32>> {
+        use sapphire_body::{JointLimit, SegmentId};
+        let bend = |fall: &Fall| match fall.driver.ragdoll().body()?.segment(SegmentId::Abdomen).limit {
+            JointLimit::SwingTwist { swing: [_, forward, ..], .. } => Some(forward),
+            _ => None,
+        };
+        self.pool.iter().filter(|fall| fall.kind == kind).map(bend).collect()
     }
 
-    /// A `dev` build's terrain push copied the ground `old` while others held it (M6 W14d): every ragdoll gathering
-    /// its ground from `old` gathers it from `ground` from its next step, a fall under way included, which goes on
-    /// where it is.
-    #[cfg(feature = "dev")]
-    pub(crate) fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
+    /// A zone trip: every fall goes back.
+    pub(crate) fn arrive(&mut self, slots: &mut RagdollSlots) {
         for fall in &mut self.pool {
-            if Arc::ptr_eq(fall.driver.world(), old) {
-                fall.driver.set_world(Arc::clone(ground));
-            }
+            fall.driver.release(slots);
+            fall.fighter = None;
+            fall.powered = None;
         }
     }
 
@@ -234,14 +222,13 @@ impl Falls {
         self.gone = 0;
     }
 
-    /// Whether this frame, at the simulation's `tick`, is a burst's: true once a run for each (once for
-    /// several a frame passes).
-    pub(crate) fn take_burst(&mut self, tick: Option<u64>) -> bool {
-        let Some(tick) = tick else { return false };
-        if tick < self.last_tick {
+    /// Whether this frame, with the simulation at the run and tick `followed`, is a burst's: true once a run for
+    /// each (once for several a frame passes).
+    pub(crate) fn take_burst(&mut self, followed: Option<(RunKey, u64)>) -> bool {
+        let Some((run, tick)) = followed else { return false };
+        if self.run.replace(run) != Some(run) {
             self.gone = 0;
         }
-        self.last_tick = tick;
         let due =
             self.bursts[self.gone.min(self.bursts.len())..].iter().take_while(|&&at| at <= tick).count();
         self.gone += due;
@@ -296,15 +283,13 @@ impl Falls {
     }
 
     /// Asks a free fall of `kind` to drop `fighter`, thrown by `throw`, with a slot from `slots`: whether
-    /// it holds one. `stood` is where the fighter stood a step before and when, in ticks on its graph's
-    /// clock, so the drop carries its travel. With none free, or past the cap, the request is refused and
-    /// counted. A kind with no falls stocked (a skeleton with no ragdoll) plays its authored defeat, neither
-    /// asking nor counted. Allocates nothing.
+    /// it holds one. With none free, or past the cap, the request is refused and counted. A kind with no
+    /// falls stocked (a skeleton with no ragdoll) plays its authored defeat, neither asking nor counted. Allocates nothing.
     pub(crate) fn ask(
         &mut self,
         kind: usize,
         fighter: Entity,
-        (throw, stood): (RagdollThrow, (f64, Mat4)),
+        throw: RagdollThrow,
         slots: &mut RagdollSlots,
     ) -> bool {
         if !self.has_kind(kind) {
@@ -323,22 +308,20 @@ impl Falls {
         if !fall.driver.take_slot(slots) {
             return false;
         }
-        fall.driver.note_place(stood.0, &stood.1);
         fall.fighter = Some(fighter);
         true
     }
 
     /// A frame's asks, before anyone is posed: what stood anew or left gives its ragdoll back, then each
     /// enemy whose defeat landed (or every one standing, on a `burst`'s frame) asks for one, thrown by the
-    /// blow that felled it as it is drawn at `alpha`, `held` ticks on its graph's clock past the simulation's
-    /// (a timeline's hold). Neither of the simulation's own pair (`fixed`) falls: they show the body the
-    /// fixed step solved. Allocates nothing.
+    /// blow that felled it as it is drawn at `alpha`. Neither of the simulation's own pair (`fixed`) falls:
+    /// they show the body the fixed step solved. Allocates nothing.
     /// Returns the number of death falls the burst actually started.
     pub(crate) fn ask_all(
         &mut self,
         arena: &mut ArenaActors,
         fixed: [bool; 2],
-        (burst, alpha, held): (bool, f32, f64),
+        (burst, alpha): (bool, f32),
         slots: &mut RagdollSlots,
     ) -> u32 {
         let mut started = 0;
@@ -368,16 +351,13 @@ impl Falls {
                     started += 1;
                     continue;
                 }
-                let Some(ticks) = arena.ticks_at(index, 0.0) else { continue };
-                let stood = (ticks + held, arena.drawn(index, 0.0));
-                started += u32::from(self.ask(kind, entity, (throw, stood), slots));
+                started += u32::from(self.ask(kind, entity, throw, slots));
                 continue;
             }
             if self.powered_off {
                 continue;
             }
             let Some((reaction, hit)) = arena.take_powered(index) else { continue };
-            let Some(ticks) = arena.ticks_at(index, 0.0) else { continue };
             let reactions = RagdollReactions::shipped();
             let still = RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO };
             let strike = hit.map_or(still, |hit| reactions.strike(&hit, &arena.drawn(index, alpha)));
@@ -387,8 +367,7 @@ impl Falls {
                 strike,
                 reactions: *reactions,
             };
-            let stood = (ticks + held, arena.drawn(index, 0.0));
-            self.ask_powered(kind, entity, (reaction, stood), slots);
+            self.ask_powered(kind, entity, reaction, slots);
         }
         if burst { started } else { 0 }
     }
@@ -400,7 +379,7 @@ impl Falls {
         &mut self,
         kind: usize,
         fighter: Entity,
-        (reaction, stood): (PoweredReaction, (f64, Mat4)),
+        reaction: PoweredReaction,
         slots: &mut RagdollSlots,
     ) -> bool {
         let frames = self.frames;
@@ -419,7 +398,6 @@ impl Falls {
             self.counts.refused += 1;
             return false;
         }
-        fall.driver.note_place(stood.0, &stood.1);
         fall.fighter = Some(fighter);
         fall.powered = Some(frames);
         true
@@ -490,9 +468,9 @@ impl Falls {
         stats.ragdolls_powered_forced = counts.forced;
     }
 
-    /// The world each of its ragdolls gathers its ground from.
+    /// How many falls there are, of every kind.
     #[cfg(test)]
-    pub(crate) fn worlds(&self) -> impl Iterator<Item = &Arc<PhysicsWorld>> {
-        self.pool.iter().map(|fall| fall.driver.world())
+    pub(crate) fn made(&self) -> usize {
+        self.pool.len()
     }
 }

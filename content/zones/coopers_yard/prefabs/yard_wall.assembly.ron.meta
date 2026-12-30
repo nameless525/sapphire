@@ -1,0 +1,10 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "4312f0cb-9dd1-4656-a887-a79cf8b95da2",
+        importer: Assembly((
+            materials: {"stone": "30ccc7f0-62ba-410e-9d3d-1d3e77ee1d1e"},
+        )),
+    ),
+)

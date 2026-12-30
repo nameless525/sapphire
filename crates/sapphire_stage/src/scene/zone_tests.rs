@@ -596,6 +596,9 @@ struct RoomLook {
     /// Its crowd's posts, if it has a crowd (M5 C10); none stands for a section that doesn't read.
     #[cfg(feature = "dev")]
     crowd: Option<Option<u32>>,
+    /// Someone of its crowd's walks past its posts, along +Z ([`WALKS_FROM`]).
+    #[cfg(feature = "dev")]
+    walker: bool,
     /// Its crowd's one mesh is in no pack.
     #[cfg(feature = "dev")]
     lost_cast: bool,
@@ -659,6 +662,10 @@ const ROOF_HEIGHT: f32 = 3.0;
 
 /// The rooms' reflection probes' size, texels a side: the least a cook makes.
 const REFLECTION_SIZE: u32 = sapphire_assets::reflections::MIN_SIZE;
+
+/// Where a room's walker starts from ([`RoomLook::walker`]).
+#[cfg(feature = "dev")]
+const WALKS_FROM: [f32; 3] = [4.0, 0.0, 4.0];
 
 /// The look-dev day, which a room may name as its own.
 const LOOKDEV_DAY: &str = include_str!("../../../../content/lookdev/lookdev_day.ron");
@@ -829,7 +836,7 @@ impl RoomLook {
         }
         #[cfg(feature = "dev")]
         if let Some(posts) = self.crowd {
-            use sapphire_zone::ambient::{ANYONE, CookedCastMember, CookedPost};
+            use sapphire_zone::ambient::{ANYONE, CookedCastMember, CookedPost, CookedWalk};
             let (mut cast, mesh, graph) = crate::content::tests::crowd(self.cast_joints);
             cast.retain(|asset| !self.lost_cast || asset.id != mesh);
             assets.extend(cast);
@@ -848,6 +855,14 @@ impl RoomLook {
                 gestures: Vec::new(),
                 every: [5.0, 6.0],
             };
+            let walk = CookedWalk {
+                name: "past the posts".to_owned(),
+                points: vec![WALKS_FROM, [WALKS_FROM[0], 0.0, WALKS_FROM[2] + 8.0]],
+                closed: false,
+                pace: 1.0,
+                cast: ANYONE,
+                count: 1,
+            };
             let posts = posts.map(|posts| (0..posts).map(post).collect());
             let bytes = posts.map_or_else(
                 || vec![0; 64],
@@ -857,7 +872,7 @@ impl RoomLook {
                         graph,
                         cast: vec![member],
                         posts,
-                        walks: Vec::new(),
+                        walks: if self.walker { vec![walk] } else { Vec::new() },
                     };
                     crowd.to_cooked().expect("a crowd").into_vec()
                 },
@@ -1418,7 +1433,7 @@ fn closing_a_zone_clears_its_prints() {
     let mut content = content_over_room(&RoomLook::default());
     let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
     scene.zone_air.prints = true;
-    let grass = sapphire_zone::Ground {
+    let grass = sapphire_zone::GroundKind {
         terrain: false,
         name: sapphire_core::Name::new("grass"),
         print: Some(GRASS_PRINT),
@@ -2683,7 +2698,7 @@ fn a_camera_behind_the_nature_falls_is_in_no_water_where_the_land_closed_the_hol
     let simulation = &read.simulation;
     let statics = sapphire_gameplay::zone::zone_statics(None, simulation.terrain.as_ref(), &simulation.water)
         .expect("the statics");
-    walk.scene.stand_on(Arc::new(PhysicsWorld::new(statics, 0).expect("a world")));
+    walk.scene.stand_on(&PhysicsWorld::new(statics, 0).expect("a world"));
     walk.frame();
     walk.frame();
     // `s` metres down the river from the lip and `y` up, in the room: the reach's surface at 3.5 m, the sheet's at
@@ -5689,7 +5704,7 @@ fn a_crowd_poses_its_recooked_cast() {
     let joints = |walk: &mut Walk| {
         let world = walk.scene.ecs.world_mut();
         let mut people = world.query::<(&AmbientPerson, &RenderPose)>();
-        people.iter(world).map(|(_, pose)| pose.palette.len()).collect::<Vec<_>>()
+        people.iter(world).map(|(_, pose)| pose.palette().len()).collect::<Vec<_>>()
     };
     let source = Arc::new(MemoryPackSource::new());
     let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[look(0)], no_limits());
@@ -5714,4 +5729,57 @@ fn a_crowd_poses_its_recooked_cast() {
         assert!(frames < 5_000, "the crowd kept its old cast: {:?} joints", joints(&mut walk));
         std::thread::sleep(Duration::from_micros(200));
     }
+}
+
+/// A walker makes way for the player from where the player was drawn last frame, though whoever plays the player has
+/// already moved it for this one.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_walker_makes_way_for_where_the_player_was_drawn_last_frame() {
+    /// Puts the player somewhere as it lists it, as a script's own does.
+    struct Puts(Vec3);
+
+    impl SceneShow for Puts {
+        fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
+        fn list(
+            &mut self,
+            scene: &mut Scene,
+            _list: &mut crate::bodies::List,
+            _content: &Content,
+            _alpha: f32,
+        ) {
+            let player = scene.character;
+            let world = scene.world_mut();
+            world.get_mut::<RenderTransform>(player).expect("on stage").0 = Mat4::from_translation(self.0);
+        }
+    }
+
+    let look = RoomLook { crowd: Some(Some(0)), walker: true, ..RoomLook::default() };
+    let mut walk = Walk::dressed_rooms(SMALL, &[look], no_limits());
+    walk.trip(0, small_settings());
+    walk.look_from(Vec3::new(8.0, 0.0, 8.0));
+    let mut frames = 0;
+    while walk.scene.ambient_stats().spawned != 1 {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 5_000, "{:?}", walk.scene.ambient_stats());
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    // The clock stands still, so the walker moves only to make way.
+    let stands = |walk: &mut Walk, player: Vec3| {
+        walk.scene.animate(&walk.content, 1.0, &mut Puts(player));
+        let world = walk.scene.ecs.world_mut();
+        let mut people = world.query_filtered::<&RenderTransform, With<AmbientPerson>>();
+        people.single(world).expect("one walker").0
+    };
+    let away = Vec3::new(0.0, 0.0, -50.0);
+    stands(&mut walk, away);
+    let alone = stands(&mut walk, away);
+    let ahead = alone.transform_point3(Vec3::Z * 1.2);
+    assert_eq!(stands(&mut walk, ahead), alone, "the player wasn't there yet when it was last drawn");
+    let made_way = stands(&mut walk, away);
+    assert!(made_way.w_axis.distance(alone.w_axis) > 0.3, "{made_way} from {alone}");
+    assert_eq!(stands(&mut walk, away), alone, "and it's gone again");
 }

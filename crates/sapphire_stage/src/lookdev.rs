@@ -78,11 +78,9 @@ use sapphire_world::light_rig::LightRigLibrary;
 use sapphire_world::tod::TodTimeline;
 
 use crate::LOG_TARGET;
-use crate::anim_graph::GraphDriver;
-use crate::animate::ClipPlayer;
+use crate::bodies::{ClipPlayer, GraphDriver, RenderPose};
 use crate::content::{Content, GraphKey};
 use crate::environment::{CardPlace, HAZE, MIST};
-use crate::extract::RenderPose;
 use crate::orbit::OrbitCamera;
 use crate::playable::PlayableLook;
 use crate::pose::{self, RigJoints};
@@ -669,10 +667,12 @@ impl HeldFace {
     pub(crate) fn apply(&self, content: &Content, pose: &mut RenderPose, figure: &mut Figure) {
         let Some(kind) = content.character_kind() else { return };
         let Some(face) = face_layer(content, kind) else { return };
-        if pose.morph_weights.len() != content.mesh_of(kind).map_or(0, |mesh| mesh.morph_targets.len()) {
+        if pose.morph_weights().len() != content.mesh_of(kind).map_or(0, |mesh| mesh.morph_targets.len()) {
             return;
         }
-        figure.binds = self.show(face, &mut pose.morph_weights);
+        let mut weights = pose.morph_weights().to_vec();
+        figure.binds = self.show(face, &mut weights);
+        *pose = RenderPose::new(pose.palette().to_vec(), weights);
     }
 
     /// Shows it on `face`, writing the morph `weights` it makes, and returns its material binds.
@@ -794,7 +794,7 @@ pub(crate) fn held_pose(
     let figure = joints.held(&pose);
     let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];
     pose.write_palette(&mut palette);
-    Ok((RenderPose { palette, morph_weights: pose.weights().to_vec() }, figure))
+    Ok((RenderPose::new(palette, pose.weights().to_vec()), figure))
 }
 
 /// A clip player for the playable kind `kind` as `content` has it now, with the clip's own tracks over its

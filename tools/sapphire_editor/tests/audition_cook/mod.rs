@@ -279,7 +279,7 @@ impl Audition {
 /// A zone of nothing but a bed over it that plays the cue.
 fn bed_zone() -> sapphire_zone::Zone {
     let document = sapphire_zone::ZoneDocument::from_ron(&format!(
-        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (
+        r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (
             grid: (cell_size: 32.0),
             spawners: [(name: "start", position: (1.0, 0.0, 1.0), spawns: "player")],
             sounds: Some((

@@ -267,6 +267,7 @@ pub fn document() -> ZoneDocument {
         fog_volumes: Vec::new(),
         surfaces: None,
         anchors: anchors(),
+        props: Vec::new(),
         sounds: None,
         effects: Vec::new(),
         ambience: None,

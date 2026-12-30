@@ -16,6 +16,7 @@
 //!   helper's name. x86-64's Rust calls them for `mul_add`, which AArch64 has an instruction for: a Mach-O image's
 //!   stubs aren't followed, so there a helper is only listed.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -139,7 +140,7 @@ pub fn read(image: &Path, symbols: &Path, disassembler: &Path) -> anyhow::Result
             listing.helpers.insert(*slot, name);
         }
     }
-    let alone = Alone::new(&bytes)?;
+    let alone = Alone::new(&without_symbols(&binary, &bytes))?;
     let version = version(disassembler)?;
     listing
         .fill(disassembler, &alone.image, None)
@@ -165,6 +166,9 @@ pub fn read(image: &Path, symbols: &Path, disassembler: &Path) -> anyhow::Result
         let after = if frames.is_empty() { symbols.before(address) } else { None };
         Site { address, opcode, frames, after }
     };
+    // A PDB may not name an import's thunk. A function that only jumps through the slot looks the same and is named, and
+    // the call in it is its own.
+    listing.thunks.retain(|address, _| symbols.is_unnamed(address - code.base));
     // A helper's own code isn't somebody's call of it.
     let calls = listing.calls().into_iter().map(site);
     let calls =
@@ -182,6 +186,22 @@ pub fn read(image: &Path, symbols: &Path, disassembler: &Path) -> anyhow::Result
         helpers: helpers.into_iter().collect(),
         functions: symbols.functions(),
     })
+}
+
+/// `image`'s bytes, an ELF's with no symbol table. `llvm-objdump` prints what a symbol there calls data as bytes and not
+/// as code, wherever it lies, so an image not stripped yet would read as another than the one that ships.
+fn without_symbols<'a>(binary: &Binary<'_>, image: &'a [u8]) -> Cow<'a, [u8]> {
+    use goblin::elf::section_header::{SHT_NULL, SHT_SYMTAB};
+    let mut image = Cow::Borrowed(image);
+    let Binary::Elf(elf) = binary else { return image };
+    for (index, _) in
+        elf.section_headers.iter().enumerate().filter(|(_, header)| header.sh_type == SHT_SYMTAB)
+    {
+        // A header's second word is its kind.
+        let at = elf.header.e_shoff as usize + index * usize::from(elf.header.e_shentsize) + 4;
+        image.to_mut()[at..at + 4].copy_from_slice(&SHT_NULL.to_le_bytes());
+    }
+    image
 }
 
 /// A copy of an image in a folder of its own, removed when dropped. `llvm-objdump` reads a dSYM it finds beside an
@@ -298,7 +318,32 @@ struct Code {
     /// Each slot the loader writes an address of the image's own into, and that address (ELF's only).
     own: Vec<(u64, u64)>,
     /// ELF's stubs, each of which jumps through a slot.
-    stubs: Vec<(u64, u64)>,
+    stubs: Vec<Stubs>,
+}
+
+/// A section of stubs of one size, one after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stubs {
+    start: u64,
+    end: u64,
+    each: u64,
+}
+
+impl Stubs {
+    /// `section`'s, called `name`, if it's one of stubs.
+    fn of(name: &str, section: &goblin::elf::SectionHeader) -> Option<Self> {
+        name.starts_with(".plt").then(|| Self {
+            start: section.sh_addr,
+            end: section.sh_addr.saturating_add(section.sh_size),
+            // 16 bytes each, but in GNU ld's `.plt.got`, which says so.
+            each: if section.sh_entsize == 8 { 8 } else { 16 },
+        })
+    }
+
+    /// Where the stub at `address` starts, if it's in one of these.
+    fn stub(&self, address: u64) -> Option<u64> {
+        (self.start..self.end).contains(&address).then(|| address - (address - self.start) % self.each)
+    }
 }
 
 impl Code {
@@ -375,12 +420,7 @@ impl Code {
                 stubs.extend(
                     elf.section_headers
                         .iter()
-                        .filter(|section| {
-                            elf.shdr_strtab
-                                .get_at(section.sh_name)
-                                .is_some_and(|name| name.starts_with(".plt"))
-                        })
-                        .map(|section| (section.sh_addr, section.sh_addr.saturating_add(section.sh_size))),
+                        .filter_map(|section| Stubs::of(elf.shdr_strtab.get_at(section.sh_name)?, section)),
                 );
             }
             Binary::Pe(pe) => {
@@ -435,9 +475,15 @@ struct Listing<'a> {
     undecoded: Vec<(u64, String)>,
     /// Each helper's name by the address it's called at or its slot is.
     helpers: HashMap<u64, String>,
-    stubs: &'a [(u64, u64)],
-    /// What names a helper's address, or a stub's, and that address.
+    stubs: &'a [Stubs],
+    /// What names a helper's address, or a stub's, and that address. All that names any in a PE, whose thunks no
+    /// section tells apart.
     named: Vec<(u64, u64)>,
+    /// Whether it's a PE's.
+    pe: bool,
+    /// Where a PE jumps through a helper's slot, and the helper's name: an import's thunk, if no function of
+    /// somebody's is there.
+    thunks: HashMap<u64, String>,
 }
 
 /// The longest instruction x86-64 has, in bytes.
@@ -461,6 +507,8 @@ impl<'a> Listing<'a> {
             helpers: code.slots.iter().cloned().collect(),
             stubs: &code.stubs,
             named: Vec::new(),
+            pe: code.system == "windows",
+            thunks: HashMap::new(),
         }
     }
 
@@ -486,10 +534,12 @@ impl<'a> Listing<'a> {
         self.fused.retain(|(address, _)| kept(*address));
         self.undecoded.retain(|(address, _)| kept(*address));
         self.named.retain(|(address, _)| kept(*address));
+        self.thunks.retain(|address, _| kept(*address));
         self.instructions += again.instructions;
         self.fused.extend(again.fused);
         self.undecoded.extend(again.undecoded);
         self.named.extend(again.named);
+        self.thunks.extend(again.thunks);
     }
 
     fn line(&mut self, line: &str) -> anyhow::Result<()> {
@@ -497,25 +547,49 @@ impl<'a> Listing<'a> {
         if line.trim_start().starts_with('#') {
             return Ok(());
         }
-        // The file's name, a section's or a function's: nothing but an instruction is indented or has a tab after
-        // its address.
-        let Some((address, text)) = line.split_once(':').filter(|(_, text)| text.contains('\t')) else {
-            ensure!(!line.starts_with(' ') && line != "...", "can't read the disassembly's {line:?}");
+        // The first line is the image's path and its format, and a path may hold anything.
+        if self.instructions == 0 && line.contains(":\tfile format ") {
             return Ok(());
+        }
+        let hex = |text: &str| {
+            let digits = text.chars().all(|c| c.is_ascii_hexdigit());
+            digits.then(|| u64::from_str_radix(text, 16).ok()).flatten()
         };
-        let Ok(address) = u64::from_str_radix(address.trim(), 16) else {
-            ensure!(!line.starts_with(' '), "can't read the disassembly's {line:?}");
+        // Then nothing, a section's name or a function's, which hold no instruction.
+        let named = || {
+            let (address, name) = line.split_once(' ')?;
+            hex(address).filter(|_| name.starts_with('<') && name.ends_with(">:"))
+        };
+        let section = line.starts_with("Disassembly of section ") && line.ends_with(':');
+        if line.is_empty() || section || named().is_some() {
             return Ok(());
-        };
+        }
+        // An instruction has its address alone before its colon, and nothing but blanks from there to its tab. A line
+        // that's none of these may be a damaged one: on x86-64 no gap need show what it held.
+        let instruction = line.split_once(':').and_then(|(address, text)| {
+            let blank = text.split_once('\t')?.0.chars().all(|c| c == ' ');
+            Some((hex(address.trim_start_matches(' ')).filter(|_| blank)?, text))
+        });
+        let (address, text) =
+            instruction.with_context(|| format!("can't read the disassembly's {line:?}"))?;
         self.step(address)?;
         self.instructions += 1;
         match opcode(text) {
             Some(opcode) if fuses(opcode, self.x86) => self.fused.push((address, opcode.to_owned())),
             Some(opcode) => {
-                if let Some(target) = target(opcode, text)
-                    && (self.helpers.contains_key(&target) || self.in_stubs(target))
-                {
-                    self.named.push((address, target));
+                if let Some(target) = target(opcode, text) {
+                    let helper = self.helpers.get(&target);
+                    // Only through a slot is there a comment that works the address out.
+                    if self.pe
+                        && opcode.starts_with("jmp")
+                        && text.contains('#')
+                        && let Some(name) = helper
+                    {
+                        self.thunks.insert(address, name.clone());
+                    }
+                    if self.pe || helper.is_some() || self.stub(target).is_some() {
+                        self.named.push((address, target));
+                    }
                 }
             }
             None => self.undecoded.push((address, text.trim().to_owned())),
@@ -523,23 +597,23 @@ impl<'a> Listing<'a> {
         Ok(())
     }
 
-    fn in_stubs(&self, address: u64) -> bool {
-        self.stubs.iter().any(|&(start, end)| (start..end).contains(&address))
+    /// Where the stub that holds `address` starts, if one does.
+    fn stub(&self, address: u64) -> Option<u64> {
+        self.stubs.iter().find_map(|stubs| stubs.stub(address))
     }
 
     /// Every instruction that calls, jumps to or loads a helper, and the helper's name.
     fn calls(&self) -> Vec<(u64, String)> {
-        // Every ABI's stubs are 16 bytes each, 16 bytes apart.
-        let stub = |address: u64| address & !15;
         let (stubs, code): (Vec<_>, Vec<_>) =
-            self.named.iter().copied().partition(|&(address, _)| self.in_stubs(address));
+            self.named.iter().copied().partition(|&(address, _)| self.stub(address).is_some());
         let stubs: HashMap<u64, &String> = stubs
             .into_iter()
-            .filter_map(|(address, target)| Some((stub(address), self.helpers.get(&target)?)))
+            .filter_map(|(address, target)| Some((self.stub(address)?, self.helpers.get(&target)?)))
             .collect();
         code.into_iter()
             .filter_map(|(address, target)| {
-                let name = self.helpers.get(&target).or_else(|| stubs.get(&stub(target)).copied())?;
+                let known = self.helpers.get(&target).or_else(|| self.thunks.get(&target));
+                let name = known.or_else(|| stubs.get(&self.stub(target)?).copied())?;
                 Some((address, name.clone()))
             })
             .collect()
@@ -724,6 +798,13 @@ impl Symbols {
             self.file.functions.ranges_values().map(|(_, function)| (function.address, &function.name));
         let publics = self.file.publics.iter().map(|public| (public.address, &public.name));
         functions.chain(publics).filter_map(|(address, name)| Some((address, helper(name)?))).collect()
+    }
+
+    /// Whether `address` is in no function with a length and no other symbol is at it, but for a helper's.
+    fn is_unnamed(&self, address: u64) -> bool {
+        let function = self.file.functions.get(address).map(|function| &function.name);
+        let publics = self.file.publics.iter().filter(|public| public.address == address);
+        function.into_iter().chain(publics.map(|public| &public.name)).all(|name| helper(name).is_some())
     }
 
     /// The function that starts last before `address`.
@@ -971,7 +1052,7 @@ mod tests {
             imports: Vec::new(),
             slots: vec![(0x3000, "fmaf".to_owned())],
             own: Vec::new(),
-            stubs: vec![(0x2000, 0x2020)],
+            stubs: vec![Stubs { start: 0x2000, end: 0x2020, each: 16 }],
         }
     }
 
@@ -1017,6 +1098,89 @@ mod tests {
             ("\t<unknown>", None),
         ] {
             assert_eq!(opcode(text), expected, "{text:?}");
+        }
+    }
+
+    /// A listing begins with the image's path, which may look like an instruction's address: Windows' `C:` and `D:` are
+    /// hexadecimal. What follows is an instruction however far in it stands, as each system writes one.
+    #[test]
+    fn an_images_path_is_no_instruction() {
+        let arm = code("arm64", &[(0x1000, 0x1004)]);
+        let (elf, pe) =
+            (code("x86_64", &[(0x1000, 0x1001)]), code("x86_64", &[(0x1_4000_1000, 0x1_4000_1001)]));
+        for path in [
+            r"C:\Users\RUNNER~1\AppData\Local\Temp\sapphire-fused-1-0\image",
+            r"D:\a\sapphire\image",
+            r"\\server\share\image",
+            r"\\?\C:\image",
+            "C:/image",
+            "C:image",
+            "/tmp/sapphire-fused-1-0/image",
+            // What only a Mac or Linux lets a path hold.
+            "/tmp/c:\tb/image",
+            "/tmp/ c: \tb: \tc/image",
+            "c:\tb/image",
+            "c: \tb/image",
+            " c/image",
+            "1000:\tret/image",
+        ] {
+            for (code, system, name, instruction) in [
+                (&arm, "mach-o arm64", "0000000000001000 <_main>:", "    1000:      \tret"),
+                (&elf, "elf64-x86-64", "0000000000001000 <main>:", "    1000:      \tretq"),
+                (&pe, "coff-x86-64", "0000000140001000 <.text>:", "140001000:     \tretq"),
+            ] {
+                let header = format!("{path}:\tfile format {system}");
+                let lines = ["", &header, "", "Disassembly of section .text:", "", name, instruction];
+                assert_eq!(list(code, &lines).unwrap(), (Vec::new(), Vec::new()), "{header:?}");
+            }
+        }
+        // It comes first or not at all: afterwards it would stand in an instruction's place.
+        for text in ["C:\\image:\tfile format coff-x86-64", " c:\\image:\tfile format coff-x86-64"] {
+            let lines = ["1000:\tnop", text, "1008:\tret"];
+            assert!(list(&code("arm64", &[(0x1000, 0x100c)]), &lines).is_err(), "{text:?}");
+        }
+    }
+
+    /// x86-64's instructions have no one length, so no gap need show that a line was passed over.
+    #[test]
+    fn a_line_of_no_known_kind_is_refused() {
+        let code = code("x86_64", &[(0x1000, 0x1008)]);
+        let whole = [
+            "",
+            "image:\tfile format coff-x86-64",
+            "",
+            "Disassembly of section .text:",
+            "",
+            "0000000000001000 <.text>:",
+            "1000:     \tnop",
+            "1001:     \tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "                                # xmm0 = (xmm2 * xmm1) + xmm0",
+            "",
+            "0000000000001006 <a::b<c: d>>:",
+            "1006:     \tnop",
+            "1007:     \tretq",
+        ];
+        assert_eq!(list(&code, &whole).unwrap(), (vec![(0x1001, "vfmadd231ss".to_owned())], vec![]));
+        for damaged in [
+            "1001:",
+            "1001",
+            "1001:     vfmadd231ss",
+            "1001\tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "10g1:     \tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "+1001:     \tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            ":     \tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "\tvfmadd231ss\t%xmm1, %xmm2, %xmm0",
+            "0000000000001000 <.text>",
+            "0000000000001000 .text:",
+            "main <.text>:",
+            "Disassembly of section .te",
+            "C:\\image:\tfile format coff-x86-64",
+            "...",
+        ] {
+            let mut lines = whole;
+            lines[7] = damaged;
+            let error = list(&code, &lines).unwrap_err().to_string();
+            assert!(error.contains(&format!("{damaged:?}")), "{damaged:?}: {error}");
         }
     }
 
@@ -1076,14 +1240,51 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// An image reads the same whether or not it's stripped: a table its symbols call data is read as code is.
+    #[test]
+    fn a_table_among_an_unstripped_images_code_is_read_too() {
+        let report = read_by("table.bin", "FUNC 117c 1 0 _start\nFUNC 1185 6 0 sim_step", |id| id).unwrap();
+        let [site] = &report.fused[..] else { panic!("{:?}", report.fused) };
+        assert_eq!(
+            (site.opcode.as_str(), &site.frames[..]),
+            ("vfmadd231ss", &[Frame::named("sim_step")][..])
+        );
+        assert_eq!((report.undecoded.len(), report.instructions), (8, 11));
+    }
+
     /// Reads `tests/fixtures/desync.bin` by a `.sym` of `record` and of the ID that `id` makes of its own.
     fn read_desync(record: &str, id: impl Fn(String) -> String) -> anyhow::Result<Report> {
-        let image = fixture("desync.bin");
+        read_by("desync.bin", &format!("FUNC 117d 1 0 blob_end\n{record}"), id)
+    }
+
+    /// Microsoft's linker needn't name an import's thunk, so what calls one is found by where the thunk jumps.
+    #[test]
+    fn a_call_through_an_imports_thunk_is_found_whether_its_named_or_not() {
+        let program = "FUNC 1000 b 0 entry\nFUNC 1010 5 0 calls_it\nFUNC 1020 6 0 forwards";
+        let calls = |records: &str| -> Vec<(u64, String)> {
+            let report = read_by("thunk.exe", records, |id| id).unwrap();
+            assert!(report.fused.iter().all(|site| site.opcode == "fmaf"), "{:?}", report.fused);
+            let name = |site: &Site| site.frames.first().map_or("", |frame| &frame.function).to_owned();
+            report.fused.iter().map(|site| (site.address, name(site))).collect()
+        };
+        let (calls_it, forwards) = ((0x1010, "calls_it".to_owned()), (0x1020, "forwards".to_owned()));
+        // With no name it's nobody's, and is said rather than hidden.
+        let thunk = (0x1030, String::new());
+        assert_eq!(calls(program), [calls_it.clone(), forwards.clone(), thunk]);
+        let named = format!("{program}\nPUBLIC 1030 0 fmaf");
+        assert_eq!(calls(&named), [calls_it.clone(), forwards.clone()]);
+        // `entry` calls `forwards`, which is a function and no thunk whether or not its length is known.
+        let public = named.replace("FUNC 1020 6 0", "PUBLIC 1020 0");
+        assert_eq!(calls(&public), [calls_it, forwards]);
+    }
+
+    fn read_by(image: &str, records: &str, id: impl Fn(String) -> String) -> anyhow::Result<Report> {
+        let image = fixture(image);
         let bytes = crate::read(&image)?;
         let own = crate::identity(&Binary::parse(&bytes, &image)?, &bytes, &image)?.to_string();
-        let dir = scratch(&format!("desync-{:?}", std::thread::current().id()));
-        let symbols = dir.join("desync.sym");
-        let text = format!("MODULE Linux x86_64 {} desync\nFUNC 117d 1 0 blob_end\n{record}\n", id(own));
+        let dir = scratch(&format!("fixture-{:?}", std::thread::current().id()));
+        let symbols = dir.join("fixture.sym");
+        let text = format!("MODULE Linux x86_64 {} fixture\n{records}\n", id(own));
         fs::write(&symbols, text)?;
         let report = read(&image, &symbols, &tool());
         fs::remove_dir_all(dir)?;
@@ -1145,6 +1346,27 @@ mod tests {
         ];
         let fmaf = |address| (address, "fmaf".to_owned());
         assert_eq!(list(&code, &lines).unwrap().0, [fmaf(0x1000), fmaf(0x1005), fmaf(0x100a)]);
+
+        // GNU ld's `.plt.got`, whose stubs are 8 bytes: neither of two is the other.
+        let mut code = self::code("x86_64", &[(0x1000, 0x100a), (0x2000, 0x2010)]);
+        code.stubs = vec![Stubs { start: 0x2000, end: 0x2010, each: 8 }];
+        let lines = [
+            "1000:\tcallq\t0x2000 <sinf@plt>",
+            "1005:\tcallq\t0x2008 <fmaf@plt>",
+            "2000:\tjmpq\t*0x2000(%rip)            # 0x3008 <sinf>",
+            "2006:\tnop",
+            "2008:\tjmpq\t*0x2000(%rip)            # 0x3000 <fmaf>",
+            "200e:\tnop",
+        ];
+        assert_eq!(list(&code, &lines).unwrap().0, [fmaf(0x1005)]);
+
+        // Which it is, the section says.
+        let mut section = goblin::elf::SectionHeader { sh_addr: 0x2000, sh_size: 0x10, ..Default::default() };
+        for (size, each) in [(8, 8), (16, 16), (0, 16)] {
+            section.sh_entsize = size;
+            assert_eq!(Stubs::of(".plt.got", &section), Some(Stubs { start: 0x2000, end: 0x2010, each }));
+        }
+        assert_eq!(Stubs::of(".text", &section), None);
     }
 
     /// What multiplies and adds with two roundings, or with whole numbers, is no finding.

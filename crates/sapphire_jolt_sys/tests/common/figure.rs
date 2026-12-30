@@ -23,18 +23,18 @@ pub fn parts() -> Vec<Part> {
 pub fn joints() -> Vec<Joint> {
     (1..LINKS as u32)
         .map(|child| {
-            let cone = child % 2 == 1;
+            let ball = child % 2 == 1;
             // The links lie along +Y in their own spaces.
             let (axis, reference) =
-                if cone { ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]) } else { ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]) };
+                if ball { ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]) } else { ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]) };
             Joint {
                 parent: child - 1,
                 child,
-                kind: if cone { JOINT_CONE } else { JOINT_HINGE },
+                kind: if ball { JOINT_BALL } else { JOINT_HINGE },
                 anchor: [[0.0, 0.15, 0.0], [0.0, -0.15, 0.0]],
                 axis: [axis; 2],
                 reference: [reference; 2],
-                limit: if cone { [1.0, -0.5, 0.5] } else { [-0.2, 2.0, 0.0] },
+                limit: if ball { [-1.0, 1.0, -1.0, 1.0, -0.5, 0.5] } else { [-0.2, 2.0, 0.0, 0.0, 0.0, 0.0] },
             }
         })
         .collect()
@@ -126,6 +126,11 @@ impl World {
         assert_eq!(states.len(), figure.part_count as usize);
         // SAFETY: as in `figure`.
         unsafe { sj_figure_start(self.0, figure, states.as_ptr()) }
+    }
+
+    pub fn hold(&self, index: u32, joint: &Joint) -> Status {
+        // SAFETY: `joint` is one, valid for the call.
+        unsafe { sj_figure_joint(self.0, index, joint) }
     }
 
     pub fn ground(&self, pieces: &[Piece]) -> Status {

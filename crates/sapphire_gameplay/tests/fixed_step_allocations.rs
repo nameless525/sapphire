@@ -18,8 +18,8 @@ use sapphire_gameplay::zone::zone_statics;
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, ActorTransform, Buttons, CharacterController, CharacterWorld,
     CombatSet, ControllerProfile, Faction, HitQuery, HurtboxId, INTENT_RING_LEN, MAX_HIT_RECORDS, OwnerStep,
-    SceneryFloor, SimConfig, Simulation, TickActions, TraversalMode, VolumeSweep, WarpTarget, ZoneCast,
-    remove_hurtboxes,
+    PropDesc, SceneryFloor, SimConfig, Simulation, TickActions, TraversalMode, VolumeSweep, WarpTarget,
+    ZoneCast, remove_hurtboxes,
 };
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{BakedPath, MoveSet, MoveSetDocument, PathSample};
@@ -130,6 +130,69 @@ fn a_moves_cinematic_does_not_allocate_from_the_first_tick() {
 
     assert_eq!(counts.allocations, 0, "a move's cinematic allocated {} times", counts.allocations);
     assert_eq!((sim.timelines_played(), sim.cinematics_refused()), (2, 0));
+}
+
+/// 64 props, kicked, pushed, swung at and falling out of the world, among eight characters (M7 D3b).
+#[test]
+fn a_step_among_props_does_not_allocate_from_the_first_tick() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let mut sim = Simulation::new(SimConfig { max_actors: 8, ..SimConfig::default() });
+    let floor = StaticCollider {
+        id: ColliderId(0),
+        shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(20.0, 0.5, 20.0) }),
+        pose: Pose::at(Vec3::new(0.0, -0.5, 0.0)),
+        memberships: Group::World.mask(),
+    };
+    sim.set_physics_world(PhysicsWorld::new(vec![floor], sim.body_capacity()).expect("builds"))
+        .expect("fits");
+    let controller = Some(sim.add_controller_profile(&ControllerProfile::default()).expect("a good one"));
+    let moves = Some(sim.add_move_set(slice()));
+    let cast: Vec<ActorId> = (0..8)
+        .map(|index| {
+            let position = Vec3::new((index % 4) as f32 * 2.0 - 3.0, 0.0, (index / 4) as f32 * 4.0 - 2.0);
+            sim.spawn(ActorSpawn { position, moves, controller, ..ActorSpawn::default() }).expect("room")
+        })
+        .collect();
+    for id in 0..64 {
+        // Eight stacks of eight, every other crate light, but for four over the edge.
+        let light = id % 2 == 1;
+        let (column, level) = (id / 8, id % 8);
+        let mut at = Vec3::new(column as f32 * 1.1 - 4.0, 0.2 + level as f32 * 0.4, 0.0);
+        if id >= 60 {
+            at += Vec3::X * 40.0;
+        }
+        let shape = Shape::Box { half_extents: Vec3::splat(0.2) };
+        let (light, mass) = if light { (true, 3.0) } else { (false, 20.0) };
+        let desc = PropDesc { light, ..PropDesc::new(shape, at, mass) };
+        sim.add_prop(&desc).expect("room");
+    }
+    let ticks: Vec<TickActions> = (0..600)
+        .map(|tick: usize| {
+            let mut actions = TickActions::NEUTRAL;
+            for (index, &actor) in cast.iter().enumerate() {
+                let turn = (tick as f32) * 0.02 + index as f32;
+                let buttons =
+                    if (tick + index * 7).is_multiple_of(45) { Buttons::LIGHT } else { Buttons::NONE };
+                let stick = sapphire_gameplay::Stick::from_axes(det::sin(turn), det::cos(turn));
+                actions.set(actor, ActorActions { buttons, stick }).expect("room for eight");
+            }
+            actions
+        })
+        .collect();
+
+    let ((), counts) = alloc::count_in_scope(|| {
+        for actions in &ticks {
+            sim.step(actions);
+        }
+    });
+
+    assert_eq!(counts.allocations, 0, "600 steps among props allocated {} times", counts.allocations);
+    let stats = sim.stats();
+    assert_eq!((stats.allocations, stats.prop_steps_overflowed), (0, 0), "{stats:?}");
+    assert!(stats.props_lost >= 4 && stats.props_awake > 0, "{stats:?}");
+    assert!(sim.world().resource::<HitQuery>().stats().prop_hits > 20, "swung at");
 }
 
 /// A party's whole fight, counted from the first step: swaps, assists and falls, capsules and hurtboxes

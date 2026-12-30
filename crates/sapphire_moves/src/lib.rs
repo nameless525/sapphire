@@ -262,7 +262,7 @@ pub use enemy::{
     NamedBrain, PER_MILLE, QUARTERS, phase_of,
 };
 pub use movement::{
-    ControllerProfile, HEIGHT_SLACK, MAX_JUMP_REACH, MAX_STAMINA, MOVEMENT_LIMITS, MovementLimit,
+    ControllerProfile, HEIGHT_SLACK, MAX_JUMP_REACH, MAX_STAMINA, MOVEMENT_LIMITS, MovementLimit, PUSH_FORCE,
     ProfileError, TraversalMode,
 };
 pub use playable::{

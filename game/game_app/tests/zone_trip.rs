@@ -1,7 +1,8 @@
 //! The game's show over `zone-trip`'s replay, frame by frame, from outside the crates (M3 W4), booted as the
 //! game's window boots it (M4 H2): the wipe covers the screen from before the zone changes until the new zone's
-//! first cells are in, every frame it covers is the same picture, and nothing's built on a frame that the load
-//! didn't, or built or waited for on a frame at all. Then a game's flow on `ground-trip`
+//! first cells are in, nothing of either zone shows through it and nothing in it flickers ([`Seen::check_covered`]),
+//! the first trip held long enough for it to show how far the load has got. And nothing's built on a frame that the
+//! load didn't, or built or waited for on a frame at all. Then a game's flow on `ground-trip`
 //! goes back to the title while its trip's wipe covers, and the title's run stands only once the trip's over,
 //! where its scenario starts, rather than being carried through the rest of the trip (M3 Z3f), the stage taken
 //! back there by a trip of its own under the same wipe (M3 G1b). And a game's run restarted in the hub after its
@@ -9,7 +10,8 @@
 //! And a game sent to the background while its trip swaps the zone (M6 Z3), whose scene the pause's screen holds
 //! (M6 F7), draws the hub it comes back to as one whose renderer never holds.
 //! Each trip brings its zone's look (M5 M6): the hub's day, rigs and probe grid in it, and the stage's day and
-//! no grid again in the proving ground, which names the look-dev day.
+//! no grid again in the proving ground, which names the look-dev day. And each brings its zone's ground, which feet,
+//! falls, the camera and sounds ask.
 //!
 //! The platform's loop must own the process's main thread, so this test supplies its own `main`
 //! (`harness = false`). It needs a GPU and cooked content: `cargo xtask content`, then
@@ -22,6 +24,7 @@
 
 mod drive;
 
+use std::ops::Range;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -37,7 +40,9 @@ use game_flow::document::FlowDocument;
 use game_flow::flow::{FlowCommand, FlowState, Run};
 use game_flow::game::{FlowContent, Game, GameSetup};
 use game_ui::menus::{MenuDocument, PlayerSettings};
+use game_ui::wipe::SLOW_AFTER;
 use sapphire_gameplay::replay::RunStart;
+use sapphire_math::Vec3;
 use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, Timestamp};
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
@@ -47,6 +52,11 @@ use sapphire_time::Stopwatch;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const WIDTH: u32 = 160;
 const HEIGHT: u32 = 90;
+/// How long a frame is on the view's clock, which the wipe's runs on.
+const FRAME: Duration = Duration::from_millis(16);
+/// How many frames the first trip's wipe covers at least: past [`SLOW_AFTER`], whatever the machine's shader cache
+/// holds. The second's is as short as its load.
+const LONG_COVER: usize = 80;
 /// Past the replay's second entry, at tick 240, and the trip after it.
 const TICKS: u64 = 260;
 /// `ground-trip` in the proving ground, which its cart yard's clearing wins.
@@ -99,11 +109,60 @@ fn hub_look(stage: &Stage<GameShow>) -> bool {
     }
 }
 
+/// The scenery everyone on the stage asks about, by its revision, which has to be that of the zone it's in: as many
+/// colliders as the simulation meets there, each the same, and the same floor under where the player stands.
+fn ground_of_its_zone(stage: &Stage<GameShow>) -> u64 {
+    let ground = stage.scene.ground();
+    let combat = stage.show.shown.fight.combat.as_ref().expect("a fight stands");
+    let simulation = combat.simulation();
+    let zone = stage.scene.zone_on_stage();
+    let met = simulation.physics();
+    let same =
+        ground.scenery().map(|view| (view.id, view.pose)).eq(met.statics().map(|view| (view.id, view.pose)));
+    assert!(same, "in {zone:?} the stage stands on {} colliders of another place", ground.scenery().count());
+    let over = simulation.actor(combat.cast()[0]).expect("the player stands").position + Vec3::Y;
+    let floor = ground.floor_below(over, 64.0);
+    assert!(floor.is_some() && floor == met.floor_below(over, 64.0), "in {zone:?}, under {over}: {floor:?}");
+    ground.scenery_revision()
+}
+
+/// A frame drawn while the wipe said it covered the screen.
+struct Covered {
+    pixels: Vec<u8>,
+    /// How far the wipe showed the load to be, if it did, and the pixels it has for that: across, then down.
+    progress: Option<(f32, [Range<u32>; 2])>,
+}
+
+impl Covered {
+    /// The stage's last frame.
+    fn new(stage: &Stage<GameShow>, pixels: Vec<u8>) -> Self {
+        let tree = stage.show.shown.wipe.as_ref().expect("a fight that travels has a wipe").tree();
+        let corner = tree.find("loading").expect("the wipe's corner for it");
+        let progress = tree.is_visible(corner).then(|| {
+            // The wipe lays out 720 points high on any target.
+            let place = tree.screen_rect(corner);
+            let scale = HEIGHT as f32 / 720.0;
+            let span = |from: f32, to: f32| (from * scale).floor() as u32..(to * scale).ceil() as u32;
+            let warm_up = stage.content.warm_up();
+            let done = if warm_up.warming { warm_up.fraction() } else { 1.0 };
+            (done, [span(place.min.x, place.max.x), span(place.min.y, place.max.y)])
+        });
+        Self { pixels, progress }
+    }
+
+    /// The pixels that differ from `other`'s, across and down.
+    fn differing<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = (u32, u32)> + 'a {
+        let pixels = |frame: &'a Self| frame.pixels.as_chunks::<4>().0;
+        let pairs = pixels(self).iter().zip(pixels(other));
+        let differ = pairs.enumerate().filter(|(_, (a, b))| a != b);
+        differ.map(|(at, _)| (at as u32 % WIDTH, at as u32 / WIDTH))
+    }
+}
+
 /// What one trip looked like, frame by frame.
 #[derive(Default)]
 struct Seen {
-    /// Frames drawn while the wipe said it covered the screen.
-    covered: Vec<Vec<u8>>,
+    covered: Vec<Covered>,
     /// The zone changed under one of them.
     swapped_covered: bool,
     /// Frames while the simulation was held.
@@ -116,6 +175,47 @@ struct Seen {
     pool_before: u64,
     pool_peak: u64,
     pool_after: Option<(u64, u64)>,
+}
+
+impl Seen {
+    /// Nothing of either zone shows while the wipe covers, and nothing flickers. So every frame it covers is the same
+    /// picture, but for how far the load has got: that's there from the frame the wipe has covered for
+    /// [`SLOW_AFTER`], and on every one from then on. It changes no pixel outside the wipe's corner for it, and none
+    /// at all while the load gets no further. At this size that's its word: its bar is under a pixel high, and
+    /// `game_ui`'s tests of the wipe hold that.
+    fn check_covered(&self, trip: usize) {
+        let first = &self.covered[0];
+        for (index, frame) in self.covered.iter().enumerate() {
+            let covered_for = (index + 1) as f64 * FRAME.as_secs_f64();
+            assert_eq!(
+                frame.progress.is_some(),
+                covered_for >= SLOW_AFTER,
+                "trip {trip}: whether the load's progress shows, covered for {covered_for:.3} s"
+            );
+            let corner = frame.progress.as_ref().map(|(_, corner)| corner);
+            let within = |(x, y): &(u32, u32)| {
+                corner.is_some_and(|[across, down]| across.contains(x) && down.contains(y))
+            };
+            let stray = frame.differing(first).find(|at| !within(at));
+            assert_eq!(stray, None, "trip {trip}: a pixel of covered frame {index} isn't the first's");
+            if let Some((done, _)) = &frame.progress {
+                assert!(frame.differing(first).next().is_some(), "trip {trip}: no progress in frame {index}");
+                let before = &self.covered[index - 1];
+                if before.progress.as_ref().is_some_and(|(was, _)| was == done) {
+                    let flicker = frame.differing(before).next();
+                    assert_eq!(
+                        flicker, None,
+                        "trip {trip}: covered frame {index} flickers, still {done} done"
+                    );
+                }
+            }
+        }
+    }
+
+    /// How many of the covered frames showed how far the load had got.
+    fn showing_progress(&self) -> usize {
+        self.covered.iter().filter(|frame| frame.progress.is_some()).count()
+    }
 }
 
 fn mib(bytes: u64) -> String {
@@ -215,12 +315,13 @@ impl App for OutsideCaller {
 
         let mut trips: Vec<Seen> = Vec::new();
         let mut zone = stage.scene.zone_on_stage();
+        let mut ground = ground_of_its_zone(&stage);
         let mut frames = 0;
         // Frames after the first trip, in the hub it brought, with the hub's look (M5 M6).
         let mut in_hub = 0;
         while tick(&stage) < TICKS {
             stage.step();
-            stage.show.drive_view(Duration::from_millis(16));
+            stage.show.drive_view(FRAME);
             let phase = stage.show.shown.fight.show.trip_phase();
             let covered_before = wipe_state(&stage) == "covered";
             let drawing = Stopwatch::start();
@@ -233,6 +334,8 @@ impl App for OutsideCaller {
             if let Some(phase) = phase {
                 if phase == TripPhase::Covering && trips.last().is_none_or(|seen| !seen.covered.is_empty()) {
                     trips.push(Seen { pool_before: stats.mesh_pool_capacity, ..Seen::default() });
+                    // The first stays covered as one does with a tier change on its way.
+                    stage.show.shown.fight.show.hold_trip_for_tier(trips.len() == 1);
                 }
                 let seen = trips.last_mut().expect("one's under way");
                 seen.pool_peak = seen.pool_peak.max(stats.mesh_pool_capacity + stats.mesh_pool.retired);
@@ -246,7 +349,10 @@ impl App for OutsideCaller {
                 seen.took += took;
                 seen.longest = seen.longest.max(took);
                 if covered_before && wipe_state(&stage) == "covered" {
-                    seen.covered.push(pixels);
+                    seen.covered.push(Covered::new(&stage, pixels));
+                    if seen.covered.len() == LONG_COVER {
+                        stage.show.shown.fight.show.hold_trip_for_tier(false);
+                    }
                     seen.swapped_covered |= on_stage != zone;
                 } else {
                     assert_eq!(
@@ -263,7 +369,13 @@ impl App for OutsideCaller {
                 assert_eq!(hub_look(&stage), in_the_hub, "the look of the zone on stage, {on_stage:?}");
                 in_hub += u32::from(in_the_hub);
             }
-            zone = on_stage;
+            // The scenery changes with the zone, and with nothing else.
+            let scenery = stage.scene.ground().scenery_revision();
+            assert_eq!(scenery != ground, on_stage != zone, "from {zone:?} to {on_stage:?} ({phase:?})");
+            if phase.is_none() {
+                ground_of_its_zone(&stage);
+            }
+            (zone, ground) = (on_stage, scenery);
         }
         assert!(in_hub > 0, "frames in the hub after its trip");
         assert!(!hub_look(&stage), "the proving ground's look after the trip out of the hub");
@@ -272,10 +384,7 @@ impl App for OutsideCaller {
         for (index, seen) in trips.iter().enumerate() {
             assert!(seen.swapped_covered, "trip {index}: the zone changed under the wipe");
             assert!(seen.covered.len() >= 2, "trip {index}: {} frames covered", seen.covered.len());
-            assert!(
-                seen.covered.windows(2).all(|pair| pair[0] == pair[1]),
-                "trip {index}: every covered frame is the same picture"
-            );
+            seen.check_covered(index);
             // M5 D9: the pool gave back the zone it left under the wipe, and stood at its floor as the arrival
             // ended.
             let (after, floor) = seen.pool_after.expect("it arrived");
@@ -288,6 +397,7 @@ impl App for OutsideCaller {
                 mib(seen.pool_peak),
             );
         }
+        assert!(trips[0].showing_progress() > 0, "{} frames covered on purpose", trips[0].covered.len());
         let last = stage.show.shown.fight.show.last_trip().expect("it went");
         assert!(last.error.is_none(), "{last:?}");
         assert!(last.warm, "the hub had the proving ground coming: {last:?}");
@@ -300,10 +410,11 @@ impl App for OutsideCaller {
         let on_frame = (pipelines.frame_thread_builds, pipelines.frame_waits);
         assert_eq!(on_frame, (0, 0), "a frame built or waited: {}", stage.renderer.first_use_report());
         println!(
-            "zone_trip: {frames} frames, trips held {:?} frames and covered {:?}; their frames took {:?} ms, the \
-             longest {:?} ms",
+            "zone_trip: {frames} frames, trips held {:?} frames and covered {:?}, of which {:?} showed the load's \
+             progress; their frames took {:?} ms, the longest {:?} ms",
             trips.iter().map(|seen| seen.held).collect::<Vec<_>>(),
             trips.iter().map(|seen| seen.covered.len()).collect::<Vec<_>>(),
+            trips.iter().map(Seen::showing_progress).collect::<Vec<_>>(),
             trips.iter().map(|seen| seen.took.as_millis()).collect::<Vec<_>>(),
             trips.iter().map(|seen| format!("{:.1}", seen.longest.as_secs_f64() * 1e3)).collect::<Vec<_>>(),
         );
@@ -330,7 +441,7 @@ fn flow_state(stage: &Stage<GameShow>) -> FlowState {
 /// A frame of a game's show with no window: a step, the view and a picture.
 fn play(stage: &mut Stage<GameShow>) -> Result<(), AppInitError> {
     stage.step();
-    stage.show.drive_view(Duration::from_millis(16));
+    stage.show.drive_view(FRAME);
     frame(stage)?;
     Ok(())
 }
@@ -561,7 +672,7 @@ const PAUSED: u32 = 24;
 fn still_pause(stage: &mut Stage<GameShow>) -> Result<[u32; 2], AppInitError> {
     let mut counts = [0; 2];
     for _ in 0..PAUSED {
-        stage.show.drive_view(Duration::from_millis(16));
+        stage.show.drive_view(FRAME);
         frame(stage)?;
         let hold = stage.renderer.stats().hold;
         counts[0] += u32::from(hold.held);
@@ -648,7 +759,7 @@ fn suspend_mid_trip(
     };
     while !came(&stage) {
         assert!(waiting.elapsed() < MOST_WAIT, "the hub never came under the pause: {:?}", phase(&stage));
-        stage.show.drive_view(Duration::from_millis(16));
+        stage.show.drive_view(FRAME);
         frame(&mut stage)?;
         std::thread::sleep(Duration::from_millis(2));
     }

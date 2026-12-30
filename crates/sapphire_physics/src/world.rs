@@ -6,6 +6,7 @@ use glam::{Quat, Vec3};
 use sapphire_colliders::document::{check_mesh, check_position};
 use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, CollisionGroups, GroupMask};
 use sapphire_jolt_sys::Status;
+use sapphire_math::float_state::DefaultFloats;
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::bounds::Aabb;
@@ -233,6 +234,8 @@ pub(crate) struct Statics {
     pub(crate) entries: Vec<StaticEntry>,
     /// Every group one of them is in.
     pub(crate) groups: GroupMask,
+    /// The least height of their bounds.
+    lowest: Option<f32>,
     /// Over their bounds, for the views of them. Queries go through [`Self::set`].
     pub(crate) tree: Tree,
     /// The same colliders in Jolt, each by its place in [`Self::entries`].
@@ -250,6 +253,7 @@ impl Statics {
         }
         let set = NativeSet::new(entries.iter().map(|entry| (&entry.native, &entry.pose, entry.memberships)));
         Ok(Self {
+            lowest: boxes.iter().map(|bounds| bounds.mins.y).min_by(f32::total_cmp),
             groups: entries.iter().fold(GroupMask::NONE, |all, entry| all | entry.memberships),
             tree,
             set: set.expect("each shape and place was checked as its entry was built"),
@@ -357,6 +361,8 @@ impl PhysicsWorld {
     /// starts Jolt, and refuses with [`WorldError::Unsupported`] where it can't run.
     pub fn new(mut statics: Vec<StaticCollider>, body_capacity: usize) -> Result<Self, WorldError> {
         profiling::scope!("PhysicsWorld::new");
+        // Trees and height fields round as they're built, on whichever thread loads them.
+        let _floats = DefaultFloats::hold();
         native::start().map_err(WorldError::Unsupported)?;
         statics.sort_by_key(|collider| collider.id);
         if let Some(pair) = statics.windows(2).find(|pair| pair[0].id == pair[1].id) {
@@ -505,6 +511,15 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// Asks `groups` for each body in ID order, all but the rigid ones, and changes what it belongs to and what it may
+    /// touch to the answer. It's handed those it has.
+    pub fn regroup_bodies(&mut self, mut groups: impl FnMut(BodyId, CollisionGroups) -> CollisionGroups) {
+        for (slot, body) in self.bodies.iter_mut().enumerate() {
+            body.groups = groups(body.id, body.groups);
+            self.body_index.include(slot, body.groups);
+        }
+    }
+
     /// Moves a body without sweeping: a teleport, or a hurtbox following its table.
     pub fn set_body_pose(&mut self, id: BodyId, pose: Pose) -> Result<(), WorldError> {
         if !pose.is_valid() {
@@ -556,20 +571,52 @@ impl PhysicsWorld {
     }
 
     /// A world of its static colliders alone, as they stand now, its tree and digest with them, holding no body,
-    /// with room for none and its counters at zero (M6 W14d): what a shared statics-only world (the arena's, which
-    /// the camera, IK and ragdolls read through an `Arc`) is copied to when a `dev` build's terrain push must change
-    /// it while others hold it, so the copy takes the push and the holders are handed it. The colliders are shared,
-    /// not copied, until one of the two is edited.
+    /// with room for none and its counters at zero (M6 W14d): for whoever stands on another's scenery, as
+    /// `sapphire_ground`'s `Ground` does on a fight's. The colliders are shared, not copied, until one of the two is
+    /// edited, and neither sees what the other changes.
     #[must_use]
     pub fn statics_copy(&self) -> Self {
+        self.statics_with_room(0)
+    }
+
+    /// The same, with room for `body_capacity` bodies, which a world is only given as it's made.
+    #[must_use]
+    pub fn statics_with_room(&self, body_capacity: usize) -> Self {
         Self {
             statics: Arc::clone(&self.statics),
-            bodies: Vec::new(),
+            bodies: Vec::with_capacity(body_capacity),
             body_index: BodyIndex::default(),
             rigid: None,
             counters: Counters::default(),
-            body_capacity: 0,
+            body_capacity,
         }
+    }
+
+    /// Goes back to the static colliders of `copy`, a [`Self::statics_copy`] made before [`Self::replace_height_fields`]
+    /// edited some of them, and keeps the rigid bodies, which [`Self::swap_statics`] would trade for the copy's none. The
+    /// solver is given the fields that differ, and what sleeps near them wakes. Refused, changing nothing, if it's another
+    /// world's copy.
+    pub fn retake_statics(&mut self, copy: &Self) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
+        let (now, then) = (&self.statics.entries, &copy.statics.entries);
+        let same = |(a, b): (&StaticEntry, &StaticEntry)| a.id == b.id && a.memberships == b.memberships;
+        if now.len() != then.len() || !now.iter().zip(then).all(same) {
+            return Err(WorldError::Unsupported("these are another world's static colliders"));
+        }
+        let now = std::mem::replace(&mut self.statics, Arc::clone(&copy.statics));
+        if let Some(rigid) = &mut self.rigid {
+            for (slot, (was, entry)) in now.entries.iter().zip(&self.statics.entries).enumerate() {
+                let (StaticGeometry::Field(was), StaticGeometry::Field(field)) =
+                    (&was.geometry, &entry.geometry)
+                else {
+                    continue;
+                };
+                if was != field {
+                    rigid.set_static(slot, entry);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Takes `field` for the height field static collider `id` is, its pose and groups kept (M6 W14b: a terrain's
@@ -589,6 +636,7 @@ impl PhysicsWorld {
         &mut self,
         fields: Vec<(ColliderId, HeightField)>,
     ) -> Result<(), WorldError> {
+        let _floats = DefaultFloats::hold();
         if fields.is_empty() {
             return Ok(());
         }
@@ -625,6 +673,11 @@ impl PhysicsWorld {
             }
         }
         Ok(())
+    }
+
+    /// The height of the lowest point of any static collider, or a little under it, if there's one.
+    pub fn lowest_static(&self) -> Option<f32> {
+        self.statics.lowest
     }
 
     /// A digest of every static collider, in ID order.

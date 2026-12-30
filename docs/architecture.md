@@ -34,12 +34,14 @@ flowchart TB
         stage[sapphire_stage]
         controls[sapphire_controls]
         cues[sapphire_cues]
+        interaction["sapphire_interaction (nothing uses it yet)"]
     end
     subgraph L4["L4 framework"]
         gameplay[sapphire_gameplay]
         simulation[sapphire_simulation]
         world[sapphire_world]
         camera[sapphire_camera]
+        ground[sapphire_ground]
         script[sapphire_script]
         ragdoll[sapphire_ragdoll]
         save_patch["sapphire_save, sapphire_patch, sapphire_sequencer"]
@@ -48,7 +50,7 @@ flowchart TB
         render[sapphire_render]
         physics[sapphire_physics]
         anim["sapphire_anim, sapphire_body_pose"]
-        solver["sapphire_contact_solver (nothing uses it yet)"]
+        solver[sapphire_contact_solver]
         others3["sapphire_tod, sapphire_audio, sapphire_vfx, sapphire_ui, sapphire_text, sapphire_input, sapphire_nav"]
     end
     subgraph L2["L2 services"]
@@ -79,6 +81,11 @@ flowchart TB
     stage --> world
     stage --> gameplay
     stage --> ragdoll
+    ragdoll --> body
+    stage --> ground
+    camera --> ground
+    cues --> ground
+    ground --> physics
     ragdoll --> physics
     ragdoll --> anim
     physics --> jolt
@@ -91,6 +98,7 @@ flowchart TB
     pipeline --> assets
     assets --> body
     contact --> body
+    interaction --> solver
     solver --> contact
     solver --> body
     pipeline --> look
@@ -106,7 +114,8 @@ What the shape buys:
 - **The simulation is headless.** The crates in `[simulation]` (gameplay, physics, moves, nav, timeline, script and their plain data) may never reach SDL, wgpu, the renderer, the world, animation, input or the platform, so a replay builds fast and runs with no window or GPU ([m2-plan.md](m2-plan.md) §3).
 - **The pipeline links no renderer.** `[cooker]` forbids render, world, physics and the mixers in `sapphire_pipeline`'s tree, so a shader edit doesn't rebuild the cooker and a cook reads only plain cooked formats ([spec §4.1's A8 note](engine-spec.md#41-layer-map)).
 - **Dev tools enter only through apps.** Dev-only crates (the overlay, hot reload, live link, the playtest recorder) are reached through an app's `dev` or `playtest` feature, so a store build can't link them (rule R8, [spec §1.4](engine-spec.md#14-engine-rules-enforced-in-review-and-ci)).
-- **Solvers never see each other** ([ADR 0006](adr/0006-how-subsystems-join.md)). A crate that solves one thing takes plain data and gives plain data, and what needs two of them sits above both. `check-layers` refuses any path between two crates in `[solvers]`. Only `sapphire_ragdoll` is there so far.
+- **Solvers never see each other** ([ADR 0006](adr/0006-how-subsystems-join.md)). A crate that solves one thing takes plain data and gives plain data, and what needs two of them sits above both. `check-layers` refuses any path between two crates in `[solvers]`. `sapphire_ragdoll` and `sapphire_contact_solver` are there so far.
+- **Presentation asks one ground.** Feet, ragdolls, the camera, footsteps, floaters and sound ask `sapphire_ground`, which the scene owns, and each question says what it's for. The simulation asks its own world, and `check-layers` keeps it and the solvers from this one.
 - **Nothing depends on a tool** (rule R1). Tools run each other as processes: xtask runs the pipeline, the replay runner and the testkit.
 
 ## A frame
@@ -137,13 +146,13 @@ flowchart LR
 
 ### Where M7 takes the frame
 
-Of this the rules `check-layers` holds are built, the first two parts of the contact solver, and the two crates of plain data that the rest stands on: `sapphire_body` (L2, what a body is: its segments' and anchors' ids, sizes, masses and limits, and the way from joints to segments and back) and `sapphire_contact` (L2, what touches what). [ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work. Today one job poses one character from start to finish, and that order is written three times in the stage: for graphs, for plain clips and for bodies the simulation poses. M7 has characters that touch, so one module, `sapphire_stage::bodies`, will hold the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group keeps its one job. Three crates arrive with it, the first of them ahead of its users:
+Of this the rules `check-layers` holds are built, the first three parts of the contact solver, the first of the groups, and the two crates of plain data that the rest stands on: `sapphire_body` (L2, what a body is: its segments' and anchors' ids, sizes, masses and limits, and the way from joints to segments and back) and `sapphire_contact` (L2, what touches what). [ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work. Today one job poses one character from start to finish, and that order is written three times in the stage: for graphs, for plain clips and for bodies the simulation poses. M7 has characters that touch, so one module, `sapphire_stage::bodies`, will hold the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group keeps its one job. Three crates arrive with it. Two are begun: the solver, and the groups that call it, which nothing calls yet:
 
 | Crate | Layer | Will hold |
 |---|---|---|
 | `sapphire_contact_solver` | L3 | From contacts to poses. Built so far: contacts, joint limits, what keeps bodies out of each other and of obstacles, and going on from the last tick's pose |
 | `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate |
-| `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers |
+| `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers. Built so far, ahead of the stage's use of it: members, clock, contacts, judging and events. No pushes, no easing, and nothing that keeps bodies apart |
 
 ## The content pipeline
 

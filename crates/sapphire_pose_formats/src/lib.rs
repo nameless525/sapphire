@@ -1,4 +1,4 @@
-//! Character animation formats shared by the CPU evaluator and the asset server.
+//! Character animation formats shared by the CPU evaluator, the ragdolls and the asset server.
 //!
 //! The evaluator reads these archives without loading mesh, texture, audio or pack code.
 //! `sapphire_assets` re-exports the modules and owns mesh access, pack dispatch and residency.
@@ -6,6 +6,7 @@
 
 pub mod clip;
 pub mod graph;
+pub mod ragdoll;
 pub mod rig;
 pub mod skeleton;
 

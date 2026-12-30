@@ -23,9 +23,9 @@ use crate::dialogue::DialogueRunner;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use sapphire_anim::ragdoll::CookedRagdoll;
 use sapphire_anim::{AnimStats, FaceOrder, Skeleton};
 use sapphire_assets::mesh::Mesh;
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::{AssetId, Handle};
 #[cfg(feature = "dev")]
 use sapphire_camera::CameraTuning;

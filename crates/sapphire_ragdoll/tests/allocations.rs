@@ -7,15 +7,17 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use sapphire_anim::{CharacterPose, Skeleton};
+use sapphire_body_pose::CharacterPose;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::dynamics::solver_allocations;
-use sapphire_ragdoll::{Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape};
+use sapphire_pose_formats::skeleton::Skeleton;
+use sapphire_ragdoll::{
+    Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
+};
 
 mod held;
-#[path = "../../sapphire_anim/tests/humanoid/mod.rs"]
-#[expect(dead_code, reason = "the ragdoll stands the test humanoid but doesn't solve its IK")]
+#[path = "../../sapphire_pose_formats/tests/humanoid/mod.rs"]
 mod humanoid;
 
 #[global_allocator]
@@ -123,7 +125,7 @@ fn a_powered_ragdoll_allocates_nothing_once_it_is_made() {
     ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
     let rest = pose.rest().to_vec();
     let mut target = rest.clone();
-    let reactions = sapphire_anim::ragdoll::RagdollReactions::shipped();
+    let reactions = RagdollReactions::shipped();
     let ((sum, moved), counts) = counted(|| {
         let (mut sum, mut moved) = (0.0, 0);
         for frame in 0..1_200_u32 {

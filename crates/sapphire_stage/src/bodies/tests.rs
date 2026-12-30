@@ -3,7 +3,6 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
-use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollProfile};
 use sapphire_anim::{
     AnimGraph, ArchivedSkeleton, CharacterPose, Clip, GraphBinding, GraphInput, GraphPlayer, Joint,
     JointTransform, LocomotionInput, PackedRotation, RotationTrack, Skeleton, SpringBones, Target,
@@ -11,6 +10,7 @@ use sapphire_anim::{
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::DEFAULT_RATE;
 use sapphire_assets::mesh::SkinBind;
+use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollProfile};
 use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};

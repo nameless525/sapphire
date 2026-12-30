@@ -1,24 +1,18 @@
-//! What a ragdoll is made of: bodies on a skeleton's bones and the joints between them
-//! ([`RagdollProfile`]), the one the cook generates from a humanoid map ([`RagdollProfile::humanoid`]), an
-//! override document's changes to it ([`RagdollProfile::apply`]), and its cooked form
-//! ([`sapphire_assets::ragdoll::CookedRagdoll`], M6 A13), which is what the stage drops.
+//! A [`RagdollProfile`]: what its cook makes and its reader checks. See the [module's docs](super).
 
 use std::f32::consts::PI;
 
-use sapphire_assets::ragdoll::{
-    ArchivedCookedRagdoll, BodyOverride, CookedBody, CookedJoint, CookedRagdoll, CookedShape, RagdollOverride,
-};
-use sapphire_assets::rig::HumanBone;
-use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
 use sapphire_math::det::{
     quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_normalize_as_neon,
 };
 use sapphire_math::{Quat, Transform, Vec3};
 
-use super::maths::{Frame, unit};
-
-/// The most bodies a ragdoll has.
-pub const MAX_RAGDOLL_BODIES: usize = sapphire_assets::ragdoll::MAX_BODIES;
+use super::{
+    ArchivedCookedRagdoll, BodyOverride, CookedBody, CookedJoint, CookedRagdoll, CookedShape, Frame,
+    MAX_BODIES, RagdollOverride, is_unit, unit,
+};
+use crate::rig::HumanBone;
+use crate::skeleton::{ArchivedSkeleton, NO_PARENT};
 
 /// The arc used by the M6 A13 profile format. Its opposition threshold and f32 evaluation
 /// order are part of the cooked body and joint frames, especially for nearly vertical legs.
@@ -52,12 +46,55 @@ pub enum BodyShape {
 
 impl BodyShape {
     /// The shape, `scale` times the size.
-    pub(crate) fn scaled(self, scale: f32) -> Self {
+    #[must_use]
+    pub fn scaled(self, scale: f32) -> Self {
         match self {
             Self::Capsule { half_height, radius } => {
                 Self::Capsule { half_height: half_height * scale, radius: radius * scale }
             }
             Self::Box { half_extents } => Self::Box { half_extents: half_extents * scale },
+        }
+    }
+
+    /// The furthest any point of it lies from its middle.
+    #[must_use]
+    pub fn reach(self) -> f32 {
+        match self {
+            Self::Capsule { half_height, radius } => half_height + radius,
+            Self::Box { half_extents } => half_extents.length(),
+        }
+    }
+
+    /// The points a body of this shape is told from the ground by, in its own frame, each with the radius round it: a
+    /// capsule's ends, a box's corners.
+    pub fn probes(self) -> impl Iterator<Item = (Vec3, f32)> {
+        let (count, half, radius) = match self {
+            Self::Capsule { half_height, radius } => (2, Vec3::Y * half_height, radius),
+            Self::Box { half_extents } => (8, half_extents, 0.0),
+        };
+        (0..count).map(move |corner| {
+            if count == 2 {
+                return (if corner == 0 { half } else { -half }, radius);
+            }
+            let sign = |bit: u32| if corner & bit == 0 { -1.0 } else { 1.0 };
+            (Vec3::new(half.x * sign(1), half.y * sign(2), half.z * sign(4)), radius)
+        })
+    }
+
+    /// Principal moments about the centre of mass, in body space.
+    #[must_use]
+    pub fn principal_moments(self, mass: f32) -> Vec3 {
+        match self {
+            Self::Capsule { half_height, radius } => {
+                // A cylinder as long as the capsule's segment and one radius more.
+                let length = 2.0 * half_height + radius;
+                let across = mass * (3.0 * radius * radius + length * length) / 12.0;
+                Vec3::new(across, 0.5 * mass * radius * radius, across)
+            }
+            Self::Box { half_extents: h } => {
+                let square = h * h;
+                Vec3::new(square.y + square.z, square.x + square.z, square.x + square.y) * (mass / 3.0)
+            }
         }
     }
 }
@@ -98,7 +135,7 @@ pub struct RagdollProfile {
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RagdollError {
-    #[error("a ragdoll needs at least one body, and at most {MAX_RAGDOLL_BODIES}: this one has {0}")]
+    #[error("a ragdoll needs at least one body, and at most {MAX_BODIES}: this one has {0}")]
     BodyCount(usize),
     #[error("body {body} drives joint {joint}, which the skeleton of {joints} joints doesn't have")]
     NoSuchJoint { body: usize, joint: u16, joints: usize },
@@ -131,7 +168,7 @@ impl RagdollProfile {
     /// Checks that a skeleton of `joints` joints can wear it: see the type's docs.
     pub fn check(&self, joints: usize) -> Result<(), RagdollError> {
         let count = self.bodies.len();
-        if count == 0 || count > MAX_RAGDOLL_BODIES {
+        if count == 0 || count > MAX_BODIES {
             return Err(RagdollError::BodyCount(count));
         }
         for (index, body) in self.bodies.iter().enumerate() {
@@ -149,7 +186,7 @@ impl RagdollProfile {
                     half_extents.is_finite() && half_extents.min_element() > 0.0
                 }
             };
-            let turn_ok = body.turn.is_finite() && (body.turn.length_squared() - 1.0).abs() < 1e-3;
+            let turn_ok = body.turn.is_finite() && is_unit(body.turn, 1e-3);
             if !(shape_ok && turn_ok && body.mass.is_finite() && body.mass > 0.0 && body.offset.is_finite()) {
                 return Err(RagdollError::BadBody(index));
             }
@@ -176,7 +213,7 @@ impl RagdollProfile {
     }
 
     /// A ragdoll for a humanoid, from `skeleton`'s rest and `bones`, which says which joint is which
-    /// humanoid bone (as [`IkRig::new`](sapphire_body_pose::IkRig::new) takes it): a box for the hips,
+    /// humanoid bone (as `sapphire_body_pose`'s `IkRig::new` takes it): a box for the hips,
     /// a capsule for the spine, a box for the chest (when the humanoid has one), a capsule each for the
     /// head, the upper and lower arms and legs, and a box for each foot, joined where the
     /// skeleton's joints lie as it rests. Sizes follow the legs' length and masses add to about 63 kg. Hands and
@@ -526,6 +563,6 @@ fn body_at(
 }
 
 /// A body's frame in the model's space when its skeleton rests at `rest`.
-pub(crate) fn body_frame(rest: &[Frame], body: &RagdollBody) -> Frame {
+fn body_frame(rest: &[Frame], body: &RagdollBody) -> Frame {
     rest[usize::from(body.joint)].compose(&Frame { position: body.offset, rotation: body.turn, scale: 1.0 })
 }

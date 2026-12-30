@@ -6,7 +6,7 @@
 //!
 //! The cook reads the skeleton and the map as this cook made them (the rig and the skeleton after a mobile
 //! skeleton cut), so it runs after them, generates the profile with
-//! [`RagdollProfile::humanoid`](sapphire_anim::ragdoll::RagdollProfile::humanoid), the same scalar rules and the
+//! [`RagdollProfile::humanoid`](sapphire_assets::ragdoll::RagdollProfile::humanoid), the same scalar rules and the
 //! same bytes on every architecture, and changes it by the override document beside the source,
 //! `<name>.ragdoll.ron` ([`document_path`]), if there is one: a [`RagdollOverride`].
 //!
@@ -25,9 +25,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sapphire_anim::ragdoll::{RagdollError, RagdollProfile};
 use sapphire_assets::ragdoll::{
-    CookedRagdoll, RAGDOLL_DOCUMENT_EXTENSION, RAGDOLL_EXTENSION, RagdollAssetError, RagdollOverride,
+    CookedRagdoll, RAGDOLL_DOCUMENT_EXTENSION, RAGDOLL_EXTENSION, RagdollAssetError, RagdollError,
+    RagdollOverride, RagdollProfile,
 };
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::Skeleton;

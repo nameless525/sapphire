@@ -4,18 +4,18 @@
 use std::sync::OnceLock;
 
 use bevy_reflect::TypePath;
-use sapphire_assets::graph::v2::Side;
 use sapphire_body_pose::HitTaken;
 use sapphire_math::det::quat_rotate;
 use sapphire_math::{Mat4, Vec3};
+use sapphire_pose_formats::graph::v2::Side;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
-use super::rig::frame_of;
+use crate::maths::frame_of;
 
 /// The shipped numbers (see [`DeathFall::shipped`]).
-const SHIPPED: &str = include_str!("../../default_death_fall.ron");
+const SHIPPED: &str = include_str!("../default_death_fall.ron");
 
 /// The most a throw's speed or spin may be, metres or radians a second: past the solver's own holds
 /// (12 m/s, 30 rad/s) a number says nothing more.
@@ -110,7 +110,7 @@ impl DeathFall {
 /// A blow's push (in the model's space, facing its +Z, its left +X) turned into the world at
 /// `world_from_model` and laid flat, as a unit direction (zero for no push), and `twist` turning away from a
 /// blow from either side (rad/s about up): what a death fall's throw and a powered reaction's strike share.
-pub(super) fn blow_in_world(push: Vec3, side: Side, world_from_model: &Mat4, twist: f32) -> (Vec3, f32) {
+pub(crate) fn blow_in_world(push: Vec3, side: Side, world_from_model: &Mat4, twist: f32) -> (Vec3, f32) {
     let across = quat_rotate(frame_of(world_from_model).rotation, push);
     let across = Vec3::new(across.x, 0.0, across.z);
     let length = across.length();

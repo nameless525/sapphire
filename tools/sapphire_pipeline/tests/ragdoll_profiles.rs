@@ -20,10 +20,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::{env, fs, process};
 
-use sapphire_anim::ragdoll::{BodyGroup, BodyShape, CookedRagdoll, RagdollProfile, RagdollReactions};
-use sapphire_anim::{CharacterPose, HitTaken, RagdollGround, RagdollShape, Transform};
+use sapphire_anim::{CharacterPose, HitTaken, Transform};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::physique::body_on;
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::skeleton::Skeleton;
 use sapphire_body::{Body, Physique};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -32,7 +32,10 @@ use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_pipeline::cook::{self, Cook, CookOptions};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
 use sapphire_pipeline::refusal::Refusal;
-use sapphire_ragdoll::{Ragdoll, RagdollQuality};
+use sapphire_ragdoll::{
+    BodyGroup, BodyShape, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,
+    RagdollShape,
+};
 use sapphire_serialize::cooked::AlignedVec;
 
 #[global_allocator]

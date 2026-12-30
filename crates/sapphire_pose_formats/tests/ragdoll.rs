@@ -1,12 +1,12 @@
 //! The profile the cook makes from a humanoid's skeleton (M6 A13): what its check refuses, its cooked form read back, and
 //! what an override document changes.
 
-use sapphire_anim::Skeleton;
-use sapphire_anim::ragdoll::{BodyShape, CookedRagdoll, RagdollError, RagdollOverride, RagdollProfile};
-use sapphire_assets::ragdoll::BodyOverride;
-use sapphire_assets::rig::HumanBone;
+use sapphire_pose_formats::ragdoll::{
+    BodyOverride, BodyShape, CookedRagdoll, RagdollError, RagdollOverride, RagdollProfile,
+};
+use sapphire_pose_formats::rig::HumanBone;
+use sapphire_pose_formats::skeleton::Skeleton;
 
-#[expect(dead_code, reason = "a profile needs the test humanoid's bones but not its IK")]
 mod humanoid;
 
 #[test]

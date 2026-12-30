@@ -101,7 +101,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sapphire_anim::{AnimStats, DeathFall, RagdollReactions, SpringQuality};
+use sapphire_anim::{AnimStats, SpringQuality};
 use sapphire_assets::material::shader_time;
 use sapphire_assets::mesh::ArchivedMesh;
 use sapphire_assets::rig::ExpressionBinds;
@@ -152,7 +152,9 @@ use crate::bodies::{ClipPlayer, Drawn, Finished, GraphDriver, List, RenderPose};
 use crate::content::Content;
 use crate::content::GraphKey;
 use crate::cutin::{self, CutInShot, CutInStand};
-use crate::ragdolls::{RagdollBed, RagdollDriver, RagdollSlots, ragdoll_cap, ragdoll_quality};
+use crate::ragdolls::{
+    DeathFall, RagdollBed, RagdollDriver, RagdollReactions, RagdollSlots, ragdoll_cap, ragdoll_quality,
+};
 
 /// A cut-in stand's springs, being readied off the frame ([`Scene::prepare_cutin`]).
 enum CutInSprings {
@@ -6422,8 +6424,8 @@ mod tests {
 
         /// The test skeleton's hips and spine as a ragdoll of two bodies (M6 A10).
         fn ragdoll(world: Arc<PhysicsWorld>) -> RagdollDriver {
-            use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
-            let profile = sapphire_anim::RagdollProfile {
+            use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
+            let profile = sapphire_ragdoll::RagdollProfile {
                 bodies: vec![
                     RagdollBody {
                         joint: 0,
@@ -6452,7 +6454,7 @@ mod tests {
         }
 
         /// A terrain's height field 16 m square, rising 1 in 10 along +X, in a world of its own.
-        fn terrain_world() -> (Arc<PhysicsWorld>, sapphire_anim::RagdollShape) {
+        fn terrain_world() -> (Arc<PhysicsWorld>, sapphire_ragdoll::RagdollShape) {
             use sapphire_physics::{ColliderId, Group, HeightField, Pose, StaticCollider, StaticShape};
             // 0.1 m a column: a sample is a ten-thousandth of a metre.
             let (columns, rows) = (17_u32, 17_u32);
@@ -6477,8 +6479,10 @@ mod tests {
             )
             .expect("a valid field");
             let normal = Vec3::new(-0.1, 1.0, 0.0).normalize();
-            let surface =
-                sapphire_anim::RagdollShape::Plane { normal, offset: normal.dot(Vec3::new(0.0, 0.8, 0.0)) };
+            let surface = sapphire_ragdoll::RagdollShape::Plane {
+                normal,
+                offset: normal.dot(Vec3::new(0.0, 0.8, 0.0)),
+            };
             (Arc::new(world), surface)
         }
 

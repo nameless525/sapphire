@@ -5,8 +5,10 @@
 //! after that nothing allocates, new ground included. [`Ragdoll::start`] takes it from a pose and the pose before it, so it falls at the
 //! pose's own velocity; [`Ragdoll::update`] steps it over a frame of the owner's clock against a [`RagdollGround`],
 //! and [`Ragdoll::write_pose`] turns the pose's bones as its bodies lie, until whoever owns the character hands the
-//! pose back to its clips. Profiles, the ground's shapes, throws, reactions and the rules for coming to rest are
-//! `sapphire_anim`'s.
+//! pose back to its clips. What it's made of comes from the cook ([`RagdollProfile`]).
+//!
+//! [`DeathFall`] and [`RagdollReactions`] are the documents a fight tunes falls and powered reactions by (M6 A11, A12),
+//! and [`ComingBack`] judges when a reaction is back on its pose.
 //!
 //! # How it steps
 //!
@@ -37,8 +39,8 @@
 //! # Time and sleep
 //!
 //! The clock is the owner's: a frame of 0 seconds (a frozen clock, hitstop) steps nothing and the pose holds to the
-//! bit. A frame longer than [`MAX_FRAME_SECONDS`] is stepped as that long. [`RagdollRest`] says when it settles and
-//! when it sleeps; its docs and `sapphire_anim::ragdoll`'s have the rules. A sleeping one steps nothing.
+//! bit. A frame longer than [`MAX_FRAME_SECONDS`] is stepped as that long. `RagdollRest` says when it settles and
+//! when it sleeps, by the rules in its module's docs. A sleeping one steps nothing.
 //!
 //! # Drives
 //!
@@ -54,19 +56,15 @@
 //! presentation sees it.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use sapphire_anim::ragdoll::{
-    ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, LINEAR_DAMPING, MAX_FRAME_SECONDS,
-    MAX_RAGDOLL_BODIES, MAX_SPEED, MAX_SPIN, MIN_FRAME_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollJoint,
-    RagdollMotion, RagdollRest, RagdollRig, held, spin,
-};
-pub use sapphire_anim::ragdoll::{
-    BodyGroup, BodyShape, MAX_GROUND_SHAPES, RagdollDrive, RagdollError, RagdollGround, RagdollProfile,
-    RagdollShape,
-};
-use sapphire_anim::{AnimStats, CharacterPose, Transform};
+mod fall;
+mod ground;
+mod maths;
+mod reactions;
+mod rig;
+
 use sapphire_body::{Body, Frame, JointLimit, SegmentBinding, SegmentId};
+use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{
     max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate,
 };
@@ -77,8 +75,20 @@ use sapphire_physics::dynamics::{
     Figure, FigureDesc, FigureStep, GroundPiece, Joint, JointLimit as Limit, MAX_GROUND_PIECES, MAX_PARTS,
     MOST_SLACK, Part, PartState,
 };
+pub use sapphire_pose_formats::ragdoll::{BodyShape, RagdollError, RagdollProfile};
+use sapphire_pose_formats::ragdoll::{MAX_BODIES, RagdollJoint};
 
-const _: () = assert!(MAX_RAGDOLL_BODIES <= MAX_PARTS && MAX_GROUND_SHAPES <= MAX_GROUND_PIECES);
+pub use fall::{DeathFall, DeathFallError, RagdollThrow};
+pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
+use maths::{held, spin};
+pub use reactions::{ComingBack, RagdollDrive, RagdollReactions, RagdollReactionsError, ReactionTiming};
+use rig::{
+    ANGULAR_DAMPING, DYNAMIC_FRICTION, GRAVITY, JOINT_DAMPING, LINEAR_DAMPING, MAX_SPEED, MAX_SPIN,
+    MIN_FRAME_SECONDS, RESTITUTION, ROLLING_DAMPING, RagdollMotion, RagdollRest, RagdollRig, swept_box,
+};
+pub use rig::{BodyGroup, MAX_FRAME_SECONDS};
+
+const _: () = assert!(MAX_BODIES <= MAX_PARTS && MAX_GROUND_SHAPES <= MAX_GROUND_PIECES);
 
 /// How far a limb may stay inside the ground or another limb, in metres: what keeps a resting one from flickering.
 const OVERLAP: f32 = 0.005;
@@ -143,22 +153,6 @@ pub struct RagdollWork {
     pub slept: bool,
     /// Joints whose limits had moved since the update before, a start's aside, and that the solver made anew.
     pub joints_moved: u32,
-}
-
-impl RagdollWork {
-    /// Adds it, done in `time`, to a frame's counts. The ragdolls held and refused are the stage's to count.
-    pub fn count_in(&self, stats: &mut AnimStats, time: Duration) {
-        if self.stepped {
-            stats.ragdolls_stepped += 1;
-            stats.ragdoll_bodies += self.bodies;
-            stats.ragdoll_dropped += self.overflowed + self.shapes_dropped;
-        }
-        stats.ragdoll_substeps += self.steps;
-        stats.ragdoll_contacts += self.contacts;
-        stats.ragdoll_joint_solves += self.joint_solves;
-        stats.ragdoll_most_contacts = stats.ragdoll_most_contacts.max(self.most_contacts);
-        stats.ragdoll_time += time;
-    }
 }
 
 /// Why a ragdoll can't be made.
@@ -356,7 +350,7 @@ impl Ragdoll {
     }
 
     /// How far each body is from its own target, as [`Self::off_target`] has the farthest, in the profile's order: what
-    /// [`ComingBack`](sapphire_anim::ragdoll::ComingBack) judges it by. None before a start.
+    /// [`ComingBack`] judges it by. None before a start.
     pub fn off_targets(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
         let targets = if self.started { &self.targets[..] } else { &[] };
         self.limbs
@@ -561,7 +555,7 @@ impl Ragdoll {
     /// frame can reach.
     #[must_use]
     pub fn swept_bounds(&self, seconds: f32) -> (Vec3, Vec3) {
-        self.box_round(|shape, body| shape.swept_box(body.position, body.velocity, seconds))
+        self.box_round(|shape, body| swept_box(*shape, body.position, body.velocity, seconds))
     }
 
     fn box_round(&self, each: impl Fn(&BodyShape, &PartState) -> (Vec3, Vec3)) -> (Vec3, Vec3) {
@@ -795,7 +789,7 @@ impl Limbs {
     }
 
     fn open_as_it_stands(&mut self) {
-        let mut places = [(Vec3::ZERO, Quat::IDENTITY); MAX_RAGDOLL_BODIES];
+        let mut places = [(Vec3::ZERO, Quat::IDENTITY); MAX_BODIES];
         places.iter_mut().zip(self.places()).for_each(|(to, place)| *to = place);
         self.open_to([&places]);
     }
@@ -830,7 +824,7 @@ impl Limbs {
         for (index, joint) in self.joints.iter_mut().enumerate() {
             joint.anchor = rig.anchors(index);
         }
-        let mut places = [(Vec3::ZERO, Quat::IDENTITY); MAX_RAGDOLL_BODIES];
+        let mut places = [(Vec3::ZERO, Quat::IDENTITY); MAX_BODIES];
         places.iter_mut().zip(self.places()).for_each(|(to, place)| *to = place);
         self.carry(moving.0, &places, None);
         self.open_as_it_stands();

@@ -9842,7 +9842,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn a_new_version_of_a_graph_character_lets_its_ragdoll_go() {
-        use sapphire_anim::ragdoll::{BodyShape, RagdollBody};
+        use sapphire_assets::ragdoll::{BodyShape, RagdollBody};
         let mut stage = Stage::new();
         stage.play_graph();
         let driver = lookdev::graph_driver(&stage.content, KIND).expect("a driver");
@@ -9853,7 +9853,7 @@ pub(crate) mod tests {
             offset: Vec3::ZERO,
             turn: Quat::IDENTITY,
         };
-        let profile = sapphire_anim::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
+        let profile = sapphire_ragdoll::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
         let ground = Arc::new(crate::ragdolls::RagdollBed::Floor.world());
         // The test character's bones all hang from one, which no body does, so it's made on others, as many.
         let count = driver.pose_to_fit().joint_count();
@@ -9976,7 +9976,7 @@ pub(crate) mod tests {
     /// The stage makes a playable's ragdoll one way, and it's held to the playable's own body.
     #[test]
     fn a_playables_ragdoll_is_held_to_its_body() {
-        use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
+        use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
         use sapphire_body::{Physique, SegmentId};
 
         let (skeleton_id, mesh) = (AssetId::from_bytes([0x74; 16]), AssetId::from_bytes([0x75; 16]));
@@ -9999,7 +9999,7 @@ pub(crate) mod tests {
             offset: Vec3::ZERO,
             turn: Quat::IDENTITY,
         };
-        let profile = sapphire_anim::RagdollProfile {
+        let profile = sapphire_ragdoll::RagdollProfile {
             bodies: vec![part(1), part(2)],
             joints: vec![RagdollJoint {
                 parent: 0,

@@ -1,21 +1,24 @@
-//! Cooked ragdoll profiles (`.sragdoll`, M6 A13): the bodies on a skeleton's bones and the joints between
-//! them that `sapphire_anim`'s solver drops, generated at cook from a skinned source's humanoid map and its
-//! skeleton's rest, and the override document a source may have beside it for the rest.
+//! Ragdoll profiles (`.sragdoll`, M6 A13): the bodies on a skeleton's bones that `sapphire_ragdoll` drops and where they
+//! meet, generated at cook from a skinned source's humanoid map and its skeleton's rest, and the override document a
+//! source may have beside it for the rest.
 //!
-//! - **[`CookedRagdoll`]** is `sapphire_anim::ragdoll::RagdollProfile` as plain arrays: each body's joint,
-//!   shape, mass and place on its bone, and each joint's bodies and anchors, as the skeleton rests. How far
-//!   a joint goes is its character's body's to say ([`crate::physique`]). The pipeline cooks one beside every skinned source's skeleton whose humanoid map names
-//!   every bone a ragdoll needs (a VRM's rig, a glTF's or an FBX's sidecar's `clips.humanoid`); its ID derives
-//!   from that skeleton's ([`CookedRagdoll::id`]), so whatever wears the skeleton, its own mesh or one sharing
-//!   it, finds its ragdoll by the skeleton its skin names, and no mesh, skeleton or enemy format changes.
-//!   [`CookedRagdoll::read`] checks what the bytes say by themselves; `sapphire_anim`'s profile check holds
-//!   them to the skeleton they're worn on. A profile with no bodies is the cook's "none": a skeleton whose map
-//!   the generator can't make a ragdoll of, with no document to blame, cooks one, says why in a cook warning,
-//!   and its kinds play their authored defeats.
+//! - **[`RagdollProfile`]** says what a ragdoll is made of: capsules and boxes on bones, with masses, and the points they
+//!   are joined at, as the skeleton rests. How far a joint goes is its character's body's to say (`sapphire_body`). The
+//!   cook makes one with [`RagdollProfile::humanoid`] and changes it by the source's override document
+//!   ([`RagdollProfile::apply`]). Every number is a scalar `f32`'s, in a fixed order, so it's the same on every
+//!   architecture.
+//! - **[`CookedRagdoll`]** is that as plain arrays. The pipeline cooks one beside every skinned source's skeleton whose
+//!   humanoid map names every bone a ragdoll needs (a VRM's rig, a glTF's or an FBX's sidecar's `clips.humanoid`); its ID
+//!   derives from that skeleton's ([`CookedRagdoll::id`]), so whatever wears the skeleton, its own mesh or one sharing it,
+//!   finds its ragdoll by the skeleton its skin names, and no mesh, skeleton or enemy format changes.
+//!   [`CookedRagdoll::read`] checks what the bytes say by themselves; [`RagdollProfile::from_cooked`] holds them to the
+//!   skeleton they're worn on. A profile with no bodies is the cook's "none": a skeleton whose map the generator can't make
+//!   a ragdoll of, with no document to blame, cooks one, says why in a cook warning, and its kinds play their authored
+//!   defeats.
 //! - **[`RagdollOverride`]** is `<name>.ragdoll.ron` beside the source (`warrior.ragdoll.ron` beside
 //!   `warrior.glb`), read by that cook and nothing else: per body, by the humanoid bone it rides, a mass, a
 //!   capsule's radius or a box's half extents. A body left out keeps the generator's. How far a joint goes is said in the
-//!   mesh's `<name>.body.ron` ([`crate::physique`]). The chest's box rides `UpperChest` where the map
+//!   mesh's `<name>.body.ron`. The chest's box rides `UpperChest` where the map
 //!   has one and `Chest` where it doesn't (the look-dev character's rides `UpperChest`), and a document
 //!   naming a bone no body rides is refused, naming the bone that does.
 //!
@@ -43,6 +46,12 @@ use sapphire_serialize::cooked::{self, AlignedVec, CookedError};
 use sapphire_serialize::{AssetId, DocumentError};
 use serde::{Deserialize, Serialize};
 
+mod frame;
+mod profile;
+
+pub use frame::{Frame, is_unit, unit};
+pub use profile::{BodyShape, RagdollBody, RagdollError, RagdollJoint, RagdollProfile, rest_frames};
+
 use crate::rig::HumanBone;
 
 /// What a cooked ragdoll profile's file name ends with.
@@ -51,7 +60,7 @@ pub const RAGDOLL_EXTENSION: &str = "sragdoll";
 pub const RAGDOLL_SUB_ASSET: &str = "ragdoll";
 /// What an override document's file name ends with, beside its source's stem.
 pub const RAGDOLL_DOCUMENT_EXTENSION: &str = "ragdoll.ron";
-/// The most bodies a ragdoll has (`sapphire_anim::ragdoll::MAX_RAGDOLL_BODIES`).
+/// The most bodies a ragdoll has.
 pub const MAX_BODIES: usize = 24;
 
 /// A body's shape, in its own frame about its middle, in the skeleton's model units.
@@ -83,7 +92,7 @@ pub struct CookedBody {
 }
 
 /// Where two bodies meet, by their indices in [`CookedRagdoll::bodies`]: a point in each body's own frame, one and the same
-/// as the skeleton rests. How far one turns from the other is said by the character's body ([`crate::physique`]).
+/// as the skeleton rests. How far one turns from the other is said by the character's body.
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct CookedJoint {
@@ -139,7 +148,7 @@ impl CookedRagdoll {
 
     /// Reads cooked bytes in place, whose start must be 16-byte aligned, checking the envelope, the archive
     /// and what it says by itself: between 1 and [`MAX_BODIES`] bodies, every joint joining two of them, and
-    /// every number finite. That it fits a skeleton is `sapphire_anim`'s profile check, against that skeleton.
+    /// every number finite. That it fits a skeleton is [`RagdollProfile::check`]'s to say.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedCookedRagdoll, RagdollAssetError> {
         let archived = cooked::access::<Self>(bytes)?;
         archived.validate().map_err(RagdollAssetError::Damaged)?;
@@ -236,8 +245,7 @@ impl RagdollOverride {
     }
 
     /// Checks everything that needs nothing outside the document, naming the field: every mass, radius and
-    /// extent finite and above zero, a body setting at least one, a cone's swing over 0° to 180° and its twist
-    /// 0° to 180°, and a hinge's range in order within ±180°.
+    /// extent finite and above zero, and a body setting at least one.
     pub fn check(&self) -> Result<(), RagdollAssetError> {
         let positive = |field: String, value: f32| {
             if value.is_finite() && value > 0.0 {

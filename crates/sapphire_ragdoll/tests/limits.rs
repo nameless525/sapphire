@@ -1,17 +1,16 @@
 //! A ragdoll's limits, its character's body's, open as far as it's told to stand, close again once it
 //! isn't, and cost nothing in between.
 
-use sapphire_anim::ragdoll::RagdollReactions;
-use sapphire_anim::{CharacterPose, Skeleton, Transform};
+use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_pose_formats::skeleton::Skeleton;
 use sapphire_ragdoll::{
-    Ragdoll, RagdollGround, RagdollMakeError, RagdollProfile, RagdollQuality, RagdollShape,
+    Ragdoll, RagdollGround, RagdollMakeError, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
 };
 
 mod held;
-#[path = "../../sapphire_anim/tests/humanoid/mod.rs"]
-#[expect(dead_code, reason = "the ragdoll stands the test humanoid but doesn't solve its IK")]
+#[path = "../../sapphire_pose_formats/tests/humanoid/mod.rs"]
 mod humanoid;
 
 /// The joints that the tests turn: the test humanoid's own.

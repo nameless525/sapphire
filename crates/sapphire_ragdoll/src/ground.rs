@@ -3,9 +3,7 @@
 
 use sapphire_math::det::{min, quat_conjugate, quat_rotate};
 use sapphire_math::{Quat, Vec3};
-
-use super::BodyShape;
-use super::maths::unit;
+use sapphire_pose_formats::ragdoll::{BodyShape, unit};
 
 /// The most shapes a [`RagdollGround`] holds: what lies near one ragdoll. A terrain's squares round a
 /// ragdoll lying with its arms out across the grid, with a metre's room, come to about 72 triangles

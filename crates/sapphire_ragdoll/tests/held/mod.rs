@@ -1,9 +1,9 @@
 //! The test humanoid's body, which holds its ragdoll's joints.
 
-use sapphire_anim::{CharacterPose, Transform};
-use sapphire_assets::AssetId;
 use sapphire_body::{Body, JointLimit, Joints, SegmentBinding, SegmentId};
+use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::Vec3;
+use sapphire_serialize::AssetId;
 
 #[path = "../../../sapphire_body/tests/plain/mod.rs"]
 #[expect(dead_code, reason = "the humanoid has a skeleton of its own")]

@@ -4195,6 +4195,7 @@ dependencies = [
  "sapphire_core",
  "sapphire_jobs",
  "sapphire_math",
+ "sapphire_pose_formats",
  "sapphire_reflect",
  "sapphire_serialize",
  "serde",
@@ -4885,6 +4886,7 @@ dependencies = [
  "bevy_reflect",
  "bytemuck",
  "rkyv",
+ "sapphire_math",
  "sapphire_moves",
  "sapphire_reflect",
  "sapphire_serialize",
@@ -4896,13 +4898,16 @@ dependencies = [
 name = "sapphire_ragdoll"
 version = "0.3.0"
 dependencies = [
- "sapphire_anim",
- "sapphire_assets",
+ "bevy_reflect",
  "sapphire_body",
+ "sapphire_body_pose",
  "sapphire_core",
  "sapphire_math",
  "sapphire_physics",
+ "sapphire_pose_formats",
+ "sapphire_reflect",
  "sapphire_serialize",
+ "serde",
  "thiserror 2.0.21",
 ]
 

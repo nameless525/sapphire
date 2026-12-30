@@ -8,15 +8,16 @@ use bevy_reflect::TypePath;
 use sapphire_body_pose::HitTaken;
 use sapphire_math::det::exp;
 use sapphire_math::{Mat4, Vec3};
+use sapphire_pose_formats::ragdoll::MAX_BODIES;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
-use super::fall::blow_in_world;
-use super::{BodyGroup, MAX_RAGDOLL_BODIES, RagdollThrow};
+use crate::fall::{RagdollThrow, blow_in_world};
+use crate::rig::BodyGroup;
 
 /// The shipped numbers (see [`RagdollReactions::shipped`]).
-const SHIPPED: &str = include_str!("../../default_ragdoll_reactions.ron");
+const SHIPPED: &str = include_str!("../default_ragdoll_reactions.ron");
 
 /// How hard a powered ragdoll's joints pull a body group toward its target (M6 A12).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,7 +137,7 @@ impl RagdollReactions {
         Ok(())
     }
 
-    /// The drives by [`BodyGroup`], as [`super::Ragdoll::start_powered`] takes them.
+    /// The drives by [`BodyGroup`], as [`crate::Ragdoll::start_powered`] takes them.
     #[must_use]
     pub fn drives(&self) -> [RagdollDrive; 3] {
         let mut drives = [self.torso; 3];
@@ -153,7 +154,7 @@ impl RagdollReactions {
     }
 
     /// The blow `hit` gives a body standing at `world_from_model` (facing its +Z, its left +X), as
-    /// [`super::Ragdoll::strike`] takes it: along the blow's push, turned into the world, by its weight, and
+    /// [`crate::Ragdoll::strike`] takes it: along the blow's push, turned into the world, by its weight, and
     /// turning away from a blow from either side. Allocates nothing.
     #[must_use]
     pub fn strike(&self, hit: &HitTaken, world_from_model: &Mat4) -> RagdollThrow {
@@ -179,7 +180,7 @@ impl RagdollReactions {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ComingBack {
     /// The last frame with time in it: its tick, and how far off each body was, in metres and in radians.
-    last: Option<(f64, [(f32, f32); MAX_RAGDOLL_BODIES])>,
+    last: Option<(f64, [(f32, f32); MAX_BODIES])>,
 }
 
 impl ComingBack {
@@ -195,7 +196,7 @@ impl ComingBack {
         if self.last.is_some_and(|(last, _)| tick <= last) {
             return false;
         }
-        let mut now = [(0.0, 0.0); MAX_RAGDOLL_BODIES];
+        let mut now = [(0.0, 0.0); MAX_BODIES];
         now.iter_mut().zip(off).for_each(|(to, off)| *to = off);
         let Some((last, before)) = self.last.replace((tick, now)) else { return false };
         // How many frames as long as this one a tick is.

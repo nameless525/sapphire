@@ -18,10 +18,10 @@
 use std::f64::consts::PI;
 
 use glam::{DQuat, DVec3};
-use sapphire_anim::ragdoll::{Frame as RagdollFrame, rest_frames, unit};
 use sapphire_assets::clip::ArchivedClip;
 use sapphire_assets::physique::LimitOverride;
 use sapphire_assets::ragdoll::CookedRagdoll;
+use sapphire_assets::ragdoll::{Frame as RagdollFrame, rest_frames, unit};
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT};
 use sapphire_body::{JointLimit, SegmentId, Turn, across, swing_excess, swing_sides};

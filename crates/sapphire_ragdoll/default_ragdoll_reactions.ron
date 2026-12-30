@@ -1,4 +1,4 @@
-// How a powered heavy-hit reaction holds a struck body (M6 A12): `sapphire_anim::ragdoll::RagdollReactions`,
+// How a powered heavy-hit reaction holds a struck body (M6 A12): `sapphire_ragdoll::RagdollReactions`,
 // compiled in as `RagdollReactions::shipped`. Presentation's only, so no replay takes these. An enemy kind's
 // `heavy` and `poise_break` reactions are powered: the body reels from the blow on a ragdoll whose joints pull
 // it back to what its graph plays, its hips held where the graph has them, then hands the pose back.

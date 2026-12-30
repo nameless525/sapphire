@@ -41,18 +41,22 @@
 //! [`FightShow::load_kinds`]: super::FightShow::load_kinds
 //! [`ArenaActors::take_fall`]: crate::arena::ArenaActors::take_fall
 //! [`ArenaActors::lie_down`]: crate::arena::ArenaActors::lie_down
-//! [`DeathFall::throw`]: sapphire_anim::DeathFall::throw
+//! [`DeathFall::throw`]: sapphire_stage::ragdolls::DeathFall::throw
 //! [`ArenaActors::take_powered`]: crate::arena::ArenaActors::take_powered
-//! [`RagdollReactions::strike`]: sapphire_anim::RagdollReactions::strike
+//! [`RagdollReactions::strike`]: sapphire_stage::ragdolls::RagdollReactions::strike
 
 use std::sync::Arc;
 
-use sapphire_anim::{AnimStats, CharacterPose, DeathFall, RagdollProfile, RagdollReactions, RagdollThrow};
+use sapphire_anim::{AnimStats, CharacterPose};
+use sapphire_assets::ragdoll::RagdollProfile;
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::RunKey;
 use sapphire_math::Vec3;
 use sapphire_physics::PhysicsWorld;
-use sapphire_stage::ragdolls::{BodyLimits, PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
+use sapphire_stage::ragdolls::{
+    BodyLimits, DeathFall, PoweredEvents, PoweredReaction, RagdollDriver, RagdollReactions, RagdollSlots,
+    RagdollThrow,
+};
 
 use crate::LOG_TARGET;
 use crate::arena::{ArenaActors, FighterKind};

@@ -11,13 +11,11 @@ use std::fs;
 use std::sync::{Arc, OnceLock};
 
 use characters::{TestDir, aligned, characters, content, cook_tree, files_under};
-use sapphire_anim::ragdoll::{ComingBack, CookedRagdoll, RagdollProfile, RagdollReactions, ReactionTiming};
-use sapphire_anim::{
-    CharacterPose, DeathFall, HitTaken, RagdollGround, RagdollShape, Transform, rest_pose, sample,
-};
+use sapphire_anim::{CharacterPose, HitTaken, Transform, rest_pose, sample};
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::Clip;
 use sapphire_assets::physique::body_on;
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::skeleton::{ArchivedSkeleton, Skeleton};
 use sapphire_body::{Body, JointLimit, LimitReading, Physique, SegmentId};
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, quat_normalize};
@@ -25,7 +23,10 @@ use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{EnemyDocument, MoveSetDocument};
 use sapphire_pipeline::cook::Cook;
 use sapphire_pipeline::meta::{self, sidecar_path};
-use sapphire_ragdoll::{Ragdoll, RagdollQuality};
+use sapphire_ragdoll::{
+    ComingBack, DeathFall, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,
+    RagdollShape, ReactionTiming,
+};
 use sapphire_serialize::cooked::AlignedVec;
 
 /// A clip that a heavy reaction of a kind of enemy plays.

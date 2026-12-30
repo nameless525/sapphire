@@ -6,19 +6,21 @@
 
 use std::sync::Arc;
 
-use sapphire_anim::ragdoll::GRAVITY;
-use sapphire_anim::{CharacterPose, Skeleton, Transform};
-use sapphire_assets::rig::HumanBone;
 use sapphire_body::{Body, JointLimit, Turn};
+use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::quat_from_axis_angle;
 use sapphire_math::rng::Pcg32;
 use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_pose_formats::rig::HumanBone;
+use sapphire_pose_formats::skeleton::Skeleton;
 use sapphire_ragdoll::{BodyShape, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape};
 
 mod held;
-#[path = "../../sapphire_anim/tests/humanoid/mod.rs"]
-#[expect(dead_code, reason = "the ragdoll stands the test humanoid but doesn't solve its IK")]
+#[path = "../../sapphire_pose_formats/tests/humanoid/mod.rs"]
 mod humanoid;
+
+/// In metres a second squared.
+const GRAVITY: f32 = 9.81;
 
 /// What the humanoid falls on, as the sandbox's look-dev bed has it (`--ragdoll-drop`): the paving, a
 /// step 18 cm high whose edge runs 5 cm left of the middle, and a wall; and the ground as a mesh gives
@@ -297,7 +299,7 @@ fn translating_the_floor_and_the_model_preserves_free_fall() {
                 let dt = 1.0 / rate as f32;
                 doll.start(rest, rest, dt, &Mat4::from_translation(Vec3::Y * (y + 2.0)));
                 if thrown {
-                    let throw = sapphire_anim::DeathFall::shipped().throw(None, &Mat4::IDENTITY);
+                    let throw = sapphire_ragdoll::DeathFall::shipped().throw(None, &Mat4::IDENTITY);
                     doll.throw(throw.velocity, throw.spin);
                 }
                 let start = doll.clearance(&plane);

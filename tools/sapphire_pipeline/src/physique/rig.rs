@@ -349,8 +349,8 @@ pub fn rest_frames(skeleton: &ArchivedSkeleton) -> Result<Vec<Frame>, RigError> 
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use sapphire_anim::ragdoll::RagdollProfile;
     use sapphire_assets::ragdoll::RagdollOverride;
+    use sapphire_assets::ragdoll::RagdollProfile;
     use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
     use sapphire_serialize::cooked::AlignedVec;
 

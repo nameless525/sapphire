@@ -34,7 +34,7 @@
 //!   (counted forced), so a knockdown's `recover` starts on the simulation's tick. A drop asked of a powered
 //!   reaction falls from where the powered body is ([`Ragdoll::let_loose`]).
 //! - **Its profile is cooked (M6 A13):** [`cooked_profile`] reads the profile the cook made for the
-//!   character's skeleton ([`CookedRagdoll`](sapphire_anim::ragdoll::CookedRagdoll), from its humanoid map
+//!   character's skeleton ([`CookedRagdoll`](sapphire_assets::ragdoll::CookedRagdoll), from its humanoid map
 //!   and its `<name>.ragdoll.ron`) and checks it against the pose's joints, the one function every ragdoll
 //!   the stage and a game make reads its profile through. A character whose skeleton cooked none has no
 //!   ragdoll: it keeps its authored motion.
@@ -57,13 +57,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
-pub use sapphire_anim::RagdollThrow;
-use sapphire_anim::ragdoll::{
-    ArchivedCookedRagdoll, ComingBack, MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile, RagdollReactions,
-};
-use sapphire_anim::{CharacterPose, CombatInput, RagdollGround, RagdollShape, Transform};
+use sapphire_anim::{AnimStats, CharacterPose, CombatInput, Transform};
 use sapphire_assets::physique::body_on;
+use sapphire_assets::ragdoll::ArchivedCookedRagdoll;
 use sapphire_assets::skeleton::Skeleton;
 use sapphire_assets::{AssetId, Handle};
 use sapphire_body::{Body, Physique};
@@ -73,7 +71,11 @@ use sapphire_physics::{
     Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticGeometryView, StaticShape, StaticView,
 };
 use sapphire_platform::AppInitError;
-use sapphire_ragdoll::{Ragdoll, RagdollQuality, RagdollWork};
+use sapphire_ragdoll::{
+    ComingBack, MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality,
+    RagdollShape, RagdollWork,
+};
+pub use sapphire_ragdoll::{DeathFall, RagdollReactions, RagdollThrow};
 use sapphire_render::Renderer;
 use sapphire_render::quality::TierId;
 use sapphire_rhi::GpuContext;
@@ -81,6 +83,20 @@ use sapphire_time::TICK_HZ;
 
 use crate::content::Content;
 use crate::ik::IkGround;
+
+/// Adds what a ragdoll did, in `time`, to a frame's counts. The ragdolls held and refused are counted by who holds them.
+pub(crate) fn count_work(work: &RagdollWork, stats: &mut AnimStats, time: Duration) {
+    if work.stepped {
+        stats.ragdolls_stepped += 1;
+        stats.ragdoll_bodies += work.bodies;
+        stats.ragdoll_dropped += work.overflowed + work.shapes_dropped;
+    }
+    stats.ragdoll_substeps += work.steps;
+    stats.ragdoll_contacts += work.contacts;
+    stats.ragdoll_joint_solves += work.joint_solves;
+    stats.ragdoll_most_contacts = stats.ragdoll_most_contacts.max(work.most_contacts);
+    stats.ragdoll_time += time;
+}
 
 /// How many ragdolls a tier holds at once (spec §5.13's decision).
 pub fn ragdoll_cap(tier: TierId) -> u32 {
@@ -1381,7 +1397,7 @@ mod tests {
     /// A character (its hips a metre up, its spine 40 cm above them) and its ragdoll of two bodies, on the look-dev bed's
     /// floor.
     fn two_bodies() -> (CharacterPose, RagdollDriver) {
-        use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
+        use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
         let at = |y: f32| JointTransform { translation: [0.0, y, 0.0], ..JointTransform::IDENTITY };
         let (skeleton, body) = crate::limbed::limbed(vec![
             Joint { name: "hips".to_owned(), parent: None, rest: at(1.0) },

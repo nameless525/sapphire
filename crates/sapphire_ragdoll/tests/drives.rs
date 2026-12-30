@@ -6,15 +6,16 @@
 
 #![expect(clippy::print_stderr, reason = "each case's ticks back is the figure the row owes")]
 
-use sapphire_anim::ragdoll::RagdollReactions;
-use sapphire_anim::{CharacterPose, HitTaken, Skeleton, Transform};
+use sapphire_body_pose::{CharacterPose, HitTaken, Transform};
 use sapphire_math::det::{quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Vec2, Vec3};
-use sapphire_ragdoll::{BodyGroup, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape};
+use sapphire_pose_formats::skeleton::Skeleton;
+use sapphire_ragdoll::{
+    BodyGroup, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
+};
 
 mod held;
-#[path = "../../sapphire_anim/tests/humanoid/mod.rs"]
-#[expect(dead_code, reason = "the ragdoll stands the test humanoid but doesn't solve its IK")]
+#[path = "../../sapphire_pose_formats/tests/humanoid/mod.rs"]
 mod humanoid;
 
 const QUALITIES: [RagdollQuality; 4] = [

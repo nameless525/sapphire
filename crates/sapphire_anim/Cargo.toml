@@ -1,6 +1,6 @@
 [package]
 name = "sapphire_anim"
-description = "Presentation animation, secondary motion, what ragdolls are made of and the shared CPU pose facade."
+description = "Presentation animation, secondary motion and the shared CPU pose facade."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,6 +22,10 @@ sapphire_reflect.workspace = true
 sapphire_serialize.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+# The test humanoid's bones and skeleton.
+sapphire_pose_formats.workspace = true
 
 [lints]
 workspace = true

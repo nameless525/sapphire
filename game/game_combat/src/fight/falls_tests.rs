@@ -2,8 +2,8 @@
 //! refused and counted, the fixed bodies never falling, and a zone trip standing every ragdoll up on the
 //! new zone's ground.
 
-use sapphire_anim::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
 use sapphire_anim::{Clip, GraphProgram, PackedRotation, VectorRange};
+use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
 use sapphire_gameplay::TickActions;
 use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 use sapphire_math::{Quat, Vec3};
@@ -15,7 +15,7 @@ use super::*;
 
 /// Ragdolls of the test skeleton's hips and spine, two bodies each.
 fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
-    let profile = sapphire_anim::RagdollProfile {
+    let profile = sapphire_assets::ragdoll::RagdollProfile {
         bodies: vec![
             RagdollBody {
                 joint: 0,
@@ -580,7 +580,7 @@ fn a_knockdowns_recover_shows_the_graphs_pose_on_its_tick() {
     let bytes = clip().to_cooked().expect("cooked");
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
-    let reactions = sapphire_anim::RagdollReactions::shipped();
+    let reactions = sapphire_stage::ragdolls::RagdollReactions::shipped();
     let knockdown = Name::new("knockdown");
     for rise in [Some(58), Some(30), None] {
         let (mut on, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);

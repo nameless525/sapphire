@@ -1,25 +1,109 @@
-//! What a ragdoll needs besides a solver, so that each solver has only solving to do: [`RagdollRig`] reads a
-//! character's pose into bodies that move as it moved, and writes bodies back into a pose; [`RagdollRest`] says when
-//! they have come to rest.
+//! What a ragdoll needs besides a solver: [`RagdollRig`] reads a character's pose into bodies that move as it moved, and
+//! writes bodies back into a pose; [`RagdollRest`] says when they have come to rest.
+//!
+//! # Time and sleep
+//!
+//! The clock is the owner's, as the springs' is. A frame longer than [`MAX_FRAME_SECONDS`] is stepped as that long, so a
+//! hitch slows the fall rather than blowing it up, and one shorter than [`MIN_FRAME_SECONDS`] counts as no time.
+//!
+//! Once a ragdoll has lain on the ground for [`SETTLE_AFTER`] seconds its bodies are damped harder and harder over
+//! [`SETTLE_RAMP`] more, so that a pose two constraints fight over (a head the floor and the neck's limit both hold) comes
+//! to rest rather than twitching. Lying on the ground means a contact pushed in that frame, not a shape within reach.
+//! Frames with none age nothing and settle nothing, and after [`AIRBORNE_RESET`] of them the time on the ground starts
+//! again: a drop that leaves the ground that long (off a ledge, off a ramp's end) falls at full speed. Only that restarts
+//! it: one still sliding or rolling in contact (down a slope, or down stairs, whose gaps in the air are shorter) ages all
+//! the while, is damped from [`SETTLE_AFTER`], and at [`SETTLE_LIMIT`] sleeps where it is, moving or not.
+//!
+//! After continuous support while no body has gone further than [`SLEEP_DRIFT`] or turned further than [`SLEEP_TURN`]
+//! from where it lay [`SLEEP_SECONDS`] before, it sleeps: it steps nothing more until it starts again, and its pose holds.
+//! Sleep is judged by how far each body went, not how fast, so a twitch that goes nowhere doesn't keep it awake. Once
+//! fully settled it sleeps as soon as every body is slower than [`SETTLED_SPEED`] and [`SETTLED_SPIN`], so a creep two
+//! constraints keep up can't either, and after [`SETTLE_LIMIT`] on the ground it sleeps whatever it does. All three sleep
+//! only on a frame a contact pushed in.
 
 use sapphire_body_pose::{CharacterPose, Transform};
-use sapphire_math::det::{max, min, quat_conjugate, quat_from_mat3, quat_mul, quat_normalize, quat_rotate};
-use sapphire_math::{Mat3, Mat4, Quat, Vec3};
-
-use super::maths::{Frame, held, spin};
-use super::{
-    AIRBORNE_RESET, BodyGroup, BodyShape, GRAVITY, LEAST_INERTIA, MAX_FRAME_SECONDS, MAX_RAGDOLL_BODIES,
-    MAX_SPEED, MAX_SPIN, MIN_FRAME_SECONDS, REACH, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
-    SETTLE_AFTER, SETTLE_DAMPING, SETTLE_LIMIT, SETTLE_RAMP, SETTLED_SPEED, SETTLED_SPIN, SLEEP_DRIFT,
-    SLEEP_SECONDS, SLEEP_TURN,
+use sapphire_math::det::{max, min, quat_conjugate, quat_mul, quat_normalize, quat_rotate};
+use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_pose_formats::ragdoll::{
+    BodyShape, Frame, MAX_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
 };
+
+use crate::maths::{frame_of, held, spin};
+
+/// Gravity, in metres a second squared, down the world's −Y.
+pub(crate) const GRAVITY: f32 = 9.81;
+
+/// The longest frame a ragdoll steps: a longer one steps this long.
+pub const MAX_FRAME_SECONDS: f32 = 1.0 / 15.0;
+/// The shortest: less counts as no time.
+pub(crate) const MIN_FRAME_SECONDS: f32 = f32::EPSILON;
+/// How far every body may go, in metres, and turn, in radians, over how long in the owner clock's seconds,
+/// for a ragdoll to sleep.
+pub(crate) const SLEEP_DRIFT: f32 = 0.01;
+pub(crate) const SLEEP_TURN: f32 = 0.03;
+pub(crate) const SLEEP_SECONDS: f32 = 0.3;
+/// How long a ragdoll lies on the ground, in the owner clock's seconds, before it settles, and over how
+/// long its settling damping grows to [`SETTLE_DAMPING`] a second.
+pub(crate) const SETTLE_AFTER: f32 = 1.0;
+pub(crate) const SETTLE_RAMP: f32 = 1.0;
+pub(crate) const SETTLE_DAMPING: f32 = 30.0;
+/// Once fully settled, how slowly every body must move, in metres a second, and turn, in radians a
+/// second, for a ragdoll to sleep however it creeps: two constraints that disagree (a limit and the
+/// floor) can push a body a centimetre a second for ever.
+pub(crate) const SETTLED_SPEED: f32 = 0.1;
+pub(crate) const SETTLED_SPIN: f32 = 1.0;
+/// The longest a ragdoll lies on the ground before it sleeps however it twitches, in the owner clock's
+/// seconds: half a second after it is fully settled, when its damping has left nothing to see.
+pub(crate) const SETTLE_LIMIT: f32 = SETTLE_AFTER + SETTLE_RAMP + 0.5;
+/// How long a ragdoll goes with no contact pushing, in the owner clock's seconds, before its time on the
+/// ground starts again: off a ledge, it falls as from a start.
+pub(crate) const AIRBORNE_RESET: f32 = 0.2;
+
+/// The fastest a body moves and turns: a pose's velocity is held to it at the start, and so is every
+/// sub-step's.
+pub(crate) const MAX_SPEED: f32 = 12.0;
+pub(crate) const MAX_SPIN: f32 = 30.0;
+/// Friction against the ground, and the bounce of a landing.
+pub(crate) const DYNAMIC_FRICTION: f32 = 0.5;
+pub(crate) const RESTITUTION: f32 = 0.05;
+/// How quickly a joint's two bodies come to turn alike, and a body to stop moving and turning, a second;
+/// and how quickly a body touching the ground stops turning, since nothing else stops a capsule rolling.
+pub(crate) const JOINT_DAMPING: f32 = 2.0;
+pub(crate) const LINEAR_DAMPING: f32 = 0.05;
+pub(crate) const ANGULAR_DAMPING: f32 = 0.5;
+pub(crate) const ROLLING_DAMPING: f32 = 6.0;
+/// The least of a body's moments of inertia, as a share of its greatest: a thin capsule turns about its
+/// length no faster than this lets it.
+const LEAST_INERTIA: f32 = 0.3;
+/// How far beyond a body's swept box a frame's shapes are looked for, in metres.
+const REACH: f32 = 0.05;
+
+/// Which of a powered ragdoll's drives a body takes (M6 A12), read from where it lies against the root body
+/// as the skeleton rests (a humanoid facing +Z, up +Y): further out to the side than the root's half width,
+/// an arm; else below the root's middle, a leg; else the torso, the root, the spine, the chest and the head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyGroup {
+    Torso,
+    Arms,
+    Legs,
+}
+
+impl BodyGroup {
+    pub const ALL: [Self; 3] = [Self::Torso, Self::Arms, Self::Legs];
+
+    /// Its place in a list of drives by group.
+    #[must_use]
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
 
 /// No body index: a joint no body drives.
 const NONE: u16 = u16::MAX;
 
 /// A body as a start finds it, in metres about [`RagdollRig::origin`] and along the world's axes.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RagdollStart {
+pub(crate) struct RagdollStart {
     pub position: Vec3,
     pub rotation: Quat,
     pub velocity: Vec3,
@@ -34,7 +118,7 @@ pub struct RagdollStart {
 /// A profile on one character's skeleton. Its bodies' places are the solver's, which hands them over where they're
 /// asked for: metres about [`Self::origin`], along the world's axes. Only [`Self::new`] allocates.
 #[derive(Clone, Debug, PartialEq)]
-pub struct RagdollRig {
+pub(crate) struct RagdollRig {
     /// The profile's bodies, for their joints and offsets, their shapes in their joints' frames at rest, and
     /// its joints, with their anchors in the bodies' own.
     bodies: Vec<RagdollBody>,
@@ -167,7 +251,7 @@ impl RagdollRig {
                     spin,
                     shape,
                     inverse_mass: 1.0 / profile.mass,
-                    inverse_inertia: shape.inverse_inertia(profile.mass),
+                    inverse_inertia: inverse_inertia(shape, profile.mass),
                 },
             );
         }
@@ -200,9 +284,9 @@ impl RagdollRig {
         // root body's, so a fight a kilometre from the zone's origin sums the same metres as one beside it
         // (in the world's, the parallel-axis terms cancel in `f32`).
         let origin = body(0).0;
-        let mut mass = [0.0_f32; MAX_RAGDOLL_BODIES];
-        let mut moment = [Vec3::ZERO; MAX_RAGDOLL_BODIES];
-        let mut square = [0.0_f32; MAX_RAGDOLL_BODIES];
+        let mut mass = [0.0_f32; MAX_BODIES];
+        let mut moment = [Vec3::ZERO; MAX_BODIES];
+        let mut square = [0.0_f32; MAX_BODIES];
         for (index, profile) in self.bodies.iter().enumerate() {
             let position = body(index).0 - origin;
             mass[index] = profile.mass;
@@ -315,10 +399,9 @@ impl RagdollRig {
     }
 }
 
-/// When a ragdoll that lies on the ground settles, and when it sleeps: the rules in the module docs of
-/// [`ragdoll`](super), whoever solves it.
+/// When a ragdoll that lies on the ground settles, and when it sleeps: the rules in the module's docs.
 #[derive(Clone, Debug, PartialEq)]
-pub struct RagdollRest {
+pub(crate) struct RagdollRest {
     /// Where every body lay as the ragdoll last began to keep still.
     still: Vec<(Vec3, Quat)>,
     asleep: bool,
@@ -330,12 +413,12 @@ pub struct RagdollRest {
     /// How long since a contact last pushed, in the owner clock's seconds.
     aloft: f32,
     /// Whether a contact pushed in its last frame: only then does it settle.
-    pub(super) touching: bool,
+    pub(crate) touching: bool,
 }
 
 /// How a body lies and moves at a frame's end, for [`RagdollRest::frame`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RagdollMotion {
+pub(crate) struct RagdollMotion {
     pub position: Vec3,
     pub rotation: Quat,
     pub velocity: Vec3,
@@ -433,67 +516,21 @@ impl RagdollRest {
     }
 }
 
-impl BodyShape {
-    /// The furthest any point of it lies from its middle.
-    #[must_use]
-    pub fn reach(&self) -> f32 {
-        match *self {
-            Self::Capsule { half_height, radius } => half_height + radius,
-            Self::Box { half_extents } => half_extents.length(),
-        }
-    }
+/// The box round everything a body of `shape` may meet over a frame of `seconds` (at most [`MAX_FRAME_SECONDS`]): from
+/// where it is to where its speed and gravity would carry it, widened by its own size and the contacts' reach.
+pub(crate) fn swept_box(shape: BodyShape, position: Vec3, velocity: Vec3, seconds: f32) -> (Vec3, Vec3) {
+    let seconds = min(seconds, MAX_FRAME_SECONDS);
+    let travel = velocity * seconds + Vec3::new(0.0, -0.5 * GRAVITY * seconds * seconds, 0.0);
+    let reach = Vec3::splat(shape.reach() + REACH);
+    let carried = position + travel;
+    (position.min(carried) - reach, position.max(carried) + reach)
+}
 
-    /// The box round everything a body of this shape may meet over a frame of `seconds` (at most
-    /// [`MAX_FRAME_SECONDS`]): from where it is to where its speed and gravity would carry it, widened by its own size
-    /// and the contacts' reach.
-    #[must_use]
-    pub fn swept_box(&self, position: Vec3, velocity: Vec3, seconds: f32) -> (Vec3, Vec3) {
-        let seconds = min(seconds, MAX_FRAME_SECONDS);
-        let travel = velocity * seconds + Vec3::new(0.0, -0.5 * GRAVITY * seconds * seconds, 0.0);
-        let reach = Vec3::splat(self.reach() + REACH);
-        let carried = position + travel;
-        (position.min(carried) - reach, position.max(carried) + reach)
-    }
-
-    /// The points a body of this shape is told from the ground by, in its own frame, each with the radius round it: a
-    /// capsule's ends, a box's corners.
-    pub fn probes(self) -> impl Iterator<Item = (Vec3, f32)> {
-        let (count, half, radius) = match self {
-            Self::Capsule { half_height, radius } => (2, Vec3::Y * half_height, radius),
-            Self::Box { half_extents } => (8, half_extents, 0.0),
-        };
-        (0..count).map(move |corner| {
-            if count == 2 {
-                return (if corner == 0 { half } else { -half }, radius);
-            }
-            let sign = |bit: u32| if corner & bit == 0 { -1.0 } else { 1.0 };
-            (Vec3::new(half.x * sign(1), half.y * sign(2), half.z * sign(4)), radius)
-        })
-    }
-
-    /// Principal moments about the centre of mass, in body space.
-    fn principal_moments(self, mass: f32) -> Vec3 {
-        match self {
-            Self::Capsule { half_height, radius } => {
-                // A cylinder as long as the capsule's segment and one radius more.
-                let length = 2.0 * half_height + radius;
-                let across = mass * (3.0 * radius * radius + length * length) / 12.0;
-                Vec3::new(across, 0.5 * mass * radius * radius, across)
-            }
-            Self::Box { half_extents: h } => {
-                let square = h * h;
-                Vec3::new(square.y + square.z, square.x + square.z, square.x + square.y) * (mass / 3.0)
-            }
-        }
-    }
-
-    /// The inverse of a body's inertia about its axes, its least moment held to [`LEAST_INERTIA`] of its
-    /// greatest.
-    pub(super) fn inverse_inertia(self, mass: f32) -> Vec3 {
-        let moments = self.principal_moments(mass);
-        let least = moments.max_element() * LEAST_INERTIA;
-        Vec3::new(1.0 / max(moments.x, least), 1.0 / max(moments.y, least), 1.0 / max(moments.z, least))
-    }
+/// The inverse of a body's inertia about its axes, its least moment held to [`LEAST_INERTIA`] of its greatest.
+fn inverse_inertia(shape: BodyShape, mass: f32) -> Vec3 {
+    let moments = shape.principal_moments(mass);
+    let least = moments.max_element() * LEAST_INERTIA;
+    Vec3::new(1.0 / max(moments.x, least), 1.0 / max(moments.y, least), 1.0 / max(moments.z, least))
 }
 
 /// Each joint's frame in the model's space for `locals`, in scalars.
@@ -505,19 +542,6 @@ fn walk(parents: &[u16], locals: &[Transform], model: &mut [Frame]) {
         };
         model[joint] = parent.then(&locals[joint]);
     }
-}
-
-/// A world-from-model matrix as a frame: its place, its turn and its scale (read from its first column,
-/// as uniform).
-pub(super) fn frame_of(matrix: &Mat4) -> Frame {
-    let (x, y, z) = (matrix.x_axis.truncate(), matrix.y_axis.truncate(), matrix.z_axis.truncate());
-    let scale = x.length();
-    let rotation = if scale > 1e-9 {
-        quat_from_mat3(&Mat3::from_cols(x / scale, y / y.length(), z / z.length()))
-    } else {
-        Quat::IDENTITY
-    };
-    Frame { position: matrix.w_axis.truncate(), rotation, scale: if scale > 1e-9 { scale } else { 1.0 } }
 }
 
 /// The cosine of half of `angle`, for comparing a turn's quaternion against it: `det`'s, so the same

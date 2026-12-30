@@ -1883,6 +1883,22 @@ fn touching_query_shapes_report_zero_even_when_tangent_or_separating() {
     }
 }
 
+/// Jolt's own sweep of a sharp box that starts at a touch gives the way it's swept for the normal.
+#[test]
+fn boxes_that_touch_have_one_normal_whichever_way_one_is_swept() {
+    let half = Vec3::new(0.5, 1.0, 2.0);
+    let shape = Shape::Box { half_extents: half };
+    let near = [-1.0, -0.2, 0.0, 0.2, 1.0_f32];
+    for normal in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z] {
+        let world = world(vec![collider(1, shape, -2.0 * half * normal + 0.25 * (Vec3::ONE - normal.abs()))]);
+        for (x, y, z) in near.iter().flat_map(|x| near.iter().flat_map(move |y| near.map(|z| (*x, *y, z)))) {
+            let Some(way) = Vec3::new(x, y, z).try_normalize() else { continue };
+            let hit = world.cast_shape(&shape, Pose::IDENTITY, way, 0.05, &ALL).expect("it touches");
+            assert_eq!((hit.distance, hit.normal), (0.0, normal), "swept along {way}");
+        }
+    }
+}
+
 /// A mark on some of a group's bodies leaves them out as `excluding_bodies` does, with no test and no room
 /// in a list, while they stay what every other query finds. Nothing's a collider's to leave out.
 #[test]

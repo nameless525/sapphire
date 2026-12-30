@@ -253,6 +253,9 @@ private:
     {
         ShapeCastSettings settings;
         settings.mReturnDeepestPoint = true; // for the way out of what it's in from the start
+        // Of sharp shapes that touch where the sweep starts Jolt can tell no normal, and gives the sweep's own direction: a
+        // wall then held a crate whichever way it was asked about, along the wall too, and the character covered it.
+        settings.mUseShrunkenShapeAndConvexRadius = true;
         First first(way, cAgainst);
         RVec3 from = body.GetCenterOfMassPosition() + cLip * up;
         mSystem.GetNarrowPhaseQueryNoLock().CastShape(RShapeCast(body.GetShape(), Vec3::sOne(), RMat44::sRotationTranslation(body.GetRotation(), from), cNear * way), settings, from, first,

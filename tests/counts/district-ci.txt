@@ -2737,11 +2737,11 @@ fight-effects-heavy-desktop-high-noon | character prepass triangles | p50 97252 
 fight-effects-heavy-desktop-high-noon | characters animated | p50 73 p95 73 worst 73 total 16081
 fight-effects-heavy-desktop-high-noon | characters breathing | not exercised
 fight-effects-heavy-desktop-high-noon | characters thinned | p50 60 p95 69 worst 70 total 13966
-fight-effects-heavy-desktop-high-noon | clearance arm tests | p50 0 p95 3602 worst 8297 total 228839
-fight-effects-heavy-desktop-high-noon | clearance depth reads | p50 0 p95 40 worst 117 total 2821
+fight-effects-heavy-desktop-high-noon | clearance arm tests | p50 0 p95 3602 worst 8495 total 226299
+fight-effects-heavy-desktop-high-noon | clearance depth reads | p50 0 p95 40 worst 106 total 2789
 fight-effects-heavy-desktop-high-noon | clearance parts solved | p50 0 p95 12 worst 23 total 1314
 fight-effects-heavy-desktop-high-noon | clearance probe builds | p50 0 p95 7 worst 12 total 693
-fight-effects-heavy-desktop-high-noon | clearance probe reads | p50 0 p95 2612 worst 7487 total 203183
+fight-effects-heavy-desktop-high-noon | clearance probe reads | p50 0 p95 2612 worst 7522 total 200316
 fight-effects-heavy-desktop-high-noon | clearance search misses | not exercised
 fight-effects-heavy-desktop-high-noon | clearance solves | p50 0 p95 1 worst 1 total 107
 fight-effects-heavy-desktop-high-noon | clearance stale reads | not exercised
@@ -2980,7 +2980,7 @@ fight-effects-heavy-desktop-high-noon | skinned instances | p50 14 p95 19 worst 
 fight-effects-heavy-desktop-high-noon | skinned instances above level 0 | p50 6 p95 14 worst 21 total 1490
 fight-effects-heavy-desktop-high-noon | skinned instances with vertices that held still | p50 0 p95 1 worst 1 total 23
 fight-effects-heavy-desktop-high-noon | skinned vertices | p50 180876 p95 202364 worst 291962 total 35406474
-fight-effects-heavy-desktop-high-noon | skinned vertices that held still | p50 0 p95 1152 worst 4630 total 47236
+fight-effects-heavy-desktop-high-noon | skinned vertices that held still | p50 0 p95 1760 worst 4135 total 45869
 fight-effects-heavy-desktop-high-noon | sky optics | not exercised
 fight-effects-heavy-desktop-high-noon | sky pipelines | p50 11 p95 11 worst 11 total 2519
 fight-effects-heavy-desktop-high-noon | sky pixels | not exercised
@@ -3174,11 +3174,11 @@ fight-effects-heavy-mobile-low-noon | character prepass triangles | p50 88896 p9
 fight-effects-heavy-mobile-low-noon | characters animated | p50 43 p95 43 worst 43 total 9216
 fight-effects-heavy-mobile-low-noon | characters breathing | not exercised
 fight-effects-heavy-mobile-low-noon | characters thinned | p50 30 p95 42 worst 42 total 7454
-fight-effects-heavy-mobile-low-noon | clearance arm tests | p50 0 p95 2026 worst 5537 total 55458
-fight-effects-heavy-mobile-low-noon | clearance depth reads | p50 0 p95 22 worst 61 total 712
+fight-effects-heavy-mobile-low-noon | clearance arm tests | p50 0 p95 1923 worst 5578 total 55545
+fight-effects-heavy-mobile-low-noon | clearance depth reads | p50 0 p95 22 worst 61 total 696
 fight-effects-heavy-mobile-low-noon | clearance parts solved | p50 0 p95 15 worst 15 total 634
 fight-effects-heavy-mobile-low-noon | clearance probe builds | p50 0 p95 11 worst 12 total 335
-fight-effects-heavy-mobile-low-noon | clearance probe reads | p50 0 p95 1422 worst 4642 total 46197
+fight-effects-heavy-mobile-low-noon | clearance probe reads | p50 0 p95 1387 worst 4642 total 45932
 fight-effects-heavy-mobile-low-noon | clearance search misses | not exercised
 fight-effects-heavy-mobile-low-noon | clearance solves | p50 0 p95 1 worst 1 total 110
 fight-effects-heavy-mobile-low-noon | clearance stale reads | not exercised
@@ -3417,7 +3417,7 @@ fight-effects-heavy-mobile-low-noon | skinned instances | p50 13 p95 16 worst 17
 fight-effects-heavy-mobile-low-noon | skinned instances above level 0 | p50 0 p95 1 worst 1 total 24
 fight-effects-heavy-mobile-low-noon | skinned instances with vertices that held still | p50 0 p95 0 worst 2 total 11
 fight-effects-heavy-mobile-low-noon | skinned vertices | p50 172384 p95 183804 worst 201528 total 31486986
-fight-effects-heavy-mobile-low-noon | skinned vertices that held still | p50 0 p95 0 worst 2465 total 14530
+fight-effects-heavy-mobile-low-noon | skinned vertices that held still | p50 0 p95 0 worst 2553 total 15904
 fight-effects-heavy-mobile-low-noon | sky optics | not exercised
 fight-effects-heavy-mobile-low-noon | sky pipelines | p50 11 p95 11 worst 11 total 2519
 fight-effects-heavy-mobile-low-noon | sky pixels | not exercised

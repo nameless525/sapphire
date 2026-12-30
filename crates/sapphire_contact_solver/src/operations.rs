@@ -2,7 +2,11 @@
 //!
 //! A count is the same on every machine, so it can be held in CI, and time can't. It holds additions, subtractions,
 //! multiplications, divisions and square roots at 1 each, and an angle's sine and cosine, or an angle from them, at
-//! [`ANGLE`]. Negations, comparisons and the maths of whole numbers aren't counted.
+//! [`ANGLE`]. Comparisons are a count of their own, those of [`Real::max`] and its like among them: a search among boxes
+//! is made of nothing else. Negations and the maths of whole numbers aren't counted.
+//!
+//! **It isn't time.** A processor does several of these at once, and waits for memory. A handshake from the clips took some
+//! 28 µs a member by the clock on a busy laptop, a number at a time, for 160 thousand operations.
 
 #![expect(clippy::print_stderr, reason = "what each case costs is the figure owed")]
 
@@ -20,18 +24,31 @@ const ANGLE: u64 = 20;
 
 thread_local! {
     static DONE: Cell<u64> = const { Cell::new(0) };
+    static COMPARED: Cell<u64> = const { Cell::new(0) };
 }
 
 fn count(operations: u64) {
     DONE.set(DONE.get() + operations);
 }
 
+fn compare() {
+    COMPARED.set(COMPARED.get() + 1);
+}
+
 /// An `f32` that counts.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Counted(f32);
+
+impl PartialEq for Counted {
+    fn eq(&self, other: &Self) -> bool {
+        compare();
+        self.0 == other.0
+    }
+}
 
 impl PartialOrd for Counted {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        compare();
         self.0.partial_cmp(&other.0)
     }
 }
@@ -88,40 +105,43 @@ impl Real for Counted {
     }
 }
 
-/// How many operations `scene` takes, and how many iterations.
-fn price(scene: &Scene, iterations: u8) -> (u64, u8) {
+/// How many operations and comparisons `scene` takes, and how many iterations.
+fn price(scene: &Scene, iterations: u8) -> ([u64; 2], u8) {
     let mut work = Work::<Counted>::new(Room::EIGHT);
     DONE.set(0);
+    COMPARED.set(0);
     let ended = scene.problem(iterations, |problem| work.solve(problem)).expect("it's solved");
-    (DONE.get(), ended.iterations)
+    ([DONE.get(), COMPARED.get()], ended.iterations)
 }
 
-/// The most that each of [`cases`] may cost, in thousands of operations a member: what it costs now, and 3 % for a
-/// change that means no harm. A dearer one says why.
+/// The most that each of [`cases`] may cost, in thousands of operations a member and of comparisons: what it costs now,
+/// and 3 % for a change that means no harm. A dearer one says why.
 ///
-/// The aim is 120 a tick. These begin at the clips, which takes more iterations than going on from the last tick will. A
+/// The aim is 120 thousand operations a tick. These begin at the clips, which takes more iterations than going on from the last tick will. A
 /// goal that's under way costs 5 more: its rows ask of each entry how it was before the legs were folded.
 ///
 /// What keeps bodies apart is most of it: the list, the capsules and the pairs that the first steps cross.
-const CEILINGS: [(&str, u64); 9] = [
-    ("a handshake", 236),
-    ("a handshake at half weight", 164),
-    ("a handshake out of reach", 315),
-    ("a palm on their own chest", 309),
-    ("one alone on low ground", 182),
-    ("two back to back", 95),
-    ("a ring of six", 537),
-    ("five hold one", 330),
-    ("seven hold one", 498),
+const CEILINGS: [(&str, [u64; 2]); 9] = [
+    ("a handshake", [224, 25]),
+    ("a handshake at half weight", [164, 14]),
+    ("a handshake out of reach", [321, 44]),
+    ("a palm on their own chest", [311, 30]),
+    ("one alone on low ground", [182, 25]),
+    ("two back to back", [95, 12]),
+    ("a ring of six", [521, 82]),
+    ("five hold one", [313, 67]),
+    ("seven hold one", [498, 76]),
 ];
 
 #[test]
 fn no_case_costs_more_than_it_did() {
     for ((name, iterations, scene), (named, most)) in cases().iter().zip(CEILINGS) {
         assert_eq!(*name, named);
-        let (operations, taken) = price(scene, *iterations);
-        let each = operations.div_ceil(scene.targets.len() as u64).div_ceil(1000);
-        eprintln!("{name}: {each} thousand a member, {taken} iterations");
-        assert!(each <= most, "{name}: {each} thousand operations a member, over {most}");
+        let (counts, taken) = price(scene, *iterations);
+        let each = counts.map(|count| count.div_ceil(scene.targets.len() as u64).div_ceil(1000));
+        let [operations, compared] = each;
+        eprintln!("{name}: {operations} thousand a member, {compared} comparisons, {taken} iterations");
+        assert!(operations <= most[0], "{name}: {operations} thousand operations a member, over {}", most[0]);
+        assert!(compared <= most[1], "{name}: {compared} thousand comparisons a member, over {}", most[1]);
     }
 }

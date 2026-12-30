@@ -133,7 +133,7 @@ impl ModelRow {
         self.goal == 0 || self.released.is_some()
     }
 
-    fn step(&mut self, request: Option<&Request>) {
+    fn step(&mut self, request: Option<&Request>, newcomer: Option<u16>) {
         self.let_go_ticks = request.map_or(self.let_go_ticks, |request| request.let_go_ticks);
         let let_go = Motion::Ramp { ticks: self.released.unwrap_or(self.let_go_ticks) };
         let (goal, motion) = match request {
@@ -155,7 +155,7 @@ impl ModelRow {
                 if self.ramp.is_none() || self.goal != goal {
                     self.ramp = Some(ramp(self.weight, goal, ticks));
                 }
-                if let Some(ticks) = self.released {
+                for ticks in [self.released, newcomer].into_iter().flatten() {
                     let sooner = ramp(self.weight, goal, ticks);
                     self.ramp = self.ramp.take().filter(|left| left.len() <= sooner.len()).or(Some(sooner));
                 }
@@ -395,7 +395,17 @@ impl Model {
                 }
                 (row.source, row.contact) = (*source, as_held(request).contact);
             }
-            row.step(heir.map(|(_, request)| as_held(request)).as_ref());
+            let waits = |ask: &&&Ask| {
+                let contact = &ask.1.contact;
+                contact.spec().id == former.contact.spec().id || self.exclude(&former.contact, contact)
+            };
+            let comes_over = |ask: &&Ask| match ask.1.motion {
+                Motion::Ramp { ticks } => ticks.max(9),
+                _ => 9,
+            };
+            let newcomer = new.iter().filter(waits).map(comes_over).min();
+            let newcomer = newcomer.filter(|_| heir.is_none_or(|(_, request)| !holds(request)));
+            row.step(heir.map(|(_, request)| as_held(request)).as_ref(), newcomer);
             rows.push(row);
         }
 
@@ -423,7 +433,7 @@ impl Model {
                     released: None,
                     took_over: None,
                 };
-                row.step(Some(&request));
+                row.step(Some(&request), None);
                 started.push(row);
             }
         }

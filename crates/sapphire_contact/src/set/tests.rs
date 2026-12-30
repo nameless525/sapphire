@@ -335,6 +335,126 @@ fn the_release_that_ends_sooner_stands() {
     }
 }
 
+/// A hand that holds one thing and takes 40 ticks to let go of it, and what it's to hold instead.
+struct Handover {
+    group: Group,
+    old: Request,
+}
+
+impl Handover {
+    fn new() -> Self {
+        let old = grip(1, member(0), LEFT_PALM, handle(prop(0), 0));
+        let old = Request { let_go_ticks: 40, ..follow(old) };
+        let mut group = Group::new();
+        for _ in 0..6 {
+            group.tick(&[old]);
+        }
+        Self { group, old }
+    }
+
+    /// The hand on something else, asked for by the game, which goes first.
+    fn newcomer(number: u16, ticks: u16) -> Request {
+        ask(grip(number, member(0), LEFT_PALM, handle(prop(1), 0)), Motion::Ramp { ticks })
+    }
+
+    fn tick(&mut self, runtime: &[Request], authored: &[Request]) {
+        self.group.try_tick(&Batch { runtime, authored, automatic: &[] }).expect("taken");
+    }
+
+    fn weight(&self, request: &Request) -> Option<u32> {
+        self.group.weight(*request.contact.spec())
+    }
+
+    /// How many ticks the old one lasts, and the weights of both the tick after it went.
+    fn until_let_go(&mut self, runtime: &[Request], authored: &[Request]) -> usize {
+        for tick in 1..=60 {
+            self.tick(runtime, authored);
+            if self.weight(&self.old).is_none() {
+                return tick;
+            }
+        }
+        panic!("it never lets go")
+    }
+}
+
+#[test]
+fn a_hand_is_let_go_as_soon_as_what_takes_it_comes() {
+    for (ticks, lasts) in [(0, 9), (3, 9), (9, 9), (20, 20), (40, 40), (90, 40)] {
+        let quick = Handover::newcomer(2, ticks);
+        let mandatory = ContactSpec { flags: ContactFlags::REQUIRED, ..*quick.contact.spec() };
+        for newcomer in [quick, ask(mandatory, quick.motion)] {
+            // Still asked for and outranked, or asked for no longer.
+            for still in [true, false] {
+                let mut hand = Handover::new();
+                let old = hand.old;
+                let authored = if still { &[old][..] } else { &[] };
+                assert_eq!(hand.until_let_go(&[newcomer], authored), lasts, "over {ticks}, {still}");
+                assert_eq!(hand.weight(&newcomer), None);
+                hand.tick(&[newcomer], authored);
+                assert_eq!(hand.weight(&newcomer), Some((FULL / u32::from(ticks.max(6))).min(STEP)));
+            }
+        }
+    }
+    // A weight that follows a curve of its own may come at once.
+    let newcomer = Request { motion: Motion::Follow, ..Handover::newcomer(2, 0) };
+    assert_eq!(Handover::new().until_let_go(&[newcomer], &[]), 9);
+}
+
+#[test]
+fn a_quick_newcomer_hurries_a_hand_that_is_on_its_way_out() {
+    let mut hand = Handover::new();
+    for _ in 0..10 {
+        hand.tick(&[], &[]);
+    }
+    assert_eq!(hand.weight(&hand.old), Some(FULL - FULL / 4));
+    assert_eq!(hand.until_let_go(&[Handover::newcomer(2, 12)], &[]), 12);
+}
+
+#[test]
+fn a_newcomer_that_is_withdrawn_lets_the_hand_turn_round() {
+    let mut hand = Handover::new();
+    let old = hand.old;
+    for _ in 0..3 {
+        hand.tick(&[Handover::newcomer(2, 9)], &[old]);
+    }
+    let left = FULL - 3 * FULL / 9;
+    assert_eq!(hand.weight(&old), Some(left));
+    // Asked for all along, it's held again from the next tick, under its own key.
+    hand.tick(&[], &[old]);
+    assert_eq!(hand.weight(&old), Some(left + STEP));
+    assert!(!hand.group.set.rows()[0].is_leaving());
+}
+
+#[test]
+fn a_hand_whose_newcomer_is_withdrawn_goes_on_as_fast_if_nobody_asks_for_it() {
+    let mut hand = Handover::new();
+    for _ in 0..3 {
+        hand.tick(&[Handover::newcomer(2, 9)], &[]);
+    }
+    assert_eq!(hand.until_let_go(&[], &[]), 6);
+}
+
+#[test]
+fn of_two_newcomers_the_one_that_gets_the_hand_says_how_soon() {
+    // Two things for one hand: the game's goes first, and the scene's waits for nothing that's to be let go.
+    for (first, second) in [(12, 25), (25, 12)] {
+        let mut hand = Handover::new();
+        let elsewhere = grip(3, member(0), LEFT_PALM, anchor(member(1), PELVIS));
+        let elsewhere = ask(elsewhere, Motion::Ramp { ticks: second });
+        let newcomer = Handover::newcomer(2, first);
+        assert_eq!(hand.until_let_go(&[newcomer], &[elsewhere]), usize::from(first));
+    }
+    // Two that get along, and both wait for the old one: the grip for the hand, and the touch for what it's on.
+    for (grips, touches) in [(12, 25), (25, 12)] {
+        let mut hand = Handover::new();
+        let touch = spec(3, ContactKind::Touch, anchor(member(0), LEFT_PALM), handle(prop(0), 0));
+        let both = [Handover::newcomer(2, grips), ask(touch, Motion::Ramp { ticks: touches })];
+        assert_eq!(hand.until_let_go(&both, &[]), 12);
+        hand.tick(&both, &[]);
+        assert!(both.iter().all(|request| hand.weight(request).is_some()));
+    }
+}
+
 #[test]
 fn a_contact_nobody_asks_for_lets_go_and_may_be_asked_back() {
     let held = grip(1, member(0), LEFT_PALM, handle(prop(0), 0));

@@ -25,9 +25,12 @@
 //! Then it's carried out:
 //!
 //! - **A contact in force that wasn't accepted lets go,** over the ticks it was asked with
-//!   ([`Request::let_go_ticks`]). Until its weight is zero it keeps out what it would exclude if it were held, and
-//!   keeps its number and its place under each limit. An accepted contact that needs
-//!   one of them waits, and those that wait get their places in the order they were accepted.
+//!   ([`Request::let_go_ticks`]). Where an accepted contact waits for its number or for what the two can't both
+//!   have, it goes over that one's ramp if it's shorter, but not under [`DEFAULT_RAMP_TICKS`]: a quick grab has the
+//!   hand soon, and a gentle one parts it gently. One whose place is only wanted under a limit keeps its own pace.
+//!   Until its weight is zero it keeps out what it would exclude if it were held, and keeps its number and its
+//!   place under each limit. An accepted contact that needs one of them waits, and those that wait get their
+//!   places in the order they were accepted.
 //! - **The same contact under another key is the same contact.** An accepted one that joins what one in force
 //!   joins, in the same way, takes over its weight, and its history too if it was still held
 //!   ([`Row::took_over`]).
@@ -94,11 +97,20 @@ pub struct Request {
     pub contact: Contact,
     pub motion: Motion,
     /// How many ticks it takes to let go once it's no longer asked for or is left out, or as many as a sixth a tick
-    /// needs. What was asked last counts, and a ramp that has begun keeps its length.
+    /// needs. What was asked last counts, and a ramp that has begun keeps its length, unless something quicker waits
+    /// for what it has (the module's rules).
     pub let_go_ticks: u16,
 }
 
 impl Request {
+    /// Over how many ticks it comes in. One whose weight follows the caller's own curve may come at once.
+    fn comes_over(&self) -> u16 {
+        match self.motion {
+            Motion::Ramp { ticks } => ticks,
+            Motion::Follow | Motion::Release => 0,
+        }
+    }
+
     /// Whether it wants a hold at all. One that doesn't competes with nothing and starts nothing.
     fn wants_hold(&self) -> bool {
         self.motion != Motion::Release && self.contact.spec().weight > ContactLoad::ZERO
@@ -228,13 +240,16 @@ impl Row {
 
     /// Whether it's letting go of something the newcomer needs: its number, or what the two can't both have.
     fn is_in_the_way_of(&self, contact: &Contact, grasp: Grasp) -> bool {
-        self.is_leaving()
-            && (self.key.contact == contact.spec().id
-                || exclude((&self.contact, self.grasp), (contact, grasp)))
+        self.is_leaving() && self.clashes_with(contact, grasp)
     }
 
-    /// Takes the row's one step of the tick. No request means it's no longer wanted.
-    fn step(&mut self, request: Option<&Request>) {
+    fn clashes_with(&self, contact: &Contact, grasp: Grasp) -> bool {
+        self.key.contact == contact.spec().id || exclude((&self.contact, self.grasp), (contact, grasp))
+    }
+
+    /// Takes the row's one step of the tick. No request means it's no longer wanted. `newcomer` is how soon the
+    /// quickest contact comes that waits for what this one has, if one does.
+    fn step(&mut self, request: Option<&Request>, newcomer: Option<u16>) {
         if let Some(request) = request {
             self.let_go_ticks = request.let_go_ticks;
         }
@@ -258,7 +273,9 @@ impl Row {
             Motion::Ramp { ticks } => {
                 let mut ramp =
                     self.ramp.filter(|ramp| ramp.to() == goal).unwrap_or(Ramp::new(self.weight, goal, ticks));
-                if let Some(ticks) = self.released {
+                // Only a row on its way out was released, and only for one does anybody wait.
+                let newcomer = newcomer.map(|ticks| ticks.max(DEFAULT_RAMP_TICKS));
+                for ticks in self.released.into_iter().chain(newcomer) {
                     ramp = ramp.sooner(Ramp::new(self.weight, goal, ticks));
                 }
                 let target = ramp.step();
@@ -850,7 +867,14 @@ impl ContactSet {
                 }
                 (row.contact, row.source) = (contact, wanted.source);
             }
-            row.step(request.as_ref());
+            // What isn't held on to makes way as soon as what takes its place comes.
+            let is_held = request.is_some_and(|request| request.wants_hold());
+            let newcomers = self.wanted.iter().filter(|wanted| {
+                let contact = &wanted.request(batch).contact;
+                !is_held && wanted.row.is_none() && former.clashes_with(contact, wanted.grasp)
+            });
+            let newcomer = newcomers.map(|wanted| wanted.request(batch).comes_over()).min();
+            row.step(request.as_ref(), newcomer);
             room.take(&row.contact);
             self.next.push(row);
         }
@@ -866,7 +890,7 @@ impl ContactSet {
                 self.left_out.push((key, LeftOut::Waiting));
             } else {
                 let mut row = Row::start(key, wanted, contact);
-                row.step(Some(&request));
+                row.step(Some(&request), None);
                 self.next.push(row);
             }
         }

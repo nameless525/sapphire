@@ -80,9 +80,13 @@
 //!             group.pose(member, root, Some((&segments, [1.0; 4])), 16_384_000);
 //!         }
 //!         group.solve(work);
-//!         for (member, who) in members {
-//!             if let Some(segments) = group.drawn(member) {
-//!                 draw(who.number, segments);
+//!         // A group at rest is drawn as it was.
+//!         if group.is_drawn_anew() {
+//!             for (member, who) in members {
+//!                 // Whoever was lost in this very solve has nothing to be drawn.
+//!                 if let Some(segments) = group.drawn(member) {
+//!                     draw(who.number, segments);
+//!                 }
 //!             }
 //!         }
 //!     }

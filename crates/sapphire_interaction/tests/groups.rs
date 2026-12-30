@@ -123,7 +123,7 @@ fn nobody_posed_gives_the_same_bytes_for_100_frames() {
             let before = [stage.actors[0].drawn, stage.actors[1].drawn];
             stage.frame(TICK);
             assert!(before == [stage.actors[0].drawn, stage.actors[1].drawn]);
-            assert!(members.iter().all(|&member| stage.groups.groups()[0].drawn(member).is_none()));
+            assert!(!stage.groups.groups()[0].is_drawn_anew());
         }
         stage.actors.iter_mut().for_each(|actor| actor.plays = true);
         stage.frames(20);
@@ -138,8 +138,7 @@ fn solved_by_time_alone(stage: &mut Stage, count: usize) -> usize {
     let mut solved = 0;
     for _ in 0..count {
         stage.frame(TICK);
-        let group = &stage.groups.groups()[0];
-        solved += usize::from(group.members().any(|(member, _)| group.drawn(member).is_some()));
+        solved += usize::from(stage.groups.groups()[0].is_drawn_anew());
     }
     stage.actors.iter_mut().for_each(|actor| actor.is_still = false);
     solved
@@ -207,17 +206,76 @@ fn whoever_is_gone_is_in_nobodys_way_at_rest() {
         assert_eq!(solved_by_time_alone(&mut stage, 5), 1);
         assert!(off(&stage) < 0.0005, "{} m", off(&stage));
     }
+    // Whom the group itself takes out, in the middle of a solve that still had them.
+    type Lose = fn(&mut Actor);
+    let ways: [(Torn, Lose); 3] = [
+        (Torn::TooFar, |actor| actor.root.translation.x = 300.0),
+        (Torn::Unread, |actor| actor.root.translation.x = f32::NAN),
+        (Torn::Unread, |actor| actor.clip = unreadable()),
+    ];
+    for (why, lose) in ways {
+        let (mut stage, _, members) = Stage::pair(0.2);
+        stage.frames(5);
+        lose(&mut stage.actors[1]);
+        stage.actors[0].is_still = true;
+        let left = What::Left(members[1], who(1), Some(why));
+        stage.until("lost", |stage| stage.happened(left));
+        assert!(off(&stage) > 0.005, "{why:?}: {} m", off(&stage));
+        assert_eq!(solved_by_time_alone(&mut stage, 5), 1, "{why:?}");
+        assert!(off(&stage) < 0.0005, "{why:?}: {} m", off(&stage));
+    }
+}
+
+#[test]
+fn a_ghosts_soles_are_free_in_the_next_frame() {
+    let (mut stage, ..) = holding(0.75);
+    solved_by_time_alone(&mut stage, 5);
+    stage.groups.tear(who(1), Torn::Forced);
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    // No tick is owed yet, so nobody has begun to let go.
+    stage.frame(TICK / 4);
+    assert!(stage.groups.groups()[0].is_drawn_anew());
+}
+
+/// Nothing can become of them until they give another pose.
+#[test]
+fn whoever_gives_nothing_to_go_by_lets_the_others_rest() {
+    let late = |plays: bool, clip: Pose| {
+        let (mut stage, group, _, _) = holding(0.75);
+        stage.actors.push(Actor {
+            who: who(2),
+            root: root(1.5, 0.4, 0.0),
+            plays,
+            clip,
+            ..stage.actors[0].clone()
+        });
+        stage.join(group, 2);
+        stage
+    };
+    let mut unread = holding(0.75).0;
+    unread.actors[1].clip = unreadable();
+    let all = [
+        ("never gave a pose", late(false, standing(1.0))),
+        ("is new and can't be read", late(true, unreadable())),
+        ("gave one that can't be read", unread),
+    ];
+    for (what, mut stage) in all {
+        stage.frame(TICK);
+        let solved = solved_by_time_alone(&mut stage, 50);
+        assert!(solved <= 1, "one who {what}: {solved} solves");
+        assert!(stage.hands() < HELD, "one who {what}");
+    }
 }
 
 #[test]
 fn a_place_that_is_no_number_moves_nobody_in_a_pause() {
-    let (mut stage, _, members, _) = holding(0.75);
+    let mut stage = holding(0.75).0;
     stage.actors[1].root.translation.x = f32::NAN;
     stage.frame(TICK);
     stage.actors.iter_mut().for_each(|actor| actor.plays = false);
     for _ in 0..20 {
         stage.frame(TICK);
-        assert!(stage.groups.groups()[0].drawn(members[0]).is_none(), "nothing runs");
+        assert!(!stage.groups.groups()[0].is_drawn_anew(), "nothing runs");
     }
 }
 
@@ -225,13 +283,13 @@ fn a_place_that_is_no_number_moves_nobody_in_a_pause() {
 fn a_member_without_a_pose_goes_along() {
     // One sways and is held by the other, whose clip stands still, whether or not they say so each frame.
     let run = |plays: bool| {
-        let (mut stage, _, members, _) = holding(0.75);
+        let mut stage = holding(0.75).0;
         stage.actors[0].plays = plays;
         let mut drawn = Vec::new();
         for step in 0..60 {
             stage.actors[1].root = root(0.03 * sapphire_math::det::sin(step as f32 * 0.2), 0.75, PI);
             stage.frame(TICK);
-            assert!(stage.groups.groups()[0].drawn(members[0]).is_some(), "they're to be drawn as well");
+            assert!(stage.groups.groups()[0].is_drawn_anew(), "they're to be drawn as well");
             assert!(stage.hands() < HELD, "{} m", stage.hands());
             drawn.push([stage.actors[0].drawn, stage.actors[1].drawn]);
         }
@@ -240,6 +298,21 @@ fn a_member_without_a_pose_goes_along() {
     let without = run(false);
     assert!(without == run(true));
     assert!(apart(&without[0][0], &without[8][0]) > 0.005, "their arm follows");
+}
+
+#[test]
+fn a_group_at_rest_still_says_how_its_members_are_drawn() {
+    let (mut stage, _, members, _) = holding(0.75);
+    solved_by_time_alone(&mut stage, 5);
+    let group = &stage.groups.groups()[0];
+    assert!(!group.is_drawn_anew());
+    for (member, actor) in members.iter().zip([0, 1]) {
+        assert!(group.drawn(*member) == Some(&stage.actors[actor].drawn));
+    }
+    // Whoever is out is no longer the group's to draw, and their partner is.
+    stage.groups.tear(who(1), Torn::Forced);
+    let group = &stage.groups.groups()[0];
+    assert!(group.drawn(members[0]).is_some() && group.drawn(members[1]).is_none());
 }
 
 #[test]

@@ -283,6 +283,20 @@ impl Model {
         Request { contact: Contact::new(spec).expect("still a contact"), ..*request }
     }
 
+    /// The same at its dearest: turned as they all ask, and sliding as far as any of them that isn't pinned.
+    fn at_most<'a>(&self, request: &Request, fit: impl Iterator<Item = &'a Ask> + Clone) -> Contact {
+        let contact = &request.contact;
+        let mut spec = *self.as_held(request, fit.clone()).contact.spec();
+        let alike = fit
+            .map(|ask| &ask.1.contact)
+            .filter(|other| mandatory(contact) && mandatory(other) && self.is_one_with(contact, other));
+        let pin = ContactFlags::PIN_TANGENT;
+        let slides = alike.chain([contact]).filter(|other| !other.spec().flags.contains(pin));
+        spec.slide = slides.map(|other| other.spec().slide).fold(0.0, f32::max);
+        spec.flags = spec.flags.without(pin);
+        Contact::new(spec).expect("still a contact")
+    }
+
     /// What keeps a contact out when the contacts `accepted` of those that `fit` are in, those that go after it aside.
     fn obstacle<'a>(
         &self,
@@ -305,7 +319,7 @@ impl Model {
             return None;
         }
         let before = fit.iter().copied().filter(|other| rank(other) < rank(ask));
-        let there: Vec<_> = ahead.map(|other| self.as_held(&other.1, before.clone()).contact).collect();
+        let there: Vec<_> = ahead.map(|other| self.at_most(&other.1, before.clone())).collect();
         full(self.budget, *contact, &there).next().map(|cap| (LeftOut::NoRoom(cap), None))
     }
 
@@ -313,7 +327,7 @@ impl Model {
     fn costs_too_much(&self, ask: &Ask, accepted: &[&Ask], fit: &[&Ask]) -> bool {
         let to_here = fit.iter().copied().filter(|other| rank(other) <= rank(ask));
         let ahead = accepted.iter().filter(|other| rank(other) < rank(ask));
-        let held: Vec<_> = ahead.map(|other| self.as_held(&other.1, to_here.clone()).contact).collect();
+        let held: Vec<_> = ahead.map(|other| self.at_most(&other.1, to_here.clone())).collect();
         taken(Cap::Budget, &held) > self.budget
     }
 
@@ -440,8 +454,9 @@ impl Model {
                 let (was, is) = (cost(former.contact.spec()), cost(row.contact.spec()));
                 if spent - was + is > self.budget {
                     let (old, mut spec) = (former.contact.spec(), *row.contact.spec());
-                    let facing = [ContactFlags::ALIGN_NORMAL, ContactFlags::ALIGN_FRAME];
-                    for flag in facing {
+                    let exact =
+                        [ContactFlags::ALIGN_NORMAL, ContactFlags::ALIGN_FRAME, ContactFlags::PIN_TANGENT];
+                    for flag in exact {
                         let without = spec.flags.without(flag);
                         spec.flags = if old.flags.contains(flag) { without | flag } else { without };
                     }

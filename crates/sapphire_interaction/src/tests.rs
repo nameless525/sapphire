@@ -100,7 +100,8 @@ fn check(groups: &mut Groups) {
             }
             let is_finite = |f: &Frame| f.translation.is_finite() && f.rotation.is_finite();
             let is_in = matches!(seat.standing, Standing::In | Standing::Parting);
-            assert!(!is_in || seat.drawn.iter().all(is_finite), "somebody is drawn nowhere");
+            let is_drawn = seat.drawn.is_some_and(|drawn| drawn.iter().all(is_finite));
+            assert!(!is_in || is_drawn, "somebody is drawn nowhere");
         }
     }
     assert!(living <= usize::from(CAPS_HERE.all_members));
@@ -268,6 +269,82 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
     let came_about = [met, ghosts, gave_way, ended_all];
     let least = [100, 200, 10, 200];
     assert!(came_about.iter().zip(least).all(|(&times, least)| times > least), "{came_about:?}");
+}
+
+/// Runs a script of whatever may happen to people who mostly stand still. Gives what's drawn of them after each frame, all that
+/// was told, and in how many frames a group wasn't solved. If it's `restless`, none of them.
+fn rests(seed: u64, restless: bool) -> (Vec<Vec<u32>>, Vec<GroupEvent>, usize) {
+    let random = &mut Pcg32::new(seed, 2);
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.7, PI), (0.3, 0.1, 0.0), (0.45, 0.6, PI)]);
+    let places = stage.actors.clone();
+    let (mut group, mut drawn, mut rested) = (None, Vec::new(), 0);
+    for _ in 0..160 {
+        let key = *group.get_or_insert_with(|| {
+            let (group, members) = stage.together(&[0, 1, 2]);
+            stage.want(group, &[handshake([members[0], members[1]])]);
+            group
+        });
+        let one = random.below(4) as usize;
+        let person = who(one as u64);
+        match random.below(80) {
+            0..=1 => {
+                let members: Vec<_> = stage.groups.groups().iter().flat_map(Group::members).collect();
+                let keys: Vec<_> = members.iter().map(|&(key, _)| key).collect();
+                let list = wishes(random, &stage.groups, key, Source::Authored, &keys);
+                let _ = stage.groups.want(key, Source::Authored, &list);
+            }
+            2..=4 => _ = stage.groups.add_member(key, person, &stage.body),
+            5 => stage.groups.part(person),
+            6..=7 => {
+                let why = [Torn::Forced, Torn::Fell, Torn::Moved, Torn::Gone][random.below(4) as usize];
+                stage.groups.tear(person, why);
+            }
+            8 => stage.actors[one].plays ^= true,
+            9 => stage.actors[one].root.translation.x = [300.0, f32::NAN, 0.2][random.below(3) as usize],
+            10 => (stage.actors[one].clip, stage.actors[one].is_still) = (unreadable(), false),
+            11..=13 => stage.actors[one] = places[one].clone(),
+            _ => {}
+        }
+        let span = [TICK / 4, TICK, TICK, 2 * TICK][random.below(4) as usize];
+        let Stage { groups, work, actors, events, .. } = &mut stage;
+        groups.settle(|_, _| ());
+        for group in groups.groups() {
+            pose(group, actors, span);
+            group.is_stale |= restless;
+            let is_at_rest = !group.is_stale;
+            group.solve(work);
+            read(group, actors);
+            rested += usize::from(is_at_rest && !group.is_stale);
+        }
+        groups.close();
+        events.extend(groups.events());
+        if groups.groups().is_empty() {
+            group = None;
+        }
+        // Each gives a clip once, and then nothing new.
+        stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+        // By their bits, as one who can't be read and waits is drawn as they are.
+        let numbers = |f: &Frame| f.rotation.to_array().into_iter().chain(f.translation.to_array());
+        let all = stage.actors.iter().flat_map(|actor| actor.drawn.iter().flat_map(numbers));
+        drawn.push(all.map(f32::to_bits).collect());
+    }
+    (drawn, stage.events, rested)
+}
+
+/// Not solving a group at rest shows nowhere, to the bit.
+#[test]
+fn a_group_at_rest_is_as_if_it_were_solved_every_frame() {
+    let mut rested = 0;
+    // Few scripts come upon a mistake here. Of those tried, 103 and 123 did.
+    for seed in 100..124 {
+        let ((drawn, told, frames), (all, all_told, none)) = (rests(seed, false), rests(seed, true));
+        let first = drawn.iter().zip(&all).position(|(one, other)| one != other);
+        assert_eq!(first, None, "the first frame that's otherwise, seed {seed}");
+        assert!(told == all_told, "seed {seed}");
+        assert_eq!(none, 0);
+        rested += frames;
+    }
+    assert!(rested > 500, "only {rested} frames were at rest");
 }
 
 /// A pair who hold hands, and a third beside them who's one too many for the solve.

@@ -45,8 +45,9 @@ struct Scene {
     holds: Vec<Hold>,
     then: Then,
     /// How it is today, in millimetres: how far open a hold is at most in the ten ticks after it has come in, and how far a
-    /// hand goes in a tick at most.
-    today: [f32; 2],
+    /// hand goes in a tick at most. None where clips that are 1e-7 otherwise already give other numbers, up to 114 mm for 17,
+    /// so that nothing can be told from them but that it isn't held.
+    today: Option<[f32; 2]>,
 }
 
 fn scenes() -> Vec<Scene> {
@@ -72,11 +73,15 @@ fn scenes() -> Vec<Scene> {
         places: places.to_vec(),
         holds: holds.clone(),
         then,
-        today,
+        today: Some(today),
+    };
+    let on_an_edge = |name, arms, then| Scene {
+        today: None,
+        ..scene(name, arms, &facing(0.3), &both_arms, then, [0.0; 2])
     };
     vec![
         scene("a handshake", Hang, &facing(0.75), &hands, HeldToday, [0.0, 20.0]),
-        scene("an embrace at 0.3 m", Round, &facing(0.3), &both_arms, Held, [17.0, 145.0]),
+        on_an_edge("an embrace at 0.3 m", Round, Held),
         scene("an embrace at 0.35 m", Round, &facing(0.35), &both_arms, Held, [24.0, 153.0]),
         scene("an embrace at 0.4 m", Round, &facing(0.4), &both_arms, Held, [27.0, 144.0]),
         scene("an embrace at 0.5 m", Round, &facing(0.5), &both_arms, Held, [35.0, 136.0]),
@@ -93,14 +98,7 @@ fn scenes() -> Vec<Scene> {
         scene("across to the far shoulder, 0.4 m", Hang, &facing(0.4), &across, Held, [18.0, 224.0]),
         scene("across to the far shoulder, 0.5 m", Hang, &facing(0.5), &across, Held, [22.0, 212.0]),
         scene("one's own breastbone, beside a handshake", Hang, &aside, &own, Held, [27.0, 57.0]),
-        scene(
-            "an embrace from hanging arms, 0.3 m",
-            Hang,
-            &facing(0.3),
-            &both_arms,
-            ClipsToSolve,
-            [319.0, 323.0],
-        ),
+        on_an_edge("an embrace from hanging arms, 0.3 m", Hang, ClipsToSolve),
         scene(
             "an embrace from hanging arms, 0.4 m",
             Hang,
@@ -171,14 +169,12 @@ fn what_can_be_held_round_somebody() {
     let mut wrong = Vec::new();
     for scene in scenes() {
         let ([open, fastest], is_held) = run(&scene);
-        let [open_then, fastest_then] = scene.today;
         // A hand is meant to go 25 mm a tick at most.
         let is_held = is_held && fastest < 25.0;
         let is_near = |now: f32, then: f32| (now - then).abs() <= 1.0 + 0.1 * then;
-        if is_held != (scene.then == HeldToday)
-            || !is_near(open, open_then)
-            || !is_near(fastest, fastest_then)
-        {
+        let is_as_today =
+            |[open_then, fastest_then]: [f32; 2]| is_near(open, open_then) && is_near(fastest, fastest_then);
+        if is_held != (scene.then == HeldToday) || !scene.today.is_none_or(is_as_today) {
             let Scene { name, then, .. } = scene;
             wrong.push(format!("{name} ({then:?}): {open:.0} mm, {fastest:.0} mm a tick, held: {is_held}"));
         }

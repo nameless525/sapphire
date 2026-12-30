@@ -20,7 +20,8 @@
 //!   two ends by the same part, or grips something else with the same hand, or those before it fill a limit.
 //! - **A mandatory contact that isn't accepted refuses the batch**, and the group stays as it was. But mandatory
 //!   contacts of one kind that join the same ends by the same part are one: the first stands for them all and
-//!   holds with their flags together and the greatest of their weights. An optional contact is left out, and said to be.
+//!   holds with their flags together and the greatest of their weights. Of the [`Budget`] it keeps what the dearest of them
+//!   may come to alone. An optional contact is left out, and said to be.
 //!
 //! Then it's carried out:
 //!
@@ -35,8 +36,9 @@
 //! - **The same contact under another key is the same contact.** An accepted one that joins what one in force
 //!   joins, in the same way, takes over its weight, and its history too if it was still held
 //!   ([`Row::took_over`]).
-//! - **What a contact costs can change while it's in force,** with its facing and its slide. If the [`Budget`] has
-//!   too little left, it keeps the ones it had until there's enough.
+//! - **What a contact costs can change while it's in force,** with its facing and its slide. Like any other it's accepted
+//!   for what it costs now. If it isn't, it lets go, though what it had would still fit. If it is, and others that let
+//!   go still take too much of the [`Budget`], it keeps the facing and the slide it had until there's enough.
 //! - **What's letting go doesn't turn back while a mandatory contact waits for its place** under a limit, unless
 //!   it's mandatory too. Otherwise two that are asked for by turns could keep the place between them for good.
 //! - **Weights move by at most a sixth a tick**, both ways, and what's new starts from zero.
@@ -330,7 +332,8 @@ const _: () = assert!(AnchorId::LIMIT <= u128::BITS as usize);
 pub struct Budget {
     pub most: usize,
     /// What one contact costs. While it's in force, only [`ContactFlags::ALIGN_NORMAL`],
-    /// [`ContactFlags::ALIGN_FRAME`] and [`ContactSpec::slide`] may change that.
+    /// [`ContactFlags::ALIGN_FRAME`] and [`ContactSpec::slide`] may change that, none of which may make it cost less, and
+    /// [`ContactFlags::PIN_TANGENT`], with which it costs what one without a slide does.
     pub cost: fn(&ContactSpec) -> usize,
 }
 
@@ -496,6 +499,8 @@ struct Wanted {
     weight: ContactLoad,
     /// Its own, and those of the same contacts.
     flags: ContactFlags,
+    /// The longest that any of them slides.
+    slide: f32,
 }
 
 impl Wanted {
@@ -517,6 +522,12 @@ impl Wanted {
     fn held(&self, batch: &Batch<'_>) -> Request {
         let request = *self.request(batch);
         Request { contact: request.contact.with(self.weight, self.flags), ..request }
+    }
+
+    /// The dearest that it may come to hold as. If one of those it stands for is over, the others go on without what that
+    /// one asked, and may be free to slide then.
+    fn dearest(&self, batch: &Batch<'_>) -> Contact {
+        self.held(batch).contact.free_to_slide(self.slide)
     }
 
     fn excludes(&self, other: &Self, batch: &Batch<'_>) -> bool {
@@ -769,6 +780,7 @@ impl ContactSet {
                 grasp: Grasp::default(),
                 weight: request.contact.spec().weight,
                 flags: request.contact.spec().flags,
+                slide: request.contact.slides(),
             }));
         }
         self.wanted.sort_unstable_by_key(|wanted| (wanted.key(batch), wanted.source));
@@ -895,10 +907,11 @@ impl ContactSet {
                         let Some(first) = first.filter(same) else {
                             return Err(BatchError::Mandatory { contact: self.key(&request.contact), why });
                         };
-                        let alone = first.held(batch).contact;
+                        let before = first.dearest(batch);
                         first.weight = first.weight.max(wanted.weight);
                         first.flags = first.flags | wanted.flags;
-                        if !room.change(&alone, &first.held(batch).contact) {
+                        first.slide = first.slide.max(wanted.slide);
+                        if !room.change(&before, &first.dearest(batch)) {
                             let (contact, why) = (self.key(&request.contact), LeftOut::NoRoom(Cap::Budget));
                             return Err(BatchError::Mandatory { contact, why });
                         }

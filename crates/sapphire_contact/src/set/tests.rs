@@ -84,7 +84,7 @@ fn ask(spec: ContactSpec, motion: Motion) -> Request {
     Request { contact, motion, let_go_ticks: ticks, make_way_ticks: ticks }
 }
 
-/// As a solver might count: more for one that's turned, and for one that slides.
+/// As a solver might count: more for one that's turned, and for one that slides and isn't pinned.
 pub(super) fn cost(spec: &ContactSpec) -> usize {
     let turned = if spec.flags.contains(ContactFlags::ALIGN_FRAME) {
         3
@@ -93,7 +93,7 @@ pub(super) fn cost(spec: &ContactSpec) -> usize {
     } else {
         0
     };
-    3 + turned + usize::from(spec.slide > 0.0)
+    3 + turned + usize::from(spec.slide > 0.0 && !spec.flags.contains(ContactFlags::PIN_TANGENT))
 }
 
 fn follow(spec: ContactSpec) -> Request {
@@ -1242,12 +1242,14 @@ impl Director {
     }
 
     fn facing(&mut self) -> ContactFlags {
-        self.pick(&[
-            ContactFlags::NONE,
-            ContactFlags::NONE,
-            ContactFlags::ALIGN_NORMAL,
-            ContactFlags::ALIGN_FRAME,
-        ])
+        let pinned = if self.one_in(4) { ContactFlags::PIN_TANGENT } else { ContactFlags::NONE };
+        pinned
+            | self.pick(&[
+                ContactFlags::NONE,
+                ContactFlags::NONE,
+                ContactFlags::ALIGN_NORMAL,
+                ContactFlags::ALIGN_FRAME,
+            ])
     }
 
     fn motion(&mut self) -> Motion {
@@ -1362,7 +1364,9 @@ impl Director {
                 5..=14 => {
                     let mut spec = ContactSpec { weight: self.weight(), ..old };
                     if self.one_in(4) {
-                        let turned = ContactFlags::ALIGN_NORMAL | ContactFlags::ALIGN_FRAME;
+                        let turned = ContactFlags::ALIGN_NORMAL
+                            | ContactFlags::ALIGN_FRAME
+                            | ContactFlags::PIN_TANGENT;
                         spec.flags = spec.flags.without(turned) | self.facing();
                         spec.slide = self.pick(&[0.0, 0.02]);
                     }
@@ -1822,6 +1826,43 @@ fn what_costs_too_much_is_left_out() {
     assert_eq!(turned_ones(), [true, false]);
 }
 
+/// It isn't kept as it was, though there would be room for that.
+#[test]
+fn a_contact_that_is_to_turn_and_no_longer_fits_lets_go() {
+    let mut group = Group::within(Budget { most: 7, cost });
+    let touch = |number, part| spec(number, ContactKind::Touch, anchor(member(0), part), FLOOR);
+    let (first, second) = (touch(1, LEFT_PALM), touch(2, RIGHT_PALM));
+    for _ in 0..20 {
+        assert_eq!(group.tick(&[first, second].map(follow)), []);
+    }
+    let turned = ContactSpec { flags: ContactFlags::ALIGN_NORMAL, ..second };
+    for _ in 0..20 {
+        assert_eq!(group.tick(&[first, turned].map(follow)), [(2, LeftOut::NoRoom(Cap::Budget))]);
+    }
+    assert_eq!(group.weights(), [(1, FULL)]);
+}
+
+/// What was pinned slides once there's room for that. Until then it's as it was.
+#[test]
+fn a_pinned_contact_slides_once_there_is_room() {
+    let mut group = Group::within(Budget { most: 6, cost });
+    let touch = |number, part| spec(number, ContactKind::Touch, anchor(member(0), part), FLOOR);
+    let pinned = ContactSpec { slide: 0.02, flags: ContactFlags::PIN_TANGENT, ..touch(1, LEFT_PALM) };
+    let other = touch(2, RIGHT_PALM);
+    assert_eq!(group.tick(&[pinned, other].map(follow)), []);
+    let free = ContactSpec { flags: ContactFlags::NONE, ..pinned };
+    let mut alone = 0;
+    for _ in 0..20 {
+        // The two don't fit any more, and the other takes its time to let go.
+        assert_eq!(group.tick(&[free, other].map(follow)), [(2, LeftOut::NoRoom(Cap::Budget))]);
+        let specs: Vec<_> = group.set.rows().iter().map(|row| *row.contact().spec()).collect();
+        assert!(specs.iter().map(cost).sum::<usize>() <= 6);
+        assert_eq!(specs[0].flags.contains(ContactFlags::PIN_TANGENT), specs.len() == 2);
+        alone += usize::from(specs.len() == 1);
+    }
+    assert!((1..20).contains(&alone), "alone for {alone} ticks");
+}
+
 #[test]
 fn what_mandatory_contacts_ask_of_one_costs_as_much_as_all_of_it() {
     let palm = required(spec(1, ContactKind::Touch, anchor(member(0), LEFT_PALM), FLOOR));
@@ -1832,4 +1873,27 @@ fn what_mandatory_contacts_ask_of_one_costs_as_much_as_all_of_it() {
     let why = LeftOut::NoRoom(Cap::Budget);
     let refused = Group::within(Budget { most: 5, cost }).try_tick(&batch);
     assert_eq!(refused, Err(BatchError::Mandatory { contact: key(again), why }));
+}
+
+/// Two mandatory contacts that are one hold as the first does. Once that's over, the second goes on by itself and may slide,
+/// so there has to be room for it from the start.
+#[test]
+fn a_mandatory_contact_has_room_for_what_the_other_leaves_it() {
+    let still = required(spec(1, ContactKind::Touch, anchor(member(0), LEFT_PALM), FLOOR));
+    let slides = ContactSpec { id: id(2), slide: 0.02, ..still };
+    let pinned = ContactSpec { flags: still.flags | ContactFlags::PIN_TANGENT, ..slides };
+    for first in [still, ContactSpec { id: id(1), ..pinned }] {
+        let asked = [first, slides].map(follow);
+        let batch = Batch { runtime: &asked, ..Batch::default() };
+        let why = LeftOut::NoRoom(Cap::Budget);
+        let refused = Group::within(Budget { most: 3, cost }).try_tick(&batch);
+        assert_eq!(refused, Err(BatchError::Mandatory { contact: key(slides), why }));
+        let mut group = Group::within(Budget { most: 4, cost });
+        assert!(group.try_tick(&batch).is_ok());
+        group.set.end(key(first)).expect("it's in force");
+        for _ in 0..20 {
+            assert!(group.try_tick(&batch).is_ok());
+        }
+        assert_eq!(group.set.rows()[0].contact().spec(), &slides);
+    }
 }

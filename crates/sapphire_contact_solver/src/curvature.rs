@@ -10,7 +10,8 @@
 //! **The root's own two limits are round as well:** its reach is a ball and its lean a cone. Pressed against one, it goes
 //! along it, and a straight step along a round wall leads off it by the push over the radius. All of that is added.
 //!
-//! It only shortens a step. Where the solve ends doesn't depend on it.
+//! It only shortens a step, and where a solve ends doesn't depend on it while every goal has its full weight. A goal
+//! that's under way pulls by how its bodies give in the matrix, so with these joints as stiff as they are here.
 
 use crate::figure::{Eases, Figure, PARENT, PATH, SEGMENTS};
 use crate::maths::Vector;

@@ -145,6 +145,10 @@ pub(crate) struct Row<R> {
     pub softness: R,
     /// What it pulls with, from the last step.
     pub pull: R,
+    /// How far the pulls of its goal leave it open besides, while that's under way.
+    pub loose: R,
+    /// Its goal's place in [`Rows::aims`], if that's under way.
+    under_way: Option<u16>,
     /// Whether it's in force.
     pub on: bool,
 }
@@ -158,6 +162,8 @@ impl<R: Real> Row<R> {
         error: R::ZERO,
         softness: R::ZERO,
         pull: R::ZERO,
+        loose: R::ZERO,
+        under_way: None,
         on: false,
     };
 
@@ -180,6 +186,13 @@ impl<R: Real> Row<R> {
         }
     }
 
+    /// Takes in where the step would `bring` its number. What its own pull doesn't account for is its goal's weight.
+    pub fn loosen(&mut self, bring: impl Fn(&Self) -> R) {
+        if self.under_way.is_some() {
+            self.loose = -(bring(self) + self.softness * self.pull);
+        }
+    }
+
     /// Whether anything moves it. A contact that a held body has with itself is as met as it gets.
     pub fn can_change(&self) -> bool {
         self.softness > R::ZERO
@@ -187,7 +200,7 @@ impl<R: Real> Row<R> {
 
     /// How far it is from being met, given what it pulls with.
     pub fn left(&self) -> R {
-        let left = self.error + self.softness * self.pull;
+        let left = self.error + self.softness * self.pull + self.loose;
         if self.only_pushes && self.pull == R::ZERO { (-left).max(R::ZERO) } else { left.abs() }
     }
 }
@@ -442,7 +455,8 @@ impl<R: Real> Aim<R> {
         }
     }
 
-    /// Sets how soft its rows are, by what a pull along them meets.
+    /// Sets how soft its rows are, by what a pull along them meets. What its weight adds is in the matrix
+    /// ([`Rows::under_way`]).
     fn soften(&mut self, free: &[[Spread<R>; SEGMENTS]], rows: &mut [Row<R>]) {
         let (place, facing) = rows[self.rows.clone()].split_at_mut(PLACE_ROWS);
         let ramp = (R::ONE - self.weight) / self.weight;
@@ -452,10 +466,12 @@ impl<R: Real> Aim<R> {
                 let give = rows.iter().fold(R::ZERO, |sum, row| sum + row.push.give(free));
                 let give = give * R::of(1.0 / rows.len().max(1) as f32);
                 // What nothing moves can't be met by moving it.
-                if give < R::of(LEAST_GIVE) { R::ZERO } else { give * (R::of(softness) + ramp) }
+                let give = if give < R::of(LEAST_GIVE) { R::ZERO } else { give };
+                [R::of(softness), R::of(softness) + ramp].map(|softness| give * softness)
             });
-        self.softness = softness;
-        for ((rows, softness), most) in [place, facing].into_iter().zip(softness).zip(self.most_pulls()) {
+        self.softness = softness.map(|[_, with_weight]| with_weight);
+        for ((rows, [softness, _]), most) in [place, facing].into_iter().zip(softness).zip(self.most_pulls())
+        {
             // As soft as leaves the whole gap open at the most it pulls.
             let held = if softness > R::ZERO { softness.max(open(rows) / most) } else { softness };
             for row in rows {
@@ -592,8 +608,9 @@ impl<R: Real> Rows<R> {
             return Err(Unsolved::NoRoom);
         }
         self.list.resize(next, Row::EMPTY);
-        for aim in &self.aims {
+        for (at, aim) in self.aims.iter().enumerate() {
             let movers = aim.movers();
+            let under_way = (aim.weight < R::ONE).then_some(at as u16);
             let block = match movers {
                 [Some(on), None] | [None, Some(on)] => {
                     folded_leg(&self.joined, on).map_or(Block::Rest, Block::Leg)
@@ -604,7 +621,7 @@ impl<R: Real> Rows<R> {
             let push =
                 Push::Ends(movers.map(|on| Some(End { on: on?, wrench: Wrench::default(), from: None })));
             for row in &mut self.list[aim.rows.clone()] {
-                (row.push, row.block) = (push, block);
+                (row.push, row.block, row.under_way) = (push, block, under_way);
             }
         }
         if self.numbers() > self.most[1] { Err(Unsolved::NoRoom) } else { Ok(()) }
@@ -623,6 +640,14 @@ impl<R: Real> Rows<R> {
             numbers += line - self.list[row].push.first_line(line, &mut touched);
         }
         numbers
+    }
+
+    /// For a row of a goal that's under way, at a weight w below 1: all that goal's rows, and 1 / w. So many times over
+    /// they meet each other in the matrix. By itself the goal then pulls with w of what would meet it, and its gap and
+    /// its turn close evenly, whichever way they lie.
+    pub fn under_way(&self, row: usize) -> Option<(Range<usize>, R)> {
+        let aim = &self.aims[usize::from(self.list[row].under_way?)];
+        Some((aim.rows.clone(), R::ONE / aim.weight))
     }
 
     /// How many rows the goals make.

@@ -335,6 +335,22 @@ pub fn handshake(apart: f32, weight: f32) -> Scene {
     scene
 }
 
+/// Somebody who stands on one foot, while what carries the other (0 the left, 1 the right) ramps in at `weight`, moved by
+/// `off`.
+pub fn foot_under_way(foot: usize, weight: f32, off: Vec3) -> Scene {
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    let side = [SegmentId::LeftFoot, SegmentId::RightFoot][foot];
+    for goal in &mut scene.goals {
+        if let [Site::On { segment, .. }, Site::At(there)] = &mut goal.ends
+            && *segment == side
+        {
+            there.point += off;
+            goal.weight = ContactLoad::from_share(weight).expect("a share");
+        }
+    }
+    scene
+}
+
 /// Two who stand face to face, one with a hand on the other's shin.
 pub fn hand_on_a_shin() -> Scene {
     let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.5, PI)]);

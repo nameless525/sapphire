@@ -89,7 +89,7 @@ fn two_shake_hands() {
     assert!((met.gap - bench.gap(&scene, hands)).abs() < 1e-5 && met.turn_left < 2e-3, "{met:?}");
 }
 
-/// Half a hold closes about half of the way, and so does each share its own.
+/// A hold at any share of its weight closes about that share of the way.
 #[test]
 fn a_gap_closes_evenly_as_a_hold_ramps() {
     let mut bench = Bench::new();
@@ -106,6 +106,46 @@ fn a_gap_closes_evenly_as_a_hold_ramps() {
         let weight = fifths as f32 / 5.0;
         let left = gap(weight).0 / whole;
         assert!((left - (1.0 - weight)).abs() < 0.1, "at {weight}: {left} of the way is left");
+    }
+}
+
+/// Half a hold closes about half of the way whichever way that lies, and half of the turn with it. A bent arm gives far
+/// more one way than another, by itself or with a body behind it.
+#[test]
+fn half_a_hold_closes_half_of_any_way() {
+    use SegmentId as S;
+    let mut bench = Bench::new();
+    let an_arm = S::ALL.iter().fold(Free::ALL.holding_root(), |free, &id| match id {
+        S::RightClavicle | S::RightUpperArm | S::RightForearm | S::RightHand => free,
+        _ => free.holding(id),
+    });
+    let ways =
+        (0..27).filter(|&at| at != 13).map(|at| [at % 3, at / 3 % 3, at / 9].map(|to| to as f32 - 1.0));
+    for (way, turned, free) in ways.flat_map(|way| {
+        [(false, Free::ALL), (true, Free::ALL), (false, an_arm), (true, an_arm)].map(|(t, f)| (way, t, f))
+    }) {
+        let way = Vec3::from_array(way).normalize();
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+        scene.free[0] = free;
+        turn(&mut scene.targets[0], S::RightUpperArm, Vec3::X, -0.5);
+        turn(&mut scene.targets[0], S::RightForearm, Vec3::X, -PI / 2.0);
+        let palm = on(0, 1.0, "palm", Right);
+        let mut there = whereabouts(&scene.targets, &palm);
+        there.point += way * 0.1;
+        there.normal = -there.normal;
+        if turned {
+            let about = there.normal.cross(way).try_normalize().unwrap_or(there.tangent);
+            let by = quat_from_axis_angle(about, 0.3);
+            (there.normal, there.tangent) = (quat_rotate(by, there.normal), quat_rotate(by, there.tangent));
+        }
+        let hand = scene.add(goal(ContactKind::Grip, [palm, Site::At(there)]));
+        scene.goals[hand].flags = if turned { ContactFlags::ALIGN_FRAME } else { ContactFlags::NONE };
+        scene.goals[hand].weight = ContactLoad::from_share(0.5).expect("a half");
+        let report = bench.solve(&scene, 40);
+        let met = bench.out.goal(hand);
+        let half = |left: f32, whole: f32| (0.4..0.55).contains(&(left / whole));
+        assert!(report.settled && half(met.gap, 0.1), "{way}, {turned}: {met:?}, {report:?}");
+        assert!(!turned || half(met.turn_left, 0.3), "{way}: {met:?}");
     }
 }
 

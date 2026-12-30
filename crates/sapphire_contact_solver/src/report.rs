@@ -155,7 +155,8 @@ pub struct Report {
     /// not "the best there is": a body has more than one way to hold another. With nothing to solve it's true.
     pub settled: bool,
     /// What was made least: how far every pose is from its target, and what the goals leave open. It compares two
-    /// answers to one problem, and nothing else.
+    /// answers to one problem, and nothing else, and only while every goal has its full weight: one that's under way is
+    /// in it by about what it costs.
     pub cost: f32,
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.

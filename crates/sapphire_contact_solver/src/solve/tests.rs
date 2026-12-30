@@ -2,13 +2,14 @@
 //! against what "balanced" means.
 
 use sapphire_body::SegmentId;
-use sapphire_contact::ContactFlags;
+use sapphire_contact::{ContactFlags, ContactLoad};
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_from_axis_angle;
 
 use super::*;
 use crate::common::{
-    Dice, Scene, apart, cases, fingers, hand_on_a_shin, hand_turned, handshake, palm_turned,
+    Dice, Scene, apart, cases, fingers, foot_under_way, hand_on_a_shin, hand_turned, handshake, mirrored,
+    palm_turned,
 };
 use crate::figure::Joint;
 use crate::rows::{On, Push, Row, Unit};
@@ -71,15 +72,19 @@ fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
 }
 
 /// Every case, and what none of them has: two whole frames that meet, a palm turned so far that the hand's twist is at
-/// its bound, and a leg that a hand holds while its foot stands.
+/// its bound, a leg that a hand holds while its foot stands, and a facing and a foot on their way.
 fn cases_and_more() -> Vec<(&'static str, Scene)> {
     let askew = quat_from_axis_angle(Vec3::new(1.0, 1.0, 1.0).normalize(), 0.4);
     let round = quat_from_axis_angle(fingers(), 3.0);
+    let mut half_a_palm = palm_turned(askew, ContactFlags::ALIGN_FRAME);
+    half_a_palm.goals.last_mut().expect("the hand").weight = ContactLoad::from_share(0.5).expect("a half");
     let facings = [
         ("two hands' frames", hand_turned(askew)),
         ("a palm turned round", palm_turned(round, ContactFlags::ALIGN_NORMAL)),
         ("a hand turned round", palm_turned(round, ContactFlags::ALIGN_FRAME)),
         ("a hand on a shin", hand_on_a_shin()),
+        ("half a turned palm", half_a_palm),
+        ("a foot half way", foot_under_way(1, 0.5, Vec3::new(0.0, 0.05, 0.1))),
     ];
     cases().into_iter().map(|(case, _, scene)| (case, scene)).chain(facings).collect()
 }
@@ -164,9 +169,33 @@ fn a_row_says_how_its_number_changes() {
     assert!(twists_pressed > 2, "{twists_pressed} hands' twists at their bounds");
 }
 
+/// How far the pulls of its own goal leave the row `at` open by that goal's weight, as the two sweeps have it: 1 / w − 1
+/// times what they do to it by themselves.
+fn loose(work: &Work<f64>, at: usize) -> f64 {
+    let Some((own, times)) = work.rows.under_way(at) else { return 0.0 };
+    let mut alone = work.rows.list.clone();
+    for (other, row) in alone.iter_mut().enumerate() {
+        row.pull *= f64::from(u8::from(own.contains(&other)));
+    }
+    let (motion, moves) = moved_by(work, &alone);
+    (times - 1.0) * alone[at].push.change(&motion, &moves)
+}
+
+/// What the pulls of `rows` do to everybody.
+fn moved_by(work: &Work<f64>, rows: &[Row<f64>]) -> ([[Motion<f64>; SEGMENTS]; MEMBERS], Vec<Moves<f64>>) {
+    let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
+    let mut moves = Vec::new();
+    for (m, figure) in work.figures.iter().enumerate() {
+        moves.push(pulled(figure, m, rows, &work.eases[m]));
+        motion[m] = motions(figure, &moves[m], u32::MAX);
+    }
+    (motion, moves)
+}
+
 /// What the matrix gives moves every row in force by just what was wanted, as the two sweeps have it.
 #[test]
 fn the_matrix_solves_its_rows() {
+    let mut weights_seen = 0;
     for (case, scene) in cases_and_more() {
         for iterations in [1, 3, 6] {
             let mut work = after(&scene, iterations);
@@ -174,24 +203,33 @@ fn the_matrix_solves_its_rows() {
             // Every row in force, pressed or not.
             work.rows.list.iter_mut().for_each(|row| row.on = row.can_change());
             work.matrix.solve(&work.figures, &work.eases, &mut work.rows, &work.wanted);
-            let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
-            let mut moves = Vec::new();
-            for (m, figure) in work.figures.iter().enumerate() {
-                moves.push(pulled(figure, m, &work.rows.list, &work.eases[m]));
-                motion[m] = motions(figure, &moves[m], u32::MAX);
-            }
+            let (motion, moves) = moved_by(&work, &work.rows.list);
             let strongest = work.rows.list.iter().fold(0.0f64, |most, row| most.max(row.pull.abs()));
             for (at, (row, wanted)) in work.rows.list.iter().zip(&work.wanted).enumerate() {
                 if row.on {
-                    let left = row.push.change(&motion, &moves) + row.softness * row.pull - wanted;
+                    let left = row.push.change(&motion, &moves) + row.softness * row.pull + loose(&work, at)
+                        - wanted;
                     assert!(
                         left.abs() < 1e-9 * (1.0 + strongest),
                         "{case}, {iterations}, row {at}: {left:e}"
                     );
                 }
             }
+            // And the rows are told what their goal's weight leaves open.
+            assert!(work.press());
+            let goals = work.rows.of_goals();
+            for (at, row) in work.rows.list[..goals].iter().enumerate().filter(|(_, row)| row.on) {
+                let wanted = loose(&work, at);
+                weights_seen += usize::from(wanted != 0.0);
+                let off = (row.loose - wanted).abs();
+                assert!(
+                    off < 1e-9 * (1.0 + strongest),
+                    "{case}, {iterations}, row {at}: {off:e} off {wanted:e}"
+                );
+            }
         }
     }
+    assert!(weights_seen > 30, "{weights_seen} rows of goals under way");
 }
 
 /// What a contact leaves open is a share of what its bodies give under the same pull, ten times as much for a grip as
@@ -215,6 +253,47 @@ fn a_contact_gives_way_by_its_kind() {
             let left = size(|row| row.error) / size(|row| row.pull) / give;
             assert!((left / wanted - 1.0).abs() < 0.02, "{kind:?}: {left:e}, not {wanted:e}");
         }
+    }
+}
+
+/// A contact at one weight has one pose, whether it's ramping in or out.
+#[test]
+fn a_weight_has_one_pose() {
+    let palm = palm_turned(quat_from_axis_angle(fingers(), 0.5), ContactFlags::ALIGN_FRAME);
+    for (case, mut scene) in [("a handshake", handshake(0.75, 1.0)), ("a palm turned", palm)] {
+        for weight in [0.3, 0.5, 0.7] {
+            let mut at = |weight: f32| {
+                scene.goals.last_mut().expect("the hands").weight = ContactLoad::from_share(weight).unwrap();
+                after(&scene, 200)
+            };
+            let ends = [at(weight - 0.2), at(weight + 0.2)].map(|from| {
+                let mut work = at(weight);
+                work.figures = from.figures;
+                [0, 100].map(|iterations| {
+                    go_on(&mut work, iterations);
+                    work.figures.iter().map(Figure::frames).collect::<Vec<_>>()
+                })
+            });
+            let [[from_below, up], [from_above, down]] = &ends;
+            let most = |a: &[_], b: &[_]| a.iter().zip(b).map(|(a, b)| apart(a, b)).fold(0.0, f32::max);
+            assert!(most(from_below, from_above) > 0.01, "{case}: they begin apart");
+            let off = most(up, down);
+            assert!(off < 1e-4, "{case} at {weight}: {off} m apart");
+        }
+    }
+}
+
+/// A foot on its way comes as far on the left as on the right, though one leg is folded into the matrix before the other.
+#[test]
+fn a_foot_ramps_in_alike_on_both_sides() {
+    for (weight, up) in [(0.5, Vec3::Y * 0.1), (0.8, Vec3::Y * -0.1), (0.2, Vec3::new(0.0, 0.05, 0.1))] {
+        let [left, right] = [0, 1].map(|foot| {
+            let mut work = after(&foot_under_way(foot, weight, up), 200);
+            go_on(&mut work, 100);
+            work.figures[0].frames()
+        });
+        let off = apart(&left, &mirrored(&right));
+        assert!(off < 1e-5, "at {weight}, {up} off: {off} m apart");
     }
 }
 

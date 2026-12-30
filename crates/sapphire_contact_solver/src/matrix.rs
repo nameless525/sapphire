@@ -7,6 +7,12 @@
 //! first, by themselves. All the rest of the body feels of them goes through the pelvis: they take from its spread, and
 //! hand on a push. The matrix proper has only what's left, which is a group's hands, and that keeps a ring of six as
 //! cheap a member as a pair. A leg that somebody holds, or that its owner's hand does, goes in with the rest.
+//!
+//! **A goal that ramps in** has weight w, and where two of its own rows meet, the entry counts 1 / w times. It's as if
+//! that goal's bodies gave that much more to it alone, so it closes about w of the way that it would at full weight,
+//! straight and with its facing. One softness for all its rows couldn't: an arm that's nearly straight gives far more to
+//! the side than along itself. What counts is the entry before any leg was folded. Behind a folded one the pelvis gives
+//! less, and the second leg would come out other than the first.
 
 use crate::factor::Factor;
 use crate::figure::{Eases, Figure, PATH, SEGMENTS, fork};
@@ -81,6 +87,23 @@ impl<'a, R: Real> Pull<'a, R> {
                 sum
             }
         }
+    }
+}
+
+/// What folding legs took from how a pull moves the members that its ends are on.
+struct Away<R>([Option<(usize, Motion<R>)>; 2]);
+
+impl<R: Real> Away<R> {
+    /// How far that would have moved the number of the row that `other` is of.
+    fn on(&self, other: &Push<R>) -> R {
+        let Push::Ends(ends) = other else { return R::ZERO };
+        let mut sum = R::ZERO;
+        for end in ends.iter().flatten() {
+            for (_, moves) in self.0.iter().flatten().filter(|(member, _)| *member == end.on.member()) {
+                sum = sum + end.wrench.dot(moves);
+            }
+        }
+        sum
     }
 }
 
@@ -201,19 +224,36 @@ impl<R: Real> Matrix<R> {
         }
     }
 
+    /// How much farther a pull of 1 along `push` would move its members if none of their legs were folded.
+    fn folded_away(&self, push: &Push<R>, eases: &[Eases<R>]) -> Away<R> {
+        let Push::Ends(ends) = push else { return Away([None; 2]) };
+        Away(ends.map(|end| {
+            let end = end?;
+            let member = end.on.member();
+            // A fold takes from the pelvis's spread, and as much from everything that hangs on it.
+            let whole = Spread::of_root(eases[member].root, eases[member].turns[0]).answer(&end.wrench);
+            Some((member, whole.plus(-R::ONE, &self.spreads[member][0].answer(&end.wrench))))
+        }))
+    }
+
     /// Adds a row's line, which begins at line `first`.
     fn add(&mut self, first: usize, row: usize, eases: &[Eases<R>], rows: &Rows<R>, value: R) {
         let (list, lines) = (&rows.list, &self.rows);
         let added = &list[row];
         let mut pull = Pull::new(&added.push, &self.spreads, eases);
-        let own = pull.on(&added.push) + added.softness;
-        self.factor.add(
-            first,
-            |line| pull.on(&list[usize::from(lines[line])].push),
-            own,
-            value,
-            added.softness,
-        );
+        let under_way =
+            rows.under_way(row).map(|(own, times)| (own, times, self.folded_away(&added.push, eases)));
+        let mut entry = |other: usize| {
+            let moved = pull.on(&list[other].push);
+            match &under_way {
+                Some((own, times, away)) if own.contains(&other) => {
+                    moved + (*times - R::ONE) * (moved + away.on(&list[other].push))
+                }
+                _ => moved,
+            }
+        };
+        let own = entry(row) + added.softness;
+        self.factor.add(first, |line| entry(usize::from(lines[line])), own, value, added.softness);
         self.rows.push(row as u16);
     }
 

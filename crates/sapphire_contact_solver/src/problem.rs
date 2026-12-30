@@ -42,7 +42,8 @@ pub struct Goal {
     pub flags: ContactFlags,
     /// How far apart the ends should be along the surface's normal, in metres. Negative presses together.
     pub gap: f32,
-    /// How much it counts, as a hold ramps in and out: at half, about half the way is closed. At
+    /// How much it counts, as a hold ramps in and out: at half, about half the way is closed, and half the turn. Two
+    /// goals that carry one foot help each other and close more, and a body that others hold back closes less. At
     /// [`ContactLoad::ZERO`] it asks nothing, and [`Solution::goal`](crate::Solution::goal) still says how far off it is.
     pub weight: ContactLoad,
     /// Unique in its problem. Goals are taken in the order of their keys, whatever order they come in.

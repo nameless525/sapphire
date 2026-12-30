@@ -100,10 +100,11 @@ fn price(scene: &Scene, iterations: u8) -> (u64, u8) {
 /// change that means no harm. A dearer one says why.
 ///
 /// The aim is 120 a tick. These begin at the clips, which takes more iterations than going on from the last tick will, and
-/// the matrix is made anew each time a limit comes or goes.
+/// the matrix is made anew each time a limit comes or goes. A goal that's under way costs 5 more: its rows ask of each
+/// entry how it was before the legs were folded.
 const CEILINGS: [(&str, u64); 9] = [
     ("a handshake", 117),
-    ("a handshake at half weight", 93),
+    ("a handshake at half weight", 98),
     ("a handshake out of reach", 184),
     ("a palm on their own chest", 215),
     ("one alone on low ground", 147),

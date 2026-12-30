@@ -183,6 +183,9 @@ impl<R: Real> Work<R> {
                 self.step[m] = moves;
                 motion[m] = motions(figure, &moves, self.rows.carrying[m]);
             }
+            for row in &mut self.rows.list {
+                row.loosen(|row| row.error + row.push.change(&motion, &self.step));
+            }
             let strongest = self.rows.list.iter().fold(R::ZERO, |most, row| most.max(row.pull.abs()));
             let least = strongest * R::of(-LET_GO);
             self.wrong.clear();

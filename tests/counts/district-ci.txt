@@ -4,8 +4,8 @@
 # Rewrite it with `cargo xtask counts --update` when a count moves on purpose, and say why in the change.
 #
 # preset: ci
-# sources: 444f7a14f5be9206 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
-# sources-mobile: c53c50861784b41a (the phones' benchmark, which the phone tiers' walks read, the same digest)
+# sources: 7029ec0f3f373ff9 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
+# sources-mobile: 813c6ad23c9b56e5 (the phones' benchmark, which the phone tiers' walks read, the same digest)
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # nature-all-walks: --bench 8400 --draw-every 7 --size 320x180 --zone nature --zone-walk all:32 --compute-threads 3 --day-length 1440, at each tier's settings and cook
@@ -2719,8 +2719,8 @@ fight-effects-heavy-desktop-high-noon | bytes given back | not exercised
 fight-effects-heavy-desktop-high-noon | bytes over budget in use | not exercised
 fight-effects-heavy-desktop-high-noon | cached cascades redrawn | not exercised
 fight-effects-heavy-desktop-high-noon | capsule bits in fullest cluster | p50 64 p95 69 worst 73 total 13094
-fight-effects-heavy-desktop-high-noon | capsule bits set | p50 1768 p95 2646 worst 2913 total 386748
-fight-effects-heavy-desktop-high-noon | capsule clusters marked | p50 544 p95 845 worst 1069 total 124641
+fight-effects-heavy-desktop-high-noon | capsule bits set | p50 1768 p95 2646 worst 2913 total 386724
+fight-effects-heavy-desktop-high-noon | capsule clusters marked | p50 544 p95 845 worst 1069 total 124624
 fight-effects-heavy-desktop-high-noon | carried lights drawn | not exercised
 fight-effects-heavy-desktop-high-noon | cascade 0 draws | p50 26 p95 47 worst 61 total 6674
 fight-effects-heavy-desktop-high-noon | cascade 1 draws | p50 61 p95 99 worst 103 total 13774
@@ -2912,8 +2912,8 @@ fight-effects-heavy-desktop-high-noon | poses evaluated | p50 13 p95 15 worst 30
 fight-effects-heavy-desktop-high-noon | poses held | p50 59 p95 68 worst 70 total 13422
 fight-effects-heavy-desktop-high-noon | post draws | p50 13 p95 16 worst 17 total 3002
 fight-effects-heavy-desktop-high-noon | powered forced | not exercised
-fight-effects-heavy-desktop-high-noon | powered held | p50 0 p95 0 worst 1 total 7
-fight-effects-heavy-desktop-high-noon | powered late | p50 0 p95 0 worst 1 total 2
+fight-effects-heavy-desktop-high-noon | powered held | p50 0 p95 0 worst 1 total 4
+fight-effects-heavy-desktop-high-noon | powered late | not exercised
 fight-effects-heavy-desktop-high-noon | powered refused | not exercised
 fight-effects-heavy-desktop-high-noon | powered started | p50 0 p95 0 worst 1 total 2
 fight-effects-heavy-desktop-high-noon | precipitation drops | not exercised
@@ -2933,11 +2933,11 @@ fight-effects-heavy-desktop-high-noon | probe lookups read whole | not exercised
 fight-effects-heavy-desktop-high-noon | probe set read unmade | not exercised
 fight-effects-heavy-desktop-high-noon | probe sets held | p50 1 p95 1 worst 1 total 229
 fight-effects-heavy-desktop-high-noon | probes composed | p50 0 p95 0 worst 24 total 24
-fight-effects-heavy-desktop-high-noon | ragdoll contacts | p50 0 p95 0 worst 7 total 21
+fight-effects-heavy-desktop-high-noon | ragdoll contacts | p50 0 p95 0 worst 2 total 8
 fight-effects-heavy-desktop-high-noon | ragdoll ground dropped | not exercised
-fight-effects-heavy-desktop-high-noon | ragdoll joint solves | p50 0 p95 0 worst 260 total 1820
-fight-effects-heavy-desktop-high-noon | ragdoll sub-steps | p50 0 p95 0 worst 2 total 14
-fight-effects-heavy-desktop-high-noon | ragdolls held | p50 0 p95 0 worst 1 total 9
+fight-effects-heavy-desktop-high-noon | ragdoll joint solves | p50 0 p95 0 worst 260 total 1040
+fight-effects-heavy-desktop-high-noon | ragdoll sub-steps | p50 0 p95 0 worst 2 total 8
+fight-effects-heavy-desktop-high-noon | ragdolls held | p50 0 p95 0 worst 1 total 6
 fight-effects-heavy-desktop-high-noon | ragdolls lost | not exercised
 fight-effects-heavy-desktop-high-noon | ragdolls meeting | not exercised
 fight-effects-heavy-desktop-high-noon | ragdolls refused | not exercised
@@ -3156,8 +3156,8 @@ fight-effects-heavy-mobile-low-noon | bytes given back | not exercised
 fight-effects-heavy-mobile-low-noon | bytes over budget in use | not exercised
 fight-effects-heavy-mobile-low-noon | cached cascades redrawn | not exercised
 fight-effects-heavy-mobile-low-noon | capsule bits in fullest cluster | p50 26 p95 37 worst 39 total 6157
-fight-effects-heavy-mobile-low-noon | capsule bits set | p50 2112 p95 3589 worst 3738 total 434169
-fight-effects-heavy-mobile-low-noon | capsule clusters marked | p50 556 p95 991 worst 1124 total 125835
+fight-effects-heavy-mobile-low-noon | capsule bits set | p50 2112 p95 3589 worst 3738 total 434102
+fight-effects-heavy-mobile-low-noon | capsule clusters marked | p50 556 p95 991 worst 1124 total 125821
 fight-effects-heavy-mobile-low-noon | carried lights drawn | not exercised
 fight-effects-heavy-mobile-low-noon | cascade 0 draws | p50 20 p95 39 worst 45 total 4859
 fight-effects-heavy-mobile-low-noon | cascade 1 draws | p50 0 p95 231 worst 240 total 18964
@@ -3349,8 +3349,8 @@ fight-effects-heavy-mobile-low-noon | poses evaluated | p50 13 p95 15 worst 15 t
 fight-effects-heavy-mobile-low-noon | poses held | p50 29 p95 39 worst 42 total 6788
 fight-effects-heavy-mobile-low-noon | post draws | p50 8 p95 8 worst 9 total 1840
 fight-effects-heavy-mobile-low-noon | powered forced | not exercised
-fight-effects-heavy-mobile-low-noon | powered held | p50 0 p95 0 worst 1 total 8
-fight-effects-heavy-mobile-low-noon | powered late | p50 0 p95 0 worst 1 total 4
+fight-effects-heavy-mobile-low-noon | powered held | p50 0 p95 0 worst 1 total 5
+fight-effects-heavy-mobile-low-noon | powered late | not exercised
 fight-effects-heavy-mobile-low-noon | powered refused | not exercised
 fight-effects-heavy-mobile-low-noon | powered started | p50 0 p95 0 worst 1 total 4
 fight-effects-heavy-mobile-low-noon | precipitation drops | not exercised
@@ -3370,11 +3370,11 @@ fight-effects-heavy-mobile-low-noon | probe lookups read whole | not exercised
 fight-effects-heavy-mobile-low-noon | probe set read unmade | not exercised
 fight-effects-heavy-mobile-low-noon | probe sets held | p50 1 p95 1 worst 1 total 229
 fight-effects-heavy-mobile-low-noon | probes composed | p50 0 p95 0 worst 24 total 24
-fight-effects-heavy-mobile-low-noon | ragdoll contacts | p50 0 p95 0 worst 8 total 35
+fight-effects-heavy-mobile-low-noon | ragdoll contacts | p50 0 p95 0 worst 8 total 26
 fight-effects-heavy-mobile-low-noon | ragdoll ground dropped | not exercised
-fight-effects-heavy-mobile-low-noon | ragdoll joint solves | p50 0 p95 0 worst 312 total 2184
-fight-effects-heavy-mobile-low-noon | ragdoll sub-steps | p50 0 p95 0 worst 4 total 28
-fight-effects-heavy-mobile-low-noon | ragdolls held | p50 0 p95 0 worst 1 total 8
+fight-effects-heavy-mobile-low-noon | ragdoll joint solves | p50 0 p95 0 worst 312 total 1404
+fight-effects-heavy-mobile-low-noon | ragdoll sub-steps | p50 0 p95 0 worst 4 total 18
+fight-effects-heavy-mobile-low-noon | ragdolls held | p50 0 p95 0 worst 1 total 5
 fight-effects-heavy-mobile-low-noon | ragdolls lost | not exercised
 fight-effects-heavy-mobile-low-noon | ragdolls meeting | not exercised
 fight-effects-heavy-mobile-low-noon | ragdolls refused | not exercised

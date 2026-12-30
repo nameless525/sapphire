@@ -102,10 +102,10 @@
 //!
 //! **To add a kind of row,** see the page of `rows`.
 //!
-//! # Not built yet (M7 I4's next steps)
-//!
-//! - **It runs one number at a time.** Lanes will be held to this path's bits, which is why its dot products keep eight
-//!   partial sums.
+//! **Lanes** are the compiler's: nothing here is written for one processor. A dot product keeps eight partial sums and takes
+//! its numbers in whole chunks of eight, which it puts into two registers of four (`factor`). `lanes`, a test, holds every
+//! bit of a solve to a number that's never in lanes, and says how to time one. The crate's tests are built with
+//! `opt-level = 3` for that.
 //!
 //! # Determinism
 //!
@@ -141,6 +141,8 @@ mod tuning;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[cfg(test)]
+mod lanes;
 #[cfg(test)]
 mod operations;
 

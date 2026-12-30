@@ -335,7 +335,7 @@ fn rests(seed: u64, restless: bool) -> (Vec<Vec<u32>>, Vec<GroupEvent>, usize) {
 #[test]
 fn a_group_at_rest_is_as_if_it_were_solved_every_frame() {
     let mut rested = 0;
-    // Few scripts come upon a mistake here. Of those tried, 103 and 123 did.
+    // Few scripts come upon a mistake, so each known one has a test of its own.
     for seed in 100..124 {
         let ((drawn, told, frames), (all, all_told, none)) = (rests(seed, false), rests(seed, true));
         let first = drawn.iter().zip(&all).position(|(one, other)| one != other);

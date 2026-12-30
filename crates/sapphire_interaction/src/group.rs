@@ -252,8 +252,11 @@ impl Group {
     /// or none that can be read, goes on with their last target, as free as before: a partner's hand sees no difference.
     /// Whoever is new and can't be read is in no solve. Gives those who couldn't be read for too long.
     fn place(&mut self, work: &mut Work) -> Lost {
-        self.origin = self.near_origin();
-        let origin = self.origin.unwrap_or_default();
+        let origin = self.near_origin();
+        // Somebody new who's let in can move it, and then who's far from it is another, though nobody has moved.
+        self.is_stale |= origin != self.origin;
+        self.origin = origin;
+        let origin = origin.unwrap_or_default();
         let now = self.clock.tick();
         let mut lost = Lost::default();
         for seat in self.seats.iter_mut().flatten().filter(|seat| seat.given != Given::Never) {
@@ -640,8 +643,9 @@ impl Group {
         seat.drawn.as_ref()
     }
 
-    /// Whether [`Self::solve`] had something to do in this frame. If so, what's drawn is new **for every member, also for one
-    /// whose clip had nothing new.** If not, it's last frame's for all of them, to the bit.
+    /// Whether [`Self::solve`] had something to do in this frame. If so, what's drawn is new **for every member who has a
+    /// pose, also for one whose clip had nothing new.** Whoever never gave one, or was just lost, has none. If not, it's last
+    /// frame's for all of them, to the bit.
     #[must_use]
     pub fn is_drawn_anew(&self) -> bool {
         self.is_drawn_anew

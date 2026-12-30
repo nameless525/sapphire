@@ -180,7 +180,12 @@ impl<'a> Case<'a> {
         let members: Vec<_> = (self.who.iter().zip(&self.targets))
             .map(|(who, target)| Member { body: &who.body, target, free: Free::ALL })
             .collect();
-        solve(&Problem { members: &members, goals: &self.goals, iterations: 200 }, scratch, out).unwrap()
+        solve(
+            &Problem { members: &members, goals: &self.goals, keep_out: false, iterations: 200 },
+            scratch,
+            out,
+        )
+        .unwrap()
     }
 }
 

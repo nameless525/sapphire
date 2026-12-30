@@ -65,6 +65,23 @@ pub(crate) const ROOT_STOPPED: f32 = 0.995;
 /// The share of [`ROOT_REACH`] and [`ROOT_LEAN`] from which they have a row.
 pub(crate) const ROOT_NEAR: f32 = 0.5;
 
+/// How much a pair of capsules gives way, against what its push meets: as a limit does.
+pub(crate) const KEEP_SOFTNESS: f32 = 1e-6;
+/// A pair has a row from this near on, in metres, while steps are long.
+pub(crate) const CLOSE: f32 = 0.03;
+/// The same once nothing moves. Between the two it's twice as far as the last step took anything, and this.
+pub(crate) const CLOSE_STILL: f32 = 0.002;
+/// How much farther off than that the list of pairs begins with, in metres.
+pub(crate) const LISTED_BY: f32 = 0.1;
+/// How often a step is taken back for what it would take through each other.
+pub(crate) const MOST_CROSSINGS: u8 = 3;
+/// A capsule this near the place that a contact touches doesn't keep out what touches it, in metres.
+pub(crate) const BESIDE: f32 = 0.02;
+/// A contact of at least this weight joins its two capsules wholly.
+pub(crate) const JOINED: f32 = 0.999;
+/// How far from a pair's nearest place an end of the stretch they lie side by side for is a place of its own, in metres.
+pub(crate) const ENDS_APART: f32 = 0.01;
+
 /// How near its bound a joint is when it gets a row, in radians.
 pub(crate) const LIMIT_NEAR: f32 = 0.15;
 /// How much faster than its joint a limit's reading can change, at most. See `sapphire_body::LimitReading`: it's more

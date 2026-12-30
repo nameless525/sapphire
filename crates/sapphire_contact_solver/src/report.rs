@@ -25,15 +25,18 @@ pub struct Room {
     pub rows: usize,
     /// The numbers in the matrix.
     pub numbers: usize,
+    /// Pairs of capsules that are near each other, four bytes each.
+    pub pairs: usize,
 }
 
 impl Room {
     /// For the largest group. It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: its rows
     /// run out first. With every heel and ball planted there are enough for 44 more goals whose normals should meet, and
     /// the limits of joints share those.
-    pub const EIGHT: Self = Self { members: 8, goals: ContactSet::MAX_ROWS, rows: 320, numbers: 9_000 };
+    pub const EIGHT: Self =
+        Self { members: 8, goals: ContactSet::MAX_ROWS, rows: 320, numbers: 9_000, pairs: 6_700 };
     /// For up to six: with every heel and ball planted, 25 more goals whose normals should meet.
-    pub const SIX: Self = Self { members: 6, goals: 72, rows: 200, numbers: 4_300 };
+    pub const SIX: Self = Self { members: 6, goals: 72, rows: 200, numbers: 4_300, pairs: 4_600 };
 }
 
 /// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads.
@@ -167,13 +170,16 @@ pub struct Report {
     /// answers to one problem, and nothing else, and only while every goal has its full weight: one that's under way is
     /// in it by about what it costs.
     pub cost: f32,
+    /// How deep one capsule is in another at most, in metres, past what their flesh gives and what the clips have of one
+    /// body. A pair that a contact joins isn't in it.
+    pub deepest: f32,
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.
     pub past_limit: f32,
     /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
     /// [`Solution::root_wants`] says where it would go.
     pub root_stopped: u8,
-    /// Limits left out for want of room.
+    /// Limits and pairs left out for want of room, those with the most room between them first.
     pub left_out: u16,
     /// How often it gave up finding which limits press, and took the step it had.
     pub gave_up: u8,
@@ -196,9 +202,10 @@ impl Report {
             iterations: ended.iterations,
             settled: ended.settled,
             cost: cost.get(),
+            deepest: work.pairs.deepest.get(),
             past_limit: past_limit.get(),
             root_stopped,
-            left_out: u16::try_from(ended.left_out).unwrap_or(u16::MAX),
+            left_out: u16::try_from(ended.left_out + work.pairs.left_out).unwrap_or(u16::MAX),
             gave_up: ended.gave_up,
         }
     }

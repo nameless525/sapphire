@@ -53,6 +53,9 @@ fn after(scene: &Scene, iterations: u8) -> Work<f64> {
 fn name(row: &Row<f64>, at: usize, goals: usize) -> (usize, usize, usize) {
     match row.push {
         _ if at < goals => (0, at, 0),
+        Push::Ends(_) if let Why::Pair { pair: [a, b], place } = row.why => {
+            (9 + usize::from(place), a.into(), b.into())
+        }
         Push::Joints { on, side, .. } => (1 + on.member(), on.segment(), side.into()),
         Push::Ends([Some(end), _]) => (1 + end.on.member(), 0, usize::from(row.unit == Unit::Radians)),
         Push::Ends(_) => unreachable!("a goal's row"),
@@ -61,13 +64,13 @@ fn name(row: &Row<f64>, at: usize, goals: usize) -> (usize, usize, usize) {
 
 /// `work` after `iterations` more, whether it had settled or not. Gives how far the last step went, in metres.
 fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
-    let mut omega = 1.0;
+    let (mut omega, mut ended) = (1.0, Ended::default());
+    work.pairs.set_out(&work.figures);
     for _ in 0..iterations {
-        work.rows.write(&work.figures, &mut work.limits, &mut work.matrix.spreads);
-        work.set_out();
-        assert!(work.press());
-        omega = work.take_step(work.relaxation(omega));
+        assert_eq!(work.list(), 0, "there's room");
+        (omega, _) = work.go(omega, 0, &mut ended).expect("a step");
     }
+    assert_eq!(ended.gave_up, 0, "{ended:?}");
     work.length(SETTLED_ARM.into())
 }
 
@@ -128,10 +131,14 @@ fn a_row_says_how_its_number_changes() {
                     figure.step(&moves[m], small);
                     work.limits[m] = Limits::new(&scene.body, &scene.targets[m], figure);
                 }
-                work.rows.write(&work.figures, &mut work.limits, &mut work.matrix.spreads);
+                work.pairs.follow(&work.figures);
+                work.pairs.arrive();
+                work.list();
                 work.rows.list
             });
-            let own_number = |(_, row): &(usize, &Row<f64>)| row.why != Why::Round;
+            // The ends of a pair's stretch are places of the capsules, and which ones they are changes with the pose.
+            let own_number =
+                |(_, row): &(usize, &Row<f64>)| !matches!(row.why, Why::Round | Why::Pair { place: 1.., .. });
             for (at, row) in work.rows.list.iter().enumerate().filter(own_number) {
                 let same = |list: &[Row<f64>]| {
                     let mut all = list.iter().enumerate();
@@ -206,6 +213,7 @@ fn the_matrix_solves_its_rows() {
             work.set_out();
             // Every row in force, pressed or not.
             work.rows.list.iter_mut().for_each(|row| row.on = row.can_change());
+            work.rows.make_fit();
             work.matrix.solve(&work.figures, &work.eases, &mut work.rows, &work.wanted);
             let (motion, moves) = moved_by(&work, &work.rows.list);
             let strongest = work.rows.list.iter().fold(0.0f64, |most, row| most.max(row.pull.abs()));
@@ -246,7 +254,7 @@ fn a_contact_gives_way_by_its_kind() {
         scene.goals.last_mut().expect("the hands").kind = kind;
         let mut work = after(&scene, 200);
         go_on(&mut work, 100);
-        work.rows.write(&work.figures, &mut work.limits, &mut work.matrix.spreads);
+        work.list();
         let goals = work.rows.of_goals();
         let rows = work.rows.list[goals - 5..goals].split_at(3);
         for (rows, wanted) in [(rows.0, share), (rows.1, 1e-3)] {
@@ -348,6 +356,7 @@ fn a_step_is_taken_by_how_it_agrees_with_the_last() {
     let long = 2.0 * f64::from(STEP_MOVE) / work.length((STEP_MOVE / STEP_TURN).into());
     work.step = scaled(long);
     let taken = work.take_step(1.0);
+    work.last = work.step.clone();
     assert!((taken - 0.5).abs() < 1e-6, "{taken}");
     work.step = scaled(-long);
     let back = work.relaxation(taken);
@@ -368,7 +377,8 @@ fn a_pose_stands_still_when_little_way_is_left() {
 /// Where a case settles is where it ends, to the way that may be left.
 #[test]
 fn a_settled_pose_goes_no_farther() {
-    for (case, scene) in cases_and_more() {
+    let alone = cases_and_more().into_iter().map(|(case, scene)| (case, Scene { keep_out: false, ..scene }));
+    for (case, scene) in alone.chain(cases_and_more()) {
         let mut work = Work::<f64>::new(Room::EIGHT);
         assert!(scene.problem(200, |problem| work.solve(problem)).unwrap().settled, "{case}");
         let settled: Vec<_> = work.figures.iter().map(Figure::frames).collect();
@@ -376,7 +386,11 @@ fn a_settled_pose_goes_no_farther() {
         assert!(last < 1e-7, "{case}: still going by {last} m");
         for (pose, figure) in settled.iter().zip(&work.figures) {
             let off = apart(pose, &figure.frames());
-            assert!(off < 1.5 * SETTLED_WAY, "{case}: {off} m on");
+            // One arm on the round of another is in balance as a ball on a ball is: seven who hold one end so, and after
+            // some 20 iterations more an arm rolls off.
+            let rolls_off = scene.keep_out && case == "seven hold one";
+            let most = if rolls_off { 0.02 } else { 1.5 * SETTLED_WAY };
+            assert!(off < most, "{case}: {off} m on");
         }
     }
 }

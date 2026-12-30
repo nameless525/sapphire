@@ -294,6 +294,7 @@ pub struct Scene {
     pub targets: Vec<Pose>,
     pub free: Vec<Free>,
     pub goals: Vec<Goal>,
+    pub keep_out: bool,
 }
 
 impl Scene {
@@ -302,7 +303,8 @@ impl Scene {
         let pose = standing(1.0);
         let targets: Vec<Pose> = places.iter().map(|&(x, z, yaw)| moved(&pose, x, z, yaw)).collect();
         let free = vec![Free::ALL; targets.len()];
-        let mut scene = Self { body: person(1.0), scale: 1.0, targets, free, goals: Vec::new() };
+        let mut scene =
+            Self { body: person(1.0), scale: 1.0, targets, free, goals: Vec::new(), keep_out: true };
         for member in 0..places.len() {
             scene.plant(member, [0.0; 2]);
         }
@@ -340,7 +342,7 @@ impl Scene {
         let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free))
             .map(|(target, &free)| Member { body: &self.body, target, free })
             .collect();
-        with(&Problem { members: &members, goals: &self.goals, iterations })
+        with(&Problem { members: &members, goals: &self.goals, keep_out: self.keep_out, iterations })
     }
 }
 

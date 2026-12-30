@@ -32,11 +32,14 @@ pub(crate) struct Capsule<R> {
     /// Its radius at the first end, and how much more it is at the other.
     pub radius: R,
     pub taper: R,
-    /// One over the square of the line's length.
+    /// The line's length squared, and one over it.
+    squared: R,
     inverse: R,
     /// How far toward the thick end the nearest ball is from the foot of the way there, for each metre of that way, as
     /// a share of the line.
     slant: R,
+    /// How deep its flesh gives.
+    pub gives: R,
 }
 
 impl<R: Real> Capsule<R> {
@@ -50,12 +53,43 @@ impl<R: Real> Capsule<R> {
         let (inverse, taper) = (R::ONE / squared, other - radius);
         // Where one end's ball holds the other's, that ball is all there is, and this sends every place to it.
         let straight = (R::ONE - taper * taper * inverse).max(R::of(1e-6)).sqrt();
-        Self { from, along, radius, taper, inverse, slant: taper * inverse / straight }
+        Self {
+            from,
+            along,
+            radius,
+            taper,
+            squared,
+            inverse,
+            slant: taper * inverse / straight,
+            gives: R::ZERO,
+        }
     }
 
     /// A body's, by [`ProxyId`].
     pub fn all(body: &Body) -> [Self; CAPSULES] {
-        std::array::from_fn(|c| Self::new(body.proxy(ProxyId::ALL[c])))
+        let mut capsules = std::array::from_fn(|c| Self::new(body.proxy(ProxyId::ALL[c])));
+        // The cook gives a capsule one region over all of it, or none.
+        for region in body.soft() {
+            let gives = &mut capsules[region.proxy.index()].gives;
+            *gives = gives.max(R::of(region.compression_m));
+        }
+        capsules
+    }
+
+    /// It, ending `share` of the way along.
+    pub fn up_to(&self, share: R) -> Self {
+        let whole = Self::between(self.from, self.along.times(share), self.radius, self.thick(share));
+        Self { gives: self.gives, ..whole }
+    }
+
+    pub fn squared(&self) -> R {
+        self.squared
+    }
+
+    /// A ball that holds all of it, in the space that its line is told in: its middle and its radius.
+    pub fn ball_round(&self, line: &Line<R>) -> (Vector<R>, R) {
+        let half = R::of(0.5);
+        (line.at(half), self.squared.sqrt() * half + self.radius.max(self.radius + self.taper))
     }
 
     /// How thick it is `share` of the way along.
@@ -89,8 +123,17 @@ pub(crate) struct Line<R> {
 impl<R: Real> Line<R> {
     /// Where the pose has capsule `c` of `figure`, in the group's frame.
     pub fn of(figure: &Figure<R>, c: usize) -> Self {
-        let (capsule, s) = (&figure.capsules[c], RIDDEN[c]);
+        Self::placed(&figure.capsules[c], figure, RIDDEN[c])
+    }
+
+    /// Where the pose has `capsule`, which rides segment `s` of `figure`.
+    pub fn placed(capsule: &Capsule<R>, figure: &Figure<R>, s: usize) -> Self {
         Self { from: figure.point(s, capsule.from), along: figure.axes[s].out(capsule.along) }
+    }
+
+    /// The place `share` of the way along it.
+    pub fn at(&self, share: R) -> Vector<R> {
+        self.from + self.along.times(share)
     }
 
     /// The capsule's own line, in its own space.
@@ -110,6 +153,132 @@ pub(crate) struct Nearest<R> {
     /// How far off the capsule the point is, below zero inside.
     pub gap: R,
 }
+
+/// The capsule of `segment` whose surface is nearest `point`, which is in the segment's own space. That is the one that an
+/// anchor lies on, where a segment has two. None for a segment without.
+pub(crate) fn touched<R: Real>(
+    capsules: &[Capsule<R>; CAPSULES],
+    segment: usize,
+    point: Vector<R>,
+) -> Option<(usize, Nearest<R>)> {
+    let own = (0..CAPSULES).filter(|&c| RIDDEN[c] == segment);
+    let all = own.map(|c| (c, capsules[c].nearest(&Line::own(&capsules[c]), point)));
+    all.reduce(|a, b| if b.1.gap.abs() < a.1.gap.abs() { b } else { a })
+}
+
+/// How two capsules lie to each other.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Between<'a, R> {
+    capsules: [&'a Capsule<R>; 2],
+    lines: [&'a Line<R>; 2],
+    /// With r the way from the second line's beginning to the first's, and a and b the two lines: a·b, a·r, b·r, r·r.
+    ab: R,
+    ar: R,
+    br: R,
+    rr: R,
+}
+
+/// One of the balls of each of two capsules.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Balls<R> {
+    /// Where along each line they are.
+    pub shares: [R; 2],
+    /// Their middles.
+    pub at: [Vector<R>; 2],
+    /// The way from the second to the first.
+    pub apart: Vector<R>,
+    /// How far they are off each other, below zero where they overlap.
+    pub gap: R,
+}
+
+impl<'a, R: Real> Between<'a, R> {
+    pub fn new(capsules: [&'a Capsule<R>; 2], lines: [&'a Line<R>; 2]) -> Self {
+        let [a, b] = [lines[0].along, lines[1].along];
+        let r = lines[0].from - lines[1].from;
+        Self { capsules, lines, ab: a.dot(b), ar: a.dot(r), br: b.dot(r), rr: r.squared() }
+    }
+
+    /// The two balls at those shares.
+    pub fn balls(&self, shares: [R; 2]) -> Balls<R> {
+        let at = [self.lines[0].at(shares[0]), self.lines[1].at(shares[1])];
+        let way = at[0] - at[1];
+        let far = way.length().max(R::of(NOWHERE));
+        let thick = self.capsules[0].thick(shares[0]) + self.capsules[1].thick(shares[1]);
+        Balls { shares, at, apart: way.times(R::ONE / far), gap: far - thick }
+    }
+
+    /// The two that are nearest.
+    ///
+    /// How far two balls are off each other is a bowl over their two shares. Where its lowest place lies between the
+    /// ends, the way between the two leans off square to each line by that capsule's taper. That gives both shares by
+    /// how far the balls are apart, and that in turn. Otherwise it's at an end that the lowest place is beyond.
+    pub fn nearest(&self) -> Balls<R> {
+        let Self { capsules: [a, b], ab, ar, br, rr, .. } = *self;
+        let whole = a.squared * b.squared;
+        let cross = whole - ab * ab;
+        let mut beyond = [true; 4];
+        if cross > whole * R::of(PARALLEL) {
+            let by = R::ONE / cross;
+            let two = R::of(2.0);
+            let (p, q) = (a.taper, b.taper);
+            let lean = (p * p * b.squared + two * p * q * ab + q * q * a.squared) * by;
+            if lean < R::of(0.99) {
+                let square = rr - (ar * ar * b.squared - two * ar * br * ab + br * br * a.squared) * by;
+                let apart = (square.max(R::ZERO) / (R::ONE - lean)).sqrt();
+                let (x, y) = (ar - apart * p, br + apart * q);
+                let shares = [(ab * y - b.squared * x) * by, (a.squared * y - ab * x) * by];
+                beyond = [shares[0] < R::ZERO, shares[0] > R::ONE, shares[1] < R::ZERO, shares[1] > R::ONE];
+                if beyond == [false; 4] {
+                    return self.balls(shares);
+                }
+            }
+        }
+        let ends = [R::ZERO, R::ONE].map(|end| [self.across(0, end), self.across(1, end)]);
+        let [[a0, b0], [a1, b1]] = ends;
+        let mut nearest: Option<Balls<R>> = None;
+        for (shares, _) in [a0, a1, b0, b1].into_iter().zip(beyond).filter(|(_, beyond)| *beyond) {
+            let balls = self.balls(shares);
+            if nearest.is_none_or(|nearest| balls.gap < nearest.gap) {
+                nearest = Some(balls);
+            }
+        }
+        nearest.unwrap_or_else(|| self.balls([R::ZERO; 2]))
+    }
+
+    /// The ball at `share` of capsule `one`, and the other's nearest to it.
+    fn across(&self, one: usize, share: R) -> [R; 2] {
+        let Self { capsules, ab, ar, br, rr, .. } = *self;
+        let two = R::of(2.0);
+        let (own, other, along, by) =
+            if one == 0 { (capsules[0], capsules[1], ar, br) } else { (capsules[1], capsules[0], -br, -ar) };
+        let foot = (by + share * ab) * other.inverse;
+        let square = rr + share * (two * along + share * own.squared) - foot * foot * other.squared;
+        let found = other.ball(foot, square.max(R::ZERO).sqrt());
+        if one == 0 { [share, found] } else { [found, share] }
+    }
+
+    /// The balls at both ends of the stretch that the two lie side by side for.
+    pub fn stretch(&self) -> [Balls<R>; 2] {
+        let [a, b] = self.capsules;
+        [R::ZERO, self.ab].map(|end| {
+            let share = within((end - self.ar) * a.inverse);
+            // The way from the second line's beginning, along it.
+            let other = within((self.br + self.ab * share) * b.inverse);
+            self.balls([share, other])
+        })
+    }
+
+    /// How far apart two places on the first line are.
+    pub fn along(&self, from: R, to: R) -> R {
+        ((from - to) * (from - to) * self.capsules[0].squared).sqrt()
+    }
+}
+
+/// How near parallel two lines are when their nearest places are sought at the ends alone: the sine of the angle between
+/// them, squared.
+const PARALLEL: f32 = 1e-5;
+/// Two balls' middles nearer than this have no way between them, in metres.
+const NOWHERE: f32 = 1e-6;
 
 /// The shortest middle line there is, in metres. A shorter one is a ball.
 const SHORTEST: f32 = 3e-5;
@@ -162,5 +331,48 @@ mod tests {
             assert!((off(nearest.share) - nearest.gap).abs() < 1e-12);
         }
         assert!(on_the_side > 500 && one_ball > 100, "{on_the_side} and {one_ball}");
+    }
+
+    /// The least that two capsules' balls are off each other, by a search.
+    fn least_between(x: &Capsule<f64>, y: &Capsule<f64>) -> f64 {
+        least(|s| {
+            let at = x.from + x.along.times(s);
+            least(|t| (at - y.from - y.along.times(t)).length() - y.thick(t)) - x.thick(s)
+        })
+    }
+
+    #[test]
+    fn the_nearest_balls_of_two_are_the_nearest() {
+        let mut dice = Dice(5);
+        let mut between = 0;
+        for k in 0..2000 {
+            let (x, mut y) = (any(&mut dice), any(&mut dice));
+            if k % 4 == 0 {
+                // Side by side, or all but.
+                let askew = [0.0, 1e-3, 1e-2][k / 4 % 3];
+                let along = x.along.times(0.8) + Vector::of(dice.vector()).times(askew * 0.1);
+                y = Capsule::between(x.from + Vector::of(dice.vector() * 0.2), along, y.radius, y.thick(1.0));
+            } else {
+                y.from = x.from + Vector::of(dice.vector() * 0.15);
+            }
+            let nearest = Between::new([&x, &y], [&Line::own(&x), &Line::own(&y)]).nearest();
+            let wanted = least_between(&x, &y);
+            // Of two that cross each other the balls have one middle, and no search finds how deep that is.
+            if wanted < -(x.radius.min(x.thick(1.0)) + y.radius.min(y.thick(1.0))) + 1e-3 {
+                continue;
+            }
+            assert!((nearest.gap - wanted).abs() < 2e-6, "{k}: {nearest:?}, not {wanted}: {x:?}, {y:?}");
+            between += usize::from(nearest.shares.iter().all(|share| *share > 0.0 && *share < 1.0));
+
+            // The same in the number that a game uses.
+            let single = |c: &Capsule<f64>| {
+                let [from, along] = [c.from, c.along].map(|v| Vector::of(v.get()));
+                Capsule::<f32>::between(from, along, c.radius.get(), c.thick(1.0).get())
+            };
+            let (x, y) = (single(&x), single(&y));
+            let near = Between::new([&x, &y], [&Line::own(&x), &Line::own(&y)]).nearest().gap;
+            assert!((f64::from(near) - wanted).abs() < 5e-5, "{k}: {near}, not {wanted}, in single numbers");
+        }
+        assert!(between > 50, "{between} between their ends");
     }
 }

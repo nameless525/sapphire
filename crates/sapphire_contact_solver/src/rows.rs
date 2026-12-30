@@ -4,24 +4,26 @@
 //! limit's row turns its own joint and moves nothing above it. Nobody writes down how a row depends on every joint: the
 //! [matrix](crate::matrix) gets that from the wrenches.
 //!
-//! **To add a kind of row** (keep-outs come next): give it a [`Push`], its error and its softness, and add it in
+//! **To add a kind of row:** give it a [`Push`], its error and its softness, say [`Why`] it's there, and add it in
 //! [`Rows::write`]. The matrix, the pressed set and the exit take it as it is.
 
 use std::ops::Range;
 
 use sapphire_contact::ContactFlags;
 
+use crate::capsule::RIDDEN;
 use crate::figure::{Figure, PATH, SEGMENTS};
 use crate::limits::{LimitRow, Limits, SIDES};
 use crate::maths::{Motion, Vector, Wrench};
+use crate::pairs::{self, Name, Near, Pairs};
 use crate::problem::{Goal, Site};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
 use crate::slide::{Slides, Stand};
 use crate::spread::{Spread, spread};
 use crate::tuning::{
-    FACING_ARM, FACING_PULL, FACING_SOFTNESS, HALF_TURN, Hold, LEAST_GIVE, LEAST_STIFFNESS, LIMIT_SOFTNESS,
-    ROOT_LEAN, ROOT_NEAR, ROOT_REACH, SETTLED_GAP, SETTLED_TURN, hold,
+    FACING_ARM, FACING_PULL, FACING_SOFTNESS, HALF_TURN, Hold, KEEP_SOFTNESS, LEAST_GIVE, LEAST_STIFFNESS,
+    LIMIT_SOFTNESS, ROOT_LEAN, ROOT_NEAR, ROOT_REACH, SETTLED_GAP, SETTLED_TURN, hold,
 };
 
 /// The most members in a problem.
@@ -73,14 +75,6 @@ impl<R: Real> Push<R> {
             Self::Joints { on, .. } => touch(on.member()),
         }
     }
-
-    /// Whether it's on `member`.
-    fn is_on(&self, member: usize) -> bool {
-        match self {
-            Self::Ends(ends) => ends.iter().flatten().any(|end| end.on.member() == member),
-            Self::Joints { on, .. } => on.member() == member,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +85,14 @@ pub(crate) struct End<R> {
     /// Where the force is, from the pelvis. None for a torque, or a force on the pelvis itself: neither swings anything
     /// round as a joint turns.
     pub from: Option<Vector<R>>,
+}
+
+impl<R: Real> End<R> {
+    /// What `force` at `point` of the group does to a segment of `figure`.
+    fn pushed(on: On, figure: &Figure<R>, point: Vector<R>, force: Vector<R>) -> Self {
+        let from = point - figure.at[0];
+        Self { on, wrench: Wrench { force, torque: from.cross(force) }, from: Some(from) }
+    }
 }
 
 /// What a row does at one joint.
@@ -125,14 +127,6 @@ pub(crate) enum Unit {
     Radians,
 }
 
-/// Where in the matrix a row goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Block {
-    /// It's one leg's alone, and is folded into its member first.
-    Leg(u8),
-    Rest,
-}
-
 /// What a row is there for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Why {
@@ -141,13 +135,19 @@ pub(crate) enum Why {
     /// its room.
     Round,
     Limit,
+    /// Two capsules keep off each other, there at that one of the pair's places.
+    Pair {
+        pair: [Name; 2],
+        place: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Row<R> {
     pub push: Push<R>,
     pub why: Why,
-    pub block: Block,
+    /// The leg that it's on, if that's all it is on.
+    leg: Option<u8>,
     pub unit: Unit,
     /// Whether it only pushes: its number may be above zero, and then it does nothing.
     pub only_pushes: bool,
@@ -163,13 +163,15 @@ pub(crate) struct Row<R> {
     under_way: Option<u16>,
     /// Whether it's in force.
     pub on: bool,
+    /// Whether there was no room in the matrix to have it in force.
+    pub waits: bool,
 }
 
 impl<R: Real> Row<R> {
     const EMPTY: Self = Self {
         push: Push::Ends([None; 2]),
         why: Why::Goal,
-        block: Block::Rest,
+        leg: None,
         unit: Unit::Metres,
         only_pushes: false,
         error: R::ZERO,
@@ -178,18 +180,48 @@ impl<R: Real> Row<R> {
         loose: R::ZERO,
         under_way: None,
         on: false,
+        waits: false,
     };
 
     /// What only pushes, once it has no `room` left.
+    /// Its softness is still a share of what its push meets.
     fn limit(push: Push<R>, unit: Unit, room: R, pull: R) -> Self {
-        let on = pull > R::ZERO;
-        Self { push, why: Why::Limit, unit, only_pushes: true, error: room, pull, on, ..Self::EMPTY }
+        let (on, softness) = (pull > R::ZERO, R::of(LIMIT_SOFTNESS));
+        Self {
+            push,
+            why: Why::Limit,
+            softness,
+            unit,
+            only_pushes: true,
+            error: room,
+            pull,
+            on,
+            ..Self::EMPTY
+        }
     }
 
-    /// It, as soft as a limit is against what its push meets.
-    fn soft(mut self, free: &[[Spread<R>; SEGMENTS]]) -> Self {
-        self.softness = self.push.give(free) * R::of(LIMIT_SOFTNESS);
-        self
+    /// What keeps two capsules off each other at one place.
+    fn pair(near: &Near<R>, figures: &[Figure<R>], pull: R) -> Self {
+        let Near { pair, place, balls, room, joined } = near;
+        let end = |k: usize, force: Vector<R>| {
+            let (member, c) = pairs::whose(pair[k]);
+            let by = figures[member].moved_by(RIDDEN[c])?;
+            Some(End::pushed(On::new(member, by), &figures[member], balls.at[k], force))
+        };
+        let push = Push::Ends([end(0, balls.apart), end(1, -balls.apart)]);
+        // As firm as a contact doesn't join them.
+        let share = R::of(KEEP_SOFTNESS) + *joined / (R::ONE - *joined);
+        let why = Why::Pair { pair: *pair, place: *place };
+        Self { why, softness: share, ..Self::limit(push, Unit::Metres, *room, pull) }
+    }
+
+    /// The one member whose it is.
+    fn member(&self) -> Option<usize> {
+        match self.push {
+            Push::Ends([Some(a), Some(b)]) => (a.on.member() == b.on.member()).then(|| a.on.member()),
+            Push::Ends([a, b]) => a.or(b).map(|end| end.on.member()),
+            Push::Joints { on, .. } => Some(on.member()),
+        }
     }
 
     /// Whose root it holds, if it's the limit of a root's reach (in metres) or of its lean (in radians).
@@ -261,8 +293,7 @@ impl<R: Real> Spot<R> {
     /// What `force` at `point` of the group does to it, and `torque` besides.
     fn pushed(&self, figures: &[Figure<R>], point: Vector<R>, force: Vector<R>) -> Option<End<R>> {
         let on = self.mover?;
-        let from = point - figures[on.member()].at[0];
-        Some(End { on, wrench: Wrench { force, torque: from.cross(force) }, from: Some(from) })
+        Some(End::pushed(on, &figures[on.member()], point, force))
     }
 
     /// What `torque` does to it, on top of a push.
@@ -582,15 +613,9 @@ impl<R: Real> Aim<R> {
     }
 }
 
-/// The leg that a row on that segment is folded with. `joined` has the legs that aren't folded.
-fn folded_leg(joined: &[u8; MEMBERS], on: On) -> Option<u8> {
-    leg_of(on.segment()).filter(|leg| joined[on.member()] >> leg & 1 == 0)
-}
-
-/// Which of these limits has the most room left, and how much.
-fn farthest<R: Real>(limits: &[Row<R>]) -> Option<(usize, R)> {
-    let rooms = limits.iter().map(|row| row.error).enumerate();
-    rooms.reduce(|most, row| if row.1 > most.1 { row } else { most })
+/// Which of these rows has the most room left, and how much, by its place among them.
+fn farthest<R: Real>(rows: impl Iterator<Item = (usize, R)>) -> Option<(usize, R)> {
+    rows.reduce(|most, row| if row.1 > most.1 { row } else { most })
 }
 
 /// How far `rows` are off, all together.
@@ -605,11 +630,16 @@ fn leg_of(segment: usize) -> Option<u8> {
     segment.checked_sub(FIRST_THIGH).map(|past| (past % LEGS) as u8)
 }
 
+/// A number for each place of each pair, to find it by.
+fn order(pair: [Name; 2], place: u8) -> u32 {
+    u32::from_be_bytes([0, pair[0], pair[1], place])
+}
+
 pub(crate) const LEGS: usize = 2;
 const FIRST_THIGH: usize = sapphire_body::SegmentId::LeftThigh.index();
 
 /// Every row of a solve, in the order they are solved in: goals by member and then key, those between members last,
-/// and after them each member's limits.
+/// and after them each member's limits and what keeps its own capsules apart, and what keeps two members apart.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Rows<R> {
     pub aims: Vec<Aim<R>>,
@@ -618,11 +648,15 @@ pub(crate) struct Rows<R> {
     own: [Range<usize>; MEMBERS],
     shared: Range<usize>,
     limits: [Range<usize>; MEMBERS],
+    apart: Range<usize>,
     /// What each limit pulled with in the last step, by joint and side. The root's reach and lean are the pelvis's.
     held: Vec<[[R; SIDES]; SEGMENTS]>,
-    /// The legs of each member that something besides their own planted places holds: a bit a leg.
+    /// The same of each pair that pushed, by [`order`] and in it.
+    pushed: Vec<(u32, R)>,
+    /// The legs of each member that something in force besides their own planted places and limits holds: a bit a leg.
     joined: [u8; MEMBERS],
-    /// Which segments carry a row, with all above them: a bit each.
+    /// Which segments carry a goal's row, with all above them: a bit each. And which carry any.
+    asked: [u32; MEMBERS],
     pub carrying: [u32; MEMBERS],
     /// The most rows in the list, and the most numbers they may take in the matrix.
     most: [usize; 2],
@@ -634,6 +668,7 @@ impl<R: Real> Rows<R> {
             aims: Vec::with_capacity(room.goals),
             list: Vec::with_capacity(room.rows),
             held: Vec::with_capacity(room.members),
+            pushed: Vec::with_capacity(room.rows),
             most: [room.rows, room.numbers],
             ..Self::default()
         }
@@ -650,9 +685,9 @@ impl<R: Real> Rows<R> {
         self.aims.sort_unstable_by_key(|aim| (member_of(aim), goals[aim.goal].key));
 
         self.list.clear();
-        self.joined = [0; MEMBERS];
-        self.carrying = [0; MEMBERS];
-        let (own, shared, joined) = (&mut self.own, &mut self.shared, &mut self.joined);
+        self.pushed.clear();
+        self.asked = [0; MEMBERS];
+        let (own, shared) = (&mut self.own, &mut self.shared);
         (*own, *shared) = (std::array::from_fn(|_| 0..0), 0..0);
         let mut next = 0;
         for aim in &mut self.aims {
@@ -670,18 +705,14 @@ impl<R: Real> Rows<R> {
             let member = member_of(aim);
             let range = own.get_mut(member).unwrap_or(shared);
             *range = if range.start == range.end { aim.all_rows() } else { range.start..next };
-            let movers = aim.movers();
-            let alone = movers.iter().flatten().count() == 1;
-            for on in movers.into_iter().flatten() {
-                self.carrying[on.member()] |= PATH[on.segment()];
-                if let (Some(leg), false) = (leg_of(on.segment()), alone) {
-                    joined[on.member()] |= 1 << leg;
-                }
+            for on in aim.movers().into_iter().flatten() {
+                self.asked[on.member()] |= PATH[on.segment()];
             }
         }
+        self.carrying = self.asked;
         self.held.clear();
         self.held.resize(figures.len(), [[R::ZERO; SIDES]; SEGMENTS]);
-        self.limits = std::array::from_fn(|_| next..next);
+        (self.limits, self.apart) = (std::array::from_fn(|_| next..next), next..next);
         if next > self.most[0] {
             return Err(Unsolved::NoRoom);
         }
@@ -689,39 +720,76 @@ impl<R: Real> Rows<R> {
         for (at, aim) in self.aims.iter().enumerate() {
             let movers = aim.movers();
             let under_way = (aim.weight < R::ONE).then_some(at as u16);
-            let block = match movers {
-                [Some(on), None] | [None, Some(on)] => {
-                    folded_leg(&self.joined, on).map_or(Block::Rest, Block::Leg)
-                }
-                _ => Block::Rest,
+            let leg = match movers {
+                [Some(on), None] | [None, Some(on)] => leg_of(on.segment()),
+                _ => None,
             };
             // Whose they are is enough to count by. What they push comes with the pose.
             let push =
                 Push::Ends(movers.map(|on| Some(End { on: on?, wrench: Wrench::default(), from: None })));
             let (rows, round) = self.list[aim.all_rows()].split_at_mut(aim.rows.len());
             for row in &mut *rows {
-                (row.push, row.block, row.under_way) = (push, block, under_way);
+                (row.push, row.leg, row.under_way) = (push, leg, under_way);
             }
             if aim.slides.is_some() {
                 rows[1].only_pushes = true;
             }
             for row in round {
-                (row.push, row.block, row.why) = (push, block, Why::Round);
+                (row.push, row.leg, row.why) = (push, leg, Why::Round);
             }
         }
-        if self.numbers() > self.most[1] { Err(Unsolved::NoRoom) } else { Ok(()) }
+        // All of them at once has to fit. What a pose adds waits if it doesn't.
+        self.list.iter_mut().for_each(|row| row.on = true);
+        self.find_joined_legs();
+        let fits = self.numbers() <= self.most[1];
+        self.list.iter_mut().for_each(|row| row.on = false);
+        if fits { Ok(()) } else { Err(Unsolved::NoRoom) }
     }
 
-    /// How many numbers the matrix holds with every row in force.
+    /// Finds the legs that can't be folded into their member, by the rows in force: something else holds them too.
+    fn find_joined_legs(&mut self) {
+        self.joined = [0; MEMBERS];
+        for (at, row) in self.list.iter().enumerate().filter(|(_, row)| row.on) {
+            let Push::Ends(ends) = &row.push else { continue };
+            if row.leg.is_some() && !self.apart.contains(&at) {
+                continue;
+            }
+            for end in ends.iter().flatten() {
+                if let Some(leg) = leg_of(end.on.segment()) {
+                    self.joined[end.on.member()] |= 1 << leg;
+                }
+            }
+        }
+    }
+
+    /// Makes ready for a matrix of the rows in force. Where there are more numbers than room, those that only push and
+    /// have the most room left wait.
+    pub fn make_fit(&mut self) {
+        self.find_joined_legs();
+        while self.numbers() > self.most[1] {
+            let rows = self.list.iter().enumerate();
+            let may_wait = rows.filter(|(_, row)| row.on && matches!(row.why, Why::Limit | Why::Pair { .. }));
+            let Some((at, _)) = farthest(may_wait.map(|(at, row)| (at, row.error))) else { break };
+            (self.list[at].on, self.list[at].waits) = (false, true);
+            self.find_joined_legs();
+        }
+    }
+
+    /// How many rows wait for room in the matrix.
+    pub fn waiting(&self) -> usize {
+        self.list.iter().filter(|row| row.waits).count()
+    }
+
+    /// How many numbers the matrix holds with the rows in force.
     fn numbers(&self) -> usize {
         // Along a line, one for each line before it from the first that has to do with it.
         let mut numbers = 0;
         for (m, leg) in (0..self.held.len()).flat_map(|m| (0..LEGS).map(move |leg| (m, leg))) {
-            let lines = self.in_leg(m, leg).count();
+            let lines = self.in_leg(m, leg).filter(|&row| self.list[row].on).count();
             numbers += lines * lines.saturating_sub(1) / 2;
         }
         let mut touched = [usize::MAX; MEMBERS];
-        for (line, row) in self.rest().enumerate() {
+        for (line, row) in self.rest().filter(|&row| self.list[row].on).enumerate() {
             numbers += line - self.list[row].push.first_line(line, &mut touched);
         }
         numbers
@@ -749,36 +817,28 @@ impl<R: Real> Rows<R> {
     }
 
     /// Lists every row as `figures` stand, with the last step's pulls and how soft each is. `free` becomes what a pull
-    /// at each segment meets. Gives how many limits there was no room for.
+    /// at each segment meets. Gives how many there was no room for.
     pub fn write(
         &mut self,
         figures: &[Figure<R>],
         limits: &mut [Limits<R>],
+        pairs: &mut Pairs<R>,
         free: &mut [[Spread<R>; SEGMENTS]],
     ) -> usize {
-        for (m, figure) in figures.iter().enumerate() {
-            spread(figure, &figure.eases, self.carrying[m] | 1, &mut free[m]);
-        }
         self.keep_pulls();
         let of_goals = self.of_goals();
         self.list.truncate(of_goals);
-        for aim in self.aims.iter_mut().filter(|aim| !aim.rows.is_empty()) {
+        self.apart = of_goals..of_goals;
+        self.limits = std::array::from_fn(|_| of_goals..of_goals);
+        for aim in self.aims.iter().filter(|aim| !aim.rows.is_empty()) {
             aim.write(figures, &mut self.list);
-            aim.soften(free, &mut self.list);
         }
+        pairs.begin(figures);
         let mut left_out = 0;
         for (m, figure) in figures.iter().enumerate() {
-            let (list, most, held, joined) = (&mut self.list, self.most[0], &self.held[m], &self.joined);
-            let mut add = |row: Row<R>| {
-                if list.len() == most {
-                    left_out += 1;
-                    match farthest(&list[of_goals..]) {
-                        Some((at, room)) if row.error < room => list.remove(of_goals + at),
-                        _ => return,
-                    };
-                }
-                list.push(row);
-            };
+            self.limits[m] = self.list.len()..self.list.len();
+            let mut add = |rows: &mut Self, row: Row<R>| left_out += usize::from(!rows.add(row, Some(m)));
+            let held = self.held[m];
             let pelvis = |force, torque| {
                 let wrench = Wrench { force, torque };
                 Push::Ends([Some(End { on: On::new(m, 0), wrench, from: None }), None])
@@ -788,48 +848,128 @@ impl<R: Real> Rows<R> {
                 let far = moved.length();
                 if far > R::of(ROOT_REACH * ROOT_NEAR) {
                     let back = pelvis(moved.times(-R::ONE / far), Vector::default());
-                    add(Row::limit(back, Unit::Metres, R::of(ROOT_REACH) - far, held[0][0]).soft(free));
+                    add(self, Row::limit(back, Unit::Metres, R::of(ROOT_REACH) - far, held[0][0]));
                 }
             }
             if figure.turning & 1 != 0 {
                 let (lean, axis) = figure.lean();
                 if lean > R::of(ROOT_LEAN * ROOT_NEAR) {
                     let back = pelvis(Vector::default(), -axis);
-                    add(Row::limit(back, Unit::Radians, R::of(ROOT_LEAN) - lean, held[0][1]).soft(free));
+                    add(self, Row::limit(back, Unit::Radians, R::of(ROOT_LEAN) - lean, held[0][1]));
                 }
             }
             limits[m].rows(figure, |limit| {
                 let LimitRow { segment, side, room, parts } = limit;
-                let on = On::new(m, segment);
-                let push = Push::Joints { on, side: side as u8, parts };
+                let push = Push::Joints { on: On::new(m, segment), side: side as u8, parts };
                 let mut row = Row::limit(push, Unit::Radians, room, held[segment][side]);
-                row.softness = R::of(LIMIT_SOFTNESS)
-                    * parts.iter().flatten().fold(R::ZERO, |give, part| {
-                        give + figure.eases.turns[part.segment()] * part.slope.squared()
-                    });
-                if let Some(leg) = folded_leg(joined, on) {
-                    row.block = Block::Leg(leg);
-                }
-                add(row);
+                row.leg = leg_of(segment);
+                add(self, row);
+            });
+            pairs.near(Some(m), figures, |near| {
+                let row = Row::pair(&near, figures, self.last_push(&near));
+                add(self, row);
             });
         }
-        self.find_limits(of_goals);
-        while self.numbers() > self.most[1] {
-            let Some((at, _)) = farthest(&self.list[of_goals..]) else { break };
-            self.list.remove(of_goals + at);
-            self.find_limits(of_goals);
-            left_out += 1;
+        self.apart = self.list.len()..self.list.len();
+        pairs.near(None, figures, |near| {
+            let row = Row::pair(&near, figures, self.last_push(&near));
+            left_out += usize::from(!self.add(row, None));
+        });
+        self.carry(of_goals);
+        for (m, figure) in figures.iter().enumerate() {
+            spread(figure, &figure.eases, self.carrying[m] | 1, &mut free[m]);
         }
+        for aim in self.aims.iter_mut().filter(|aim| !aim.rows.is_empty()) {
+            aim.soften(free, &mut self.list);
+        }
+        self.soften(of_goals, figures, free);
         left_out
     }
 
-    /// Finds each member's limits in the list, which has them by member from `first` on.
-    fn find_limits(&mut self, first: usize) {
-        let mut next = first;
-        for (m, limits) in self.limits.iter_mut().enumerate() {
-            let count = self.list[next..].iter().take_while(|row| row.push.is_on(m)).count();
-            *limits = next..next + count;
-            next += count;
+    /// Adds the pairs that a step would take through each other, which had no row. Gives how many, and how many more there
+    /// was no room for.
+    pub fn add_crossed(
+        &mut self,
+        figures: &[Figure<R>],
+        pairs: &mut Pairs<R>,
+        free: &mut [[Spread<R>; SEGMENTS]],
+    ) -> [usize; 2] {
+        let (listed, mut left_out) = (self.list.len(), 0);
+        pairs.crossed(figures, |near| {
+            let has_it = |row: &Row<R>| matches!(row.why, Why::Pair { pair, .. } if pair == near.pair);
+            if !self.list.iter().any(has_it) {
+                if self.list.len() == self.most[0] {
+                    left_out += 1;
+                } else {
+                    self.list.push(Row::pair(&near, figures, R::ZERO));
+                    self.apart.end += 1;
+                }
+            }
+        });
+        if self.list.len() > listed {
+            self.carry(listed);
+            for (m, figure) in figures.iter().enumerate() {
+                spread(figure, &figure.eases, self.carrying[m] | 1, &mut free[m]);
+            }
+            self.soften(listed, figures, free);
+        }
+        [self.list.len() - listed, left_out]
+    }
+
+    /// Adds a row of `member`'s, or of two. With no room, the one with the most room left is left out: false.
+    fn add(&mut self, row: Row<R>, member: Option<usize>) -> bool {
+        let fits = self.list.len() < self.most[0];
+        if !fits {
+            let of_goals = self.of_goals();
+            let others = self.list.iter().enumerate().skip(of_goals).map(|(at, row)| (at, row.error));
+            match farthest(others) {
+                Some((at, room)) if row.error < room => {
+                    self.list.remove(at);
+                    for range in self.limits.iter_mut().chain([&mut self.apart]) {
+                        range.start -= usize::from(range.start > at);
+                        range.end -= usize::from(range.end > at);
+                    }
+                }
+                _ => return false,
+            }
+        }
+        self.list.push(row);
+        let range = member.map_or(&mut self.apart, |m| &mut self.limits[m]);
+        range.end += 1;
+        fits
+    }
+
+    /// Notes which segments carry the rows from `first` on, besides those before them.
+    fn carry(&mut self, first: usize) {
+        if first == self.of_goals() {
+            self.carrying = self.asked;
+        }
+        for row in &self.list[first..] {
+            if let Push::Ends(ends) = &row.push {
+                for end in ends.iter().flatten() {
+                    self.carrying[end.on.member()] |= PATH[end.on.segment()];
+                }
+            }
+        }
+    }
+
+    /// Sets how soft the rows from `first` on are, by what their pushes meet: limits and pairs.
+    fn soften(&mut self, first: usize, figures: &[Figure<R>], free: &[[Spread<R>; SEGMENTS]]) {
+        for row in &mut self.list[first..] {
+            row.softness = match &row.push {
+                Push::Joints { on, parts, .. } => {
+                    let eases = &figures[on.member()].eases;
+                    let give = parts.iter().flatten().fold(R::ZERO, |give, part| {
+                        give + eases.turns[part.segment()] * part.slope.squared()
+                    });
+                    give * row.softness
+                }
+                Push::Ends(_) => {
+                    let give = row.push.give(free);
+                    if give < R::of(LEAST_GIVE) { R::ZERO } else { give * row.softness }
+                }
+            };
+            row.on &= row.can_change();
         }
     }
 
@@ -851,21 +991,43 @@ impl<R: Real> Rows<R> {
             for row in &self.list[self.limits[m].clone()] {
                 match row.push {
                     Push::Joints { on, side, .. } => held[on.segment()][usize::from(side)] = row.pull,
-                    Push::Ends(_) => held[0][usize::from(row.unit == Unit::Radians)] = row.pull,
+                    Push::Ends(_) if row.why == Why::Limit => {
+                        held[0][usize::from(row.unit == Unit::Radians)] = row.pull;
+                    }
+                    Push::Ends(_) => {}
                 }
             }
         }
+        self.pushed.clear();
+        for row in self.list.iter().filter(|row| row.pull > R::ZERO) {
+            if let Why::Pair { pair, place } = row.why {
+                self.pushed.push((order(pair, place), row.pull));
+            }
+        }
+        // They come in that order but for the last few, which a step would have crossed.
+        self.pushed.sort_unstable_by_key(|&(order, _)| order);
+    }
+
+    /// What a pair pushed with there in the last step.
+    fn last_push(&self, near: &Near<R>) -> R {
+        let found = self.pushed.binary_search_by_key(&order(near.pair, near.place), |&(order, _)| order);
+        found.map_or(R::ZERO, |at| self.pushed[at].1)
     }
 
     /// The rows in one member's leg that are folded into it, by their places.
     pub fn in_leg(&self, member: usize, leg: usize) -> impl Iterator<Item = usize> + '_ {
-        self.of_member(member).filter(move |&row| self.list[row].block == Block::Leg(leg as u8))
+        let folded = self.joined[member] >> leg & 1 == 0;
+        self.of_member(member).filter(move |&row| folded && self.list[row].leg == Some(leg as u8))
     }
 
     /// The rest, in the order they are solved in: by member, and those between two last.
     pub fn rest(&self) -> impl Iterator<Item = usize> + '_ {
         let members = (0..self.held.len()).flat_map(|m| self.of_member(m));
-        members.chain(self.shared.clone()).filter(|&row| self.list[row].block == Block::Rest)
+        let folded = |row: &usize| match (self.list[*row].leg, self.list[*row].member()) {
+            (Some(leg), Some(member)) => self.joined[member] >> leg & 1 == 0,
+            _ => false,
+        };
+        members.filter(move |row| !folded(row)).chain(self.shared.clone()).chain(self.apart.clone())
     }
 
     fn of_member(&self, member: usize) -> impl Iterator<Item = usize> + use<R> {

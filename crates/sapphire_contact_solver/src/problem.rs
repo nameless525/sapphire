@@ -109,6 +109,10 @@ pub struct Member<'a> {
 pub struct Problem<'a> {
     pub members: &'a [Member<'a>],
     pub goals: &'a [Goal],
+    /// Whether bodies keep out of each other and of themselves, but for how deep their flesh gives. What a contact joins
+    /// doesn't, as far as its weight goes: what acts, and the surface with all within 2 cm of its place. One body's own
+    /// capsules may be as deep in each other as its target has them. Off only to look for a better start.
+    pub keep_out: bool,
     /// The most iterations. Eight are enough for one or two members in a tick and four from three members on, 12 for a
     /// repair, and up to 200 for a cold start that has the time. With none
     /// the targets come back as they are, and how far off each goal is there.

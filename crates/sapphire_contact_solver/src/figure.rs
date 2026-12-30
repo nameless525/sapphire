@@ -118,6 +118,18 @@ pub(crate) struct Eases<R> {
     pub turns: [R; SEGMENTS],
 }
 
+/// How many hinges a body has: two elbows and two knees.
+const HINGES: usize = 4;
+
+/// What a step changes of a [`Figure`], and nothing that follows from it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pose<R> {
+    root: Vector<R>,
+    local: [Rotation<R>; SEGMENTS],
+    /// How far each hinge is bent and turned.
+    hinges: [[Half<R>; 2]; HINGES],
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Figure<R> {
     pub joints: [Joint<R>; SEGMENTS],
@@ -318,6 +330,29 @@ impl<R: Real> Figure<R> {
             }
         }
         self.hold_root();
+        self.place();
+    }
+
+    pub fn pose(&self) -> Pose<R> {
+        let bent = self.joints.iter().filter_map(|joint| match joint {
+            Joint::Hinge { bent, turned, .. } => Some([*bent, *turned]),
+            _ => None,
+        });
+        let mut hinges = [[Half::NONE; 2]; HINGES];
+        hinges.iter_mut().zip(bent).for_each(|(hinge, bent)| *hinge = bent);
+        Pose { root: self.root, local: self.local, hinges }
+    }
+
+    /// Back to `pose`, and places the segments.
+    pub fn go_back(&mut self, pose: &Pose<R>) {
+        (self.root, self.local) = (pose.root, pose.local);
+        let hinges = self.joints.iter_mut().filter_map(|joint| match joint {
+            Joint::Hinge { bent, turned, .. } => Some([bent, turned]),
+            _ => None,
+        });
+        for (now, then) in hinges.zip(pose.hinges) {
+            now.into_iter().zip(then).for_each(|(now, then)| *now = then);
+        }
         self.place();
     }
 

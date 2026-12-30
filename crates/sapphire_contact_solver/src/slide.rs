@@ -9,7 +9,7 @@
 
 use sapphire_contact::ContactFlags;
 
-use crate::capsule::{Capsule, Line, RIDDEN};
+use crate::capsule::{CAPSULES, Capsule, Line, RIDDEN, touched};
 use crate::figure::Figure;
 use crate::maths::Vector;
 use crate::problem::{Goal, Place, Site};
@@ -181,19 +181,15 @@ impl<R: Real> Stand<R> {
 
 /// The surface at `place` of a body's segment: its nearest capsule's. A place whose normal has little to do with a
 /// capsule's way out isn't on one, as on what a hand carries, and slides on its own plane.
-fn round<R: Real>(capsules: &[Capsule<R>], segment: usize, place: &Place) -> Surface<R> {
-    let point = Vector::of(place.point);
-    let mut surface = (Surface::Flat, R::of(f32::MAX));
-    for (c, capsule) in capsules.iter().enumerate().filter(|&(c, _)| RIDDEN[c] == segment) {
-        let nearest = capsule.nearest(&Line::own(capsule), point);
-        if nearest.gap.abs() < surface.1 && nearest.far > R::of(NOWHERE) {
+fn round<R: Real>(capsules: &[Capsule<R>; CAPSULES], segment: usize, place: &Place) -> Surface<R> {
+    match touched(capsules, segment, Vector::of(place.point)) {
+        Some((c, nearest)) if nearest.far > R::of(NOWHERE) => {
             let out = nearest.way.times(R::ONE / nearest.far);
             let round = out.dot(Vector::of(place.normal)) > R::of(ROUND_ENOUGH);
-            let on = Surface::Round { capsule: c as u8, off: nearest.gap, out };
-            surface = (if round { on } else { Surface::Flat }, nearest.gap.abs());
+            if round { Surface::Round { capsule: c as u8, off: nearest.gap, out } } else { Surface::Flat }
         }
+        _ => Surface::Flat,
     }
-    surface.0
 }
 
 /// A way shorter than this has no direction, in metres.

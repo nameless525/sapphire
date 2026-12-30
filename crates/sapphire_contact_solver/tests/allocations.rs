@@ -23,7 +23,7 @@ fn a_solve_allocates_nothing() {
         return;
     }
     let cases = cases();
-    let tight = Room { members: 8, goals: 46, rows: 150, numbers: 3000 };
+    let tight = Room { members: 8, goals: 46, rows: 150, numbers: 3000, pairs: 400 };
     for room in [Room::EIGHT, tight] {
         let (mut scratch, mut out) = (Scratch::new(room), Solution::new(room));
         for (name, _, scene) in &cases {
@@ -56,14 +56,14 @@ fn a_full_room_allocates_nothing() {
     }
 }
 
-/// The room for eight is 175 KiB and the one for six 115, the answer's in it.
+/// The room for eight is 225 KiB and the one for six 151, the answer's in it.
 #[test]
 fn a_room_is_as_small_as_was_planned() {
     assert!(alloc::is_installed());
     if !PER_THREAD_COUNTS {
         return;
     }
-    for (room, most) in [(Room::EIGHT, 175), (Room::SIX, 115)] {
+    for (room, most) in [(Room::EIGHT, 225), (Room::SIX, 151)] {
         let (_made, used) = alloc::count_in_scope(|| (Scratch::new(room), Solution::new(room)));
         eprintln!("{} members: {} KiB", room.members, used.bytes.div_ceil(1024));
         assert!(used.bytes <= most * 1024, "{} members: {} bytes", room.members, used.bytes);

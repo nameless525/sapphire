@@ -102,16 +102,18 @@ fn price(scene: &Scene, iterations: u8) -> (u64, u8) {
 /// The aim is 120 a tick. These begin at the clips, which takes more iterations than going on from the last tick will, and
 /// the matrix is made anew each time a limit comes or goes. A goal that's under way costs 5 more: its rows ask of each
 /// entry how it was before the legs were folded.
+///
+/// What keeps bodies apart is most of it: the list, the capsules and the pairs that the first steps cross.
 const CEILINGS: [(&str, u64); 9] = [
-    ("a handshake", 117),
-    ("a handshake at half weight", 98),
-    ("a handshake out of reach", 178),
-    ("a palm on their own chest", 208),
-    ("one alone on low ground", 147),
-    ("two back to back", 54),
-    ("a ring of six", 131),
-    ("five hold one", 92),
-    ("seven hold one", 209),
+    ("a handshake", 356),
+    ("a handshake at half weight", 239),
+    ("a handshake out of reach", 471),
+    ("a palm on their own chest", 458),
+    ("one alone on low ground", 262),
+    ("two back to back", 161),
+    ("a ring of six", 1118),
+    ("five hold one", 914),
+    ("seven hold one", 1687),
 ];
 
 #[test]

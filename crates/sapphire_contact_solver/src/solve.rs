@@ -7,10 +7,11 @@ use sapphire_contact::{ContactFlags, ContactKind};
 use sapphire_math::Vec3;
 
 use crate::curvature::stiffened;
-use crate::figure::{Eases, Figure, Moves, SEGMENTS};
+use crate::figure::{Eases, Figure, Moves, Pose, SEGMENTS};
 use crate::limits::Limits;
 use crate::maths::{Motion, Vector};
 use crate::matrix::Matrix;
+use crate::pairs::Pairs;
 use crate::problem::{Problem, Site};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
@@ -18,8 +19,8 @@ use crate::rows::{MEMBERS, Rows};
 use crate::straight::unlock;
 use crate::sweeps::{motions, pulled};
 use crate::tuning::{
-    FARTHEST, LET_GO, MOST_ROUNDS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_WITHOUT_GAIN, SETTLED_ARM,
-    SETTLED_STEP, SETTLED_WAY, STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP, TOUCHING,
+    FARTHEST, LET_GO, MOST_CROSSINGS, MOST_ROUNDS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_WITHOUT_GAIN,
+    SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP, TOUCHING,
 };
 
 /// How a solve ended.
@@ -38,6 +39,7 @@ pub(crate) struct Work<R> {
     pub figures: Vec<Figure<R>>,
     pub limits: Vec<Limits<R>>,
     pub rows: Rows<R>,
+    pub pairs: Pairs<R>,
     /// This iteration's eases, stiffened.
     eases: Vec<Eases<R>>,
     matrix: Matrix<R>,
@@ -50,6 +52,8 @@ pub(crate) struct Work<R> {
     /// What to move by, and what the last step was. That one is empty where there was none to go by.
     step: Vec<Moves<R>>,
     last: Vec<Moves<R>>,
+    /// The poses that a step went from, to take it back.
+    before: Vec<Pose<R>>,
 }
 
 impl<R: Real> Work<R> {
@@ -60,6 +64,7 @@ impl<R: Real> Work<R> {
             figures: Vec::with_capacity(members),
             limits: Vec::with_capacity(members),
             rows: Rows::with_room(room),
+            pairs: Pairs::with_room(room),
             eases: Vec::with_capacity(members),
             matrix: Matrix::with_room(members, rows, numbers),
             back: Vec::with_capacity(members),
@@ -67,6 +72,7 @@ impl<R: Real> Work<R> {
             wrong: Vec::with_capacity(rows),
             step: Vec::with_capacity(members),
             last: Vec::with_capacity(members),
+            before: Vec::with_capacity(members),
         }
     }
 
@@ -86,6 +92,7 @@ impl<R: Real> Work<R> {
             self.figures.push(figure);
         }
         self.rows.take(goals, &self.figures)?;
+        self.pairs.take(problem, &self.figures);
         let count = members.len();
         self.matrix.make_room(count);
         self.eases.clear();
@@ -104,15 +111,15 @@ impl<R: Real> Work<R> {
         if problem.iterations > 0 {
             unlock(&mut self.figures, &self.limits, &self.rows.aims);
         }
+        self.pairs.set_out(&self.figures);
         let mut ended = Ended::default();
         // How much of the last step was taken, how long it was, and how long the one before.
         let (mut omega, mut went, mut before) = (R::ONE, R::of(STEP_ABSURD), R::of(STEP_ABSURD));
         loop {
-            let left_out = self.rows.write(&self.figures, &mut self.limits, &mut self.matrix.spreads);
-            ended.left_out = ended.left_out.max(left_out);
+            let left_out = self.list();
             if ended.iterations == 0 {
-                if self.rows.of_goals() == 0 {
-                    // Nothing is asked, and the target is within its own limits.
+                if self.rows.of_goals() == 0 && self.rows.met() {
+                    // Nothing is asked, the target is within its own limits and nobody is in anybody's way.
                     ended.settled = true;
                     return Ok(ended);
                 }
@@ -123,16 +130,59 @@ impl<R: Real> Work<R> {
             if ended.settled || ended.iterations == problem.iterations {
                 return Ok(ended);
             }
+            before = went;
+            let Some(gone) = self.go(omega, left_out, &mut ended) else { return Ok(ended) };
+            (omega, went) = gone;
+            ended.iterations += 1;
+        }
+    }
+
+    /// Lists every row as everybody stands. Gives how many there was no room for.
+    fn list(&mut self) -> usize {
+        self.rows.write(&self.figures, &mut self.limits, &mut self.pairs, &mut self.matrix.spreads)
+    }
+
+    /// Solves the rows and takes the step, where `omega` of the last one was taken: gives how much of this one was and how
+    /// long it is. None where it's no step: a number that isn't one is none either, and the pose stays the last one that
+    /// was a pose.
+    ///
+    /// What the step would take through each other gets a row, and it's solved again from where it began.
+    fn go(&mut self, omega: R, mut left_out: usize, ended: &mut Ended) -> Option<(R, R)> {
+        self.before.clear();
+        self.before.extend(self.figures.iter().map(Figure::pose));
+        let mut tries = MOST_CROSSINGS;
+        let gone = loop {
             self.set_out();
             ended.gave_up = ended.gave_up.saturating_add(u8::from(!self.press()));
-            before = went;
-            went = self.length(R::of(SETTLED_ARM));
+            ended.left_out = ended.left_out.max(left_out + self.rows.waiting());
+            let went = self.length(R::of(SETTLED_ARM));
             if went.partial_cmp(&R::of(STEP_ABSURD)) != Some(Ordering::Less) {
-                // A number that isn't one is no step either. The pose stays the last one that was a pose.
-                return Ok(ended);
+                self.go_back();
+                return None;
             }
-            omega = self.take_step(self.relaxation(omega));
-            ended.iterations += 1;
+            let omega = self.take_step(self.relaxation(omega));
+            self.pairs.follow(&self.figures);
+            if tries == 0 || !self.pairs.any_crossed(&self.figures) {
+                break (omega, went);
+            }
+            self.go_back();
+            let [added, more] =
+                self.rows.add_crossed(&self.figures, &mut self.pairs, &mut self.matrix.spreads);
+            left_out += more;
+            // Where they have their rows already, they go round each other.
+            tries = if added == 0 { 0 } else { tries - 1 };
+        };
+        self.pairs.arrive();
+        // One that was cut short is kept too: two of them to and fro would never be damped otherwise.
+        self.last.clear();
+        self.last.extend_from_slice(&self.step);
+        Some(gone)
+    }
+
+    /// Everybody back to where the step began.
+    fn go_back(&mut self) {
+        for (figure, pose) in self.figures.iter_mut().zip(&self.before) {
+            figure.go_back(pose);
         }
     }
 
@@ -167,7 +217,7 @@ impl<R: Real> Work<R> {
         self.wanted.extend(self.rows.list.iter().map(|row| -row.error - row.push.change(&motion, back)));
     }
 
-    /// Finds which limits press, with every goal in force: solves, lets go of those that would pull, takes up those that
+    /// Finds which rows that only push are in force, with every goal in force: solves, lets go of those that would pull, takes up those that
     /// the step would break, and solves again. False where it gave up, with the last solution standing.
     ///
     /// All that are wrong change at once while that leaves fewer wrong, and otherwise one at a time, which always ends
@@ -175,6 +225,7 @@ impl<R: Real> Work<R> {
     fn press(&mut self) -> bool {
         let (mut fewest, mut chances) = (usize::MAX, ROUNDS_WITHOUT_GAIN);
         for _ in 0..MOST_ROUNDS {
+            self.rows.make_fit();
             self.matrix.solve(&self.figures, &self.eases, &mut self.rows, &self.wanted);
             let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
             for (m, figure) in self.figures.iter().enumerate() {
@@ -193,7 +244,7 @@ impl<R: Real> Work<R> {
                 let row = &self.rows.list[usize::from(at)];
                 let pulls = || row.pull < least;
                 let breaks = || row.error + row.push.change(&motion, &self.step) < R::of(-TAKE_UP);
-                row.only_pushes && row.can_change() && if row.on { pulls() } else { breaks() }
+                row.only_pushes && row.can_change() && !row.waits && if row.on { pulls() } else { breaks() }
             }));
             let Some(last) = self.wrong.len().checked_sub(1) else { return true };
             let mut change = last..=last;
@@ -259,9 +310,6 @@ impl<R: Real> Work<R> {
             }
             figure.step(moves, by);
         }
-        // One that was cut short is kept too: two of them to and fro would never be damped otherwise.
-        self.last.clear();
-        self.last.extend_from_slice(&self.step);
         by
     }
 }

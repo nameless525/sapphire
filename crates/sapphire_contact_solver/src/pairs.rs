@@ -1,0 +1,506 @@
+//! Which capsules come near each other, and what keeps them apart.
+//!
+//! **A list first.** Eight people have some ten thousand pairs of capsules, and nearly all are far apart. Those that
+//! could meet soon are listed once, and measured again only when their capsules have moved as far as lay between them.
+//! When something has gone farther than the list allowed for, it's made anew.
+//!
+//! **How deep one may be in the other.** Two capsules keep off each other, but for how deep their flesh gives. Two of one
+//! body may also be as deep in each other as their clip has them. Capsules of one body that lie a joint or two apart always touch, and are no pair.
+//!
+//! **A contact says itself how near two capsules come.** The one that acts and those on or beside the touched place
+//! aren't kept apart, as far as the contact's weight goes.
+
+use std::ops::Range;
+
+use sapphire_body::ProxyId;
+use sapphire_contact::ContactLoad;
+
+use crate::capsule::{Balls, Between, CAPSULES, Capsule, Line, RIDDEN, touched};
+use crate::figure::{Figure, PARENT};
+use crate::maths::Vector;
+use crate::problem::{Goal, Problem, Site};
+use crate::real::Real;
+use crate::report::Room;
+use crate::rows::MEMBERS;
+use crate::tuning::{BESIDE, CLOSE, CLOSE_STILL, ENDS_APART, JOINED, LISTED_BY};
+
+/// A capsule of the problem: `CAPSULES` for each member, by member.
+pub(crate) type Name = u8;
+
+const fn name(member: usize, capsule: usize) -> Name {
+    (member * CAPSULES + capsule) as Name
+}
+
+/// Whose it is, and which.
+pub(crate) const fn whose(name: Name) -> (usize, usize) {
+    (name as usize / CAPSULES, name as usize % CAPSULES)
+}
+
+/// Two that could meet.
+#[derive(Clone, Copy, Debug)]
+struct Listed {
+    pair: [Name; 2],
+    /// How far they may both have gone, together, before they can be within nothing of each other, in tenths of a
+    /// millimetre. The last bit says that a contact joins them in part.
+    clear: u16,
+}
+
+const TENTHS: f32 = 1e4;
+const TOUCHES: u16 = 1 << 15;
+
+impl Listed {
+    /// Two that are `room` from being too near after they have `gone` so far.
+    fn new<R: Real>(pair: [Name; 2], room: R, gone: R, touches: bool) -> Self {
+        // Rounded down, and never past what the bits hold.
+        let clear = ((room + gone).get() * TENTHS).clamp(0.0, f32::from(TOUCHES - 1)) as u16;
+        Self { pair, clear: if touches { clear | TOUCHES } else { clear } }
+    }
+
+    fn touches(self) -> bool {
+        self.clear & TOUCHES != 0
+    }
+
+    /// The least they can be from being too near after they have `gone` so far.
+    fn room<R: Real>(self, gone: R) -> R {
+        R::of(f32::from(self.clear & !TOUCHES) / TENTHS) - gone
+    }
+}
+
+/// What a contact joins: the capsule that acts at each end, and those of the other end's member that are on or beside
+/// the place it touches.
+#[derive(Clone, Copy, Debug)]
+struct Joined<R> {
+    acts: [Option<Name>; 2],
+    near: [u32; 2],
+    weight: R,
+}
+
+/// One place at which a pair is near.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Near<R> {
+    pub pair: [Name; 2],
+    /// Which of the pair's places it is: where they are nearest, or either end of the stretch they lie side by side for.
+    pub place: u8,
+    pub balls: Balls<R>,
+    /// How much room is left there: below zero they are too near.
+    pub room: R,
+    /// How far a contact joins them, from 0 to 1.
+    pub joined: R,
+}
+
+/// How many pairs a body's own capsules make.
+const OWN_PAIRS: usize = CAPSULES * (CAPSULES - 1) / 2;
+
+/// The place of a body's own pair among those, the lower number first.
+const fn own_pair([low, high]: [usize; 2]) -> usize {
+    high * (high - 1) / 2 + low
+}
+
+/// Whether two segments are at most two joints apart: they always touch, or nearly, and their joints' limits say how.
+const fn beside(a: usize, b: usize) -> bool {
+    joined_by_a_joint(a, b)
+        || (a > 0 && b > 0 && PARENT[a] == PARENT[b])
+        || PARENT[PARENT[a]] == b
+        || PARENT[PARENT[b]] == a
+}
+
+/// Whether two are one, or meet at a joint.
+const fn joined_by_a_joint(a: usize, b: usize) -> bool {
+    a == b || PARENT[a] == b || PARENT[b] == a
+}
+
+/// A number for each capsule of each member.
+type Each<T> = Vec<[T; CAPSULES]>;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Pairs<R> {
+    /// Whether anything is kept apart.
+    keep_out: bool,
+    joined: Vec<Joined<R>>,
+    /// The capsules of each member's hands, left and right. One that holds or touches is as long as its palm: its
+    /// fingers bend round what they meet, and that isn't this solver's.
+    hands: Vec<[Capsule<R>; 2]>,
+    /// How near each own pair may come, for its flesh and as its target has it.
+    own_room: Vec<[R; OWN_PAIRS]>,
+    /// Where the pose has the capsules, and where the step takes them.
+    lines: Each<Line<R>>,
+    next: Each<Line<R>>,
+    /// How far each has gone at most since the list was made, and how far the step takes it.
+    moved: Each<R>,
+    step: Each<R>,
+    /// Each member's own pairs, in the order of their names, and after them those between two.
+    list: Vec<Listed>,
+    own: [Range<usize>; MEMBERS],
+    shared: Range<usize>,
+    /// How far from being too near the list goes, and the rows.
+    reach: R,
+    close: R,
+    /// How many pairs there was no room for on the list.
+    pub left_out: usize,
+    /// How much too near the nearest two are that no contact joins.
+    pub deepest: R,
+}
+
+impl<R: Real> Pairs<R> {
+    pub fn with_room(room: Room) -> Self {
+        Self {
+            joined: Vec::with_capacity(room.goals),
+            hands: Vec::with_capacity(room.members),
+            own_room: Vec::with_capacity(room.members),
+            lines: Vec::with_capacity(room.members),
+            next: Vec::with_capacity(room.members),
+            moved: Vec::with_capacity(room.members),
+            step: Vec::with_capacity(room.members),
+            list: Vec::with_capacity(room.pairs),
+            ..Self::default()
+        }
+    }
+
+    /// Takes a problem in, with `figures` as their targets have them.
+    pub fn take(&mut self, problem: &Problem<'_>, figures: &[Figure<R>]) {
+        let count = figures.len();
+        self.keep_out = problem.keep_out;
+        self.joined.clear();
+        self.hands.clear();
+        self.hands.extend(figures.iter().map(|figure| HANDS.map(|hand| figure.capsules[hand])));
+        for lines in [&mut self.lines, &mut self.next] {
+            lines.clear();
+            lines.resize(count, [Line::default(); CAPSULES]);
+        }
+        for numbers in [&mut self.moved, &mut self.step] {
+            numbers.clear();
+            numbers.resize(count, [R::ZERO; CAPSULES]);
+        }
+        self.list.clear();
+        (self.own, self.shared) = (std::array::from_fn(|_| 0..0), 0..0);
+        (self.left_out, self.deepest, self.close) = (0, R::ZERO, R::of(CLOSE));
+        self.own_room.clear();
+        self.own_room.resize(count, [R::ZERO; OWN_PAIRS]);
+        if !self.keep_out {
+            return;
+        }
+        place(figures, &self.hands, &mut self.lines);
+        for goal in problem.goals.iter().filter(|goal| goal.weight != ContactLoad::ZERO) {
+            let weight = R::of(goal.weight.share());
+            self.join(goal, weight, figures);
+        }
+        // The hands are as long as they'll stay.
+        place(figures, &self.hands, &mut self.lines);
+        for (m, own_room) in self.own_room.iter_mut().enumerate() {
+            let capsules = |c| capsule(figures, &self.hands, m, c);
+            for (high, low) in (1..CAPSULES).flat_map(|high| (0..high).map(move |low| (high, low))) {
+                let pair = [capsules(low), capsules(high)];
+                let gives = -(pair[0].gives + pair[1].gives);
+                let lines = [&self.lines[m][low], &self.lines[m][high]];
+                let [a, b] = [0, 1].map(|k| pair[k].ball_round(lines[k]));
+                let reach = a.1 + b.1;
+                let clear = beside(RIDDEN[low], RIDDEN[high]) || (a.0 - b.0).squared() > reach * reach;
+                own_room[own_pair([low, high])] =
+                    if clear { gives } else { gives.min(Between::new(pair, lines).nearest().gap) };
+            }
+        }
+    }
+
+    /// Lists what's near, with everybody where the solve begins.
+    pub fn set_out(&mut self, figures: &[Figure<R>]) {
+        if self.keep_out {
+            place(figures, &self.hands, &mut self.lines);
+            self.list(figures, R::of(CLOSE + LISTED_BY));
+        }
+    }
+
+    /// Takes in what `goal` joins: which capsules touch, and which others are on or beside the place.
+    fn join(&mut self, goal: &Goal, weight: R, figures: &[Figure<R>]) {
+        let acts = goal.ends.map(|site| {
+            let Site::On { member, segment, place } = site else { return None };
+            let member = usize::from(member);
+            let (c, _) = touched(&figures[member].capsules, segment.index(), Vector::of(place.point))?;
+            if let Some(hand) = HANDS.iter().position(|&hand| hand == c) {
+                // Up to the palm, as far as the contact counts.
+                let whole = &figures[member].capsules[c];
+                let palm = whole.nearest(&Line::own(whole), Vector::of(place.point)).share;
+                let holds = whole.up_to(R::ONE - (R::ONE - palm) * weight);
+                let held = &mut self.hands[member][hand];
+                if holds.squared() < held.squared() {
+                    *held = holds;
+                }
+            }
+            Some(name(member, c))
+        });
+        let near = [1, 0].map(|other| {
+            let Site::On { member, segment, place } = &goal.ends[other] else { return 0 };
+            let figure = &figures[usize::from(*member)];
+            let point = figure.point(segment.index(), Vector::of(place.point));
+            let mut near = 0u32;
+            for (c, capsule) in figure.capsules.iter().enumerate() {
+                let line = Line::of(figure, c);
+                let is_it = acts[other] == Some(name(usize::from(*member), c));
+                if is_it || capsule.nearest(&line, point).gap < R::of(BESIDE) {
+                    near |= 1 << c;
+                }
+            }
+            near
+        });
+        self.joined.push(Joined { acts, near, weight });
+    }
+
+    /// How far a contact joins `pair`: nothing keeps it apart at 1.
+    fn joined(&self, pair: [Name; 2]) -> R {
+        let mut most = R::ZERO;
+        for joined in &self.joined {
+            for (end, acts) in joined.acts.into_iter().enumerate() {
+                for (hand, other) in [(pair[0], pair[1]), (pair[1], pair[0])] {
+                    let on = joined.acts[1 - end].map(|on| whose(on).0);
+                    let (member, c) = whose(other);
+                    if acts == Some(hand) && on == Some(member) && joined.near[end] >> c & 1 != 0 {
+                        most = most.max(joined.weight);
+                    }
+                }
+            }
+        }
+        most
+    }
+
+    /// How far off each other `pair` has to be: below zero that's how deep one may be in the other.
+    fn wanted(&self, pair: [Name; 2], figures: &[Figure<R>]) -> R {
+        let [(m, a), (n, b)] = pair.map(whose);
+        if m == n {
+            self.own_room[m][own_pair([a.min(b), a.max(b)])]
+        } else {
+            -(figures[m].capsules[a].gives + figures[n].capsules[b].gives)
+        }
+    }
+
+    /// Lists every pair that has less than `reach` between it and being too near, from where the capsules are. With no
+    /// room for so many it goes less far.
+    fn list(&mut self, figures: &[Figure<R>], reach: R) {
+        self.reach = reach;
+        while !self.list_within(figures) && self.reach > R::of(CLOSE) {
+            self.reach = (self.reach * R::of(0.7)).max(R::of(CLOSE));
+        }
+        self.moved.fill([R::ZERO; CAPSULES]);
+    }
+
+    /// False where there was no room for all.
+    fn list_within(&mut self, figures: &[Figure<R>]) -> bool {
+        self.list.clear();
+        let mut left_out = 0;
+        // A ball round each capsule and one round each member, and what moves each capsule.
+        let mut balls = [[(Vector::default(), R::ZERO); CAPSULES]; MEMBERS];
+        let mut whole = [(Vector::default(), R::ZERO); MEMBERS];
+        let mut movers = [[None; CAPSULES]; MEMBERS];
+        for (m, figure) in figures.iter().enumerate() {
+            let middle = figure.at[0];
+            let mut most = R::ZERO;
+            for c in 0..CAPSULES {
+                let ball = capsule(figures, &self.hands, m, c).ball_round(&self.lines[m][c]);
+                most = most.max((ball.0 - middle).length() + ball.1);
+                (balls[m][c], movers[m][c]) = (ball, figure.moved_by(RIDDEN[c]).map(|s| (m, s)));
+            }
+            whole[m] = (middle, most);
+        }
+        // Nothing of `a` is nearer than this to anything of `b`.
+        let apart = |a: (Vector<R>, R), b: (Vector<R>, R), reach: R| {
+            let reach = reach + a.1 + b.1;
+            (a.0 - b.0).squared() >= reach * reach
+        };
+        let mut add = |this: &mut Self, m: usize, a: usize, n: usize, b: usize| {
+            let pair = [name(m, a), name(n, b)];
+            let wide = this.reach;
+            if movers[m][a] == movers[n][b] || apart(balls[m][a], balls[n][b], wide) {
+                return;
+            }
+            let joined = this.joined(pair);
+            if joined > R::of(JOINED) || (m == n && beside(RIDDEN[a], RIDDEN[b])) {
+                return;
+            }
+            let between = (balls[m][a].0 - balls[n][b].0).length() - balls[m][a].1 - balls[n][b].1;
+            let room = between - this.wanted(pair, figures);
+            if room >= this.reach {
+                return;
+            }
+            if this.list.len() == this.list.capacity() {
+                left_out += 1;
+            } else {
+                this.list.push(Listed::new(pair, room, R::ZERO, joined > R::ZERO));
+            }
+        };
+        for m in 0..figures.len() {
+            let first = self.list.len();
+            for a in 0..CAPSULES {
+                for b in a + 1..CAPSULES {
+                    add(self, m, a, m, b);
+                }
+            }
+            self.own[m] = first..self.list.len();
+        }
+        let first = self.list.len();
+        for m in 0..figures.len() {
+            for n in m + 1..figures.len() {
+                let wide = self.reach;
+                if apart(whole[m], whole[n], wide) {
+                    continue;
+                }
+                for a in (0..CAPSULES).filter(|&a| !apart(balls[m][a], whole[n], wide)) {
+                    for b in (0..CAPSULES).filter(|&b| !apart(balls[n][b], whole[m], wide)) {
+                        add(self, m, a, n, b);
+                    }
+                }
+            }
+        }
+        self.shared = first..self.list.len();
+        self.left_out = self.left_out.max(left_out);
+        left_out == 0
+    }
+
+    /// Makes ready to measure, as the capsules are now. Whatever is asked after is by the same pose.
+    pub fn begin(&mut self, figures: &[Figure<R>]) {
+        self.deepest = R::ZERO;
+        let gone = self.farthest(|m, c| self.moved[m][c]);
+        if self.keep_out && gone + gone > self.reach - R::of(CLOSE) {
+            self.list(figures, R::of(CLOSE + LISTED_BY));
+        }
+    }
+
+    /// Calls `each` with every place where a pair is near: `member`'s own pairs, or with none those between two.
+    pub fn near(&mut self, member: Option<usize>, figures: &[Figure<R>], mut each: impl FnMut(Near<R>)) {
+        let listed = member.map_or(self.shared.clone(), |m| self.own[m].clone());
+        for at in listed {
+            let listed = self.list[at];
+            let pair = listed.pair;
+            let gone = self.gone(pair);
+            if listed.room(gone) >= self.close {
+                continue;
+            }
+            let between = self.between(pair, figures);
+            let wanted = self.wanted(pair, figures);
+            let nearest = between.nearest();
+            let room = nearest.gap - wanted;
+            if room >= self.close {
+                self.list[at] = Listed::new(pair, room, gone, listed.touches());
+                continue;
+            }
+            let ends = between.stretch().map(|end| (end, between.along(end.shares[0], nearest.shares[0])));
+            let joined = if listed.touches() { self.joined(pair) } else { R::ZERO };
+            if joined == R::ZERO {
+                self.deepest = self.deepest.max(-room);
+            }
+            each(Near { pair, place: 0, balls: nearest, room, joined });
+            for (place, (balls, apart)) in (1..).zip(ends) {
+                let room = balls.gap - wanted;
+                if apart > R::of(ENDS_APART) && room < self.close {
+                    each(Near { pair, place, balls, room, joined });
+                }
+            }
+            self.list[at] = Listed::new(pair, room, gone, listed.touches());
+        }
+    }
+
+    /// Takes in where a step would leave everybody. What [`Self::near`] measured stays as it is until
+    /// [`Self::arrive`].
+    pub fn follow(&mut self, figures: &[Figure<R>]) {
+        if !self.keep_out {
+            return;
+        }
+        place(figures, &self.hands, &mut self.next);
+        for ((step, from), to) in self.step.iter_mut().zip(&self.lines).zip(&self.next) {
+            for (c, step) in step.iter_mut().enumerate() {
+                let begins = to[c].from - from[c].from;
+                let ends = begins + (to[c].along - from[c].along);
+                *step = begins.squared().max(ends.squared()).sqrt();
+            }
+        }
+    }
+
+    /// Calls `each` with every pair that the step would take through each other, or into each other from outside what
+    /// [`Self::near`] gave: from its room to less than none, by as much as the two go.
+    pub fn crossed(&mut self, figures: &[Figure<R>], mut each: impl FnMut(Near<R>)) {
+        let farthest = self.farthest(|m, c| self.step[m][c]);
+        if !self.keep_out || farthest + farthest < self.close {
+            return;
+        }
+        let gone = self.farthest(|m, c| self.moved[m][c] + self.step[m][c]);
+        if gone + gone > self.reach {
+            self.list(figures, R::of(CLOSE) + R::of(LISTED_BY).max(farthest + farthest));
+        }
+        for &listed in &self.list {
+            let pair = listed.pair;
+            let [(m, a), (n, b)] = pair.map(whose);
+            let go = self.step[m][a] + self.step[n][b];
+            if go < self.close || listed.room(self.gone(pair)) >= go {
+                continue;
+            }
+            let wanted = self.wanted(pair, figures);
+            let balls = self.between(pair, figures).nearest();
+            let room = balls.gap - wanted;
+            if room < self.close || room >= go {
+                continue;
+            }
+            // Where the two nearest places are after the step, along the way they lay apart before it.
+            let [x, y] = [self.next[m][a].at(balls.shares[0]), self.next[n][b].at(balls.shares[1])];
+            let left = room + balls.apart.dot((x - y) - (balls.at[0] - balls.at[1]));
+            if left < R::ZERO {
+                let joined = if listed.touches() { self.joined(pair) } else { R::ZERO };
+                each(Near { pair, place: 0, balls, room, joined });
+            }
+        }
+    }
+
+    /// Whether there's any such pair.
+    pub fn any_crossed(&mut self, figures: &[Figure<R>]) -> bool {
+        let mut any = false;
+        self.crossed(figures, |_| any = true);
+        any
+    }
+
+    /// The step is taken.
+    pub fn arrive(&mut self) {
+        let farthest = self.farthest(|m, c| self.step[m][c]);
+        for (moved, step) in self.moved.iter_mut().flatten().zip(self.step.iter().flatten()) {
+            *moved = *moved + *step;
+        }
+        std::mem::swap(&mut self.lines, &mut self.next);
+        // Rows are for what the next step could bring together, which goes less far than this one.
+        self.close = (farthest + farthest + R::of(CLOSE_STILL)).min(R::of(CLOSE));
+    }
+
+    fn farthest(&self, far: impl Fn(usize, usize) -> R) -> R {
+        let each = (0..self.lines.len()).flat_map(|m| (0..CAPSULES).map(move |c| (m, c)));
+        each.fold(R::ZERO, |most, (m, c)| most.max(far(m, c)))
+    }
+
+    /// How far the two of `pair` have gone together since the list was made.
+    fn gone(&self, pair: [Name; 2]) -> R {
+        let [a, b] = pair.map(whose).map(|(m, c)| self.moved[m][c]);
+        a + b
+    }
+
+    fn between<'a>(&'a self, pair: [Name; 2], figures: &'a [Figure<R>]) -> Between<'a, R> {
+        let [(m, a), (n, b)] = pair.map(whose);
+        let capsules = [capsule(figures, &self.hands, m, a), capsule(figures, &self.hands, n, b)];
+        Between::new(capsules, [&self.lines[m][a], &self.lines[n][b]])
+    }
+}
+
+/// The two hands' capsules.
+const HANDS: [usize; 2] = [ProxyId::LeftHand.index(), ProxyId::RightHand.index()];
+
+/// Capsule `c` of member `m`, with a hand that holds something as long as its palm.
+fn capsule<'a, R: Real>(
+    figures: &'a [Figure<R>],
+    hands: &'a [[Capsule<R>; 2]],
+    m: usize,
+    c: usize,
+) -> &'a Capsule<R> {
+    let hand = HANDS.iter().position(|&hand| hand == c);
+    hand.map_or(&figures[m].capsules[c], |hand| &hands[m][hand])
+}
+
+/// Works out where the poses have every capsule.
+fn place<R: Real>(figures: &[Figure<R>], hands: &[[Capsule<R>; 2]], lines: &mut Each<Line<R>>) {
+    for (m, (figure, lines)) in figures.iter().zip(lines).enumerate() {
+        for (c, line) in lines.iter_mut().enumerate() {
+            *line = Line::placed(capsule(figures, hands, m, c), figure, RIDDEN[c]);
+        }
+    }
+}

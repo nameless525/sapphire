@@ -165,7 +165,9 @@ fn every_case_finds_its_balance() {
     let mut bench = Bench::new();
     for (name, _, scene) in cases() {
         let report = bench.solve(&scene, 200);
-        assert!(report.settled && report.gave_up == 0 && report.left_out == 0, "{name}: {report:?}");
+        assert!(report.settled && report.gave_up == 0 && report.deepest < 1e-4, "{name}: {report:?}");
+        // From the clips, six pairs of arms go through each other in the first step.
+        assert!(report.left_out == 0 || name == "a ring of six", "{name}: {report:?}");
         assert!(report.past_limit < 1e-4, "{name}: {report:?}");
         if !name.contains("half weight") {
             assert!(bench.widest(&scene) < 1.2e-3, "{name}: {}", bench.widest(&scene));
@@ -300,6 +302,8 @@ fn a_gap_and_a_frame_are_kept() {
     let mut bench = Bench::new();
     for gap in [0.05, -0.02] {
         let mut scene = handshake(0.75, 1.0);
+        // Hands that point one way have their arms side by side, and so deep in each other they'd be in the way.
+        scene.keep_out = false;
         let hands = scene.goals.len() - 1;
         scene.goals[hands].gap = gap;
         scene.goals[hands].flags = ContactFlags::ALIGN_FRAME;
@@ -452,8 +456,13 @@ fn a_straight_limb_bends() {
 #[test]
 fn left_and_right_are_alike() {
     let mut bench = Bench::new();
-    for (name, _, scene) in cases() {
+    let alone = cases().into_iter().map(|(name, _, scene)| (name, Scene { keep_out: false, ..scene }));
+    for (name, scene) in alone.chain(cases().into_iter().map(|(name, _, scene)| (name, scene))) {
         let report = bench.solve(&scene, 200);
+        if report.left_out > 0 {
+            // Of a left and a right that are as far off, one is left out.
+            continue;
+        }
         let poses = bench.poses(&scene);
         let mut other = scene.clone();
         for target in &mut other.targets {
@@ -556,7 +565,7 @@ fn a_full_room_leaves_out_the_farthest_limits() {
     let whole = bench.solve(&scene, 200);
     assert_eq!(whole.left_out, 0);
     // The feet's four places are twelve rows, six of each leg's own.
-    let goals = Room { members: 1, goals: 4, rows: 12, numbers: 2 * 15 };
+    let goals = Room { members: 1, goals: 4, rows: 12, numbers: 2 * 15, pairs: 200 };
     let mut last = usize::from(u16::MAX);
     for more in [0, 3, 8] {
         let mut small = Bench::with(Room { rows: goals.rows + more, ..Room { numbers: 400, ..goals } });
@@ -588,7 +597,8 @@ fn more_goals_than_the_matrix_holds_are_refused() {
         let mut bench = Bench::with(room);
         let mut refused = None;
         for count in 0..=40 {
-            let scene = many_faced(count);
+            // Nobody's hands could be in so many places if arms were in the way.
+            let scene = Scene { keep_out: false, ..many_faced(count) };
             let solved = scene.problem(40, |problem| solve(problem, &mut bench.scratch, &mut bench.out));
             match solved {
                 Ok(report) => {
@@ -674,7 +684,7 @@ fn a_bad_problem_moves_nothing() {
 
     let target = &scene.targets[0][..18];
     let members = [Member { body: &scene.body, target, free: Free::ALL }];
-    let problem = Problem { members: &members, goals: &[], iterations: 8 };
+    let problem = Problem { members: &members, goals: &[], keep_out: true, iterations: 8 };
     assert_eq!(solve(&problem, &mut bench.scratch, &mut bench.out), Err(Unsolved::Mismatched));
 }
 

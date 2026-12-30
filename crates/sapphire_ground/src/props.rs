@@ -248,6 +248,7 @@ pub struct Placing<'a> {
     next: u32,
     /// The revision of what's different from the last time, once something is.
     changed: Option<u64>,
+    refused: u32,
 }
 
 /// Whether a prop held at `held` still lies there when it's drawn at `drawn`.
@@ -262,6 +263,12 @@ impl Placing<'_> {
     /// there and hasn't moved, so whoever puts it needn't care that a blend of two equal steps isn't either of them.
     /// It's measured from where it stays, so one that creeps has moved as soon as it's that far.
     pub fn put(&mut self, prop: &GroundProp) -> Result<(), PropRefused> {
+        let put = self.try_put(prop);
+        self.refused += u32::from(put.is_err());
+        put
+    }
+
+    fn try_put(&mut self, prop: &GroundProp) -> Result<(), PropRefused> {
         let props = self.ground.props.get_or_insert_with(|| Box::new(Props::new()));
         let world = roomy(&mut self.ground.world)?;
         let bounds = Some(prop.shape).filter(Shape::is_valid).and_then(|shape| shape.bounds_at(&prop.pose));
@@ -319,9 +326,10 @@ impl Ground {
     ///
     /// The first prop ever takes room for [`MAX_PROPS`]. Allocates nothing after that.
     pub fn place_props(&mut self, place: impl FnOnce(&mut Placing<'_>)) {
-        let mut placing = Placing { ground: self, placed: 0, next: 0, changed: None };
+        let mut placing = Placing { ground: self, placed: 0, next: 0, changed: None, refused: 0 };
         place(&mut placing);
-        let Placing { placed, mut changed, .. } = placing;
+        let Placing { placed, mut changed, refused, .. } = placing;
+        self.props_refused = refused;
         let Some(props) = &mut self.props else { return };
         for slot in slots(props.taken & !placed) {
             props.vacate(slot, *changed.get_or_insert_with(next_revision));
@@ -332,6 +340,11 @@ impl Ground {
         if let Some(revision) = changed {
             self.revision = revision;
         }
+    }
+
+    /// How many props weren't placed the last time they were put, for any [`PropRefused`] (R9).
+    pub fn props_refused(&self) -> u32 {
+        self.props_refused
     }
 
     /// The prop with this number, where it's drawn, if it's placed.

@@ -193,11 +193,14 @@ fn a_prop_that_cant_be_placed_is_refused() {
         let flat = GroundProp { shape: Shape::Sphere { radius: 0.0 }, ..crate_at(502, 0.0) };
         assert_eq!(placing.put(&flat), Err(PropRefused::Invalid));
     });
+    assert_eq!(ground.props_refused(), 4);
     assert_eq!(
         ground.prop(PropNumber(3)).expect("the first of its number").pose.position.x,
         3.0 * 0.2 - 12.0
     );
     assert!([500, 501, 502].iter().all(|&number| ground.prop(PropNumber(number)).is_none()));
+    place(&mut ground, &[crate_at(3, 0.0)]);
+    assert_eq!(ground.props_refused(), 0, "it's the last time's");
 }
 
 /// With nobody there and nobody placed, a frame does nothing: no room, no revision, nothing for anyone to look at

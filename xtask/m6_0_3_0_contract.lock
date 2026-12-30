@@ -8,8 +8,8 @@
 #   plan, before it writes it. A repair that is no package's does the same with `package = "repair"`.
 # - The first reservation of a cooked kind is also in the plan's tools. With it change WRITERS in
 #   docs/m7/designs/tools/m7_release_review.py and what test_m7_registry.py holds to it (the architecture, D20 and
-#   D25), and run that test, since CI doesn't. A kind's second reservation goes in LATER_WRITERS beside them, and its third in
-#   THIRD_WRITERS.
+#   D25), and run that test, since CI doesn't. A kind's second reservation goes in LATER_WRITERS beside them,
+#   and its third in THIRD_WRITERS.
 # - A format or the kinds' enum that moves to another file gets its new path in `now_file`, and a constant that is
 #   renamed its new name in `now_constant`. `file` and `constant` stay what the tag says.
 # - A format without a `kind` that M7 retires loses its row in the change that deletes its constant, and its name in

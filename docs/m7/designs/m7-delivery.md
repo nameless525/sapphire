@@ -637,7 +637,7 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 - **Lead** · prepare 3.5–4.5, implement 4.5–7. Pin the bridge ABI. Build the Jolt bridge and the deterministic FP scope, on the step's own thread.
 - **A04** · 4.5–6.5. Implement prepaid pair, manifold and point pools and the step's scratch, sized by the world's limits. The BodyPair queue and lane spans wait for a second thread.
 - **A05** · 4.5–6.5. Implement exact hit retests, controller ties and damping on frozen contact records.
-- **Lead** · integrate 7–8, verify 8–11. Qualify on one thread and in private links. Check restore bytes of the bare library, point 257 refusal, zero allocation, nothing fused in the simulation's crates, and the 100 µs step gate before D2.
+- **Lead** · integrate 7–8, verify 8–11. Qualify on one thread and in private links. Check each patch's promise, the bench with bodies, point 257 refusal, zero allocation, nothing fused that check-fused refuses, and the 100 µs step gate before D2.
 
 ### <a id="split-i4"></a>I4 · A01
 

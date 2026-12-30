@@ -10,6 +10,9 @@ pub(crate) enum PoseMath {
     Pinned,
 }
 
+// `multiply`, `rotate` and `slerp` have no legacy arm. glam's fuse on AArch64, and the function holding one
+// is linked into the simulation whichever arm runs, where `cargo xtask check-fused` allows none.
+//
 // Host-math calls belong only to the explicit legacy arms. The staged audit applies the
 // simulation Clippy rule to the evaluator and keeps its remaining IK/FK debt visible.
 impl PoseMath {
@@ -70,17 +73,11 @@ impl PoseMath {
     }
 
     pub(crate) fn multiply(self, a: Quat, b: Quat) -> Quat {
-        match self {
-            Self::Legacy => a * b,
-            Self::Pinned => det::quat_mul(a, b),
-        }
+        det::quat_mul(a, b)
     }
 
     pub(crate) fn rotate(self, rotation: Quat, point: Vec3) -> Vec3 {
-        match self {
-            Self::Legacy => rotation * point,
-            Self::Pinned => det::quat_rotate(rotation, point),
-        }
+        det::quat_rotate(rotation, point)
     }
 
     pub(crate) fn sin(self, angle: f32) -> f32 {
@@ -185,11 +182,7 @@ impl PoseMath {
     }
 
     pub(crate) fn slerp(self, from: Quat, to: Quat, fraction: f32) -> Quat {
-        match self {
-            #[allow(clippy::disallowed_methods)]
-            Self::Legacy => from.slerp(to, fraction),
-            Self::Pinned => det::quat_slerp(from, to, fraction),
-        }
+        det::quat_slerp(from, to, fraction)
     }
 
     pub(crate) fn rotation_length_squared(self, rotation: Quat) -> f32 {

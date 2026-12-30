@@ -6873,6 +6873,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "cc",
  "memchr",
  "sapphire_time",
  "sapphire_watch",

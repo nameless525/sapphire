@@ -13,7 +13,8 @@
 #
 # - A function of the simulation's that isn't listed: write it with a multiply and an add apart. On AArch64 glam fuses
 #   in `Quat * Vec3`, `Quat * Quat`, `slerp` and `Vec3A::cross`: use `sapphire_math::det`'s `quat_rotate`, `quat_mul`
-#   and `quat_slerp`, and `Vec3`, whose `cross` doesn't.
+#   and `quat_slerp`, and `Vec3`, whose `cross` doesn't. The inverses of `Mat3A` and `Affine3A` are made of that
+#   `cross`: use `det`'s `mat3a_inverse` and `affine3a_inverse`.
 # - One that's listed under the name it had: rename its entry. One that no longer fuses: take its entry out.
 #   One that only presentation calls, in a crate both link, may be listed with `presentation = true` and banned in
 #   the simulation crates' clippy.toml.
@@ -27,23 +28,6 @@
 [recorded]
 game_app = ["android-arm64", "ios-arm64", "ios-sim-arm64", "linux-x86_64", "macos-arm64", "windows-x86_64"]
 sapphire_replay = ["linux-x86_64", "macos-arm64"]
-
-[[simulation]]
-reason = "glam's ASIMD `Vec3A::cross`, `Quat * Vec3`, `Quat * Quat` and `slerp`, which its SSE2 works out with two roundings; what a fight's own bodies ask for goes through `sapphire_math::det` next (M7 ED12)"
-by = "glam"
-functions = [
-    "sapphire_body_pose::character::rest_rotations",
-    "sapphire_body_pose::ik::CharacterIk::solve_with_head_weight",
-    "sapphire_body_pose::ik::face::FaceHold::solve",
-    "sapphire_body_pose::ik::face::HandsOn::solve",
-    "sapphire_body_pose::ik::footwork::Footwork::begin",
-    "sapphire_body_pose::ik::footwork::Footwork::receiving_shift",
-    "sapphire_body_pose::ik::hands::reach",
-    "sapphire_body_pose::ik::solve::SolvePose::translate",
-    "sapphire_body_pose::pose_math::PoseMath::multiply",
-    "sapphire_body_pose::pose_math::PoseMath::rotate",
-    "sapphire_body_pose::pose_math::PoseMath::slerp",
-]
 
 [[simulation]]
 reason = "Clang's own code for `fmod(x, 256.0)`, whose result is exact, so it's the one every machine gives"

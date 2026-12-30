@@ -35,7 +35,7 @@
 //! once the move lets go, toward the last point it had. A point out of the arm's reach (a grapple's anchor at the
 //! pull's start) straightens the arm toward it, as a reach does.
 
-use sapphire_math::{Affine3A, Quat, Vec3};
+use sapphire_math::{Affine3A, Quat, Vec3, det};
 
 use crate::ik::feet::{GroundHit, LegBones};
 use crate::ik::hands::ArmBones;
@@ -173,7 +173,7 @@ impl FaceHold {
             return;
         }
         let math = pose.math();
-        let model_from_world = world_from_model.inverse();
+        let model_from_world = det::affine3a_inverse(world_from_model);
         let origin = Vec3::from(world_from_model.translation);
         let scale = math.length_3a(world_from_model.matrix3.z_axis);
         let wall = AUTHORED_WALL * scale;
@@ -263,7 +263,7 @@ impl HandsOn {
             return;
         }
         let math = pose.math();
-        let model_from_world = world_from_model.inverse();
+        let model_from_world = det::affine3a_inverse(world_from_model);
         let dt = dt.max(0.0);
         for index in 0..2 {
             let Some(limb) = limb(arms, None, index) else { continue };

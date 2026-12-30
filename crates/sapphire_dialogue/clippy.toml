@@ -66,6 +66,21 @@ disallowed-methods = [
     { path = "f64::cbrt", reason = "not pinned yet: add it to sapphire_math::det if something needs it" },
     { path = "f64::hypot", reason = "not pinned yet: add it to sapphire_math::det if something needs it" },
 
+    # Both types' own arithmetic that isn't the same everywhere. `min` and `max` aren't here: they differ only where 0
+    # meets -0, in which of the two they give. Where that sign is kept, use sapphire_math::det's.
+    { path = "f32::mul_add", reason = "rounds once, by a fused instruction on AArch64 (`check-fused` refuses it) and a library's code on x86-64: write the multiply and the add apart" },
+    { path = "f64::mul_add", reason = "rounds once, by a fused instruction on AArch64 (`check-fused` refuses it) and a library's code on x86-64: write the multiply and the add apart" },
+    { path = "f32::algebraic_add", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+    { path = "f32::algebraic_sub", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+    { path = "f32::algebraic_mul", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+    { path = "f32::algebraic_div", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+    { path = "f32::algebraic_rem", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+    { path = "f64::algebraic_add", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+    { path = "f64::algebraic_sub", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+    { path = "f64::algebraic_mul", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+    { path = "f64::algebraic_div", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+    { path = "f64::algebraic_rem", reason = "lets the compiler fuse and reorder, which it does differently per architecture: use the plain operator" },
+
     # glam's helpers that reach them, read from glam 0.33's source: recheck on any glam upgrade.
     { path = "glam::Quat::from_axis_angle", reason = "calls std's math or glam's approximations: use sapphire_math::det::quat_from_axis_angle" },
     { path = "glam::Quat::from_scaled_axis", reason = "calls std's math or glam's approximations: use sapphire_math::det::quat_from_axis_angle" },
@@ -179,7 +194,8 @@ disallowed-methods = [
     # glam's SIMD types round differently per architecture: NEON multiplies by a length's reciprocal where SSE2
     # divides by it, and they sum a dot product's terms in a different order. One replay file holds one hash of the
     # move data for all architectures, and one of these in a bake moved it (M2 G2). Operators such as `quat * vec`
-    # can't be banned by path, so `the_test_contents_hash_is_the_same_on_every_architecture` is the real guard.
+    # can't be banned by path: `cargo xtask check-fused` finds those, since every one that rounds differently fuses on
+    # AArch64, and `the_test_contents_hash_is_the_same_on_every_architecture` holds the move data itself.
     { path = "glam::Quat::normalize", reason = "its last bit differs by architecture: use sapphire_math::det::quat_normalize" },
     { path = "glam::Quat::lerp", reason = "its last bit differs by architecture: use sapphire_math::det::quat_nlerp" },
     { path = "glam::Quat::dot", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
@@ -212,6 +228,34 @@ disallowed-methods = [
     { path = "glam::Vec3A::distance", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
     { path = "glam::Vec3A::distance_squared", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
     { path = "glam::Vec3A::mul_add", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Quat::mul_vec3", reason = "its last bit differs by architecture: use sapphire_math::det::quat_rotate" },
+    { path = "glam::Quat::mul_vec3a", reason = "its last bit differs by architecture: use sapphire_math::det::quat_rotate" },
+    { path = "glam::Vec4::element_product", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::project_onto", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::project_onto_normalized", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::reject_from", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::reject_from_normalized", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::reflect", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::refract", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::move_towards", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::clamp_length", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::clamp_length_max", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::clamp_length_min", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec4::lerp_monotonic", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec3A::cross", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Vec3A::lerp_monotonic", reason = "its last bit differs by architecture: write it out in scalars, or use Vec3" },
+    { path = "glam::Mat4::inverse", reason = "its last bit differs by architecture: use sapphire_math::det::mat4_inverse" },
+    { path = "glam::Mat4::try_inverse", reason = "its last bit differs by architecture: use sapphire_math::det::mat4_inverse" },
+    { path = "glam::Mat4::inverse_or_zero", reason = "its last bit differs by architecture: use sapphire_math::det::mat4_inverse" },
+    { path = "glam::Mat4::determinant", reason = "its last bit differs by architecture: write it out in scalars" },
+    { path = "glam::Mat4::mul_transpose_vec4", reason = "its last bit differs by architecture: write it out in scalars" },
+    { path = "glam::Mat4::to_scale_rotation_translation", reason = "its scale's sign is a determinant's, which differs by architecture: carry a sapphire_math::Transform" },
+    { path = "glam::Affine3A::to_scale_rotation_translation", reason = "its scale's sign is a determinant's, which differs by architecture: carry a sapphire_math::Transform" },
+    { path = "glam::Mat3A::inverse", reason = "its last bit differs by architecture: use sapphire_math::det::mat3a_inverse" },
+    { path = "glam::Mat3A::try_inverse", reason = "its last bit differs by architecture: use sapphire_math::det::mat3a_inverse" },
+    { path = "glam::Mat3A::inverse_or_zero", reason = "its last bit differs by architecture: use sapphire_math::det::mat3a_inverse" },
+    { path = "glam::Mat3A::determinant", reason = "its last bit differs by architecture: use Mat3's" },
+    { path = "glam::Affine3A::inverse", reason = "its last bit differs by architecture: use sapphire_math::det::affine3a_inverse" },
     # Presentation's, though the simulation links their crates.
     { path = "sapphire_math::Transform::forward", reason = "fuses on AArch64, and xtask/fused.toml lists it for presentation alone: use sapphire_math::det" },
     { path = "sapphire_math::Transform::up", reason = "fuses on AArch64, and xtask/fused.toml lists it for presentation alone: use sapphire_math::det" },

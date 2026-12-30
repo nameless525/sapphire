@@ -1,5 +1,9 @@
 #![allow(dead_code)]
 
+#[cfg(feature = "luau")]
+#[path = "precise_math.rs"]
+mod precise_math;
+
 pub fn probe_lua() {
     #[cfg(feature = "lua55")]
     let artifacts = lua_src::Build::new().build(lua_src::Lua55);
@@ -20,6 +24,9 @@ pub fn probe_lua() {
     let artifacts = luajit_src::Build::new()
         .lua52compat(cfg!(feature = "luajit52"))
         .build();
+
+    #[cfg(feature = "luau")]
+    precise_math::force_header();
 
     #[cfg(feature = "luau")]
     let artifacts = luau0_src::Build::new()

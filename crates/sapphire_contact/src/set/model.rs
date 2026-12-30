@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use sapphire_body::{AnchorId, EffectorId, EffectorMap};
 
-use super::{Batch, BatchError, Cap, DEFAULT_RAMP_TICKS, LeftOut, Motion, Request, Source};
+use super::{Batch, BatchError, Cap, LeftOut, Motion, Request, Source};
 use crate::contact::{Contact, ContactEnd, ContactFlags, ContactKind, ContactSpec, Endpoint, Owner};
 use crate::keys::{ContactId, MemberKey};
 
@@ -25,6 +25,7 @@ pub(super) struct ModelRow {
     goal: u32,
     /// The weights still to come of the ramp it's on, the next one first.
     ramp: Option<Vec<u32>>,
+    let_go_ticks: u16,
     pub(super) released: Option<u16>,
     /// Whose weight it took over in the last tick.
     pub(super) took_over: Option<Key>,
@@ -133,7 +134,8 @@ impl ModelRow {
     }
 
     fn step(&mut self, request: Option<&Request>) {
-        let let_go = Motion::Ramp { ticks: self.released.unwrap_or(DEFAULT_RAMP_TICKS) };
+        self.let_go_ticks = request.map_or(self.let_go_ticks, |request| request.let_go_ticks);
+        let let_go = Motion::Ramp { ticks: self.released.unwrap_or(self.let_go_ticks) };
         let (goal, motion) = match request {
             Some(request) => (request.contact.spec().weight.units(), request.motion),
             None => (0, let_go),
@@ -413,6 +415,7 @@ impl Model {
                     weight: 0,
                     goal: 0,
                     ramp: None,
+                    let_go_ticks: request.let_go_ticks,
                     released: None,
                     took_over: None,
                 };

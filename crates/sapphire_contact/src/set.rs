@@ -24,8 +24,9 @@
 //!
 //! Then it's carried out:
 //!
-//! - **A contact in force that wasn't accepted lets go.** Until its weight is zero it keeps out what it would
-//!   exclude if it were held, and keeps its number and its place under each limit. An accepted contact that needs
+//! - **A contact in force that wasn't accepted lets go,** over the ticks it was asked with
+//!   ([`Request::let_go_ticks`]). Until its weight is zero it keeps out what it would exclude if it were held, and
+//!   keeps its number and its place under each limit. An accepted contact that needs
 //!   one of them waits, and those that wait get their places in the order they were accepted.
 //! - **The same contact under another key is the same contact.** An accepted one that joins what one in force
 //!   joins, in the same way, takes over its weight, and its history too if it was still held
@@ -57,8 +58,8 @@ mod model;
 #[cfg(test)]
 mod tests;
 
-/// How long a contact takes to let go when nobody says: long enough for a smooth curve to stay under a sixth a
-/// tick.
+/// How long a contact takes to let go where whoever asks for it has no wish of their own: long enough for a smooth
+/// curve to stay under a sixth a tick.
 pub const DEFAULT_RAMP_TICKS: u16 = 9;
 
 /// Who asks for a contact. An earlier one wins.
@@ -92,6 +93,9 @@ pub enum Motion {
 pub struct Request {
     pub contact: Contact,
     pub motion: Motion,
+    /// How many ticks it takes to let go once it's no longer asked for or is left out, or as many as a sixth a tick
+    /// needs. What was asked last counts, and a ramp that has begun keeps its length.
+    pub let_go_ticks: u16,
 }
 
 impl Request {
@@ -152,6 +156,8 @@ pub struct Row {
     /// Where the weight is going. A row going to zero is on its way out.
     goal: ContactLoad,
     ramp: Option<Ramp>,
+    /// As it was last asked for ([`Request::let_go_ticks`]).
+    let_go_ticks: u16,
     /// The ticks it was told to let go over ([`ContactSet::release`]), which no later request takes back.
     released: Option<u16>,
 }
@@ -168,6 +174,7 @@ impl Row {
             weight: ContactLoad::ZERO,
             goal: ContactLoad::ZERO,
             ramp: None,
+            let_go_ticks: DEFAULT_RAMP_TICKS,
             released: None,
         }
     }
@@ -228,10 +235,13 @@ impl Row {
 
     /// Takes the row's one step of the tick. No request means it's no longer wanted.
     fn step(&mut self, request: Option<&Request>) {
+        if let Some(request) = request {
+            self.let_go_ticks = request.let_go_ticks;
+        }
         let (goal, motion) = match (self.released, request) {
             (None, Some(request)) => (request.contact.spec().weight, request.motion),
             (released, _) => {
-                (ContactLoad::ZERO, Motion::Ramp { ticks: released.unwrap_or(DEFAULT_RAMP_TICKS) })
+                (ContactLoad::ZERO, Motion::Ramp { ticks: released.unwrap_or(self.let_go_ticks) })
             }
         };
         let target = match motion {
@@ -447,8 +457,8 @@ impl Wanted {
 
     /// The request as it'll hold, for all it stands for.
     fn held(&self, batch: &Batch<'_>) -> Request {
-        let Request { contact, motion } = *self.request(batch);
-        Request { contact: contact.with(self.weight, self.flags), motion }
+        let request = *self.request(batch);
+        Request { contact: request.contact.with(self.weight, self.flags), ..request }
     }
 
     fn excludes(&self, other: &Self, batch: &Batch<'_>) -> bool {

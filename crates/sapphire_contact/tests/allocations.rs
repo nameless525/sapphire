@@ -40,7 +40,11 @@ fn support(place: u16, number: u16, generation: u32, reach: f32) -> Request {
         flags: ContactFlags::LOAD_BEARING,
         breaks: None,
     };
-    Request { contact: Contact::new(spec).expect("a contact"), motion: Motion::Ramp { ticks: 9 } }
+    Request {
+        contact: Contact::new(spec).expect("a contact"),
+        motion: Motion::Ramp { ticks: 9 },
+        let_go_ticks: 9,
+    }
 }
 
 #[test]

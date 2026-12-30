@@ -79,7 +79,7 @@ fn grip(number: u16, who: MemberKey, hand: u8, what: ContactEnd) -> ContactSpec 
 }
 
 fn ask(spec: ContactSpec, motion: Motion) -> Request {
-    Request { contact: Contact::new(spec).expect("a contact"), motion }
+    Request { contact: Contact::new(spec).expect("a contact"), motion, let_go_ticks: DEFAULT_RAMP_TICKS }
 }
 
 fn follow(spec: ContactSpec) -> Request {
@@ -321,6 +321,26 @@ fn a_contact_nobody_asks_for_lets_go_and_may_be_asked_back() {
     group.tick(&[ask(held, Motion::Ramp { ticks: 2 })]);
     assert_eq!(group.weights(), [(1, FULL)]);
     assert!(!group.set.rows()[0].is_leaving());
+}
+
+#[test]
+fn a_contact_lets_go_as_slowly_as_it_was_last_asked_to() {
+    let who = member(0);
+    let held = grip(1, who, LEFT_PALM, handle(prop(0), 0));
+    let slowly = |spec, let_go_ticks| Request { let_go_ticks, ..follow(spec) };
+    let elsewhere = grip(1, who, LEFT_PALM, handle(prop(1), 0));
+    // Nobody asks for it, and it's asked for as something else.
+    for next in [vec![], vec![slowly(elsewhere, 3)]] {
+        let mut group = Group::new();
+        for _ in 0..5 {
+            group.tick(&[slowly(held, 40)]);
+        }
+        group.tick(&[slowly(held, 30)]);
+        for tick in 1..30 {
+            group.tick(&next);
+            assert_eq!(group.weight(held), Some(FULL - tick * FULL / 30));
+        }
+    }
 }
 
 #[test]
@@ -999,6 +1019,10 @@ impl Director {
         }
     }
 
+    fn let_go_ticks(&mut self) -> u16 {
+        self.pick(&[0, 7, DEFAULT_RAMP_TICKS, 20])
+    }
+
     fn end(&mut self) -> ContactEnd {
         let reach = self.pick(&[0.5, 1.0]);
         match self.random.below(6) {
@@ -1043,7 +1067,10 @@ impl Director {
             }
             if let Ok(contact) = Contact::new(spec) {
                 let source = self.pick(&[Source::Runtime, Source::Authored, Source::Automatic]);
-                return (source, Request { contact, motion: self.motion() });
+                return (
+                    source,
+                    Request { contact, motion: self.motion(), let_go_ticks: self.let_go_ticks() },
+                );
             }
         }
     }
@@ -1057,7 +1084,7 @@ impl Director {
         let other = *self.pick(&others).contact.spec();
         let weight = if self.one_in(2) { other.weight } else { self.weight() };
         let again = ContactSpec { id: id(number), generation, weight, ..other };
-        let request = ask(again, self.motion());
+        let request = Request { let_go_ticks: self.let_go_ticks(), ..ask(again, self.motion()) };
         (self.pick(&[Source::Runtime, Source::Authored]), request)
     }
 
@@ -1219,11 +1246,11 @@ fn hold(
     lists: &[Vec<Request>; 3],
 ) {
     /// Longer than any ramp the director asks for, or a contact lets go over.
-    const LONG: usize = 14;
+    const LONG: usize = 22;
     let mut lists = lists.clone();
     for request in lists.iter_mut().flatten().filter(|request| request.motion == Motion::Release) {
         let spec = ContactSpec { weight: ContactLoad::ZERO, ..*request.contact.spec() };
-        *request = ask(spec, Motion::Release);
+        *request = Request { let_go_ticks: request.let_go_ticks, ..ask(spec, Motion::Release) };
     }
     let named = |request: &Request| (request.contact.spec().id, request.contact.spec().generation);
     let left_out = both(set, model, clock, &lists);

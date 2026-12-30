@@ -133,6 +133,18 @@ fn nobody_posed_gives_the_same_bytes_for_100_frames() {
 }
 
 #[test]
+fn a_place_that_is_no_number_moves_nobody_in_a_pause() {
+    let (mut stage, _, members, _) = holding(0.75);
+    stage.actors[1].root.translation.x = f32::NAN;
+    stage.frame(TICK);
+    stage.actors.iter_mut().for_each(|actor| actor.plays = false);
+    for _ in 0..20 {
+        stage.frame(TICK);
+        assert!(stage.groups.groups()[0].drawn(members[0]).is_none(), "nothing runs");
+    }
+}
+
+#[test]
 fn a_member_without_a_pose_goes_along() {
     // One sways and is held by the other, whose clip stands still, whether or not they say so each frame.
     let run = |plays: bool| {

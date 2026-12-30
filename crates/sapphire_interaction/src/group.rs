@@ -600,7 +600,7 @@ impl Group {
         span: u64,
     ) {
         let Some(seat) = self.seat_mut(member).filter(|seat| !seat.is_ghost()) else { return };
-        let is_news = clip.is_some() || span > 0 || root != seat.given_clip.root;
+        let is_news = clip.is_some() || span > 0 || !is_same(&root, &seat.given_clip.root);
         seat.given_clip.root = root;
         if let Some((&pose, stands)) = clip {
             (seat.given_clip.pose, seat.given_clip.stands) = (pose, stands);
@@ -742,6 +742,14 @@ impl Group {
     pub(crate) fn say(&mut self, what: What) {
         self.events.push(GroupEvent { group: self.key, tick: self.clock.tick(), what });
     }
+}
+
+/// Whether two places are the same to the bit. One that's no number is the same as itself here, and not by `==`.
+fn is_same(a: &Frame, b: &Frame) -> bool {
+    let bits = |frame: &Frame| {
+        (frame.translation.to_array().map(f32::to_bits), frame.rotation.to_array().map(f32::to_bits))
+    };
+    bits(a) == bits(b)
 }
 
 /// Those of the seats that `goes_in` picks, as this frame has them. They're numbered in the order of their places.

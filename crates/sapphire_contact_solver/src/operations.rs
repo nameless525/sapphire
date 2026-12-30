@@ -151,18 +151,19 @@ fn no_case_costs_more_than_it_did() {
 }
 
 /// The dearest solve that a caller can ask for is one that a frame lives through: people who stand in one place, all eight
-/// iterations. Of 13,000 such heaps the dearest took 29 million operations, most of them for a matrix as large as the
-/// room has. Without a stock of rounds for the whole solve one took 248 million.
+/// iterations. Of 13,000 such heaps the dearest took 28 million operations, one of two people 8, and most of them go into
+/// matrices as large as the room has, at 0.8 million each. Without a stock of rounds for the whole solve one took 248
+/// million.
 #[test]
 fn nobody_can_ask_for_an_endless_solve() {
     let mut gave_up = 0;
-    for (people, heaps, most) in [(2, 30, [16, 1]), (3, 20, [32, 2]), (5, 4, [32, 5]), (8, 3, [32, 6])] {
+    for (people, heaps, most) in [(2, 30, [10, 1]), (3, 20, [22, 1]), (5, 4, [30, 4]), (8, 3, [32, 6])] {
         let mut dearest = [0; 2];
         for (wide, bent) in [(0.02, 0.0), (0.2, 0.3)] {
             let mut dice = Dice(5);
             for _ in 0..heaps {
                 let (counts, ended) = price(&heap(&mut dice, people, wide, bent), 8);
-                gave_up += usize::from(ended.gave_up > 0);
+                gave_up += usize::from(ended.gave_up);
                 dearest = [0, 1].map(|at| counts[at].max(dearest[at]));
             }
         }

@@ -70,8 +70,8 @@ fn go_on(work: &mut Work<f64>, iterations: usize) -> f64 {
     for _ in 0..iterations {
         assert_eq!(work.list(), 0, "there's room");
         (omega, _) = work.go(omega, 0, &mut ended).expect("a step");
+        assert!(!ended.gave_up, "{ended:?}");
     }
-    assert_eq!(ended.gave_up, 0, "{ended:?}");
     work.length(SETTLED_ARM.into())
 }
 
@@ -438,7 +438,7 @@ fn the_rows_that_push_are_found() {
             scene.problem(iterations, |problem| single.take(problem)).expect("it's taken in");
             single.spare = 2000;
             let ended = single.run(iterations);
-            assert_eq!(ended.gave_up, 0, "{k}");
+            assert!(!ended.gave_up, "{k}");
             assert!(ended.settled || ended.iterations == iterations, "{k}: {ended:?}");
             let mut double = Work::<f64>::new(Room::EIGHT);
             scene.problem(iterations, |problem| double.take(problem)).expect("it's taken in");

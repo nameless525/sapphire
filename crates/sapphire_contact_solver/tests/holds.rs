@@ -178,7 +178,7 @@ fn every_case_finds_its_balance() {
     let mut bench = Bench::new();
     for (name, _, scene) in cases() {
         let report = bench.solve(&scene, 200);
-        assert!(report.settled && report.gave_up == 0 && report.deepest < 1e-4, "{name}: {report:?}");
+        assert!(report.settled && !report.gave_up && report.deepest < 1e-4, "{name}: {report:?}");
         // From the clips, six pairs of arms go through each other in the first step.
         assert!(report.left_out == 0 || name == "a ring of six", "{name}: {report:?}");
         assert!(report.past_limit < 1e-4, "{name}: {report:?}");

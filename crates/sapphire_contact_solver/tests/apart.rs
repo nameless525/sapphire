@@ -292,7 +292,7 @@ fn two_deep_in_each_other_come_out() {
             let report = bench.solve(&scene, iterations);
             let poses = bench.poses(&scene);
             let deep = deepest(&scene, &poses);
-            assert!(deep < most && report.gave_up == 0, "{off} at {iterations}: {deep}, {report:?}");
+            assert!(deep < most && !report.gave_up, "{off} at {iterations}: {deep}, {report:?}");
             assert!(bench.widest(&scene) < 0.03, "{off} at {iterations}: {}", bench.widest(&scene));
             for (pose, target) in poses.iter().zip(&scene.targets) {
                 let moved = pose[0].translation.distance(target[0].translation);
@@ -319,7 +319,7 @@ fn on_one_spot_everybody_still_has_a_pose() {
                 scene.goals.clear();
             }
             let report = bench.solve(&scene, 8);
-            assert!(report.settled || report.iterations == 8 || report.gave_up > 0, "{places:?}: {report:?}");
+            assert!(report.settled || report.iterations == 8 || report.gave_up, "{places:?}: {report:?}");
             for (pose, target) in bench.poses(&scene).iter().zip(&scene.targets) {
                 assert!(pose.iter().all(|frame| frame.translation.is_finite() && frame.rotation.is_finite()));
                 let moved = pose[0].translation.distance(target[0].translation);

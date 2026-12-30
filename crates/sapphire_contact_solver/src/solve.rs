@@ -28,7 +28,7 @@ use crate::tuning::{
 pub(crate) struct Ended {
     pub iterations: u8,
     pub settled: bool,
-    pub gave_up: u8,
+    pub gave_up: bool,
     pub left_out: usize,
 }
 
@@ -49,7 +49,7 @@ pub(crate) struct Work<R> {
     wanted: Vec<R>,
     /// The rows whose being in force or not is wrong.
     wrong: Vec<u16>,
-    /// How many rounds the rest of the solve may take to put them right, besides the one that each step needs.
+    /// How many rounds the rest of the solve may take to put them right.
     spare: usize,
     /// What to move by, and what the last step was. That one is empty where there was none to go by.
     step: Vec<Moves<R>>,
@@ -139,7 +139,7 @@ impl<R: Real> Work<R> {
             } else {
                 ended.settled = stands_still(omega, went, before) && self.rows.met();
             }
-            if ended.settled || ended.iterations == iterations {
+            if ended.settled || ended.gave_up || ended.iterations == iterations {
                 return ended;
             }
             before = went;
@@ -165,7 +165,7 @@ impl<R: Real> Work<R> {
         self.set_out();
         let mut tries = MOST_CROSSINGS;
         let gone = loop {
-            ended.gave_up = ended.gave_up.saturating_add(u8::from(!self.press()));
+            ended.gave_up = !self.press();
             ended.left_out = ended.left_out.max(left_out + self.rows.waiting());
             let went = self.length(R::of(SETTLED_ARM));
             let omega = self.take_step(self.relaxation(omega));
@@ -174,12 +174,14 @@ impl<R: Real> Work<R> {
             if went >= R::of(STEP_ABSURD) || !self.figures.iter().all(Figure::is_somewhere) {
                 self.go_back();
                 self.rows.list.iter_mut().for_each(|row| row.pull = R::ZERO);
-                ended.gave_up = ended.gave_up.saturating_add(1);
+                ended.gave_up = true;
                 return None;
             }
             self.pairs.follow(&self.figures);
             // Where all of them have their rows already, they go round each other.
-            if tries == 0 || !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place))
+            if tries == 0
+                || ended.gave_up
+                || !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place))
             {
                 break (omega, went);
             }
@@ -254,11 +256,12 @@ impl<R: Real> Work<R> {
     /// and Pires 1994). The one that's most wrong gets there in the fewest rounds. Only a fixed order is sure to end, so
     /// after many rounds it's that.
     ///
-    /// People who stand in one place can take thousands of rounds, and end no better for it. So the whole solve has a
-    /// stock of them ([`SPARE_ROUNDS`]), and where that's used up each step has one.
+    /// People who stand in one place can take thousands of rounds. So the whole solve has a stock of them
+    /// ([`SPARE_ROUNDS`]), and where that's used up it ends.
     fn press(&mut self) -> bool {
         let (mut fewest, mut chances) = (usize::MAX, ROUNDS_WITHOUT_GAIN);
-        for round in 0.. {
+        let mut round = 0;
+        loop {
             let motion = self.pull();
             let strongest = self.rows.list.iter().fold(R::ZERO, |most, row| most.max(row.pull.abs()));
             let least = strongest * R::of(-LET_GO);
@@ -272,7 +275,11 @@ impl<R: Real> Work<R> {
                     && if row.on { row.pull < least } else { brings(row) < R::of(-TAKE_UP) }
             }));
             let Some(last) = self.wrong.len().checked_sub(1) else { return true };
-            let change = if self.spare == 0 || self.wrong.len() < fewest {
+            if self.spare == 0 {
+                return false;
+            }
+            self.spare -= 1;
+            let change = if self.wrong.len() < fewest {
                 (fewest, chances) = (self.wrong.len(), ROUNDS_WITHOUT_GAIN);
                 0..=last
             } else if chances > 0 {
@@ -295,12 +302,8 @@ impl<R: Real> Work<R> {
             for &at in &self.wrong[change] {
                 self.rows.list[usize::from(at)].on ^= true;
             }
-            if self.spare == 0 {
-                break;
-            }
-            self.spare -= 1;
+            round += 1;
         }
-        false
     }
 
     /// Solves for the pulls with the rows that are in force, and for the step they make. Gives how that moves each segment.

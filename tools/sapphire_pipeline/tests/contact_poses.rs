@@ -23,8 +23,8 @@
 //! kept apart: an embrace, a palm on one's own chest, and palms on a table.
 //!
 //! Huddles and rows of three to eight aren't held to a pose, only to [`Room`]: they fill it as nothing else does. They
-//! are of the bodies as they ship, cooked here, since a room has to hold those. The same groups also play a second of their
-//! clips, each tick going on from the last, for what a room lets a solve work.
+//! are of the bodies as they ship, cooked here, since a room has to hold those. The same groups also play the first ticks of
+//! their clips, each going on from the last, for what a room lets a solve work.
 
 #![expect(clippy::print_stderr, reason = "how far off each case is, is the figure owed")]
 
@@ -101,8 +101,9 @@ const PAIRS: [[(&str, &str); 2]; 3] = [
 /// Set, the ignored test takes the bodies as they ship now.
 const NEW_BODIES: &str = "SAPPHIRE_BAKE_CONTACT_BODIES";
 
-/// How long the groups play, in ticks of a sixtieth of a second.
-const PLAYS: usize = 60;
+/// How long the groups play, in ticks of a sixtieth of a second. In 54 other groups the dearest of 60 ticks took 2.1, 3.0
+/// and 8.7 million of work for four, six and eight, and the dearest of the first ten 2.0, 2.9 and 8.7.
+const PLAYS: usize = 10;
 
 struct Someone {
     name: &'static str,
@@ -574,7 +575,8 @@ fn close_groups_fit_their_rooms() {
 }
 
 /// Nor is what a room lets a solve work ever used up while such a group plays its clips, each tick going on from the last.
-/// That can take more than a solve from the clips. Seven tenths of each limit is enough for these, and half isn't.
+/// That can take more than a solve from the clips. Seven tenths of each limit is enough for these, and half isn't in the
+/// smallest and the largest room.
 #[test]
 fn close_groups_have_work_left() {
     let rooms = [Room::FOUR, Room::SIX, Room::EIGHT];

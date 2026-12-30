@@ -1,12 +1,12 @@
 //! Bodies keep out of what stands in the world, by a measure that isn't the solver's: a good many balls of each capsule.
 
-use sapphire_body::{Body, Frame, ProxyId};
+use sapphire_body::{Body, Frame, ProxyId, SegmentId};
 use sapphire_contact::ContactKind;
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
     solve,
 };
-use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_rotate};
+use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_from_rotation_arc, quat_rotate};
 use sapphire_math::{Quat, Vec3};
 
 mod common;
@@ -187,6 +187,45 @@ fn a_thin_bar_holds() {
         }
     }
     assert!(in_the_way >= 5, "only {in_the_way} go through where nothing holds them");
+}
+
+/// A shoulder and an elbow that turn against each other leave the hand where it is and swing the elbow to the other side.
+/// No bar as thin as a finger is passed by that, though a cold start's first step would go past it.
+#[test]
+fn turns_that_cancel_carry_nothing_through() {
+    let mut bench = Bench::new();
+    for point in [Vec3::new(-0.2, 1.3, 0.35), Vec3::new(-0.1, 1.15, 0.3), Vec3::new(-0.2, 1.05, 0.25)] {
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+        let held = Site::At(Place { point, normal: Vec3::NEG_Z, tangent: Vec3::Y });
+        scene.add(goal(ContactKind::Grip, [on(0, 1.0, "palm", Right), held]));
+        assert!(bench.solve(&scene, 200).settled);
+        scene.targets = bench.poses(&scene);
+        // How the elbow hangs out from the line between the shoulder and the hand.
+        let [shoulder, elbow, hand] =
+            [SegmentId::RightUpperArm, SegmentId::RightForearm, SegmentId::RightHand]
+                .map(|id| Body::in_model(&scene.targets[0])[id.index()].translation);
+        let along = (hand - shoulder).normalize();
+        let foot = shoulder + along * (elbow - shoulder).dot(along);
+        let round =
+            |angle, share| foot + quat_rotate(quat_from_axis_angle(along, angle), elbow - foot) * share;
+        let to = Site::At(Place { point: round(1.6, 1.0), normal: Vec3::Y, tangent: Vec3::X });
+        scene.add(goal(ContactKind::Grip, [on(0, 1.0, "elbow", Right), to]));
+        let at = Frame { translation: round(0.8, 0.5), rotation: quat_from_rotation_arc(Vec3::Y, along) };
+        scene.obstacles.push(Obstacle { shape: Solid::Capsule { half: 0.12, radius: 0.008 }, at, key: 1 });
+        for keep_out in [true, false] {
+            scene.keep_out = keep_out;
+            let (mut before, mut through) = (scene.targets[0], 0);
+            for iterations in 1..=16 {
+                bench.solve(&scene, iterations);
+                let after = bench.pose(0);
+                let [from, to] = [&before, &after].map(|pose| lines(&scene, pose));
+                through +=
+                    from.iter().zip(&to).filter(|(a, b)| passes(a.1, b.1, &scene.obstacles[0])).count();
+                before = after;
+            }
+            assert_eq!(through > 0, !keep_out, "{point}: {through} go through");
+        }
+    }
 }
 
 /// The order they come in changes nothing, to the bit.

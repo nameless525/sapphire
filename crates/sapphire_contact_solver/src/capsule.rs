@@ -254,9 +254,27 @@ impl<'a, R: Real> Between<'a, R> {
     pub fn balls(&self, shares: [R; 2]) -> Balls<R> {
         let at = [self.lines[0].at(shares[0]), self.lines[1].at(shares[1])];
         let way = at[0] - at[1];
-        let far = way.length().max(R::of(NOWHERE));
+        let far = way.length();
         let thick = self.capsules[0].thick(shares[0]) + self.capsules[1].thick(shares[1]);
-        Balls { shares, at, apart: way.times(R::ONE / far), gap: far - thick }
+        let apart = if far > R::of(NOWHERE) { way.times(R::ONE / far) } else { self.square() };
+        Balls { shares, at, apart, gap: far - thick }
+    }
+
+    /// A way square to both lines, for two that lie in each other so that there's none between them. Which of the two is
+    /// sent which way is all the same, but it has to be a whole one: a push with no direction moves nobody, however hard.
+    fn square(&self) -> Vector<R> {
+        let [a, b] = [self.lines[0].along, self.lines[1].along];
+        let both = a.cross(b);
+        if both.squared() > a.squared() * b.squared() * R::of(PARALLEL) {
+            return both.times(R::ONE / both.length());
+        }
+        let long = if a.squared() > b.squared() { a } else { b };
+        // Of the axes, the one that it leans to least.
+        let least = (0..3).fold(0, |k, at| if long.0[at].abs() < long.0[k].abs() { at } else { k });
+        let mut axis = Vector::default();
+        axis.0[least] = R::ONE;
+        let way = axis - long.times(long.0[least] / long.squared().max(R::of(NOWHERE * NOWHERE)));
+        way.times(R::ONE / way.length())
     }
 
     /// The two that are nearest.
@@ -365,8 +383,8 @@ impl<'a, R: Real> Between<'a, R> {
 /// How near parallel two lines are when their nearest places are sought at the ends alone: the sine of the angle between
 /// them, squared.
 const PARALLEL: f32 = 1e-5;
-/// Two balls' middles nearer than this have no way between them, in metres.
-const NOWHERE: f32 = 1e-6;
+/// Two balls' middles nearer than this have no way between them that's more than rounding, in metres.
+const NOWHERE: f32 = 1e-4;
 
 /// The shortest middle line there is, in metres. A shorter one is a ball.
 const SHORTEST: f32 = 3e-5;

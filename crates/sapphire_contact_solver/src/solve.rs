@@ -1,7 +1,5 @@
 //! The iteration: list the rows, solve them all at once, step, and again, until the pose stands still.
 
-use std::cmp::Ordering;
-
 use sapphire_body::Frame;
 use sapphire_contact::{ContactFlags, ContactKind};
 use sapphire_math::Vec3;
@@ -170,11 +168,15 @@ impl<R: Real> Work<R> {
             ended.gave_up = ended.gave_up.saturating_add(u8::from(!self.press()));
             ended.left_out = ended.left_out.max(left_out + self.rows.waiting());
             let went = self.length(R::of(SETTLED_ARM));
-            if went.partial_cmp(&R::of(STEP_ABSURD)) != Some(Ordering::Less) {
+            let omega = self.take_step(self.relaxation(omega));
+            // The larger of a number and what isn't one may be the number, so no length tells that every part of a step is.
+            // The pose does, and nothing has looked at it yet.
+            if went >= R::of(STEP_ABSURD) || !self.figures.iter().all(Figure::is_somewhere) {
                 self.go_back();
+                self.rows.list.iter_mut().for_each(|row| row.pull = R::ZERO);
+                ended.gave_up = ended.gave_up.saturating_add(1);
                 return None;
             }
-            let omega = self.take_step(self.relaxation(omega));
             self.pairs.follow(&self.figures);
             // Where all of them have their rows already, they go round each other.
             if tries == 0 || !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place))

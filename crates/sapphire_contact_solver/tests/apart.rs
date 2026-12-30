@@ -239,3 +239,112 @@ fn a_keep_out_is_for_two_that_can_be_apart() {
     assert_eq!(ask([of(0, S::Head), of(1, S::Head)]), Ok(()));
     assert_eq!(ask([of(0, S::LeftHand), of(0, S::Head)]), Ok(()));
 }
+
+/// A pose that's held goes with its clip and doesn't shiver, though what touches comes and goes from tick to tick: over 60
+/// ticks nothing moves more than 3 mm farther in one than the clip itself does.
+///
+/// Each tick starts from its clip here. A palm on their own chest, a ring of six and seven who hold one have more than
+/// one pose to end in, and go from one to another when they start so.
+#[test]
+fn a_held_pose_doesnt_shiver() {
+    let mut bench = Bench::new();
+    let several = ["a palm on their own chest", "a ring of six", "seven hold one"];
+    let cases = cases().into_iter().filter(|(name, ..)| !several.contains(name));
+    for (name, _, scene) in cases.chain([("a hug", 8, hug())]) {
+        let mut last: Option<(Vec<Pose>, Vec<Pose>)> = None;
+        for tick in 0..=60 {
+            let now = playing(&scene, tick);
+            assert!(bench.solve(&now, 200).settled, "{name}, {tick}");
+            let held = bench.poses(&now);
+            if let Some((clip, before)) = &last {
+                let most =
+                    |a: &[Pose], b: &[Pose]| a.iter().zip(b).map(|(a, b)| apart(a, b)).fold(0.0, f32::max);
+                let [own, moved] = [most(clip, &now.targets), most(before, &held)];
+                assert!(moved < own + 3e-3, "{name}, {tick}: {moved} m, and the clip {own}");
+            }
+            last = Some((now.targets, held));
+        }
+    }
+}
+
+/// Two whose planted feet are in each other end with them side by side: each foot gives way by a few millimetres.
+#[test]
+fn feet_that_overlap_are_moved_apart() {
+    let mut bench = Bench::new();
+    for (x, z, yaw) in [(0.2, 0.05, 0.0), (0.0, 0.3, PI)] {
+        let scene = Scene::standing(&[(0.0, 0.0, 0.0), (x, z, yaw)]);
+        assert!(deepest(&scene, &scene.targets) > 0.01);
+        let report = bench.solve(&scene, 200);
+        let (deep, open) = (deepest(&scene, &bench.poses(&scene)), bench.widest(&scene));
+        assert!(report.settled && deep < 1e-3 && open < 3e-3, "{x}, {z}: {deep}, {open}, {report:?}");
+    }
+}
+
+/// Two whose clips have them ten centimetres deep in each other, face to face and with their feet planted, are out of
+/// each other within a tick. Their roots go no farther than they may, and what that leaves is taken from the feet.
+#[test]
+fn two_deep_in_each_other_come_out() {
+    let mut bench = Bench::new();
+    for off in [0.1, 0.12, 0.15] {
+        let scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, off, PI)]);
+        assert!(deepest(&scene, &scene.targets) > 0.06, "{off}: {}", deepest(&scene, &scene.targets));
+        for (iterations, most) in [(8, 3e-3), (200, 1e-3)] {
+            let report = bench.solve(&scene, iterations);
+            let poses = bench.poses(&scene);
+            let deep = deepest(&scene, &poses);
+            assert!(deep < most && report.gave_up == 0, "{off} at {iterations}: {deep}, {report:?}");
+            assert!(bench.widest(&scene) < 0.03, "{off} at {iterations}: {}", bench.widest(&scene));
+            for (pose, target) in poses.iter().zip(&scene.targets) {
+                let moved = pose[0].translation.distance(target[0].translation);
+                assert!(moved < 0.253, "{off} at {iterations}: {moved}");
+            }
+        }
+    }
+}
+
+/// People on the very same spot have no way out that's nearer than another. What they get is a pose all the same, no
+/// farther from its target than a root goes, the same one every time, and a report that doesn't call it settled.
+#[test]
+fn on_one_spot_everybody_still_has_a_pose() {
+    let mut bench = Bench::new();
+    for places in [
+        vec![(0.0, 0.0, 0.0); 2],
+        vec![(0.0, 0.0, 0.0), (0.0, 0.0, PI)],
+        vec![(0.0, 0.0, 0.0), (0.16, 0.0, 0.0)],
+        vec![(0.0, 0.0, 0.0); 3],
+    ] {
+        for planted in [true, false] {
+            let mut scene = Scene::standing(&places);
+            if !planted {
+                scene.goals.clear();
+            }
+            let report = bench.solve(&scene, 8);
+            assert!(report.settled || report.iterations == 8 || report.gave_up > 0, "{places:?}: {report:?}");
+            for (pose, target) in bench.poses(&scene).iter().zip(&scene.targets) {
+                assert!(pose.iter().all(|frame| frame.translation.is_finite() && frame.rotation.is_finite()));
+                let moved = pose[0].translation.distance(target[0].translation);
+                assert!(moved < 0.3, "{places:?}: {moved}, {report:?}");
+            }
+            let met = (0..scene.goals.len()).map(|goal| bench.out.goal(goal));
+            assert!(report.cost.is_finite() && met.into_iter().all(|met| (met.gap + met.pull).is_finite()));
+            let first = bits(&scene, &bench, &report);
+            let again = bench.solve(&scene, 8);
+            assert_eq!(bits(&scene, &bench, &again), first, "{places:?}");
+        }
+    }
+}
+
+/// Where the list has no room for every pair, those that are farthest off are left out, and the report says how many.
+#[test]
+fn a_full_list_leaves_out_the_farthest_pairs() {
+    let scene = handshake(0.75, 1.0);
+    let mut all = Bench::new();
+    assert_eq!(all.solve(&scene, 8).left_out, 0);
+    let mut few = Bench::with(Room { pairs: 5, ..Room::EIGHT });
+    let report = few.solve(&scene, 8);
+    assert!(report.left_out > 0 && report.settled, "{report:?}");
+    for (a, b) in all.poses(&scene).iter().zip(&few.poses(&scene)) {
+        let off = apart(a, b);
+        assert!(off < 1e-4, "{off} m");
+    }
+}

@@ -603,6 +603,30 @@ impl Dice {
     }
 }
 
+/// `scene` with a clip playing, `tick` ticks of 60 on: everybody sways and breathes, looks about and moves their arms. A
+/// place on them moves by up to 16 mm a tick.
+pub fn playing(scene: &Scene, tick: usize) -> Scene {
+    let mut now = scene.clone();
+    for (member, target) in now.targets.iter_mut().enumerate() {
+        let wave = |times: f32| {
+            let share = tick as f32 / 60.0 * times + member as f32 * 0.3;
+            sapphire_math::det::sin_cos(share * 2.0 * PI).0
+        };
+        target[0].translation += Vec3::new(0.02 * wave(1.0), 0.01 * wave(2.0), 0.0);
+        turn(target, SegmentId::Chest, Vec3::X, 0.04 * wave(1.0));
+        for (id, axis, most) in [
+            (SegmentId::Head, Vec3::Y, 0.1),
+            (SegmentId::LeftUpperArm, Vec3::X, 0.1),
+            (SegmentId::RightUpperArm, Vec3::Z, 0.1),
+            (SegmentId::RightForearm, Vec3::X, 0.15),
+            (SegmentId::LeftHand, Vec3::Z, 0.1),
+        ] {
+            turn(target, id, axis, most * wave(2.0));
+        }
+    }
+    now
+}
+
 /// People who stand anywhere within `wide` of one place, their joints bent any way by up to `bent`, each with both hands on
 /// one of the others. Nobody asks for it, and a caller's mistake can.
 pub fn heap(dice: &mut Dice, people: usize, wide: f32, bent: f32) -> Scene {

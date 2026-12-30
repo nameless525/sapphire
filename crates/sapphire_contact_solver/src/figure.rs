@@ -216,6 +216,13 @@ impl<R: Real> Figure<R> {
         }
     }
 
+    /// Whether every number of its pose is one.
+    pub fn is_somewhere(&self) -> bool {
+        let turns = self.local.iter().flat_map(|turn| turn.v.0.into_iter().chain([turn.w]));
+        let numbers = self.at.iter().flat_map(|at| at.0).chain(turns);
+        numbers.fold(R::ZERO, |sum, number| sum + number).get().is_finite()
+    }
+
     /// `point` of segment `s`, in the group's frame.
     pub fn point(&self, s: usize, point: Vector<R>) -> Vector<R> {
         self.at[s] + self.axes[s].out(point)

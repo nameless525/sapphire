@@ -98,9 +98,14 @@ impl Groups {
     /// A ramp takes at least as long as its hands have a way, at about 25 mm a tick, however short it's asked, and also where
     /// another contact waits for the hand. That one gets it later than its own ramp says. Up to five seconds may be asked.
     ///
-    /// A contact that has ended by itself ([`crate::What::Ended`]) needs a new generation ([`Self::next_generation`]). With an
-    /// error nothing has changed. A wish on somebody who isn't there is dropped with an event, and the others stand. A
-    /// mandatory one that others keep out is said to be refused, and comes in once it can.
+    /// **A new generation** ([`Self::next_generation`]) is needed for a contact that has ended for any reason but
+    /// [`crate::Why::GaveWay`], and for a number that another source has used. Without one the wish does nothing, and nobody is
+    /// told.
+    ///
+    /// With an error nothing has changed, for the whole list: also where one wish was withdrawn, wanted again, and another
+    /// source has taken its number meanwhile ([`GroupError::AnothersNumber`]). A wish on somebody who isn't there is dropped
+    /// with an event, and the others stand. A mandatory one that others keep out is said to be refused, and comes in once it
+    /// can.
     pub fn want(&mut self, group: GroupKey, source: Source, contacts: &[Request]) -> Result<(), GroupError> {
         self.group(group)?.want(source, contacts)
     }

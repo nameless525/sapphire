@@ -11,7 +11,8 @@ use sapphire_math::det::{quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_pose_formats::skeleton::Skeleton;
 use sapphire_ragdoll::{
-    BodyGroup, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions, RagdollShape,
+    BodyGroup, BodyShape, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,
+    RagdollShape,
 };
 
 mod held;
@@ -51,6 +52,39 @@ fn target(rest: &[Transform], (ticks, at): (f32, Vec3), locals: &mut [Transform]
         quat_from_axis_angle(Vec3::Y, 0.4 * seconds),
         at + Vec3::new(0.0, 0.0, seconds),
     )
+}
+
+/// A drive turns a body by what it takes to turn it: a box of 16 cm and one of 80, each held by its middle, come as far
+/// round in a frame.
+#[test]
+fn a_drive_turns_a_box_of_any_size_at_the_same_rate() {
+    let reactions = RagdollReactions::shipped();
+    let (skeleton, bones) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
+    let mut profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
+    profile.bodies.truncate(2);
+    profile.joints.truncate(1);
+    // Turning about its middle, gravity has no hold on it.
+    (profile.bodies[1].offset, profile.joints[0].anchor_in_child) = (Vec3::ZERO, Vec3::ZERO);
+    let rest = pose.rest().to_vec();
+    let mut turned = rest.clone();
+    let spine = usize::from(profile.bodies[1].joint);
+    turned[spine].rotation = quat_mul(rest[spine].rotation, quat_from_axis_angle(Vec3::X, 0.4));
+    let left = [0.08, 0.4].map(|half| {
+        profile.bodies[1].shape = BodyShape::Box { half_extents: Vec3::splat(half) };
+        let body = held::person(&pose).into();
+        let mut ragdoll = Ragdoll::new(&profile, body, &pose).expect("a valid profile");
+        let place = Mat4::IDENTITY;
+        ragdoll.start_powered((&rest, &rest, 0.0), &place, &place, reactions.drives());
+        ragdoll.drive_toward(&turned, &place);
+        ragdoll.update(1.0 / 60.0, &no_ground(), RagdollQuality::DESKTOP_HIGH);
+        ragdoll.off_target().1
+    });
+    eprintln!("left to turn after a frame: {left:?} rad of 0.4");
+    assert!(left[0] < 0.35, "it turned: {left:?}");
+    assert!((left[0] - left[1]).abs() < 1e-3, "{left:?}");
 }
 
 /// A target that isn't a place leaves the last one standing, and the next good one is followed again.
@@ -148,7 +182,7 @@ fn a_struck_body_comes_back_to_its_moving_pose_within_the_count() {
 
 /// A heavy blow moves the body off its pose, past `near` within 8 ticks, so the reaction shows: at every
 /// tier's quality, at 30 and 60 frames a second. (That the drives' damping is the same each second however a
-/// frame is cut is the solver's own unit test's.)
+/// frame is cut is asked beside `RagdollDrive::damping_share`.)
 #[test]
 fn a_blow_moves_the_body_off_its_pose() {
     let reactions = RagdollReactions::shipped();

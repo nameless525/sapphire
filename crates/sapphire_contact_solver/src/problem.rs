@@ -62,6 +62,11 @@ pub struct Goal {
     /// have two poses at one weight, and one asked from over a metre away and far askew can circle and never settle. At
     /// [`ContactLoad::ZERO`] it asks nothing, and [`Solution::goal`](crate::Solution::goal) still says how far off it is.
     pub weight: ContactLoad,
+    /// Whether it pulls. False only says who touches whom: it asks nothing, as at [`ContactLoad::ZERO`], and nothing keeps
+    /// apart what it joins, as far as its weight goes. So a second solve can put right what a pose that's drawn has got
+    /// wrong, feet off the ground or an arm in somebody, and leave a hand that holds where it is. It says nothing about a
+    /// keep-out, which never pulls.
+    pub pulls: bool,
     /// Unique in its problem. Goals are taken in the order of their keys, whatever order they come in.
     pub key: u64,
 }

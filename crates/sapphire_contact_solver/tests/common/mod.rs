@@ -301,7 +301,7 @@ pub fn whereabouts(poses: &[Pose], site: &Site) -> Place {
 
 pub fn goal(kind: ContactKind, ends: [Site; 2]) -> Goal {
     let (flags, weight) = (ContactFlags::NONE, ContactLoad::FULL);
-    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, key: 0 }
+    Goal { ends, kind, flags, gap: 0.0, slide: 0.0, weight, pulls: true, key: 0 }
 }
 
 /// A problem that owns what it's made of.

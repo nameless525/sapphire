@@ -449,7 +449,7 @@ impl<R: Real> Aim<R> {
             slides: Slides::new(goal, figures),
             facing,
             hold: hold(goal.kind),
-            weight: R::of(goal.weight.share()),
+            weight: if goal.pulls { R::of(goal.weight.share()) } else { R::ZERO },
             rows: 0..0,
             softness: [R::ZERO; 2],
         }

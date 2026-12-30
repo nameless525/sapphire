@@ -302,6 +302,36 @@ fn a_faint_contact_joins_nobody() {
     assert!(faint < 1e-3 && whole > 5e-3, "{faint} m deep, and {whole} at full weight");
 }
 
+/// A second solve of what the first one gave: a hold that doesn't pull leaves the hands where they are, and tells how
+/// far off they are. Without any hold the two are pushed off each other.
+#[test]
+fn a_hold_that_doesnt_pull_still_joins() {
+    let mut bench = Bench::new();
+    for (name, scene) in
+        [("a handshake", handshake(0.75, 1.0)), ("leaning", leaning()), ("a ring", ring_of_six())]
+    {
+        assert!(bench.solve(&scene, 200).settled, "{name}");
+        let mut again = Scene { targets: bench.poses(&scene), ..scene.clone() };
+        let holds: Vec<usize> =
+            (0..scene.goals.len()).filter(|&at| scene.goals[at].kind == ContactKind::Grip).collect();
+        let gaps: Vec<f32> = holds.iter().map(|&at| bench.out.goal(at).gap).collect();
+        let mut off = |scene: &Scene| {
+            assert!(bench.solve(scene, 200).settled, "{name}");
+            let poses = bench.poses(scene);
+            let far = scene.targets.iter().zip(&poses).map(|(a, b)| apart(a, b)).fold(0.0, f32::max);
+            (far, holds.iter().map(|&at| bench.out.goal(at)).collect::<Vec<_>>())
+        };
+        holds.iter().for_each(|&at| again.goals[at].pulls = false);
+        let (joined, met) = off(&again);
+        holds.iter().for_each(|&at| again.goals[at].weight = ContactLoad::ZERO);
+        let (loose, _) = off(&again);
+        assert!(joined < 1e-4 && loose > 4e-3, "{name}: {joined}, and {loose} with no hold");
+        for (met, gap) in met.iter().zip(gaps) {
+            assert!((met.gap - gap).abs() < 1e-3 && met.pull == 0.0, "{name}: {met:?}, before {gap}");
+        }
+    }
+}
+
 /// What a keep-out tells is what the solve kept: a hand that holds something counts up to its palm.
 #[test]
 fn a_keep_out_measures_a_holding_hand_as_the_solve_does() {

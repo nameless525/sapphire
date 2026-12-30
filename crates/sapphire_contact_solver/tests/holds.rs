@@ -9,7 +9,7 @@ use std::thread;
 use sapphire_body::{Body, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, Unsolved, solve,
+    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, Unsolved, check_target, solve,
 };
 use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 use sapphire_math::{Quat, Vec3};
@@ -696,6 +696,9 @@ fn a_bad_problem_moves_nothing() {
         let refused = broken.problem(8, |problem| solve(problem, &mut bench.scratch, &mut bench.out));
         assert_eq!(refused, Err(why), "{why}");
         assert_eq!(bits(&scene, &bench, &report), before);
+        // Whose target it is can be asked beforehand.
+        let unread = broken.targets.iter().find_map(|target| check_target(target).err());
+        assert_eq!(unread, (broken.targets != scene.targets).then_some(why));
     };
     refuse(Unsolved::NotFinite, &|scene| scene.targets[1][3].translation.y = f32::NAN);
     refuse(Unsolved::NotFinite, &|scene| scene.targets[0][0].rotation.w = f32::INFINITY);

@@ -277,13 +277,7 @@ fn stands_still<R: Real>(omega: R, went: R, before: R) -> bool {
 /// What's asked must be something the crate can answer: whole numbers of the right things.
 fn check(problem: &Problem<'_>) -> Result<(), Unsolved> {
     for member in problem.members {
-        if member.target.len() != SEGMENTS {
-            return Err(Unsolved::Mismatched);
-        }
-        for frame in member.target {
-            check_point(frame.translation)?;
-            check_unit(&frame.rotation.to_array())?;
-        }
+        check_target(member.target)?;
     }
     for goal in problem.goals {
         if goal.kind == ContactKind::KeepOut {
@@ -306,6 +300,19 @@ fn check(problem: &Problem<'_>) -> Result<(), Unsolved> {
             }
         }
         check_point(Vec3::splat(goal.gap))?;
+    }
+    Ok(())
+}
+
+/// Whether a member's target is one that [`solve`](crate::solve()) can read. It refuses a problem for one that isn't, and
+/// this says whose it is.
+pub fn check_target(target: &[Frame]) -> Result<(), Unsolved> {
+    if target.len() != SEGMENTS {
+        return Err(Unsolved::Mismatched);
+    }
+    for frame in target {
+        check_point(frame.translation)?;
+        check_unit(&frame.rotation.to_array())?;
     }
     Ok(())
 }

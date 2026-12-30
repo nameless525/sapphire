@@ -128,6 +128,7 @@ mod operations;
 
 pub use problem::{Free, Goal, Member, Place, Problem, Site};
 pub use report::{Met, Report, Room, Scratch, Solution, Unsolved};
+pub use solve::check_target;
 
 /// Solves `problem` and writes the poses to `out`. It allocates nothing.
 ///

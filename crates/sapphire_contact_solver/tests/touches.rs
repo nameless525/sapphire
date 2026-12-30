@@ -3,7 +3,7 @@
 use std::f32::consts::PI;
 
 use sapphire_body::SegmentId;
-use sapphire_contact::{ContactFlags, ContactKind};
+use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
     Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, solve,
 };
@@ -84,6 +84,19 @@ fn a_pin_is_a_pin() {
     assert_eq!(answer(&hand_slides("breastbone", 0.05, flags)), wanted);
     pinned.goals.last_mut().expect("the hand").slide = 0.05;
     assert_ne!(answer(&pinned), wanted);
+}
+
+/// One that asks for nothing yet moves nobody, and still says how far off it is.
+#[test]
+fn a_hand_may_slide_at_no_weight() {
+    let mut bench = Bench::new();
+    let mut scene = hand_slides("breastbone", 0.05, ContactFlags::ALIGN_NORMAL);
+    let hand = scene.goals.len() - 1;
+    scene.goals[hand].weight = ContactLoad::ZERO;
+    let report = bench.solve(&scene, 200);
+    let met = bench.out.goal(hand);
+    assert!(report.settled && met.gap > 0.1 && met.pull == 0.0, "{met:?}, {report:?}");
+    assert!(apart(&scene.targets[0], &bench.pose(0)) < 1e-3);
 }
 
 /// On what isn't a body it slides on the plane, at the height it's asked at.

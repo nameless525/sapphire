@@ -747,8 +747,9 @@ impl<R: Real> Rows<R> {
             for row in &mut *rows {
                 (row.push, row.leg, row.under_way) = (push, leg, under_way);
             }
-            if aim.slides.is_some() {
-                rows[1].only_pushes = true;
+            // One that asks nothing has none.
+            if let (Some(_), Some(edge)) = (&aim.slides, rows.get_mut(1)) {
+                edge.only_pushes = true;
             }
             for row in round {
                 (row.push, row.leg, row.why) = (push, leg, Why::Round);

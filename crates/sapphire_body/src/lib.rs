@@ -39,9 +39,6 @@
 //! | | How far a point is from the skin, and how far that gives | [`BodyProxy::distance`], [`Body::soft_under`], [`Body::soft`] |
 //! | The cook | The same reading of a limit, a capsule and a joint's segment | [`Turn`], [`Capsule`], [`segments_by_joint`] |
 //!
-//! Eight members solved at once are the contacts' own layout (`sapphire_contact::MemberSoA8`): it is filled from the
-//! frames that [`Body::segments_from_joints`] gives.
-//!
 //! # What a lane keeps
 //!
 //! A joint's limit is read from that joint's own turn, and a hand's from one number more: how far its forearm is turned

@@ -10,7 +10,6 @@
 //!   rules.
 //! - **Weights** ([`ContactLoad`]): whole units, moved by at most a sixth a tick in either direction.
 //! - **A group's time** ([`GroupClock`]): how many whole ticks a frame owes the group, and the exact rest.
-//! - **The pose buffer's layout** ([`MemberSoA8`]), which sampling and solving agree on.
 //!
 //! # Does not own
 //!
@@ -37,7 +36,6 @@ mod contact;
 mod keys;
 mod load;
 mod set;
-mod soa;
 
 pub use clock::{ClockError, Crossing, GroupClock, GroupInterval, GroupTick};
 pub use contact::{
@@ -52,4 +50,3 @@ pub use set::{
     Batch, BatchError, BindError, Cap, ContactSet, DEFAULT_RAMP_TICKS, KeyError, LeftOut, Motion, Proposal,
     Request, Row, Source, loaded_supports,
 };
-pub use soa::{Lanes, MemberSoA8, SegmentLanes};

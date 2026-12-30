@@ -23047,7 +23047,7 @@
         "I0"
       ],
       "record": "m7-plan.md#pkg-i1",
-      "specification": "**Spike coupled posing.** Compare the 2-pass Hybrid Primal/Dual kernel (8-wide `MemberSoA8` non-FMA FK + `TwoBoneSoA8` + cached sparse block-`LDLᵀ`/PCG + matrix-free Delassus [`min(n_shared, m_bilateral) <= 36`, `0.01 mm` nonlinear gate] + warm-started ordered scalar XPBD w/ `active_keepout_mask[4]` & early residual exit `<0.05 mm`/`<0.05°`) vs maximal PBIK & scalar reference on `contact-group-6` (`S9 <= 12.0 µs/member`, projected `I4 4.05–5.62 µs` 4L DL). **Stop** >0.40 ms DL, ring median >5 mm after 12 sweeps, jitter >0.5°/1 mm, or serial drift. [Active 6.0 owner-days](m7-delivery.md#job-i1). **Integration** Benchmark the coupled six-member ring against priority-ordered scalar XPBD, recording cold and warm solves, overflow checks, active rows and PCG repairs separately from independent P14 arithmetic.",
+      "specification": "**Spike coupled posing.** Compare the 2-pass Hybrid Primal/Dual kernel (8-wide non-FMA FK + `TwoBoneSoA8` + cached sparse block-`LDLᵀ`/PCG + matrix-free Delassus [`min(n_shared, m_bilateral) <= 36`, `0.01 mm` nonlinear gate] + warm-started ordered scalar XPBD w/ `active_keepout_mask[4]` & early residual exit `<0.05 mm`/`<0.05°`) vs maximal PBIK & scalar reference on `contact-group-6` (`S9 <= 12.0 µs/member`, projected `I4 4.05–5.62 µs` 4L DL). **Stop** >0.40 ms DL, ring median >5 mm after 12 sweeps, jitter >0.5°/1 mm, or serial drift. [Active 6.0 owner-days](m7-delivery.md#job-i1). **Integration** Benchmark the coupled six-member ring against priority-ordered scalar XPBD, recording cold and warm solves, overflow checks, active rows and PCG repairs separately from independent P14 arithmetic.",
       "done_when": "`spike-i1-coupled-solve` selects the kernel inside budget. **Regression** Trigger a new keep-out on a shared ancestor and measure all coupled residuals after two sweeps and at exhaustion against the scalar control.",
       "verification_and_fallback": "Test 6-actor hubs, rings, and singular rigs verifying sparse `LDLᵀ`/PCG, early-exit parity vs full sweeps, and worst/median gaps. Fallback: ordered scalar projection; sequenced posing fails Exit 1. **Recovery** Keep the validated scalar schedule if parallel results diverge. [S9](m7-integration.md#work-i1)",
       "original_days": 3.5,
@@ -23111,7 +23111,7 @@
         "I0"
       ],
       "record": "m7-plan.md#pkg-i3",
-      "specification": "**Contacts, active set & clock.** In a layer 2 crate of their own, `sapphire_contact`, define `Contact` and `ContactSet` with group/ID/generation latches, canonical endpoint roles, stable merge, 9-tick default ramps (≤10,922 of 65,532 exact units/tick), capacity admission, `MemberKey`, `PostureClass`, endpoint `SupportMode`, the shared `MemberSoA8` buffer layout for Q3 and I4, and entity-free `GroupClock` (immutable 0–4 tick range). [Active 0.5 owner-days](m7-delivery.md#job-i3).",
+      "specification": "**Contacts, active set & clock.** In a layer 2 crate of their own, `sapphire_contact`, define `Contact` and `ContactSet` with group/ID/generation latches, canonical endpoint roles, stable merge, 9-tick default ramps (≤10,922 of 65,532 exact units/tick), capacity admission, `MemberKey`, `PostureClass`, endpoint `SupportMode`, and entity-free `GroupClock` (immutable 0–4 tick range). [Active 0.5 owner-days](m7-delivery.md#job-i3).",
       "done_when": "round-trip, reordered duplicates, release/rebind, freeze, and overflow pass.",
       "verification_and_fallback": "Test reordered duplicates, cap ties, and same-ID respawn keep winner and clear old pins. Fallback: reject over-cap adds cleanly.",
       "original_days": 0.5,
@@ -23841,7 +23841,7 @@
         "Q2"
       ],
       "record": "m7-plan.md#pkg-q3",
-      "specification": "**Scene graph evaluation.** `GraphInput::scene` replaces lower samples with ≤2 samples at one role phase, uses the I3 `MemberSoA8` layout, inertializes on `serial` until its channel hands off to AK3a, refuses fixed-step use, and elides only exact-zero or proven equivalent samples. [Active 3.0 owner-days](m7-delivery.md#job-q3).",
+      "specification": "**Scene graph evaluation.** `GraphInput::scene` replaces lower samples with ≤2 samples at one role phase, inertializes on `serial` until its channel hands off to AK3a, refuses fixed-step use, and elides only exact-zero or proven equivalent samples. [Active 3.0 owner-days](m7-delivery.md#job-q3).",
       "done_when": "`scene-pair-loop` passes, replays stay unchanged, and reference Mac hits ≤10 µs/role (reject >15 µs).",
       "verification_and_fallback": "Repeat the [A5c control](tools/graph_v2/README.md) with scene sampling inactive. Test 155-joint midpoint blends, serial transitions, and fixed-step refusal. Fallback: decode both samples without equivalence proof.",
       "original_days": 3.0,
@@ -23873,7 +23873,7 @@
         "I5"
       ],
       "record": "m7-plan.md#pkg-q4",
-      "specification": "**Stage instances.** Pool generational scene handles; `check_scene` rejects tick-posed members, unaffordable clips, and bad props; `start_scene` atomically reserves cast, working set, group, events, and exit. It makes the group through `I6`'s `create_group`, on a fixture until that lands and live at `I11`. Provide `stop_scene`, per-tick effects, `SceneStats`, and opt-in `ClipOnly` within slot and solved-member caps. Join Q3 and I4 on the live `MemberSoA8` layout here. [Active 9.0 owner-days](m7-delivery.md#job-q4). **Integration** Run every owed step through the single writer with 16 retained ground-first contacts per lease and one non-growing 40 KiB update span per lane. Drain deferred events and audio retirements before empty-span acknowledgment. Conclude scenes and gather cameras once per display. Keep Stage attachment changes separate from confirmed inventory transfers.",
+      "specification": "**Stage instances.** Pool generational scene handles; `check_scene` rejects tick-posed members, unaffordable clips, and bad props; `start_scene` atomically reserves cast, working set, group, events, and exit. It makes the group through `I6`'s `create_group`, on a fixture until that lands and live at `I11`. Provide `stop_scene`, per-tick effects, `SceneStats`, and opt-in `ClipOnly` within slot and solved-member caps. Join Q3 and I4 here: a role's joints become segments (`Body::segments_from_joints`), which the solver takes. [Active 9.0 owner-days](m7-delivery.md#job-q4). **Integration** Run every owed step through the single writer with 16 retained ground-first contacts per lease and one non-growing 40 KiB update span per lane. Drain deferred events and audio retirements before empty-span acknowledgment. Conclude scenes and gather cameras once per display. Keep Stage attachment changes separate from confirmed inventory transfers.",
       "done_when": "sample starts/stops a pair, handles overflow, and leaks zero reservations. **Regression** Replay every restore cut with one to four owed ticks. Use Q4's own fixtures. The inn cup's custody and socket are `AK6`'s. Require zero Stage inventory writes, no duplication, paused voices and zero-time cuts on lost grants.",
       "verification_and_fallback": "Fail final reservation, reuse slot, and verify stale commands/tick-posed bodies fail cleanly. Fallback: atomic rollback of partial reservations. **Recovery** Suppress stale display and resume from a verified checkpoint under fresh authority. [S10](m7-integration.md#work-q4)",
       "original_days": 3.0,
@@ -49331,7 +49331,7 @@
         "I19",
         "I20"
       ],
-      "limits": "**Stop** `>0.40 ms` `DL` on 6×8, `>5 mm` ring median residual after 12 sweeps, `>0.5°`/`>1 mm` rest jitter, or serial mismatch. Qualify `SE(3)`-invariant 2-frame cached sparse block-`LDLᵀ` + `f64` PCG + GGMS C1 + `MemberSoA8` + `TwoBoneSoA8` + edge-color XPBD (`0.01 mm` nonlinear gate, `9.50 KiB` prefix → `I4` `4.05–5.62 µs` 4L `DL`, `≤320 µs` DL total, `96.30–100.52 µs` post-AK8 projection requires measured overlap), `O(19)` FK arc-sagitta, `HandDetailCollider`, and `ContactKey` ([D1](subsystems/01-character-and-physics/m7-d1-contact-posing.md)). Publish worst residual with median.",
+      "limits": "**Stop** `>0.40 ms` `DL` on 6×8, `>5 mm` ring median residual after 12 sweeps, `>0.5°`/`>1 mm` rest jitter, or serial mismatch. Qualify `SE(3)`-invariant 2-frame cached sparse block-`LDLᵀ` + `f64` PCG + GGMS C1 + `TwoBoneSoA8` + edge-color XPBD (`0.01 mm` nonlinear gate, `9.50 KiB` prefix → `I4` `4.05–5.62 µs` 4L `DL`, `≤320 µs` DL total, `96.30–100.52 µs` post-AK8 projection requires measured overlap), `O(19)` FK arc-sagitta, `HandDetailCollider`, and `ContactKey` ([D1](subsystems/01-character-and-physics/m7-d1-contact-posing.md)). Publish worst residual with median.",
       "recovery": "Retry ordered scalar projection. `I9`, `I13`, `I15`, `I17` stay independent."
     },
     "L5": {
@@ -62679,7 +62679,7 @@
         "S10",
         "S11"
       ],
-      "focus": "All contacts simultaneously on six generated desktop figures (four on phones) under `I4` sparse block-$LDL^T$ + `f64` PCG + `MemberSoA8` + `TwoBoneSoA8` (projected `I4` `4.05–5.62` 4L `DL` / `5.18–7.90` 2L Deck / `4.66–7.10 µs` `ML`; `≤320 µs` DL total with current decoder, compare `96.30–100.52 µs` 4L projection after AK8 including joins), adding mesh/procedural edges at `M7-B`; expose worst pin and frame on singular/dense rigs.",
+      "focus": "All contacts simultaneously on six generated desktop figures (four on phones) under `I4` sparse block-$LDL^T$ + `f64` PCG + `TwoBoneSoA8` (projected `I4` `4.05–5.62` 4L `DL` / `5.18–7.90` 2L Deck / `4.66–7.10 µs` `ML`; `≤320 µs` DL total with current decoder, compare `96.30–100.52 µs` 4L projection after AK8 including joins), adding mesh/procedural edges at `M7-B`; expose worst pin and frame on singular/dense rigs.",
       "manual": "Artist review of authored proportions and response.",
       "checkpoints": {
         "A": [

@@ -78,7 +78,7 @@ D7	D0 D1	- In the [retained run](../../tools/jolt_v2/run-points-2026-12-2	- At D
 D7	D3	- **Canonical `PhysicsCore v2` Center-Relative	- **Canonical `PhysicsCore v2` Yaw-Invariant
 D7	D3	- **`SapphireMoveBatch8V2` (`MoverSupportSoa8V2`,	- [P3](../../tools/physics_core_v2.rs)
 D7	D1 D3	- The timed P4 comparison between	-
-D7	D2 D5 D6	- **Tap layout (FM-03, 16 KiB samples	-
+D7	D2 D5 D6	- <a id="pushes"></a>**Blows and pushes.**	-
 D7	D6 D7	- **P11 scope.** [The standalone	-
 D7	D7	- Publish previously committed envelopes	-
 D8	M0 M2 M5 M9	4. **`S1` fracture, sweeps & `WorldChangeSet`:**	-

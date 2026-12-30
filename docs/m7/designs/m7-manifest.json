@@ -5287,7 +5287,7 @@
             "slot": 6,
             "start": 24.0,
             "end": 25.5,
-            "work": "Build the 512-entry leaf index, endpoint pins, both sample banks and preflight within the 23,552 B tap."
+            "work": "Match the pushes of both steps to the logical contacts, within the 23,552 B kept for them, and draw no step that ran out of room."
           }
         ],
         "split": {
@@ -5296,10 +5296,10 @@
           "side": 1.5,
           "extra": 0.0,
           "tail": 1.0,
-          "lead_work": "Pin the I2 binding, Springs fixture and D2 tap layout. Build 19-segment drives, body modes, recoil and impact routing.",
-          "side_work": "Build the 512-entry leaf index, endpoint pins, both sample banks and preflight within the 23,552 B tap.",
+          "lead_work": "Pin the I2 binding, Springs fixture and D2's pushes. Build 19-segment drives, body modes, recoil and impact routing.",
+          "side_work": "Match the pushes of both steps to the logical contacts, within the 23,552 B kept for them, and draw no step that ran out of room.",
           "extra_work": "-",
-          "merge_check": "Join both collision steps. Force index collisions, stale generations and endpoint exhaustion before mutation. Verify G6 recovery, single kicks and, for a frame of up to four ticks, the contacts and weights of single ticks with poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Repeat live handoffs at I11."
+          "merge_check": "Join both steps. Force a full group, one contact more than there is room for, and a seat that somebody new takes. Verify G6 recovery, single kicks and, for a frame of up to four ticks, the contacts and weights of single ticks with poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick. Repeat live handoffs at I11."
         }
       },
       "D6": {
@@ -22676,9 +22676,9 @@
         "D1"
       ],
       "record": "m7-plan.md#pkg-d2",
-      "specification": "**Spike six active ragdolls & soft mattress.** Benchmark 6 interlocked 19-body ragdolls (`I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`) + foam-strut mattress in `GroupPhysicsWorld` (`Q=512`, `C=512`, exclusive **`GroupScratch <= 512 KiB`** [`441.09 KiB` budget; `298,240 B` measured on real Jolt 5.7.0 with six ragdolls, one soft body and the splitter on, [`J6`](tools/jolt_v2/README.md)] separated from `GroupPersistent` [`~237 KiB/group` = `15`p in `PersPhys` incl. `23,552 B` leaf-hashed impulse tap & `1,749 B` `SoftContactPairOverride` `108×76`], D7 substep-fused `dt=1/240 s` compliant XPBD `W_bed_eff` + split `mPosition`/`mPreviousPosition` + Coulomb `μ*(λ/h + j_n)` + dissipative impulse) with 1:60 `SixDOFConstraint` grips and 2 collision steps. **Stop** >0.24/0.17 ms DH/DL stress, >5 mm grip, >1.5 mm push-out, >2 mm pierce, >2 mm/s jitter, or 10-min blow-up. [Active 2.0 owner-days](m7-delivery.md#job-d2). **Integration** Price the complete impulse tap in the six-rig mattress spike, charging samples, index, occupancy and endpoints to group persistence and counting additional sorting scratch separately.",
-      "done_when": "`spike-d2-active-ragdoll-softbed` clears stop lines and `<=0.18/0.13 ms` cap targets. **Regression** Exercise exactly 256 bounded points per step and a group requiring 257. Check the 23,552 B persistent charge and prove refusal precedes mutation.",
-      "verification_and_fallback": "Keep private until the [joined checks](#first-shipping-build). Run 10-min 1:60 stress with four soft props and unreduced leaf contact attribution. Verify `GroupScratch` fits inside `512 KiB` and `GroupPersistent` (`~237 KiB`) is charged cleanly to `PersPhys`. Also test the admitted DL roster separately and drain `mActiveWrapperCount`. Fallback: tune controls/masses on unchanged fixture. **Recovery** Keep the group unadmitted if either point or memory limits fail. [S1](m7-integration.md#work-d2)",
+      "specification": "**Spike six active ragdolls & soft mattress.** Benchmark 6 interlocked 19-body ragdolls (`I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`) + foam-strut mattress in `GroupPhysicsWorld` (`Q=512`, `C=512`, exclusive **`GroupScratch <= 512 KiB`** [`441.09 KiB` budget; `298,240 B` measured on real Jolt 5.7.0 with six ragdolls, one soft body and the splitter on, [`J6`](tools/jolt_v2/README.md)] separated from `GroupPersistent` [`~237 KiB/group` = `15`p in `PersPhys` incl. the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes) & `1,749 B` `SoftContactPairOverride` `108×76`], D7 substep-fused `dt=1/240 s` compliant XPBD `W_bed_eff` + split `mPosition`/`mPreviousPosition` + Coulomb `μ*(λ/h + j_n)` + dissipative impulse) with 1:60 grips and two steps of `1/120 s` a tick. **Stop** >0.24/0.17 ms DH/DL stress, >5 mm grip, >1.5 mm push-out, >2 mm pierce, >2 mm/s jitter, or 10-min blow-up. [Active 2.0 owner-days](m7-delivery.md#job-d2). **Integration** Price the pushes in the six-rig mattress spike.",
+      "done_when": "`spike-d2-active-ragdoll-softbed` clears stop lines and `<=0.18/0.13 ms` cap targets. **Regression** Exercise exactly as many contacts as a group has room for, and one more: that step says so and hands out no pushes.",
+      "verification_and_fallback": "Keep private until the [joined checks](#first-shipping-build). Run 10-min 1:60 stress with four soft props. Verify `GroupScratch` fits inside `512 KiB` and `GroupPersistent` (`~237 KiB`) is charged cleanly to `PersPhys`. Also test the admitted DL roster separately and drain `mActiveWrapperCount`. Fallback: tune controls/masses on unchanged fixture. **Recovery** Keep the group unadmitted if either point or memory limits fail. [S1](m7-integration.md#work-d2)",
       "original_days": 0.5,
       "build_days": 0.5,
       "verification_days": 1.0,
@@ -22783,13 +22783,13 @@
         "ED14"
       ],
       "record": "m7-plan.md#pkg-d5",
-      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the full `23,552 B` tap (`16 KiB` samples plus index, occupancy and endpoints), sorting scratch charged separately, the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with batched motor targets, 2 collision steps, 4 `BodyMode`s (`±30 mm` `SpringAnchored`), `StrengthProfile`, once-only `SceneEvent::Impact`, the large-island splitter off as in the simulation's world, which this package confirms for a group's, and Off/Springs/Bodies swaps using the Springs fixture until live `R3.mobile` and `I11` integration. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Freeze the 512-entry leaf-pair index at Step 5. Reserve the complete 23,552 B tap including occupancy and pinned endpoints, clear both sample banks and bound probes even for unmatched physical contacts.",
-      "done_when": "`G6` holds, recovery <1° in 30 ticks, supine recoil avoids bed slide, and `1/N` + sim digests match. **Regression** Exercise colliding keys at full admission, two collision steps, missing generations and endpoint exhaustion. Check that no stale sample survives reuse.",
+      "specification": "**Active `GroupPhysicsWorld` & recoil.** A crate of its own, `sapphire_response` (L4), over `sapphire_physics`' general bodies and joints, so that physics knows nothing of characters. Use the `I2` binding fixture for the incoming `D4` handoff until live integration at `I11` and restore authored masses before conditioning inertia. Per `GroupClock` tick drive 19 segments (18-proxy ownership, 6 dual shells, `I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`, `Q=512`/`C=512`, exclusive `GroupScratch <= 512 KiB` per group + `GroupPersistent` `~237 KiB` [`15`p] in `PersPhys` including the [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes), the `122,880 B` of soft slots [left out](#after-m7-a) until `D7`) with drives worked out anew before each of two steps of `1/120 s`, 4 `BodyMode`s (`±30 mm` `SpringAnchored`), `StrengthProfile`, once-only `SceneEvent::Impact`, the large-island splitter on, unlike in the simulation's world, and Off/Springs/Bodies swaps using the Springs fixture until live `R3.mobile` and `I11` integration. [Active 5.5 owner-days](m7-delivery.md#job-d5). **Integration** Report from the pushes of both steps, and match them to the logical contacts. Draw no step that ran out of room.",
+      "done_when": "`G6` holds, recovery <1° in 30 ticks, supine recoil avoids bed slide, and `1/N` + sim digests match. **Regression** Exercise a full group, one contact more than there is room for, and a seat that somebody new takes: no push of who had it before survives.",
       "verification_and_fallback": "Test pose order, masked drives, limp, hitstop, and 0–4 tick catch-up against single ticks: the same contacts and weights, and poses within 2 mm at a contact and 5 mm anywhere else, compared at the frame's last tick (`<=30 mm` pelvis). Fallback: serial step or `R3.mobile` Springs. **Recovery** Refuse the group before stepping if any bound exceeds its reservation. [S1](m7-integration.md#work-d5)",
       "original_days": 3.0,
       "build_days": 1.0,
       "verification_days": 1.0,
-      "estimate_basis": "Freeze the prepaid leaf index and clear both banks, then force collisions, missing generations and endpoint exhaustion before stepping.",
+      "estimate_basis": "Match the pushes of both steps, then force a full group, one contact too many and a seat that somebody new takes.",
       "scenarios": [
         "S1",
         "S2",
@@ -22835,7 +22835,7 @@
         "I9"
       ],
       "record": "m7-plan.md#pkg-d6",
-      "specification": "**Dynamic shells, breakable grips & re-seat.** In `sapphire_response`, apply `SoftContactPairOverride` (`5,778` body-body + `108×76` body↔prop) in `SimShapeFilter` pre-leaf (preserving hard cores, zero restitution) + `GroupFilterTable` + `ContactKey` `SixDOFConstraint` grips (`HeldByPartner`, wall braces); tap substep impulses via audited patch `(c)`, send the internal `GripStrained`/`GripBroken` decision to `I6` once per applicable tick under the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks), run `I8` post-blend, and publish `ResponseStats`. [Active 6.0 owner-days](m7-delivery.md#job-d6). **Integration** Validate unique finite points before sorting joined samples by substep, oriented endpoints with generations, local witnesses and impulse. Attribute only physical samples. Compare ordered reduction with the full scan on the same canonical sequence.",
+      "specification": "**Dynamic shells, breakable grips & re-seat.** In `sapphire_response`, apply `SoftContactPairOverride` (`5,778` body-body + `108×76` body↔prop) in `SimShapeFilter` pre-leaf (preserving hard cores, zero restitution) + `GroupFilterTable` + `ContactKey` `SixDOFConstraint` grips (`HeldByPartner`, wall braces); read each step's [pushes](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md#pushes) and the grips' own pulls, send the internal `GripStrained`/`GripBroken` decision to `I6` once per applicable tick under the [grip rule](subsystems/01-character-and-physics/m7-d3-physical-response.md#grip-breaks), run `I8` post-blend, and publish `ResponseStats`. [Active 6.0 owner-days](m7-delivery.md#job-d6). **Integration** Validate unique finite points before sorting joined samples by substep, oriented endpoints with generations, local witnesses and impulse. Attribute only physical samples. Compare ordered reduction with the full scan on the same canonical sequence.",
       "done_when": "the isolated D6 `G6`–`G8` and `S1`–`S9` fixtures pass (`<=1.5 mm` push-out, `<=2 mm` pierce, `<=5 mm` held error, 10-min soak). Carry the fixture identities into I11 for A and D7 for the B soft-prop rerun. **Regression** Shuffle worker arrivals and collide hash keys. Require identical point attribution and grip decisions with no duplicate publication. Exclude offline pressure sites and deck reactions.",
       "verification_and_fallback": "Toggle resting grip without moving bodies, invalidate cached roles and verify two rigid child contacts with equal normals stay distinct. Check break impulses, `108×76` lookup, and carried support inside `512 KiB` measured scratch. Fallback: force cache invalidation/wake on transition. **Recovery** Keep the full scan on regression and reject invalid samples before publication. [S1](m7-integration.md#work-d6)",
       "original_days": 3.0,
@@ -22959,7 +22959,7 @@
         "I7"
       ],
       "record": "m7-plan.md#pkg-d9",
-      "specification": "**Dev-only `SapphireStateVisitor` physics visualizer.** Keep `JPH_DEBUG_RENDERER=OFF` in ALL builds (`0` `JPH_VERSION_ID`/`.jphcache` drift) and stream dev-only `SapphireStateVisitor` frustum-culled GPU-instanced primitives (`32 B` `DebugPrimInstance32`) + 60-tick sparse keyframed physics scrubber (`<5 ms` rewind) into `ED2a` pre-I7 draw, decoupling physics from anim/render. [Active 1.5 owner-days](m7-delivery.md#job-d9). **Integration** Use the same read-only native visitor for debug drawing and digest traversal. Keep the destructible load view bounded and separate from the Group solver tap.",
+      "specification": "**Dev-only `SapphireStateVisitor` physics visualizer.** Keep `JPH_DEBUG_RENDERER=OFF` in ALL builds (`0` `JPH_VERSION_ID`/`.jphcache` drift) and stream dev-only `SapphireStateVisitor` frustum-culled GPU-instanced primitives (`32 B` `DebugPrimInstance32`) + 60-tick sparse keyframed physics scrubber (`<5 ms` rewind) into `ED2a` pre-I7 draw, decoupling physics from anim/render. [Active 1.5 owner-days](m7-delivery.md#job-d9). **Integration** Use the same read-only native visitor for debug drawing and digest traversal. Keep the destructible load view bounded and separate from a group's pushes.",
       "done_when": "concurrent teardown passes sanitizers, digests match, and release link maps carry zero debug symbols. **Regression** Toggle the visualizer during a cache rotation and compare native state bytes, canonical digest and next-step results with drawing disabled.",
       "verification_and_fallback": "Sanitizer teardown check + release link-map audit. Count and expose any debug drops. Fail required captures on saturation. **Recovery** Drop debug output if a consistent read-only snapshot is unavailable. [S17](m7-integration.md#work-d9)",
       "original_days": 0.5,
@@ -23707,7 +23707,7 @@
         "R11"
       ],
       "record": "m7-plan.md#pkg-i20",
-      "specification": "**Focal LOD & `sapphire_bench --m7-profile`.** Land `I20.capture` before `I11`. Select tiers by immutable group-tick framing. Add the tools-only `sapphire_bench` binary to [sapphire_testkit](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/tools/sapphire_testkit/Cargo.toml#L1-L12) to import raw captures. Freeze early local probes at D0 and repeat D1, D2 and I1 with this recorder before `I11`. Implement `focal_lod` Primary/Secondary/Peripheral tiers (`>=0.5 s` dwell, `0.25 s` ramps incl. `tet_blend`), pinning `SixDOF`/`HeldByPartner` to Bodies at 2 collision steps/group. Enforce the continuous monotone paired desktop gate on `contact-group-6` with optimized Uniform (`U`) and Focal (`F`). [Active 9.0 owner-days](m7-delivery.md#job-i20). **Integration** Bind each workload ID to its native suite, revision and exact control. Record code, inputs, activation, work, storage and execution order before comparing costs.",
+      "specification": "**Focal LOD & `sapphire_bench --m7-profile`.** Land `I20.capture` before `I11`. Select tiers by immutable group-tick framing. Add the tools-only `sapphire_bench` binary to [sapphire_testkit](https://github.com/nameless525/sapphire/blob/a73ae4fcc6ec799488fe037bdacd6dceb476742e/tools/sapphire_testkit/Cargo.toml#L1-L12) to import raw captures. Freeze early local probes at D0 and repeat D1, D2 and I1 with this recorder before `I11`. Implement `focal_lod` Primary/Secondary/Peripheral tiers (`>=0.5 s` dwell, `0.25 s` ramps incl. `tet_blend`), pinning `SixDOF`/`HeldByPartner` to Bodies at 2 steps/group. Enforce the continuous monotone paired desktop gate on `contact-group-6` with optimized Uniform (`U`) and Focal (`F`). [Active 9.0 owner-days](m7-delivery.md#job-i20). **Integration** Bind each workload ID to its native suite, revision and exact control. Record code, inputs, activation, work, storage and execution order before comparing costs.",
       "done_when": "the paired p95s meet `U ≤ 900/740 µs` and `F ≤ min(F_cap, max(U − 300 µs, 0.65 × U))` with `F_cap = 600/440 µs` DH/DL in both rounds, `G6` and FLIP pass, and the recorder exports p50/p95/p99 JSON/Markdown for the first seven spikes. Extend the same recorder through all later spikes and qualify the cage transition in H. **Regression** Reproduce the eight suites and inspect all 108 rows. Withhold relative speed claims on changed controls, changed outputs or missing clocks. Verify device budgets on the complete integrated frame.",
       "verification_and_fallback": "Compare contact-aware Focal against optimized Uniform under the paired gate. Report member-only scaling, pinned-ring and voice-steal stress separately. On any timing, `G6`, FLIP or shedding miss keep the safe Uniform path and the I20 gate open. **Recovery** Keep the reference path and report absolute costs where comparison fails. [S22](m7-integration.md#work-i20)",
       "original_days": 3.0,
@@ -24493,13 +24493,13 @@
         "D0"
       ],
       "record": "m7-plan.md#pkg-r0",
-      "specification": "**Physical response contracts.** Specify Track D ownership of playable Jolt Bodies (R7–R10 unassigned), `R3.mobile` in M7-A, `GroupColliderSet` IDs/snapshot lifetimes, lattice/mesh caps, and inclusive secondary-motion/fluid budgets in [Architecture §5](m7-architecture.md#contact-group-obligations) (no code). [Active 1.5 owner-days](m7-delivery.md#job-r0). **Integration** Define the two uniform collision steps, kinematic supporters, protected motor exclusions, six dual proxies and separately priced head. Specify only palm and foot repairs capped at 5 mm per tick as previous-pose feedback.",
-      "done_when": "per-tick/per-frame budgets reconcile across all 4 tiers. **Regression** Reconcile the full 23,552 B group tap and require a native same-substep rigid and soft mobility exchange. Repeat 720°/s rotation and 25 mm oscillation without feeding recoil back.",
+      "specification": "**Physical response contracts.** Specify Track D ownership of playable Jolt Bodies (R7–R10 unassigned), `R3.mobile` in M7-A, `GroupColliderSet` IDs/snapshot lifetimes, lattice/mesh caps, and inclusive secondary-motion/fluid budgets in [Architecture §5](m7-architecture.md#contact-group-obligations) (no code). [Active 1.5 owner-days](m7-delivery.md#job-r0). **Integration** Define the two uniform steps, kinematic supporters, protected motor exclusions, six dual proxies and separately priced head. Specify only palm and foot repairs capped at 5 mm per tick as previous-pose feedback.",
+      "done_when": "per-tick/per-frame budgets reconcile across all 4 tiers. **Regression** Reconcile what a group's pushes take and require a native same-substep rigid and soft mobility exchange. Repeat 720°/s rotation and 25 mm oscillation without feeding recoil back.",
       "verification_and_fallback": "Audit phase ownership, snapshot lifetimes, mobile fallback, and both two-garment scene totals before sign-off. **Recovery** Withhold Bodies admission until native coupling and capacity are verified. [S7](m7-integration.md#work-r0)",
       "original_days": 0.5,
       "build_days": 0.5,
       "verification_days": 0.5,
-      "estimate_basis": "Document substep and repair ownership, reconcile group tap capacity and repeat fast rotation and oscillation checks against the feedback rules.",
+      "estimate_basis": "Document substep and repair ownership, reconcile what a group's pushes take and repeat fast rotation and oscillation checks against the feedback rules.",
       "scenarios": [
         "S7"
       ],
@@ -38773,7 +38773,7 @@
       "groups": [],
       "passages": [
         "L5",
-        "L332"
+        "L331"
       ],
       "scenarios": {
         "S1": [
@@ -38846,7 +38846,7 @@
       ],
       "groups": [],
       "passages": [
-        "L332"
+        "L331"
       ],
       "scenarios": {
         "S1": [
@@ -38870,7 +38870,7 @@
       "timings": [],
       "groups": [],
       "passages": [
-        "L332",
+        "L331",
         "L336"
       ],
       "scenarios": {
@@ -49312,7 +49312,7 @@
         "D6",
         "D7"
       ],
-      "limits": "**Stop** `>0.24/0.17 ms` `DH`/`DL` rigid stress, `>5 mm` grip, `>1.5 mm` kiss/pelvis push-out, `>2 mm` core pierce, `>2 mm/s` RMS jitter, or 10-min blow-up (`≤0.18/0.13 ms` release). Qualify `RagdollSettings` conditioning (`I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`), `1/2/3/4/8`-worker parity with `LargeIslandSplitter` off, `GroupPhysicsWorld` (exclusive `GroupScratch <= 512 KiB` [`441.09 KiB` budget; `298,240 B` measured on real Jolt 5.7.0 with six ragdolls, one soft body and the splitter on, [`J6`](tools/jolt_v2/README.md)] strictly separated from `GroupPersistent` [`~237 KiB` = `15`p in `PersPhys`, incl. `23,552 B` leaf-hashed tap + `1,749 B` `SoftContactPairOverride`]), and substep-fused passive compliant XPBD `W_bed_eff` `D7` blanket–bed coupling (`ΔE ≤ 0`; [D7](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md)). Publish six-ragdoll stress and actual `DL` cap runs separately.",
+      "limits": "**Stop** `>0.24/0.17 ms` `DH`/`DL` rigid stress, `>5 mm` grip, `>1.5 mm` kiss/pelvis push-out, `>2 mm` core pierce, `>2 mm/s` RMS jitter, or 10-min blow-up (`≤0.18/0.13 ms` release). Qualify conditioning (`I_min >= 0.500001 * I_max`, `mApplyGyroscopicForce = false`), the ten minutes with `LargeIslandSplitter` on and off, `GroupPhysicsWorld` (exclusive `GroupScratch <= 512 KiB` [`441.09 KiB` budget; `298,240 B` measured on real Jolt 5.7.0 with six ragdolls, one soft body and the splitter on, [`J6`](tools/jolt_v2/README.md)] strictly separated from `GroupPersistent` [`~237 KiB` = `15`p in `PersPhys`, incl. `23,552 B` leaf-hashed tap + `1,749 B` `SoftContactPairOverride`]), and substep-fused passive compliant XPBD `W_bed_eff` `D7` blanket–bed coupling (`ΔE ≤ 0`; [D7](subsystems/01-character-and-physics/m7-d7-jolt-physics-core.md)). Publish six-ragdoll stress and actual `DL` cap runs separately.",
       "recovery": "Tune controls and effective masses on unchanged fixture; resolve any body-count cut separately."
     },
     "I1": {

@@ -48,7 +48,7 @@ use sapphire_render::{
 use sapphire_rhi::GpuContext;
 use sapphire_sequencer::{FocusFollow, Origin, Playing, TimelinePlayer};
 use sapphire_stage::cutin::CutInShot;
-use sapphire_stage::ragdolls::{BodyLimits, MeshBody, RagdollSlots, ragdoll_cap};
+use sapphire_stage::ragdolls::{MeshBody, RagdollSlots, ragdoll_cap};
 use sapphire_time::{
     SUBTICKS_PER_TICK, ScaleHandle, ScaleSource, ScaledClock, Stopwatch, TICK_HZ, TimeScale,
 };
@@ -778,13 +778,11 @@ impl FightShow {
         };
         let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
         let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
-        let limits = kind
-            .skeleton
-            .as_ref()
-            .map_or_else(|| Ok(BodyLimits::default()), |skeleton| kind.body.limits(skeleton, content));
+        let limits = kind.skeleton.as_ref().map(|skeleton| kind.body.limits(skeleton, content));
         limits
-            .and_then(|limits| Ok((limits, enemy::falls(skin, skeleton, cooked)?)))
-            .map(|(limits, made)| made.map(|(profile, pose)| (falls::Mold { profile, limits, pose }, ground)))
+            .transpose()
+            .and_then(|limits| Ok(enemy::falls(skin, skeleton, cooked)?.zip(limits.flatten())))
+            .map(|made| made.map(|((profile, pose), limits)| (falls::Mold { profile, limits, pose }, ground)))
             .map_err(|error| format!("enemy {}: {error}", kind.id))
     }
 

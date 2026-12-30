@@ -5963,7 +5963,7 @@ impl Content {
     }
 
     /// A ragdoll of the playable kind `kind`, which [`Self::load_playable`] loaded, falling onto `ground`: by its
-    /// skeleton's cooked profile (M6 A13), held to its mesh's body. `None` if the cook made no profile.
+    /// skeleton's cooked profile (M6 A13), held to its mesh's body. `None` if the cook made no profile or no body.
     pub(crate) fn ragdoll_of(
         &self,
         kind: AssetId,
@@ -6874,10 +6874,6 @@ pub(crate) mod new_renderer_tests {
         assert_eq!(content.server.state(&content.character), LoadState::Ready, "what's held stays");
     }
 }
-
-#[cfg(all(test, feature = "dev"))]
-#[path = "../../sapphire_body/tests/plain/mod.rs"]
-mod plain;
 
 #[cfg(all(test, feature = "dev"))]
 pub(crate) mod tests {
@@ -9859,7 +9855,19 @@ pub(crate) mod tests {
         };
         let profile = sapphire_anim::RagdollProfile { bodies: vec![hips], joints: Vec::new() };
         let ground = Arc::new(crate::ragdolls::RagdollBed::Floor.world());
-        let fall = RagdollDriver::new(&profile, driver.pose_to_fit(), ground).expect("valid");
+        // The test character's bones all hang from one, which no body does, so it's made on others, as many.
+        let count = driver.pose_to_fit().joint_count();
+        let bone = |joint: u16| Joint {
+            name: String::new(),
+            parent: joint.checked_sub(1),
+            rest: JointTransform::IDENTITY,
+        };
+        let (skeleton, body) = crate::limbed::limbed((0..count as u16 - 12).map(bone).collect());
+        let bytes = skeleton.to_cooked().expect("cooked");
+        let skeleton = Skeleton::read(&bytes).expect("a skeleton");
+        let pose = sapphire_anim::CharacterPose::new(skeleton, &[], &[], Vec::new());
+        assert_eq!(pose.joint_count(), count);
+        let fall = RagdollDriver::new(&profile, body.into(), &pose, ground).expect("valid");
         stage.scene.play_graph(driver, GraphShow::new(GraphScript::Defeat));
         stage.scene.fall_on_defeat(fall);
         stage.frame();
@@ -9972,7 +9980,7 @@ pub(crate) mod tests {
         use sapphire_body::{Physique, SegmentId};
 
         let (skeleton_id, mesh) = (AssetId::from_bytes([0x74; 16]), AssetId::from_bytes([0x75; 16]));
-        let (body, parents) = plain::body(skeleton_id);
+        let (body, parents) = crate::limbed::plain::body(skeleton_id);
         let rest = JointTransform { translation: [0.0, 0.1, 0.0], ..JointTransform::IDENTITY };
         let joints: Vec<_> =
             parents.iter().map(|&parent| Joint { name: String::new(), parent, rest }).collect();
@@ -10040,7 +10048,7 @@ pub(crate) mod tests {
         content.playables.push(playable);
         let ground = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
         let driver = content.ragdoll_of(KIND, &pose, ground).expect("its own body").expect("a ragdoll");
-        let held = driver.ragdoll().body().expect("its mesh has a body");
+        let held = driver.ragdoll().body();
         assert_eq!(held.segment(SegmentId::Abdomen), &body.segments[SegmentId::Abdomen.index()]);
     }
 

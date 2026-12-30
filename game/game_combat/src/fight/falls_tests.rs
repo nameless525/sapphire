@@ -10,7 +10,7 @@ use sapphire_math::{Quat, Vec3};
 use sapphire_moves::Weight;
 use sapphire_stage::ragdolls::{RagdollSlots, ragdoll_cap};
 
-use super::scene_tests::{GRAPH_CLIP, Staged, clip, driver_of, fighting, fighting_on};
+use super::scene_tests::{GRAPH_CLIP, Staged, clip, driver_of, fighting, fighting_on, with_body};
 use super::*;
 
 /// Ragdolls of the test skeleton's hips and spine, two bodies each.
@@ -44,7 +44,7 @@ fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
             limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
         }],
     };
-    falls::Mold { profile, limits: BodyLimits::default(), pose }
+    falls::Mold { profile, limits: with_body().1.into(), pose }
 }
 
 /// The warriors' falls stocked on `scene`, as many as its tier holds, the arena's ground under them.

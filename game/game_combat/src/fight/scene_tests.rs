@@ -24,7 +24,14 @@ use sapphire_stage::lookdev::{self, FigureJoints, Shot, TownMeshes};
 use sapphire_stage::scene::{Figure, LookDev};
 use sapphire_stage::turntable::Turntable;
 
+#[path = "../../../../crates/sapphire_stage/tests/limbed/mod.rs"]
+pub(super) mod limbed;
+use limbed::limbed;
+
 const HIPS: [f32; 3] = [0.0, 0.8, 0.0];
+
+/// The test's skeleton's: five that its skins are on, and the rest of a body's limbs.
+const JOINTS: u32 = 17;
 
 /// Where the heroine's playable kind holds its sword, in the hand's space.
 fn socket() -> Mat4 {
@@ -175,12 +182,17 @@ fn scene() -> Staged {
 }
 
 fn skeleton() -> Skeleton {
+    with_body().0
+}
+
+/// The test's skeleton, and the body that its ragdolls are held to.
+pub(super) fn with_body() -> (Skeleton, sapphire_body::Body) {
     let joint = |name: &str, parent: Option<u16>, translation: [f32; 3]| Joint {
         name: name.to_owned(),
         parent,
         rest: JointTransform { translation, ..JointTransform::IDENTITY },
     };
-    Skeleton::new(&[
+    limbed(vec![
         joint("hips", None, HIPS),
         joint("spine", Some(0), [0.0, 0.4, 0.0]),
         joint("head", Some(1), [0.0, 0.3, 0.0]),
@@ -199,7 +211,7 @@ pub(super) fn clip() -> Clip {
     Clip {
         name: "turn".into(),
         skeleton: Some(AssetId::from_bytes([9; 16])),
-        joint_count: 5,
+        joint_count: JOINTS,
         morph_target_count: 2,
         rate: DEFAULT_RATE,
         ticks: 60,
@@ -452,7 +464,7 @@ fn hair(pose: &CharacterPose) -> sapphire_anim::SpringBones {
         drag_force: 0.4,
     };
     let rig = CharacterRig {
-        joint_count: 5,
+        joint_count: JOINTS,
         springs: vec![Spring {
             name: "hair".into(),
             joints: vec![joint],
@@ -1027,7 +1039,7 @@ fn both_fighters_play_their_graphs_and_the_blade_stays_in_hand() {
     scene.animate_fighters(&table, &table, 1.0);
     assert_eq!(scene.anim_stats().characters, 2);
     assert_eq!(scene.anim_stats().evaluated, 2);
-    assert_eq!(scene.anim_stats().joints, 10);
+    assert_eq!(scene.anim_stats().joints, 2 * JOINTS);
     assert_ne!(palette(&scene, warrior), held, "the graph has it");
     assert_ne!(palette(&scene, scene.character()), held);
 
@@ -2688,7 +2700,7 @@ fn a_timelines_face_lane_reaches_the_players_face_and_a_body_clip_is_refused() {
         Clip {
             name: "wince".into(),
             skeleton: Some(AssetId::from_bytes([9; 16])),
-            joint_count: 5,
+            joint_count: JOINTS,
             morph_target_count: 2,
             rate: DEFAULT_RATE,
             ticks: 60,

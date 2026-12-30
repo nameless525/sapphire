@@ -6168,7 +6168,8 @@ mod tests {
         assert_eq!(frame(&mut scene).0, Vec::<usize>::new());
     }
 
-    /// A small humanoid for clips: hips, a spine, a head, and two feet, each a joint of the palette.
+    /// A small humanoid for clips: hips, a spine, a head, and two feet, each a joint of the palette, and the rest of a
+    /// body's limbs, which no skin is on.
     pub(super) mod clips {
         use sapphire_anim::{
             CharacterPose, Clip, Joint, JointTransform, PackedRotation, RotationTrack, Skeleton, SpringBones,
@@ -6187,17 +6188,24 @@ mod tests {
         use crate::bodies::ClipPlayer;
         use crate::bodies::RenderPose;
         use crate::extract::RenderMesh;
+        use crate::limbed::limbed;
         use crate::lookdev::FigureJoints;
 
         const HIPS: [f32; 3] = [0.0, 0.8, 0.0];
+        const JOINTS: u32 = 17;
 
         fn skeleton() -> Skeleton {
+            with_body().0
+        }
+
+        /// Its bones, and the body that its ragdolls are held to.
+        fn with_body() -> (Skeleton, sapphire_body::Body) {
             let joint = |name: &str, parent: Option<u16>, translation: [f32; 3]| Joint {
                 name: name.to_owned(),
                 parent,
                 rest: JointTransform { translation, ..JointTransform::IDENTITY },
             };
-            Skeleton::new(&[
+            limbed(vec![
                 joint("hips", None, HIPS),
                 joint("spine", Some(0), [0.0, 0.4, 0.0]),
                 joint("head", Some(1), [0.0, 0.3, 0.0]),
@@ -6216,7 +6224,7 @@ mod tests {
             Clip {
                 name: "turn".into(),
                 skeleton: Some(AssetId::from_bytes([9; 16])),
-                joint_count: 5,
+                joint_count: JOINTS,
                 morph_target_count: 2,
                 rate: DEFAULT_RATE,
                 ticks: 60,
@@ -6444,7 +6452,8 @@ mod tests {
                     limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
                 }],
             };
-            RagdollDriver::new(&profile, &skeleton_pose_rest(), world).expect("a valid ragdoll")
+            RagdollDriver::new(&profile, with_body().1.into(), &skeleton_pose_rest(), world)
+                .expect("a valid ragdoll")
         }
 
         /// A terrain's height field 16 m square, rising 1 in 10 along +X, in a world of its own.
@@ -6692,7 +6701,7 @@ mod tests {
             let held = Clip {
                 name: "held".into(),
                 skeleton: clip().skeleton,
-                joint_count: 5,
+                joint_count: JOINTS,
                 morph_target_count: 2,
                 rate: DEFAULT_RATE,
                 ..Clip::default()
@@ -7137,7 +7146,7 @@ mod tests {
             assert_eq!(palette.len(), 5);
             assert_eq!(scene.anim_stats().characters, 1);
             assert_eq!(scene.anim_stats().evaluated, 1);
-            assert_eq!(scene.anim_stats().joints, 5);
+            assert_eq!(scene.anim_stats().joints, JOINTS);
 
             // The clip's own root motion is 3 m over its 60 ticks: none of it shows. The strike's root
             // has it 0.35 m forward by tick 20 of the move, and then the dodge takes it 1.33 m back.
@@ -7352,7 +7361,7 @@ mod tests {
                 Clip {
                     name: "wince".into(),
                     skeleton: Some(AssetId::from_bytes([9; 16])),
-                    joint_count: 5,
+                    joint_count: JOINTS,
                     morph_target_count: 2,
                     rate: DEFAULT_RATE,
                     ticks: 60,
@@ -7583,7 +7592,7 @@ mod tests {
             let cooked = Clip::read(&bytes).expect("a valid clip");
             let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
             let rig = CharacterRig {
-                joint_count: 5,
+                joint_count: JOINTS,
                 springs: vec![Spring {
                     name: "strand".into(),
                     joints: [1, 2]
@@ -7866,7 +7875,7 @@ mod tests {
             let held = Clip {
                 name: "held".into(),
                 skeleton: Some(AssetId::from_bytes([9; 16])),
-                joint_count: 5,
+                joint_count: JOINTS,
                 morph_target_count: 2,
                 rate: DEFAULT_RATE,
                 ticks: 0,

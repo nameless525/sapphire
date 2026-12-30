@@ -29,6 +29,30 @@ pub fn body(rig: AssetId) -> (Physique, Vec<Option<u16>>) {
     (physique(rig, parents.len() as u16, |id| paths[id.index()].clone()), parents)
 }
 
+/// A body on the skeleton `rig` that has `joints` joints, `trunk`'s its pelvis, its abdomen and its head, and after them
+/// those this adds: its profile and the added joints' parents.
+#[allow(dead_code, reason = "for the tests whose skeletons are small")]
+pub fn limbs(rig: AssetId, joints: u16, trunk: [u16; 3]) -> (Physique, Vec<u16>) {
+    let mut added = Vec::new();
+    let mut at = [trunk[1]; SegmentId::COUNT];
+    let mut paths = vec![Vec::new(); SegmentId::COUNT];
+    for &id in SegmentId::ALL {
+        let joint = match id {
+            SegmentId::Pelvis => trunk[0],
+            SegmentId::Abdomen => trunk[1],
+            SegmentId::Head => trunk[2],
+            id if id.may_ride_parent() => continue,
+            id => {
+                added.push(at[id.parent().expect("a limb hangs from something").index()]);
+                joints + added.len() as u16 - 1
+            }
+        };
+        at[id.index()] = joint;
+        paths[id.index()].push(joint);
+    }
+    (physique(rig, joints + added.len() as u16, |id| paths[id.index()].clone()), added)
+}
+
 /// The body profile of a mesh on the skeleton `rig` of `joint_count` joints. `path` says which of them lead to a segment
 /// from the one above it, its own the last. It gives none for one that has no joint and rides its parent, a little up it
 /// and turned.

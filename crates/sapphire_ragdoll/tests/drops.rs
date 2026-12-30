@@ -220,8 +220,7 @@ fn on(skeleton: &Skeleton, bones: &[(HumanBone, usize)]) -> Dropped {
     let profile =
         RagdollProfile::humanoid(cooked, bones).expect("the humanoid has every bone a ragdoll needs");
     let body = Arc::new(held::person(&pose));
-    let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
-    let ragdoll = ragdoll.held_to(Arc::clone(&body)).expect("its own body");
+    let ragdoll = Ragdoll::new(&profile, Arc::clone(&body), &pose).expect("a valid profile");
     Dropped { pose, profile, body, ragdoll }
 }
 

@@ -89,8 +89,8 @@ fn fill(
     ground: &Arc<PhysicsWorld>,
 ) -> Result<(), String> {
     for _ in pool.iter().filter(|fall| fall.kind == kind).count()..count {
-        let driver = RagdollDriver::new(&mold.profile, &mold.pose, Arc::clone(ground))?
-            .held_to(mold.limits.clone())?;
+        let limits = mold.limits.clone();
+        let driver = RagdollDriver::new(&mold.profile, limits, &mold.pose, Arc::clone(ground))?;
         pool.push(Fall { kind, fighter: None, driver, powered: None });
     }
     Ok(())
@@ -203,11 +203,11 @@ impl Falls {
             .collect()
     }
 
-    /// How far forward the back of each of the kind at `kind`'s falls bends, by the body that holds it, if one does.
+    /// How far forward the back of each of the kind at `kind`'s falls bends, by the body that holds it.
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn bends_of_kind(&self, kind: usize) -> Vec<Option<f32>> {
         use sapphire_body::{JointLimit, SegmentId};
-        let bend = |fall: &Fall| match fall.driver.ragdoll().body()?.segment(SegmentId::Abdomen).limit {
+        let bend = |fall: &Fall| match fall.driver.ragdoll().body().segment(SegmentId::Abdomen).limit {
             JointLimit::SwingTwist { swing: [_, forward, ..], .. } => Some(forward),
             _ => None,
         };

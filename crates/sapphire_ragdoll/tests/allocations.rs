@@ -5,7 +5,7 @@
 use std::alloc::System;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sapphire_anim::{CharacterPose, Skeleton};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -65,10 +65,10 @@ fn a_ragdoll_allocates_nothing_once_it_is_made() {
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
-    let (made, counts) = counted(|| Ragdoll::new(&profile, &pose));
+    let body = Arc::new(held::person(&pose));
+    let (made, counts) = counted(|| Ragdoll::new(&profile, body, &pose));
     assert!(counts[1] > 0, "the solver's own are counted: {counts:?}");
-    let ragdoll = made.expect("a valid profile");
-    let mut ragdoll = ragdoll.held_to(held::person(&pose).into()).expect("its own body");
+    let mut ragdoll = made.expect("a valid profile");
     let mut ground = RagdollGround::new();
     let rest = pose.rest().to_vec();
     let (sum, counts) = counted(|| {
@@ -117,8 +117,8 @@ fn a_powered_ragdoll_allocates_nothing_once_it_is_made() {
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
-    let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
-    let mut ragdoll = ragdoll.held_to(held::body(&pose, pose.rest()).into()).expect("its own body");
+    let body = held::body(&pose, pose.rest());
+    let mut ragdoll = Ragdoll::new(&profile, body.into(), &pose).expect("a valid profile");
     let mut ground = RagdollGround::new();
     ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
     let rest = pose.rest().to_vec();

@@ -148,12 +148,12 @@ fn body_of(body: &[u8], rig: AssetId, skeleton: &ArchivedSkeleton) -> Arc<Body> 
     Arc::new(body_on(body, rig, skeleton).unwrap().unwrap())
 }
 
-/// A ragdoll as a fight makes it: its profile's, held to `body`.
+/// A ragdoll as a fight makes it: of its profile and `body`.
 fn ragdoll_of(ragdoll: &[u8], skeleton: &ArchivedSkeleton, body: Arc<Body>) -> Ragdoll {
     let profile = CookedRagdoll::read(ragdoll).unwrap();
     let profile = RagdollProfile::from_cooked(profile, skeleton.len()).unwrap();
     let pose = CharacterPose::new(skeleton, &[], &[], Vec::new());
-    Ragdoll::new(&profile, &pose).unwrap().held_to(body).unwrap()
+    Ragdoll::new(&profile, body, &pose).unwrap()
 }
 
 impl Reaction {

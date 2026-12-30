@@ -16,14 +16,16 @@
 use std::alloc::System;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::{env, fs, process};
 
 use sapphire_anim::ragdoll::{BodyGroup, BodyShape, CookedRagdoll, RagdollProfile, RagdollReactions};
 use sapphire_anim::{CharacterPose, HitTaken, RagdollGround, RagdollShape, Transform};
 use sapphire_assets::mesh::Mesh;
+use sapphire_assets::physique::body_on;
 use sapphire_assets::skeleton::Skeleton;
+use sapphire_body::{Body, Physique};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_math::det::{mat4_inverse, quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
@@ -100,13 +102,14 @@ fn cook_tree(tree: &Path, cook: Cook) -> Result<BTreeMap<String, Vec<u8>>, cook:
         .collect())
 }
 
-/// A skeleton and the profile cooked beside it.
+/// A skeleton, the profile cooked beside it and the body of the mesh that owns it.
 struct Cooked {
     name: String,
     /// A kind of enemy's, whose driver is held to [`DRIVER_BYTES`].
     enemy: bool,
     skeleton: AlignedVec,
     ragdoll: AlignedVec,
+    body: AlignedVec,
 }
 
 impl Cooked {
@@ -117,13 +120,19 @@ impl Cooked {
             .unwrap_or_else(|error| panic!("{}: {error}", self.name))
     }
 
+    fn body(&self) -> Arc<Body> {
+        let body = Physique::read(&self.body).unwrap().to_native();
+        let rig = body.rig;
+        Arc::new(body_on(body, rig, Skeleton::read(&self.skeleton).unwrap()).unwrap().expect("a body"))
+    }
+
     fn pose(&self) -> CharacterPose {
         CharacterPose::new(Skeleton::read(&self.skeleton).unwrap(), &[], &[], Vec::new())
     }
 }
 
-/// The source `relative` alone (with `also` beside it), cooked on desktop: its skeleton and ragdoll, by its
-/// stem.
+/// The source `relative` alone (with `also` beside it), cooked on desktop: its skeleton, ragdoll and body,
+/// by its stem.
 fn cook_alone(name: &str, relative: &str, also: &[&str]) -> Cooked {
     cook_alone_on(name, relative, also, Cook::Desktop)
 }
@@ -137,7 +146,13 @@ fn cook_alone_on(name: &str, relative: &str, also: &[&str], cook: Cook) -> Cooke
     let files = cook_tree(&tree.0, cook).unwrap_or_else(|error| panic!("{relative}: {error:?}"));
     let stem = Path::new(relative).file_stem().unwrap().to_str().unwrap();
     let file = |extension: &str| aligned(&files[&format!("{stem}.{extension}")]);
-    Cooked { name: name.to_owned(), enemy: false, skeleton: file("sskel"), ragdoll: file("sragdoll") }
+    Cooked {
+        name: name.to_owned(),
+        enemy: false,
+        skeleton: file("sskel"),
+        ragdoll: file("sragdoll"),
+        body: file("sphysique"),
+    }
 }
 
 /// The shipped skeletons: the common enemy kinds' (the captain wears the warrior's mesh; the Ember Lancer shares
@@ -331,9 +346,9 @@ fn drop_on(
 fn every_shipped_kind_cooks_a_profile_that_drops_and_sleeps_within_three_seconds() {
     for cooked in shipped() {
         let profile = cooked.profile();
-        let pose = cooked.pose();
+        let (body, pose) = (cooked.body(), cooked.pose());
         let (ragdoll, made) =
-            alloc::count_in_scope(|| Ragdoll::new(&profile, &pose).expect("a valid profile"));
+            alloc::count_in_scope(|| Ragdoll::new(&profile, body, &pose).expect("a valid profile"));
         let mut ragdoll = ragdoll;
         let rest = pose.rest().to_vec();
         let mass: f32 = profile.bodies.iter().map(|body| body.mass).sum();
@@ -376,7 +391,7 @@ fn every_shipped_kind_cooks_a_profile_that_drops_and_sleeps_within_three_seconds
 }
 
 /// The target a powered ragdoll of `profile` drives toward at `ticks` (M6 A12), turned a quarter about up: still,
-/// the rest pose; moving, as `sapphire_anim`'s `ragdoll_drives` moves its humanoid (as a reaction's clip moves
+/// the rest pose; moving, as `sapphire_ragdoll`'s own tests move theirs (as a reaction's clip moves
 /// under its drives), its first torso body's joint above the root (the spine) swaying forward and back, its
 /// arms' first bodies (hung from the torso) lifting, and walked at 1 m/s along +Z and turning about up.
 fn target_of(
@@ -456,7 +471,7 @@ fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
     for cooked in shipped() {
         let profile = cooked.profile();
         let pose = cooked.pose();
-        let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+        let mut ragdoll = Ragdoll::new(&profile, cooked.body(), &pose).expect("a valid profile");
         let groups = ragdoll.groups().to_vec();
         let figure = (&profile, &groups[..]);
         let rest = pose.rest().to_vec();

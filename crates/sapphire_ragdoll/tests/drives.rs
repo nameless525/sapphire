@@ -31,8 +31,7 @@ fn humanoid() -> (CharacterPose, Ragdoll) {
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
-    let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
-    let ragdoll = ragdoll.held_to(held::person(&pose).into()).expect("its own body");
+    let ragdoll = Ragdoll::new(&profile, held::person(&pose).into(), &pose).expect("a valid profile");
     (pose, ragdoll)
 }
 

@@ -1,9 +1,8 @@
-//! The limits of a ragdoll that's held to its character's body open as far as it's told to stand, close again once it
+//! A ragdoll's limits, its character's body's, open as far as it's told to stand, close again once it
 //! isn't, and cost nothing in between.
 
 use sapphire_anim::ragdoll::RagdollReactions;
 use sapphire_anim::{CharacterPose, Skeleton, Transform};
-use sapphire_body::{Body, JointLimit, SegmentId};
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, sin};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_ragdoll::{
@@ -24,16 +23,20 @@ const SHIN: usize = 7;
 const ARM: usize = 14;
 const FOREARM: usize = 15;
 
-/// The test humanoid's pose, its ragdoll, not started, and its body.
-fn humanoid() -> (CharacterPose, Ragdoll, Body) {
+/// The test humanoid's pose and its ragdoll, not started.
+fn humanoid() -> (CharacterPose, Ragdoll) {
+    let (pose, profile) = profile();
+    let ragdoll = Ragdoll::new(&profile, held::body(&pose, pose.rest()).into(), &pose);
+    (pose, ragdoll.expect("a valid profile"))
+}
+
+fn profile() -> (CharacterPose, RagdollProfile) {
     let (skeleton, bones) = humanoid::humanoid(0);
     let bytes = skeleton.to_cooked().expect("cooked");
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
-    let body = held::body(&pose, pose.rest());
-    let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
-    (pose, ragdoll, body)
+    (pose, profile)
 }
 
 /// Nothing near to stand on.
@@ -64,8 +67,7 @@ fn frame(ragdoll: &mut Ragdoll, target: &[Transform], ground: &RagdollGround) ->
 /// leaves it be. Back within, it closes once, on the frame after the one that began past it.
 #[test]
 fn only_a_limit_that_has_to_open_is_moved_and_it_closes_once() {
-    let (pose, ragdoll, body) = humanoid();
-    let mut ragdoll = ragdoll.held_to(body.into()).expect("its own body");
+    let (pose, mut ragdoll) = humanoid();
     let (rest, ground) = (pose.rest().to_vec(), no_ground());
     let mut target = rest.clone();
     powered(&mut ragdoll, &rest);
@@ -95,8 +97,7 @@ fn off(ragdoll: &mut Ragdoll, target: &[Transform], joint: usize) -> f32 {
 /// Driven as far past a limit as a clip goes, a limb gets there and is still: nothing pulls against its drive.
 #[test]
 fn a_target_past_a_limit_is_reached_and_held_still() {
-    let (pose, ragdoll, body) = humanoid();
-    let mut ragdoll = ragdoll.held_to(body.into()).expect("its own body");
+    let (pose, mut ragdoll) = humanoid();
     let (rest, ground) = (pose.rest().to_vec(), no_ground());
     for (joint, axis, most) in
         [(ARM, Vec3::Z, 1.3), (ARM, Vec3::Y, 0.9), (NECK, Vec3::X, -1.0), (FOREARM, Vec3::Z, 0.4)]
@@ -120,8 +121,7 @@ fn a_target_past_a_limit_is_reached_and_held_still() {
 /// Let loose where a target had taken it past its limits, or thrown there, a limb isn't thrown back within them.
 #[test]
 fn let_loose_past_a_limit_it_is_not_pulled_back() {
-    let (pose, ragdoll, body) = humanoid();
-    let mut ragdoll = ragdoll.held_to(body.into()).expect("its own body");
+    let (pose, mut ragdoll) = humanoid();
     let (rest, ground) = (pose.rest().to_vec(), no_ground());
     let mut target = rest.clone();
     target[ARM] = turned(&rest[ARM], Vec3::Z, 1.3);
@@ -153,8 +153,7 @@ fn let_loose_past_a_limit_it_is_not_pulled_back() {
 /// thrown back either.
 #[test]
 fn let_loose_off_its_target_it_stays_where_it_is() {
-    let (pose, ragdoll, body) = humanoid();
-    let mut ragdoll = ragdoll.held_to(body.into()).expect("its own body");
+    let (pose, mut ragdoll) = humanoid();
     let (rest, ground) = (pose.rest().to_vec(), no_ground());
     let mut target = rest.clone();
     target[ARM] = turned(&rest[ARM], Vec3::Z, 1.3);
@@ -178,8 +177,7 @@ fn let_loose_off_its_target_it_stays_where_it_is() {
 /// from the neck as it may from an upright one, and it hangs from where the neck puts it.
 #[test]
 fn a_segment_with_no_body_carries_the_next_ones_limits() {
-    let (pose, ragdoll, body) = humanoid();
-    let mut ragdoll = ragdoll.held_to(body.into()).expect("its own body");
+    let (pose, mut ragdoll) = humanoid();
     let (rest, ground) = (pose.rest().to_vec(), no_ground());
     let mut target = rest.clone();
     target[NECK] = turned(&rest[NECK], Vec3::X, 0.45);
@@ -200,8 +198,7 @@ fn a_segment_with_no_body_carries_the_next_ones_limits() {
 /// Let go there it isn't thrown to where the rest has it, and driven there it gets there.
 #[test]
 fn a_helper_between_two_bodies_moves_the_socket() {
-    let (pose, ragdoll, body) = humanoid();
-    let mut ragdoll = ragdoll.held_to(body.into()).expect("its own body");
+    let (pose, mut ragdoll) = humanoid();
     let (rest, ground) = (pose.rest().to_vec(), no_ground());
     let mut target = rest.clone();
     target[HELPER] = turned(&rest[HELPER], Vec3::X, 0.4);
@@ -224,11 +221,8 @@ fn a_helper_between_two_bodies_moves_the_socket() {
 /// A body is taken only on the skeleton it rests on, however many joints another has.
 #[test]
 fn a_body_on_another_skeleton_is_refused() {
-    let (pose, _, _) = humanoid();
-    let on = |rest: &[Transform]| {
-        let (_, ragdoll, _) = humanoid();
-        ragdoll.held_to(held::body(&pose, rest).into())
-    };
+    let (pose, profile) = profile();
+    let on = |rest: &[Transform]| Ragdoll::new(&profile, held::body(&pose, rest).into(), &pose);
     let rest = pose.rest().to_vec();
     assert!(on(&rest).is_ok());
     let refused = |rest: &[Transform]| matches!(on(rest), Err(RagdollMakeError::OtherSkeleton));
@@ -239,15 +233,4 @@ fn a_body_on_another_skeleton_is_refused() {
     let mut askew = rest;
     askew[ARM].rotation = Quat::from_rotation_z(0.05);
     assert!(refused(&askew), "the same joints, one of them turned");
-}
-
-/// It says whose limits it's held to.
-#[test]
-fn it_knows_the_body_that_holds_it() {
-    let (_, ragdoll, body) = humanoid();
-    assert!(ragdoll.body().is_none());
-    let limit = body.segment(SegmentId::LeftUpperArm).limit;
-    assert!(matches!(limit, JointLimit::SwingTwist { .. }));
-    let ragdoll = ragdoll.held_to(body.into()).expect("its own body");
-    assert_eq!(ragdoll.body().map(|body| body.segment(SegmentId::LeftUpperArm).limit), Some(limit));
 }

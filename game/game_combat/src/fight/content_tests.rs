@@ -25,15 +25,13 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::{RenderSettings, SkinningStats};
 use sapphire_rhi::{GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
+use super::scene_tests::limbed::plain;
 use super::*;
 use crate::arena;
 use sapphire_stage::anim_graph::{GraphScript, GraphShow};
 use sapphire_stage::content::SKY;
 use sapphire_stage::lookdev::{self, Plant, Shot, TownMeshes};
 use sapphire_stage::scene::{LookDev, Scene};
-
-#[path = "../../../../crates/sapphire_body/tests/plain/mod.rs"]
-mod plain;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIDE: u32 = 32;

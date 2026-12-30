@@ -24,22 +24,29 @@ use super::{
 };
 use crate::anim_graph::ClipTable;
 use crate::extract::RenderTransform;
+use crate::limbed::limbed;
 use crate::lookdev::FigureJoints;
 use crate::ragdolls::{RagdollDriver, RagdollSlots, RagdollThrow};
 use crate::scene::Figure;
 
 const CLIP: AssetId = AssetId::from_bytes([8; 16]);
-const JOINTS: usize = 8;
+/// The first of them have a skin on them.
+const JOINTS: usize = 20;
 const STRAND_END: usize = 7;
 
 /// A body with a strand of hair down its back.
 fn skeleton() -> Skeleton {
+    with_body().0
+}
+
+/// It, and the body that its ragdoll is held to.
+fn with_body() -> (Skeleton, sapphire_body::Body) {
     let joint = |parent, translation| Joint {
         name: String::new(),
         parent,
         rest: JointTransform { translation, ..JointTransform::IDENTITY },
     };
-    Skeleton::new(&[
+    limbed(vec![
         joint(None, [0.0, 0.8, 0.0]),
         joint(Some(0), [0.0, 0.4, 0.0]),
         joint(Some(1), [0.0, 0.3, 0.0]),
@@ -318,7 +325,8 @@ fn falls(frames: &[Frame], asked: usize) -> (usize, f32) {
     let hips = RagdollBody { joint: 0, shape, mass: 8.0, offset: Vec3::ZERO, turn: Quat::IDENTITY };
     let profile = RagdollProfile { bodies: vec![hips], joints: Vec::new() };
     let nothing = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
-    let mut fall = RagdollDriver::new(&profile, &pose, nothing).expect("a valid ragdoll");
+    let mut fall =
+        RagdollDriver::new(&profile, with_body().1.into(), &pose, nothing).expect("a valid ragdoll");
     let mut slots = RagdollSlots::new(1);
     let mut from = None;
     let &(ticks, x, _) = frames.last().expect("a frame");

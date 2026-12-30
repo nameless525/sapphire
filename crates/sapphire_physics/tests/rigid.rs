@@ -795,7 +795,8 @@ fn a_light_prop_goes_along_a_wall_of_flush_boxes() {
     }
 }
 
-/// One that's shut in on every side is walked through. A second later it's behind the character.
+/// One that's shut in on every side is walked through. One wider than the character, as here, is behind it a second later. A
+/// smaller one can stay in the character for as long as that stands at the wall.
 #[test]
 fn a_light_crate_with_nowhere_to_go_ends_up_behind_the_character() {
     for speed in [2.0, 8.0_f32] {

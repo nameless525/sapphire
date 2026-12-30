@@ -1883,7 +1883,8 @@ fn touching_query_shapes_report_zero_even_when_tangent_or_separating() {
     }
 }
 
-/// Jolt's own sweep of a sharp box that starts at a touch gives the way it's swept for the normal.
+/// Jolt's own sweep of a sharp box that starts at a touch gives the way it's swept for the normal. This holds our queries to
+/// the face's. The solver's sweeps for light props are its own, and the tests of `rigid` hold those.
 #[test]
 fn boxes_that_touch_have_one_normal_whichever_way_one_is_swept() {
     let half = Vec3::new(0.5, 1.0, 2.0);

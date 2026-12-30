@@ -2,6 +2,7 @@
 
 use std::f32::consts::PI;
 
+use sapphire_body::{AnchorId, Body, ProxyId, SegmentId};
 use sapphire_contact::{
     ContactEnd, ContactFlags, ContactKind, ContactLoad, GroupKey, LeftOut, MemberKey, Motion, ProbeDir,
     Request, Source,
@@ -504,46 +505,63 @@ fn the_torn_may_join_another_group_at_once() {
     stage.until("met", |stage| stage.happened(What::Met(key(group, &once_more))));
 }
 
+/// How far the point goes that goes farthest between two poses of a body: an anchor or an end of a capsule.
+fn farthest(stage: &Stage, one: &Pose, other: &Pose) -> f32 {
+    let [one, other] = [one, other].map(Body::in_model);
+    let anchors = (0..72).filter_map(AnchorId::new).filter_map(|id| stage.body.anchor(id));
+    let anchors = anchors.map(|anchor| (anchor.segment, anchor.point));
+    let ends = ProxyId::ALL.iter().flat_map(|&id| {
+        let proxy = stage.body.proxy(id);
+        [(proxy.segment, proxy.a), (proxy.segment, proxy.b)]
+    });
+    let way = |(segment, point): (SegmentId, [f32; 3])| {
+        let point = sapphire_math::Vec3::from_array(point);
+        one[segment.index()].point(point).distance(other[segment.index()].point(point))
+    };
+    anchors.chain(ends).map(way).fold(0.0, f32::max)
+}
+
 #[test]
 fn what_a_leaver_keeps_fades() {
-    let (mut stage, _, _, _) = holding(0.75);
-    let (clip, drawn) = (stage.actors[1].clip, stage.actors[1].drawn);
-    stage.groups.tear(who(1), Torn::Fell);
-    stage.frame(TICK);
-    let (who, kept) = stage.kept.pop().expect("they were drawn away from their clip");
-    assert_eq!(who.number, 1);
-    // While no time goes by it's whole.
-    let mut whole = kept.clone();
-    for _ in 0..3 {
-        let mut pose = clip;
-        assert!(whole.lay_on(&mut pose, 0));
-        assert!(apart(&pose, &drawn) < 1e-5);
-    }
-    for (span, per_tick) in [(TICK, 1.0), (TICK / 3, 3.0), (4 * TICK, 0.25)] {
-        let mut kept = kept.clone();
-        let mut last = clip;
-        assert!(kept.lay_on(&mut last, span) || span > TICK, "it takes some ticks");
-        assert!(apart(&last, &drawn) < 1e-5, "from where they were");
-        let mut goes_on = true;
-        for frame in 1.. {
-            // The last of these is the clip itself.
-            let was_there = goes_on;
+    let shoulder = |[a, b]: [MemberKey; 2]| grip(1, (a, "palm_r"), (b, "shoulder_top_l"), 0);
+    type Hold<'a> = &'a dyn Fn([MemberKey; 2]) -> Request;
+    let holds: [(f32, usize, Hold<'_>); 2] = [(0.75, 1, &handshake), (0.5, 0, &shoulder)];
+    for (far, leaver, hold) in holds {
+        let (mut stage, group, members) = Stage::pair(far);
+        stage.want(group, &[hold(members)]);
+        stage.frames(80);
+        let (clip, drawn) = (stage.actors[leaver].clip, stage.actors[leaver].drawn);
+        let way = farthest(&stage, &clip, &drawn);
+        assert!(way > 0.3, "{way} m");
+        stage.groups.tear(who(leaver as u64), Torn::Fell);
+        stage.frame(TICK);
+        let (_, kept) = stage.kept.pop().expect("they were drawn away from their clip");
+        // While no time goes by it's whole.
+        let mut whole = kept.clone();
+        for _ in 0..3 {
             let mut pose = clip;
-            goes_on = kept.lay_on(&mut pose, span);
-            let turn = |s: usize| quat_angle_between(last[s].rotation, pose[s].rotation).to_degrees();
-            let most = (0..19).map(turn).fold(0.0, f32::max);
-            assert!(most * per_tick < 10.01, "{most} degrees in a frame");
-            assert!(last[0].translation.distance(pose[0].translation) * per_tick < 0.0501);
-            last = pose;
-            if !was_there {
-                assert!(frame as f32 / per_tick < 20.0, "{frame} frames");
-                break;
-            }
+            assert!(whole.lay_on(&stage.body, &mut pose, 0));
+            assert!(apart(&pose, &drawn) < 1e-5);
         }
-        kept.lay_on(&mut last, span);
-        let mut pose = clip;
-        assert!(!kept.lay_on(&mut pose, span));
-        assert!(apart(&pose, &clip) < 1e-6, "nothing is left");
+        for (span, ticks) in [(TICK, 1.0), (TICK / 3, 1.0 / 3.0), (4 * TICK, 4.0)] {
+            let (mut kept, mut last) = (kept.clone(), drawn);
+            let mut goes_on = true;
+            let mut frames = 0;
+            while goes_on {
+                let mut pose = clip;
+                goes_on = kept.lay_on(&stage.body, &mut pose, span);
+                let went = farthest(&stage, &last, &pose);
+                assert!(went < 0.0501 * ticks, "{went} m in {ticks} ticks");
+                let turn = |s: usize| quat_angle_between(last[s].rotation, pose[s].rotation).to_degrees();
+                let turned = (0..19).map(turn).fold(0.0, f32::max);
+                assert!(turned < 10.01 * ticks, "{turned} degrees in {ticks} ticks");
+                last = pose;
+                frames += 1;
+            }
+            assert!(apart(&last, &clip) < SAME, "nothing is left");
+            let took = frames as f32 * ticks;
+            assert!(took < 2.0 * way / 0.05 + 2.0 * ticks, "{took} ticks for {way} m");
+        }
     }
 }
 
@@ -675,7 +693,7 @@ fn what_no_group_can_hold_is_refused_by_name() {
     let prop =
         ContactEnd::PropAnchor { prop, anchor: sapphire_contact::PropAnchorId::new(0).expect("an anchor") };
     let half = ContactLoad::from_share(0.5).expect("a share");
-    let own = ContactEnd::Anchor { member: a, anchor: sapphire_body::AnchorId::new(80).expect("a number") };
+    let own = ContactEnd::Anchor { member: a, anchor: AnchorId::new(80).expect("a number") };
     let cases: [(Request, Unfit); 5] = [
         (with(&|spec| (spec.kind, spec.effector_end) = (ContactKind::KeepOut, None)), Unfit::KeepOut),
         (with(&|spec| spec.b = world), Unfit::World),

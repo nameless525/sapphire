@@ -2,7 +2,7 @@
 
 use std::f32::consts::PI;
 
-use sapphire_body::{Frame, SegmentId};
+use sapphire_body::{Body, Frame, ProxyId, SegmentId};
 use sapphire_contact::{ContactSet, DEFAULT_RAMP_TICKS, GroupClock, MemberKey};
 use sapphire_math::det::{quat_angle_between, quat_conjugate, quat_mul, quat_normalize, quat_slerp};
 use sapphire_math::{Quat, Vec3};
@@ -39,9 +39,11 @@ impl Torn {
     }
 }
 
-/// The most that what's kept fades in a tick, in metres and in radians a joint.
-const FADE_WAY: f32 = 0.05;
-const FADE_TURN: f32 = 10.0 * PI / 180.0;
+/// How fast somebody may be drawn elsewhere than their clip has them, beyond its own motion: this far a tick for the point of
+/// the body that goes farthest, in metres, and this much for each joint, in radians. A hand moves by all the joints above
+/// it, so a bound on the joints alone lets it jump.
+const MOST_WAY: f32 = 0.05;
+const MOST_TURN: f32 = 10.0 * PI / 180.0;
 /// Less than this can't be seen, in metres and in radians a joint.
 const NOTHING_WAY: f32 = 1e-5;
 const NOTHING_TURN: f32 = 1e-4;
@@ -79,36 +81,68 @@ impl Kept {
         pose
     }
 
-    /// How many ticks it takes to fade.
-    fn ticks_left(&self) -> f32 {
-        let turn =
-            self.turned.iter().map(|&turn| quat_angle_between(Quat::IDENTITY, turn)).fold(0.0, f32::max);
-        let way = self.moved.length();
-        if way < NOTHING_WAY && turn < NOTHING_TURN { 0.0 } else { (way / FADE_WAY).max(turn / FADE_TURN) }
+    /// The largest turn between a joint's part of this and of `other`.
+    fn turn_to(&self, other: &Self) -> f32 {
+        let turns = self.turned.iter().zip(&other.turned).map(|(&one, &two)| quat_angle_between(one, two));
+        turns.fold(0.0, f32::max)
     }
 
     pub(crate) fn is_nothing(&self) -> bool {
-        self.ticks_left() == 0.0
+        self.moved.length() < NOTHING_WAY && self.turn_to(&Self::NOTHING) < NOTHING_TURN
     }
 
-    /// Adds it to a pose's segments, and fades it by the time until the next: `span` subticks
-    /// ([`GroupClock::SUBTICKS`] a tick). It fades as one, by at most 50 mm at the pelvis and 10° a joint a tick, so a hand
-    /// goes straight home. A span of 0 keeps it whole, as somebody who falls needs until their ragdoll has begun. False
-    /// once nothing is left.
-    pub fn lay_on(&mut self, segments: &mut [Frame; SegmentId::COUNT], span: u64) -> bool {
-        *segments = self.on(segments);
-        let (left, gone) = (self.ticks_left(), span as f32 / GroupClock::SUBTICKS as f32);
-        if gone >= left {
-            *self = Self::NOTHING;
-            return false;
+    /// As far from this toward `to` as may be drawn after `ticks`, for a body whose clip has it at `target`. All joints go the
+    /// same share of their way, so a hand goes straight.
+    fn toward(&self, to: &Self, ticks: f32, body: &Body, target: &Pose) -> Self {
+        let part = |share: f32| Self {
+            moved: self.moved.lerp(to.moved, share),
+            turned: std::array::from_fn(|s| quat_slerp(self.turned[s], to.turned[s], share)),
+        };
+        let from = Body::in_model(&self.on(target));
+        let is_too_far =
+            |share: f32| farthest(body, &from, &Body::in_model(&part(share).on(target))) > MOST_WAY * ticks;
+        let turn = self.turn_to(to);
+        let mut share = if turn > MOST_TURN * ticks { MOST_TURN * ticks / turn } else { 1.0 };
+        if is_too_far(share) {
+            // The way grows with the share. Halved 16 times it's as good as exact, and never past the bound.
+            let (mut near, mut far) = (0.0, share);
+            for _ in 0..16 {
+                let middle = (near + far) / 2.0;
+                if is_too_far(middle) { far = middle } else { near = middle }
+            }
+            share = near;
         }
-        let share = 1.0 - gone / left;
-        self.moved *= share;
-        for turn in &mut self.turned {
-            *turn = quat_slerp(Quat::IDENTITY, *turn, share);
-        }
-        true
+        if share < 1.0 { part(share) } else { to.clone() }
     }
+
+    /// Fades by the time since it was last drawn, `span` subticks ([`GroupClock::SUBTICKS`] a tick), and adds what's left to
+    /// this frame's segments of the same body. No point of the body goes more than 50 mm a tick by it, nor any joint more
+    /// than 10°. A span of 0 keeps it whole, as somebody who falls needs until their ragdoll has begun. False once nothing
+    /// is left.
+    pub fn lay_on(&mut self, body: &Body, segments: &mut [Frame; SegmentId::COUNT], span: u64) -> bool {
+        if span > 0 {
+            *self = self.toward(&Self::NOTHING, span as f32 / GroupClock::SUBTICKS as f32, body, segments);
+        }
+        *segments = self.on(segments);
+        !self.is_nothing()
+    }
+}
+
+/// How far the point of a body goes that goes farthest between two poses, given in the character's own space.
+fn farthest(body: &Body, from: &Pose, to: &Pose) -> f32 {
+    let of_proxy = |&id: &ProxyId| {
+        let proxy = body.proxy(id);
+        let [from, to] = [from, to].map(|pose| pose[proxy.segment.index()]);
+        let turn = quat_angle_between(from.rotation, to.rotation);
+        // On a segment, what goes farthest is at one of the capsule's ends, and its skin goes by the turn beyond.
+        let ends = [(proxy.a, proxy.radius_a), (proxy.b, proxy.radius_b)];
+        let way = ends.map(|(end, radius)| {
+            let end = Vec3::from_array(end);
+            from.point(end).distance(to.point(end)) + turn * radius
+        });
+        way[0].max(way[1])
+    };
+    ProxyId::ALL.iter().map(of_proxy).fold(0.0, f32::max)
 }
 
 /// Leaving. Whoever is told to part lets go first. Whoever is torn out leaves a ghost, which is a seat that nobody has:
@@ -215,32 +249,5 @@ impl Group {
     /// Whether a contact in force is on a member.
     fn is_held(&self, member: MemberKey) -> bool {
         self.contacts.rows().iter().any(|row| !has_let_go(row) && names(row.contact().spec(), member))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use sapphire_math::Vec3;
-    use sapphire_math::det::quat_from_axis_angle;
-
-    use super::*;
-
-    #[test]
-    fn what_is_kept_fades_as_one_and_no_faster_than_it_may() {
-        const TICK: u64 = GroupClock::SUBTICKS as u64;
-        // The turn takes 9.4 ticks, and the way alone would take four.
-        let mut kept = Kept { moved: Vec3::X * 0.2, ..Kept::NOTHING };
-        kept.turned[SegmentId::Chest.index()] = quat_from_axis_angle(Vec3::Z, 94.0_f32.to_radians());
-        for tick in 0..10 {
-            let mut pose = [Frame::IDENTITY; SegmentId::COUNT];
-            let goes_on = kept.lay_on(&mut pose, TICK);
-            let left = 1.0 - tick as f32 / 9.4;
-            let turn =
-                quat_angle_between(Quat::IDENTITY, pose[SegmentId::Chest.index()].rotation).to_degrees();
-            assert!((turn - 94.0 * left).abs() < 0.05, "{turn} degrees at tick {tick}");
-            assert!((pose[0].translation.x - 0.2 * left).abs() < 1e-4, "{} m", pose[0].translation.x);
-            assert_eq!(goes_on, tick < 9, "tick {tick}");
-        }
-        assert!(kept.is_nothing());
     }
 }

@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
 
+use sapphire_body::SegmentId;
 use sapphire_contact::{ContactEnd, ContactFlags, ContactKey, GroupKey, MemberKey, Request, Source};
-use sapphire_math::Pcg32;
+use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul};
+use sapphire_math::{Pcg32, Vec3};
 
 use crate::group::{Standing, has_let_go};
 use crate::{Caps, Group, GroupEvent, Groups, Kept, Torn, What, Who, Why, Work};
@@ -243,4 +245,22 @@ fn whatever_is_called_everybody_gets_out_and_every_end_is_told() {
     let came_about = [met, ghosts, gave_way, ended_all];
     let least = [100, 200, 10, 200];
     assert!(came_about.iter().zip(least).all(|(&times, least)| times > least), "{came_about:?}");
+}
+
+#[test]
+fn a_joint_goes_home_at_ten_degrees_a_tick() {
+    // A turn of the hand about its own length moves no point far.
+    let body = people::person(1.0);
+    let clip = standing(1.0);
+    let mut drawn = clip;
+    let hand = SegmentId::RightHand.index();
+    let twist = quat_from_axis_angle(Vec3::Y, 94.0_f32.to_radians());
+    drawn[hand].rotation = quat_mul(twist, clip[hand].rotation);
+    let mut kept = Kept::between(&clip, &drawn);
+    for tick in 1..=10 {
+        let mut pose = clip;
+        assert_eq!(kept.lay_on(&body, &mut pose, TICK), tick < 10, "tick {tick}");
+        let left = quat_angle_between(pose[hand].rotation, clip[hand].rotation).to_degrees();
+        assert!((left - (94.0 - 10.0 * tick as f32).max(0.0)).abs() < 0.05, "{left} degrees after {tick}");
+    }
 }

@@ -44,6 +44,9 @@
 //! Every member says each frame where it stands. One whose clip has nothing new goes on with its last pose there: what holds
 //! them still moves their arms, so they're to be drawn as well.
 //!
+//! **Bodies keep out of each other,** and a ghost is a body too. A solve begins at the clips, so a hand gets round somebody
+//! only if its straight way there is nearly free. If it isn't, it stops in front of them, and is let go as open.
+//!
 //! # Coming and going
 //!
 //! - **Whoever joins** is drawn as their clip has them until a solve with them is good. If it isn't, they wait and are

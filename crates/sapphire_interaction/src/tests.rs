@@ -485,7 +485,9 @@ fn a_group_has_places_for_two_ghosts_more_than_members() {
         stage.want(group, &[hold((number, part))]);
         stage.frame(TICK);
         stage.groups.tear(who(u64::from(number)), Torn::Forced);
-        let next = Actor { who: who(u64::from(number) + 1), ..stage.actors[1].clone() };
+        // Where no ghost stands.
+        let root = root(0.8 * f32::from(number), 0.75, PI);
+        let next = Actor { who: who(u64::from(number) + 1), root, ..stage.actors[1].clone() };
         stage.actors.push(next);
         other = stage.join(group, u64::from(number) + 1);
         stage.frame(TICK);

@@ -21,10 +21,10 @@ fn nothing_allocates_after_the_first_frame() {
     if !PER_THREAD_COUNTS {
         return;
     }
-    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.0, 0.0)]);
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (0.2, -0.5, 0.0)]);
     let (group, members) = stage.together(&[0, 1, 2]);
     let hands = handshake([members[0], members[1]]);
-    let own = grip(2, (members[2], "palm_r"), (members[2], "sternum"), 0);
+    let shoulder = grip(2, (members[2], "palm_l"), (members[0], "shoulder_top_l"), 0);
     let actors = stage.actors.clone();
     // The third can't be read at first, and so waits.
     let unread = unreadable();
@@ -52,8 +52,8 @@ fn nothing_allocates_after_the_first_frame() {
         let mut all = (0, 0);
         for tick in 0..300 {
             match tick {
-                0 => groups.want(group, Source::Authored, &[hands, own]).expect("a list"),
-                200 => groups.want(group, Source::Authored, &[own]).expect("a list"),
+                0 => groups.want(group, Source::Authored, &[hands, shoulder]).expect("a list"),
+                200 => groups.want(group, Source::Authored, &[shoulder]).expect("a list"),
                 _ => {}
             }
             let (met, ended) = frame(groups, tick >= 20);

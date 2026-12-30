@@ -230,7 +230,13 @@ impl<'a> Case<'a> {
 
     fn solve(&self, iterations: u8, scratch: &mut Scratch, out: &mut Solution) -> Report {
         let members: Vec<_> = (self.who.iter().zip(&self.targets))
-            .map(|(who, target)| Member { body: &who.body, target, free: Free::ALL, start: None })
+            .map(|(who, target)| Member {
+                body: &who.body,
+                target,
+                free: Free::ALL,
+                solid: true,
+                start: None,
+            })
             .collect();
         solve(
             &Problem {

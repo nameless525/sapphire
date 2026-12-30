@@ -153,13 +153,19 @@ pub(crate) const fn joined_by_a_joint(a: usize, b: usize) -> bool {
     a == b || PARENT[a] == b || PARENT[b] == a
 }
 
+/// Whether member `m` has a body to keep out of, by a bit each.
+const fn is_solid(solid: u8, m: usize) -> bool {
+    solid >> m & 1 != 0
+}
+
 /// A number for each capsule of each member.
 type Each<T> = Vec<[T; CAPSULES]>;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Pairs<R> {
-    /// Whether anything is kept apart.
+    /// Whether anything is kept apart, and who has a body to keep out of: a bit each.
     keep_out: bool,
+    solid: u8,
     joined: Vec<Joined<R>>,
     /// Which capsules of each member act for a contact: a bit each.
     acting: [u32; MEMBERS],
@@ -227,6 +233,8 @@ impl<R: Real> Pairs<R> {
     pub fn take(&mut self, problem: &Problem<'_>, figures: &[Figure<R>]) {
         let count = figures.len();
         self.keep_out = problem.keep_out;
+        self.solid =
+            problem.members.iter().rev().fold(0, |solid, member| solid << 1 | u8::from(member.solid));
         self.joined.clear();
         self.acting = [0; MEMBERS];
         self.kept.clear();
@@ -268,7 +276,7 @@ impl<R: Real> Pairs<R> {
         }
         // The hands are as long as they'll stay.
         place(figures, &self.hands, &mut self.lines);
-        for m in 0..count {
+        for m in (0..count).filter(|&m| is_solid(self.solid, m)) {
             let boxes = boxes_of(figures, &self.hands, &self.lines, m);
             let own_room = &mut self.own_room[m];
             let capsules = |c| capsule(figures, &self.hands, m, c);
@@ -463,7 +471,8 @@ impl<R: Real> Pairs<R> {
                 left_out += this.enlist(pair, boxes[m][a].apart(&boxes[n][b]), kept, figures);
             }
         };
-        for m in 0..figures.len() {
+        let solid = self.solid;
+        for m in (0..figures.len()).filter(|&m| is_solid(solid, m)) {
             for a in 0..CAPSULES {
                 let near = boxes[m][a].widened(self.reach + most_asked);
                 for b in (a + 1..CAPSULES).filter(|&b| near.meets(&boxes[m][b])) {
@@ -478,8 +487,8 @@ impl<R: Real> Pairs<R> {
                 }
             }
         }
-        for m in 0..figures.len() {
-            for n in m + 1..figures.len() {
+        for m in (0..figures.len()).filter(|&m| is_solid(solid, m)) {
+            for n in (m + 1..figures.len()).filter(|&n| is_solid(solid, n)) {
                 // Nothing that this doesn't meet is as near as the list goes.
                 let wide = whole[n].widened(self.reach + most_asked);
                 if !wide.meets(&whole[m]) {

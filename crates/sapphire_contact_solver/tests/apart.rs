@@ -315,6 +315,52 @@ fn clips_that_overlap_are_moved_apart() {
     }
 }
 
+/// Of somebody who is gone only the places are left that others hold: the rest stand as if those were in the world, though
+/// one stands right where the body was. With the body there they don't.
+#[test]
+fn nobody_keeps_out_of_a_member_who_is_gone() {
+    let mut bench = Bench::new();
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (-0.3, 0.0, 0.0), (0.1, 0.15, 0.0)]);
+    let hand = scene.grip((0, "palm", Left), (2, "palm", Left));
+    let chests = [on(0, 1.0, "chest", Left), on(2, 1.0, "chest", Left)];
+    scene.add(Goal { gap: 0.3, ..goal(ContactKind::KeepOut, chests) });
+    scene.free[2] = Free::NONE;
+    let held = whereabouts(&scene.targets, &scene.goals[hand].ends[1]);
+
+    let mut without = Scene::standing(&[(0.0, 0.0, 0.0), (-0.3, 0.0, 0.0)]);
+    without.add(goal(ContactKind::Grip, [on(0, 1.0, "palm", Left), Site::At(held)]));
+    let report = bench.solve(&without, 200);
+    assert!(report.settled && report.deepest < 1e-3, "{report:?}");
+    let expected = bench.poses(&without);
+    let off = |bench: &Bench, scene: &Scene| {
+        let poses = bench.poses(scene);
+        (0..2).map(|m| apart(&expected[m], &poses[m])).fold(0.0, f32::max)
+    };
+    bench.solve(&scene, 200);
+    let there = off(&bench, &scene);
+    assert!(there > 0.05, "the body moves nobody: {there}");
+    scene.gone = 0b100;
+    let report = bench.solve(&scene, 200);
+    assert!(report.settled && report.deepest < 1e-3, "{report:?}");
+    let gone = off(&bench, &scene);
+    assert!(gone < 1e-4, "{gone}");
+}
+
+/// Somebody who is gone and still moves keeps out of nothing, not of an obstacle and not of themselves.
+#[test]
+fn a_member_who_is_gone_keeps_out_of_nothing() {
+    let mut bench = Bench::new();
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    let at = scene.targets[0][0];
+    scene.obstacles.push(Obstacle { shape: Solid::Capsule { half: 0.1, radius: 0.2 }, at, key: 1 });
+    let [there, gone] = [0, 1].map(|gone| {
+        scene.gone = gone;
+        bench.solve(&scene, 200);
+        apart(&scene.targets[0], &bench.poses(&scene)[0])
+    });
+    assert!(there > 0.05 && gone < 1e-5, "{there}, {gone}");
+}
+
 /// What a clip has of its own body stays as it is, however deep an arm is in the side.
 #[test]
 fn a_clip_may_touch_itself() {

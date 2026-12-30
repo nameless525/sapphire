@@ -111,6 +111,10 @@ pub struct Member<'a> {
     /// pelvis's in the group's frame.
     pub target: &'a [Frame],
     pub free: Free,
+    /// Whether there's a body to keep out of, where the [problem](Problem::keep_out) keeps any apart. False for somebody
+    /// who's drawn elsewhere already, while a hand still lets go of where they were: then nobody keeps out of them nor they
+    /// of anybody, of an obstacle or of themselves, whatever a keep-out asks. Goals pull at them as at anybody.
+    pub solid: bool,
     /// Where the last solve left it, for this one to go on from. None where there was none, and where there's nothing to go
     /// on from: when it has just been moved, or its clip was cut. It's then looked for from the target.
     pub start: Option<&'a Start>,

@@ -311,6 +311,8 @@ pub struct Scene {
     pub scale: f32,
     pub targets: Vec<Pose>,
     pub free: Vec<Free>,
+    /// Whose bodies nobody keeps out of: a bit each.
+    pub gone: u8,
     pub goals: Vec<Goal>,
     pub obstacles: Vec<Obstacle>,
     pub keep_out: bool,
@@ -329,6 +331,7 @@ impl Scene {
             scale: 1.0,
             targets,
             free,
+            gone: 0,
             goals: Vec::new(),
             obstacles: Vec::new(),
             keep_out: true,
@@ -369,8 +372,9 @@ impl Scene {
     /// Calls `with` with the whole problem.
     pub fn problem<T>(&self, iterations: u8, with: impl FnOnce(&Problem<'_>) -> T) -> T {
         let starts = self.starts.iter().map(Option::as_ref).chain(std::iter::repeat(None));
-        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free).zip(starts))
-            .map(|((target, &free), start)| Member { body: &self.body, target, free, start })
+        let solid = (0..).map(|m| self.gone >> m & 1 == 0);
+        let members: Vec<Member<'_>> = (self.targets.iter().zip(&self.free).zip(solid).zip(starts))
+            .map(|(((target, &free), solid), start)| Member { body: &self.body, target, free, solid, start })
             .collect();
         let Self { goals, obstacles, keep_out, .. } = self;
         with(&Problem { members: &members, goals, obstacles, keep_out: *keep_out, iterations })

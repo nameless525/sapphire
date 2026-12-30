@@ -47,7 +47,7 @@
 //!         weight: ContactLoad::FULL,
 //!         key: 1,
 //!     };
-//!     let members = [Member { body, target: clip, free: Free::ALL, start: None }];
+//!     let members = [Member { body, target: clip, free: Free::ALL, solid: true, start: None }];
 //!     let problem = Problem { members: &members, goals: &[goal], obstacles: &[], keep_out: true, iterations: 8 };
 //!
 //!     // A caller that solves each tick keeps these two.

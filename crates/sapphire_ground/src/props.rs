@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use sapphire_colliders::GROUND_SLOTS;
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_angle_between;
 use sapphire_physics::{
@@ -9,9 +10,6 @@ use sapphire_physics::{
 };
 
 use crate::{Ground, Purpose, next_revision};
-
-/// The most props a ground holds: a bit each in a [`Seen`].
-pub const MAX_PROPS: usize = 128;
 
 /// A light prop's mark. This world's bodies are props alone, so no one else's mark is in it.
 pub(crate) const LIGHT: GroupMask = GroupMask::mark(0);
@@ -69,7 +67,7 @@ impl GroundProp {
 /// Why a prop wasn't placed. It's then as gone as one nobody placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropRefused {
-    /// There are [`MAX_PROPS`] already, those counted that are about to go.
+    /// There are [`GROUND_SLOTS`] already, those counted that are about to go.
     Full,
     /// Its shape or its pose is of no use to physics.
     Invalid,
@@ -122,10 +120,10 @@ pub(crate) enum Weights {
 /// The props, each in a slot it keeps while it's placed, which is its body's ID too.
 pub(crate) struct Props {
     /// What each one's bounds are, one after another for the test every question makes. An empty slot's meet nothing.
-    bounds: [(Vec3, Vec3); MAX_PROPS],
+    bounds: [(Vec3, Vec3); GROUND_SLOTS],
     /// The ground's revision when each slot last changed, by its prop's coming or going too.
-    changed: [u64; MAX_PROPS],
-    held: [GroundProp; MAX_PROPS],
+    changed: [u64; GROUND_SLOTS],
+    held: [GroundProp; GROUND_SLOTS],
     /// Slots with a prop in them, and of those the heavy ones.
     taken: u128,
     heavy: u128,
@@ -153,9 +151,9 @@ impl Props {
             weight: Weight::Light,
         };
         Self {
-            bounds: [NOWHERE; MAX_PROPS],
-            changed: [0; MAX_PROPS],
-            held: [nothing; MAX_PROPS],
+            bounds: [NOWHERE; GROUND_SLOTS],
+            changed: [0; GROUND_SLOTS],
+            held: [nothing; GROUND_SLOTS],
             taken: 0,
             heavy: 0,
             used: 0,
@@ -280,7 +278,7 @@ impl Placing<'_> {
             return Err(PropRefused::Twice);
         }
         let slot = known.unwrap_or_else(|| (!props.taken).trailing_zeros());
-        if slot as usize >= MAX_PROPS {
+        if slot as usize >= GROUND_SLOTS {
             return Err(PropRefused::Full);
         }
         let as_it_was = known.map(|slot| *props.held(slot)).filter(|held| {
@@ -314,9 +312,11 @@ impl Placing<'_> {
 /// The world, with room in it for the props.
 fn roomy(world: &mut Option<PhysicsWorld>) -> Result<&mut PhysicsWorld, PropRefused> {
     let room = match world.take() {
-        Some(world) if world.body_capacity() >= MAX_PROPS => world,
-        Some(world) => world.statics_with_room(MAX_PROPS),
-        None => PhysicsWorld::new(Vec::new(), MAX_PROPS).map_err(|_: WorldError| PropRefused::Unsupported)?,
+        Some(world) if world.body_capacity() >= GROUND_SLOTS => world,
+        Some(world) => world.statics_with_room(GROUND_SLOTS),
+        None => {
+            PhysicsWorld::new(Vec::new(), GROUND_SLOTS).map_err(|_: WorldError| PropRefused::Unsupported)?
+        }
     };
     Ok(world.insert(room))
 }
@@ -325,7 +325,7 @@ impl Ground {
     /// Takes where every prop is drawn this frame, from `place`, which puts each. Whoever it doesn't put has gone.
     /// Placing nobody where nobody was does nothing, and placing all of them where they were changes nothing.
     ///
-    /// The first prop ever takes room for [`MAX_PROPS`]. Allocates nothing after that.
+    /// The first prop ever takes room for [`GROUND_SLOTS`]. Allocates nothing after that.
     pub fn place_props(&mut self, place: impl FnOnce(&mut Placing<'_>)) {
         let mut placing = Placing { ground: self, placed: 0, next: 0, changed: None, refused: 0 };
         place(&mut placing);

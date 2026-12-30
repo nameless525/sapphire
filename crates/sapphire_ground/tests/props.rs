@@ -1,7 +1,7 @@
 //! Props on the ground: who meets which, where they're drawn, and whether anything moved.
 
 use sapphire_ground::{
-    Ground, GroundProp, MAX_PROPS, Near, PropNumber, PropRefused, Purpose, Touch, Weight, Whose,
+    GROUND_SLOTS, Ground, GroundProp, Near, PropNumber, PropRefused, Purpose, Touch, Weight, Whose,
 };
 use sapphire_math::det::{quat_angle_between, quat_nlerp, quat_slerp};
 use sapphire_math::{Quat, Vec3};
@@ -183,7 +183,7 @@ fn whoever_isnt_placed_has_gone() {
 fn a_prop_that_cant_be_placed_is_refused() {
     let mut ground = on_the_floor();
     ground.place_props(|placing| {
-        for number in 0..MAX_PROPS as u64 {
+        for number in 0..GROUND_SLOTS as u64 {
             placing.put(&crate_at(number, number as f32 * 0.2 - 12.0)).expect("there's room");
         }
         assert_eq!(placing.put(&crate_at(500, 0.0)), Err(PropRefused::Full));
@@ -441,7 +441,7 @@ fn a_ray_tests_only_the_props_it_comes_near() {
     let from = Vec3::new(0.0, 5.0, 0.0);
     let mut ground = on_the_floor();
     ground.ray(Purpose::Foot, from, Vec3::NEG_Y, 10.0, &mut bare);
-    let props: Vec<_> = (0..MAX_PROPS as u64)
+    let props: Vec<_> = (0..GROUND_SLOTS as u64)
         .map(|k| {
             let at = Vec3::new((k % 16) as f32 * 1.5 + 5.0, 0.5, (k / 16) as f32 * 1.5);
             GroundProp { pose: Pose::at(at), ..crate_at(k, 0.0) }

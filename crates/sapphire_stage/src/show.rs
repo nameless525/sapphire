@@ -30,6 +30,9 @@ pub struct ContentChanges {
     pub ground: bool,
 }
 
+// Every prop of a world has a slot on the ground, so none of them is refused for want of one.
+const _: () = assert!(sapphire_zone::props::MAX_PROPS <= sapphire_ground::GROUND_SLOTS);
+
 /// What a caller plays on a scene. Each frame calls those after the first in this order. Every method defaults to
 /// nothing but [`Self::place_props`]: a show whose props nobody placed would look right until something fell through
 /// one.

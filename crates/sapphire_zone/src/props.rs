@@ -55,7 +55,8 @@ use crate::document::{
     orientation,
 };
 
-/// The most props a zone may have, and what a world with any has room for: the one place that says it. A crate in a
+/// The most props a zone may have, whole ones, and what a world with any has room for. How many shapes the ground
+/// presentation asks has slots for is another number, `sapphire_colliders::GROUND_SLOTS`. A crate in a
 /// pile touches some ten others, so what a step costs is a pile's to say, long before this is.
 pub const MAX_PROPS: usize = 128;
 

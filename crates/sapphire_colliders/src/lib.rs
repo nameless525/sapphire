@@ -37,4 +37,4 @@ pub use cooked::{
     COLLIDERS_EXTENSION, ColliderSet, CookedCollider, CookedMesh, CookedShape,
 };
 pub use document::{ColliderDocument, ColliderEntry, ColliderError, ColliderShape, Rotation};
-pub use groups::{CollisionGroups, Group, GroupMask};
+pub use groups::{CollisionGroups, GROUND_SLOTS, Group, GroupMask};

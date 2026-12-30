@@ -44,6 +44,11 @@ pub enum Group {
     Prop = 7,
 }
 
+/// How many slots presentation's ground has for props (`sapphire_ground`), a bit each in what someone saw of it. Each is
+/// a shape: whole props in a world are another number, `sapphire_zone::props::MAX_PROPS`, and there's a slot at least for
+/// each of those. It's here because the cook may not reach the ground.
+pub const GROUND_SLOTS: usize = 128;
+
 /// The first of a mask's bits that is a mark ([`GroupMask::mark`]); every group's is under it.
 const FIRST_MARK: u32 = 8;
 

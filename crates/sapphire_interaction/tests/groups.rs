@@ -1288,6 +1288,30 @@ fn a_ghost_is_gone_after_18_ticks_at_most() {
 }
 
 #[test]
+fn a_ghost_is_in_nobodys_way() {
+    // They stand so near that both are pushed aside.
+    let (mut stage, group, members) = Stage::pair(0.2);
+    let shoulder = grip(1, (members[0], "palm_r"), (members[1], "shoulder_top_l"), 0);
+    stage.want(group, &[shoulder]);
+    stage.until("met", |stage| stage.happened(What::Met(key(group, &shoulder))));
+    let pelvis =
+        |stage: &Stage| stage.actors[0].drawn[0].translation.distance(stage.actors[0].clip[0].translation);
+    let pushed = pelvis(&stage);
+    assert!(pushed > 0.02, "only {pushed} m");
+    // Somebody else stands on the spot of the one who goes.
+    stage.actors.push(Actor { who: who(2), ..stage.actors[1].clone() });
+    stage.groups.tear(who(1), Torn::Gone);
+    stage.frames(2);
+    let left = pelvis(&stage);
+    assert!(left < pushed / 4.0, "{left} m of {pushed}");
+    let third = stage.join(group, 2);
+    stage.frame(TICK);
+    assert!(!stage.happened(What::Waits(third)));
+    let pushed = pelvis(&stage);
+    assert!(pushed > 0.01, "the living do keep out of each other: {pushed} m");
+}
+
+#[test]
 fn a_ghost_is_where_they_were_solved_last_and_not_where_they_were_posed_since() {
     for away in [0.3, 300.0] {
         for torn in [0, 1] {

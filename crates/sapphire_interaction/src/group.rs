@@ -92,7 +92,8 @@ pub(crate) enum Standing {
     In,
     /// In, and told to part: out once nothing holds them. Whoever is new holds nobody, and goes at once.
     Parting,
-    /// Out of the group since a tick, and only here with their last target, until partners have let go. Nobody draws them.
+    /// Out of the group since a tick, and only here with their last target, until partners have let go. Nobody draws them,
+    /// and nobody keeps out of them: they themselves are drawn elsewhere by now.
     Ghost {
         since: u64,
     },
@@ -440,7 +441,7 @@ impl Group {
             let target = &poses[seat.key.slot()][..];
             let start = seat.start.as_ref();
             members[usize::from(figure.lane)] =
-                Some(Member { body: figure.body, target, free: Free::ALL, solid: true, start });
+                Some(Member { body: figure.body, target, free: Free::ALL, solid: !seat.is_ghost(), start });
         }
         let count = members.iter().flatten().count();
         let lanes = figures.map(|figure| figure.map(|figure| figure.lane));

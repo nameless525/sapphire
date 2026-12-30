@@ -51,8 +51,8 @@
 //! ([`Group::cut`]): nothing in the poses tells a cut from a fast move, and what the last answer added to the old clip would
 //! be laid on the new one.
 //!
-//! **Bodies keep out of each other,** and a ghost is a body too. A hand gets round somebody only if its straight way there
-//! is nearly free. If it isn't, it stops in front of them, and is let go as open.
+//! **Bodies keep out of each other,** but for a ghost, of whom nobody does. A hand gets round somebody only if its straight
+//! way there is nearly free. If it isn't, it stops in front of them, and is let go as open.
 //!
 //! # Coming and going
 //!

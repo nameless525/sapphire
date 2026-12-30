@@ -58,6 +58,27 @@ fn beside(scene: &Scene, others: usize) -> Scene {
     scene
 }
 
+/// Whoever goes on keeps the stiffness that they had, though somebody comes who has none, and though what their first step
+/// takes through each other has it taken back.
+#[test]
+fn somebody_new_disturbs_nobody_who_goes_on() {
+    let mut bench = Bench::new();
+    // Four fill the room's rows when so much crosses at once, and then somebody new takes some of them.
+    let mut scene = huddle(3, 0.5, 0.3);
+    bench.tick(&mut scene, 8);
+    for tick in (0..60).step_by(5) {
+        // Clips that go so far in one tick make for a long step, and many of these are taken back.
+        let now = playing(&scene, tick);
+        bench.solve(&now, 1);
+        let wanted = bench.poses(&now);
+        bench.solve(&beside(&now, 1), 1);
+        for (member, wanted) in wanted.iter().enumerate() {
+            let moved = apart(wanted, &bench.pose(member));
+            assert!(moved < 5e-5, "{moved} m for {member} at tick {tick}");
+        }
+    }
+}
+
 /// Somebody who has arrived is there, whatever rounding makes of their next steps: the others' solve ends when they do.
 #[test]
 fn who_only_stands_there_keeps_no_solve_going() {

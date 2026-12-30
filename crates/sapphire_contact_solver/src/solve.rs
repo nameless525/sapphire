@@ -231,7 +231,8 @@ impl<R: Real> Work<R> {
     fn go(&mut self, mut left_out: usize, ended: &mut Ended, lengths: &mut [R; MEMBERS]) -> Option<bool> {
         self.before.clear();
         self.before.extend(self.figures.iter().map(Figure::pose));
-        let begins = ended.iterations == 0 && (0..self.figures.len()).any(|m| !self.goes_on(m));
+        // Who comes from their clip, a bit each. How stiff what pulls at them makes them is known after this step.
+        let new = if ended.iterations == 0 { !self.going_on } else { 0 };
         self.set_out();
         let mut tries = MOST_CROSSINGS;
         let (parts, taken, own) = loop {
@@ -273,14 +274,16 @@ impl<R: Real> Work<R> {
                 self.matrix.forget();
                 self.wanted.clear();
             }
-            if begins {
-                // Nothing had pulled yet. Now it's known how stiff that makes them, and it's as good as a step more. Parts that
-                // took nothing through anything stay as they are.
-                let parts = Parts::of(&self.rows.list);
-                self.going_on = !parts.with(crossed.members);
-                self.set_out();
-            } else {
+            // Nothing had pulled at whoever is new. Now it's known how stiff that makes them and their part, and it's as good
+            // as a step more. The other parts stay as they are: those that took nothing through anything, and those where all
+            // go on.
+            let parts = Parts::of(&self.rows.list);
+            let again = parts.with(crossed.members) & parts.with(new);
+            if again == 0 {
                 self.want();
+            } else {
+                self.going_on = !again;
+                self.set_out();
             }
         };
         self.pairs.arrive();

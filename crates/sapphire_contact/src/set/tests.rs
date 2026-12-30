@@ -1826,6 +1826,22 @@ fn what_costs_too_much_is_left_out() {
     assert_eq!(turned_ones(), [true, false]);
 }
 
+/// It isn't kept as it was, though there would be room for that.
+#[test]
+fn a_contact_that_is_to_turn_and_no_longer_fits_lets_go() {
+    let mut group = Group::within(Budget { most: 7, cost });
+    let touch = |number, part| spec(number, ContactKind::Touch, anchor(member(0), part), FLOOR);
+    let (first, second) = (touch(1, LEFT_PALM), touch(2, RIGHT_PALM));
+    for _ in 0..20 {
+        assert_eq!(group.tick(&[first, second].map(follow)), []);
+    }
+    let turned = ContactSpec { flags: ContactFlags::ALIGN_NORMAL, ..second };
+    for _ in 0..20 {
+        assert_eq!(group.tick(&[first, turned].map(follow)), [(2, LeftOut::NoRoom(Cap::Budget))]);
+    }
+    assert_eq!(group.weights(), [(1, FULL)]);
+}
+
 /// What was pinned slides once there's room for that. Until then it's as it was.
 #[test]
 fn a_pinned_contact_slides_once_there_is_room() {

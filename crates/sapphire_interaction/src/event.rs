@@ -64,7 +64,8 @@ pub enum Refusal {
 pub enum Why {
     /// Nobody asks for it any more.
     Asked,
-    /// Another went first, or there was no room. It may come back under the same key.
+    /// Another went first, or there was no room, also for the dearer facing that was asked of it. It may come back under the
+    /// same key.
     GaveWay,
     /// It stayed open: whoever should hold it can't reach.
     Open,

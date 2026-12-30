@@ -36,8 +36,9 @@
 //! - **The same contact under another key is the same contact.** An accepted one that joins what one in force
 //!   joins, in the same way, takes over its weight, and its history too if it was still held
 //!   ([`Row::took_over`]).
-//! - **What a contact costs can change while it's in force,** with its facing and its slide. If the [`Budget`] has
-//!   too little left, it keeps the ones it had until there's enough.
+//! - **What a contact costs can change while it's in force,** with its facing and its slide. Like any other it's accepted
+//!   for what it costs now. If it isn't, it lets go, though what it had would still fit. If it is, and others that let
+//!   go still take too much of the [`Budget`], it keeps the facing and the slide it had until there's enough.
 //! - **What's letting go doesn't turn back while a mandatory contact waits for its place** under a limit, unless
 //!   it's mandatory too. Otherwise two that are asked for by turns could keep the place between them for good.
 //! - **Weights move by at most a sixth a tick**, both ways, and what's new starts from zero.

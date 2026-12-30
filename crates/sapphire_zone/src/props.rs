@@ -68,6 +68,9 @@ pub const FRICTION: f32 = 0.5;
 
 /// What the solver takes, which `sapphire_simulation` holds to it.
 pub const MASSES: RangeInclusive<f32> = 0.1..=1_000_000.0;
+/// The least a kind weighs that isn't [`light`](PropKind::light), in kilograms. Someone who walks into one gives it 7.5 kg·m/s
+/// in a step, and so a lighter one would be knocked anew each step it's held against a wall.
+pub const LEAST_HEAVY: f32 = 10.0;
 pub const FRICTIONS: RangeInclusive<f32> = 0.0..=100.0;
 pub const RESTITUTIONS: RangeInclusive<f32> = 0.0..=1.0;
 /// Half extents, half heights and radii, in metres.
@@ -140,7 +143,7 @@ pub struct PropKind {
     /// each other.
     pub mesh: AssetId,
     pub shape: PropShape,
-    /// In kilograms, spread evenly through `shape`: one of [`MASSES`].
+    /// In kilograms, spread evenly through `shape`: one of [`MASSES`], and [`LEAST_HEAVY`] or more unless it's `light`.
     pub mass: f32,
     /// A character walks through it and kicks it aside, where a heavy one stops them and is stood on.
     #[serde(default, skip_serializing_if = "crate::document::is_false")]
@@ -184,7 +187,7 @@ impl PropKind {
         Ok(kind)
     }
 
-    /// Whether it's one the solver takes, naming the field of what isn't.
+    /// Whether it's one the solver takes and that behaves as a prop should, naming the field of what isn't.
     pub fn check(&self) -> Result<(), ZoneError> {
         let body = Body {
             shape: self.shape,
@@ -193,6 +196,14 @@ impl PropKind {
             restitution: self.restitution,
         };
         body.check().map_err(|(field, problem)| ZoneError::invalid(field, problem))?;
+        if !self.light && self.mass < LEAST_HEAVY {
+            let problem = format!(
+                "{} kg is too little for a prop that stops who walks into it, which weighs {LEAST_HEAVY} kg or more: \
+                 give it that, or make it `light: true`, to be kicked aside",
+                self.mass
+            );
+            return Err(ZoneError::invalid("mass", problem));
+        }
         check_surface(self.surface.as_deref()).map_err(|problem| ZoneError::invalid("surface", problem))
     }
 }
@@ -461,6 +472,14 @@ mod tests {
             let message = PropKind { mass, ..good.clone() }.check().expect_err("a mass").to_string();
             assert!(message.contains("`mass`") && message.contains("0.1 to 1000000 kg"), "{message}");
         }
+        let weighs = |mass, light| PropKind { mass, light, ..good.clone() }.check();
+        let message = weighs(9.9, false).expect_err("too little to stand in anyone's way").to_string();
+        assert!(
+            ["`mass`", "9.9 kg", "10 kg", "light: true"].iter().all(|has| message.contains(has)),
+            "{message}"
+        );
+        weighs(10.0, false).expect("heavy enough");
+        weighs(0.1, true).expect("as light as one can be");
         for shape in [
             PropShape::Box { half_extents: [0.4, 0.0, 0.4] },
             PropShape::Box { half_extents: [0.4, 0.4, 101.0] },

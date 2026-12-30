@@ -107,6 +107,25 @@ fn a_swing_without_a_knockback_is_no_blow() {
     assert_eq!((met, all.len()), (1, 0), "{all:?}");
 }
 
+/// The lightest crate a zone may have that stops who walks into it is quiet between them and a wall. A lighter one is
+/// knocked again and again there, which is why the document refuses it.
+#[test]
+fn the_lightest_heavy_crate_is_quiet_against_a_wall() {
+    let against_a_wall = |mass: f32| {
+        let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
+        let wall = Shape::Box { half_extents: Vec3::new(0.5, 1.0, 3.0) };
+        sim.add_prop(&PropDesc::new(wall, Vec3::new(3.0, 1.0, 0.0), 1.0e6)).unwrap();
+        sim.add_prop(&crate_at(0.4, mass, 1.5, 0.0)).unwrap();
+        let mut walk = |_: &Simulation| stick(actors[0], 1.0, 0.0);
+        heard(&mut sim, 120, &mut walk);
+        assert!(middle(&sim, 1).x > 2.2, "{mass} kg is at the wall: {}", middle(&sim, 1));
+        heard(&mut sim, 240, &mut walk).len()
+    };
+    let told = [sapphire_zone::props::LEAST_HEAVY, 15.0, 60.0, 4.0].map(against_a_wall);
+    assert_eq!(told[..3], [0; 3], "of 10, 15 and 60 kg");
+    assert!(told[3] > 240, "of 4 kg, a knock and a landing a step: {told:?}");
+}
+
 /// A light one that's walked into, and a heavy one light enough to be off at once, are knocked by who did it. What they
 /// run into then, they land on. One of 60 kg is only pushed, and that's what its sliding is for.
 #[test]

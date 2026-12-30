@@ -62,7 +62,8 @@ pub(crate) struct Wishes {
     lists: [Vec<Request>; SOURCES.len()],
     /// What this frame's ticks ask for: the wishes on those who are in, with their ramps.
     asked: [Vec<Request>; SOURCES.len()],
-    /// The wishes that a batch was refused for this frame, and in the last one that had a tick.
+    /// The wishes that couldn't be had this frame, and in the last one that had a tick: each that a batch was refused for,
+    /// and each there was no room for.
     refused: Vec<ContactKey>,
     refused_before: Vec<ContactKey>,
 }
@@ -175,8 +176,27 @@ impl Wishes {
                 }
             }
         }
-        self.refused.push(contact);
-        whose.map(|source| (source, !self.refused_before.contains(&contact)))
+        let is_news = self.note_refused(contact);
+        whose.map(|source| (source, is_news))
+    }
+
+    /// Notes that a wish can't be had. Says whether that's news.
+    pub(crate) fn note_refused(&mut self, contact: ContactKey) -> bool {
+        let is_noted = self.refused.contains(&contact);
+        if !is_noted {
+            self.refused.push(contact);
+        }
+        !is_noted && !self.refused_before.contains(&contact)
+    }
+
+    /// Who asks for it this frame.
+    pub(crate) fn source_of(&self, contact: ContactKey) -> Option<Source> {
+        let is_it = |request: &Request| {
+            let spec = request.contact.spec();
+            (spec.id, spec.generation) == (contact.contact, contact.generation)
+        };
+        let mut lists = SOURCES.iter().zip(&self.asked);
+        lists.find(|(_, asked)| asked.iter().any(is_it)).map(|(&source, _)| source)
     }
 
     /// Everything that's wanted, whoever wants it.

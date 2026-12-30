@@ -15,14 +15,14 @@ use sapphire_contact_solver::{
 use sapphire_math::Vec3;
 use sapphire_math::det::{quat_from_axis_angle, quat_rotate};
 
-use super::{Caps, Group, GroupEvent, Groups, Kept, What, Who, Work};
+use super::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, What, Who, Work};
 
 #[path = "../../../sapphire_contact_solver/tests/common/mod.rs"]
 pub mod people;
 pub use people::{Pose, standing};
 
 pub const TICK: u64 = GroupClock::SUBTICKS as u64;
-pub const CAPS: Caps = Caps { groups: 4, members: 6, all_members: 12 };
+pub const CAPS: Caps = Caps { groups: 4, size: GroupSize::Six, all_members: 12 };
 
 /// Somebody on the stage.
 #[derive(Clone)]
@@ -33,6 +33,8 @@ pub struct Actor {
     pub stands: [f32; 4],
     /// Whether their clip gives a new pose this frame, and their clock goes on.
     pub plays: bool,
+    /// Whether only their clock goes on, and their clip gives nothing.
+    pub is_still: bool,
     /// What's drawn of them, against their root.
     pub drawn: Pose,
 }
@@ -67,11 +69,12 @@ impl Stage {
             clip,
             stands: [1.0; 4],
             plays: true,
+            is_still: false,
             drawn: clip,
         };
         Self {
             groups: Groups::new(7, CAPS),
-            work: Work::new(CAPS),
+            work: Work::new(CAPS.size),
             body: Arc::new(people::person(1.0)),
             actors: (0..).zip(places).map(actor).collect(),
             events: Vec::new(),
@@ -174,7 +177,7 @@ pub fn pose(group: &mut Group, actors: &[Actor], span: u64) {
     let members: Vec<_> = group.members().collect();
     for (member, who) in members {
         let actor = &actors[who.number as usize];
-        let clip = actor.plays.then_some((&actor.clip, actor.stands));
+        let clip = (actor.plays && !actor.is_still).then_some((&actor.clip, actor.stands));
         group.pose(member, actor.root, clip, if actor.plays { span } else { 0 });
     }
 }

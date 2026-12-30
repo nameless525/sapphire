@@ -177,6 +177,8 @@ impl Group {
         if !holds_somebody || !why.leaves_a_ghost() {
             self.empty(member, Why::Torn);
         }
+        // A ghost's soles are free, which its partners' hands may show.
+        self.is_stale = true;
         self.say(What::Left(member, who, Some(why)));
         (why.is_drawn_on() && !kept.is_nothing()).then_some((who, kept))
     }
@@ -241,6 +243,7 @@ impl Group {
         }
         contacts.unbind_member(member).expect("whoever has a seat is bound");
         seats[member.slot()] = None;
+        self.is_stale = true;
         self.tries.begin_afresh();
     }
 

@@ -30,7 +30,7 @@ pub enum Site {
 /// [`ContactFlags::ALIGN_NORMAL`] the two normals face each other as well, and with [`ContactFlags::ALIGN_FRAME`] the
 /// two tangents run alongside besides, however far round that is: from a half turn off, the first end goes about its own
 /// tangent. The place comes first. A facing pulls with a third of a grip at most, so one that the joints can't give, or
-/// only by turning far from the target, stays open, and the end stays where it is held.
+/// only by turning far from the target, stays open. By then it may have drawn the end some millimetres off its place.
 ///
 /// A [`ContactKind::KeepOut`] asks for no place. It says how near any capsule of one segment may come to any of the
 /// other: [`Self::gap`] in place of what the two would keep by themselves, as far as its weight goes. Above zero they
@@ -54,7 +54,9 @@ pub struct Goal {
     /// deep in it as it is, so that a hand which slides round a back stays on it. Any other surface is flat.
     pub slide: f32,
     /// How much it counts, as a hold ramps in and out: at half, about half the way is closed, and half the turn. Two
-    /// goals that carry one foot help each other and close more, and a body that others hold back closes less. At
+    /// goals that carry one foot help each other and close more, and a body that others hold back closes less. **Go through
+    /// a part weight, don't stay at one:** with a facing, a goal that isn't at full weight has no cost behind it. A few
+    /// have two poses at one weight, and one asked from over a metre away and far askew can circle and never settle. At
     /// [`ContactLoad::ZERO`] it asks nothing, and [`Solution::goal`](crate::Solution::goal) still says how far off it is.
     pub weight: ContactLoad,
     /// Unique in its problem. Goals are taken in the order of their keys, whatever order they come in.
@@ -108,8 +110,9 @@ pub struct Member<'a> {
     pub free: Free,
 }
 
-/// One tick of one group, whole. Everything is in metres in the group's own frame, which the caller keeps near the
-/// members: past some hundred metres `f32` has no room left for [`Report::settled`](crate::Report::settled)'s 0.05 mm.
+/// One tick of one group, whole. Everything is in metres in a frame of the group's own, whose origin stays near its
+/// members wherever they are in the world. At 256 m `f32` has hardly room left for
+/// [`Report::settled`](crate::Report::settled)'s 0.05 mm, and what's farther is refused.
 #[derive(Clone, Copy, Debug)]
 pub struct Problem<'a> {
     pub members: &'a [Member<'a>],

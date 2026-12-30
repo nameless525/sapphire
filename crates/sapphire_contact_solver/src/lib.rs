@@ -66,7 +66,8 @@
 //! # How it works
 //!
 //! The pose sought is the one that costs least: the square of each joint's turn from its clip, by the joint's weight,
-//! and of what each contact leaves open, by its softness. Each iteration works on the last one's pose:
+//! and of what each contact leaves open, by its softness. A contact at part weight asks for its share of the way, which
+//! together with a facing is no cost to make least, only a balance to find. Each iteration works on the last one's pose:
 //!
 //! 1. **Rows** (`rows`, `limits`, `slide`, `pairs`). Each contact is three numbers that should be zero, or two where it may
 //!    slide. A facing is two or three more, and each joint near its limit is one that shouldn't be below zero, as is

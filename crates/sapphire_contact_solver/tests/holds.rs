@@ -114,6 +114,17 @@ fn a_hold_out_of_reach_leaves_the_feet() {
     assert!(wants[0].z > 0.5 && wants[1].z < -0.5, "{wants:?}");
 }
 
+/// The most a hold pulls goes by its weight: at a third, one that's far out of reach comes near a third of it and no
+/// nearer.
+#[test]
+fn a_hold_under_way_pulls_by_its_weight() {
+    let scene = handshake(30.0, 1.0 / 3.0);
+    let mut bench = Bench::new();
+    bench.solve(&scene, 200);
+    let hands = bench.out.goal(scene.goals.len() - 1);
+    assert!((0.9..1.0).contains(&hands.pull), "{hands:?}");
+}
+
 /// A pelvis stops 0.25 m and 20° from its clip, and the report says so.
 #[test]
 fn a_root_stops_at_its_limit() {
@@ -659,7 +670,7 @@ fn a_bad_problem_moves_nothing() {
     for end in [0, 1] {
         refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.normal = Vec3::ZERO));
         refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.tangent *= 1e-3));
-        refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.point.z = 2e4));
+        refuse(Unsolved::Malformed, &|scene| edit(scene, end, &|place| place.point.z = 260.0));
         refuse(Unsolved::Malformed, &|scene| {
             scene.goals.last_mut().expect("the hands").flags = ContactFlags::ALIGN_FRAME;
             edit(scene, end, &|place| place.tangent = place.normal);

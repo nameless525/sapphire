@@ -30,12 +30,12 @@ pub struct Room {
 }
 
 impl Room {
-    /// For the largest group. It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: its rows
-    /// run out first. With every heel and ball planted there are enough for 44 more goals whose normals should meet, and
-    /// the limits of joints share those.
+    /// For the largest group. It takes as many goals as a [`ContactSet`] has contacts, but not each with a facing: the
+    /// matrix is full first. With every heel and ball planted it holds some 26 more goals between two members whose
+    /// normals should meet, and the limits of joints and what keeps bodies apart share it.
     pub const EIGHT: Self =
         Self { members: 8, goals: ContactSet::MAX_ROWS, rows: 320, numbers: 9_000, pairs: 6_700 };
-    /// For up to six: with every heel and ball planted, 25 more goals whose normals should meet.
+    /// For up to six: with every heel and ball planted, some 18 more goals of that kind.
     pub const SIX: Self = Self { members: 6, goals: 72, rows: 200, numbers: 4_300, pairs: 4_600 };
 }
 
@@ -220,7 +220,7 @@ pub enum Unsolved {
     /// A target or a goal has a number that isn't one.
     NotFinite,
     /// A target's rotation isn't a unit turn, or a goal's normal or tangent no unit vector, or the two aren't at right
-    /// angles where its facing goes by both, or something is more than 10 km from the group's origin.
+    /// angles where its facing goes by both, or something is more than 256 m from the group's origin along an axis.
     Malformed,
     /// There are more members or goals than room, or the goals' rows or their numbers in the matrix are.
     NoRoom,

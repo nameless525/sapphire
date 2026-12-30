@@ -9,67 +9,14 @@ use std::thread;
 use sapphire_body::{Body, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
-    Free, Goal, Member, Place, Problem, Report, Room, Scratch, Site, Solution, Unsolved, solve,
+    Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Unsolved,
+    solve,
 };
 use sapphire_math::det::{cos, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 use sapphire_math::{Quat, Vec3};
 
 mod common;
 use common::*;
-
-/// Room for a solve, and its answer.
-struct Bench {
-    scratch: Scratch,
-    out: Solution,
-}
-
-impl Bench {
-    fn new() -> Self {
-        Self::with(Room::EIGHT)
-    }
-
-    fn with(room: Room) -> Self {
-        Self { scratch: Scratch::new(room), out: Solution::new(room) }
-    }
-
-    fn solve(&mut self, scene: &Scene, iterations: u8) -> Report {
-        scene.problem(iterations, |problem| solve(problem, &mut self.scratch, &mut self.out)).expect("solved")
-    }
-
-    fn pose(&self, member: usize) -> Pose {
-        self.out.pose(member).try_into().expect("a frame a segment")
-    }
-
-    fn poses(&self, scene: &Scene) -> Vec<Pose> {
-        (0..scene.targets.len()).map(|member| self.pose(member)).collect()
-    }
-
-    /// How far a goal's ends are apart in the poses it gave, in metres, by the frames alone.
-    fn gap(&self, scene: &Scene, goal: usize) -> f32 {
-        let poses = self.poses(scene);
-        let [a, b] = scene.goals[goal].ends.map(|site| whereabouts(&poses, &site));
-        a.point.distance(b.point + b.normal * scene.goals[goal].gap)
-    }
-
-    /// The widest gap of the goals `scene` has.
-    fn widest(&self, scene: &Scene) -> f32 {
-        (0..scene.goals.len()).map(|goal| self.gap(scene, goal)).fold(0.0, f32::max)
-    }
-}
-
-/// Every bit of an answer.
-fn bits(scene: &Scene, bench: &Bench, report: &Report) -> Vec<u32> {
-    let mut bits = vec![report.cost.to_bits(), u32::from(report.iterations), report.past_limit.to_bits()];
-    for frame in (0..scene.targets.len()).flat_map(|m| [bench.out.pose(m), bench.out.offsets(m)].concat()) {
-        bits.extend(frame.translation.to_array().map(f32::to_bits));
-        bits.extend(frame.rotation.to_array().map(f32::to_bits));
-    }
-    for goal in 0..scene.goals.len() {
-        let met = bench.out.goal(goal);
-        bits.extend([met.gap, met.turn_left, met.pull].map(f32::to_bits));
-    }
-    bits
-}
 
 #[test]
 fn two_shake_hands() {
@@ -87,6 +34,18 @@ fn two_shake_hands() {
     assert!((a.normal + b.normal).length() < 2e-3, "palm to palm: {} and {}", a.normal, b.normal);
     let met = bench.out.goal(hands);
     assert!((met.gap - bench.gap(&scene, hands)).abs() < 1e-5 && met.turn_left < 2e-3, "{met:?}");
+}
+
+/// What a contact joins isn't kept apart: a grip that presses into an arm gets as deep as it asks.
+#[test]
+fn a_grip_may_press_in() {
+    let mut bench = Bench::new();
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.6, PI)]);
+    let hand = scene.grip((0, "palm", Right), (1, "upper arm", Left));
+    scene.goals[hand].gap = -0.015;
+    let report = bench.solve(&scene, 200);
+    let met = bench.out.goal(hand);
+    assert!(report.settled && met.gap < 1e-3, "{met:?}, {report:?}");
 }
 
 /// A hold at any share of its weight closes about that share of the way.
@@ -228,10 +187,12 @@ fn a_root_goes_round_its_limits() {
 /// Every case settles from the clips alone, with its contacts met and its joints inside their limits.
 #[test]
 fn every_case_finds_its_balance() {
-    let mut bench = Bench::new();
+    // In the ring each is tied to the next all the way round, and its first step has 11,200 numbers.
+    let mut bench = Bench::with(Room { numbers: 12_000, ..Room::EIGHT });
     for (name, _, scene) in cases() {
         let report = bench.solve(&scene, 200);
-        assert!(report.settled && report.gave_up == 0 && report.left_out == 0, "{name}: {report:?}");
+        assert!(report.settled && !report.gave_up && report.deepest < 1e-4, "{name}: {report:?}");
+        assert!(report.left_out == 0 && !report.crossing, "{name}: {report:?}");
         assert!(report.past_limit < 1e-4, "{name}: {report:?}");
         if !name.contains("half weight") {
             assert!(bench.widest(&scene) < 1.2e-3, "{name}: {}", bench.widest(&scene));
@@ -366,6 +327,8 @@ fn a_gap_and_a_frame_are_kept() {
     let mut bench = Bench::new();
     for gap in [0.05, -0.02] {
         let mut scene = handshake(0.75, 1.0);
+        // Hands that point one way have their arms side by side, and so deep in each other they'd be in the way.
+        scene.keep_out = false;
         let hands = scene.goals.len() - 1;
         scene.goals[hands].gap = gap;
         scene.goals[hands].flags = ContactFlags::ALIGN_FRAME;
@@ -520,8 +483,13 @@ fn a_straight_limb_bends() {
 #[test]
 fn left_and_right_are_alike() {
     let mut bench = Bench::new();
-    for (name, _, scene) in cases() {
+    let alone = cases().into_iter().map(|(name, _, scene)| (name, Scene { keep_out: false, ..scene }));
+    for (name, scene) in alone.chain(cases().into_iter().map(|(name, _, scene)| (name, scene))) {
         let report = bench.solve(&scene, 200);
+        if report.left_out > 0 {
+            // Of a left and a right that are as far off, one is left out.
+            continue;
+        }
         let poses = bench.poses(&scene);
         let mut other = scene.clone();
         for target in &mut other.targets {
@@ -624,7 +592,7 @@ fn a_full_room_leaves_out_the_farthest_limits() {
     let whole = bench.solve(&scene, 200);
     assert_eq!(whole.left_out, 0);
     // The feet's four places are twelve rows, six of each leg's own.
-    let goals = Room { members: 1, goals: 4, rows: 12, numbers: 2 * 15 };
+    let goals = Room { members: 1, goals: 4, rows: 12, numbers: 2 * 15, obstacles: 0, pairs: 200 };
     let mut last = usize::from(u16::MAX);
     for more in [0, 3, 8] {
         let mut small = Bench::with(Room { rows: goals.rows + more, ..Room { numbers: 400, ..goals } });
@@ -652,15 +620,17 @@ fn a_full_room_leaves_out_the_farthest_limits() {
 /// said, listed or not.
 #[test]
 fn more_goals_than_the_matrix_holds_are_refused() {
-    for (room, least) in [(Room::SIX, 10), (Room::EIGHT, 20)] {
+    for (room, least) in [(Room::FOUR, 10), (Room::SIX, 10), (Room::EIGHT, 20)] {
         let mut bench = Bench::with(room);
-        let mut refused = None;
+        let (mut refused, mut left_out) = (None, None);
         for count in 0..=40 {
-            let scene = many_faced(count);
+            // Nobody's hands could be in so many places if arms were in the way.
+            let scene = Scene { keep_out: false, ..many_faced(count) };
             let solved = scene.problem(40, |problem| solve(problem, &mut bench.scratch, &mut bench.out));
             match solved {
                 Ok(report) => {
                     assert_eq!(refused, None, "{count} fit, and fewer didn't");
+                    left_out = left_out.or((report.left_out > 0).then_some(count));
                     let mut past = 0.0f32;
                     for (member, target) in scene.targets.iter().enumerate() {
                         let widened = scene.body.limits_widened_to(target);
@@ -678,7 +648,10 @@ fn more_goals_than_the_matrix_holds_are_refused() {
                 Err(error) => panic!("{count}: {error}"),
             }
         }
-        eprintln!("{} members' room holds {refused:?} less one", room.members);
+        eprintln!(
+            "{} members' room holds {refused:?} less one, and leaves out limits from {left_out:?} on",
+            room.members
+        );
         assert!(refused.is_some_and(|refused| refused > least), "{refused:?}");
     }
 }
@@ -734,7 +707,7 @@ fn a_bad_problem_moves_nothing() {
         ))
         .is_ok()
     );
-    refuse(Unsolved::KeepOut, &|scene| scene.goals[2].kind = ContactKind::KeepOut);
+    refuse(Unsolved::Mismatched, &|scene| scene.goals[2].kind = ContactKind::KeepOut);
     refuse(Unsolved::Mismatched, &|scene| {
         let Site::On { member, .. } = &mut scene.goals[0].ends[0] else { unreachable!() };
         *member = 2;
@@ -742,7 +715,7 @@ fn a_bad_problem_moves_nothing() {
 
     let target = &scene.targets[0][..18];
     let members = [Member { body: &scene.body, target, free: Free::ALL }];
-    let problem = Problem { members: &members, goals: &[], iterations: 8 };
+    let problem = Problem { members: &members, goals: &[], obstacles: &[], keep_out: true, iterations: 8 };
     assert_eq!(solve(&problem, &mut bench.scratch, &mut bench.out), Err(Unsolved::Mismatched));
 }
 

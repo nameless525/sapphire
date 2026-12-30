@@ -144,11 +144,11 @@ flowchart LR
 
 ### Where M7 takes the frame
 
-Of this the rules `check-layers` holds are built, the first part of the contact solver, and the two crates of plain data that the rest stands on: `sapphire_body` (L2, what a body is: its segments' and anchors' ids, sizes, masses and limits, and the way from joints to segments and back) and `sapphire_contact` (L2, what touches what). [ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work. Today one job poses one character from start to finish, and that order is written three times in the stage: for graphs, for plain clips and for bodies the simulation poses. M7 has characters that touch, so one module, `sapphire_stage::bodies`, will hold the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group keeps its one job. Three crates arrive with it, the first of them ahead of its users:
+Of this the rules `check-layers` holds are built, the first two parts of the contact solver, and the two crates of plain data that the rest stands on: `sapphire_body` (L2, what a body is: its segments' and anchors' ids, sizes, masses and limits, and the way from joints to segments and back) and `sapphire_contact` (L2, what touches what). [ADR 0006](adr/0006-how-subsystems-join.md) has the design and its order of work. Today one job poses one character from start to finish, and that order is written three times in the stage: for graphs, for plain clips and for bodies the simulation poses. M7 has characters that touch, so one module, `sapphire_stage::bodies`, will hold the order for everyone: list who's there, settle who joins or leaves a group, pose, solve each group, finish (springs, palette), and only then read the final pose for footsteps, blades and trails. A character in no group keeps its one job. Three crates arrive with it, the first of them ahead of its users:
 
 | Crate | Layer | Will hold |
 |---|---|---|
-| `sapphire_contact_solver` | L3 | From contacts to poses. Built so far: contacts and joint limits, but nothing that keeps bodies apart |
+| `sapphire_contact_solver` | L3 | From contacts to poses. Built so far: contacts, joint limits, and what keeps bodies out of each other and of obstacles. Every solve still starts at the clips |
 | `sapphire_response` | L4 | How a body in contact answers a push, on the physics crate |
 | `sapphire_interaction` | L5 | Groups: who's in one, its clock, its order and its events. The only crate that knows both solvers |
 

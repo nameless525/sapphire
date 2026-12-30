@@ -180,7 +180,7 @@ These are alternative quotes under explicit assumptions, with **no new productio
 
 ## 4. Canonical 25-Slice Local Pool 5 (`WorldSimArena`)
 
-**Universal Pool-5 Admission Law:** Pool 5 (`24 / 22 / 10 / 4.50 MiB` hard; ML comfort `244 × 16 KiB = 3.813 MiB`) holds **mutable L4 simulation state and its bounded control, derived-index, save and rewind allocations**. All immutable Layer-B definitions (`AssetKind 64..=82` + extended M6 + `ConlangPhonemeRom`) map zero-copy in `SapphireBlob v1` ROM (`0 B` Pool 5); all L5 presentation caches (`UX9`, `IM1`, `PL4` `DynamicHlodBatch` staging) live in L5 `PresScratch` (`1.5 / 1.0 / 0.5 / 0.25 MiB`, disjoint from L4 `SimScratch` `5.5 / 4.0 / 2.5 / 1.5 MiB`).
+**Universal Pool-5 Admission Law:** Pool 5 (`24 / 22 / 10 / 4.50 MiB` hard; ML comfort `244 × 16 KiB = 3.813 MiB`) holds **mutable L4 simulation state and its bounded control, derived-index, save and rewind allocations**. All immutable Layer-B definitions (`AssetKind 64..=82` + extended M6 + `ConlangPhonemeRom`) map zero-copy in `SapphireBlob v1` ROM (`0 B` Pool 5); all L5 presentation caches (`UX9`, `IM1`, `PL4` `DynamicHlodBatch` staging) live in L5 `PresScratch` (`1.515625 / 1.0625 / 0.578125 / 0.359375 MiB`, disjoint from L4 `SimScratch` `5.5 / 4.0 / 2.5 / 1.5 MiB`).
 
 | # | Canonical Pool 5 Slice (`25` Slices · `0 B` Page Waste) | ML Bytes (`KiB`) | `DesktopAAA` Bytes (`KiB`) | Key Contract & Hard Lock |
 |---:|---|---:|---:|---|

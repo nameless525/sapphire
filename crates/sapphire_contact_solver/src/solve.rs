@@ -1,25 +1,26 @@
 //! The iteration: list the rows, solve them all at once, step, and again, until the pose stands still.
 
-use std::cmp::Ordering;
-
 use sapphire_body::Frame;
 use sapphire_contact::{ContactFlags, ContactKind};
 use sapphire_math::Vec3;
 
 use crate::curvature::stiffened;
-use crate::figure::{Eases, Figure, Moves, SEGMENTS};
+use crate::figure::{Eases, Figure, Moves, Pose, SEGMENTS};
 use crate::limits::Limits;
 use crate::maths::{Motion, Vector};
 use crate::matrix::Matrix;
-use crate::problem::{Problem, Site};
+use crate::obstacles;
+use crate::pairs::{Pairs, has_capsule, joined_by_a_joint};
+use crate::problem::{Problem, Site, Solid};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};
-use crate::rows::{MEMBERS, Rows};
+use crate::rows::{MEMBERS, Row, Rows};
 use crate::straight::unlock;
 use crate::sweeps::{motions, pulled};
 use crate::tuning::{
-    FARTHEST, LET_GO, MOST_ROUNDS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_WITHOUT_GAIN, SETTLED_ARM,
-    SETTLED_STEP, SETTLED_WAY, STEP_ABSURD, STEP_MOVE, STEP_TURN, TAKE_UP, TOUCHING,
+    FARTHEST, LET_GO, MOST_CROSSINGS, OFF_SQUARE, OFF_UNIT, RELAXATION, ROUNDS_A_MEMBER, ROUNDS_A_STEP,
+    ROUNDS_WITHOUT_GAIN, SETTLED_ARM, SETTLED_STEP, SETTLED_WAY, SPARE_ROUNDS, STEP_ABSURD, STEP_MOVE,
+    STEP_TURN, TAKE_UP, TOUCHING, WORST_FIRST,
 };
 
 /// How a solve ended.
@@ -27,7 +28,9 @@ use crate::tuning::{
 pub(crate) struct Ended {
     pub iterations: u8,
     pub settled: bool,
-    pub gave_up: u8,
+    pub gave_up: bool,
+    /// Whether a step was taken that still took something through something else.
+    pub crossing: bool,
     pub left_out: usize,
 }
 
@@ -38,6 +41,7 @@ pub(crate) struct Work<R> {
     pub figures: Vec<Figure<R>>,
     pub limits: Vec<Limits<R>>,
     pub rows: Rows<R>,
+    pub pairs: Pairs<R>,
     /// This iteration's eases, stiffened.
     eases: Vec<Eases<R>>,
     matrix: Matrix<R>,
@@ -47,9 +51,13 @@ pub(crate) struct Work<R> {
     wanted: Vec<R>,
     /// The rows whose being in force or not is wrong.
     wrong: Vec<u16>,
+    /// How many rounds the rest of the solve may take to put them right.
+    spare: usize,
     /// What to move by, and what the last step was. That one is empty where there was none to go by.
     step: Vec<Moves<R>>,
     last: Vec<Moves<R>>,
+    /// The poses that a step went from, to take it back.
+    before: Vec<Pose<R>>,
 }
 
 impl<R: Real> Work<R> {
@@ -60,20 +68,26 @@ impl<R: Real> Work<R> {
             figures: Vec::with_capacity(members),
             limits: Vec::with_capacity(members),
             rows: Rows::with_room(room),
+            pairs: Pairs::with_room(room),
             eases: Vec::with_capacity(members),
             matrix: Matrix::with_room(members, rows, numbers),
             back: Vec::with_capacity(members),
             wanted: Vec::with_capacity(rows),
             wrong: Vec::with_capacity(rows),
+            spare: 0,
             step: Vec::with_capacity(members),
             last: Vec::with_capacity(members),
+            before: Vec::with_capacity(members),
         }
     }
 
     /// Takes a problem in, with everybody as their target has them.
     fn take(&mut self, problem: &Problem<'_>) -> Result<(), Unsolved> {
         let Problem { members, goals, .. } = *problem;
-        if members.len() > self.room.members.min(MEMBERS) || goals.len() > self.room.goals {
+        if members.len() > self.room.members.min(MEMBERS)
+            || goals.len() > self.room.goals
+            || problem.obstacles.len() > self.room.obstacles.min(obstacles::MOST)
+        {
             return Err(Unsolved::NoRoom);
         }
         check(problem)?;
@@ -86,6 +100,7 @@ impl<R: Real> Work<R> {
             self.figures.push(figure);
         }
         self.rows.take(goals, &self.figures)?;
+        self.pairs.take(problem, &self.figures);
         let count = members.len();
         self.matrix.make_room(count);
         self.eases.clear();
@@ -95,57 +110,127 @@ impl<R: Real> Work<R> {
             moves.resize(count, Moves::default());
         }
         self.last.clear();
+        self.spare =
+            SPARE_ROUNDS + ROUNDS_A_STEP * usize::from(problem.iterations) + ROUNDS_A_MEMBER * members.len();
         Ok(())
     }
 
     /// Solves `problem` and leaves the answer in [`Self::figures`] and [`Self::rows`].
     pub fn solve(&mut self, problem: &Problem<'_>) -> Result<Ended, Unsolved> {
         self.take(problem)?;
-        if problem.iterations > 0 {
+        Ok(self.run(problem.iterations))
+    }
+
+    /// Solves the problem that was taken in.
+    fn run(&mut self, iterations: u8) -> Ended {
+        if iterations > 0 {
             unlock(&mut self.figures, &self.limits, &self.rows.aims);
         }
+        self.pairs.set_out(&self.figures);
         let mut ended = Ended::default();
         // How much of the last step was taken, how long it was, and how long the one before.
         let (mut omega, mut went, mut before) = (R::ONE, R::of(STEP_ABSURD), R::of(STEP_ABSURD));
         loop {
-            let left_out = self.rows.write(&self.figures, &mut self.limits, &mut self.matrix.spreads);
-            ended.left_out = ended.left_out.max(left_out);
+            let left_out = self.list();
             if ended.iterations == 0 {
-                if self.rows.of_goals() == 0 {
-                    // Nothing is asked, and the target is within its own limits.
+                if self.rows.of_goals() == 0 && self.rows.met() {
+                    // Nothing is asked, the target is within its own limits and nobody is in anybody's way.
                     ended.settled = true;
-                    return Ok(ended);
+                    return ended;
                 }
                 self.press_touched();
             } else {
                 ended.settled = stands_still(omega, went, before) && self.rows.met();
             }
-            if ended.settled || ended.iterations == problem.iterations {
-                return Ok(ended);
+            if ended.settled || ended.gave_up || ended.iterations == iterations {
+                return ended;
             }
-            self.set_out();
-            ended.gave_up = ended.gave_up.saturating_add(u8::from(!self.press()));
             before = went;
-            went = self.length(R::of(SETTLED_ARM));
-            if went.partial_cmp(&R::of(STEP_ABSURD)) != Some(Ordering::Less) {
-                // A number that isn't one is no step either. The pose stays the last one that was a pose.
-                return Ok(ended);
-            }
-            omega = self.take_step(self.relaxation(omega));
+            let Some(gone) = self.go(omega, left_out, &mut ended) else { return ended };
+            (omega, went) = gone;
             ended.iterations += 1;
+        }
+    }
+
+    /// Lists every row as everybody stands. Gives how many there was no room for.
+    fn list(&mut self) -> usize {
+        self.rows.write(&self.figures, &mut self.limits, &mut self.pairs, &mut self.matrix.spreads)
+    }
+
+    /// Solves the rows and takes the step, where `omega` of the last one was taken: gives how much of this one was and how
+    /// long it is. None where it's no step: a number that isn't one is none either, and the pose stays the last one that
+    /// was a pose.
+    ///
+    /// What the step would take through each other gets a row, and the same step is solved again with those.
+    fn go(&mut self, omega: R, mut left_out: usize, ended: &mut Ended) -> Option<(R, R)> {
+        self.before.clear();
+        self.before.extend(self.figures.iter().map(Figure::pose));
+        self.set_out();
+        let mut tries = MOST_CROSSINGS;
+        let gone = loop {
+            ended.gave_up = !self.press();
+            ended.left_out = ended.left_out.max(left_out + self.rows.waiting());
+            let went = self.length(R::of(SETTLED_ARM));
+            let omega = self.take_step(self.relaxation(omega));
+            // The larger of a number and what isn't one may be the number, so no length tells that every part of a step is.
+            // The pose does, and nothing has looked at it yet.
+            if went >= R::of(STEP_ABSURD) || !self.figures.iter().all(Figure::is_somewhere) {
+                self.go_back();
+                self.rows.list.iter_mut().for_each(|row| row.pull = R::ZERO);
+                ended.gave_up = true;
+                return None;
+            }
+            self.pairs.follow(&self.figures);
+            // Where all of them have their rows already, they go round each other.
+            if ended.gave_up
+                || !self.pairs.find_crossed(&self.figures, |pair, place| self.rows.has(pair, place))
+            {
+                break (omega, went);
+            }
+            if tries == 0 {
+                ended.crossing = true;
+                break (omega, went);
+            }
+            tries -= 1;
+            self.go_back();
+            let crossed =
+                self.rows.add_crossed(&self.figures, &self.eases, &self.pairs, &mut self.matrix.spreads);
+            left_out += crossed.left_out;
+            if crossed.moved_up {
+                // The rows have other places now, and all that's known goes by those.
+                self.matrix.forget();
+                self.wanted.clear();
+            }
+            if ended.iterations == 0 {
+                // Nothing had pulled yet. Now it's known how stiff that makes everybody, and it's as good as a step more.
+                self.set_out();
+            } else {
+                self.want();
+            }
+        };
+        self.pairs.arrive();
+        // One that was cut short is kept too: two of them to and fro would never be damped otherwise.
+        self.last.clear();
+        self.last.extend_from_slice(&self.step);
+        Some(gone)
+    }
+
+    /// Everybody back to where the step began.
+    fn go_back(&mut self) {
+        for (figure, pose) in self.figures.iter_mut().zip(&self.before) {
+            figure.go_back(pose);
         }
     }
 
     /// Before anything has pulled, the limits that are touched are in force.
     fn press_touched(&mut self) {
         for row in self.rows.list.iter_mut().filter(|row| row.only_pushes) {
-            row.on = row.error < R::of(TOUCHING);
+            row.on = row.can_change() && row.error < R::of(TOUCHING);
         }
     }
 
     /// Works out how stiff each joint is this time, and what each row wants.
     fn set_out(&mut self) {
-        let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
         for (m, figure) in self.figures.iter().enumerate() {
             let eases = stiffened(figure, m, &self.rows.list);
             let offset = figure.offset();
@@ -159,56 +244,103 @@ impl<R: Real> Work<R> {
                     back.turns[s] = offset.turns[s].times(-(eases.turns[s] / figure.eases.turns[s]));
                 }
             }
-            motion[m] = motions(figure, back, self.rows.carrying[m]);
             self.eases[m] = eases;
         }
+        self.matrix.forget();
         self.wanted.clear();
-        let back = &self.back;
-        self.wanted.extend(self.rows.list.iter().map(|row| -row.error - row.push.change(&motion, back)));
+        self.want();
     }
 
-    /// Finds which limits press, with every goal in force: solves, lets go of those that would pull, takes up those that
-    /// the step would break, and solves again. False where it gave up, with the last solution standing.
+    /// Works out what each row wants that it isn't known of yet.
+    fn want(&mut self) {
+        let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
+        for (m, figure) in self.figures.iter().enumerate() {
+            motion[m] = motions(figure, &self.back[m], self.rows.carrying[m]);
+        }
+        let new = &self.rows.list[self.wanted.len()..];
+        self.wanted.extend(new.iter().map(|row| -row.error - row.push.change(&motion, &self.back)));
+    }
+
+    /// Finds which rows that only push are in force, with every goal in force: solves, lets go of those that would pull,
+    /// takes up those that the step would break, and solves again. False where it gave up, with the last solution standing.
     ///
-    /// All that are wrong change at once while that leaves fewer wrong, and otherwise one at a time, which always ends
-    /// (block pivoting: Júdice and Pires 1994).
+    /// All that are wrong change at once while that leaves fewer wrong, and otherwise one at a time (block pivoting: Júdice
+    /// and Pires 1994). The one that's most wrong gets there in the fewest rounds. Only a fixed order is sure to end, so
+    /// after many rounds it's that.
+    ///
+    /// People who stand in one place can take thousands of rounds. So the whole solve has a stock of them
+    /// ([`SPARE_ROUNDS`]), and where that's used up it ends.
     fn press(&mut self) -> bool {
         let (mut fewest, mut chances) = (usize::MAX, ROUNDS_WITHOUT_GAIN);
-        for _ in 0..MOST_ROUNDS {
-            self.matrix.solve(&self.figures, &self.eases, &mut self.rows, &self.wanted);
-            let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
-            for (m, figure) in self.figures.iter().enumerate() {
-                let mut moves = pulled(figure, m, &self.rows.list, &self.eases[m]);
-                moves.add(&self.back[m]);
-                self.step[m] = moves;
-                motion[m] = motions(figure, &moves, self.rows.carrying[m]);
-            }
-            for row in &mut self.rows.list {
-                row.loosen(|row| row.error + row.push.change(&motion, &self.step));
-            }
+        let mut round = 0;
+        loop {
+            let motion = self.pull();
             let strongest = self.rows.list.iter().fold(R::ZERO, |most, row| most.max(row.pull.abs()));
             let least = strongest * R::of(-LET_GO);
+            let brings = |row: &Row<R>| row.error + row.push.change(&motion, &self.step) + row.loose;
             self.wrong.clear();
             self.wrong.extend((0..self.rows.list.len() as u16).filter(|&at| {
                 let row = &self.rows.list[usize::from(at)];
-                let pulls = || row.pull < least;
-                let breaks = || row.error + row.push.change(&motion, &self.step) < R::of(-TAKE_UP);
-                row.only_pushes && row.can_change() && if row.on { pulls() } else { breaks() }
+                row.only_pushes
+                    && row.can_change()
+                    && !row.waits
+                    && if row.on { row.pull < least } else { brings(row) < R::of(-TAKE_UP) }
             }));
             let Some(last) = self.wrong.len().checked_sub(1) else { return true };
-            let mut change = last..=last;
-            if self.wrong.len() < fewest {
+            if self.spare == 0 {
+                return false;
+            }
+            self.spare -= 1;
+            let change = if self.wrong.len() < fewest {
                 (fewest, chances) = (self.wrong.len(), ROUNDS_WITHOUT_GAIN);
-                change = 0..=last;
+                0..=last
             } else if chances > 0 {
                 chances -= 1;
-                change = 0..=last;
-            }
+                0..=last
+            } else if round < WORST_FIRST {
+                // How hard it would pull, against the strongest, or how far it breaks, against the longest way.
+                let went = self.length(R::of(SETTLED_ARM));
+                let how = |at: usize| {
+                    let row = &self.rows.list[usize::from(self.wrong[at])];
+                    if row.on { -row.pull / strongest } else { -brings(row) / went }
+                };
+                let first = (0, how(0));
+                let (worst, _) =
+                    (1..=last).map(|at| (at, how(at))).fold(first, |a, b| if b.1 > a.1 { b } else { a });
+                worst..=worst
+            } else {
+                last..=last
+            };
             for &at in &self.wrong[change] {
                 self.rows.list[usize::from(at)].on ^= true;
             }
+            round += 1;
         }
-        false
+    }
+
+    /// Solves for the pulls with the rows that are in force, and for the step they make. Gives how that moves each segment.
+    fn pull(&mut self) -> [[Motion<R>; SEGMENTS]; MEMBERS] {
+        self.rows.make_fit();
+        self.matrix.solve(&self.figures, &self.eases, &mut self.rows, &self.wanted);
+        let mut motion = [[Motion::default(); SEGMENTS]; MEMBERS];
+        for (m, figure) in self.figures.iter().enumerate() {
+            let mut moves = pulled(figure, m, &self.rows.list, &self.eases[m]);
+            moves.add(&self.back[m]);
+            self.step[m] = moves;
+            motion[m] = motions(figure, &moves, self.rows.carrying[m]);
+        }
+        for at in 0..self.rows.list.len() {
+            let row = &self.rows.list[at];
+            if row.is_under_way() {
+                self.rows.list[at].loose = if row.on {
+                    // What its own pull doesn't account for.
+                    -(row.error + row.push.change(&motion, &self.step) + row.softness * row.pull)
+                } else {
+                    self.matrix.loose(at, &self.rows, &self.eases)
+                };
+            }
+        }
+        motion
     }
 
     /// The longest way that the step moves anything, in metres, with a turn counted `arm` a radian.
@@ -259,9 +391,6 @@ impl<R: Real> Work<R> {
             }
             figure.step(moves, by);
         }
-        // One that was cut short is kept too: two of them to and fro would never be damped otherwise.
-        self.last.clear();
-        self.last.extend_from_slice(&self.step);
         by
     }
 }
@@ -287,7 +416,16 @@ fn check(problem: &Problem<'_>) -> Result<(), Unsolved> {
     }
     for goal in problem.goals {
         if goal.kind == ContactKind::KeepOut {
-            return Err(Unsolved::KeepOut);
+            // It's for two segments that have a capsule and could be apart.
+            let on = goal.ends.map(|site| match site {
+                Site::On { member, segment, .. } => Some((member, segment.index())),
+                Site::At(_) => None,
+            });
+            match on {
+                [Some((m, a)), Some((n, b))]
+                    if has_capsule(a) && has_capsule(b) && !(m == n && joined_by_a_joint(a, b)) => {}
+                _ => return Err(Unsolved::Mismatched),
+            }
         }
         // What a facing reads besides the normals: of the first end the tangent, of the second only for a whole frame.
         let frame = goal.flags.contains(ContactFlags::ALIGN_FRAME);
@@ -306,6 +444,19 @@ fn check(problem: &Problem<'_>) -> Result<(), Unsolved> {
             }
         }
         check_point(Vec3::splat(goal.gap))?;
+        check_point(Vec3::splat(goal.slide))?;
+    }
+    for obstacle in problem.obstacles {
+        check_point(obstacle.at.translation)?;
+        check_unit(&obstacle.at.rotation.to_array())?;
+        let size = match obstacle.shape {
+            Solid::Capsule { half, radius } => Vec3::new(half, radius, 0.0),
+            Solid::Box { half } => half,
+        };
+        check_point(size)?;
+        if size.min_element() < 0.0 {
+            return Err(Unsolved::Malformed);
+        }
     }
     Ok(())
 }

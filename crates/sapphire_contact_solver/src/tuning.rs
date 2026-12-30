@@ -20,7 +20,7 @@ pub(crate) struct Hold {
     pub pull: f32,
 }
 
-/// How firmly each kind does. A keep-out isn't held at a place, and [`solve`](crate::solve()) refuses one.
+/// How firmly each kind does. A keep-out isn't held at a place, and has no rows of its own.
 pub(crate) fn hold(kind: ContactKind) -> Hold {
     match kind {
         ContactKind::Support => Hold { softness: 1e-5, pull: 30.0 },
@@ -40,6 +40,14 @@ pub(crate) const FACING_SOFTNESS: f32 = 1e-3;
 /// | 0.7 | 776 | 14 |
 /// | 1 | 659 | 137 |
 pub(crate) const FACING_PULL: f32 = 0.7;
+/// A contact that may slide less than this is pinned, in metres.
+pub(crate) const LEAST_SLIDE: f32 = 1e-3;
+/// How near a place's normal is to its capsule's way out, as the cosine, for the capsule to be its surface: 45°. The
+/// skin of a back or a palm is flatter than its capsule, by up to that.
+pub(crate) const ROUND_ENOUGH: f32 = 0.707;
+/// Along a round surface that is less stiff than this, a step needs no holding back: the force over the way, in the unit
+/// in which a pelvis of pose weight 1 has 1.
+pub(crate) const LEAST_STIFFNESS: f32 = 1e-3;
 /// Within how much of -1 the cosine of a turn makes it a half turn, about an axis that's given: 0.08°. Nearer than
 /// that, `f32` can't say from the sine how long the turn is.
 pub(crate) const HALF_TURN: f32 = 1e-6;
@@ -62,6 +70,27 @@ pub(crate) const ROOT_LEAN_HELD: f32 = 1.02;
 pub(crate) const ROOT_STOPPED: f32 = 0.995;
 /// The share of [`ROOT_REACH`] and [`ROOT_LEAN`] from which they have a row.
 pub(crate) const ROOT_NEAR: f32 = 0.5;
+
+/// How much a pair of capsules gives way, against what its push meets: as a limit does.
+pub(crate) const KEEP_SOFTNESS: f32 = 1e-6;
+/// A pair has a row from this near on, in metres, while steps are long.
+pub(crate) const CLOSE: f32 = 0.03;
+/// The same once nothing moves. Between the two it's twice as far as the last step took anything, and this.
+pub(crate) const CLOSE_STILL: f32 = 0.002;
+/// How much farther off than that the list of pairs begins with, in metres.
+pub(crate) const LISTED_BY: f32 = 0.1;
+/// How much less far the list goes each time it has no room, as a factor.
+pub(crate) const LISTED_LESS: f32 = 0.7;
+/// How often a step is taken back for what it would take through each other. In 528 close groups of shipped bodies 3 were
+/// used up in a quarter, nearly always in the first step, and some limbs went through. With 6 none did, and 7 of 144 groups
+/// of eight in a file still used them up. With 8 none do.
+pub(crate) const MOST_CROSSINGS: u8 = 8;
+/// A capsule this near the place that a contact touches doesn't keep out what touches it, in metres.
+pub(crate) const BESIDE: f32 = 0.02;
+/// A contact of at least this weight joins its two capsules wholly.
+pub(crate) const JOINED: f32 = 0.999;
+/// How far from a pair's nearest place an end of the stretch they lie side by side for is a place of its own, in metres.
+pub(crate) const ENDS_APART: f32 = 0.01;
 
 /// How near its bound a joint is when it gets a row, in radians.
 pub(crate) const LIMIT_NEAR: f32 = 0.15;
@@ -87,10 +116,17 @@ pub(crate) const LET_GO: f32 = 1e-3;
 pub(crate) const TAKE_UP: f32 = 5e-5;
 /// From a cold start it's taken up at once when it has less room than this, in metres or radians.
 pub(crate) const TOUCHING: f32 = 1e-6;
-/// How often one step's set of pressed rows is changed before the step is taken as it is.
-pub(crate) const MOST_ROUNDS: usize = 60;
-/// How often all broken rows change at once without getting fewer, before they go one by one. One by one always ends.
-pub(crate) const ROUNDS_WITHOUT_GAIN: u8 = 3;
+/// How often a whole solve may solve its rows again with others in force: this often, and so much more an iteration and a
+/// member. The same groups took at most 137 of 160 in four iterations and 158 of 192 in eight, both for eight people.
+pub(crate) const SPARE_ROUNDS: usize = 64;
+pub(crate) const ROUNDS_A_STEP: usize = 8;
+pub(crate) const ROUNDS_A_MEMBER: usize = 8;
+/// How often all wrong rows change at once without getting fewer, before they go one by one.
+pub(crate) const ROUNDS_WITHOUT_GAIN: u8 = 1;
+/// Up to this round it's the one that's most wrong, and from then on the last. 39 rounds were enough for 6,000 solves of
+/// groups that people could stand in. Some that stand deep in each other go round in a circle by the first rule, and the
+/// second gets out of it.
+pub(crate) const WORST_FIRST: usize = 60;
 
 /// A solve is settled when each row is met within this, in metres and in radians (0.05°) …
 pub(crate) const SETTLED_GAP: f32 = 5e-5;
@@ -103,8 +139,9 @@ pub(crate) const SETTLED_WAY: f32 = 1e-3;
 /// What a turn counts for in both lengths, in metres for a radian.
 pub(crate) const SETTLED_ARM: f32 = 0.5;
 
-/// A row that moves its bodies by less than this under a pull of 1 can't be met by moving them, in metres.
-pub(crate) const LEAST_GIVE: f32 = 1e-9;
+/// A row that brings its two ends together by less than this share of what it moves them can't be met by moving them: a
+/// head and a collarbone, say, that would have to go straight through the joints between them.
+pub(crate) const LEAST_GIVE: f32 = 1e-4;
 
 /// An elbow or a knee is straight within this, in radians: 5°. Asked back along itself, nothing bends it.
 pub(crate) const STRAIGHT: f32 = 5.0 * DEGREE;

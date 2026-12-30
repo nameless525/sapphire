@@ -46,7 +46,7 @@ pub struct Work {
     /// the group's frame.
     poses: Vec<Pose>,
     segments: Vec<Pose>,
-    goals: Vec<Goal>,
+    pub(crate) goals: Vec<Goal>,
     /// The contacts of the first goals.
     asked: Vec<Asked>,
 }
@@ -56,19 +56,19 @@ impl Work {
     /// that can't be had.
     #[must_use]
     pub fn new(caps: Caps) -> Self {
-        Self::with_room(if caps.seats() <= Room::SIX.members { Room::SIX } else { Room::EIGHT })
+        let room = if caps.seats() <= Room::SIX.members { Room::SIX } else { Room::EIGHT };
+        // Every contact there may be, and four soles a member. A ghost stands on none.
+        let goals = ContactSet::MAX_ROWS + 4 * usize::from(caps.members);
+        Self::with_room(Room { goals, ..room })
     }
 
     pub(crate) fn with_room(room: Room) -> Self {
-        // Every contact there may be, and four soles a member.
-        let goals = ContactSet::MAX_ROWS + 4 * room.members;
-        let room = Room { goals, ..room };
         Self {
             scratch: Scratch::new(room),
             solution: Solution::new(room),
             poses: vec![[Frame::IDENTITY; SegmentId::COUNT]; MemberKey::SLOTS],
             segments: vec![[Frame::IDENTITY; SegmentId::COUNT]; MemberKey::SLOTS],
-            goals: Vec::with_capacity(goals),
+            goals: Vec::with_capacity(room.goals),
             asked: Vec::with_capacity(ContactSet::MAX_ROWS * 2),
         }
     }

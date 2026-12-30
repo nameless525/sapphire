@@ -380,6 +380,38 @@ fn work_has_room_for_ghosts_too() {
 }
 
 #[test]
+fn a_full_group_that_stands_fits_its_work() {
+    // As many as may be, each on both feet, and as many contacts as a member may have. None is left out, and nothing grows.
+    for members in [4_u8, 6] {
+        let caps = Caps { groups: 1, members, all_members: members };
+        let mut stage = Stage::new(&(0..members).map(|n| (f32::from(n), 0.0, 0.0)).collect::<Vec<_>>());
+        (stage.groups, stage.work) = (Groups::new(1, caps), Work::new(caps));
+        let (group, keys) = stage.together(&(0..u64::from(members)).collect::<Vec<_>>());
+        stage.frame(TICK);
+        let all: Vec<_> = (0..24 * u16::from(members))
+            .take(sapphire_contact::ContactSet::MAX_ROWS)
+            .map(|number| {
+                let who = keys[usize::from(number / 24)];
+                let touch = grip(number + 1, (who, "sternum"), (who, "mid_back"), 0);
+                but(touch, |spec| {
+                    let on = sapphire_body::AnchorId::new((number % 24) as u8 + 1).expect("an anchor");
+                    spec.kind = sapphire_contact::ContactKind::Touch;
+                    spec.effector_end = None;
+                    spec.b = ContactEnd::Anchor { member: who, anchor: on };
+                    spec.a = ContactEnd::Anchor { member: who, anchor: named("palm_r") };
+                })
+            })
+            .collect();
+        stage.want(group, &all);
+        stage.frames(3);
+        let work = &stage.work;
+        let soles = 4 * usize::from(members);
+        assert_eq!(work.goals.len(), all.len() + soles, "{members} members");
+        assert_eq!(work.goals.capacity(), work.goals.len(), "and there's room for no more");
+    }
+}
+
+#[test]
 fn a_group_without_an_answer_stays_as_it_was_and_lets_go_after_15_ticks() {
     let (mut stage, group, members) = Stage::pair(0.75);
     let hands = handshake(members);

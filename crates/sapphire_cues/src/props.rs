@@ -41,10 +41,11 @@ const EACH: u64 = 9;
 /// Unless the next is this many times as hard. A crate that comes down on an edge falls flat a moment later, and it's the
 /// second that's heard.
 const HARDER: f32 = 2.0;
-/// And all of them together this often in [`TOGETHER_TICKS`], 0.1 s.
+/// And all of them together this often in [`TOGETHER_TICKS`], 0.1 s, but for one that's [`HARDER`] than any of those: a
+/// swordsman's own blow is heard over the pile that rattles behind them.
 const TOGETHER: usize = 4;
 const TOGETHER_TICKS: u64 = 6;
-/// As many as are let through in [`EACH`] ticks.
+/// As many as are let through in [`EACH`] ticks. Harder and harder ones can be more, and then the first is forgotten early.
 const HEARD: usize = TOGETHER * EACH.div_ceil(TOGETHER_TICKS) as usize;
 
 #[derive(Clone, Copy, Debug)]
@@ -68,7 +69,8 @@ impl Knocks {
     pub(crate) fn lets(&mut self, prop: PropId, tick: u64, momentum: f32) -> bool {
         let within =
             |ticks| self.heard.iter().flatten().filter(move |knock| tick.saturating_sub(knock.tick) < ticks);
-        if within(TOGETHER_TICKS).count() >= TOGETHER
+        let far_harder = within(TOGETHER_TICKS).all(|knock| momentum >= HARDER * knock.momentum);
+        if (within(TOGETHER_TICKS).count() >= TOGETHER && !far_harder)
             || within(EACH).any(|knock| knock.prop == prop && momentum < HARDER * knock.momentum)
         {
             return false;
@@ -229,6 +231,22 @@ mod tests {
         assert!(knocks.lets(a, 108, 100.0), "as it falls flat");
         assert!(!knocks.lets(a, 116, 100.0));
         assert!(knocks.lets(a, 117, 100.0));
+    }
+
+    /// Four faint ones don't keep a hard one from being heard, and as many alike do.
+    #[test]
+    fn four_faint_knocks_dont_drown_a_hard_one() {
+        let ids: [PropId; 12] = ids();
+        let mut knocks = Knocks::default();
+        assert!(ids[..4].iter().zip(100..).all(|(&id, tick)| knocks.lets(id, tick, 20.0)));
+        assert!(!knocks.lets(ids[4], 104, 39.0));
+        assert!(knocks.lets(ids[5], 104, 300.0));
+        assert!(!knocks.lets(ids[6], 104, 300.0), "now that's what there is to beat");
+        assert!(!knocks.lets(ids[5], 105, 500.0), "the same prop's");
+        // Ever harder, which is more than there's room to remember: the loudest is still there.
+        let mut knocks = Knocks::default();
+        assert!(ids.iter().enumerate().all(|(at, &id)| knocks.lets(id, 200, 2.0_f32.powi(at as i32))));
+        assert!(!knocks.lets(ids[0], 201, 2000.0));
     }
 
     /// A hundred crates that land all the time are heard no more often than four in a tenth of a second.

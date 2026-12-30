@@ -6,19 +6,33 @@ use sapphire_jolt_sys::Status;
 
 use super::convex;
 use crate::dynamics::{
-    FigureDesc, FigureError, FigureStep, FigureWork, GroundPiece, Joint, JointLimit, MAX_GROUND_PIECES,
-    MAX_PARTS, Part, PartState,
+    FigureDesc, FigureError, FigureRoom, FigureStep, FigureWork, GroundPiece, Joint, JointLimit, Led,
+    MAX_GROUND_PIECES, MAX_JOINTS, MAX_PARTS, Part, PartSet, PartState,
 };
 
-const _: () = assert!(MAX_PARTS == sys::MAX_PARTS && MAX_GROUND_PIECES == sys::MAX_PIECES);
+const _: () = assert!(
+    MAX_PARTS == sys::MAX_PARTS && MAX_JOINTS == sys::MAX_JOINTS && MAX_GROUND_PIECES == sys::MAX_PIECES
+);
 
 /// The handle isn't a pointer, so this moves between threads as it is. A world is used through `&mut` alone, so by one
 /// thread at a time.
 pub(crate) struct NativeFigure {
     world: u64,
-    parts: usize,
     /// What its joints are held to.
-    joints: Vec<Joint>,
+    joints: Vec<Option<Joint>>,
+    /// How many places it has for parts, filled or empty.
+    places: usize,
+    given: Given,
+}
+
+/// What the calls hand to Jolt, in lists with room for all the figure's places, so that no call allocates and none puts
+/// 160 parts on the stack.
+struct Given {
+    room: FigureRoom,
+    parts: Vec<sys::Part>,
+    joints: Vec<sys::Joint>,
+    states: Vec<sys::PartState>,
+    led: Vec<sys::Led>,
 }
 
 impl Drop for NativeFigure {
@@ -73,34 +87,61 @@ fn joint(from: &Joint) -> sys::Joint {
     }
 }
 
-/// `desc` as Jolt takes it, valid for `call`, and on the stack: a start allocates nothing.
-fn with_figure<R>(
-    desc: &FigureDesc<'_>,
-    call: impl FnOnce(&sys::Figure) -> Result<R, FigureError>,
-) -> Result<R, FigureError> {
-    if desc.parts.len() > MAX_PARTS || desc.joints.len() > MAX_PARTS {
-        return Err(FigureError::Invalid);
+fn part(from: &Option<Part>) -> sys::Part {
+    let Some(Part { shape, mass, inertia }) = from else {
+        return sys::Part { shape: sys::NONE, ..sys::Part::default() };
+    };
+    let sys::Convex { size, shape } = convex(shape);
+    sys::Part { size, shape, mass: *mass, inertia: inertia.to_array() }
+}
+
+fn led(from: &Led) -> sys::Led {
+    let place = sys::Place { position: from.position.to_array(), rotation: from.rotation.to_array() };
+    // One past any part is as wrong as this is.
+    sys::Led { part: u32::try_from(from.part).unwrap_or(u32::MAX), place }
+}
+
+impl Given {
+    fn new(room: FigureRoom) -> Self {
+        Self {
+            room,
+            parts: Vec::with_capacity(room.parts),
+            joints: Vec::with_capacity(room.joints),
+            states: Vec::with_capacity(room.parts),
+            led: Vec::with_capacity(room.parts),
+        }
     }
-    let mut parts = [sys::Part::default(); MAX_PARTS];
-    for (to, &Part { shape, mass, inertia }) in parts.iter_mut().zip(desc.parts) {
-        let sys::Convex { size, shape } = convex(&shape);
-        *to = sys::Part { size, shape, mass, inertia: inertia.to_array() };
+
+    /// Takes `desc` as Jolt has it, and a state for each of its places. What it returns points to the lists, so it's good
+    /// until they change.
+    fn figure(&mut self, desc: &FigureDesc<'_>, states: &[PartState]) -> Result<sys::Figure, FigureError> {
+        let (parts, joints) = (desc.parts.len(), desc.joints.len());
+        if parts > self.room.parts || joints > self.room.joints || states.len() != parts {
+            return Err(FigureError::Invalid);
+        }
+        self.parts.clear();
+        self.parts.extend(desc.parts.iter().map(part));
+        self.joints.clear();
+        let none = sys::Joint { kind: sys::NONE, ..sys::Joint::default() };
+        self.joints.extend(desc.joints.iter().map(|from| from.as_ref().map_or(none, joint)));
+        self.states(states);
+        Ok(sys::Figure {
+            parts: self.parts.as_ptr(),
+            joints: self.joints.as_ptr(),
+            part_count: parts as u32,
+            joint_count: joints as u32,
+            friction: desc.friction,
+            restitution: desc.restitution,
+            overlap: desc.overlap,
+            max_speed: desc.max_speed,
+            max_spin: desc.max_spin,
+        })
     }
-    let mut joints = [sys::Joint::default(); MAX_PARTS];
-    for (to, from) in joints.iter_mut().zip(desc.joints) {
-        *to = joint(from);
+
+    fn states(&mut self, from: &[PartState]) {
+        self.states.clear();
+        self.states.extend(from.iter().map(state));
     }
-    call(&sys::Figure {
-        parts: parts.as_ptr(),
-        joints: joints.as_ptr(),
-        part_count: desc.parts.len() as u32,
-        joint_count: desc.joints.len() as u32,
-        friction: desc.friction,
-        restitution: desc.restitution,
-        overlap: desc.overlap,
-        max_speed: desc.max_speed,
-        max_spin: desc.max_spin,
-    })
 }
 
 fn state(from: &PartState) -> sys::PartState {
@@ -110,18 +151,6 @@ fn state(from: &PartState) -> sys::PartState {
         linear: from.velocity.to_array(),
         angular: from.spin.to_array(),
     }
-}
-
-/// `count` states as Jolt takes them, or an error for another number.
-fn states(from: &[PartState], count: usize) -> Result<[sys::PartState; MAX_PARTS], FigureError> {
-    if from.len() != count {
-        return Err(FigureError::Invalid);
-    }
-    let mut to = [sys::PartState::default(); MAX_PARTS];
-    for (to, from) in to.iter_mut().zip(from) {
-        *to = state(from);
-    }
-    Ok(to)
 }
 
 fn piece(from: &GroundPiece) -> sys::Piece {
@@ -159,47 +188,49 @@ fn piece(from: &GroundPiece) -> sys::Piece {
 }
 
 impl NativeFigure {
-    pub(crate) fn new(desc: &FigureDesc<'_>, rest: &[PartState]) -> Result<Self, FigureError> {
+    pub(crate) fn new(
+        room: FigureRoom,
+        desc: &FigureDesc<'_>,
+        rest: &[PartState],
+    ) -> Result<Self, FigureError> {
         super::start().map_err(FigureError::Unsupported)?;
-        let parts = desc.parts.len();
-        let rest = states(rest, parts)?;
-        with_figure(desc, |figure| {
-            let count = parts as u32;
-            let config = sys::WorldConfig {
-                max_bodies: count + 1,
-                // Every part with every other and the ground.
-                max_body_pairs: (count * (count + 1) / 2).max(4),
-                // A limb meets the ground on one to three sides and other limbs on one or two: past this some are
-                // left out, and the step says so. Jolt hands the room out 4 KiB at a time, once for what a step begins with
-                // and again for what a swept part runs into, so a small figure needs more than it could fill.
-                max_contact_constraints: (8 * count).max(64),
-                gravity: [0.0; 3],
-            };
-            let mut world = 0;
-            // SAFETY: both pointers are to their types, valid for the call.
-            checked(unsafe { sys::sj_world_create(&config, &mut world) })?;
-            let made = Self { world, parts, joints: desc.joints.to_vec() };
-            // SAFETY: `with_figure` points it to as many parts and joints as it says, and `rest` holds a state for each.
-            checked(unsafe { sys::sj_figure_create(world, figure, rest.as_ptr()) })?;
-            Ok(made)
-        })
+        if room.parts > MAX_PARTS || room.joints > MAX_JOINTS {
+            return Err(FigureError::Invalid);
+        }
+        let count = |count: usize| u32::try_from(count).map_err(|_| FigureError::Invalid);
+        let config = sys::WorldConfig {
+            max_bodies: room.parts as u32 + 1,
+            max_body_pairs: count(room.pairs)?,
+            max_contact_constraints: count(room.contacts)?,
+            gravity: [0.0; 3],
+        };
+        let mut given = Given::new(room);
+        let figure = given.figure(desc, rest)?;
+        let mut world = 0;
+        // SAFETY: both pointers are to their types, valid for the call.
+        checked(unsafe { sys::sj_world_create(&config, &mut world) })?;
+        let mut joints = Vec::with_capacity(room.joints);
+        joints.extend_from_slice(desc.joints);
+        let made = Self { world, joints, places: desc.parts.len(), given };
+        let room = sys::FigureRoom { parts: room.parts as u32, joints: room.joints as u32 };
+        let rest = made.given.states.as_ptr();
+        // SAFETY: `figure` points to as many parts and joints as it says, in lists that moved with `given` and kept their
+        // places on the heap, and `rest` holds a state for each part.
+        checked(unsafe { sys::sj_figure_create(world, &room, &figure, rest) })?;
+        Ok(made)
     }
 
     pub(crate) fn start(&mut self, desc: &FigureDesc<'_>, from: &[PartState]) -> Result<(), FigureError> {
-        if (desc.parts.len(), desc.joints.len()) != (self.parts, self.joints.len()) {
-            return Err(FigureError::Invalid);
-        }
-        let states = states(from, self.parts)?;
-        with_figure(desc, |figure| {
-            // SAFETY: as in `new`.
-            checked(unsafe { sys::sj_figure_start(self.world, figure, states.as_ptr()) })
-        })?;
+        let figure = self.given.figure(desc, from)?;
+        // SAFETY: `figure` points to as many parts and joints as it says, and there's a state for each part.
+        checked(unsafe { sys::sj_figure_start(self.world, &figure, self.given.states.as_ptr()) })?;
         self.joints.copy_from_slice(desc.joints);
         Ok(())
     }
 
-    pub(crate) fn set_joints(&mut self, joints: &[Joint]) -> Result<u32, FigureError> {
-        if joints.len() != self.joints.len() {
+    pub(crate) fn set_joints(&mut self, joints: &[Option<Joint>]) -> Result<u32, FigureError> {
+        let same_places = |(a, b): (&Option<Joint>, &Option<Joint>)| a.is_some() == b.is_some();
+        if joints.len() != self.joints.len() || !joints.iter().zip(&self.joints).all(same_places) {
             return Err(FigureError::Invalid);
         }
         let mut made = 0;
@@ -224,7 +255,8 @@ impl NativeFigure {
         Ok(made)
     }
 
-    fn set_joint(&mut self, index: usize, to: &Joint) -> Result<(), FigureError> {
+    fn set_joint(&mut self, index: usize, to: &Option<Joint>) -> Result<(), FigureError> {
+        let Some(to) = to else { return Ok(()) };
         // SAFETY: a `Joint`, valid for the call.
         checked(unsafe { sys::sj_figure_joint(self.world, index as u32, &joint(to)) })
     }
@@ -242,27 +274,34 @@ impl NativeFigure {
 
     pub(crate) fn step(
         &mut self,
-        step: &FigureStep,
+        step: &FigureStep<'_>,
         parts: &mut [PartState],
     ) -> Result<FigureWork, FigureError> {
-        let mut states = states(parts, self.parts)?;
-        let (position, rotation) = step.hold.unwrap_or((Vec3::ZERO, Quat::IDENTITY));
+        if parts.len() != self.places || step.led.len() > self.places {
+            return Err(FigureError::Invalid);
+        }
+        self.given.states(parts);
+        self.given.led.clear();
+        self.given.led.extend(step.led.iter().map(led));
         let request = sys::FigureStep {
             seconds: step.seconds,
             gravity: step.gravity.to_array(),
             velocity_passes: step.velocity_passes,
             position_passes: step.position_passes,
-            hold: u32::from(step.hold.is_some()),
-            place: sys::Place { position: position.to_array(), rotation: rotation.to_array() },
+            led: self.given.led.as_ptr(),
+            led_count: self.given.led.len() as u32,
+            reserved: 0,
         };
         let mut report = sys::FigureReport::default();
-        // SAFETY: `states` holds one for each part and more, and all three are valid for the call.
+        let states = &mut self.given.states;
+        // SAFETY: `states` holds one for each place, `request` points to as many led parts as it says, and all are valid for
+        // the call.
         match unsafe { sys::sj_figure_step(self.world, &request, states.as_mut_ptr(), &mut report) } {
             // It ran, and says what it left out.
             Status::STEP_OVERFLOW => {}
             status => checked(status)?,
         }
-        for (to, from) in parts.iter_mut().zip(&states) {
+        for (to, from) in parts.iter_mut().zip(&*states) {
             *to = PartState {
                 position: Vec3::from_array(from.position),
                 rotation: Quat::from_array(from.rotation),
@@ -271,7 +310,7 @@ impl NativeFigure {
             };
         }
         Ok(FigureWork {
-            touching: report.touching,
+            touching: PartSet(report.touching),
             contacts: report.contacts,
             overflowed: report.overflow != 0,
             memory_used: report.temp_peak as usize,

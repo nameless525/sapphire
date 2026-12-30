@@ -2,7 +2,7 @@
 
 use sapphire_jolt_sys::*;
 
-use super::{UPRIGHT, World};
+use super::World;
 
 pub const LINKS: usize = 6;
 
@@ -100,9 +100,15 @@ pub const STEP: FigureStep = FigureStep {
     gravity: super::GRAVITY,
     velocity_passes: 10,
     position_passes: 2,
-    hold: 0,
-    place: Place { position: [0.0; 3], rotation: UPRIGHT },
+    led: std::ptr::null(),
+    led_count: 0,
+    reserved: 0,
 };
+
+/// [`STEP`] with some parts led.
+pub fn leading(led: &[Led]) -> FigureStep {
+    FigureStep { led: led.as_ptr(), led_count: led.len() as u32, ..STEP }
+}
 
 /// A world with room for the chain.
 pub fn world() -> World {
@@ -118,8 +124,9 @@ pub fn world() -> World {
 impl World {
     pub fn figure(&self, figure: &Figure, rest: &[PartState]) -> Status {
         assert_eq!(rest.len(), figure.part_count as usize);
+        let room = FigureRoom { parts: figure.part_count, joints: figure.joint_count };
         // SAFETY: `figure` points to as many parts and joints as it says, and there is a state for each part.
-        unsafe { sj_figure_create(self.0, figure, rest.as_ptr()) }
+        unsafe { sj_figure_create(self.0, &room, figure, rest.as_ptr()) }
     }
 
     pub fn start(&self, figure: &Figure, states: &[PartState]) -> Status {

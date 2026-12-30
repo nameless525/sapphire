@@ -3,7 +3,7 @@
 mod common;
 
 use common::figure::{
-    LINKS, STEP, fall, figure, floor, joints, lying, made, parts, piece, sheet, slab, world,
+    LINKS, STEP, fall, figure, floor, joints, leading, lying, made, parts, piece, sheet, slab, world,
 };
 use common::{UPRIGHT, World, at, body};
 use sapphire_jolt_sys::*;
@@ -559,7 +559,7 @@ fn a_figure_with_no_ground_falls_and_a_held_part_is_where_it_was_put() {
     let (parts, joints) = (parts(), joints());
     assert_eq!(world.start(&figure(&parts, &joints), &states), Status::OK);
     for _ in 0..120 {
-        assert_eq!(world.move_figure(&FigureStep { hold: 1, place, ..STEP }, &mut states).0, Status::OK);
+        assert_eq!(world.move_figure(&leading(&[Led { part: 0, place }]), &mut states).0, Status::OK);
         assert!(distance(states[0].position, place.position) < 1e-4, "{:?}", states[0]);
     }
     assert!(gap(&states) < 0.02, "it hangs from the part held: {}", gap(&states));
@@ -582,15 +582,12 @@ fn a_hinge_stops_at_both_of_its_limits() {
         assert_eq!(world.figure(&desc, &states), Status::OK);
         assert_eq!(world.start(&desc, &states), Status::OK);
         let mut report = FigureReport::default();
-        let step = FigureStep {
-            gravity: [0.0; 3],
-            hold: 1,
-            place: Place { position: states[0].position, rotation: states[0].rotation },
-            ..STEP
-        };
+        let place = Place { position: states[0].position, rotation: states[0].rotation };
+        let led = [Led { part: 0, place }];
+        let step = FigureStep { gravity: [0.0; 3], ..leading(&led) };
         for _ in 0..240 {
             states[1].angular = [0.0, 0.0, 4.0 * way];
-            // SAFETY: a state for each of the two parts, and a report.
+            // SAFETY: a state for each of the two parts, one part led, and a report.
             let status = unsafe { sj_figure_step(world.0, &step, states.as_mut_ptr(), &mut report) };
             assert_eq!(status, Status::OK);
         }
@@ -773,11 +770,14 @@ fn a_bad_figure_is_refused_and_changes_nothing() {
         FigureStep { gravity: [f32::INFINITY, 0.0, 0.0], ..STEP },
         FigureStep { velocity_passes: 1, ..STEP },
         FigureStep { position_passes: 33, ..STEP },
-        FigureStep { hold: 2, ..STEP },
-        FigureStep { hold: 1, place: Place { position: [0.0; 3], rotation: [0.0; 4] }, ..STEP },
     ];
     for bad in steps {
         assert_eq!(world.move_figure(&bad, &mut states).0, Status::INVALID_VALUE, "{bad:?}");
+    }
+    let led = |part: u32| Led { part, place: Place { position: [0.0; 3], rotation: UPRIGHT } };
+    let unturned = Led { place: Place { position: [0.0; 3], rotation: [0.0; 4] }, ..led(0) };
+    for bad in [vec![led(LINKS as u32)], vec![led(1), led(0)], vec![led(1); 2], vec![unturned]] {
+        assert_eq!(world.move_figure(&leading(&bad), &mut states).0, Status::INVALID_VALUE, "{bad:?}");
     }
     states[0].angular[0] = f32::NAN;
     assert_eq!(world.move_figure(&STEP, &mut states).0, Status::INVALID_VALUE);
@@ -805,9 +805,8 @@ fn what_a_step_returns_can_be_given_back() {
         states = lying(50.0);
         assert_eq!(world.start(&fastest, &states), Status::OK);
     }
-    let held =
-        FigureStep { hold: 1, place: Place { position: [0.0, 5000.0, 0.0], rotation: UPRIGHT }, ..STEP };
-    assert_eq!(world.move_figure(&held, &mut states).0, Status::OK);
+    let place = Place { position: [0.0, 5000.0, 0.0], rotation: UPRIGHT };
+    assert_eq!(world.move_figure(&leading(&[Led { part: 0, place }]), &mut states).0, Status::OK);
     assert!(states[0].linear[1] > 1e5, "{:?}", states[0]);
     assert_eq!(world.move_figure(&STEP, &mut states).0, Status::OK, "let go");
     assert!(states[0].linear[1] <= 500.1, "{:?}", states[0]);
@@ -841,7 +840,9 @@ fn a_null_pointer_is_refused() {
     let mut report = FigureReport::default();
     // SAFETY: every pointer is null, which is allowed and refused, or to its type.
     unsafe {
-        assert_eq!(sj_figure_create(world.0, null(), states.as_ptr()), Status::NULL_POINTER);
+        let room = FigureRoom { parts: LINKS as u32, joints: LINKS as u32 };
+        assert_eq!(sj_figure_create(world.0, null(), &desc, states.as_ptr()), Status::NULL_POINTER);
+        assert_eq!(sj_figure_create(world.0, &room, null(), states.as_ptr()), Status::NULL_POINTER);
         assert_eq!(sj_figure_start(world.0, &desc, null()), Status::NULL_POINTER);
         let no_parts = Figure { parts: null(), ..desc };
         assert_eq!(sj_figure_start(world.0, &no_parts, states.as_ptr()), Status::NULL_POINTER);
@@ -850,6 +851,11 @@ fn a_null_pointer_is_refused() {
         assert_eq!(sj_figure_joint(world.0, 0, null()), Status::NULL_POINTER);
         assert_eq!(sj_figure_ground(world.0, null(), 1), Status::NULL_POINTER);
         assert_eq!(sj_figure_step(world.0, null(), states.as_mut_ptr(), &mut report), Status::NULL_POINTER);
+        let nobody_led = FigureStep { led_count: 1, ..STEP };
+        assert_eq!(
+            sj_figure_step(world.0, &nobody_led, states.as_mut_ptr(), &mut report),
+            Status::NULL_POINTER
+        );
         assert_eq!(sj_figure_step(world.0, &STEP, null_mut(), &mut report), Status::NULL_POINTER);
         assert_eq!(sj_figure_step(world.0, &STEP, states.as_mut_ptr(), null_mut()), Status::NULL_POINTER);
         assert_eq!(sj_figure_ground(world.0 + 1, null(), 0), Status::BAD_WORLD);

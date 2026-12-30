@@ -1,14 +1,16 @@
 //! Links held together, to fall: for the tests of [`Figure`](sapphire_physics::dynamics::Figure).
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 use sapphire_physics::Shape;
-use sapphire_physics::dynamics::{FigureDesc, FigureStep, GroundPiece, Joint, JointLimit, Part, PartState};
+use sapphire_physics::dynamics::{
+    FigureDesc, FigureStep, GroundPiece, Joint, JointLimit, Led, Part, PartState,
+};
 
 pub const FLOOR: GroundPiece = GroundPiece::Plane { normal: Vec3::Y, offset: 0.0 };
 
 pub struct Chain {
-    pub parts: Vec<Part>,
-    pub joints: Vec<Joint>,
+    pub parts: Vec<Option<Part>>,
+    pub joints: Vec<Option<Joint>>,
     /// Lying along +X, a metre up.
     pub states: Vec<PartState>,
 }
@@ -48,8 +50,8 @@ impl Chain {
             spin: Vec3::new(0.3, 1.0, -0.5),
         };
         Self {
-            parts: (0..6).map(part).collect(),
-            joints: (1..6).map(joint).collect(),
+            parts: (0..6).map(part).map(Some).collect(),
+            joints: (1..6).map(joint).map(Some).collect(),
             states: (0..6).map(state).collect(),
         }
     }
@@ -78,12 +80,12 @@ pub fn sheet(side: u32) -> Vec<GroundPiece> {
     (0..side * side).flat_map(square).collect()
 }
 
-pub fn step(hold: Option<(Vec3, Quat)>) -> FigureStep {
+pub fn step(led: &[Led]) -> FigureStep<'_> {
     FigureStep {
         seconds: 1.0 / 120.0,
         gravity: Vec3::Y * -9.81,
         velocity_passes: 10,
         position_passes: 2,
-        hold,
+        led,
     }
 }

@@ -299,7 +299,7 @@ fn ground_over_a_point_allocates_nothing() {
 /// A figure's starts, at other sizes too, its new grounds, and its steps, held and falling.
 #[test]
 fn a_figure_allocates_nothing_once_it_is_made() {
-    use sapphire_physics::dynamics::Figure;
+    use sapphire_physics::dynamics::{Figure, Led};
     let _alone = alone();
     let chains = [1.0, 0.5, 1.3].map(chain::Chain::new);
     let grounds = [vec![chain::FLOOR], chain::sheet(8), Vec::new()];
@@ -317,8 +317,9 @@ fn a_figure_allocates_nothing_once_it_is_made() {
                 if step % 40 == 0 {
                     figure.set_ground(grounds[(turn + step / 40) % 3].iter().copied()).unwrap();
                 }
-                let hold = (turn % 2 == 0 && step < 60).then_some((Vec3::Y, glam::Quat::IDENTITY));
-                figure.step(&chain::step(hold), &mut states).unwrap();
+                let held = Led { part: 0, position: Vec3::Y, rotation: glam::Quat::IDENTITY };
+                let hold = (turn % 2 == 0 && step < 60).then_some(held);
+                figure.step(&chain::step(hold.as_slice()), &mut states).unwrap();
             }
         }
     });

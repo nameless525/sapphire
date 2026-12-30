@@ -1,12 +1,19 @@
-//! `cpp/figure.h`: up to 32 bodies held together by joints and the ground they fall on, in a world of their own.
+//! `cpp/figure.h`: up to 160 bodies held together by joints and the ground they fall on, in a world of their own.
 //!
 //! A world made by [`sj_world_create`](crate::sj_world_create) holds one figure. All its room is taken by
-//! [`sj_figure_create`]; nothing after it touches the heap.
+//! [`sj_figure_create`]; nothing after it touches the heap. Its parts and joints have places, some of which may stand
+//! empty, and everything tells a part or a joint by its place.
 
 use crate::{Place, Status};
 
 /// The most parts a figure has.
-pub const MAX_PARTS: usize = 32;
+pub const MAX_PARTS: usize = 160;
+/// The most joints it has.
+pub const MAX_JOINTS: usize = 160;
+/// [`MAX_PARTS`] bits.
+pub const PART_WORDS: usize = 5;
+/// [`Part::shape`] and [`Joint::kind`] of an empty place, whose rest isn't read.
+pub const NONE: u32 = u32::MAX;
 /// The most pieces of ground.
 pub const MAX_PIECES: usize = 128;
 
@@ -18,7 +25,7 @@ pub struct Part {
     /// less, to 0.
     pub size: [f32; 3],
     /// [`SHAPE_BOX`](crate::SHAPE_BOX), [`SHAPE_SPHERE`](crate::SHAPE_SPHERE) or
-    /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE).
+    /// [`SHAPE_CAPSULE`](crate::SHAPE_CAPSULE), or [`NONE`].
     pub shape: u32,
     /// kg, above 0.
     pub mass: f32,
@@ -44,7 +51,7 @@ pub const JOINT_LOOSE_HINGE: u32 = 2;
 pub struct Joint {
     pub parent: u32,
     pub child: u32,
-    /// [`JOINT_BALL`], [`JOINT_HINGE`] or [`JOINT_LOOSE_HINGE`].
+    /// [`JOINT_BALL`], [`JOINT_HINGE`] or [`JOINT_LOOSE_HINGE`], or [`NONE`].
     pub kind: u32,
     pub anchor: [[f32; 3]; 2],
     /// Unit vectors.
@@ -55,14 +62,24 @@ pub struct Joint {
     pub limit: [f32; 6],
 }
 
+/// What a figure is given room for.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FigureRoom {
+    /// Places for its parts, 1 to [`MAX_PARTS`].
+    pub parts: u32,
+    /// Places for its joints, at most [`MAX_JOINTS`].
+    pub joints: u32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Figure {
     pub parts: *const Part,
     pub joints: *const Joint,
-    /// 1 to [`MAX_PARTS`].
+    /// Places, 1 to its room's.
     pub part_count: u32,
-    /// Less than [`MAX_PARTS`].
+    /// Places, at most its room's.
     pub joint_count: u32,
     /// At least 0.
     pub friction: f32,
@@ -102,8 +119,16 @@ pub struct Piece {
     pub values: [f32; 10],
 }
 
+/// Where a part is at the end of a step, whatever pushes it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Led {
+    pub part: u32,
+    pub place: Place,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FigureStep {
     /// Above 0 and at most 0.1.
     pub seconds: f32,
@@ -113,16 +138,17 @@ pub struct FigureStep {
     pub velocity_passes: u32,
     /// 0 to 32.
     pub position_passes: u32,
-    /// 1 if the first part goes to `place` in this step, whatever pushes it, or 0 if it falls.
-    pub hold: u32,
-    pub place: Place,
+    /// By rising number of their part. Every other part falls.
+    pub led: *const Led,
+    pub led_count: u32,
+    pub reserved: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FigureReport {
     /// The parts that touch the ground, a bit each.
-    pub touching: u32,
+    pub touching: [u32; PART_WORDS],
     /// Pairs of surfaces the solver took, the figure's own among them.
     pub contacts: u32,
     /// As [`StepReport::overflow`](crate::StepReport::overflow).
@@ -139,26 +165,34 @@ const _: () = {
     assert!(size_of::<Figure>() == 48);
     assert!(size_of::<PartState>() == 52);
     assert!(size_of::<Piece>() == 44);
-    assert!(size_of::<FigureStep>() == 56);
-    assert!(size_of::<FigureReport>() == 32);
+    assert!(size_of::<Led>() == 32);
+    assert!(size_of::<FigureStep>() == 40);
+    assert!(size_of::<FigureReport>() == 48);
+    assert!(PART_WORDS * 32 == MAX_PARTS);
 };
 
 // The contract is the crate's: a pointer that isn't null points to its type for the call, as many as the counts say. A
-// figure's states are one for each part it has.
+// figure's states are one for each of its places, and an empty one's isn't read.
 unsafe extern "C" {
-    /// Puts a figure in a world that has none, with room left for its parts and one body more, the ground. Two parts
-    /// never meet if a joint holds them together, or if they overlap as they stand in `rest`.
-    pub fn sj_figure_create(world: u64, figure: *const Figure, rest: *const PartState) -> Status;
+    /// Puts a figure in a world that has none, with room left for as many bodies as `room` has places for parts and one
+    /// more, the ground. Two parts never meet if a joint holds them together, or if they overlap as they stand in `rest`.
+    pub fn sj_figure_create(
+        world: u64,
+        room: *const FigureRoom,
+        figure: *const Figure,
+        rest: *const PartState,
+    ) -> Status;
     /// Starts it afresh from `states`, and nothing it did before changes what it does next. `figure` has the parts and
-    /// joints it was made with, though perhaps of other sizes.
+    /// joints it has now, in the same places, though perhaps of other sizes.
     pub fn sj_figure_start(world: u64, figure: *const Figure, states: *const PartState) -> Status;
     /// Holds one of its joints to `joint`, the same two parts by the same kind of limit, from the next step on. The parts
     /// stay as they are, and so does all the solver has kept for the other joints. A start makes every joint anew.
     pub fn sj_figure_joint(world: u64, index: u32, joint: *const Joint) -> Status;
     /// The ground, in place of what it was. At most [`MAX_PIECES`].
     pub fn sj_figure_ground(world: u64, pieces: *const Piece, count: u32) -> Status;
-    /// Moves the figure on. `states` holds each part's velocity to begin with, though a held part's isn't read, and gets
-    /// how each part stands and moves after it. [`Status::STEP_OVERFLOW`] as in [`sj_world_step`](crate::sj_world_step), with everything written.
+    /// Moves the figure on. `states` holds each part's velocity to begin with, though a led part's isn't read, and gets
+    /// how each part stands and moves after it. An empty place's stays as it was. [`Status::STEP_OVERFLOW`] as in
+    /// [`sj_world_step`](crate::sj_world_step), with everything written.
     pub fn sj_figure_step(
         world: u64,
         step: *const FigureStep,

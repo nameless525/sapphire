@@ -7,7 +7,7 @@ use sapphire_body::Turn;
 use sapphire_math::det::{quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate};
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
-    Figure, FigureDesc, FigureStep, Joint, JointLimit, MOST_SLACK, Part, PartState,
+    Figure, FigureDesc, FigureStep, Joint, JointLimit, Led, MOST_SLACK, Part, PartSet, PartState,
 };
 
 /// The upper arm hangs down, and the elbow bends the forearm forward, to +Z, about −X.
@@ -37,8 +37,8 @@ fn posed([bend, stray, turn]: [f32; 3]) -> Quat {
 }
 
 struct Arm {
-    parts: [Part; 2],
-    joints: [Joint; 1],
+    parts: [Option<Part>; 2],
+    joints: [Option<Joint>; 1],
     states: [PartState; 2],
     figure: Figure,
 }
@@ -50,8 +50,8 @@ impl Arm {
             mass: 1.5,
             inertia: Vec3::new(0.01, 0.007, 0.01),
         };
-        let parts = [part; 2];
-        let joints = [Joint {
+        let parts = [Some(part); 2];
+        let joints = [Some(Joint {
             parent: 0,
             child: 1,
             anchor: [Vec3::NEG_Y * HALF, Vec3::Y * HALF],
@@ -63,13 +63,13 @@ impl Arm {
                 slack: slack.to_radians(),
                 turn: turn.map(f32::to_radians),
             },
-        }];
+        })];
         let states = [PartState::default(); 2];
         let figure = Figure::new(&Self::desc(&parts, &joints), &states).unwrap();
         Self { parts, joints, states, figure }
     }
 
-    fn desc<'a>(parts: &'a [Part], joints: &'a [Joint]) -> FigureDesc<'a> {
+    fn desc<'a>(parts: &'a [Option<Part>], joints: &'a [Option<Joint>]) -> FigureDesc<'a> {
         let (friction, restitution, overlap) = (0.5, 0.0, 0.005);
         FigureDesc { parts, joints, friction, restitution, overlap, max_speed: 12.0, max_spin: 30.0 }
     }
@@ -91,9 +91,9 @@ impl Arm {
             gravity: Vec3::ZERO,
             velocity_passes: 10,
             position_passes: 3,
-            hold: Some((Vec3::ZERO, Quat::IDENTITY)),
+            led: &[Led { part: 0, position: Vec3::ZERO, rotation: Quat::IDENTITY }],
         };
-        assert_eq!(self.figure.step(&step, &mut self.states).unwrap().touching, 0);
+        assert_eq!(self.figure.step(&step, &mut self.states).unwrap().touching, PartSet::default());
     }
 
     /// How far it bends, strays and turns, in degrees.

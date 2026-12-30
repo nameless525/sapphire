@@ -1,5 +1,5 @@
-//! Bodies that fall: a [`Figure`] of up to [`MAX_PARTS`] parts held together by joints, which is what a ragdoll is, on
-//! a ground of [`GroundPiece`]s, in a world of its own.
+//! Bodies that fall: a [`Figure`] of up to [`MAX_PARTS`] parts held together by joints, on a ground of
+//! [`GroundPiece`]s, in a world of its own. That's a ragdoll, or several people who touch.
 //!
 //! It's for presentation. A [`PhysicsWorld`](crate::PhysicsWorld) and a figure know nothing of each other, and nothing
 //! in the simulation may read one.
@@ -8,8 +8,11 @@
 //!   the ground and each other, but not a part they're jointed to, nor one they overlap in the pose they're made in.
 //! - **It doesn't** damp, drive or put anything to sleep. The caller has every part's velocity between steps, and
 //!   changes it as it likes.
-//! - **Nothing allocates** after [`Figure::new`] (rule R6): not a start, new ground, new limits or a step.
-//! - **The same calls give the same bits**, per architecture, whatever the figure did before its last start.
+//! - **Parts and joints have places.** One may stand empty, so that somebody can go and no other part's number changes.
+//! - **Nothing allocates** after [`Figure::new`] or [`Figure::with_room`] (rule R6): not a start, new ground, new limits
+//!   or a step.
+//! - **The same calls give the same bits**, per architecture, whatever the figure did before its last start, and however
+//!   much room it has, as long as no step says that it overflowed.
 //! - A figure may move between threads. Making one starts Jolt, as a world does.
 
 use glam::{Quat, Vec3};
@@ -18,7 +21,9 @@ use crate::native::figure::NativeFigure;
 use crate::shape::Shape;
 
 /// The most parts a [`Figure`] has.
-pub const MAX_PARTS: usize = 32;
+pub const MAX_PARTS: usize = 160;
+/// The most joints it has.
+pub const MAX_JOINTS: usize = 160;
 /// The most pieces of ground under one.
 pub const MAX_GROUND_PIECES: usize = 128;
 /// The most slack a [`JointLimit::LooseHinge`] is sure to hold with, in radians, which is twice what any shipped clip asks
@@ -78,11 +83,42 @@ pub struct Joint {
     pub limit: JointLimit,
 }
 
+/// What a [`Figure`] is given room for, once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FigureRoom {
+    /// Places for its parts, 1 to [`MAX_PARTS`], and for its joints, at most [`MAX_JOINTS`].
+    pub parts: usize,
+    pub joints: usize,
+    /// How many pairs of parts, the ground among them, may come near each other in a step, from 4 on, and how many pairs
+    /// of surfaces may touch. A step that finds more leaves some out, and says so.
+    pub pairs: usize,
+    pub contacts: usize,
+}
+
+impl FigureRoom {
+    /// What [`Figure::new`] takes: the places `desc` has, and every part with every other and the ground.
+    #[must_use]
+    pub fn of(desc: &FigureDesc<'_>) -> Self {
+        let parts = desc.parts.len();
+        Self {
+            parts,
+            joints: desc.joints.len(),
+            pairs: (parts * (parts + 1) / 2).max(4),
+            // A limb meets the ground on one to three sides and other limbs on one or two. Jolt hands the room out 4 KiB
+            // at a time, once for what a step begins with and again for what a swept part runs into, so a small figure
+            // needs more than it could fill.
+            contacts: (8 * parts).max(64),
+        }
+    }
+}
+
 /// What a [`Figure`] is made of.
 #[derive(Clone, Copy, Debug)]
 pub struct FigureDesc<'a> {
-    pub parts: &'a [Part],
-    pub joints: &'a [Joint],
+    /// By place, `None` in an empty one.
+    pub parts: &'a [Option<Part>],
+    /// As the parts. A joint tells its two by their places.
+    pub joints: &'a [Option<Joint>],
     pub friction: f32,
     pub restitution: f32,
     /// How far two shapes may stay inside each other, in metres: what keeps a resting contact from flickering.
@@ -141,24 +177,55 @@ pub enum GroundPiece {
     },
 }
 
+/// A part that's led: where it is at the end of a step, whatever pushes it. What it touches is pushed by it all the same,
+/// but not the ground, nor another part that's led.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Led {
+    pub part: usize,
+    pub position: Vec3,
+    pub rotation: Quat,
+}
+
 /// One step of a [`Figure`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FigureStep {
+pub struct FigureStep<'a> {
     /// From 1e-7 to 0.1.
     pub seconds: f32,
     pub gravity: Vec3,
     /// How many times the solver goes over the velocities, 2 to 32, and then over what's still apart, at most 32.
     pub velocity_passes: u32,
     pub position_passes: u32,
-    /// Where the first part is at the end of the step, whatever pushes it, or `None` for one that falls.
-    pub hold: Option<(Vec3, Quat)>,
+    /// The parts that are led, by rising number. The others fall.
+    pub led: &'a [Led],
+}
+
+/// Some of a [`Figure`]'s parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PartSet(pub(crate) [u32; MAX_PARTS / 32]);
+
+impl PartSet {
+    #[must_use]
+    pub fn contains(&self, part: usize) -> bool {
+        self.0.get(part / 32).is_some_and(|word| word >> (part % 32) & 1 != 0)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0 == [0; MAX_PARTS / 32]
+    }
+
+    /// How many.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.iter().map(|word| word.count_ones() as usize).sum()
+    }
 }
 
 /// What a step came to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FigureWork {
-    /// The parts that touch the ground, a bit each.
-    pub touching: u32,
+    /// The parts that touch the ground.
+    pub touching: PartSet,
     /// Pairs of surfaces that met, the figure's own among them.
     pub contacts: u32,
     /// Whether more met than there was room for, and some were left out.
@@ -187,12 +254,22 @@ pub struct Figure {
 }
 
 impl Figure {
-    /// A figure, standing in no ground. Parts that overlap in `rest` never meet. Allocates all it will ever need.
+    /// A figure, standing in no ground. Parts that overlap in `rest` never meet. Allocates all it will ever need. States
+    /// are one for each of its places, here and in every other call, and an empty one's isn't read.
     pub fn new(desc: &FigureDesc<'_>, rest: &[PartState]) -> Result<Self, FigureError> {
-        Ok(Self { native: NativeFigure::new(desc, rest)? })
+        Self::with_room(FigureRoom::of(desc), desc, rest)
     }
 
-    /// Starts it afresh from `states`. `desc` is what it was made with, though perhaps of other sizes.
+    /// As [`Self::new`], with more room than `desc` fills.
+    pub fn with_room(
+        room: FigureRoom,
+        desc: &FigureDesc<'_>,
+        rest: &[PartState],
+    ) -> Result<Self, FigureError> {
+        Ok(Self { native: NativeFigure::new(room, desc, rest)? })
+    }
+
+    /// Starts it afresh from `states`. `desc` is what it has now, in the same places, though perhaps of other sizes.
     pub fn start(&mut self, desc: &FigureDesc<'_>, states: &[PartState]) -> Result<(), FigureError> {
         self.native.start(desc, states)
     }
@@ -201,7 +278,7 @@ impl Figure {
     /// on. No part moves for it. Only a joint that differs from what it holds is made anew, and only that one forgets what
     /// the solver kept for it. Returns how many did. One that isn't right leaves every joint as it was: other parts, another
     /// number of them, or another kind of limit.
-    pub fn set_joints(&mut self, joints: &[Joint]) -> Result<u32, FigureError> {
+    pub fn set_joints(&mut self, joints: &[Option<Joint>]) -> Result<u32, FigureError> {
         self.native.set_joints(joints)
     }
 
@@ -210,8 +287,13 @@ impl Figure {
         self.native.set_ground(pieces)
     }
 
-    /// Moves it on. `states` holds the velocity each part begins with, and gets how each part stands and moves after.
-    pub fn step(&mut self, step: &FigureStep, states: &mut [PartState]) -> Result<FigureWork, FigureError> {
+    /// Moves it on. `states` holds the velocity each part begins with, and gets how each part stands and moves after. An
+    /// empty place's stays as it was.
+    pub fn step(
+        &mut self,
+        step: &FigureStep<'_>,
+        states: &mut [PartState],
+    ) -> Result<FigureWork, FigureError> {
         self.native.step(step, states)
     }
 }

@@ -80,8 +80,8 @@
 //!    turn. How much of it is taken depends on how it agrees with the last.
 //!
 //! It stops when every row is met and what's left to go is under a millimetre, by how fast its steps shrink, or when it
-//! has had its iterations. Every number that was chosen is in `tuning`, with its unit and its reason. Everything is written over a number type (`real`), so that a test
-//! can count what a solve costs with the code that runs.
+//! has had its iterations. Every number that was chosen is in `tuning`, with its unit and its reason. Everything is
+//! written over a number type (`real`), so that a test can count what a solve costs with the code that runs.
 //!
 //! **To add a kind of row,** see the page of `rows`.
 //!

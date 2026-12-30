@@ -105,13 +105,13 @@ fn price(scene: &Scene, iterations: u8) -> (u64, u8) {
 const CEILINGS: [(&str, u64); 9] = [
     ("a handshake", 117),
     ("a handshake at half weight", 98),
-    ("a handshake out of reach", 184),
+    ("a handshake out of reach", 178),
     ("a palm on their own chest", 215),
     ("one alone on low ground", 147),
     ("two back to back", 54),
     ("a ring of six", 131),
-    ("five hold one", 98),
-    ("seven hold one", 216),
+    ("five hold one", 92),
+    ("seven hold one", 209),
 ];
 
 #[test]

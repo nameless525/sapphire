@@ -8,10 +8,11 @@ use std::process::Command;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::replay;
 use sapphire_gameplay::{
-    ActorActions, ActorId, ActorSpawn, Buttons, CombatSet, ControllerProfile, SimConfig, SimRng, Simulation,
-    Stick, TickActions,
+    ActorActions, ActorId, ActorSpawn, Buttons, CombatSet, ControllerProfile, Place, SimConfig, SimRng,
+    Simulation, Stick, TickActions,
 };
 use sapphire_math::Vec3;
+use sapphire_math::float_state::FloatState;
 use sapphire_moves::{MoveSet, MoveSetDocument};
 use support::{press, run, script, slice, slice_cooked, world};
 
@@ -387,4 +388,175 @@ fn cooked_sets_load_and_bad_ones_are_refused() {
     let mut stale = cooked.clone();
     stale[16] += 1;
     assert!(sim.add_cooked_move_set(&stale).is_err());
+}
+
+/// Long enough for the script to press every button, with a fight going on.
+const SPOILED_TICKS: u64 = 300;
+
+/// The script's fight, with someone standing where numbers are too small to be normal ones: a processor told
+/// to flush those to zero moves them.
+fn world_with_a_tiny_place() -> (Simulation, Vec<ActorId>) {
+    let (mut sim, actors) = world(7);
+    let tiny = f32::from_bits(1 << 20);
+    let spawn = ActorSpawn { position: Vec3::new(tiny, 0.0, -tiny), ..ActorSpawn::default() };
+    sim.spawn(spawn).expect("the pool has room");
+    (sim, actors)
+}
+
+/// A library can leave its thread's floating-point state changed: flushing small numbers to zero, or
+/// rounding another way. A step's sums are the same under any, and the thread's state is as it was after
+/// (M7 D1).
+#[test]
+fn a_spoiled_float_state_changes_no_checksum() {
+    let (mut sim, actors) = world_with_a_tiny_place();
+    let right = run(&mut sim, &actors, SPOILED_TICKS);
+    let stats = sim.stats();
+    assert_eq!(
+        (stats.float_state_resets, stats.float_state_found),
+        (0, None),
+        "nothing spoils this thread's"
+    );
+
+    for &(name, state) in FloatState::SPOILED {
+        let (mut sim, actors) = world_with_a_tiny_place();
+        for (tick, right) in (0..SPOILED_TICKS).zip(&right) {
+            let actions = script(tick, &actors);
+            // SAFETY: the step takes the default state before it computes anything.
+            let after = unsafe {
+                state.spoil_while(|| {
+                    sim.step(&actions);
+                    FloatState::current()
+                })
+            };
+            assert_eq!(after, state, "{name}: the thread has its own state back after tick {tick}");
+            assert_eq!(sim.checksum(), *right, "{name}: tick {tick} came out another way");
+        }
+        let stats = sim.stats();
+        assert_eq!(stats.float_state_resets, SPOILED_TICKS, "{name}: every step says so");
+        assert_eq!(stats.float_state_found, Some(state), "{name}: and what it found");
+    }
+}
+
+/// Its tables, and its checksum after each of a few steps with nobody pressing anything.
+fn first_steps(sim: &mut Simulation) -> (u64, Vec<u64>) {
+    let step = |_| {
+        sim.step(&TickActions::NEUTRAL);
+        sim.checksum()
+    };
+    let checksums = (0..10).map(step).collect();
+    (sim.tables_hash(), checksums)
+}
+
+/// Setting a run up computes too, before its first step: a move's document says its numbers in decimals, which
+/// a processor rounding up reads as others (M7 D1).
+#[test]
+fn a_run_set_up_on_a_spoiled_thread_is_the_same_run() {
+    let start = |scenario: &replay::Scenario| scenario.start(scenario.config);
+    let mut played = 0;
+    for scenario in replay::SCENARIOS.iter() {
+        // Three stand on zones only code in a tool can build, and say so.
+        let Ok((mut sim, _)) = start(scenario) else { continue };
+        let right = first_steps(&mut sim);
+        for &(name, state) in FloatState::SPOILED {
+            // SAFETY: what sets a run up takes the default state before it computes anything.
+            let (mut sim, _) = unsafe { state.spoil_while(|| start(scenario)) }.expect("it started before");
+            assert_eq!(first_steps(&mut sim), right, "{}, {name}", scenario.name);
+        }
+        played += 1;
+    }
+    assert!(played > 20, "only {played} scenarios started");
+}
+
+/// The fight a game keeps starting over: what it's prepared from, and each start.
+#[test]
+fn a_fight_prepared_or_started_on_a_spoiled_thread_is_the_same_fight() {
+    let prepare = || replay::PreparedFight::new(true).expect("prepares");
+    let start = |prepared: &replay::PreparedFight| {
+        prepared.start(SimConfig::default(), &Default::default()).expect("starts")
+    };
+    let steps = |(mut sim, actors): (Simulation, Vec<ActorId>)| {
+        (sim.movement_of(actors[0]).copied(), run(&mut sim, &actors, 600))
+    };
+    let start_over = |prepared: &replay::PreparedFight| {
+        let fight = prepared.start_resettable(SimConfig::default(), &Default::default());
+        let mut fight = fight.expect("starts");
+        fight.restart().expect("starts over");
+        fight
+    };
+    let steps_over = |mut fight: replay::FightWorld| {
+        let actors = fight.cast().to_vec();
+        let step = |tick| {
+            fight.step(&script(tick, &actors));
+            fight.checksum()
+        };
+        let checksums: Vec<_> = (0..600).map(step).collect();
+        (fight.movement_of(actors[0]).copied(), checksums)
+    };
+    let prepared = prepare();
+    let (right, over) = (steps(start(&prepared)), steps_over(start_over(&prepared)));
+    for &(name, state) in FloatState::SPOILED {
+        // SAFETY: each takes the default state before it computes anything.
+        let (elsewhere, started, started_over) =
+            unsafe { state.spoil_while(|| (prepare(), start(&prepared), start_over(&prepared))) };
+        assert_eq!(steps(start(&elsewhere)), right, "prepared, {name}");
+        assert_eq!(steps(started), right, "started, {name}");
+        assert_eq!(steps_over(started_over), over, "started over, {name}");
+    }
+}
+
+/// A spawn and a teleport between steps, as a checkpoint's return makes, work out where a capsule stands with no
+/// step round them.
+#[test]
+fn whoever_a_spoiled_thread_puts_somewhere_between_steps_stands_there_as_ever() {
+    let places = [1.0_f32, 2.0, 3.0, 5.0, 7.0, 11.0]
+        .map(|n| Place { position: Vec3::new(0.3 * n, 0.7 * n, -0.1 * n), yaw: 0.4 * n });
+    let stand = |state: FloatState, spawned: bool, place: Place| {
+        let mut sim = Simulation::new(SimConfig::default());
+        let controller = Some(sim.add_controller_profile(&ControllerProfile::default()).expect("a good one"));
+        let there = ActorSpawn { position: place.position, yaw: place.yaw, controller, ..Default::default() };
+        let elsewhere = ActorSpawn { controller, ..Default::default() };
+        let moved = (!spawned).then(|| sim.spawn(elsewhere).expect("the pool has room"));
+        // SAFETY: a spawn and a teleport take the default state before they compute anything.
+        unsafe {
+            state.spoil_while(|| match moved {
+                Some(actor) => sim.teleport(actor, place).expect("it's alive"),
+                None => drop(sim.spawn(there).expect("the pool has room")),
+            });
+        }
+        let put = sim.checksum();
+        sim.step(&TickActions::NEUTRAL);
+        (put, sim.checksum())
+    };
+    for (spawned, place) in [true, false].into_iter().flat_map(|spawned| places.map(|place| (spawned, place)))
+    {
+        let right = stand(FloatState::DEFAULT, spawned, place);
+        for &(name, state) in FloatState::SPOILED {
+            assert_eq!(stand(state, spawned, place), right, "{name}, spawned: {spawned}, {place:?}");
+        }
+    }
+}
+
+/// What an app adds to a run's set-up, as the game binds its fighters' bodies to one, computes too, and a recording
+/// and the player of it both hold the default state round it.
+#[test]
+fn what_an_app_adds_to_a_runs_set_up_runs_in_the_default_state() {
+    let duel = replay::find_scenario(&replay::SCENARIOS, "duel").expect("listed");
+    for &(name, state) in FloatState::SPOILED {
+        let mut found = Vec::new();
+        let mut adds = |_: &replay::Scenario, sim: &mut Simulation, _: &[ActorId]| {
+            found.push(FloatState::current());
+            sim.add_move_set(slice());
+            Ok(())
+        };
+        // SAFETY: a recording and a player take the default state before they compute anything.
+        unsafe {
+            state.spoil_while(|| {
+                let live = replay::LiveMoves::default();
+                let recording = replay::Recording::tuned_with_setup(duel, duel.config, &live, &mut adds);
+                let (file, _) = recording.expect("sets up").finish();
+                replay::Player::new_with_setup(file, &replay::SCENARIOS, &mut adds).expect("the same tables");
+            });
+        }
+        assert_eq!(found, [FloatState::DEFAULT; 2], "{name}");
+    }
 }

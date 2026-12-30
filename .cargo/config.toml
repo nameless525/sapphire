@@ -26,7 +26,8 @@ CXXSTDLIB_aarch64_linux_android = "c++_static"
 CXXSTDLIB_x86_64_linux_android = "c++_static"
 # Luau's `%`, `math.lerp` and vector arithmetic are C++ doing `a - floor(a / b) * b`. Clang fuses that into
 # one FMA on ARM by default, and not on x86-64, so the same script would read differently across the
-# gate's own machines. Luau's compiler folds `%` through the same code. (MSVC warns and ignores it.)
+# gate's own machines. Luau's compiler folds `%` through the same code. MSVC warns and
+# ignores it; what it needs instead is in third_party/mlua-sys/build/precise_math.rs.
 LUAU_CXXFLAGS = "-ffp-contract=off"
 # C++ on AArch64 hosts doesn't fuse either, so a cook's C++ rounds as on x86-64 (M4 C6): meshoptimizer's
 # simplifier and its vertex-cache and overdraw scores, fused on a Mac and not on CI's x86-64 runners, cooked

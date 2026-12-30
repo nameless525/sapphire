@@ -25,9 +25,9 @@
 //! but the frame and the world, so it can't move a fight: the simulation never reads the camera. `heading()`
 //! doesn't carry a shake through it either: it reads the arm's own eye, never the drawn one.
 
+use sapphire_ground::{Ground, Purpose, RayTally};
 use sapphire_math::det::wrap_angle;
 use sapphire_math::{UP, Vec3};
-use sapphire_physics::{Group, PhysicsWorld, QueryFilter};
 
 use crate::collision::Arm;
 use crate::director::{CameraStats, looking, shut_in};
@@ -89,7 +89,7 @@ const LOW: f32 = 0.45;
 
 /// What's being framed, for judging a view.
 pub(crate) struct Scene<'a> {
-    pub world: &'a PhysicsWorld,
+    pub ground: &'a Ground,
     pub arm: &'a Arm,
     /// Where the arm starts: what it keeps in sight.
     pub anchor: Vec3,
@@ -185,7 +185,7 @@ impl Scene<'_> {
         // How far the arm reaches.
         let arm = goal - self.anchor;
         let length = arm.length();
-        let reach = self.arm.reach(self.world, self.anchor, goal, stats);
+        let reach = self.arm.reach(self.ground, self.anchor, goal, stats);
         if length > 1e-3 {
             faults.short_arm = SHORT_ARM * (1.0 - reach / length).max(0.0);
         }
@@ -268,7 +268,8 @@ impl Scene<'_> {
         };
 
         // Who's behind something: the player's chest is where the arm starts, so only their head.
-        let sees = QueryFilter::new(Group::World.mask() | Group::CameraBlocker.mask());
+        // What stops the camera hides them from it.
+        let mut tally = RayTally::default();
         if nearest > 0.5 {
             let mut blocked = 0_u32;
             for (x, y) in FOREGROUND_POINTS {
@@ -276,8 +277,8 @@ impl Scene<'_> {
                 stats.casts += 1;
                 let far = nearest * along.length();
                 if self
-                    .world
-                    .cast_ray(eye, along, far, &sees)
+                    .ground
+                    .ray(Purpose::Camera, eye, along, far, &mut tally)
                     .is_some_and(|hit| hit.point.y - self.player.position.y.min(self.target.position.y) > LOW)
                 {
                     blocked += 1;
@@ -292,7 +293,7 @@ impl Scene<'_> {
                 return false;
             }
             stats.casts += 1;
-            self.world.cast_ray(eye, along, far, &sees).is_some()
+            self.ground.ray(Purpose::Camera, eye, along, far, &mut tally).is_some()
         };
         let (target_chest, target_head) = (
             self.target.position + UP * (self.target.height * 0.55),
@@ -303,7 +304,7 @@ impl Scene<'_> {
         faults.hidden += HIDDEN * f32::from(u8::from(hidden(self.player.position + UP * self.player.height)));
         // From the arm's own eye, which no shake moves: what the stick's heading follows can't carry one.
         let now = self.arm.eye();
-        if self.arm.reach(self.world, now, eye, stats) + 0.1 < now.distance(eye) {
+        if self.arm.reach(self.ground, now, eye, stats) + 0.1 < now.distance(eye) {
             faults.no_way = NO_WAY;
         }
         faults
@@ -513,7 +514,7 @@ impl Clearing {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_physics::{ColliderId, Pose, Shape, StaticCollider, StaticShape};
+    use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 
     use super::*;
     use crate::CameraTuning;
@@ -535,7 +536,7 @@ mod tests {
         let target = Subject { position: offset + Vec3::Z * 8.0, height: 2.0, radius: 0.45 };
         let arm = Arm::new(tuning.collision.radius);
         check(&Scene {
-            world: &world,
+            ground: &Ground::on(&world),
             arm: &arm,
             anchor: offset + Vec3::Y * 1.3,
             player: &player,

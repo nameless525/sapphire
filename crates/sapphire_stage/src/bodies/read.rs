@@ -13,7 +13,7 @@ use sapphire_ragdoll::RagdollWork;
 use super::clip::ClipPlayer;
 use super::finish::FinishWork;
 use super::graph::GraphDriver;
-use super::list::List;
+use super::list::{Listed, line_of};
 use crate::extract::RenderTransform;
 use crate::ragdolls::count_work;
 
@@ -50,22 +50,22 @@ impl Outcome {
 /// Everyone's posed and finished: what's in the world is what this frame draws. Made once a frame, by
 /// [`Posed::finish`](super::Posed::finish), and gone as the next frame starts.
 #[derive(Debug)]
-pub struct Finished(List);
+pub struct Finished(Vec<Listed>);
 
 impl Finished {
-    pub(super) fn new(everyone: List) -> Self {
+    pub(super) fn new(everyone: Vec<Listed>) -> Self {
         Self(everyone)
     }
 
-    /// The list back, for the next frame.
-    pub(crate) fn list_mut(&mut self) -> &mut List {
+    /// The lines back, for the next frame.
+    pub(crate) fn lines_mut(&mut self) -> &mut Vec<Listed> {
         &mut self.0
     }
 
     /// Draws `entity` where it stands, for a pass whose characters are placed after everyone is posed, and says
     /// where that is.
     pub fn draw_at_root(&self, world: &mut World, entity: Entity) -> Option<Mat4> {
-        let listed = self.0.of(entity)?;
+        let listed = line_of(&self.0, entity)?;
         if let Some(mut transform) = world.get_mut::<RenderTransform>(entity) {
             listed.draw_at_root(&mut transform);
         }
@@ -75,19 +75,19 @@ impl Finished {
     /// Whether `entity` was to be posed at all, rather than to hold the pose it has.
     #[must_use]
     pub fn paced(&self, entity: Entity) -> bool {
-        self.0.of(entity).is_some_and(|listed| listed.pace.updates())
+        line_of(&self.0, entity).is_some_and(|listed| listed.pace.updates())
     }
 
     /// Where `entity` stands: `None` for whoever wasn't in the frame.
     #[must_use]
     pub fn root_of(&self, entity: Entity) -> Option<Mat4> {
-        self.0.of(entity).map(|listed| listed.root)
+        line_of(&self.0, entity).map(|listed| listed.root)
     }
 
     /// What `entity`'s frame did: nothing, for one that held its pose.
     #[must_use]
     pub fn outcome(&self, entity: Entity) -> Outcome {
-        self.0.of(entity).map_or_else(Outcome::default, |listed| listed.outcome)
+        line_of(&self.0, entity).map_or_else(Outcome::default, |listed| listed.outcome)
     }
 
     /// What `entity`'s graph played, with the pose drawn: `None` for one with no graph.

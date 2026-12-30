@@ -146,6 +146,9 @@ fn solids() {
                 *is_there = false;
             } else if !*is_there {
                 let solid = match number % 5 {
+                    0 if step % 2 == 0 => {
+                        Solid { shape: SHAPE_CYLINDER, size: [0.9, 0.35, 0.0], ..character(pose) }
+                    }
                     0 => character(pose),
                     1 => falling(SHAPE_BOX, [2.5, 0.2, 2.5], pose),
                     2 => falling(SHAPE_BOX, [0.3; 3], pose),

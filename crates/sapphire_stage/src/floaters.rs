@@ -24,7 +24,7 @@
 //!   moves a floater on from where the last left it, at most [`LIP_STEP`] (at [`MOST_SPEED`]), with H5's walk's test
 //!   on that one move: a move off the water, down a fall's face or past its tether's rise stops at the edge, found
 //!   by [`HALVINGS`] halvings, and one into the stage's ground (one read-only overlap query of its footprint where it
-//!   would go, on the zone's statics the stage stands on) stops where it was. With ground in its reach the move is
+//!   would go, on the scene's [`Ground`]) stops where it was. With ground in its reach the move is
 //!   cut into pieces no longer than the floater's size (at most [`MOST_PIECES`]), each tested so, and it stops at the
 //!   last clear piece: no thin wall is stepped over, and a small floater keeps up with its drift. **Placing:** H5's
 //!   whole walk runs once, where a floater starts (its first frame, a cut, a step back, joining the cap, a new
@@ -48,12 +48,10 @@
 //!   ground stops` and `floater ground queries`, and the CPU table's `water twin`; each sample counts in the twin's
 //!   `water twin evaluations`.
 
-use std::sync::Arc;
-
 use sapphire_assets::material::shader_time;
 use sapphire_ecs::prelude::*;
+use sapphire_ground::{Ground, Met, Purpose, Shape, Whose};
 use sapphire_math::{Mat4, Quat, Vec2, Vec3};
-use sapphire_physics::{Group, HitTarget, PhysicsWorld, QueryFilter, Shape};
 use sapphire_zone::Floats;
 pub use sapphire_zone::floaters::{FOOTPRINT_SIZE, MAX_TILT_DEGREES};
 
@@ -118,8 +116,6 @@ const GROUND_LIFT: f32 = 0.05;
 const GROUND_HALF_HEIGHT: f32 = 0.25;
 /// The most colliders a floater's footprint may meet where it was placed and still be told apart from others.
 const OWN: usize = 4;
-/// What may stop a floater: the scenery, never a frozen body's ice (M6 V6b), which lies at its water's surface.
-const GROUND: QueryFilter = QueryFilter::new(Group::World.mask()).excluding_colliders(Group::Ice.mask());
 
 /// A placed instance that floats: its rest pose in the world, how it floats, and where it is between its rest and
 /// its riding pose.
@@ -178,32 +174,30 @@ impl Stepped {
     }
 }
 
-/// What a floater's footprint met where it was placed (M6 H5b), on the ground of [`Collisions`]' `stamp` with its
-/// anchor's rest surface at `rest`: up to [`OWN`] colliders, or `None` if it met more, when the ground never stops
-/// it; and whether its whole reach (its tether across and its rise up and down) meets nothing else, when it needs no
-/// query a step.
+/// What a floater's footprint met where it was placed (M6 H5b), on the scenery of `revision`
+/// ([`Ground::scenery_revision`]) with its anchor's rest surface at `rest`: up to [`OWN`] colliders, or `None` if it
+/// met more, when the ground never stops it; and whether its whole reach (its tether across and its rise up and down)
+/// meets nothing else, when it needs no query a step.
 #[derive(Clone, Copy, Debug)]
 struct Own {
-    stamp: u32,
+    revision: u64,
     rest: f32,
-    met: Option<([HitTarget; OWN], usize)>,
+    met: Option<Met<OWN>>,
     clear: bool,
 }
 
 impl Own {
-    /// Whether it was asked of ground `stamp` with the anchor's rest surface at `rest`: a water edit moves that.
-    fn current(&self, stamp: u32, rest: f32) -> bool {
-        self.stamp == stamp && self.rest.to_bits() == rest.to_bits()
+    /// Whether it was asked of scenery `revision` with the anchor's rest surface at `rest`: a water edit moves that.
+    fn current(&self, revision: u64, rest: f32) -> bool {
+        self.revision == revision && self.rest.to_bits() == rest.to_bits()
     }
 
-    /// Whether everything a query found (`found`, the first of them written into `written`) is the floater's own.
-    fn holds(&self, found: usize, written: &[HitTarget]) -> bool {
-        match &self.met {
-            None => true,
-            Some((met, count)) => {
-                found <= *count && written[..found].iter().all(|hit| met[..*count].contains(hit))
-            }
-        }
+    /// Whether everything a query `found` is the floater's own.
+    fn holds(&self, found: &Met<{ OWN + 1 }>) -> bool {
+        self.met.as_ref().is_none_or(|own| {
+            let own_too = |whose: &Whose| own.whose().contains(whose);
+            found.found <= own.found && found.whose().iter().all(own_too)
+        })
     }
 }
 
@@ -497,10 +491,16 @@ impl Default for Floaters {
 }
 
 impl Floaters {
-    /// Poses every placed floater in `world` for the frame on `twin` at `ticks` (the world clock's presented ticks,
-    /// which the shaders' clock is in seconds, wrapped hourly), the cap's nearest to `eye` riding, and colliding where
-    /// they meet (M6 H5b). Forgets the bodies followed this frame.
-    pub(crate) fn pose(&mut self, world: &mut World, twin: &WaterTwin, eye: Vec3, ticks: f64) {
+    /// Poses every placed floater in `world` for the frame on `twin` and against `ground` at `ticks` (the world clock's
+    /// presented ticks, which the shaders' clock is in seconds, wrapped hourly), the cap's nearest to `eye` riding, and
+    /// colliding where they meet (M6 H5b). Forgets the bodies followed this frame.
+    pub(crate) fn pose(
+        &mut self,
+        world: &mut World,
+        (twin, ground): (&WaterTwin, &Ground),
+        eye: Vec3,
+        ticks: f64,
+    ) {
         let stopwatch = sapphire_time::Stopwatch::start();
         let seconds = shader_time(ticks / f64::from(sapphire_time::TICK_HZ));
         let step = self.last_seconds.map_or(0.0, |last| (seconds - last).clamp(0.0, LONGEST_STEP));
@@ -524,7 +524,7 @@ impl Floaters {
         let mut stats = FloaterStats::default();
         let collide = self.collisions.on && riders > 0;
         if collide {
-            self.collisions.run(query, world, twin, ticks, &self.nearest[..riders], &mut stats);
+            self.collisions.run(query, world, (twin, ground), ticks, &self.nearest[..riders], &mut stats);
         } else {
             (self.collisions.tick, self.collisions.water) = (None, None);
         }
@@ -621,20 +621,20 @@ impl Mover {
 
     /// Its footprint's box at `at` on the water whose rest surface there is `rest`, in the world: over the water, so
     /// the bed under it never meets it.
-    fn footprint(&self, at: Vec2, rest: f32) -> (Shape, sapphire_physics::Pose) {
+    fn footprint(&self, at: Vec2, rest: f32) -> (Shape, sapphire_ground::Pose) {
         let half_extents = Vec3::new(self.radius, GROUND_HALF_HEIGHT, self.radius);
         let middle = Vec3::new(at.x, rest + GROUND_LIFT + GROUND_HALF_HEIGHT, at.y);
-        (Shape::Box { half_extents }, sapphire_physics::Pose::new(middle, self.turn))
+        (Shape::Box { half_extents }, sapphire_ground::Pose::new(middle, self.turn))
     }
 
     /// The box over its whole reach, in the world: its tether across (and its footprint's turned corners), and from
     /// its tether below its anchor's rest surface to its tether above it, its footprint's box over each.
-    fn reach(&self) -> (Shape, sapphire_physics::Pose) {
+    fn reach(&self) -> (Shape, sapphire_ground::Pose) {
         let across = self.radius * std::f32::consts::SQRT_2 + self.tether;
         let half_extents = Vec3::new(across, GROUND_HALF_HEIGHT + self.tether, across);
         let middle =
             Vec3::new(self.anchor.x, self.anchor_rest + GROUND_LIFT + GROUND_HALF_HEIGHT, self.anchor.y);
-        (Shape::Box { half_extents }, sapphire_physics::Pose::new(middle, Quat::IDENTITY))
+        (Shape::Box { half_extents }, sapphire_ground::Pose::new(middle, Quat::IDENTITY))
     }
 }
 
@@ -643,10 +643,6 @@ impl Mover {
 pub(crate) struct Collisions {
     /// Whether they collide (`--floater-collisions`, development builds); off, each rides as M6 H5 left it.
     pub on: bool,
-    /// The zone's statics as the stage stands on them (`Scene::stand_on`), and their stamp: each ground given takes
-    /// the next, so what a floater met where it was placed is asked again.
-    ground: Option<Arc<PhysicsWorld>>,
-    stamp: u32,
     /// The bodies the frame's shows followed, forgotten after its poses.
     bodies: Vec<Body>,
     /// A body's footprint's radius: the default movement profile's capsule's.
@@ -667,8 +663,6 @@ impl Default for Collisions {
     fn default() -> Self {
         Self {
             on: true,
-            ground: None,
-            stamp: 0,
             bodies: Vec::with_capacity(MAX_BODIES),
             body_radius: sapphire_moves::ControllerProfile::default().radius,
             tick: None,
@@ -702,19 +696,6 @@ impl Collisions {
         self.bodies.iter().any(|body| body.id == id)
     }
 
-    /// The ground that stops a floater from the next frame: the zone's statics, presentation's copy, or none
-    /// (`Scene::stand_on`, a trip's, and `Scene::ik_on`, a fight's stand's since M6 Z3).
-    pub(crate) fn stand_on(&mut self, ground: Option<Arc<PhysicsWorld>>) {
-        self.ground = ground;
-        self.stamp = self.stamp.wrapping_add(1);
-    }
-
-    /// The ground that stops a floater, which the water twin's camera reads its bodies' floors in too (after M6 Z3's
-    /// review).
-    pub(crate) fn ground(&self) -> Option<&Arc<PhysicsWorld>> {
-        self.ground.as_ref()
-    }
-
     /// Runs the collision steps the presented `ticks` reach into for `riders` (the cap's, by entity), at most
     /// [`MAX_STEPS`], counting into `stats`: each step's tick is a whole tick, the last the one the frame's ticks reach
     /// into, so a frame on a whole tick runs its own and is drawn at its place. A rider not yet placed (on the first
@@ -726,7 +707,7 @@ impl Collisions {
         &mut self,
         query: &mut QueryState<(Entity, &'static mut Floater, &'static mut RenderTransform)>,
         world: &mut World,
-        twin: &WaterTwin,
+        (twin, ground): (&WaterTwin, &Ground),
         ticks: f64,
         riders: &[(f32, Entity)],
         stats: &mut FloaterStats,
@@ -765,16 +746,18 @@ impl Collisions {
                 turn: Quat::from_rotation_y(heading.x.atan2(heading.y)),
                 push: floater.push,
                 stepped: floater.stepped,
-                own: floater.own.filter(|own| own.stamp == self.stamp),
+                own: floater.own.filter(|own| own.revision == ground.scenery_revision()),
                 base: anchor,
                 target: anchor,
             });
         }
-        self.place(twin, step_seconds(first - 1), stats);
+        // Nothing lies about on an empty ground, so nothing's asked of it.
+        let ground = Some(ground).filter(|ground| ground.has_scenery());
+        self.place(twin, ground, step_seconds(first - 1), stats);
         // Moored floaters alone never move, whatever meets them: no step has anything to do.
         if self.movers.iter().any(Mover::free) {
             for tick in first..=tick {
-                self.step(twin, step_seconds(tick), stats);
+                self.step(twin, ground, step_seconds(tick), stats);
                 stats.steps += 1;
             }
         }
@@ -791,16 +774,15 @@ impl Collisions {
     /// lands; if that meets ground, the place is drawn back toward its anchor, whose footprint meets only its own,
     /// by [`HALVINGS`] halvings, each a query, to the furthest found clear. So a floater is never placed, and so never
     /// drawn, inside the ground, and every later move ends clear of it too.
-    fn place(&mut self, twin: &WaterTwin, seconds: f32, stats: &mut FloaterStats) {
-        let ground = self.ground.as_deref();
+    fn place(&mut self, twin: &WaterTwin, ground: Option<&Ground>, seconds: f32, stats: &mut FloaterStats) {
         for mover in &mut self.movers {
             // A moored one never moves, so never asks.
             if let Some(ground) = ground
                 && mover.free()
-                && mover.own.is_none_or(|own| !own.current(self.stamp, mover.anchor_rest))
+                && mover.own.is_none_or(|own| !own.current(ground.scenery_revision(), mover.anchor_rest))
             {
                 stats.ground_queries += 2;
-                mover.own = Some(own_at(ground, mover, self.stamp));
+                mover.own = Some(own_at(ground, mover));
                 (mover.stepped, mover.push) = (None, Vec2::ZERO);
             }
             if mover.stepped.is_some() {
@@ -867,7 +849,7 @@ impl Collisions {
     /// pairs that meet, out of the bodies in the water and back within the tethers; then each moves on from where it
     /// was toward there, no further than [`MOST_SPEED`] allows (with ground in its reach, in pieces no longer than its
     /// size, each tested), unless the water's edge or the stage's ground stops it.
-    fn step(&mut self, twin: &WaterTwin, seconds: f32, stats: &mut FloaterStats) {
+    fn step(&mut self, twin: &WaterTwin, ground: Option<&Ground>, seconds: f32, stats: &mut FloaterStats) {
         for mover in &mut self.movers {
             mover.base = mover.anchor + drift(mover.flow, mover.tether, seconds, mover.phase);
             mover.target = mover.base + mover.push * SETTLE;
@@ -920,7 +902,6 @@ impl Collisions {
                 mover.target = tethered(mover.anchor, mover.target, mover.tether);
             }
         }
-        let ground = self.ground.as_deref();
         for mover in &mut self.movers {
             let Some(mut stepped) = mover.stepped else { continue };
             let from = stepped.last;
@@ -980,38 +961,33 @@ impl Collisions {
 }
 
 /// What `mover`'s footprint meets on `ground` at its anchor, where it was placed, and whether its whole reach meets
-/// anything else, as of ground stamp `stamp`: two overlap queries.
-fn own_at(ground: &PhysicsWorld, mover: &Mover, stamp: u32) -> Own {
+/// anything else: two overlap queries.
+fn own_at(ground: &Ground, mover: &Mover) -> Own {
     let (shape, pose) = mover.footprint(mover.anchor, mover.anchor_rest);
-    let mut met = [HitTarget::Static(sapphire_physics::ColliderId(0)); OWN];
-    let found = ground.uncounted_for_presentation(|ground| ground.overlap(&shape, pose, &GROUND, &mut met));
+    let met = ground.overlap(Purpose::Raft, &shape, pose);
     let mut own = Own {
-        stamp,
+        revision: ground.scenery_revision(),
         rest: mover.anchor_rest,
-        met: (found.found <= OWN).then_some((met, found.found)),
+        met: (met.found <= OWN).then_some(met),
         clear: true,
     };
     let (shape, pose) = mover.reach();
-    let mut reached = [HitTarget::Static(sapphire_physics::ColliderId(0)); OWN + 1];
-    let found =
-        ground.uncounted_for_presentation(|ground| ground.overlap(&shape, pose, &GROUND, &mut reached));
-    own.clear = own.holds(found.found, &reached[..found.written]);
+    own.clear = own.holds(&ground.overlap(Purpose::Raft, &shape, pose));
     own
 }
 
 /// Whether `mover`'s footprint at `to`, over water resting at `rest`, meets nothing on `ground` but its own: one
-/// overlap query, kept out of the ground's own counters (presentation's, between fixed steps).
-fn clear_of(ground: &PhysicsWorld, mover: &Mover, to: Vec2, rest: f32) -> bool {
+/// overlap query.
+fn clear_of(ground: &Ground, mover: &Mover, to: Vec2, rest: f32) -> bool {
     let Some(own) = mover.own else { return true };
     let (shape, pose) = mover.footprint(to, rest);
-    let mut met = [HitTarget::Static(sapphire_physics::ColliderId(0)); OWN + 1];
-    let found = ground.uncounted_for_presentation(|ground| ground.overlap(&shape, pose, &GROUND, &mut met));
-    own.holds(found.found, &met[..found.written])
+    own.holds(&ground.overlap(Purpose::Raft, &shape, pose))
 }
 
 #[cfg(test)]
 mod tests {
     use sapphire_look::water::{MAX_AMPLITUDE, MAX_WAVES, ResolvedWaves, Wave, WaveSet};
+    use sapphire_physics::{Group, PhysicsWorld};
     use sapphire_zone::water::{RiverPoint, WaterShape};
 
     use super::*;
@@ -1284,7 +1260,7 @@ mod tests {
             world.get::<Floater>(entity).expect("a floater").transform(Pose::REST)
         };
         twin.take_evaluations();
-        floaters.pose(&mut world, &twin, Vec3::ZERO, 600.0);
+        floaters.pose(&mut world, (&twin, &Ground::default()), Vec3::ZERO, 600.0);
         assert_eq!((floaters.stats.placed, floaters.stats.riding), (3, 2));
         assert_eq!(twin.take_evaluations(), 2, "the cap's two");
         assert_ne!(drawn(&world, near[0]), rest(&world, near[0]), "the nearest rides");
@@ -1292,7 +1268,7 @@ mod tests {
         assert_eq!(drawn(&world, near[2]), rest(&world, near[2]), "past the cap: at rest");
         // The eye moves to the far side: the first floater leaves the cap and blends to rest from where it rode.
         let held = drawn(&world, near[0]);
-        floaters.pose(&mut world, &twin, Vec3::new(12.0, 0.0, 0.0), 606.0);
+        floaters.pose(&mut world, (&twin, &Ground::default()), Vec3::new(12.0, 0.0, 0.0), 606.0);
         assert_eq!(twin.take_evaluations(), 2);
         let first = drawn(&world, near[0]);
         assert!(first != held && first != rest(&world, near[0]), "on its way, not popped");
@@ -1305,14 +1281,19 @@ mod tests {
         let third = drawn(&world, near[2]);
         assert!(third != rest(&world, near[2]), "the newcomer blends in");
         for step in 2..=6 {
-            floaters.pose(&mut world, &twin, Vec3::new(12.0, 0.0, 0.0), 600.0 + f64::from(step) * 6.0);
+            floaters.pose(
+                &mut world,
+                (&twin, &Ground::default()),
+                Vec3::new(12.0, 0.0, 0.0),
+                600.0 + f64::from(step) * 6.0,
+            );
         }
         assert_eq!(drawn(&world, near[0]), rest(&world, near[0]), "at rest after the blend");
         assert_eq!(floaters.stats.riding, 2);
         // The arm off: every one at rest at once, no sample.
         floaters.on = false;
         twin.take_evaluations();
-        floaters.pose(&mut world, &twin, Vec3::ZERO, 660.0);
+        floaters.pose(&mut world, (&twin, &Ground::default()), Vec3::ZERO, 660.0);
         assert_eq!((floaters.stats.riding, twin.take_evaluations()), (0, 0));
         for entity in near {
             assert_eq!(drawn(&world, entity), rest(&world, entity));
@@ -1324,7 +1305,7 @@ mod tests {
     fn a_world_without_floaters_registers_nothing() {
         let mut world = World::new();
         let mut floaters = Floaters::default();
-        floaters.pose(&mut world, &twin(1.0), Vec3::ZERO, 60.0);
+        floaters.pose(&mut world, (&twin(1.0), &Ground::default()), Vec3::ZERO, 60.0);
         assert!(world.components().component_id::<Floater>().is_none());
         assert_eq!((floaters.stats.placed, floaters.stats.riding), (0, 0));
     }
@@ -1375,7 +1356,7 @@ mod tests {
             floaters.collisions.on = collide;
             let (mut contacts, mut steps) = (0, 0);
             for frame in 0..=3 * hertz {
-                floaters.pose(&mut world, &twin, Vec3::ZERO, ticks_at(frame, hertz));
+                floaters.pose(&mut world, (&twin, &Ground::default()), Vec3::ZERO, ticks_at(frame, hertz));
                 (contacts, steps) = (contacts + floaters.stats.contacts, steps + floaters.stats.steps);
                 for (entity, floater) in entities.iter().zip(&pair) {
                     let out =
@@ -1401,17 +1382,17 @@ mod tests {
 
     /// The raft the rock tests sway into a rock standing in the river: its sway carries it 1.2 m west of its anchor at
     /// most; the rock's east face is 1.2 m west of it, so a footprint 0.4 m from its middle meets it 0.8 m out.
-    fn raft_and_rock() -> (Floater, Arc<PhysicsWorld>) {
+    fn raft_and_rock() -> (Floater, Ground) {
         use sapphire_physics::{ColliderId, StaticCollider, StaticShape};
 
         let raft = floater(Vec3::new(-100.0, 0.0, 0.0), 0.8, 3.0);
         let rock = StaticCollider {
             id: ColliderId(0),
             shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(0.9, 1.0, 2.5) }),
-            pose: sapphire_physics::Pose::at(Vec3::new(-102.1, 0.0, 2.5)),
+            pose: sapphire_ground::Pose::at(Vec3::new(-102.1, 0.0, 2.5)),
             memberships: Group::World.mask(),
         };
-        (raft, Arc::new(PhysicsWorld::new(vec![rock], 0).expect("a rock")))
+        (raft, Ground::on(&PhysicsWorld::new(vec![rock], 0).expect("a rock")))
     }
 
     /// What a run of the raft showed: the westmost and eastmost it was drawn, the furthest it was drawn from one frame
@@ -1427,16 +1408,20 @@ mod tests {
     }
 
     /// The raft over `seconds` at `hertz` frames a second from `start` presented ticks, on `ground`.
-    fn raft_run(ground: Option<Arc<PhysicsWorld>>, start: f64, hertz: u32, seconds: u32) -> RaftRun {
+    fn raft_run(ground: &Ground, start: f64, hertz: u32, seconds: u32) -> RaftRun {
         let (raft, _) = raft_and_rock();
         let twin = twin(1.0);
         let (mut world, entities) = spawned(std::slice::from_ref(&raft));
         let mut floaters = Floaters::default();
-        floaters.collisions.stand_on(ground);
         let mut run = RaftRun { west: f32::MAX, east: f32::MIN, ..RaftRun::default() };
         let mut last = None::<Vec2>;
         for frame in 0..=seconds * hertz {
-            floaters.pose(&mut world, &twin, Vec3::ZERO, start + f64::from(frame) * 60.0 / f64::from(hertz));
+            floaters.pose(
+                &mut world,
+                (&twin, ground),
+                Vec3::ZERO,
+                start + f64::from(frame) * 60.0 / f64::from(hertz),
+            );
             let place = drawn_place(&world, entities[0]);
             (run.west, run.east) = (run.west.min(place.x), run.east.max(place.x));
             if let Some(last) = last {
@@ -1457,7 +1442,7 @@ mod tests {
     #[test]
     fn a_floater_drifting_into_a_rock_stops_at_it() {
         let (_, rock) = raft_and_rock();
-        let run = raft_run(Some(rock), START, 60, 10);
+        let run = raft_run(&rock, START, 60, 10);
         assert!(run.west >= -100.8 - 1e-3, "never into the rock: {run:?}");
         assert!(run.west < -100.8 + 0.05, "against it: {run:?}");
         assert!(run.stops > 0, "the rock stopped it");
@@ -1465,7 +1450,7 @@ mod tests {
             run.queries <= run.steps + 3 && run.queries > run.steps / 2,
             "a query a step it moved, three where placed: {run:?}"
         );
-        let through = raft_run(None, START, 60, 10);
+        let through = raft_run(&Ground::default(), START, 60, 10);
         assert!(
             through.west < -101.15 && through.stops == 0 && through.queries == 0,
             "no ground: {through:?}"
@@ -1479,7 +1464,7 @@ mod tests {
     #[test]
     fn a_floater_placed_against_a_rock_starts_clear_of_it_and_leaves() {
         let (_, rock) = raft_and_rock();
-        let run = raft_run(Some(rock), START + 120.0, 60, 10);
+        let run = raft_run(&rock, START + 120.0, 60, 10);
         assert!(run.west >= -100.8 - 1e-3, "never drawn into the rock: {run:?}");
         assert!(run.stops > 0, "placed back, then stopped by the rock: {run:?}");
         assert!(run.east > -99.0, "it sways back east: {run:?}");
@@ -1493,7 +1478,7 @@ mod tests {
         let (_, rock) = raft_and_rock();
         let fastest = 0.4 * 3.0 * std::f32::consts::TAU / SWAY_SECONDS / 144.0;
         for start in [START, START + 120.0] {
-            let run = raft_run(Some(Arc::clone(&rock)), start, 144, 10);
+            let run = raft_run(&rock, start, 144, 10);
             assert!(run.west >= -100.8 - 1e-3, "never drawn into the rock: {run:?}");
             assert!(run.jump <= fastest * 1.25, "no jump: {run:?} against {fastest} a frame");
         }
@@ -1510,7 +1495,7 @@ mod tests {
         let mut riders = Floaters::default();
         riders.collisions.on = false;
         for ticks in [0.0, 10.5, 103.0] {
-            riders.pose(&mut world, &water, Vec3::ZERO, ticks);
+            riders.pose(&mut world, (&water, &Ground::default()), Vec3::ZERO, ticks);
             let [a, b] = [0, 1].map(|at| world.get::<RenderTransform>(entities[at]).unwrap().0);
             assert!((Mat4::from_translation(offset) * a).abs_diff_eq(b, 1e-5));
         }
@@ -1521,9 +1506,9 @@ mod tests {
         let water = twin(0.0);
         let (mut world, pair) = spawned(&[floater(Vec3::ZERO, 1.0, 2.0), floater(Vec3::X * 1.02, 1.0, 2.0)]);
         let mut riders = Floaters::default();
-        riders.pose(&mut world, &water, Vec3::ZERO, ticks_at(0, 60));
+        riders.pose(&mut world, (&water, &Ground::default()), Vec3::ZERO, ticks_at(0, 60));
         riders.collisions.follow(7, Some(Vec3::new(-0.5, -0.5, 0.0)));
-        riders.pose(&mut world, &water, Vec3::ZERO, ticks_at(1, 60));
+        riders.pose(&mut world, (&water, &Ground::default()), Vec3::ZERO, ticks_at(1, 60));
         let [a, b] = [0, 1].map(|at| drawn_place(&world, pair[at]));
         assert!(a.x > 0.0 && b.x > 1.02 && a.distance(b) >= 1.0);
     }
@@ -1543,7 +1528,7 @@ mod tests {
         let mut contacts = 0;
         for frame in 0..=60 {
             floaters.collisions.follow(7, Some(feet));
-            floaters.pose(&mut world, &twin, Vec3::ZERO, ticks_at(frame, 60));
+            floaters.pose(&mut world, (&twin, &Ground::default()), Vec3::ZERO, ticks_at(frame, 60));
             contacts += floaters.stats.contacts;
         }
         let place = drawn_place(&world, entities[0]);
@@ -1558,7 +1543,7 @@ mod tests {
         // Out of the water (or followed no more), it pushes nothing, and the floater drifts back.
         for frame in 61..=400 {
             floaters.collisions.follow(7, None);
-            floaters.pose(&mut world, &twin, Vec3::ZERO, ticks_at(frame, 60));
+            floaters.pose(&mut world, (&twin, &Ground::default()), Vec3::ZERO, ticks_at(frame, 60));
             assert_eq!(floaters.stats.contacts, 0);
         }
         let home = drawn_place(&world, entities[0]).distance(Vec2::new(3.0, -7.0));
@@ -1599,7 +1584,7 @@ mod tests {
         let mut floaters = Floaters::default();
         for frame in 0..=120 {
             floaters.collisions.follow(1, Some(Vec3::new(3.0, -0.4, -7.0)));
-            floaters.pose(&mut world, &twin, Vec3::ZERO, ticks_at(frame, 60));
+            floaters.pose(&mut world, (&twin, &Ground::default()), Vec3::ZERO, ticks_at(frame, 60));
             for (entity, floater) in entities.iter().zip(&all) {
                 let out =
                     drawn_place(&world, *entity).distance(Vec2::new(floater.anchor().x, floater.anchor().z));
@@ -1626,12 +1611,12 @@ mod tests {
         let (mut world, entities) = spawned(std::slice::from_ref(&crate_));
         let mut floaters = Floaters::default();
         for frame in 0..=30 {
-            floaters.pose(&mut world, &low, Vec3::ZERO, ticks_at(frame, 60));
+            floaters.pose(&mut world, (&low, &Ground::default()), Vec3::ZERO, ticks_at(frame, 60));
         }
         let raised = low.with_bodies(twin_with_lake(1.0, 0.5).bodies().to_vec());
         for frame in 31..=33 {
             let ticks = ticks_at(frame, 60);
-            floaters.pose(&mut world, &raised, Vec3::ZERO, ticks);
+            floaters.pose(&mut world, (&raised, &Ground::default()), Vec3::ZERO, ticks);
             let drawn = world.get::<RenderTransform>(entities[0]).expect("drawn").0;
             let seconds = shader_time(ticks / f64::from(sapphire_time::TICK_HZ));
             let h5 = crate_.transform(crate_.ride(&raised, seconds));
@@ -1661,11 +1646,11 @@ mod tests {
         let (mut world, entities) = spawned(std::slice::from_ref(&drifting));
         let mut floaters = Floaters::default();
         for frame in 0..=30 {
-            floaters.pose(&mut world, &flat, Vec3::ZERO, ticks_at(frame, 60));
+            floaters.pose(&mut world, (&flat, &Ground::default()), Vec3::ZERO, ticks_at(frame, 60));
         }
         for frame in 31..=90 {
             let ticks = ticks_at(frame, 60);
-            floaters.pose(&mut world, &falling, Vec3::ZERO, ticks);
+            floaters.pose(&mut world, (&falling, &Ground::default()), Vec3::ZERO, ticks);
             let drawn = world.get::<RenderTransform>(entities[0]).expect("drawn").0;
             let seconds = shader_time(ticks / f64::from(sapphire_time::TICK_HZ));
             let h5 = drifting.transform(drifting.ride(&falling, seconds));
@@ -1686,12 +1671,11 @@ mod tests {
         let places = |anew_from: Option<u32>| {
             let (mut world, entities) = spawned(std::slice::from_ref(&raft));
             let mut floaters = Floaters::default();
-            floaters.collisions.stand_on(Some(Arc::clone(&rock)));
             let mut stops = 0;
             let places = (0..=360)
                 .map(|frame| {
                     let water = if anew_from.is_some_and(|from| frame >= from) { &anew } else { &twin };
-                    floaters.pose(&mut world, water, Vec3::ZERO, START + f64::from(frame));
+                    floaters.pose(&mut world, (water, &rock), Vec3::ZERO, START + f64::from(frame));
                     stops += floaters.stats.ground_stops;
                     drawn_place(&world, entities[0]).to_array().map(f32::to_bits)
                 })
@@ -1718,17 +1702,16 @@ mod tests {
         let rock = StaticCollider {
             id: ColliderId(0),
             shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::ONE }),
-            pose: sapphire_physics::Pose::at(Vec3::new(-100.0, 0.0, -10.0)),
+            pose: sapphire_ground::Pose::at(Vec3::new(-100.0, 0.0, -10.0)),
             memberships: Group::World.mask(),
         };
-        let ground = Arc::new(PhysicsWorld::new(vec![rock], 0).expect("a rock"));
+        let ground = Ground::on(&PhysicsWorld::new(vec![rock], 0).expect("a rock"));
         let (mut world, entities) = spawned(std::slice::from_ref(&chip));
         let mut floaters = Floaters::default();
-        floaters.collisions.stand_on(Some(ground));
         let (mut worst, mut queries, mut steps, mut stops) = (0.0_f32, 0, 0, 0);
         for frame in 0..=144 * 15 {
             let ticks = START + f64::from(frame) * 60.0 / 144.0;
-            floaters.pose(&mut world, &twin, Vec3::ZERO, ticks);
+            floaters.pose(&mut world, (&twin, &ground), Vec3::ZERO, ticks);
             let drawn = world.get::<RenderTransform>(entities[0]).expect("drawn").0.w_axis.truncate();
             let seconds = shader_time(ticks / f64::from(sapphire_time::TICK_HZ));
             let h5 = chip.transform(chip.ride(&twin, seconds)).w_axis.truncate();
@@ -1754,16 +1737,15 @@ mod tests {
         let wall = StaticCollider {
             id: ColliderId(0),
             shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(0.01, 1.0, 20.0) }),
-            pose: sapphire_physics::Pose::at(Vec3::new(-101.01, 0.0, 12.0)),
+            pose: sapphire_ground::Pose::at(Vec3::new(-101.01, 0.0, 12.0)),
             memberships: Group::World.mask(),
         };
-        let ground = Arc::new(PhysicsWorld::new(vec![wall], 0).expect("a wall"));
+        let ground = Ground::on(&PhysicsWorld::new(vec![wall], 0).expect("a wall"));
         let (mut world, entities) = spawned(std::slice::from_ref(&chip));
         let mut floaters = Floaters::default();
-        floaters.collisions.stand_on(Some(ground));
         let (mut west, mut stops) = (f32::MAX, 0);
         for frame in 0..=60 * 24 {
-            floaters.pose(&mut world, &twin, Vec3::ZERO, ticks_at(frame, 60));
+            floaters.pose(&mut world, (&twin, &ground), Vec3::ZERO, ticks_at(frame, 60));
             west = west.min(drawn_place(&world, entities[0]).x);
             stops += floaters.stats.ground_stops;
         }
@@ -1793,10 +1775,10 @@ mod tests {
             let rock = StaticCollider {
                 id: ColliderId(0),
                 shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(1.0, 1.0, 4.0) }),
-                pose: sapphire_physics::Pose::at(at(-3.35, 3.0)),
+                pose: sapphire_ground::Pose::at(at(-3.35, 3.0)),
                 memberships: Group::World.mask(),
             };
-            let ground = Arc::new(PhysicsWorld::new(vec![rock], 0).expect("a rock"));
+            let ground = Ground::on(&PhysicsWorld::new(vec![rock], 0).expect("a rock"));
             for (tier, cap) in tiers {
                 let crowd: Vec<Floater> = (0..cap)
                     .map(|index| floater(at((index % 8) as f32 * 0.9, (index / 8) as f32 * 0.9), 1.0, 2.0))
@@ -1806,7 +1788,6 @@ mod tests {
                     let (mut world, entities) = spawned(&crowd);
                     let mut floaters = Floaters { cap: cap as usize, ..Floaters::default() };
                     floaters.collisions.on = collide;
-                    floaters.collisions.stand_on(Some(Arc::clone(&ground)));
                     let (mut times, mut contacts) = (Vec::new(), 0);
                     for frame in 0..=5 * hertz {
                         for body in 0..8 {
@@ -1814,7 +1795,7 @@ mod tests {
                                 at(1.15 + body as f32 * 0.6, 1.0 + (body % 3) as f32 * 2.0) - Vec3::Y * 0.5;
                             floaters.collisions.follow(body, Some(feet));
                         }
-                        floaters.pose(&mut world, &twin, Vec3::ZERO, ticks_at(frame, hertz));
+                        floaters.pose(&mut world, (&twin, &ground), Vec3::ZERO, ticks_at(frame, hertz));
                         let stats = floaters.stats;
                         assert_eq!(stats.riding, cap);
                         assert!(stats.steps <= 60 / hertz);
@@ -1865,16 +1846,15 @@ mod tests {
         let rock = StaticCollider {
             id: ColliderId(0),
             shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::ONE }),
-            pose: sapphire_physics::Pose::at(Vec3::new(-100.0, 0.0, 40.0)),
+            pose: sapphire_ground::Pose::at(Vec3::new(-100.0, 0.0, 40.0)),
             memberships: Group::World.mask(),
         };
-        let ground = Arc::new(PhysicsWorld::new(vec![rock], 0).expect("a rock"));
+        let ground = Ground::on(&PhysicsWorld::new(vec![rock], 0).expect("a rock"));
         let (mut world, entities) = spawned(std::slice::from_ref(&drifting));
         let mut floaters = Floaters::default();
-        floaters.collisions.stand_on(Some(ground));
         let mut queries = 0;
         let mut steps = |ticks: f64, world: &mut World| {
-            floaters.pose(world, &twin, Vec3::ZERO, ticks);
+            floaters.pose(world, (&twin, &ground), Vec3::ZERO, ticks);
             queries += floaters.stats.ground_queries;
             floaters.stats.steps
         };
@@ -1904,7 +1884,7 @@ mod tests {
         let mut floaters = Floaters::default();
         floaters.collisions.on = false;
         for ticks in [START, START + 1.0, START + 1.5] {
-            floaters.pose(&mut world, &twin, Vec3::ZERO, ticks);
+            floaters.pose(&mut world, (&twin, &ground), Vec3::ZERO, ticks);
             let drawn = world.get::<RenderTransform>(entities[0]).expect("drawn").0;
             let seconds = shader_time(ticks / f64::from(sapphire_time::TICK_HZ));
             assert_eq!(drawn, drifting.transform(drifting.ride(&twin, seconds)));
@@ -1922,7 +1902,12 @@ mod tests {
         let mut floaters = Floaters::default();
         let (mut east, mut stops) = (f32::MIN, 0);
         for frame in 0..=144 * 20 {
-            floaters.pose(&mut world, &twin, Vec3::ZERO, START + f64::from(frame) * 60.0 / 144.0);
+            floaters.pose(
+                &mut world,
+                (&twin, &Ground::default()),
+                Vec3::ZERO,
+                START + f64::from(frame) * 60.0 / 144.0,
+            );
             stops += floaters.stats.ground_stops;
             let place = drawn_place(&world, entities[0]);
             assert!(twin.column(place.x, place.y).is_some(), "over the water at {frame}: {place}");

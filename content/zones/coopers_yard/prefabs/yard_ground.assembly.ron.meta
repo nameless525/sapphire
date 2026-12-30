@@ -1,0 +1,10 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "16caf748-8f45-421f-85e5-187575d838a8",
+        importer: Assembly((
+            materials: {"paving": "ee6d89ed-81cf-4e0a-bffc-ab3e2be262eb"},
+        )),
+    ),
+)

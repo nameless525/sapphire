@@ -21,7 +21,7 @@ const PREFAB: &str = "2c0ce8b4-10c6-4cdd-b546-4249a9601188";
 const ZONE: &str = r#"// Where the placements' tests place.
 (
     type: "sapphire::zone::ZoneDocument",
-    version: 2,
+    version: 3,
     data: (
         grid: (cell_size: 16.0),
         placements: [

@@ -114,7 +114,8 @@
 //!
 //! # Doesn't own
 //!
-//! Animation, the camera, the move system, hit detection, or pushing other characters: capsules block
+//! Animation, the camera, the move system, hit detection, crates and barrels (the `props` module says what a character
+//! does to those: a heavy one is ground and a wall here), or pushing other characters: capsules block
 //! each other, and that's all. Another capsule underfoot isn't ground, so a character slides off one, or
 //! the stick walks it off the gentle top where there's no slope to slide on, or a press jumps from there.
 
@@ -130,7 +131,7 @@ use std::time::Duration;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec2, Vec3};
 use sapphire_moves::MoveSet;
-use sapphire_physics::{BodyId, PhysicsWorld};
+use sapphire_physics::{BodyDesc, BodyId, PhysicsWorld, RigidId};
 use sapphire_time::{SimDuration, Stopwatch};
 use sapphire_zone::{WaterSample, WaterVolumes};
 
@@ -155,6 +156,7 @@ use crate::hits::remove_hurtboxes;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveOutput, MoveRunner};
 use crate::party::Party;
+use crate::props::{self, Props, Push};
 use crate::resolve::Fighter;
 
 pub(crate) const STANDING_JUMP_PREPARATION: SimDuration = SimDuration::from_ticks(5);
@@ -633,12 +635,18 @@ pub struct CharacterWorld {
     /// The untouched statics while the current zone has live terrain. A departure shelves these
     /// with the zone, matching the renderer which drops unsaved brush strokes on departure.
     pub(crate) before_edits: Option<Box<PhysicsWorld>>,
+    /// Whose each of [`Self::physics`]' props is, which goes wherever that world's props go.
+    props: Props,
+    /// Props that fell out of the world so far: see [`crate::SimStats::props_lost`].
+    pub(crate) props_lost: u64,
 }
 
 impl CharacterWorld {
     pub(crate) fn new(physics: PhysicsWorld) -> Self {
         Self {
             physics,
+            props: Props::default(),
+            props_lost: 0,
             profiles: Vec::new(),
             refused: 0,
             climb_casts: 0,
@@ -650,7 +658,8 @@ impl CharacterWorld {
         }
     }
 
-    /// Starts its counts over, for a fight that does. Its bodies have gone with their actors by then.
+    /// Starts its counts over, for a fight that does, and puts its props back where they were added. Its bodies have gone
+    /// with their actors by then.
     pub(crate) fn restart(&mut self) {
         let Self {
             // The ground stays, with what the physics counted since the last step thrown away.
@@ -665,8 +674,12 @@ impl CharacterWorld {
             // A live edit of the ground stays with it.
             edited: _,
             before_edits: _,
+            props,
+            props_lost,
         } = self;
         debug_assert_eq!(physics.body_count(), 0);
+        props.restart(physics);
+        *props_lost = 0;
         let _ = physics.take_stats();
         *refused = 0;
         *climb_casts = 0;
@@ -686,6 +699,15 @@ impl CharacterWorld {
     /// capsule ([`actor_body`]) is `move_characters`' to move.
     pub const fn physics_mut(&mut self) -> &mut PhysicsWorld {
         &mut self.physics
+    }
+
+    /// The world's props, whose each is and where the last steps left them.
+    pub(crate) const fn props(&self) -> &Props {
+        &self.props
+    }
+
+    pub(crate) const fn physics_and_props(&mut self) -> (&mut PhysicsWorld, &mut Props) {
+        (&mut self.physics, &mut self.props)
     }
 
     pub(crate) fn add_profile(&mut self, profile: &ControllerProfile) -> Result<ProfileId, ProfileError> {
@@ -711,11 +733,12 @@ impl CharacterWorld {
         hasher.finish()
     }
 
-    /// Replaces the collision world, keeping the profiles. Bodies live in it, so this can only come
+    /// Replaces the collision world and its props, keeping the profiles. Bodies live in it, so this can only come
     /// before any has been added.
     pub(crate) fn replace_physics(
         &mut self,
         physics: PhysicsWorld,
+        props: Props,
         needed: usize,
     ) -> Result<(), PhysicsWorldError> {
         if self.physics.body_count() != 0 {
@@ -725,18 +748,41 @@ impl CharacterWorld {
             return Err(PhysicsWorldError::TooSmall { capacity: physics.body_capacity(), needed });
         }
         self.physics = physics;
+        self.props = props;
         self.before_edits = None;
         self.edited.clear();
         Ok(())
     }
 
-    /// Trades the world's statics for those of `zone`, its bodies staying.
-    pub(crate) fn swap_statics(&mut self, zone: &mut PhysicsWorld) {
-        if let Some(mut original) = self.before_edits.take() {
-            self.physics.swap_statics(&mut original);
+    /// Trades the world's statics and props for those of a zone, its bodies staying.
+    pub(crate) fn swap_statics(&mut self, zone: &mut PhysicsWorld, props: &mut Props) {
+        if let Some(original) = self.before_edits.take() {
+            let taken = self.physics.retake_statics(&original);
+            debug_assert!(taken.is_ok(), "{taken:?}");
+            // They lie on ground that's going, and one in a hole that's filled in would fall out of the world.
+            self.props.restart(&mut self.physics);
             self.edited.clear();
         }
         self.physics.swap_statics(zone);
+        std::mem::swap(&mut self.props, props);
+        self.props.arrive(&self.physics);
+        self.meet_props();
+    }
+
+    /// Makes every character's capsule meet props while the world has any, and say nothing of them while it has none. For
+    /// whatever adds or takes out a prop. Allocates nothing.
+    pub(crate) fn meet_props(&mut self) {
+        let props = self.has_props();
+        self.physics.regroup_bodies(|id, groups| {
+            // Capsules are numbered under the props, and hurtboxes over them.
+            if id >= RigidId(0).body() {
+                groups
+            } else if props::is_standing(groups) {
+                profile::capsule_groups(props)
+            } else {
+                profile::fallen_groups(props)
+            }
+        });
     }
 
     /// Gives a newly spawned actor its capsule, or leaves it without a controller if it can't have
@@ -752,7 +798,8 @@ impl CharacterWorld {
         let Some(profile) = profile else { return CharacterController::default() };
         let added = movement
             .or_else(|| self.profile(profile))
-            .map(|resolved| resolved.body(actor_body(id), transform.position, transform.yaw));
+            .map(|resolved| resolved.body(actor_body(id), transform.position, transform.yaw))
+            .map(|body| BodyDesc { groups: profile::capsule_groups(self.has_props()), ..body });
         if !added.is_some_and(|body| self.physics.add_body(body).is_ok()) {
             self.refused += 1;
             return CharacterController::default();
@@ -789,7 +836,8 @@ impl CharacterWorld {
     /// standing on, and a push still stops at a wall.
     pub(crate) fn fell(&mut self, id: ActorId) {
         // An actor with no capsule has nothing to take out.
-        let _ = self.physics.set_body_groups(actor_body(id), profile::fallen_groups());
+        let _ = self.physics.set_body_groups(actor_body(id), profile::fallen_groups(self.has_props()));
+        self.physics.unset_character(actor_body(id));
     }
 
     /// Takes an actor's bodies out of the world: its capsule and any hurtboxes, whose IDs nothing will
@@ -801,12 +849,18 @@ impl CharacterWorld {
 }
 
 /// A collision world a simulation can't take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PhysicsWorldError {
     #[error("actors with controllers already have bodies in the current world")]
     BodiesExist,
     #[error("the world holds {capacity} bodies, and the actor pool needs {needed}")]
     TooSmall { capacity: usize, needed: usize },
+    /// A prop goes in by [`crate::Simulation::add_prop`], which gives it its ID.
+    #[error("the world has rigid bodies of its own, or room for them")]
+    HasRigidBodies,
+    /// They'd be lost with the world they're in.
+    #[error("the current world has {0} props")]
+    PropsExist(usize),
 }
 
 /// A vector's horizontal part as a unit vector, if it has one.
@@ -847,11 +901,13 @@ type MovedCharacter = (
 /// [`crate::CombatSet::Movement`], after whatever writes [`CharacterController::drive`]: every
 /// character in ID order, on its own clock. One moved earlier in the tick is where a later one's casts
 /// find it.
+#[allow(clippy::too_many_arguments, reason = "a system's parameters read as what it touches")]
 pub(crate) fn move_characters(
     table: Res<'_, ActorTable>,
     party: Res<'_, Party>,
     library: Res<'_, MoveLibrary>,
     mut characters: ResMut<'_, CharacterWorld>,
+    world_clock: Res<'_, WorldClock>,
     zone: Option<Res<'_, SimZone>>,
     legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
     mut actors: Query<'_, '_, MovedCharacter>,
@@ -859,6 +915,7 @@ pub(crate) fn move_characters(
     let stopwatch = Stopwatch::start();
     let characters = &mut *characters;
     let water = zone.as_deref().map_or(&[][..], SimZone::water);
+    let world_time = world_clock.0.last_delta().as_secs_f32();
     for (id, entity) in table.iter().filter(|&(id, _)| !party.is_off_field(id)) {
         let Ok((controls, clock, mut runner, mut output, fighter, mut controller, mut transform)) =
             actors.get_mut(entity)
@@ -873,7 +930,9 @@ pub(crate) fn move_characters(
         let drive = std::mem::take(&mut controller.drive);
         let pressed_jump = drive.locomotion && controls.pressed().contains(Buttons::JUMP);
         // The defeated have no water: a defeat ends a swim, and the body sinks.
+        let own_time = clock.0.last_delta().as_secs_f32();
         let mut context = step::StepContext {
+            world_pace: if own_time > 0.0 { world_time / own_time } else { 1.0 },
             water: if fighter.is_some_and(Fighter::is_defeated) { &[] } else { water },
             legacy: legacy.is_some(),
             ..Default::default()
@@ -913,6 +972,15 @@ pub(crate) fn move_characters(
             output.perfect_window = None;
         }
         debug_assert!(stepped.is_ok(), "{stepped:?}");
+        if characters.has_props() {
+            // To the props it goes as fast as they see it go, and never faster than its own numbers: in slow motion it's
+            // quicker than the world, and what it kicks would fly off as the world speeds up again.
+            let seen = if world_time > 0.0 { (own_time / world_time).min(1.0) } else { 1.0 };
+            let step::PropsMet { met, wanted, left } = context.props;
+            let push = Push { wanted: wanted * seen, force: profile.push_force(), time: world_time };
+            characters.push_props(actor_body(id), &met, &push);
+            characters.tell_props(actor_body(id), left * seen);
+        }
     }
     characters.last_time = stopwatch.elapsed();
 }

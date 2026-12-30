@@ -27,7 +27,6 @@ FASTER = {
     ('lunge', 'Right'): (.23, 42, 40),
     ('lunge', 'Left'): (.2, 22, 22),
     ('stagger_light', 'Right'): (.18, 22, 24),
-    ('stagger_heavy', 'Right'): (.18, 38, 25),
     ('stagger_heavy', 'Left'): (.21, 22, 22),
     ('stagger_light_behind', 'Right'): (.18, 29, 41),
 }
@@ -36,7 +35,29 @@ FASTER = {
 # rounder there than it is drawn. The solver's own sword arm went 0.2 deep.
 ARMOUR, DEEPEST = ((.37, .355, -.6, .15),), .08
 LEFT_DEEPER = {'swipe': .13, 'overhead': .14, 'lunge': .13, 'stagger_heavy': .1, 'stagger_light_behind': .14,
-               'stagger_heavy_behind': .1, 'recover': .12}
+               'recover': .12}
+# Where a clip still takes a shoulder or an ankle past the furthest that a clip may (`figure_pose.wrenched`), by clip:
+# by how many degrees at its worst. A clip that isn't here takes none: nothing is added to this, no figure grows, and a
+# clip put right leaves it. `swipe`, `overhead` and `lunge` are attacks. Their blade stays on its path while they are
+# mended: the path is the moves document's, and a recorded fight reads it.
+WRENCHED = {
+    'advance': {('Right', 'ankle'): 10.8, ('Left', 'ankle'): 10.3},
+    'charge': {('Right', 'ankle'): 50.6, ('Left', 'ankle'): 52.6},
+    'retreat': {('Right', 'ankle'): 26.7, ('Left', 'ankle'): 13.4},
+    'circle_left': {('Right', 'ankle'): 36.4},
+    'circle_right': {('Right', 'ankle'): 22.7, ('Left', 'ankle'): 16.1},
+    'swipe': {('Left', 'shoulder'): 74.1, ('Right', 'ankle'): 24.7},
+    'overhead': {('Left', 'shoulder'): 25.3, ('Right', 'ankle'): 30.4, ('Left', 'ankle'): 3.8},
+    'lunge': {('Right', 'shoulder'): 53.7, ('Left', 'shoulder'): 13.5,
+              ('Right', 'ankle'): 36.7, ('Left', 'ankle'): 31.3},
+    'stagger_light': {('Right', 'ankle'): 32.2},
+    'stagger_light_behind': {('Right', 'shoulder'): 69.0, ('Left', 'shoulder'): 35.2, ('Right', 'ankle'): 29.1},
+    'death': {('Right', 'shoulder'): 36.5, ('Right', 'ankle'): 1.9, ('Left', 'ankle'): 56.7},
+}
+# The clips that follow each other: the first one's last pose is the second one's first.
+JOINS = (('knockdown', 'recover'), ('recover', 'guard'), ('guard', 'guard'), ('guard', 'stagger_heavy'),
+         ('guard', 'stagger_heavy_behind'), ('stagger_heavy', 'guard'), ('stagger_heavy_behind', 'guard'),
+         ('stagger_light', 'guard'), ('stagger_light_behind', 'guard'))
 
 
 def poses_of(name):
@@ -130,6 +151,24 @@ class WarriorTests(unittest.TestCase):
                 self.assertLess(deep[worst], most, f'{name} tick {worst}, {side}')
                 if most != DEEPEST:
                     self.assertGreater(deep[worst], most - .01, f'{name}, {side}')
+
+    def test_no_shoulder_or_ankle_goes_past_what_a_clip_may_but_the_listed(self):
+        import warrior
+        from test_figure_pose import wrenched_as_listed
+        self.assertLessEqual(set(WRENCHED), set(warrior.CLIPS))
+        folder = Path(warrior.__file__).resolve().parents[2] / 'content/combat/enemy'
+        self.assertEqual({path.name.removesuffix('.keypose.ron') for path in folder.glob('*.keypose.ron')},
+                         set(warrior.CLIPS))
+        for name in warrior.CLIPS:
+            wrenched_as_listed(self, name, poses_of(name), WRENCHED.get(name, {}))
+
+    def test_a_clip_starts_where_the_one_before_it_ends(self):
+        from test_figure_pose import parted
+        poses = {name: poses_of(name) for name in {name for pair in JOINS for name in pair}}
+        for before, after in JOINS:
+            place, turned = parted(poses[before][-1], poses[after][0])
+            self.assertLess(place, .001, f'{before} to {after}')
+            self.assertLess(turned, .2, f'{before} to {after}')
 
     def test_the_sword_stays_put_however_the_hand_holds_it(self):
         import warrior

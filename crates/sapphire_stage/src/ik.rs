@@ -1,17 +1,20 @@
 //! IK in the sandbox (`--ik on`, M2 N4): the seam between `sapphire_anim`'s solvers, which take the
-//! ground as plain data, and whoever knows the ground, here `sapphire_physics`.
+//! ground as plain data, and the scene's [`Ground`], which knows it.
 //!
 //! - **[`IkDriver`]** is what a [`ClipPlayer`](crate::bodies::ClipPlayer) or a
 //!   [`GraphDriver`](crate::bodies::GraphDriver) keeps beside its pose: a character's
-//!   [`CharacterIk`], the world it casts for ground in, and its [`IkControls`], the plain inputs a graph
-//!   or a game drives: how grounded the feet are, what to look at and how hard, what the hands hold.
+//!   [`CharacterIk`] and its [`IkControls`], the plain inputs a graph or a game drives: how grounded the
+//!   feet are, what to look at and how hard, what the hands hold.
 //! - **Casts run in the character's job,** after sampling, which is the only place a foot's place is
-//!   known. `PhysicsWorld` is `Sync` and its queries take `&self`, so jobs can share one; a test below
-//!   holds that.
+//!   known. A frame's jobs share the one ground; a test below holds that they can.
+//! - **No ground of its own.** Each solve is given the frame's. The driver keeps which scenery it last
+//!   stood on, and its feet start over on another, so nobody has to tell it of a zone trip or an edit of the
+//!   terrain. It keeps how it was where the feet's rays went too, so a held pose is solved again when a prop comes
+//!   under a foot or leaves it.
 //! - **Its own key.** A position that repeats skips a pose's evaluation, at no cost. IK adds what else
 //!   can move a pose ([`IkDriver::wants_evaluation`]). Under a clock that ran, that's a control or the
-//!   character's place changing, or a solve still settling, so a target moving under a held position
-//!   is followed. Under a frozen clock it's only what takes effect with no time passing, a grip: a
+//!   character's place changing, a prop under its feet, or a solve still settling, so a target moving under a held
+//!   position is followed. Under a frozen clock it's only what takes effect with no time passing, a grip: a
 //!   look's rate limit and the feet's easing run on the owner's clock, so they can't move, and however
 //!   a target moves a frozen character costs nothing and holds its bytes (`IkInput::frozen_key`).
 //!   A graph has its own key, which covers all of that but a grip, since nothing's solved until it
@@ -21,16 +24,16 @@
 //!   match, in the look-dev square, with the character standing where the controller's capsule would
 //!   ([`IkGround::stand`]), so a slope's round-foot gap is there to close.
 
-use std::sync::Arc;
+use std::cell::Cell;
 
 use sapphire_anim::{
-    BodyTuning, CharacterIk, CharacterMotion, CharacterPose, FeetInput, FootContact, FootProbe, GroundHit,
-    HeldFace, HeldWeapon, IkInput, IkRig, LookInput, SpringFloor,
+    BodyTuning, CharacterIk, CharacterMotion, CharacterPose, FeetInput, FootContact, FootProbe, FootSettings,
+    GroundHit, HeldFace, HeldWeapon, IkInput, IkRig, LookInput, SpringFloor,
 };
+use sapphire_gameplay::body::HandsAim;
+use sapphire_ground::{Ground, Purpose, RayTally, Seen, Touch};
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
-use sapphire_physics::{
-    Group, PhysicsWorld, Pose, QueryFilter, RayTally, Shape, StaticCollider, StaticShape,
-};
+use sapphire_physics::{Group, PhysicsWorld, Pose, QueryFilter, Shape, StaticCollider, StaticShape};
 use sapphire_time::TICK_HZ;
 
 /// The controller's capsule (`sapphire_gameplay`'s `ControllerProfile`), which a character stands on.
@@ -224,7 +227,10 @@ impl Default for IkControls {
 #[derive(Clone)]
 pub struct IkDriver {
     ik: CharacterIk,
-    ground: Arc<PhysicsWorld>,
+    /// Which scenery it last solved on ([`Ground::scenery_revision`]): `None` before the first.
+    stood_on: Option<u64>,
+    /// How it was round the feet's rays on the last solve: `None` if they cast none.
+    felt: Option<Seen>,
     controls: IkControls,
     foot_contact: FootContact,
     /// How much of the feet shows on the ground, which a graph takes back in the air.
@@ -264,21 +270,16 @@ impl IkDriver {
         self.set_controls(IkControls { look_target, ..self.controls() });
     }
 
-    /// IK for a character with `rig`'s bones, on `ground`, solving by `body`'s numbers, the table a
-    /// simulation's bodies run on, and showing as much of it as `motion` says.
-    pub fn new(
-        rig: IkRig,
-        ground: Arc<PhysicsWorld>,
-        controls: IkControls,
-        motion: &CharacterMotion,
-        body: &BodyTuning,
-    ) -> Self {
+    /// IK for a character with `rig`'s bones, solving by `body`'s numbers, the table a simulation's bodies
+    /// run on, and showing as much of it as `motion` says.
+    pub fn new(rig: IkRig, controls: IkControls, motion: &CharacterMotion, body: &BodyTuning) -> Self {
         let mut ik = CharacterIk::new(rig, body.feet, body.look);
         // What only the screen's pose takes (M6 A7b): a start's stepping shoe clears the floor first.
         ik.set_launch_lifts_first(true);
         Self {
             ik,
-            ground,
+            stood_on: None,
+            felt: None,
             controls,
             foot_contact: FootContact::default(),
             feet_weight: motion.feet_weight,
@@ -307,16 +308,15 @@ impl IkDriver {
     }
 
     /// Holds its hands and feet on the face it climbs, `face` (either of a corner's two faces while one carries it,
-    /// M6 A18), or lets them go with `None` (M6 A16b): one ray a limb a solve, cast through [`PhysicsWorld::cast_ray_tallied`], so the
-    /// simulation's per-step tally never sees them. They come and go over their own fade, on its clock.
+    /// M6 A18), or lets them go with `None` (M6 A16b): one ray a limb a solve ([`Self::limb_rays`]). They come and go
+    /// over their own fade, on its clock.
     pub fn set_climb_face(&mut self, face: Option<HeldFace>) {
         self.face = face;
     }
 
     /// Puts its wrists on what a traversal move holds (M6 A18): a mantle's ledge's edge or a grapple's anchor,
     /// wherever the move's warp took it, at [`HandsAim::points`]. `None` lets them go. They come and go over their
-    /// own eases, on its clock; a mantle's casts one ray a solve for its face, through
-    /// [`PhysicsWorld::cast_ray_tallied`], so the simulation's per-step tally never sees it.
+    /// own eases, on its clock; a mantle's casts one ray a solve for its face.
     pub fn set_hands_on(&mut self, aim: Option<HandsAim>) {
         self.hands_on = aim;
     }
@@ -346,19 +346,6 @@ impl IkDriver {
         self.feet_weight
     }
 
-    /// Casts in `ground` from now on: a character gone to another zone.
-    pub fn set_ground(&mut self, ground: Arc<PhysicsWorld>) {
-        if !Arc::ptr_eq(&self.ground, &ground) {
-            self.ground = ground;
-            self.reset();
-        }
-    }
-
-    /// The world it casts in.
-    pub fn ground(&self) -> &Arc<PhysicsWorld> {
-        &self.ground
-    }
-
     /// The inputs it runs on.
     pub(crate) fn controls(&self) -> IkControls {
         self.controls
@@ -375,16 +362,30 @@ impl IkDriver {
         self.solved = None;
     }
 
+    /// It stands on `ground` this frame. On other scenery than it last did, its feet start over: what they
+    /// held to isn't there. Asked before anything of the feet is read ([`Self::turn_support`]).
+    pub(crate) fn stand_on(&mut self, ground: &Ground) {
+        let revision = ground.scenery_revision();
+        if self.stood_on.replace(revision).is_some_and(|last| last != revision) {
+            self.reset();
+        }
+    }
+
     /// Whether anything it answers for wants the pose evaluated again, its clock now at `ticks` and the
-    /// character at `transform`. See the [module docs](self). Only a clip asks, whose IK is told of its controls
-    /// and its body's numbers; a face, a hold and a rest are told to a graph's, which has its own key.
-    pub(crate) fn wants_evaluation(&mut self, ticks: f64, transform: Mat4) -> bool {
+    /// character at `transform` on `ground`. See the [module docs](self). Only a clip asks, whose IK is told of its
+    /// controls and its body's numbers; a face, a hold and a rest are told to a graph's, which has its own key.
+    pub(crate) fn wants_evaluation(&mut self, ticks: f64, transform: Mat4, ground: &Ground) -> bool {
         self.take_time(ticks);
+        self.stand_on(ground);
         let Some((controls, place)) = self.solved else { return true };
         if self.dt == 0.0 {
             return controls.weapon != self.controls.weapon;
         }
-        controls != self.controls || place != transform || self.edited || !self.ik.is_settled()
+        controls != self.controls
+            || place != transform
+            || self.edited
+            || !self.ik.is_settled()
+            || self.felt.is_some_and(|seen| ground.moved_since(&seen))
     }
 
     /// Its clock is now at `ticks`: the next solve takes the time since it was last told.
@@ -393,10 +394,10 @@ impl IkDriver {
         self.dt = last.map_or(0.0, |last| ((ticks - last).max(0.0) / f64::from(TICK_HZ)) as f32);
     }
 
-    /// Solves `pose`, just sampled, for a character at `transform`. [`CharacterPose::finish`] comes
-    /// after. Allocates nothing.
-    pub(crate) fn solve(&mut self, pose: &mut CharacterPose, transform: Mat4) {
-        self.solve_with_contact(pose, transform, None, 1.0);
+    /// Solves `pose`, just sampled, for a character at `transform` on `ground`. [`CharacterPose::finish`]
+    /// comes after. Allocates nothing.
+    pub(crate) fn solve(&mut self, pose: &mut CharacterPose, transform: Mat4, ground: &Ground) {
+        self.solve_with_contact(pose, transform, ground, None, 1.0);
     }
 
     pub(crate) fn set_launch_speed_before(&mut self, speed: f32) {
@@ -425,13 +426,15 @@ impl IkDriver {
         &mut self,
         pose: &mut CharacterPose,
         transform: Mat4,
+        ground: &Ground,
         contact: Option<FootContact>,
         head_look_weight: f32,
     ) {
         let world_from_model = Affine3A::from_mat4(transform);
-        let ground = &self.ground;
         let shown = if self.resting { 0.0 } else { 1.0 };
         let dt = self.dt;
+        // The box round the feet's rays.
+        let felt = Cell::new(None);
         self.ik.solve_on_ground(
             pose,
             IkInput {
@@ -443,21 +446,24 @@ impl IkDriver {
             },
             contact.unwrap_or(self.foot_contact),
             head_look_weight,
-            |at, settings| ground_under(ground, at, settings),
+            |at, settings| {
+                let ends = (at - Vec3::Y * settings.reach_down, at + Vec3::Y * settings.reach_up);
+                let (low, high) = felt.get().unwrap_or(ends);
+                felt.set(Some((ends.0.min(low), ends.1.max(high))));
+                ground_under(ground, at, settings)
+            },
         );
+        self.felt = felt.get().map(|(low, high)| ground.look(Purpose::Foot, low, high));
         // Hands and feet on a face it climbs (M6 A16b), after the feet, which a climb has let go.
         let mut tally = RayTally::default();
         let face = self.face.filter(|_| !self.resting);
         self.ik.solve_on_face(pose, &world_from_model, face, dt, |probe| {
-            let hit =
-                ground.cast_ray_tallied(probe.from, probe.direction, probe.reach, &SCENERY, &mut tally)?;
-            (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })
+            surface(ground.ray(Purpose::Hold, probe.from, probe.direction, probe.reach, &mut tally)?)
         });
         // Hands on what a traversal move holds (M6 A18), after the face, which no such move climbs.
         let hands_on = self.hands_on.filter(|_| !self.resting).map(|aim| {
             aim.points(|from, direction, reach| {
-                let hit = ground.cast_ray_tallied(from, direction, reach, &SCENERY, &mut tally)?;
-                (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })
+                surface(ground.ray(Purpose::Hold, from, direction, reach, &mut tally)?)
             })
         });
         self.limb_rays = tally.rays;
@@ -469,19 +475,23 @@ impl IkDriver {
     }
 
     /// The floor a character standing at `transform` lays its hair and cloth on (M5 C2), in its model's
-    /// space: the ground the feet's own probes find, by their reach and their limit on steepness, under
+    /// space: of `ground`, what the feet's own probes find, by their reach and their limit on steepness, under
     /// whichever foot stands lower, so at a stair's edge it's the step below and nothing hangs in the air
     /// over it. A foot's plane is its ankle's, or its ball's where the ankle finds none. `None` where
     /// neither foot finds ground, as the feet then let go of it: no floor, and the springs run as before.
     /// Allocates nothing.
-    pub(crate) fn spring_floor(&self, pose: &mut CharacterPose, transform: Mat4) -> Option<SpringFloor> {
+    pub(crate) fn spring_floor(
+        &self,
+        pose: &mut CharacterPose,
+        transform: Mat4,
+        ground: &Ground,
+    ) -> Option<SpringFloor> {
         let world_from_model = Affine3A::from_mat4(transform);
         let probes = self.ik.foot_probes(pose, &world_from_model)?;
         let settings = self.ik.feet()?.settings();
-        let ground = |at: Vec3| {
-            ground_under(&self.ground, at, settings).filter(|hit| hit.normal.y >= settings.min_normal_y)
-        };
-        let under = |probe: FootProbe| ground(probe.ankle).or_else(|| probe.ball.and_then(ground));
+        let floor =
+            |at: Vec3| ground_under(ground, at, settings).filter(|hit| hit.normal.y >= settings.min_normal_y);
+        let under = |probe: FootProbe| floor(probe.ankle).or_else(|| probe.ball.and_then(floor));
         let [left, right] = probes;
         let middle = (left.ankle + right.ankle) * 0.5;
         // How high a plane stands under the feet's middle.
@@ -506,15 +516,22 @@ impl IkDriver {
     }
 }
 
-/// What a limb's ray on a face can meet: the world's scenery, never a character.
-const SCENERY: QueryFilter = QueryFilter::new(Group::World.mask());
+/// What a foot's probe finds, from a little above it to a little below, as the simulation's own probe does
+/// ([`sapphire_gameplay::body::ground_under`]).
+fn ground_under(ground: &Ground, at: Vec3, settings: &FootSettings) -> Option<GroundHit> {
+    let (from, reach) = (at + Vec3::Y * settings.reach_up, settings.reach_up + settings.reach_down);
+    surface(ground.ray(Purpose::Foot, from, Vec3::NEG_Y, reach, &mut RayTally::default())?)
+}
 
-/// What a foot's probe finds: the world's scenery, from a little above it to a little below. Something
-/// the probe starts inside isn't ground under a foot, so a foot in a wall lets go of the ground.
-use sapphire_gameplay::body::{HandsAim, ground_under};
+/// What a limb rests on. Something its ray starts inside isn't that, so a foot in a wall lets go of the ground.
+fn surface(touch: Touch) -> Option<GroundHit> {
+    (!touch.starts_inside).then_some(GroundHit { point: touch.point, normal: touch.normal })
+}
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use sapphire_anim::{
         AnimGraph, Clip, GraphBinding, GraphInput, GraphPlayer, Joint, JointTransform, Skeleton, Target,
     };
@@ -575,8 +592,8 @@ mod tests {
         IkRig::new(pose, &bones, Vec3::ZERO, None, 0.0)
     }
 
-    fn world_from(colliders: Vec<StaticCollider>) -> Arc<PhysicsWorld> {
-        Arc::new(PhysicsWorld::new(colliders, 0).expect("valid colliders"))
+    fn world_from(colliders: Vec<StaticCollider>) -> PhysicsWorld {
+        PhysicsWorld::new(colliders, 0).expect("valid colliders")
     }
 
     fn block(id: u32, half: Vec3, middle: Vec3, turn: Quat) -> StaticCollider {
@@ -593,19 +610,15 @@ mod tests {
     }
 
     /// Solves `pose` on `world` for a character at `transform`, long enough for everything to settle.
-    fn stand(world: &Arc<PhysicsWorld>, transform: Mat4) -> (CharacterPose, IkDriver) {
+    fn stand(world: &PhysicsWorld, transform: Mat4) -> (CharacterPose, IkDriver) {
+        let ground = Ground::on(world);
         let (mut pose, rig) = character();
-        let mut driver = IkDriver::new(
-            rig,
-            world.clone(),
-            IkControls::default(),
-            CharacterMotion::shipped(),
-            BodyTuning::shipped(),
-        );
+        let mut driver =
+            IkDriver::new(rig, IkControls::default(), CharacterMotion::shipped(), BodyTuning::shipped());
         for tick in 0..120 {
             pose.reset();
-            assert!(driver.wants_evaluation(f64::from(tick), transform) || driver.ik.is_settled());
-            driver.solve(&mut pose, transform);
+            assert!(driver.wants_evaluation(f64::from(tick), transform, &ground) || driver.ik.is_settled());
+            driver.solve(&mut pose, transform, &ground);
             pose.finish();
         }
         (pose, driver)
@@ -636,7 +649,7 @@ mod tests {
     #[test]
     fn a_capsule_on_a_slope_and_feet_on_the_slope() {
         let ground = IkGround::Slope;
-        let world = Arc::new(ground.world());
+        let world = ground.world();
         let root = IkGround::stand(&world, 0.0, 0.0);
         let hover = CAPSULE_RADIUS * (1.0 / SLOPE_DEGREES.to_radians().cos() - 1.0);
         let over = root - SLOPE_RISE;
@@ -654,9 +667,8 @@ mod tests {
         assert!(sole_gaps(&plain, &world, transform).iter().any(|gap| gap.abs() > 0.03));
     }
 
-    /// A character playing a graph, on `world`, in the rest pose of a clip with nothing in it.
+    /// A character playing a graph, in the rest pose of a clip with nothing in it.
     fn on_a_graph(
-        world: &Arc<PhysicsWorld>,
         skeleton: &sapphire_anim::ArchivedSkeleton,
         table: &ClipTable<'_>,
         id: AssetId,
@@ -679,7 +691,6 @@ mod tests {
         let player = GraphPlayer::new(Arc::new(binding), pose, 1);
         GraphDriver::new(player, joints).with_ik(IkDriver::new(
             rig,
-            world.clone(),
             IkControls::default(),
             CharacterMotion::shipped(),
             BodyTuning::shipped(),
@@ -707,18 +718,19 @@ mod tests {
         let id = AssetId::from_bytes([8; 16]);
         let table =
             ClipTable::new(0, [(id, Some(Clip::read(&clip_bytes).expect("a valid clip")))].into_iter());
-        let mut driver = on_a_graph(&world, skeleton, &table, id);
+        let ground = Ground::on(&world);
+        let mut driver = on_a_graph(skeleton, &table, id);
         let place = Mat4::IDENTITY;
         let frame = |ticks: f64| GraphInput { ticks, ..GraphInput::default() };
 
         for tick in 0..120 {
-            assert!(driver.pose_frame(&frame(f64::from(tick)), &table, place));
+            assert!(driver.pose_frame(&frame(f64::from(tick)), &table, place, &ground));
         }
         let gaps = sole_gaps(driver.pose_to_fit(), &world, place);
         assert!(gaps.iter().all(|gap| gap.abs() < 3e-3), "on the curb and the floor: {gaps:?}");
         // A second run's solve on the same clip lands where the first did: nothing compounds.
         let settled = driver.pose_to_fit().locals().to_vec();
-        assert!(driver.pose_frame(&frame(120.0), &table, place));
+        assert!(driver.pose_frame(&frame(120.0), &table, place, &ground));
         assert_eq!(driver.pose_to_fit().locals(), settled);
 
         // Frozen, with everything that could tempt it moved.
@@ -733,11 +745,11 @@ mod tests {
             }),
             ..ik.controls()
         });
-        assert!(!driver.pose_frame(&frame(120.0), &table, place));
+        assert!(!driver.pose_frame(&frame(120.0), &table, place, &ground));
         assert_eq!(driver.pose_to_fit().locals(), settled);
 
         // With the thaw, the look takes it up.
-        assert!(driver.pose_frame(&frame(150.0), &table, place));
+        assert!(driver.pose_frame(&frame(150.0), &table, place, &ground));
         assert_ne!(driver.pose_to_fit().locals(), settled);
     }
 
@@ -760,11 +772,17 @@ mod tests {
         let id = AssetId::from_bytes([8; 16]);
         let table =
             ClipTable::new(0, [(id, Some(Clip::read(&clip_bytes).expect("a valid clip")))].into_iter());
-        let mut driver = on_a_graph(&world, skeleton, &table, id);
+        let ground = Ground::on(&world);
+        let mut driver = on_a_graph(skeleton, &table, id);
         let place = Mat4::IDENTITY;
         let foot = |driver: &GraphDriver| driver.pose_to_fit().model()[FEET[0]].translation.y;
         for tick in 0..120 {
-            driver.pose_frame(&GraphInput { ticks: f64::from(tick), ..GraphInput::default() }, &table, place);
+            driver.pose_frame(
+                &GraphInput { ticks: f64::from(tick), ..GraphInput::default() },
+                &table,
+                place,
+                &ground,
+            );
         }
         let standing = foot(&driver);
         assert!(
@@ -778,17 +796,22 @@ mod tests {
             ..GraphInput::default()
         };
         for tick in 120..240 {
-            driver.pose_frame(&airborne(f64::from(tick)), &table, place);
+            driver.pose_frame(&airborne(f64::from(tick)), &table, place, &ground);
         }
         assert!((foot(&driver) - 0.1).abs() < 1e-3, "as animated: {}", foot(&driver));
 
         for tick in 240..360 {
-            driver.pose_frame(&GraphInput { ticks: f64::from(tick), ..GraphInput::default() }, &table, place);
+            driver.pose_frame(
+                &GraphInput { ticks: f64::from(tick), ..GraphInput::default() },
+                &table,
+                place,
+                &ground,
+            );
         }
         assert!((foot(&driver) - 0.3).abs() < 3e-3);
         let teleports = driver.graph_player().teleports();
         let cut = GraphInput { ticks: 360.0, cut: true, ..GraphInput::default() };
-        assert!(driver.pose_frame(&cut, &table, place));
+        assert!(driver.pose_frame(&cut, &table, place, &ground));
         assert_eq!(driver.graph_player().teleports(), teleports + 1);
         assert_eq!(driver.springs_saw(), teleports + 1);
     }
@@ -818,12 +841,13 @@ mod tests {
         let id = AssetId::from_bytes([8; 16]);
         let table =
             ClipTable::new(0, [(id, Some(Clip::read(&clip_bytes).expect("a valid clip")))].into_iter());
-        let mut driver = on_a_graph(&world, skeleton, &table, id);
+        let ground = Ground::on(&world);
+        let mut driver = on_a_graph(skeleton, &table, id);
         let place = Mat4::IDENTITY;
         let frame = |ticks: u32| GraphInput { ticks: f64::from(ticks), ..GraphInput::default() };
         let foot = |driver: &GraphDriver| driver.pose_to_fit().model()[FEET[0]].translation.y;
         for tick in 0..120 {
-            driver.pose_frame(&frame(tick), &table, place);
+            driver.pose_frame(&frame(tick), &table, place, &ground);
         }
         let on_the_curb = foot(&driver);
         assert!(on_the_curb > 0.2, "up the curb: {on_the_curb}");
@@ -832,7 +856,7 @@ mod tests {
         let mut last = on_the_curb;
         let mut largest = 0.0_f32;
         for tick in 120..240 {
-            driver.pose_frame(&frame(tick), &table, place);
+            driver.pose_frame(&frame(tick), &table, place, &ground);
             largest = largest.max((foot(&driver) - last).abs());
             last = foot(&driver);
         }
@@ -842,7 +866,7 @@ mod tests {
         driver.ik_mut().expect("it has IK").set_resting(false);
         largest = 0.0;
         for tick in 240..360 {
-            driver.pose_frame(&frame(tick), &table, place);
+            driver.pose_frame(&frame(tick), &table, place, &ground);
             largest = largest.max((foot(&driver) - last).abs());
             last = foot(&driver);
         }
@@ -899,21 +923,17 @@ mod tests {
     fn feet_stay_smooth_walking_onto_a_step() {
         let curb = block(1, Vec3::new(2.0, 0.08, 2.0), Vec3::new(0.0, 0.08, 2.5), Quat::IDENTITY);
         let world = world_from(vec![floor(), curb]);
+        let ground = Ground::on(&world);
         let (mut pose, rig) = character();
-        let mut driver = IkDriver::new(
-            rig,
-            world.clone(),
-            IkControls::default(),
-            CharacterMotion::shipped(),
-            BodyTuning::shipped(),
-        );
+        let mut driver =
+            IkDriver::new(rig, IkControls::default(), CharacterMotion::shipped(), BodyTuning::shipped());
         let mut last = None;
         for tick in 0..240 {
             let z = tick as f32 * (2.0 / 60.0);
             let transform = Mat4::from_translation(Vec3::new(0.0, 0.0, z));
             pose.reset();
-            driver.wants_evaluation(f64::from(tick), transform);
-            driver.solve(&mut pose, transform);
+            driver.wants_evaluation(f64::from(tick), transform, &ground);
+            driver.solve(&mut pose, transform, &ground);
             pose.finish();
             let at = transform.transform_point3(Vec3::from(pose.model()[4].translation)).y;
             if let Some(last) = last {
@@ -928,57 +948,57 @@ mod tests {
     /// Nothing a target does moves a frozen character, so nothing is asked for; a grip is.
     #[test]
     fn its_own_key_under_a_clock_that_stands_and_one_that_runs() {
-        let world = Arc::new(IkGround::Flat.world());
+        let ground = Ground::on(&IkGround::Flat.world());
         let (mut pose, rig) = character();
         let target = Vec3::new(1.0, 1.5, 2.0);
         let controls = IkControls { look_target: Some(target), ..IkControls::default() };
-        let mut driver =
-            IkDriver::new(rig, world, controls, CharacterMotion::shipped(), BodyTuning::shipped());
+        let mut driver = IkDriver::new(rig, controls, CharacterMotion::shipped(), BodyTuning::shipped());
         let place = Mat4::IDENTITY;
-        assert!(driver.wants_evaluation(0.0, place), "its first");
+        assert!(driver.wants_evaluation(0.0, place, &ground), "its first");
         for tick in 1..240 {
-            driver.wants_evaluation(f64::from(tick), place);
+            driver.wants_evaluation(f64::from(tick), place, &ground);
             pose.reset();
-            driver.solve(&mut pose, place);
+            driver.solve(&mut pose, place, &ground);
             pose.finish();
         }
         // Running, settled, with nothing new: no need.
         assert!(driver.ik.is_settled());
-        assert!(!driver.wants_evaluation(240.0, place));
+        assert!(!driver.wants_evaluation(240.0, place, &ground));
         // Frozen: the target moves, and nothing wants to run, however far.
         for step in 0..4 {
             let moved = target + Vec3::X * (step + 1) as f32;
             driver.set_controls(IkControls { look_target: Some(moved), ..controls });
-            assert!(!driver.wants_evaluation(240.0, place), "frozen, step {step}");
+            assert!(!driver.wants_evaluation(240.0, place, &ground), "frozen, step {step}");
         }
         // The clock moving on with a target moved under a held position: it follows.
-        assert!(driver.wants_evaluation(241.0, place));
+        assert!(driver.wants_evaluation(241.0, place, &ground));
         pose.reset();
-        driver.solve(&mut pose, place);
+        driver.solve(&mut pose, place, &ground);
         // The character carried somewhere else, likewise.
         driver.set_controls(controls);
         for tick in 242..500 {
-            driver.wants_evaluation(f64::from(tick), place);
+            driver.wants_evaluation(f64::from(tick), place, &ground);
             pose.reset();
-            driver.solve(&mut pose, place);
+            driver.solve(&mut pose, place, &ground);
         }
-        assert!(!driver.wants_evaluation(500.0, place));
-        assert!(driver.wants_evaluation(501.0, Mat4::from_translation(Vec3::X)));
+        assert!(!driver.wants_evaluation(500.0, place, &ground));
+        assert!(driver.wants_evaluation(501.0, Mat4::from_translation(Vec3::X), &ground));
     }
 
     /// An edit of the body's document shows on a character whose clip holds one position, once its clock runs:
     /// it settles where one built on the edited document stands.
     #[test]
     fn an_edited_body_solves_again_under_a_held_position() {
-        let world = Arc::new(IkGround::Step.world());
+        let world = IkGround::Step.world();
+        let ground = Ground::on(&world);
         let place = Mat4::from_translation(Vec3::Y * IkGround::stand(&world, 0.0, 0.0));
         let mut edited = *BodyTuning::shipped();
         edited.feet.max_drop = 0.02;
         let settle = |pose: &mut CharacterPose, driver: &mut IkDriver, from: u32| {
             for tick in from..from + 240 {
-                if driver.wants_evaluation(f64::from(tick), place) {
+                if driver.wants_evaluation(f64::from(tick), place, &ground) {
                     pose.reset();
-                    driver.solve(pose, place);
+                    driver.solve(pose, place, &ground);
                     pose.finish();
                 }
             }
@@ -987,28 +1007,100 @@ mod tests {
         let built = |body: &BodyTuning| {
             let (pose, rig) = character();
             let controls = IkControls::default();
-            (pose, IkDriver::new(rig, world.clone(), controls, CharacterMotion::shipped(), body))
+            (pose, IkDriver::new(rig, controls, CharacterMotion::shipped(), body))
         };
         let (mut pose, mut driver) = built(BodyTuning::shipped());
         settle(&mut pose, &mut driver, 0);
         let before = pose.model()[0].translation.y;
         driver.set_body(&edited);
-        assert!(!driver.wants_evaluation(239.0, place), "a frozen character holds its bytes");
+        assert!(!driver.wants_evaluation(239.0, place, &ground), "a frozen character holds its bytes");
         settle(&mut pose, &mut driver, 240);
         let (mut fresh, mut reference) = built(&edited);
         settle(&mut fresh, &mut reference, 0);
         let (hips, wanted) = (pose.model()[0].translation.y, fresh.model()[0].translation.y);
         assert!((before - wanted).abs() > 0.01, "the edit shows: {before} against {wanted}");
         assert!((hips - wanted).abs() < 1e-3, "the hips stand at {hips}, not {wanted}");
-        assert!(!driver.wants_evaluation(480.0, place), "and it solves no more");
+        assert!(!driver.wants_evaluation(480.0, place, &ground), "and it solves no more");
+    }
+
+    /// Feet on other scenery start over there by themselves, as a character put down on it would stand, and
+    /// the same scenery again changes nothing.
+    #[test]
+    fn feet_start_over_on_other_scenery() {
+        let (low, high) = (world_from(vec![floor()]), Ground::on(&IkGround::Step.world()));
+        let (mut pose, mut driver) = stand(&low, Mat4::IDENTITY);
+        let mut there = Ground::on(&low);
+        driver.stand_on(&there);
+        let mut fresh = driver.clone();
+        fresh.reset();
+        let mut solve = |driver: &mut IkDriver, ground: &Ground| {
+            pose.reset();
+            driver.wants_evaluation(121.0, Mat4::IDENTITY, ground);
+            driver.solve(&mut pose, Mat4::IDENTITY, ground);
+            pose.locals().to_vec()
+        };
+        assert_eq!(solve(&mut driver.clone(), &high), solve(&mut fresh, &high), "as if put down there");
+        solve(&mut driver, &there);
+        assert!(!driver.wants_evaluation(121.0, Mat4::IDENTITY, &there), "it stands where it stood");
+        there.stand_on(&IkGround::Step.world());
+        assert!(driver.wants_evaluation(121.0, Mat4::IDENTITY, &there), "the ground changed under it");
+    }
+
+    /// A character that holds still is solved again when a prop comes under a foot or leaves it, and for no prop else.
+    #[test]
+    fn a_prop_under_a_foot_solves_a_held_pose_again() {
+        use sapphire_ground::{GroundProp, PropNumber, Weight};
+        let mut ground = Ground::on(&world_from(vec![floor()]));
+        let (mut pose, rig) = character();
+        let (controls, motion, body) =
+            (IkControls::default(), CharacterMotion::shipped(), BodyTuning::shipped());
+        let mut driver = IkDriver::new(rig, controls, motion, body);
+        let board = |x| GroundProp {
+            number: PropNumber(1),
+            shape: Shape::Box { half_extents: Vec3::new(0.5, 0.05, 0.5) },
+            pose: Pose::at(Vec3::new(x, 0.05, 0.0)),
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            weight: Weight::Heavy,
+        };
+        let put = |ground: &mut Ground, x| {
+            ground.place_props(|props| props.put(&board(x)).expect("there's room"));
+        };
+        let mut ticks = 0.0;
+        // Solves while it asks for it, and says how often that was and how high the left ankle came to be.
+        let mut settle = |ground: &Ground| {
+            let mut solves = 0;
+            while driver.wants_evaluation(ticks, Mat4::IDENTITY, ground) {
+                pose.reset();
+                driver.solve(&mut pose, Mat4::IDENTITY, ground);
+                pose.finish();
+                (ticks, solves) = (ticks + 1.0, solves + 1);
+                assert!(solves < 600, "it never settled");
+            }
+            ticks += 1.0;
+            (solves, pose.model()[FEET[0]].translation.y)
+        };
+        put(&mut ground, 5.0);
+        let (_, low) = settle(&ground);
+        put(&mut ground, 4.0);
+        assert_eq!(settle(&ground), (0, low), "over there it's nobody's");
+        put(&mut ground, 0.55);
+        let (solves, high) = settle(&ground);
+        assert!(
+            solves > 1 && (high - low - 0.1).abs() < 5e-3,
+            "the left foot's on the board: {high} from {low}"
+        );
+        put(&mut ground, 5.0);
+        let (solves, back) = settle(&ground);
+        assert!(solves > 1 && (back - low).abs() < 1e-3, "and off it: {back} from {low}");
     }
 
     /// Casting from `evaluate_all`'s jobs needs this; a test rather than a comment, since a `Cell` in a
-    /// world would lose it silently everywhere but here.
+    /// ground would lose it silently everywhere but here.
     #[test]
-    fn jobs_can_share_a_physics_world() {
+    fn jobs_can_share_a_ground() {
         fn sync_and_send<T: Sync + Send>() {}
-        sync_and_send::<PhysicsWorld>();
+        sync_and_send::<Ground>();
         sync_and_send::<IkDriver>();
     }
 

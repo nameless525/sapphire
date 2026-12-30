@@ -44,7 +44,7 @@ use sapphire_gameplay::{
 use sapphire_math::{Vec3, det};
 use sapphire_moves::HurtboxState;
 use sapphire_physics::{
-    BodyId, Group, GroupMask, PhysicsWorld, Pose, Shape as BodyShape, StaticGeometryView,
+    BodyId, Group, GroupMask, PhysicsWorld, Pose, Shape as BodyShape, StaticGeometryView, StaticView,
 };
 
 /// A character's capsule, in metres, where it has no body in the world: `ControllerProfile`'s default.
@@ -195,7 +195,7 @@ pub(crate) fn draw(
     if views.colliders {
         // Terrain is drawn round the first fighter on the field, the player in every fight the stage plays.
         let near = sim.actors().find(|actor| !actor.off_field).map_or(Vec3::ZERO, |actor| actor.position);
-        statics(sim.physics(), near, canvas);
+        statics(sim.physics().statics(), near, canvas);
     }
 }
 
@@ -446,11 +446,15 @@ fn bodies(views: CombatViews, sim: &Simulation, canvas: &mut impl Canvas) {
 /// hold; this is 48 m across, 2,304 squares of 1 m at most.
 const FIELD_VIEW_REACH: f32 = 24.0;
 
-/// Every static collider, tested against the scene they're usually part of: a height field's squares only within
+/// Every one of `colliders`, tested against the scene they're usually part of: a height field's squares only within
 /// [`FIELD_VIEW_REACH`] of `near` (M6 W12b), walking no others.
-pub(crate) fn statics(world: &PhysicsWorld, near: Vec3, canvas: &mut impl Canvas) {
+pub(crate) fn statics<'a>(
+    colliders: impl Iterator<Item = StaticView<'a>>,
+    near: Vec3,
+    canvas: &mut impl Canvas,
+) {
     let fixed = Style::new(palette::STATIC);
-    for collider in world.statics() {
+    for collider in colliders {
         match collider.geometry {
             StaticGeometryView::Convex(shape) => body_shape(shape, collider.pose, fixed, canvas),
             StaticGeometryView::Mesh { vertices, triangles } => {
@@ -1266,7 +1270,7 @@ mod tests {
         let world = PhysicsWorld::new(vec![collider], 0).expect("it builds");
         let lines = |near: Vec3| {
             let mut sketch = Sketch::default();
-            statics(&world, near, &mut sketch);
+            statics(world.statics(), near, &mut sketch);
             assert!(sketch.shapes.iter().all(|(shape, _)| matches!(shape, Draw::Line { .. })));
             sketch.shapes.len()
         };

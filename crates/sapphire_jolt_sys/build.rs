@@ -66,8 +66,16 @@ fn build() -> Result<(), String> {
         .include(&tree)
         .files(&sources)
         .files(
-            ["bridge.cpp", "field.cpp", "figure.cpp", "ground.cpp", "solids.cpp", "statics.cpp"]
-                .map(|name| manifest.join("cpp").join(name)),
+            [
+                "bridge.cpp",
+                "field.cpp",
+                "figure.cpp",
+                "ground.cpp",
+                "kicked.cpp",
+                "solids.cpp",
+                "statics.cpp",
+            ]
+            .map(|name| manifest.join("cpp").join(name)),
         );
     for &(name, value) in flags::DEFINITIONS {
         build.define(name, value);

@@ -72,6 +72,12 @@ impl Shape {
         Aabb::around(pose.position, half)
     }
 
+    /// The corners of the box it keeps to at `pose`, for a caller that tells what's near by boxes of its own. `None`
+    /// where they aren't finite.
+    pub fn bounds_at(&self, pose: &Pose) -> Option<(Vec3, Vec3)> {
+        self.bounds(pose).map(|bounds| (bounds.mins, bounds.maxs))
+    }
+
     /// The same, or `None` where they aren't finite: even valid components can overflow when combined.
     pub(crate) fn bounds(&self, pose: &Pose) -> Option<Aabb> {
         Some(self.aabb(pose)).filter(Aabb::is_finite)

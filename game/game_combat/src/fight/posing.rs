@@ -22,6 +22,7 @@ use sapphire_anim::{AnimStats, FootContact, GraphInput, Mouth, evaluate_all, reu
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::MoveLibrary;
+use sapphire_ground::Ground;
 use sapphire_sequencer::CharacterCue;
 use sapphire_stage::anim_graph::ClipTable;
 use sapphire_stage::anim_levels::{AnimLevel, AnimPace};
@@ -109,12 +110,12 @@ pub(super) fn clips_of<'c>(
 }
 
 impl FighterJob<'_> {
-    /// Runs it, touching nothing but its own fighter's components. Allocates nothing.
-    fn run(&mut self) {
+    /// Runs it on `ground`, touching nothing but its own fighter's components. Allocates nothing.
+    fn run(&mut self, ground: &Ground) {
         match self {
-            Self::Graph { evaluation, clips, .. } => evaluation.run(clips),
+            Self::Graph { evaluation, clips, .. } => evaluation.run(clips, ground),
             Self::Fixed { renderer, driver, drawn, listed, springs, made, .. } => {
-                *made = renderer.publish(driver, drawn, listed, *springs);
+                *made = renderer.publish(driver, drawn, listed, *springs, ground);
             }
         }
     }
@@ -351,10 +352,12 @@ impl FightShow {
             work.push(FighterJob::Graph { index, evaluation, clips });
         }
 
+        let ground = everyone.ground();
+        let run = |job: &mut FighterJob<'_>| job.run(ground);
         if jobs_on && work.len() >= JOBS_FROM {
-            stats.jobs = u32::try_from(evaluate_all(&mut work, FighterJob::run)).unwrap_or(u32::MAX);
+            stats.jobs = u32::try_from(evaluate_all(&mut work, run)).unwrap_or(u32::MAX);
         } else {
-            work.iter_mut().for_each(FighterJob::run);
+            work.iter_mut().for_each(run);
         }
 
         for job in work.drain(..) {

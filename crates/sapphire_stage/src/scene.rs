@@ -109,6 +109,7 @@ use sapphire_core::debug_draw::{self, Collector};
 use sapphire_ecs::bevy_ecs::system::SystemState;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::Flags;
+use sapphire_ground::{ColliderId, Ground, HeightField, WorldError};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
@@ -148,7 +149,7 @@ use crate::anim_graph::GraphShow;
 use crate::anim_levels::{AnimLevels, LevelView, anim_levels};
 use crate::animate::{SpringAir, SpringKey, SpringRole, SpringView, spring_quality};
 use crate::audio::SceneSound;
-use crate::bodies::{ClipPlayer, Drawn, Finished, GraphDriver, List, RenderPose};
+use crate::bodies::{ClipPlayer, Drawn, Finished, GraphDriver, Listed, RenderPose, assert_settled};
 use crate::content::Content;
 use crate::content::GraphKey;
 use crate::cutin::{self, CutInShot, CutInStand};
@@ -732,7 +733,7 @@ pub struct Scene {
     anim_stats: AnimStats,
     /// Everyone in the frame, from when [`Self::animate`] lists them until they're posed; then the frame they made,
     /// which has the list.
-    list: List,
+    lines: Vec<Listed>,
     finished: Option<Finished>,
     /// The stage's own characters' share of a frame.
     own: own::OwnPass,
@@ -772,8 +773,10 @@ pub struct Scene {
     anim_jobs: bool,
     /// The shape of the last frame drawn, which [`Self::animate`] reads before this frame's.
     aspect: f32,
-    /// The ground IK casts for, and the blocks drawn for it, with `--ik on`.
-    ik_ground: Option<Arc<PhysicsWorld>>,
+    /// The ground everyone here is on ([`Self::ground`]). A frame shares it while anyone's listed or posed, so it's the
+    /// one both the frame and the scene answer from.
+    ground: Arc<Ground>,
+    /// The blocks drawn for `--ik on`'s demonstration ground.
     ik_blocks: Vec<Entity>,
     ik_height: f32,
     /// Additional scenery from `stand_blocks` survives a change of demonstration ground.
@@ -1106,7 +1109,7 @@ impl Scene {
             graph_show: None,
             graph_players,
             anim_stats: AnimStats::default(),
-            list: List::default(),
+            lines: Vec::new(),
             finished: None,
             own: own::OwnPass::default(),
             ambient: Box::default(),
@@ -1126,7 +1129,7 @@ impl Scene {
             anim_levels_on: true,
             anim_jobs: true,
             aspect: 16.0 / 9.0,
-            ik_ground: None,
+            ground: Arc::default(),
             ik_blocks: Vec::new(),
             ik_height: 0.0,
             scenery_blocks: Vec::new(),
@@ -1515,11 +1518,10 @@ impl Scene {
             .filter(|surface| surface - feet.y < profile.swim_depth * profile.height)
     }
 
-    /// The floor the water twin reads under its bodies' surfaces for the camera (after M6 Z3's review): the ground the
-    /// stage stands on, which its floaters stop at too, or none. The frame's packet reads the same, by hand.
+    /// The floor the water twin reads under its bodies' surfaces for the camera (after M6 Z3's review).
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn water_floor(&self) -> GroundFloor<'_> {
-        GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground))
+        GroundFloor(&self.ground)
     }
 
     /// Whether one of the stage's bodies holds `at` (in the world; the zone's own place is `at` and its stand) as
@@ -2368,23 +2370,19 @@ impl Scene {
         content: &Content,
         pose: &sapphire_anim::CharacterPose,
     ) -> Result<IkDriver, String> {
-        let ground = Arc::new(options.ground.world());
+        let ground = options.ground.world();
         let height = IkGround::stand(&ground, 0.0, 0.0);
-        let driver = self.ik_on(ground, options.look.map(|look| (look, height)), content, pose)?;
+        self.stand_on(&ground);
+        let driver = self.ik_on(options.look.map(|look| (look, height)), content, pose)?;
         self.set_demo_ground(block, options.ground.blocks(), height);
         Ok(driver)
     }
 
-    /// IK for the character, with `pose` a pose of it, casting in `ground`, looking at `look` for a
-    /// character standing at its height: what [`Self::start_ik`] does, for a stage with a ground of its
-    /// own. Give it to what plays the character. The floaters stop at `ground` from here and the water twin's floor
-    /// is it, as [`Self::stand_on`] gives them (after M6 Z3's review: a fight stood in its first zone hands its ground
-    /// here alone), and both read it in the zone's space: hand it the zone's statics there, or a ground where the stage
-    /// has no water or floaters. [`Self::start_ik`]'s rig is at the stage's origin, so in a zone stood elsewhere with
-    /// water it would be wrong there; the look-dev town has neither.
+    /// IK for the character, with `pose` a pose of it, looking at `look` for a character standing at its height:
+    /// what [`Self::start_ik`] does, for a stage with a ground of its own ([`Self::stand_on`]). Give it to what plays
+    /// the character.
     pub fn ik_on(
         &mut self,
-        ground: Arc<PhysicsWorld>,
         look: Option<(IkLook, f32)>,
         content: &Content,
         pose: &sapphire_anim::CharacterPose,
@@ -2392,9 +2390,7 @@ impl Scene {
         let kind = lookdev::character_kind(content)?;
         let (motion, body) = (content.character_motion_of(kind), content.body_tuning());
         let rig = lookdev::ik_rig(content, kind, pose)?;
-        let driver = IkDriver::new(rig, ground.clone(), IkControls::of(motion), motion, body);
-        self.floaters.collisions.stand_on(Some(Arc::clone(&ground)));
-        self.ik_ground = Some(ground);
+        let driver = IkDriver::new(rig, IkControls::of(motion), motion, body);
         self.ik_look = look;
         Ok(driver)
     }
@@ -2411,10 +2407,11 @@ impl Scene {
         pose: &sapphire_anim::CharacterPose,
     ) -> Result<RagdollDriver, String> {
         let kind = lookdev::character_kind(content)?;
-        let none = || format!("playable kind {kind}'s skeleton cooked no ragdoll profile");
-        let ground = Arc::new(bed.world());
-        let driver = content.ragdoll_of(kind, pose, ground.clone())?.ok_or_else(none)?;
+        let none = || format!("playable kind {kind} cooked no ragdoll or no body profile");
+        let ground = bed.world();
+        let driver = content.ragdoll_of(kind, pose)?.ok_or_else(none)?;
         let height = IkGround::stand(&ground, 0.0, 0.0);
+        self.stand_on(&ground);
         self.set_demo_ground(block, bed.blocks(), height);
         Ok(driver)
     }
@@ -2477,18 +2474,15 @@ impl Scene {
         let kind = lookdev::character_kind(content);
         let replacement = kind.clone().and_then(|kind| lookdev::player(content, kind));
         let character = self.character;
-        let ground = self.ik_ground.clone();
         let Some(mut playing) = self.ecs.world_mut().get_mut::<ClipPlayer>(character) else { return };
         match replacement {
             Ok(mut player) => {
                 player.continue_from(&playing);
-                if let (Some(ground), Some(controls), Ok(kind)) =
-                    (ground, playing.ik_mut().map(|ik| ik.controls()), kind)
-                {
+                if let (Some(controls), Ok(kind)) = (playing.ik_mut().map(|ik| ik.controls()), kind) {
                     match lookdev::ik_rig(content, kind, player.pose_to_fit()) {
                         Ok(rig) => {
                             let (motion, body) = (content.character_motion_of(kind), content.body_tuning());
-                            player = player.with_ik(IkDriver::new(rig, ground, controls, motion, body));
+                            player = player.with_ik(IkDriver::new(rig, controls, motion, body));
                         }
                         Err(error) => {
                             tracing::warn!(target: LOG_TARGET, error, "the look-dev character's new rig has no IK");
@@ -2642,7 +2636,6 @@ impl Scene {
             tracing::warn!(target: LOG_TARGET, %error, "the character's graph lost a clip");
         }
         let character = self.character;
-        let ground = self.ik_ground.clone();
         let start_over = character_changed || self.character_waits;
         let Some(mut playing) = self.ecs.world_mut().get_mut::<GraphDriver>(character) else { return };
         if start_over {
@@ -2658,13 +2651,12 @@ impl Scene {
                         content.keep_fit(drawn, fit);
                     }
                     driver.continue_from(&playing);
-                    if let (Some(ground), Some(controls)) = (ground, playing.ik_mut().map(|ik| ik.controls()))
-                    {
+                    if let Some(controls) = playing.ik_mut().map(|ik| ik.controls()) {
                         match lookdev::ik_rig(content, kind, driver.pose_to_fit()) {
                             Ok(rig) => {
                                 let (motion, body) =
                                     (content.character_motion_of(kind), content.body_tuning());
-                                driver = driver.with_ik(IkDriver::new(rig, ground, controls, motion, body));
+                                driver = driver.with_ik(IkDriver::new(rig, controls, motion, body));
                             }
                             Err(error) => {
                                 tracing::warn!(target: LOG_TARGET, error, "the look-dev character's new rig has no IK");
@@ -3398,42 +3390,40 @@ impl Scene {
         }
     }
 
-    /// Stands the character's IK on `ground`, the zone's own, from the next frame; the zone's floaters stop at it
-    /// too (M6 H5b).
-    pub fn stand_on(&mut self, ground: Arc<PhysicsWorld>) {
-        self.ik_ground = Some(Arc::clone(&ground));
-        self.floaters.collisions.stand_on(Some(Arc::clone(&ground)));
-        let character = self.character;
-        if let Some(mut driver) = self.ecs.world_mut().get_mut::<GraphDriver>(character)
-            && let Some(ik) = driver.ik_mut()
-        {
-            ik.set_ground(ground);
-        }
+    /// The ground everyone here is on, with the props where the last frame drew them: nothing before anyone said where
+    /// the scene stands. The same one a frame gives whoever it lists and poses
+    /// ([`List::ground`](crate::bodies::List::ground)).
+    #[must_use]
+    pub fn ground(&self) -> &Ground {
+        &self.ground
     }
 
-    /// Hands `ground` to whatever here casts in `old` after a zone trip or a terrain push.
-    /// What casts in any other world keeps it.
-    pub fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
-        if self.ik_ground.as_ref().is_some_and(|held| Arc::ptr_eq(held, old)) {
-            self.ik_ground = Some(Arc::clone(ground));
+    /// Stands everything here on `place` from the next frame: a zone's own statics, in the zone's space, or a stage's.
+    /// Feet start over there, and the zone's floaters stop at it (M6 H5b).
+    ///
+    /// It's said between frames. A debug build panics if anyone is listed or posed, who'd be on the old one: in a
+    /// release build they stay there until the next frame.
+    pub fn stand_on(&mut self, place: &PhysicsWorld) {
+        self.ground_to_change().stand_on(place);
+    }
+
+    /// Gives each of the ground's colliders the height field beside it, between frames as [`Self::stand_on`]: a terrain
+    /// edited as a game runs. All of them or none ([`Ground::edit`]). Feet start over there. With none to give, nothing
+    /// changed. Allocates.
+    pub fn edit_ground(&mut self, cells: Vec<(ColliderId, HeightField)>) -> Result<(), WorldError> {
+        if cells.is_empty() {
+            return Ok(());
         }
-        if self.floaters.collisions.ground().is_some_and(|held| Arc::ptr_eq(held, old)) {
-            self.floaters.collisions.stand_on(Some(Arc::clone(ground)));
+        self.ground_to_change().edit(cells)
+    }
+
+    /// The ground, for a change to it. No frame has it between two.
+    fn ground_to_change(&mut self) -> &mut Ground {
+        assert_settled("the ground changed while others are listed or posed on it: change it between frames");
+        if Arc::get_mut(&mut self.ground).is_none() {
+            self.ground = Arc::new(self.ground.scenery_copy());
         }
-        let swap = |ik: Option<&mut IkDriver>| {
-            if let Some(ik) = ik
-                && Arc::ptr_eq(ik.ground(), old)
-            {
-                ik.set_ground(Arc::clone(ground));
-            }
-        };
-        let world = self.ecs.world_mut();
-        for mut player in world.query::<&mut ClipPlayer>().iter_mut(world) {
-            swap(player.ik_mut());
-        }
-        for mut driver in world.query::<&mut GraphDriver>().iter_mut(world) {
-            swap(driver.ik_mut());
-        }
+        Arc::get_mut(&mut self.ground).expect("just made where a frame had the last one")
     }
 
     /// Sets the meshes the look-dev town's plants and its mountains draw again: after GPU device loss.
@@ -4282,7 +4272,7 @@ impl Scene {
         let world = self.ecs.world();
         let ticks = world.resource::<WorldClock>().0.presented_ticks(alpha);
         let eye = world.resource::<OrbitCamera>().eye();
-        self.floaters.pose(self.ecs.world_mut(), &self.water_twin, eye, ticks);
+        self.floaters.pose(self.ecs.world_mut(), (&self.water_twin, &self.ground), eye, ticks);
         // What the water twin answered since the last packet: this frame's animation and presentation (M6 H1a).
         let bodies = self.water_twin.bodies().len() as u32;
         self.water_stats = WaterTwinStats { bodies, evaluations: self.water_twin.take_evaluations() };
@@ -4290,8 +4280,7 @@ impl Scene {
         let (fog, weather, sea, still_water, frost) =
             (self.fog, self.weather, self.sea, self.still_water, self.frost);
         let water_twin = &self.water_twin;
-        // `Self::water_floor`'s, which this frame's split borrows can't call: keep the two alike.
-        let water_floor = GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground));
+        let water_floor = GroundFloor(&self.ground);
         let wakes = &mut self.wakes;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
         let (focus, shafts) = (self.focus, self.shafts);
@@ -4812,7 +4801,7 @@ impl Scene {
         if let Some(demo) = self.debug_draw_demo {
             demo.draw_in_frame();
         }
-        show.draw_debug();
+        show.draw_debug(self);
         let now = self.ecs.world().resource::<WorldClock>().0.now().as_secs_f64();
         let mut extract = self.ecs.world_mut().resource_mut::<RenderExtract>();
         self.debug_draw.collect(now, &mut extract.packet_mut().debug);
@@ -5253,6 +5242,8 @@ mod tests {
         use sapphire_zone::WaterShape;
         struct Marks(Vec<(WaterMark, Vec3, f32)>);
         impl SceneShow for Marks {
+            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
             fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
                 for &(mark, at, age) in &self.0 {
                     scene.mark_water(mark, at, age);
@@ -5331,6 +5322,8 @@ mod tests {
         use sapphire_zone::WaterShape;
         struct OnThePond;
         impl SceneShow for OnThePond {
+            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
             fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
                 let on = Vec3::new(1.0, 0.0, 2.0);
                 scene.mark_water(WaterMark::Stroke, on, 0.0);
@@ -5374,6 +5367,8 @@ mod tests {
         use sapphire_zone::WaterShape;
         struct Walker(Option<(u64, Vec3, Option<f32>)>);
         impl SceneShow for Walker {
+            fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
             fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
                 if let Some((id, feet, surface)) = self.0 {
                     scene.follow_wader(id, feet, surface);
@@ -6412,7 +6407,7 @@ mod tests {
             pose: &mut CharacterPose,
             starts: Option<&sapphire_anim::ArchivedClip>,
             ticks: f64,
-            place: &Mat4,
+            place: (&Mat4, &Ground),
             quality: sapphire_ragdoll::RagdollQuality,
         ) -> (bool, sapphire_ragdoll::RagdollWork) {
             if let Some(clip) = starts {
@@ -6423,7 +6418,7 @@ mod tests {
         }
 
         /// The test skeleton's hips and spine as a ragdoll of two bodies (M6 A10).
-        fn ragdoll(world: Arc<PhysicsWorld>) -> RagdollDriver {
+        fn ragdoll() -> RagdollDriver {
             use sapphire_assets::ragdoll::{BodyShape, RagdollBody, RagdollJoint};
             let profile = sapphire_ragdoll::RagdollProfile {
                 bodies: vec![
@@ -6449,12 +6444,12 @@ mod tests {
                     anchor_in_child: Vec3::new(0.0, -0.2, 0.0),
                 }],
             };
-            RagdollDriver::new(&profile, with_body().1.into(), &skeleton_pose_rest(), world)
+            RagdollDriver::new(&profile, with_body().1.into(), &skeleton_pose_rest())
                 .expect("a valid ragdoll")
         }
 
         /// A terrain's height field 16 m square, rising 1 in 10 along +X, in a world of its own.
-        fn terrain_world() -> (Arc<PhysicsWorld>, sapphire_ragdoll::RagdollShape) {
+        fn terrain_world() -> (PhysicsWorld, sapphire_ragdoll::RagdollShape) {
             use sapphire_physics::{ColliderId, Group, HeightField, Pose, StaticCollider, StaticShape};
             // 0.1 m a column: a sample is a ten-thousandth of a metre.
             let (columns, rows) = (17_u32, 17_u32);
@@ -6483,7 +6478,7 @@ mod tests {
                 normal,
                 offset: normal.dot(Vec3::new(0.0, 0.8, 0.0)),
             };
-            (Arc::new(world), surface)
+            (world, surface)
         }
 
         /// Thrown down at 6 m/s and along the terrain's rise at 3 m/s over its height field of 1 m
@@ -6502,24 +6497,25 @@ mod tests {
             let bytes = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&bytes).expect("clip");
             let (world, surface) = terrain_world();
+            let ground = Ground::on(&world);
             let frame_ticks = f64::from(TICK_HZ) / 15.0;
             let throw = RagdollThrow { velocity: Vec3::new(3.0, -6.0, 0.0), spin: Vec3::ZERO };
             let heights = (0..=150).map(|centimetres| centimetres as f32 / 100.0);
             let qualities = [RagdollQuality::DESKTOP_HIGH, RagdollQuality::MOBILE_LOW];
             for (up, quality) in heights.flat_map(|up| qualities.map(|quality| (up, quality))) {
                 let height = format!("{quality:?} from {up} m up");
-                let mut driver = ragdoll(world.clone());
+                let mut driver = ragdoll();
                 let (mut slots, mut pose) = (RagdollSlots::new(1), skeleton_pose_rest());
                 let place = Mat4::from_translation(Vec3::new(-2.0, 0.6 + up, 0.0));
                 driver.ask(throw);
                 assert!(driver.take_slot(&mut slots));
-                drop_frame(&mut driver, &mut pose, Some(clip), 0.0, &place, quality);
+                drop_frame(&mut driver, &mut pose, Some(clip), 0.0, (&place, &ground), quality);
                 assert!(driver.is_active(), "{height}: started");
                 let mut frames = 0_u32;
-                while driver.is_due(&place) {
+                while driver.is_due(&place, &ground) {
                     frames += 1;
                     let ticks = f64::from(frames) * frame_ticks;
-                    drop_frame(&mut driver, &mut pose, None, ticks, &place, quality);
+                    drop_frame(&mut driver, &mut pose, None, ticks, (&place, &ground), quality);
                     assert!(frames < 15 * 8, "{height}: never slept");
                     let above = driver.ragdoll().clearance(&surface);
                     assert!(above > -0.035, "{height}: {above} m under the terrain at frame {frames}");
@@ -6536,7 +6532,7 @@ mod tests {
             let clip = Clip::read(&bytes).unwrap();
             let launch = |moving| {
                 let mut scene = stage();
-                let driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                let driver = ragdoll();
                 scene.play_clip(player().with_root_motion(moving).with_ragdoll(driver));
                 let entity = scene.character;
                 for _ in 0..8 {
@@ -6583,7 +6579,7 @@ mod tests {
             let frame = (Some((ticks % 60.0) as f32), ticks, turn);
             let (drawn, listed) = (Drawn::new(render, figure, rig), Listed::standing(entity, root));
             let quality = sapphire_ragdoll::RagdollQuality::MOBILE_LOW;
-            ClipEvaluation::new(player, drawn, transform, listed, frame, quality).run(clip);
+            ClipEvaluation::new(player, drawn, transform, listed, frame, quality).run(clip, &scene.ground);
         }
 
         /// A clip's drop sets off as fast at any frame rate, turning and travelling as its clip did: a key's motion over
@@ -6595,7 +6591,7 @@ mod tests {
             let clip = Clip::read(&bytes).unwrap();
             let sets_off = |lengths: &[f64], moved: Option<bool>| {
                 let mut scene = stage();
-                let driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                let driver = ragdoll();
                 scene.play_clip(player().with_root_motion(moved != Some(false)).with_ragdoll(driver));
                 let entity = scene.character;
                 let (mut at, mut steps, mut asked) = (0.0_f64, 0, false);
@@ -6658,7 +6654,7 @@ mod tests {
             let clip = Clip::read(&bytes).unwrap();
             for stops in [false, true] {
                 let mut scene = stage();
-                let driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                let driver = ragdoll();
                 scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
                 let entity = scene.character;
                 let mut hips = Vec::new();
@@ -6673,6 +6669,7 @@ mod tests {
                     let place = Mat4::from_translation(Vec3::X * f32::from(ran) / 15.0);
                     scene.pose_frame(
                         &mut (),
+                        |_, _| {},
                         |scene, (), list| {
                             scene.list_own(list, Some((clip, 0)), false, 1.0);
                             list.stand(entity, place);
@@ -6708,7 +6705,7 @@ mod tests {
             let bytes = held.to_cooked().unwrap();
             let clip = Clip::read(&bytes).unwrap();
             let mut scene = stage();
-            let mut driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+            let mut driver = ragdoll();
             driver.ask(RagdollThrow::default());
             scene.play_clip(player().with_ragdoll(driver));
             for _ in 0..500 {
@@ -6732,7 +6729,7 @@ mod tests {
             let clip = Clip::read(&bytes).unwrap();
             let [mut falling, mut walking] = [true, false].map(|falls| {
                 let mut scene = stage();
-                let mut driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                let mut driver = ragdoll();
                 if falls {
                     driver.ask(RagdollThrow::default());
                 }
@@ -6770,35 +6767,34 @@ mod tests {
             use sapphire_ragdoll::RagdollQuality;
             let bytes = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&bytes).expect("clip");
-            let empty = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
+            let empty = Ground::default();
             let quality = RagdollQuality::DESKTOP_HIGH;
             let frame_ticks = f64::from(TICK_HZ) / 30.0;
-            let (mut driver, mut slots, mut pose) =
-                (ragdoll(empty.clone()), RagdollSlots::new(1), skeleton_pose_rest());
+            let (mut driver, mut slots, mut pose) = (ragdoll(), RagdollSlots::new(1), skeleton_pose_rest());
             driver.ask(RagdollThrow::default());
             assert!(driver.take_slot(&mut slots));
-            drop_frame(&mut driver, &mut pose, Some(clip), 0.0, &Mat4::IDENTITY, quality);
+            drop_frame(&mut driver, &mut pose, Some(clip), 0.0, (&Mat4::IDENTITY, &empty), quality);
             assert_eq!((driver.is_active(), slots.held()), (true, 1));
             let mut frames = 0_u32;
             while driver.is_active() {
                 frames += 1;
                 let ticks = f64::from(frames) * frame_ticks;
-                drop_frame(&mut driver, &mut pose, None, ticks, &Mat4::IDENTITY, quality);
+                drop_frame(&mut driver, &mut pose, None, ticks, (&Mat4::IDENTITY, &empty), quality);
                 assert!(frames <= 30 * 4, "never ended");
             }
             let seconds = frames as f32 / 30.0;
             assert!((LOST_AFTER..LOST_AFTER + 0.05).contains(&seconds), "ended after {seconds} s");
             assert_eq!((slots.held(), driver.take_lost(), driver.take_lost()), (0, true, false));
-            assert!(!driver.is_due(&Mat4::IDENTITY), "nothing waits");
+            assert!(!driver.is_due(&Mat4::IDENTITY, &empty), "nothing waits");
 
             // Started where nothing is finite: the next frame steps nothing and ends it.
             let nowhere = Mat4::from_translation(Vec3::NAN);
             driver.ask(RagdollThrow::default());
             assert!(driver.take_slot(&mut slots));
-            drop_frame(&mut driver, &mut pose, Some(clip), 0.0, &nowhere, quality);
+            drop_frame(&mut driver, &mut pose, Some(clip), 0.0, (&nowhere, &empty), quality);
             assert!(driver.is_active());
             let (wrote, work) =
-                drop_frame(&mut driver, &mut pose, None, frame_ticks, &Mat4::IDENTITY, quality);
+                drop_frame(&mut driver, &mut pose, None, frame_ticks, (&Mat4::IDENTITY, &empty), quality);
             assert!(!wrote && !work.stepped, "{work:?}");
             assert_eq!((driver.is_active(), slots.held(), driver.take_lost()), (false, 0, true));
         }
@@ -6813,28 +6809,28 @@ mod tests {
             let clip = Clip::read(&bytes).expect("clip");
             let quality = RagdollQuality::DESKTOP_HIGH;
             let frame_ticks = f64::from(TICK_HZ) / 30.0;
-            let (mut driver, mut slots, mut pose) =
-                (ragdoll(Arc::new(RagdollBed::Floor.world())), RagdollSlots::new(1), skeleton_pose_rest());
+            let ground = Ground::on(&RagdollBed::Floor.world());
+            let (mut driver, mut slots, mut pose) = (ragdoll(), RagdollSlots::new(1), skeleton_pose_rest());
             let place = Mat4::IDENTITY;
             driver.ask(RagdollThrow::default());
             assert!(driver.take_slot(&mut slots));
-            drop_frame(&mut driver, &mut pose, Some(clip), 0.0, &place, quality);
+            drop_frame(&mut driver, &mut pose, Some(clip), 0.0, (&place, &ground), quality);
             let mut frames = 0_u32;
-            while driver.is_due(&place) {
+            while driver.is_due(&place, &ground) {
                 frames += 1;
                 let ticks = f64::from(frames) * frame_ticks;
-                drop_frame(&mut driver, &mut pose, None, ticks, &place, quality);
+                drop_frame(&mut driver, &mut pose, None, ticks, (&place, &ground), quality);
                 assert!(frames < 30 * 8, "never slept");
             }
             assert!(driver.is_active() && driver.ragdoll().is_asleep());
             let moved = Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0));
-            assert!(driver.is_due(&moved), "due once the character moved");
+            assert!(driver.is_due(&moved, &ground), "due once the character moved");
             let root = pose.locals()[0].translation;
             let ticks = f64::from(frames + 1) * frame_ticks;
-            let (wrote, work) = drop_frame(&mut driver, &mut pose, None, ticks, &moved, quality);
+            let (wrote, work) = drop_frame(&mut driver, &mut pose, None, ticks, (&moved, &ground), quality);
             assert!(wrote && !work.stepped, "{work:?}");
             assert!((pose.locals()[0].translation - root).length() > 0.5, "placed against the new transform");
-            assert!(!driver.is_due(&moved), "then not again");
+            assert!(!driver.is_due(&moved, &ground), "then not again");
         }
 
         /// A drop asked for while the clip holds still (no new position to draw, as at a held clip's
@@ -6845,7 +6841,8 @@ mod tests {
             let bytes = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&bytes).expect("clip");
             let mut scene = stage();
-            let driver = ragdoll(Arc::new(RagdollBed::Floor.world()));
+            scene.stand_on(&RagdollBed::Floor.world());
+            let driver = ragdoll();
             scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
             let character = scene.character;
             scene.step();
@@ -6870,7 +6867,7 @@ mod tests {
             use crate::ragdolls::RagdollBed;
             let bytes = clip().to_cooked().expect("cooked");
             let clip = Clip::read(&bytes).expect("clip");
-            let world = Arc::new(RagdollBed::Floor.world());
+            let world = RagdollBed::Floor.world();
             for (tier, cap) in [
                 (TierId::DesktopHigh, 4),
                 (TierId::DesktopLow, 2),
@@ -6879,10 +6876,11 @@ mod tests {
             ] {
                 let mut scene = stage();
                 scene.set_motion_tier(tier);
+                scene.stand_on(&world);
                 // Every slot held by others' ragdolls.
                 let mut others: Vec<_> =
                     (0..cap).map(|_| scene.ragdoll_slots.take().expect("room")).collect();
-                let mut driver = ragdoll(world.clone());
+                let mut driver = ragdoll();
                 driver.ask(RagdollBed::Floor.throw());
                 scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
                 let character = scene.character;
@@ -6944,10 +6942,10 @@ mod tests {
                 let mut playing = scene.ecs.world_mut().get_mut::<ClipPlayer>(character).expect("a player");
                 let driver = playing.ragdoll_mut().expect("its ragdoll");
                 driver.ask(RagdollBed::Floor.throw());
-                assert!(driver.is_due(&Mat4::IDENTITY), "{tier:?}: the throw wakes it");
+                assert!(driver.is_due(&Mat4::IDENTITY, &scene.ground), "{tier:?}: the throw wakes it");
                 driver.release(&mut scene.ragdoll_slots);
                 assert!(
-                    !driver.is_due(&Mat4::IDENTITY),
+                    !driver.is_due(&Mat4::IDENTITY, &scene.ground),
                     "{tier:?}: released, nothing waits to drop it again"
                 );
                 let after = frame(&mut scene, true);
@@ -6955,14 +6953,14 @@ mod tests {
 
                 // A player removed while its ragdoll holds a slot (as a switch to the graph does, or a
                 // despawn) gives the slot back: the next drop starts even on a cap of one.
-                let mut driver = ragdoll(world.clone());
+                let mut driver = ragdoll();
                 driver.ask(RagdollBed::Floor.throw());
                 scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
                 assert_eq!(frame(&mut scene, true).ragdolls, 1, "{tier:?}");
                 scene.ecs.world_mut().entity_mut(character).remove::<ClipPlayer>();
                 assert_eq!(scene.ragdoll_slots.held(), 0, "{tier:?}: the removed player's slot came back");
                 scene.ragdoll_slots.set_cap(1);
-                let mut driver = ragdoll(world.clone());
+                let mut driver = ragdoll();
                 driver.ask(RagdollBed::Floor.throw());
                 scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
                 let again = frame(&mut scene, true);
@@ -7513,7 +7511,8 @@ mod tests {
             let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
             let mut scene = stage();
             scene.play_graph(driver(&table), GraphShow::new(GraphScript::Defeat));
-            scene.fall_on_defeat(ragdoll(Arc::new(RagdollBed::Floor.world())));
+            scene.stand_on(&RagdollBed::Floor.world());
+            scene.fall_on_defeat(ragdoll());
             scene.step();
             scene.animate_graph(&table, 1.0);
             let mut frames = Vec::with_capacity(120);
@@ -7546,8 +7545,7 @@ mod tests {
             let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
             let mut scene = stage();
             scene.play_graph(driver(&table), GraphShow::new(GraphScript::Defeat));
-            let empty = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
-            scene.fall_on_defeat(ragdoll(empty));
+            scene.fall_on_defeat(ragdoll());
             let (mut fell, mut lost) = (false, None);
             for tick in 0..(TICK_HZ * 6) {
                 scene.step();
@@ -7783,11 +7781,10 @@ mod tests {
                 (sapphire_assets::rig::HumanBone::Head, 2),
             ];
             let rig = sapphire_anim::IkRig::new(plain.pose_to_fit(), &bones, Vec3::ZERO, None, 0.0);
-            let ground = Arc::new(IkGround::Flat.world());
             let controls = IkControls { look_target: Some(target), ..IkControls::default() };
             let (motion, body) =
                 (sapphire_anim::CharacterMotion::shipped(), sapphire_anim::BodyTuning::shipped());
-            plain.with_ik(IkDriver::new(rig, ground, controls, motion, body))
+            plain.with_ik(IkDriver::new(rig, controls, motion, body))
         }
 
         /// Tells the character's IK to look at `target`.
@@ -7800,27 +7797,95 @@ mod tests {
             ik.set_controls(IkControls { look_target: Some(target), ..controls });
         }
 
-        /// A shared ground copied for a terrain push (M6 W14d): what cast in the old world casts in the new one, the
-        /// character's IK and the stage's own record of its ground, and a world nothing here casts in moves nothing.
-        #[cfg(feature = "dev")]
+        /// Whoever asks the scene for the ground part of the way through a frame hears what the frame says, not an
+        /// empty one, and gets the same one back afterwards.
         #[test]
-        fn a_replaced_ground_reaches_what_cast_in_the_old_one() {
+        fn the_scene_answers_for_the_ground_midway_as_its_frame_does() {
             let mut scene = stage();
-            scene.play_clip(looking_player(Vec3::new(3.0, 1.6, 3.0)));
-            let ground = |scene: &mut Scene| {
-                let character = scene.character;
-                let mut player = scene.ecs.world_mut().get_mut::<ClipPlayer>(character).expect("it plays");
-                Arc::clone(player.ik_mut().expect("it solves IK").ground())
+            scene.stand_on(&IkGround::Flat.world());
+            let ground = std::ptr::from_ref(scene.ground());
+            assert_ne!(scene.ground().scenery_revision(), Ground::default().scenery_revision());
+            scene.pose_frame(
+                &mut (),
+                |_, _| {},
+                |scene, (), list| assert!(std::ptr::eq(scene.ground(), list.ground())),
+                |scene, (), listed| assert!(std::ptr::eq(scene.ground(), listed.ground())),
+                |scene, (), _| assert!(std::ptr::eq(scene.ground(), ground)),
+            );
+            assert!(std::ptr::eq(scene.ground(), ground), "no frame copied it");
+        }
+
+        /// Whoever's listed, posed or read finds this frame's props where they're drawn, and one that isn't placed has
+        /// gone by the next. A frame that places nobody leaves the ground as it was.
+        #[test]
+        fn props_are_placed_before_anyone_is_listed() {
+            use sapphire_ground::{GroundProp, PropNumber, Purpose, Weight};
+
+            let mut scene = stage();
+            scene.stand_on(&IkGround::Flat.world());
+            let barrel = GroundProp {
+                number: PropNumber(3),
+                shape: sapphire_physics::Shape::Sphere { radius: 0.4 },
+                pose: sapphire_physics::Pose::at(Vec3::new(2.0, 0.4, 0.0)),
+                velocity: Vec3::ZERO,
+                spin: Vec3::ZERO,
+                weight: Weight::Heavy,
             };
-            let old = ground(&mut scene);
-            scene.stand_on(Arc::clone(&old));
-            let (new, elsewhere) = (Arc::new(IkGround::Flat.world()), Arc::new(IkGround::Flat.world()));
-            scene.ground_replaced(&elsewhere, &new);
-            assert!(Arc::ptr_eq(&ground(&mut scene), &old), "nothing here cast in that world");
-            scene.ground_replaced(&old, &new);
-            assert!(Arc::ptr_eq(&ground(&mut scene), &new), "the character's IK");
-            assert!(scene.ik_ground.as_ref().is_some_and(|held| Arc::ptr_eq(held, &new)), "the stage's own");
-            assert_eq!(Arc::strong_count(&old), 1, "nothing here holds the old world");
+            let ground = std::ptr::from_ref(scene.ground());
+            for there in [false, true, true, false, false] {
+                let everywhere =
+                    |ground: &Ground| ground.look(Purpose::Fall, Vec3::splat(-9.0), Vec3::splat(9.0));
+                let (before, was) =
+                    (everywhere(scene.ground()), scene.ground().prop(barrel.number).is_some());
+                scene.pose_frame(
+                    &mut (),
+                    |(), props| {
+                        if there {
+                            props.put(&barrel).expect("there's room");
+                        }
+                    },
+                    |_, (), list| assert_eq!(list.ground().prop(barrel.number).is_some(), there),
+                    |_, (), listed| assert_eq!(listed.ground().prop(barrel.number).is_some(), there),
+                    |scene, (), _| assert_eq!(scene.ground().prop(barrel.number).is_some(), there),
+                );
+                assert_eq!(scene.ground().moved_since(&before), was != there);
+                assert_eq!(everywhere(scene.ground()) == before, was == there, "no new revision for nothing");
+                assert!(std::ptr::eq(scene.ground(), ground), "no frame copied it");
+            }
+        }
+
+        /// The ground can't change under whoever's listed or posed on it. A debug build says so; in any other they stay
+        /// on the one they were listed on, and the next frame is on the new one.
+        #[test]
+        fn a_ground_changed_midway_is_the_next_frames() {
+            use std::panic::{AssertUnwindSafe, catch_unwind};
+
+            let mut scene = stage();
+            scene.stand_on(&IkGround::Flat.world());
+            let old = scene.ground().scenery_revision();
+            let step = IkGround::Step.world();
+            scene.pose_frame(
+                &mut (),
+                |_, _| {},
+                |scene, (), list| {
+                    let caught = catch_unwind(AssertUnwindSafe(|| scene.stand_on(&step))).is_err();
+                    assert_eq!(caught, cfg!(debug_assertions));
+                    assert_eq!(list.ground().scenery_revision(), old);
+                },
+                |_, (), listed| assert_eq!(listed.ground().scenery_revision(), old),
+                |_, (), _| {},
+            );
+            assert_eq!(scene.ground().scenery_revision() == old, cfg!(debug_assertions));
+            scene.stand_on(&step);
+            let new = scene.ground().scenery_revision();
+            scene.pose_frame(
+                &mut (),
+                |_, _| {},
+                |_, (), list| assert_eq!(list.ground().scenery_revision(), new),
+                |_, (), _| {},
+                |_, (), _| {},
+            );
+            assert_ne!(new, old);
         }
 
         /// The character's head joint's rotation, as its pose last had it.
@@ -9263,7 +9328,7 @@ mod tests {
             lifetime: 90.0,
             refill: sapphire_zone::Refill::Snow,
         };
-        let ground = sapphire_zone::Ground {
+        let ground = sapphire_zone::GroundKind {
             terrain: false,
             name: sapphire_core::Name::new("grass"),
             print: Some(print),
@@ -9295,8 +9360,11 @@ mod tests {
             "none drawn while none may print"
         );
 
-        let bare =
-            sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("stone"), print: None };
+        let bare = sapphire_zone::GroundKind {
+            terrain: false,
+            name: sapphire_core::Name::new("stone"),
+            print: None,
+        };
         assert!(Footfall::on(Some(&bare), at, 0.0, Vec3::Y).is_none(), "stone takes none");
         assert!(Footfall::on(None, at, 0.0, Vec3::Y).is_none(), "nor ground no row names");
     }

@@ -24,7 +24,7 @@
 //!
 //! A reader makes a [`Body`] once, when it has a mesh's profile and skeleton, and keeps it. Making one gives an
 //! `Option`, since a mesh can have no body. After that nothing is missing, nothing is worked out twice, and what is
-//! asked every frame allocates nothing. Of these only the cook is built.
+//! asked every frame allocates nothing. Of these the cook is built, and the first part of the contacts.
 //!
 //! | Who | Asks | Gets |
 //! |---|---|---|
@@ -38,9 +38,6 @@
 //! | A wound or a cloth, later | The segment under a point that is given by its joint | [`Body::segment_of_joint`] |
 //! | | How far a point is from the skin, and how far that gives | [`BodyProxy::distance`], [`Body::soft_under`], [`Body::soft`] |
 //! | The cook | The same reading of a limit, a capsule and a joint's segment | [`Turn`], [`Capsule`], [`segments_by_joint`] |
-//!
-//! Eight members solved at once are the contacts' own layout (`sapphire_contact::MemberSoA8`): it is filled from the
-//! frames that [`Body::segments_from_joints`] gives.
 //!
 //! # What a lane keeps
 //!

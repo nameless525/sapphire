@@ -351,6 +351,7 @@ fn random_movement(rng: &mut Pcg32) -> ControllerProfile {
             swim_depth: next(),
             swim_speed: next(),
             stamina: None,
+            push_force: None,
         };
         if profile.document_issues().is_empty() && profile.can_top_out(HEROINE_HIGHEST_MANTLE) {
             return profile;

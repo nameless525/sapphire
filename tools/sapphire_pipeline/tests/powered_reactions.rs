@@ -5,6 +5,7 @@
 
 #![expect(clippy::print_stderr, reason = "how far off each is, is the figure owed")]
 
+#[path = "support/characters.rs"]
 mod characters;
 
 use std::fs;
@@ -174,19 +175,20 @@ impl Reaction {
 /// The reactions that are handed back off their pose, as their count runs out: the clip, the worst part, and its degrees
 /// from the blow that leaves it furthest. No limit keeps one there: a ragdoll's open as far as its target goes.
 ///
-/// - A warrior staggered from in front. The blow throws its head and chest 25 cm and 38° off as its clip moves on, and
-///   they're back 2 ticks too late.
+/// - A warrior staggered from in front. The blow throws its head and chest 25 cm and 39° off as its clip moves on, and
+///   it's back 2 ticks too late. What's furthest by then is the sword's hand, which goes on coming home.
 /// - A boss staggered from in front, 57 mm and 4.6° off and a tick short of back. It's near its pose at tick 8 too,
 ///   on its way out.
 const LEFT: &[(&str, &str, f32)] = &[
-    ("22a06a5f-cb91-59ab-a603-d5d9c1a411d0", "head", 6.8),
+    ("22a06a5f-cb91-59ab-a603-d5d9c1a411d0", "handslot.r", 7.9),
     ("6c067cf8-3326-5673-a760-e33e31d4134f", "head", 4.6),
 ];
 
-/// The blow whose hand-back the frame rate moves by more than 2 ticks: the clip, which both lancers play, where it came from,
-/// and by how many at most. As they come home, one part turns out again, to 0.98 of near at 60 frames a second and to 1.27
-/// at 144. So at 144 they're back when it is.
-const ON_THE_EDGE: (&str, Vec2, f64) = ("3c2a6e27-178a-50b6-9a71-f75a950febf9", Vec2::NEG_X, 3.0);
+/// The blows whose hand-back the frame rate moves by more than 2 ticks: the clip, which both lancers play, where they came
+/// from, and by how many at most. As they come home, one part turns out again, and further at 144 frames a second than at
+/// 60. So at 144 they're back when it is.
+const ON_THE_EDGE: (&str, [Vec2; 2], f64) =
+    ("3c2a6e27-178a-50b6-9a71-f75a950febf9", [Vec2::X, Vec2::NEG_X], 4.0);
 
 /// How a reaction was handed back.
 struct HandedBack {
@@ -308,7 +310,7 @@ fn a_reaction_is_back_as_soon_at_any_usual_frame_rate_and_stays_so() {
             });
             eprintln!("{} from {from}: handed back at {at:.1?}", reaction.name);
             let apart = at[1..].iter().fold(0.0, |most: f64, at_rate| most.max((at_rate - at[2]).abs()));
-            let edge = (reaction.clip_id.to_string().as_str(), from) == (ON_THE_EDGE.0, ON_THE_EDGE.1);
+            let edge = reaction.clip_id.to_string() == ON_THE_EDGE.0 && ON_THE_EDGE.1.contains(&from);
             assert!(apart <= if edge { ON_THE_EDGE.2 } else { 2.0 }, "{} from {from}: {at:?}", reaction.name);
         }
     }

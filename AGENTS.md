@@ -4,7 +4,7 @@ The entry point for anyone, agent or person, who lands in this repository. It's 
 
 ## What Sapphire is
 
-A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's about 1.2 million lines of Rust (over two fifths of them tests) in 69 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
+A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's about 1.2 million lines of Rust (over two fifths of them tests) in 70 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
 
 - **Where it stands:** version **0.3.0** ([CHANGELOG.md](CHANGELOG.md)): milestones M0 to M6 are built: bring-up, the data path and the look, a combat slice, world and tools, ship readiness (0.1.0), fidelity at scale (0.2.0), and performance and production (0.3.0, 2026-12-28). The game is one slice, the Lantern Ward, from the title to its boss, packaged for three stores. [docs/engine-spec.md §10](docs/engine-spec.md#10-milestones) has the milestones. M6 closed with exit tests 6, 11 and 15 not met in full ([docs/m6-exit-run.md](docs/m6-exit-run.md)), and what it left open moved to M7. The plan for M7 is [docs/m7/README.md](docs/m7/README.md), and [docs/m7-handoff.md](docs/m7-handoff.md) is what it inherits. Nobody has playtested the game, and one phone, a Galaxy S10e, has run it.
 - **Words:** say "anime-aesthetic" and "anime character shading", never "toon", in code, docs, comments and commit text. Proper names such as MToon are fine.
@@ -67,7 +67,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_ecs` | Pinned `bevy_ecs` and the engine's schedules |
 | L2 | `sapphire_look` | The frame's look as plain data, and CPU models of how the renderer draws it |
 | L2 | `sapphire_moves` | Moves' documents and cooked per-tick data |
-| L2 | `sapphire_pose_formats` | Cooked skeletons, clips, rigs and animation graphs, shared by `sapphire_assets` and the pose evaluator |
+| L2 | `sapphire_pose_formats` | Cooked skeletons, clips, rigs, ragdoll profiles and animation graphs, shared by `sapphire_assets` and the pose evaluator |
 | L2 | `sapphire_reflect` | Reflection, stable type names, schema versions |
 | L2 | `sapphire_rhi` | wgpu device, capability probing, surfaces |
 | L2 | `sapphire_serialize` | Data formats: RON documents, the rkyv cooked envelope, `AssetId` |
@@ -87,6 +87,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L3 | `sapphire_tod` | Time of day's keys, timelines and how they blend into the look |
 | L3 | `sapphire_body_pose` | CPU pose evaluation (sampling, blending, IK) shared by simulation and presentation |
 | L3 | `sapphire_anim` | Presentation animation: jobs and secondary motion |
+| L3 | `sapphire_contact_solver` | From contacts to poses: several bodies posed at once, so that hands meet and feet stay |
 | L3 | `sapphire_physics` | The collision world, its statics in Jolt: kinematic bodies, move-and-collide, queries. And jointed figures, each in a Jolt world of its own |
 | L3 | `sapphire_nav` | Path search over a navmesh inside the fixed step |
 | L3 | `sapphire_input` | Action mapping (contexts, triggers, modifiers) |
@@ -94,6 +95,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L3 | `sapphire_vfx` | Effects documents and CPU simulation (sparks, trails, dust) |
 | L3 | `sapphire_ui` | The retained UI tree, touch zones, the HUD's quads |
 | L3 | `sapphire_text` | Fonts, shaping, the glyph atlas |
+| L4 | `sapphire_ground` | What presentation asks about surfaces: the scenery and the props, by purpose (presentation, outside the checksum) |
 | L4 | `sapphire_ragdoll` | Ragdolls: death falls and powered reactions, on the physics crate's solver (presentation, outside the checksum) |
 | L4 | `sapphire_world` | Time of day at runtime, light rigs, screen effects, zone streaming |
 | L4 | `sapphire_simulation` | The headless simulation: moves, controller, hits, brains, party, checksums |
@@ -105,6 +107,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L4 | `sapphire_patch` | Patch download and install by hash |
 | L5 | `sapphire_controls` | Combat's bindings: input actions to the simulation's `TickActions`, remapping |
 | L5 | `sapphire_cues` | Gameplay cues to effects, sound, shake, screen effects, rumble |
+| L5 | `sapphire_interaction` | Groups of characters in contact: who is in one, its clock, what is let go and what is drawn (nothing uses it yet) |
 | L5 | `sapphire_stage` | A GPU, cooked content and a scene, stepped and drawn; shared by apps, the game and the editor |
 | L6 | `game_combat` | A fight's app side: arena, camera, enemies, cues, live tuning |
 | L6 | `game_ui` | The game's HUD, menus, settings and dialogue panel |

@@ -8,9 +8,10 @@ use sapphire_serialize::AssetId;
 use super::v24::SurfacesV24;
 use super::v25::LightV25;
 use super::v28::WeatherPlanV28;
+use super::v33::SimulationV33;
 use super::{
     CookedInstance, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
-    ZonePresentation, ZoneSimulation,
+    ZonePresentation,
 };
 use crate::atmosphere::CookedAtmosphere;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
@@ -28,7 +29,7 @@ pub(super) const VERSION: u32 = 20;
 #[type_path = "sapphire::zone"]
 #[type_name = "Zone"]
 pub(super) struct ZoneV20 {
-    pub simulation: ZoneSimulation,
+    pub simulation: SimulationV33,
     pub presentation: PresentationV20,
 }
 
@@ -125,6 +126,7 @@ impl From<PresentationV20> for ZonePresentation {
             froxels: None,
             far: Vec::new(),
             far_trees: None,
+            props: Vec::new(),
         }
     }
 }
@@ -167,6 +169,7 @@ impl From<ZonePresentation> for PresentationV20 {
             froxels: _,
             far: _,
             far_trees: _,
+            props: _,
         } = presentation;
         Self {
             cell_size,
@@ -202,12 +205,16 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
     let archived = sapphire_serialize::access::<ZoneV20>(bytes)?;
     let old = rkyv::deserialize::<ZoneV20, rkyv::rancor::Error>(archived)
         .map_err(|error| ZoneError::Cooked(error.into()))?;
-    Ok(Zone { simulation: old.simulation, presentation: old.presentation.into() })
+    Ok(Zone { simulation: old.simulation.into(), presentation: old.presentation.into() })
 }
 
 /// `zone` written as version 20 would have, for tests: its placed effects dropped.
 #[cfg(test)]
 pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
     let Zone { simulation, presentation } = zone.clone();
-    sapphire_serialize::to_cooked(&ZoneV20 { simulation, presentation: presentation.into() }).expect("writes")
+    sapphire_serialize::to_cooked(&ZoneV20 {
+        simulation: simulation.into(),
+        presentation: presentation.into(),
+    })
+    .expect("writes")
 }

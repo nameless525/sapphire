@@ -1,0 +1,113 @@
+//! Characters in contact, a group at a time: who is in one, its clock, what's wanted of it, and what's drawn. A group
+//! asks `sapphire_contact` which contacts hold, asks `sapphire_contact_solver` for the poses, and judges the answer.
+//!
+//! # Owns
+//!
+//! - **Who is in which group** ([`Groups`], [`Who`]) and who may join: nobody is in two.
+//! - **A group's time.** It moves as far as the longest that a member's own clock did, in whole ticks of
+//!   [`GroupClock`](sapphire_contact::GroupClock).
+//! - **What's wanted** of a group, a list a source ([`Groups::want`]), and how long each ramp takes.
+//! - **What an answer means:** who waits, what's let go, what's met, and who's torn out. Its rules are a table on the page
+//!   of `judge`.
+//! - **What's drawn** of each member ([`Group::drawn`]), and what somebody who leaves takes along ([`Kept`]).
+//!
+//! # Does not own
+//!
+//! - **Which contacts are in force and how firm.** The group's `ContactSet` alone says. The group keeps the rows of one
+//!   tick more, to blend their weights, and a few notes a contact: since when it's open, and why it was let go.
+//! - **Poses from clips, roots, joints and the ground:** the stage's. It gives each member's segments
+//!   ([`Group::pose`]) and writes what's drawn back to the joints.
+//! - **Contacts that game systems add one by one,** and scenes. They keep a source's list and hand it over whole.
+//! - **Pushes, blows and breaking grips:** `sapphire_response`, to come.
+//!
+//! # A frame
+//!
+//! ```text
+//!  the game and scenes   create_group, add_member, want, part, tear
+//!  the stage   settle    who has left is drawn on from where they were (Kept)
+//!              pose      each member's clip, then Group::pose
+//!              solve     Group::solve, a job a group:
+//!                          1 place   everybody in the group's own frame
+//!                          2 run     the ticks owed: which contacts hold, and how firm
+//!                          3 pose    one solve, for the moment drawn
+//!                          4 judge   who's in, what's met, what's let go from the next tick on
+//!                          5 show    each member's pose against their own root
+//!              finish    Group::drawn to the joints
+//!              close     who has let go leaves; events
+//! ```
+//!
+//! **Contacts tick, and the pose is solved once a frame.** So a group's contacts are the same at any frame rate until
+//! something hangs on the pose: a hold that stays open, a bad solve, somebody who waits to come in. Those are judged once a
+//! frame and counted in ticks. The simulation reads none of it ([`GroupEvent`] says what that means for a writer).
+//!
+//! **If nobody has a new pose, moves or has time go by, nothing runs:** a paused game's group stays as it is, to the bit.
+//! Every member says each frame where it stands. One whose clip has nothing new goes on with its last pose there: what holds
+//! them still moves their arms, so they're to be drawn as well.
+//!
+//! # Coming and going
+//!
+//! - **Whoever joins** is drawn as their clip has them until a solve with them is good. If it isn't, they wait and are
+//!   tried again, and the others go on without them.
+//! - **[`Groups::part`]** lets go of them first, at the pace of their hands. They leave with the last contact.
+//! - **[`Groups::tear`]** takes them out at once. What held them sees a *ghost* with their last pose while it lets go, for as
+//!   long as its hands need, 18 ticks at most.
+//! - **A group ends** with its last member. Whoever can't be read for a quarter of a second, or is over 256 m from most
+//!   others for as long, is torn out of it, and the others stay.
+//!
+//! # Use
+//!
+//! ```
+//! use sapphire_body::Frame;
+//! use sapphire_interaction::{Groups, Work};
+//!
+//! /// One frame of the stage. `clip` gives a member's place and segments, and `draw` takes them.
+//! fn frame(
+//!     groups: &mut Groups,
+//!     work: &mut Work,
+//!     clip: impl Fn(u64) -> (Frame, [Frame; 19]),
+//!     mut draw: impl FnMut(u64, &[Frame; 19]),
+//! ) {
+//!     groups.settle(|_who, _kept| { /* lay it on their next poses */ });
+//!     for group in groups.groups() {
+//!         let members: Vec<_> = group.members().collect();
+//!         for &(member, who) in &members {
+//!             let (root, segments) = clip(who.number);
+//!             // They stand on both feet, and a tick has gone by.
+//!             group.pose(member, root, Some((&segments, [1.0; 4])), 16_384_000);
+//!         }
+//!         group.solve(work);
+//!         for (member, who) in members {
+//!             if let Some(segments) = group.drawn(member) {
+//!                 draw(who.number, segments);
+//!             }
+//!         }
+//!     }
+//!     groups.close();
+//!     let _ = groups.events();
+//! }
+//! ```
+//!
+//! [`Work`] is made once a job, for the same [`Caps`] as the groups. After that, and once a group is made and its members are in, a frame allocates nothing.
+//!
+//! # Not built yet (M7 I5's third part)
+//!
+//! Every solve begins at the clips and is drawn as it comes out, so a hold with two answers can jump from one to the
+//! other. Bodies aren't kept apart, and a touch doesn't slide. The page of `group` says where each of these goes.
+
+#![forbid(unsafe_code)]
+
+mod event;
+mod goals;
+mod group;
+mod groups;
+mod judge;
+mod leave;
+mod wishes;
+
+#[cfg(test)]
+mod tests;
+
+pub use event::{GroupError, GroupEvent, Refusal, Unfit, What, Who, Why};
+pub use group::{Group, Work};
+pub use groups::{Caps, Groups};
+pub use leave::{Kept, Torn};

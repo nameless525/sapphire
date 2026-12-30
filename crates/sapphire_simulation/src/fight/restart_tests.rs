@@ -20,7 +20,7 @@ use sapphire_dialogue::cooked::{DialogueSimulation, Effect, FlagWrite};
 use sapphire_ecs::prelude::*;
 use sapphire_ecs::{Interpolation, WorldClock};
 use sapphire_navmesh::{NO_NEIGHBOUR, NavMesh};
-use sapphire_zone::{EncounterDocument, ZoneDocument, ZoneGeometry};
+use sapphire_zone::{EncounterDocument, PropKind, ZoneDocument, ZoneGeometry};
 
 use super::*;
 use crate::body::{BodyAuthority, BodyTable};
@@ -99,16 +99,21 @@ const TABLE: &[Row] = &[
     anew_seen::<crate::DialogueLibrary>("no effect has been applied: the dialogues stay", |world| {
         world.resource::<crate::DialogueLibrary>().applied().to_string()
     }),
-    anew_seen::<crate::CharacterWorld>("its bodies go and its counts too: the ground stays", |world| {
-        let characters = world.resource::<crate::CharacterWorld>();
-        let casts = [characters.climb_casts, characters.swim_casts, characters.swims_started];
-        format!(
-            "{casts:?}, refused {}, {:?}, {} bodies",
-            characters.refused,
-            characters.last_time,
-            characters.physics().body_count(),
-        )
-    }),
+    anew_seen::<crate::CharacterWorld>(
+        "its bodies go and its counts too, and its props are back where they were added: the ground stays",
+        |world| {
+            let characters = world.resource::<crate::CharacterWorld>();
+            let casts = [characters.climb_casts, characters.swim_casts, characters.swims_started];
+            format!(
+                "{casts:?}, refused {}, {:?}, {} bodies, {} props lost of {:?}",
+                characters.refused,
+                characters.last_time,
+                characters.physics().body_count(),
+                characters.props_lost,
+                characters.props().there(),
+            )
+        },
+    ),
     anew::<crate::CueQueue>("the last step's cues were the last fight's"),
     anew::<crate::HitQuery>("no swing is under way"),
     anew::<AppliedHits>("nothing has landed"),
@@ -119,11 +124,12 @@ const TABLE: &[Row] = &[
     anew::<crate::Flags>("what the setup left them at"),
     anew::<SimZone>("nobody has been in it: its triggers and encounters wait"),
     anew_seen::<ZoneShelf>(
-        "nobody has been in those on it either: which one the fight is in stays",
+        "nobody has been in those on it either, and their props are where they were added: which one the fight is in \
+         stays",
         |world| {
             let shelf = world.resource::<ZoneShelf>();
             let rows = (0..).map(ZoneId::from_raw).map_while(|id| shelf.row(id));
-            format!("{:?}", rows.map(ZoneGround::zone).collect::<Vec<_>>())
+            format!("{:?}", rows.map(|row| (row.zone(), row.props().there())).collect::<Vec<_>>())
         },
     ),
     anew_seen::<crate::SimNavigation>("its searches are over: the navmesh stays", |world| {
@@ -139,6 +145,9 @@ const TABLE: &[Row] = &[
     kept::<Schedules>("the step's systems, which remember nothing of a fight"),
     kept::<DefaultQueryFilters>("the engine's own"),
     kept::<crate::TimelineLibrary>("loaded before the fight and only read in it"),
+    kept::<crate::props::PropMaker>(
+        "its count never goes back, so no prop gets another's ID: its room is the game's",
+    ),
     kept::<Patrols>("loaded before the fight and only read in it"),
     kept::<HeldCast>("who a zone's spawners stand for, as its setup said"),
     kept::<TargetingTuning>("the game's numbers"),
@@ -294,6 +303,7 @@ impl Everything {
         characters.swim_casts += 1;
         characters.swims_started += 1;
         characters.refused += 1;
+        characters.props_lost += 1;
         // Everyone in the pool has walked somewhere. Then searches until the tick's budget is spent, and one that has
         // to wait.
         world.resource_scope(|world, mut navigation: Mut<'_, crate::SimNavigation>| {
@@ -345,7 +355,7 @@ fn everything_on() -> Everything {
     );
     let waves = waves.unwrap().cook().unwrap().to_cooked().unwrap();
     let document = format!(
-        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (
+        r#"(type: "sapphire::zone::ZoneDocument", version: 3, data: (
             grid: (cell_size: 16.0),
             colliders: Some("{colliders}"),
             navigation: Some((min: (0.0, 0.0), max: (16.0, 16.0))),
@@ -353,9 +363,21 @@ fn everything_on() -> Everything {
             triggers: [(name: "start", position: (0.0, 0.0, 0.0), volume: Sphere(radius: 20.0), event: "entered")],
             encounters: ["{encounter}"],
             checkpoints: [(name: "door", position: (0.0, 0.0, 0.0), volume: Sphere(radius: 2.0))],
+            props: [(name: "crate", kind: "crate.prop.ron", position: (4.0, 3.0, -4.0), turn: 30.0)],
         ))"#
     );
-    let geometry = ZoneGeometry { navigation: Some(navmesh), ..ZoneGeometry::default() };
+    // Out of everyone's way, and high enough to fall for a while, so that it's elsewhere once anyone has fought here.
+    let falls = PropKind {
+        mesh: id(6),
+        shape: sapphire_zone::PropShape::Box { half_extents: [0.4; 3] },
+        mass: 24.0,
+        light: false,
+        friction: 0.5,
+        restitution: 0.0,
+        surface: None,
+    };
+    let geometry =
+        ZoneGeometry { navigation: Some(navmesh), prop_kinds: vec![falls], ..ZoneGeometry::default() };
     let cooked = ZoneDocument::from_ron(&document).unwrap().cook(geometry).unwrap().to_cooked().unwrap();
 
     let warrior = fixtures::slice();

@@ -73,6 +73,7 @@ impl Scene {
     ) {
         self.pose_frame(
             &mut (),
+            |(), _| {},
             |scene, (), list| scene.list_own(list, clip, graphs.is_some(), alpha),
             |scene, (), listed| scene.pose_own(listed, clip.map(|(clip, _)| clip), graphs),
             |scene, (), frame| scene.count_own(frame),
@@ -229,7 +230,7 @@ impl Scene {
                 .with_springs(springs)
                 .on_treadmill(travel)
                 .with_ragdoll(self.graph_fall.as_deref_mut(), ragdoll_quality(self.tier));
-            job.run(clips);
+            job.run(clips, everyone.ground());
             let outcome = job.outcome();
             everyone.note(self.character, outcome);
         }
@@ -260,7 +261,7 @@ impl Scene {
                     ik.set_controls(IkControls { look_target: target, ..ik.controls() });
                 }
                 // Asked of where it last stood: only a sample moves it on.
-                let position = player.next_position(clip, version, ticks, listed.root);
+                let position = player.next_position(clip, version, ticks, listed.root, list.ground());
                 // A ragdoll that holds the pose also keeps its place.
                 if let Some(position) = position.filter(|_| !player.ragdoll_holds())
                     && let Some(root) = player.root_at(clip, position)
@@ -297,7 +298,7 @@ impl Scene {
             }
             let springs = player.spring_turn(&view, &listed.root, &figure, key);
             let due = position.is_some()
-                || player.ragdoll_due(&listed.root)
+                || player.ragdoll_due(&listed.root, everyone.ground())
                 || player.springs_due(ticks, &listed.root, &springs);
             if !due {
                 continue;
@@ -306,7 +307,7 @@ impl Scene {
             let drawn = Drawn::new(render, figure, rig);
             let frame = (position, ticks, springs);
             let mut job = ClipEvaluation::new(player, drawn, transform, listed, frame, quality);
-            let (outcome, moved) = job.run(clip);
+            let (outcome, moved) = job.run(clip, everyone.ground());
             if job.take_lost() {
                 self.ragdoll_slots.note_lost();
             }

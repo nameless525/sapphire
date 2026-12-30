@@ -175,7 +175,8 @@ def stagger_heavy():
            reach=(0.42, 1.0, 0.12), slant=70.0, twist=144.0, elbow=(0.35, -0.14, -0.93)),
         at(16, root=(0.0, -0.3), right_foot=(-0.16, -0.5, 0.0, -45.0, 0.0), hips=(0.0, -0.08, -0.08),
            pelvis=(-6.0, -20.0, 0.0), chest=(-14.0, -8.0, 6.0), head=(-20.0, 42.0, 0.0),
-           left_foot=(0.1, 0.0, 0.06, -10.0, 0.0), twist=107.0, elbow=(-0.29, -0.53, -0.8)),
+           left_foot=(0.1, 0.0, 0.06, -10.0, 0.0), twist=107.0, elbow=(-0.29, -0.53, -0.8),
+           elbow_l=(0.0, -1.0, -0.1)),
         at(24, root=(0.0, -0.4), left_foot=(0.1, -0.12, 0.0, -10.0, 0.0), hips=(0.0, -0.14, -0.02),
            pelvis=(6.0, -20.0, 0.0), spine=(8.0, -4.0, 0.0), chest=(6.0, -14.0, 0.0), head=(-10.0, 38.0, 0.0),
            grip=(-0.14, 0.92, 0.04), aim=norm((0.0, -0.1, 1.0)), reach=None, hold=0.36, twist=167.0,
@@ -191,7 +192,7 @@ LYING = dict(
     head=(18.0, 10.0, 0.0), knees=(0.0, 0.0),
     grip=(-0.36, 0.09, -0.62), aim=norm((0.1, 0.0, 1.0)), roll=(0.0, 1.0, 0.0),
     twist=348.0, slant=70.0, elbow=(-0.89, -0.41, -0.22), twist_l=180.0, slant_l=35.0, grasp=4,
-    reach=(0.36, 0.09, -0.62), elbow_l=(1.0, 0.0, 0.0),
+    reach=(0.36, 0.1, -0.62), elbow_l=(1.0, 0.0, -0.4),
 )
 # Where a lying figure's feet are, from its root: its legs out straight from the hips, toes up.
 LYING_FEET = 0.12
@@ -210,7 +211,7 @@ def knockdown():
            left_foot=(0.1, 0.05, 0.1, -10.0, 0.0), grip=(-0.3, 1.1, -0.1), aim=norm((-0.3, 0.6, 0.7)), hold=None,
            reach=(0.42, 1.1, 0.0), slant=70.0, twist=71.0, elbow=(-0.83, -0.52, 0.21)),
         at(18, ease='In', root=(0.0, -0.6), hips=(0.0, -0.42, -0.4), pelvis=(-55.0, 0.0, 0.0),
-           left_foot=(0.12, -0.3, 0.16, 0.0, 30.0), right_foot=(-0.14, -0.5, 0.06, -20.0, 20.0),
+           left_foot=(0.12, -0.3, 0.16, 0.0, -10.0), right_foot=(-0.14, -0.5, 0.06, -14.0, 20.0),
            grip=(-0.38, 0.72, -0.56), reach=(0.38, 0.76, -0.56), twist=66.0, elbow=(-0.73, 0.61, 0.32)),
         at(24, LYING, lying_feet(-0.8), ease='Out', root=(0.0, -0.8), twist=-12.0),
         at(60, ease='Smooth', head=(14.0, 10.0, 0.0)),

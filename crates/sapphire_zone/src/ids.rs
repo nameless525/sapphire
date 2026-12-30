@@ -214,7 +214,7 @@ mod tests {
     }
 
     /// A version 1 document has no IDs and reads with its places', whatever its text says; it writes as
-    /// version 2 with them, which reads back as it was.
+    /// today's version with them, which reads back as it was.
     #[test]
     fn a_version_one_document_reads_with_ids_from_its_places() {
         let old = read(1, &entries(["", "", "", ""])).expect("version 1 reads");
@@ -232,8 +232,8 @@ mod tests {
         assert_eq!(said, old, "a version 1 document's IDs are its places'");
 
         let text = sapphire_serialize::to_ron(&old).expect("write");
-        assert!(text.contains("version: 2") && text.contains(r#"id: "light-0""#), "{text}");
-        assert_eq!(ZoneDocument::from_ron(&text).expect("version 2 reads"), old);
+        assert!(text.contains("version: 3") && text.contains(r#"id: "light-0""#), "{text}");
+        assert_eq!(ZoneDocument::from_ron(&text).expect("version 3 reads"), old);
         assert_eq!(old.find_id("instance-0"), Some((IdList::Instances, 0)));
         assert_eq!(old.id_at(IdList::Placements, 1), Some("placement-1"));
         assert!(!old.has_id("placement-2"));

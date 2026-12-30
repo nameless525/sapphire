@@ -32,6 +32,7 @@ const ARCHIVES: &[(u32, &[u8])] = &[
     (30, include_bytes!("../testdata/proving_hub.v30.szone")),
     (31, include_bytes!("../testdata/proving_hub.v31.szone")),
     (32, include_bytes!("../testdata/proving_hub.v32.szone")),
+    (33, include_bytes!("../testdata/proving_hub.v33.szone")),
 ];
 
 #[test]
@@ -54,6 +55,7 @@ fn check_hub(version: u32, archive: &[u8]) {
     let zone = Zone::read(&upgraded).expect("reads in place");
     assert!(zone.simulation.water.is_empty() && zone.presentation.water.is_empty());
     assert!(zone.presentation.far_trees.is_none());
+    assert!(zone.simulation.props.is_empty() && zone.presentation.props.is_empty());
     assert!(zone.simulation.anchors.is_empty() && zone.simulation.terrain.is_none());
     assert!(zone.simulation.spawners.iter().any(|spawner| spawner.name.as_str() == "player_start"));
     assert!(

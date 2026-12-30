@@ -34,6 +34,8 @@ struct Counting {
 }
 
 impl SceneShow for Counting {
+    fn place_props(&mut self, _: f32, _: &mut sapphire_ground::Placing<'_>) {}
+
     fn step(&mut self, _: &mut Scene, _: &mut FrameLaps) {
         self.steps += 1;
     }

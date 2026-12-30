@@ -1,10 +1,10 @@
 //! The director: one call a frame, from plain inputs to a plain pose.
 
+use sapphire_ground::Ground;
 use sapphire_math::det::wrap_angle;
 use sapphire_math::projection::view_from_transform;
 use sapphire_math::spring::damp;
 use sapphire_math::{Mat3, Mat4, Quat, Transform, UP, Vec2, Vec3};
-use sapphire_physics::PhysicsWorld;
 
 use crate::clearing::{Clearing, Scene};
 use crate::collision::{Arm, CRAMPED, TakeoverEye};
@@ -281,7 +281,7 @@ impl CameraPose {
 pub struct CameraStats {
     /// [`CameraDirector::update`]s that advanced.
     pub frames: u32,
-    /// Sphere casts and overlap queries against the physics world.
+    /// Sphere casts and overlap queries against the ground.
     pub casts: u32,
     /// Frames with a thin occluder on the line, passed behind.
     pub thin_frames: u32,
@@ -713,8 +713,8 @@ impl CameraDirector {
 
     /// Runs one frame and returns the pose to draw. Call it once a frame, after the fixed steps, with
     /// positions at the frame's interpolated time and before the app builds its view. With `dt` at 0 it
-    /// holds the last pose, unless a cut is pending. `world` is only read.
-    pub fn update(&mut self, frame: &CameraFrame, world: &PhysicsWorld) -> CameraPose {
+    /// holds the last pose, unless a cut is pending. `ground` is only read.
+    pub fn update(&mut self, frame: &CameraFrame, ground: &Ground) -> CameraPose {
         profiling::scope!("CameraDirector::update");
         let frame = self.sanitized(frame);
         let snap = std::mem::take(&mut self.cut_pending);
@@ -739,7 +739,7 @@ impl CameraDirector {
         let shot = self.shot(anchor, target.as_ref());
         let fov_half_life = if snap { 0.0 } else { self.tuning.look.fov_half_life };
         let fov_y = self.fov_y.update(shot.fov_y, fov_half_life, dt);
-        self.step_clearing(&frame, target.as_ref(), anchor, shot.pivot, fov_y, world, dt, snap);
+        self.step_clearing(&frame, target.as_ref(), anchor, shot.pivot, fov_y, ground, dt, snap);
         self.step_angles(&frame, target.as_ref(), anchor, fov_y, dt, snap);
 
         let across = self.pivot_across.update(
@@ -766,7 +766,7 @@ impl CameraDirector {
 
         let eye_goal = pivot - axes.forward * distance;
         let eye =
-            self.arm.resolve(world, anchor, eye_goal, &self.tuning.collision, dt, snap, &mut self.stats);
+            self.arm.resolve(ground, anchor, eye_goal, &self.tuning.collision, dt, snap, &mut self.stats);
 
         let framed = target.as_ref().map(|target| target.at_height(self.tuning.explore.pivot_height));
         let framing = self.weight(Rig::Combat).max(self.weight(Rig::LockOn));
@@ -787,7 +787,7 @@ impl CameraDirector {
         let mut pose = CameraPose { eye, rotation, fov_y };
         let takeover_cut = std::mem::take(&mut self.takeover_cut_pending);
         let snap_eye = snap || takeover_cut;
-        self.step_takeover(&mut pose, world, dt, snap_eye);
+        self.step_takeover(&mut pose, ground, dt, snap_eye);
 
         let forward = pose.forward();
         if let Some(square) = self.face_square(&frame) {
@@ -803,7 +803,7 @@ impl CameraDirector {
             pose.eye = if self.is_eye_exact() {
                 pose.eye + moved
             } else {
-                self.arm.offset_by(world, pose.eye, moved, &mut self.stats)
+                self.arm.offset_by(ground, pose.eye, moved, &mut self.stats)
             };
         }
         if turn != Vec3::ZERO {
@@ -932,7 +932,7 @@ impl CameraDirector {
 
     /// Lays the takeover's shot over the rigs' `pose`. Its rotation and field of view blend at the pose. Its
     /// eye goes where the blend wants it by the collision's rule, until it's back where the rigs have theirs.
-    fn step_takeover(&mut self, pose: &mut CameraPose, world: &PhysicsWorld, dt: f32, snap: bool) {
+    fn step_takeover(&mut self, pose: &mut CameraPose, ground: &Ground, dt: f32, snap: bool) {
         let previous_exact = self.exact_eye.take();
         if snap {
             // A cut's new shot has no winding history with the last one.
@@ -985,11 +985,11 @@ impl CameraDirector {
         let eye = self.takeover_eye.get_or_insert_with(|| {
             let start = previous_exact
                 .filter(|_| !snap)
-                .and_then(|at| self.arm.clear_of_everything(world, at, &mut self.stats))
+                .and_then(|at| self.arm.clear_of_everything(ground, at, &mut self.stats))
                 .unwrap_or_else(|| self.arm.eye());
             TakeoverEye::at(start, start - self.eye_off)
         });
-        pose.eye = eye.step(&self.arm, world, goal, &self.tuning.collision, dt, snap, &mut self.stats);
+        pose.eye = eye.step(&self.arm, ground, goal, &self.tuning.collision, dt, snap, &mut self.stats);
         self.eye_off = pose.eye - goal;
         self.eye_off_speed = Vec3::ZERO;
         if !self.wanted[Rig::Takeover as usize] && shot.is_none() && eye.is_there() {
@@ -1067,7 +1067,7 @@ impl CameraDirector {
         anchor: Vec3,
         pivot: Vec3,
         fov_y: f32,
-        world: &PhysicsWorld,
+        ground: &Ground,
         dt: f32,
         snap: bool,
     ) {
@@ -1094,7 +1094,7 @@ impl CameraDirector {
         let held = locked && smoothstep(framing.line_fade[0], framing.line_fade[1], gap) >= 0.5;
         let yaw = if held { self.lock_on_goal(frame, target) } else { self.yaw.heading };
         let scene = Scene {
-            world,
+            ground,
             arm: &self.arm,
             anchor,
             player: &frame.player,

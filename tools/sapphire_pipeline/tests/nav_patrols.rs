@@ -53,6 +53,7 @@ fn proving_ground_zone() -> sapphire_serialize::cooked::AlignedVec {
         shelter: None,
         ambience: Vec::new(),
         far_trees: None,
+        prop_kinds: Vec::new(),
     };
     document.cook(geometry).expect("it cooks").to_cooked().expect("it writes")
 }

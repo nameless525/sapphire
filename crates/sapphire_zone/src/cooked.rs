@@ -35,6 +35,7 @@ use crate::floaters::CookedFloater;
 use crate::fog_volumes::CookedFogVolume;
 use crate::grid::{Bounds, CellCoord, Grid, MAX_COORDINATE};
 use crate::look::{ZoneFog, ZoneFroxels, ZoneWeather, ZoneWind};
+use crate::props::{ArchivedPropShape, CookedProp, CookedPropLook};
 use crate::reflections::MAX_PROBES;
 use crate::rooms::CookedRoom;
 use crate::shelter::CookedZoneShelter;
@@ -73,6 +74,7 @@ mod v29;
 mod v30;
 mod v31;
 mod v32;
+mod v33;
 mod v8;
 mod v9;
 
@@ -105,9 +107,9 @@ impl Versioned for Zone {
     /// beams, in the presentation's (M6 V10). 28: ambience, in the presentation's (M6 V9). 29: a weather plan's
     /// story flags' overrides, in the presentation's (M6 Y6). 30: floaters, in the presentation's (M6 H5). 31:
     /// whether its air is lit in froxels, in the presentation's (M6 V14a). 32: which instances are far dressing, in
-    /// the presentation's (M6 W22b). 33: its far trees, in the presentation's (M6 W16c). Versions 8 to 32 are still
-    /// read ([`Zone::upgrade`]).
-    const VERSION: u32 = 33;
+    /// the presentation's (M6 W22b). 33: its far trees, in the presentation's (M6 W16c). 34: props, in both
+    /// halves (M7 D3b). Versions 8 to 33 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 34;
 }
 
 impl Versioned for ZoneSimulation {
@@ -115,7 +117,7 @@ impl Versioned for ZoneSimulation {
     /// presentation's alone bumps that and not this, so no replay's digest moves with it. 5: M3 P3. Water
     /// (M6 W2) left it there: the digest writes a water section only for a zone with water, so every zone
     /// without keeps its digest. So did terrain (M6 W12a), whose section is written only for a zone with terrain,
-    /// and grapple anchors (M6 A18), whose section is written only for a zone with anchors.
+    /// and grapple anchors (M6 A18), whose section is written only for a zone with anchors. And props (M7 D3b).
     const VERSION: u32 = 5;
 }
 
@@ -147,6 +149,8 @@ pub struct ZoneSimulation {
     pub terrain: Option<CookedTerrainField>,
     /// Its grapple anchors (M6 A18), by ascending ID: the [`anchors`](crate::anchors) module.
     pub anchors: Vec<CookedAnchor>,
+    /// Its props (M7 D3b), by ascending ID: the [`props`](crate::props) module.
+    pub props: Vec<CookedProp>,
 }
 
 /// A way out of a zone ([`Exit`](crate::Exit)). Only the IDs and the pack's name say where it goes: nothing of
@@ -339,6 +343,9 @@ pub struct ZonePresentation {
     /// ascending instance, each the backdrop's: a far rock or a landmark a tier that leaves far dressing out doesn't
     /// place (Mobile-Low's).
     pub far: Vec<u32>,
+    /// Its props' meshes and sounds (M7 D3b), one for each of [`ZoneSimulation::props`], in its order: the
+    /// [`props`](crate::props) module.
+    pub props: Vec<CookedPropLook>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -478,16 +485,15 @@ impl Zone {
     /// surfaces name no terrain layer's kind, version 25 as one whose fog volumes have no darkness and whose
     /// lights don't flicker, version 26 as one with no beams, version 27 as one with no ambience, version 28 as
     /// one whose weather plan has no story flags' overrides, version 29 as one with no floaters, version 30 as
-    /// one whose air isn't lit in froxels, version 31 as one with no far dressing and no far trees and version 32 as
-    /// one with no far trees, each with the digest it had (cooker rule 2, for one release); an old zone has no far
-    /// trees, none before 32 far dressing, none before 31 air lit in froxels, none before 30 floaters, none before 29
-    /// a plan with overrides,
-    /// none before 28 names ambience, none before 27 has beams, none before 26 darkness or flicker, none before
-    /// 25 surfaces that name a layer's kind, none before 24 fog volumes, none before 23 shelter (rain and snow
-    /// fall through it as through open sky), none before 22 proxies, none before 21 placed effects, none before
-    /// 20 sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind volumes, none before 16
-    /// terrain, none before 15 a river's reading, none before 14 a water surface's mesh, and none before 13
-    /// atmosphere volumes. Any other version is
+    /// one whose air isn't lit in froxels, version 31 as one with no far dressing and no far trees, version 32 as
+    /// one with no far trees and version 33 as one with no props, each with the digest it had (cooker rule 2, for one
+    /// release). An old zone has no props, none before 33 has far trees, none before 32 far dressing, none before 31
+    /// air lit in froxels, none before 30 floaters, none before 29 a plan with overrides, none before 28 names
+    /// ambience, none before 27 has beams, none before 26 darkness or flicker, none before 25 surfaces that name a
+    /// layer's kind, none before 24 fog volumes, none before 23 shelter (rain and snow fall through it as through open
+    /// sky), none before 22 proxies, none before 21 placed effects, none before 20 sounds, none before 19 anchors, none
+    /// before 18 surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading, none
+    /// before 14 a water surface's mesh, and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
         let found = sapphire_serialize::cooked::schema_version::<Self>(bytes)?;
@@ -520,6 +526,7 @@ impl Zone {
             v30::VERSION => v30::read(bytes)?,
             v31::VERSION => v31::read(bytes)?,
             v32::VERSION => v32::read(bytes)?,
+            v33::VERSION => v33::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -775,9 +782,8 @@ impl ArchivedZone {
 
     /// What the zone names without holding: the meshes of its cells, proxies and instances, its probe grid, its
     /// reflection probes, its sky material, its water's materials and meshes, its foliage's kinds and scatter
-    /// sets and its far trees (M6 W16c), its terrain's layer table and tiles, and its shelter tiles (M6 W6), for
-    /// the world to ask for and let go
-    /// of, and for a packer to place. Sorted, without repeats.
+    /// sets and its far trees (M6 W16c), its terrain's layer table and tiles, its shelter tiles (M6 W6) and its
+    /// props' meshes (M7 D3b), for the world to ask for and let go of, and for a packer to place. Sorted, without repeats.
     pub fn presentation_references(&self) -> Vec<AssetId> {
         let presentation = &self.presentation;
         let contents = presentation
@@ -802,6 +808,7 @@ impl ArchivedZone {
             presentation.terrain.as_ref().into_iter().flat_map(ArchivedCookedZoneTerrain::references);
         let shelter = presentation.shelter.as_ref().into_iter().flat_map(|shelter| shelter.cells.iter());
         let shelter = shelter.map(|cell| cell.tile);
+        let props = presentation.props.iter().map(|look| look.mesh);
         let mut references: Vec<AssetId> = meshes
             .chain(proxies)
             .chain(instances)
@@ -813,6 +820,7 @@ impl ArchivedZone {
             .chain(far_trees)
             .chain(terrain)
             .chain(shelter)
+            .chain(props)
             .collect();
         references.sort_unstable();
         references.dedup();
@@ -941,6 +949,36 @@ impl ArchivedZone {
                 }
             }
         }
+        // And for props (M7 D3b). A name is its ID's.
+        if !simulation.props.is_empty() {
+            digest.bytes(b"props");
+            digest.u32(simulation.props.len() as u32);
+            for prop in simulation.props.iter() {
+                digest.u64(prop.id.to_native());
+                digest.floats(&prop.position());
+                digest.floats(&prop.rotation());
+                match &prop.shape {
+                    ArchivedPropShape::Box { half_extents } => {
+                        digest.u32(0);
+                        digest.floats(&half_extents.each_ref().map(|value| value.to_native()));
+                    }
+                    ArchivedPropShape::Sphere { radius } => {
+                        digest.u32(1);
+                        digest.floats(&[radius.to_native()]);
+                    }
+                    ArchivedPropShape::Capsule { half_height, radius } => {
+                        digest.u32(2);
+                        digest.floats(&[half_height.to_native(), radius.to_native()]);
+                    }
+                }
+                digest.u32(u32::from(prop.light));
+                digest.floats(&[
+                    prop.mass.to_native(),
+                    prop.friction.to_native(),
+                    prop.restitution.to_native(),
+                ]);
+            }
+        }
         Ok(digest.finish())
     }
 
@@ -1010,6 +1048,7 @@ impl ArchivedZone {
         }
         validate_water(simulation)?;
         crate::anchors::validate(simulation)?;
+        crate::props::validate(simulation)?;
         self.validate_terrain()
     }
 
@@ -1132,6 +1171,7 @@ impl ArchivedZone {
         crate::ambience::validate(presentation)?;
         crate::shelter::validate(presentation)?;
         presentation.validate_beams()?;
+        crate::props::validate_looks(self)?;
         self.validate_foliage()?;
         self.validate_water_surfaces()
     }
@@ -1396,6 +1436,7 @@ mod tests {
     use crate::atmosphere::AtmosphereVolume;
     use crate::document::{Volume, ZoneDocument, ZoneGeometry};
     use crate::grid::Place;
+    use crate::props::{PropKind, PropShape, ZoneProp};
     use crate::rooms::{MAX_ROOMS, ZoneRoom};
     use crate::shape::ZoneShape;
     use crate::surfaces::{ColliderSurface, CookedLayerSurface, Print, Refill, SurfaceKind, ZoneSurfaces};
@@ -1555,6 +1596,7 @@ mod tests {
             proxies: std::collections::BTreeMap::new(),
             shelter: None,
             far_trees: None,
+            prop_kinds: Vec::new(),
         }
     }
 
@@ -4476,5 +4518,191 @@ mod tests {
         document.instances[2].far = true;
         let kept = Zone::upgrade(&v32::write(&cook(&document))).expect("reads").expect("rewritten");
         assert_eq!(Zone::read(&kept).expect("read").presentation.far.len(), 1, "its far dressing kept");
+    }
+
+    /// [`zone`] with three props of two kinds (M7 D3b), one of each shape but the sphere, one turned over.
+    fn prop_zone() -> Zone {
+        let mut document = document();
+        let prop = |name: &str, kind: &str, position, rotation| ZoneProp {
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            position,
+            turn: 0.0,
+            rotation,
+        };
+        document.props = vec![
+            prop("gate_crate", "../props/crate.prop.ron", [2.0, 0.4, -3.0], None),
+            prop("rolling", "../props/barrel.prop.ron", [4.0, 0.3, -3.0], Some([90.0, 0.0, 0.0])),
+            prop("well_crate", "../props/crate.prop.ron", [2.0, 1.2, -3.0], Some([0.0, 33.3, 0.0])),
+        ];
+        let kinds = vec![
+            PropKind {
+                mesh: MESH,
+                shape: PropShape::Box { half_extents: [0.4, 0.4, 0.4] },
+                mass: 24.0,
+                light: false,
+                friction: crate::props::FRICTION,
+                restitution: 0.0,
+                surface: Some("wood".to_owned()),
+            },
+            PropKind {
+                mesh: CELL_MESH,
+                shape: PropShape::Capsule { half_height: 0.2, radius: 0.3 },
+                mass: 40.0,
+                light: true,
+                friction: 0.6,
+                restitution: 0.1,
+                surface: None,
+            },
+        ];
+        document.cook(ZoneGeometry { prop_kinds: kinds, ..geometry() }).expect("cooks")
+    }
+
+    /// A zone's props (M7 D3b) read back by ascending ID with each kind written out flat, the simulation's part in
+    /// its half and the mesh and surface beside it, and their meshes are among what the presentation names.
+    #[test]
+    fn props_cook_flat_and_read_back() {
+        let zone = prop_zone();
+        let bytes = zone.to_cooked().expect("writes");
+        let read = Zone::read(&bytes).expect("reads");
+        let props = &read.simulation.props;
+        assert!(props.windows(2).all(|pair| pair[0].id < pair[1].id), "by ascending ID");
+        let at = |name: &str| props.iter().position(|prop| prop.name == name).expect(name);
+        let crated = &props[at("well_crate")];
+        assert_eq!(crated.position(), [2.0, 1.2, -3.0]);
+        assert_eq!(crated.shape(), PropShape::Box { half_extents: [0.4, 0.4, 0.4] });
+        assert_eq!((crated.mass.to_native(), crated.light), (24.0, false));
+        assert_eq!(crated.rotation(), crate::document::orientation(33.3, None).to_array());
+        let barrel = &props[at("rolling")];
+        assert_eq!(barrel.shape(), PropShape::Capsule { half_height: 0.2, radius: 0.3 });
+        assert_eq!((barrel.friction.to_native(), barrel.restitution.to_native()), (0.6, 0.1));
+        let looks = &read.presentation.props;
+        assert_eq!(looks[at("rolling")].mesh, CELL_MESH);
+        assert_eq!(looks[at("gate_crate")].surface.as_deref(), Some("wood"));
+        assert!(!read.references().contains(&MESH), "a prop's mesh isn't the simulation's to load");
+        let barrel_only = AssetId::from_text("aaaaaaaa-0000-4000-8000-000000000001");
+        let mut named = zone.clone();
+        named.presentation.props[0].mesh = barrel_only;
+        let named = named.to_cooked().expect("writes");
+        let named = Zone::read(&named).expect("reads");
+        assert!(named.presentation_references().contains(&barrel_only), "and is the presentation's");
+        assert!(
+            Zone::read(&zone_bytes()).expect("reads").simulation.props.is_empty(),
+            "a zone with none has none"
+        );
+    }
+
+    /// [`digest_pins`] for a zone with props (M7 D3b), which only such a zone's digest writes: everything the
+    /// simulation reads of one moves it, its mesh and its surface don't, and it's pinned the same way (`sapphire_zone
+    /// props digest` in a job's log).
+    #[test]
+    fn props_move_the_digest_by_what_the_simulation_reads_and_are_pinned() {
+        use std::io::Write as _;
+
+        let colliders = colliders();
+        let digest_of = |zone: &Zone| {
+            let bytes = zone.to_cooked().expect("write");
+            Zone::read(&bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        let digest = digest_of(&prop_zone());
+        assert_ne!(digest, digest_of(&zone()), "props are in the digest");
+        type Change = fn(&mut CookedProp);
+        let changes: [(&str, Change); 9] = [
+            ("its name", |prop| {
+                prop.name.push('_');
+                prop.id = Name::new(&prop.name).as_u64();
+            }),
+            ("its place", |prop| prop.position[2] += 0.5),
+            ("its turn", |prop| prop.rotation = crate::document::orientation(5.0, None).to_array()),
+            ("its size", |prop| prop.shape = PropShape::Sphere { radius: 0.5 }),
+            ("its shape", |prop| prop.shape = PropShape::Capsule { half_height: 0.5, radius: 0.5 }),
+            ("its mass", |prop| prop.mass += 1.0),
+            ("whether it's light", |prop| prop.light = !prop.light),
+            ("its friction", |prop| prop.friction += 0.1),
+            ("its bounce", |prop| prop.restitution += 0.1),
+        ];
+        let mut found = vec![digest];
+        for (what, change) in changes {
+            let mut changed = prop_zone();
+            change(&mut changed.simulation.props[0]);
+            // Its order and its look go with its ID.
+            changed.simulation.props.sort_unstable_by_key(|prop| prop.id);
+            for (look, prop) in changed.presentation.props.iter_mut().zip(&changed.simulation.props) {
+                look.id = prop.id;
+            }
+            let moved = digest_of(&changed);
+            assert!(!found.contains(&moved), "{what} is in the digest");
+            found.push(moved);
+        }
+        let mut dressed = prop_zone();
+        for look in &mut dressed.presentation.props {
+            look.mesh = PROBES;
+            look.surface = Some("tin".to_owned());
+        }
+        assert_eq!(digest_of(&dressed), digest, "how one looks and sounds isn't the simulation's");
+        let line = format!("sapphire_zone props digest {digest:#018x} on {}\n", std::env::consts::ARCH);
+        std::io::stderr().write_all(line.as_bytes()).expect("stderr takes it");
+        assert_eq!(digest, 0xe462_0cef_2575_118f, "the props digest moved; {line}");
+    }
+
+    /// A cooked zone's props are held as a cook writes them, whatever wrote the bytes, each refusal naming the prop.
+    #[test]
+    fn a_cooked_zones_bad_props_are_refused() {
+        type Tamper = fn(&mut Zone);
+        let cases: [(&str, Tamper); 12] = [
+            ("out of order", |zone| zone.simulation.props.swap(0, 1)),
+            ("hash", |zone| zone.simulation.props[0].id ^= 1),
+            ("isn't finite", |zone| zone.simulation.props[0].position[0] = f32::NAN),
+            ("isn't a turn", |zone| zone.simulation.props[0].rotation = [0.0; 4]),
+            ("isn't a turn", |zone| zone.simulation.props[0].rotation[1] = f32::NAN),
+            ("shape: 0 isn't", |zone| zone.simulation.props[0].shape = PropShape::Sphere { radius: 0.0 }),
+            ("mass: 0.05 isn't", |zone| zone.simulation.props[0].mass = 0.05),
+            ("friction: -1 isn't", |zone| zone.simulation.props[0].friction = -1.0),
+            ("restitution: 1.5 isn't", |zone| zone.simulation.props[0].restitution = 1.5),
+            ("its look is another's", |zone| zone.presentation.props.swap(0, 1)),
+            ("2 looks for 3 props", |zone| zone.presentation.props.truncate(2)),
+            ("it's empty", |zone| zone.presentation.props[0].surface = Some(String::new())),
+        ];
+        for (expected, tamper) in cases {
+            let mut tampered = prop_zone();
+            tamper(&mut tampered);
+            let bytes = tampered.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(expected).to_string();
+            assert!(message.contains("prop") && message.contains(expected), "{expected}: {message}");
+        }
+        let mut crowded = prop_zone();
+        let one = crowded.simulation.props[0].clone();
+        crowded.simulation.props = vec![one; crate::props::MAX_PROPS + 1];
+        let message = Zone::read(&crowded.to_cooked().expect("write")).expect_err("a crowd").to_string();
+        assert!(message.contains("129 props is more than the 128"), "{message}");
+    }
+
+    /// A version 33 zone (M6 W16c's) is stale, and upgrades to today's: one with no props, whose bytes are those it had
+    /// at this version, its anchors, far dressing and far trees kept, and whose digest is the one it had.
+    #[test]
+    fn a_version_33_zone_upgrades_to_one_without_props() {
+        let mut document = document();
+        document.instances[2].far = true;
+        let mut current = cook(&document);
+        current.simulation.anchors = anchor_zone().simulation.anchors;
+        let trees = AssetId::from_bytes([0x33; 16]);
+        current.presentation.foliage = foliage_zone().presentation.foliage;
+        current.presentation.far_trees = Some(trees);
+        let old = v33::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 33") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 33 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let read = Zone::read(&upgraded).expect("read");
+        assert_eq!((read.simulation.anchors.len(), read.presentation.far.len()), (2, 1), "all else kept");
+        assert_eq!(read.presentation.far_trees.as_ref(), Some(&trees), "its far trees too");
+        let dropped = Zone::upgrade(&v33::write(&prop_zone())).expect("reads").expect("rewritten");
+        let read = Zone::read(&dropped).expect("read");
+        assert!(read.simulation.props.is_empty() && read.presentation.props.is_empty(), "no props");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&zone().to_cooked().expect("write")), "the digest it had");
     }
 }

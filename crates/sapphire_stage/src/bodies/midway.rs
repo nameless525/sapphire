@@ -29,12 +29,19 @@ impl Drop for Midway {
     }
 }
 
-/// Holds, in a debug build, that nobody on this thread is part of the way through a frame.
+/// Holds, in a debug build, that nobody on this thread is part of the way through a frame. `what` is wrong if
+/// someone is.
 #[track_caller]
-pub(super) fn assert_settled() {
+pub(crate) fn assert_settled(what: &str) {
     #[cfg(debug_assertions)]
-    assert!(!MIDWAY.get(), "a pose read while others are listed or posed: read it from a `Finished` frame");
+    assert!(!MIDWAY.get(), "{what}");
+    #[cfg(not(debug_assertions))]
+    let _ = what;
 }
+
+/// Read from a [`Finished`](super::Finished) frame, a pose can't be one that's still to move.
+pub(super) const POSE_READ: &str =
+    "a pose read while others are listed or posed: read it from a `Finished` frame";
 
 #[cfg(all(test, debug_assertions))]
 mod tests {
@@ -44,12 +51,12 @@ mod tests {
     #[should_panic(expected = "a pose read while others are listed or posed")]
     fn a_pose_read_midway_is_caught() {
         let _midway = Midway::start();
-        assert_settled();
+        assert_settled(POSE_READ);
     }
 
     #[test]
     fn a_pose_can_be_read_once_a_frame_is_through() {
         drop(Midway::start());
-        assert_settled();
+        assert_settled(POSE_READ);
     }
 }

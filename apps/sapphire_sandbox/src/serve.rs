@@ -301,7 +301,7 @@ impl Serving {
             {
                 tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load");
             }
-            audio.update(dt, stage.scene.sound(), stage.show.fight.cue_sounds(false));
+            audio.update(dt, stage.scene.sound(), stage.show.fight.cue_sounds(false, &stage.scene));
             audio.mix(dt);
         }
         let live = self.audio.as_mut().map(|audio| audio as &mut dyn LiveAudio);

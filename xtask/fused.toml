@@ -134,8 +134,9 @@ symbols = [
     "tanh_fma",
     "tanhf_fma",
 ]
-# A `switch`'s table after the code, which isn't instructions.
-tables = ["_powf_special", "strcspn", "strpbrk"]
+# A `switch`'s table after the code, which isn't instructions. It holds offsets into the image, so whether it reads as
+# some depends on where the function lands: these are all in the runtime the game links, looked for by such offsets.
+tables = ["__GSHandlerCheckCommon", "_powf_special", "strcspn", "strpbrk"]
 
 # The functions on x86-64 that fuse for whoever calls them, with why the game has one. Who calls it is judged above.
 [helpers]

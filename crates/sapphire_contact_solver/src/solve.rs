@@ -227,19 +227,21 @@ impl<R: Real> Work<R> {
                 count(now.turns[s], last.turns[s], figure.eases.turns[s]);
             }
         }
-        if apart > R::ZERO {
-            let [least, most] = RELAXATION.map(R::of);
+        let [least, most] = RELAXATION.map(R::of);
+        if both > R::ZERO {
+            // It goes on the same way and is longer than the last, which the rule below would take for a jump back.
+            most
+        } else if apart > R::ZERO {
             (-(omega * both) / apart).max(least).min(most)
         } else {
             R::ONE
         }
     }
 
-    /// Takes `omega` of the step, or as much as one may. Gives how much the next is to be reckoned from.
+    /// Takes `omega` of the step, or as much as one may. Gives how much it took.
     fn take_step(&mut self, omega: R) -> R {
         let most = self.length(R::of(STEP_MOVE / STEP_TURN));
-        let (by, whole) =
-            if omega * most > R::of(STEP_MOVE) { (R::of(STEP_MOVE) / most, false) } else { (omega, true) };
+        let by = if omega * most > R::of(STEP_MOVE) { R::of(STEP_MOVE) / most } else { omega };
         for ((figure, limits), moves) in self.figures.iter_mut().zip(&mut self.limits).zip(&self.step) {
             for s in (1..SEGMENTS).filter(|s| figure.turning >> s & 1 != 0) {
                 let [x, y, z] = moves.turns[s].0.map(R::abs);
@@ -247,13 +249,10 @@ impl<R: Real> Work<R> {
             }
             figure.step(moves, by);
         }
+        // One that was cut short is kept too: two of them to and fro would never be damped otherwise.
         self.last.clear();
-        if !whole {
-            // A step that was cut short says nothing of how the next will agree.
-            return R::ONE;
-        }
         self.last.extend_from_slice(&self.step);
-        omega
+        by
     }
 }
 

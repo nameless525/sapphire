@@ -7,7 +7,7 @@ use sapphire_math::Vec3;
 use sapphire_math::det::quat_from_axis_angle;
 
 use super::*;
-use crate::common::{Dice, Scene, cases, fingers, hand_turned, palm_turned};
+use crate::common::{Dice, Scene, cases, fingers, hand_turned, handshake, palm_turned};
 use crate::figure::Joint;
 use crate::rows::{On, Push, Row, Unit};
 use crate::tuning::FACING_ARM;
@@ -177,6 +177,42 @@ fn the_matrix_solves_its_rows() {
             }
         }
     }
+}
+
+/// A step is stretched while it goes on the same way, longer or a little shorter, and damped where it goes back.
+#[test]
+fn a_step_is_taken_by_how_it_agrees_with_the_last() {
+    let mut work = after(&handshake(0.75, 1.0), 0);
+    work.set_out();
+    assert!(work.press());
+    let first = work.step.clone();
+    let scaled = |by: f64| {
+        let mut moves = first.clone();
+        for moves in &mut moves {
+            moves.root = moves.root.times(by);
+            moves.turns = moves.turns.map(|turn| turn.times(by));
+        }
+        moves
+    };
+    let [least, most] = RELAXATION.map(f64::from);
+    work.last = first.clone();
+    for (next, wanted) in
+        [(3.0, most), (1.2, most), (0.8, most), (-0.5, 1.0 / 1.5), (-1.0, 0.5), (-9.0, least)]
+    {
+        work.step = scaled(next);
+        let taken = work.relaxation(1.0);
+        assert!((taken - wanted).abs() < 1e-6, "{next} times the last: {taken}, not {wanted}");
+    }
+
+    // Twice as long as one may be: half of it is taken, and of the same way back half as much again.
+    work.step = scaled(1.0);
+    let long = 2.0 * f64::from(STEP_MOVE) / work.length((STEP_MOVE / STEP_TURN).into());
+    work.step = scaled(long);
+    let taken = work.take_step(1.0);
+    assert!((taken - 0.5).abs() < 1e-6, "{taken}");
+    work.step = scaled(-long);
+    let back = work.relaxation(taken);
+    assert!((back - 0.25).abs() < 1e-6, "{back}");
 }
 
 /// Where a solve settles, each joint is as far from its target as the pulls take it: the pose that costs least nearby.

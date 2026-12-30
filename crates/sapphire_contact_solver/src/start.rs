@@ -95,7 +95,7 @@ impl Start {
             let (other, capsule) = match pairs::obstacle(pair[1]) {
                 None => pairs::whose(pair[1]),
                 Some(at) => {
-                    let key = pairs.obstacle_key(at);
+                    let key = pairs.joins.obstacle_key(at);
                     let same = |held: &Option<u64>| held.is_none_or(|held| held == key);
                     let Some(at) = start.obstacles.iter().position(same) else { continue };
                     start.obstacles[at] = Some(key);
@@ -157,7 +157,7 @@ impl Start {
         self.pushes[..usize::from(self.count)].iter().filter_map(move |pushed| {
             let own = pairs::name(m, usize::from(pushed.own));
             let other = match usize::from(pushed.other).checked_sub(MEMBERS) {
-                Some(at) => pairs.obstacle_with(self.obstacles[at]?)?,
+                Some(at) => pairs.joins.obstacle_with(self.obstacles[at]?)?,
                 None => {
                     let member = if pushed.other == self.seat { m } else { now[usize::from(pushed.other)]? };
                     pairs::name(member, usize::from(pushed.capsule))

@@ -116,6 +116,7 @@ mod capsule;
 mod curvature;
 mod factor;
 mod figure;
+mod joins;
 mod limits;
 mod maths;
 mod matrix;

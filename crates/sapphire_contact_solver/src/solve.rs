@@ -6,11 +6,12 @@ use sapphire_math::Vec3;
 
 use crate::curvature::stiffened;
 use crate::figure::{Eases, Figure, Moves, Pose, SEGMENTS};
+use crate::joins::{has_capsule, joined_by_a_joint};
 use crate::limits::Limits;
 use crate::maths::{Motion, Vector};
 use crate::matrix::Matrix;
 use crate::obstacles;
-use crate::pairs::{Pairs, has_capsule, joined_by_a_joint};
+use crate::pairs::Pairs;
 use crate::problem::{Member, Problem, Site, Solid};
 use crate::real::Real;
 use crate::report::{Room, Unsolved};

@@ -170,9 +170,9 @@ impl Solution {
         self.offsets.clear();
         self.root_wants.clear();
         self.goals.clear();
-        self.goals.resize(work.rows.aims.len() + work.pairs.kept.len(), Met::default());
-        for kept in &work.pairs.kept {
-            self.goals[kept.goal].gap = work.pairs.missed(kept, figures).get();
+        self.goals.resize(work.rows.aims.len() + work.pairs.joins.kept.len(), Met::default());
+        for kept in &work.pairs.joins.kept {
+            self.goals[kept.goal].gap = work.pairs.joins.missed(kept, figures).get();
         }
         for aim in &work.rows.aims {
             let miss = aim.miss(figures);

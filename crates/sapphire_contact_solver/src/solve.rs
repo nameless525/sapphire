@@ -101,7 +101,9 @@ impl<R: Real> Work<R> {
     /// Solves `problem` and leaves the answer in [`Self::figures`] and [`Self::rows`].
     pub fn solve(&mut self, problem: &Problem<'_>) -> Result<Ended, Unsolved> {
         self.take(problem)?;
-        unlock(&mut self.figures, &self.limits, &self.rows.aims);
+        if problem.iterations > 0 {
+            unlock(&mut self.figures, &self.limits, &self.rows.aims);
+        }
         let mut ended = Ended::default();
         // How much of the last step was taken, how long it was, and how long the one before.
         let (mut omega, mut went, mut before) = (R::ONE, R::of(STEP_ABSURD), R::of(STEP_ABSURD));

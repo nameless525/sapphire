@@ -212,6 +212,53 @@ fn nothing_asked_is_nothing_moved() {
     assert!(report.settled && apart(&bench.pose(0), &scene.targets[0]) < 1e-5, "{report:?}");
 }
 
+/// What an answer says of itself is so after any number of iterations, settled or not.
+#[test]
+fn a_report_is_true_before_it_settles() {
+    let mut bench = Bench::new();
+    let mut stopped = 0;
+    let far = [("hands 3 m apart", 8, handshake(3.0, 0.7)), ("eight holds on two", 8, many_faced(8))];
+    for (name, _, scene) in cases().into_iter().chain(far) {
+        for iterations in 0..=20 {
+            let report = bench.solve(&scene, iterations);
+            for (goal, asked) in scene.goals.iter().enumerate() {
+                let most = if asked.kind == ContactKind::Support { 30.0 } else { 3.0 } * asked.weight.share();
+                let met = bench.out.goal(goal);
+                assert!(met.pull <= most, "{name}, {iterations}, goal {goal}: {met:?}");
+                assert!((met.gap - bench.gap(&scene, goal)).abs() < 1e-5, "{name}, {iterations}: {met:?}");
+            }
+            for (member, target) in scene.targets.iter().enumerate() {
+                let (from, to) = (target[0], bench.pose(member)[0]);
+                let share = (from.translation.distance(to.translation) / 0.25)
+                    .max(between(from.rotation, to.rotation) / 20.0f32.to_radians());
+                let says = report.root_stopped >> member & 1 != 0;
+                stopped += usize::from(says);
+                assert!(
+                    says == (share > 0.995) || (share - 0.995).abs() < 1e-4,
+                    "{name}, {iterations}, member {member}: at {share} of its limit, {report:?}"
+                );
+            }
+        }
+    }
+    assert!(stopped > 10, "{stopped} stopped roots");
+}
+
+/// With no iterations everybody stays as they are, also whoever has a straight arm to bend.
+#[test]
+fn no_iterations_move_nothing() {
+    let mut bench = Bench::new();
+    let mut scene = Scene::standing(&[(0.0, 0.0, 0.0)]);
+    scene.targets[0][SegmentId::RightForearm.index()].rotation = Quat::IDENTITY;
+    let palm = on(0, 1.0, "palm", Right);
+    let mut nearer = whereabouts(&scene.targets, &palm);
+    nearer.point.y += 0.15;
+    let hand = scene.add(goal(ContactKind::Grip, [palm, Site::At(nearer)]));
+    let report = bench.solve(&scene, 0);
+    assert!(!report.settled && report.iterations == 0, "{report:?}");
+    assert_eq!(bench.poses(&scene), scene.targets);
+    assert!((bench.out.goal(hand).gap - 0.15).abs() < 1e-5, "{:?}", bench.out.goal(hand));
+}
+
 /// Goals that nothing can change stay as open as they are, and don't spoil those beside them.
 #[test]
 fn what_nobody_can_move_is_left_as_it_is() {

@@ -52,6 +52,8 @@ pub(crate) const ROOT_LEAN: f32 = 20.0 * DEGREE;
 /// How far past those two a step may leave it, as a factor. Their rows have to see that they are pressed.
 pub(crate) const ROOT_REACH_HELD: f32 = 1.004;
 pub(crate) const ROOT_LEAN_HELD: f32 = 1.02;
+/// The share of the two at which a root counts as stopped: 1.3 mm short of the one, or 0.1° of the other.
+pub(crate) const ROOT_STOPPED: f32 = 0.995;
 /// The share of [`ROOT_REACH`] and [`ROOT_LEAN`] from which they have a row.
 pub(crate) const ROOT_NEAR: f32 = 0.5;
 

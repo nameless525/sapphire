@@ -405,10 +405,12 @@ impl<R: Real> Aim<R> {
         }
     }
 
-    /// How hard it pulls, all its place's rows together.
+    /// How hard it pulls, all its place's rows together. The last step may have reckoned with more than the most it may:
+    /// its end was set by how far the place was off before that step.
     pub fn pull(&self, rows: &[Row<R>]) -> R {
         let place = &rows[self.rows.clone()];
-        place.iter().take(PLACE_ROWS).fold(R::ZERO, |sum, row| sum + row.pull * row.pull).sqrt()
+        let squared = place.iter().take(PLACE_ROWS).fold(R::ZERO, |sum, row| sum + row.pull * row.pull);
+        squared.sqrt().min(self.most_pulls()[0])
     }
 
     /// Writes its rows as `figures` stand. Their pulls stay.
@@ -730,11 +732,6 @@ impl<R: Real> Rows<R> {
             };
             row.left() < R::of(most)
         })
-    }
-
-    /// The limits of one member: its root's, then its joints'.
-    pub fn limits_of(&self, member: usize) -> &[Row<R>] {
-        &self.list[self.limits[member].clone()]
     }
 
     /// Keeps what each limit pulled with, by its joint: the next list has others.

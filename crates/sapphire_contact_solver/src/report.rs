@@ -9,7 +9,7 @@ use sapphire_math::Vec3;
 use crate::figure::SEGMENTS;
 use crate::maths::Vector;
 use crate::real::Real;
-use crate::rows::{Aim, Push};
+use crate::rows::Aim;
 use crate::solve::{Ended, Work};
 
 /// How much a [`Scratch`] and a [`Solution`] have room for.
@@ -56,7 +56,7 @@ pub struct Met {
     /// bring both directions round.
     pub turn_left: f32,
     /// How hard its place pulls, in the unit that moves a pelvis of pose weight 1 by a metre. A grip or a touch pulls
-    /// with 3 at most, and a support with 30.
+    /// with 3 at most, and a support with 30, both times the goal's weight.
     pub pull: f32,
 }
 
@@ -160,8 +160,8 @@ pub struct Report {
     /// The most any joint is past its limit, in radians, whether there was room to hold it or not. The limits reach to
     /// wherever the target has a joint.
     pub past_limit: f32,
-    /// A bit a member whose root stands at its limit, 0.25 m or 20° from its target. [`Solution::root_wants`] says where
-    /// it would go.
+    /// A bit a member whose root stands within half a percent of its limit, 0.25 m or 20° from its target.
+    /// [`Solution::root_wants`] says where it would go.
     pub root_stopped: u8,
     /// Limits left out for want of room.
     pub left_out: u16,
@@ -180,11 +180,7 @@ impl Report {
         for (m, figure) in figures.iter().enumerate() {
             cost = cost + figure.cost();
             past_limit = past_limit.max(work.limits[m].past(figure));
-            for row in rows.limits_of(m) {
-                if matches!(row.push, Push::Ends(_)) && row.pull > R::ZERO {
-                    root_stopped |= 1 << m;
-                }
-            }
+            root_stopped |= u8::from(figure.root_stopped()) << m;
         }
         Self {
             iterations: ended.iterations,

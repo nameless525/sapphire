@@ -6,7 +6,7 @@ use sapphire_math::{Quat, Vec3};
 use crate::maths::{Axes, Rotation, Vector};
 use crate::problem::Member;
 use crate::real::Real;
-use crate::tuning::{LEVER, ROOT_LEAN, ROOT_LEAN_HELD, ROOT_REACH, ROOT_REACH_HELD};
+use crate::tuning::{LEVER, ROOT_LEAN, ROOT_LEAN_HELD, ROOT_REACH, ROOT_REACH_HELD, ROOT_STOPPED};
 
 pub(crate) const SEGMENTS: usize = SegmentId::COUNT;
 
@@ -283,6 +283,12 @@ impl<R: Real> Figure<R> {
         let half = sine.atan2(turn.w.abs());
         let by = R::ONE / sine;
         (half + half, turn.v.times(if turn.w < R::ZERO { -by } else { by }))
+    }
+
+    /// Whether the root is as far from its target as it may move or lean, or nearly.
+    pub fn root_stopped(&self) -> bool {
+        let near = |limit: f32| R::of(limit * ROOT_STOPPED);
+        self.root_moved().length() > near(ROOT_REACH) || self.lean().0 > near(ROOT_LEAN)
     }
 
     /// Moves the pose by `scale` of `moves`, holds the root to its reach and its lean, and places the segments.

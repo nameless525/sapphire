@@ -171,15 +171,16 @@ public:
         {
             off -= up.Dot(off) * up;
             // What it's hardly to one side of doesn't say which side is the nearest.
-            Vec3 way = (down < cUnder ? down * up - axis : off).NormalizedOr(mAt.GetAxisX()), wall;
+            Vec3 way = (down < cUnder ? down * up - axis : off).NormalizedOr(mAt.GetAxisX());
+            Met wall;
             bool held = IsPressed(hit, way) && IsHeld(way, up, wall);
             if (held)
             {
-                way = (off - off.Dot(wall) * wall).NormalizedOr(up.Cross(wall));
-                if (!HasRoom(hit, way, up))
+                way = (off - off.Dot(wall.off) * wall.off).NormalizedOr(up.Cross(wall.off));
+                if (!HasRoom(hit, way, up, wall))
                 {
                     way = -way;
-                    if (!HasRoom(hit, way, up))
+                    if (!HasRoom(hit, way, up, wall))
                         return;
                 }
             }
@@ -199,6 +200,7 @@ private:
     static constexpr float cAgainst = 0.4f; // as a cosine: off a wall that's met more askew it slides
     static constexpr float cLip = 0.02f; // m. A lower one is slid over, as LevelGround has it
     static constexpr float cStrip = 0.01f; // m
+    static constexpr float cClear = 0.002f; // m, off a wall, or a sweep along it would brush it
     // As a cosine. By less, a cylinder as wide as a character goes past having clipped a corner by under 2 cm, which is what
     // the solver leaves bodies in each other.
     static constexpr float cGlance = 0.3f;
@@ -237,43 +239,59 @@ private:
         bool mPushed;
     };
 
-    // Whether what the cylinder doesn't push is in the body's way, or in that of the light ones before it, and which way is
-    // off it.
-    bool IsHeld(Vec3Arg way, Vec3Arg up, Vec3 &wall) const
+    // What's in a body's way.
+    struct Met
+    {
+        const Body *body = nullptr;
+        float gap = 0.0f; // to it
+        float depth = 0.0f; // of the body that's asked about, in it from the start
+        Vec3 off = Vec3::sZero(); // the way off it, level
+    };
+
+    // Whether what the cylinder doesn't push is in the body's way, or in that of the light ones before it.
+    bool IsHeld(Vec3Arg way, Vec3Arg up, Met &wall) const
     {
         const Body *body = &mBody;
         for (int i = 0; i < cRow && body != nullptr; ++i)
         {
-            float gap = cNear;
-            if (Next(*body, way, up, false, gap, wall) != nullptr)
+            wall = Next(*body, Vec3::sZero(), way, up, false, cNear);
+            if (wall.body != nullptr)
+            {
+                // It's the wall of the last in the row.
+                if (i > 0)
+                    wall.depth = 0.0f;
                 return true;
-            Vec3 between;
-            body = Next(*body, way, up, true, gap, between);
+            }
+            body = Next(*body, Vec3::sZero(), way, up, true, cNear).body;
         }
         return false;
     }
 
     // Whether the body can go all of the way it takes to clear the cylinder, with the light ones it shoves along. By the next
     // few centimetres alone it would swing in a corner: what it went out of the corner is room to go back.
-    bool HasRoom(const CollideShapeResult &hit, Vec3Arg way, Vec3Arg up) const
+    //
+    // It's asked from outside the wall that holds it. A kick leaves a body a few centimetres in a wall, and where that's of
+    // boxes laid flush, the end of the next one would be in its way.
+    bool HasRoom(const CollideShapeResult &hit, Vec3Arg way, Vec3Arg up, const Met &wall) const
     {
         const Body *body = &mBody;
+        Vec3 from = (max(0.0f, wall.depth) + cClear) * wall.off;
         float left = max(cNear, Aside(hit, way).mPenetrationDepth);
         for (int i = 0; i < cRow && body != nullptr && left > 0.0f; ++i)
         {
-            Vec3 off;
-            float gap = left;
-            if (Next(*body, way, up, false, gap, off) != nullptr)
+            if (Next(*body, from, way, up, false, left).body != nullptr)
                 return false;
-            body = Next(*body, way, up, true, gap, off);
-            left -= gap;
+            Met next = Next(*body, from, way, up, true, left);
+            body = next.body;
+            left -= next.gap;
+            from = Vec3::sZero();
         }
         return true;
     }
 
-    // What's in the body's way within `gap` and too steep to go up, of what the cylinder pushes or doesn't, how far off it is
-    // and which way is off it.
-    const Body *Next(const Body &body, Vec3Arg way, Vec3Arg up, bool pushed, float &gap, Vec3 &wall) const
+    // What's in the body's way within `reach` and too steep to go up, of what the cylinder pushes or doesn't, asked from `aside`
+    // of where the body is.
+    Met Next(const Body &body, Vec3Arg aside, Vec3Arg way, Vec3Arg up, bool pushed, float reach) const
     {
         ShapeCastSettings settings;
         settings.mReturnDeepestPoint = true; // for the way out of what it's in from the start
@@ -281,15 +299,16 @@ private:
         // wall then held a crate whichever way it was asked about, along the wall too, and the character covered it.
         settings.mUseShrunkenShapeAndConvexRadius = true;
         First first(way, cAgainst);
-        RVec3 from = body.GetCenterOfMassPosition() + cLip * up;
-        mSystem.GetNarrowPhaseQueryNoLock().CastShape(RShapeCast(body.GetShape(), Vec3::sOne(), RMat44::sRotationTranslation(body.GetRotation(), from), gap * way), settings, from, first,
+        RVec3 from = body.GetCenterOfMassPosition() + aside + cLip * up;
+        mSystem.GetNarrowPhaseQueryNoLock().CastShape(RShapeCast(body.GetShape(), Vec3::sOne(), RMat44::sRotationTranslation(body.GetRotation(), from), reach * way), settings, from, first,
             {}, mSystem.GetDefaultLayerFilter(body.GetObjectLayer()), Others(*this, body, pushed));
-        if (first.Get() == nullptr)
-            return nullptr;
-        gap *= first.Get()->mFraction;
-        Vec3 into = first.Get()->mPenetrationAxis;
-        wall = (up.Dot(into) * up - into).Normalized();
-        return mSystem.GetBodyLockInterfaceNoLock().TryGetBody(first.Get()->mBodyID2);
+        const ShapeCastResult *hit = first.Get();
+        if (hit == nullptr)
+            return {};
+        Vec3 into = hit->mPenetrationAxis;
+        Vec3 off = (up.Dot(into) * up - into).Normalized();
+        float depth = hit->mFraction == 0.0f ? hit->mPenetrationDepth : 0.0f;
+        return { mSystem.GetBodyLockInterfaceNoLock().TryGetBody(hit->mBodyID2), hit->mFraction * reach, depth, off };
     }
 
     // As far over the body's middle as under it, all along its side, so that it isn't tipped. A round one has no side, and

@@ -640,6 +640,19 @@ fn wall_at(x: f32) -> StaticCollider {
     fixed(1, wall, Vec3::new(x + 0.5, 2.0, 0.0), Group::World.mask())
 }
 
+/// A wall 8 m long of boxes `wide` across, laid flush from `from` along `along`. `behind` is the way into it.
+fn flush_wall(first: u32, from: Vec3, along: Vec3, behind: Vec3, wide: f32) -> Vec<StaticCollider> {
+    let half = 0.5 * wide * along + 0.5 * behind + Vec3::Y;
+    let shape = StaticShape::Convex(Shape::Box { half_extents: half });
+    let boxes = (8.0 / wide) as u8;
+    (0..boxes)
+        .map(|at| {
+            let middle = from + (f32::from(at) + 0.5) * wide * along + 0.5 * behind + Vec3::Y;
+            fixed(first + u32::from(at), shape.clone(), middle, Group::World.mask())
+        })
+        .collect()
+}
+
 /// Numbers for a body. The solver goes in an order of them, and what goes wrong in one order may not in the next.
 const PLACES: [u32; 4] = [0, 2, 13, 55];
 
@@ -734,6 +747,50 @@ fn a_light_ball_leaves_a_corner_too() {
             let up = hop(&mut world, speed);
             let left = inside(&world, id);
             assert!(up < 0.05 && left < LEFT_IN, "run {run} at {speed} m/s: {up} m up, {left} m in it");
+        }
+    }
+}
+
+/// A kick leaves a prop a few centimetres in a wall. Where that's of boxes laid flush, the buried end of the next one was in
+/// the prop's way along the wall, and the character stood in it for good.
+#[test]
+fn a_light_prop_goes_along_a_wall_of_flush_boxes() {
+    for (wide, corner, ball) in
+        [(2.0, true, false), (1.0, true, false), (0.25, false, false), (0.25, false, true)]
+    {
+        for speed in [2.0, 8.0] {
+            let mut rng = Rng(5);
+            for (run, id) in (0..200).zip(PLACES.into_iter().cycle()) {
+                let half = rng.range(0.1, 0.4);
+                let turn = rng.range(-1.0, 1.0);
+                let reach = 1.42 * half;
+                let ahead = 1.5 + reach + rng.range(0.0, 0.3);
+                let beside = rng.range(0.36, 0.9);
+                let from = Vec3::new(ahead, 0.0, -4.0 + rng.range(0.0, wide));
+                let mut statics = vec![slab()];
+                statics.extend(flush_wall(1, from, Vec3::Z, Vec3::X, wide));
+                let across = if corner {
+                    let from = Vec3::new(ahead - 4.0 - rng.range(0.0, wide), 0.0, beside);
+                    statics.extend(flush_wall(100, from, Vec3::X, Vec3::Z, wide));
+                    beside - reach
+                } else {
+                    rng.range(-0.9, 0.9) * (half + 0.35)
+                };
+                let mut world = world(statics);
+                if ball {
+                    let place = Vec3::new(1.5, half, across);
+                    let desc = prop(Shape::Sphere { radius: half }, place, light(), 3.0);
+                    world.add_rigid(RigidId(id), &RigidDesc { spin_damping: 2.0, ..desc }).unwrap();
+                } else {
+                    add_cube(&mut world, id, half, Vec3::new(1.5, 0.0, across), turn);
+                }
+                let up = hop(&mut world, speed);
+                let left = inside(&world, id);
+                assert!(
+                    up < 0.05 && left < LEFT_IN,
+                    "{wide} m, run {run}, {half} at {speed} m/s: {up} m up, {left} m in it"
+                );
+            }
         }
     }
 }

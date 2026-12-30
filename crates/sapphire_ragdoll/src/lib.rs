@@ -67,7 +67,7 @@ pub use sapphire_anim::ragdoll::{
     RagdollShape,
 };
 use sapphire_anim::{AnimStats, CharacterPose, Transform};
-use sapphire_body::{Body, Frame, JointLimit as BodyLimit, SegmentId};
+use sapphire_body::{Body, Frame, JointLimit as BodyLimit, SegmentBinding, SegmentId};
 use sapphire_math::det::{
     max, min, quat_angle_between, quat_conjugate, quat_mul, quat_nlerp, quat_normalize, quat_rotate,
 };
@@ -629,10 +629,20 @@ struct HeldJoint {
     id: SegmentId,
     /// The segments between the two, the uppermost first: a clavicle, a neck. No ragdoll has a body for one.
     between: Vec<SegmentId>,
-    /// Where those put the child's segment in the parent's, unturned itself, as the pose last given has them.
+    /// Whether a pose can move the child's socket in the parent: a joint lies between the two bodies' own, a segment's or
+    /// a helper.
+    moves: bool,
+    /// Where what's between puts the child's segment in the parent's, unturned itself, as the pose last given has it.
     seat: Frame,
     /// The parent body's turn in its segment, and the child's.
     turns: [Quat; 2],
+}
+
+/// Where the pose `segments` puts `id` in the segment over `between`, but for its own turn. A helper over any of them
+/// counts, since it's in the frame of the segment it leads to.
+fn seat(segments: &[Frame; SegmentId::COUNT], between: &[SegmentId], id: SegmentId) -> Frame {
+    let hangs = Frame { rotation: Quat::IDENTITY, ..segments[id.index()] };
+    between.iter().map(|id| segments[id.index()]).chain([hangs]).fold(Frame::IDENTITY, Frame::then)
 }
 
 /// `limit` as a figure takes it, or `None` for a kind no joint of a ragdoll has.
@@ -705,14 +715,14 @@ impl Limbs {
     fn hold_to(&mut self, body: Arc<Body>, rig: &RagdollRig) -> Result<(), RagdollMakeError> {
         let rest = rig.pose();
         let joints = rest.len() as u16;
-        let same =
-            body.segment_of_joint(joints).is_none() && body.segment_of_joint(joints - 1).is_some() && {
-                let stands = Body::in_model(&body.segments_from_joints(rest));
-                stands.iter().zip(body.rest()).all(|(a, b)| {
-                    a.translation.distance(b.translation) < SAME_PLACE
-                        && quat_angle_between(a.rotation, b.rotation) < SAME_TURN
-                })
-            };
+        if body.segment_of_joint(joints).is_some() || body.segment_of_joint(joints - 1).is_none() {
+            return Err(RagdollMakeError::OtherSkeleton);
+        }
+        let segments = body.segments_from_joints(rest);
+        let same = Body::in_model(&segments).iter().zip(body.rest()).all(|(a, b)| {
+            a.translation.distance(b.translation) < SAME_PLACE
+                && quat_angle_between(a.rotation, b.rotation) < SAME_TURN
+        });
         // A segment the ragdoll has a body for: its joint moves both.
         let own = |id: SegmentId| Some(body.ride(id)).filter(|ride| ride.on == id).map(|ride| ride.joint);
         let held = |joint: &Joint| {
@@ -725,33 +735,37 @@ impl Limbs {
                 above = above.parent()?;
             }
             limit_of(&body.segment(id).limit)?;
-            Some(HeldJoint { id, between, seat: Frame::IDENTITY, turns: [parent.turn, child.turn] })
+            let of_a_joint = |id: SegmentId| match body.segment(id).binding {
+                SegmentBinding::Joint { helpers, .. } => Some(helpers.count),
+                SegmentBinding::FixedParent { .. } => None,
+            };
+            let moves =
+                of_a_joint(id) > Some(0) || between.iter().any(|&between| of_a_joint(between).is_some());
+            let seat = seat(&segments, &between, id);
+            Some(HeldJoint { id, between, moves, seat, turns: [parent.turn, child.turn] })
         };
         let joints = same.then(|| self.joints.iter().map(held).collect::<Option<Vec<_>>>()).flatten();
         self.held = Some(Held { joints: joints.ok_or(RagdollMakeError::OtherSkeleton)?, body });
-        self.carry(rest, &self.places().collect::<Vec<_>>(), None);
         self.open_as_it_stands();
         Ok(())
     }
 
-    /// Takes what the pose `locals` does with the segments no body moves: how a clavicle turns the arm's limits, and where
-    /// it puts the shoulder. `places` are where the pose has the bodies, and `taken` those it's of, a bit each: a joint
-    /// between any others keeps what it had. So does one whose segments are as they were, to the bit, but at a start, which
-    /// takes them all.
+    /// Takes what the pose `locals` does with the joints no body moves: how a clavicle turns the arm's limits, and where it,
+    /// or a helper in a spine, puts the socket. `places` are where the pose has the bodies, and `taken` those it's of, a
+    /// bit each: a joint between any others keeps what it had. So does one whose seat is as it was, to the bit, but at a
+    /// start, which takes them all.
     fn carry(&mut self, locals: &[Transform], places: &[(Vec3, Quat)], taken: Option<u32>) {
         let Some(Held { body, joints }) = &mut self.held else { return };
-        if joints.iter().all(|held| held.between.is_empty()) {
+        if !joints.iter().any(|held| held.moves) {
             return;
         }
         let segments = body.segments_from_joints(locals);
-        for (held, joint) in joints.iter_mut().zip(&mut self.joints) {
+        for (held, joint) in joints.iter_mut().zip(&mut self.joints).filter(|(held, _)| held.moves) {
             let both = (1 << joint.parent) | (1 << joint.child);
-            if held.between.is_empty() || taken.is_some_and(|taken| taken & both != both) {
+            if taken.is_some_and(|taken| taken & both != both) {
                 continue;
             }
-            let hangs = Frame { rotation: Quat::IDENTITY, ..segments[held.id.index()] };
-            let above = held.between.iter().map(|id| segments[id.index()]);
-            let seat = above.chain([hangs]).fold(Frame::IDENTITY, Frame::then);
+            let seat = seat(&segments, &held.between, held.id);
             if taken.is_some() && seat == held.seat {
                 continue;
             }

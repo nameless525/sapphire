@@ -17,6 +17,8 @@ mod humanoid;
 
 /// The joints that the tests turn: the test humanoid's own.
 const SPINE: usize = 1;
+/// Between its spine's body and its chest's.
+const HELPER: usize = 2;
 const NECK: usize = 4;
 const SHIN: usize = 7;
 const ARM: usize = 14;
@@ -192,6 +194,31 @@ fn a_segment_with_no_body_carries_the_next_ones_limits() {
     // How the bodies lie, since a pose has a place for the root alone.
     let apart = ragdoll.off_target().0;
     assert!(apart < 2e-3, "its head is {apart} m off its neck");
+}
+
+/// A joint between two bodies' own that's no segment's, a helper in a spine here, puts the chest where its clip has it.
+/// Let go there it isn't thrown to where the rest has it, and driven there it gets there.
+#[test]
+fn a_helper_between_two_bodies_moves_the_socket() {
+    let (pose, ragdoll, body) = humanoid();
+    let mut ragdoll = ragdoll.held_to(body.into()).expect("its own body");
+    let (rest, ground) = (pose.rest().to_vec(), no_ground());
+    let mut target = rest.clone();
+    target[HELPER] = turned(&rest[HELPER], Vec3::X, 0.4);
+    ragdoll.start(&target, &target, 0.0, &Mat4::IDENTITY);
+    for _ in 0..2 {
+        ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+    }
+    for joint in [SPINE, HELPER + 1] {
+        let off = off(&mut ragdoll, &target, joint);
+        assert!(off < 0.1, "joint {joint} was thrown by {off}°");
+    }
+    powered(&mut ragdoll, &rest);
+    for _ in 0..60 {
+        frame(&mut ragdoll, &target, &ground);
+    }
+    let apart = ragdoll.off_target().0;
+    assert!(apart < 2e-3, "its chest is {apart} m off its spine");
 }
 
 /// A body is taken only on the skeleton it rests on, however many joints another has.

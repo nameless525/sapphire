@@ -1,5 +1,6 @@
 """The elbow behind a sword hand: what may move, and how far a forearm turns."""
 import contextlib
+import copy
 import io
 import re
 import unittest
@@ -10,11 +11,13 @@ import hero_reactions
 import locomotion
 import moves
 from elbow import (
-    ACROBAT, ARMS, FOREARM_RADIUS, HAND_SHARE, TURNED, forearms_part, on_the_way, settle, turn_about,
+    ACROBAT, ARMS, FOREARM_RADIUS, HAND_SHARE, TURNED, Tick, forearms_part, on_the_way, settle,
+    turn_about, written,
 )
 from pose import ORDER, QI, Move, forearm_twist, length, qaxis, qdot, qinv, qrot, sub
 
 SIDES = ('Left', 'Right')
+WALK_CUT = 28
 LIMITS = Path(__file__).resolve().parents[1] / 'sapphire_pipeline/src/physique/limits.rs'
 
 
@@ -31,6 +34,10 @@ def elbow_speed(move, side):
     seen = [qrot(qinv(pose.rot['UpperChest']), sub(pose.pos[side + 'LowerArm'], pose.pos['UpperChest']))
             for pose in poses]
     return max(length(sub(b, a)) for a, b in zip(seen, seen[1:]))
+
+
+def elbow_heights(move, side):
+    return [move.sample(t)[0].pos[side + 'LowerArm'][1] for t in range(move.ticks + 1)]
 
 
 class ElbowTests(unittest.TestCase):
@@ -83,6 +90,29 @@ class ElbowTests(unittest.TestCase):
                 elif before.name in ('walk', 'walk_slow'):
                     self.assertEqual(swing[0], swing[-1], after.name)
 
+    def test_the_elbow_stays_near_as_far_out_of_the_body_as_it_was(self):
+        # By the script's own capsules. A forearm in range is worth some of it: `land_move` goes 25 mm deeper, and
+        # would go 42 if depth cost nothing.
+        for before, after in ((a, b) for a, b in self.pairs if a is not b):
+            for side in (side for side in SIDES if any(after.swings[side])):
+                for t in range(after.ticks + 1):
+                    was, now = (max(0.0, Tick(move.sample(t)[0], side).depth) for move in (before, after))
+                    self.assertLess(now - was, .030, (after.name, side, t))
+
+    def test_a_walk_is_one_loop_wherever_it_is_cut(self):
+        walk, whole_walk = next((a, b) for a, b in self.pairs if a.name == 'walk')
+        # Where the elbow is on its way out, so an end on its own would settle somewhere else.
+        cut = copy.copy(walk)
+        cut.keys = []
+        for tick in range(walk.ticks + 1):
+            pose, root, root_turn = walk.sample((tick + WALK_CUT) % walk.ticks)
+            cut.keys.append(dict(walk.keys[0], tick=tick, ease='Linear', strength=None, root=root, root_turn=root_turn,
+                                 **written(pose)))
+        around = settle(cut).swings['Right']
+        self.assertEqual(around[0], around[-1])
+        for tick, swing in enumerate(around):
+            self.assertAlmostEqual(swing, whole_walk.swings['Right'][(tick + WALK_CUT) % walk.ticks], delta=.5)
+
     def test_no_elbow_goes_through_the_floor(self):
         # She lies on her back at the end of `defeat`, where an elbow swung under the arm has little room.
         for before, after in self.pairs:
@@ -90,6 +120,17 @@ class ElbowTests(unittest.TestCase):
                 for side in SIDES:
                     was, now = (move.sample(t)[0].pos[side + 'LowerArm'][1] for move in (before, after))
                     self.assertGreater(now, min(was, FOREARM_RADIUS) - .005, (after.name, side, t))
+
+    def test_an_elbow_on_the_floor_is_not_swung_into_it(self):
+        # `launch_right` lowered until its elbow lies on the floor. Its swing would take the elbow 13 mm under.
+        low = copy.deepcopy(next(move for move, _ in self.pairs if move.name == 'launch_right'))
+        height = min(elbow_heights(low, 'Right'))
+        for key in low.keys:
+            x, y, z = key['pose'].hips
+            key['pose'].hips = (x, y - height + FOREARM_RADIUS, z)
+        settled = settle(low)
+        self.assertTrue(any(settled.swings['Right']))
+        self.assertGreater(min(elbow_heights(settled, 'Right')), FOREARM_RADIUS - .005)
 
     def test_the_attacks_wait_for_the_next_recording(self):
         # The simulation's weapon paths come from these seven. Settled, a path moves by its rounding, under a micron,

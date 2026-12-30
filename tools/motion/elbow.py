@@ -4,9 +4,10 @@ A move authors the hand: where it holds the sword, the blade's line and its edge
 one freedom left, the elbow's swing about the line from the shoulder to the wrist, and the move names only a wish
 for it. An elbow in the wrong place leaves the hand turned half round on its upper arm, which no forearm does.
 
-[`settle`] keeps every tick's hand where it was drawn, to a micron, and swings the elbow the least that brings the whole
-arm within a person's range: the forearm's whole turn, the wrist, the shoulder, and the elbow out of the ribs. The
-swing is one smooth curve along the clip. A clip whose arms stay within the widest a clip may go is left alone.
+[`settle`] keeps every tick's hand where it was drawn, to a micron, and swings the elbow toward a person's range: the
+forearm's whole turn, the wrist and the shoulder. The swing is as little as one smooth curve along the clip allows. An
+elbow deeper in the ribs than it was, or in the floor, has a price as each limit has, and the cheapest curve may pay
+some of it. A clip whose arms stay within the widest a clip may go is left alone.
 
 `figure_pose.grips` answers another question, for a person at work: how a hand might hold a shaft at one key, turned and
 laid across it. Its choice is written in the key. Here the hold is the key's, and only the elbow is free.
@@ -109,7 +110,8 @@ class Tick:
         self.over = cross(line, self.out)
         self.torso = [part for part in body_capsules(pose) if part[0] == 'torso']
         self.seen = {}
-        # An elbow goes no deeper in the body than it was authored, nor in the floor under one who lies on it.
+        # What `cost` prices from: how deep in the body the elbow was authored, and the floor, or lower where one who
+        # lies on it has the elbow lower. A price is no wall: her clips go up to 28 mm deeper.
         self.floor = min(elbow[1], FOREARM_RADIUS)
         self.depth = self.at(0.0)[3]
 

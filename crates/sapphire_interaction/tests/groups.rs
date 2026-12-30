@@ -196,6 +196,99 @@ fn a_ramp_is_as_long_as_its_way() {
     assert!(expected(way) > 9 && ticks == expected(way), "{ticks} ticks for {way} m");
 }
 
+/// `first` is held, and `next` takes its place. How far `hand` of the second member goes in a tick at most meanwhile, and how
+/// many ticks it takes until the first is over.
+fn makes_way(
+    (mut stage, group, members): (Stage, GroupKey, [MemberKey; 2]),
+    hand: &str,
+    per_frame: u64,
+    first: impl Fn([MemberKey; 2]) -> Request,
+    next: impl Fn([MemberKey; 2]) -> Request,
+) -> (f32, u64) {
+    let (first, next) = (first(members), next(members));
+    stage.want(group, &[first]);
+    stage.frames(79);
+    assert!(stage.happened(What::Met(key(group, &first))));
+    let began = stage.frames_so_far();
+    stage.want(group, &[next]);
+    let ended = What::Ended(key(group, &first), Why::Asked);
+    let mut most = 0.0_f32;
+    while !stage.happened(ended) {
+        let was = stage.at(1, hand).point;
+        stage.frame(per_frame * TICK);
+        most = most.max(stage.at(1, hand).point.distance(was) / per_frame as f32);
+        assert!(stage.frames_so_far() < began + 200, "{:?}", stage.events);
+    }
+    (most, stage.when(ended)[0] + 1 - began)
+}
+
+#[test]
+fn a_newcomer_hurries_no_hand_past_25_mm_a_tick() {
+    // Its number for a touch of one's own feet, the same hand elsewhere, and that on a curve of its own.
+    fn own_feet([a, _]: [MemberKey; 2]) -> Request {
+        but(grip(1, (a, "heel_l"), (a, "ball_l"), 0), |spec| {
+            (spec.generation, spec.kind, spec.tolerance) = (1, ContactKind::Touch, 0.2);
+        })
+    }
+    fn same_hand([a, _]: [MemberKey; 2]) -> Request {
+        grip(2, (a, "palm_r"), (a, "thigh_front_r"), 0)
+    }
+    fn on_a_curve(members: [MemberKey; 2]) -> Request {
+        Request { motion: Motion::Follow, ..same_hand(members) }
+    }
+    let ramp = (1.4 * Stage::pair(0.75).0.hands() / 2.0 / 0.025).ceil() as u64;
+    let slow_handshake = |members| Request { let_go_ticks: 60, ..handshake(members) };
+    for next in [own_feet as fn([MemberKey; 2]) -> Request, same_hand, on_a_curve] {
+        for per_frame in [1, 2, 4] {
+            for first in [&handshake as &dyn Fn([MemberKey; 2]) -> Request, &slow_handshake] {
+                let (most, ticks) = makes_way(Stage::pair(0.75), "palm_r", per_frame, first, next);
+                assert!(most < 0.025, "{most} m a tick");
+                assert_eq!(ticks, ramp, "as many as the hands need, in frames of {per_frame}");
+            }
+        }
+    }
+    // Side by side their hands have hardly any way: a newcomer that asks for no wait has one in nine ticks, however slowly it
+    // was to let go.
+    let beside = || {
+        let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.7, 0.0, 0.0)]);
+        let (group, members) = stage.together(&[0, 1]);
+        stage.frame(TICK);
+        (stage, group, [members[0], members[1]])
+    };
+    let holds_hands =
+        |[a, b]: [MemberKey; 2]| Request { let_go_ticks: 60, ..grip(1, (a, "palm_l"), (b, "palm_r"), 0) };
+    let elsewhere = |[a, _]: [MemberKey; 2]| Request {
+        motion: Motion::Follow,
+        ..grip(2, (a, "palm_l"), (a, "thigh_front_l"), 0)
+    };
+    let (most, ticks) = makes_way(beside(), "palm_r", 1, holds_hands, elsewhere);
+    assert!(most < 0.025, "{most} m a tick");
+    assert_eq!(ticks, 9);
+}
+
+#[test]
+fn a_newcomer_starts_the_same_in_frames_of_one_and_of_four_ticks() {
+    // The old one goes in the middle of a frame of four, and the newcomer begins there.
+    let run = |per_frame: u64| {
+        let (mut stage, group, members) = Stage::pair(0.75);
+        let mut drawn = Vec::new();
+        for tick in (0..120).step_by(per_frame as usize) {
+            match tick {
+                0 => stage.want(group, &[handshake(members)]),
+                40 => stage.want(group, &[grip(2, (members[0], "palm_r"), (members[0], "thigh_front_r"), 0)]),
+                _ => {}
+            }
+            stage.frame(per_frame * TICK);
+            if (tick + per_frame).is_multiple_of(4) {
+                drawn.push([stage.actors[0].drawn, stage.actors[1].drawn]);
+            }
+        }
+        drawn
+    };
+    let one = run(1);
+    assert!(one == run(2) && one == run(4));
+}
+
 #[test]
 fn a_wish_asked_for_again_turns_round() {
     let (mut stage, group, _, hands) = holding(0.75);
@@ -997,12 +1090,13 @@ fn what_no_group_can_hold_is_refused_by_name() {
         ContactEnd::PropAnchor { prop, anchor: sapphire_contact::PropAnchorId::new(0).expect("an anchor") };
     let half = ContactLoad::from_share(0.5).expect("a share");
     let own = ContactEnd::Anchor { member: a, anchor: AnchorId::new(80).expect("a number") };
-    let cases: [(Request, Unfit); 7] = [
+    let cases: [(Request, Unfit); 8] = [
         (with(&|spec| (spec.kind, spec.effector_end) = (ContactKind::KeepOut, None)), Unfit::KeepOut),
         (with(&|spec| spec.b = world), Unfit::World),
         (with(&|spec| spec.b = prop), Unfit::Prop),
         (with(&|spec| spec.weight = half), Unfit::PartWeight),
         (Request { let_go_ticks: 301, ..with(&|_| ()) }, Unfit::TooSlow),
+        (Request { make_way_ticks: 301, ..with(&|_| ()) }, Unfit::TooSlow),
         (Request { motion: Motion::Ramp { ticks: 301 }, ..with(&|_| ()) }, Unfit::TooSlow),
         (with(&|spec| spec.b = own), Unfit::NoAnchor),
     ];

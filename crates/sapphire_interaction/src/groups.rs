@@ -95,11 +95,12 @@ impl Groups {
     /// turns round if it's wanted again before it has. So each source has one writer, who keeps the list, and a contact's
     /// number is one source's for as long as its list has it.
     ///
-    /// A ramp takes at least as long as its hands have a way, at 25 mm a tick, however short it's asked. It may be asked to
-    /// take up to five seconds. A contact that
-    /// has ended by itself ([`crate::What::Ended`]) needs a new generation ([`Self::next_generation`]). With an error
-    /// nothing has changed. A wish on somebody who isn't there is dropped with an event, and the others stand. A mandatory one
-    /// that others keep out is said to be refused, and comes in once it can.
+    /// A ramp takes at least as long as its hands have a way, at about 25 mm a tick, however short it's asked, and also where
+    /// another contact waits for the hand. That one gets it later than its own ramp says. Up to five seconds may be asked.
+    ///
+    /// A contact that has ended by itself ([`crate::What::Ended`]) needs a new generation ([`Self::next_generation`]). With an
+    /// error nothing has changed. A wish on somebody who isn't there is dropped with an event, and the others stand. A
+    /// mandatory one that others keep out is said to be refused, and comes in once it can.
     pub fn want(&mut self, group: GroupKey, source: Source, contacts: &[Request]) -> Result<(), GroupError> {
         self.group(group)?.want(source, contacts)
     }

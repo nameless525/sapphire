@@ -15,8 +15,8 @@ use crate::event::{GroupError, Unfit};
 
 const SOURCES: [Source; 3] = [Source::Runtime, Source::Authored, Source::Automatic];
 
-/// A hand moves 25 mm a tick at most, 1.5 m a second. At the middle of its ramp it's faster than on average, by the
-/// factor.
+/// A hand is meant to move 25 mm a tick at most, 1.5 m a second. At the middle of its ramp it's faster than on average, by
+/// the factor. Where it goes a long way or round a curve that's too little: one that comes from the hip was seen at 34 mm.
 const PACE: f32 = 0.025;
 const PEAK: f32 = 1.4;
 /// The farthest a hand goes, in metres: an arm and a lean. What's farther away stays out of reach, and doesn't make the
@@ -52,9 +52,8 @@ fn unfit(request: &Request) -> Option<Unfit> {
         ContactEnd::World { .. } => Some(Unfit::World),
         ContactEnd::PropPatch { .. } | ContactEnd::PropAnchor { .. } => Some(Unfit::Prop),
     });
-    by_end
-        .or(stays_at_part.then_some(Unfit::PartWeight))
-        .or((comes_over.max(request.let_go_ticks) > SLOWEST).then_some(Unfit::TooSlow))
+    let slowest = comes_over.max(request.let_go_ticks).max(request.make_way_ticks);
+    by_end.or(stays_at_part.then_some(Unfit::PartWeight)).or((slowest > SLOWEST).then_some(Unfit::TooSlow))
 }
 
 /// Every source's list.
@@ -132,7 +131,8 @@ impl Wishes {
     }
 
     /// Makes up what this frame's ticks ask for: the wishes that `is_in` lets through, each with a ramp as long as its
-    /// `way`. A ramp that has begun keeps the length it began with, whatever is said here from then on.
+    /// `way`, and with as many ticks to make way for another. A ramp that has begun keeps the length it began with, whatever
+    /// is said here from then on.
     pub(crate) fn gather(&mut self, is_in: impl Fn(&ContactSpec) -> bool, way: impl Fn(&ContactSpec) -> f32) {
         std::mem::swap(&mut self.refused, &mut self.refused_before);
         self.refused.clear();
@@ -144,7 +144,12 @@ impl Wishes {
                     Motion::Ramp { ticks } => Motion::Ramp { ticks: ramp_ticks(ticks, way) },
                     own @ (Motion::Follow | Motion::Release) => own,
                 };
-                Request { motion, let_go_ticks: ramp_ticks(request.let_go_ticks, way), ..*request }
+                Request {
+                    motion,
+                    let_go_ticks: ramp_ticks(request.let_go_ticks, way),
+                    make_way_ticks: ramp_ticks(request.make_way_ticks, way),
+                    ..*request
+                }
             }));
         }
     }

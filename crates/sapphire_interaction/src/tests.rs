@@ -148,12 +148,14 @@ fn wishes(
     for number in 6 * of + 1..=6 * of + 6 {
         let (Some(a), Some(b)) = (some(random, keys), some(random, keys)) else { break };
         let (hand, part) = (some(random, &HANDS).expect("two"), some(random, &PARTS).expect("six"));
+        // As slowly as may be, now and then.
+        let ticks = if random.below(8) == 0 { 300 } else { random.below(40) as u16 };
         if random.below(2) == 0 || (a == b && hand == part) {
             continue;
         }
         let next = groups.next_generation(group, id(number)).unwrap_or(0);
         let back = random.below(2);
-        let hold = but(grip(number, (a, hand), (b, part), random.below(40) as u16), |spec| {
+        let hold = but(grip(number, (a, hand), (b, part), ticks), |spec| {
             spec.generation = next.saturating_sub(back);
             spec.priority = random.below(3) as u8;
             if random.below(4) == 0 {

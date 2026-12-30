@@ -7,8 +7,8 @@
 //! comes back like any other once what's in its way is gone.
 
 use sapphire_contact::{
-    Batch, ContactEnd, ContactFlags, ContactKey, ContactKind, ContactLoad, ContactSet, ContactSpec,
-    DEFAULT_RAMP_TICKS, MemberKey, Motion, Request, Source,
+    Batch, ContactEnd, ContactKey, ContactKind, ContactLoad, ContactSet, ContactSpec, DEFAULT_RAMP_TICKS,
+    MemberKey, Motion, Request, Source,
 };
 
 use crate::event::{GroupError, Unfit};
@@ -22,6 +22,9 @@ const PEAK: f32 = 1.4;
 /// The farthest a hand goes, in metres: an arm and a lean. What's farther away stays out of reach, and doesn't make the
 /// ramp longer.
 const REACH: f32 = 2.0;
+/// The most ticks that may be asked, five seconds. A hand that goes that slowly already looks as if it stood still, and
+/// whoever waits for it to let go waits as long.
+const SLOWEST: u16 = 300;
 
 /// How many ticks a contact takes to come in or to let go, whose ends are `way` metres apart in the clips.
 pub(crate) fn ramp_ticks(asked: u16, way: f32) -> u16 {
@@ -37,11 +40,10 @@ pub(crate) fn names(spec: &ContactSpec, member: MemberKey) -> bool {
 /// What keeps every group from holding it.
 fn unfit(request: &Request) -> Option<Unfit> {
     let spec = request.contact.spec();
-    let faces =
-        spec.flags.contains(ContactFlags::ALIGN_NORMAL) || spec.flags.contains(ContactFlags::ALIGN_FRAME);
-    let stays_at_part = matches!(request.motion, Motion::Ramp { .. })
-        && spec.weight > ContactLoad::ZERO
-        && spec.weight < ContactLoad::FULL;
+    let (comes_over, stays_at_part) = match request.motion {
+        Motion::Ramp { ticks } => (ticks, spec.weight > ContactLoad::ZERO && spec.weight < ContactLoad::FULL),
+        Motion::Follow | Motion::Release => (0, false),
+    };
     if spec.kind == ContactKind::KeepOut {
         return Some(Unfit::KeepOut);
     }
@@ -50,7 +52,9 @@ fn unfit(request: &Request) -> Option<Unfit> {
         ContactEnd::World { .. } => Some(Unfit::World),
         ContactEnd::PropPatch { .. } | ContactEnd::PropAnchor { .. } => Some(Unfit::Prop),
     });
-    by_end.or((faces && stays_at_part).then_some(Unfit::PartFacing))
+    by_end
+        .or(stays_at_part.then_some(Unfit::PartWeight))
+        .or((comes_over.max(request.let_go_ticks) > SLOWEST).then_some(Unfit::TooSlow))
 }
 
 /// Every source's list.

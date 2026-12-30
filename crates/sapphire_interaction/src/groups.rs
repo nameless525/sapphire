@@ -95,7 +95,8 @@ impl Groups {
     /// turns round if it's wanted again before it has. So each source has one writer, who keeps the list, and a contact's
     /// number is one source's for as long as its list has it.
     ///
-    /// A ramp takes at least as long as its hands have a way, at 25 mm a tick, however short it's asked. A contact that
+    /// A ramp takes at least as long as its hands have a way, at 25 mm a tick, however short it's asked. It may be asked to
+    /// take up to five seconds. A contact that
     /// has ended by itself ([`crate::What::Ended`]) needs a new generation ([`Self::next_generation`]). With an error
     /// nothing has changed. A wish on somebody who isn't there is dropped with an event, and the others stand. A mandatory one
     /// that others keep out is said to be refused, and comes in once it can.
@@ -110,8 +111,8 @@ impl Groups {
         self.groups.iter().find(|other| other.key() == group)?.next_generation(contact)
     }
 
-    /// Lets go of somebody, who leaves once the last contact on them has let go. Every wish on them is dropped, and a
-    /// new one is refused. Whoever is in no group is left alone.
+    /// Lets go of somebody, who leaves once the last contact on them has let go. Each goes at the pace of its hands, in two
+    /// seconds at most, however slowly it was asked to. Every wish on them is dropped, and a new one is refused. Whoever is in no group is left alone.
     pub fn part(&mut self, who: Who) {
         if let Some((group, member)) = self.find(who) {
             let left = group.part(member);

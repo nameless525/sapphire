@@ -190,6 +190,11 @@ impl Holds {
         self.note(key).because.get_or_insert(because);
     }
 
+    /// Whether the group itself has let a contact go.
+    pub(crate) fn are_let_go(&self, key: ContactKey) -> bool {
+        self.0.iter().any(|note| note.key == key && note.because.is_some())
+    }
+
     /// Forgets a contact that has ended, and says why the group let it go, if it did.
     pub(crate) fn ended(&mut self, key: ContactKey) -> Option<Why> {
         let place = self.0.iter().position(|note| note.key == key)?;

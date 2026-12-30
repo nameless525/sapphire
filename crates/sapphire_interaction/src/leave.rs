@@ -148,7 +148,8 @@ fn farthest(body: &Body, from: &Pose, to: &Pose) -> f32 {
 /// Leaving. Whoever is told to part lets go first. Whoever is torn out leaves a ghost, which is a seat that nobody has:
 /// where its owner was last drawn, for those who held them to let go of. No wish names either from the moment it's told.
 impl Group {
-    /// Lets go of a member who asked for it, and says what they leave with if nothing holds them.
+    /// Tells a member to go, and says what they leave with if nothing holds them. If something does, [`Self::solve`] lets go
+    /// of it with the next tick.
     pub(crate) fn part(&mut self, member: MemberKey) -> Option<(Who, Kept)> {
         self.drop_wishes(member);
         if !self.is_held(member) {

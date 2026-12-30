@@ -101,9 +101,12 @@ pub enum Unfit {
     World,
     #[error("a group knows no props yet")]
     Prop,
-    /// Such a hold has no one best pose. It ramps through a part weight, or follows a curve through it.
-    #[error("it has a facing and would stay at part weight")]
-    PartFacing,
+    /// Only what's at its full weight is met or found open, so an arm would hang half-way for good. It ramps through a part
+    /// weight, or follows its caller's curve through it.
+    #[error("it would stay at part weight, where nobody judges it")]
+    PartWeight,
+    #[error("it would take over five seconds to come in or to let go")]
+    TooSlow,
     #[error("the body has no such anchor, or none that can act")]
     NoAnchor,
 }

@@ -323,6 +323,7 @@ impl Group {
                 seats.iter().flatten().filter(|seat| seat.is_new()).all(|seat| !names(spec, seat.key))
             };
             wishes.gather(is_in, |spec| goals::way(spec, &figures));
+            self.let_go_of_who_parts(work);
         }
         for tick in interval.ticks() {
             self.tick(tick);
@@ -418,7 +419,7 @@ impl Group {
             self.tries.was_good(now, still);
         }
         if self.trouble.is_over(now, solved.answer != Answer::Good) {
-            self.let_go(work, |_| true, Why::Deep);
+            self.let_go(work, |row| !row.is_leaving(), Why::Deep);
         }
         if !solved.answer.has_a_pose() {
             return;
@@ -434,7 +435,8 @@ impl Group {
         }
         if is_open.contains(&true) {
             let is_open = |row: &Row| {
-                work.asked.iter().zip(is_open).any(|(asked, is_open)| is_open && asked.key == row.key())
+                let is_it = |(asked, is_open): (&Asked, bool)| is_open && asked.key == row.key();
+                !row.is_leaving() && work.asked.iter().zip(is_open).any(is_it)
             };
             self.let_go(work, is_open, Why::Open);
         }
@@ -475,13 +477,24 @@ impl Group {
         self.tries.was_bad(self.clock.tick(), tried);
     }
 
-    /// Lets go for good of the contacts that `of` picks, each over as many ticks as its hands have a way.
+    /// Whoever parts is let go of at the pace of the hands, however slowly somebody asked for it.
+    fn let_go_of_who_parts(&mut self, work: &Work) {
+        let parting: [Option<MemberKey>; MemberKey::SLOTS] = std::array::from_fn(|slot| {
+            let seat = self.seats[slot].as_ref().filter(|seat| seat.standing == Standing::Parting)?;
+            Some(seat.key)
+        });
+        let is_theirs = |row: &Row| parting.iter().flatten().any(|&who| names(row.contact().spec(), who));
+        self.let_go(work, is_theirs, Why::Asked);
+    }
+
+    /// Lets go for good of the contacts that `of` picks, each over as many ticks as its hands have a way. What the group has
+    /// let go of before goes on as it does.
     fn let_go(&mut self, work: &Work, of: impl Fn(&Row) -> bool, because: Why) {
         let Self { seats, contacts, holds, .. } = self;
         let figures = in_solve(seats, &work.segments, |seat| !seat.is_new());
         let mut picked = [None; ContactSet::MAX_ROWS];
         for (picked, row) in picked.iter_mut().zip(contacts.rows()) {
-            if of(row) && !row.is_leaving() {
+            if of(row) && !has_let_go(row) && !holds.are_let_go(row.key()) {
                 let way = goals::way(row.contact().spec(), &figures);
                 *picked = Some((row.key(), ramp_ticks(DEFAULT_RAMP_TICKS, way)));
             }

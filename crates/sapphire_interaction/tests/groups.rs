@@ -880,23 +880,25 @@ fn what_no_group_can_hold_is_refused_by_name() {
         ContactEnd::PropAnchor { prop, anchor: sapphire_contact::PropAnchorId::new(0).expect("an anchor") };
     let half = ContactLoad::from_share(0.5).expect("a share");
     let own = ContactEnd::Anchor { member: a, anchor: AnchorId::new(80).expect("a number") };
-    let cases: [(Request, Unfit); 5] = [
+    let cases: [(Request, Unfit); 7] = [
         (with(&|spec| (spec.kind, spec.effector_end) = (ContactKind::KeepOut, None)), Unfit::KeepOut),
         (with(&|spec| spec.b = world), Unfit::World),
         (with(&|spec| spec.b = prop), Unfit::Prop),
-        (with(&|spec| (spec.flags, spec.weight) = (ContactFlags::ALIGN_FRAME, half)), Unfit::PartFacing),
+        (with(&|spec| spec.weight = half), Unfit::PartWeight),
+        (Request { let_go_ticks: 301, ..with(&|_| ()) }, Unfit::TooSlow),
+        (Request { motion: Motion::Ramp { ticks: 301 }, ..with(&|_| ()) }, Unfit::TooSlow),
         (with(&|spec| spec.b = own), Unfit::NoAnchor),
     ];
     for (request, why) in cases {
         let refused = stage.groups.want(group, Source::Authored, &[hands, request]);
         assert_eq!(refused, Err(GroupError::CantHold { contact: id(9), why }));
     }
-    // A curve may pass through part weight, and a hold without a facing may stay there.
-    let curve = with(&|spec| (spec.flags, spec.weight) = (ContactFlags::ALIGN_NORMAL, half));
-    let plain = with(&|spec| spec.weight = half);
+    // A curve may pass through part weight.
+    let curve = Request { motion: Motion::Follow, ..with(&|spec| spec.weight = half) };
+    let slowest = Request { motion: Motion::Ramp { ticks: 300 }, let_go_ticks: 300, ..with(&|_| ()) };
     let many: Vec<_> = (0..97).map(|number| but(hands, |spec| spec.id = id(100 + number))).collect();
     assert_eq!(stage.groups.want(group, Source::Authored, &many), Err(GroupError::TooMany(Source::Authored)));
-    for fine in [Request { motion: Motion::Follow, ..curve }, plain] {
+    for fine in [curve, slowest] {
         assert_eq!(stage.groups.want(group, Source::Automatic, &[fine]), Ok(()));
     }
     stage.groups.want(group, Source::Automatic, &[]).expect("a list");
@@ -1002,6 +1004,36 @@ fn feet_stay_where_they_stand_and_a_contact_takes_a_foot_away() {
     assert!(left < way / 2.0, "{left} m are left of {way}");
     assert!(stage.at(0, "heel_l").point.distance(stood[0]) > 0.1, "the foot goes");
     assert!(stage.at(0, "heel_r").point.distance(stood[1]) < 0.02, "and the other stands");
+}
+
+#[test]
+fn whoever_parts_is_out_at_the_pace_of_their_hands() {
+    // However slowly the hold was asked to let go, and also if it already does.
+    for lets_go in [0, 20] {
+        let (mut stage, group, members) = Stage::pair(0.75);
+        let way = stage.hands() / 2.0;
+        let hands = Request { let_go_ticks: 300, ..handshake(members) };
+        stage.want(group, &[hands]);
+        stage.frames(40);
+        if lets_go > 0 {
+            stage.want(group, &[]);
+            stage.frames(lets_go);
+        }
+        let first = stage.frames_so_far();
+        stage.groups.part(who(1));
+        // They walk nearer meanwhile, which doesn't hurry the hands.
+        while stage.groups.seat(who(1)).is_some() {
+            let was = stage.at(0, "palm_r").point;
+            stage.actors[1].root.translation.z -= 0.002;
+            stage.frame(TICK);
+            let went = stage.at(0, "palm_r").point.distance(was);
+            assert!(went < 0.03, "{went} m in a tick");
+        }
+        let ended = What::Ended(key(group, &hands), Why::Asked);
+        let ticks = stage.when(ended)[0] + 1 - first;
+        let ramp = (1.4 * way / 0.025).ceil() as u64;
+        assert!((ramp - 2..=ramp).contains(&ticks), "{ticks} ticks for {way} m");
+    }
 }
 
 /// What the stage does with `Kept` when somebody leaves by themselves.

@@ -4678,14 +4678,16 @@ mod tests {
     }
 
     /// A version 33 zone (M6 W16c's) is stale, and upgrades to today's: one with no props, whose bytes are those it had
-    /// at this version, its anchors and far dressing kept, and whose digest is the one it had.
+    /// at this version, its anchors, far dressing and far trees kept, and whose digest is the one it had.
     #[test]
     fn a_version_33_zone_upgrades_to_one_without_props() {
         let mut document = document();
         document.instances[2].far = true;
         let mut current = cook(&document);
         current.simulation.anchors = anchor_zone().simulation.anchors;
-        current.presentation.far_trees = None;
+        let trees = AssetId::from_bytes([0x33; 16]);
+        current.presentation.foliage = foliage_zone().presentation.foliage;
+        current.presentation.far_trees = Some(trees);
         let old = v33::write(&current);
         let message = Zone::read(&old).expect_err("stale").to_string();
         assert!(message.contains("schema version 33") && message.contains("recook"), "{message}");
@@ -4693,6 +4695,7 @@ mod tests {
         assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
         let read = Zone::read(&upgraded).expect("read");
         assert_eq!((read.simulation.anchors.len(), read.presentation.far.len()), (2, 1), "all else kept");
+        assert_eq!(read.presentation.far_trees.as_ref(), Some(&trees), "its far trees too");
         let dropped = Zone::upgrade(&v33::write(&prop_zone())).expect("reads").expect("rewritten");
         let read = Zone::read(&dropped).expect("read");
         assert!(read.simulation.props.is_empty() && read.presentation.props.is_empty(), "no props");

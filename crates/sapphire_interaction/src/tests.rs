@@ -4,20 +4,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
 
 use sapphire_body::{Frame, SegmentId};
-use sapphire_contact::{ContactEnd, ContactFlags, ContactKey, GroupKey, MemberKey, Request, Source};
+use sapphire_contact::{
+    Cap, ContactEnd, ContactFlags, ContactKey, ContactLoad, ContactSet, GroupKey, MemberKey, Motion, Request,
+    Source,
+};
 use sapphire_contact_solver::Room;
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul};
 use sapphire_math::{Pcg32, Vec3};
 
 use crate::group::{LONGEST_GHOST, Seat, Standing, has_let_go};
-use crate::{Caps, Group, GroupEvent, Groups, Kept, Torn, What, Who, Why, Work};
+use crate::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, Refusal, Torn, What, Who, Why, Work};
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 use common::*;
 
 const PEOPLE: u32 = 8;
-const CAPS_HERE: Caps = Caps { groups: 3, members: 4, all_members: 7 };
+const CAPS_HERE: Caps = Caps { groups: 3, size: GroupSize::Four, all_members: 7 };
 
 /// What the events have said so far.
 #[derive(Default)]
@@ -65,8 +68,8 @@ fn check(groups: &mut Groups) {
     let mut living = 0;
     for group in groups.groups() {
         let members = group.members().count();
-        assert!(members <= usize::from(CAPS_HERE.members));
-        assert!(group.seats.iter().flatten().count() <= CAPS_HERE.seats());
+        assert!(members <= CAPS_HERE.size.members());
+        assert!(group.seats.iter().flatten().count() <= CAPS_HERE.size.seats());
         living += members;
         for (_, who) in group.members() {
             assert!(somewhere.insert(who.number), "{who:?} is in two places");
@@ -302,7 +305,7 @@ fn a_newcomer_waits_and_is_tried_every_six_ticks() {
     let waits = GroupEvent { group, tick: stage.events[1].tick, what: What::Waits(third) };
     assert_eq!(stage.events[1..], [waits], "said once");
     // Once there's room for them the next try is good.
-    stage.work = Work::new(CAPS);
+    stage.work = Work::new(CAPS.size);
     assert_eq!(tries(&mut stage, 60), [44]);
     assert!(stage.groups.groups()[0].tries.last().is_none(), "nobody waits");
 }
@@ -341,6 +344,34 @@ fn aside_but_for(stage: &mut Stage, one: usize, by: f32) {
 }
 
 #[test]
+fn what_is_bad_is_borne_no_longer_when_nobody_moves() {
+    for is_still in [false, true] {
+        let (mut stage, group, members) = Stage::pair(0.75);
+        let hands = handshake(members);
+        stage.want(group, &[hands]);
+        stage.frames(40);
+        // Nobody has an answer from here on.
+        stage.work = Work::with_room(Room { members: 1, ..Room::EIGHT });
+        let first = stage.groups.groups()[0].clock.tick();
+        stage.frame(TICK);
+        stage.actors.iter_mut().for_each(|actor| actor.is_still = is_still);
+        let ended = What::Ended(key(group, &hands), Why::Deep);
+        stage.frames(60);
+        let ticks: Vec<_> = stage.when(ended).iter().map(|tick| tick - first).collect();
+        assert_eq!(ticks.len(), 1, "still: {is_still}");
+        assert!((16 + 9..16 + 30).contains(&ticks[0]), "still: {is_still}, {ticks:?}");
+    }
+}
+
+#[test]
+fn who_waits_is_tried_when_nobody_moves_too() {
+    let (mut stage, ..) = one_too_many();
+    stage.frame(TICK);
+    stage.actors.iter_mut().for_each(|actor| actor.is_still = true);
+    assert_eq!(tries(&mut stage, 60), [5, 11, 23, 47]);
+}
+
+#[test]
 fn only_those_who_are_in_count_for_the_waits() {
     // Somebody joins, whom nobody can read, so that nothing else changes.
     let (mut stage, group, _) = one_too_many();
@@ -374,57 +405,105 @@ fn only_those_who_are_in_count_for_the_waits() {
     assert_eq!(tries(&mut stage, 6)[0], 0);
 }
 
-#[test]
-fn work_has_room_for_ghosts_too() {
-    let seats = |members| Caps { groups: 1, members, all_members: 8 }.seats();
-    assert_eq!([2, 4, 5, 6, 8].map(seats), [4, 6, 7, 8, 8]);
+/// `count` touches of `who` by themselves, faced and as light as can be: they take their rows, and move nobody.
+fn feathers(who: MemberKey, count: u16) -> impl Iterator<Item = Request> {
+    (0..count).map(move |place| {
+        let on = sapphire_body::AnchorId::new(place as u8 + 1).expect("an anchor");
+        let number = 100 + 24 * who.slot() as u16 + place;
+        let touch = but(grip(number, (who, "palm_r"), (who, "mid_back"), 0), |spec| {
+            spec.kind = sapphire_contact::ContactKind::Touch;
+            spec.effector_end = None;
+            spec.b = ContactEnd::Anchor { member: who, anchor: on };
+            spec.a = ContactEnd::Anchor { member: who, anchor: named("palm_r") };
+            spec.flags = ContactFlags::ALIGN_NORMAL;
+            spec.weight = ContactLoad::from_share(0.0001).expect("a weight");
+        });
+        Request { motion: Motion::Follow, ..touch }
+    })
 }
 
 #[test]
 fn a_full_group_that_stands_fits_its_work() {
-    // As many as may be, each on both feet, and as many contacts as a member may have. None is left out, and nothing grows.
-    for members in [4_u8, 6] {
-        let caps = Caps { groups: 1, members, all_members: members };
-        let mut stage = Stage::new(&(0..members).map(|n| (f32::from(n), 0.0, 0.0)).collect::<Vec<_>>());
-        (stage.groups, stage.work) = (Groups::new(1, caps), Work::new(caps));
-        let (group, keys) = stage.together(&(0..u64::from(members)).collect::<Vec<_>>());
+    // As many as may be, each on both feet, and far more contacts than a solve has room for.
+    for (size, rows, fit) in [(GroupSize::Four, 73, 14), (GroupSize::Six, 83, 16)] {
+        assert_eq!(size.budget().most, rows, "{size:?}");
+        let members = size.members();
+        let place = |n: usize| (0.75 * (n / 2) as f32, 0.75 * (n % 2) as f32, PI * (n % 2) as f32);
+        let mut stage = Stage::new(&(0..members).map(place).collect::<Vec<_>>());
+        let caps = Caps { groups: 1, size, all_members: members as u8 };
+        (stage.groups, stage.work) = (Groups::new(1, caps), Work::new(size));
+        let (group, keys) = stage.together(&(0..members as u64).collect::<Vec<_>>());
+        let room = stage.work.goals.capacity();
         stage.frame(TICK);
-        let all: Vec<_> = (0..24 * u16::from(members))
-            .take(sapphire_contact::ContactSet::MAX_ROWS)
-            .map(|number| {
-                let who = keys[usize::from(number / 24)];
-                let touch = grip(number + 1, (who, "sternum"), (who, "mid_back"), 0);
-                but(touch, |spec| {
-                    let on = sapphire_body::AnchorId::new((number % 24) as u8 + 1).expect("an anchor");
-                    spec.kind = sapphire_contact::ContactKind::Touch;
-                    spec.effector_end = None;
-                    spec.b = ContactEnd::Anchor { member: who, anchor: on };
-                    spec.a = ContactEnd::Anchor { member: who, anchor: named("palm_r") };
-                })
-            })
-            .collect();
+        let hands = but(handshake([keys[0], keys[1]]), |spec| spec.priority = 9);
+        let mut all = vec![hands];
+        all.extend(keys.iter().skip(2).flat_map(|&who| feathers(who, 24)));
+        all.truncate(ContactSet::MAX_ROWS);
         stage.want(group, &all);
-        stage.frames(3);
-        let work = &stage.work;
-        let soles = 4 * usize::from(members);
-        assert_eq!(work.goals.len(), all.len() + soles, "{members} members");
-        assert_eq!(work.goals.capacity(), work.goals.len(), "and there's room for no more");
+        stage.frames(40);
+        assert!(stage.happened(What::Met(key(group, &hands))), "{size:?}: the others cost nobody their pose");
+        assert!(stage.hands() < 0.005, "{} m", stage.hands());
+        let in_force = stage.groups.groups()[0].contacts.rows().len();
+        assert_eq!(in_force, fit, "{size:?}");
+        let no_room = |event: &GroupEvent| {
+            matches!(event.what, What::Refused(_, Source::Authored, Refusal::NoRoom(Cap::Budget)))
+        };
+        let left_out = stage.events.iter().filter(|event| no_room(event)).count();
+        assert_eq!(left_out, all.len() - in_force, "{size:?}: each is told of once");
+        assert_eq!(stage.work.goals.len(), in_force + 4 * members);
 
-        // Two are torn out, and others have their places at once. Their contacts are still there and their feet aren't.
-        for (gone, comes) in [(0, members), (1, members + 1)] {
-            stage.groups.tear(who(gone), Torn::Gone);
-            let beside = root(f32::from(comes), 0.0, 0.0);
-            stage.actors.push(Actor { who: who(comes.into()), root: beside, ..stage.actors[0].clone() });
-            stage.join(group, comes.into());
+        // Two are torn out, and others have their places at once. Their feet stand on nothing more.
+        for gone in 0..2 {
+            let comes = (members + gone) as u64;
+            stage.groups.tear(who(gone as u64), Torn::Gone);
+            let beside = root(0.75 * comes as f32, 0.0, 0.0);
+            stage.actors.push(Actor { who: who(comes), root: beside, ..stage.actors[0].clone() });
+            stage.join(group, comes);
         }
         stage.frame(TICK);
         let seats = &stage.groups.groups()[0].seats;
         let ghosts = seats.iter().flatten().filter(|seat| seat.is_ghost()).count();
-        assert_eq!((ghosts, seats.iter().flatten().count()), (2, usize::from(members) + 2));
-        let work = &stage.work;
-        assert_eq!(work.goals.len(), all.len() + soles, "{members} members and two ghosts");
-        assert_eq!(work.goals.capacity(), work.goals.len());
+        assert_eq!((ghosts, seats.iter().flatten().count()), (2, size.seats()));
+        // A solve that had no room for all would leave them waiting.
+        let newcomers = seats.iter().flatten().filter(|seat| seat.who.number >= members as u64);
+        assert_eq!(newcomers.filter(|seat| seat.standing == Standing::In).count(), 2, "{size:?}");
+        assert_eq!(stage.work.goals.len(), in_force + 4 * members, "{size:?} and two ghosts");
+        assert_eq!(stage.work.goals.capacity(), room, "{size:?}");
     }
+}
+
+#[test]
+fn what_gives_way_for_room_is_told_once_and_comes_back() {
+    let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI), (1.5, 0.0, 0.0), (1.5, 0.75, PI)]);
+    let caps = Caps { size: GroupSize::Four, ..CAPS };
+    (stage.groups, stage.work) = (Groups::new(1, caps), Work::new(caps.size));
+    let (group, keys) = stage.together(&[0, 1, 2, 3]);
+    // Fourteen faced touches of five rows are all that fit in 73.
+    let feathers: Vec<_> = feathers(keys[2], 15).collect();
+    let hands = |generation| {
+        but(handshake([keys[0], keys[1]]), |spec| (spec.priority, spec.generation) = (9, generation))
+    };
+    let [last, one_more] = [13, 14].map(|place| key(group, &feathers[place]));
+    let no_room = |wish| What::Refused(wish, Source::Authored, Refusal::NoRoom(Cap::Budget));
+    let gave_way = What::Ended(last, Why::GaveWay);
+    stage.frame(TICK);
+    stage.want(group, &feathers);
+    // Several ticks in the first frame say no more than one.
+    stage.frame(3 * TICK);
+    stage.frames(20);
+    for time in 1..=2 {
+        let mut all = feathers.clone();
+        all.push(hands(time as u32));
+        stage.want(group, &all);
+        stage.frames(60);
+        assert_eq!(stage.when(gave_way).len(), time, "it goes for the hands");
+        stage.want(group, &feathers);
+        stage.frames(40);
+        let rows = stage.groups.groups()[0].contacts.rows();
+        assert!(rows.iter().any(|row| row.key() == last), "and is back once they've let go");
+    }
+    assert!(!stage.happened(no_room(last)), "that says it all");
+    assert_eq!(stage.when(no_room(one_more)).len(), 1, "never in, and never had room since it was told");
 }
 
 #[test]
@@ -441,7 +520,7 @@ fn a_group_without_an_answer_stays_as_it_was_and_lets_go_after_15_ticks() {
         assert!(people::apart(&stage.actors[0].drawn, &held[0]) < 1e-5);
         assert!(people::apart(&stage.actors[1].drawn, &held[1]) < 1e-5);
     }
-    stage.work = Work::new(CAPS);
+    stage.work = Work::new(CAPS.size);
     let ended = What::Ended(key(group, &hands), Why::Deep);
     stage.until("let go", |stage| stage.happened(ended));
     // Both hands go half of the way at 25 mm a tick.
@@ -471,9 +550,9 @@ fn a_joint_goes_home_at_ten_degrees_a_tick() {
 }
 
 #[test]
-fn a_group_has_places_for_two_ghosts_more_than_members() {
+fn a_group_has_two_places_more_than_members() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI)]);
-    stage.groups = Groups::new(1, Caps { groups: 1, members: 2, all_members: 2 });
+    stage.groups = Groups::new(1, Caps { groups: 1, size: GroupSize::Four, all_members: 2 });
     let (group, first) = stage.together(&[0, 1]);
     let mut other = first[1];
     stage.frame(TICK);
@@ -485,11 +564,14 @@ fn a_group_has_places_for_two_ghosts_more_than_members() {
         stage.want(group, &[hold((number, part))]);
         stage.frame(TICK);
         stage.groups.tear(who(u64::from(number)), Torn::Forced);
-        let next = Actor { who: who(u64::from(number) + 1), ..stage.actors[1].clone() };
+        // Where no ghost stands.
+        let root = root(0.8 * f32::from(number), 0.75, PI);
+        let next = Actor { who: who(u64::from(number) + 1), root, ..stage.actors[1].clone() };
         stage.actors.push(next);
         other = stage.join(group, u64::from(number) + 1);
         stage.frame(TICK);
         most = most.max(stage.groups.groups()[0].seats.iter().flatten().count());
     }
-    assert_eq!(most, 4);
+    assert_eq!((GroupSize::Four.members(), most), (4, 6));
+    assert_eq!((GroupSize::Six.members(), GroupSize::Six.seats()), (6, 8));
 }

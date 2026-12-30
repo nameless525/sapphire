@@ -658,6 +658,64 @@ fn more_goals_than_the_matrix_holds_are_refused() {
 
 /// A problem that can't be read is refused, and the last answer stays.
 #[test]
+fn goals_with_as_many_rows_as_a_room_says_are_never_refused() {
+    for (room, rows) in [(Room::FOUR, 73), (Room::SIX, 83), (Room::EIGHT, 89)] {
+        let room = Room { goals: 200, ..room };
+        assert_eq!(room.rows_beside_soles(room.members), rows);
+        let mut bench = Bench::with(room);
+        let mut least = usize::MAX;
+        // Some of them hold a foot to the ground, and all others lay a thigh on the same leg's foot.
+        for folded in 0..=rows / 3 {
+            let mut fits = |count: usize| {
+                let mut scene = Scene::standing(&vec![(0.0, 0.0, 0.0); room.members]);
+                for at in 0..count {
+                    let foot = scene.goals[0];
+                    let thigh = Site::On { member: 0, segment: SegmentId::LeftThigh, place: spot("palm").1 };
+                    scene.add(if at < folded { foot } else { Goal { ends: [thigh, foot.ends[0]], ..foot } });
+                }
+                scene.keep_out = false;
+                scene.problem(0, |problem| solve(problem, &mut bench.scratch, &mut bench.out)).is_ok()
+            };
+            assert!(fits(rows / 3), "{room:?}: {folded} on a foot");
+            least = least.min((rows / 3..).find(|&count| !fits(count + 1)).expect("some don't fit"));
+        }
+        // It may be careful, but not by much.
+        eprintln!("{} members: {rows} rows, and {} fit", room.members, 3 * least);
+        assert!(3 * least < rows + 6, "{room:?}");
+    }
+}
+
+#[test]
+fn a_goal_has_as_many_rows_as_it_says() {
+    use ContactFlags as F;
+    let (none, normal, frame) = (F::NONE, F::ALIGN_NORMAL, F::ALIGN_FRAME);
+    let pins = F::PIN_TANGENT;
+    for (flags, slide, rows) in [
+        (none, 0.0, 3),
+        (normal, 0.0, 5),
+        (frame, 0.0, 6),
+        (normal | frame, 0.0, 6),
+        (none, 0.05, 4),
+        (normal, 0.05, 6),
+        (frame, 0.05, 7),
+        (frame | pins, 0.05, 6),
+        (none, 0.0005, 3),
+    ] {
+        assert_eq!(Goal::rows(ContactKind::Touch, flags, slide), rows, "{flags:?}, {slide} m");
+        let mut scene = Scene::standing(&[(0.0, 0.0, 0.0), (0.0, 0.75, PI)]);
+        scene.goals.clear();
+        let hand = scene.grip((0, "palm", Right), (1, "chest", Right));
+        (scene.goals[hand].flags, scene.goals[hand].slide) = (flags, slide);
+        let fits = |rows| {
+            let mut bench = Bench::with(Room { rows, ..Room::EIGHT });
+            scene.problem(0, |problem| solve(problem, &mut bench.scratch, &mut bench.out)).is_ok()
+        };
+        assert_eq!([rows - 1, rows].map(fits), [false, true], "{flags:?}, {slide} m");
+    }
+    assert_eq!(Goal::rows(ContactKind::KeepOut, frame, 0.05), 0);
+}
+
+#[test]
 fn a_bad_problem_moves_nothing() {
     let scene = handshake(0.75, 1.0);
     let mut bench = Bench::new();

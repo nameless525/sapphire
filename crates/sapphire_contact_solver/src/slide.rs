@@ -16,6 +16,11 @@ use crate::problem::{Goal, Place, Site};
 use crate::real::Real;
 use crate::tuning::{LEAST_SLIDE, ROUND_ENOUGH};
 
+/// Whether a goal with this much room slides, or is pinned.
+pub(crate) const fn may_slide(flags: ContactFlags, slide: f32) -> bool {
+    slide >= LEAST_SLIDE && !flags.contains(ContactFlags::PIN_TANGENT)
+}
+
 /// How a goal's first end may slide over its second.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Slides<R> {
@@ -66,7 +71,7 @@ struct Bend<R> {
 impl<R: Real> Slides<R> {
     /// None for a goal that's pinned.
     pub fn new(goal: &Goal, figures: &[Figure<R>]) -> Option<Self> {
-        if goal.slide < LEAST_SLIDE || goal.flags.contains(ContactFlags::PIN_TANGENT) {
+        if !may_slide(goal.flags, goal.slide) {
             return None;
         }
         let surface = match &goal.ends[1] {

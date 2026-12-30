@@ -1,6 +1,6 @@
 //! What a group says: what happened in it, and why a call did nothing.
 
-use sapphire_contact::{ContactId, ContactKey, GroupKey, LeftOut, MemberKey, Source};
+use sapphire_contact::{Cap, ContactId, ContactKey, GroupKey, LeftOut, MemberKey, Source};
 use thiserror::Error;
 
 use crate::leave::Torn;
@@ -54,6 +54,9 @@ pub enum Refusal {
     /// It's mandatory, and other mandatory ones keep it out. It stays on its list, and comes in once it can. Said once
     /// until then.
     Mandatory(LeftOut),
+    /// There's no room for it: those that go before it fill a limit. It stays on its list, and comes in once there is. Said
+    /// once until then, and not of one that has [given way](Why::GaveWay).
+    NoRoom(Cap),
 }
 
 /// Why a contact ended.

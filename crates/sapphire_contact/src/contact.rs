@@ -208,6 +208,9 @@ impl ContactFlags {
         self.0 & other.0 == other.0
     }
 
+    /// Those that say how the acting part is turned.
+    const FACING: Self = Self(Self::ALIGN_NORMAL.0 | Self::ALIGN_FRAME.0);
+
     /// These but for the `others`.
     pub(crate) const fn without(self, others: Self) -> Self {
         Self(self.0 & !others.0)
@@ -371,6 +374,14 @@ impl Contact {
     /// The same contact with another weight, and other flags, which must be of contacts of its kind.
     pub(crate) fn with(mut self, weight: ContactLoad, flags: ContactFlags) -> Self {
         (self.0.weight, self.0.flags) = (weight, flags);
+        self
+    }
+
+    /// The same contact, turned and free to slide as `other` is.
+    pub(crate) fn as_exact_as(mut self, other: &Self) -> Self {
+        let facing = ContactFlags(other.0.flags.0 & ContactFlags::FACING.0);
+        self.0.flags = self.0.flags.without(ContactFlags::FACING) | facing;
+        self.0.slide = other.0.slide;
         self
     }
 

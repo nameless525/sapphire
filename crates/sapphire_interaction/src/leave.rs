@@ -241,6 +241,7 @@ impl Group {
         }
         contacts.unbind_member(member).expect("whoever has a seat is bound");
         seats[member.slot()] = None;
+        self.is_stale = true;
         self.tries.begin_afresh();
     }
 

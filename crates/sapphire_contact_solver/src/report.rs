@@ -8,6 +8,7 @@ use sapphire_math::Vec3;
 
 use crate::figure::SEGMENTS;
 use crate::maths::Vector;
+use crate::matrix::TOUCH;
 use crate::real::Real;
 use crate::rows::Aim;
 use crate::solve::{Ended, Work};
@@ -62,6 +63,42 @@ impl Room {
     /// better in a larger one: some limits wait, and nobody stands in anybody for longer.
     pub const FOUR: Self =
         Self { members: 4, goals: 40, rows: 210, numbers: 6_500, obstacles: 16, pairs: 600 };
+
+    /// How many rows ([`Goal::rows`](crate::Goal::rows)) all goals may have beside the soles of `planted` people, for a
+    /// solve never to be [refused](Unsolved::NoRoom) for its rows or its numbers, whatever the goals join.
+    #[must_use]
+    pub const fn rows_beside_soles(&self, planted: usize) -> usize {
+        let mut rows = 0;
+        while self.takes(planted, rows + 1) {
+            rows += 1;
+        }
+        rows
+    }
+
+    /// Whether the soles of `planted` people and any goals with `rows` rows fit.
+    const fn takes(&self, planted: usize, rows: usize) -> bool {
+        /// A heel's and a ball's, each a pin.
+        const OF_A_FOOT: usize = 6;
+        const fn each_with_those_before(rows: usize) -> usize {
+            rows * rows.saturating_sub(1) / 2
+        }
+        // The matrix counts what a leg has to itself by the leg, and every other row with all those before it and with all
+        // on the legs that it touches. The worst is one leg that has `folded` of the rows, and that each other has both
+        // ends on.
+        let mut folded = 0;
+        while folded <= rows {
+            let rest = rows - folded;
+            let on_legs = 2 * planted * each_with_those_before(OF_A_FOOT)
+                + folded * OF_A_FOOT
+                + each_with_those_before(folded);
+            let on_an_end = 2 * OF_A_FOOT + folded + TOUCH;
+            if on_legs + each_with_those_before(rest) + rest * 2 * on_an_end > self.numbers {
+                return false;
+            }
+            folded += 1;
+        }
+        rows + 2 * planted * OF_A_FOOT <= self.rows
+    }
 }
 
 /// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads.

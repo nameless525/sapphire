@@ -712,6 +712,21 @@ fn a_goal_has_as_many_rows_as_it_says() {
         assert_eq!([rows - 1, rows].map(fits), [false, true], "{flags:?}, {slide} m");
     }
     assert_eq!(Goal::rows(ContactKind::KeepOut, frame, 0.05), 0);
+    // What a group's budget counts on: a pin costs what no slide does, and more is never cheaper.
+    let costs = |flags, slide| Goal::rows(ContactKind::Touch, flags, slide);
+    let facings = [none, normal, frame, normal | frame];
+    for flags in facings {
+        for slide in [0.0, 0.0005, 0.05] {
+            assert_eq!(costs(flags | pins, slide), costs(flags, 0.0), "{flags:?}, {slide} m");
+            assert!(costs(flags, slide) >= costs(flags, 0.0), "{flags:?}, {slide} m");
+            for more in facings {
+                assert!(
+                    costs(flags | more, slide) >= costs(flags, slide),
+                    "{flags:?} and {more:?}, {slide} m"
+                );
+            }
+        }
+    }
 }
 
 /// A problem that can't be read is refused, and the last answer stays.

@@ -6,6 +6,7 @@ among them. Each step's command is read as the shell runs it, with the job's `en
 holding a shell expansion (the exit day's tier) must match some test with the expansion as any text.
 """
 
+from fnmatch import fnmatchcase
 from pathlib import Path
 import re
 import shlex
@@ -296,6 +297,21 @@ class CiStepsTests(unittest.TestCase):
                          and "/app-tests-download" in step]
             self.assertEqual(len(downloads), 1, job)
             self.assertEqual(re.findall(r"^          name: (.+)$", downloads[0], re.M), [expected], job)
+
+    def test_what_a_later_job_downloads_is_kept_a_week(self):
+        kept = {}
+        for path in WORKFLOW.parent.glob("*.yml"):
+            steps = re.split(r"^      - ", path.read_text(), flags=re.M)
+            # By name or by pattern, or through the `golden-capture` action's `artifact`.
+            reads = [name for step in steps if "download-artifact@" in step or "golden-capture" in step
+                     for name in re.findall(r"^          (?:name|pattern|artifact): (.+)$", step, re.M)]
+            for step in steps:
+                if "upload-artifact@" in step and (days := re.search(r"retention-days: (\d+)$", step, re.M)):
+                    name = re.search(r"^          name: (.+)$", step, re.M)[1]
+                    if any(name in read or fnmatchcase(name, read) for read in reads):
+                        kept[name] = int(days[1])
+        self.assertIn("cooked-mobile-metal", kept)
+        self.assertEqual({name: days for name, days in kept.items() if days < 7}, {})
 
     def test_a_failure_after_an_upload_leaves_the_jobs_that_read_it_running(self):
         text = WORKFLOW.read_text()

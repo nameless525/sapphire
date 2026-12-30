@@ -1,5 +1,6 @@
 //! No fused operation is anywhere in the built library on arm64, whose compilers fuse `a * b + c` by default.
-//! x86-64 has none to emit: the build gives it no `-mfma`, and refuses one (`build/flags.rs`).
+//! x86-64 has none to emit: the build gives it no `-mfma`, and refuses one (`build/flags.rs`). Nor does the library
+//! ask the system's C library for maths, which rounds as each system likes and on Windows by the processor.
 //!
 //! It reads the instructions themselves, every word of code of the archive that was linked. The flag that turns
 //! fusing off isn't enough: a pragma of Jolt's turns it back on for one constructor under Clang
@@ -54,6 +55,21 @@ const FUSED: [(u32, u32, &str); 29] = [
     (0x1e00_0000, 0x0400_0000, "SVE"),
 ];
 
+/// The C library's maths whose last bits are its own. `fmod` isn't here: its result is exact.
+const LIBRARY_MATHS: [&str; 23] = [
+    "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "cos", "cosh", "exp", "exp2",
+    "expm1", "hypot", "log", "log10", "log1p", "log2", "pow", "sin", "sinh", "tan", "tanh",
+];
+
+/// Whether `call` is one of those, for a `float` or wider too, or both of a sine and a cosine at once: GCC's
+/// `sincosf`, and Apple's `__sincosf_stret`.
+fn library_maths(call: &str) -> bool {
+    let name = call.trim_start_matches('_');
+    let name = name.strip_suffix("_stret").unwrap_or(name);
+    let known = |name: &str| name == "sincos" || LIBRARY_MATHS.contains(&name);
+    known(name) || name.strip_suffix(['f', 'l']).is_some_and(known)
+}
+
 fn fused(word: u32) -> Option<&'static str> {
     FUSED.iter().find(|(mask, bits, _)| word & mask == *bits).map(|&(_, _, name)| name)
 }
@@ -95,7 +111,7 @@ fn scan(archive: &Path) -> Scan {
             }
         }
         for call in calls {
-            if matches!(call.trim_start_matches('_'), "fma" | "fmaf" | "fmal") {
+            if matches!(call.trim_start_matches('_'), "fma" | "fmaf" | "fmal") || library_maths(&call) {
                 *scan.found.entry(format!("{name}: a call to {call}")).or_default() += 1;
             }
         }
@@ -186,6 +202,17 @@ fn little_runs_before_main() {
         ["Body", "CollisionGroup", "CylinderShape", "PhysicsMaterial", "PhysicsSystem", "QuadTree", "Shape"];
     assert!(early.iter().all(|name| known.contains(&name.as_str())), "{early:?}");
     assert!(!early.is_empty(), "the scan finds none, and Jolt has some");
+}
+
+#[test]
+fn a_call_of_the_c_librarys_maths_is_known() {
+    // As Mach-O and ELF name them.
+    for call in ["_sinf", "cos", "powl", "_atan2f", "expf", "___sincosf_stret", "sincos"] {
+        assert!(library_maths(call), "{call}");
+    }
+    for call in ["_fmodf", "_floorf", "sqrtf", "_memcpy", "_cosine", "__ZN3JPH3SinEf"] {
+        assert!(!library_maths(call), "{call}");
+    }
 }
 
 /// Compiles the control with the library's own compiler and flags, and scans it the same way.

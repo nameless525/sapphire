@@ -18,8 +18,9 @@
 //!
 //! A light one meets the upright cylinder around a character's capsule, which pushes it level, all along its side, so that
 //! it slides. One that the character comes down on goes aside, and so does one with a wall, a heavy body or another
-//! character behind it, since neither side would give way. One in a corner stays, and the character covers it. A step leaves
-//! what a character touches no faster than it was itself, or than the fastest of what touched it.
+//! character behind it, since neither side would give way. It takes the nearer side that has room, so it leaves a corner. One
+//! that's shut in on every side is walked through, and ends up behind the character. A step leaves what a character touches no
+//! faster than it was itself, or than the fastest of what touched it.
 //!
 //! The last of the marks a game may tell bodies apart by ([`GroupMask::mark`]) means nothing in the solver, which has it for
 //! itself.
@@ -57,7 +58,7 @@
 //!   touch. The rest isn't accounted for.
 //! - Of light boxes in a row at a wall one is squeezed up. Of two, by 42 cm at worst at 4 m/s, and by over 30 cm in a few of
 //!   1,000 at 8, the worst 1.1 m. Of five or eight, 95 in 100 rows rose less than 14 cm at 4 m/s and 64 at 8, and the worst
-//!   77 cm and 3 m. Of twelve laid neatly, 5 cm at 4 m/s and 65 at 8, and the worst 8 cm and 2.4 m. A row of more than 32
+//!   77 cm and 3 m. Of twelve laid neatly, 6 cm at 4 m/s and 65 at 8, and the worst 52 cm and 2.9 m. A row of more than 32
 //!   is pushed as if it could go, and thrown some metres up.
 //! - A blow that reaches a light one through another at rest gives it less while a character touches it: 1.6 m/s in place of
 //!   2.5, where all three were light.

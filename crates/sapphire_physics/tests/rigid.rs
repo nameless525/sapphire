@@ -620,12 +620,16 @@ fn a_light_crate_met_by_the_corner_stays_on_the_ground() {
 /// The solver leaves 2 cm of a prop in a character, and in a box at 8 m/s up to 4.1 cm have been seen.
 const LEFT_IN: f32 = 0.045;
 
-/// How far a box that stands on one of its sides reaches into the character, seen from above.
+/// How far a ball, or a box that stands on one of its sides, reaches into the character, seen from above.
 fn inside(world: &PhysicsWorld, id: u32) -> f32 {
     let body = world.rigid_body(RigidId(id)).unwrap();
-    let Shape::Box { half_extents } = body.desc.shape else { panic!("a box") };
     let player = world.body_pose(PLAYER).unwrap().position;
     let from = (player - body.state.position.as_vec3()).with_y(0.0);
+    let half_extents = match body.desc.shape {
+        Shape::Box { half_extents } => half_extents,
+        Shape::Sphere { radius } => return 0.35 + radius - from.length(),
+        Shape::Capsule { .. } => panic!("a ball or a box"),
+    };
     let out = ((body.state.rotation.inverse() * from).abs() - half_extents).max(Vec3::ZERO);
     0.35 - out.length()
 }
@@ -683,22 +687,84 @@ fn a_light_crate_that_touches_a_wall_goes_along_it_whichever_way_it_is_met() {
     }
 }
 
-/// A crate in a corner has nowhere to go. It stays, and the character covers it, or it slips out to a side.
+/// A wall along X, or across a bay's side, with its face at `z`. `out` is the way it faces.
+fn wall_beside(id: u32, z: f32, out: f32) -> StaticCollider {
+    let wall = StaticShape::Convex(Shape::Box { half_extents: Vec3::new(20.0, 2.0, 0.5) });
+    fixed(id, wall, Vec3::new(0.0, 2.0, z - 0.5 * out), Group::World.mask())
+}
+
+/// A crate in a corner goes along one of the walls, past the character, to the nearer side that has room for it. It stayed,
+/// and the character covered it. By the next few centimetres alone it swings: what it went out is room to go back.
 #[test]
-fn a_light_crate_in_a_corner_isnt_thrown() {
-    let mut rng = Rng(5);
+fn a_light_crate_leaves_a_corner_when_a_character_walks_in() {
+    // How far the crate is from the wall beside it, how far the character's path is, and how far the crate may be turned.
+    for (gap, path, most_turn) in
+        [(0.0, 0.4, 0.0), (0.0, 0.36, 0.3), (0.05, 0.36, 0.3), (0.05, 0.9, 0.3), (0.0, 1.3, 0.3)]
+    {
+        for speed in [2.0, 8.0] {
+            let mut rng = Rng(5);
+            for (run, id) in (0..100).zip(PLACES.into_iter().cycle()) {
+                let half = rng.range(0.1, 0.4);
+                let turn = rng.range(-most_turn, most_turn);
+                let reach = half * if most_turn == 0.0 { 1.0 } else { 1.4 };
+                let mut world = world(vec![slab(), wall_at(1.5 + reach), wall_beside(2, path, -1.0)]);
+                add_cube(&mut world, id, half, Vec3::new(1.5, 0.0, path - reach - gap), turn);
+                let up = hop(&mut world, speed);
+                let left = inside(&world, id);
+                assert!(
+                    up < 0.05 && left < LEFT_IN,
+                    "{gap}, {path}, run {run}, {half} at {speed} m/s: {up} m up, {left} m in it"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_light_ball_leaves_a_corner_too() {
     for speed in [2.0, 8.0] {
-        for run in 0..100 {
-            let half = rng.range(0.1, 0.4);
-            let side = |id, half_extents: Vec3, middle| {
-                fixed(id, StaticShape::Convex(Shape::Box { half_extents }), middle, Group::World.mask())
-            };
-            let ahead = side(1, Vec3::new(0.5, 2.0, 20.0), Vec3::new(2.0 + half, 2.0, 0.0));
-            let beside = side(2, Vec3::new(20.0, 2.0, 0.5), Vec3::new(0.0, 2.0, 0.9));
-            let mut world = world(vec![slab(), ahead, beside]);
-            add_cube(&mut world, 0, half, Vec3::new(1.5, 0.0, 0.4 - half), 0.0);
+        let mut rng = Rng(5);
+        for (run, id) in (0..100).zip(PLACES.into_iter().cycle()) {
+            let radius = rng.range(0.1, 0.35);
+            let path = rng.range(0.36, 0.9);
+            let mut world = world(vec![slab(), wall_at(1.5 + radius), wall_beside(2, path, -1.0)]);
+            let place = Vec3::new(1.5, radius, path - radius);
+            let ball = prop(Shape::Sphere { radius }, place, light(), 3.0);
+            world.add_rigid(RigidId(id), &RigidDesc { spin_damping: 2.0, ..ball }).unwrap();
             let up = hop(&mut world, speed);
-            assert!(up < 0.01, "run {run}, {half} at {speed} m/s: {up} m up");
+            let left = inside(&world, id);
+            assert!(up < 0.05 && left < LEFT_IN, "run {run} at {speed} m/s: {up} m up, {left} m in it");
+        }
+    }
+}
+
+/// One that's shut in on every side is walked through. A second later it's behind the character.
+#[test]
+fn a_light_crate_with_nowhere_to_go_ends_up_behind_the_character() {
+    for speed in [2.0, 8.0_f32] {
+        for room in [0.0, 0.02, 0.1, 0.3] {
+            let mut rng = Rng(5);
+            for (run, id) in (0..40).zip(PLACES.into_iter().cycle()) {
+                let half = rng.range(0.36, 0.4);
+                let side = half + room;
+                let mut world = world(vec![
+                    slab(),
+                    wall_at(1.5 + half),
+                    wall_beside(2, side, -1.0),
+                    wall_beside(3, -side, 1.0),
+                ]);
+                add_cube(&mut world, id, half, Vec3::new(1.5, 0.0, rng.range(-room, room)), 0.0);
+                settle(&mut world);
+                add_player(&mut world, Vec3::ZERO);
+                for _ in 0..(1.5 / speed / DT) as u32 + 60 {
+                    walk(&mut world, Vec3::X * speed);
+                }
+                let (left, up) = (inside(&world, id), bottom(&world.rigid_bodies()[0]));
+                assert!(
+                    left < LEFT_IN && up < 0.05,
+                    "{room}, run {run}, {half} at {speed} m/s: {left} m in it, {up} m up"
+                );
+            }
         }
     }
 }

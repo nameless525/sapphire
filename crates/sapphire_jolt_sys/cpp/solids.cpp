@@ -139,7 +139,7 @@ private:
 //
 // Nor is it pushed where it can't go: the cylinder and what holds it would each undo what the other did until the solver
 // stops, and what's left throws it. So one under the cylinder goes aside, as does one that's against a wall or a heavy
-// body, and one in a corner stays.
+// body, to the nearer side that has room for it. One with no room on either stays, and the cylinder goes through it.
 class Kicked final : public CollideShapeCollector
 {
 public:
@@ -176,8 +176,12 @@ public:
             if (held)
             {
                 way = (off - off.Dot(wall) * wall).NormalizedOr(up.Cross(wall));
-                if (IsHeld(way, up, wall))
-                    return;
+                if (!HasRoom(hit, way, up))
+                {
+                    way = -way;
+                    if (!HasRoom(hit, way, up))
+                        return;
+                }
             }
             if (under || held)
                 mTo.AddHit(Aside(hit, way));
@@ -240,16 +244,36 @@ private:
         const Body *body = &mBody;
         for (int i = 0; i < cRow && body != nullptr; ++i)
         {
-            if (Next(*body, way, up, false, wall) != nullptr)
+            float gap = cNear;
+            if (Next(*body, way, up, false, gap, wall) != nullptr)
                 return true;
             Vec3 between;
-            body = Next(*body, way, up, true, between);
+            body = Next(*body, way, up, true, gap, between);
         }
         return false;
     }
 
-    // What's in the body's way and too steep to go up, of what the cylinder pushes or doesn't, and which way is off it.
-    const Body *Next(const Body &body, Vec3Arg way, Vec3Arg up, bool pushed, Vec3 &wall) const
+    // Whether the body can go all of the way it takes to clear the cylinder, with the light ones it shoves along. By the next
+    // few centimetres alone it would swing in a corner: what it went out of the corner is room to go back.
+    bool HasRoom(const CollideShapeResult &hit, Vec3Arg way, Vec3Arg up) const
+    {
+        const Body *body = &mBody;
+        float left = max(cNear, Aside(hit, way).mPenetrationDepth);
+        for (int i = 0; i < cRow && body != nullptr && left > 0.0f; ++i)
+        {
+            Vec3 off;
+            float gap = left;
+            if (Next(*body, way, up, false, gap, off) != nullptr)
+                return false;
+            body = Next(*body, way, up, true, gap, off);
+            left -= gap;
+        }
+        return true;
+    }
+
+    // What's in the body's way within `gap` and too steep to go up, of what the cylinder pushes or doesn't, how far off it is
+    // and which way is off it.
+    const Body *Next(const Body &body, Vec3Arg way, Vec3Arg up, bool pushed, float &gap, Vec3 &wall) const
     {
         ShapeCastSettings settings;
         settings.mReturnDeepestPoint = true; // for the way out of what it's in from the start
@@ -258,10 +282,11 @@ private:
         settings.mUseShrunkenShapeAndConvexRadius = true;
         First first(way, cAgainst);
         RVec3 from = body.GetCenterOfMassPosition() + cLip * up;
-        mSystem.GetNarrowPhaseQueryNoLock().CastShape(RShapeCast(body.GetShape(), Vec3::sOne(), RMat44::sRotationTranslation(body.GetRotation(), from), cNear * way), settings, from, first,
+        mSystem.GetNarrowPhaseQueryNoLock().CastShape(RShapeCast(body.GetShape(), Vec3::sOne(), RMat44::sRotationTranslation(body.GetRotation(), from), gap * way), settings, from, first,
             {}, mSystem.GetDefaultLayerFilter(body.GetObjectLayer()), Others(*this, body, pushed));
         if (first.Get() == nullptr)
             return nullptr;
+        gap *= first.Get()->mFraction;
         Vec3 into = first.Get()->mPenetrationAxis;
         wall = (up.Dot(into) * up - into).Normalized();
         return mSystem.GetBodyLockInterfaceNoLock().TryGetBody(first.Get()->mBodyID2);

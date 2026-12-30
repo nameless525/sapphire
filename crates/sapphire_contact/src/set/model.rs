@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 
 use sapphire_body::{AnchorId, EffectorId, EffectorMap};
 
+use super::tests::GROUP;
 use super::{Batch, BatchError, Cap, LeftOut, Motion, Request, Source};
 use crate::contact::{Contact, ContactEnd, ContactFlags, ContactKind, ContactSpec, Endpoint, Owner};
-use crate::keys::{ContactId, MemberKey};
+use crate::keys::{ContactId, ContactKey, MemberKey};
 
 const FULL: u32 = 65_532;
 const SIXTH: u32 = FULL / 6;
@@ -286,7 +287,9 @@ impl Model {
         let mut left_out = BTreeMap::new();
         let mut refusals = Vec::new();
         let mut refuse = |ask: &Ask, why| {
-            refusals.push(BatchError::Mandatory { contact: ask.1.contact.spec().id, why });
+            let (contact, generation) = key(&ask.1.contact);
+            let contact = ContactKey { group: GROUP, contact, generation };
+            refusals.push(BatchError::Mandatory { contact, why });
         };
         let (mut fit, mut releases) = (Vec::new(), Vec::new());
         for ask in &asks {

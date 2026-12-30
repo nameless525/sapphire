@@ -122,6 +122,14 @@ impl Request {
         let mandatory = flags.contains(ContactFlags::REQUIRED) || flags.contains(ContactFlags::LOAD_BEARING);
         mandatory && self.wants_hold()
     }
+
+    /// The same wish, left out rather than refused where it can't be had.
+    #[must_use]
+    pub fn as_optional(self) -> Self {
+        let spec = self.contact.spec();
+        let flags = spec.flags.without(ContactFlags::REQUIRED | ContactFlags::LOAD_BEARING);
+        Self { contact: self.contact.with(spec.weight, flags), ..self }
+    }
 }
 
 /// Everything wanted in one tick, by who wants it. What isn't here lets go.
@@ -394,9 +402,9 @@ pub enum BatchError {
     #[error("one generation of contact {} is asked for twice, differently", .0.number())]
     TwoOfOne(ContactId),
     /// It would have been left out, were it optional: for [`LeftOut::Outranked`], [`LeftOut::NoRoom`] or
-    /// [`LeftOut::NoEffector`]. The other reasons never refuse a batch.
-    #[error("mandatory contact {} can't be had: {why:?}", contact.number())]
-    Mandatory { contact: ContactId, why: LeftOut },
+    /// [`LeftOut::NoEffector`]. The other reasons never refuse a batch. Asked [`Request::as_optional`], it's left out.
+    #[error("mandatory contact {} can't be had: {why:?}", contact.contact.number())]
+    Mandatory { contact: ContactKey, why: LeftOut },
 }
 
 /// Why a key did nothing.
@@ -736,7 +744,7 @@ impl ContactSet {
             };
             let Err(why) = checked else { return true };
             if request.is_mandatory() && why == LeftOut::NoEffector {
-                refused.get_or_insert(BatchError::Mandatory { contact: id, why });
+                refused.get_or_insert(BatchError::Mandatory { contact: self.key(&request.contact), why });
             }
             if wants_hold {
                 self.left_out.push((self.key(&request.contact), why));
@@ -823,7 +831,7 @@ impl ContactSet {
                             first.request(batch).contact.is_the_same_job_as(&request.contact)
                         };
                         let Some(first) = first.filter(same) else {
-                            return Err(BatchError::Mandatory { contact: request.contact.spec().id, why });
+                            return Err(BatchError::Mandatory { contact: self.key(&request.contact), why });
                         };
                         first.weight = first.weight.max(wanted.weight);
                         first.flags = first.flags | wanted.flags;

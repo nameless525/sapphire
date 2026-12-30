@@ -308,8 +308,8 @@ impl Group {
             let proposal = match contacts.propose(tick, &wishes.batch()) {
                 Ok(proposal) => proposal,
                 Err(BatchError::Mandatory { contact, why }) => {
-                    wishes.drop_refused(contact);
-                    say(What::Refused(contact, Refusal::Mandatory(why)));
+                    wishes.drop_refused(contact.contact);
+                    say(What::Refused(contact.contact, Refusal::Mandatory(why)));
                     continue;
                 }
                 Err(error) => {

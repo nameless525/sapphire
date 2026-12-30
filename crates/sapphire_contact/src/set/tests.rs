@@ -8,7 +8,7 @@ use crate::clock::GroupClock;
 use crate::contact::{BreakRule, ContactSpec, Endpoint, ProbeDir, SupportMode};
 use crate::keys::{PatchId, PropAnchorId};
 
-const GROUP: GroupKey = GroupKey { run: 9, slot: 2, generation: 5 };
+pub(super) const GROUP: GroupKey = GroupKey { run: 9, slot: 2, generation: 5 };
 const FULL: u32 = ContactLoad::FULL.units();
 const STEP: u32 = ContactLoad::STEP;
 
@@ -623,10 +623,22 @@ fn mandatory_contacts_that_contradict_each_other_refuse_the_batch() {
     let cup = required(grip(1, who, LEFT_PALM, handle(prop(0), 0)));
     let plate = grip(2, who, LEFT_FINGERTIPS, handle(prop(1), 0));
     let by = LeftOut::Outranked { by: id(1) };
-    let clash = Err(BatchError::Mandatory { contact: id(2), why: by });
+    let clash = Err(BatchError::Mandatory { contact: key(plate), why: by });
     // One hand, two things.
     assert_eq!(first_answer(&[required(plate), cup]), clash);
     assert_eq!(first_answer(&[plate, cup]), Ok(vec![(2, by)]));
+    // Which use of the number it was, and what becomes of it once it need not be had.
+    let later = ContactSpec { generation: 3, ..required(plate) };
+    let refused = BatchError::Mandatory { contact: key(later), why: by };
+    assert_eq!(first_answer(&[required(plate), later, cup]), Err(refused));
+    let carries = step_on(3, who, LEFT_HEEL);
+    for spec in [later, required(carries)] {
+        let flags = ContactFlags::NONE;
+        assert_eq!(follow(spec).as_optional(), follow(ContactSpec { flags, ..spec }));
+        let faces = ContactFlags::ALIGN_NORMAL;
+        let facing = follow(ContactSpec { flags: spec.flags | faces, ..spec });
+        assert_eq!(facing.as_optional(), follow(ContactSpec { flags: faces, ..spec }));
+    }
     // One pair, two kinds.
     let again = ContactSpec { id: id(2), ..cup };
     assert_eq!(first_answer(&[cup, ContactSpec { kind: ContactKind::Touch, ..again }]), clash);
@@ -713,7 +725,8 @@ fn one_hand_holds_one_part_of_a_partner() {
     let palm = required(grip(1, who, LEFT_PALM, partner));
     let fingertips = |on| required(grip(2, who, LEFT_FINGERTIPS, anchor(member(1), on)));
     assert_eq!(first_answer(&[palm, fingertips(33)]), Ok(vec![]));
-    let far = Err(BatchError::Mandatory { contact: id(2), why: LeftOut::Outranked { by: id(1) } });
+    let far =
+        Err(BatchError::Mandatory { contact: key(fingertips(33)), why: LeftOut::Outranked { by: id(1) } });
     assert_eq!(first_answer(&[palm, fingertips(LEFT_HEEL)]), far);
     // The partner's hand is one part, and so is a prop.
     let on_hand = required(grip(1, who, LEFT_PALM, anchor(member(1), RIGHT_PALM)));
@@ -783,7 +796,7 @@ fn a_contact_that_changed_lets_go() {
     let custom = grip(2, member(0), 80, handle(prop(0), 0));
     let why = LeftOut::NoEffector;
     assert_eq!(first_answer(&[custom]), Ok(vec![(2, why)]), "an anchor the body gives no part");
-    assert_eq!(first_answer(&[required(custom)]), Err(BatchError::Mandatory { contact: id(2), why }));
+    assert_eq!(first_answer(&[required(custom)]), Err(BatchError::Mandatory { contact: key(custom), why }));
 }
 
 #[test]
@@ -817,7 +830,7 @@ fn what_is_over_a_limit_is_left_out_or_refuses_all() {
     let no_room = LeftOut::NoRoom(Cap::MemberSupports(0));
     assert_eq!(first_answer(&supports), Ok(vec![(22, no_room)]), "a tie goes to the lower number");
     let all: Vec<ContactSpec> = supports.iter().map(|&spec| required(spec)).collect();
-    assert_eq!(first_answer(&all), Err(BatchError::Mandatory { contact: id(22), why: no_room }));
+    assert_eq!(first_answer(&all), Err(BatchError::Mandatory { contact: key(all[12]), why: no_room }));
 
     let many = vec![follow(supports[0]); ContactSet::MAX_ROWS + 1];
     let refused = Group::new().try_tick(&Batch { automatic: &many, ..Batch::default() });
@@ -1584,7 +1597,7 @@ fn compare(
                     why => panic!("no reason to refuse: {why:?}"),
                 });
                 // A batch that contradicts itself is refused until whoever wrote it changes it.
-                let number = contact.number();
+                let number = contact.contact.number();
                 let generation = director.wanted[&number].1.contact.spec().generation + 1;
                 let made = director.make_up(number, generation);
                 director.wanted.insert(number, made);

@@ -5,14 +5,12 @@
 //! a stat. No iterator here allocates.
 
 use glam::Vec3;
-use parry3d::bounding_volume::{Aabb, BoundingVolume};
-use parry3d::math::Pose as ParryPose;
-use parry3d::partitioning::BvhNode;
 use sapphire_colliders::GroupMask;
 
+use crate::bounds::Aabb;
 use crate::field::HeightField;
 use crate::query::insert_sorted;
-use crate::shape::{Convex, Pose, Shape};
+use crate::shape::{Pose, Shape};
 use crate::world::{BodyDesc, ColliderId, PhysicsWorld, StaticEntry, StaticGeometry};
 
 /// A static collider as the world holds it.
@@ -44,7 +42,7 @@ const MEETING_BATCH: usize = 64;
 impl PhysicsWorld {
     /// Every static collider, in ID order.
     pub fn statics(&self) -> impl ExactSizeIterator<Item = StaticView<'_>> {
-        self.statics.iter().map(static_view)
+        self.statics.entries.iter().map(static_view)
     }
 
     /// Hands `visit` each static collider whose world box meets the box from `low` to `high`, in ID order,
@@ -59,14 +57,14 @@ impl PhysicsWorld {
         high: Vec3,
         mut visit: impl FnMut(StaticView<'a>),
     ) -> u32 {
-        let area = Aabb { mins: low, maxs: high };
+        let area = Aabb::new(low, high);
         let mut visited = 0;
         // The last static visited, by its place in the sorted list: the next batch starts past it.
         let mut after = None;
         loop {
             let mut batch = [0_u32; MEETING_BATCH];
             let (mut held, mut found) = (0, 0);
-            for leaf in self.tree.leaves(|node: &BvhNode| node.aabb().intersects(&area)) {
+            for leaf in self.statics.tree.meeting(area) {
                 if after.is_some_and(|after| leaf <= after) {
                     continue;
                 }
@@ -74,7 +72,7 @@ impl PhysicsWorld {
                 insert_sorted(&mut batch, &mut held, leaf, |a, b| a.cmp(b));
             }
             for &leaf in &batch[..held] {
-                visit(static_view(&self.statics[leaf as usize]));
+                visit(static_view(&self.statics.entries[leaf as usize]));
             }
             visited += held as u32;
             if found <= held {
@@ -97,26 +95,11 @@ impl PhysicsWorld {
 
 fn static_view(entry: &StaticEntry) -> StaticView<'_> {
     let geometry = match &entry.geometry {
-        StaticGeometry::Convex(convex) => StaticGeometryView::Convex(shape_of(convex)),
+        StaticGeometry::Convex(shape) => StaticGeometryView::Convex(*shape),
         StaticGeometry::Mesh(mesh) => {
-            StaticGeometryView::Mesh { vertices: mesh.vertices(), triangles: mesh.indices() }
+            StaticGeometryView::Mesh { vertices: &mesh.vertices, triangles: &mesh.triangles }
         }
-        StaticGeometry::Field(field) => StaticGeometryView::HeightField(field.shape()),
+        StaticGeometry::Field(field) => StaticGeometryView::HeightField(field),
     };
-    StaticView { id: entry.id, geometry, pose: pose_of(entry.pose), memberships: entry.memberships }
-}
-
-/// [`Shape::to_convex`] undone. A capsule's segment runs along +Y, as that made it.
-fn shape_of(convex: &Convex) -> Shape {
-    match convex {
-        Convex::Box(cuboid) => Shape::Box { half_extents: cuboid.half_extents },
-        Convex::Sphere(ball) => Shape::Sphere { radius: ball.radius },
-        Convex::Capsule(capsule) => {
-            Shape::Capsule { half_height: capsule.half_height(), radius: capsule.radius }
-        }
-    }
-}
-
-fn pose_of(pose: ParryPose) -> Pose {
-    Pose::new(pose.translation, pose.rotation)
+    StaticView { id: entry.id, geometry, pose: entry.pose, memberships: entry.memberships }
 }

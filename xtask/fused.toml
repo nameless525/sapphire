@@ -1,0 +1,149 @@
+# What a linked image may hold that rounds a product and a sum once, for `cargo xtask check-fused` (M7 ED14).
+#
+# x86-64's baseline can't fuse and AArch64's can, so wherever the simulation does, the two machines play apart. Its
+# list below is what it holds today, by function. Nothing may join it, and a function that no longer fuses is taken
+# out: the check fails on either. The simulation is `[simulation]` in layers.toml and every crate of ours one of those
+# links. Any other crate of ours may fuse as it likes, since nothing it works out reaches a checksum.
+#
+# Two things it doesn't see. A listed function may gain more fused instructions, through the crate it's listed with,
+# and still pass. And data in the middle of a function written by hand for x86-64 can hide one that comes after it
+# there: only a function's start puts the reading right again.
+#
+# When it refuses something:
+#
+# - A function of the simulation's that isn't listed: write it with a multiply and an add apart. On AArch64 glam fuses
+#   in `Quat * Vec3`, `Quat * Quat`, `slerp` and `Vec3A::cross`: use `sapphire_math::det`'s `quat_rotate`, `quat_mul`
+#   and `quat_slerp`, and `Vec3`, whose `cross` doesn't.
+# - One that's listed under the name it had: rename its entry. One that no longer fuses: take its entry out.
+#   One that only presentation calls, in a crate both link, may be listed with `presentation = true` and banned in
+#   the simulation crates' clippy.toml.
+# - A library: list it under `[libraries]` by its package's name, with a reason, if nothing it works out reaches the
+#   simulation. Code that came with the system or its toolchain goes under `[system.<name>]` with a `reason`, the
+#   systems it's `on` and its `symbols` (`*` for anything).
+# - To print an image's table again: `cargo xtask check-fused <image> --symbols <its symbols>`, or `--runners`.
+
+# By image, the systems whose whole table was read to make these lists. On any other the check fails with its table
+# printed. To record one, read its table, list what may stay, and add the system.
+[recorded]
+game_app = ["android-arm64", "ios-arm64", "ios-sim-arm64", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+sapphire_replay = ["linux-x86_64", "macos-arm64"]
+
+[[simulation]]
+reason = "glam's ASIMD `Vec3A::cross`, `Quat * Vec3`, `Quat * Quat` and `slerp`, which its SSE2 works out with two roundings; what a fight's own bodies ask for goes through `sapphire_math::det` next (M7 ED12)"
+by = "glam"
+functions = [
+    "sapphire_body_pose::character::rest_rotations",
+    "sapphire_body_pose::ik::CharacterIk::solve_with_head_weight",
+    "sapphire_body_pose::ik::face::FaceHold::solve",
+    "sapphire_body_pose::ik::face::HandsOn::solve",
+    "sapphire_body_pose::ik::footwork::Footwork::begin",
+    "sapphire_body_pose::ik::footwork::Footwork::receiving_shift",
+    "sapphire_body_pose::ik::hands::reach",
+    "sapphire_body_pose::ik::solve::SolvePose::translate",
+    "sapphire_body_pose::pose_math::PoseMath::multiply",
+    "sapphire_body_pose::pose_math::PoseMath::rotate",
+    "sapphire_body_pose::pose_math::PoseMath::slerp",
+]
+
+[[simulation]]
+reason = "Clang's own code for `fmod(x, 256.0)`, whose result is exact, so it's the one every machine gives"
+functions = ["math_noise"]
+
+# `presentation`: in a crate the simulation links, and called by presentation alone. A ban in the `[simulation]` crates'
+# clippy.toml holds that, and a test holds the ban. The check refuses it where one of those crates' code has it inlined,
+# and in a replay runner.
+[[simulation]]
+reason = "the camera's axes, `Quat * Vec3`, which only the camera and what draws ask for"
+by = "glam"
+presentation = true
+functions = ["sapphire_math::transform::Transform::forward", "sapphire_math::transform::Transform::up"]
+
+[[simulation]]
+reason = "the wind's time wrapped for the renderer, by the compiler's own code for a remainder by 1,024, whose result is exact"
+presentation = true
+functions = ["sapphire_look::wind::WindState::new"]
+
+# Libraries, by name. `by` names the crate whose code may do it there, and `simulation` is for those a replay links.
+[libraries.bevy_ecs]
+reason = "calls our systems, whose own code is inlined into its runner"
+by = "glam"
+
+[libraries.kira]
+reason = "mixes sound: where a voice is and how loud, which nothing in the simulation reads"
+by = "glam"
+
+[libraries.naga]
+reason = "works out WGSL's `fma` in a shader's constants, as its author asked"
+
+[libraries.ring]
+reason = "cryptography on whole numbers: what reads as one is its authors' names, as text after the code"
+symbols = ["ring_core_"]
+
+[system.compiler-builtins]
+reason = "Rust's own `fma` and `fmaf`: x86-64's instruction where the processor has it, else the same worked out, one bit off for some `fmaf` results below the smallest normal number. Who calls them is judged there"
+on = ["linux-x86_64"]
+symbols = ["compiler_builtins::math::libm_math::arch::x86::fma::*"]
+
+# Nothing here sees who calls these. What keeps the simulation from them, but for `fmod`, which is Rust's `%`:
+#
+# - Rust: the bans in its crates' clippy.toml. `sapphire_body_pose`'s `PoseMath::Legacy` is let past them, for
+#   presentation, so the image has C's maths inside the simulation's functions. A fight is kept off it only by a value
+#   set at run time: `FixedGraphHistory::try_new` takes `PoseMath::Pinned`.
+# - Luau: `sapphire_script` gives scripts `det`'s maths, and `sapphire_bytecode`'s scan refuses the instructions that
+#   ask for C's. A script that raises a text to a power (`"1.1" ^ 2`) still gets `pow`.
+# - Jolt: `sapphire_jolt_sys`' tests read what its library asks for, on arm64 macOS and Linux alone. For x86-64
+#   somebody read who calls these in Windows' image, on 2026-12-30: nothing of Jolt's does.
+[system.windows-c-runtime]
+reason = "Microsoft's maths, which picks its instructions by the processor, so the simulation calls none of it but `fmod`, whose result is exact either way"
+on = ["windows-x86_64"]
+symbols = [
+    "__remainder_piby2_fma3",
+    "__remainder_piby2_fma3_bdl",
+    "acos_fma",
+    "acosf_fma",
+    "asin_fma",
+    "asinf_fma",
+    "atan2_fma",
+    "atan2f_fma",
+    "atan_fma",
+    "atanf_fma",
+    "cos",
+    "cosf",
+    "cosh_fma",
+    "coshf_fma",
+    "exp",
+    "exp2_fma",
+    "exp2f_fma",
+    "expf",
+    "fma",
+    "fmaf",
+    "fmod",
+    "log",
+    "log10",
+    "log10f",
+    "log2f_fma",
+    "logf",
+    "pow_fma",
+    "powf",
+    "sin",
+    "sinf",
+    "sinh_fma",
+    "sinhf_fma",
+    "tan",
+    "tanf",
+    "tanh_fma",
+    "tanhf_fma",
+]
+# A `switch`'s table after the code, which isn't instructions. It holds offsets into the image, so whether it reads as
+# some depends on where the function lands: these are all in the runtime the game links, looked for by such offsets.
+tables = ["__GSHandlerCheckCommon", "_powf_special", "strcspn", "strpbrk"]
+
+# The functions on x86-64 that fuse for whoever calls them, with why the game has one. Who calls it is judged above.
+[helpers]
+fma = "naga's, for WGSL's `fma` in a shader's constants"
+fmaf = "naga's too, for the same in `f32` and `f16`"
+
+# What isn't an instruction, by the symbol it lies under (`*` for the version).
+[data]
+"ring_core_*__bn_mul4x_mont" = "its name and its authors', as text after the code"
+"ring_core_*__gcm_gmult_clmul" = "its name and its authors', as text after the code"

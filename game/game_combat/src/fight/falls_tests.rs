@@ -8,17 +8,13 @@ use sapphire_gameplay::TickActions;
 use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 use sapphire_math::{Quat, Vec3};
 use sapphire_moves::Weight;
-use sapphire_stage::ragdolls::{RagdollDriver, RagdollSlots};
+use sapphire_stage::ragdolls::{RagdollSlots, ragdoll_cap};
 
 use super::scene_tests::{GRAPH_CLIP, Staged, clip, fighting};
 use super::*;
 
-/// `count` ragdolls of the test skeleton's hips and spine, two bodies each, gathering from `world`.
-fn test_falls(
-    pose: &sapphire_anim::CharacterPose,
-    world: &Arc<PhysicsWorld>,
-    count: usize,
-) -> Vec<RagdollDriver> {
+/// Ragdolls of the test skeleton's hips and spine, two bodies each.
+fn test_mold(pose: sapphire_anim::CharacterPose) -> falls::Mold {
     let profile = sapphire_anim::RagdollProfile {
         bodies: vec![
             RagdollBody {
@@ -48,22 +44,31 @@ fn test_falls(
             limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
         }],
     };
-    (0..count)
-        .map(|_| RagdollDriver::new(&profile, pose, Arc::clone(world)).expect("a valid ragdoll"))
-        .collect()
+    falls::Mold { profile, pose }
 }
 
-/// The warriors' falls stocked on `scene`, the arena's ground under them.
+/// The warriors' falls stocked on `scene`, as many as its tier holds, the arena's ground under them.
 pub(super) fn stock(scene: &mut Staged) {
     let arena = scene.show.arena.as_ref().expect("built");
     let ground = arena.ground();
     let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").player.pose().clone();
-    scene.show.falls.stock(0, test_falls(&pose, &ground, falls::PER_KIND), None);
+    scene.show.falls.hold(ragdoll_cap(scene.scene.motion_tier()) as usize, None);
+    scene.show.falls.stock(0, Some((test_mold(pose), ground)), None).expect("a valid ragdoll");
 }
 
-/// `scenario`'s fight, its falls stocked, after its first step.
+/// `scenario`'s fight on Desktop-High, its falls stocked, after its first step.
 fn crowd(table: &ClipTable<'_>, scenario: &str) -> (Staged, Simulation, Vec<sapphire_gameplay::ActorId>) {
+    crowd_on(TierId::DesktopHigh, table, scenario)
+}
+
+/// [`crowd`] on `tier`.
+fn crowd_on(
+    tier: TierId,
+    table: &ClipTable<'_>,
+    scenario: &str,
+) -> (Staged, Simulation, Vec<sapphire_gameplay::ActorId>) {
     let (mut scene, _, _) = fighting(table);
+    scene.scene.set_motion_tier(tier);
     let scenario = find_scenario(&SCENARIOS, scenario).expect("listed");
     let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
     sim.step(&TickActions::NEUTRAL);
@@ -72,12 +77,112 @@ fn crowd(table: &ClipTable<'_>, scenario: &str) -> (Staged, Simulation, Vec<sapp
     (scene, sim, cast)
 }
 
-/// The pool holds the most any tier does.
+/// How many falls `scene` keeps for the warriors, and how many a burst of defeats drops and refuses.
+fn burst(scene: &mut Staged, sim: &mut Simulation, cast: &[sapphire_gameplay::ActorId]) -> (usize, u32, u32) {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    scene.show.set_defeat_burst(&[sim.tick() + 1]);
+    step(scene, sim, cast, &table);
+    let stats = scene.anim_stats();
+    (scene.show.falls.worlds().count(), stats.ragdolls, stats.ragdolls_refused)
+}
+
+/// Each kind has as many falls as the tier holds. A change to a tier that holds more makes the rest as it's heard, from
+/// the ground the others gather from, and the next burst drops the new cap; one to a tier that holds fewer keeps them.
 #[test]
-fn a_kinds_falls_hold_the_highest_tiers_cap() {
-    use sapphire_stage::ragdolls::ragdoll_cap;
-    let most = TierId::ALL.into_iter().map(ragdoll_cap).max().expect("tiers");
-    assert_eq!(falls::PER_KIND, most as usize);
+fn a_tiers_change_makes_the_falls_it_lacks_and_keeps_the_rest() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    for (from, to) in TierId::ALL.into_iter().flat_map(|from| TierId::ALL.map(|to| (from, to))) {
+        let (mut scene, mut sim, cast) = crowd_on(from, &table, "crowd-15");
+        let (had, has) = (ragdoll_cap(from) as usize, ragdoll_cap(to));
+        assert_eq!(scene.show.falls.worlds().count(), had, "{from:?}");
+        let ground = Arc::clone(scene.show.falls.worlds().next().expect("one"));
+
+        scene.scene.set_motion_tier(to);
+        scene.show.tier_changed(&mut scene.scene, to, StreamSettings::DESKTOP);
+        assert!(scene.show.falls.worlds().all(|world| Arc::ptr_eq(world, &ground)), "{from:?} to {to:?}");
+        let arena = scene.show.arena.as_ref().expect("built");
+        let enemies = arena.fighter_count() as u32 - 1;
+        let kept = had.max(has as usize);
+        assert_eq!(burst(&mut scene, &mut sim, &cast), (kept, has, enemies - has), "{from:?} to {to:?}");
+    }
+}
+
+/// With too few worlds left for all of a kind's falls (they're a process's to share), it has those that could be made,
+/// after a change of tier and after a new version of the kind, and the next change makes the rest. In a process of its own,
+/// as it takes every world from the tests beside it.
+#[test]
+fn a_kind_keeps_the_falls_there_is_room_for() {
+    const ALONE: &str = "FALLS_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("this test's path"))
+            .args(["--exact", "fight::falls_tests::a_kind_keeps_the_falls_there_is_room_for", "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .expect("it runs");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{said}{output:?}");
+        return;
+    }
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, _, _) = crowd_on(TierId::MobileLow, &table, "crowd-15");
+    let arena = scene.show.arena.as_ref().expect("built");
+    let ground = arena.ground();
+    let pose = scene.world().get::<GraphDriver>(arena.entity(1)).expect("posed").player.pose().clone();
+    let mold = || Some((test_mold(pose.clone()), Arc::clone(&ground)));
+
+    // Every world there is, then two given back.
+    let mut others = Vec::new();
+    loop {
+        let mut one = falls::Falls::default();
+        one.hold(1, None);
+        if one.stock(0, mold(), None).is_err() {
+            break;
+        }
+        others.push(one);
+    }
+    let falls = &mut scene.show.falls;
+    others.truncate(others.len() - 2);
+    falls.hold(4, Some(&ground));
+    assert_eq!(falls.worlds().count(), 3, "one, and the two there was room for");
+    assert!(falls.stock(0, mold(), None).is_err());
+    assert_eq!(falls.worlds().count(), 3, "a new version's");
+    falls.arrive(&mut RagdollSlots::new(4), &ground);
+    others.clear();
+    falls.hold(4, Some(&ground));
+    assert_eq!(falls.worlds().count(), 4, "the rest");
+}
+
+/// A cap raised with nothing told of it, so with fewer falls than slots: a fall and a powered reaction with none free are
+/// refused and counted, and keep no slot.
+#[test]
+fn a_fall_with_none_free_is_refused_though_the_cap_has_room() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let raised = || {
+        let (mut scene, sim, cast) = crowd_on(TierId::MobileLow, &table, "nav-patrol");
+        scene.scene.ragdoll_slots_mut().set_cap(4);
+        (scene, sim, cast)
+    };
+    let (mut scene, mut sim, cast) = raised();
+    let enemies = scene.show.arena.as_ref().expect("built").fighter_count() as u32 - 1;
+    assert!(enemies >= 2, "{enemies}");
+    assert_eq!(burst(&mut scene, &mut sim, &cast), (1, 1, enemies - 1));
+    assert_eq!(scene.scene.ragdoll_slots_mut().held(), 1);
+
+    let (mut scene, mut sim, cast) = raised();
+    let forced = force_heavies(&scene, &mut sim);
+    assert!(forced >= 2, "{forced}");
+    step(&mut scene, &mut sim, &cast, &table);
+    let stats = scene.anim_stats();
+    assert_eq!((stats.ragdolls_powered_refused, stats.ragdolls_refused), (forced - 1, forced - 1));
+    assert_eq!(scene.scene.ragdoll_slots_mut().held(), 1);
 }
 
 /// A burst of defeats in a crowd on each tier drops as many ragdolls as the tier's cap and refuses and
@@ -89,9 +194,8 @@ fn a_burst_drops_the_tiers_cap_and_refuses_the_rest() {
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
     for tier in TierId::ALL {
-        let (mut scene, mut sim, cast) = crowd(&table, "crowd-15");
-        scene.scene.set_motion_tier(tier);
-        let cap = sapphire_stage::ragdolls::ragdoll_cap(tier);
+        let (mut scene, mut sim, cast) = crowd_on(tier, &table, "crowd-15");
+        let cap = ragdoll_cap(tier);
         let arena = scene.show.arena.as_ref().expect("built");
         let enemies = (1..arena.fighter_count())
             .filter(|&index| matches!(arena.kind(index), FighterKind::Enemy(_)))
@@ -167,7 +271,7 @@ fn a_zone_trip_stands_every_ragdoll_on_the_new_ground() {
     show.falls.arrive(&mut slots, &zone);
     assert_eq!(slots.held(), 0);
     assert_eq!(show.falls.held().count(), 0);
-    assert_eq!(show.falls.worlds().filter(|world| Arc::ptr_eq(world, &zone)).count(), falls::PER_KIND);
+    assert_eq!(show.falls.worlds().filter(|world| Arc::ptr_eq(world, &zone)).count(), 4);
 }
 
 /// On Mobile-Low, whose cap is one: the first fall comes to rest, gives its slot back and lies as it fell,
@@ -178,8 +282,7 @@ fn a_fall_come_to_rest_lies_there_and_frees_its_slot_for_the_next() {
     let bytes = clip().to_cooked().expect("cooked");
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
-    let (mut scene, mut sim, cast) = crowd(&table, "crowd-15");
-    scene.scene.set_motion_tier(TierId::MobileLow);
+    let (mut scene, mut sim, cast) = crowd_on(TierId::MobileLow, &table, "crowd-15");
     scene.scene.set_anim_jobs(false);
     scene.show.set_defeat_burst(&[3, 400]);
     scene.animate_fighters(&table, &table, 1.0);
@@ -287,8 +390,7 @@ fn a_heavy_reaction_is_held_powered_and_handed_back() {
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
     for tier in TierId::ALL {
-        let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
-        scene.scene.set_motion_tier(tier);
+        let (mut scene, mut sim, cast) = crowd_on(tier, &table, crate::arena::FIGHT_SCENARIO);
         let forced = force_heavies(&scene, &mut sim);
         assert!(forced > 0, "{tier:?}: no heavy");
         let (mut most, mut started, mut refused, mut held_for) = (0, 0, 0, 0);
@@ -296,7 +398,7 @@ fn a_heavy_reaction_is_held_powered_and_handed_back() {
         for tick in 0..150 {
             step(&mut scene, &mut sim, &cast, &table);
             let stats = scene.anim_stats();
-            let cap = sapphire_stage::ragdolls::ragdoll_cap(tier);
+            let cap = ragdoll_cap(tier);
             assert!(
                 stats.ragdolls <= cap && stats.ragdolls_powered <= stats.ragdolls,
                 "{tier:?} {tick}: {stats:?}"
@@ -359,8 +461,7 @@ fn a_defeat_falls_from_a_powered_reaction_and_takes_its_slot() {
     let bytes = clip().to_cooked().expect("cooked");
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
-    let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
-    scene.scene.set_motion_tier(TierId::MobileLow);
+    let (mut scene, mut sim, cast) = crowd_on(TierId::MobileLow, &table, crate::arena::FIGHT_SCENARIO);
     force_heavies(&scene, &mut sim);
     for _ in 0..3 {
         step(&mut scene, &mut sim, &cast, &table);
@@ -484,9 +585,8 @@ fn a_defeats_fall_takes_another_fighters_powered_slot() {
     let cooked = Clip::read(&bytes).expect("a valid clip");
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
     for tier in TierId::ALL {
-        let cap = sapphire_stage::ragdolls::ragdoll_cap(tier);
-        let (mut scene, mut sim, cast) = crowd(&table, "nav-patrol");
-        scene.scene.set_motion_tier(tier);
+        let cap = ragdoll_cap(tier);
+        let (mut scene, mut sim, cast) = crowd_on(tier, &table, "nav-patrol");
         let enemies = scene.show.arena.as_ref().expect("built").fighter_count() - 1;
         let knocked = (2..=enemies).filter(|&index| force_heavy(&scene, &mut sim, index)).count() as u32;
         assert!(knocked >= 1 && enemies >= 2, "{tier:?}: {knocked} of {enemies} knocked down");

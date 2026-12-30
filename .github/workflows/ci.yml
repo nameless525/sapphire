@@ -202,6 +202,9 @@ jobs:
         run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
+        with:
+          # `sapphire_symbols`' tests read what they link with its llvm-objdump.
+          llvm-tools: 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -212,6 +215,20 @@ jobs:
         env:
           SAPPHIRE_TEST_DIGEST_DIR: ${{ runner.temp }}/test-digests
         run: cargo test --workspace --locked --no-fail-fast
+      # The workspace's tests turn every feature a tool asks for on, Luau's compiler among them. A shipping game
+      # has none (M7 ED12), so its fights and conversations play here in a build without it. One leg is enough:
+      # the Replays job's runner has none either, on every architecture, and `check-layers` holds every target.
+      - name: Scripts in a build with no script compiler
+        if: runner.os == 'Linux'
+        env:
+          SAPPHIRE_NO_COMPILER: 1
+        run: cargo test --package game_combat --locked --test shipping_scripts
+      # The control for what `xtask package` holds a shipping game to, on each platform's own linker: the cooker
+      # has the compiler, so the check has to find it there. The tests above built it.
+      - name: The check for a script compiler finds one
+        run: >-
+          cargo --locked xtask --locked check-shipped
+          target/debug/sapphire_pipeline${{ runner.os == 'Windows' && '.exe' || '' }} --must-leak script-compiler
       # After a failed test too: a digest is written before it's held to its pinned value, and the comparison
       # below then says whether the platforms still agree.
       - name: Retain determinism checksums
@@ -334,8 +351,9 @@ jobs:
   # architecture, with no heap allocation in the fixed step. Linux and Windows compare against one
   # x86-64 file, which is what proves they agree, and macOS against the arm64 file.
   #
-  # No SDL dependencies and no SDK: the runner links no C and no GPU (`[simulation]` in
-  # xtask/layers.toml), and a build that needed them would mean that had stopped being true.
+  # No SDL dependencies and no SDK: the runner links no platform layer and no GPU (`[simulation]` in
+  # xtask/layers.toml), and a build that needed them would mean that had stopped being true. The C and
+  # C++ it builds are Luau's, zstd's, BLAKE3's and Jolt's.
   #
   # target/replays/ always holds this architecture's file as it should be. When a change moves a
   # checksum, or a file is missing, that's the file to commit, from the artifact: x86-64 has no
@@ -360,6 +378,9 @@ jobs:
             !/tests/golden/*.png
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
+        with:
+          # `check-fused` reads the runner's code with its llvm-objdump.
+          llvm-tools: ${{ runner.os != 'Windows' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -370,6 +391,17 @@ jobs:
       - name: Check fixed steps under seeded ECS schedule shuffles
         if: runner.os == 'Linux'
         run: cargo test --locked --package sapphire_replay --features ci-shuffle --lib ci_schedule_shuffle
+      # The same runner linked as a package links the game, then every instruction in it read (M7 ED14). It draws
+      # nothing, so what fuses there is the simulation's, on every pull request. It has only what a replay runs: the
+      # rest of the simulation (body posing, for one) is held in the game's own image, as it's packaged. Once for each
+      # architecture, so not on Windows, whose game is read when it's packaged. A system `xtask/fused.toml` has no
+      # lists for fails here with its table printed, to make them from. The runner's fat LTO build goes outside
+      # `target/`, which is all of the checkout that rust-cache saves.
+      - name: Nothing fused in the simulation a replay runs but what's listed
+        if: runner.os != 'Windows'
+        run: >-
+          cargo --locked xtask --locked check-fused --runners
+          --target-dir "${{ runner.temp }}/shipping-runner"
       - name: Upload this architecture's checksums
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -385,6 +417,8 @@ jobs:
   # Captures still run in separate sandbox processes, with all deadlines and diagnostics.
   # This graph targets repeated compiler/cooker work; measure its artifact barrier separately
   # from render time before claiming a critical-path speedup.
+  # What one job leaves for another is kept a week, here and in every workflow: a Mac can take over a day to come
+  # free, and what has expired by then fails the job that reads it, however often it's run again.
   golden-build-linux:
     name: Prepare golden inputs (vulkan-lavapipe)
     runs-on: ubuntu-24.04
@@ -445,7 +479,7 @@ jobs:
           path: ${{ runner.temp }}/golden-bundle.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   golden-build-windows:
     name: Prepare golden inputs (dx12-warp)
@@ -507,7 +541,7 @@ jobs:
           path: ${{ runner.temp }}/golden-bundle.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       # Reuse the cooked district and WARP after packaging. These tests rebuild the sandbox with dev. They come
       # after the upload, so a failure here still lets the shards and the cook comparison run.
       - name: Live move, cue and terrain edits on WARP
@@ -940,7 +974,7 @@ jobs:
           path: target/bench/ci/with-content/desktop/*.spack
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       - name: Upload the mobile cook
         id: mobile_cook
         if: ${{ always() && matrix.shard == 2 && (steps.golden.outcome == 'success' || hashFiles('target/content/mobile/release.smanifest') != '') }}
@@ -950,7 +984,7 @@ jobs:
           path: target/content/mobile/*.spack
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # The GPU tests, `#[ignore]`d in the Test job because it has no GPU: the renderer's invariants
   # that the goldens' final frames don't show, such as the pipelines a shader edit rebuilds,
@@ -980,9 +1014,10 @@ jobs:
     runs-on: ubuntu-24.04
     # The build took 17.8 minutes with no cache restored on a runner 1.3 to 1.5 times slower than main's
     # (the stack's run, 2026-11-16), 14.9 on main's, 6.9 with the cache warm. Setting up takes under 1 and
-    # packing and uploading about 2, as on WARP: a cold build on a slow runner ends at about 21, under two
-    # thirds of 35.
-    timeout-minutes: 35
+    # packing and uploading about 2, as on WARP: a cold build on a slow runner ended at about 21. M7's branches
+    # build most of it again, as main's cache matches them only in part: on 2026-12-30 one had built for 28.3 minutes
+    # and passed every test when 35 ended it in the last step, which builds the watcher without its backend.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *without-golden-pngs
@@ -1020,7 +1055,7 @@ jobs:
           path: ${{ runner.temp }}/gpu-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       # The plain (not ignored) library tests of these four packages with `dev`, which no other job runs: the
       # shards run only ignored tests and `test-fast` builds without `dev`, so two packages once broke them unseen.
       # Among them the sandbox app's size, since the app is moved through `Result`s on a phone's 1 MiB start
@@ -1097,11 +1132,12 @@ jobs:
             apps/sapphire_sandbox crates/sapphire_stage game/game_combat game/game_ui
 
   # The one check to read: a cancelled or skipped shard is not a pass. It keeps the single job's name, so
-  # nothing that reads the check changes.
+  # nothing that reads the check changes. A run that was cancelled as a whole doesn't wait for it: with `always()` such a
+  # run lived on until a machine was free for this job, hours at times, and held up the pull request's next run.
   gpu-tests-summary:
     name: GPU tests (vulkan-lavapipe)
     needs: [gpu-tests-build, gpu-tests]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1134,8 +1170,10 @@ jobs:
     runs-on: ubuntu-24.04
     # 18 to 31 minutes with every dependency compiled (M3's last runs), about 11 with them cached. By M6
     # line 49 the build alone took 18.5 minutes on main and 27 to 37.5 on a PR whose crates the cache
-    # held old, and the cook 10 to 11 more: one PR run passed 45 still cooking (2026-12-14).
-    timeout-minutes: 60
+    # held old, and the cook 10 to 11 more: one PR run passed 45 still cooking (2026-12-14). On 2026-12-30 one
+    # passed 60 still cooking: 13 minutes for the game's options, 4 for the playtest and QA games, 26 for the
+    # tests, and over 15 for the cook, 11 of them building it.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *without-golden-pngs
@@ -1204,7 +1242,7 @@ jobs:
           path: ${{ runner.temp }}/rest/app-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       - name: Upload app test inputs for the walk, replay and flash lanes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1212,7 +1250,7 @@ jobs:
           path: ${{ runner.temp }}/shared/app-tests.tar.gz
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   app-tests:
     name: App tests (vulkan-lavapipe, ${{ matrix.lane }})
@@ -1633,14 +1671,15 @@ jobs:
   # judged by WCAG 2.3.1's general and red flash tests, with flashes reduced and at the default. The arena's
   # fights are the sandbox's `flashes`: the scripted fight (1,700 frames) with the ultimate (450) on one runner,
   # the stress fight (2,400) on another, and the boss fight on a third (M6 Z3: unrun since M4's exit run). The game
-  # that ships is `game_app`'s `flashes_in_the_ward`: the Lantern Ward's whole walk, 14,823 frames, its four fights,
+  # that ships is `game_app`'s `flashes_in_the_ward`: the Lantern Ward's whole walk, 14,917 frames, its four fights,
   # the gate's cutscene and every ultimate, in parts by frames (`SAPPHIRE_FLASH_PART=<from>..<to>`), each drawing
   # two seconds before its own. The nightly run's first lavapipe timings (run 43198623554) were 34 minutes for the
   # scripted fight at default and 56 reduced, about 1.2 and 2.0 s a frame. Split evenly by seconds, the ward's parts
   # took 46 to 165 minutes at the default in four and 39 to 175 reduced in five (the nightlies of 2026-12-10 to 13,
   # the garden's and the court's fights a frame three to five times the walk between them); since M6 Z3 they're
-  # split by that measured cost (`flash_lanes.py`'s `WARD_PARTS`), eight at the default estimated at 37 to 72
-  # minutes each and five reduced at 79 to 95, inside 180. The lanes are `pr-gates`': all on CI's nightly run and on
+  # split by that measured cost (`flash_lanes.py`'s `WARD_PARTS`), eight at the default and five reduced, up
+  # to about 81 and 107 minutes each by estimate, inside 180 (no nightly has timed the walk recorded on Jolt yet).
+  # The lanes are `pr-gates`': all on CI's nightly run and on
   # a dispatch, the default setting's on a pull request whose change against `main` can reach a judged frame (M6
   # Z3: the garden's ultimate failed on `main` from the nightly of 2026-12-12 while every pull request passed). A
   # pull request's lanes are about 350 to 540 runner-minutes; the account runs 20 jobs at once, and replayed under
@@ -1811,8 +1850,8 @@ jobs:
           -- --ignored --test-threads=1
       # Long CPU runs no pull request waits for, a step each so one failing runs the rest: the ward's whole walk
       # recorded, the navmesh bake attacked, random characters' movement, the ragdoll's terrain landings from every
-      # height (release, as its doc asks), a keep near its cap (release, as its reason asks) and dyld under
-      # concurrent dlclose (Xcode's cc).
+      # height, and the reference solver's (release, as their docs ask), a keep near its cap (release, as its reason
+      # asks) and dyld under concurrent dlclose (Xcode's cc).
       - name: The ward's walk recorded
         if: ${{ !cancelled() }}
         run: cargo test --package game_flow --locked --test ward_walk -- --ignored
@@ -1823,6 +1862,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --package sapphire_gameplay --locked --test movement_mutations -- --ignored
       - name: The ragdoll's terrain landings (release)
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --package sapphire_ragdoll --release --locked --test drops -- --ignored --exact
+          a_terrain_landing_from_every_height_stays_within_the_skin
+      - name: The reference solver's terrain landings (release)
         if: ${{ !cancelled() }}
         run: >-
           cargo test --package sapphire_anim --release --locked --test ragdoll -- --ignored --exact
@@ -1907,7 +1951,7 @@ jobs:
           path: target/content/mobile/*.spack
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       # The game's APK from the same project, with its own identity and its own Gradle outputs. The
       # engine's crates and the cook are built by now, so this adds the game's crates and a Gradle run.
       - name: Bundle the game's APK

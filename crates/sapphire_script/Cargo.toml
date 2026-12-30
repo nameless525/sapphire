@@ -7,10 +7,18 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# The compiler, for a build that takes edits: hot reload's, live link's and a dialogue's changed conditions. An
+# app's `dev`, the editor and tests turn it on. Without it, a build runs the Luau baked into it (`src/baked.rs`)
+# and holds no source.
+compile = ["sapphire_bytecode/compile"]
+
 [dependencies]
 bevy_ecs.workspace = true
+# Says whether a source is the one a baked chunk was compiled from.
+blake3.workspace = true
 mlua.workspace = true
-sapphire_bytecode = { workspace = true, features = ["compile"] }
+sapphire_bytecode.workspace = true
 sapphire_core.workspace = true
 # A dialogue's cooked conditions, which this binds and asks (M3 Q2).
 sapphire_dialogue.workspace = true
@@ -22,6 +30,9 @@ sapphire_time.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# Itself with the compiler, for the tests and examples, whose scripts are written in them. What a build without it
+# does is `game_combat`'s `shipping_scripts` test.
+sapphire_script = { workspace = true, features = ["compile"] }
 # Q2's proof that a save's flags start a later run where the first left off goes through the real store.
 sapphire_save.workspace = true
 

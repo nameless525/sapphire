@@ -1307,6 +1307,7 @@ fn build_library(
     features: &[String],
     extra: &[(&str, OsString)],
 ) -> anyhow::Result<PathBuf> {
+    super::check_scripts(features)?;
     eprintln!("using NDK {} at {}", ndk.revision, ndk.root.display());
     let mut env = ndk.cargo_env()?;
     env.extend(extra.iter().map(|(name, value)| (*name, value.clone())));
@@ -1985,10 +1986,8 @@ mod tests {
 
     /// A stand-in for adb that plays the scenario named by its serial (`-s <scenario>`): the
     /// app's logcat, `pidof` and `get-state`. It lives in `$TMPDIR/xtask-fake-adb-<pid>/`,
-    /// which dropping it removes. One exists at a time, made during a [`Turn`]: the tests
-    /// that use it take turns, so none writes the script while another's adb is being spawned
-    /// (a child forked then would hold the script open for writing, and running it would fail
-    /// with ETXTBSY on Linux).
+    /// which dropping it removes. One exists at a time, made during a [`Turn`], since the tests
+    /// that use it share that directory.
     #[cfg(unix)]
     struct FakeAdb {
         dir: PathBuf,
@@ -2082,12 +2081,10 @@ esac
         }
 
         fn new(_turn: &Turn, scenario: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt as _;
             let dir = env::temp_dir().join(format!("xtask-fake-adb-{}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
             let program = dir.join("adb");
-            fs::write(&program, Self::SCRIPT).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_program::write_program(&program, Self::SCRIPT);
             Self { dir, adb: Adb { program, serial: scenario.to_owned() } }
         }
     }

@@ -23,6 +23,7 @@ mod android;
 mod apple;
 mod desktop;
 mod elf;
+pub mod fused;
 mod host;
 mod ios;
 mod ios_sim;
@@ -526,6 +527,12 @@ impl Prebuilt {
     }
 }
 
+/// Fails if an app built with `features` would run scripts that have changed since they were baked: without `dev`
+/// it has no compiler ([`crate::baked`]).
+fn check_scripts(features: &[String]) -> anyhow::Result<()> {
+    if features.iter().any(|feature| feature == "dev") { Ok(()) } else { crate::baked::check() }
+}
+
 /// The app's executable: `--exe` if given, else a fresh cargo build for `target` with the
 /// extra environment `env`.
 fn executable(
@@ -540,20 +547,23 @@ fn executable(
             check_prebuilt(exe, app, target, &options.features)?;
             Ok(exe.clone())
         }
-        None => workspace::build_binary(
-            &CargoBuild {
-                package: &app.package,
-                target,
-                profile: if options.incremental {
-                    BuildProfile::Tools
-                } else {
-                    BuildProfile::app(options.release)
+        None => {
+            check_scripts(&options.features)?;
+            workspace::build_binary(
+                &CargoBuild {
+                    package: &app.package,
+                    target,
+                    profile: if options.incremental {
+                        BuildProfile::Tools
+                    } else {
+                        BuildProfile::app(options.release)
+                    },
+                    features: &options.features,
+                    env,
                 },
-                features: &options.features,
-                env,
-            },
-            &app.package,
-        ),
+                &app.package,
+            )
+        }
     }
 }
 

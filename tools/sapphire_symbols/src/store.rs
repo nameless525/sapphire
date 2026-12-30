@@ -90,8 +90,13 @@ impl Store {
         }
         let dir = path.parent().expect("a store path has a directory");
         fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
-        publish(&path, |out| crate::sym::write(&packaged.module, &packaged.symbols, out))
-            .with_context(|| format!("failed to write {}", path.display()))?;
+        let write = |out: &mut BufWriter<fs::File>| {
+            if let Some(unread) = crate::sym::write(&packaged.module, &packaged.symbols, out)? {
+                eprintln!("warning: {unread}");
+            }
+            Ok(())
+        };
+        publish(&path, write).with_context(|| format!("failed to write {}", path.display()))?;
         Ok(path)
     }
 

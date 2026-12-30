@@ -4764,7 +4764,7 @@
             (
                 name: "game-hud-party-three-en",
                 size: "1280x720",
-                ticks: 340,
+                ticks: 332,
                 args: ["--lods", "off", "--cues", "--decals", "off", "--hud", "live", "--arena", "--arena-shot", "follow", "--party",
                        "--replay", "tests/replays/party-three-kinds.sreplay", "--ui-game", "hud", "--ui-locale", "en",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--blade", "on",

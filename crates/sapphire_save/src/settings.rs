@@ -77,6 +77,14 @@ pub enum SettingsOutcome {
         /// The entries that were found and couldn't be read, by name.
         dropped: Vec<String>,
     },
+    /// The file wouldn't parse, and was left as it was: the value is the fields that could be read
+    /// ([`SettingsFile::read_only`]).
+    Salvaged {
+        /// What the parser said of the whole file.
+        error: String,
+        /// The entries that were found and couldn't be read, by name.
+        dropped: Vec<String>,
+    },
     /// The file couldn't be read at all, so it's left alone and the value is the default. A write
     /// will still replace it.
     Unreadable(io::Error),
@@ -115,36 +123,44 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
         // writer's lock: the source, aside and replacement must describe the same transaction.
         let mut lock = None;
         loop {
-            let bytes = match fs::read(&self.path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return LoadedSettings { value: T::default(), outcome: SettingsOutcome::Missing };
+            let Damaged { text, error } = match read_whole(&self.path) {
+                Ok(loaded) => {
+                    if let SettingsOutcome::Unreadable(error) = &loaded.outcome {
+                        tracing::error!(
+                            target: LOG_TARGET,
+                            file = %self.path.display(),
+                            %error,
+                            "couldn't read the settings; using the defaults"
+                        );
+                    }
+                    return loaded;
                 }
-                Err(error) => {
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        file = %self.path.display(),
-                        %error,
-                        "couldn't read the settings; using the defaults"
-                    );
-                    return LoadedSettings {
-                        value: T::default(),
-                        outcome: SettingsOutcome::Unreadable(error),
-                    };
-                }
-            };
-            let error = match std::str::from_utf8(&bytes) {
-                Ok(text) => match from_ron::<T>(text) {
-                    Ok(value) => return LoadedSettings { value, outcome: SettingsOutcome::Read },
-                    Err(error) => error.to_string(),
-                },
-                Err(error) => error.to_string(),
+                Err(damaged) => damaged,
             };
             if lock.is_some() {
-                return self.repair(&String::from_utf8_lossy(&bytes), &error);
+                return self.repair(&text, &error);
             }
             lock = Some(WriteLock::take(&self.lock_path));
         }
+    }
+
+    /// Reads the settings file at `path`, which belongs to another program or another version of this
+    /// one, and leaves everything on disk as it was. It gives the value [`load`](Self::load) would, but
+    /// repairs nothing, keeps nothing aside and makes no lock: a file that won't parse is
+    /// [`SettingsOutcome::Salvaged`] and stays, byte for byte. One it can't read at all is the caller's to
+    /// log, who may try again.
+    pub fn read_only(path: &Path) -> LoadedSettings<T> {
+        read_whole(path).unwrap_or_else(|Damaged { text, error }| {
+            let (value, dropped) = salvage_fields::<T>(&text);
+            tracing::warn!(
+                target: LOG_TARGET,
+                file = %path.display(),
+                error,
+                ?dropped,
+                "the settings wouldn't parse; took what could be read and left the file alone"
+            );
+            LoadedSettings { value, outcome: SettingsOutcome::Salvaged { error, dropped } }
+        })
     }
 
     /// Serializes `value` into plain bytes, for [`write`](Self::write) to put on disk later and
@@ -158,6 +174,17 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
     pub fn write(&self, snapshot: &Snapshot<Self>) -> io::Result<()> {
         let _lock = WriteLock::take(&self.lock_path);
         (self.replace)(&self.path, &snapshot.bytes)
+    }
+
+    /// [`write`](Self::write), unless there's a file already, which stays: whether it wrote. Every copy of the
+    /// game looks under the writer's lock, so of two that start together the second can't undo what the first
+    /// has written since.
+    pub fn create(&self, snapshot: &Snapshot<Self>) -> io::Result<bool> {
+        let _lock = WriteLock::take(&self.lock_path);
+        if fs::exists(&self.path)? {
+            return Ok(false);
+        }
+        (self.replace)(&self.path, &snapshot.bytes).map(|()| true)
     }
 
     /// Takes every field `text` still holds, keeps the file aside and replaces it with them.
@@ -189,6 +216,35 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
             outcome: SettingsOutcome::Repaired { kept_aside, error: error.to_owned(), dropped },
         }
     }
+}
+
+/// A settings file that was read and won't parse.
+struct Damaged {
+    text: String,
+    error: String,
+}
+
+/// What `path` holds, and nothing changed: only a file that needs salvaging is left to the caller.
+fn read_whole<T: Versioned + DeserializeOwned + TypePath + Default>(
+    path: &Path,
+) -> Result<LoadedSettings<T>, Damaged> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(LoadedSettings { value: T::default(), outcome: SettingsOutcome::Missing });
+        }
+        Err(error) => {
+            return Ok(LoadedSettings { value: T::default(), outcome: SettingsOutcome::Unreadable(error) });
+        }
+    };
+    let error = match std::str::from_utf8(&bytes) {
+        Ok(text) => match from_ron::<T>(text) {
+            Ok(value) => return Ok(LoadedSettings { value, outcome: SettingsOutcome::Read }),
+            Err(error) => error.to_string(),
+        },
+        Err(error) => error.to_string(),
+    };
+    Err(Damaged { text: String::from_utf8_lossy(&bytes).into_owned(), error })
 }
 
 /// The defaults with every entry of `text` laid over them that leaves a readable `T`, and the names

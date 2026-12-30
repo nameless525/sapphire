@@ -102,8 +102,8 @@ pub enum AssetKind {
     /// A zone's encounter (`.sencounter`, M3 B2): [`Encounter`], which the simulation reads when it's
     /// given a zone and which never goes near a GPU.
     Encounter = 20,
-    /// A script's bytecode (`.sscript`, M3 L2): [`ScriptChunk`], which the simulation's VM runs and
-    /// nothing uploads.
+    /// A script's bytecode (`.sscript`, M3 L2): [`ScriptChunk`]. Nothing runs one: the simulation's VM takes
+    /// only the bytes its build holds (M7 ED12). CPU data, never uploaded.
     Script = 21,
     /// A conversation (`.sdialogue`, M3 Q2): [`Dialogue`], which a game walks and the simulation takes
     /// effects from. It names nothing: lines are keys, and voice lines cues by name.

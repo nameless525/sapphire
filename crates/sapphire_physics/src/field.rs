@@ -22,57 +22,28 @@
 //! A square whose hole bit is set has no triangles: nothing meets it, so a body falls through it and a ray
 //! passes. Its samples still bound the squares around it.
 //!
-//! # Walks
+//! # Queries
 //!
-//! Nothing is stored but the heights and the holes: no triangles, no tree. A query visits only the squares its
-//! box reaches, and decodes their corners there.
+//! Nothing is stored but the heights and the holes, no triangles and no tree. Jolt holds a copy of both as a shape of
+//! our own (`sapphire_jolt_sys`' `cpp/field.h`), which cuts by the same two rules and gives Jolt the triangles
+//! of only the squares a query reaches. A ray meets them here, as [`HeightField::square`] cuts them. Jolt's own height
+//! field won't do: it rounds heights to steps of its own, marks a hole by a sample and not by a square, and takes
+//! only as many columns as rows.
 //!
-//! - **A sweep or a ray** goes a line of squares at a time along the axis it moves on most, X or Z, nearest
-//!   line first and, across each, the squares its box meets while it crosses that line, nearest first too. Each
-//!   square's two triangles go through [`narrow::sweep`] (a ray, through `parry3d`'s triangle ray cast, as a
-//!   mesh's does), and a hit narrows what the walk has left: a line its box only reaches past the best hit ends
-//!   it. A square whose heights all lie above or below where the box passes over it isn't tested.
-//! - **An overlap** tests the squares under its box.
-//!
-//! A walk widens every box by [`MARGIN`] before choosing squares, so rounding can't leave out one a shape
-//! touches: the price is a test of a neighbour now and then. Along Y it widens by more where the field's heights
-//! are large enough for an `f32`'s step to near the margin, past 2,048 m (`Field::height_margin`): X and Z are
-//! the cell's own, never more than its size, but a cell stands at y = 0 and its heights are the world's.
-//!
-//! # Cost
-//!
-//! Two narrow tests a square reached; a sweep counts them in [`PhysicsStats::narrow_tests`] as a mesh's
-//! triangles count, and a ray counts its field once, as it counts a mesh. Memory is the heights and the holes:
-//! a 65 × 65 field (a 64 m cell at 1 m) is 8,450 bytes of heights and 512 of holes. Both are shared (`Arc`), so
-//! a clone of a field adds none: a terrain zone's navmesh reads its ground's heights from the collision world's
-//! own fields ([`HeightField::height_at`], M6 W12c).
+//! A sweep counts the triangles it meets in [`PhysicsStats::narrow_tests`] as a mesh's triangles count, and a ray
+//! counts its field once, as it counts a mesh. Memory is the heights and the holes, twice: a 65 × 65 field (a 64 m
+//! cell at 1 m) is 8,450 bytes of heights and 512 of holes. Both are shared (`Arc`), so a clone of a field adds none:
+//! a terrain zone's navmesh reads its ground's heights from the collision world's own fields
+//! ([`HeightField::height_at`], M6 W12c).
 //!
 //! [`PhysicsStats::narrow_tests`]: crate::PhysicsStats::narrow_tests
 
 use std::sync::Arc;
 
 use glam::Vec3;
-use parry3d::bounding_volume::Aabb;
-use parry3d::math::Pose as ParryPose;
-use parry3d::query::{self, Ray, RayIntersection};
-use parry3d::shape::{Shape as ParryShape, Triangle};
 use sapphire_colliders::document::{MAX_COORDINATE, MIN_EXTENT};
 
-use crate::narrow::{self, Contact, Core, Sweep, SweepMode};
-use crate::query::past;
-use crate::shape::Convex;
-
-/// How far past a box's edges a walk looks, in metres: more than rounding moves a box or a square's edge in a
-/// field as large as a zone, so no square a shape touches is ever left out. Heights past 2,048 m look further
-/// ([`height_margin`]).
-const MARGIN: f32 = 1e-3;
-
-/// How far past a box's bottom and top a walk looks, in a field whose heights reach `height_min` and
-/// `height_max`: [`MARGIN`], or four steps of an `f32` at the larger height's size where that's more, as it is
-/// past 2,048 m (a step is 0.98 mm at 8,192 m and 1.95 mm at 16,384 m, the most a document may name).
-fn height_margin(height_min: f32, height_max: f32) -> f32 {
-    MARGIN.max(4.0 * f32::EPSILON * height_min.abs().max(height_max.abs()))
-}
+use crate::bounds::Aabb;
 
 /// A grid of heights for a static collider (M6 W12b): sample `(i, j)` stands at `(i × spacing, height,
 /// j × spacing)` in its collider's space, and each square between four samples is two triangles cut on the
@@ -155,22 +126,41 @@ impl HeightField {
 
     /// The square whose −X −Z sample is `(i, j)`, as its two triangles in the collider's space,
     /// `[(i, j), (i, j + 1), (i + 1, j + 1)]` and `[(i, j), (i + 1, j + 1), (i + 1, j)]`, each counter-clockwise
-    /// seen from above; or `None` for a hole. What a tool draws, and what every query meets: the queries cut each
-    /// square again for themselves, with its lowest and highest heights beside, and the two cuts are held equal by
-    /// the tests that build a mesh from this one and hold every query over a field to it (`tests/field.rs`).
+    /// seen from above; or `None` for a hole. What a tool draws, and what every query meets.
     #[must_use]
     pub fn square(&self, i: u32, j: u32) -> Option<[[Vec3; 3]; 2]> {
-        if self.is_hole(i, j) {
-            return None;
-        }
+        (!self.is_hole(i, j)).then(|| [self.half_square(i, j, 0), self.half_square(i, j, 1)])
+    }
+
+    /// The first or the second triangle of a square that's no hole.
+    fn half_square(&self, i: u32, j: u32, half: u32) -> [Vec3; 3] {
         let corner =
             |i: u32, j: u32| Vec3::new(i as f32 * self.spacing, self.height(i, j), j as f32 * self.spacing);
-        let [p00, p10, p01, p11] = [corner(i, j), corner(i + 1, j), corner(i, j + 1), corner(i + 1, j + 1)];
-        Some([[p00, p01, p11], [p00, p11, p10]])
+        let (low, high) = (corner(i, j), corner(i + 1, j + 1));
+        if half == 0 { [low, corner(i, j + 1), high] } else { [low, high, corner(i + 1, j)] }
+    }
+
+    /// A triangle as Jolt numbers it: two a square, the holes' too, the squares in [`Self::holes`]' order.
+    pub(crate) fn triangle(&self, index: u32) -> [Vec3; 3] {
+        let (square, across) = (index / 2, self.columns - 1);
+        self.half_square(square % across, square / across, index % 2)
+    }
+
+    /// Its bounds in its collider's space.
+    pub(crate) fn bounds(&self) -> Aabb {
+        let (min, span) =
+            (f64::from(self.height_min), f64::from(self.height_max) - f64::from(self.height_min));
+        let (low, high) =
+            self.heights.iter().fold((u16::MAX, 0), |(low, high), &value| (low.min(value), high.max(value)));
+        let far = |count: u32| (count - 1) as f32 * self.spacing;
+        Aabb::new(
+            Vec3::new(0.0, decode(low, min, span), 0.0),
+            Vec3::new(far(self.columns), decode(high, min, span), far(self.rows)),
+        )
     }
 
     /// What's wrong with it as a collider's geometry, if anything.
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         let Self { spacing, columns, rows, height_min, height_max, .. } = *self;
         if !(spacing.is_finite() && spacing >= MIN_EXTENT) {
             return Err(format!("its spacing {spacing} m isn't finite and at least {MIN_EXTENT} m"));
@@ -211,296 +201,9 @@ fn decode(value: u16, min: f64, span: f64) -> f32 {
     (min + f64::from(value) * span / f64::from(u16::MAX)) as f32
 }
 
-/// One square of a field, as a walk meets it.
-#[derive(Clone, Copy)]
-struct Square {
-    triangles: [Triangle; 2],
-    /// Its lowest and highest corner, in metres.
-    low: f32,
-    high: f32,
-}
-
-/// A static collider's height field, with what its queries read often.
-#[derive(Clone)]
-pub(crate) struct Field {
-    shape: HeightField,
-    min: f64,
-    span: f64,
-    /// Its bounds in its collider's space.
-    bounds: Aabb,
-    /// How far past a box's bottom and top a walk looks ([`height_margin`]).
-    height_margin: f32,
-}
-
-impl Field {
-    pub(crate) fn new(shape: HeightField) -> Result<Self, String> {
-        shape.check()?;
-        let (min, span) =
-            (f64::from(shape.height_min), f64::from(shape.height_max) - f64::from(shape.height_min));
-        let (low, high) =
-            shape.heights.iter().fold((u16::MAX, 0), |(low, high), &value| (low.min(value), high.max(value)));
-        let far = |count: u32| (count - 1) as f32 * shape.spacing;
-        let bounds = Aabb::new(
-            Vec3::new(0.0, decode(low, min, span), 0.0),
-            Vec3::new(far(shape.columns), decode(high, min, span), far(shape.rows)),
-        );
-        let height_margin = height_margin(shape.height_min, shape.height_max);
-        Ok(Self { shape, min, span, bounds, height_margin })
-    }
-
-    pub(crate) fn shape(&self) -> &HeightField {
-        &self.shape
-    }
-
-    /// Its bounds in the world, at `pose`.
-    pub(crate) fn aabb(&self, pose: &ParryPose) -> Aabb {
-        self.bounds.transform_by(pose)
-    }
-
-    fn height(&self, i: u32, j: u32) -> f32 {
-        decode(self.shape.heights[(j * self.shape.columns + i) as usize], self.min, self.span)
-    }
-
-    /// The square at `(i, j)`, which must be one, or `None` for a hole: [`HeightField::square`]'s triangles, cut
-    /// here again to keep its heights' span beside them. The two cuts are held equal by the mesh comparisons in
-    /// `tests/field.rs`, whose mesh is [`HeightField::square`]'s and whose queries meet this one's.
-    fn square(&self, i: u32, j: u32) -> Option<Square> {
-        if self.shape.is_hole(i, j) {
-            return None;
-        }
-        let spacing = self.shape.spacing;
-        let [h00, h10, h01, h11] =
-            [self.height(i, j), self.height(i + 1, j), self.height(i, j + 1), self.height(i + 1, j + 1)];
-        let (x0, x1) = (i as f32 * spacing, (i + 1) as f32 * spacing);
-        let (z0, z1) = (j as f32 * spacing, (j + 1) as f32 * spacing);
-        let [p00, p10, p01, p11] =
-            [Vec3::new(x0, h00, z0), Vec3::new(x1, h10, z0), Vec3::new(x0, h01, z1), Vec3::new(x1, h11, z1)];
-        Some(Square {
-            triangles: [Triangle::new(p00, p01, p11), Triangle::new(p00, p11, p10)],
-            low: h00.min(h10).min(h01).min(h11),
-            high: h00.max(h10).max(h01).max(h11),
-        })
-    }
-
-    /// The squares along one axis, of `count`, that `lo..=hi` reaches once widened by [`MARGIN`], as a
-    /// half-open range.
-    fn span(&self, lo: f32, hi: f32, count: u32) -> Option<(u32, u32)> {
-        let first = ((lo - MARGIN) / self.shape.spacing).floor();
-        let last = ((hi + MARGIN) / self.shape.spacing).floor();
-        let end = (count - 1) as f32;
-        if first.is_nan() || last.is_nan() || first > last || last < 0.0 || first > end {
-            return None;
-        }
-        Some((first.max(0.0) as u32, last.min(end) as u32 + 1))
-    }
-
-    /// Every square under `area`, in its space, that its heights reach, in no order that matters.
-    fn squares_under(&self, area: &Aabb, mut visit: impl FnMut(&Square)) {
-        let (columns, rows) = (self.shape.columns - 1, self.shape.rows - 1);
-        let (Some((i0, i1)), Some((j0, j1))) =
-            (self.span(area.mins.x, area.maxs.x, columns), self.span(area.mins.z, area.maxs.z, rows))
-        else {
-            return;
-        };
-        for j in j0..j1 {
-            for i in i0..i1 {
-                if let Some(square) = self.square(i, j)
-                    && square.low <= area.maxs.y + self.height_margin
-                    && square.high >= area.mins.y - self.height_margin
-                {
-                    visit(&square);
-                }
-            }
-        }
-    }
-
-    /// Walks the squares `start` reaches moving along the unit `direction`, both in its space, as far as
-    /// `reach` (see "Walks" in the [module docs](self)). `visit` tests a square against the best distance so
-    /// far and returns the best after it.
-    fn sweep_squares(
-        &self,
-        start: &Aabb,
-        direction: Vec3,
-        reach: f32,
-        mut visit: impl FnMut(&Square, f32) -> f32,
-    ) {
-        let margin = Vec3::new(MARGIN, self.height_margin, MARGIN);
-        let (lo, hi) = ((start.mins - margin).to_array(), (start.maxs + margin).to_array());
-        let d = direction.to_array();
-        // The axis it moves on most, X or Z, and the other.
-        let (a, c) = if d[0].abs() >= d[2].abs() { (0, 2) } else { (2, 0) };
-        let count = |axis: usize| if axis == 0 { self.shape.columns - 1 } else { self.shape.rows - 1 };
-        let spacing = self.shape.spacing;
-        let travel = d[a] * reach;
-        let Some((first, last)) = self.span(lo[a] + travel.min(0.0), hi[a] + travel.max(0.0), count(a))
-        else {
-            return;
-        };
-        let mut best = reach;
-        for n in 0..last - first {
-            let line = if d[a] >= 0.0 { first + n } else { last - 1 - n };
-            // When the box overlaps this line: always, for a box that doesn't move along it.
-            let (enter, leave) = if d[a] == 0.0 {
-                (0.0, best)
-            } else {
-                let [t0, t1] =
-                    [(line as f32 * spacing - hi[a]) / d[a], ((line + 1) as f32 * spacing - lo[a]) / d[a]];
-                (t0.min(t1), t0.max(t1))
-            };
-            if enter > best {
-                // Lines come nearest first, so every later one starts later still.
-                break;
-            }
-            let (from, to) = (enter.max(0.0), leave.min(best));
-            if from > to {
-                continue;
-            }
-            let moved = |axis: usize| {
-                let [p, q] = [from * d[axis], to * d[axis]];
-                (lo[axis] + p.min(q), hi[axis] + p.max(q))
-            };
-            let (across_lo, across_hi) = moved(c);
-            let (below, above) = moved(1);
-            let Some((k0, k1)) = self.span(across_lo, across_hi, count(c)) else { continue };
-            for m in 0..k1 - k0 {
-                let k = if d[c] >= 0.0 { k0 + m } else { k1 - 1 - m };
-                let (i, j) = if a == 0 { (line, k) } else { (k, line) };
-                if let Some(square) = self.square(i, j)
-                    && square.low <= above
-                    && square.high >= below
-                {
-                    best = visit(&square, best);
-                }
-            }
-        }
-    }
-
-    /// A ray's first hit strictly nearer than `bound`, using the same shared edge rule as a mesh.
-    pub(crate) fn cast_ray(&self, pose: &ParryPose, ray: &Ray, bound: f32) -> Option<RayIntersection> {
-        let local = ray.inverse_transform_by(pose);
-        let point = Aabb::new(local.origin, local.origin);
-        let mut hit: Option<RayIntersection> = None;
-        self.sweep_squares(&point, local.dir, bound, |square, mut best| {
-            for triangle in &square.triangles {
-                if let Some(found) = crate::query::ray_triangle(&local, triangle, best) {
-                    best = found.time_of_impact;
-                    hit = Some(found);
-                }
-            }
-            best
-        });
-        hit.map(|hit| hit.transform_by(pose))
-    }
-
-    /// Whether `shape` at `at` meets any of its triangles, the field at `pose`.
-    pub(crate) fn intersects(&self, pose: &ParryPose, at: &ParryPose, shape: &dyn ParryShape) -> bool {
-        let local = pose.inv_mul(at);
-        let area = shape.compute_aabb(&local);
-        let mut found = false;
-        self.squares_under(&area, |square| {
-            found |= !found
-                && square.triangles.iter().any(|triangle| {
-                    query::intersection_test(&local, shape, &ParryPose::IDENTITY, triangle)
-                        .is_ok_and(|result| result.intersecting)
-                });
-        });
-        found
-    }
-
-    /// A sweep over its triangles, as a mesh's (`sweep_mesh`): everything in its space until the end.
-    #[expect(clippy::too_many_arguments, reason = "a mesh's sweep's arguments, and the field's pose")]
-    pub(crate) fn sweep(
-        &self,
-        pose: &ParryPose,
-        mover: &Convex,
-        start: &ParryPose,
-        direction: Vec3,
-        reach: f32,
-        mode: SweepMode,
-        tests: &mut u32,
-    ) -> Option<Sweep> {
-        let local_start = pose.inv_mul(start);
-        let local_direction = pose.rotation.inverse() * direction;
-        let core = mover.core();
-        let mut hit: Option<Sweep> = None;
-        self.sweep_squares(&mover.aabb(&local_start), local_direction, past(reach), |square, mut best| {
-            for triangle in square.triangles {
-                *tests += 1;
-                let triangle = Core::triangle(triangle);
-                if let Some(sweep) = narrow::sweep(
-                    &triangle,
-                    &ParryPose::IDENTITY,
-                    &core,
-                    &local_start,
-                    local_direction,
-                    best,
-                    mode,
-                ) && sweep.distance < best
-                {
-                    best = sweep.distance;
-                    hit = Some(sweep);
-                }
-            }
-            best
-        });
-        let sweep = hit?;
-        Some(Sweep {
-            normal: pose.rotation * sweep.normal,
-            point: pose.transform_point(sweep.point),
-            ..sweep
-        })
-    }
-
-    /// The deepest overlap among the triangles under a sphere or capsule's box, as a mesh's
-    /// (`deepest_in_mesh`).
-    pub(crate) fn deepest(
-        &self,
-        pose: &ParryPose,
-        mover: &Convex,
-        core: &Core,
-        at: &ParryPose,
-        tests: &mut u32,
-    ) -> Option<Contact> {
-        let local = pose.inv_mul(at);
-        let mut deepest: Option<Contact> = None;
-        self.squares_under(&mover.aabb(&local), |square| {
-            for triangle in square.triangles {
-                *tests += 1;
-                let triangle = Core::triangle(triangle);
-                if let Some(contact) = narrow::contact(&triangle, &ParryPose::IDENTITY, core, &local, 0.0)
-                    && deepest.is_none_or(|known| contact.separation < known.separation)
-                {
-                    deepest = Some(contact);
-                }
-            }
-        });
-        let deepest = deepest?;
-        Some(Contact {
-            normal: pose.rotation * deepest.normal,
-            point: pose.transform_point(deepest.point),
-            separation: deepest.separation,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A walk looks past a box's bottom and top by at least four steps of an `f32` at the field's largest height,
-    /// and by the margin alone in any field below 2,048 m, as every one so far is.
-    #[test]
-    fn the_height_margin_outgrows_an_f32_step_at_every_height() {
-        for (min, max) in [(-16.0, 48.0), (-2_000.0, 2_040.0), (0.0, 8_192.0), (-16_384.0, 16_000.0)] {
-            let top: f32 = f32::max(f32::abs(min), max);
-            let step = f32::from_bits(top.to_bits() + 1) - top;
-            let margin = height_margin(min, max);
-            assert!(margin >= MARGIN && margin >= 4.0 * step, "{min}..{max}: {margin} for a step of {step}");
-        }
-        assert_eq!(height_margin(-16.0, 48.0), MARGIN);
-        assert_eq!(height_margin(-2_000.0, 2_040.0), MARGIN);
-        assert!(height_margin(-16_384.0, 0.0) > MARGIN);
-    }
 
     /// A 3 × 2 square field rising along X, with its middle square of the first row a hole.
     fn field() -> HeightField {
@@ -549,6 +252,8 @@ mod tests {
         }
         assert_eq!(field.square(1, 0), None, "the hole");
         assert!(field.square(0, 0).is_some() && field.square(1, 1).is_some());
+        // By number, as Jolt names them: row 1 starts at the fourth square.
+        assert_eq!([field.triangle(10), field.triangle(11)], [first, second]);
     }
 
     #[test]
@@ -568,7 +273,7 @@ mod tests {
         let refused = |edit: fn(&mut HeightField)| {
             let mut field = field();
             edit(&mut field);
-            Field::new(field).err().expect("refused")
+            field.check().expect_err("refused")
         };
         assert!(refused(|f| f.spacing = 0.0).contains("spacing"));
         assert!(refused(|f| f.columns = 1).contains("less than a square"));
@@ -577,28 +282,6 @@ mod tests {
         assert!(refused(|f| Arc::make_mut(&mut f.holes)[0] = 1 << 6).contains("spare bit"));
         assert!(refused(|f| f.height_max = f.height_min).contains("span"));
         assert!(refused(|f| f.spacing = 10_000.0).contains("reach past"));
-        assert!(Field::new(field()).is_ok());
-    }
-
-    #[test]
-    fn a_walk_visits_each_square_a_moving_box_meets_once_nearest_line_first() {
-        let field = Field::new(HeightField { holes: vec![0].into(), ..field() }).expect("builds");
-        // A box with no width moving along +X through the middle of the second row, from under the field's
-        // lowest height to over its highest, so no square is passed over or under.
-        let start = Aabb::new(Vec3::new(0.5, -2.0, 3.0), Vec3::new(0.5, 70.0, 3.0));
-        let mut seen = Vec::new();
-        field.sweep_squares(&start, Vec3::X, 4.0, |square, best| {
-            seen.push((square.triangles[0].a.x / 2.0, square.triangles[0].a.z / 2.0));
-            best
-        });
-        assert_eq!(seen, [(0.0, 1.0), (1.0, 1.0), (2.0, 1.0)]);
-        // Back along −X, it meets them the other way round, and a best of 1 m stops it after the first line.
-        let back = Aabb::new(Vec3::new(5.5, 0.0, 3.0), Vec3::new(5.5, 70.0, 3.0));
-        let mut seen = Vec::new();
-        field.sweep_squares(&back, Vec3::NEG_X, 6.0, |square, _| {
-            seen.push(square.triangles[0].a.x / 2.0);
-            0.2
-        });
-        assert_eq!(seen, [2.0]);
+        assert!(field().check().is_ok());
     }
 }

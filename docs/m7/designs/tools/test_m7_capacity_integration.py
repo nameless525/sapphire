@@ -93,7 +93,8 @@ class CapacityIntegrationTests(unittest.TestCase):
             self.assertLess(base, limit * KIB)
             self.check_bytes(base)
             if name == "Group":
-                projected = base + (120 + 40 + 16) * KIB
+                # Soft props and islands. The large-island splitter is off, and would take 16 more.
+                projected = base + (120 + 40) * KIB
                 self.assertLess(projected, limit * KIB)
                 for doc in (CAPACITY, subsystem(7)):
                     for size in (projected, limit * KIB - projected):

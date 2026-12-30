@@ -1,0 +1,76 @@
+// Solids: numbered bodies that fall, are moved by the caller and stand on static shapes, each with groups, in a world of
+// their own. Part of the C ABI (bridge.h), with the same rules. src/solids.rs declares the same types and functions in
+// Rust.
+//
+// sj_solids_create makes the room for every solid a world will hold. After it nothing here touches the heap but
+// sj_solids_static, if it lets go of the last hold on a shape.
+//
+// What a step gives depends on the solids and statics in the world, their numbers, and the steps they've been through
+// together: contacts carry what held them into the next step, and a solid that has been still for a while sleeps. It
+// doesn't depend on what else was in the world before, or on the order the solids went in, unless a step overflows: which
+// contacts it drops then does. A solid put in, or a static changed, begins without the contacts of what had its number,
+// and changes no other's.
+#pragma once
+
+#include "bridge.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct SjSolid
+{
+    SjPose pose;     // as sj_solids_drive takes it
+    float size[3];   // as SjBodyDesc::size, and none over SJ_MAX_SOLID_SIZE
+    uint32_t shape;  // SJ_BOX...
+    uint32_t motion; // SJ_DYNAMIC or SJ_KINEMATIC
+    // Two solids meet if each has a membership in the other's filter. A static has every group in its filter.
+    uint32_t memberships;
+    uint32_t filter;
+    float mass; // kg, 0.1 to 1,000,000, spread evenly through the shape. 0 for a kinematic one
+    // 0 to 100. Of two that touch it's the geometric mean, and a static's is SJ_STATIC_FRICTION.
+    float friction;
+    float restitution; // 0 to 1. Of two that touch it's the larger, and a static's is 0
+    // The share of its speed a dynamic one loses in a second, as the solver takes it: v -= v * damping * seconds. 0 to 100.
+    float linear_damping;
+    float angular_damping;
+} SjSolid;
+
+#define SJ_STATIC_FRICTION 0.5f
+// m. Past it, or with less mass, a small body that lands on a large one can leave Jolt with a place that isn't a number.
+#define SJ_MAX_SOLID_SIZE 100.0f
+
+// How a dynamic solid stands and moves.
+typedef struct SjMoved
+{
+    SjPose pose;
+    SjVelocity velocity;
+    uint32_t number;
+    uint32_t awake; // 1, or 0 for one that has gone to sleep
+} SjMoved;
+
+// Makes room for `count` solids, numbered from 0, in a world with no bodies, and puts in the statics, which are numbered
+// from 0 too. A world with fewer bodies than both together is SJ_WORLD_FULL. No other body goes in after it.
+SjStatus sj_solids_create(uint64_t world, uint32_t count, const SjEntry *statics, uint32_t static_count) noexcept;
+// Puts another static in the place of one, and wakes what's near either.
+SjStatus sj_solids_static(uint64_t world, uint32_t number, const SjEntry *entry) noexcept;
+
+// Puts a solid in, awake if it's dynamic and still if it isn't. SJ_TAKEN if there's one of that number.
+// A dynamic one too small for Jolt to turn is SJ_INVALID_VALUE, as in sj_body_add.
+SjStatus sj_solids_put(uint64_t world, uint32_t number, const SjSolid *solid) noexcept;
+// Takes one out, and wakes what's near it. SJ_BAD_BODY if there's none.
+SjStatus sj_solids_take(uint64_t world, uint32_t number) noexcept;
+// Changes what a solid is in and what it meets, and wakes what's near it.
+SjStatus sj_solids_groups(uint64_t world, uint32_t number, uint32_t memberships, uint32_t filter) noexcept;
+// Changes a dynamic solid's velocity as a blow at `point` does, and wakes it. In N s, and in the world.
+SjStatus sj_solids_push(uint64_t world, uint32_t number, const float *impulse, const double *point) noexcept;
+// Puts a kinematic solid at a pose, to move on from there at a velocity until it's driven again. One that's driven to
+// where it already is at no velocity is at rest: what lies on it may sleep. The pose's squared length may be off by 1e-3.
+SjStatus sj_solids_drive(uint64_t world, uint32_t number, const SjPose *pose, const SjVelocity *velocity) noexcept;
+// Every dynamic solid that's awake, or has been since this was last called, in the order of their numbers. `capacity` must be as
+// many as the world has room for, whatever comes.
+SjStatus sj_solids_moved(uint64_t world, SjMoved *out, uint32_t capacity, uint32_t *out_count) noexcept;
+
+#ifdef __cplusplus
+}
+#endif

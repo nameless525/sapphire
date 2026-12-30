@@ -7,6 +7,9 @@ inputs:
   lint:
     description: Install the manifest's lint components as well.
     default: 'false'
+  llvm-tools:
+    description: Install the toolchain's llvm-tools too, whose llvm-objdump `xtask check-fused` reads code with.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -15,6 +18,7 @@ runs:
         SAPPHIRE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         SAPPHIRE_RUST_GROUP: ${{ inputs.group }}
         SAPPHIRE_RUST_LINT: ${{ inputs.lint }}
+        SAPPHIRE_RUST_LLVM_TOOLS: ${{ inputs.llvm-tools }}
       run: |
         ci_python=python3
         if [ "$RUNNER_OS" = Windows ]; then ci_python=python; fi

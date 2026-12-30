@@ -58,7 +58,7 @@ python3 -ISB designs/tools/zone/current.py --engine ../.. --build-gameplay --pip
 
 Use trusted local Git objects for the [26 exact revisions](history.txt), Git with `--no-lazy-fetch`, tar, Rust 1.99.0 under rustup and a populated offline Cargo cache. The [runner](current.py) extracts Git archives into separate temporary trees and builds with `--frozen -j 2` and optimization disabled. No checkout is required. Each input SHA-256 covers the nine files in basename order, encoded as basename, NUL, little-endian 64-bit byte count and contents. The runner also checks the 32-byte zone envelopes, schema versions, byte counts, exact output rows, test names and results.
 
-These measurements cover M6 inputs to [D15](../../subsystems/02-rendering-and-world/m7-d15-biomes-weather-procedural-worlds.md). Repeat against the release and the first M7 writer at v34. Foliage v9, scene overrides, rendering and device evidence remain outside this check.
+These measurements cover M6 inputs to [D15](../../subsystems/02-rendering-and-world/m7-d15-biomes-weather-procedural-worlds.md). Repeat against the release, the first M7 writer at v34 (`D3b`'s part C) and `I9`'s v35. Foliage v9, scene overrides, rendering and device evidence remain outside this check.
 
 ## Earlier v31 regression
 

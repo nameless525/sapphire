@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use bevy_reflect::TypePath;
 use sapphire_body_pose::HitTaken;
+use sapphire_math::det::exp;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
@@ -26,6 +27,16 @@ pub struct RagdollDrive {
     pub frequency: f32,
     /// Its damping ratio: 1 comes back with no overshoot, less swings past. 0 to 4.
     pub damping: f32,
+}
+
+impl RagdollDrive {
+    /// The share of a driven body's speed and spin, less its target's, that the damping takes away over a
+    /// sub-step of `step` seconds: the exact decay of 2ζω, so the speed a second keeps is e^(−2ζω) however many
+    /// sub-steps cut it.
+    #[must_use]
+    pub fn damping_share(self, step: f32) -> f32 {
+        1.0 - exp(-2.0 * self.damping * std::f32::consts::TAU * self.frequency * step)
+    }
 }
 
 /// When a powered reaction must be back on its pose, in ticks of the move it plays (60 a second).

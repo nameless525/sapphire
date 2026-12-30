@@ -62,6 +62,8 @@ sapphire_reflect.workspace = true
 sapphire_platform.workspace = true
 sapphire_render.workspace = true
 sapphire_rhi.workspace = true
+# Not called: its compiler, for the fight the viewport stands to ask a dialogue's edited conditions (M7 ED12).
+sapphire_script = { workspace = true, features = ["compile"] }
 sapphire_serialize.workspace = true
 # The viewport: the real renderer, on the window's device.
 # `tools`: taking the cook a save makes (M6 T5).

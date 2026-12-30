@@ -21,9 +21,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::{env, fs, process};
 
 use sapphire_anim::ragdoll::{BodyGroup, BodyShape, CookedRagdoll, RagdollProfile, RagdollReactions};
-use sapphire_anim::{
-    CharacterPose, HitTaken, Ragdoll, RagdollGround, RagdollQuality, RagdollShape, Transform,
-};
+use sapphire_anim::{CharacterPose, HitTaken, RagdollGround, RagdollShape, Transform};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::skeleton::Skeleton;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -32,6 +30,7 @@ use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_pipeline::cook::{self, Cook, CookOptions};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
 use sapphire_pipeline::refusal::Refusal;
+use sapphire_ragdoll::{Ragdoll, RagdollQuality};
 use sapphire_serialize::cooked::AlignedVec;
 
 #[global_allocator]
@@ -214,7 +213,8 @@ fn bosses() -> Vec<(String, String)> {
         .collect()
 }
 
-/// What a stage's driver of an enemy kind holds at most (A11's floor for the test rig's, 35 KiB, rounded up).
+/// What a stage's driver of an enemy kind holds of Rust's heap at most (A11's floor for the test rig's, 35 KiB, rounded
+/// up). The solver's own world is besides, and isn't counted here.
 const DRIVER_BYTES: u64 = 40 * 1024;
 
 /// What a body is dropped on: the look-dev bed's paving, its step 18 cm high and a wall behind (M6 A10's).
@@ -227,6 +227,8 @@ enum Bed {
 
 /// How far into a shape a frame may end: A10's skin.
 const SKIN: f32 = 0.045;
+/// How far into a shape one may lie asleep. Contacts give softly, so a limb its joints hold down can stay in one.
+const REST: f32 = 0.025;
 const FLOOR: RagdollShape = RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 };
 
 impl Bed {
@@ -267,8 +269,8 @@ impl Bed {
 }
 
 /// Drops `ragdoll` on `bed` at `frames` a second and `quality`, holding every frame's end out of the ground
-/// past [`SKIN`] and in front of the wall, allocating nothing: how long it took to sleep, if it did in 3 s.
-/// The wall stands 45 cm behind the body furthest back as it starts (A10's humanoid's stands 55 cm behind
+/// past [`SKIN`], its sleep out of it past [`REST`], and in front of the wall, allocating nothing: how long it
+/// took to sleep, if it did in 3 s. The wall stands 45 cm behind the body furthest back as it starts (A10's humanoid's stands 55 cm behind
 /// its hips), so a kind of any size starts clear of it.
 fn drop_on(
     ragdoll: &mut Ragdoll,
@@ -311,6 +313,8 @@ fn drop_on(
     let (slept, deepest, behind) = slept;
     let case = format!("{name} on the {bed:?} at {frames} a second, {quality:?}");
     assert!(deepest < SKIN, "{case}: {deepest} m into the ground");
+    let resting = ground.shapes().iter().map(|shape| -ragdoll.clearance(shape)).fold(0.0, f32::max);
+    assert!(slept.is_none() || resting < REST, "{case}: asleep {resting} m in the ground");
     if matches!(bed, Bed::Wall) {
         assert!(behind > face, "{case}: a body went through the wall's face at {face}, to z = {behind}");
     }
@@ -558,7 +562,7 @@ fn the_cooked_profiles_are_the_same_bytes_everywhere() {
         ("lancer", "faca75612972b3daf247c251c4232a78764534a996da5c366144e7ae05d0ea7a"),
         (
             "boss 49e92e56-e2b1-4cb0-93b9-6c7aef439350",
-            "0b9f339b3048299b03b14e56f4c89ce48319cccbe05e06e1191fe5a0513a4699",
+            "b33967600087adb9394b2203d89218017a2e46b4ecb416aac7585764173438dd",
         ),
         ("look-dev character", "09bd729cc3117d04fc3aa7b256a4420001331642cb342911875dbfb234ec808b"),
         ("hero", "b7ae809dff9f8ce7f5f4ee4d084cc20a7d1e77d243516cf488ae86ea77419c39"),

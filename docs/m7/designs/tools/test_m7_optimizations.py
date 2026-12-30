@@ -552,7 +552,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertIn("Zone v29/v30/v31/v32/v33", recook)
         self.assertIn("ZoneSimulation v5", recook)
         self.assertIn(f"Reject truncated Zone v{ref['proposed']['Zone']}", recook)
-        for record in (".szone v33→34", ".sfoliage v8→9", ".senemy v2", ".smat v20→21", ".smesh v19→20", ".swater v5→6"):
+        for record in (".szone v33→34/35", ".sfoliage v8→9", ".senemy v2", ".smat v20→21", ".smesh v19→20", ".swater v5→6"):
             self.assertIn(record, registry)
 
     def test_whole_step_ceiling_from_capacity(self):

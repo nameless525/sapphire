@@ -24,7 +24,8 @@
 //! build remaps this machine's paths (the workspace, Cargo's home, the NDK) to fixed ones, and the package
 //! fails if the app or its symbols still hold one (C2); `cargo xtask symbolicate` maps them back to read a
 //! crash. It fails too if they hold any of the engine's own crash capture ([`super::shipped`], M7 ED13): a
-//! store build leaves crashes to the operating system. Nothing here uploads or notarizes.
+//! store build leaves crashes to the operating system. And it fails if anything in the game's code fuses a multiply
+//! and an add that `xtask/fused.toml` doesn't allow ([`super::fused`], M7 ED14). Nothing here uploads or notarizes.
 //!
 //! Shipping builds link with fat LTO, so a package takes minutes and gigabytes: run it through the gate
 //! slots (`slot --all --load 8`), never on a PR's CI (m4-plan §3, "CI").
@@ -41,7 +42,9 @@ use serde_json::json;
 
 use super::apple::{self, BundleLayout};
 use super::privacy::PrivacyPolicy;
-use super::{App, BundleClaim, GAME, aab, android, desktop, ios_store, notices, shipped, steam, symbols};
+use super::{
+    App, BundleClaim, GAME, aab, android, desktop, fused, ios_store, notices, shipped, steam, symbols,
+};
 use crate::content::{self, Cook};
 use crate::release::{self, Release};
 use crate::version::{Build, Kind};
@@ -60,7 +63,8 @@ pub enum Target {
 }
 
 impl Target {
-    const ALL: [Self; 6] = [Self::Ios, Self::IosSim, Self::Android, Self::MacOs, Self::Windows, Self::Linux];
+    pub(super) const ALL: [Self; 6] =
+        [Self::Ios, Self::IosSim, Self::Android, Self::MacOs, Self::Windows, Self::Linux];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -155,6 +159,8 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         target.hosts().join(" or ")
     );
     target.check_arch(std::env::consts::ARCH)?;
+    // A package is a shipping build, `--dev` too, and what's wrong with it is best known before it cooks.
+    super::check_scripts(&[])?;
     let app = App::load(GAME)?;
     let build = Build::for_package(dev)?;
     let out = prepare(out, build.number, release)?;
@@ -217,7 +223,7 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         Target::Android => {
             let work = stage.with_extension("gradle");
             let packaged = android::package(&app, build.number, &env, &content, &work)?;
-            refuse_test_key_in(&packaged.library)?;
+            check_binary(&packaged.library)?;
             let aab = format!("{}.aab", app.bundle_name);
             copy(&packaged.aab, &stage.join(&aab))?;
             let library = packaged.library.file_name().context("the library has a name")?;
@@ -251,6 +257,12 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         }
         Target::Windows | Target::Linux => desktop_app(target, &app, &env, &content, &icons, &stage)?,
     };
+    // As soon as there's something to read, so whatever fails next, what each image holds has been said. One that's
+    // refused stays in `partial/`, but for a library unpacked from an AAB, until it's packaged again.
+    let again = format!("package --platform {target}{}", if dev { " --dev" } else { "" });
+    let read = read_modules(&made.modules, &stage, &unpacked, |image, symbols| {
+        fused::check(image, symbols, &again)
+    })?;
     if steam::ships_on_steam(target) {
         made.checks = steam::finish(target, &app, &build, &stage)?;
     }
@@ -282,7 +294,7 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     if target == Target::Windows {
         shipped.push(&symbols_dir);
     }
-    shipped::check(&shipped)?;
+    let held = hold(&read, &shipped)?;
     workspace::remove_dir_if_exists(&unpacked)?;
     eprintln!("neither the app nor its symbols hold this machine's paths");
     // Never publish a release assembled while the checkout changed. Dev builds can
@@ -293,8 +305,59 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         Build::of(&current, false).context("the release checkout changed during packaging")?;
     }
     drop(scratch);
-    let packaged = claim.publish(&stage)?;
-    Ok(packaged.path.clone())
+    publish(claim, &stage, held)
+}
+
+/// That [`hold`] read all a package holds, which nothing else makes and [`publish`] asks for.
+struct Held(());
+
+/// What [`read_modules`] read: each image, by its bytes, and why any of them can't ship.
+struct Read {
+    hashes: Vec<u64>,
+    refused: Vec<String>,
+}
+
+/// Has `read` ([`fused::check`]) judge each module's code by its symbols. One it refuses doesn't stop the next from being
+/// read, and is said at once: [`hold`] fails on it.
+fn read_modules(
+    modules: &[serde_json::Value],
+    stage: &Path,
+    unpacked: &Path,
+    read: impl Fn(&Path, &Path) -> anyhow::Result<()>,
+) -> anyhow::Result<Read> {
+    let (mut hashes, mut refused) = (Vec::new(), Vec::new());
+    for module in modules {
+        let (image, symbols) = module_files(module, stage, unpacked)?;
+        if let Err(error) = read(&image, &symbols) {
+            let error = format!("{error:#}");
+            eprintln!("{error}");
+            refused.push(error);
+        }
+        let bytes = fs::read(&image).with_context(|| format!("failed to read {}", image.display()))?;
+        hashes.push(shipped::hash(&bytes));
+    }
+    Ok(Read { hashes, refused })
+}
+
+/// Fails if any module was refused, if [`shipped::check`] refuses any of `shipped`, the app first, or if the app has code
+/// that's no module's: nobody read that.
+fn hold(read: &Read, shipped: &[&Path]) -> anyhow::Result<Held> {
+    ensure!(read.refused.is_empty(), "{}", read.refused.join("\n"));
+    let code = shipped::check(shipped)?;
+    let app = code.first().context("the app is first of what ships")?;
+    let unread: Vec<&str> =
+        app.iter().filter(|code| !read.hashes.contains(&code.hash)).map(|code| code.file.as_str()).collect();
+    ensure!(
+        unread.is_empty(),
+        "nobody read what fuses in {}: a package lists every executable and library in its `modules`, with the \
+         symbols of its link",
+        unread.join(", ")
+    );
+    Ok(Held(()))
+}
+
+fn publish(claim: BundleClaim, stage: &Path, _: Held) -> anyhow::Result<PathBuf> {
+    Ok(claim.publish(stage)?.path.clone())
 }
 
 /// Check the enclosing app before cooking. Resolve the caller's output once, before Gradle
@@ -318,6 +381,20 @@ struct Made {
     symbols: Vec<String>,
     modules: Vec<serde_json::Value>,
     checks: serde_json::Value,
+}
+
+/// Where a module of [`Made::modules`] and its symbols are: in `stage`, or, for one that ships inside an archive, where
+/// that was `unpacked`.
+fn module_files(
+    module: &serde_json::Value,
+    stage: &Path,
+    unpacked: &Path,
+) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let field = |key: &str| module.get(key).and_then(serde_json::Value::as_str);
+    let shipped = field("shipped").context("a module says what ships")?;
+    let symbols = field("symbols").context("a module says where its symbols are")?;
+    let image = field("entry").map_or_else(|| stage.join(shipped), |entry| unpacked.join(entry));
+    Ok((image, stage.join(symbols)))
 }
 
 /// Replace only the private snapshot's unsigned manifest.
@@ -414,12 +491,13 @@ fn shipping_executable(
         split = artifact.filenames.into_iter().filter(|file| *file != executable).collect();
         Some(executable)
     })?;
-    refuse_test_key_in(&executable)?;
+    check_binary(&executable)?;
     Ok((executable, split))
 }
 
-/// Fails if the game's `binary` trusts the test key (`patch::refuse_test_key`): `platform/patch.toml` listed it.
-fn refuse_test_key_in(binary: &Path) -> anyhow::Result<()> {
+/// Fails if the game's `binary` trusts the test key (`patch::refuse_test_key`), which `platform/patch.toml` then
+/// lists. The rest that can't ship is looked for in the whole package ([`shipped`]).
+fn check_binary(binary: &Path) -> anyhow::Result<()> {
     let bytes = fs::read(binary).with_context(|| format!("failed to read {}", binary.display()))?;
     crate::patch::refuse_test_key(&format!("the game's binary, {},", binary.display()), &bytes)
 }
@@ -591,6 +669,72 @@ mod tests {
         assert_eq!(fs::read_dir(out.join("partial")).unwrap().count(), 1);
         assert_eq!(fs::read_to_string(out.join("android/old")).unwrap(), "published");
         fs::remove_dir_all(out).unwrap();
+    }
+
+    /// Android's module is in its AAB, whose library was unpacked beside the package.
+    #[test]
+    fn each_modules_files_are_found_where_its_package_keeps_them() {
+        let (stage, unpacked) = (Path::new("p/partial/android"), Path::new("p/partial/android.unpacked"));
+        let mac =
+            json!({ "shipped": "Game.app/Contents/MacOS/game_app", "symbols": "symbols/game_app.dSYM" });
+        assert_eq!(
+            module_files(&mac, stage, unpacked).unwrap(),
+            (stage.join("Game.app/Contents/MacOS/game_app"), stage.join("symbols/game_app.dSYM"))
+        );
+        let entry = "base/lib/arm64-v8a/libgame_app.so";
+        let phone = json!({ "shipped": "Game.aab", "entry": entry, "symbols": "symbols/libgame_app.so" });
+        assert_eq!(
+            module_files(&phone, stage, unpacked).unwrap(),
+            (unpacked.join(entry), stage.join("symbols/libgame_app.so"))
+        );
+        assert!(module_files(&json!({ "shipped": "Game.aab" }), stage, unpacked).is_err());
+    }
+
+    /// Every module is read by its own symbols, and code that's no module's stops the package, as a refusal does.
+    #[test]
+    fn a_package_is_read_whole_or_not_published() {
+        // Mach-O headers: an executable's, a library's and a dSYM's.
+        let macho =
+            |kind: u8, id: u8| [b"\xcf\xfa\xed\xfe\x0c\0\0\x01\0\0\0\0", &[kind, 0, 0, 0, id][..]].concat();
+        let root = std::env::temp_dir().join(format!("xtask-package-hold-{}", std::process::id()));
+        workspace::remove_dir_if_exists(&root).unwrap();
+        let (app, symbols) = (root.join("Game.app"), root.join("symbols"));
+        let macos = app.join("Contents/MacOS");
+        for dir in [&macos, &symbols] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(macos.join("game_app"), macho(2, 1)).unwrap();
+        fs::write(app.join("Contents/game_app.dwarf"), macho(10, 1)).unwrap();
+        fs::write(symbols.join("game_app.dwarf"), macho(10, 1)).unwrap();
+        let module = |name: &str| json!({ "shipped": format!("Game.app/Contents/MacOS/{name}"), "symbols": "symbols/s" });
+        let hold = |modules: &[serde_json::Value], refused: &str| {
+            let read = std::cell::RefCell::new(Vec::new());
+            let modules = read_modules(modules, &root, &root.join("none"), |image, symbols| {
+                assert_eq!(symbols, root.join("symbols/s"));
+                read.borrow_mut().push(image.strip_prefix(&macos).unwrap().to_owned());
+                ensure!(!image.ends_with(refused), "it fuses");
+                Ok(())
+            });
+            let held = hold(&modules.unwrap(), &[&app, &symbols]);
+            (read.into_inner(), held.map(drop).map_err(|error| error.to_string()))
+        };
+        assert_eq!(hold(&[module("game_app")], "none"), (vec!["game_app".into()], Ok(())));
+        assert_eq!(
+            hold(&[module("game_app")], "game_app"),
+            (vec!["game_app".into()], Err("it fuses".into()))
+        );
+
+        fs::write(macos.join("helper.dylib"), macho(6, 2)).unwrap();
+        let unread = hold(&[module("game_app")], "none").1.unwrap_err();
+        assert!(unread.contains("fuses in Game.app/Contents/MacOS/helper.dylib:"), "{unread}");
+        let both = [module("game_app"), module("helper.dylib")];
+        assert_eq!(hold(&both, "none"), (vec!["game_app".into(), "helper.dylib".into()], Ok(())));
+        // The second is read whatever the first holds, so one run says what's in both.
+        assert_eq!(
+            hold(&both, "game_app"),
+            (vec!["game_app".into(), "helper.dylib".into()], Err("it fuses".into()))
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

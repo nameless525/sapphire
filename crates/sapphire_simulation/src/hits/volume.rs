@@ -32,7 +32,7 @@ const SUBTICKS: u64 = SUBTICKS_PER_TICK as u64;
 pub fn volume_pose(root: ActorTransform, local: PathSample) -> Pose {
     Pose::new(
         root.position + det::rotate_y(local.offset(), root.yaw),
-        det::quat_normalize(det::quat_from_rotation_y(root.yaw) * local.orientation()),
+        det::quat_normalize(det::quat_mul(det::quat_from_rotation_y(root.yaw), local.orientation())),
     )
 }
 

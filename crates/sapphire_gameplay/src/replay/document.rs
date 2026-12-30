@@ -267,10 +267,8 @@ pub struct DocumentScript {
     pub set: crate::MoveSetId,
     /// From the repository's root: what hot reload watches.
     pub path: &'static str,
-    /// Its file's name: what it's bound by, and what an edit of it goes by.
+    /// Its file's name: what an edit of it goes by.
     pub file: &'static str,
-    /// Its source, as this build holds it.
-    pub source: &'static str,
 }
 
 /// What a scenario plays: its `moves` and `enemies`, then the kinds its zone's encounters spawn that `enemies`
@@ -315,9 +313,20 @@ fn kind_named(name: &str) -> Option<&'static str> {
 
 /// The set of moves with this ID that this build holds.
 fn moves_with_id(id: AssetId) -> Result<Option<&'static str>, ScenarioError> {
+    held_with_id(".moves.ron", id)
+}
+
+/// The script with this ID that a kind of enemy this build holds names. Only its sidecar is here: what it
+/// compiled to is the script crate's, and no build of gameplay holds its source.
+fn script_with_id(id: AssetId) -> Result<Option<&'static str>, ScenarioError> {
+    held_with_id(".luau", id)
+}
+
+/// The document of this kind whose sidecar, which this build holds, has this ID.
+fn held_with_id(kind: &str, id: AssetId) -> Result<Option<&'static str>, ScenarioError> {
     for (path, text) in NAMED_DOCUMENTS {
         let Some(document) = path.strip_suffix(".meta") else { continue };
-        if document.ends_with(".moves.ron") && id_in(text, path)? == id {
+        if document.ends_with(kind) && id_in(text, path)? == id {
             return Ok(Some(document));
         }
     }
@@ -495,15 +504,12 @@ impl ScenarioReads for ScenarioDocument {
         let mut scripts: Vec<DocumentScript> = Vec::new();
         for (path, plan) in roster.enemies.iter().zip(roster.planned()?) {
             let Some(id) = plan.document.script else { continue };
-            let found = NAMED_DOCUMENTS
-                .iter()
-                .find(|(named, _)| named.ends_with(".luau") && id_of(named).ok() == Some(id));
-            let (named, source) = found.ok_or_else(|| {
+            let named = script_with_id(id)?.ok_or_else(|| {
                 invalid(format!("enemies: {path}"), format!("this build holds no script {id}"))
             })?;
             let file = super::scenario::document_file_name(named);
             let set = crate::MoveSetId::from_raw(plan.set);
-            scripts.push(DocumentScript { set, path: named, file, source });
+            scripts.push(DocumentScript { set, path: named, file });
         }
         Ok(scripts)
     }

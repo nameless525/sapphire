@@ -36,11 +36,12 @@
 use std::time::Duration;
 
 use sapphire_anim::{
-    ArchivedClip, CharacterPose, RagdollQuality, RagdollWork, SPRING_TICK_HZ, SpringBones, SpringFrame,
-    SpringPace, SpringWork, StaggerQuality, Substeps, root_motion,
+    ArchivedClip, CharacterPose, SPRING_TICK_HZ, SpringBones, SpringFrame, SpringPace, SpringWork,
+    StaggerQuality, Substeps, root_motion,
 };
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Frustum, Mat4, Sphere, Vec3};
+use sapphire_ragdoll::{RagdollQuality, RagdollWork};
 use sapphire_render::quality::TierId;
 use sapphire_render::{CameraData, WindField};
 use sapphire_time::{Stopwatch, TICK_HZ};

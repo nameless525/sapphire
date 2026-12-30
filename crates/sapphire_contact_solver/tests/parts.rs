@@ -101,6 +101,7 @@ fn who_only_stands_there_keeps_no_solve_going() {
     }
 }
 
+/// For parts, that is. Within one it can: see "Determinism" on the crate's page.
 #[test]
 fn who_sits_where_makes_no_difference() {
     let mut bench = Bench::new();

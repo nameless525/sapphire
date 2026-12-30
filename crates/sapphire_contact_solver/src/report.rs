@@ -317,7 +317,8 @@ pub struct Report {
     /// step that was none. People who stand deep in each other or on one spot come to that, and now and then a crowd
     /// that has more rows than room. What it hands out is as finite as any other pose and not one to show: of the last
     /// two the one where nobody is as deep in anybody. The same solve again would end there too, and one that goes on
-    /// from its [`Start`]s often gets further.
+    /// from its [`Start`]s often gets further. It's the whole group's: whoever has nothing to do with those people is
+    /// handed out as far as they had come, which can be a single step.
     pub gave_up: bool,
 }
 

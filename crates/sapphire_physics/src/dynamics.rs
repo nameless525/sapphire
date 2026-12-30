@@ -209,6 +209,10 @@ impl PartSet {
         self.0.get(part / 32).is_some_and(|word| word >> (part % 32) & 1 != 0)
     }
 
+    pub(crate) fn insert(&mut self, part: usize) {
+        self.0[part / 32] |= 1 << (part % 32);
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0 == [0; MAX_PARTS / 32]
@@ -272,6 +276,34 @@ impl Figure {
     /// Starts it afresh from `states`. `desc` is what it has now, in the same places, though perhaps of other sizes.
     pub fn start(&mut self, desc: &FigureDesc<'_>, states: &[PartState]) -> Result<(), FigureError> {
         self.native.start(desc, states)
+    }
+
+    /// Other parts and joints, while the rest goes on. A state in `new` puts a part there as if it had just come. One left
+    /// at `None` must be the same part as before, and keeps where it is, its contacts and its joints' pulls: only the caller
+    /// can say who is new, since two with the same body may swap places. A joint is made anew if it isn't the same as before
+    /// or holds a new part. Pairs with a new part never meet if they overlap in `rest`, so each person's own pose goes there,
+    /// apart from the others'. A refused one changes nothing.
+    pub fn change(
+        &mut self,
+        desc: &FigureDesc<'_>,
+        rest: &[PartState],
+        new: &[Option<PartState>],
+    ) -> Result<(), FigureError> {
+        self.native.change(desc, rest, new)
+    }
+
+    /// Moves everybody by `by`, as when the origin moves. Nothing they know of each other is lost. The ground stays where it
+    /// is, for the caller to set anew.
+    pub fn shift(&mut self, by: Vec3) -> Result<(), FigureError> {
+        self.native.shift(by)
+    }
+
+    /// All the pairs that don't meet from the next step on, over those that never do: jointed, or overlapping at rest. One
+    /// that may meet again, here or because its joint went, waits until it's clear, which is no deeper in each other than
+    /// [`FigureDesc::overlap`]: at once it would be thrown apart. A start empties the list, and a [`Self::change`] takes
+    /// every pair out that a part came to or went from.
+    pub fn set_apart(&mut self, pairs: &[[usize; 2]]) -> Result<(), FigureError> {
+        self.native.set_apart(pairs)
     }
 
     /// Holds it to `joints`, those it was made with but for their limits, axes, references and anchors, from the next step

@@ -11,6 +11,7 @@
 #include "figure.h"
 
 #include <algorithm>
+#include <cstring>
 #include <new>
 
 // Room for one of Jolt's shapes, made in place.
@@ -60,6 +61,8 @@ public:
     // Tells Jolt how a convex shape meets one. Once, after its own types.
     static void Register();
 
+    // Whether these are the pieces it has.
+    bool IsMadeOf(const SjPiece *pieces, JPH::uint count) const { return count == mCount && (count == 0 || std::memcmp(pieces, mGiven, count * sizeof(SjPiece)) == 0); }
     void Set(const SjPiece *pieces, JPH::uint count);
 
     bool MustBeStatic() const override { return true; }
@@ -110,5 +113,6 @@ private:
     static void sCast(const JPH::ShapeCast &cast, const JPH::ShapeCastSettings &settings, const Shape *ground, JPH::Vec3Arg scale, const JPH::ShapeFilter &filter, JPH::Mat44Arg transform, const JPH::SubShapeIDCreator &creator1, const JPH::SubShapeIDCreator &creator2, JPH::CastShapeCollector &collector);
 
     Piece mPieces[SJ_MAX_PIECES];
+    SjPiece mGiven[SJ_MAX_PIECES];
     JPH::uint mCount = 0;
 };

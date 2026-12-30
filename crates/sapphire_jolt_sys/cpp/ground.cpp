@@ -62,6 +62,7 @@ void Ground::Set(const SjPiece *pieces, uint count)
     {
         const float *v = pieces[i].values;
         Piece &piece = mPieces[i];
+        mGiven[i] = pieces[i];
         piece.solid.Clear();
         piece.position = Vec3::sZero();
         piece.rotation = Quat::sIdentity();

@@ -185,6 +185,25 @@ unsafe extern "C" {
     /// Starts it afresh from `states`, and nothing it did before changes what it does next. `figure` has the parts and
     /// joints it has now, in the same places, though perhaps of other sizes.
     pub fn sj_figure_start(world: u64, figure: *const Figure, states: *const PartState) -> Status;
+    /// Changes who is in it while the rest goes on. `figure` has as many places as its room has at most. A part with its bit
+    /// in `is_new`, [`PART_WORDS`] words, is put there as in `states`, as if it had just come. Any other must be the same as
+    /// before, to the bit, and keeps where it is, its contacts and its joints' pulls: `states` isn't read for it. A joint is
+    /// made anew if it isn't the same as before or holds a new part. `rest` says which pairs with a new part overlap, and so
+    /// never meet.
+    pub fn sj_figure_change(
+        world: u64,
+        figure: *const Figure,
+        rest: *const PartState,
+        states: *const PartState,
+        is_new: *const u32,
+    ) -> Status;
+    /// Moves every part by `by`, 3 values. Nothing they know of each other is lost. The ground stays.
+    pub fn sj_figure_shift(world: u64, by: *const f32) -> Status;
+    /// All the pairs that don't meet from the next step on, besides those that never do: [`PART_WORDS`] words for each of
+    /// the figure's places, with a bit for each part it doesn't meet. A pair counts if either says so. One that may meet
+    /// again, here or because its joint went, does so once it's no deeper in each other than [`Figure::overlap`]. A start
+    /// empties it, and a change takes out every pair with a part that came or went.
+    pub fn sj_figure_apart(world: u64, apart: *const u32) -> Status;
     /// Holds one of its joints to `joint`, the same two parts by the same kind of limit, from the next step on. The parts
     /// stay as they are, and so does all the solver has kept for the other joints. A start makes every joint anew.
     pub fn sj_figure_joint(world: u64, index: u32, joint: *const Joint) -> Status;

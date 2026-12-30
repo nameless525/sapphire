@@ -4,12 +4,19 @@
 mod people;
 
 use glam::{Quat, Vec3};
-use people::{CHEST, Crowd, FLOOR, FOOT, HAND, PELVIS, PERSON, step};
+use people::{Crowd, FLOOR, JOINTS, PERSON, step};
 use sapphire_math::det::{quat_angle_between, quat_from_axis_angle, quat_mul, quat_rotate};
 use sapphire_physics::Shape;
 use sapphire_physics::dynamics::{
-    Figure, FigureDesc, FigureError, FigureRoom, FigureStep, Led, MAX_JOINTS, MAX_PARTS, Part, PartState,
+    Figure, FigureDesc, FigureError, FigureRoom, FigureStep, GroundPiece, Joint, JointLimit, Led, MAX_JOINTS,
+    MAX_PARTS, Part, PartState,
 };
+
+/// Parts of a person. The other hand is 3 on, and so is the other foot.
+const PELVIS: usize = 0;
+const CHEST: usize = 3;
+const HAND: usize = 8;
+const FOOT: usize = 14;
 
 const WIDE: FigureRoom = FigureRoom { parts: MAX_PARTS, joints: MAX_JOINTS, pairs: 2048, contacts: 1024 };
 
@@ -169,7 +176,8 @@ fn led_parts_go_where_they_are_told_whoever_pushes() {
     refused(&mut figure, &[Led { part: usize::MAX, ..one }]);
     refused(&mut figure, &[Led { position: Vec3::NAN, ..one }]);
     let mut alone = heap(2, &[0]);
-    alone.leave(1);
+    alone.parts[PERSON..][..PERSON].fill(None);
+    alone.joints[JOINTS..][..JOINTS].fill(None);
     refused(&mut made(WIDE, &alone), &[Led { part: PERSON, ..one }]);
 }
 
@@ -201,4 +209,298 @@ fn groups_step_the_same_alone_and_side_by_side() {
         threads.into_iter().map(|thread| thread.join().unwrap()).collect()
     });
     assert!(alone == together);
+}
+
+/// Two boxes 0.2 m wide with nothing to hold them, their middles `apart` along X, the first in the way of the second, which
+/// comes at `speed`.
+fn boxes(apart: f32, speed: f32) -> Crowd {
+    let ball =
+        Part { shape: Shape::Box { half_extents: Vec3::splat(0.1) }, mass: 1.0, inertia: Vec3::splat(0.007) };
+    let mut crowd = Crowd::new(0, 0);
+    crowd.parts = vec![Some(ball); 2];
+    let at = |x: f32, speed: f32| PartState {
+        position: Vec3::X * x,
+        velocity: Vec3::X * speed,
+        ..PartState::default()
+    };
+    crowd.rest = vec![at(0.0, 0.0), at(10.0, 0.0)];
+    crowd.states = vec![at(0.0, 0.0), at(apart, -speed)];
+    crowd
+}
+
+fn adrift() -> FigureStep<'static> {
+    FigureStep { gravity: Vec3::ZERO, ..step(&[]) }
+}
+
+/// How far `joint`'s two anchors are from each other.
+fn gap(joint: &Joint, states: &[PartState]) -> f32 {
+    let [a, b] = [(joint.parent, 0), (joint.child, 1)]
+        .map(|(part, side)| states[part].position + quat_rotate(states[part].rotation, joint.anchor[side]));
+    a.distance(b)
+}
+
+/// Takes a little speed from everybody, so that they come to rest.
+fn damp(states: &mut [PartState]) {
+    for state in states {
+        state.velocity *= 0.99;
+        state.spin *= 0.98;
+    }
+}
+
+/// Somebody hangs from another's hand, whose arm is loose and who is led but for it. A third who sits between them is there,
+/// goes, comes again and is led as a ghost, and the two move to the bit as if there had never been one. When the origin
+/// moves, their grip holds.
+#[test]
+fn a_loaded_grip_opens_no_further_when_a_third_person_joins() {
+    const THIRD: usize = PERSON;
+    const HANGS: usize = 2 * PERSON;
+    let mut two = Crowd::new(3, 1);
+    two.sit(0, Vec3::Y * 3.0, Quat::IDENTITY, Vec3::ZERO);
+    two.sit(2, Vec3::new(0.44, 3.0, 0.0), Quat::IDENTITY, Vec3::ZERO);
+    let grip = Joint {
+        parent: HAND,
+        child: HANGS + HAND + 3,
+        anchor: [Vec3::NEG_Y * 0.05; 2],
+        axis: [Vec3::Y; 2],
+        reference: [Vec3::X; 2],
+        limit: JointLimit::Ball { swing: [-3.0, 3.0, -3.0, 3.0], twist: [-3.0, 3.0] },
+    };
+    *two.joints.last_mut().unwrap() = Some(grip);
+    let mut three = two.clone();
+    three.sit(1, Vec3::new(5.0, 1.0, 0.0), Quat::IDENTITY, Vec3::ZERO);
+    let nobody = vec![None; 3 * PERSON];
+    let mut third = nobody.clone();
+    (THIRD..HANGS).for_each(|part| third[part] = Some(three.states[part]));
+
+    let hold = |part: usize, by: Vec3| Led {
+        part,
+        position: three.states[part].position + by,
+        rotation: three.states[part].rotation,
+    };
+    let stands = |by: Vec3| (0..HAND - 2).chain(HAND + 1..PERSON).map(move |part| hold(part, by));
+    let play = |with_a_third: bool| {
+        let mut figure = made(WIDE, if with_a_third { &three } else { &two });
+        let mut states = three.states.clone();
+        let mut all = Vec::new();
+        for number in 0..840 {
+            let mut led: Vec<Led> = stands(Vec3::ZERO).collect();
+            match number {
+                120 | 540 if with_a_third => figure.change(&two.desc(), &two.rest, &nobody).unwrap(),
+                480 | 600 if with_a_third => figure.change(&three.desc(), &three.rest, &third).unwrap(),
+                660.. if with_a_third => led.extend((THIRD..HANGS).map(|part| hold(part, Vec3::ZERO))),
+                _ => {}
+            }
+            damp(&mut states);
+            figure.step(&step(&led), &mut states).unwrap();
+            all.push([&states[..THIRD], &states[HANGS..]].concat());
+            // By then the swinging has died down.
+            assert!(number < 360 || gap(&grip, &states) < 0.01, "it's torn at step {number}");
+        }
+        (figure, states, all)
+    };
+    let (mut figure, mut states, alone) = play(false);
+    let (.., with_a_third) = play(true);
+    let differs = alone.iter().zip(&with_a_third).position(|(a, b)| a != b);
+    assert_eq!(differs, None, "the first step at which the two noticed the third");
+
+    let before = gap(&grip, &states);
+    assert!(before > 1e-3, "nothing hangs from it");
+    // The origin moves, and the ground with it.
+    let by = Vec3::new(-64.0, 0.0, 64.0);
+    figure.shift(by).unwrap();
+    let ground = GroundPiece::Plane { normal: Vec3::Y, offset: -0.25 };
+    figure.set_ground([ground].into_iter()).unwrap();
+    let led: Vec<Led> = stands(by).collect();
+    for number in 0..120 {
+        damp(&mut states);
+        figure.step(&step(&led), &mut states).unwrap();
+        let gap = gap(&grip, &states);
+        assert!(gap < 1.1 * before, "{gap} m at step {number} after the shift, {before} m before");
+    }
+}
+
+#[test]
+fn changed_in_every_place_it_moves_as_a_new_one() {
+    let (first, then) = (heap(4, &[0, 1, 3]), heap(3, &[0, 1, 2]));
+    let expected = played(&mut made(WIDE, &then), &then, 200);
+    let mut figure = made(WIDE, &first);
+    for steps in [1, 90, 200] {
+        figure.change(&first.desc(), &first.rest, &everybody(&first)).unwrap();
+        played(&mut figure, &first, steps);
+        figure.set_apart(&[[CHEST, PERSON + CHEST], [HAND, PERSON + HAND]]).unwrap();
+        figure.change(&then.desc(), &then.rest, &everybody(&then)).unwrap();
+        assert!(played(&mut figure, &then, 200) == expected, "after {steps} steps of others");
+    }
+}
+
+/// Everybody in `crowd` as new.
+fn everybody(crowd: &Crowd) -> Vec<Option<PartState>> {
+    crowd.parts.iter().zip(&crowd.states).map(|(part, state)| part.map(|_| *state)).collect()
+}
+
+/// Two with the same body: only the caller can say that the second is somebody else.
+#[test]
+fn the_same_body_with_somebody_new_in_it_starts_where_it_is_put() {
+    let crowd = heap(2, &[0, 1]);
+    let mut figure = made(WIDE, &crowd);
+    let mut states = crowd.states.clone();
+    for _ in 0..90 {
+        figure.step(&step(&[]), &mut states).unwrap();
+    }
+    let first: Vec<_> = states[..PERSON].to_vec();
+    let mut other = heap(2, &[0]);
+    other.sit(1, Vec3::new(5.0, 2.0, 0.0), Quat::IDENTITY, Vec3::ZERO);
+    let new: Vec<_> = (0..2 * PERSON).map(|part| (part >= PERSON).then(|| other.states[part])).collect();
+    figure.change(&other.desc(), &other.rest, &new).unwrap();
+    for state in &mut states {
+        (state.velocity, state.spin) = (Vec3::ZERO, Vec3::ZERO);
+    }
+    figure.step(&adrift(), &mut states).unwrap();
+    for part in 0..PERSON {
+        let off = states[PERSON + part].position.distance(other.states[PERSON + part].position);
+        assert!(off < 1e-4, "part {part} of the new one is {off} m from where it was put");
+        let moved = states[part].position.distance(first[part].position);
+        assert!(moved < 0.02, "part {part} of the one who stayed moved by {moved} m");
+    }
+}
+
+#[test]
+fn the_order_of_coming_and_going_doesnt_show() {
+    let all = heap(3, &[0, 1, 2]);
+    let mut at_once = made(WIDE, &all);
+    let expected = played(&mut at_once, &all, 200);
+    for order in [[2, 1, 0], [1, 0, 2]] {
+        let mut seated = vec![order[0]];
+        let mut figure = made(WIDE, &heap(3, &seated));
+        for seat in [order[1], order[2], order[0]] {
+            // The first goes for a while too, and comes last.
+            seated.retain(|&other| other != seat);
+            let without = heap(3, &seated);
+            figure.change(&without.desc(), &without.rest, &vec![None; 3 * PERSON]).unwrap();
+            played(&mut figure, &without, 20);
+            seated.push(seat);
+            let with = heap(3, &seated);
+            let new = everybody(&with).into_iter().enumerate();
+            let new: Vec<_> = new.map(|(part, state)| state.filter(|_| part / PERSON == seat)).collect();
+            figure.change(&with.desc(), &with.rest, &new).unwrap();
+            played(&mut figure, &with, 30);
+        }
+        figure.start(&all.desc(), &all.states).unwrap();
+        assert!(played(&mut figure, &all, 200) == expected, "{order:?}");
+    }
+}
+
+/// Two that were let through each other aren't thrown apart when that ends. They meet once they're clear, and two that only
+/// lie against each other are clear at once.
+#[test]
+fn a_pair_that_may_meet_again_waits_until_its_clear() {
+    let made = |crowd: &Crowd| {
+        let mut figure = Figure::with_room(WIDE, &crowd.desc(), &crowd.rest).unwrap();
+        figure.start(&crowd.desc(), &crowd.states).unwrap();
+        figure
+    };
+    // Whether the first was pushed in a step: two that overlap are moved apart and gain no speed.
+    let pushed = |figure: &mut Figure, states: &mut [PartState]| {
+        states[0].velocity = Vec3::ZERO;
+        let before = states[0].position;
+        figure.step(&adrift(), states).unwrap();
+        states[0].position.distance(before) > 1e-4
+    };
+    let deep = boxes(0.15, 0.0);
+    assert!(pushed(&mut made(&deep), &mut deep.states.clone()), "two 5 cm deep, which nothing keeps apart");
+
+    let mut held = boxes(0.15, 0.0);
+    held.joints = vec![Some(Joint {
+        parent: 0,
+        child: 1,
+        anchor: [Vec3::X * 0.075, Vec3::X * -0.075],
+        axis: [Vec3::X; 2],
+        reference: [Vec3::Y; 2],
+        limit: JointLimit::Ball { swing: [-1.0, 1.0, -1.0, 1.0], twist: [-1.0, 1.0] },
+    })];
+    let mut loose = boxes(0.15, 0.0);
+    loose.joints = vec![None];
+    for by_a_joint in [false, true] {
+        let mut figure = made(if by_a_joint { &held } else { &deep });
+        let mut states = deep.states.clone();
+        if !by_a_joint {
+            figure.set_apart(&[[1, 0]]).unwrap();
+        }
+        assert!(!pushed(&mut figure, &mut states));
+        if by_a_joint {
+            figure.change(&loose.desc(), &loose.rest, &[None; 2]).unwrap();
+        } else {
+            figure.set_apart(&[]).unwrap();
+        }
+        for _ in 0..30 {
+            assert!(!pushed(&mut figure, &mut states), "thrown apart, by a joint: {by_a_joint}");
+        }
+        // Out, and in again.
+        states[1].velocity = Vec3::X;
+        for _ in 0..12 {
+            assert!(!pushed(&mut figure, &mut states));
+        }
+        states[1].velocity = Vec3::NEG_X;
+        assert!((0..24).any(|_| pushed(&mut figure, &mut states)), "they no longer meet");
+    }
+
+    let against = boxes(0.196, 1.0);
+    let mut figure = made(&against);
+    figure.set_apart(&[[0, 1]]).unwrap();
+    let mut states = against.states.clone();
+    states[1].velocity = Vec3::ZERO;
+    assert!(!pushed(&mut figure, &mut states));
+    figure.set_apart(&[]).unwrap();
+    states[1].velocity = Vec3::NEG_X;
+    assert!(pushed(&mut figure, &mut states), "4 mm deep, which the solver leaves be, isn't clear");
+}
+
+/// A group whose ground is handed over anew each tick, though it's the same, forgets nothing.
+#[test]
+fn the_same_ground_again_is_no_new_ground() {
+    let crowd = heap(2, &[0, 1]);
+    let expected = played(&mut made(WIDE, &crowd), &crowd, 240);
+    let mut figure = made(WIDE, &crowd);
+    let mut states = crowd.states.clone();
+    for expected in &expected {
+        figure.set_ground([FLOOR].into_iter()).unwrap();
+        figure.step(&step(&[]), &mut states).unwrap();
+        assert!(states == *expected);
+    }
+}
+
+#[test]
+fn a_change_that_makes_no_sense_changes_nothing() {
+    let crowd = heap(2, &[0, 1]);
+    let expected = played(&mut made(WIDE, &crowd), &crowd, 60);
+    let mut figure = made(WIDE, &crowd);
+    let mut states = crowd.states.clone();
+    let nobody = vec![None; 2 * PERSON];
+    for expected in &expected {
+        let mut refused = |crowd: &Crowd, new: &[Option<PartState>], why: &str| {
+            let done = figure.change(&crowd.desc(), &crowd.rest, new);
+            assert_eq!(done, Err(FigureError::Invalid), "{why}");
+        };
+        let mut other = heap(2, &[0, 1]);
+        other.parts[HAND].as_mut().unwrap().mass *= 2.0;
+        refused(&other, &nobody, "another part that nobody calls new");
+        let mut other = heap(2, &[0, 1]);
+        other.parts[HAND] = None;
+        refused(&other, &nobody, "a joint to an empty place");
+        refused(&heap(3, &[0, 1, 2]), &vec![None; 3 * PERSON], "a part that nobody calls new");
+        let mut new = nobody.clone();
+        new[PERSON] = Some(PartState::default());
+        refused(&heap(2, &[0]), &new, "somebody new in an empty place");
+        new[PERSON] = Some(PartState { position: Vec3::NAN, ..PartState::default() });
+        refused(&crowd, &new, "nowhere");
+        refused(&crowd, &nobody[1..], "a place too few");
+        for apart in [[HAND, HAND], [HAND, 2 * PERSON], [usize::MAX, HAND]] {
+            assert_eq!(figure.set_apart(&[[PELVIS, HAND], apart]), Err(FigureError::Invalid), "{apart:?}");
+        }
+        for by in [Vec3::NAN, Vec3::X * 9.9999e3, Vec3::Y * f32::INFINITY] {
+            assert_eq!(figure.shift(by), Err(FigureError::Invalid), "{by}");
+        }
+        figure.step(&step(&[]), &mut states).unwrap();
+        assert!(states == *expected);
+    }
 }

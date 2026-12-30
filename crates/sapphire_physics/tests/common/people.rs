@@ -11,10 +11,6 @@ use sapphire_physics::dynamics::{
 pub const PERSON: usize = 18;
 /// The joints within one.
 pub const JOINTS: usize = PERSON - 1;
-pub const PELVIS: usize = 0;
-pub const CHEST: usize = 3;
-pub const HAND: usize = 8;
-pub const FOOT: usize = 14;
 pub const FLOOR: GroundPiece = GroundPiece::Plane { normal: Vec3::Y, offset: 0.0 };
 
 /// A part's middle in someone who stands at the origin, its shape and its mass.
@@ -136,11 +132,6 @@ impl Crowd {
                 },
             });
         }
-    }
-
-    pub fn leave(&mut self, seat: usize) {
-        self.parts[seat * PERSON..][..PERSON].fill(None);
-        self.joints[seat * JOINTS..][..JOINTS].fill(None);
     }
 
     pub fn desc(&self) -> FigureDesc<'_> {

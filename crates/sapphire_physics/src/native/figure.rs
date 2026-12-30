@@ -33,6 +33,10 @@ struct Given {
     joints: Vec<sys::Joint>,
     states: Vec<sys::PartState>,
     led: Vec<sys::Led>,
+    /// Who comes in a change, one for each place.
+    new: Vec<sys::PartState>,
+    /// Who doesn't meet whom, [`sys::PART_WORDS`] words for each place.
+    apart: Vec<u32>,
 }
 
 impl Drop for NativeFigure {
@@ -109,6 +113,8 @@ impl Given {
             joints: Vec::with_capacity(room.joints),
             states: Vec::with_capacity(room.parts),
             led: Vec::with_capacity(room.parts),
+            new: Vec::with_capacity(room.parts),
+            apart: Vec::with_capacity(room.parts * sys::PART_WORDS),
         }
     }
 
@@ -226,6 +232,49 @@ impl NativeFigure {
         checked(unsafe { sys::sj_figure_start(self.world, &figure, self.given.states.as_ptr()) })?;
         self.joints.copy_from_slice(desc.joints);
         Ok(())
+    }
+
+    pub(crate) fn change(
+        &mut self,
+        desc: &FigureDesc<'_>,
+        rest: &[PartState],
+        new: &[Option<PartState>],
+    ) -> Result<(), FigureError> {
+        if new.len() != desc.parts.len() {
+            return Err(FigureError::Invalid);
+        }
+        let figure = self.given.figure(desc, rest)?;
+        self.given.new.clear();
+        self.given.new.extend(new.iter().map(|new| new.as_ref().map(state).unwrap_or_default()));
+        let mut is_new = PartSet::default();
+        new.iter().enumerate().filter(|(_, new)| new.is_some()).for_each(|(part, _)| is_new.insert(part));
+        let (rest, states) = (self.given.states.as_ptr(), self.given.new.as_ptr());
+        // SAFETY: `figure` points to as many parts and joints as it says, and there are two states for each part and a bit for
+        // each there can be.
+        checked(unsafe { sys::sj_figure_change(self.world, &figure, rest, states, is_new.0.as_ptr()) })?;
+        self.places = desc.parts.len();
+        self.joints.clear();
+        self.joints.extend_from_slice(desc.joints);
+        Ok(())
+    }
+
+    pub(crate) fn shift(&mut self, by: Vec3) -> Result<(), FigureError> {
+        // SAFETY: three values, valid for the call.
+        checked(unsafe { sys::sj_figure_shift(self.world, by.to_array().as_ptr()) })
+    }
+
+    pub(crate) fn set_apart(&mut self, pairs: &[[usize; 2]]) -> Result<(), FigureError> {
+        let Given { apart, .. } = &mut self.given;
+        apart.clear();
+        apart.resize(self.places * sys::PART_WORDS, 0);
+        for &[a, b] in pairs {
+            if a.max(b) >= self.places {
+                return Err(FigureError::Invalid);
+            }
+            apart[a * sys::PART_WORDS + b / 32] |= 1 << (b % 32);
+        }
+        // SAFETY: as many words for each of the figure's places as it takes.
+        checked(unsafe { sys::sj_figure_apart(self.world, apart.as_ptr()) })
     }
 
     pub(crate) fn set_joints(&mut self, joints: &[Option<Joint>]) -> Result<u32, FigureError> {

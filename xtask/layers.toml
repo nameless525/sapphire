@@ -311,6 +311,7 @@ edges = [
 # may be in their dependency trees through normal dependencies, so a replay builds quickly and runs
 # with no window and no GPU. Each also has a clippy.toml banning what breaks determinism: the same
 # file in every one, holding every workspace ban too, since a crate's file replaces the workspace's.
+# A crate that isn't listed and keeps the same bans, as sapphire_contact_solver does, is held to that file too.
 #
 # `wgpu-types` isn't listed: bevy_reflect's `std` feature names it as a weak optional dependency
 # (`wgpu-types?/std`), and `cargo metadata`'s graph keeps those though nothing builds it. `cargo tree

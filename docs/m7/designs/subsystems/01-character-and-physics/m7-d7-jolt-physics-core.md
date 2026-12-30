@@ -221,7 +221,7 @@ Carry the world-instance token and run epoch beside every 64-bit `BodyHandle(slo
 - **Putting a running world back** takes more than the checksum has: the impulses the solver's contacts held, how long each prop has been still, and the velocity each character was given for the next step. Co-op's package has to add those.
 
 <a id="props-in-a-zone"></a>
-**As built, props in a zone's document (`D3b` part C, its first step: `sapphire_zone::props`, and `props::table` in `sapphire_simulation`).** Zone document 3 and `Zone` 34. What draws and sounds them, and `Ground`, are the next steps.
+**As built, props in a zone's document (`D3b` part C, its first step: `sapphire_zone::props`, and `props::table` in `sapphire_simulation`).** Zone document 3 and `Zone` 34. What's drawn, stood on and heard of them is below.
 
 - **A kind is a document of its own** (`content/props/*.prop.ron`) that a zone's props name by path. The cook writes each out flat: what the solver needs in the simulation half, with a section of its digest only in a zone that has some, and the mesh and surface in the other half. An edited kind cooks its zones again.
 - **The cook refuses** a prop a centimetre inside the scenery or another, one with nothing under it within a metre, and a shape more than 3 cm off its mesh on any side, or a tenth of that side's distance from the middle where that's less. A shape a solver wouldn't take, two with one name and more than 128 are refused by the document and by the cooked bytes alike.
@@ -229,6 +229,15 @@ Carry the world-instance token and run epoch beside every 64-bit `BodyHandle(slo
 - **The room is made with a world's first prop.** So a zone without any has no solver. A prop that's refused leaves none behind either.
 - **A trip** leaves them where they were, on the shelf. **A fight that starts over** puts every zone's back where its document has it, with the IDs they had. **A save** has none of them: they start as authored.
 - **No standing barrel:** the solver has boxes, spheres and capsules, and a capsule can't stand. A cylinder is worth adding with breaking.
+
+**As built, props on the stage (`D3b` part C, its last step: `props::impacts` in `sapphire_simulation`, `sapphire_ground`, and a `props` module in `sapphire_stage` and in `sapphire_cues`).**
+
+- **One place says where a prop is drawn:** the scene's `Ground`. The fight blends each of the simulation's props once a frame and puts it there. Its mesh, feet, falls, the camera, footsteps and cover read it from there. The mesh is an instance that the streamer places, and one at rest sends nothing.
+- **One mask says what a foot stands on** (`UNDERFOOT` in `sapphire_colliders`), in the simulation and out of it.
+- **A knock and a landing are cues** (`CueFrom::Prop`, in the checksum). How hard comes from the change of velocity over the solver's step, beyond gravity, so no contact is read and their order can't show. A landing is told of from 1 m/s. The solver's upward bound can't look like one.
+- **What's worth a sound is `sapphire_cues`' choice:** one prop once in 0.15 s, all of them four times in 0.1 s, the two loudest that slide or roll.
+- **A prop has one part, and the ground 128 slots** (`GROUND_SLOTS`), one for each prop of a world. What breaks, or is carried in from elsewhere, raises that, with the masks' width and a limit in the cook.
+- **Not yet:** the editor's zone view, a wicker sound, and recordings for the two loops.
 
 - **M6 Physics Migration Seams (found at line 51 `c1877312`, unchanged at line 77 `08a724504`; required for `G1` 52-replay and live-stage parity):**
   1. **`Group::Ice` & `floor_below` / `ground_over` water rays:** Map `Group::Ice` (bit 6, `crates/sapphire_colliders/src/groups.rs:21-87`) into `BP_NON_MOVING` and expose `jph_floor_below`, `jph_ground_over`, and `jph_cast_ray_tallied` in §3.1 preserving M6 `Exits::{Plain, Ground, Pass}`, `Flush::{Enters, Leaves}` (`max(1e-4, 4 * f32::EPSILON * max_coord)`), `FeatureId::Face(1)` backface detection (`EBackFaceMode::CollideWithBackFaces` + normal sign), `f32::MIN_POSITIVE` tie-rank bias in `Exits::Ground`, and `Group::Ice` exclusion (`QueryFilter::exclude_colliders`).

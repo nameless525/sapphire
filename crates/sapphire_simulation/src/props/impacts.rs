@@ -4,6 +4,8 @@
 //! so where it's faster or slower after the solver's step than it would be with only its weight, that's what touching
 //! something gave it, and times its mass that's the impulse. No contact is read, so in what order they were found, or by
 //! how many threads, can't show.
+//! The solver's hold on how fast a pushed pile goes up is in that change as well. It only takes back what the same step
+//! gave, so a landing can come out softer for it, and none is made up.
 //!
 //! **What it touched** is asked of the scenery, the other props and the characters, for the strongest alone:
 //! [`MOST`] a step land. The rest are lost, since no one hears nine crates at once. Two props that meet are one landing.

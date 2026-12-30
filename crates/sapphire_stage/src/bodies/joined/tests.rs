@@ -13,7 +13,7 @@ use sapphire_assets::clip::DEFAULT_RATE;
 use sapphire_assets::mesh::SkinBind;
 use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 use sapphire_body::{AnchorId, Body, Joints, Physique, ProxyId, SegmentId};
-use sapphire_contact::Source;
+use sapphire_contact::{GroupKey, Source};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, solve,
 };
@@ -250,12 +250,13 @@ impl Stage {
     }
 
     /// Joins two and has them shake hands.
-    fn shake(&mut self, a: usize, b: usize) {
+    fn shake(&mut self, a: usize, b: usize) -> GroupKey {
         let group = self.scene.groups_mut().expect("no frame has them").create_group().expect("room");
         let members = [a, b]
             .map(|who| self.scene.join(group, self.people[who].entity, &self.body).expect("they may join"));
         let groups = self.scene.groups_mut().expect("no frame has them");
         groups.want(group, Source::Authored, &[handshake(members)]).expect("a list that can be had");
+        group
     }
 
     /// One frame, `span` ticks after the last.
@@ -426,7 +427,7 @@ fn groups_in_jobs_draw_the_same() {
         let mut stage = Stage::pairs(SWAYS, 4);
         stage.scene.set_anim_jobs(jobs);
         stage.frame(1.0);
-        (0..4).for_each(|pair| stage.shake(2 * pair, 2 * pair + 1));
+        (0..4).for_each(|pair| _ = stage.shake(2 * pair, 2 * pair + 1));
         stage
     });
     for _ in 0..60 {
@@ -529,6 +530,65 @@ fn the_hair_of_whoever_is_moved_along_hangs_as_it_did() {
         assert!(frame % 60 != 0 || off < 0.001, "{off} m lower after {frame} ticks");
     }
     assert!(sways > 0.002, "nothing moved it");
+}
+
+/// The one who reaches or the one who is held is drawn at 0.8, as some fighters are: their hands meet where they're drawn,
+/// and the feet stay.
+#[test]
+fn whoever_is_drawn_smaller_holds_and_is_held_as_well() {
+    for small in [0, 1] {
+        let mut stage = Stage::pairs(SWAYS, 1);
+        stage.people[small].root *= Mat4::from_scale(Vec3::splat(0.8));
+        stage.people[1].root.w_axis.x = 0.1;
+        stage.people[1].root *= Mat4::from_rotation_y(0.2);
+        stage.frames(3, 1.0);
+        let foot = |stage: &Stage| {
+            let foot = stage.people[small].root * stage.joint(small, SegmentId::LeftFoot.index());
+            foot.w_axis.truncate()
+        };
+        let stood = foot(&stage);
+        assert!(stage.hands(0, 1) > 0.1, "they never had to reach");
+        let group = stage.shake(0, 1);
+        stage.frames(40, 1.0);
+        for _ in 0..60 {
+            stage.frame(1.0);
+            let apart = stage.hands(0, 1);
+            assert!(apart < 0.005, "{apart} m between the hands drawn, person {small} the smaller");
+            let slid = foot(&stage).distance(stood);
+            assert!(slid < 0.005, "slid by {slid} m, person {small} the smaller");
+        }
+        // Out and in again, they have the same body, and what's left of the last hold, so they don't jump. The other one
+        // does, at any size: a group drops somebody's ghost as they come back, and with it the hand that still lets go.
+        let entity = stage.people[small].entity;
+        let who = stage.scene.who(entity).expect("in a group");
+        stage.scene.groups_mut().expect("there").tear(who, Torn::Forced);
+        let jump = stage.farthest(&[0, 1], 3);
+        assert!(!stage.is_in(small));
+        stage.scene.join(group, entity, &stage.body).expect("room for one");
+        let jump = jump.max(stage.farthest(&[small], 20));
+        assert!(jump < JUMP, "{jump} m in a tick");
+    }
+}
+
+/// Nobody grows in the middle of a hold: whoever is drawn at another size than when they came is out, and may come again
+/// as they are.
+#[test]
+fn whoever_grows_is_out() {
+    for root in [Mat4::from_scale(Vec3::splat(1.1)), Mat4::from_scale(Vec3::new(1.0, 1.1, 1.0))] {
+        let mut stage = Stage::shaking(SWAYS);
+        stage.people[0].root *= root;
+        stage.frame(1.0);
+        assert_eq!(stage.left(), Some(Some(Torn::Forced)));
+        assert!(!stage.is_in(0) && stage.is_in(1));
+        stage.frames(40, 1.0);
+        let group = stage.scene.groups_mut().expect("there").create_group().expect("room");
+        let came = stage.scene.join(group, stage.people[0].entity, &stage.body);
+        if root.x_axis.x == root.y_axis.y {
+            assert!(came.is_ok(), "{came:?}");
+        } else {
+            assert_eq!(came, Err(JoinError::NoSize));
+        }
+    }
 }
 
 /// Whoever is pulled leans over on the feet they stand on, and doesn't slide.

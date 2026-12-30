@@ -38,6 +38,7 @@ use super::finish::FinishWork;
 use super::graph::GraphDriver;
 use super::list::{List, Listed, line_of, line_of_mut};
 use crate::anim_levels::AnimPace;
+use crate::extract::RenderTransform;
 use crate::scene::Figure;
 
 mod member;
@@ -67,6 +68,9 @@ pub enum JoinError {
     Solved,
     #[error("that body is another skeleton's")]
     OtherBody,
+    /// Their root stretches or shears them, or is no root.
+    #[error("they're drawn at no one size")]
+    NoSize,
     /// Between a frame's list and its finish.
     #[error("a frame is being posed")]
     Midway,
@@ -157,7 +161,8 @@ impl Joins {
         self.groups.restart(self.run);
     }
 
-    /// Takes `entity` into `group`, with its mesh's `body`.
+    /// Takes `entity` into `group`, with its mesh's `body`, at the size they're drawn. Whoever grows or shrinks from
+    /// then on is out.
     pub(crate) fn join(
         &mut self,
         world: &mut World,
@@ -165,6 +170,7 @@ impl Joins {
         entity: Entity,
         body: &Arc<Body>,
     ) -> Result<MemberKey, JoinError> {
+        let placed = world.get::<RenderTransform>(entity).map_or(Mat4::IDENTITY, |transform| transform.0);
         let mut driver = world.get_mut::<GraphDriver>(entity).ok_or(JoinError::NoGraph)?;
         if !driver.may_join() {
             return Err(JoinError::Solved);
@@ -177,8 +183,9 @@ impl Joins {
         let rig = body.rig().to_bytes();
         let rig = rig.as_chunks::<4>().0.iter().fold(0, |all, &part| all ^ u32::from_le_bytes(part));
         let who = Who { number: entity.to_bits(), body: rig };
-        let key = self.groups.add_member(group, who, body)?;
-        driver.make_member(who, body);
+        let sized = driver.body_as_drawn(body, &placed).ok_or(JoinError::NoSize)?;
+        let key = self.groups.add_member(group, who, &sized)?;
+        driver.make_member(who, body, &sized);
         Ok(key)
     }
 
@@ -204,7 +211,7 @@ impl Joins {
         for seat in &self.seats {
             // Before the poses, as a fall starts from the pose drawn and so needs what they keep.
             let why = match list.of(seat.entity) {
-                Some(listed) if is_here(world, seat) => listed.falls.then_some(Torn::Fell),
+                Some(listed) if is_here(world, seat) => why_not(world, listed),
                 _ => Some(Torn::Gone),
             };
             if let Some(why) = why {
@@ -310,9 +317,10 @@ impl GroupJob<'_, '_> {
         for part in &mut *self.parts {
             // Everybody every frame, also whoever has nothing new: they still go where their root goes.
             if let Some(key) = part.seat.key
+                && let Some(place) = part.driver.membership.placed(&part.root)
                 && let Some((clip, span)) = part.driver.membership.tell(part.ticks)
             {
-                self.group.pose(key, member::frame_of(&part.root), clip, span);
+                self.group.pose(key, place, clip, span);
             }
         }
         self.group.solve(self.work);
@@ -328,6 +336,16 @@ impl GroupJob<'_, '_> {
             part.did = part.driver.finish_member(&mut part.drawn, place, ground);
         }
     }
+}
+
+/// Why whoever's there can't stay as they're `listed`: they fall, or are drawn at another size than when they came. Their
+/// body is of that size, and no hold is solved for one that grows.
+fn why_not(world: &World, listed: &Listed) -> Option<Torn> {
+    let is_as_large = || {
+        let driver = world.get::<GraphDriver>(listed.entity);
+        driver.is_some_and(|driver| driver.membership.placed(&listed.root).is_some())
+    };
+    if listed.falls { Some(Torn::Fell) } else { (!is_as_large()).then_some(Torn::Forced) }
 }
 
 /// Whether whoever has `seat` is still who took it: neither gone nor with another mesh or one that's just landing.

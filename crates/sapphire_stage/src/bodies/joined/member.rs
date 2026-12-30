@@ -5,8 +5,7 @@ use std::sync::Arc;
 use sapphire_anim::sole_stands;
 use sapphire_body::{AnchorId, Body, Frame, SegmentId};
 use sapphire_interaction::{Kept, Torn, Who};
-use sapphire_math::det::quat_from_mat3;
-use sapphire_math::{Mat3, Mat4, Vec3};
+use sapphire_math::{Mat4, Vec3};
 
 use crate::bodies::drawn::Drawn;
 use crate::bodies::finish::{FinishInput, FinishWork, PoseChange, finish};
@@ -35,6 +34,8 @@ impl Clone for Membership {
 #[derive(Debug)]
 struct Member {
     who: Who,
+    /// Their mesh's body as it was made, and the same at the size they're drawn. All that's below is at that size.
+    made: Arc<Body>,
     body: Arc<Body>,
     /// Whether a group has them this frame. So [`Joins`](super::Joins) says as a frame settles, and nobody else.
     is_in: bool,
@@ -63,11 +64,6 @@ fn subticks(ticks: f64) -> u64 {
     (ticks * SUBTICKS) as u64
 }
 
-/// A character's root as a frame. It has no scale: a clip of another size is the skeleton's to fit.
-pub(super) fn frame_of(root: &Mat4) -> Frame {
-    Frame { translation: root.w_axis.truncate(), rotation: quat_from_mat3(&Mat3::from_mat4(*root)) }
-}
-
 impl Membership {
     fn member(&mut self) -> Option<&mut Member> {
         self.0.as_deref_mut()
@@ -75,6 +71,11 @@ impl Membership {
 
     pub(in crate::bodies) fn who(&self) -> Option<Who> {
         Some(self.0.as_ref()?.who)
+    }
+
+    /// Where a member stands by their `root`: None if that draws them at another size than their body's.
+    pub(super) fn placed(&self, root: &Mat4) -> Option<Frame> {
+        self.0.as_ref()?.body.placed(root)
     }
 
     /// The graph starts somewhere else than where it was: nothing is left of how they were drawn there.
@@ -109,9 +110,20 @@ impl Membership {
 }
 
 impl GraphDriver {
-    /// Makes this character ready to be in a group with its mesh's `body`. The group's first frame has the pose drawn
-    /// last, if the graph has nothing newer by then.
-    pub(super) fn make_member(&mut self, who: Who, body: &Arc<Body>) {
+    /// The body `made` for this character's mesh at the size they're drawn: by the last frame that posed them, or by
+    /// `placed` before there was one. None if that's no one size. Allocates for whoever isn't drawn as they were made,
+    /// the first time.
+    pub(super) fn body_as_drawn(&self, made: &Arc<Body>, placed: &Mat4) -> Option<Arc<Body>> {
+        let (_, size) = Frame::and_size(self.posed.as_ref().map_or(placed, |posed| &posed.root))?;
+        let fits = |body: &&Arc<Body>| body.placed(&Mat4::from_scale(Vec3::splat(size))).is_some();
+        let had = self.membership.0.as_ref().filter(|member| Arc::ptr_eq(&member.made, made));
+        let there = had.map(|member| &member.body).into_iter().chain([made]).find(fits);
+        there.cloned().or_else(|| made.at_size(size).map(Arc::new))
+    }
+
+    /// Makes this character ready to be in a group with `body`, which is the one `made` for their mesh at their size.
+    /// The group's first frame has the pose drawn last, if the graph has nothing newer by then.
+    pub(super) fn make_member(&mut self, who: Who, made: &Arc<Body>, body: &Arc<Body>) {
         if let Some(member) = self.membership.member().filter(|member| Arc::ptr_eq(&member.body, body)) {
             // It may still have something of an earlier group. Its clock begins anew.
             (member.who, member.posed_at, member.is_new, member.has_jumped) = (who, None, true, false);
@@ -132,6 +144,7 @@ impl GraphDriver {
         let stands = self.stands(body, &own, &place);
         self.membership.0 = Some(Box::new(Member {
             who,
+            made: Arc::clone(made),
             body: Arc::clone(body),
             is_in: false,
             kept: None,
@@ -213,6 +226,7 @@ impl GraphDriver {
         if !self.grounded {
             return [0.0; 4];
         }
+        let Some(place) = body.placed(place) else { return [0.0; 4] };
         let model = Body::in_model(segments);
         let feet = self.ik.as_ref().and_then(|ik| ik.feet());
         std::array::from_fn(|sole| {
@@ -224,7 +238,7 @@ impl GraphDriver {
             let at_rest = body.rest()[segment].point(point).y;
             let at = model[segment].point(point) - Vec3::Y * at_rest;
             match feet {
-                Some(feet) => feet.stands(sole / 2, place.transform_point3(at), at.y),
+                Some(feet) => feet.stands(sole / 2, place.point(at), at.y),
                 None => sole_stands(at.y),
             }
         })

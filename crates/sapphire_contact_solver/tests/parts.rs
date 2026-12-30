@@ -45,6 +45,63 @@ fn nobody_disturbs_whom_they_have_nothing_to_do_with() {
     }
 }
 
+/// `scene` with so many more, who only stand there, a way off from everybody, and come without a start.
+fn beside(scene: &Scene, others: usize) -> Scene {
+    let mut scene = scene.clone();
+    for _ in 0..others {
+        let seat = scene.targets.len();
+        scene.targets.push(moved(&standing(1.0), 5.0 + seat as f32, 0.0, 0.0));
+        scene.free.push(Free::ALL);
+        scene.starts.resize(seat + 1, None);
+        scene.plant(seat, [0.0; 2]);
+    }
+    scene
+}
+
+/// Whoever goes on keeps the stiffness that they had, though somebody comes who has none, and though what their first step
+/// takes through each other has it taken back.
+#[test]
+fn somebody_new_disturbs_nobody_who_goes_on() {
+    let mut bench = Bench::new();
+    // Four fill the room's rows when so much crosses at once, and then somebody new takes some of them.
+    let mut scene = huddle(3, 0.5, 0.3);
+    bench.tick(&mut scene, 8);
+    for tick in (0..60).step_by(5) {
+        // Clips that go so far in one tick make for a long step, and many of these are taken back.
+        let now = playing(&scene, tick);
+        bench.solve(&now, 1);
+        let wanted = bench.poses(&now);
+        bench.solve(&beside(&now, 1), 1);
+        for (member, wanted) in wanted.iter().enumerate() {
+            let moved = apart(wanted, &bench.pose(member));
+            assert!(moved < 5e-5, "{moved} m for {member} at tick {tick}");
+        }
+    }
+}
+
+/// Somebody who has arrived is there, whatever rounding makes of their next steps: the others' solve ends when they do.
+#[test]
+fn who_only_stands_there_keeps_no_solve_going() {
+    let steps = |scene: &Scene| {
+        let mut bench = Bench::new();
+        let mut now = scene.clone();
+        let mut took = 0;
+        for tick in 0..60 {
+            now = Scene { starts: now.starts, ..playing(scene, tick) };
+            took += u32::from(bench.tick(&mut now, 30).iterations);
+        }
+        took
+    };
+    for (name, scene) in [("two back to back", leaning()), ("a hand on a shin", hand_on_a_shin())] {
+        let [alone, beside] = [0, 4].map(|others| steps(&beside(&scene, others)));
+        assert!(
+            beside * 10 < alone * 11,
+            "{name}: {beside} steps beside four who stand there, and {alone} alone"
+        );
+    }
+}
+
+/// For parts, that is. Within one it can: see "Determinism" on the crate's page.
 #[test]
 fn who_sits_where_makes_no_difference() {
     let mut bench = Bench::new();

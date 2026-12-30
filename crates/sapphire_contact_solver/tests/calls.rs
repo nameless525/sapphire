@@ -3,7 +3,7 @@
 
 #![expect(clippy::print_stderr, reason = "how many blows are put right is the figure owed")]
 
-use sapphire_body::SegmentId;
+use sapphire_body::{Body, SegmentId};
 use sapphire_contact::{ContactFlags, ContactKind, ContactLoad};
 use sapphire_contact_solver::{
     Free, Goal, Member, Obstacle, Place, Problem, Report, Room, Scratch, Site, Solid, Solution, Start, solve,
@@ -37,16 +37,39 @@ fn at_a_ledge(top: f32, front: f32) -> Scene {
     scene
 }
 
+/// How far a hand's wrist is from where its hold has it, by the turn that the hold asks for and not by the one the hand has.
+fn wrist_off(bench: &Bench, scene: &Scene, hand: usize) -> f32 {
+    let [Site::On { member, segment, place: palm }, Site::At(there)] = scene.goals[hand].ends else {
+        unreachable!("a hand's hold")
+    };
+    let own = [palm.normal, palm.tangent, palm.normal.cross(palm.tangent)];
+    let asked = [-there.normal, there.tangent, (-there.normal).cross(there.tangent)];
+    let from_wrist: Vec3 = own.iter().zip(asked).map(|(own, asked)| asked * own.dot(palm.point)).sum();
+    let hand = Body::in_model(&bench.pose(usize::from(member)))[segment.index()];
+    hand.translation.distance(there.point - from_wrist)
+}
+
 /// AK13: one member, two grips on what doesn't move by itself, a start of their own, and as many iterations as it takes when
-/// they grab. Its aim is 2 mm at the palms.
+/// they grab. Its aim is 2 mm at the palm, and 2 mm at the wrist as the hold asks for it.
+///
+/// No wrist lays a palm flat on what's far over its shoulder. There the palm is still at its place, but the hand is turned
+/// off, by 13 to 22° at 1.8 m and 27 to 29° at 2.0, and the wrist is 18 to 40 mm off. `Met::turn_left` says so. So a hold
+/// up there has to ask for a turn that a hand can have.
 #[test]
 fn one_alone_holds_a_ledge_that_moves() {
-    for (top, front) in [(1.3, 0.25), (1.6, 0.35), (1.8, 0.3), (2.0, 0.35)] {
+    for (top, front, lies_flat) in
+        [(1.3, 0.25, true), (1.6, 0.35, true), (1.8, 0.3, false), (2.0, 0.35, false)]
+    {
+        let wrists =
+            |bench: &Bench, scene: &Scene| wrist_off(bench, scene, 0).max(wrist_off(bench, scene, 1));
         let mut bench = Bench::with(Room::FOUR);
         let mut scene = at_a_ledge(top, front);
         let report = bench.tick(&mut scene, 200);
         assert!(report.settled && report.iterations < 30, "a ledge at {top} m: {report:?}");
         assert!(bench.widest(&scene) < 2e-3, "a ledge at {top} m: {} m open", bench.widest(&scene));
+        assert_eq!(wrists(&bench, &scene) < 2e-3, lies_flat, "a ledge at {top} m");
+        let turned_off = bench.out.goal(0).turn_left.max(bench.out.goal(1).turn_left);
+        assert_eq!(turned_off < 0.01, lies_flat, "a ledge at {top} m: {turned_off}");
 
         // A lift that goes up and down by 5 cm, up to 5 mm a tick, while the clip plays on.
         let still = scene.clone();
@@ -62,6 +85,8 @@ fn one_alone_holds_a_ledge_that_moves() {
             assert!(!report.gave_up && !report.crossing, "tick {tick}: {report:?}");
             let open = bench.widest(&now);
             assert!(open < 2e-3, "a ledge at {top} m: {open} m open at tick {tick}");
+            let off = wrists(&bench, &now);
+            assert!(!lies_flat || off < 2e-3, "a ledge at {top} m: a wrist is {off} m off at tick {tick}");
             scene = now;
         }
 

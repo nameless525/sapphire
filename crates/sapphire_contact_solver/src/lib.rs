@@ -112,6 +112,10 @@
 //! An answer depends on the problem alone: not on what the scratch solved before, on the order of the goals or the
 //! obstacles, or on the thread. Angles go through `sapphire_math::det`. `[simulation]` in `xtask/layers.toml` forbids it
 //! to the simulation all the same, as poses are what is drawn.
+//!
+//! **The order of the members is part of the problem.** Where two limbs lie across each other, the places that keep them
+//! apart are read along the first one's (`capsule`), so people in a huddle who are seated otherwise can end in another
+//! pose. Keep who comes before whom from tick to tick.
 
 #![forbid(unsafe_code)]
 

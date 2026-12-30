@@ -231,7 +231,8 @@ impl<R: Real> Work<R> {
     fn go(&mut self, mut left_out: usize, ended: &mut Ended, lengths: &mut [R; MEMBERS]) -> Option<bool> {
         self.before.clear();
         self.before.extend(self.figures.iter().map(Figure::pose));
-        let begins = ended.iterations == 0 && (0..self.figures.len()).any(|m| !self.goes_on(m));
+        // Who comes from their clip, a bit each. How stiff what pulls at them makes them is known after this step.
+        let new = if ended.iterations == 0 { !self.going_on } else { 0 };
         self.set_out();
         let mut tries = MOST_CROSSINGS;
         let (parts, taken, own) = loop {
@@ -273,14 +274,16 @@ impl<R: Real> Work<R> {
                 self.matrix.forget();
                 self.wanted.clear();
             }
-            if begins {
-                // Nothing had pulled yet. Now it's known how stiff that makes them, and it's as good as a step more. Parts that
-                // took nothing through anything stay as they are.
-                let parts = Parts::of(&self.rows.list);
-                self.going_on = !parts.with(crossed.members);
-                self.set_out();
-            } else {
+            // Nothing had pulled at whoever is new. Now it's known how stiff that makes them and their part, and it's as good
+            // as a step more. The other parts stay as they are: those that took nothing through anything, and those where all
+            // go on.
+            let parts = Parts::of(&self.rows.list);
+            let again = parts.with(crossed.members) & parts.with(new);
+            if again == 0 {
                 self.want();
+            } else {
+                self.going_on = !again;
+                self.set_out();
             }
         };
         self.pairs.arrive();
@@ -512,10 +515,13 @@ impl<R: Real> Work<R> {
 
 /// Whether a pose has as good as arrived, after a step as long as `went` of which it took `omega`. The way that's left
 /// is what all the next steps come to if each shrinks as this one did from the one `before`. A step that didn't shrink
-/// has no end in sight.
+/// has no end in sight, unless as many of it as a solve can have come to no more than that way: whoever has arrived still
+/// moves by what rounding leaves, and that doesn't shrink.
 fn stands_still<R: Real>(omega: R, went: R, before: R) -> bool {
     // omega went / (1 - went / before) is that way, with this step in it.
-    went < R::of(SETTLED_STEP) && omega * went * before <= R::of(SETTLED_WAY) * (before - went)
+    let way = R::of(SETTLED_WAY);
+    went * R::of(u8::MAX.into()) <= way
+        || went < R::of(SETTLED_STEP) && omega * went * before <= way * (before - went)
 }
 
 /// What's asked must be something the crate can answer: whole numbers of the right things.

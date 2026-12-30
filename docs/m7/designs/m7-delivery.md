@@ -643,9 +643,9 @@ Freeze the contract on one revision before delegating. Integrate after every bra
 
 [Assignment](#job-i4) · [Full requirements](m7-plan.md#pkg-i4) · [Effort](m7-estimates.md#estimate-i4)
 
-- **Lead** · prepare 8–9, implement 9–12.5. Freeze I1 row order, scratch boundaries and transform inputs. Implement coupled Jacobians, ordered Cayley corrections, warm starts and convergence.
+- **Lead** · prepare 8–9, implement 9–12.5. Freeze I1 row order, scratch boundaries and transform inputs. Implement coupled Jacobians, Cayley steps, warm starts and convergence.
 - **A02** · 9–12. Implement cumulative helper and segment motion bounds, swept pair generation, fixed-frame guards and overflow handling on frozen transforms.
-- **Lead** · integrate 12.5–13, verify 13–15.5. Join at each FK refresh. Check scalar G2 parity, cancelling rotations, seed invalidation, pinned diagonals and two stable sweeps. Refuse mandatory pair 257 and stream automatic hard pair 257.
+- **Lead** · integrate 12.5–13, verify 13–15.5. Join at each FK refresh. Check every bit against a number that's never in lanes, cancelling rotations, starts of another body and a settled answer run on. Refuse mandatory pair 257 and stream automatic hard pair 257.
 
 ### <a id="split-d3"></a>D3 · A03
 

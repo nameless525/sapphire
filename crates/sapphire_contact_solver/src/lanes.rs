@@ -12,8 +12,9 @@ use std::time::Instant;
 
 use sapphire_math::det::exp2;
 
-use crate::common::{Bench, Dice, Scene, bits, cases, heap, playing};
+use crate::common::{Bench, Dice, Scene, bits, cases, five_hold_one, heap, playing};
 use crate::factor::dot;
+use crate::problem::Site;
 use crate::real::Real;
 use crate::report::{Report, Room};
 use crate::solve::Work;
@@ -143,17 +144,40 @@ fn all_bits<R: Real>(scene: &Scene, iterations: u8, ticks: usize) -> Vec<Vec<u32
 
 #[test]
 fn a_solve_in_lanes_gives_the_bits_of_one_that_isnt() {
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
     for (name, iterations, scene) in cases() {
         let [lanes, plain] = [all_bits::<f32>, all_bits::<Plain>].map(|solve| solve(&scene, iterations, 10));
         for (tick, (lanes, plain)) in lanes.iter().zip(&plain).enumerate() {
             assert!(lanes == plain, "{name}, solve {tick}");
+            for &bits in lanes {
+                digest = (digest ^ u64::from(bits)).wrapping_mul(0x0100_0000_01b3);
+            }
         }
+    }
+    // Here one processor is held to itself. CI holds three systems' answers to each other (`test-digests` in ci.yml).
+    if let Some(dir) = std::env::var_os("SAPPHIRE_TEST_DIGEST_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("the digests' folder");
+        std::fs::write(dir.join("contact-solver"), format!("{digest:016x}\n")).expect("a digest");
     }
     let mut dice = Dice(3);
     for people in [2, 5, 8] {
         let scene = heap(&mut dice, people, 0.1, 0.2);
         assert!(all_bits::<f32>(&scene, 8, 2) == all_bits::<Plain>(&scene, 8, 2), "{people} in a heap");
     }
+}
+
+/// The most iterations that a group's solve has (`sapphire_interaction`).
+const STEPS: u8 = 8;
+
+/// The first `others` of the [five](five_hold_one), and whom they hold.
+fn so_many_hold_one(others: usize) -> Scene {
+    let mut scene = five_hold_one();
+    scene.targets.truncate(others + 1);
+    scene.free.truncate(others + 1);
+    let is_there = |site: &Site| !matches!(site, Site::On { member, .. } if usize::from(*member) > others);
+    scene.goals.retain(|goal| goal.ends.iter().all(is_there));
+    scene
 }
 
 /// The time of `run` in the quickest of many tries, in nanoseconds: whatever else a machine does only makes it longer.
@@ -173,8 +197,12 @@ fn quickest(tries: usize, mut run: impl FnMut()) -> f64 {
 /// What a solve takes, and whether [`dot`] is still in lanes, which no count can tell. For a quiet machine that is measured
 /// on, alone and optimised: `cargo test -p sapphire_contact_solver --release --lib -- --ignored --nocapture
 /// --test-threads=1 what_it_takes`.
+///
+/// Each case is asked for as a group asks: in the room for its size, with up to [`STEPS`] iterations, and with the answer
+/// taken out. `S9`'s 12 µs a member are for those that hold one, three to six people, on a machine of the lowest desktop
+/// tier. These are the least that a solve takes, with its memory at hand: in a frame it comes once.
 #[test]
-#[ignore = "it's about time, so it's for a quiet machine"]
+#[ignore = "prints what a solve takes by the clock, for a quiet machine"]
 fn what_it_takes_by_the_clock() {
     let mut dice = Dice(1);
     for count in [16, 64, 256] {
@@ -190,14 +218,21 @@ fn what_it_takes_by_the_clock() {
         eprintln!("a dot product of {count}: {lanes:.1} ns, and {plain:.1} one by one");
         assert!(count < 64 || lanes * 2.0 < plain, "of {count} numbers it isn't in lanes any more");
     }
-    for (name, iterations, scene) in cases() {
-        let mut work = Work::<f32>::new(Room::EIGHT);
+    let cases = cases().into_iter().map(|(name, _, scene)| (name.to_owned(), scene));
+    for (name, scene) in
+        cases.chain((2..5).map(|others| (format!("{others} hold one"), so_many_hold_one(others))))
+    {
         let people = scene.targets.len();
+        let mut bench = Bench::with(match people {
+            ..=4 => Room::FOUR,
+            5 | 6 => Room::SIX,
+            _ => Room::EIGHT,
+        });
         let mut solve = |now: &Scene| {
             let took = quickest(50, || {
-                now.problem(iterations, |problem| work.solve(problem)).expect("it's solved");
+                bench.solve(now, STEPS);
             });
-            let starts: Vec<_> = (0..people).map(|member| Some(work.start(member))).collect();
+            let starts: Vec<_> = (0..people).map(|member| Some(bench.scratch.start(member))).collect();
             (took / people as f64 / 1e3, starts)
         };
         let (cold, mut starts) = solve(&scene);

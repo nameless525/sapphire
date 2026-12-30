@@ -494,6 +494,10 @@ fn a_pose_stands_still_when_little_way_is_left() {
     }
     assert!(!stands_still(1.0, 3.0 * short, 100.0), "a long one isn't still, however it shrank");
     assert!(stands_still(1.0, 0.0, 0.0), "nothing moves");
+    // What rounding leaves of somebody who has arrived. It's as long each time.
+    let least = f64::from(SETTLED_WAY) / 255.0;
+    assert!(stands_still(1.0, 0.9 * least, 0.5 * least), "a whole solve of such steps comes to little");
+    assert!(!stands_still(1.0, 1.1 * least, least), "one of longer ones may not");
 }
 
 /// Two or three near each other, in poses that nobody made for it, who hold each other at places drawn by lot, some of

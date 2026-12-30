@@ -53,6 +53,19 @@ pub enum DocumentError {
     Write(#[from] ron::Error),
 }
 
+impl DocumentError {
+    /// The field that the type hasn't, if that's what is wrong: for a reader that knows where an old field went.
+    #[must_use]
+    pub fn unknown_field(&self) -> Option<&str> {
+        match self {
+            Self::Parse(SpannedError { code: ron::Error::NoSuchStructField { found, .. }, .. }) => {
+                Some(found)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The one-based line and column and the trimmed source line for a document parse error.
 pub fn parse_location<'a>(text: &'a str, error: &SpannedError) -> (usize, usize, &'a str) {
     let start = error.span.start;

@@ -643,8 +643,9 @@ impl Group {
         seat.drawn.as_ref()
     }
 
-    /// Whether [`Self::solve`] had something to do in this frame. If so, what's drawn is new **for every member, also for one
-    /// whose clip had nothing new.** If not, it's last frame's for all of them, to the bit.
+    /// Whether [`Self::solve`] had something to do in this frame. If so, what's drawn is new **for every member who has a
+    /// pose, also for one whose clip had nothing new.** Whoever never gave one, or was just lost, has none. If not, it's last
+    /// frame's for all of them, to the bit.
     #[must_use]
     pub fn is_drawn_anew(&self) -> bool {
         self.is_drawn_anew

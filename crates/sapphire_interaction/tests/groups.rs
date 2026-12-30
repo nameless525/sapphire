@@ -8,7 +8,7 @@ use sapphire_contact::{
     Request, Source,
 };
 use sapphire_interaction::{
-    Caps, Group, GroupError, GroupEvent, Groups, Kept, Refusal, Torn, Unfit, What, Who, Why, Work,
+    Caps, Group, GroupError, GroupEvent, GroupSize, Groups, Kept, Refusal, Torn, Unfit, What, Who, Why, Work,
 };
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_angle_between;
@@ -1262,7 +1262,7 @@ fn two_groups_give_the_same_alone_together_and_swapped() {
     let at_once = |groups: &mut [Group], _: &mut Work| {
         std::thread::scope(|scope| {
             for group in groups {
-                scope.spawn(|| group.solve(&mut Work::new(CAPS)));
+                scope.spawn(|| group.solve(&mut Work::new(CAPS.size)));
             }
         });
     };
@@ -1348,19 +1348,19 @@ fn what_no_group_can_hold_is_refused_by_name() {
 #[test]
 fn past_a_cap_nobody_joins_and_nobody_is_dropped() {
     let mut stage = Stage::new(&[(0.0, 0.0, 0.0); 8]);
-    let caps = Caps { groups: 2, members: 3, all_members: 5 };
+    let caps = Caps { groups: 2, size: GroupSize::Four, all_members: 6 };
     stage.groups = Groups::new(1, caps);
-    let (first, _) = stage.together(&[0, 1, 2]);
-    let (second, _) = stage.together(&[3, 4]);
+    let (first, _) = stage.together(&[0, 1, 2, 3]);
+    let (second, _) = stage.together(&[4, 5]);
     let body = stage.body.clone();
     assert_eq!(stage.groups.create_group(), Err(GroupError::TooManyGroups));
-    assert_eq!(stage.groups.add_member(first, who(5), &body), Err(GroupError::GroupIsFull));
-    assert_eq!(stage.groups.add_member(second, who(5), &body), Err(GroupError::TooManyMembers));
-    assert!((0..5).all(|number| stage.groups.seat(who(number)).is_some()));
+    assert_eq!(stage.groups.add_member(first, who(6), &body), Err(GroupError::GroupIsFull));
+    assert_eq!(stage.groups.add_member(second, who(6), &body), Err(GroupError::TooManyMembers));
+    assert!((0..6).all(|number| stage.groups.seat(who(number)).is_some()));
     // A free place is a free place, and a group that ended leaves its slot under a new key.
     stage.groups.tear(who(0), Torn::Moved);
-    stage.join(first, 5);
-    for number in [3, 4] {
+    stage.join(first, 6);
+    for number in [4, 5] {
         stage.groups.part(who(number));
     }
     stage.groups.close();
@@ -1371,17 +1371,15 @@ fn past_a_cap_nobody_joins_and_nobody_is_dropped() {
 #[test]
 fn a_ghost_makes_room_when_every_place_is_taken() {
     let mut stage = Stage::new(&std::array::from_fn::<_, 10, _>(|place| (0.8 * place as f32, 0.0, 0.0)));
-    stage.groups = Groups::new(1, Caps { groups: 1, members: 8, all_members: 8 });
-    let (group, members) = stage.together(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let (group, members) = stage.together(&[0, 1, 2, 3, 4, 5]);
     stage.frame(TICK);
-    // Seven hold the first, each somewhere else, and are torn out: two at first, and five a tick later.
-    let parts =
-        ["shoulder_top_l", "shoulder_top_r", "sternum", "upper_back", "mid_back", "lower_back", "palm_l"];
+    // Five hold the first, each somewhere else, and are torn out: two at first, and three a tick later.
+    let parts = ["shoulder_top_l", "shoulder_top_r", "sternum", "upper_back", "mid_back"];
     let hold = |(number, part)| grip(number, (members[usize::from(number)], "palm_r"), (members[0], part), 0);
     let holds: Vec<_> = (1..).zip(parts).map(hold).collect();
     stage.want(group, &holds);
     stage.frame(TICK);
-    for number in 1..8 {
+    for number in 1..6 {
         if number == 3 {
             stage.frame(TICK);
         }
@@ -1392,14 +1390,18 @@ fn a_ghost_makes_room_when_every_place_is_taken() {
         let ended = |hold: &Request| stage.happened(What::Ended(key(group, hold), Why::Torn));
         holds.iter().map(ended).collect::<Vec<_>>()
     };
-    assert_eq!(torn(&stage), [false; 7], "eight places: one who's there, and seven ghosts");
+    // Eight places: one who's there, five ghosts and two who are new.
+    stage.join(group, 6);
+    stage.join(group, 7);
+    stage.frame(TICK);
+    assert_eq!(torn(&stage), [false; 5]);
     // The one that has been a ghost for longest goes at once, and no other.
     stage.join(group, 8);
     stage.frame(TICK);
-    assert_eq!(torn(&stage), [true, false, false, false, false, false, false]);
+    assert_eq!(torn(&stage), [true, false, false, false, false]);
     stage.join(group, 9);
     stage.frame(TICK);
-    assert_eq!(torn(&stage), [true, true, false, false, false, false, false]);
+    assert_eq!(torn(&stage), [true, true, false, false, false]);
 }
 
 #[test]

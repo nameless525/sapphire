@@ -15,14 +15,14 @@ use sapphire_contact_solver::{
 use sapphire_math::Vec3;
 use sapphire_math::det::{quat_from_axis_angle, quat_rotate};
 
-use super::{Caps, Group, GroupEvent, Groups, Kept, What, Who, Work};
+use super::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, What, Who, Work};
 
 #[path = "../../../sapphire_contact_solver/tests/common/mod.rs"]
 pub mod people;
 pub use people::{Pose, standing};
 
 pub const TICK: u64 = GroupClock::SUBTICKS as u64;
-pub const CAPS: Caps = Caps { groups: 4, members: 6, all_members: 12 };
+pub const CAPS: Caps = Caps { groups: 4, size: GroupSize::Six, all_members: 12 };
 
 /// Somebody on the stage.
 #[derive(Clone)]
@@ -71,7 +71,7 @@ impl Stage {
         };
         Self {
             groups: Groups::new(7, CAPS),
-            work: Work::new(CAPS),
+            work: Work::new(CAPS.size),
             body: Arc::new(people::person(1.0)),
             actors: (0..).zip(places).map(actor).collect(),
             events: Vec::new(),

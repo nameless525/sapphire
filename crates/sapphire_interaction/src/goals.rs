@@ -1,6 +1,6 @@
 //! From contacts and feet to what the solver is asked. Nothing else in the crate names an anchor of a body.
 //!
-//! **To come:** a contact's room to slide goes into its goal here. Until then each is a pin.
+//! **To come:** a contact's room to slide goes into its goal and into [`rows`] here. Until then each is a pin.
 
 use sapphire_body::{AnchorId, Body, EffectorId, SegmentId};
 use sapphire_contact::{
@@ -144,6 +144,11 @@ pub(crate) fn list(
     for figure in figures.iter().flatten() {
         stand(figure, taken[figure.key.slot()], goals);
     }
+}
+
+/// How many of a solve's rows a contact takes.
+pub(crate) fn rows(spec: &ContactSpec) -> usize {
+    Goal::rows(spec.kind, spec.flags, 0.0)
 }
 
 /// One contact as a goal. None at no weight, and where an end is on nobody in the solve.

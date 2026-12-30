@@ -24,7 +24,7 @@ use sapphire_math::Vec3;
 
 use crate::event::{GroupError, GroupEvent, Refusal, Unfit, What, Who, Why};
 use crate::goals::{self, Asked, Figure, Figures};
-use crate::groups::Caps;
+use crate::groups::GroupSize;
 use crate::judge::{Answer, Finding, Holds, Patience, Tries};
 use crate::leave::{Kept, Pose, Torn};
 use crate::wishes::{Wishes, names, ramp_ticks};
@@ -57,14 +57,11 @@ pub struct Work {
 }
 
 impl Work {
-    /// Room for any group of these caps, its ghosts among them. In a group that's larger, what doesn't fit counts as a pose
-    /// that can't be had.
+    /// Room for any group of this size, its ghosts among them. For a larger one it may be too small, and then that group has
+    /// no pose.
     #[must_use]
-    pub fn new(caps: Caps) -> Self {
-        let room = if caps.seats() <= Room::SIX.members { Room::SIX } else { Room::EIGHT };
-        // Every contact there may be, and four soles a member. A ghost stands on none.
-        let goals = ContactSet::MAX_ROWS + 4 * usize::from(caps.members);
-        Self::with_room(Room { goals, ..room })
+    pub fn new(size: GroupSize) -> Self {
+        Self::with_room(size.room())
     }
 
     pub(crate) fn with_room(room: Room) -> Self {
@@ -381,6 +378,15 @@ impl Group {
                 let by_itself = if gave_way { Why::GaveWay } else { Why::Asked };
                 say(What::Ended(ended, holds.ended(ended).unwrap_or(by_itself)));
             }
+            for &(wish, why) in proposal.left_out() {
+                let LeftOut::NoRoom(cap) = why else { continue };
+                // Of one that was in force it's said that it gave way.
+                let was_held = before.iter().any(|row| row.key() == wish);
+                if wishes.note_refused(wish) && !was_held {
+                    let source = wishes.source_of(wish).expect("only what's asked for is left out");
+                    say(What::Refused(wish, source, Refusal::NoRoom(cap)));
+                }
+            }
             proposal.commit();
             return;
         }
@@ -616,12 +622,12 @@ impl Group {
 
 /// What [`crate::Groups`] does to one of its groups.
 impl Group {
-    pub(crate) fn new(key: GroupKey, most: usize) -> Self {
+    pub(crate) fn new(key: GroupKey, size: GroupSize) -> Self {
         let clock = GroupClock::start(key);
         Self {
             key,
             clock,
-            contacts: ContactSet::new(clock),
+            contacts: ContactSet::within(clock, size.budget()),
             before: Vec::with_capacity(ContactSet::MAX_ROWS),
             wishes: Wishes::new(),
             seats: (0..MemberKey::SLOTS).map(|_| None).collect(),
@@ -632,7 +638,7 @@ impl Group {
             holds: Holds::with_room(2 * ContactSet::MAX_ROWS),
             trouble: Patience::default(),
             tries: Tries::default(),
-            most,
+            most: size.seats(),
             events: Vec::with_capacity(ContactSet::MAX_ROWS),
         }
     }

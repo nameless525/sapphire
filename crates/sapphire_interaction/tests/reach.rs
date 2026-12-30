@@ -8,7 +8,7 @@
 use std::f32::consts::PI;
 
 use sapphire_body::SegmentId;
-use sapphire_interaction::{Caps, Group, GroupEvent, Groups, Kept, What, Who, Work};
+use sapphire_interaction::{Caps, Group, GroupEvent, GroupSize, Groups, Kept, What, Who, Work};
 use sapphire_math::Vec3;
 
 mod common;

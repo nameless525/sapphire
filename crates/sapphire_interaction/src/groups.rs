@@ -3,28 +3,65 @@
 use std::sync::Arc;
 
 use sapphire_body::Body;
-use sapphire_contact::{ContactId, GroupKey, MemberKey, Request, Source};
+use sapphire_contact::{Budget, ContactId, ContactSet, GroupKey, MemberKey, Request, Source};
+use sapphire_contact_solver::Room;
 
 use crate::event::{GroupError, GroupEvent, Who};
+use crate::goals;
 use crate::group::Group;
 use crate::leave::{Kept, Torn};
+
+/// How large a group may get. All its memory goes by this, and how many contacts it can have.
+///
+/// A group has two places more than members, for ghosts. Where there's none left, the oldest ghost is let go of at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupSize {
+    /// Four members, on a phone.
+    Four,
+    /// Six, on a desktop.
+    Six,
+}
+
+impl GroupSize {
+    #[must_use]
+    pub const fn members(self) -> usize {
+        match self {
+            Self::Four => Room::FOUR.members,
+            Self::Six => Room::SIX.members,
+        }
+    }
+
+    pub(crate) const fn seats(self) -> usize {
+        self.members() + 2
+    }
+
+    /// What a solve of such a group needs. The ghosts add a place each and no more: they stand on nothing, and what holds
+    /// them is within the [`Self::budget`].
+    pub(crate) const fn room(self) -> Room {
+        let of_members = match self {
+            Self::Four => Room::FOUR,
+            Self::Six => Room::SIX,
+        };
+        // Every contact there may be, and four soles a member.
+        let goals = ContactSet::MAX_ROWS + 4 * self.members();
+        Room { members: self.seats(), goals, ..of_members }
+    }
+
+    /// What its contacts may cost for a solve to have room for them all, with everybody on both feet.
+    pub(crate) const fn budget(self) -> Budget {
+        Budget { most: self.room().rows_beside_soles(self.members()), cost: goals::rows }
+    }
+}
+
+const _: () = assert!(GroupSize::Six.seats() <= MemberKey::SLOTS);
 
 /// How many groups there may be, and how many characters in them. It's the stage's to say, by how fast the machine is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caps {
     pub groups: u8,
-    /// In one group, eight at most. A group has two places more for ghosts, as far as eight go. Where there's none left, the
-    /// oldest ghost is let go of at once.
-    pub members: u8,
+    pub size: GroupSize,
     /// In all groups together.
     pub all_members: u8,
-}
-
-impl Caps {
-    /// How many places a group has: for its members and two ghosts, and eight at most.
-    pub(crate) fn seats(self) -> usize {
-        (usize::from(self.members) + 2).min(MemberKey::SLOTS)
-    }
 }
 
 /// Every group of characters, by its key. The crate's page has the order of a frame.
@@ -64,7 +101,7 @@ impl Groups {
         *generation = generation.checked_add(1).ok_or(GroupError::OutOfNumbers)?;
         let key = GroupKey { run: self.run, slot, generation: *generation };
         let place = self.groups.partition_point(|group| group.key().slot < slot);
-        self.groups.insert(place, Group::new(key, self.caps.seats()));
+        self.groups.insert(place, Group::new(key, self.caps.size));
         Ok(key)
     }
 
@@ -80,9 +117,9 @@ impl Groups {
             return Err(GroupError::AlreadyInGroup(already));
         }
         let all = self.groups.iter().map(|group| group.members().count()).sum::<usize>();
-        let Caps { members, all_members, .. } = self.caps;
+        let Caps { size, all_members, .. } = self.caps;
         let group = self.group(group)?;
-        if group.members().count() >= usize::from(members) {
+        if group.members().count() >= size.members() {
             return Err(GroupError::GroupIsFull);
         }
         if all >= usize::from(all_members) {

@@ -90,7 +90,8 @@
 //! }
 //! ```
 //!
-//! [`Work`] is made once a job, for the same [`Caps`] as the groups. After that, and once a group is made and its members are in, a frame allocates nothing.
+//! [`Work`] is made once a job, for the same [`GroupSize`] as the groups. After that, and once a group is made and
+//! its members are in, a frame allocates nothing.
 //!
 //! # Not built yet (M7 I5's third part)
 //!
@@ -112,5 +113,5 @@ mod tests;
 
 pub use event::{GroupError, GroupEvent, Refusal, Unfit, What, Who, Why};
 pub use group::{Group, Work};
-pub use groups::{Caps, Groups};
+pub use groups::{Caps, GroupSize, Groups};
 pub use leave::{Kept, Torn};

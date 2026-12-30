@@ -527,8 +527,8 @@ impl PhysicsWorld {
     /// Moves the rigid bodies on by `seconds`, 0.0001 to 0.1. 0 does nothing. Allocates nothing. One that falls
     /// past the ground falls until it's removed.
     ///
-    /// Contacts past [`RigidLimits::pairs`] or [`RigidLimits::contacts`] are dropped, so bodies may sink into each other,
-    /// and [`PhysicsStats::rigid_steps_overflowed`](crate::PhysicsStats::rigid_steps_overflowed) counts the step.
+    /// Contacts past [`RigidLimits::pairs`] or [`RigidLimits::contacts`] are dropped for the step, so bodies may sink into
+    /// each other, and [`PhysicsStats::rigid_steps_overflowed`](crate::PhysicsStats::rigid_steps_overflowed) counts it.
     pub fn step(&mut self, seconds: f32) -> Result<(), WorldError> {
         let _floats = DefaultFloats::hold();
         profiling::scope!("PhysicsWorld::step");

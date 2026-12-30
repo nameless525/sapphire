@@ -683,9 +683,7 @@ public:
         SjStepReport stepped;
         world.Step(step.seconds, stepped);
         // One with no room for a contact may have kept an old impulse of it.
-        if (stepped.overflow != 0)
-            SapphireStateVisitor::sLookAgain(mSystem);
-        else if (tell != nullptr)
+        if (stepped.overflow == 0 && tell != nullptr)
             Tell(stood, tell, context);
         std::memcpy(out.touching, mTouching, sizeof(mTouching));
         out.contacts = mContacts;

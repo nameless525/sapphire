@@ -620,9 +620,10 @@ Register authoritative `WS2` state outside Pool 5 with `DirtyStripeTrackerV3`. I
 |---|---:|---:|
 | Numbers it may take times another | 5 million | 3 million |
 | Dearest solve | 23.4 million operations | 15.4 million operations |
+| Dearest that a search for one found | 38.8 million operations, or 35 million comparisons | 18.0 million operations, or 5 million comparisons |
 | The same before this bound | 81 million | 28 million |
 
-Most groups cost far less: 0.1 to 0.3 million a member and tick in single holds, rings and people who hold one of them, up to 1.4 million in a hug. Its time isn't measured on any tier yet.
+Most groups cost far less: 0.1 to 0.3 million a member and tick in single holds, rings and people who hold one of them, and 0.5 to 1.1 million in a hug, with 1.4 in the dearest tick of one. Its time isn't measured on any tier yet.
 
 <a id="presentation-sharing"></a>**Presentation sharing.** Allocate `12 / 8 / 4 / 2` marker rings at `4 KiB` each. [D2](subsystems/01-character-and-physics/m7-d2-multi-actor-scenes.md) allows up to `4 + 6 / 2 + 3 / 2 + 2 / 1 + 1` full plus clip-only instances. At those maxima there are `2 / 3 / 0 / 0` unused rings. Price held, fading and retiring scenes in the same count. Gate replacement on reader retirement. Fund a separate `128 B` hot control block and `64 × 8 B` phase history per instance plus pinned ring context, lifecycle queues and event cursors. Charge at least `640 B` for each instance's control and history even with no events: `6,400 / 3,200 / 2,560 / 1,280 B` for the `10 / 5 / 4 / 2` instances.
 

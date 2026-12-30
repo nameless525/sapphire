@@ -38,7 +38,7 @@ class ElbowTests(unittest.TestCase):
         """Clips of hers with a sword in them, as posed and as settled. One attack stands for the rest, which wait."""
         with contextlib.redirect_stdout(io.StringIO()):
             cls.attacks = [build() for build in moves.MOVES]
-            posed = [moves.dash_attack(), locomotion.gait('walk', False)]
+            posed = [moves.dash_attack()] + [move for move, _ in locomotion.built()]
         cls.pairs = [(move, settle(move)) for move in posed]
 
     def test_no_arm_turns_further_than_a_clip_may(self):

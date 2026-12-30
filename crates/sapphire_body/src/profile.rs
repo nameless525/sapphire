@@ -4,10 +4,12 @@
 //!   from the mesh's ([`Physique::id`]), and **a reader finds it from the mesh it draws**, never from the
 //!   skeleton. A character variant that keeps its base's mesh uses its base's profile. The profile names the
 //!   skeleton it was cooked on ([`Physique::rig`]), and [`Body::new`](crate::Body::new) refuses it on any other.
-//! - **Masses, joints and limits are the skeleton's ragdoll's,** after its override document, for every mesh on
+//! - **Masses and joints are the skeleton's ragdoll's,** after its override document, for every mesh on
 //!   that skeleton: the ragdoll's bodies are the physical ones, and the two agree. A broad kind that shares a slim
-//!   one's skeleton weighs what the slim one does until it has a ragdoll of its own. Measures, proxies, anchors and
-//!   soft regions are the mesh's.
+//!   one's skeleton weighs what the slim one does until it has a ragdoll of its own.
+//! - **Limits are the cook's,** widened to what that skeleton's clips do, so they're the same for every mesh on it
+//!   but where a mesh's own document sets one. A ragdoll has no others.
+//! - **Measures, proxies, anchors and soft regions** are the mesh's.
 //! - **[`SegmentId`]**: always 19 segments, whatever the skeleton maps. A missing chest, neck or clavicle rides
 //!   its parent without moving ([`SegmentBinding::FixedParent`]).
 //! - **[`ProxyId`]**: 18 tapered capsules, the body's thickness. The chest has two, one above the other, and

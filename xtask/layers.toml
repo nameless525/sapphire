@@ -115,8 +115,8 @@ sapphire_ui = { kind = "runtime", layer = 3 }
 # data shouldn't reach what only draws a HUD, and because a tool may read fonts through it.
 sapphire_text = { kind = "runtime", layer = 3 }
 # L4 framework.
-# Ragdolls on the physics crate's solver (spec §5.13). Above animation rather than in it: the cooker links that crate
-# for its profiles and may not reach physics. Presentation only.
+# Ragdolls on the physics crate's solver (spec §5.13). The profiles that the cook makes are in
+# `sapphire_pose_formats`, since the cooker may not reach physics. Presentation only.
 sapphire_ragdoll = { kind = "runtime", layer = 4 }
 sapphire_world = { kind = "runtime", layer = 4 }
 sapphire_simulation = { kind = "runtime", layer = 4 }

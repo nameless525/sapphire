@@ -309,7 +309,7 @@ No package, gate, estimate or date changes because of this run. The [raw reports
 **Decided by the owner on 27 December 2026.** Jolt becomes Sapphire's physics backend for collision as well as dynamics. This confirms D3 and D4 as planned. It closes the question that the [query run](#jolt-query) left open.
 
 - **Order.** The native library comes first, then the collision backend behind the unchanged `sapphire_physics` API ([D3](m7-plan.md#pkg-d3)), then ragdolls ([D4](m7-plan.md#pkg-d4)).
-- **What leaves.** `parry3d` is already gone on the engine's branches, where the M6 build is the reference for collision. The XPBD ragdoll solver has left the game there and stays in `sapphire_anim` as the tests' reference. When it goes is the owner's decision, after D4 passes. This came before D1 and D2 passed, and their stop lines still hold.
+- **What leaves.** `parry3d` is already gone on the engine's branches, where the M6 build is the reference for collision. The XPBD ragdoll solver has gone from there too. This came before D1 and D2 passed, and their stop lines still hold.
 - **What does not change.** D1 and D2 stay open with the same stop lines. A failed line now holds the migration until it is fixed. It does not reopen the choice.
 - **Early start.** Work may start on unmerged branches before the `v0.3.0` tag. Merging still waits for the [M6 handoff](m7-plan.md#m6-handoff).
 - **Targets.** On 27 December 2026 all 137 CPU source files of Jolt 5.7.0 compiled with the D7 definitions for macOS 14, iOS 17.0, the iOS 17.0 simulator and Android API 29 on arm64 and x86-64. None of the five sets of objects held a fused operation. Nothing was linked or run on a device. Windows and Linux were not tried.

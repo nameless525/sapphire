@@ -15,7 +15,7 @@ Track I (`I0`–`I19`; `I20` focal LOD & profiling in [D11](m7-d11-audio-camera-
 
 ### 2.1 Body Profile (`Physique`, `sapphire_body`, `VERSION = 1`)
 
-Cooked as `<kind>.sphysique` for every humanoid **mesh** (`AssetKind::Physique = 83`, shared schema in [Architecture §4](../../m7-architecture.md#physique-and-prop-schema); metres, radians, kg; points segment-local). Its ID is the mesh's sub-asset `physique`, so a reader finds it from the mesh it draws, never from the skeleton: five shipped kinds share the Lancer's skeleton and are five bodies. It names its skeleton, and `Body::new` refuses it on another and gives `None` for the cook's "none", so whoever has a `Body` has every segment, capsule and standard anchor. Masses, joints and limits are the skeleton's ragdoll's, so those five weigh the same until one has a ragdoll of its own. As built (`I2`), v1 holds only what `I2` fills in:
+Cooked as `<kind>.sphysique` for every humanoid **mesh** (`AssetKind::Physique = 83`, shared schema in [Architecture §4](../../m7-architecture.md#physique-and-prop-schema); metres, radians, kg; points segment-local). Its ID is the mesh's sub-asset `physique`, so a reader finds it from the mesh it draws, never from the skeleton: five shipped kinds share the Lancer's skeleton and are five bodies. It names its skeleton, and `Body::new` refuses it on another and gives `None` for the cook's "none", so whoever has a `Body` has every segment, capsule and standard anchor. Masses and joints are the skeleton's ragdoll's, so those five weigh the same until one has a ragdoll of its own, and their limits are the same but where a mesh's document sets one. As built (`I2`), v1 holds only what `I2` fills in:
 
 ```rust
 pub struct Physique {

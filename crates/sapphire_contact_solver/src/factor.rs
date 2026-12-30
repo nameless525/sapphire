@@ -66,6 +66,12 @@ impl<R: Real> Factor<R> {
         }
     }
 
+    /// What [`Self::with_room`] allocates.
+    pub const fn bytes(lines: usize, numbers: usize) -> usize {
+        let line = size_of::<Line<R>>() + size_of::<R>() + size_of::<[R; 2]>();
+        lines * line + (numbers + 1) * size_of::<R>()
+    }
+
     pub fn clear(&mut self) {
         self.lines.clear();
         self.numbers.clear();

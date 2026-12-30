@@ -171,6 +171,13 @@ impl<R: Real> Matrix<R> {
         }
     }
 
+    /// What [`Self::with_room`] allocates.
+    pub const fn bytes(members: usize, rows: usize, numbers: usize) -> usize {
+        Factor::<R>::bytes(rows, numbers)
+            + rows * (size_of::<u16>() + size_of::<Motion<R>>() + size_of::<R>())
+            + members * size_of::<[Spread<R>; SEGMENTS]>()
+    }
+
     /// Makes ready for that many members.
     pub fn make_room(&mut self, members: usize) {
         self.spreads.clear();

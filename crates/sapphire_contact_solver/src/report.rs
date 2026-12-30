@@ -17,9 +17,13 @@ use crate::start::Start;
 ///
 /// The matrix's numbers grow with how much a problem hangs together: a planted foot takes 15, and a hand that holds
 /// another's three for each earlier row of the two bodies'.
+///
+/// **Choose the rows by how many move, and the places by how many are there.** A group of four with two more who have just
+/// left, [`Free::NONE`](crate::Free::NONE), takes `Room { members: 6, ..Room::FOUR }`. Each place costs 11.2 KiB and each
+/// goal 224 bytes ([`Self::bytes`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Room {
-    /// Eight at most.
+    /// How many places there are for members, eight at most. Somebody who doesn't move takes one too, but no rows.
     pub members: usize,
     pub goals: usize,
     /// Three a goal, or four where it may slide, two more for facing or three for a whole frame, one for each limit that a
@@ -56,6 +60,13 @@ impl Room {
     /// For up to four, the most in a group on a phone, with as many goals of that kind as [`Self::SIX`].
     pub const FOUR: Self =
         Self { members: 4, goals: 40, rows: 200, numbers: 5_400, obstacles: 16, pairs: 600 };
+
+    /// What a [`Scratch`] and a [`Solution`] of it take together, in bytes. They're allocated as they are made, and never
+    /// grow.
+    #[must_use]
+    pub const fn bytes(self) -> usize {
+        size_of::<Scratch>() + Work::<f32>::bytes(self) + size_of::<Solution>() + Solution::bytes(self)
+    }
 }
 
 /// All the memory a solve uses, made once. A solve leaves nothing in it that the next one reads: what that goes on from is
@@ -118,6 +129,12 @@ impl Solution {
             root_wants: Vec::with_capacity(room.members),
             goals: Vec::with_capacity(room.goals),
         }
+    }
+
+    /// What [`Self::new`] allocates.
+    const fn bytes(room: Room) -> usize {
+        room.members * (2 * size_of::<[Frame; SEGMENTS]>() + size_of::<Vec3>())
+            + room.goals * size_of::<Met>()
     }
 
     /// A member's pose, as its target was given: a frame a segment under its parent, the pelvis's in the group's frame.

@@ -719,6 +719,13 @@ impl<R: Real> Rows<R> {
         }
     }
 
+    /// What [`Self::with_room`] allocates.
+    pub const fn bytes(room: Room) -> usize {
+        room.goals * size_of::<Aim<R>>()
+            + room.rows * (size_of::<Row<R>>() + size_of::<(u32, R)>())
+            + room.members * size_of::<[[R; SIDES]; SEGMENTS]>()
+    }
+
     /// Takes the goals of a problem, and lists their rows, still empty.
     pub fn take(&mut self, goals: &[Goal], figures: &[Figure<R>]) -> Result<(), Unsolved> {
         self.aims.clear();

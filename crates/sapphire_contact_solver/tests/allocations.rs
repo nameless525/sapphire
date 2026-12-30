@@ -118,4 +118,14 @@ fn a_room_is_as_small_as_was_planned() {
         eprintln!("{} members: {} KiB", room.members, used.bytes.div_ceil(1024));
         assert!(used.bytes <= most * 1024, "{} members: {} bytes", room.members, used.bytes);
     }
+    let two_have_left = [Room { members: 6, ..Room::FOUR }, Room { members: 8, goals: 120, ..Room::SIX }];
+    let odd = Room { members: 3, goals: 7, rows: 31, numbers: 211, obstacles: 5, pairs: 13 };
+    for room in [Room::EIGHT, Room::SIX, Room::FOUR, odd].into_iter().chain(two_have_left) {
+        let (_made, used) = alloc::count_in_scope(|| (Scratch::new(room), Solution::new(room)));
+        let own = size_of::<Scratch>() + size_of::<Solution>();
+        assert_eq!(room.bytes(), own + used.bytes as usize, "{room:?}");
+    }
+    let place = Room { members: 5, ..Room::FOUR }.bytes() - Room::FOUR.bytes();
+    let goal = Room { goals: 41, ..Room::FOUR }.bytes() - Room::FOUR.bytes();
+    assert!(place <= 11_470 && goal <= 224, "a place costs {place} bytes and a goal {goal}");
 }

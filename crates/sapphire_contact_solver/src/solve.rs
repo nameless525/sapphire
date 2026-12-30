@@ -86,6 +86,19 @@ impl<R: Real> Work<R> {
         }
     }
 
+    /// What [`Self::new`] allocates.
+    pub const fn bytes(room: Room) -> usize {
+        let member = size_of::<Figure<R>>()
+            + size_of::<Limits<R>>()
+            + size_of::<Eases<R>>()
+            + 2 * size_of::<Moves<R>>()
+            + size_of::<Option<(Moves<R>, R)>>()
+            + size_of::<Pose<R>>();
+        let own = room.members * member + room.rows * (size_of::<R>() + size_of::<u16>());
+        let matrix = Matrix::<R>::bytes(room.members, room.rows, room.numbers);
+        own + Rows::<R>::bytes(room) + Pairs::<R>::bytes(room) + matrix
+    }
+
     /// Takes a problem in, with everybody where their start has them, or as their target does.
     fn take(&mut self, problem: &Problem<'_>) -> Result<(), Unsolved> {
         let Problem { members, goals, .. } = *problem;

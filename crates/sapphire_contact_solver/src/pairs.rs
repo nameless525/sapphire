@@ -212,6 +212,17 @@ impl<R: Real> Pairs<R> {
         }
     }
 
+    /// What [`Self::with_room`] allocates.
+    pub const fn bytes(room: Room) -> usize {
+        let capsule = 2 * size_of::<Line<R>>() + size_of::<Bounds<R>>() + 2 * size_of::<R>();
+        let member = size_of::<[Capsule<R>; 2]>() + size_of::<[R; OWN_PAIRS]>() + CAPSULES * capsule;
+        room.members * member
+            + room.goals * (size_of::<Joined<R>>() + size_of::<Kept<R>>())
+            + room.obstacles * size_of::<Standing<R>>()
+            + room.pairs * size_of::<Listed>()
+            + room.rows * size_of::<(u16, u8)>()
+    }
+
     /// Takes a problem in, with `figures` as their targets have them.
     pub fn take(&mut self, problem: &Problem<'_>, figures: &[Figure<R>]) {
         let count = figures.len();

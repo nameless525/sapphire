@@ -407,17 +407,14 @@ impl<R: Real> Pairs<R> {
                 }
             }
             if own + farthest <= reach {
-                // Two of which neither goes that far don't either, and of two that one does, that one looks.
+                // No two with it do either.
                 continue;
             }
-            for (n, b) in (0..figures.len()).flat_map(|n| (0..CAPSULES).map(move |b| (n, b))) {
-                let other = gone(self, n, b);
-                let other_looks = other + farthest > reach && (n, b) < (m, a);
-                if (n, b) == (m, a) || other_looks || own + other <= reach || !way.meets(&ways[n][b]) {
-                    continue;
+            let later = (m..figures.len()).flat_map(|n| (0..CAPSULES).map(move |b| (n, b)));
+            for (n, b) in later.filter(|&other| other > (m, a)) {
+                if own + gone(self, n, b) > reach && way.meets(&ways[n][b]) {
+                    self.look_unlisted([name(m, a), name(n, b)], &movers, figures, ways, knows);
                 }
-                let (low, high) = if (m, a) < (n, b) { ((m, a), (n, b)) } else { ((n, b), (m, a)) };
-                self.look_unlisted([name(low.0, low.1), name(high.0, high.1)], &movers, figures, ways, knows);
             }
         }
     }

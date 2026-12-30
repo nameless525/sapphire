@@ -11,7 +11,8 @@ use std::path::Path;
 
 use sapphire_assets::AssetId;
 use sapphire_audio::{
-    AudioFrame, AudioSystem, CueRng, Emitter, Listener, MockBackend, MockCall, VoiceParams,
+    AudioFrame, AudioSystem, CueRng, Emitter, EmitterId, Listener, MAX_EMITTERS, MockBackend, MockCall,
+    VoiceParams,
 };
 use sapphire_camera::ShakeId;
 use sapphire_core::Name;
@@ -343,6 +344,30 @@ fn a_scrape_waits_with_the_simulation_and_goes_on_or_ends() {
     }
     assert!(slides(&sim, far) > 0.1);
     assert_eq!(ears.loops().len(), 1, "only the one that still slides");
+}
+
+/// With every emitter taken a crate's scrape isn't heard, and it is as soon as one is free, while it still slides.
+#[test]
+fn a_scrape_starts_once_theres_room() {
+    let mut sim = on_the_floor();
+    sim.add_prop(&PropDesc::new(CRATE, Vec3::Y * 0.4, 60.0)).expect("there's room");
+    sim.step(&TickActions::NEUTRAL);
+    let mut prop = sim.props()[0];
+    prop.slides = 2.0;
+    let mut ears = Ears::new();
+    for (actors, heard) in
+        [(MAX_EMITTERS, 0), (MAX_EMITTERS, 0), (MAX_EMITTERS - 1, 1), (MAX_EMITTERS - 1, 0)]
+    {
+        ears.emitters.clear();
+        ears.emitters.extend((1..=actors as u32).map(|id| Emitter::new(EmitterId(id), Vec3::ZERO, false)));
+        ears.rubs.step([prop].iter(), |_| None, &mut ears.cues, &mut ears.emitters);
+        assert_eq!(ears.hear().len(), heard, "among {actors}");
+    }
+    // Two steps in one frame ask once, and one that ends and starts between them is the one that played.
+    for _ in 0..2 {
+        ears.rubs.step([prop].iter(), |_| None, &mut ears.cues, &mut ears.emitters);
+    }
+    assert_eq!(ears.cues.sounds().len(), 1);
 }
 
 /// Of many that slide the two loudest are heard, and one that's only a little louder doesn't take the place of another.

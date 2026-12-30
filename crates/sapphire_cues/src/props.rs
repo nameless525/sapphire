@@ -111,8 +111,6 @@ struct Rub {
     surface: Option<Name>,
     /// How many ticks it has been still.
     still: u32,
-    /// Its loop has been asked for.
-    started: bool,
 }
 
 impl Rub {
@@ -141,9 +139,9 @@ pub struct PropRubs {
 }
 
 impl PropRubs {
-    /// After a step: listens to `props`, those on stage, has `cues` start the loop of each that's newly heard, and adds the
-    /// emitters of all that are to `emitters`. A loop ends when its emitter isn't there any more. Allocates nothing where
-    /// `emitters` has room for [`MAX_RUBS`].
+    /// After a step: listens to `props`, those on stage, has `cues` ask for the loop of each that's heard, and adds their
+    /// emitters to `emitters`. A loop starts once the mixer has room for it, and ends when its emitter isn't there any
+    /// more. Allocates nothing where `emitters` has room for [`MAX_RUBS`].
     pub fn step<'a>(
         &mut self,
         props: impl Iterator<Item = &'a Prop> + Clone,
@@ -188,15 +186,13 @@ impl PropRubs {
                     speed,
                     surface: surface_of(prop),
                     still: 0,
-                    started: false,
                 });
             }
         }
-        for rub in self.heard.iter_mut().flatten() {
-            if !std::mem::replace(&mut rub.started, true) {
-                let cue = Name::new(if rub.way == Way::Slides { PROP_SCRAPE } else { PROP_ROLL });
-                cues.fire_on_emitter(cue, rub.emitter(), rub.surface);
-            }
+        for rub in self.heard.iter().flatten() {
+            // Every step, since the mixer may have had no room for it till now. One that plays goes on.
+            let cue = Name::new(if rub.way == Way::Slides { PROP_SCRAPE } else { PROP_ROLL });
+            cues.fire_on_emitter(cue, rub.emitter(), rub.surface);
             let mut emitter = Emitter::new(rub.emitter(), rub.at, false);
             emitter.parameters = emitter
                 .parameters

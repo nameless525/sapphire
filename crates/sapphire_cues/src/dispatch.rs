@@ -543,12 +543,16 @@ impl CueDispatcher {
         self.fire_on(event.cue, site, step);
     }
 
-    /// Starts the sounds of `cue`'s row on `emitter`, which the frame has to have: what goes on for as long as the emitter
-    /// is there, by what it's made of. Allocates nothing.
+    /// Asks for the sounds of `cue`'s row on `emitter`, which the frame has to have: loops that go on for as long as the
+    /// emitter is there and it's asked each step, by what it's made of. A frame of several steps asks once. Allocates
+    /// nothing.
     pub(crate) fn fire_on_emitter(&mut self, cue: Name, emitter: EmitterId, surface: Option<Name>) {
         let sounds = self.rows.iter().find(|row| row.cue == cue).map(|row| row.sounds);
         for sound in sounds.into_iter().flatten().flatten() {
-            self.push_sound(CueRequest::new(sound, CueTarget::On(emitter)), surface);
+            let target = CueTarget::On(emitter);
+            if !self.sounds.iter().any(|asked| asked.cue == sound && asked.target == target) {
+                self.push_sound(CueRequest::new(sound, target).going(), surface);
+            }
         }
     }
 

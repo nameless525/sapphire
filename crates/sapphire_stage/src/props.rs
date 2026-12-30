@@ -208,6 +208,19 @@ mod tests {
         assert_eq!((sent(&deltas), deltas.removed.len()), (vec![(1, 0.0)], 0));
     }
 
+    /// A renderer made again after the GPU's device is lost hears of each where it is by then, and not of one that's gone.
+    #[test]
+    fn a_new_renderer_hears_of_those_at_rest_too() {
+        let (a, b) = (prop(1, 0.0), prop(2, 3.0));
+        let mut stage = Stage::new(&[a, b]);
+        let moved = GroundProp { pose: Pose::at(Vec3::new(3.5, 0.4, 0.0)), ..b };
+        stage.frame(Some(&[a, b]));
+        stage.frame(Some(&[moved]));
+        assert!(stage.frame(Some(&[moved])).is_empty());
+        stage.ecs.world_mut().resource_mut::<RenderExtract>().resend_all();
+        assert_eq!(sent(&stage.frame(Some(&[moved]))), [(2, 3.5)]);
+    }
+
     /// With nobody to say where they are, they lie as the document has them, on the ground too.
     #[test]
     fn without_a_simulation_they_lie_where_the_document_puts_them() {

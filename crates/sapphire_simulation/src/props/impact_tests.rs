@@ -335,3 +335,20 @@ fn a_prop_is_drawn_between_its_two_states_and_where_it_is_without_a_first() {
         assert_eq!(rests.drawn(step as f32 * 0.01), rests.now);
     }
 }
+
+/// The solver holds down what goes up out of a pile that a character pushes at. It only takes back what that step gave it,
+/// so one that's thrown up there loses nothing it had: it's quiet until it comes down.
+#[test]
+fn one_thrown_up_out_of_a_pushed_pile_is_quiet_until_it_lands() {
+    let (mut sim, actors) = on_the_floor(&[Vec3::ZERO]);
+    let pile =
+        [0.4, 1.2].map(|y| sim.add_prop(&PropDesc::new(cube(0.8), Vec3::new(1.5, y, 0.0), 20.0)).unwrap());
+    let walk = |_: &Simulation| stick(actors[0], 1.0, 0.0);
+    assert!(heard(&mut sim, 90, walk).is_empty());
+    let pushed = *sim.prop(pile[0]).unwrap();
+    assert!(pushed.slides > 0.1, "it's being pushed: {pushed:?}");
+    send(&mut sim, pile[1].slot().0, Vec3::Y * 4.0);
+    let all = heard(&mut sim, 120, walk);
+    let up = 2.0 * 4.0 / GRAVITY * HZ;
+    assert!(!all.is_empty() && all.iter().all(|(tick, ..)| *tick as f32 > 0.9 * up), "{all:?}");
+}
